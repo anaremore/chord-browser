@@ -1,0 +1,408 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agents acting · S18 M2</title>
+<link href="https://fonts.googleapis.com/css2?family=Onest:wght@400..700&display=swap" rel="stylesheet">
+<style>
+  :root{--page-bg:oklch(.975 .004 300);--page-fg:oklch(.27 .01 300);--muted-foreground:oklch(.5 .01 300)}
+  body{margin:0;background:var(--page-bg);color:var(--page-fg);font:450 13px/20px Onest,system-ui,sans-serif}
+  main{max-width:1180px;margin:0 auto;padding:24px 16px 48px}
+  h1{font:650 22px/28px Onest,system-ui;margin:0 0 4px}
+  .intro{font-size:13px;color:var(--muted-foreground);margin:0 0 24px;max-width:780px}
+  code{font:12px ui-monospace,Consolas,monospace}
+  .sec{margin:0 0 32px}
+  .sec h3{font-size:14px;margin:0 0 2px;font-weight:650}
+  .sec p.why{font-size:12px;color:var(--muted-foreground);margin:0 0 8px;line-height:1.45;max-width:900px}
+  .row2{display:grid;grid-template-columns:1fr;gap:12px}
+  @media (min-width:1000px){.row2{grid-template-columns:1fr 1fr}}
+  .ann{font-size:11.5px;color:var(--muted-foreground);margin-top:6px;line-height:1.45;max-width:900px}
+
+  .win{--fg:oklch(.27 .01 300);--muted:oklch(.52 .01 300);--subtle:oklch(.62 .01 300);--div:oklch(.86 .01 300);
+       --accent:oklch(.58 .14 330);--accentfg:#fff;--surface:#fff;--raised:oklch(.995 .003 300);
+       --danger:oklch(.55 .19 25);--hover:oklch(.95 .01 300);--agent:oklch(.55 .12 250);--agentbg:oklch(.95 .03 250);
+       font:450 13px/20px Onest,system-ui,sans-serif;color:var(--fg);border-radius:12px;overflow:hidden;
+       background:linear-gradient(180deg,#ece0f6,#f5d9e6);display:grid;grid-template-columns:140px 1fr;padding:6px;gap:6px;position:relative}
+  .win.wide{grid-template-columns:140px 1fr 260px}
+  .side{padding:6px 4px;font-size:12px;color:#4a3d55;min-width:0}
+  .side .chord{font-weight:600;margin:2px 4px 6px;display:flex;align-items:center;gap:6px}
+  .side .chord.agent{color:var(--agent);margin-top:12px}
+  .side .r{height:24px;display:flex;align-items:center;gap:6px;padding:0 6px;border-radius:6px;white-space:nowrap;overflow:hidden}
+  .side .r.on{background:rgba(255,255,255,.65)}
+  .side .r b{width:12px;height:12px;border-radius:3px;background:#d79ab6;flex:none}
+  .side .r b.a{background:oklch(.7 .1 250)}
+  .side .r .dot{margin-left:auto;width:6px;height:6px;border-radius:50%;background:var(--agent);flex:none;animation:pulse 1.6s ease-in-out infinite}
+  @keyframes pulse{50%{opacity:.35}}
+  .frame{background:var(--surface);border-radius:8px;box-shadow:0 0 0 1px oklch(0 0 0/.06),0 12px 32px -12px oklch(0 0 0/.16);position:relative;min-height:280px;overflow:hidden;min-width:0}
+  .frame.driven{box-shadow:0 0 0 2px var(--agent),0 12px 32px -12px oklch(0 0 0/.16)}
+  .addr{height:28px;display:flex;align-items:center;padding:0 10px;font-size:12px;color:var(--muted);border-bottom:1px solid var(--div);gap:6px;white-space:nowrap;overflow:hidden}
+  .addr .host{color:var(--fg);font-weight:600}
+  .bar{display:flex;align-items:center;gap:8px;padding:6px 10px;background:var(--agentbg);color:var(--agent);font-size:12.5px;font-weight:600;border-bottom:1px solid oklch(.88 .04 250);white-space:nowrap;overflow:hidden}
+  .bar .t{overflow:hidden;text-overflow:ellipsis;min-width:0}
+  .bar .stop{margin-left:auto;flex:none}
+  .bar.waiting{background:oklch(.97 .02 80);color:oklch(.45 .09 70);border-color:oklch(.88 .05 80)}
+  .page{padding:14px 18px;font-family:system-ui,sans-serif;color:#1f2328;font-size:12px;line-height:1.5}
+  .page h4{margin:0 0 8px;font-size:15px}
+  .page .ln{height:8px;border-radius:4px;background:#eaeef2;margin:7px 0}
+  .pg-row{display:flex;align-items:center;gap:10px;padding:8px 0;border-bottom:1px solid #eaeef2}
+  .pg-row .grow{flex:1}
+  .pbtn{display:inline-block;padding:4px 10px;border-radius:6px;background:#f6f8fa;border:1px solid #d0d7de;font-size:12px;font-weight:600;color:#1f2328}
+  .pbtn.primary{background:#1f883d;border-color:#1a7f37;color:#fff}
+  .pin{border:1px solid #d0d7de;border-radius:6px;padding:4px 8px;font-size:12px;color:#57606a;background:#fff}
+  .lbl{font-size:11px;color:#57606a;margin:8px 0 2px}
+  /* The outline Chord draws on the element it acts on (Web Animations from the isolated world; nothing added to the page's DOM). */
+  .target{position:relative;outline:2px solid var(--agent);outline-offset:3px;border-radius:6px;box-shadow:0 0 0 6px oklch(.55 .12 250/.14)}
+  @media (prefers-reduced-motion:no-preference){.target{animation:ring 2.4s ease-out infinite}}
+  @keyframes ring{0%{outline-color:var(--agent)}70%{outline-color:var(--agent)}100%{outline-color:oklch(.55 .12 250/0);box-shadow:0 0 0 6px oklch(.55 .12 250/0)}}
+
+  .card{position:absolute;background:var(--raised);border-radius:12px;font-size:13px;
+        box-shadow:0 4px 10px -3px oklch(0 0 0/.24),0 0 0 1px oklch(0 0 0/.06);z-index:2}
+  .c-pad{padding:12px 14px;width:320px;max-width:calc(100% - 24px);box-sizing:border-box}
+  .c-pad .hd{display:flex;gap:8px;align-items:flex-start;font:600 15px/20px Onest,system-ui;margin-bottom:6px}
+  .c-pad .hd .x{margin-left:auto;color:var(--subtle);font-weight:450}
+  .note{font-size:12px;color:var(--muted);line-height:16px;margin:6px 0}
+  .note b{color:var(--fg);font-weight:600}
+  .btns{display:flex;gap:8px;justify-content:flex-end;align-items:center;margin-top:10px;flex-wrap:wrap}
+  .btns .left{margin-right:auto}
+  .b{height:28px;padding:0 12px;border-radius:999px;display:inline-flex;align-items:center;font-weight:600;font-size:12.5px;white-space:nowrap}
+  .b.pri{background:var(--accent);color:var(--accentfg)}
+  .b.dng{background:var(--danger);color:#fff}
+  .b.q{color:var(--fg);box-shadow:inset 0 0 0 1px var(--div)}
+  .b.link{color:var(--muted);font-weight:450;padding:0 4px}
+  .b.ag{background:var(--agent);color:#fff;height:24px;font-size:12px}
+  .b.agq{color:var(--agent);box-shadow:inset 0 0 0 1px oklch(.8 .06 250);height:24px;font-size:12px;background:#fff}
+  .fields{font-size:12px;color:var(--fg);background:var(--hover);border-radius:8px;padding:6px 10px;margin:6px 0}
+
+  /* The assistant's panel */
+  .panel{background:var(--surface);border-radius:8px;box-shadow:0 0 0 1px oklch(0 0 0/.06),0 12px 32px -12px oklch(0 0 0/.16);display:flex;flex-direction:column;min-width:0;overflow:hidden}
+  .panel .ph{height:36px;display:flex;align-items:center;padding:0 10px;border-bottom:1px solid var(--div);font-weight:600;font-size:12.5px;gap:6px}
+  .panel .ph .chip{margin-left:auto;font-weight:450;font-size:11px;color:var(--muted);box-shadow:inset 0 0 0 1px var(--div);border-radius:999px;padding:0 8px}
+  .panel .msgs{padding:10px;display:flex;flex-direction:column;gap:8px;font-size:12.5px;line-height:18px}
+  .umsg{align-self:flex-end;background:oklch(.95 .03 330);border-radius:12px;padding:6px 10px;max-width:85%}
+  .act{font-size:12px;color:var(--muted);display:flex;gap:6px;align-items:center}
+  .act::before{content:"";width:6px;height:6px;border-radius:50%;background:var(--subtle);flex:none}
+  .act .more{margin-left:auto;color:var(--subtle)}
+  .ic{background:var(--raised);border-radius:12px;padding:10px 12px;box-shadow:0 0 0 2px oklch(.58 .14 330/.5)}
+  .ic .t{font-weight:600;font-size:13px;margin-bottom:4px}
+  .ic .btns{justify-content:flex-start;margin-top:8px}
+  .ic .b{height:24px;font-size:12px;padding:0 10px}
+  .done{font-size:12px;color:var(--muted)}
+  .composer{margin:auto 10px 10px;border-radius:10px;box-shadow:inset 0 0 0 1px var(--div);padding:8px 10px;font-size:12px;color:var(--subtle)}
+
+  /* Settings */
+  .settings{display:grid;grid-template-columns:150px 1fr;background:var(--surface);border-radius:8px;min-height:380px;box-shadow:0 0 0 1px oklch(0 0 0/.06)}
+  .nav{border-right:1px solid var(--div);padding:10px 6px;font-size:12.5px}
+  .nav div{padding:4px 8px;border-radius:6px;color:var(--muted)}
+  .nav div.on{background:var(--hover);color:var(--fg);font-weight:600}
+  .pane{padding:14px 18px;min-width:0}
+  .pane h2{font:600 15px/20px Onest,system-ui;margin:0 0 4px}
+  .pane .lead{font-size:12px;color:var(--muted);margin:0 0 10px;line-height:16px}
+  h5{font:600 12.5px/18px Onest,system-ui;margin:14px 0 2px}
+  .ag-row{display:grid;grid-template-columns:24px 1fr auto;gap:10px;align-items:center;padding:8px 6px;border-radius:8px}
+  .tile{width:22px;height:22px;border-radius:6px;display:grid;place-items:center;font-size:11px;font-weight:700;color:var(--fg);background:var(--hover);box-shadow:inset 0 0 0 1px var(--div)}
+  .ag-row small{display:block;color:var(--muted);font-size:12px;line-height:16px}
+  .sites{margin:0 6px 8px 40px;border-left:2px solid var(--div);padding-left:10px}
+  .sites .cap{font-size:12px;color:var(--muted);margin:0 0 2px}
+  .site{display:flex;align-items:center;gap:8px;height:28px;font-size:12.5px}
+  .site .host{flex:1}
+  .site .when{color:var(--subtle);font-size:12px}
+  .rm{font-size:12px;color:var(--accent);font-weight:600}
+  .snap{font:12px/18px ui-monospace,Consolas,monospace;background:#fff;border-radius:10px;padding:10px 12px;box-shadow:0 0 0 1px oklch(0 0 0/.08);white-space:pre;overflow:auto;color:#24292f}
+  .snap .r{color:oklch(.5 .12 250)} .snap .s{color:oklch(.5 .1 150)} .snap .x{color:oklch(.55 .15 25)}
+
+  @media (prefers-color-scheme:dark){
+    :root:not([data-theme="light"]){--page-bg:oklch(.18 .006 300);--page-fg:oklch(.92 .005 300);--muted-foreground:oklch(.7 .01 300)}
+    :root:not([data-theme="light"]) .snap{background:oklch(.22 .006 300);color:oklch(.9 .005 300)}
+  }
+  :root[data-theme="dark"]{--page-bg:oklch(.18 .006 300);--page-fg:oklch(.92 .005 300);--muted-foreground:oklch(.7 .01 300)}
+  :root[data-theme="dark"] .snap{background:oklch(.22 .006 300);color:oklch(.9 .005 300)}
+  @media (max-width:700px){.win,.win.wide{grid-template-columns:1fr}.side{display:none}.settings{grid-template-columns:1fr}.nav{display:none}}
+</style></head><body><main>
+
+<h1>Agents act on pages (S18 M2)</h1>
+<p class="intro">Claude Code, Codex, Antigravity and the assistant can click, type and press a key, on elements they found in a snapshot of the page, never at a pixel. The first action on each site asks; submitting, paying, sending, deleting and signing out ask every time. The plan is "M2: plan" in <code>docs/decisions/S18-agent-mcp.md</code>.</p>
+
+<div class="sec">
+  <h3>1 · The first action on a site</h3>
+  <p class="why">The card appears where the connect card does: in the window you used last, centered at the top, never taking the keyboard. It says what Chord sees the agent about to do, in Chord's words. The agent's own explanation isn't on the card, since a page can steer what an agent says (the owner agreed, 2026-11-22).</p>
+  <div class="row2">
+    <div class="win">
+      <div class="side"><div class="chord">✦ Home</div><div class="r on"><b></b>Recipes</div><div class="r"><b></b>Calendar</div>
+        <div class="chord agent">✳ Claude Code</div><div class="r"><b class="a"></b>Your orders<span class="dot"></span></div></div>
+      <div class="frame">
+        <div class="addr"><span class="host">recipes.example</span>/soups</div>
+        <div class="page"><h4>Soups</h4><div class="ln" style="width:80%"></div><div class="ln" style="width:65%"></div><div class="ln" style="width:72%"></div><div class="ln" style="width:58%"></div></div>
+        <div class="card c-pad" style="left:calc(50% - 160px);top:36px">
+          <div class="hd">✳ Let Claude Code click and type on shop.example?<span class="x">×</span></div>
+          <div class="note">It wants to click <b>“Start a return”</b>.</div>
+          <div class="note">It still asks before it submits, pays, sends or deletes anything.</div>
+          <div class="btns"><span class="b link">Deny</span><span class="b q">Allow for now</span><span class="b pri">Always on this site</span></div>
+        </div>
+      </div>
+    </div>
+    <div class="win">
+      <div class="side"><div class="chord">✦ Home</div><div class="r on"><b></b>Recipes</div>
+        <div class="chord agent">✳ Codex</div><div class="r"><b class="a"></b>Pull request<span class="dot"></span></div></div>
+      <div class="frame">
+        <div class="addr"><span class="host">recipes.example</span>/soups</div>
+        <div class="page"><h4>Soups</h4><div class="ln" style="width:80%"></div><div class="ln" style="width:65%"></div></div>
+        <div class="card c-pad" style="left:calc(50% - 160px);top:36px">
+          <div class="hd">✳ Let Codex click and type on github.com?<span class="x">×</span></div>
+          <div class="note">It wants to type in <b>“Leave a comment”</b>.</div>
+          <div class="note">It still asks before it submits, pays, sends or deletes anything.</div>
+          <div class="btns"><span class="b link">Deny</span><span class="b pri">Allow for now</span></div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <p class="ann"><b>Allow for now</b> lasts while the agent stays connected. <b>Always on this site</b> is kept with the agent, and Settings → Agents lists it (section 5); it's offered only to an agent you always allow (right: Codex was allowed once). <b>Deny</b> refuses actions on that site until the agent reconnects, so a page can't make it ask again and again. A site is its registrable domain: <code>docs.shop.example</code> counts as shop.example, <code>alice.github.io</code> and <code>bob.github.io</code> don't share.</p>
+</div>
+
+<div class="sec">
+  <h3>2 · A risky step, every time</h3>
+  <p class="why">Submitting a form, paying, sending, deleting, signing out or making an account asks each time, and is never remembered. The title says what will happen; the field list says what goes with it, by label only. <b>Show me</b> brings the agent's tab into this window, with the button outlined, and keeps the card up.</p>
+  <div class="row2">
+    <div class="win">
+      <div class="side"><div class="chord">✦ Home</div><div class="r"><b></b>Recipes</div>
+        <div class="chord agent">✳ Claude Code</div><div class="r on"><b class="a"></b>Checkout</div></div>
+      <div class="frame driven">
+        <div class="addr"><span class="host">shop.example</span>/checkout</div>
+        <div class="bar waiting"><span class="t">✳ Claude Code is waiting for you</span><span class="b agq stop">Stop</span></div>
+        <div class="page">
+          <h4>Checkout</h4>
+          <div class="lbl">Shipping</div><div class="pin">Express · 2 days</div>
+          <div class="lbl">Card</div><div class="pin">•••• 4242</div>
+          <div style="margin-top:12px"><span class="pbtn primary target">Place order · $48.20</span></div>
+        </div>
+        <div class="card c-pad" style="left:calc(50% - 160px);top:72px">
+          <div class="hd">✳ Place the order on shop.example?<span class="x">×</span></div>
+          <div class="note">Claude Code is about to click <b>“Place order · $48.20”</b>.</div>
+          <div class="fields">Goes with it: Shipping, Card, Gift note</div>
+          <div class="btns"><span class="b link left">Show me</span><span class="b q">Don't</span><span class="b dng">Allow</span></div>
+        </div>
+      </div>
+    </div>
+    <div class="win">
+      <div class="side"><div class="chord">✦ Home</div><div class="r on"><b></b>Recipes</div>
+        <div class="chord agent">✳ Claude Code</div><div class="r"><b class="a"></b>Return form</div></div>
+      <div class="frame">
+        <div class="addr"><span class="host">recipes.example</span>/soups</div>
+        <div class="page"><h4>Soups</h4><div class="ln" style="width:80%"></div><div class="ln" style="width:65%"></div></div>
+        <div class="card c-pad" style="left:calc(50% - 160px);top:36px">
+          <div class="hd">✳ Submit this form on shop.example?<span class="x">×</span></div>
+          <div class="note">Claude Code is about to click <b>“Send return request”</b>.</div>
+          <div class="fields">Goes with it: Order, Reason, Comments</div>
+          <div class="btns"><span class="b link left">Show me</span><span class="b q">Don't</span><span class="b pri">Allow</span></div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <p class="ann">Titles by kind: <i>Submit this form</i> · <i>Place the order</i> · <i>Send this</i> · <i>Delete this</i> · <i>Sign out</i> · <i>Create an account</i>. <b>Allow</b> is red for paying and deleting, the chord's accent otherwise. Unanswered after 45 s, the agent hears <i>waiting</i> and the card stays; an Allow given later counts only for that same step on that same page. A search box's submit doesn't ask: searching is reading.</p>
+</div>
+
+<div class="sec">
+  <h3>2b · When an action sends data (the owner's default, 2026-11-23)</h3>
+  <p class="why">Words and forms catch most risky steps before they happen. This catches the rest by what they do: while an agent's action runs, and for a moment after, anything its tab sends (a form, a page's own request that sends data, a report) is held, and this card asks, once for the action. It says which control the agent used and where the data goes, by site; never what the data is, and never the agent's words. Allow sends what was held; Don't drops it, and the agent hears the step was declined. An action that already asked (a form's submit, <i>Place the order</i>) doesn't ask again for its own requests.</p>
+  <div class="row2">
+    <div class="win">
+      <div class="side"><div class="chord">✦ Home</div><div class="r"><b></b>Recipes</div>
+        <div class="chord agent">✳ Claude Code</div><div class="r on"><b class="a"></b>Inbox</div></div>
+      <div class="frame driven">
+        <div class="addr"><span class="host">mail.example</span>/inbox</div>
+        <div class="bar waiting"><span class="t">✳ Claude Code is waiting for you</span><span class="b agq stop">Stop</span></div>
+        <div class="page"><h4>Inbox</h4><div class="ln" style="width:85%"></div><div class="ln" style="width:70%"></div><div style="margin-top:12px"><span class="pbtn target">Mark as read</span></div></div>
+        <div class="card c-pad" style="left:calc(50% - 160px);top:72px">
+          <div class="hd">✳ Send data to mail.example?<span class="x">×</span></div>
+          <div class="note">Claude Code clicked <b>“Mark as read”</b>, and the page is sending something to its site.</div>
+          <div class="fields">Goes to: mail.example</div>
+          <div class="btns"><span class="b link left">Show me</span><span class="b q">Don't</span><span class="b q">Allow until done</span><span class="b pri">Allow</span></div>
+        </div>
+      </div>
+    </div>
+    <div class="win">
+      <div class="side"><div class="chord">✦ Home</div><div class="r"><b></b>Recipes</div>
+        <div class="chord agent">✳ Claude Code</div><div class="r on"><b class="a"></b>Checkout</div></div>
+      <div class="frame driven">
+        <div class="addr"><span class="host">shop.example</span>/checkout</div>
+        <div class="bar waiting"><span class="t">✳ Claude Code is waiting for you</span><span class="b agq stop">Stop</span></div>
+        <div class="page"><h4>Payment</h4><div class="lbl">Card</div><div class="pin">•••• 4242</div><div style="margin-top:12px"><span class="pbtn primary target">Continue</span></div></div>
+        <div class="card c-pad" style="left:calc(50% - 160px);top:72px">
+          <div class="hd">✳ Send data to payments.example?<span class="x">×</span></div>
+          <div class="note">Claude Code clicked <b>“Continue”</b>, and the page is sending something to <b>another site</b>.</div>
+          <div class="fields">Goes to: payments.example <span style="color:var(--subtle)">(not shop.example)</span></div>
+          <div class="btns"><span class="b link left">Show me</span><span class="b q">Don't</span><span class="b q">Allow until done</span><span class="b dng">Allow</span></div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="row2">
+    <div class="win">
+      <div class="side"><div class="chord">✦ Home</div><div class="r"><b></b>Recipes</div>
+        <div class="chord agent">✳ Claude Code</div><div class="r on"><b class="a"></b>Article</div></div>
+      <div class="frame driven">
+        <div class="addr"><span class="host">news.example</span>/article</div>
+        <div class="bar waiting"><span class="t">✳ Claude Code is waiting for you</span><span class="b agq stop">Stop</span></div>
+        <div class="page"><h4>Article</h4><div class="ln" style="width:90%"></div><div class="ln" style="width:60%"></div><div style="margin-top:12px"><span class="pbtn target">Save for later</span></div></div>
+        <div class="card c-pad" style="left:calc(50% - 160px);top:72px">
+          <div class="hd">✳ Send data to 3 sites?<span class="x">×</span></div>
+          <div class="note">Claude Code clicked <b>“Save for later”</b>, and the page is sending something to 3 sites.</div>
+          <div class="fields">Goes to: news.example, accounts.example, ads.example</div>
+          <div class="btns"><span class="b link left">Show me</span><span class="b q">Don't</span><span class="b q">Allow until done</span><span class="b pri">Allow</span></div>
+        </div>
+      </div>
+    </div>
+    <div class="win">
+      <div class="side"><div class="chord">✦ Home</div><div class="r"><b></b>Recipes</div>
+        <div class="chord agent">✳ Claude Code</div><div class="r on"><b class="a"></b>Guide</div></div>
+      <div class="frame driven">
+        <div class="addr"><span class="host">docs.example</span>/guide</div>
+        <div class="bar waiting"><span class="t">✳ Claude Code is waiting for you</span><span class="b agq stop">Stop</span></div>
+        <div class="page"><h4>Guide</h4><div class="ln" style="width:80%"></div><div class="ln" style="width:75%"></div><div style="margin-top:12px"><span class="pbtn target">Next page</span></div></div>
+        <div class="card c-pad" style="left:calc(50% - 160px);top:72px">
+          <div class="hd">✳ Send data to stats.example?<span class="x">×</span></div>
+          <div class="note" style="color:var(--danger)"><b>Not used</b> (the owner, 2026-11-23): reports are dropped and never asked about.</div>
+          <div class="note">Claude Code clicked <b>“Next page”</b>, and the page is sending something to another site: only a report, as pages send to count visits.</div>
+          <div class="fields">Goes to: stats.example</div>
+          <div class="btns"><span class="b link left">Show me</span><span class="b q">Don't</span><span class="b q">Allow until done</span><span class="b pri">Allow</span></div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <p class="ann">Titles: <i>Send data to mail.example?</i> for one site, <i>Send data to 3 sites?</i> for more (each listed under <i>Goes to</i>, the page's own site first). Data going to <b>another site</b> than the page's says so in the note, and <b>Allow</b> is red. Reports a page sends to count visits (beacons, pings) never ask: the owner chose (2026-11-23) to drop them while an agent acts, so nothing leaves and no card shows; the fourth card above is <b>not used</b>. Unanswered: the agent hears <i>waiting</i> and what was held is dropped, never sent later. Show me brings the agent's tab into this window with the control outlined, as for a risky step. The site card's line becomes: <i>It asks before anything it does sends data, and before it submits, pays, sends or deletes.</i></p>
+  <p class="ann"><b>Between actions</b> (the owner, 2026-11-23, #112 review 2): the hold is on all the time in an agent's tab, not only during an action. What the tab sends while no action runs gets the same card, as drawn, with the tab as its subject: <i>✳ Send data to mail.example?</i> · <i>Claude Code’s tab wants to send data to its site.</i> · <i>Goes to: mail.example</i> · Show me · Don't · Allow. Sends to the same sites join the card while it's up; Allow lets go only what goes to the sites it names, and anything else gets a card of its own. Don't or no answer fails it. While you have the tab (your key or click), what it sends is yours and never asks; taking it over, or Stop, fails what was held and takes its card down. Live connections (WebSocket, WebRTC, WebTransport) aren't held: a stated limit.</p>
+  <div class="row2">
+    <div class="win">
+      <div class="side"><div class="chord">✦ Home</div><div class="r"><b></b>Recipes</div>
+        <div class="chord agent">✳ Claude Code</div><div class="r on"><b class="a"></b>Inbox</div></div>
+      <div class="frame driven">
+        <div class="addr"><span class="host">mail.example</span>/inbox</div>
+        <div class="page"><h4>Inbox</h4><div class="ln" style="width:85%"></div><div class="ln" style="width:70%"></div></div>
+        <div class="card c-pad" style="left:calc(50% - 160px);top:72px">
+          <div class="hd">✳ Send data to mail.example?<span class="x">×</span></div>
+          <div class="note">Claude Code’s tab wants to send data to its site.</div>
+          <div class="fields">Goes to: mail.example</div>
+          <div class="btns"><span class="b link left">Show me</span><span class="b q">Don't</span><span class="b q">Allow until done</span><span class="b pri">Allow</span></div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <p class="ann"><b>Allow until done</b> (the owner, 2026-11-23): on every <i>Send data</i> card, between actions and in one, the plain other-site card too; never on a risky step's card (<i>Place the order</i>, <i>Delete this</i>). It lets this agent's tab send to the sites the card names without asking again, until the agent is done: its connection ends, it's stopped, the tab closes, or you take the tab over. Never remembered past that. A new site still gets its own card, and a risky step still asks every time.</p>
+</div>
+
+<div class="sec">
+  <h3>3 · While it acts: the bar and the element</h3>
+  <p class="why">The blue bar says what the agent is doing right now, with Stop. The element it acts on gets a blue outline for a moment, drawn from outside the page's own code (nothing is added to the page). Each wording stays at least 600 ms, so a fast agent doesn't make the bar flicker. Your key or click in the tab pauses it, as in M1; its own typing never does.</p>
+  <div class="row2">
+    <div class="win">
+      <div class="side"><div class="chord">✦ Home</div><div class="r"><b></b>Recipes</div>
+        <div class="chord agent">✳ Claude Code</div><div class="r on"><b class="a"></b>Your orders<span class="dot"></span></div></div>
+      <div class="frame driven">
+        <div class="addr"><span class="host">shop.example</span>/orders</div>
+        <div class="bar"><span class="t">✳ Claude Code is clicking “Start a return”</span><span class="b ag stop">Stop</span></div>
+        <div class="page">
+          <h4>Your orders</h4>
+          <div class="pg-row"><span class="grow">Order #1043 · Nov 12 · Wool scarf</span><span class="pbtn target">Start a return</span></div>
+          <div class="pg-row"><span class="grow">Order #1031 · Oct 30 · Teapot</span><span class="pbtn">Start a return</span></div>
+          <div class="pg-row"><span class="grow">Order #1022 · Oct 2 · Socks (3)</span><span class="pbtn">Start a return</span></div>
+        </div>
+      </div>
+    </div>
+    <div class="win">
+      <div class="side"><div class="chord">✦ Home</div><div class="r"><b></b>Recipes</div>
+        <div class="chord agent">✳ Claude Code</div><div class="r on"><b class="a"></b>Search<span class="dot"></span></div></div>
+      <div class="frame driven">
+        <div class="addr"><span class="host">shop.example</span>/</div>
+        <div class="bar"><span class="t">✳ Claude Code is typing in “Search orders”</span><span class="b ag stop">Stop</span></div>
+        <div class="page">
+          <h4>shop.example</h4>
+          <div class="lbl">Search orders</div><div class="pin target" style="color:#1f2328">wool scarf</div>
+          <div class="ln" style="width:70%;margin-top:14px"></div><div class="ln" style="width:55%"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <p class="ann">The bar's words: <i>is clicking “…”</i> · <i>is typing in “…”</i> · <i>is pressing Enter</i> · <i>is choosing “Express” in “Shipping”</i> · <i>is pointing at “…”</i> · <i>is going to shop.example/returns</i> · <i>is going back</i> · <i>is working in this tab</i> (between actions) · <i>is reading this tab</i> (reads) · <i>is waiting for you</i> (a card is up). Names come from the page, cut to 60 characters. With reduced motion, the outline shows and goes without fading.</p>
+</div>
+
+<div class="sec">
+  <h3>4 · The assistant acts in your tab</h3>
+  <p class="why">The assistant gets the same tools and the same two cards, inline in the chat, on the tab on screen only, and only when your message asks. Each action is one quiet line; steps on one page fold together. The bar and outline show over your tab while it works.</p>
+  <div class="win wide">
+    <div class="side"><div class="chord">✦ Home</div><div class="r on"><b></b>Library<span class="dot"></span></div><div class="r"><b></b>Recipes</div></div>
+    <div class="frame driven">
+      <div class="addr"><span class="host">library.example</span>/search</div>
+      <div class="bar"><span class="t">The assistant is clicking “Place hold”</span><span class="b ag stop">Stop</span></div>
+      <div class="page">
+        <h4>The Left Hand of Darkness</h4>
+        <div class="ln" style="width:60%"></div>
+        <div class="pg-row"><span class="grow">Main branch · 2 copies · available</span><span class="pbtn target">Place hold</span></div>
+        <div class="pg-row"><span class="grow">East branch · 1 copy · on hold</span><span class="pbtn">Place hold</span></div>
+      </div>
+    </div>
+    <div class="panel">
+      <div class="ph">Hold a book<span class="chip">Claude Code</span></div>
+      <div class="msgs">
+        <div class="umsg">Put a hold on The Left Hand of Darkness at the main branch</div>
+        <div class="ic" style="box-shadow:none;background:var(--hover)">
+          <div class="done">Allowed to click and type on library.example for this chat</div>
+        </div>
+        <div class="act">Searched, then clicked “The Left Hand of Darkness” · 3 steps<span class="more">⌄</span></div>
+        <div class="ic">
+          <div class="t">Submit this form on library.example?</div>
+          <div class="note" style="margin:0">The assistant is about to click <b>“Place hold”</b>. Goes with it: Pickup branch.</div>
+          <div class="btns"><span class="b pri">Allow</span><span class="b q">Don't</span><span class="b link">Show me</span></div>
+        </div>
+      </div>
+      <div class="composer">Ask anything</div>
+    </div>
+  </div>
+  <p class="ann">The site card, inline, before it was answered: <i>Let the assistant click and type on library.example?</i> · <i>It still asks before it submits, pays, sends or deletes anything.</i> · <b>Allow for this chat</b> · <b>Always on this site</b> · <b>No</b>. ⌘↵ / Ctrl+↵ allows, Esc says no, as the read card. Answered, each card shrinks to a muted line. Activity lines: <i>Clicked “…”</i> · <i>Typed in “…”</i> · <i>Pressed Enter</i> · <i>Chose “…” in “…”</i> · <i>Went to …</i>. A key of yours in the tab pauses it: <i>Paused while you use the tab</i>. Filling a form for you to submit (<i>Fill this form</i>) works as it does today.</p>
+</div>
+
+<div class="sec">
+  <h3>5 · Settings → Agents: sites each agent may act on</h3>
+  <p class="why">Under each agent you always allow, the sites you said <b>Always on this site</b> for, each with Remove. Removing one means the agent asks again there. Settings → Assistant gets the same list for the assistant.</p>
+  <div class="win" style="grid-template-columns:1fr">
+    <div class="settings">
+      <div class="nav"><div>General</div><div>Appearance</div><div>Privacy</div><div>Passwords</div><div>Extensions</div><div>Your data</div><div>Assistant</div><div class="on">Agents</div><div>About</div></div>
+      <div class="pane">
+        <h2>Agents</h2>
+        <p class="lead">Let AI agents you run, like Claude Code, Codex and Antigravity, use Chord. They work in their own tabs and never see your passwords.</p>
+        <h5>Allowed</h5>
+        <p class="lead" style="margin:0 0 4px">Chord goes by the name the agent gives. Remove any you don't recognize.</p>
+        <div class="ag-row"><span class="tile">C</span><div>Claude Code<small>Always allowed · Home's sign-ins · connected now · 2 tabs</small></div><span class="b q">Remove</span></div>
+        <div class="sites">
+          <div class="cap">Can click and type on</div>
+          <div class="site"><span class="host">shop.example</span><span class="when">today</span><span class="rm">Remove</span></div>
+          <div class="site"><span class="host">github.com</span><span class="when">Nov 19</span><span class="rm">Remove</span></div>
+          <div class="cap" style="margin-top:4px">It asks before acting on any other site, and before every submit, payment, send or delete.</div>
+        </div>
+        <div class="ag-row"><span class="tile">C</span><div>Codex<small>Always allowed · Home's sign-ins · last used yesterday</small></div><span class="b q">Remove</span></div>
+        <div class="sites"><div class="cap">Asks before acting on any site.</div></div>
+      </div>
+    </div>
+  </div>
+  <p class="ann">Remove on a site takes effect at once, even mid-task: the agent's next action there shows the site card. Removing the agent removes its sites too. Settings → Assistant: <i>Sites it can click and type on</i>, the same rows.</p>
+</div>
+
+<div class="sec">
+  <h3>6 · What the agent sees (not UI: for the review)</h3>
+  <p class="why">The <code>snapshot</code> tool's outline. Only elements that can be acted on get a ref; refs are per tab, from its latest snapshot only. Fields never show what's in them, and a password field has no ref.</p>
+<div class="snap">- banner
+  - link "Home" <span class="r">[ref=e1]</span>
+  - searchbox "Search orders" <span class="r">[ref=e2]</span> <span class="s">[filled]</span>
+- main
+  - heading "Your orders" [level=1]
+  - list
+    - listitem
+      - link "Order #1043 · Nov 12" <span class="r">[ref=e3]</span>
+      - button "Start a return" <span class="r">[ref=e4]</span>
+  - checkbox "Gift receipt" <span class="r">[ref=e5]</span> <span class="s">[checked]</span>
+  - textbox "Password" <span class="x">[password: sign in yourself]</span>
+
+click {tab_id: "a1", ref: "e4"}
+→ {"ok": true, "page_id": "p9", "navigated": true, "url": "https://shop.example/returns/new", …}
+click {tab_id: "a1", ref: "e5"}
+→ That ref is from an earlier snapshot. Call snapshot again, then use its refs.</div>
+</div>
+
+</main></body></html>
