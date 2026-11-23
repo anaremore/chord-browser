@@ -7,7 +7,7 @@
  *   node scripts/dev/record-extra.mjs docs
  *   node scripts/dev/record-extra.mjs github
  *   node scripts/dev/record-extra.mjs terminal
- *   node scripts/dev/record-extra.mjs docs --out Z:\Projects\videos\chord-how-its-built
+ *   node scripts/dev/record-extra.mjs docs --out Z:\Projects\anaremore-videos\chord-how-its-built
  *
  * Removes its temporary run container automatically when done (and optionally
  * cleans up the studio image with --clean-image).
@@ -20,7 +20,7 @@ import { ELECTRON_VOLUME, imageTag, STORE_VOLUME, tarArchive } from '../e2e-linu
 
 const root = resolve(import.meta.dirname, '../..');
 const studioDir = join(root, 'scripts', 'dev', 'video-studio');
-const defaultOut = 'Z:\\Projects\\videos\\chord-how-its-built';
+const defaultOut = 'Z:\\Projects\\anaremore-videos\\chord-how-its-built';
 const onWindows = process.platform === 'win32';
 const distro = process.env['CHORD_E2E_WSL_DISTRO'];
 const wsl = (args) => ['wsl.exe', [...(distro ? ['-d', distro] : []), '-e', ...args]];

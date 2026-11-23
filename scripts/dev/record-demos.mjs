@@ -5,14 +5,14 @@
 //
 //   node scripts/dev/record-demos.mjs
 //   node scripts/dev/record-demos.mjs -g connect-card
-//   node scripts/dev/record-demos.mjs --out Z:\Projects\videos\chord-how-its-built
+//   node scripts/dev/record-demos.mjs --out Z:\Projects\anaremore-videos\chord-how-its-built
 import { spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, readdirSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
 const root = resolve(import.meta.dirname, '../..');
 const made = join(root, 'apps', 'desktop', 'test-results', 'video');
-const defaultOut = 'Z:\\Projects\\videos\\chord-how-its-built';
+const defaultOut = 'Z:\\Projects\\anaremore-videos\\chord-how-its-built';
 const SCREEN = '1920x1080x24';
 
 const args = process.argv.slice(2);
