@@ -217,6 +217,16 @@ describe('a page’s print in a tab of yours, held in its own frame while the as
     expect(f.calls).toEqual(['said print', 'beforeprint', 'afterprint']);
   });
 
+  it.each([
+    ['ahead', 'over', 'native print true'],
+    ['over', 'on', 'said print'],
+  ])('a deadline by name in the hold’s own world (%s) is no deadline: the hold reads only its own, by symbol (#359, Opus’s nit 1)', (_, hold, first) => {
+    const f = yourFrame({ hold: hold as 'on' | 'over' });
+    f.world(`self.__chordPrintUntil = ${hold === 'over' ? 'Date.now() + 60000' : '0'}; self.__chordPrintHold = true;`);
+    f.run(`self.print();`);
+    expect(f.calls[0]).toBe(first);
+  });
+
   it('a hold whose listener couldn’t be added isn’t marked installed: the next lease’s adds it (Neon’s B1, round 2 of #346)', () => {
     const f = yourFrame({ refused: 1 });
     f.run(`self.print();`);
