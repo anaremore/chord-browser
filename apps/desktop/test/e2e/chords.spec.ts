@@ -10,7 +10,7 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test';
-import { setReducedMotion } from './a11y-kit';
+import { closeSettings, setReducedMotion } from './a11y-kit';
 import { failOnMainErrors, watchForMainErrors } from './main-errors';
 
 failOnMainErrors();
@@ -60,7 +60,14 @@ async function swipe(
   }: { over?: string; end?: 'end' | 'fling'; phases?: boolean; endAfterMs?: number } = {},
 ) {
   if (phases) await gesturePhase(app, 'begin');
-  await shell.evaluate(
+  await wheels(shell, deltas, gapMs, over);
+  if (endAfterMs) await shell.waitForTimeout(endAfterMs);
+  if (phases) await gesturePhase(app, end);
+}
+
+/** A swipe's wheel events alone, `gapMs` apart over `over` (no phases): part of a swipe the test holds mid-way. */
+function wheels(shell: Page, deltas: { x: number; y?: number; pauseMs?: number }[], gapMs: number, over = '[aria-label="Sidebar"] [aria-label="Unpinned tabs"]') {
+  return shell.evaluate(
     async ({ deltas, gapMs, over }) => {
       for (const d of deltas) {
         if (d.pauseMs) {
@@ -85,8 +92,6 @@ async function swipe(
     },
     { deltas, gapMs, over },
   );
-  if (endAfterMs) await shell.waitForTimeout(endAfterMs);
-  if (phases) await gesturePhase(app, end);
 }
 const steps = (count: number, x: number, y = 0) => Array.from({ length: count }, () => ({ x, y }));
 const pause = (ms: number) => ({ x: 0, pauseMs: ms });
@@ -213,10 +218,18 @@ test('a two-finger swipe follows the fingers and settles on the nearest chord', 
       const { state } = await (window as unknown as { chord: { state: { snapshot(): Promise<{ state: { chords: Record<string, { name: string }> } }> } } }).chord.state.snapshot();
       return Object.entries(state.chords).find(([, c]) => c.name === 'Work')![0];
     });
-    const overGone = swipe(app, shell, [...steps(10, 6), pause(600), ...steps(22, 6)], 16);
+    // The fingers are held until the shell has the deletion (#196): sent on a timer, it could land after the swipe had
+    // ended and its commit begun, read mid-slide.
+    await gesturePhase(app, 'begin');
+    await wheels(shell, steps(10, 6), 16);
     await expect.poll(() => paneCount(shell)).toBeGreaterThan(1);
     await app.evaluate((_, chordId) => (globalThis as unknown as { chordTestHooks: { deleteChord(id: string): void } }).chordTestHooks.deleteChord(chordId), workId);
-    await overGone;
+    await expect(chords.getByRole('tab', { name: 'Work' })).toHaveCount(0);
+    // A frame on, the shell's effects have run (the swipe hears of its neighbors in one).
+    await shell.evaluate(() => new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0))));
+    expect(await paneX(), 'in place at once').toBe(0);
+    await wheels(shell, steps(22, 6), 16);
+    await gesturePhase(app, 'end');
     expect(await paneX(), 'in place as the swipe ends').toBe(0);
     await selected('Personal');
     await expect.poll(() => paneCount(shell)).toBe(1);
@@ -268,11 +281,23 @@ test('motion settings: with reduced motion a swipeâ€™s commit crossfades; with â
     // chord pane's x, opacity, and whether it's the one coming in (not hidden from assistive tech).
     type Pane = { x: number; opacity: number; coming: boolean };
     type Frame = { selected: string | null; panes: Pane[] };
-    type Recorder = { frames: Frame[]; frame: number };
+    // And every value the swipe's tint blend is given (its overlay's opacity, written by motion), after the swipe's
+    // last wheel event: the commit's, not the fingers'. Every write, not only frames a timer catches mid-fade.
+    type Recorder = { frames: Frame[]; frame: number; blends: number[]; lastWheel: number; observer: MutationObserver };
     const record = () =>
       shell.evaluate(() => {
         const w = window as unknown as { recorder: Recorder };
-        w.recorder = { frames: [], frame: 0 };
+        const backdrop = document.querySelector('[data-sidebar] [class*="backdrop"]')!;
+        const observer = new MutationObserver(() => {
+          if (!w.recorder.lastWheel) return;
+          for (const el of backdrop.querySelectorAll<HTMLElement>('[class*="tint"]')) if (el.style.opacity !== '') w.recorder.blends.push(Number(el.style.opacity));
+        });
+        observer.observe(backdrop, { subtree: true, attributes: true, attributeFilter: ['style'] });
+        w.recorder = { frames: [], frame: 0, blends: [], lastWheel: 0, observer };
+        addEventListener('wheel', () => {
+          w.recorder.lastWheel = performance.now();
+          w.recorder.blends = [];
+        }, { capture: true });
         const sample = () =>
           w.recorder.frames.push({
             selected: document.querySelector('[role="tab"][aria-selected="true"]')?.getAttribute('aria-label') ?? null,
@@ -291,7 +316,8 @@ test('motion settings: with reduced motion a swipeâ€™s commit crossfades; with â
       shell.evaluate(() => {
         const w = window as unknown as { recorder: Recorder };
         cancelAnimationFrame(w.recorder.frame);
-        return w.recorder.frames;
+        w.recorder.observer.disconnect();
+        return { frames: w.recorder.frames, blends: w.recorder.blends };
       });
     const fading = (f: Frame) => f.panes.some((p) => p.opacity > 0.05 && p.opacity < 0.95);
 
@@ -307,8 +333,9 @@ test('motion settings: with reduced motion a swipeâ€™s commit crossfades; with â
     await swipe(app, shell, steps(32, 6), 16);
     await selected('Work');
     await shell.waitForTimeout(400);
-    const crossfade = (await read()).filter(fading);
-    expect(crossfade.length, 'a crossfade').toBeGreaterThan(0);
+    const faded = await read();
+    expect(faded.blends.some((v) => v > 0.05 && v < 0.99), `a crossfade: ${JSON.stringify(faded.blends)}`).toBe(true);
+    const crossfade = faded.frames.filter(fading);
     expect(crossfade.flatMap((f) => f.panes.map((p) => Math.round(p.x))), 'every pane in place while it fades').toEqual(crossfade.flatMap((f) => f.panes.map(() => 0)));
 
     // "Slide between chords" off: no animation at all, not even the crossfade (Â§6.8), reduced motion or not; the chord
@@ -316,13 +343,13 @@ test('motion settings: with reduced motion a swipeâ€™s commit crossfades; with â
     await runAction(shell, 'app.settings');
     const settings = await pageWhere(app, isSettings);
     await settings.evaluate(() => (window as unknown as { chord: { settings: { set(s: unknown): Promise<void> } } }).chord.settings.set({ motion: { chordSlide: false } }));
-    await settings.close();
+    await closeSettings(app);
     await shell.bringToFront();
     await record();
     await swipe(app, shell, steps(32, -6), 16);
     await selected('Personal');
     await shell.waitForTimeout(400);
-    const frames = await read();
+    const { frames } = await read();
     expect(frames.filter(fading).length, 'no crossfade').toBe(0);
     const switched = frames.filter((f) => f.selected === 'Personal');
     expect(switched.length).toBeGreaterThan(0);
