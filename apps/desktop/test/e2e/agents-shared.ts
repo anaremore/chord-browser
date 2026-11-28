@@ -630,7 +630,7 @@ export async function startAgentSite(): Promise<{ server: Server; origin: string
     // #354: the typing guard, per document. A page that rewrites itself (document.open()) after it loads, then listens
     // on its window first (hostile) or not (benign); the press it gets is logged.
     '/guard-rewrite':
-      '<title>Rewrite</title><p>loading</p><script>addEventListener("load", () => setTimeout(() => { document.open(); document.write(\'<title>Rewritten</title><label>Name <input id=n></label><p id=log></p><script>addEventListener("mousedown", () => { document.getElementById("log").textContent += " down"; }, true);\' + (location.search.includes("hostile") ? \'addEventListener("keydown", () => {}, true);\' : "") + \'<\\/script>\'); document.close(); }, 0));</script>',
+      '<title>Rewrite</title><p>loading</p><script>addEventListener("load", () => setTimeout(() => { document.open(); document.write(\'<title>Rewritten</title><label>Name <input id=n></label><p id=log></p><script>addEventListener("mousedown", () => { document.getElementById("log").textContent += " down"; }, true);\' + (location.search.includes("hostile") ? \'addEventListener("keydown", () => {}, true);\' : "") + (location.search.includes("spoof") ? \'Object.defineProperty(document, "defaultView", { get: () => ({}) });\' : "") + \'<\\/script>\'); document.close(); }, 0));</script>',
     // #354 (Argon's B3): the field's own beforeinput handler takes the focus, to a password field here, or to a frame's
     // field; and names that shadow the guard's (a div with its id, a form called addEventListener).
     '/guard-steals':
@@ -638,6 +638,14 @@ export async function startAgentSite(): Promise<{ server: Server; origin: string
       '<label>Name <input id=a></label><label>Password <input id=b type=password></label><iframe title="Inner" src="/guard-inner"></iframe>' +
       '<script>document.getElementById("a").addEventListener("beforeinput", () => { if (location.search.includes("frame")) document.querySelector("iframe").contentDocument.getElementById("t").focus(); else document.getElementById("b").focus(); });</script>',
     '/guard-inner': '<title>Inner</title><label>Code <input id=t></label>',
+    // #368 (Opus's B1): a form that grows as you type (a checked box, a select): the typing is right, nothing elsewhere.
+    '/guard-dynamic':
+      '<title>Dynamic</title><label>Name <input id=n></label><div id=more></div>' +
+      '<script>document.getElementById("n").addEventListener("input", () => { const m = document.getElementById("more"); if (m.children.length) return; m.innerHTML = "<label>Gift <input type=checkbox checked></label><label>Size <select><option>Small</option></select></label>"; });</script>',
+    // #368 (Opus's S4): a blank frame the page writes as the field is pressed, so after the guard's first check.
+    '/guard-late-blank':
+      '<title>Late blank</title><label>Name <input id=n></label>' +
+      '<script>document.getElementById("n").addEventListener("mousedown", () => { if (document.querySelector("iframe")) return; const f = document.createElement("iframe"); f.title = "Late"; document.body.append(f); f.contentDocument.open(); f.contentDocument.write("<label>Code <input id=t></label>"); f.contentDocument.close(); });</script>',
     // #354: a page whose frames are of every kind: a static one, one whose src a script set, a blank one a script wrote
     // (listening on its window first, if hostile), another site's, and two sandboxed ones.
     '/guard-frames':
@@ -647,7 +655,9 @@ export async function startAgentSite(): Promise<{ server: Server; origin: string
       'document.querySelector("iframe[title=Other]").src = location.origin.replace("127.0.0.1", "localhost") + "/guard-other";' +
       'const add = (title, set) => { const f = document.createElement("iframe"); f.title = title; set(f); document.body.append(f); return f; };' +
       'add("Scripted", (f) => (f.src = "/guard-inner"));' +
-      'const b = add("Blank", () => {}); b.contentDocument.open(); b.contentDocument.write((location.search.includes("hostile") ? "<script>addEventListener(\\"keydown\\", () => {}, true);<\\/script>" : "") + "<label>Code <input id=t></label>"); b.contentDocument.close();' +
+      'add("Srcdoc", (f) => (f.srcdoc = "<label>Code <input id=t></label>"));' +
+      'add("Blob", (f) => (f.src = URL.createObjectURL(new Blob(["<label>Code <input id=t></label>"], { type: "text/html" }))));' +
+      'const b = add("Blank", () => {}); b.contentDocument.open(); b.contentDocument.write((location.search.includes("hostile") ? "<script>addEventListener(\\"keydown\\", () => {}, true);" + (location.search.includes("spoof") ? "Object.defineProperty(Document.prototype, \\"defaultView\\", { get: () => ({}) });" : "") + "<\\/script>" : "") + "<label>Code <input id=t></label>"); b.contentDocument.close();' +
       'add("Sandboxed", (f) => { f.setAttribute("sandbox", ""); f.src = "/guard-inner"; });' +
       'add("Scripts only", (f) => { f.setAttribute("sandbox", "allow-scripts"); f.src = "/guard-other"; });' +
       'addEventListener("mousedown", () => { document.getElementById("log").textContent += " down"; }, true);' +

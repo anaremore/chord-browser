@@ -40,7 +40,15 @@ export const AGENT_GUARD_SCRIPT = String.raw`(() => {
   const prevent = EV.preventDefault, stopNow = EV.stopImmediatePropagation, pathOf = EV.composedPath;
   const Ev = Event;
   const later = g.setTimeout.bind(g), cancel = g.clearTimeout.bind(g);
-  const doc = g.document;
+  // The window's document as it is now (Blink can give a reused Window a new document: a srcdoc or blob: frame's
+  // first, #368 Neon's B2), through the getter taken here, never a name the page could shadow.
+  const docGet = (Object.getOwnPropertyDescriptor(g, 'document') || {}).get;
+  const docOf = () => (docGet ? docGet.call(g) : g.document);
+  const installedDoc = docOf();
+  // A window's frames, by its own length and index, never its frames property (an iframe named so: Neon's nit).
+  const lenGet = typeof Window === 'function' ? (Object.getOwnPropertyDescriptor(Window.prototype, 'length') || {}).get : null;
+  const frameCount = (w) => (lenGet ? lenGet.call(w) : w.frames.length);
+  const frameAt = (w, i) => (lenGet ? w[i] : w.frames[i]);
   const parentGet = (Object.getOwnPropertyDescriptor(g, 'parent') || {}).get;
   const parentOf = (w) => (parentGet ? parentGet.call(w) : w.parent);
   const GUARDED = ['keydown', 'keypress', 'keyup', 'beforeinput', 'compositionstart', 'compositionupdate', 'compositionend'];
@@ -54,7 +62,8 @@ export const AGENT_GUARD_SCRIPT = String.raw`(() => {
   let probe = null;
   let heard = false;
   const deepFocus = () => {
-    let f = doc.activeElement;
+    const doc = docOf();
+    let f = doc && doc.activeElement;
     while (f && f.shadowRoot && f.shadowRoot.activeElement) f = f.shadowRoot.activeElement;
     return f;
   };
@@ -117,7 +126,6 @@ export const AGENT_GUARD_SCRIPT = String.raw`(() => {
     guard.current = null;
     prevent.call(c);
     guard.moved = true;
-    guard.passed = Math.max(0, guard.passed - 1);
   };
   const pressed = (e) => {
     if (e === probe || !e.isTrusted) return;
@@ -152,9 +160,13 @@ export const AGENT_GUARD_SCRIPT = String.raw`(() => {
     });
   const api = {
     live() {
+      // Another document in this window since it was installed: not this one's guard (Neon's B2).
+      const doc = docOf();
+      if (doc !== installedDoc) return false;
       heard = false;
       probe = new Ev('keydown');
-      try { dispatch.call(g, probe); } catch (e) { /* none */ }
+      // At the document: through this window's capture listeners, as the document's own events go.
+      try { dispatch.call(doc || g, probe); } catch (e) { /* none */ }
       probe = null;
       return heard;
     },
@@ -208,10 +220,10 @@ export const AGENT_GUARD_SCRIPT = String.raw`(() => {
         try { s = w[SYM]; } catch (e) { return; }
         out.push(!s ? null : op === 'live' ? s.live() : op === 'arm' ? s.arm(w === g ? role : 'block', until, mark) : op === 'unblock' ? (w === g ? true : s.unblock()) : op === 'drop' ? s.drop() : null);
         let n = 0;
-        try { n = w.frames.length; } catch (e) { return; }
+        try { n = frameCount(w); } catch (e) { return; }
         for (let i = 0; i < n; i++) {
           let f;
-          try { f = w.frames[i]; } catch (e) { continue; }
+          try { f = frameAt(w, i); } catch (e) { continue; }
           visit(f, depth + 1);
         }
       };
@@ -344,7 +356,9 @@ export function guardOps(send: GuardSend, sessions: () => string[], group: strin
     const resolved = await send('DOM.resolveNode', { backendNodeId, objectGroup: group }, s);
     const objectId = resolved?.object?.objectId;
     if (!objectId) return true;
-    const win = await send('Runtime.callFunctionOn', { objectId, functionDeclaration: 'function () { return this.defaultView; }', objectGroup: group }, s);
+    // The document's own global, by a sloppy function's unbound this: nothing the page can redefine (its defaultView can
+    // be: #368, Neon's B3, a spoofed one listing no listener at all).
+    const win = await send('Runtime.callFunctionOn', { objectId, functionDeclaration: 'function () { return (function () { return this; })(); }', objectGroup: group }, s);
     const winId = win?.result?.objectId;
     if (!winId) return true;
     const listed = await send('DOMDebugger.getEventListeners', { objectId: winId }, s);
@@ -358,22 +372,47 @@ export function guardOps(send: GuardSend, sessions: () => string[], group: strin
     return tree ? inFrame(undefined, tree.frame, expression, awaitPromise) : undefined;
   };
 
+  /**
+   * Every document of a root with a live guard: one put back where it isn't, unless the page listens there first
+   * (then 'cant'). One call from its top when all are live.
+   */
+  const ensure = async (root: Root): Promise<'ok' | 'cant'> => {
+    const walked = await inFrame(root.sessionId, root.top, `(() => { const s = ${OF}; return s ? s.walk('live') : null; })()`);
+    if (Array.isArray(walked) && walked.length === root.local.length && walked.every((x) => x === true)) return 'ok';
+    for (const frame of root.local) {
+      const live = `(() => { const s = ${OF}; return Boolean(s && s.live()); })()`;
+      if ((await inFrame(root.sessionId, frame, live)) === true) continue;
+      if (await pageListens(root, frame)) return 'cant';
+      await inFrame(root.sessionId, frame, AGENT_GUARD_SCRIPT);
+      if ((await inFrame(root.sessionId, frame, live)) !== true) return 'cant';
+    }
+    return 'ok';
+  };
+  /** Every document of a root armed: its top as `role`, the rest blocking. */
+  const armRoot = async (root: Root, role: string, until: string, mark: string): Promise<boolean> => {
+    const args = `${JSON.stringify(role)}, ${JSON.stringify(until)}, ${JSON.stringify(mark)}`;
+    const walked = await inFrame(root.sessionId, root.top, `(() => { const s = ${OF}; return s ? s.walk('arm', ${args}) : null; })()`);
+    if (Array.isArray(walked) && walked.length === root.local.length && walked.every((x) => x === true)) return true;
+    // Each document on its own: the top as the root's role, the rest blocking.
+    const one = (f: Frame) => `(() => { const s = ${OF}; return Boolean(s && s.arm(${JSON.stringify(f.id === root.top.id ? role : 'block')}, ${JSON.stringify(until)}, ${JSON.stringify(mark)})); })()`;
+    const each = await Promise.all(root.local.map((f) => inFrame(root.sessionId, f, one(f))));
+    return each.every((x) => x === true);
+  };
+  /** Every document's guard down, at once: by one call from each root's top, and each on its own where it didn't reach. */
+  const dropAll = async () => {
+    for (const root of (await roots()) ?? []) {
+      const walked = await inFrame(root.sessionId, root.top, `(() => { const s = ${OF}; return s ? s.walk('drop') : null; })()`);
+      // Past what one call reaches (deeper than 8, under another site's frame): each on its own (#368, Neon's S7).
+      if (!Array.isArray(walked) || walked.length !== root.local.length) await eachFrame(root, `(() => { const s = ${OF}; return s ? s.drop() : null; })()`);
+    }
+  };
+
   return {
     ready: async () => {
       const all = await roots();
       if (!all) return 'no-check';
-      for (const root of all) {
-        const walked = await inFrame(root.sessionId, root.top, `(() => { const s = ${OF}; return s ? s.walk('live') : null; })()`);
-        if (Array.isArray(walked) && walked.length === root.local.length && walked.every((x) => x === true)) continue;
-        for (const frame of root.local) {
-          const live = `(() => { const s = ${OF}; return Boolean(s && s.live()); })()`;
-          if ((await inFrame(root.sessionId, frame, live)) === true) continue;
-          // Not live: put back only if the page doesn't listen there first.
-          if (await pageListens(root, frame)) return 'cant';
-          await inFrame(root.sessionId, frame, AGENT_GUARD_SCRIPT);
-          if ((await inFrame(root.sessionId, frame, live)) !== true) return 'cant';
-        }
-      }
+      // The page's own documents must be; a frame of another process is a second layer only (Opus's S5): never a no.
+      for (const root of all) if ((await ensure(root)) === 'cant' && root.sessionId === undefined) return 'cant';
       return 'ok';
     },
     guard: async (until, mark) => {
@@ -381,18 +420,18 @@ export function guardOps(send: GuardSend, sessions: () => string[], group: strin
       if (!all) return false;
       armedRoots = [];
       for (const root of all) {
-        const role = root.sessionId === undefined ? 'target' : 'block';
-        const args = `${JSON.stringify(role)}, ${JSON.stringify(until)}, ${JSON.stringify(mark)}`;
-        const walked = await inFrame(root.sessionId, root.top, `(() => { const s = ${OF}; return s ? s.walk('arm', ${args}) : null; })()`);
-        let ok = Array.isArray(walked) && walked.length === root.local.length && walked.every((x) => x === true);
-        if (!ok) {
-          // Each document on its own: the top as the root's role, the rest blocking.
-          const one = (f: Frame) => `(() => { const s = ${OF}; return Boolean(s && s.arm(${JSON.stringify(f.id === root.top.id ? role : 'block')}, ${JSON.stringify(until)}, ${JSON.stringify(mark)})); })()`;
-          const each = await Promise.all(root.local.map((f) => inFrame(root.sessionId, f, one(f))));
-          ok = each.every((x) => x === true);
+        const main = root.sessionId === undefined;
+        // Checked again as it's armed: a document made since the check (a blank frame a press wrote: Opus's S4) gets
+        // its guard put back now, as at the check.
+        const ok = (await ensure(root)) === 'ok' && (await armRoot(root, main ? 'target' : 'block', until, mark));
+        if (ok) armedRoots.push(root.sessionId);
+        else if (main) {
+          // Never left half armed (Neon's nit): whatever was armed comes down.
+          await dropAll();
+          armedRoots = [];
+          return false;
         }
-        if (!ok) return false;
-        armedRoots.push(root.sessionId);
+        // A frame of another process that can't be armed: the page's own blocks still hold (Opus's S5; Limits).
       }
       return true;
     },
@@ -409,8 +448,12 @@ export function guardOps(send: GuardSend, sessions: () => string[], group: strin
       if (armedRoots.some((s) => !live.has(s))) movedElsewhere = true;
       for (const root of all) {
         const walked = await inFrame(root.sessionId, root.top, `(() => { const s = ${OF}; return s ? s.walk('unblock') : null; })()`);
-        const answers = Array.isArray(walked) && walked.length === root.local.length ? walked : await eachFrame(root, `(() => { const s = ${OF}; return s ? s.unblock() : null; })()`);
-        if (answers.some((a) => a && typeof a === 'object' && (a as { moved?: unknown }).moved === true)) movedElsewhere = true;
+        const movedIn = (answers: unknown) => Array.isArray(answers) && answers.some((a) => a && typeof a === 'object' && (a as { moved?: unknown }).moved === true);
+        // What the walk did read counts, even when it didn't reach every document (#368, Neon's S6); the rest each on its own.
+        if (movedIn(walked)) movedElsewhere = true;
+        if (!Array.isArray(walked) || walked.length !== root.local.length) {
+          if (movedIn(await eachFrame(root, `(() => { const s = ${OF}; return s ? s.unblock() : null; })()`))) movedElsewhere = true;
+        }
       }
       armedRoots = [];
       if (down === undefined) return 'timeout';
@@ -424,10 +467,6 @@ export function guardOps(send: GuardSend, sessions: () => string[], group: strin
       return typeof mark === 'number' ? mark : null;
     },
     pressSeen: async (mark, waitMs) => (await top(`(() => { const s = ${OF}; return s ? s.pressSeen(${Number(mark)}, ${Number(waitMs)}) : false; })()`, true)) === true,
-    drop: () => {
-      void (async () => {
-        for (const root of (await roots()) ?? []) void inFrame(root.sessionId, root.top, `(() => { const s = ${OF}; return s ? s.walk('drop') : null; })()`);
-      })();
-    },
+    drop: () => void dropAll(),
   };
 }

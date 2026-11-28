@@ -313,6 +313,9 @@ export function holdFilePickers(contents: WebContents, held: (detail: string) =>
   // Let go of (detached, a renderer that crashed): lost until armed again (an answer in flight counts for nothing).
   debug.on('detach', () => {
     if (contents.isDestroyed()) return;
+    // Its sessions went with it (#368, Neon's S8): never asked again.
+    sessions.get(contents)?.clear();
+    frameSessions.get(contents)?.clear();
     generation++;
     lost.add(contents);
     later();
@@ -322,6 +325,8 @@ export function holdFilePickers(contents: WebContents, held: (detail: string) =>
     if (!failed.has(contents)) unsecured.delete(contents);
   });
   contents.on('render-process-gone', () => {
+    sessions.get(contents)?.clear();
+    frameSessions.get(contents)?.clear();
     generation++;
     lost.add(contents);
   });

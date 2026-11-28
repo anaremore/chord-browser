@@ -110,7 +110,7 @@ export function installAgentGuard(win: GuardWindow): void {
   /**
    * The focus taken inside an insertion or keypress it let through (#354, Argon's B3: the field's own beforeinput
    * handler focusing another): Blink types into wherever the focus went, with no second event. Its blur comes while that
-   * event is still being dispatched: cancelled there, counted as moved and not passed.
+   * event is still being dispatched: cancelled there, counted as moved.
    */
   const left = () => {
     const guard = armed;
@@ -118,8 +118,8 @@ export function installAgentGuard(win: GuardWindow): void {
     if (!guard || !current || current.eventPhase === 0 || current.eventPhase === undefined || deepFocus() === guard.expected) return;
     guard.current = null;
     current.preventDefault();
+    // Moved, but passed stays: the event was already dispatched, so it's never tried again (#368, Neon's nit).
     guard.moved = true;
-    guard.passed = Math.max(0, guard.passed - 1);
   };
   win.addEventListener('blur', left, true);
   win.addEventListener('focusout', left, true);

@@ -74,9 +74,9 @@ Install is idempotent: present and live means nothing is done (Argon's SF2).
 ### 5. Armed, read and disarmed
 
 - **The target document** (the top, in #354) takes input only for its marked element, as today. **Every other document blocks:** every trusted key and insertion is stopped and counted as moved.
-- **The focus taken inside an event the guard let pass (B3):** the guard keeps the event being dispatched that it let through (`beforeinput`, `keypress`). A window capture `blur` and `focusout` listener asks, while that event is still being dispatched (`eventPhase !== 0`), whether the focus left the marked element. If it did, the event is cancelled and counted as moved, not passed.
+- **The focus taken inside an event the guard let pass (B3):** the guard keeps the event being dispatched that it let through (`beforeinput`, `keypress`). A window capture `blur` and `focusout` listener asks, while that event is still being dispatched (`eventPhase !== 0`), whether the focus left the marked element. If it did, the event is cancelled and counted as moved. It stays counted as passed: it was dispatched, so the input is never tried again (#368, Neon).
   - Same document: nothing is typed anywhere (Argon's probe).
-  - Into another frame: Blink still inserts into the target, the right field, and the move is said.
+  - Into another frame: the top's window loses the focus inside the insertion, so it's cancelled too. Nothing is typed in either field (the test), and the move is said.
 - **A document made while the guard is up** (SF1) climbs `parent` in the guard world as it installs. An armed ancestor makes it start blocking at once, before any of its scripts.
 - **What a block stops** is also counted on the outermost same-origin ancestor's guard, so a frame removed before `unguard` can't take its *moved* with it (SF1).
 - **`unguard`:**
@@ -115,18 +115,23 @@ Install is idempotent: present and live means nothing is done (Argon's SF2).
 
 ## Tests for #354 (each failing first)
 
-- **Focus moved into a frame's field** while an agent types at the top (`beforeinput`, after the check) and while it presses a key (`keydown`):
-  - a static `<iframe src>`, a script-set `src` frame and a script-made blank frame;
-  - each: stopped, said (*the focus moved*), nothing typed in either field.
+- **Focus moved into a frame's field** while the guard is up for a top field (through the test hook, by text and by key):
+  - a static `<iframe src>`, a script-set `src` frame, a script-made blank frame, a `srcdoc` frame and a `blob:` frame (#368);
+  - each: stopped, *moved*, nothing typed in the frame.
 - **`document.open()` at the top**, then `type` or `press_key`: refused before any input, the click included (nothing pressed), with *Chord can't guard typing on this page*.
 - **A benign `document.write` blank frame** (no listener of its own): typing at the top works, and the focus stolen into it is stopped. A hostile one (its own window capture `keydown`) fails closed before any input.
-- **B3:** the target's `beforeinput` moves the focus to a password field in the same document: nothing typed in either field, *the focus moved*. To a frame's field: typed in the target only, said.
+- **B3:** the target's `beforeinput` moves the focus to a password field in the same document, or to a frame's field: nothing typed anywhere, *the focus moved*.
+- **#368:**
+  - a page that spoofs its `defaultView` after `document.open()`, at the top and in a blank frame: refused before anything is pressed;
+  - a form that grows as you type (a checked box, a select): typed, nothing said to be elsewhere;
+  - a blank frame written as the field is pressed: put back as the guard arms, typed.
 - **Another site's frame, `sandbox=""`, and `sandbox="allow-scripts"`** on the page: typing at the top works, and the focus stolen into each is stopped.
 - **A clobbering page** (`<div id="__chordAgentGuard">`, `<form name="addEventListener">`): the guard installs, arms and stops.
 - **Unit:**
   - the guard script's state machine in a stand-in window: live check, block, birth-armed, moved kept after removal, the `blur` rule;
-  - `values` counting a field made meanwhile;
-  - `dropAgentGuard` through the open session.
+  - guardOps: one call when all live, put back, *cant* when the page listens, put back as it arms, a frame of another process that can't be armed, a frame one walk doesn't reach, drop;
+  - pickers: the frames' sessions, gone with a detach.
+  - Not unit-pinned: `values` (the growing-form E2E row pins it), and the drop registry's wiring in deep.ts.
 - **Perf:** the snapshot and act budgets (agents-snapshot) ×3 against main. The guard's ready check adds two session calls per text or key action (measured, in the PR).
 
 ## Limits
@@ -136,4 +141,9 @@ Install is idempotent: present and live means nothing is done (Argon's SF2).
 - **Enter in a one-line field whose `keydown` moves the focus** (a game's bet) stays done, with the note, as at the top.
 - **An agent's keys never reach a frame of another process at all** (found while testing). Electron's `sendInputEvent` delivers to the page's own widget, so a key with the focus moved into another site's frame lands nowhere, guard or not. The guard armed there, through that frame's session, is a second layer, unpinned by any test.
 - **Text into another site's frame:** Electron's `insertText` fails outright when the focus is in a frame of another process ("Render frame was disposed"). An insertion stolen there fails closed before the guard is needed, so that row is tested with a key.
-- **The live check's event** is an untrusted `keydown` with no key, seen by the page's own window listeners for that type at each check. A page that acts on any keydown, whatever its key, would see one.
+- **The live check's event** is an untrusted `keydown` with no key, dispatched at the document. The page's own listeners for that type on the document and its window see one at each check. A page that acts on any keydown, whatever its key, would see one.
+- **A `document.open()` on a timer between the last check and the insertion** erases the guard with the text on its way. The disarm's live check then says *moved*, but the text may have gone where the focus was.
+- **A tab of yours after `document.open()`:** the preload's guard fails closed there (§7). The page's own listeners aren't checked; there's no debugger session to put the guard back with.
+- **`outermost()` climbs at most 16 same-origin levels;** a document deeper than that counts its stops in its own guard alone.
+- **A frame of another process whose guard can't be armed** (its session gone, or it never answers): the action goes on, and the page's own documents' blocks still hold (#368, Opus). An agent's key never reaches such a frame anyway (above).
+- **The assistant's lease in a tab of yours:** frames there have no guard (no preload in your tabs' frames). Focus that ends in one is refused, as before.

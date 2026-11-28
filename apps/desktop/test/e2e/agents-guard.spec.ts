@@ -107,7 +107,7 @@ test('the focus put in a frame’s field, while the guard is up for a field at t
     await open('/guard-frames');
     expect(await guard(url, 'ready')).toBe('ok');
     const fieldOf = (title: string) => `document.querySelector('iframe[title="${title}"]').contentDocument.getElementById("t")`;
-    for (const title of ['Static', 'Scripted', 'Blank']) {
+    for (const title of ['Static', 'Scripted', 'Blank', 'Srcdoc', 'Blob']) {
       for (const how of ['text', 'key'] as const) {
         expect(await guard(url, 'guard', how === 'text' ? 'beforeinput' : 'keyup', MARK), `${title} ${how}`).toBe(true);
         // The top's field marked, as Chord's focus check marks it; then the page puts the focus in the frame's field.
@@ -182,6 +182,44 @@ test('a page that rewrote itself (document.open()): the guard is put back and ty
     const refused = await allowed('type', { tab_id: hostile.tab_id, ref: field!, text: 'Ada' });
     expect([refused.isError, refused.text]).toEqual([true, ACT_REFUSALS.cantGuard]);
     expect(await inTab(`${site.origin}/guard-rewrite?hostile`, '[document.getElementById("n").value, document.getElementById("log").textContent]')).toEqual(['', '']);
+  });
+});
+
+test('a page that hides its window from the guard’s look (defaultView spoofed after document.open()), at the top or in a blank frame: refused before anything is pressed (#368: Neon’s B3)', async () => {
+  test.setTimeout(120_000);
+  await agentOn(async ({ allowed, open, inTab }) => {
+    for (const path of ['/guard-rewrite?hostile&spoof', '/guard-frames?hostile&spoof']) {
+      const { tab_id, content } = await open(path);
+      const name = refOf(content, 'textbox "Name"');
+      expect(name, `${path}: ${content}`).toBeDefined();
+      const typed = await allowed('type', { tab_id, ref: name!, text: 'Secret123' });
+      expect([typed.isError, typed.text], path).toEqual([true, ACT_REFUSALS.cantGuard]);
+      expect(await inTab(`${site.origin}${path}`, '[document.getElementById("n").value, document.getElementById("log").textContent]'), path).toEqual(['', '']);
+    }
+  });
+});
+
+test('a form that grows as you type (a checked box, a select with a first option): the typing goes in, nothing said to be elsewhere (#368: Opus’s B1)', async () => {
+  test.setTimeout(90_000);
+  await agentOn(async ({ allowed, open, inTab }) => {
+    const { tab_id, content } = await open('/guard-dynamic');
+    const name = refOf(content, 'textbox "Name"');
+    expect(name, content).toBeDefined();
+    const typed = await allowed('type', { tab_id, ref: name!, text: 'Ada' });
+    expect(typed.isError, typed.text).toBe(false);
+    expect(await inTab(`${site.origin}/guard-dynamic`, 'document.getElementById("n").value')).toBe('Ada');
+  });
+});
+
+test('a blank frame the page writes as the field is pressed (after the guard’s first check): its guard is put back, and the typing goes in (#368: Opus’s S4)', async () => {
+  test.setTimeout(90_000);
+  await agentOn(async ({ allowed, open, inTab }) => {
+    const { tab_id, content } = await open('/guard-late-blank');
+    const name = refOf(content, 'textbox "Name"');
+    expect(name, content).toBeDefined();
+    const typed = await allowed('type', { tab_id, ref: name!, text: 'Ada' });
+    expect(typed.isError, typed.text).toBe(false);
+    expect(await inTab(`${site.origin}/guard-late-blank`, 'document.getElementById("n").value')).toBe('Ada');
   });
 });
 

@@ -233,7 +233,8 @@ export const ACT_REFUSALS = {
   // It can follow an input that ran (#143, round 2 of #266): never an invitation to do the step again unseen.
   // The typing guard can't be made sure of (#354): a document that rewrote itself (document.open()) with the page
   // listening on its window before Chord, or a guard that can't be armed. Nothing was typed or pressed.
-  cantGuard: 'Chord can’t guard typing on this page (it rewrote itself, or listens to keys before Chord can), so nothing was typed or pressed. Ask the user to do it.',
+  // Said the same before the field's click and after it (#368, Opus's S4): no text or key, either way.
+  cantGuard: 'Chord can’t guard typing on this page (it rewrote itself, or listens to keys before Chord can), so no text or key went in. Ask the user to do it.',
   noCheck: 'Chord couldn’t check that page right now (is its DevTools window busy?). The step may have gone in: call snapshot before you try it again.',
   // The tab's page crashed (#115 PR 2): an outside agent's own tab is never reloaded by Chord, so its own way first
   // (#336, Fable's S2: a new tab of the address, then this one closed, works at once), or the user's reload.

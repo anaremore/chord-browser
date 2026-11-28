@@ -193,6 +193,6 @@ describe('the agent guard (preload/agent-guard.ts)', () => {
     win.document.activeElement = {};
     for (const l of listeners.get('blur') ?? []) l({ type: 'blur', isTrusted: true, preventDefault() {}, stopImmediatePropagation() {} } as never);
     expect(prevented).toBe(true);
-    expect(await guard.disarm(0)).toMatchObject({ moved: true, passed: 0 });
+    expect(await guard.disarm(0)).toMatchObject({ moved: true, passed: 1 });
   });
 });

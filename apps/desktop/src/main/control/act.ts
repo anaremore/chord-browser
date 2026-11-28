@@ -352,9 +352,11 @@ function actScript(owner: string, token: string, key: number, op: ActOp): string
     globalThis.__chordValues = null;
     if (!kept) return { ok: false, why: 'no-values' };
     let others = 0;
-    // A field made since it was remembered counts too, if it holds anything (#354, Argon's B3: one the page made as the
-    // text went in, the text in it).
-    for (const f of fields) if (f !== el && (kept.has(f) ? kept.get(f) !== valueOf(f) : valueOf(f) !== '')) others++;
+    // A field made since it was remembered counts too, but only if the text is in it (#354, Argon's B3: one the page
+    // made as the text went in). A form that grows as you type (a box checked, a select's first option) isn't the text
+    // gone elsewhere (#368, Opus's B1).
+    const typed = typeof args.text === 'string' && args.text !== '' ? args.text : null;
+    for (const f of fields) if (f !== el && (kept.has(f) ? kept.get(f) !== valueOf(f) : typed !== null && valueOf(f).includes(typed))) others++;
     const now = valueOf(el);
     return { ok: true, ...said, changed: kept.get(el) !== now, has: typeof args.text === 'string' && args.text !== '' && now.includes(args.text), others };
   }

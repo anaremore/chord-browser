@@ -58,7 +58,7 @@ const SYM = Symbol.for('chord.agentGuard');
 /** A document's window with the guard installed in it (`parent`: the window above, of the same origin). */
 function guarded(parent?: FakeWindow): FakeWindow {
   const win = new FakeTarget() as FakeWindow;
-  win.document = { activeElement: null };
+  win.document = Object.assign(Object.create(win) as object, { activeElement: null as object | null });
   win.setTimeout = setTimeout;
   win.clearTimeout = clearTimeout;
   win.frames = [];
@@ -94,7 +94,7 @@ describe('the guard in its own world (#354: control/guard-world.ts)', () => {
 
   it('a page listener there first that stops its event: not live (Argon’s SF2: by the event itself, no page can fake it)', () => {
     const win = new FakeTarget() as FakeWindow;
-    win.document = { activeElement: null };
+    win.document = Object.assign(Object.create(win) as object, { activeElement: null as object | null });
     win.setTimeout = setTimeout;
     win.clearTimeout = clearTimeout;
     win.frames = [];
@@ -105,7 +105,7 @@ describe('the guard in its own world (#354: control/guard-world.ts)', () => {
 
   it('installs under named elements that shadow its names (a div with its id, a form called addEventListener)', () => {
     const win = new FakeTarget() as FakeWindow & Record<string, unknown>;
-    win.document = { activeElement: null };
+    win.document = Object.assign(Object.create(win) as object, { activeElement: null as object | null });
     win.setTimeout = setTimeout;
     win.clearTimeout = clearTimeout;
     win.frames = [];
@@ -138,7 +138,7 @@ describe('the guard in its own world (#354: control/guard-world.ts)', () => {
     expect(await api(win).disarm(0)).toMatchObject({ moved: true, lost: false, passed: 2 });
   });
 
-  it('the focus taken inside an insertion it let through: cancelled, said moved, not passed (Argon’s B3)', async () => {
+  it('the focus taken inside an insertion it let through: cancelled, said moved; passed stays, so it’s never tried again (Argon’s B3; #368, Neon’s nit)', async () => {
     const win = guarded();
     const field = {};
     const password = {};
@@ -152,7 +152,7 @@ describe('the guard in its own world (#354: control/guard-world.ts)', () => {
     });
     const insertion = send(win, 'beforeinput');
     expect(insertion.prevented).toBe(true);
-    expect(await api(win).disarm(0)).toMatchObject({ moved: true, passed: 0 });
+    expect(await api(win).disarm(0)).toMatchObject({ moved: true, passed: 1 });
   });
 
   it('a blur after the insertion is over is the page’s own business: nothing cancelled', async () => {
@@ -214,10 +214,12 @@ describe('the guard in its own world (#354: control/guard-world.ts)', () => {
  * A tab as the debugger sees it: documents (stand-in windows) by frame id, each with a context in the guard's world,
  * and the page's own capture listeners on each window, for guardOps' calls.
  */
-function tab(frames: { id: string; win: FakeWindow; pageListens?: string[] }[]) {
+function tab(frames: { id: string; win: FakeWindow; pageListens?: string[] }[], deadSessions: string[] = []) {
   const sent: string[] = [];
-  const send = async (method: string, params?: Record<string, unknown>) => {
+  const send = async (method: string, params?: Record<string, unknown>, sessionId?: string) => {
     sent.push(method);
+    // A frame of another process whose session answers its tree and nothing else (a guard that can't be armed there).
+    if (sessionId) return method === 'Page.getFrameTree' ? { frameTree: { frame: { id: `root-${sessionId}`, loaderId: 'L' } } } : null;
     if (method === 'Page.getFrameTree') {
       const [top, ...rest] = frames;
       return { frameTree: { frame: { id: top!.id, loaderId: 'L' }, childFrames: rest.map((f) => ({ frame: { id: f.id, loaderId: 'L' } })) } };
@@ -240,7 +242,7 @@ function tab(frames: { id: string; win: FakeWindow; pageListens?: string[] }[]) 
     }
     return null;
   };
-  return { ops: guardOps(send as unknown as GuardSend, () => [], 'test'), sent };
+  return { ops: guardOps(send as unknown as GuardSend, () => deadSessions, 'test'), sent };
 }
 
 describe('the guard’s calls through the debugger (#354: guardOps)', () => {
@@ -286,13 +288,55 @@ describe('the guard’s calls through the debugger (#354: guardOps)', () => {
     expect(await ops.unguard(0)).toMatchObject({ moved: true });
   });
 
-  it('a document erased between the check and the arming: not armed (nothing goes in)', async () => {
+  it('a document erased between the check and the arming (a blank frame a press wrote): put back as it’s armed; with the page listening there first, not armed, nothing left up (#368, Opus’s S4)', async () => {
     const top = guarded();
     const child = guarded(top);
     const { ops } = tab([{ id: 'T', win: top }, { id: 'C', win: child }]);
     expect(await ops.ready()).toBe('ok');
     child.listeners.clear();
-    expect(await ops.guard('beforeinput', MARK)).toBe(false);
+    expect(await ops.guard('beforeinput', MARK)).toBe(true);
+    expect(api(child).armedNow()).toBe(true);
+    await ops.unguard(0);
+    const top2 = guarded();
+    const child2 = guarded(top2);
+    const t2 = tab([{ id: 'T', win: top2 }, { id: 'C', win: child2, pageListens: ['keydown'] }]);
+    expect(await t2.ops.ready()).toBe('ok');
+    child2.listeners.clear();
+    expect(await t2.ops.guard('beforeinput', MARK)).toBe(false);
+    await expect.poll(() => api(top2).armedNow()).toBe(false);
+  });
+
+  it('a frame of another process whose guard can’t be armed: the page’s own still are, and the action goes on (#368, Opus’s S5)', async () => {
+    const top = guarded();
+    const { ops } = tab([{ id: 'T', win: top }], ['S1']);
+    expect(await ops.ready()).toBe('ok');
+    expect(await ops.guard('keyup', MARK)).toBe(true);
+    expect(api(top).armedNow()).toBe(true);
+  });
+
+  it('a frame one walk doesn’t reach: armed, read and dropped on its own; what the walk did read is kept (#368, Neon’s S6, S7)', async () => {
+    const top = guarded();
+    const child = guarded(top);
+    // Made under the top, but not among its frames (past what one walk reaches).
+    const far = guarded();
+    const { ops } = tab([{ id: 'T', win: top }, { id: 'C', win: child }, { id: 'F', win: far }]);
+    expect(await ops.guard('keyup', MARK)).toBe(true);
+    expect(api(far).armedNow()).toBe(true);
+    // The reached frame's document rewritten mid-action (document.open(), which no stop says above): its moved, read by
+    // the walk, survives the fallback for the one not reached.
+    child.listeners.clear();
+    expect(await ops.unguard(0)).toMatchObject({ moved: true });
+    expect(await ops.guard('keyup', MARK)).toBe(true);
+    await ops.drop();
+    await expect.poll(() => api(far).armedNow()).toBe(false);
+  });
+
+  it('the top can’t be armed after its frames were: none of them is left up (#368, Neon’s nit)', async () => {
+    const top = guarded();
+    const child = guarded(top);
+    const { ops } = tab([{ id: 'T', win: top }, { id: 'C', win: child }]);
+    expect(await ops.guard('keyup', 'not-a-mark')).toBe(false);
+    await expect.poll(() => api(child).armedNow()).toBe(false);
   });
 
   it('dropped (your key or click): every document down at once', async () => {
