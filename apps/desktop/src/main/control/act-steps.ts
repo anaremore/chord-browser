@@ -188,6 +188,9 @@ export function stepShape(element: Extract<ActAnswer, { ok: true }>): string {
 
 const emptyRisk: RiskElement = { tag: '', role: '', type: '', name: '', href: '', editable: false, multiline: false, submits: false, form: null };
 
+/** A role with its article: "a frame", "an element", "an iframe" (#351 round 2, Neon). */
+const anOf = (role: string): string => `${/^[aeiou]/i.test(role) ? 'an' : 'a'} ${role}`;
+
 /** The page's no, in words for the agent. */
 export function actRefusal(answer: Extract<ActAnswer, { ok: false }>): string {
   if (answer.why === 'stale') return ELEMENT_REFUSALS.stale;
@@ -205,7 +208,7 @@ export function actRefusal(answer: Extract<ActAnswer, { ok: false }>): string {
   // In a frame under a transform or a zoom (#347, B7): where the pointer would land can't be told.
   if (answer.why === 'transformed') return ACT_REFUSALS.cantPoint;
   // A cover with no name is said once (#351: "a frame", never "frame the frame").
-  if (answer.why === 'covered') return ACT_REFUSALS.covered(!answer.cover ? 'something' : answer.cover.name.trim() ? `${answer.cover.role} ${quotedName(answer.cover.name, answer.cover.role)}` : `a ${answer.cover.role === 'generic' ? 'element' : answer.cover.role}`);
+  if (answer.why === 'covered') return ACT_REFUSALS.covered(!answer.cover ? 'something' : answer.cover.name.trim() ? `${answer.cover.role} ${quotedName(answer.cover.name, answer.cover.role)}` : anOf(answer.cover.role === 'generic' ? 'element' : answer.cover.role));
   if (answer.why === 'not-select') return ACT_REFUSALS.notSelect;
   if (answer.why === 'no-answer') return 'The page didn’t answer in time. Call snapshot again, then try once more.';
   if (answer.why === 'no-choice') return ACT_REFUSALS.noChoice;

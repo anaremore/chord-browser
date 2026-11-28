@@ -484,6 +484,11 @@ function frameLoad(contents: WebContents, node: number): { done: Promise<boolean
     if (!isMainFrame && webFrameMain.fromId(processId, routingId)?.frameTreeNodeId === node) end(false);
   };
   const failed = (_event: unknown, _code: number, _text: string, _url: string, isMainFrame: boolean, processId: number, routingId: number) => ended(_event, isMainFrame, processId, routingId);
+  // A navigation aborted (a 204, a download, the frame removed mid-load: #351 round 2, Opus) never finishes or fails: it
+  // ends with the tab's loading over.
+  const stopped = () => {
+    if (!contents.isDestroyed() && !contents.isLoading()) end(false);
+  };
   const gone = () => end(false);
   const timer = setTimeout(() => end(true), ACT_LOAD_MS);
   function off() {
@@ -491,6 +496,8 @@ function frameLoad(contents: WebContents, node: number): { done: Promise<boolean
     if (contents.isDestroyed()) return;
     contents.off('did-frame-finish-load', ended);
     contents.off('did-fail-load', failed);
+    contents.off('did-fail-provisional-load', failed);
+    contents.off('did-stop-loading', stopped);
     contents.off('destroyed', gone);
   }
   function end(loading: boolean) {
@@ -499,6 +506,8 @@ function frameLoad(contents: WebContents, node: number): { done: Promise<boolean
   }
   contents.on('did-frame-finish-load', ended);
   contents.on('did-fail-load', failed);
+  contents.on('did-fail-provisional-load', failed);
+  contents.on('did-stop-loading', stopped);
   contents.once('destroyed', gone);
   return { done, off };
 }

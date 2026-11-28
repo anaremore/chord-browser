@@ -103,11 +103,10 @@ const CHECK_FN = String.raw`function (owner, token, key) {
   // there, at the frame that covers (#351, Neon's N1: a decoy beside the inner frame is "Decoy", never "Outer").
   const chainDocs = new Set([document]);
   if (entry.frames) for (const f of entry.frames.chain) chainDocs.add(f.doc.deref());
-  while (at && at.ownerDocument !== lastDoc) {
+  while (at && !chainDocs.has(at.ownerDocument)) {
     const fe = at.ownerDocument && at.ownerDocument.defaultView && at.ownerDocument.defaultView.frameElement;
     if (!fe) break;
     at = fe;
-    if (at.ownerDocument !== lastDoc && chainDocs.has(at.ownerDocument)) break;
   }
   if (!at || at.ownerDocument !== lastDoc) return { ok: false, why: 'covered', cover: coverOf(at && at.nodeType === 1 ? at : at && up(at)) };
   let ours = false;

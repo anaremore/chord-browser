@@ -14,7 +14,7 @@ import type { ActHost, ControlScope, ToolMemory } from '../../src/main/control/s
 import { FIND_NEAREST_NOTE, FIND_NONE_NOTE, heldStep, ONLY_TEXT, PART_REFUSALS, runControlTool, STILL_LOADING, stepSubmits, withOutline, type ControlBrowser } from '../../src/main/control/tools';
 import { runBatch } from '../../src/main/control/batch';
 import { byDeadline, HandedOver, laterContent, OpenCards, takeLater } from '../../src/main/control/handed-over';
-import { INPUT_REDRAWN } from '../../src/main/control/act-steps';
+import { INPUT_REDRAWN, actRefusal } from '../../src/main/control/act-steps';
 import { focusToGiveBack, shownFor } from '../../src/main/control/page';
 import { imageTokens } from '../../src/main/control/extract';
 import { endUntil, holdSends, sendHoldDeps, failHeld, type SendAnswer, type SendWatch } from '../../src/main/control/sends';
@@ -1923,6 +1923,13 @@ describe('acting through the gate (S18 M2c)', () => {
     const t = await acting({ deep: { foreign: true } });
     expect(refusal(await t.call('click', { tab_id: t.tab, ref: 'e1' })).refused).toBe(ACT_REFUSALS.covered('a frame'));
     expect((t.at.input as { type: string }[]).filter((e) => e.type !== 'mouseMove')).toEqual([]);
+  });
+
+  it('a cover with no name takes its article: a frame, an iframe, an element (#351 round 2, Neon)', () => {
+    const said = (role: string) => actRefusal({ ok: false, why: 'covered', cover: { role, name: '' } });
+    expect(said('frame')).toBe(ACT_REFUSALS.covered('a frame'));
+    expect(said('iframe')).toBe(ACT_REFUSALS.covered('an iframe'));
+    expect(said('generic')).toBe(ACT_REFUSALS.covered('an element'));
   });
 
   it('a second click at the point: the pointer moves off and back, and the page must see both moves before the press', async () => {

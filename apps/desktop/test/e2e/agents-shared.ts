@@ -793,7 +793,10 @@ export async function startAgentSite(): Promise<{ server: Server; origin: string
     // #351 (Neon's N2, B4): a relative link in a frame at a remove address goes to that frame's base (a remove step),
     // never to the top's (no step).
     '/frame-rel': '<title>Relative</title><main><iframe title="Account" src="/account/remove/frame"></iframe></main>',
-    '/account/remove/frame': '<title>Account</title><a href="now">View</a>',
+    '/account/remove/frame': '<title>Account</title><a href="now" onclick="window.clicks = (window.clicks || 0) + 1">View</a>',
+    // #351 round 2 (Opus): a frame's link to an address that answers 204 (no content: the navigation is aborted).
+    '/frame-nocontent': '<title>No content</title><main><iframe title="Quiet" src="/frame-nocontent-inner"></iframe></main>',
+    '/frame-nocontent-inner': '<title>Quiet</title><a href="/no-content">Nothing here</a>',
     // #351 (Neon's SF1): a frame whose button has the frame removed a task after the pointer arrives (while the hit test
     // waits for the move's handlers).
     '/frame-leaves': '<title>Leaves</title><main><iframe title="Leaving" src="/frame-leaves-inner"></iframe></main>',
@@ -1033,6 +1036,11 @@ export async function startAgentSite(): Promise<{ server: Server; origin: string
       req.resume();
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
       res.end(`<title>Done</title><p>done ${req.method} ${req.url}</p>`);
+      return;
+    }
+    if (req.url === '/no-content') {
+      res.writeHead(204);
+      res.end();
       return;
     }
     if (req.url === '/file.zip') {

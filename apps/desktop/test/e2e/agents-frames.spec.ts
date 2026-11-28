@@ -306,7 +306,7 @@ test('a frame removed as the pointer arrives: stale, nothing pressed (#351: Neon
 
 test('a relative link in a frame goes where the frame’s own address says: a remove address asks its step card (#351: Neon’s N2, B4)', async () => {
   test.setTimeout(90_000);
-  await agentOn(async ({ app, mcp, open }) => {
+  await agentOn(async ({ app, mcp, open, inTab }) => {
     const popover = await pageWhere(app, isPopover);
     const { tab_id, content } = await open('/frame-rel');
     const view = refIn(inside(content, 'Account'), 'link "View"');
@@ -327,6 +327,21 @@ test('a relative link in a frame goes where the frame’s own address says: a re
     }
     expect(steps, 'the remove step asks').toBe(1);
     expect((await calling).isError).toBe(true);
+    // Asked before the click, never after it (#351 round 2, Neon): the link's own handler never ran.
+    expect(await inTab(`${site.origin}/frame-rel`, 'document.querySelector("iframe").contentWindow.clicks || 0'), 'never clicked').toBe(0);
+  });
+});
+
+test('a frame link to an address with no content (204: the navigation aborted) answers at once, never waiting out the load limit (#351 round 2: Opus)', async () => {
+  test.setTimeout(90_000);
+  await agentOn(async ({ allowed, open }) => {
+    const { tab_id, content } = await open('/frame-nocontent');
+    const link = refIn(inside(content, 'Quiet'), 'link "Nothing here"');
+    expect(link, content).toBeDefined();
+    const out = await allowed('click', { tab_id, ref: link! });
+    expect(out.isError, out.text).toBe(false);
+    expect(out.text, 'no wait for an aborted load').not.toContain('still loading');
+    expect(out.text).not.toContain('"loading":true');
   });
 });
 

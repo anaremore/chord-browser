@@ -236,7 +236,8 @@ Click and hover act on a frame ref; text, keys and choices stay *not yet* (PR 3)
 - **A right-to-left frame with a classic scrollbar on its left:** the frame's offsets don't include it; if the shift is wider than the element, both hit tests fail closed (*covered*).
 - **A vertical writing mode** on a frame's root: coordinates stay the viewport's; scrolling may differ.
 - **SVG filter displacement** moves pixels, not boxes: both hit tests agree on the layout box.
-- ~~**B4's base and realm** have no test~~: a relative link in a frame at a remove address now pins the base (#351, Neon's N2).
+- ~~**B4's base and realm** have no test~~: a relative link in a frame at a remove address pins the base (#351, Neon's N2; round 2). The step's risk reads the link's raw `href` against the frame's base, so with the top's base instead it's no step at all and is clicked: the row asserts the card comes before the click (the link's own handler never ran), not after it (sends.ts' card for what the click then asked).
+- **`find` and an item inside a frame:** a control in a named item inside a frame is said to be in that item, not the frame (PR 1's precedence: the inner item first). Only a control directly in a frame gets the frame and the frame's own item (#351 round 2, Neon).
 - **Frames inside open shadow roots** aren't watched by the action's settle (it walks `iframe` and `frame` from each document, not shadow roots), as open shadow roots at the top aren't.
 - **A `sandbox="allow-same-origin"` frame without `allow-scripts`:** the move Chord watches for there may never be seen, so a click answers *no move* (fails closed). Untested.
 - **Sub-pixel:** deep's check runs at `round(x + scrollX)`, the press lands at `round(x × zoom) / zoom`. At a page zoom other than 1 or a fractional scroll they can differ by under 1 px, which matters only for a 1–2 px sliver of a frame. The top has the same gap.
@@ -250,6 +251,8 @@ Click and hover act on a frame ref; text, keys and choices stay *not yet* (PR 3)
 - **SF3 (Neon):** `deep.open()` checks the ref's chain too, and a top ref's element must still be in the top's document.
 - **SF4 (Neon):** a hit in a frame whose owners never resolve is *covered* by a frame, never *couldn't check*. A cover with no name is said once (*a frame*).
 - **N1 (Neon):** deep's climb stops at a decoy beside the inner frame, in a chain document, and names it.
+- **Round 2 (Opus):** an aborted frame navigation (a 204, a download, a frame removed mid-load) ends the frame's wait too: `did-fail-provisional-load`, and the tab's loading over (`did-stop-loading`), never the 10 s limit.
+- **Round 2 (both):** deep's climb stops at the first chain document, so a cover already in one is named itself; a role with no name takes its article (*an element*).
 - **N3 (Neon), for PR 3:** a titled editor frame answers *changed* on any action (the snapshot names it by its frame; the act compares the body's own name). PR 3 aligns it with `said.field`.
 
 ## Spikes (run 2026-11-26, Linux container, an agent's tab; a throwaway spec, not committed)
