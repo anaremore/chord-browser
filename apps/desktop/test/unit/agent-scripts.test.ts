@@ -87,7 +87,7 @@ const TOKEN = '0123456789abcdef0123456789abcdef';
  * context with that same window's addEventListener, and the tab's binding (recording what it's told). `hold`: whether
  * the hold's world has its listener at all (a frame the lease never reached has none), and its deadline.
  */
-function yourFrame(o: { hold?: 'on' | 'over' | 'none'; pagePrint?: boolean; frozenPrint?: boolean; clobbered?: boolean; before?: string; refused?: number } = {}) {
+function yourFrame(o: { hold?: 'on' | 'over' | 'none'; pagePrint?: boolean; frozenPrint?: boolean; clobbered?: boolean; before?: string; refused?: number; worldBefore?: string } = {}) {
   const calls: string[] = [];
   /** How many times adding the hold's listener throws first. */
   const refusals = { left: o.refused ?? 0 };
@@ -125,6 +125,8 @@ function yourFrame(o: { hold?: 'on' | 'over' | 'none'; pagePrint?: boolean; froz
   runInContext(`self = globalThis; self['${printBinding(TOKEN)}'] = (what) => calls.push('said ' + what);`, world);
   // The page's named elements, as every world's window shows them: <div id="__chordPrintHold">, <iframe
   // name="__chordPrintUntil">, <form name="addEventListener"> (Neon's B1, round 2 of #346).
+  // What the hold's world held before the hold came (by name: never the hold's own).
+  if (o.worldBefore) runInContext(o.worldBefore, world);
   if (o.clobbered) runInContext(`self.__chordPrintHold = { tagName: 'DIV' }; self.__chordPrintUntil = { name: 'frame' }; self.addEventListener = { tagName: 'FORM' };`, world);
   (world as { calls?: string[] }).calls = calls;
   runInContext(`calls = globalThis.calls;`, world);
@@ -215,6 +217,17 @@ describe('a page’s print in a tab of yours, held in its own frame while the as
     const f = yourFrame({ clobbered: true });
     f.run(`self.print();`);
     expect(f.calls).toEqual(['said print', 'beforeprint', 'afterprint']);
+  });
+
+  it.each([
+    ['ahead', 'over', 'native print true'],
+    ['over', 'on', 'said print'],
+  ])('a deadline by name in the hold’s own world (%s) is no deadline: the hold reads only its own, by symbol (#359, Opus’s nit 1)', (_, hold, first) => {
+    // The installed flag by name, before the hold installs (Neon's nit C on #366); the deadline by name after it.
+    const f = yourFrame({ hold: hold as 'on' | 'over', worldBefore: `self.__chordPrintHold = true;` });
+    f.world(`self.__chordPrintUntil = ${hold === 'over' ? 'Date.now() + 60000' : '0'};`);
+    f.run(`self.print();`);
+    expect(f.calls[0]).toBe(first);
   });
 
   it('a hold whose listener couldn’t be added isn’t marked installed: the next lease’s adds it (Neon’s B1, round 2 of #346)', () => {

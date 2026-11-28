@@ -32,8 +32,10 @@ class FakeDebugger extends EventEmitter {
   frames = 0;
   /** Frames attached: whether each was already running (not paused at its start), and whether it's running now. */
   attached = new Map<string, { runningFromStart: boolean; running: boolean }>();
-  /** A frame let run (runIfWaitingForDebugger) before its requests were held: never allowed. */
+  /** A frame let run (runIfWaitingForDebugger) before its requests were held, while a lease is on: never allowed. */
   ranUnheld: string[] = [];
+  /** Whether a lease is on (a frame run with none on is yours: the cleanup's own resume, Neon's SF-2 on #366). */
+  leaseOn: () => boolean = () => true;
   /** A Fetch.disable that failed or never answered: Fetch may be left on, which the end state allows then. */
   disableFailed = false;
   constructor(private readonly sim: Sim) {
@@ -100,7 +102,7 @@ class FakeDebugger extends EventEmitter {
             }
             if (method === 'Fetch.enable') this.fetch.add(key);
             if (method === 'Runtime.runIfWaitingForDebugger' && sessionId) {
-              if (!this.fetch.has(key)) this.ranUnheld.push(key);
+              if (!this.fetch.has(key) && this.leaseOn()) this.ranUnheld.push(key);
               const frame = this.attached.get(key);
               if (frame) frame.running = true;
             }
@@ -142,6 +144,13 @@ class FakeTab extends EventEmitter {
 
 type Action = { owner: string; begun: 'on' | 'busy' | 'no'; end(): void; ended: boolean };
 
+/**
+ * How long the end may take to run out: a page whose session hangs answers nothing, so each command there waits its
+ * whole COMMAND_MS, and each begin queued behind it sets up, gives up and turns everything off, one command after
+ * another (seed 1322; 386 since #366): several of those are minutes of fake time, not the sim kit's 2 minutes.
+ */
+const SETTLE_MS = 10 * 60_000;
+
 const OPS = ['begin A', 'begin A', 'begin B', 'end', 'end', 'stop A', 'stop B', 'your hands', 'DevTools', 'renderer gone', 'frame', 'wait', 'wait', 'wait'] as const;
 
 describe('the lease on a tab of yours, in random orders', () => {
@@ -153,6 +162,7 @@ describe('the lease on a tab of yours, in random orders', () => {
       const tab = new FakeTab(sim);
       const contents = tab as unknown as WebContents;
       const debug = tab.debugger;
+      debug.leaseOn = () => userLeaseOwner(contents) !== null;
       // Sometimes someone else's client is attached already: used as it is, never detached.
       const someoneElse = rng.chance(0.2);
       if (someoneElse) debug.by = 'other';
@@ -227,9 +237,9 @@ describe('the lease on a tab of yours, in random orders', () => {
       // Everything ends: every action, then time runs out (the tail, any card's wait, every command's limit).
       hold.holding = false;
       for (const action of actions) if (!action.ended) action.end();
-      await sim.settle();
+      await sim.settle(SETTLE_MS);
       for (const action of actions) if (!action.ended) action.end();
-      await sim.settle();
+      await sim.settle(SETTLE_MS);
       check('settled');
       invariant(userLeaseOwner(contents) === null, 'settled: no lease is on');
       invariant((hold.count.get(contents) ?? 0) === 0, `settled: every hold let go of (${hold.count.get(contents) ?? 0} left)`);
