@@ -28,7 +28,7 @@ afterEach(() => vi.useRealTimers());
 const theme = { stops: [{ l: 0.72, c: 0.12, h: 270 }], grain: 0.2, appearance: 'auto' as const };
 
 /** A store with your chord and one window, a tab of yours, and the pages main has made. */
-function setup(neverSites: string[] = [], present: CardPresenter = async () => 'once') {
+function setup(neverSites: string[] = [], present: CardPresenter = async () => 'once', now?: () => number) {
   const state: State = emptyState();
   state.chords['c1'] = { id: 'c1', profileId: 'default', name: 'Personal', icon: '✦', theme, rank: 'a0', createdAt: 0 };
   state.windows['w1'] = { id: 'w1', activeChordId: 'c1', activeTab: { c1: null }, sidebar: 'docked', sidebarWidth: 248, bounds: null };
@@ -49,7 +49,7 @@ function setup(neverSites: string[] = [], present: CardPresenter = async () => '
     return Object.assign(p, { isDestroyed: () => false, setBackgroundThrottling: (on: boolean) => (p!.throttled = on) }) as unknown as WebContents;
   };
   const speed = { changes: 0 };
-  const chords = new AgentChords({ store, page, lastWindow: () => ({ id: 'w1', toast: (t) => void toasts.push(t) }), neverSites: () => neverSites, speedChanged: () => void speed.changes++ });
+  const chords = new AgentChords({ store, page, lastWindow: () => ({ id: 'w1', toast: (t) => void toasts.push(t) }), neverSites: () => neverSites, speedChanged: () => void speed.changes++, ...(now ? { now } : {}) });
   const agent = new ControlAgent('agent:1', present);
   const chordId = chords.chordFor(agent, 'Claude Code', null);
   const open = (nodeId: string, url = `https://agent.test/${nodeId}`) => store.dispatch({ t: 'agent.tab.add', chordId, nodeId, url });
@@ -911,6 +911,72 @@ describe('An agent’s tabs at full speed for its session (#358)', () => {
     (late as unknown as { throttled: boolean }).throttled = true;
     t.chords.wire(late, 'a2');
     expect((late as unknown as { throttled: boolean }).throttled).toBe(false);
+  });
+
+  it('a page made while at full speed (a wake, a view made again): Browser hears, so it parks it (Carbon’s SF4 on #361)', async () => {
+    vi.useFakeTimers();
+    const t = setup();
+    await call(t, 'a1');
+    const before = t.speed.changes;
+    t.chords.wire(t.page('a2'), 'a2');
+    expect(t.speed.changes).toBe(before + 1);
+  });
+
+  it('a tab that became yours (paused, then on a Never site: Keep): never at full speed again, throttled as yours are (B1 on #361)', async () => {
+    vi.useFakeTimers();
+    const t = setup(['bank.test']);
+    await call(t, 'a1');
+    t.chords.wire(t.page('a1'), 'a1');
+    t.store.dispatch({ t: 'tab.activate', windowId: 'w1', nodeId: 'a1' });
+    (t.page('a1') as unknown as EventEmitter).emit('before-input-event', {}, { type: 'keyDown', key: 'a' });
+    t.store.dispatch({ t: 'tab.activate', windowId: 'w1', nodeId: t.mine });
+    t.store.dispatch({ t: 'tab.activate', windowId: 'w1', nodeId: 'a1' });
+    const before = t.speed.changes;
+    t.store.dispatch({ t: 'tab.updated', nodeId: 'a1', url: 'https://bank.test/login' } as Command);
+    expect(nodeOf(t.store.state, 'a1')?.chordId).toBe('c1');
+    expect(t.chords.fullSpeedTabs()).not.toContain('a1');
+    expect(throttled(t, 'a1')).toBe(true);
+    expect(t.speed.changes).toBeGreaterThan(before);
+  });
+
+  it('a tab closed while at full speed: out of the set, and Browser hears (Carbon’s SF5 on #361)', async () => {
+    vi.useFakeTimers();
+    const t = setup();
+    await call(t, 'a1');
+    const before = t.speed.changes;
+    t.store.dispatch({ t: 'agent.tab.remove', nodeId: 'a2' });
+    expect(t.chords.fullSpeedTabs()).toEqual(['a1']);
+    expect(t.speed.changes).toBe(before + 1);
+  });
+
+  it('the cap ends full speed itself, whatever the clock says at that moment (a clock 1 ms behind its timers: SF2 on #361)', async () => {
+    vi.useFakeTimers();
+    let skew = 0;
+    const t = setup([], undefined, () => Date.now() + skew);
+    await call(t, 'a1');
+    skew = -1;
+    await vi.advanceTimersByTimeAsync(AGENT_UNTHROTTLED_IDLE_MS);
+    expect(throttled(t, 'a1')).toBe(true);
+    // Hours on, still throttled: nothing kept it going.
+    await vi.advanceTimersByTimeAsync(6 * 3_600_000);
+    expect(t.chords.fullSpeedTabs()).toEqual([]);
+  });
+
+  it('a call naming none of its tabs (list_tabs, a search, a shared tab of yours) keeps its session going, and brings full speed back after the cap (SF3 on #361)', async () => {
+    vi.useFakeTimers();
+    const t = setup();
+    await call(t, 'a1');
+    await vi.advanceTimersByTimeAsync(AGENT_UNTHROTTLED_IDLE_MS - 1000);
+    let finish!: () => void;
+    const listing = t.agent.call(null, () => new Promise<void>((r) => (finish = r)), () => undefined);
+    finish();
+    await listing;
+    await vi.advanceTimersByTimeAsync(2000);
+    expect([throttled(t, 'a1'), throttled(t, 'a2')]).toEqual([false, false]);
+    await vi.advanceTimersByTimeAsync(AGENT_UNTHROTTLED_IDLE_MS);
+    expect(throttled(t, 'a1')).toBe(true);
+    await t.agent.call(null, async () => 'ran', (why) => why);
+    expect([throttled(t, 'a1'), throttled(t, 'a2')]).toEqual([false, false]);
   });
 });
 

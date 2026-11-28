@@ -457,10 +457,11 @@ test('your hand on an agent’s tab: Back, Reload (the app menu’s, the row men
 
 /* ---------- Acting: the agent's input is the page's, never yours (S18 M2a) ---------- */
 
-test('an agent’s tab off screen keeps its animation frames for its session, past the bar’s 45 s, and lets them go when the agent is done (#358)', async () => {
+test('an agent’s tab off screen keeps its animation frames for its session, past its bar’s steady frame; the cap and its being done let them go, and its next call brings them back (#358)', async () => {
   test.setTimeout(120_000);
   const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
-  const app = await launch(profile, { CHORD_AGENTS: '1' });
+  // Development builds only: the bar's steady frame (45 s) and the full-speed cap (10 min) in seconds (N2 on #361).
+  const app = await launch(profile, { CHORD_AGENTS: '1', CHORD_E2E_AGENT_STEADY_MS: '2000', CHORD_E2E_AGENT_IDLE_MS: '8000' });
   try {
     const shell = await pageWhere(app, isShell);
     await expect.poll(async () => (await agents(app)).serving).toBeTruthy();
@@ -487,10 +488,14 @@ test('an agent’s tab off screen keeps its animation frames for its session, pa
       await shell.waitForTimeout(1500);
       return ((await page.evaluate(() => (window as unknown as { frames: number }).frames)) - at) / 1.5;
     };
-    // Past the bar's steady frame (45 s, its bar idle now): still parked, still painting.
-    await shell.waitForTimeout(47_000);
-    expect(await agents(app).then((a) => a.connections)).toBe(1);
-    expect(await fps()).toBeGreaterThan(20);
+    // Past the bar's steady frame (2 s here, its bar idle now): still parked, still painting.
+    await shell.waitForTimeout(2500);
+    expect(await fps()).toBeGreaterThan(0);
+    // No call for the cap (8 s here): let go, no frames.
+    await expect.poll(fps, { timeout: 20_000 }).toBe(0);
+    // Its next call, one naming none of its tabs: full speed again (SF3 on #361).
+    await mcp.call('list_tabs');
+    await expect.poll(fps, { timeout: 10_000 }).toBeGreaterThan(0);
     // The agent goes (its relay ends): done, and its tab is let go, no more frames.
     mcp.child.stdin!.end();
     await expect.poll(async () => (await agents(app)).connections, { timeout: 15_000 }).toBe(0);

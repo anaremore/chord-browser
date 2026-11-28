@@ -7,8 +7,11 @@
  * - **The bar** follows the agent's gate: a tab it's working on, a tab you're
  *   using (paused), or every tab once you press Stop (LiveTab.agent). Idle,
  *   no bar.
- * - **Throttling**: a tab the agent works on runs at full speed while it does,
- *   though it's hidden; then it's throttled again, as every hidden page is.
+ * - **Full speed for its session** (#358): from the agent's first call until
+ *   it's done, stopped or the tab paused, and while it has called within
+ *   AGENT_UNTHROTTLED_IDLE_MS, its tabs are unthrottled and Browser keeps them
+ *   parked (off screen, painting). Then throttled again, as every hidden page
+ *   is. A tab that stops being the agent's (Keep) leaves the set at once.
  * - **Your hands first**: a key you press in an agent's tab pauses the agent
  *   there until you leave the tab or let it continue.
  * - **Held, for the agent**: dialogs, file pickers, popups and downloads its
@@ -50,6 +53,9 @@ export interface AgentChordsDeps {
   speedChanged?(): void;
   /** How long a card between actions waits (what an agent's tab sends: control/sends.ts); CONTROL_WAIT_MS unless a test says. */
   waitMs?: number;
+  /** The bar's steady frame after a call, and the full-speed cap; AGENT_STEADY_MS and AGENT_UNTHROTTLED_IDLE_MS unless a test says. */
+  steadyMs?: number;
+  idleMs?: number;
 }
 
 /** Something an agent's tab held or refused, for its next result. */
@@ -67,9 +73,13 @@ interface AgentChord {
   done: boolean;
   notes: AgentNote[];
   unlisten: () => void;
-  /** When it last made a call (any of its tabs), or null before its first: its tabs' full speed runs from there (#358). */
-  lastCall: number | null;
-  /** Ends full speed AGENT_UNTHROTTLED_IDLE_MS after its last call, if no other call comes first. */
+  /** It has made a call (on any tab, or none): its tabs' full speed runs from its first (#358). */
+  started: boolean;
+  /**
+   * No call for AGENT_UNTHROTTLED_IDLE_MS: its timer (`idle`) set this, and its next call clears it. Set by the timer
+   * itself, never by comparing clocks, so a clock a millisecond off can't leave it at full speed (SF2 on #361).
+   */
+  capped: boolean;
   idle?: ReturnType<typeof setTimeout>;
 }
 
@@ -150,7 +160,7 @@ export class AgentChords {
     const profile = profileId ?? (windowId ? state.chords[state.windows[windowId]?.activeChordId ?? '']?.profileId : undefined) ?? 'default';
     const chordId = uuidv7();
     this.deps.store.dispatch({ t: 'agent.chord.add', chordId, name, profileId: profile });
-    const chord: AgentChord = { chordId, name, agent, done: false, notes: [], lastCall: null, unlisten: agent.listen(() => this.update(chord)) };
+    const chord: AgentChord = { chordId, name, agent, done: false, notes: [], started: false, capped: false, unlisten: agent.listen(() => this.update(chord)) };
     this.chords.set(chordId, chord);
     return chordId;
   }
@@ -214,7 +224,7 @@ export class AgentChords {
       this.steady.delete(nodeId);
       const still = this.chordOfTab(nodeId);
       if (still) this.update(still);
-    }, AGENT_STEADY_MS);
+    }, this.deps.steadyMs ?? AGENT_STEADY_MS);
     end.unref?.();
     this.steady.set(nodeId, { since, end });
   }
@@ -254,22 +264,26 @@ export class AgentChords {
    * thinks; its timers keep their pace either way. Never the user's own tabs.
    */
   private fullSpeed(chord: AgentChord, nodeId: NodeId): boolean {
-    if (chord.done || chord.agent.isStopped || chord.agent.state(nodeId).paused || chord.lastCall === null) return false;
-    return (this.deps.now?.() ?? Date.now()) - chord.lastCall < AGENT_UNTHROTTLED_IDLE_MS;
+    return !chord.done && !chord.agent.isStopped && !chord.agent.state(nodeId).paused && chord.started && !chord.capped;
   }
 
-  /** A call from the agent (on any of its tabs): its session's full speed runs on from now. */
+  /** A call from the agent (on any of its tabs, or none): its session's full speed runs on from now. */
   private called(chord: AgentChord): void {
-    chord.lastCall = this.deps.now?.() ?? Date.now();
+    chord.started = true;
+    chord.capped = false;
     clearTimeout(chord.idle);
-    chord.idle = setTimeout(() => this.update(chord), AGENT_UNTHROTTLED_IDLE_MS);
+    chord.idle = setTimeout(() => {
+      chord.capped = true;
+      this.update(chord);
+    }, this.deps.idleMs ?? AGENT_UNTHROTTLED_IDLE_MS);
     chord.idle.unref?.();
   }
 
   /** The agent's state changed: each of its tabs' bars, and whether each runs at full speed. */
   private update(chord: AgentChord): void {
     const tabs = this.tabsOf(chord.chordId);
-    if (!chord.done && tabs.some((tab) => chord.agent.state(tab.id).calls > 0)) this.called(chord);
+    // Any call counts, one naming none of its tabs too (list_tabs, a search, a tab you share: SF3 on #361).
+    if (!chord.done && [...chord.agent.states().values()].some((s) => s.calls > 0)) this.called(chord);
     let speedChanged = false;
     for (const tab of tabs) {
       // Stop: what its tabs held to send fails, and their cards come down (control/sends.ts).
@@ -298,9 +312,12 @@ export class AgentChords {
     if (speedChanged) this.deps.speedChanged?.();
   }
 
-  /** The agent tabs at full speed now: Browser keeps them parked in a window, off screen but painting (#358). */
+  /**
+   * The agent tabs at full speed now: Browser keeps them parked in a window, off screen but painting (#358). Only tabs
+   * still in an agent's chord: one that became yours never is (B1 on #361; prune takes it out of the set too).
+   */
   fullSpeedTabs(): NodeId[] {
-    return [...this.unthrottled];
+    return [...this.unthrottled].filter((id) => this.chordOfTab(id) !== null);
   }
 
   /** After a change to windows or tabs: a paused tab no one shows goes on; a done chord with no tabs left goes. */
@@ -425,13 +442,27 @@ export class AgentChords {
     const state = this.deps.store.state;
     for (const id of [...this.userActs.keys()]) if (!nodeOf(state, id)) this.userActs.delete(id);
     for (const id of [...this.shown.keys()]) if (!nodeOf(state, id)) this.shown.delete(id);
-    for (const id of [...this.unthrottled]) if (!nodeOf(state, id)) this.unthrottled.delete(id);
+    // A tab closed, or no longer an agent's (Keep, a Never site you took it to: B1 on #361): out of the full-speed set,
+    // a page of yours throttled again as yours are, and Browser hears so it lets the view go (SF5 on #361).
+    let left = false;
+    for (const id of [...this.unthrottled]) {
+      if (this.chordOfTab(id)) continue;
+      this.unthrottled.delete(id);
+      left = true;
+      const page = nodeOf(state, id) ? this.deps.page(id) : undefined;
+      if (page && !page.isDestroyed()) page.setBackgroundThrottling(true);
+    }
+    if (left) this.deps.speedChanged?.();
   }
 
   /** An agent tab's page was made: a key you press or a click of yours there pauses the agent on it; leaving it never asks (beforeunload). */
   wire(contents: WebContents, nodeId: NodeId): void {
-    // Made while the agent already works on the tab (its first load, or after it slept): full speed now too.
-    if (this.unthrottled.has(nodeId)) contents.setBackgroundThrottling(false);
+    // Made while its session runs it at full speed (its first load, a wake, a view made again): full speed now too,
+    // and parked, so the new view paints off screen (Carbon's SF4 on #361).
+    if (this.unthrottled.has(nodeId)) {
+      contents.setBackgroundThrottling(false);
+      this.deps.speedChanged?.();
+    }
     // Only your hands: input Chord sends for an agent (control/input.ts) never pauses it or makes a navigation yours.
     // Your hands: a key, or a button pressed (Neon's review of #110: a click is using the tab as much as a key is).
     const yours = () => this.takeOver(nodeId, contents);
@@ -590,11 +621,8 @@ export class AgentChords {
     if (!chord) return;
     chord.done = true;
     clearTimeout(chord.idle);
+    // Done: no tab of its runs at full speed (update throttles them and tells Browser).
     this.update(chord);
-    for (const tab of this.tabsOf(chord.chordId)) {
-      const page = this.deps.page(tab.id);
-      if (this.unthrottled.delete(tab.id) && page && !page.isDestroyed()) page.setBackgroundThrottling(true);
-    }
     const count = this.tabsOf(chord.chordId).length;
     if (count === 0) {
       this.deps.store.dispatch({ t: 'agent.chord.remove', chordId: chord.chordId });

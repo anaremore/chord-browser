@@ -6,7 +6,7 @@ const { powerMonitor } = await import('electron');
 const { IdleKeeper } = await import('../../src/main/idle');
 
 /** A window on one tab, with a second tab in the background, hidden since time 0. */
-function setup({ onBattery = false, memoryLow = false, sleepAfterMs = 1000 } = {}) {
+function setup({ onBattery = false, memoryLow = false, sleepAfterMs = 1000, fullSpeed = [] as string[] } = {}) {
   let state: State = emptyState();
   const theme = { stops: [{ l: 0.72, c: 0.12, h: 270 }], grain: 0.2, appearance: 'auto' as const };
   state.chords['c1'] = { id: 'c1', profileId: 'default', name: 'Personal', icon: '✦', theme, rank: 'a0', createdAt: 0 };
@@ -30,6 +30,7 @@ function setup({ onBattery = false, memoryLow = false, sleepAfterMs = 1000 } = {
       isCapturing: () => false,
       memoryLow: () => memoryLow,
       onBattery: () => onBattery,
+      agentFullSpeed: (nodeId) => fullSpeed.includes(nodeId),
     },
     { checkMs: 1000, archiveAfterMs: () => null, sleepAfterMs, batterySleepAfterMs: Math.min(sleepAfterMs, 15_000), pressureSleepAfterMs: Math.min(sleepAfterMs, 5_000), memoryCheckMs: 1000 },
   );
@@ -58,6 +59,12 @@ describe('the idle check', () => {
     t.run({ t: 'tab.live', nodeId: 't1', live: { shared: true } });
     await t.answer(false);
     await checked;
+    expect(t.dispatched).toEqual([]);
+  });
+
+  it('keeps an agent’s tab awake while its session runs it at full speed, past its bar’s 45 s (SF1 on #361)', async () => {
+    const t = setup({ fullSpeed: ['t1'] });
+    await t.keeper.check(10_000);
     expect(t.dispatched).toEqual([]);
   });
 

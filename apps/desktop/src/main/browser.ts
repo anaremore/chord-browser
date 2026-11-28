@@ -913,6 +913,8 @@ export class Browser {
         isCapturing: (nodeId) => options.permissions.isCapturing(nodeId),
         memoryLow: options.memoryLow,
         onBattery: options.onBattery,
+        // An agent's tab its session runs at full speed stays awake (#358; SF1 on #361).
+        agentFullSpeed: (nodeId) => this.agentFullSpeedTabs?.().includes(nodeId) ?? false,
       },
       options.idle,
     );
@@ -1268,6 +1270,7 @@ export class Browser {
   }
 
   private runEffects(effects: Effect[]): void {
+    let repark = false;
     for (const effect of effects) {
       switch (effect.e) {
         case 'view.ensure':
@@ -1294,12 +1297,14 @@ export class Browser {
         case 'view.destroy':
           this.shareLost(effect.nodeId);
           this.histories.forget(effect.nodeId);
+          if (this.heldParked(effect.nodeId)) repark = true;
           this.tabs.destroy(effect.nodeId);
           break;
         case 'view.mute':
           this.tabs.setMuted(effect.nodeId, effect.muted);
           break;
         case 'view.sleep':
+          if (this.heldParked(effect.nodeId)) repark = true;
           this.tabs.sleep(effect.nodeId);
           // Asleep, its history is what brings it back, after a crash too.
           this.histories.touch(effect.nodeId, true);
@@ -1346,6 +1351,14 @@ export class Browser {
         }
       }
     }
+    // A parked view closed or put to sleep: its window lets it go now, never holding a dead view (SF5 on #361).
+    if (repark) this.syncParking();
+  }
+
+  /** Whether a window holds this tab's view parked (an agent's, a shared tab's). */
+  private heldParked(nodeId: NodeId): boolean {
+    const view = this.tabs.get(nodeId);
+    return Boolean(view && [...this.windows.values()].some((w) => w.holds(view)));
   }
 
   /**
@@ -1533,7 +1546,12 @@ export class Browser {
     // while it has called within AGENT_UNTHROTTLED_IDLE_MS): parked the same way, so its pictures and reads see a painted
     // page, and its page keeps its animation frames while the agent thinks (a detached view has none). In the window
     // used last, if no window has it. Without the agents' chords, the tabs its bar shows as worked on.
-    const agentTabs = this.agentFullSpeedTabs?.() ?? Object.entries(state.live).flatMap(([nodeId, live]) => (live.agent?.state === 'working' ? [nodeId as NodeId] : []));
+    // An agent's own tabs park by the agents' set, never a tab that isn't an agent's (B1 on #361); a tab of yours the
+    // built-in assistant works in parks by its bar, Agents on or not (N1 on #361).
+    const isAgentTab = (id: NodeId) => isAgentChord(state, nodeOf(state, id)?.chordId ?? '');
+    const working = Object.entries(state.live).flatMap(([nodeId, live]) => (live.agent?.state === 'working' ? [nodeId as NodeId] : []));
+    const fullSpeed = this.agentFullSpeedTabs?.();
+    const agentTabs = fullSpeed ? [...new Set([...fullSpeed.filter(isAgentTab), ...working.filter((id) => !isAgentTab(id))])] : working;
     for (const nodeId of agentTabs) {
       const view = this.tabs.get(nodeId);
       if (!view || !pageOf(view) || Object.values(state.windows).some((m) => shownTabs(state, m.id).includes(nodeId))) continue;

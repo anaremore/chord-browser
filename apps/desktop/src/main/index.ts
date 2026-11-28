@@ -1293,6 +1293,10 @@ if (!app.requestSingleInstanceLock()) {
             neverSites: () => agentBrowser.store.state.settings.assistant.neverSites,
             page: (nodeId) => pageOf(agentBrowser.tabs.get(nodeId)),
             speedChanged: () => agentBrowser.agentSpeedChanged(),
+            // Development and test builds: the bar's steady frame and the full-speed cap in seconds, so an E2E sees
+            // both end (#358; N2 on #361). Released builds keep AGENT_STEADY_MS and AGENT_UNTHROTTLED_IDLE_MS.
+            ...(Number(dev('CHORD_E2E_AGENT_STEADY_MS')) > 0 ? { steadyMs: Number(dev('CHORD_E2E_AGENT_STEADY_MS')) } : {}),
+            ...(Number(dev('CHORD_E2E_AGENT_IDLE_MS')) > 0 ? { idleMs: Number(dev('CHORD_E2E_AGENT_IDLE_MS')) } : {}),
             lastWindow: () => {
               const w = lastWindow();
               return w ? { id: w.id, toast: (toast) => w.toast(toast) } : null;
