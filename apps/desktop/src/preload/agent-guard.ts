@@ -11,7 +11,7 @@
  * whether anything was stopped (`moved`) or that last event never came here (`lost`: the focus went where this
  * document doesn't see, into a frame). keyup is watched, not stopped: a key may move the focus on purpose (Tab).
  */
-type GuardEvent = { type: string; isTrusted: boolean; preventDefault(): void; stopImmediatePropagation(): void; composedPath?(): unknown[] };
+type GuardEvent = { type: string; isTrusted: boolean; eventPhase?: number; preventDefault(): void; stopImmediatePropagation(): void; composedPath?(): unknown[] };
 type Focusable = { shadowRoot?: { activeElement?: Focusable | null } | null };
 type GuardWindow = {
   document: { activeElement: Focusable | null };
@@ -19,6 +19,9 @@ type GuardWindow = {
   removeEventListener(type: string, listener: (event: GuardEvent) => void, capture: boolean): void;
   setTimeout(callback: () => void, ms: number): number;
   clearTimeout(id: number): void;
+  /** For the guard's live check (#354): a stand-in without them is taken as live. */
+  dispatchEvent?(event: unknown): boolean;
+  Event?: new (type: string) => unknown;
   __chordAgentGuard?: unknown;
 };
 
@@ -45,7 +48,26 @@ export function installAgentGuard(win: GuardWindow): void {
     lastKeydownStopped: boolean;
     /** Who waits for a keydown to have been handled (seen). */
     onKeydown: (() => void)[];
+    /** The insertion or keypress it let through last: cancelled if the focus leaves while it's dispatched (#354, B3). */
+    current: GuardEvent | null;
+    /** Those it let through, then cancelled so: nothing of them went in. */
+    cancelled: number;
   } | null = null;
+  /** The live check's own event, and whether this guard's listener heard it (#354). */
+  let probe: unknown = null;
+  let heard = false;
+  const live = (): boolean => {
+    if (typeof win.dispatchEvent !== 'function' || typeof win.Event !== 'function') return true;
+    heard = false;
+    probe = new win.Event('keydown');
+    try {
+      win.dispatchEvent(probe);
+    } catch {
+      // None heard.
+    }
+    probe = null;
+    return heard;
+  };
   /** A guard was up in this document (this preload is the document's): one not up now ran out, or was dropped. */
   let everArmed = false;
   const deepFocus = (): Focusable | null => {
@@ -54,6 +76,12 @@ export function installAgentGuard(win: GuardWindow): void {
     return f;
   };
   const stop = (event: GuardEvent) => {
+    // The live check: heard here, and never the page's (#354).
+    if (probe !== null && event === probe) {
+      heard = true;
+      event.stopImmediatePropagation();
+      return;
+    }
     const guard = armed;
     if (!guard || !event.isTrusted) return;
     if (event.type === guard.until) {
@@ -73,6 +101,7 @@ export function installAgentGuard(win: GuardWindow): void {
     }
     if (passes) {
       if (event.type !== 'keyup') guard.passed++;
+      if (event.type === 'beforeinput' || event.type === 'keypress') guard.current = event;
       return;
     }
     guard.moved = true;
@@ -80,6 +109,24 @@ export function installAgentGuard(win: GuardWindow): void {
     event.stopImmediatePropagation();
   };
   for (const type of GUARDED_EVENTS) win.addEventListener(type, stop, true);
+  /**
+   * The focus taken inside an insertion or keypress it let through (#354, Argon's B3: the field's own beforeinput
+   * handler focusing another): Blink types into wherever the focus went, with no second event. Its blur comes while that
+   * event is still being dispatched: cancelled there, counted as moved.
+   */
+  const left = () => {
+    const guard = armed;
+    const current = guard?.current;
+    if (!guard || !current || current.eventPhase === 0 || current.eventPhase === undefined || deepFocus() === guard.expected) return;
+    guard.current = null;
+    current.preventDefault();
+    // Moved, but passed stays: the event was already dispatched, so it's never tried again (#368, Neon's nit). Counted
+    // as cancelled: nothing of it went in (#368 round 2).
+    guard.moved = true;
+    guard.cancelled++;
+  };
+  win.addEventListener('blur', left, true);
+  win.addEventListener('focusout', left, true);
   /**
    * Presses this document saw (trusted mouseups), counted by the window's first listener, before any of the page's
    * scripts (round 5 of #117: typing goes in only after the page saw its click; a page's own listener can't hide it).
@@ -114,11 +161,13 @@ export function installAgentGuard(win: GuardWindow): void {
     if (armed === guard) armed = null;
   };
   win.__chordAgentGuard = {
-    arm(until: string, mark: string): boolean {
+    arm(until: string, mark: string): boolean | 'dead' {
       if (!GUARD_MARK.test(mark)) return false;
+      // Erased (the page ran document.open(): #354, Argon's N1): nothing may go in, and it says so.
+      if (!live()) return 'dead';
       if (armed) down(armed);
       // Nothing may take input until Chord's check says which element does.
-      const guard = { expected: null, mark, until: until === 'keyup' ? 'keyup' : 'beforeinput', moved: false, done: false, finished: null, timer: 0, keydowns: 0, keydownPassed: false, passed: 0, lastKeydownStopped: false, onKeydown: [] };
+      const guard = { expected: null, mark, until: until === 'keyup' ? 'keyup' : 'beforeinput', moved: false, done: false, finished: null, timer: 0, keydowns: 0, keydownPassed: false, passed: 0, cancelled: 0, lastKeydownStopped: false, onKeydown: [], current: null };
       win.addEventListener(mark, marked, true);
       // Never left up for good: main takes it down when the input's in (or the action ends), at the latest after
       // 30 s, longer than an action's worst path between arming and the input (its checks' limits).
@@ -169,7 +218,7 @@ export function installAgentGuard(win: GuardWindow): void {
     drop(): void {
       if (armed) down(armed);
     },
-    disarm(waitMs: number): Promise<{ moved: boolean; lost: boolean; keydownPassed: boolean; passed: number } | { expired: true } | null> {
+    disarm(waitMs: number): Promise<{ moved: boolean; lost: boolean; keydownPassed: boolean; passed: number; cancelled: number } | { expired: true } | null> {
       const guard = armed;
       // None up: in this document, it ran out (or was dropped); null only in another document (the page went).
       if (!guard) return Promise.resolve(everArmed ? { expired: true } : null);
@@ -178,7 +227,7 @@ export function installAgentGuard(win: GuardWindow): void {
           // A task later: the last event's own dispatch is over.
           win.setTimeout(() => {
             down(guard);
-            resolve({ moved: guard.moved, lost: !guard.done, keydownPassed: guard.keydownPassed, passed: guard.passed });
+            resolve({ moved: guard.moved, lost: !guard.done, keydownPassed: guard.keydownPassed, passed: guard.passed, cancelled: guard.cancelled });
           }, 0);
         };
         if (guard.done) return finish();

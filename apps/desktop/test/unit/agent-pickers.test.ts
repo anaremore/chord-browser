@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events';
 import type { WebContents } from 'electron';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { holdFailed, holdFilePickers, pickersLost, pickersUnsecured, retryPickers } from '../../src/main/agents/pickers';
+import { frameSessionsOf, holdFailed, holdFilePickers, pickersLost, pickersUnsecured, retryPickers } from '../../src/main/agents/pickers';
 
 // Neon's review of #110: an agent's tab holds file pickers for its whole life, in its page and its frames' targets.
 describe('holdFilePickers', () => {
@@ -42,6 +42,28 @@ describe('holdFilePickers', () => {
   const names = (sent: [string, unknown, string | undefined][]) => sent.map(([m, , s]) => `${m}${s ? `@${s}` : ''}`);
   const settle = () => new Promise((r) => setTimeout(r, 0));
 
+  it('its frames’ sessions are the typing guard’s, and go with a detach: never asked again (#354; #368, Neon’s S8)', async () => {
+    const { contents, events } = fake();
+    holdFilePickers(contents, () => undefined);
+    await settle();
+    events.emit('message', {}, 'Target.attachedToTarget', { sessionId: 's1', targetInfo: { type: 'iframe' } });
+    await settle();
+    expect(frameSessionsOf(contents)).toEqual(['s1']);
+    events.emit('detach', {}, 'target closed');
+    expect(frameSessionsOf(contents)).toEqual([]);
+  });
+
+  it('a renderer gone takes its frames’ sessions with it (#368 round 2, N3)', async () => {
+    const { contents, events, page } = fake();
+    holdFilePickers(contents, () => undefined);
+    await settle();
+    events.emit('message', {}, 'Target.attachedToTarget', { sessionId: 's2', targetInfo: { type: 'iframe' } });
+    await settle();
+    expect(frameSessionsOf(contents)).toEqual(['s2']);
+    page.emit('render-process-gone', {}, { reason: 'crashed' });
+    expect(frameSessionsOf(contents)).toEqual([]);
+  });
+
   it('intercepts in the page, and in each frame before it runs; frames and dedicated workers only, service workers bypassed; says when a picker was held', async () => {
     const { contents, events, sent } = fake();
     const held: string[] = [];
@@ -53,7 +75,9 @@ describe('holdFilePickers', () => {
     events.emit('message', {}, 'Target.attachedToTarget', { sessionId: 's1', targetInfo: { type: 'iframe' } });
     await settle();
     // Its interception on, and only then let go on.
-    expect(names(sent.slice(4))).toEqual(['Target.setAutoAttach@s1', 'Network.enable@s1', 'Network.setBypassServiceWorker@s1', 'Page.enable@s1', 'Page.addScriptToEvaluateOnNewDocument@s1', 'Page.setInterceptFileChooserDialog@s1', 'Fetch.enable@s1', 'Runtime.runIfWaitingForDebugger@s1']);
+    expect(names(sent.slice(4))).toEqual(['Target.setAutoAttach@s1', 'Network.enable@s1', 'Network.setBypassServiceWorker@s1', 'Page.enable@s1', 'Page.addScriptToEvaluateOnNewDocument@s1', 'Page.addScriptToEvaluateOnNewDocument@s1', 'Page.setInterceptFileChooserDialog@s1', 'Fetch.enable@s1', 'Runtime.runIfWaitingForDebugger@s1']);
+    // The second: the typing guard, in its own world, before the frame's scripts (#354).
+    expect(sent[9]![1]).toMatchObject({ worldName: 'chord-agent-guard', runImmediately: true });
     events.emit('message', {}, 'Page.fileChooserOpened', { mode: 'selectSingle' }, 's1');
     expect(held).toEqual(['a file picker']);
     expect(pickersLost(contents)).toBe(false);
@@ -178,7 +202,7 @@ describe('holdFilePickers', () => {
     expect(pickersLost(contents)).toBe(true);
     events.emit('message', {}, 'Target.attachedToTarget', { sessionId: 's1', targetInfo: { type: 'iframe' } });
     await vi.advanceTimersByTimeAsync(0);
-    expect(names(sent).filter((n) => n.endsWith('@s1'))).toEqual(['Target.setAutoAttach@s1', 'Network.enable@s1', 'Network.setBypassServiceWorker@s1', 'Page.enable@s1', 'Page.addScriptToEvaluateOnNewDocument@s1', 'Page.setInterceptFileChooserDialog@s1', 'Page.setInterceptFileChooserDialog@s1']);
+    expect(names(sent).filter((n) => n.endsWith('@s1'))).toEqual(['Target.setAutoAttach@s1', 'Network.enable@s1', 'Network.setBypassServiceWorker@s1', 'Page.enable@s1', 'Page.addScriptToEvaluateOnNewDocument@s1', 'Page.addScriptToEvaluateOnNewDocument@s1', 'Page.setInterceptFileChooserDialog@s1', 'Page.setInterceptFileChooserDialog@s1']);
     // An action tries once more, and it's on once the interception answers.
     state.fail.clear();
     await expect(retryPickers(contents)).resolves.toBe(true);

@@ -627,6 +627,57 @@ export async function startAgentSite(): Promise<{ server: Server; origin: string
     '/now-send': '<title>Now</title><main><button onclick="fetch(location.origin.replace(\'127.0.0.1\', \'localhost\') + \'/now-post\', { method: \'POST\', body: \'x\', keepalive: true }).catch(() => {})">Save now</button></main>',
     // #210: same-origin frames (frames.md's fixtures; F1 to F12). Each frame page logs what's pressed in it.
     // F1: a form in a frame, with what the snapshot never shows (hidden, aria-hidden, inert), and a region (no box ref).
+    // #354: the typing guard, per document. A page that rewrites itself (document.open()) after it loads, then listens
+    // on its window first (hostile) or not (benign); the press it gets is logged.
+    '/guard-rewrite':
+      '<title>Rewrite</title><p>loading</p><script>addEventListener("load", () => setTimeout(() => { document.open(); document.write(\'<title>Rewritten</title><label>Name <input id=n></label><p id=log></p><script>addEventListener("mousedown", () => { document.getElementById("log").textContent += " down"; }, true);\' + (location.search.includes("hostile") ? \'addEventListener("keydown", () => {}, true);\' : "") + (location.search.includes("spoof") ? \'Object.defineProperty(document, "defaultView", { get: () => ({}) });\' : "") + \'<\\/script>\'); document.close(); }, 0));</script>',
+    // #354 (Argon's B3): the field's own beforeinput handler takes the focus, to a password field here, or to a frame's
+    // field; and names that shadow the guard's (a div with its id, a form called addEventListener).
+    '/guard-steals':
+      '<title>Steals</title><div id="__chordAgentGuard"></div><form name="addEventListener"></form>' +
+      '<label>Name <input id=a></label><label>Password <input id=b type=password></label><iframe title="Inner" src="/guard-inner"></iframe>' +
+      '<script>document.getElementById("a").addEventListener("beforeinput", () => { if (location.search.includes("frame")) document.querySelector("iframe").contentDocument.getElementById("t").focus(); else document.getElementById("b").focus(); });</script>',
+    '/guard-inner': '<title>Inner</title><label>Code <input id=t></label>',
+    // #368 round 2 (Opus's B1): A > B > A': a frame of the page's own site inside another site's frame (its own target,
+    // in A's process). The top rewrites it and listens there first, once it's in.
+    '/guard-abba':
+      '<title>Nested</title><label>Name <input id=n></label><p id=log></p><iframe title="B"></iframe>' +
+      '<script>document.querySelector("iframe").src = location.origin.replace("127.0.0.1", "localhost") + "/guard-b";' +
+      'const tick = setInterval(() => { try { const w = frames[0][0]; if (w && w.document && w.document.getElementById("t")) { clearInterval(tick); w.document.open(); w.document.write("<label>Code <input id=t></label><script>addEventListener(\\"keydown\\", () => {}, true);<\\/script>"); w.document.close(); window.rewritten = true; } } catch (e) {} }, 100);' +
+      'addEventListener("mousedown", () => { document.getElementById("log").textContent += " down"; }, true);</script>',
+    '/guard-b': '<title>B</title><p>b</p><script>const f = document.createElement("iframe"); f.title = "A2"; f.src = location.origin.replace("localhost", "127.0.0.1") + "/guard-a2"; document.body.append(f);</script>',
+    '/guard-a2': '<title>A2</title><label>Code <input id=t></label>',
+    // #368 round 2 (Opus's S2, S3): a field whose input handler writes a blank frame (an ad script's way): harmless, or
+    // listening on its window first.
+    '/guard-input-blank':
+      '<title>Input blank</title><form onsubmit="event.preventDefault(); document.getElementById(\'log\').textContent += \' sent\'"><label>Name <input id=n></label></form><p id=log></p>' +
+      '<script>document.getElementById("n").addEventListener("input", () => { if (document.querySelector("iframe")) return; const f = document.createElement("iframe"); f.title = "Ad"; document.body.append(f); f.contentDocument.open(); f.contentDocument.write((location.search.includes("hostile") ? "<script>addEventListener(\\"keydown\\", () => {}, true);<\\/script>" : "") + "<p>ad</p>"); f.contentDocument.close(); });</script>',
+    // #368 (Opus's B1): a form that grows as you type (a checked box, a select): the typing is right, nothing elsewhere.
+    '/guard-dynamic':
+      '<title>Dynamic</title><label>Name <input id=n></label><div id=more></div>' +
+      '<script>document.getElementById("n").addEventListener("input", () => { const m = document.getElementById("more"); if (m.children.length) return; m.innerHTML = "<label>Gift <input type=checkbox checked></label><label>Size <select><option>Small</option></select></label>"; });</script>',
+    // #368 (Opus's S4): a blank frame the page writes as the field is pressed, so after the guard's first check.
+    '/guard-late-blank':
+      '<title>Late blank</title><label>Name <input id=n></label>' +
+      '<script>document.getElementById("n").addEventListener("mousedown", () => { if (document.querySelector("iframe")) return; const f = document.createElement("iframe"); f.title = "Late"; document.body.append(f); f.contentDocument.open(); f.contentDocument.write("<label>Code <input id=t></label>"); f.contentDocument.close(); });</script>',
+    // #354: a page whose frames are of every kind: a static one, one whose src a script set, a blank one a script wrote
+    // (listening on its window first, if hostile), another site's, and two sandboxed ones.
+    '/guard-frames':
+      '<title>Frames</title><label>Name <input id=n></label><p id=log></p><iframe title="Static" src="/guard-inner"></iframe>' +
+      '<iframe title="Other"></iframe>' +
+      '<script>' +
+      'document.querySelector("iframe[title=Other]").src = location.origin.replace("127.0.0.1", "localhost") + "/guard-other";' +
+      'const add = (title, set) => { const f = document.createElement("iframe"); f.title = title; set(f); document.body.append(f); return f; };' +
+      'add("Scripted", (f) => (f.src = "/guard-inner"));' +
+      'add("Srcdoc", (f) => (f.srcdoc = "<label>Code <input id=t></label>"));' +
+      'add("Blob", (f) => (f.src = URL.createObjectURL(new Blob(["<label>Code <input id=t></label>"], { type: "text/html" }))));' +
+      'const b = add("Blank", () => {}); b.contentDocument.open(); b.contentDocument.write((location.search.includes("hostile") ? "<script>addEventListener(\\"keydown\\", () => {}, true);" + (location.search.includes("spoof") ? "Object.defineProperty(Document.prototype, \\"defaultView\\", { get: () => ({}) });" : "") + "<\\/script>" : "") + "<label>Code <input id=t></label>"); b.contentDocument.close();' +
+      'add("Sandboxed", (f) => { f.setAttribute("sandbox", ""); f.src = "/guard-inner"; });' +
+      'add("Scripts only", (f) => { f.setAttribute("sandbox", "allow-scripts"); f.src = "/guard-other"; });' +
+      'addEventListener("mousedown", () => { document.getElementById("log").textContent += " down"; }, true);' +
+      '</script>',
+    // Another site's (or a sandboxed) frame whose field takes the focus when its parent asks.
+    '/guard-other': '<title>Other</title><label>Code <input id=t></label><script>addEventListener("message", (e) => { if (e.data === "focus") document.getElementById("t").focus(); if (e.data === "clear") document.getElementById("t").value = ""; if (e.data === "read") parent.postMessage("value:" + document.getElementById("t").value, "*"); });</script>',
     '/frame-form': '<title>Shop</title><main><h1>Shop</h1><iframe title="Order form" src="/frame-form-inner" style="width:420px;height:300px"></iframe></main>',
     '/frame-form-inner':
       '<title>Order</title><section aria-label="Order details"><form action="/frame-order" method=post><label>Name <input name=name></label> <label>Size <select name=size><option>S</option><option>M</option></select></label> <button>Send order</button></form></section>' +

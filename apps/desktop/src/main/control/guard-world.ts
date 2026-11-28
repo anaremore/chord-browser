@@ -1,0 +1,496 @@
+/**
+ * The typing guard, per document (#354: docs/decisions/S18-m2g-timed-pages/typing-guard.md). In an outside agent's tab
+ * the guard isn't the page preload's (`preload/agent-guard.ts`), which a frame's first document can lose (Chromium
+ * reuses its initial Window), a script-made blank frame never gets, and `document.open()` erases. It's a script the
+ * tab's debugger runs in a world of Chord's (AGENT_GUARD_WORLD) before every document's own scripts, in the page and in
+ * every frame of another process (agents/pickers.ts' hold). Each action checks it's live, puts back one that isn't (if
+ * the page doesn't listen first), arms it in every document, and reads and disarms it, all through the action's
+ * debugger session (control/deep.ts): `guardOps`.
+ *
+ * The target document (the top, here) takes input only for the element Chord's focus check marked, as the preload's
+ * guard does; every other document stops every trusted key and insertion, and counts it as moved.
+ */
+/** The world the guard runs in: Chord's own, never the page's nor another of Chord's (#346's print hold). */
+export const AGENT_GUARD_WORLD = 'chord-agent-guard';
+
+/** The guard's state's key in its world: a Symbol, which no named element (`<div id=…>`) can shadow (Argon's SF2). */
+const SYM = "Symbol.for('chord.agentGuard')";
+
+/**
+ * The guard, installed in a document (once: one already there and live is kept). Everything it calls is taken at
+ * install, from its own world's prototypes, which a page's script never reaches.
+ *
+ * - **Live**: it fires an event of its own at its window; its `keydown` listener knows that object (event wrappers are
+ *   per world: no page can make one) and marks it heard. Erased (`document.open()`) or stopped first by a listener the
+ *   page put there before it: unheard (Argon's SF2).
+ * - **The focus taken inside an input it let through** (Argon's B3): the event it let pass (`beforeinput`, `keypress`)
+ *   is kept; a `blur` or `focusout` while it's still being dispatched, the focus off the marked element, cancels it.
+ * - **Born while one above is armed** (Argon's SF1): it climbs its same-origin parents as it installs, and starts
+ *   blocking. What a block stops is counted on the outermost same-origin guard above too: a frame removed meanwhile
+ *   can't take it with it.
+ */
+export const AGENT_GUARD_SCRIPT = String.raw`(() => {
+  const g = globalThis;
+  const SYM = ${SYM};
+  const old = g[SYM];
+  if (old && typeof old.live === 'function' && old.live()) return true;
+  const ET = EventTarget.prototype;
+  const EV = Event.prototype;
+  const add = ET.addEventListener, remove = ET.removeEventListener, dispatch = ET.dispatchEvent;
+  const prevent = EV.preventDefault, stopNow = EV.stopImmediatePropagation, pathOf = EV.composedPath;
+  const Ev = Event;
+  const later = g.setTimeout.bind(g), cancel = g.clearTimeout.bind(g);
+  // The window's document as it is now (Blink can give a reused Window a new document: a srcdoc or blob: frame's
+  // first, #368 Neon's B2), through the getter taken here, never a name the page could shadow.
+  const docGet = (Object.getOwnPropertyDescriptor(g, 'document') || {}).get;
+  const docOf = () => (docGet ? docGet.call(g) : g.document);
+  const installedDoc = docOf();
+  // A window's frames, by its own length and index, never its frames property (an iframe named so: Neon's nit).
+  const lenGet = (Object.getOwnPropertyDescriptor(g, 'length') || {}).get || null;
+  const frameCount = (w) => (lenGet ? lenGet.call(w) : w.frames.length);
+  const frameAt = (w, i) => (lenGet ? w[i] : w.frames[i]);
+  const parentGet = (Object.getOwnPropertyDescriptor(g, 'parent') || {}).get;
+  const parentOf = (w) => (parentGet ? parentGet.call(w) : w.parent);
+  const GUARDED = ['keydown', 'keypress', 'keyup', 'beforeinput', 'compositionstart', 'compositionupdate', 'compositionend'];
+  const MARK = /^chord-guard-[0-9a-f]{32}$/;
+  // Never left up for good: main takes it down when the input's in, at the latest after this (the preload's too).
+  const ARMED_MS = 30000;
+  let armed = null;
+  let everArmed = false;
+  let presses = 0;
+  const onPress = [];
+  let probe = null;
+  let heard = false;
+  const deepFocus = () => {
+    const doc = docOf();
+    let f = doc && doc.activeElement;
+    while (f && f.shadowRoot && f.shadowRoot.activeElement) f = f.shadowRoot.activeElement;
+    return f;
+  };
+  // The outermost guard above of the same origin (the top's, for a frame of its site).
+  const outermost = () => {
+    let w = g, last = g;
+    for (let i = 0; i < 16; i++) {
+      let p;
+      try { p = parentOf(w); } catch (e) { break; }
+      if (!p || p === w) break;
+      try { if (!p[SYM]) break; } catch (e) { break; }
+      last = p;
+      w = p;
+    }
+    return last;
+  };
+  const noteAbove = () => {
+    const top = outermost();
+    if (top === g) return;
+    try { top[SYM].noteMoved(); } catch (e) { /* gone */ }
+  };
+  const stop = (e) => {
+    if (e === probe) { heard = true; stopNow.call(e); return; }
+    const guard = armed;
+    if (!guard || !e.isTrusted) return;
+    if (guard.role === 'block') {
+      if (e.type === 'keyup') return;
+      guard.moved = true;
+      noteAbove();
+      prevent.call(e);
+      stopNow.call(e);
+      return;
+    }
+    if (e.type === guard.until) {
+      guard.done = true;
+      if (guard.finished) guard.finished();
+    }
+    const passes = e.type === 'keyup' ? !guard.lastKeydownStopped : guard.expected !== null && deepFocus() === guard.expected;
+    if (e.type === 'keydown') {
+      guard.lastKeydownStopped = !passes;
+      guard.keydowns++;
+      if (passes) guard.keydownPassed = true;
+      const waiting = guard.onKeydown.splice(0);
+      if (waiting.length) later(() => waiting.forEach((w) => w()), 0);
+    }
+    if (passes) {
+      if (e.type !== 'keyup') guard.passed++;
+      if (e.type === 'beforeinput' || e.type === 'keypress') guard.current = e;
+      return;
+    }
+    guard.moved = true;
+    prevent.call(e);
+    stopNow.call(e);
+  };
+  const left = () => {
+    const guard = armed;
+    if (!guard || guard.role !== 'target') return;
+    const c = guard.current;
+    if (!c || c.eventPhase === 0 || deepFocus() === guard.expected) return;
+    guard.current = null;
+    prevent.call(c);
+    guard.moved = true;
+    // Passed, then cancelled: nothing of it went in (#368 round 2), though it's never tried again.
+    guard.cancelled++;
+  };
+  const pressed = (e) => {
+    if (e === probe || !e.isTrusted) return;
+    presses++;
+    const waiting = onPress.splice(0);
+    if (waiting.length) later(() => waiting.forEach((w) => w()), 0);
+  };
+  const marked = (e) => {
+    const guard = armed;
+    if (!guard || guard.role !== 'target' || e.type !== guard.mark) return;
+    stopNow.call(e);
+    const path = pathOf ? pathOf.call(e) : [];
+    guard.expected = path[0] || null;
+  };
+  for (const t of GUARDED) add.call(g, t, stop, true);
+  add.call(g, 'blur', left, true);
+  add.call(g, 'focusout', left, true);
+  add.call(g, 'mouseup', pressed, true);
+  const down = (guard) => {
+    cancel(guard.timer);
+    if (guard.mark) remove.call(g, guard.mark, marked, true);
+    if (armed === guard) armed = null;
+  };
+  const wait = (ok, waitMs, queue) =>
+    new Promise((resolve) => {
+      if (ok()) return later(() => resolve(true), 0);
+      const timer = later(() => resolve(false), Math.max(0, Math.min(waitMs, 1000)));
+      const check = () => {
+        if (ok()) { cancel(timer); resolve(true); } else queue.push(check);
+      };
+      queue.push(check);
+    });
+  const api = {
+    live() {
+      // Another document in this window since it was installed: not this one's guard (Neon's B2).
+      const doc = docOf();
+      if (doc !== installedDoc) return false;
+      heard = false;
+      probe = new Ev('keydown');
+      // At the document: through this window's capture listeners, as the document's own events go.
+      try { dispatch.call(doc || g, probe); } catch (e) { /* none */ }
+      probe = null;
+      return heard;
+    },
+    armedNow() { return Boolean(armed); },
+    noteMoved() { if (armed) armed.moved = true; },
+    arm(role, until, mark) {
+      if (role === 'target' && !MARK.test(String(mark))) return false;
+      if (armed) down(armed);
+      const guard = { role: role === 'target' ? 'target' : 'block', expected: null, mark: role === 'target' ? String(mark) : '', until: until === 'keyup' ? 'keyup' : 'beforeinput', moved: false, done: false, finished: null, timer: 0, keydowns: 0, keydownPassed: false, passed: 0, cancelled: 0, lastKeydownStopped: false, onKeydown: [], current: null };
+      if (guard.mark) add.call(g, guard.mark, marked, true);
+      guard.timer = later(() => down(guard), ARMED_MS);
+      armed = guard;
+      everArmed = true;
+      return api.live();
+    },
+    seen(count, waitMs) {
+      const guard = armed;
+      if (!guard || guard.role !== 'target') return Promise.resolve(false);
+      return wait(() => guard.keydowns >= count, waitMs, guard.onKeydown);
+    },
+    pressMark() { return presses; },
+    pressSeen(mark, waitMs) { return wait(() => presses > mark, waitMs, onPress); },
+    drop() { if (armed) down(armed); },
+    disarm(waitMs) {
+      const guard = armed;
+      if (!guard) return Promise.resolve(everArmed ? { expired: true } : null);
+      // Erased since it was armed (document.open() mid-action): what it saw can't be told, so it counts as moved.
+      const alive = api.live();
+      if (guard.role === 'block') {
+        down(guard);
+        return Promise.resolve({ moved: guard.moved || !alive });
+      }
+      return new Promise((resolve) => {
+        const finish = () => later(() => {
+          down(guard);
+          resolve({ moved: guard.moved || !alive, lost: !guard.done, keydownPassed: guard.keydownPassed, passed: guard.passed, cancelled: guard.cancelled });
+        }, 0);
+        if (guard.done || waitMs <= 0) return finish();
+        guard.finished = finish;
+        later(finish, Math.max(0, Math.min(waitMs, 1000)));
+      });
+    },
+    // This document and every one of its frames of the same origin, in this process, as far as they can be reached:
+    // each guard's answer to op (null: a document with no guard). The documents themselves are told apart by their
+    // order only.
+    walk(op, role, until, mark) {
+      const out = [];
+      const visit = (w, depth) => {
+        if (depth > 8) return;
+        let s;
+        try { s = w[SYM]; } catch (e) { return; }
+        out.push(!s ? null : op === 'live' ? s.live() : op === 'arm' ? s.arm(w === g ? role : 'block', until, mark) : op === 'unblock' ? (w === g && role !== 'all' ? true : s.unblock()) : op === 'drop' ? s.drop() : null);
+        let n = 0;
+        try { n = frameCount(w); } catch (e) { return; }
+        for (let i = 0; i < n; i++) {
+          let f;
+          try { f = frameAt(w, i); } catch (e) { continue; }
+          visit(f, depth + 1);
+        }
+      };
+      visit(g, 0);
+      return out;
+    },
+    // A block's answer at once: whether it stopped anything (or was erased meanwhile).
+    unblock() {
+      const guard = armed;
+      if (!guard) return { moved: false, erased: false };
+      const alive = api.live();
+      down(guard);
+      // Stopped something (moved), or erased since it was armed (document.open(): what it would have stopped can't be
+      // told; #368 round 2, Opus's S3: a blank frame an ad writes as the text goes in).
+      return { moved: guard.moved, erased: !alive };
+    },
+  };
+  Object.defineProperty(g, SYM, { value: api, configurable: true, enumerable: false, writable: false });
+  // Born while one above is armed: blocking from the start, before any of this document's scripts.
+  try {
+    const top = outermost();
+    if (top !== g && top[SYM].armedNow()) api.arm('block');
+  } catch (e) { /* none above */ }
+  return true;
+})()`;
+
+/** A debugger command, in the page (no session) or a frame of another process (its session); null: no answer. */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export type GuardSend = (method: string, params?: object, sessionId?: string) => Promise<any | null>;
+
+/** `erased`: a block erased meanwhile, which stopped nothing it could say (moved is what one stopped). */
+export type GuardDown = { moved: boolean; lost: boolean; keydownPassed: boolean; passed: number; cancelled?: number; erased?: boolean } | 'gone' | 'expired' | 'timeout';
+
+/** What an action asks of the guard, through its debugger session: as ControlPage's guard calls, for an agent's tab. */
+export interface GuardOps {
+  /** Every document's guard live (one put back where the page doesn't listen first): 'cant' if it can't be. */
+  ready(): Promise<'ok' | 'cant' | 'no-check'>;
+  /**
+   * Armed: the top for its marked element, every other document blocking. False: not armed (nothing goes in);
+   * 'no-check': the page's frames couldn't be read at all (#368 round 2, Opus's N7).
+   */
+  guard(until: 'keyup' | 'beforeinput', mark: string): Promise<boolean | 'no-check'>;
+  unguard(waitMs?: number): Promise<GuardDown>;
+  keySeen(count: number, waitMs: number): Promise<boolean>;
+  watchPress(): Promise<number | null>;
+  pressSeen(mark: number, waitMs: number): Promise<boolean>;
+  /** Down at once, every document's (your key or click took the tab). */
+  drop(): void;
+}
+
+type Frame = { id: string; loaderId?: string; url?: string };
+type Tree = { frame: Frame; childFrames?: Tree[] };
+type Root = { sessionId?: string; top: Frame; local: Frame[] };
+
+/** The event types a page's own window listener for, put there before the guard, would see first (Argon's B1, B3). */
+const LISTENED = new Set(['keydown', 'keypress', 'keyup', 'beforeinput', 'compositionstart', 'compositionupdate', 'compositionend', 'blur', 'focusout']);
+
+const OF = `globalThis[${SYM}]`;
+
+/**
+ * The guard's calls for one action. `sessions`: the tab's frames of another process (agents/pickers.ts), each its own
+ * root; the page's own frames are reached from the top's world, in one call, and by frame id where that can't.
+ */
+export function guardOps(send: GuardSend, sessions: () => string[], group: string): GuardOps {
+  /** Each document's context in the guard's world, by session, frame and document. */
+  const contexts = new Map<string, number>();
+  /** How many documents each root armed (a root gone by the disarm counts as moved). */
+  let armedRoots: (string | undefined)[] = [];
+
+  const treeOf = async (sessionId?: string): Promise<Tree | null> => (await send('Page.getFrameTree', undefined, sessionId))?.frameTree ?? null;
+  const roots = async (): Promise<Root[] | null> => {
+    const ids = [undefined, ...sessions()];
+    const trees = await Promise.all(ids.map((s) => treeOf(s)));
+    const main = trees[0];
+    if (!main) return null;
+    // A frame that's another session's root is that root's, with everything under it.
+    const elsewhere = new Set(trees.slice(1).map((t) => t?.frame.id).filter((id): id is string => Boolean(id)));
+    const out: Root[] = [];
+    ids.forEach((sessionId, i) => {
+      const tree = trees[i];
+      if (!tree) return;
+      const local: Frame[] = [];
+      const walk = (t: Tree, isRoot: boolean) => {
+        if (!isRoot && elsewhere.has(t.frame.id)) return;
+        local.push(t.frame);
+        for (const c of t.childFrames ?? []) walk(c, false);
+      };
+      walk(tree, true);
+      out.push({ ...(sessionId ? { sessionId } : {}), top: tree.frame, local });
+    });
+    return out;
+  };
+  const contextOf = async (sessionId: string | undefined, frame: Frame): Promise<number | null> => {
+    const key = `${sessionId ?? ''}|${frame.id}|${frame.loaderId ?? ''}`;
+    const known = contexts.get(key);
+    if (known !== undefined) return known;
+    const made = await send('Page.createIsolatedWorld', { frameId: frame.id, worldName: AGENT_GUARD_WORLD }, sessionId);
+    const id = made?.executionContextId;
+    if (typeof id !== 'number') return null;
+    contexts.set(key, id);
+    return id;
+  };
+  const evaluate = async (sessionId: string | undefined, contextId: number, expression: string, awaitPromise = false): Promise<unknown> => {
+    const answer = await send('Runtime.evaluate', { contextId, expression, returnByValue: true, awaitPromise }, sessionId);
+    if (!answer || answer.exceptionDetails) return undefined;
+    return answer.result?.value;
+  };
+  /** In a frame's guard world, its context found again once if the one kept is gone (another document). */
+  const inFrame = async (sessionId: string | undefined, frame: Frame, expression: string, awaitPromise = false): Promise<unknown> => {
+    let id = await contextOf(sessionId, frame);
+    if (id === null) return undefined;
+    let value = await evaluate(sessionId, id, expression, awaitPromise);
+    if (value === undefined) {
+      contexts.delete(`${sessionId ?? ''}|${frame.id}|${frame.loaderId ?? ''}`);
+      id = await contextOf(sessionId, frame);
+      if (id === null) return undefined;
+      value = await evaluate(sessionId, id, expression, awaitPromise);
+    }
+    return value;
+  };
+  /**
+   * Whether the page itself listens on this document's window, capturing, for what the guard watches: its window as the
+   * page's own world has it (DOMDebugger lists only the listeners of the world its object came from: Argon's B1).
+   * Unknown counts as yes.
+   */
+  const pageListens = async (root: Root, frame: Frame): Promise<boolean> => {
+    const s = root.sessionId;
+    let backendNodeId: number | undefined;
+    if (frame.id === root.top.id) backendNodeId = (await send('DOM.getDocument', { depth: 0 }, s))?.root?.backendNodeId;
+    else {
+      const owner = await send('DOM.getFrameOwner', { frameId: frame.id }, s);
+      const node = owner && (await send('DOM.describeNode', { backendNodeId: owner.backendNodeId, depth: 1 }, s));
+      backendNodeId = node?.node?.contentDocument?.backendNodeId;
+    }
+    if (typeof backendNodeId !== 'number') return true;
+    const resolved = await send('DOM.resolveNode', { backendNodeId, objectGroup: group }, s);
+    const objectId = resolved?.object?.objectId;
+    if (!objectId) return true;
+    // The document's own global, by a sloppy function's unbound this: nothing the page can redefine (its defaultView can
+    // be: #368, Neon's B3, a spoofed one listing no listener at all).
+    const win = await send('Runtime.callFunctionOn', { objectId, functionDeclaration: 'function () { return (function () { return this; })(); }', objectGroup: group }, s);
+    const winId = win?.result?.objectId;
+    if (!winId) return true;
+    const listed = await send('DOMDebugger.getEventListeners', { objectId: winId }, s);
+    if (!listed || !Array.isArray(listed.listeners)) return true;
+    return (listed.listeners as { type: string; useCapture: boolean }[]).some((l) => l.useCapture && LISTENED.has(l.type));
+  };
+  /** Each of a root's documents, one call each, when the one call from its top didn't reach them all. */
+  const eachFrame = async (root: Root, expression: string): Promise<unknown[]> => Promise.all(root.local.map((f) => inFrame(root.sessionId, f, expression)));
+  const top = async (expression: string, awaitPromise = false): Promise<unknown> => {
+    const tree = await treeOf();
+    return tree ? inFrame(undefined, tree.frame, expression, awaitPromise) : undefined;
+  };
+
+  /**
+   * Every document of a root with a live guard: one put back where it isn't, unless the page listens there first
+   * (then 'cant'). One call from its top when all are live.
+   */
+  const ensure = async (root: Root): Promise<'ok' | 'cant' | 'gone'> => {
+    const walked = await inFrame(root.sessionId, root.top, `(() => { const s = ${OF}; return s ? s.walk('live') : null; })()`);
+    if (Array.isArray(walked) && walked.length === root.local.length && walked.every((x) => x === true)) return 'ok';
+    for (const frame of root.local) {
+      const live = `(() => { const s = ${OF}; return Boolean(s && s.live()); })()`;
+      const now = await inFrame(root.sessionId, frame, live);
+      if (now === true) continue;
+      // A frame of another process that doesn't answer at all (its session gone): skipped, not a no (Opus's S5). One
+      // that answers is the page's to guard like any other (#368 round 2, Opus's B1: a frame of the page's own site
+      // inside another site's frame, in the page's process, is a session of its own).
+      if (now === undefined && root.sessionId !== undefined) return 'gone';
+      if (await pageListens(root, frame)) return 'cant';
+      await inFrame(root.sessionId, frame, AGENT_GUARD_SCRIPT);
+      if ((await inFrame(root.sessionId, frame, live)) !== true) return 'cant';
+    }
+    return 'ok';
+  };
+  /** Every document of a root armed: its top as `role`, the rest blocking. */
+  const armRoot = async (root: Root, role: string, until: string, mark: string): Promise<boolean> => {
+    const args = `${JSON.stringify(role)}, ${JSON.stringify(until)}, ${JSON.stringify(mark)}`;
+    const walked = await inFrame(root.sessionId, root.top, `(() => { const s = ${OF}; return s ? s.walk('arm', ${args}) : null; })()`);
+    if (Array.isArray(walked) && walked.length === root.local.length && walked.every((x) => x === true)) return true;
+    // Each document on its own: the top as the root's role, the rest blocking.
+    const one = (f: Frame) => `(() => { const s = ${OF}; return Boolean(s && s.arm(${JSON.stringify(f.id === root.top.id ? role : 'block')}, ${JSON.stringify(until)}, ${JSON.stringify(mark)})); })()`;
+    const each = await Promise.all(root.local.map((f) => inFrame(root.sessionId, f, one(f))));
+    return each.every((x) => x === true);
+  };
+  /** Every document's guard down, at once: by one call from each root's top, and each on its own where it didn't reach. */
+  const dropAll = async () => {
+    for (const root of (await roots()) ?? []) {
+      const walked = await inFrame(root.sessionId, root.top, `(() => { const s = ${OF}; return s ? s.walk('drop') : null; })()`);
+      // Past what one call reaches (deeper than 8, under another site's frame): each on its own (#368, Neon's S7).
+      if (!Array.isArray(walked) || walked.length !== root.local.length) await eachFrame(root, `(() => { const s = ${OF}; return s ? s.drop() : null; })()`);
+    }
+  };
+
+  return {
+    ready: async () => {
+      const all = await roots();
+      if (!all) return 'no-check';
+      // Every root that answers must be; one that doesn't is skipped (Opus's S5, and round 2's B1).
+      for (const root of all) if ((await ensure(root)) === 'cant') return 'cant';
+      return 'ok';
+    },
+    guard: async (until, mark) => {
+      const all = await roots();
+      if (!all) return 'no-check';
+      armedRoots = [];
+      for (const root of all) {
+        const main = root.sessionId === undefined;
+        // Checked again as it's armed: a document made since the check (a blank frame a press wrote: Opus's S4) gets
+        // its guard put back now, as at the check.
+        const ready = await ensure(root);
+        const ok = ready === 'ok' && (await armRoot(root, main ? 'target' : 'block', until, mark));
+        if (ok) armedRoots.push(root.sessionId);
+        // A root that answered and can't be guarded: never armed (round 2's B1). One that doesn't answer: skipped.
+        else if (main || ready !== 'gone') {
+          // Never left half armed (Neon's nit): whatever was armed comes down.
+          await dropAll();
+          armedRoots = [];
+          return false;
+        }
+        // A frame of another process that doesn't answer: the page's own blocks still hold (Opus's S5; Limits).
+      }
+      return true;
+    },
+    unguard: async (waitMs = 250) => {
+      // The top first, waiting for its input's last event; then every block at once.
+      const down = (await top(`(() => { const s = ${OF}; return s ? s.disarm(${Number(waitMs)}) : null; })()`, true)) as
+        | { moved?: unknown; lost?: unknown; keydownPassed?: unknown; passed?: unknown; expired?: unknown }
+        | null
+        | undefined;
+      let movedElsewhere = false;
+      let erasedElsewhere = false;
+      const all = (await roots()) ?? [];
+      const live = new Set(all.map((r) => r.sessionId));
+      // A root armed that's gone (a frame of another process removed meanwhile): what it stopped can't be read.
+      if (armedRoots.some((s) => !live.has(s))) movedElsewhere = true;
+      for (const root of all) {
+        // A frame of another process: its own top too, never left up (#368 round 2: Neon's SF1, Opus's S3).
+        const which = root.sessionId === undefined ? '' : 'all';
+        const walked = await inFrame(root.sessionId, root.top, `(() => { const s = ${OF}; return s ? s.walk('unblock', ${JSON.stringify(which)}) : null; })()`);
+        const said = (answers: unknown) => {
+          if (!Array.isArray(answers)) return;
+          for (const a of answers) {
+            if (!a || typeof a !== 'object') continue;
+            if ((a as { moved?: unknown }).moved === true) movedElsewhere = true;
+            if ((a as { erased?: unknown }).erased === true) erasedElsewhere = true;
+          }
+        };
+        // What the walk did read counts, even when it didn't reach every document (#368, Neon's S6); the rest each on its own.
+        said(walked);
+        if (!Array.isArray(walked) || walked.length !== root.local.length) said(await eachFrame(root, `(() => { const s = ${OF}; return s ? s.unblock() : null; })()`));
+      }
+      armedRoots = [];
+      if (down === undefined) return 'timeout';
+      if (!down || typeof down !== 'object') return 'gone';
+      if (down.expired === true) return 'expired';
+      const cancelled = (down as { cancelled?: unknown }).cancelled;
+      return { moved: down.moved === true || movedElsewhere, lost: down.lost === true, keydownPassed: down.keydownPassed === true, passed: typeof down.passed === 'number' ? down.passed : 0, ...(typeof cancelled === 'number' && cancelled > 0 ? { cancelled } : {}), ...(erasedElsewhere ? { erased: true } : {}) };
+    },
+    keySeen: async (count, waitMs) => (await top(`(() => { const s = ${OF}; return s ? s.seen(${Number(count)}, ${Number(waitMs)}) : false; })()`, true)) === true,
+    watchPress: async () => {
+      const mark = await top(`(() => { const s = ${OF}; return s ? s.pressMark() : null; })()`);
+      return typeof mark === 'number' ? mark : null;
+    },
+    pressSeen: async (mark, waitMs) => (await top(`(() => { const s = ${OF}; return s ? s.pressSeen(${Number(mark)}, ${Number(waitMs)}) : false; })()`, true)) === true,
+    drop: () => void dropAll(),
+  };
+}
