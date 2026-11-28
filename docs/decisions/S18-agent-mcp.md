@@ -324,7 +324,7 @@ As settled above: `GetNamedPipeClientProcessId` through window-owner.exe (a new 
 | What | Budget | Measured how |
 |---|---|---|
 | Launch, and a page no agent acts on | No change: nothing is injected or listened to until a snapshot or action | The existing launch budget; a test that a page never snapshotted has no listener added |
-| `snapshot` on a typical page (fixture: ~1,500 elements) | median ≤ 25 ms, p95 ≤ 60 ms in the renderer; main's part < 2 ms | The E2E's timing, 20 runs, in the Linux container |
+| `snapshot` on a typical page (fixture: ~1,500 elements) | median ≤ 25 ms, p95 ≤ 60 ms in the renderer; main's part < 2 ms | The E2E's timing, 20 runs: held on reference hardware (`CHORD_PERF_ENFORCE=1`), reported elsewhere, the Linux container included (#375); the ratio to a plain walk is held on every runner |
 | `snapshot` on a 20,000-element page | ≤ 150 ms (the bound), result ≤ 40,000 characters | Same |
 | Snapshot size | ≤ 40,000 characters a range; a typical page's first range under 12,000 | Fixtures |
 | An action, ref to input sent (resolve, scroll, hit test, send) | median ≤ 15 ms, p95 ≤ 40 ms | Same |

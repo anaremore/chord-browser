@@ -137,8 +137,9 @@ test('snapshot: the outline of a tab an agent opened, its refs, and its budgets 
         // that's the bound working, and reported like the times.
         if (TIMES_HELD || !measured.cut?.['time']) expect(measured.keys, seen).toBe(600);
         const typical = SNAPSHOT_TYPICAL_MS;
-        within(median, typical.median, seen);
-        within(p90, typical.worst, seen);
+        // Held on reference hardware only (CHORD_PERF_ENFORCE=1), as perf.spec.ts's times are (#375): see SNAPSHOT_TYPICAL_MS.
+        onReference(median, typical.median, seen);
+        onReference(p90, typical.worst, seen);
         // The refs' items, place and shape, taken in the task right after the snapshot answers (the review of #117).
         const after = sorted(measured.after);
         const afterMedian = after[Math.floor(after.length / 2)]!;
@@ -216,7 +217,8 @@ test('snapshot: the outline of a tab an agent opened, its refs, and its budgets 
  *
  * CI's runners only report these milliseconds (#163): a shared runner's speed decides them, 9.7 to 48.9 ms for the same
  * page (#166). What CI holds is SNAPSHOT_RATIO_MAX. So the per-platform budgets CI's runners once had are gone (#213):
- * one budget, held off CI and with CHORD_PERF_ENFORCE=1 (`within`). The 20,000-element and text-flood pages were 156 ms
+ * one budget, held off CI and with CHORD_PERF_ENFORCE=1 (`within`); the typical page's, with CHORD_PERF_ENFORCE=1 only
+ * (SNAPSHOT_TYPICAL_MS, #375). The 20,000-element and text-flood pages were 156 ms
  * at worst on any runner.
  */
 /**
@@ -227,8 +229,22 @@ test('snapshot: the outline of a tab an agent opened, its refs, and its budgets 
  */
 const SNAPSHOT_RATIO_MAX = 2;
 
-/** The typical page's snapshot budget: its median, and its slow end (p90 of 20 runs: never one pause). */
+/**
+ * The typical page's snapshot budget: its median, and its slow end (p90 of 20 runs: never one pause). Held only on
+ * reference hardware (CHORD_PERF_ENFORCE=1), and reported everywhere else, the Linux container included (#375). The
+ * container on a shared desktop isn't steady enough for a 25 ms median: measured 2026-11-28, alone ×3 per side,
+ * interleaved, the same Electron, main against the commit before the frames work (b3a5bb2c^):
+ * - main's medians were 18.8 to 27.8 ms and the commit before's 18.1 to 31.0 ms; both failed it;
+ * - on the same runs their ratios to a plain walk of the page were 1.29 to 1.61 and 1.20 to 1.44.
+ * The snapshot's own cost is what SNAPSHOT_RATIO_MAX holds, on every runner, CI's too.
+ */
 const SNAPSHOT_TYPICAL_MS = { median: 25, worst: 60 };
+
+/** A time under its budget on reference hardware (CHORD_PERF_ENFORCE=1); elsewhere, one over it is reported on the test. */
+function onReference(ms: number, budget: number, seen: string): void {
+  if (process.env['CHORD_PERF_ENFORCE'] === '1') expect(ms, seen).toBeLessThan(budget);
+  else if (ms >= budget) test.info().annotations.push({ type: 'over budget (reported)', description: `${ms.toFixed(1)} ms, budget ${budget} ms: ${seen}` });
+}
 
 /** The huge pages' budget, on the median of five runs (a single pause can take one run far past it). */
 const SNAPSHOT_HUGE_MS = 300;
