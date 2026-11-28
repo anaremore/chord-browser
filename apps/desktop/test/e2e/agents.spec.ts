@@ -490,16 +490,39 @@ test('an agent’s tab off screen keeps its animation frames for its session, pa
     };
     // Past the bar's steady frame (2 s here, its bar idle now): still parked, still painting.
     await shell.waitForTimeout(2500);
-    expect(await fps()).toBeGreaterThan(0);
+    expect(await fps()).toBeGreaterThan(20);
     // No call for the cap (8 s here): let go, no frames.
     await expect.poll(fps, { timeout: 20_000 }).toBe(0);
     // Its next call, one naming none of its tabs: full speed again (SF3 on #361).
     await mcp.call('list_tabs');
-    await expect.poll(fps, { timeout: 10_000 }).toBeGreaterThan(0);
+    await expect.poll(fps, { timeout: 10_000 }).toBeGreaterThan(20);
     // The agent goes (its relay ends): done, and its tab is let go, no more frames.
     mcp.child.stdin!.end();
     await expect.poll(async () => (await agents(app)).connections, { timeout: 15_000 }).toBe(0);
     await expect.poll(fps, { timeout: 10_000 }).toBe(0);
+  } finally {
+    await app.close();
+  }
+  rmSync(profile, { recursive: true, force: true, maxRetries: 3 });
+});
+
+test('an agent’s tab its session runs at full speed is never put to sleep, though hidden past the sleep wait and its bar quiet (SF1, round 2 of #361)', async () => {
+  test.setTimeout(60_000);
+  const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
+  // Development builds only: a hidden tab sleeps after 1.5 s (checked every 300 ms); the bar's steady frame is 1 s.
+  const app = await launch(profile, { CHORD_AGENTS: '1', CHORD_E2E_AGENT_STEADY_MS: '1000', CHORD_SLEEP_AFTER_MS: '1500', CHORD_IDLE_CHECK_MS: '300' });
+  try {
+    const shell = await pageWhere(app, isShell);
+    await expect.poll(async () => (await agents(app)).serving).toBeTruthy();
+    const mcp = relay(profile);
+    await mcp.request('initialize', CODEX);
+    const opening = mcp.call('open_tab', { url: `${site.origin}/shop?awake` });
+    await answer(app, 'Codex', 'Allow once');
+    await opening;
+    // Hidden, its bar quiet, three times past the sleep wait: still its page, never slept (a slept tab has none).
+    await shell.waitForTimeout(4500);
+    expect(await app.evaluate(({ webContents }) => webContents.getAllWebContents().some((c) => c.getURL().endsWith('?awake')))).toBe(true);
+    expect(await app.evaluate(({ webContents }) => webContents.getAllWebContents().find((c) => c.getURL().endsWith('?awake'))?.getBackgroundThrottling())).toBe(false);
   } finally {
     await app.close();
   }

@@ -289,6 +289,8 @@ export class Browser {
   agentSharing: (() => boolean) | null = null;
   /** The agents' tabs at full speed for their session (#358: AgentChords.fullSpeedTabs), parked off screen; set with the agents. */
   agentFullSpeedTabs: (() => NodeId[]) | null = null;
+  /** Whether one tab runs at full speed (AgentChords.isFullSpeed, O(1)): the idle keeper asks for every tab (round 2 of #361). */
+  agentIsFullSpeed: ((nodeId: NodeId) => boolean) | null = null;
 
   /** Which agent tabs run at full speed changed (#358): they're parked, or let go, now. */
   agentSpeedChanged(): void {
@@ -914,7 +916,7 @@ export class Browser {
         memoryLow: options.memoryLow,
         onBattery: options.onBattery,
         // An agent's tab its session runs at full speed stays awake (#358; SF1 on #361).
-        agentFullSpeed: (nodeId) => this.agentFullSpeedTabs?.().includes(nodeId) ?? false,
+        agentFullSpeed: (nodeId) => this.agentIsFullSpeed?.(nodeId) ?? false,
       },
       options.idle,
     );
@@ -1355,10 +1357,10 @@ export class Browser {
     if (repark) this.syncParking();
   }
 
-  /** Whether a window holds this tab's view parked (an agent's, a shared tab's). */
+  /** Whether a window holds this tab's view parked off screen (an agent's, a shared tab's), not as a pane you see (round 2 of #361). */
   private heldParked(nodeId: NodeId): boolean {
     const view = this.tabs.get(nodeId);
-    return Boolean(view && [...this.windows.values()].some((w) => w.holds(view)));
+    return Boolean(view && [...this.windows.values()].some((w) => w.parks(view)));
   }
 
   /**

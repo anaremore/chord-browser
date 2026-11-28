@@ -317,7 +317,12 @@ export class AgentChords {
    * still in an agent's chord: one that became yours never is (B1 on #361; prune takes it out of the set too).
    */
   fullSpeedTabs(): NodeId[] {
-    return [...this.unthrottled].filter((id) => this.chordOfTab(id) !== null);
+    return [...this.unthrottled].filter((id) => this.isFullSpeed(id));
+  }
+
+  /** Whether this tab runs at full speed now: O(1), for checks over every tab (the idle keeper's: round 2 of #361). */
+  isFullSpeed(nodeId: NodeId): boolean {
+    return this.unthrottled.has(nodeId) && this.chordOfTab(nodeId) !== null;
   }
 
   /** After a change to windows or tabs: a paused tab no one shows goes on; a done chord with no tabs left goes. */

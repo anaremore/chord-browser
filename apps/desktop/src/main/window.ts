@@ -625,6 +625,11 @@ export class AppWindow {
     return this.panes.includes(view) || this.parked.includes(view);
   }
 
+  /** Whether this view is parked here off screen only, not a pane you see. */
+  parks(view: WebContentsView): boolean {
+    return this.parked.includes(view) && !this.panes.includes(view);
+  }
+
   /**
    * Keep these shared tabs attached while they aren't on screen (ARCHITECTURE.md
    * §9), out of sight the way the frame snapshot keeps its pages (`offscreen`):

@@ -27,7 +27,8 @@ function browser(fullSpeed: string[] | null, live: Record<string, { agent: { sta
   const views = { a1: view('a1'), a2: view('a2'), kept: view('kept'), mine: view('mine') };
   const park = vi.fn();
   const parked = new Set<unknown>();
-  const w = { id: 'w1', isPrivate: false, window: { isDestroyed: () => false }, holds: (v: unknown) => parked.has(v), park };
+  const panes = new Set<unknown>();
+  const w = { id: 'w1', isPrivate: false, window: { isDestroyed: () => false }, holds: (v: unknown) => parked.has(v) || panes.has(v), parks: (v: unknown) => parked.has(v) && !panes.has(v), park };
   const state = {
     windows: { w1: { id: 'w1', activeChordId: 'c1', activeTab: { c1: 'mine' } } },
     chords: { c1: { id: 'c1' }, agent1: { id: 'agent1', agent: { name: 'Codex' } } },
@@ -47,7 +48,7 @@ function browser(fullSpeed: string[] | null, live: Record<string, { agent: { sta
   });
   const sync = () => (Browser.prototype as unknown as { agentSpeedChanged(): void }).agentSpeedChanged.call(self);
   sync();
-  return { park, views, parked, self, sync };
+  return { park, views, parked, panes, self, sync };
 }
 
 describe('an agent’s tabs parked for its session (#358)', () => {
@@ -86,5 +87,13 @@ describe('an agent’s tabs parked for its session (#358)', () => {
     b.park.mockClear();
     (Browser.prototype as unknown as { runEffects(effects: unknown[]): void }).runEffects.call(b.self, [{ e: t, nodeId: 'a1' }]);
     expect(b.park).toHaveBeenCalled();
+  });
+
+  it.each(['view.destroy', 'view.sleep'] as const)('a tab you see (a pane, not parked) closed or put to sleep (%s): no re-park, no extra layout (round 2 of #361)', (t) => {
+    const b = browser(['a1']);
+    b.panes.add(b.views.mine);
+    b.park.mockClear();
+    (Browser.prototype as unknown as { runEffects(effects: unknown[]): void }).runEffects.call(b.self, [{ e: t, nodeId: 'mine' }]);
+    expect(b.park).not.toHaveBeenCalled();
   });
 });
