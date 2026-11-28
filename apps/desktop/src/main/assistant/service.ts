@@ -146,8 +146,13 @@ interface ThreadState extends DuetChat {
   stopUnsaid: boolean;
   /** What of yours stopped its acting (a key and its code, a click, Back…), said with *Stopped: you used the tab*. */
   stoppedBy: string | null;
-  /** What the lease caught in each tab since its last result there (said in the next one), each with when (#348). */
-  caught: Map<NodeId, { text: string; at: number }[]>;
+  /**
+   * What the lease caught in each tab since its last result there (said in the next one), each with when (#348), and
+   * how many times past the cap (#371).
+   */
+  caught: Map<NodeId, { text: string; at: number; count: number }[]>;
+  /** #371: each tab's last note's chat row, while it may still count repeats (it's the chat's last message). */
+  noteRows: Map<NodeId, { text: string; message: AssistantMessage; count: number }>;
   /** Each action under way in a tab, its own end (user-watch's UserAction), oldest first. */
   actionEnds: Map<NodeId, (() => void)[]>;
   startedAt: number | null;
@@ -432,6 +437,7 @@ export class AssistantService {
       sendGrants: new Map(),
       actionEnds: new Map(),
       caught: new Map(),
+      noteRows: new Map(),
       stopUnsaid: false,
       stoppedBy: null,
       queuedTab: [],
@@ -1687,12 +1693,7 @@ export class AssistantService {
       caught: (node, since) => {
         const caught = s.caught.get(node.id) ?? [];
         s.caught.delete(node.id);
-        const said = (notes: typeof caught) => {
-          const texts: string[] = [];
-          for (const { text } of notes) if (!(text === USER_TAB_NOTES.print('') && texts.includes(text))) texts.push(text);
-          return texts;
-        };
-        return { caught: said(caught.filter((n) => n.at >= since)), earlier: said(caught.filter((n) => n.at < since)) };
+        return { caught: saidOnce(caught.filter((n) => n.at >= since)), earlier: saidOnce(caught.filter((n) => n.at < since)) };
       },
       // #348: the tab's clipboard put back before its notes are taken, so the step that copied hears it.
       settle: async (node) => {
@@ -1716,10 +1717,9 @@ export class AssistantService {
               const said = this.userTabNote(node.id, contents, what, detail, from);
               if (said === null) return;
               // In the chat, and in the next result there, so the model never says done when the page said no. When it
-              // came, so that result tells its own from earlier ones (#348; a print once in each, as it's taken).
-              const caught = s.caught.get(node.id) ?? [];
-              if (caught.length < CAUGHT_MAX) s.caught.set(node.id, [...caught, { text: said, at: stamp() }]);
-              if (s.thread) void this.activity(s, 'act', said, contents.isDestroyed() ? '' : contents.getURL(), false);
+              // came, so that result tells its own from earlier ones (#348); the same words grouped as it's taken (#371).
+              waitFor(s.caught, node.id, said);
+              if (s.thread) this.noteRow(s, node.id, said, contents.isDestroyed() ? '' : contents.getURL());
             },
             askDownload: async (download, signal) => {
               if (contents.isDestroyed()) return false;
@@ -1844,6 +1844,25 @@ export class AssistantService {
       return 'once';
     }
     return decision === 'thread' || decision === 'always' ? 'always' : decision === 'once' ? 'once' : 'deny';
+  }
+
+  /**
+   * #371: a note's muted row in the chat: a repeat of the tab's last note, while its row is still the chat's last
+   * message, counts on that row (*… (N times)*), never a row per alert; anything else in between, a new row.
+   */
+  private noteRow(state: ThreadState, nodeId: NodeId, said: string, detail: string): void {
+    const last = state.noteRows.get(nodeId);
+    if (last && last.text === said && state.messages.at(-1) === last.message) {
+      last.count++;
+      void this.updateMessage(last.message, { ...last.message.body, summary: timesSaid(said, last.count) } as AssistantMessageBody);
+      return;
+    }
+    const message: AssistantMessage = { id: uuidv7(), threadId: state.thread!.id, createdAt: Date.now(), body: { role: 'tool', tool: 'act', summary: said, detail, ok: false } };
+    // Now, not after its save: the next repeat finds it.
+    state.messages.push(message);
+    void this.persistence.assistant({ op: 'saveMessage', message: saved(message) }).catch(() => undefined);
+    this.schedulePush();
+    state.noteRows.set(nodeId, { text: said, message, count: 1 });
   }
 
   private async activity(state: ThreadState, tool: string, summary: string, detail = '', ok = true): Promise<void> {
@@ -2454,8 +2473,35 @@ export function actCard(card: ControlCard): AssistantActCard | null {
   };
 }
 
-/** At most this many caught notes wait for a tab's next result. */
-const CAUGHT_MAX = 10;
+/** At most this many kinds of caught notes (by their words) wait for a tab's next result; repeats never crowd one out. */
+const CAUGHT_KINDS = 10;
+/** #371: at most this many waiting notes kept a tab; past it, a repeat counts on its latest kept one. */
+const CAUGHT_KEPT = 100;
+
+/**
+ * #371: a note waiting in a tab, for the next result there: kept with when it came, unless 10 other kinds wait; past
+ * CAUGHT_KEPT, a repeat counts on its latest kept one instead (bounded, and its count true).
+ */
+function waitFor(caught: Map<NodeId, { text: string; at: number; count: number }[]>, nodeId: NodeId, text: string): void {
+  const waiting = caught.get(nodeId) ?? [];
+  const kinds = new Set(waiting.map((n) => n.text));
+  if (!kinds.has(text) && kinds.size >= CAUGHT_KINDS) return;
+  if (waiting.length >= CAUGHT_KEPT) {
+    const last = waiting.findLast((n) => n.text === text);
+    if (last) return void last.count++;
+  }
+  caught.set(nodeId, [...waiting, { text, at: stamp(), count: 1 }]);
+}
+
+/** #371: a note said N times: its words, with how many (a print, never: it's said once an action, #346). */
+const timesSaid = (text: string, count: number): string => (count > 1 && text !== USER_TAB_NOTES.print('') ? `${text} (${count} times)` : text);
+
+/** #371: a list's notes, the same words once, in the order they first came, with how many times. */
+function saidOnce(notes: { text: string; count: number }[]): string[] {
+  const counts = new Map<string, number>();
+  for (const { text, count } of notes) counts.set(text, (counts.get(text) ?? 0) + count);
+  return [...counts].map(([text, count]) => timesSaid(text, count));
+}
 
 /** The bar between the assistant's steps in a tab (the owner, 2026-11-24: it stays on while it works). */
 const BAR_BETWEEN = 'is working in this tab';

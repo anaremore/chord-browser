@@ -672,8 +672,8 @@ describe('The service’s side of acting (S18 M2e-2a; the reviews of #147)', () 
     leases.deps!.note('popup', 'blob:https://private.test/0b81');
     const said = host.caught({ id: t.mine }, Infinity);
     expect(said.earlier).toEqual([
-      'The page tried to open a site the user keeps private in a new tab or window; it wasn’t opened',
-      'The page tried to open a site the user keeps private in a new tab or window; it wasn’t opened',
+      // The same words twice: said once, with how many (#371).
+      'The page tried to open a site the user keeps private in a new tab or window; it wasn’t opened (2 times)',
     ]);
     expect(said.caught).toEqual([]);
     // Waiting, then reads turned off for the chord: cleared.
@@ -734,8 +734,7 @@ describe('The service’s side of acting (S18 M2e-2a; the reviews of #147)', () 
     // Chord's or the browser's pages: neutral words, never a private site's (the model may say it on: Opus's N-B,
     // Neon's N1 on #374).
     expect(host.caught({ id: t.mine }, Infinity).earlier).toEqual([
-      'The page tried to open a page Chord doesn’t name in a new tab or window; it wasn’t opened',
-      'The page tried to open a page Chord doesn’t name in a new tab or window; it wasn’t opened',
+      'The page tried to open a page Chord doesn’t name in a new tab or window; it wasn’t opened (2 times)',
       'The page tried to open a site the user keeps private in a new tab or window; it wasn’t opened',
       'The page tried to open mailto:ada@example.com in a new tab or window; it wasn’t opened',
     ]);
@@ -746,7 +745,7 @@ describe('The service’s side of acting (S18 M2e-2a; the reviews of #147)', () 
     const { host } = await hostOf(t);
     leases.deps!.note('dialog', 'alert: “Saved”', 'about:srcdoc');
     leases.deps!.note('dialog', 'alert: “Saved”', 'about:blank');
-    expect(host.caught({ id: t.mine }, Infinity).earlier).toHaveLength(2);
+    expect(host.caught({ id: t.mine }, Infinity).earlier).toEqual(['The page showed an alert (alert: “Saved”); it was closed (2 times)']);
   });
 
   it('#374: its chord off: never noted; a Never site added while notes wait clears them (Neon’s N2)', async () => {
@@ -766,6 +765,79 @@ describe('The service’s side of acting (S18 M2e-2a; the reviews of #147)', () 
     leases.deps!.note('file', 'a file picker');
     t.store.dispatch({ t: 'settings.set', settings: { assistant: { acting: false } } });
     expect(host.caught({ id: t.mine }, Infinity)).toEqual({ caught: [], earlier: [] });
+  });
+
+  /** #371: an alert the page shows again and again (a loop, one per frame). */
+  const ALERT = 'The page showed an alert (alert: “Saved”); it was closed';
+  const alert = () => leases.deps!.note('dialog', 'alert: “Saved”');
+  /** #371: the chat's activity rows for the lease's notes, by what they say. */
+  const rows = async (t: ReturnType<typeof setup>) =>
+    ((await t.inner.stateFor('c1')) as unknown as { messages: { body: { role: string; tool?: string; summary?: string } }[] }).messages
+      .filter((m) => m.body.role === 'tool' && m.body.tool === 'act')
+      .map((m) => m.body.summary);
+
+  it('#371: 25 identical alerts, then a file picker: said once with their count, the picker kept; one chat row for the alerts, its count kept up to date', async () => {
+    const t = setup();
+    const { s, host } = await hostOf(t);
+    (s as unknown as { thread: unknown }).thread = { id: 'th1' };
+    for (let i = 0; i < 25; i++) alert();
+    leases.deps!.note('file', 'a file picker');
+    expect(host.caught({ id: t.mine }, Infinity).earlier).toEqual([`${ALERT} (25 times)`, PICKER]);
+    await vi.waitFor(async () => expect(await rows(t)).toEqual([`${ALERT} (25 times)`, PICKER]));
+  });
+
+  it('#371: an alert, a picker, then the alert again: grouped in the result, but a new chat row once something came between', async () => {
+    const t = setup();
+    const { s, host } = await hostOf(t);
+    (s as unknown as { thread: unknown }).thread = { id: 'th1' };
+    alert();
+    leases.deps!.note('file', 'a file picker');
+    alert();
+    expect(host.caught({ id: t.mine }, Infinity).earlier).toEqual([`${ALERT} (2 times)`, PICKER]);
+    await vi.waitFor(async () => expect(await rows(t)).toEqual([ALERT, PICKER, ALERT]));
+  });
+
+  it('#371: an alert, then the assistant’s own words in the chat, then the alert again: a new row, never a count on one above what came between', async () => {
+    const t = setup();
+    const { s } = await hostOf(t);
+    (s as unknown as { thread: unknown }).thread = { id: 'th1' };
+    alert();
+    (s as unknown as { messages: unknown[] }).messages.push({ id: 'm-text', threadId: 'th1', createdAt: 0, body: { role: 'assistant', text: 'Saving now.' } });
+    alert();
+    await vi.waitFor(async () => expect(await rows(t)).toEqual([ALERT, ALERT]));
+  });
+
+  it('#371: repeats on both sides of a step’s start: each list counts its own', async () => {
+    const t = setup();
+    const { host } = await hostOf(t);
+    const { stamp } = await import('../../src/main/control/stamp');
+    alert();
+    alert();
+    const since = stamp();
+    for (let i = 0; i < 3; i++) alert();
+    expect(host.caught({ id: t.mine }, since)).toEqual({ caught: [`${ALERT} (3 times)`], earlier: [`${ALERT} (2 times)`] });
+  });
+
+  it('#371: 1,000 alerts: at most 100 kept, the count still true; 12 kinds: the first 10 kept, never one lost to repeats', async () => {
+    const t = setup();
+    const { s, host } = await hostOf(t);
+    for (let i = 0; i < 1000; i++) alert();
+    expect(((s as unknown as { caught: Map<string, unknown[]> }).caught.get(t.mine) ?? []).length).toBeLessThanOrEqual(100);
+    expect(host.caught({ id: t.mine }, Infinity).earlier).toEqual([`${ALERT} (1000 times)`]);
+    for (let i = 0; i < 30; i++) alert();
+    for (let k = 1; k <= 11; k++) leases.deps!.note('dialog', `alert: “Saved ${k}”`);
+    const kinds = host.caught({ id: t.mine }, Infinity).earlier;
+    expect(kinds).toHaveLength(10);
+    expect(kinds[0]).toBe(`${ALERT} (30 times)`);
+    expect(kinds.at(-1)).toBe('The page showed an alert (alert: “Saved 9”); it was closed');
+  });
+
+  it('#371: two prints in one list are said once, never with a count (#346)', async () => {
+    const t = setup();
+    const { host } = await hostOf(t);
+    leases.deps!.note('print', '');
+    leases.deps!.note('print', '');
+    expect(host.caught({ id: t.mine }, Infinity).earlier).toEqual([PRINT]);
   });
 
   it('#348: a closed tab’s notes don’t stay behind (N2)', async () => {
