@@ -224,12 +224,17 @@ const scriptId = (added: unknown): string | null => {
  * `renew`: an action's renewal, never sent once the lease has ended, and one answered after it taken out at once, the
  * lease's own left as they are (Neon's SF1, round 2 of #346). The end's own (0) is sent after, so it's the last to run.
  */
-async function moveHold(debug: Electron.Debugger, lease: Lease, until: number, sessions: (string | undefined)[], renew = false): Promise<void> {
+async function moveHold(debug: Electron.Debugger, lease: Lease, until: number, sessions: (string | undefined)[], renew = false, onTimeout?: (sessionId: string | undefined) => void): Promise<void> {
   if (renew && lease.ended) return;
   lease.printHoldUntil = until;
+  // #379: a command there that ran out its COMMAND_MS told to the caller (turnOff's hung sessions: Neon's SF1).
+  const failed = (sessionId: string | undefined) => (error: unknown) => {
+    if (timedOut(error)) onTimeout?.(sessionId);
+    return null;
+  };
   await Promise.all(
     sessions.map(async (sessionId) => {
-      const added = await command(debug, 'Page.addScriptToEvaluateOnNewDocument', { source: printUntil(lease.printToken, until), worldName: PRINT_HOLD_WORLD, runImmediately: true }, sessionId).catch(() => null);
+      const added = await command(debug, 'Page.addScriptToEvaluateOnNewDocument', { source: printUntil(lease.printToken, until), worldName: PRINT_HOLD_WORLD, runImmediately: true }, sessionId).catch(failed(sessionId));
       const id = scriptId(added);
       if (!id) return;
       if (renew && lease.ended) return void (await command(debug, 'Page.removeScriptToEvaluateOnNewDocument', { identifier: id }, sessionId).catch(() => undefined));
@@ -237,7 +242,7 @@ async function moveHold(debug: Electron.Debugger, lease: Lease, until: number, s
       lease.printUntilScripts.set(sessionId, id);
       lease.printScripts.set(sessionId, [...(lease.printScripts.get(sessionId) ?? []), id]);
       if (was) {
-        await command(debug, 'Page.removeScriptToEvaluateOnNewDocument', { identifier: was }, sessionId).catch(() => undefined);
+        await command(debug, 'Page.removeScriptToEvaluateOnNewDocument', { identifier: was }, sessionId).catch(failed(sessionId));
         lease.printScripts.set(sessionId, (lease.printScripts.get(sessionId) ?? []).filter((x) => x !== was));
       }
     }),
@@ -255,11 +260,14 @@ async function removePrintScripts(debug: Electron.Debugger, lease: Lease): Promi
 }
 
 /** #338: the lease's own session on the page let go (its binding with it). */
-async function dropPrintSession(debug: Electron.Debugger, lease: Lease): Promise<void> {
+async function dropPrintSession(debug: Electron.Debugger, lease: Lease, onTimeout?: () => void): Promise<void> {
   const sessionId = lease.printSession;
   if (!sessionId) return;
   lease.printSession = null;
-  await command(debug, 'Target.detachFromTarget', { sessionId }).catch(() => undefined);
+  await command(debug, 'Target.detachFromTarget', { sessionId }).catch((error: unknown) => {
+    // #379: told to the caller (Neon's SF1).
+    if (timedOut(error)) onTimeout?.();
+  });
 }
 
 /** Something caught outside the lease (a popup, the clipboard: tabs.ts, permissions.ts), said in the chat. */
@@ -305,11 +313,15 @@ export function onUserLeaseEnd(listener: (contents: WebContents, owner: string) 
   return () => void ending.delete(listener);
 }
 
+/** #370: a command that ran out its COMMAND_MS (command()'s own rejection), as against an error answer. */
+class CommandTimedOut extends Error {}
+const timedOut = (error: unknown): boolean => error instanceof CommandTimedOut;
+
 /** A command within COMMAND_MS, or a rejection (fail closed). */
 function command(debug: Electron.Debugger, method: string, params: object = {}, sessionId?: string): Promise<unknown> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const limit = new Promise<never>((_resolve, reject) => {
-    timer = setTimeout(() => reject(new Error(`${method} took too long`)), COMMAND_MS);
+    timer = setTimeout(() => reject(new CommandTimedOut(`${method} took too long`)), COMMAND_MS);
     timer.unref?.();
   });
   return Promise.race([debug.sendCommand(method, params, sessionId), limit]).finally(() => clearTimeout(timer));
@@ -453,7 +465,8 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
       command(debug, 'Page.setInterceptFileChooserDialog', { enabled: true }, sessionId),
       command(debug, 'WebAuthn.enable', { enableUI: false }, sessionId),
       // Network is on only for the bypass: it keeps no bodies (small buffers).
-      command(debug, 'Network.enable', NETWORK_BUFFERS, sessionId).then(() => command(debug, 'Network.setBypassServiceWorker', { bypass: true }, sessionId)),
+      // Never once the lease has ended (its bypass back off: C3; Neon's SF2 on #379).
+      command(debug, 'Network.enable', NETWORK_BUFFERS, sessionId).then(() => (lease.ended ? undefined : command(debug, 'Network.setBypassServiceWorker', { bypass: true }, sessionId))),
       // #338: a print the page tries is held in this frame's own isolated world while the lease is on (its deadline), and
       // said through the tab's binding; in the documents there now and each new one. After Page.enable (as
       // agents/pickers.ts), each within COMMAND_MS, so a frozen renderer fails the lease closed (Argon's B3). The hold
@@ -874,52 +887,92 @@ async function turnOff(contents: WebContents, lease: Lease): Promise<void> {
 }
 
 async function turnOffAttached(contents: WebContents, lease: Lease, debug: Electron.Debugger, detached: () => boolean): Promise<void> {
-  const quiet = (method: string, params: object = {}, sessionId?: string) => command(debug, method, params, sessionId).catch(() => undefined);
-  // The service worker always back first (C3), whatever ended the lease, before anything else goes.
-  for (const sessionId of [undefined, ...lease.sessions]) await quiet('Network.setBypassServiceWorker', { bypass: false }, sessionId);
+  // #370: a session that let a command run out its COMMAND_MS is hung (a page that answers nothing). Only a timeout
+  // counts: an error answer (a session gone) is quick anyway. Its commands from then on are sent all at once, in their
+  // order, and waited for once (#379, Opus's S1): they run as it answers again, so a page that was only slow (busy, a
+  // print dialog) still ends clean, and a hung one costs one COMMAND_MS, never one per command. What answers in the
+  // browser process (auto-attach, the lease's own session, Fetch, WebAuthn) is always tried: it answers while the page
+  // hangs (Opus's probe on #379).
+  const hung = new Set<string | undefined>();
+  const markHung = (sessionId: string | undefined) => void hung.add(sessionId);
+  /** One command, bounded; its answer (`ok`), an error answer, or a timeout (which marks its session hung). */
+  const send = (method: string, params: object, sessionId?: string): Promise<'ok' | 'error' | 'timeout'> =>
+    command(debug, method, params, sessionId).then(
+      () => 'ok' as const,
+      (error: unknown) => {
+        if (!timedOut(error)) return 'error' as const;
+        markHung(sessionId);
+        return 'timeout' as const;
+      },
+    );
+  /** A session's commands in order: one after another while it answers; once it's hung, the rest at once. */
+  const inOrder = async (sessionId: string | undefined, commands: [string, object][]): Promise<void> => {
+    for (const [i, [method, params]] of commands.entries()) {
+      if (hung.has(sessionId)) {
+        await Promise.all(commands.slice(i).map(([m, p]) => send(m, p, sessionId)));
+        return;
+      }
+      await send(method, params, sessionId);
+    }
+  };
+  const everywhere = [undefined, ...lease.sessions];
+  // The service worker always back first (C3), whatever ended the lease, before anything else goes; in every session
+  // at once (#370).
+  await Promise.all(everywhere.map((sessionId) => send('Network.setBypassServiceWorker', { bypass: false }, sessionId)));
   // #338: prints let go in every frame's documents (the hold's deadline over), whoever's attachment: a frame of
-  // another site prints again with no reload (Fable's B1).
-  await moveHold(debug, lease, 0, [undefined, ...lease.sessions]);
+  // another site prints again with no reload (Fable's B1). Not in a session that's hung (#370): its deadline went as
+  // the lease ended (letPrintsGo), and runs once it answers.
+  await moveHold(debug, lease, 0, everywhere.filter((sessionId) => !hung.has(sessionId)), false, markHung);
   if (lease.mine) {
     leftovers.delete(contents);
     return void debug.detach();
   }
   // Auto-attach off detaches what it attached; if it can't be turned off, those frames stay attached (and, once Fetch is
-  // off there, unheld): the next lease holds them again.
-  const off = await command(debug, 'Target.setAutoAttach', { autoAttach: false, waitForDebuggerOnStart: false, flatten: true }).then(
-    () => true,
-    () => false,
-  );
+  // off there, unheld): the next lease holds them again. Always tried, whatever the page (it answers in the browser
+  // process: a hung page's left on would keep every new frame and worker paused for good: both reviewers' B1 on #379);
+  // only its own failure or timeout leaves the frames for the next lease. The lease's own session on the page, and its
+  // binding, gone (#338; always: Opus's S2 on #379). Every session's catches at once (#370), each in its own order:
+  // Fetch off first.
+  const [off] = await Promise.all([
+    send('Target.setAutoAttach', { autoAttach: false, waitForDebuggerOnStart: false, flatten: true }).then((answer) => answer === 'ok'),
+    dropPrintSession(debug, lease, () => markHung(undefined)),
+    ...[...lease.sessions, undefined].map((sessionId) =>
+      inOrder(sessionId, [
+        ['Fetch.disable', {}],
+        ['Network.disable', {}],
+        // #338: Page.disable leaves scripts to run in new documents: taken out (Argon's SF2), and the binding off.
+        // Documents they ran in keep them, asking each time, and nothing holds their print outside a lease (its
+        // deadline is over).
+        ...(lease.printScripts.get(sessionId) ?? []).map((identifier): [string, object] => ['Page.removeScriptToEvaluateOnNewDocument', { identifier }]),
+        ...(sessionId
+          ? ([
+              ['Runtime.removeBinding', { name: printBinding(printTokenOf(contents)) }],
+              ['Runtime.disable', {}],
+            ] as [string, object][])
+          : []),
+        ['Page.disable', {}],
+        ['WebAuthn.disable', {}],
+        ['Page.setInterceptFileChooserDialog', { enabled: false }],
+      ]),
+    ),
+  ]);
   if (off) leftovers.delete(contents);
-  // #338: the lease's own session on the page, and its binding, gone.
-  await dropPrintSession(debug, lease);
-  for (const sessionId of [...lease.sessions, undefined]) {
-    await quiet('Fetch.disable', {}, sessionId);
-    await quiet('Network.disable', {}, sessionId);
-    // #338: Page.disable leaves scripts to run in new documents: taken out (Argon's SF2), and the binding off. Documents
-    // they ran in keep them, asking each time, and nothing holds their print outside a lease (its deadline is over).
-    for (const identifier of lease.printScripts.get(sessionId) ?? []) await quiet('Page.removeScriptToEvaluateOnNewDocument', { identifier }, sessionId);
-    if (sessionId) {
-      await quiet('Runtime.removeBinding', { name: printBinding(printTokenOf(contents)) }, sessionId);
-      await quiet('Runtime.disable', {}, sessionId);
-    }
-    await quiet('Page.disable', {}, sessionId);
-    await quiet('WebAuthn.disable', {}, sessionId);
-    await quiet('Page.setInterceptFileChooserDialog', { enabled: false }, sessionId);
-  }
   if (off) return;
   if (detached()) return void leftovers.delete(contents);
   // Still attached, and left for the next lease. One still paused runs now, its catches off (the lease is over: it's
-  // yours), never left blank until a later lease (Neon's SF-2 on #366); left as running.
+  // yours), never left blank until a later lease (Neon's SF-2 on #366). At once, in each (one COMMAND_MS in all), and
+  // always tried (#379, both reviewers' B2): one whose run didn't answer stays paused, for the next lease to run (a run
+  // on a frame that's running is nothing).
   const ran = [...lease.paused];
-  // At once, in each (one COMMAND_MS in all, never one after another).
-  await Promise.all(ran.map((frame) => quiet('Runtime.runIfWaitingForDebugger', {}, frame)));
+  const answers = await Promise.all(ran.map((frame) => send('Runtime.runIfWaitingForDebugger', {}, frame)));
+  const running = ran.filter((_, i) => answers[i] === 'ok');
   // Only those it ran: one announced meanwhile stays paused, for the next lease (Neon's round 2 on #366).
-  for (const frame of ran) lease.paused.delete(frame);
+  for (const frame of running) lease.paused.delete(frame);
   if (detached()) return void leftovers.delete(contents);
   handOn(contents, lease);
-  // Left as running, only if still there: a frame gone meanwhile is never put back (Neon's round 2 on #366).
-  for (const frame of ran) if (lease.sessions.has(frame)) leftovers.get(contents)?.set(frame, false);
+  // Left as running, only if it ran and is still there: a frame gone meanwhile is never put back (Neon's round 2 on
+  // #366).
+  for (const frame of running) if (lease.sessions.has(frame)) leftovers.get(contents)?.set(frame, false);
 }
 
 /** `putBack`: the clipboard too (every end but your own input's). */

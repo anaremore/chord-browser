@@ -144,13 +144,6 @@ class FakeTab extends EventEmitter {
 
 type Action = { owner: string; begun: 'on' | 'busy' | 'no'; end(): void; ended: boolean };
 
-/**
- * How long the end may take to run out: a page whose session hangs answers nothing, so each command there waits its
- * whole COMMAND_MS, and each begin queued behind it sets up, gives up and turns everything off, one command after
- * another (seed 1322; 386 since #366): several of those are minutes of fake time, not the sim kit's 2 minutes.
- */
-const SETTLE_MS = 10 * 60_000;
-
 const OPS = ['begin A', 'begin A', 'begin B', 'end', 'end', 'stop A', 'stop B', 'your hands', 'DevTools', 'renderer gone', 'frame', 'wait', 'wait', 'wait'] as const;
 
 describe('the lease on a tab of yours, in random orders', () => {
@@ -237,9 +230,9 @@ describe('the lease on a tab of yours, in random orders', () => {
       // Everything ends: every action, then time runs out (the tail, any card's wait, every command's limit).
       hold.holding = false;
       for (const action of actions) if (!action.ended) action.end();
-      await sim.settle(SETTLE_MS);
+      await sim.settle();
       for (const action of actions) if (!action.ended) action.end();
-      await sim.settle(SETTLE_MS);
+      await sim.settle();
       check('settled');
       invariant(userLeaseOwner(contents) === null, 'settled: no lease is on');
       invariant((hold.count.get(contents) ?? 0) === 0, `settled: every hold let go of (${hold.count.get(contents) ?? 0} left)`);
