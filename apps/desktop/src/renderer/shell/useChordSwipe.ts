@@ -107,7 +107,7 @@ export function useChordSwipe(options: Options): ChordSwipe {
     /** The chords changed (one deleted, added or moved). */
     onChords: undefined as undefined | (() => void),
     /** The chord on screen as of the last change: the pane leaving when the next one comes. */
-    shownId: undefined as string | undefined,
+    shownId: options.currentId as string | undefined,
     /** A phased gesture the swipe let go of: the rest of it is held off until the OS's end or fling. */
     heldForEnd: false,
   });
