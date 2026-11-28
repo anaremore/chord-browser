@@ -290,6 +290,42 @@ describe('The lease on a tab of yours (S18 M2e-2a, C1)', () => {
     }
   });
 
+  it('#374: you copy right after Stop, while the lease’s put-back waits for the page’s copy to settle: yours stays (Neon’s SF-1, round 2)', async () => {
+    vi.useFakeTimers();
+    try {
+      const t = yourTab();
+      await beginUserAction(t.contents, 'chat:1', t.deps());
+      t.pageCopies('the page’s');
+      // Stop: the lease ends, and puts the clipboard back once the page's copy has settled.
+      endUserLease(t.contents, 'chat:1');
+      await vi.advanceTimersByTimeAsync(20);
+      // Your Ctrl+C: the lease is already gone, but its put-back isn't.
+      t.clip.set('copied by you');
+      endUserLease(t.contents);
+      await vi.advanceTimersByTimeAsync(AFTER_MS + 200);
+      expect(t.clip.get()).toBe('copied by you');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('#374: a copy that can’t be put back is said once, never then also as changed (Neon’s SF-2, Opus’s N-A)', async () => {
+    vi.useFakeTimers();
+    try {
+      const t = yourTab();
+      t.clip.unrestorable();
+      await beginUserAction(t.contents, 'chat:1', t.deps());
+      t.pageCopies('the page’s');
+      endUserAction(t.contents);
+      await vi.advanceTimersByTimeAsync(100);
+      endUserLease(t.contents, 'chat:1');
+      await vi.advanceTimersByTimeAsync(AFTER_MS + 200);
+      expect(t.notes.filter((n) => n.startsWith('clipboard:'))).toEqual(['clipboard: not put back']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('#374: two put-backs at once (the step’s, and the lease’s end by Stop): one, said once (Neon’s B2b)', async () => {
     vi.useFakeTimers();
     try {

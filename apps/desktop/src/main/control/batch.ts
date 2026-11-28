@@ -73,9 +73,10 @@ export async function runBatch(scope: ControlScope, browser: ControlBrowser, arg
   const earlier: string[] = [];
   // A later step's earlier ones came after the batch began (after the step before it): the batch's own (#374, Opus's
   // SF-1). Only the first step's are from before it.
+  // In the order they came: a later step's earlier ones before its own (Neon's N2, round 2 of #374).
   const takeNotes = (data: Record<string, unknown> | undefined, step: number) => {
-    if (Array.isArray(data?.['caught'])) for (const c of data['caught']) if (typeof c === 'string') caught.push(c);
     if (Array.isArray(data?.['earlier'])) for (const c of data['earlier']) if (typeof c === 'string') (step === 0 ? earlier : caught).push(c);
+    if (Array.isArray(data?.['caught'])) for (const c of data['caught']) if (typeof c === 'string') caught.push(c);
   };
   let changes: unknown;
   let last: Record<string, unknown> = {};

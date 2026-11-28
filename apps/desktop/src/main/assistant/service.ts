@@ -747,26 +747,38 @@ export class AssistantService {
     if (this.settings.readsNothing || node?.kind !== 'tab' || this.isPrivateChord(node.chordId) || this.settings.offChords.includes(node.chordId)) return null;
     if (this.privateAddress(node.url) || (!contents.isDestroyed() && this.privateAddress(contents.getURL()))) return null;
     if (from !== undefined && this.privateAddress(from)) return null;
-    // A popup's address judged as a page; another program's (mailto:, an app's link) by the user's Never sites only.
-    const kept = what === 'popup' ? this.privateAddress(detail) : what === 'external' && this.neverAddress(detail);
-    return USER_TAB_NOTES[what](plainNote(kept ? 'a site the user keeps private' : detail));
+    // A popup's or another program's address: a site the user keeps private never named, and Chord's or the browser's
+    // pages said as such, in words the model can say on (never "private": Opus's N-B, Neon's N1 on #374); another
+    // program's (mailto:, an app's link) named, as ever.
+    if (what === 'popup' || what === 'external') {
+      const kind = this.addressKind(detail);
+      if (kind === 'never') return USER_TAB_NOTES[what]('a site the user keeps private');
+      if (kind === 'browser' && what === 'popup') return USER_TAB_NOTES[what]('a page Chord doesn’t name');
+    }
+    return USER_TAB_NOTES[what](plainNote(detail));
   }
 
   /**
-   * #374: an address never named in a note (Neon's B1, Opus's SF-3), judged by the one inside a wrapper (blob:,
-   * view-source:, filesystem:): one of Chord's own pages or the browser's (chord:, chrome:, devtools:, an extension's),
-   * anything not a web page or a file, or a site the user keeps private. about: (blank, srcdoc) is its tab's own page.
+   * #374: what an address is, judged by the one inside its wrappers (blob:, view-source:, filesystem:): `page`, its tab's
+   * own (about:blank, about:srcdoc); `web`, a web page or a file; `never`, one on a site the user keeps private;
+   * `browser`, one of Chord's or the browser's (chord:, chrome:, devtools:, an extension's, data:, javascript:);
+   * `app`, another program's (mailto:, tel:, an app's link).
    */
-  private privateAddress(url: string): boolean {
+  private addressKind(url: string): 'page' | 'web' | 'never' | 'browser' | 'app' {
     const inner = innerAddress(url);
-    if (/^about:/i.test(inner)) return false;
-    if (!/^(https?|file):/i.test(inner)) return true;
-    return onNeverSite(inner, this.settings.neverSites);
+    if (/^about:/i.test(inner)) return 'page';
+    if (/^(https?|file):/i.test(inner)) return onNeverSite(inner, this.settings.neverSites) ? 'never' : 'web';
+    if (/^(chrome|chord|devtools|chrome-extension|chrome-untrusted|extension|data|javascript|blob|view-source|filesystem):/i.test(inner) || !/^[a-z][a-z0-9+.-]*:/i.test(inner)) return 'browser';
+    return 'app';
   }
 
-  /** #374: an address on a site the user keeps private, through any wrapper. */
-  private neverAddress(url: string): boolean {
-    return onNeverSite(innerAddress(url), this.settings.neverSites);
+  /**
+   * #374: a tab or a frame whose notes are never said (Neon's B1, Opus's SF-3): anything but a web page, a file or its
+   * tab's own about: page (Chord's or the browser's pages, another program's), or a site the user keeps private.
+   */
+  private privateAddress(url: string): boolean {
+    const kind = this.addressKind(url);
+    return kind !== 'page' && kind !== 'web';
   }
 
   private readable(node: TabNode): boolean {

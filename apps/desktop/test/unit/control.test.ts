@@ -3014,13 +3014,14 @@ describe('acting through the gate (S18 M2c)', () => {
       // Step 1's earlier came before the batch; step 2's came during it (after step 1): the batch's own (Opus's SF-1 on
       // #374).
       const OLD = 'The page tried to open a file picker; it wasn’t shown';
+      // Step 2's earlier came before its own caught: in the batch's, in that order (Neon's N2, round 2 of #374).
       const lists = [
         { caught: [ALERT], earlier: [OLD] },
-        { caught: [], earlier: [PRINT] },
+        { caught: [ALERT], earlier: [PRINT] },
       ];
       const t = await acting({ act: yoursWith(() => lists.shift() ?? { caught: [], earlier: [] }) });
       const data = result(await runBatch(t.scope, t.browser, { tab_id: t.tab, steps: [{ tool: 'click', ref: 'e1' }, { tool: 'click', ref: 'e1' }] }, new AbortController().signal)).data;
-      expect(data).toMatchObject({ caught: [ALERT, PRINT], earlier: [OLD] });
+      expect(data).toMatchObject({ caught: [ALERT, PRINT, ALERT], earlier: [OLD] });
       const u = await acting({ deep: { hit: { ok: false, why: 'file' } }, act: yoursWith(() => ({ caught: [], earlier: [PRINT] })) });
       const refused = refusal(await runBatch(u.scope, u.browser, { tab_id: u.tab, steps: [{ tool: 'click', ref: 'e1' }] }, new AbortController().signal));
       expect(refused).toMatchObject({ earlier: [PRINT] });

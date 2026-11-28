@@ -727,10 +727,17 @@ describe('The service’s side of acting (S18 M2e-2a; the reviews of #147)', () 
     const { host } = await hostOf(t);
     t.store.dispatch({ t: 'settings.set', settings: { assistant: { neverSites: ['private.test'] } } });
     leases.deps!.note('popup', 'chrome-extension://abcdefghijklmnop/popup.html');
+    leases.deps!.note('popup', 'data:text/html,<h1>x</h1>');
     leases.deps!.note('popup', `https://${'a'.repeat(150)}.private.test/`);
+    // Another program's address (a mailto: link opened as a popup): judged by the user's sites only, so named.
+    leases.deps!.note('popup', 'mailto:ada@example.com');
+    // Chord's or the browser's pages: neutral words, never a private site's (the model may say it on: Opus's N-B,
+    // Neon's N1 on #374).
     expect(host.caught({ id: t.mine }, Infinity).earlier).toEqual([
+      'The page tried to open a page Chord doesn’t name in a new tab or window; it wasn’t opened',
+      'The page tried to open a page Chord doesn’t name in a new tab or window; it wasn’t opened',
       'The page tried to open a site the user keeps private in a new tab or window; it wasn’t opened',
-      'The page tried to open a site the user keeps private in a new tab or window; it wasn’t opened',
+      'The page tried to open mailto:ada@example.com in a new tab or window; it wasn’t opened',
     ]);
   });
 
