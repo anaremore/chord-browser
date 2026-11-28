@@ -803,11 +803,12 @@ export async function startAgentSite(): Promise<{ server: Server; origin: string
     '/frame-leaves-inner':
       '<title>Leaving</title><button id=b>Leave go</button><script>document.getElementById("b").addEventListener("mouseenter", () => { const f = frameElement; const up = parent; up.setTimeout(() => { up.goneLog = "removed"; f.remove(); }, 0); }, { once: true });</script>',
     // Its changes come 40 ms apart (under the settle's quiet, ACT_SETTLE_QUIET_MS) and end by about 300 ms, inside the
-    // settle's own limit (ACT_SETTLE_MS, 500): 70 ms apart, they ran past it, and on a slower timer (macOS) the answer
-    // came at the limit with the last change still to come (#351's merge tier).
+    // settle's own limit (ACT_SETTLE_MS, 500): 70 ms apart, they ran past it (#351's merge tier, macOS). Timed by
+    // MessageChannel posts, never setTimeout, which a background tab's frame may have throttled past the settle's quiet
+    // (macOS, 1 repeat in 5).
     '/frame-busy': '<title>Busy host</title><main><iframe title="Busy" src="/frame-busy-inner"></iframe></main>',
     '/frame-busy-inner':
-      '<title>Busy</title><button id=b>Work</button><p id=log></p><script>document.getElementById("b").onclick = () => { let n = 0; const step = () => { n++; document.getElementById("log").textContent = n < 8 ? "working " + n : "all done"; if (n < 8) setTimeout(step, 40); }; step(); };</script>',
+      '<title>Busy</title><button id=b>Work</button><p id=log></p><script>const ch = new MessageChannel(); let next = null; ch.port1.onmessage = () => { if (!next) return; if (performance.now() < next.at) return void ch.port2.postMessage(0); const f = next.fn; next = null; f(); }; const later = (fn, ms) => { next = { fn, at: performance.now() + ms }; ch.port2.postMessage(0); }; document.getElementById("b").onclick = () => { let n = 0; const step = () => { n++; document.getElementById("log").textContent = n < 8 ? "working " + n : "all done"; if (n < 8) later(step, 40); }; step(); };</script>',
     // #347: a frame whose button says when the pointer is on it.
     '/frame-hover': '<title>Hover host</title><main><iframe title="Hover" src="/frame-hover-inner"></iframe></main>',
     '/frame-hover-inner':
