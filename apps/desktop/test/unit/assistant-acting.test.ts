@@ -1193,7 +1193,7 @@ describe('The lease on a tab of yours (S18 M2e-2a, C1)', () => {
    * #370: a tab of yours on someone else's attachment, with two frames in other processes; once `stall` is on, each
    * session answers after `slow` ms (Infinity: never, a hung page), and what was sent from then on is kept.
    */
-  const stalling = (t: ReturnType<typeof yourTab>, slow: (session: string | undefined) => number) => {
+  const stalling = (t: ReturnType<typeof yourTab>, slow: (session: string | undefined, method: string) => number) => {
     (t.debug as unknown as { attach(): void }).attach();
     const send = (t.debug as unknown as { sendCommand: (m: string, p: unknown, s?: string) => Promise<unknown> }).sendCommand;
     const state = { stall: false, sent: [] as { m: string; s: string | undefined; at: number }[] };
@@ -1201,7 +1201,7 @@ describe('The lease on a tab of yours (S18 M2e-2a, C1)', () => {
     (t.debug as unknown as { sendCommand: typeof send }).sendCommand = async (m, p, s) => {
       if (state.stall) {
         state.sent.push({ m, s, at: Date.now() });
-        const ms = slow(s);
+        const ms = slow(s, m);
         if (ms === Infinity) return new Promise(() => undefined);
         await new Promise((r) => setTimeout(r, ms));
       }
@@ -1228,11 +1228,36 @@ describe('The lease on a tab of yours (S18 M2e-2a, C1)', () => {
       const fetchOff = state.sent.filter((c) => c.m === 'Fetch.disable');
       expect(fetchOff.map((c) => c.s ?? 'page').sort()).toEqual(['f1', 'f2', 'page']);
       expect(fetchOff.every((c) => c.at - start < 4 * COMMAND_MS)).toBe(true);
+      // What the page would feel left on, tried in each too: the file chooser back, WebAuthn's own UI back.
+      // All at once in each, in the round after the one that timed out: never one after another.
+      for (const m of ['Page.setInterceptFileChooserDialog', 'WebAuthn.disable']) {
+        const sent = state.sent.filter((c) => c.m === m);
+        expect(sent.map((c) => c.s ?? 'page').sort(), m).toEqual(['f1', 'f2', 'page']);
+        expect(sent.every((c) => c.at - start < 2 * COMMAND_MS), m).toBe(true);
+      }
       // Nothing more waits on them: the whole end is over well before the old ~30 commands' time.
       await vi.advanceTimersByTimeAsync(2 * COMMAND_MS);
       const after = state.sent.length;
       await vi.advanceTimersByTimeAsync(60 * COMMAND_MS);
       expect(state.sent.length).toBe(after);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('#370: a frame that hangs partway (its Network.disable never answers): the file chooser and WebAuthn still turned back after it', async () => {
+    vi.useFakeTimers();
+    try {
+      const t = yourTab();
+      const state = stalling(t, (s, m) => (s === 'f1' && m === 'Network.disable' ? Infinity : 0));
+      expect(await beginUserAction(t.contents, 'chat:1', deps())).toBe('on');
+      state.stall = true;
+      endUserLease(t.contents);
+      await vi.advanceTimersByTimeAsync(60 * COMMAND_MS);
+      const f1 = state.sent.filter((c) => c.s === 'f1').map((c) => c.m);
+      for (const m of ['WebAuthn.disable', 'Page.setInterceptFileChooserDialog']) expect(f1, m).toContain(m);
+      // The rest of it skipped: it's hung.
+      expect(f1).not.toContain('Page.disable');
     } finally {
       vi.useRealTimers();
     }

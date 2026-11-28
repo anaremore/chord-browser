@@ -865,9 +865,18 @@ async function turnOffAttached(contents: WebContents, lease: Lease, debug: Elect
   // #338: the lease's own session on the page, and its binding, gone (the page hung: let go of, unsent: #370).
   if (hung.has(undefined)) lease.printSession = null;
   else await dropPrintSession(debug, lease);
-  // Every session at once (#370), each in its own order: Fetch off first, then the rest.
+  // Every session at once (#370), each in its own order: Fetch off first, then the rest. What the page would feel left
+  // on (Fetch, the file chooser held, WebAuthn's own UI) is always tried: in a hung session all at once, never the rest.
   await Promise.all(
     [...lease.sessions, undefined].map(async (sessionId) => {
+      if (hung.has(sessionId)) {
+        await Promise.all([
+          quiet('Fetch.disable', {}, sessionId, true),
+          quiet('Page.setInterceptFileChooserDialog', { enabled: false }, sessionId, true),
+          quiet('WebAuthn.disable', {}, sessionId, true),
+        ]);
+        return;
+      }
       await quiet('Fetch.disable', {}, sessionId, true);
       await quiet('Network.disable', {}, sessionId);
       // #338: Page.disable leaves scripts to run in new documents: taken out (Argon's SF2), and the binding off.
@@ -879,8 +888,8 @@ async function turnOffAttached(contents: WebContents, lease: Lease, debug: Elect
         await quiet('Runtime.disable', {}, sessionId);
       }
       await quiet('Page.disable', {}, sessionId);
-      await quiet('WebAuthn.disable', {}, sessionId);
-      await quiet('Page.setInterceptFileChooserDialog', { enabled: false }, sessionId);
+      await quiet('WebAuthn.disable', {}, sessionId, true);
+      await quiet('Page.setInterceptFileChooserDialog', { enabled: false }, sessionId, true);
     }),
   );
   if (off) return;
