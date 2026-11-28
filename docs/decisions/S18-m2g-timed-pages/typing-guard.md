@@ -151,4 +151,7 @@ Install is idempotent: present and live means nothing is done (Argon's SF2).
 - **Disarm's live check** runs when the guard comes down, not as each event lands: a document erased between its last event and the disarm says erased.
 - **Enter 10–20 ms into its window** after a page moved the focus is reported done, with the moved note, as at the top.
 - **A block only erased meanwhile** (an ad's blank frame written as the text goes in) is said apart from one that stopped something: for text, the values check decides; for a key, it counts as moved (#368 round 2, Opus's S3).
+- **A key with a block only erased meanwhile** (no values check for a key): said *lost* ("some of it may not have reached the field"), never *nothing was typed* (#368 round 3).
+- **A hostile frame of another process that stalls its live check** past the session's command limit (DEEP_COMMAND_MS) twice answers nothing, so it's skipped like a session gone. The top's own *lost* and *moved* stay honest.
+- **No E2E for the user typing into another site's frame after the guard comes down;** the unit covers its top unblocked (S1).
 - **The assistant's lease in a tab of yours:** frames there have no guard (no preload in your tabs' frames). Focus that ends in one is refused, as before.

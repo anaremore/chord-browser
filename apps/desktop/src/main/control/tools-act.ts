@@ -698,11 +698,11 @@ async function actOn(call: Call, tool: ActTool, args: Record<string, unknown>, l
       const down = await guards.unguard(waitMs);
       const stopped = page.frameBlocks(false);
       if (typeof down !== 'object') return down;
-      // A block only erased meanwhile (an ad's blank frame written as the text went in): for text, the values check
-      // after it says whether the text went elsewhere; for a key, there's none, so it counts as moved (#368 round 2,
-      // Opus's S3).
-      const erasedMoves = down.erased === true && tool !== 'type';
-      return { ...down, moved: down.moved || erasedMoves || stopped, passed: down.passed + (stopped ? 1 : 0) };
+      // A block only erased meanwhile (an ad's blank frame written as the input went in): for text, the values check
+      // after it says whether the text went elsewhere (#368 round 2, Opus's S3); for a key, there's none, so it may have
+      // gone there: lost, "some of it may not have reached the field", never "nothing was typed" (round 3, Opus).
+      const erasedLost = down.erased === true && tool !== 'type';
+      return { ...down, moved: down.moved || stopped, lost: down.lost || erasedLost, passed: down.passed + (stopped ? 1 : 0) };
     };
     /** The guard's own counts: the session's in an agent's tab, the preload's in a tab of yours. */
     const counts = () => deep?.guards ?? page;
@@ -775,6 +775,9 @@ async function actOn(call: Call, tool: ActTool, args: Record<string, unknown>, l
       // Always down: the input's events are on their way (each its own message), and unguard waits for the last one
       // (none sent: no wait).
       const down = await disarmGuard(inputBegan ? undefined : 0);
+      // The text went in only if an insertion of it passed and wasn't cancelled (#368 round 3, Opus's S2 nit): a retry
+      // whose arm comes back dead never says it did.
+      if (tool === 'type' && until === 'beforeinput' && typeof down === 'object' && down.passed - (down.cancelled ?? 0) > 0) textWent = true;
       if (failed) {
         refused = failed;
         // Nothing reached the page, for sure: nothing was sent, or all of it was seen by the guard, stopped (none went
@@ -1121,7 +1124,6 @@ async function actOn(call: Call, tool: ActTool, args: Record<string, unknown>, l
           // nothing goes in (the review of #117).
           const remembered = await actOn({ op: 'values', mode: 'remember' });
           if (!remembered.ok) return actRefusal(remembered);
-          textWent = true;
           await page.insertText(text as string);
           return null;
         },

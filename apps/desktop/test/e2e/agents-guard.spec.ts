@@ -255,6 +255,18 @@ test('a field whose input handler writes a harmless blank frame: typed, never �
   });
 });
 
+test('a key on a field whose input handler writes a harmless blank frame: never “nothing was typed”, the key went in (#368 round 3, Opus)', async () => {
+  test.setTimeout(90_000);
+  await agentOn(async ({ allowed, open, inTab }) => {
+    const { tab_id, content } = await open('/guard-input-blank');
+    const name = refOf(content, 'textbox "Name"');
+    expect(name, content).toBeDefined();
+    const pressed = await allowed('press_key', { tab_id, ref: name!, key: 'Space' });
+    expect([pressed.isError, pressed.text]).toEqual([true, ACT_REFUSALS.focusLost]);
+    expect(await inTab(`${site.origin}/guard-input-blank`, 'document.getElementById("n").value')).toBe(' ');
+  });
+});
+
 test('the field’s own beforeinput handler takes the focus, to a password field or a frame’s field: nothing typed anywhere, the focus said to have moved; names that shadow the guard’s change nothing (#354: Argon’s B3, SF2)', async () => {
   test.setTimeout(150_000);
   await agentOn(async ({ allowed, open, inTab }) => {
