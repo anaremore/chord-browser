@@ -50,7 +50,7 @@ import { compareStamps, isDeviceId, isStamp, type Stamp } from './stamps';
 /* ---------- Things ---------- */
 
 /** One field of a merged thing: its winning value, and the stamp of the change that set it. */
-export interface SyncField {
+interface SyncField {
   v: unknown;
   at: Stamp;
 }
@@ -66,19 +66,19 @@ export interface SyncThing {
 export type SyncValues = Record<string, unknown>;
 
 /** What sync carries (S15 §1's table): setup, the icons it uses, and each computer's `device` record. */
-export const SYNC_TYPES: ReadonlySet<string> = new Set(['chord', 'folder', 'tab', 'split', 'favorite', 'theme', 'settings', 'route', 'effects', 'icon', 'device']);
+const SYNC_TYPES: ReadonlySet<string> = new Set(['chord', 'folder', 'tab', 'split', 'favorite', 'theme', 'settings', 'route', 'effects', 'icon', 'device']);
 /** Facts: an icon's id is its content, so it has no stamp and never changes. */
 const FACTS: ReadonlySet<string> = new Set(['icon']);
 export const NODE_TYPES: ReadonlySet<string> = new Set(['folder', 'tab', 'split']);
 /** A fact's stamp: older than any change. Never written: a fact's record has no `at`. */
-export const FACT_STAMP: Stamp = [0, 0, ''];
+const FACT_STAMP: Stamp = [0, 0, ''];
 
 export const thingKey = (type: string, id: string): string => `${type}\n${id}`;
 export const isGone = (thing: SyncThing | undefined): boolean => thing?.fields['deleted']?.v === true;
 export const valuesOf = (thing: SyncThing): SyncValues => Object.fromEntries(Object.entries(thing.fields).map(([name, f]) => [name, f.v]));
 
 /** The newest stamp among a thing's fields. */
-export function newestStamp(thing: SyncThing): Stamp {
+function newestStamp(thing: SyncThing): Stamp {
   let at = FACT_STAMP;
   for (const field of Object.values(thing.fields)) if (compareStamps(field.at, at) > 0) at = field.at;
   return at;
@@ -267,10 +267,9 @@ export const localThemeFields = (theme: CustomTheme): SyncValues => ({ ...themeR
 export const localRouteFields = (route: LinkRoute): SyncValues => ({ ...routeRecord(route, ANY).set });
 /** A site's Effects; null once it has none (a site without Effects isn't kept). */
 export const localEffectsFields = (site: SiteEffects): SyncValues | null => (hasEffects(site) ? { ...effectsRecord(site, ANY).set } : null);
-export const localIconFields = (mime: string, data: string): SyncValues => ({ mime, data });
 
 /** Whether a setting syncs: S15 §1's *exported and synced* ones, and this computer's family of shortcuts. Never the proxy. */
-export const syncsSetting = (key: string): boolean => SETTING_TRAVEL[key as keyof Settings] === 'sync' || SETTING_TRAVEL[key as keyof Settings] === 'family';
+const syncsSetting = (key: string): boolean => SETTING_TRAVEL[key as keyof Settings] === 'sync' || SETTING_TRAVEL[key as keyof Settings] === 'family';
 
 /** One saved setting as the settings thing's fields (dotted for a group's parts); null for one that doesn't sync. */
 export function localSettingFields(key: string, value: unknown, platform: Platform): SyncValues | null {
@@ -513,7 +512,7 @@ function iconUrl(ctx: ApplyContext, id: string | null): string | null {
  * computer's family of shortcuts; the ones it has that the synced ones don't
  * go back to Chord's.
  */
-export function syncSettingsPatch(merged: SyncThing, changed: readonly string[], local: SyncValues, platform: Platform): SettingsPatch | null {
+function syncSettingsPatch(merged: SyncThing, changed: readonly string[], local: SyncValues, platform: Platform): SettingsPatch | null {
   const family = `shortcuts.${shortcutFamily(platform)}`;
   const allowed = (name: string) => name === family || (!name.startsWith('shortcuts.') && syncsSetting(name.split('.')[0]!));
   const values = Object.fromEntries(Object.entries(valuesOf(merged)).filter(([name]) => allowed(name)));
@@ -672,7 +671,7 @@ export function planApply(changed: Iterable<SyncChange>, ctx: ApplyContext): Syn
 }
 
 /** Things per `sync.apply`: each is one store change on main, small enough for a frame (as an import's parts, merge.ts). */
-export const SYNC_PART = 50;
+const SYNC_PART = 50;
 
 /**
  * A push as `sync.apply` parts: chords first, then nodes (parents first, a

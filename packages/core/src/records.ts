@@ -76,7 +76,7 @@ export interface DataRecord {
 }
 
 /** Where a sidebar node is: one field, so a merge can't leave a tab half-moved. */
-export interface RecordPos {
+interface RecordPos {
   chord: string;
   section: Section;
   parent: string | null;
@@ -106,7 +106,7 @@ const time = (v: unknown): number | null => (typeof v === 'number' && Number.isS
  * something's placed beside it (a chord made after it), so a file or another
  * computer can't put one here.
  */
-export const isRank = (v: unknown): v is string => {
+const isRank = (v: unknown): v is string => {
   if (typeof v !== 'string' || v.length === 0 || v.length > 200) return false;
   try {
     generateKeyBetween(v, null);
@@ -147,7 +147,7 @@ function chordThemeFrom(raw: unknown): ChordThemeSpec | null {
  * a password, not even one in a configuration file's address. Null for one
  * that can't be used.
  */
-export function exportedProxy(value: unknown): ProxySettings | null {
+function exportedProxy(value: unknown): ProxySettings | null {
   const proxy = cleanProxy(value);
   if (!proxy?.pac || proxy.pac.startsWith('data:')) return proxy;
   const url = new URL(proxy.pac);
@@ -590,7 +590,7 @@ function imageRefFrom(raw: unknown): AssistantImage | null {
  * this moment: a citation's tab, a fill card's values (never saved anyway),
  * how many images a reply was still making, and Codex's own copy of one.
  */
-export function exportedBody(body: AssistantMessageBody): AssistantMessageBody {
+function exportedBody(body: AssistantMessageBody): AssistantMessageBody {
   // As stored, which an older Chord may have written with less in it.
   switch (body.role) {
     case 'user':
