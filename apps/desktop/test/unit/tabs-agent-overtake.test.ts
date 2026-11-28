@@ -157,6 +157,22 @@ describe('an agent tab’s first page overtaken, or stopped (#277, round 1 of #2
     expect(pickers.firstLoadPending(t.page)).toBe(false);
   });
 
+  it('woken after it slept, then Stop while it waits for its session and Reload (Neon’s SF on #373): its address loads, never the history it had', async () => {
+    const nav = { entries: [{ url: 'https://before.test/', title: 'Before' }, { url: FIRST, title: 'First' }], index: 1 };
+    let open = () => {};
+    const gate = new Promise<void>((r) => (open = r));
+    const t = setup(gate, nav);
+    await settle();
+    expect(t.manager.stopWaiting(t.page as never)).toBe(true);
+    open();
+    await settle();
+    expect(t.loaded()).toEqual([]);
+    t.manager.reload(t.page as never);
+    await settle();
+    expect(t.page.navigationHistory.restore).not.toHaveBeenCalled();
+    expect(t.loaded()).toContain(FIRST);
+  });
+
   it('its first page come: a later load is only a load (the hold stays on)', async () => {
     const t = setup();
     await settle();

@@ -455,7 +455,12 @@ export class TabManager {
     this.deps.onContentsCreated(view.webContents, nodeId);
     if (internal) return view;
 
-    const nav = this.pendingHistory.get(nodeId);
+    // An agent's tab is never restored: it loads its blank priming page first, and Electron restores no history over a
+    // page that has loaded anything ("Cannot restore history on webContents that have previously loaded a page"). Its
+    // address instead, so a read finds its page (Fable's P1 on #361). Dropped here, so a Stop and Reload before its
+    // first page never restores it either (Neon's SF on #373). What it had before it slept is lost: its back/forward
+    // list, its scroll position and any unsent form fields.
+    const nav = armed ? undefined : this.pendingHistory.get(nodeId);
     this.pendingHistory.delete(nodeId);
     const contents = view.webContents;
     if (nav) {
@@ -470,10 +475,7 @@ export class TabManager {
     const url = node.url;
     const load = () => {
       if (contents.isDestroyed()) return;
-      // An agent's tab has loaded its blank priming page by now, and Electron restores no history over a page that has
-      // loaded anything ("Cannot restore history on webContents that have previously loaded a page"): its address
-      // instead, so a read finds its page (Fable's P1 on #361; its back/forward list from before it slept is lost).
-      if (nav && !armed) {
+      if (nav) {
         this.restoreInto(contents, nav, url);
       } else {
         void contents.loadURL(url).catch(() => {
@@ -546,7 +548,7 @@ export class TabManager {
       this.priming.add(contents);
       void armed.then(primed);
     };
-    this.whenProxied(contents, due, armed ? overtake : undefined, Boolean(nav) && !armed);
+    this.whenProxied(contents, due, armed ? overtake : undefined, Boolean(nav));
     return view;
   }
 
