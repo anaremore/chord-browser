@@ -46,8 +46,13 @@ pnpm deadcode                  # Knip, on demand only
 - **`ELECTRON_RUN_AS_NODE`.** Electron-based hosts (editors, agent shells) set it, and then Electron starts as plain
   Node. `apps/desktop/scripts/electron-vite.mjs` removes it for `dev` and `build`; a script or test that spawns
   Electron must delete it from the child's env too, as the E2E specs do.
-- **`CHORD_TEST_TEMP`.** Tests make throwaway profiles in the system temp folder (`vitest.setup.ts`,
-  `apps/desktop/test/run-temp.ts`). On the owner's machine, set it to a folder on Z: so C: doesn't fill.
+- **`CHORD_TEST_TEMP`.** Tests and the QA scripts make throwaway profiles and folders under one base
+  (`scripts/test-temp.mjs`, used by `vitest.setup.ts` and `apps/desktop/test/run-temp.ts`): `CHORD_TEST_TEMP` if
+  it's set (the owner's machine: `Z:\Temp\chord-tests`), the system temp folder on CI, else the worktree's own
+  `.tmp/tests`. A test's own `os.tmpdir()` lands inside it. A dev script never calls `os.tmpdir()` itself (#364).
+- **Where temp goes (the owner, 2026-11-28).** Never a temp folder or file in the root of `Z:\` or `Z:\Projects`, and
+  nothing loose in `Z:\Projects\chord-browser-wt\`. Chord's temp goes under `Z:\Temp\chord-browser\` (logs in
+  `Z:\Temp\chord-browser\logs\`) or inside a worktree's own `.tmp/`; test profiles stay on `CHORD_TEST_TEMP`.
 - **Build on Z:.** The repo, its worktrees, `node_modules` and builds live on Z:. C: is small, and tests once
   filled it.
 - **Worktrees** go under `Z:\Projects\chord-browser-wt\<name>`, made with `git worktree add` from the main checkout.

@@ -5,19 +5,19 @@
  * tens of gigabytes. Pointing TEMP/TMP/TMPDIR at the run's folder gathers all
  * of it: the workers and the Chords they launch inherit the variables. Folders
  * left by runs that were killed are swept when the next run starts.
- * CHORD_TEST_TEMP, when set, is where the run's folder goes instead of the
- * system temp folder (to keep test profiles off the system drive).
+ * The run's folder goes under scripts/test-temp.mjs' base: CHORD_TEST_TEMP,
+ * else the system temp folder on CI, else the worktree's .tmp/tests (#364).
  */
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { testTempBase } from '../../../scripts/test-temp.mjs';
 
 const PREFIX = 'chord-test-run-';
 /** Longer than any run, so a sweep never takes the folder of a run still going. */
 const STALE_MS = 6 * 3_600_000;
 
 export default function globalSetup(): () => void {
-  const base = process.env['CHORD_TEST_TEMP'] || tmpdir();
+  const base = testTempBase();
   mkdirSync(base, { recursive: true });
   for (const name of readdirSync(base)) {
     if (!name.startsWith(PREFIX)) continue;

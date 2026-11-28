@@ -11,6 +11,8 @@ import { defineConfig } from '@playwright/test';
 export default defineConfig({
   testDir: 'test/forms',
   outputDir: 'test-results/forms-output',
+  // Chromium's throwaway profiles go in the run's temp folder, under the test temp base (#364), as every suite's do.
+  globalSetup: './test/run-temp.ts',
   timeout: 60_000,
   workers: 1,
   reporter: process.env['CI'] ? [['list'], ['github']] : 'list',

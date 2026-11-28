@@ -2,13 +2,14 @@
  * Unit tests that need files make throwaway folders in tmpdir(). Each test
  * file gets its own temp folder, removed after its last test, so none of them
  * outlive the run (left behind, test folders filled a disk). The folder sits
- * in the real temp folder, kept in CHORD_TEST_REAL_TMP across files, or in
- * CHORD_TEST_TEMP when it's set (to keep test files off the system drive).
+ * under the base scripts/test-temp.mjs gives (CHORD_TEST_TEMP, else the system
+ * temp folder on CI, else the worktree's .tmp/tests: #364), kept in
+ * CHORD_TEST_REAL_TMP across files.
  */
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll } from 'vitest';
+import { testTempBase } from './scripts/test-temp.mjs';
 
 const PREFIX = 'chord-unit-';
 /** Longer than any test file runs, so a sweep never takes a folder still in use. */
@@ -22,7 +23,7 @@ const remove = (dir: string) => {
   }
 };
 
-const base = (process.env['CHORD_TEST_REAL_TMP'] ??= process.env['CHORD_TEST_TEMP'] || tmpdir());
+const base = (process.env['CHORD_TEST_REAL_TMP'] ??= testTempBase());
 mkdirSync(base, { recursive: true });
 for (const name of readdirSync(base)) {
   if (!name.startsWith(PREFIX)) continue;
