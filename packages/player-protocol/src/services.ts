@@ -20,10 +20,10 @@
  * Pure: no Electron, no DOM.
  */
 
-export type IdentityId = 'google' | 'apple' | 'facebook';
+type IdentityId = 'google' | 'apple' | 'facebook';
 
 /** Hosts (and their subdomains), optionally only some paths on them. */
-export interface HostRule {
+interface HostRule {
   hosts: readonly string[];
   /** Path prefixes, matched whole: `/gp/video` covers `/gp/video` and `/gp/video/…`, not `/gp/videos`. */
   paths?: readonly string[];
@@ -44,7 +44,7 @@ export interface Service {
 const AMAZON = ['amazon.com', 'amazon.co.uk', 'amazon.de', 'amazon.fr', 'amazon.it', 'amazon.es', 'amazon.ca', 'amazon.com.au', 'amazon.co.jp', 'amazon.in', 'amazon.com.br', 'amazon.com.mx'];
 
 /** Sign-in with another account, offered by several services. */
-export const IDENTITY: Record<IdentityId, readonly string[]> = {
+const IDENTITY: Record<IdentityId, readonly string[]> = {
   google: ['accounts.google.com'],
   apple: ['appleid.apple.com', 'idmsa.apple.com'],
   facebook: ['www.facebook.com', 'm.facebook.com'],
@@ -55,7 +55,7 @@ export const IDENTITY: Record<IdentityId, readonly string[]> = {
  * checks, and Disney's account frame (MyDisney, on Disney+ and Hulu). A path
  * after the host limits it to that path (reCAPTCHA, not all of www.google.com).
  */
-export const FRAMES = [
+const FRAMES = [
   'www.google.com/recaptcha',
   'recaptcha.google.com/recaptcha',
   'www.recaptcha.net',
@@ -104,7 +104,7 @@ export const SERVICES: readonly Service[] = [
 ];
 
 /** Whether `host` is one of `hosts` or a subdomain of one. */
-export function hostMatches(host: string, hosts: readonly string[]): boolean {
+function hostMatches(host: string, hosts: readonly string[]): boolean {
   return hosts.some((h) => host === h || host.endsWith(`.${h}`));
 }
 

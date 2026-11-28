@@ -28,7 +28,7 @@ export interface Rgb {
 
 const DEG = Math.PI / 180;
 
-export function oklchToOklab({ l, c, h }: Oklch): Oklab {
+function oklchToOklab({ l, c, h }: Oklch): Oklab {
   return { l, a: c * Math.cos(h * DEG), b: c * Math.sin(h * DEG) };
 }
 
@@ -74,7 +74,7 @@ export function over(top: Rgb, alpha: number, bottom: Rgb): Rgb {
 }
 
 /** WCAG 2 relative luminance. */
-export function luminance({ r, g, b }: Rgb): number {
+function luminance({ r, g, b }: Rgb): number {
   return 0.2126 * gammaDecode(r) + 0.7152 * gammaDecode(g) + 0.0722 * gammaDecode(b);
 }
 

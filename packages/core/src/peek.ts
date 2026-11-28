@@ -16,7 +16,7 @@ export interface PeekBox {
 export const PEEK_MIN = { width: 360, height: 240 } as const;
 
 /** An edge or corner of the card, by compass point. */
-export type PeekEdge = 'n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw';
+type PeekEdge = 'n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw';
 
 /** What a press on the card does: move it (its header's empty part), resize it from an edge, or nothing of Peek's own. */
 export type PeekGrip = PeekEdge | 'move';

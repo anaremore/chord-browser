@@ -45,7 +45,7 @@ export const READER_MEASURE = { narrow: 30, medium: 36, wide: 44 } as const;
  * macOS, Sitka on Windows, the desktop's serif on Linux), so no second
  * typeface ships with Chord. Code is the computer's monospace.
  */
-export const READER_FONTS = {
+const READER_FONTS = {
   sans: fontFamily,
   serif: `Charter, 'Bitstream Charter', 'Sitka Text', Cambria, Georgia, serif`,
   mono: `ui-monospace, 'SF Mono', 'Cascadia Mono', Consolas, 'DejaVu Sans Mono', monospace`,

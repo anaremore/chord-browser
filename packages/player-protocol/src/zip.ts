@@ -49,7 +49,7 @@ export interface ZipEntryInfo {
 /* ---------- Writing ---------- */
 
 /** Every file and symlink under `root`, as archive names (forward slashes), sorted so archives are reproducible. */
-export async function listTree(root: string): Promise<string[]> {
+async function listTree(root: string): Promise<string[]> {
   const out: string[] = [];
   const walk = async (dir: string) => {
     const entries = await readdir(dir, { withFileTypes: true });

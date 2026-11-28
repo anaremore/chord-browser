@@ -90,7 +90,7 @@ export interface WriteSeq {
 }
 
 /** An earlier change of yours to an entity, waiting with a later one in one write (`WriteOp.before`): stamped first, as of its own time. */
-export interface WriteStep {
+interface WriteStep {
   value: WriteOp['value'];
   at: number;
   back?: true;
@@ -106,7 +106,7 @@ export interface WriteStep {
  * another computer) wins over the earlier only, never loses to it. At most
  * MAX_STEPS are kept.
  */
-export const STEP_MS = 0;
+const STEP_MS = 0;
 /** At most this many earlier changes kept with one write: the first (which may have made it) and the latest. */
 const MAX_STEPS = 16;
 /** The kinds sync stamps: only theirs are kept in steps (a tab's history, a window, never). */
@@ -187,7 +187,7 @@ export interface ArchiveEntry {
 }
 
 /** A history page that matched a search, with its frecency now. */
-export interface HistoryHit {
+interface HistoryHit {
   url: string;
   title: string;
   visitCount: number;
@@ -562,6 +562,5 @@ export function opsForState(state: State): WriteOp[] {
 }
 
 export type { AssistantOp, AssistantResult } from './assistant';
-export type { Candidate, LoginPatch, NewLogin, PasswordOp, PasswordProblem, PasswordResult, VaultState, VaultStatus } from './passwords';
-export type { PasswordStageBatch, PasswordStageReply, TransferOp } from './password-transfer';
-export type { ExportPhase } from './export';
+export type { PasswordOp, PasswordProblem, PasswordResult, VaultState } from './passwords';
+export type { PasswordStageBatch, PasswordStageReply } from './password-transfer';
