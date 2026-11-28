@@ -90,7 +90,7 @@ export function imageSearchFor(engine: SearchEngineId, googleFree: boolean): { e
 }
 
 /** How many suggestions the command bar shows. */
-export const MAX_SUGGESTIONS = 5;
+const MAX_SUGGESTIONS = 5;
 
 /** Where to ask an engine for suggestions; null for an address, which never leaves Chord. */
 export function suggestUrl(query: string, engine: SearchEngineId = 'google'): string | null {

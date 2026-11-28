@@ -182,17 +182,6 @@ export function nodeIds(state: HasNodes): NodeId[] {
   return out;
 }
 
-/** How many nodes there are. */
-export function nodeCount(state: HasNodes): number {
-  let n = 0;
-  const buckets = ownOf(state.nodes as NodeBuckets);
-  for (const key in buckets) {
-    const bucket = buckets[key as BucketKey];
-    if (bucket) n += Object.keys(ownOf(bucket)).length;
-  }
-  return n;
-}
-
 /**
  * The nodes an Immer patch is about, by its path: one, under
  * `['nodes', bucket, id, …]`; every one in the bucket, or in the state, when

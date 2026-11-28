@@ -167,7 +167,7 @@ export type CsvColumn = 'url' | 'username' | 'password' | 'note' | 'name' | 'rea
  * login_password,login_totp`. ⚠ 1Password: `Title,Url,Username,Password,
  * OTPAuth,…,Notes` (8) or `title,website,username,password,notes,…` (older).
  */
-export const CSV_COLUMNS: Record<CsvColumn, readonly string[]> = {
+const CSV_COLUMNS: Record<CsvColumn, readonly string[]> = {
   url: ['url', 'loginuri', 'website', 'uri', 'urls', 'loginurl', 'address', 'webaddress', 'hostname', 'origin'],
   username: ['username', 'loginusername', 'login', 'user', 'email', 'emailaddress'],
   password: ['password', 'loginpassword', 'pass'],
@@ -211,7 +211,7 @@ export const PASSWORD_SOURCE_NAMES: Record<PasswordSource, string> = {
 };
 
 /** Whose header this is: S17 §10's table, the names in order (case and spacing aside). */
-export function csvSource(header: readonly string[]): PasswordSource | null {
+function csvSource(header: readonly string[]): PasswordSource | null {
   const names = header.map(columnName).join(',');
   if (names === 'name,url,username,password,note') return 'chrome';
   if (names.startsWith('url,username,password,httprealm,formactionorigin')) return 'firefox';
@@ -245,7 +245,7 @@ export interface ImportedLogin {
  * - `kind`: not a sign-in (a password manager's note, card or identity);
  * - `text`: a username with control characters in it, which no page's field holds.
  */
-export type ImportIssueKind = 'address' | 'app' | 'password' | 'long' | 'kind' | 'text';
+type ImportIssueKind = 'address' | 'app' | 'password' | 'long' | 'kind' | 'text';
 
 /** Control characters (C0 and DEL): never in a username a page's field could hold. */
 // eslint-disable-next-line no-control-regex -- matching control characters is the point.
@@ -304,7 +304,7 @@ export function importOrigin(text: string): { origin: string } | { issue: 'addre
 }
 
 /** What one data row is: a sign-in, or an issue; and whether it held a one-time-code secret (never kept). */
-export function csvRow(fields: readonly string[], long: readonly number[], columns: Partial<Record<CsvColumn, number>>, row: number): { login?: ImportedLogin; issue?: ImportIssue; otp: boolean } {
+function csvRow(fields: readonly string[], long: readonly number[], columns: Partial<Record<CsvColumn, number>>, row: number): { login?: ImportedLogin; issue?: ImportIssue; otp: boolean } {
   const get = (column: CsvColumn) => {
     const at = columns[column];
     return at === undefined ? '' : (fields[at] ?? '');
@@ -451,7 +451,7 @@ export interface PasswordImportPlan {
 }
 
 /** What differs between a file's sign-in and yours. The username can't: it's part of what makes them the same sign-in. */
-export type PasswordDifference = 'password' | 'note';
+type PasswordDifference = 'password' | 'note';
 
 /**
  * The file against the vault: a sign-in of the file is the vault's when its

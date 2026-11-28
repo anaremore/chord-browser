@@ -91,7 +91,7 @@ export interface AlternativeValue {
 }
 
 /** What Chromium's `PasswordForm` and `FormParsingResult` say, by field. */
-export interface ParsedPasswordForm {
+interface ParsedPasswordForm {
   readonly username: PasswordField | null;
   readonly password: PasswordField | null;
   readonly newPassword: PasswordField | null;
@@ -125,12 +125,12 @@ export interface ParseOptions {
 }
 
 /** `kMaxParseableFields`. */
-export const MAX_PARSEABLE_FIELDS = 10_000;
+const MAX_PARSEABLE_FIELDS = 10_000;
 
 type AutocompleteFlag = 'none' | 'username' | 'current-password' | 'new-password' | 'one-time-code' | 'cc';
 
 /** `ParseAutocomplete`: only the last token counts, after a trailing `webauthn`. */
-export function parseAutocomplete(attribute: string): { flag: AutocompleteFlag; webauthn: boolean } {
+function parseAutocomplete(attribute: string): { flag: AutocompleteFlag; webauthn: boolean } {
   const tokens = attribute.split(/[\t\n\f\r ]+/).filter(Boolean);
   let webauthn = false;
   if (tokens.length && tokens[tokens.length - 1]!.toLowerCase() === 'webauthn') {

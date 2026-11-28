@@ -19,7 +19,7 @@
 declare const URL: new (url: string) => { protocol: string; hostname: string; port: string; pathname: string; search: string };
 
 /** Points for where a typed word appears: at the start of the text, at the start of a word, or inside one. */
-export const MATCH_POINTS = { textStart: 1000, wordStart: 700, inside: 300 } as const;
+const MATCH_POINTS = { textStart: 1000, wordStart: 700, inside: 300 } as const;
 /** A word found only in a row's detail (its address) scores this much less. */
 const DETAIL_PENALTY = 150;
 const INITIALS_POINTS = 250;
@@ -182,7 +182,7 @@ const CHOICE_CARRY = 0.9;
 /** What a pick remembers of the typed text. */
 export const foldChoiceText = (typed: string) => terms(typed).join(' ').slice(0, 64);
 
-export const choiceUses = (c: Choice, now: number) => c.uses * DAILY_CHOICE_DECAY ** Math.max(0, (now - c.lastUsedAt) / DAY_MS);
+const choiceUses = (c: Choice, now: number) => c.uses * DAILY_CHOICE_DECAY ** Math.max(0, (now - c.lastUsedAt) / DAY_MS);
 
 /** The uses after picking it again (or 1 for a new pick). */
 export const pickedAgain = (previous: Choice | undefined, now: number) => (previous ? CHOICE_CARRY * choiceUses(previous, now) + 1 : 1);

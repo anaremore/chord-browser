@@ -159,7 +159,7 @@ export function shortcutUsing(combo: string, platform: Platform, overrides: Shor
 }
 
 /** Whether two lists name the same keys in the same order. */
-export function sameKeys(a: readonly string[], b: readonly string[], platform: Platform): boolean {
+function sameKeys(a: readonly string[], b: readonly string[], platform: Platform): boolean {
   return a.length === b.length && a.every((k, i) => sameCombo(k, b[i]!, platform));
 }
 

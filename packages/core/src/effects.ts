@@ -341,7 +341,7 @@ export function effectsTurn(host: string, ask: string): string {
 }
 
 /** The longest outline the assistant gets. */
-export const OUTLINE_MAX = 30_000;
+const OUTLINE_MAX = 30_000;
 
 /** An outline as the page wrote it, without the characters a page can hide instructions in (Unicode tags, zero-width and bidi controls), and capped. */
 export function cleanOutline(text: string): string {
