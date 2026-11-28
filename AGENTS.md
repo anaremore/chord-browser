@@ -49,10 +49,11 @@ pnpm deadcode                  # Knip, on demand only
 - **`CHORD_TEST_TEMP`.** Tests and the QA scripts make throwaway profiles and folders under one base
   (`scripts/test-temp.mjs`, used by `vitest.setup.ts` and `apps/desktop/test/run-temp.ts`): `CHORD_TEST_TEMP` if
   it's set (the owner's machine: `Z:\Temp\chord-tests`), the system temp folder on CI, else the worktree's own
-  `.tmp/tests`. A test's own `os.tmpdir()` lands inside it. A dev script never calls `os.tmpdir()` itself (#364).
+  .tmp/tests (gitignored). A test's own `os.tmpdir()` lands inside it; a dev script never calls `os.tmpdir()`
+  itself (#364).
 - **Where temp goes (the owner, 2026-11-28).** Never a temp folder or file in the root of `Z:\` or `Z:\Projects`, and
   nothing loose in `Z:\Projects\chord-browser-wt\`. Chord's temp goes under `Z:\Temp\chord-browser\` (logs in
-  `Z:\Temp\chord-browser\logs\`) or inside a worktree's own `.tmp/`; test profiles stay on `CHORD_TEST_TEMP`.
+  `Z:\Temp\chord-browser\logs\`) or inside a worktree's own .tmp folder; test profiles stay on `CHORD_TEST_TEMP`.
 - **Build on Z:.** The repo, its worktrees, `node_modules` and builds live on Z:. C: is small, and tests once
   filled it.
 - **Worktrees** go under `Z:\Projects\chord-browser-wt\<name>`, made with `git worktree add` from the main checkout.
