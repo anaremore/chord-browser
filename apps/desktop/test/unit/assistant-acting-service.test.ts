@@ -682,6 +682,18 @@ describe('The service’s side of acting (S18 M2e-2a; the reviews of #147)', () 
     expect(host.caught({ id: t.mine }, Infinity)).toEqual({ caught: [], earlier: [] });
   });
 
+  it('#348: a page Chord never reads for what it is (gone to a blob:) is still the page that did it: its notes said (only the user’s own settings drop them)', async () => {
+    const t = setup();
+    const { host } = await hostOf(t);
+    t.store.dispatch({ t: 'tab.updated', nodeId: t.mine, url: 'blob:https://game.example/0b81' });
+    leases.deps!.note('print', '');
+    expect(host.caught({ id: t.mine }, Infinity).earlier).toEqual([PRINT]);
+    // On a site the user keeps private, by the address inside the blob:: never.
+    t.store.dispatch({ t: 'settings.set', settings: { assistant: { neverSites: ['game.example'] } } });
+    leases.deps!.note('print', '');
+    expect(host.caught({ id: t.mine }, Infinity)).toEqual({ caught: [], earlier: [] });
+  });
+
   it('#348: a closed tab’s notes don’t stay behind (N2)', async () => {
     const t = setup();
     const { s, host } = await hostOf(t);

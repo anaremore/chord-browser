@@ -743,8 +743,10 @@ export class AssistantService {
     const sites = this.settings.neverSites;
     const kept = (url: string) => onNeverSite(/^blob:/i.test(url) ? url.slice(5) : url, sites);
     const node = nodeOf(this.browser.store.state, nodeId);
-    if (this.settings.readsNothing || node?.kind !== 'tab' || !this.readable(node)) return null;
-    if (!contents.isDestroyed() && kept(contents.getURL())) return null;
+    // The user's own settings only: a page Chord never reads for what it is (a blob:, by its own address) is still the
+    // page that printed, and said so (#346's Neon's B2).
+    if (this.settings.readsNothing || node?.kind !== 'tab' || this.isPrivateChord(node.chordId) || this.settings.offChords.includes(node.chordId)) return null;
+    if (kept(node.url) || (!contents.isDestroyed() && kept(contents.getURL()))) return null;
     if (from !== undefined && kept(from)) return null;
     const named = (what === 'popup' || what === 'external') && kept(detail) ? 'a site the user keeps private' : detail;
     return USER_TAB_NOTES[what](plainNote(named));
