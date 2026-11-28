@@ -488,18 +488,42 @@ test('an agent’s tab off screen keeps its animation frames for its session, pa
       await shell.waitForTimeout(1500);
       return ((await page.evaluate(() => (window as unknown as { frames: number }).frames)) - at) / 1.5;
     };
+    /**
+     * Let go. On Linux and Windows: no frames. On macOS CI the page paints whatever main does: in run 46184051883 every
+     * state painted at 40–53 fps (your own background tabs on main too, `visibilityState` "visible"; hiding, removing,
+     * throttling and an offscreen holder window all left it painting; #369). So there the test asserts what main does:
+     * throttling back on, and the view in no window.
+     */
+    const letGo = async (timeout: number) => {
+      if (process.platform !== 'darwin') return expect.poll(fps, { timeout }).toBe(0);
+      const url = page.url();
+      return expect
+        .poll(
+          () =>
+            app.evaluate(({ BaseWindow, webContents }, url) => {
+              const wc = webContents.getAllWebContents().find((c) => c.getURL() === url);
+              if (!wc) return 'no page';
+              const attached = BaseWindow.getAllWindows().some((w) =>
+                w.contentView.children.some((v) => (v as { webContents?: unknown }).webContents === wc),
+              );
+              return { throttled: wc.getBackgroundThrottling(), attached };
+            }, url),
+          { timeout },
+        )
+        .toEqual({ throttled: true, attached: false });
+    };
     // Past the bar's steady frame (2 s here, its bar idle now): still parked, still painting.
     await shell.waitForTimeout(2500);
     expect(await fps()).toBeGreaterThan(20);
-    // No call for the cap (8 s here): let go, no frames.
-    await expect.poll(fps, { timeout: 20_000 }).toBe(0);
+    // No call for the cap (8 s here): let go.
+    await letGo(20_000);
     // Its next call, one naming none of its tabs: full speed again (SF3 on #361).
     await mcp.call('list_tabs');
     await expect.poll(fps, { timeout: 10_000 }).toBeGreaterThan(20);
-    // The agent goes (its relay ends): done, and its tab is let go, no more frames.
+    // The agent goes (its relay ends): done, and its tab is let go.
     mcp.child.stdin!.end();
     await expect.poll(async () => (await agents(app)).connections, { timeout: 15_000 }).toBe(0);
-    await expect.poll(fps, { timeout: 10_000 }).toBe(0);
+    await letGo(10_000);
   } finally {
     await app.close();
   }
