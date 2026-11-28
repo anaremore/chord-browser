@@ -1,7 +1,8 @@
 /**
- * Same-origin frames, read (#210, PR 1 of 3: docs/decisions/S18-m2g-timed-pages/frames.md). An agent's snapshot shows a
- * same-origin frame's contents with refs, under the frame's line; every action on one is refused for now (*not yet*);
- * a frame that went elsewhere makes its refs stale; other origins and sandboxed frames stay unread.
+ * Same-origin frames (#210: docs/decisions/S18-m2g-timed-pages/frames.md). An agent's snapshot shows a same-origin
+ * frame's contents with refs, under the frame's line (PR 1); a click or a hover on one lands on its element or is
+ * refused, with the same cards as at the top (PR 2, #347); text, keys and choices there are refused for now (PR 3); a
+ * frame that went elsewhere makes its refs stale; other origins and sandboxed frames stay unread.
  */
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -261,6 +262,90 @@ test('an action in a frame settles with the frame: its answer comes once the fra
   });
 });
 
+test('a frame in a box moved by nothing (an identity transform), or by a plain 2D translation above it, acts on its own button (#351: Opus’s S2)', async () => {
+  test.setTimeout(120_000);
+  await agentOn(async ({ allowed, open, inTab }) => {
+    const url = `${site.origin}/frame-slid`;
+    const slid = await open('/frame-slid');
+    for (const title of ['Slid in', 'Layer', 'Shifted', 'Own identity']) {
+      const ref = refIn(inside(slid.content, title), 'button "Widget go"');
+      expect(ref, `${title}: ${slid.content}`).toBeDefined();
+      const out = await allowed('click', { tab_id: slid.tab_id, ref: ref! });
+      expect([out.isError, out.text.slice(0, 120)], title).toEqual([false, expect.stringContaining('Clicked')]);
+      expect(await inTab(url, `document.querySelector('iframe[title="${title}"]').contentDocument.getElementById("log").textContent`), title).toBe(' go');
+    }
+  });
+});
+
+test('a top click that adds another site’s slow frame answers when the top is done, never waiting for that frame’s load (#351: Opus’s S1)', async () => {
+  test.setTimeout(90_000);
+  await agentOn(async ({ allowed, open, inTab }) => {
+    const { tab_id, content } = await open('/widget-add');
+    const load = refIn(content.split('\n').map((l) => l.trim()), 'button "Load chat"');
+    expect(load, content).toBeDefined();
+    const out = await allowed('click', { tab_id, ref: load! });
+    expect(out.isError, out.text).toBe(false);
+    // Its outline taken: the action never waited out the load limit on the widget.
+    expect(out.text, 'no wait for the widget').not.toContain('still loading');
+    expect(out.text).not.toContain('"loading":true');
+    expect(await inTab(`${site.origin}/widget-add`, 'document.getElementById("log").textContent')).toBe('added');
+  });
+});
+
+test('a frame removed as the pointer arrives: stale, nothing pressed (#351: Neon’s SF1)', async () => {
+  test.setTimeout(90_000);
+  await agentOn(async ({ allowed, open, inTab }) => {
+    const { tab_id, content } = await open('/frame-leaves');
+    const go = refIn(inside(content, 'Leaving'), 'button "Leave go"');
+    expect(go, content).toBeDefined();
+    const out = await allowed('click', { tab_id, ref: go! });
+    expect([out.isError, out.text]).toEqual([true, ELEMENT_REFUSALS.stale]);
+    expect(await inTab(`${site.origin}/frame-leaves`, 'window.goneLog')).toBe('removed');
+  });
+});
+
+test('a relative link in a frame goes where the frame’s own address says: a remove address asks its step card (#351: Neon’s N2, B4)', async () => {
+  test.setTimeout(90_000);
+  await agentOn(async ({ app, mcp, open }) => {
+    const popover = await pageWhere(app, isPopover);
+    const { tab_id, content } = await open('/frame-rel');
+    const view = refIn(inside(content, 'Account'), 'link "View"');
+    expect(view, content).toBeDefined();
+    const calling = mcp.call('click', { tab_id, ref: view! });
+    // The site's card, if it asks again, allowed; the step's card answered Don't.
+    let steps = 0;
+    for (;;) {
+      const card = popover.getByRole('alertdialog').first();
+      const next = await Promise.race([calling.then(() => 'done' as const), card.waitFor({ state: 'visible', timeout: 20_000 }).then(() => 'card' as const)]);
+      if (next === 'done') break;
+      const text = (await card.textContent()) ?? '';
+      await popover.waitForTimeout(600);
+      const isStep = !/Allow for now/.test(text) && (await card.getByRole('button', { name: 'Don’t', exact: true }).count()) > 0;
+      if (isStep) steps++;
+      await card.getByRole('button', { name: isStep ? 'Don’t' : 'Allow for now', exact: true }).click();
+      await card.waitFor({ state: 'hidden', timeout: 10_000 }).catch(() => undefined);
+    }
+    expect(steps, 'the remove step asks').toBe(1);
+    expect((await calling).isError).toBe(true);
+  });
+});
+
+test('a frame form redrawn with its address changed: its button is never taken for the old one (#351: Neon’s SF2, the frame’s realm in the shape)', async () => {
+  test.setTimeout(90_000);
+  reached.length = 0;
+  await agentOn(async ({ allowed, open, inTab }) => {
+    const url = `${site.origin}/frame-post`;
+    const { tab_id, content } = await open('/frame-post');
+    const save = refIn(inside(content, 'Plain form'), 'button "Save note"');
+    expect(save, content).toBeDefined();
+    // The page redraws the button, and its form now posts elsewhere.
+    await inTab(url, `(() => { const d = document.querySelector('iframe[title="Plain form"]').contentDocument; const f = d.querySelector('form'); f.action = '/frame-elsewhere'; const b = f.querySelector('button'); b.replaceWith(b.cloneNode(true)); return 1; })()`);
+    const out = await allowed('click', { tab_id, ref: save! });
+    expect(out.isError, out.text).toBe(true);
+    expect(reached.filter((r) => r.includes('frame-elsewhere') || r.includes('frame-plain-inner'))).toEqual([]);
+  });
+});
+
 test('a second click at the same point, at a frame’s right edge: the pointer moves off and back inside the frame, and it clicks (#347: Argon’s B2)', async () => {
   test.setTimeout(90_000);
   await agentOn(async ({ allowed, open, inTab }) => {
@@ -280,7 +365,7 @@ test('each of a frame’s own transforms, a perspective above it, and a zoom on 
   await agentOn(async ({ allowed, open, inTab }) => {
     const url = `${site.origin}/frame-bent`;
     const bent = await open('/frame-bent');
-    for (const title of ['Scaled', 'Rotated', 'Translated', 'In perspective', 'Root zoomed']) {
+    for (const title of ['Scaled', 'Rotated', 'Translated', 'On a path', 'In perspective', 'Root zoomed']) {
       const ref = refIn(inside(bent.content, title), 'button "Widget go"');
       expect(ref, `${title}: ${bent.content}`).toBeDefined();
       const out = await allowed('click', { tab_id: bent.tab_id, ref: ref! });
@@ -431,7 +516,7 @@ test('a frame that went elsewhere after the snapshot: its refs are stale, nothin
     await inTab(host, `document.getElementById("w").src = ${JSON.stringify(`${other}/frame-widget`)}`);
     await new Promise((r) => setTimeout(r, 800));
     let out = await allowed('click', { tab_id: look.tab_id, ref: go! });
-    expect([out.isError, out.text], 'to another site').toEqual([true, ELEMENT_REFUSALS.stale]);
+    expect([out.isError, out.text], 'to another site').toEqual([true, ACT_REFUSALS.frameLoaded]);
     // Its next snapshot: another site's frame, unread.
     look = { tab_id: look.tab_id, content: (JSON.parse((await mcp.call('snapshot', { tab_id: look.tab_id })).text) as Look).content };
     expect(look.content).toContain('iframe "Widget" [contents not accessible: another site]');
@@ -444,7 +529,7 @@ test('a frame that went elsewhere after the snapshot: its refs are stale, nothin
     await inTab(host, `document.getElementById("w").src = "/frame-widget?third"`);
     await new Promise((r) => setTimeout(r, 800));
     out = await allowed('click', { tab_id: look.tab_id, ref: go! });
-    expect([out.isError, out.text], 'to another page').toEqual([true, ELEMENT_REFUSALS.stale]);
+    expect([out.isError, out.text], 'to another page').toEqual([true, ACT_REFUSALS.frameLoaded]);
     // Retitled in place, its document the same (#320's SF3): another frame by its name: changed, never not yet.
     look = { tab_id: look.tab_id, content: (JSON.parse((await mcp.call('snapshot', { tab_id: look.tab_id })).text) as Look).content };
     go = refIn(inside(look.content, 'Widget'), 'button "Widget go"');

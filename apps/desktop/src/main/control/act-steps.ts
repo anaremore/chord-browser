@@ -191,6 +191,8 @@ const emptyRisk: RiskElement = { tag: '', role: '', type: '', name: '', href: ''
 /** The page's no, in words for the agent. */
 export function actRefusal(answer: Extract<ActAnswer, { ok: false }>): string {
   if (answer.why === 'stale') return ELEMENT_REFUSALS.stale;
+  // The frame it's in loaded a new page (#351, Fable's N2).
+  if (answer.why === 'frame-loaded') return ACT_REFUSALS.frameLoaded;
   // Replaced again and again (the press's tries ran out): changed, as it always was.
   if (answer.why === 'replaced') return ACT_REFUSALS.changed;
   // Two or more alike, redrawn (#211): how to choose, never a guess.
@@ -198,11 +200,12 @@ export function actRefusal(answer: Extract<ActAnswer, { ok: false }>): string {
   // The same node, its unnamed row saying something else now (#268's review): maybe another row's, never pressed.
   if (answer.why === 'row') return ACT_REFUSALS.rowChanged;
   if (answer.why === 'row-empty') return ACT_REFUSALS.rowEmpty;
-  // Inside a same-origin frame (#210, PR 1: read, not acted on yet).
+  // Inside a same-origin frame: text, keys and choices not yet (#210 PR 3; act.ts' second layer behind tools-act's).
   if (answer.why === 'in-frame') return ACT_REFUSALS.inFrame;
   // In a frame under a transform or a zoom (#347, B7): where the pointer would land can't be told.
   if (answer.why === 'transformed') return ACT_REFUSALS.cantPoint;
-  if (answer.why === 'covered') return ACT_REFUSALS.covered(answer.cover ? `${answer.cover.role} ${quotedName(answer.cover.name, answer.cover.role)}` : 'something');
+  // A cover with no name is said once (#351: "a frame", never "frame the frame").
+  if (answer.why === 'covered') return ACT_REFUSALS.covered(!answer.cover ? 'something' : answer.cover.name.trim() ? `${answer.cover.role} ${quotedName(answer.cover.name, answer.cover.role)}` : `a ${answer.cover.role === 'generic' ? 'element' : answer.cover.role}`);
   if (answer.why === 'not-select') return ACT_REFUSALS.notSelect;
   if (answer.why === 'no-answer') return 'The page didn’t answer in time. Call snapshot again, then try once more.';
   if (answer.why === 'no-choice') return ACT_REFUSALS.noChoice;

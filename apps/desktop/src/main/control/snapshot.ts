@@ -231,7 +231,8 @@ export const SNAPSHOT_LIB = String.raw`
   };
   const shapeOf = ({ el, t, link, form, own }) => {
     const formGet = (f, prop) => {
-      try { return String(Object.getOwnPropertyDescriptor(HTMLFormElement.prototype, prop).get.call(f)); } catch { return ''; }
+      // The form's own window's (#351, Neon's SF2: a frame's form, as riskOf reads it).
+      try { return String(Object.getOwnPropertyDescriptor(((f.ownerDocument && f.ownerDocument.defaultView) || window).HTMLFormElement.prototype, prop).get.call(f)); } catch { return ''; }
     };
     const has = (a) => typeof t.hasAttribute === 'function' && t.hasAttribute(a);
     return JSON.stringify([

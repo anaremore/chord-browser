@@ -38,13 +38,21 @@ describe('a ref’s frame chain (#347)', () => {
       ['collected', (t) => (t.chain[1]!.frame = ref<Frame>(undefined))],
       ['removed', (t) => (t.outer.isConnected = false)],
       ['adopted into another document', (t) => (t.inner.ownerDocument = t.top)],
-      ['navigated (another document in it)', (t) => (t.inner.contentDocument = { name: 'elsewhere' })],
     ];
     for (const [what, change] of rows) {
       const t = nested();
       change(t);
       expect(frameChain(t.chain, t.el, t.top, at), what).toEqual({ ok: false, why: 'stale' });
     }
+  });
+
+  it('a frame that loaded a new page (another document in it, or none readable: another site’s): frame-loaded (#351, Fable’s N2)', () => {
+    const t = nested();
+    t.inner.contentDocument = { name: 'elsewhere' };
+    expect(frameChain(t.chain, t.el, t.top, at)).toEqual({ ok: false, why: 'frame-loaded' });
+    const u = nested();
+    u.inner.contentDocument = null;
+    expect(frameChain(u.chain, u.el, u.top, at)).toEqual({ ok: false, why: 'frame-loaded' });
   });
 
   it('a frame retitled, moved into another item, or moved within its item: changed', () => {

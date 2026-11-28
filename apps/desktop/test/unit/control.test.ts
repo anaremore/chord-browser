@@ -226,7 +226,7 @@ function fakePage(url: string, read: Answer) {
     history: { url: string; skippable?: boolean }[];
     active: number;
     /** The debugger's answers (control/deep.ts): its hit test, a closed shadow root in the element, a file picker held. */
-    deep: { hit?: unknown; closed?: boolean; picker?: boolean; unavailable?: boolean; posts?: boolean; ping?: boolean; persistent?: boolean; opens?: string[]; postsOnLoad?: boolean; postsTo?: string[] };
+    deep: { hit?: unknown; foreign?: boolean; closed?: boolean; picker?: boolean; unavailable?: boolean; posts?: boolean; ping?: boolean; persistent?: boolean; opens?: string[]; postsOnLoad?: boolean; postsTo?: string[] };
     debugging: string[];
     /** #143: the page commits another document (did-navigate), as a GET navigation of its own would. */
     navigate?: (url: string) => void;
@@ -359,8 +359,11 @@ function fakePage(url: string, read: Answer) {
           const opened = params?.expression?.includes("'replaced'") ? at.deep.opens?.shift() : undefined;
           return opened ? { result: { type: 'string', value: opened } } : { result: { objectId: 'el' } };
         }
-        if (method === 'DOM.getNodeForLocation') return { backendNodeId: 1, frameId: 'F' };
-        if (method === 'DOM.resolveNode') return { object: { objectId: 'hit' } };
+        // `foreign`: the point is in a frame the tree read never had (another site's, inside another), whose nodes and
+        // owner never resolve into Chord's world.
+        if (method === 'DOM.getNodeForLocation') return { backendNodeId: 1, frameId: at.deep.foreign ? 'X' : 'F' };
+        if (method === 'DOM.getFrameOwner') return { backendNodeId: 2 };
+        if (method === 'DOM.resolveNode') return at.deep.foreign ? { object: {} } : { object: { objectId: 'hit' } };
         if (method === 'Runtime.callFunctionOn') {
           if (at.deep.picker) debugEvents.emit('message', {}, 'Page.fileChooserOpened', {});
           return { result: { value: at.deep.hit ?? { ok: true } } };
@@ -1421,7 +1424,7 @@ describe('acting through the gate (S18 M2c)', () => {
   };
   const result = (out: { text?: string }) => JSON.parse(out.text!) as { data: Record<string, unknown> };
 
-  async function acting(opts: { answer?: Grant | 'hold'; cardWaitMs?: number; sendWaitMs?: number; callDeadlineMs?: number; act?: Partial<ActHost>; onAct?: (events: EventEmitter, op: string) => void; twist?: Twist; onCard?: () => void; deep?: { hit?: unknown; closed?: boolean; picker?: boolean; unavailable?: boolean; posts?: boolean; ping?: boolean; persistent?: boolean; opens?: string[]; postsOnLoad?: boolean; postsTo?: string[] } } = {}) {
+  async function acting(opts: { answer?: Grant | 'hold'; cardWaitMs?: number; sendWaitMs?: number; callDeadlineMs?: number; act?: Partial<ActHost>; onAct?: (events: EventEmitter, op: string) => void; twist?: Twist; onCard?: () => void; deep?: { hit?: unknown; foreign?: boolean; closed?: boolean; picker?: boolean; unavailable?: boolean; posts?: boolean; ping?: boolean; persistent?: boolean; opens?: string[]; postsOnLoad?: boolean; postsTo?: string[] } } = {}) {
     const steps: string[] = [];
     const doings: unknown[] = [];
     const kept: string[] = [];
@@ -1914,6 +1917,12 @@ describe('acting through the gate (S18 M2c)', () => {
       // Nothing was held: no card about sending.
       expect(t.cards.filter((c) => c.step?.sends)).toEqual([]);
     }
+  });
+
+  it('a hit in a frame whose owner never resolves (another site’s, inside another): covered by a frame, never “couldn’t check”; nothing pressed (#351: Neon’s SF4)', async () => {
+    const t = await acting({ deep: { foreign: true } });
+    expect(refusal(await t.call('click', { tab_id: t.tab, ref: 'e1' })).refused).toBe(ACT_REFUSALS.covered('a frame'));
+    expect((t.at.input as { type: string }[]).filter((e) => e.type !== 'mouseMove')).toEqual([]);
   });
 
   it('a second click at the point: the pointer moves off and back, and the page must see both moves before the press', async () => {
@@ -4637,7 +4646,7 @@ describe('acting through the gate (S18 M2c)', () => {
     const asked = yours.codes!.filter((c) => c.includes('__chordSnapshots'));
     expect(asked.length).toBeGreaterThan(0);
     expect(asked.some((c) => c.includes('"frameRefs":true'))).toBe(false);
-    expect(refusal(await u.call('click', { tab_id: u.tab, ref: 'e1' })).refused).toBe(ACT_REFUSALS.inFrame);
+    expect(refusal(await u.call('click', { tab_id: u.tab, ref: 'e1' })).refused).toBe(ACT_REFUSALS.inFrameYours);
     expect(u.at.input).toEqual([]);
     // A tab shared with an outside agent, read only (#320's SF1): no refs inside its frames either.
     const shared: Twist = { codes: [] };
@@ -4677,7 +4686,7 @@ describe('acting through the gate (S18 M2c)', () => {
     const lease = { begin: async () => null, end: () => undefined, going: () => undefined };
     for (const tool of ['click', 'hover']) {
       const t = await acting({ twist: { inFrame: true }, act: { lease } });
-      expect(refusal(await t.call(tool, { tab_id: t.tab, ref: 'e1' })).refused, tool).toBe(ACT_REFUSALS.inFrame);
+      expect(refusal(await t.call(tool, { tab_id: t.tab, ref: 'e1' })).refused, tool).toBe(ACT_REFUSALS.inFrameYours);
       expect(t.steps, tool).toEqual(['describe']);
       expect(t.at.input, tool).toEqual([]);
       expect(t.cards, tool).toEqual([]);

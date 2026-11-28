@@ -625,23 +625,48 @@ function flatFind(nodes: SnapshotRead['nodes'], find: string, noText: boolean, l
   };
   const path: number[] = [];
   const itemOf: (number | null)[] = new Array(nodes.length);
+  /** The frame a node is in, where its item stops (#320's NN2), named or not. */
+  const frameOf: (number | undefined)[] = new Array(nodes.length);
   for (let i = 0; i < nodes.length; i++) {
     const d = depthOf(i);
     while (path.length && depthOf(path[path.length - 1]!) >= d) path.pop();
     let item: number | null = null;
     for (let k = path.length - 1; k >= 0; k--) {
-      // A frame is where its item ends (#320's NN2): a control in a frame is in that frame, never an item outside it.
-      if (nodes[path[k]!]!.role === 'iframe') { item = label(path[k]!) ? path[k]! : null; break; }
+      // A frame is where its item ends (#320's NN2): a control in a frame is in that frame first, never an item
+      // outside it alone.
+      if (nodes[path[k]!]!.role === 'iframe') { frameOf[i] = path[k]!; item = label(path[k]!) ? path[k]! : null; break; }
       if (FIND_ITEMS.has(nodes[path[k]!]!.role) && label(path[k]!)) { item = path[k]!; break; }
     }
     itemOf[i] = item;
     path.push(i);
   }
+  /**
+   * A node in a frame: the item that frame is in too (#351, Fable's S2: twin frames in two list items, a frame's button
+   * found by its item's words). Itself a frame, for a frame in a frame.
+   */
+  const outerOf = (i: number): number | null => {
+    const frame = frameOf[i];
+    if (frame === undefined) return null;
+    const outer = itemOf[frame];
+    return outer === undefined ? null : outer;
+  };
+  /** The words a node's items give it: its own item's, and for a node in a frame, the frame's item's too. */
+  const itemWordsOf = (i: number): Set<string> => {
+    const item = itemOf[i];
+    const outer = outerOf(i);
+    const own = item !== null && item !== undefined ? wordsOfItem(item) : new Set<string>();
+    return outer === null ? own : new Set([...own, ...wordsOfItem(outer)]);
+  };
   const withItem = (i: number): string | null => {
     const line = lineOf(i);
     if (line === null) return null;
     const item = itemOf[i];
-    return `- ${line.trimStart().slice(2)}${item !== null && item !== undefined ? ` (in ${nodes[item]!.role} ${JSON.stringify(label(item))})` : ''}`;
+    const outer = outerOf(i);
+    const where: string[] = [];
+    if (item !== null && item !== undefined) where.push(`in ${nodes[item]!.role} ${JSON.stringify(label(item))}`);
+    else if (frameOf[i] !== undefined) where.push('in a frame');
+    if (outer !== null) where.push(`in ${nodes[outer]!.role} ${JSON.stringify(label(outer))}`);
+    return `- ${line.trimStart().slice(2)}${where.length ? ` (${where.join(', ')})` : ''}`;
   };
   const hasDigit = (w: string) => /\p{N}/u.test(w);
   // [node, rank]: 0 every word its own, 1 some, 2 its item's alone.
@@ -659,11 +684,12 @@ function flatFind(nodes: SnapshotRead['nodes'], find: string, noText: boolean, l
     }
     if (!words.length) continue;
     const item = itemOf[i];
-    // A cheap look first (round 2 of #263): each word somewhere in its name or its item's, else no words are made.
-    const hay = item !== null && item !== undefined ? `${name} ${labelLower(item)}` : name;
+    const outer = outerOf(i);
+    // A cheap look first (round 2 of #263): each word somewhere in its name or its items', else no words are made.
+    const hay = `${name}${item !== null && item !== undefined ? ` ${labelLower(item)}` : ''}${outer !== null ? ` ${labelLower(outer)}` : ''}`;
     if (!words.every((w) => hay.includes(w))) continue;
     const ownWords = new Set(wordsOf(name));
-    const theirs = item !== null && item !== undefined ? wordsOfItem(item) : new Set<string>();
+    const theirs = itemWordsOf(i);
     const mine = (w: string) => ownWords.has(w) || (!hasDigit(w) && name.includes(w));
     if (!words.every((w) => mine(w) || theirs.has(w))) continue;
     const own = words.filter(mine).length;
@@ -678,7 +704,7 @@ function flatFind(nodes: SnapshotRead['nodes'], find: string, noText: boolean, l
   const lineNodes = shown.map(([i]) => i);
   if (all.length > FIND_MAX) {
     const more = all.length - FIND_MAX;
-    const items = all.some((i) => itemOf[i] !== null && itemOf[i] !== undefined);
+    const items = all.some((i) => (itemOf[i] !== null && itemOf[i] !== undefined) || outerOf(i) !== null);
     lines.push(`- … ${more} more match${more === 1 ? '' : 'es'}: make find narrower${items ? ' (an item’s words help: Cancel 150)' : ''}`);
     lineNodes.push(-1);
   }
@@ -692,8 +718,7 @@ function flatFind(nodes: SnapshotRead['nodes'], find: string, noText: boolean, l
     const n = nodes[i]!;
     const name = nameOf(i);
     if (n.role === 'text' || !name) continue;
-    const item = itemOf[i];
-    const theirs = item !== null && item !== undefined ? wordsOfItem(item) : new Set<string>();
+    const theirs = itemWordsOf(i);
     const common = new Set([...wordsOf(name), ...theirs].filter((w) => wanted.has(w))).size;
     if (common) scored.push([i, common]);
   }

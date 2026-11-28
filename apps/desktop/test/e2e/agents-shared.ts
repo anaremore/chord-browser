@@ -767,6 +767,7 @@ export async function startAgentSite(): Promise<{ server: Server; origin: string
       '<iframe title="Scaled" src="/frame-widget" style="scale:1.1"></iframe>' +
       '<iframe title="Rotated" src="/frame-widget" style="rotate:2deg"></iframe>' +
       '<iframe title="Translated" src="/frame-widget" style="translate:10px 0"></iframe>' +
+      '<iframe title="On a path" src="/frame-widget" style="offset-path:path(\'M 0 0 L 12 0\')"></iframe>' +
       '<div style="perspective:400px"><iframe title="In perspective" src="/frame-widget"></iframe></div>' +
       '<iframe title="Root zoomed" src="/frame-zoomed-root"></iframe></main>',
     '/frame-zoomed-root': '<html style="zoom:1.25"><title>Zoomed root</title><button>Widget go</button><p id=log></p><script>document.querySelector("button").onclick = () => { document.getElementById("log").textContent += " go"; };</script></html>',
@@ -778,6 +779,26 @@ export async function startAgentSite(): Promise<{ server: Server; origin: string
     '/frame-fetch-inner':
       '<title>Fetcher</title><button id=b type=button>Tell a partner</button><p id=log></p>' +
       '<script>document.getElementById("b").onclick = () => { fetch(location.origin.replace("127.0.0.1", "localhost") + "/frame-fetch-post", { method: "POST", body: "x" }).then(() => { document.getElementById("log").textContent += " sent"; }, () => { document.getElementById("log").textContent += " failed"; }); };</script>',
+    // #351 (Opus's S2): frames in boxes moved by nothing (an identity transform: a slide-in done, a layer hack), by a
+    // plain 2D translation above, and a frame whose own transform is the identity: each acts.
+    '/frame-slid':
+      '<title>Slid</title><main>' +
+      '<div style="transform:translateY(0)"><iframe title="Slid in" src="/frame-widget"></iframe></div>' +
+      '<div style="transform:translateZ(0)"><iframe title="Layer" src="/frame-widget"></iframe></div>' +
+      '<div style="translate:0 12px"><div style="transform:translate(7px, 5px)"><iframe title="Shifted" src="/frame-widget"></iframe></div></div>' +
+      '<iframe title="Own identity" src="/frame-widget" style="transform:translate(0, 0) scale(1); rotate:0deg; scale:1"></iframe></main>',
+    // #351 (Opus's S1): a top button that adds another site's widget, which never finishes loading while the test runs.
+    '/widget-add':
+      '<title>Widgets</title><main><button onclick="const f = document.createElement(\'iframe\'); f.title = \'Chat\'; f.src = location.origin.replace(\'127.0.0.1\', \'localhost\') + \'/slow-widget\'; document.querySelector(\'main\').append(f); document.getElementById(\'log\').textContent = \'added\'">Load chat</button><p id=log></p></main>',
+    // #351 (Neon's N2, B4): a relative link in a frame at a remove address goes to that frame's base (a remove step),
+    // never to the top's (no step).
+    '/frame-rel': '<title>Relative</title><main><iframe title="Account" src="/account/remove/frame"></iframe></main>',
+    '/account/remove/frame': '<title>Account</title><a href="now">View</a>',
+    // #351 (Neon's SF1): a frame whose button has the frame removed a task after the pointer arrives (while the hit test
+    // waits for the move's handlers).
+    '/frame-leaves': '<title>Leaves</title><main><iframe title="Leaving" src="/frame-leaves-inner"></iframe></main>',
+    '/frame-leaves-inner':
+      '<title>Leaving</title><button id=b>Leave go</button><script>document.getElementById("b").addEventListener("mouseenter", () => { const f = frameElement; const up = parent; up.setTimeout(() => { up.goneLog = "removed"; f.remove(); }, 0); }, { once: true });</script>',
     '/frame-busy': '<title>Busy host</title><main><iframe title="Busy" src="/frame-busy-inner"></iframe></main>',
     '/frame-busy-inner':
       '<title>Busy</title><button id=b>Work</button><p id=log></p><script>document.getElementById("b").onclick = () => { let n = 0; const step = () => { n++; document.getElementById("log").textContent = n < 8 ? "working " + n : "all done"; if (n < 8) setTimeout(step, 70); }; step(); };</script>',
@@ -986,6 +1007,16 @@ export async function startAgentSite(): Promise<{ server: Server; origin: string
     // M2d: a form posted, or a delete address asked for, is recorded: the step card's journeys check what reached it.
     // Any method but a read (a preflight without a body is one: round 4 of #112).
     const sends = req.method !== 'GET' && req.method !== 'HEAD' && !(req.method === 'OPTIONS' && !Number(req.headers['content-length'] ?? 0));
+    // #351 (Opus's S1): another site's widget that answers only long after any action's load limit.
+    if (req.url === '/slow-widget') {
+      const late = setTimeout(() => {
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+        res.end('<p>chat</p>');
+      }, 15_000);
+      late.unref();
+      req.on('close', () => clearTimeout(late));
+      return;
+    }
     // #347 (SF1): the frame's form posting to its own address answers late, so only an action that waits for the
     // frame's load sees what it posted.
     if (req.method === 'POST' && req.url === '/frame-plain-inner') {

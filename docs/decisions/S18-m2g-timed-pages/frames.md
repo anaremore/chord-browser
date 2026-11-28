@@ -236,7 +236,21 @@ Click and hover act on a frame ref; text, keys and choices stay *not yet* (PR 3)
 - **A right-to-left frame with a classic scrollbar on its left:** the frame's offsets don't include it; if the shift is wider than the element, both hit tests fail closed (*covered*).
 - **A vertical writing mode** on a frame's root: coordinates stay the viewport's; scrolling may differ.
 - **SVG filter displacement** moves pixels, not boxes: both hit tests agree on the layout box.
-- **B4's base and realm** have no test that tells them apart from the top's: a frame of the page's own origin resolves a form's action the same either way in every fixture tried.
+- ~~**B4's base and realm** have no test~~: a relative link in a frame at a remove address now pins the base (#351, Neon's N2).
+- **Frames inside open shadow roots** aren't watched by the action's settle (it walks `iframe` and `frame` from each document, not shadow roots), as open shadow roots at the top aren't.
+- **A `sandbox="allow-same-origin"` frame without `allow-scripts`:** the move Chord watches for there may never be seen, so a click answers *no move* (fails closed). Untested.
+- **Sub-pixel:** deep's check runs at `round(x + scrollX)`, the press lands at `round(x × zoom) / zoom`. At a page zoom other than 1 or a fractional scroll they can differ by under 1 px, which matters only for a 1–2 px sliver of a frame. The top has the same gap.
+- **A 2D translation on an ancestor** (a panel slid in) is no longer bent: every box's rect, the frames' too, already includes it. One on the element or a frame itself still is.
+
+**#351, round 1 (Neon, Opus):**
+- **S1 (Opus):** an action waits for a frame's load only when its element is in a frame, only for a navigation at the top's origin, and only for that frame's own load (`did-frame-finish-load` by its tree node id), never the whole tab's. A top click that adds another site's slow widget answers when the top is done.
+- **S2 (Opus):** an identity transform (`translateY(0)`, `translateZ(0)`, `scale: 1`, `rotate: 0deg`) isn't bent, and neither is a plain 2D translation on an ancestor.
+- **SF1 (Neon) = N1 (Opus):** `hit` checks the chain again after its wait: a frame removed meanwhile is *stale*.
+- **SF2 (Neon):** the ref's shape reads a form through its own window's prototype.
+- **SF3 (Neon):** `deep.open()` checks the ref's chain too, and a top ref's element must still be in the top's document.
+- **SF4 (Neon):** a hit in a frame whose owners never resolve is *covered* by a frame, never *couldn't check*. A cover with no name is said once (*a frame*).
+- **N1 (Neon):** deep's climb stops at a decoy beside the inner frame, in a chain document, and names it.
+- **N3 (Neon), for PR 3:** a titled editor frame answers *changed* on any action (the snapshot names it by its frame; the act compares the body's own name). PR 3 aligns it with `said.field`.
 
 ## Spikes (run 2026-11-26, Linux container, an agent's tab; a throwaway spec, not committed)
 

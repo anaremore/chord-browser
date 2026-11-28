@@ -38,7 +38,7 @@ const OBJECT_GROUP = 'chord-acting';
 /** Each command's limit. */
 const DEEP_COMMAND_MS = 3000;
 
-export type DeepAnswer = { ok: true } | { ok: false; why: 'stale' | 'replaced' | 'changed' | 'ambiguous' | 'covered' | 'no-move' | 'file' | 'closed' | 'no-check'; cover?: { role: string; name: string }; step?: string };
+export type DeepAnswer = { ok: true } | { ok: false; why: 'stale' | 'frame-loaded' | 'replaced' | 'changed' | 'ambiguous' | 'covered' | 'no-move' | 'file' | 'closed' | 'no-check'; cover?: { role: string; name: string }; step?: string };
 
 export interface DeepSession {
   /** What's under (x, y), in the document's CSS pixels (the view's point plus the scroll: DOM.getNodeForLocation's), is the element's own. */
@@ -56,6 +56,12 @@ type Debugger = WebContents['debugger'];
 /** Chord's world's context in each page's current document (its main frame's loader), found once per document. */
 const worlds = new WeakMap<WebContents, { document: string; world: number }>();
 type Node = { shadowRoots?: (Node & { shadowRootType?: string })[]; children?: Node[]; contentDocument?: Node; shadowRootType?: string };
+
+/**
+ * What deep.open's look at the ref needs (#351, Neon's SF3: its frames checked as the act checks them). Each part on its
+ * own line: a part that ends in a line comment would otherwise comment out the next.
+ */
+const OPEN_LIB = [SNAPSHOT_LIB, SNAPSHOT_FIND, FRAME_CHAIN_FN].join('\n');
 
 /** A frame's title or what covers a point, as act.ts names it. */
 const CHECK_FN = String.raw`function (owner, token, key) {
@@ -93,10 +99,15 @@ const CHECK_FN = String.raw`function (owner, token, key) {
   // A hit in another document than the element's (a decoy frame over it, a frame of its own inside it): out through
   // each frame's element to the element's document or above (Argon's B3), and what it lands on covers it.
   let at = hit;
+  // The chain's own documents (the top's and each frame's): a climb that reaches one of them above the element's stops
+  // there, at the frame that covers (#351, Neon's N1: a decoy beside the inner frame is "Decoy", never "Outer").
+  const chainDocs = new Set([document]);
+  if (entry.frames) for (const f of entry.frames.chain) chainDocs.add(f.doc.deref());
   while (at && at.ownerDocument !== lastDoc) {
     const fe = at.ownerDocument && at.ownerDocument.defaultView && at.ownerDocument.defaultView.frameElement;
     if (!fe) break;
     at = fe;
+    if (at.ownerDocument !== lastDoc && chainDocs.has(at.ownerDocument)) break;
   }
   if (!at || at.ownerDocument !== lastDoc) return { ok: false, why: 'covered', cover: coverOf(at && at.nodeType === 1 ? at : at && up(at)) };
   let ours = false;
@@ -244,6 +255,9 @@ export async function openDeep(contents: WebContents, owner: string, token: stri
             if (!parent) break;
             frame = parent;
           }
+          // A hit in a frame whose owners never resolved (one past the tree read, deeper than 8): a frame covers it
+          // (#351, Neon's SF4), never "couldn't check".
+          if (!resolved?.object.objectId && at.frameId !== main) return { ok: false, why: 'covered', cover: { role: 'frame', name: '' } };
           if (!resolved?.object.objectId) return { ok: false, why: 'no-check', step: `resolve ${lastError}` };
           const checked = await send<{ result: { value?: DeepAnswer } }>('Runtime.callFunctionOn', {
             objectId: resolved.object.objectId,
@@ -260,16 +274,22 @@ export async function openDeep(contents: WebContents, owner: string, token: stri
           // the same, never one from when this session opened). Not there: the snapshot gone (stale), the node replaced
           // since (replaced, when it could be found again: the action starts over, tools.ts; else changed), or no answer
           // (no-check). Only replaced is tried again (the review of #117, round 3).
-          const now = await send<{ result: { objectId?: string; value?: unknown } }>('Runtime.evaluate', {
-            contextId: worldId,
-            objectGroup: OBJECT_GROUP,
-            expression: `(() => { ${SNAPSHOT_FIND} const r = snapshotFind(${JSON.stringify(owner)}, ${JSON.stringify(token)}); if (!r) return 'stale'; if (r.finish) r.finish(); const e = r.keep[${JSON.stringify(key)}]; if (!e) return 'stale'; const el = e.ref.deref(); if (el && el.isConnected) return el; return e.twins ? 'ambiguous' : e.path !== undefined ? 'replaced' : 'changed'; })()`,
-          });
+          // A top ref's element still in the top's document; a frame ref's frames checked as the act and the hit test
+          // check them (#351, Neon's SF3: press_key in PR 3 has no hit test before it). Only a frame ref pays for that
+          // check's script (a second look), never a top ref (measured: the session's median 1 ms more with it each time).
+          const look = (frames: boolean) =>
+            send<{ result: { objectId?: string; value?: unknown } }>('Runtime.evaluate', {
+              contextId: worldId,
+              objectGroup: OBJECT_GROUP,
+              expression: `(() => {\n${frames ? OPEN_LIB : SNAPSHOT_FIND}\nconst r = snapshotFind(${JSON.stringify(owner)}, ${JSON.stringify(token)}); if (!r) return 'stale'; if (r.finish) r.finish(); const e = r.keep[${JSON.stringify(key)}]; if (!e) return 'stale'; const el = e.ref.deref(); if (el && el.isConnected) { if (e.frames) { ${frames ? "const c = frameChain(e.frames.chain, el, document, { nameOf, itemsOf, rowOf, pathOf: refPath, placeOf: framePlace }); if (!c.ok) return c.why;" : "return 'in-frames';"} } else if (el.ownerDocument !== document) return 'changed'; return el; } return e.twins ? 'ambiguous' : e.path !== undefined ? 'replaced' : 'changed'; })()`,
+            });
+          let now = await look(false);
+          if (now && now.result.value === 'in-frames') now = await look(true);
           if (!now) return { ok: false, why: 'no-check', step: `open ${lastError}` };
           const currentId = now.result.objectId;
           if (!currentId) {
             const why = now.result.value;
-            return { ok: false, why: why === 'stale' || why === 'replaced' || why === 'changed' || why === 'ambiguous' ? why : 'no-check' };
+            return { ok: false, why: why === 'stale' || why === 'frame-loaded' || why === 'replaced' || why === 'changed' || why === 'ambiguous' ? why : 'no-check' };
           }
           const described = await send<{ node: Node }>('DOM.describeNode', { objectId: currentId, depth: -1, pierce: true });
           if (!described) return { ok: false, why: 'no-check' };

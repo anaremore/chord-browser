@@ -484,7 +484,8 @@ async function actOn(call: Call, tool: ActTool, args: Record<string, unknown>, l
   if (!element.ok) return refuse(page.crashed?.() ? crashedWhy(call, node.id, false) : actRefusal(element));
   // In a frame (#347, Argon's B1): a click or a hover only, and never in a tab of yours (frames.md's B3, F8: no frame
   // refs there), said before any card asks about a step that won't go.
-  if (element.inFrame && (host.lease || (tool !== 'click' && tool !== 'hover'))) return refuse(ACT_REFUSALS.inFrame);
+  if (element.inFrame && host.lease) return refuse(ACT_REFUSALS.inFrameYours);
+  if (element.inFrame && tool !== 'click' && tool !== 'hover') return refuse(ACT_REFUSALS.inFrame);
   // A field the page turned into a password, code or card field since the snapshot: never acted on (it'd have no ref now).
   if (element.field && sensitiveField(element.field)) return refuse(ACT_REFUSALS.sensitive);
   if (tool === 'type' && !element.editable) return refuse(ACT_REFUSALS.notEditable);
@@ -1102,7 +1103,8 @@ async function actOn(call: Call, tool: ActTool, args: Record<string, unknown>, l
     () => {
       phases.lap('input');
       inputOver();
-    });
+    },
+    element.inFrame === true);
     void acting.then(inputOver, inputOver);
     // The action sent data after all (an `act` step: a page's own script, a toggle that saves): held, and a card asks
     // for it, naming its sites, before the action is done (it waits on what's held): askHeld.

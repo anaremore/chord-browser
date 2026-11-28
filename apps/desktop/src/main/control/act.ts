@@ -12,7 +12,8 @@
  * - `hit`: just before the button goes down, the point is still the element's: the press is sent only then. It waits
  *   for the page to see the pointer's move first (Blink sends a move with the next frame, and its mouseover and
  *   mouseenter handlers, which can put something over the point, run then), at most HIT_WAIT_MS. A hit on a frame (an
- *   iframe, an embed, a fenced frame) is never the element's, even one inside it.
+ *   iframe, an embed, a fenced frame) is never the element's, unless it's the next frame on a ref's own chain (a ref
+ *   inside a same-origin frame, #347): the hit test goes down through each of those, and any other frame covers it.
  *
  * The guard while text and keys go in is the page preload's (preload/agent-guard.ts), so it's the window's first
  * listener; what a page hides in closed shadow roots is checked through the debugger (control/deep.ts).
@@ -74,7 +75,7 @@ interface ActRisk {
 
 export type ActAnswer =
   | { ok: true; role: string; name: string; items?: string; row?: string; path?: string; x?: number; y?: number; editable?: boolean; select?: boolean; disabled?: boolean; choice?: string; field?: SnapshotField; focused?: boolean; scrollX?: number; scrollY?: number; risk?: ActRisk; changed?: boolean; has?: boolean; others?: number; refound?: boolean; inFrame?: boolean; off?: { x: number; y: number } }
-  | { ok: false; there?: boolean; why: 'stale' | 'changed' | 'ambiguous' | 'row' | 'row-empty' | 'in-frame' | 'transformed' | 'covered' | 'no-move' | 'file' | 'bad-value' | 'no-values' | 'no-choice' | 'two-choices' | 'not-select' | 'no-answer' | 'replaced'; cover?: { role: string; name: string } };
+  | { ok: false; there?: boolean; why: 'stale' | 'frame-loaded' | 'changed' | 'ambiguous' | 'row' | 'row-empty' | 'in-frame' | 'transformed' | 'covered' | 'no-move' | 'file' | 'bad-value' | 'no-values' | 'no-choice' | 'two-choices' | 'not-select' | 'no-answer' | 'replaced'; cover?: { role: string; name: string } };
 
 /** How long `hit` waits for the page to see the pointer's move (it's sent with the page's next frame). */
 const HIT_WAIT_MS = 250;
@@ -403,12 +404,32 @@ function actScript(owner: string, token: string, key: number, op: ActOp): string
   const chainFrames = inFrame ? entry.frames.chain.map((f) => f.frame.deref()) : [];
   // Bent (#347, B7; Argon's SF2): a transform or a zoom on the element, a frame on its chain, or any of their ancestors
   // (through shadow hosts) moves where it's drawn from where the frames' boxes say: where the pointer lands can't be
-  // told, so it isn't placed. Neither is inherited, so each is asked of every ancestor.
+  // told, so it isn't placed. Neither is inherited, so each is asked of every ancestor. What moves nothing isn't bent
+  // (#351, Opus's S2: translateY(0) after a slide-in, translateZ(0), scale: 1), nor a plain 2D translation on an
+  // ancestor (a panel slid in): every box's rect, the frames' too, already has it. Not one on the element or a frame
+  // itself, which stays refused; the move's ±2 px check in the element's own window still fails closed.
+  const moves = (n, cs) => {
+    const W = winOf(n);
+    let m = null;
+    if (cs.transform && cs.transform !== 'none') {
+      try { m = new W.DOMMatrixReadOnly(cs.transform); } catch { return 'other'; }
+    }
+    const nums = (v) => String(v).trim().split(/\s+/).map((x) => parseFloat(x));
+    const scaled = cs.scale && cs.scale !== 'none' && nums(cs.scale).some((x) => x !== 1);
+    const turned = cs.rotate && cs.rotate !== 'none' && nums(cs.rotate).slice(-1)[0] !== 0;
+    if (scaled || turned) return 'other';
+    const t = cs.translate && cs.translate !== 'none' ? nums(cs.translate) : [0];
+    const tz = t.length > 2 ? t[2] : 0;
+    if (t.some((x) => Number.isNaN(x)) || tz !== 0) return 'other';
+    if (m && !(m.is2D && m.a === 1 && m.b === 0 && m.c === 0 && m.d === 1)) return 'other';
+    return (m && (m.e !== 0 || m.f !== 0)) || t.some((x) => x !== 0) ? 'shift' : 'none';
+  };
   const bentFrom = (n0) => {
     for (let n = n0; n && n.nodeType === 1; n = n.parentElement || (n.parentNode && n.parentNode.host) || null) {
       if (typeof n.currentCSSZoom === 'number' && n.currentCSSZoom !== 1) return true;
       const cs = winOf(n).getComputedStyle(n);
-      if (cs.transform !== 'none' || (cs.scale && cs.scale !== 'none') || (cs.rotate && cs.rotate !== 'none') || (cs.translate && cs.translate !== 'none')) return true;
+      const how = moves(n, cs);
+      if (how === 'other' || (how === 'shift' && n === n0)) return true;
       if (cs.perspective !== 'none' || (cs.offsetPath && cs.offsetPath !== 'none') || (cs.zoom && cs.zoom !== '1' && cs.zoom !== 'normal')) return true;
     }
     return false;
@@ -421,7 +442,9 @@ function actScript(owner: string, token: string, key: number, op: ActOp): string
       const r = f.getBoundingClientRect();
       const cs = winOf(f).getComputedStyle(f);
       const pl = parseFloat(cs.paddingLeft) || 0, pt = parseFloat(cs.paddingTop) || 0, pr = parseFloat(cs.paddingRight) || 0, pb = parseFloat(cs.paddingBottom) || 0;
-      const inner = f.contentDocument, iw = inner.defaultView, de = inner.documentElement;
+      const inner = f.contentDocument, iw = inner && inner.defaultView, de = inner && inner.documentElement;
+      // A frame gone or gone elsewhere meanwhile (#351, Neon's SF1): no box (the chain's check, after, says why).
+      if (!iw) return { ox: 0, oy: 0, w: 0, h: 0 };
       const vw = de && de.clientWidth ? Math.min(iw.innerWidth, de.clientWidth) : iw.innerWidth;
       const vh = de && de.clientHeight ? Math.min(iw.innerHeight, de.clientHeight) : iw.innerHeight;
       return { ox: r.left + f.clientLeft + pl, oy: r.top + f.clientTop + pt, w: Math.min(vw, Math.max(0, f.clientWidth - pl - pr)), h: Math.min(vh, Math.max(0, f.clientHeight - pt - pb)) };
@@ -485,6 +508,12 @@ function actScript(owner: string, token: string, key: number, op: ActOp): string
     // Replaced while the move was awaited (a page that re-renders): said so, and the action starts over (tools.ts).
     // Twins (#211): which one can't be told, never looked for again.
     if (!el.isConnected) return { ok: false, why: entry.twins ? 'ambiguous' : entry.path !== undefined ? 'replaced' : 'changed' };
+    // Its frames, as they are after the wait (#351: Neon's SF1, Opus's N1): one removed or gone elsewhere meanwhile is
+    // stale, before anything else is asked of it.
+    if (inFrame) {
+      const again = frameChain(entry.frames.chain, el, document, { nameOf, itemsOf, rowOf, pathOf: refPath, placeOf: framePlace });
+      if (!again.ok) return again;
+    }
     if (!arrived) {
       const was = moved && moved.win === win && moved.before;
       return { ok: false, why: 'no-move', ...(was && near(was) ? { there: true } : {}) };

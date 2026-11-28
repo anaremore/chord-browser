@@ -13,7 +13,8 @@
  * replaced, and looked for again in that document: act.ts' refind).
  *
  * Answers the element's own document while every frame is still the one the snapshot found, holding the same document:
- * - a frame gone, removed, adopted into another document, or holding another document (it navigated): stale;
+ * - a frame gone, removed or adopted into another document: stale; holding another document (it loaded a new page, of
+ *   this site or another): frame-loaded;
  * - a frame retitled, moved into another item or unnamed row, to another depth, or among its sibling frames (moveBefore
  *   keeps its document, name and items): changed;
  * - the element gone: changed; moved out of the frame's document: stale.
@@ -23,7 +24,9 @@ export const FRAME_CHAIN_FN = String.raw`const frameChain = (chain, el, top, at)
   for (const f of chain) {
     const frame = f.frame.deref();
     const held = f.doc.deref();
-    if (!frame || !held || !frame.isConnected || frame.ownerDocument !== doc || frame.contentDocument !== held) return { ok: false, why: 'stale' };
+    if (!frame || !held || !frame.isConnected || frame.ownerDocument !== doc) return { ok: false, why: 'stale' };
+    // Still there, holding another page (#351, Fable's N2): said as such, for a frame that reloads itself.
+    if (frame.contentDocument !== held) return { ok: false, why: 'frame-loaded' };
     if (at.nameOf(frame, 'iframe') !== f.name || at.itemsOf(frame) !== f.items || at.placeOf(frame) !== f.place) return { ok: false, why: 'changed' };
     if ((f.row !== undefined && at.rowOf(frame) !== f.row) || (f.path !== undefined && at.pathOf(frame) !== f.path)) return { ok: false, why: 'changed' };
     doc = held;
