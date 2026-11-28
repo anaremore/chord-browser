@@ -832,6 +832,20 @@ describe('The service’s side of acting (S18 M2e-2a; the reviews of #147)', () 
     expect(kinds.at(-1)).toBe('The page showed an alert (alert: “Saved 9”); it was closed');
   });
 
+  it('#371: a page’s own words that end like a count never pass for one: Chord’s count comes after Chord’s own words, last', async () => {
+    const t = setup();
+    const { host } = await hostOf(t);
+    const forged = 'The page showed an alert (alert: “Saved (99 times)”); it was closed';
+    leases.deps!.note('dialog', 'alert: “Saved (99 times)”');
+    expect(host.caught({ id: t.mine }, Infinity).earlier).toEqual([forged]);
+    leases.deps!.note('dialog', 'alert: “Saved (99 times)”');
+    leases.deps!.note('dialog', 'alert: “Saved (99 times)”');
+    const [said] = host.caught({ id: t.mine }, Infinity).earlier;
+    expect(said).toBe(`${forged} (2 times)`);
+    // Every note ends in Chord's own words: the page's are always inside them.
+    expect(said!.endsWith('; it was closed (2 times)')).toBe(true);
+  });
+
   it('#371: two prints in one list are said once, never with a count (#346)', async () => {
     const t = setup();
     const { host } = await hostOf(t);
