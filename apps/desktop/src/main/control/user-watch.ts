@@ -461,6 +461,7 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
     }
     if (method === 'Target.detachedFromTarget' && p.sessionId) {
       leftovers.get(contents)?.delete(p.sessionId);
+      lease.paused.delete(p.sessionId);
       return void lease.sessions.delete(p.sessionId);
     }
     if (method !== 'Target.attachedToTarget' || !p.sessionId) return;
@@ -480,6 +481,9 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
       lease.sessions.add(frame);
       // Still paused: whoever holds it next runs it (#359, Opus's nit 2).
       if (p.waitingForDebugger) lease.paused.add(frame);
+      // Left for the next lease at once, as release() left the others: one that begins now holds it in its set-up,
+      // before it answers (Neon's SF-3 on #366).
+      leaveFor(contents, frame, Boolean(p.waitingForDebugger));
       return;
     }
     holdFrame(frame, Boolean(p.waitingForDebugger));
@@ -492,16 +496,21 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
   const holdFrame = (frame: string, waiting: boolean) => {
     lease.sessions.add(frame);
     if (waiting) lease.paused.add(frame);
+    // This lease's now: no other takes it on from leftovers (Neon's SF-3 on #366).
+    leftovers.get(contents)?.delete(frame);
     const ready = (async () => {
       try {
         await command(debug, 'Fetch.enable', { patterns: PATTERNS }, frame);
+        // Ended meanwhile: its auto-attach never turned on again after the lease let go (Neon's nit B on #366).
+        if (lease.ended) return;
         await command(debug, 'Target.setAutoAttach', AUTO_ATTACH, frame);
         // Ended meanwhile: nothing more turned on there (Neon's SF2, round 2 of #346).
         if (lease.ended) return;
         // What the frame's page sets off, caught too, before it runs.
         await catching(frame);
       } catch {
-        if (!handedOut) lease.frameFailed = true;
+        // A frame gone meanwhile (detached: no longer the lease's) isn't one that can't be held (Opus's note on #366).
+        if (!handedOut && lease.sessions.has(frame)) lease.frameFailed = true;
         return;
       }
       if (waiting && !lease.ended) {
@@ -517,7 +526,12 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
   };
   // The debugger let go (DevTools took it, a detach) or the page's renderer went: lost, never failing open. While it's
   // still being set up, only ended: the set-up gives up and cleans up itself (Neon's B4, round 3 of #147).
-  lease.onDetach = () => (handedOut ? lose(contents, lease) : void (lease.ended = true));
+  lease.onDetach = () => {
+    // Its frame sessions went with it: none left for a later lease, on a new attachment (Neon's SF-1 on #366).
+    leftovers.delete(contents);
+    if (handedOut) lose(contents, lease);
+    else lease.ended = true;
+  };
   lease.onGone = lease.onDetach;
   debug.on('detach', lease.onDetach);
   contents.on('render-process-gone', lease.onGone);
@@ -741,9 +755,13 @@ function letPrintsGo(contents: WebContents, lease: Lease): void {
  * it turns auto-attach off first (they're detached then).
  */
 function handOn(contents: WebContents, lease: Lease): void {
-  if (!lease.sessions.size) return;
+  for (const frame of lease.sessions) leaveFor(contents, frame, lease.paused.has(frame));
+}
+
+/** One frame left for the next lease, still paused or not (paused stays so until one runs it). */
+function leaveFor(contents: WebContents, frame: string, waiting: boolean): void {
   const left = leftovers.get(contents) ?? new Map<string, boolean>();
-  for (const frame of lease.sessions) left.set(frame, left.get(frame) === true || lease.paused.has(frame));
+  left.set(frame, left.get(frame) === true || waiting);
   leftovers.set(contents, left);
 }
 
@@ -807,7 +825,6 @@ async function turnOff(contents: WebContents, lease: Lease): Promise<void> {
     () => false,
   );
   if (off) leftovers.delete(contents);
-  else handOn(contents, lease);
   // #338: the lease's own session on the page, and its binding, gone.
   await dropPrintSession(debug, lease);
   for (const sessionId of [...lease.sessions, undefined]) {
@@ -824,6 +841,15 @@ async function turnOff(contents: WebContents, lease: Lease): Promise<void> {
     await quiet('WebAuthn.disable', {}, sessionId);
     await quiet('Page.setInterceptFileChooserDialog', { enabled: false }, sessionId);
   }
+  if (off) return;
+  // Still attached, and left for the next lease. One still paused runs now, its catches off (the lease is over: it's
+  // yours), never left blank until a later lease (Neon's SF-2 on #366); left as running.
+  const ran = [...lease.paused];
+  // At once, in each (one COMMAND_MS in all, never one after another).
+  await Promise.all(ran.map((frame) => quiet('Runtime.runIfWaitingForDebugger', {}, frame)));
+  lease.paused.clear();
+  handOn(contents, lease);
+  for (const frame of ran) leftovers.get(contents)?.set(frame, false);
 }
 
 /** `putBack`: the clipboard too (every end but your own input's). */
