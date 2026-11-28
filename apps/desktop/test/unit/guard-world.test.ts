@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { AGENT_GUARD_SCRIPT, guardOps } from '../../src/main/control/guard-world';
+import { AGENT_GUARD_SCRIPT, guardOps, type GuardSend } from '../../src/main/control/guard-world';
 
 /** An event as the page's DOM has it: its phase while it's dispatched, and what was done to it. */
 class FakeEvent {
@@ -240,7 +240,7 @@ function tab(frames: { id: string; win: FakeWindow; pageListens?: string[] }[]) 
     }
     return null;
   };
-  return { ops: guardOps(send, () => [], 'test'), sent };
+  return { ops: guardOps(send as unknown as GuardSend, () => [], 'test'), sent };
 }
 
 describe('the guard’s calls through the debugger (#354: guardOps)', () => {
