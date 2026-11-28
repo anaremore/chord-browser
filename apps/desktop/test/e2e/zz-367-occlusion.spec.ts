@@ -17,11 +17,13 @@ const counter = (page: Page) =>
     requestAnimationFrame(tick);
   });
 
-test('probe: a minimized or covered window’s tabs (#367)', async () => {
+for (const real of [false, true])
+test(`probe: a minimized or covered window’s tabs (#367), real backgrounding ${real}`, async () => {
   test.setTimeout(150_000);
   const site = await startAgentSite();
   const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
-  const app = await launch(profile, { CHORD_AGENTS: '1' });
+  const app = await launch(profile, { CHORD_AGENTS: '1', ...(real ? { CHORD_PROBE_REAL_BACKGROUNDING: '1' } : {}) });
+    console.log(`PROBE ${process.platform} real=${real} switches: ${JSON.stringify(await app.evaluate(({ app }) => ['disable-backgrounding-occluded-windows', 'disable-renderer-backgrounding', 'disable-background-timer-throttling'].map((s) => app.commandLine.hasSwitch(s))))}`);
   try {
     const shell = await pageWhere(app, isShell);
     await expect.poll(async () => (await agents(app)).serving).toBeTruthy();
@@ -55,7 +57,7 @@ test('probe: a minimized or covered window’s tabs (#367)', async () => {
         const f = await p.evaluate(() => (window as unknown as { f: number }).f);
         row[k] = { fps: Number(((f - (at[k] as number)) / 1.5).toFixed(1)), hidden: await p.evaluate(() => document.hidden) };
       }
-      console.log(`PROBE ${process.platform} ${label}: ${JSON.stringify(row)}`);
+      console.log(`PROBE ${process.platform} real=${real} ${label}: ${JSON.stringify(row)}`);
     };
     const main = (how: string) =>
       app.evaluate(({ BaseWindow }, h) => {

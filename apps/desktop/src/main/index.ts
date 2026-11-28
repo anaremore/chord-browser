@@ -97,6 +97,8 @@ import { RELEASE_DOWNLOADS } from './update-signing';
 // The E2E suite fails any test whose run logs one of these lines.
 process.on('uncaughtException', (error) => console.error('[chord] Uncaught exception in main:', error));
 process.on('unhandledRejection', (reason) => console.error('[chord] Unhandled rejection in main:', reason));
+// PROBE (#367, not for merge): undo the switches Playwright's Electron loader adds, so hidden windows background as in a real launch.
+if (process.env.CHORD_PROBE_REAL_BACKGROUNDING) for (const s of ["disable-backgrounding-occluded-windows", "disable-renderer-backgrounding", "disable-background-timer-throttling"]) app.commandLine.removeSwitch(s);
 
 // Before `ready`: privileged schemes, identity (decides userData), sandbox for every renderer.
 registerSchemes();
