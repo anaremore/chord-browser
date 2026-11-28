@@ -1189,6 +1189,97 @@ describe('The lease on a tab of yours (S18 M2e-2a, C1)', () => {
     for (let i = 0; i < 12; i++) await tick();
   });
 
+  /**
+   * #370: a tab of yours on someone else's attachment, with two frames in other processes; once `stall` is on, each
+   * session answers after `slow` ms (Infinity: never, a hung page), and what was sent from then on is kept.
+   */
+  const stalling = (t: ReturnType<typeof yourTab>, slow: (session: string | undefined) => number) => {
+    (t.debug as unknown as { attach(): void }).attach();
+    const send = (t.debug as unknown as { sendCommand: (m: string, p: unknown, s?: string) => Promise<unknown> }).sendCommand;
+    const state = { stall: false, sent: [] as { m: string; s: string | undefined; at: number }[] };
+    let announced = false;
+    (t.debug as unknown as { sendCommand: typeof send }).sendCommand = async (m, p, s) => {
+      if (state.stall) {
+        state.sent.push({ m, s, at: Date.now() });
+        const ms = slow(s);
+        if (ms === Infinity) return new Promise(() => undefined);
+        await new Promise((r) => setTimeout(r, ms));
+      }
+      const answer = await send(m, p, s);
+      if (m === 'Target.setAutoAttach' && !s && !announced) {
+        announced = true;
+        for (const sessionId of ['f1', 'f2']) t.debug.emit('message', {}, 'Target.attachedToTarget', { sessionId, waitingForDebugger: false, targetInfo: { type: 'iframe' } });
+      }
+      return answer;
+    };
+    return state;
+  };
+
+  it('#370: a hung page (and its frames) let go of in a few COMMAND_MS, not one command after another: every session’s Fetch.disable tried once, within 4 × COMMAND_MS', async () => {
+    vi.useFakeTimers();
+    try {
+      const t = yourTab();
+      const state = stalling(t, () => Infinity);
+      expect(await beginUserAction(t.contents, 'chat:1', deps())).toBe('on');
+      state.stall = true;
+      const start = Date.now();
+      endUserLease(t.contents);
+      await vi.advanceTimersByTimeAsync(4 * COMMAND_MS);
+      const fetchOff = state.sent.filter((c) => c.m === 'Fetch.disable');
+      expect(fetchOff.map((c) => c.s ?? 'page').sort()).toEqual(['f1', 'f2', 'page']);
+      expect(fetchOff.every((c) => c.at - start < 4 * COMMAND_MS)).toBe(true);
+      // Nothing more waits on them: the whole end is over well before the old ~30 commands' time.
+      await vi.advanceTimersByTimeAsync(2 * COMMAND_MS);
+      const after = state.sent.length;
+      await vi.advanceTimersByTimeAsync(60 * COMMAND_MS);
+      expect(state.sent.length).toBe(after);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('#370: a frame slow but answering (under COMMAND_MS) is never given up on: every command there, in order, the bypass first and Fetch off before the rest', async () => {
+    vi.useFakeTimers();
+    try {
+      const t = yourTab();
+      const state = stalling(t, (s) => (s === 'f1' ? COMMAND_MS / 2 : 0));
+      expect(await beginUserAction(t.contents, 'chat:1', deps())).toBe('on');
+      state.stall = true;
+      endUserLease(t.contents);
+      await vi.advanceTimersByTimeAsync(60 * COMMAND_MS);
+      // turnOff's own catches, in each frame (the prints' scripts as the lease ends come and go meanwhile).
+      const CATCHES = ['Network.setBypassServiceWorker', 'Fetch.disable', 'Network.disable', 'Runtime.removeBinding', 'Runtime.disable', 'Page.disable', 'WebAuthn.disable', 'Page.setInterceptFileChooserDialog'];
+      const f1 = state.sent.filter((c) => c.s === 'f1' && CATCHES.includes(c.m)).map((c) => c.m);
+      const f2 = state.sent.filter((c) => c.s === 'f2' && CATCHES.includes(c.m)).map((c) => c.m);
+      expect(f1).toEqual(CATCHES);
+      expect(f2).toEqual(CATCHES);
+      expect(f1[0]).toBe('Network.setBypassServiceWorker');
+      expect(f1.indexOf('Fetch.disable')).toBeLessThan(f1.indexOf('Network.disable'));
+      for (const m of ['Fetch.disable', 'Network.disable', 'Runtime.disable', 'Page.disable', 'WebAuthn.disable', 'Page.setInterceptFileChooserDialog']) expect(f1, m).toContain(m);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('#370: the frames’ sessions let go of at once, not one after another: a page with two slow frames ends in about one frame’s time', async () => {
+    vi.useFakeTimers();
+    try {
+      const t = yourTab();
+      const state = stalling(t, (s) => (s ? 200 : 0));
+      expect(await beginUserAction(t.contents, 'chat:1', deps())).toBe('on');
+      state.stall = true;
+      endUserLease(t.contents);
+      await vi.advanceTimersByTimeAsync(60 * COMMAND_MS);
+      // In the order sent: f2's catches go off while f1's are still going, never only after them.
+      const lastF1 = state.sent.findLastIndex((c) => c.s === 'f1');
+      const firstF2 = state.sent.findIndex((c) => c.s === 'f2' && c.m === 'Fetch.disable');
+      expect(firstF2).toBeGreaterThan(-1);
+      expect(lastF1 > firstF2).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('a Send data card from the tail answered after the tail: Allow and Allow for this chat still send it (Neon’s B4 on #150)', async () => {
     for (const answer of ['once', 'until'] as const) {
       vi.useFakeTimers();

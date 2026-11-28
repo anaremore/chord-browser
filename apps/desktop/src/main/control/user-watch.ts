@@ -297,11 +297,15 @@ export function onUserLeaseEnd(listener: (contents: WebContents, owner: string) 
   return () => void ending.delete(listener);
 }
 
+/** #370: a command that ran out its COMMAND_MS (command()'s own rejection), as against an error answer. */
+class CommandTimedOut extends Error {}
+const timedOut = (error: unknown): boolean => error instanceof CommandTimedOut;
+
 /** A command within COMMAND_MS, or a rejection (fail closed). */
 function command(debug: Electron.Debugger, method: string, params: object = {}, sessionId?: string): Promise<unknown> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const limit = new Promise<never>((_resolve, reject) => {
-    timer = setTimeout(() => reject(new Error(`${method} took too long`)), COMMAND_MS);
+    timer = setTimeout(() => reject(new CommandTimedOut(`${method} took too long`)), COMMAND_MS);
     timer.unref?.();
   });
   return Promise.race([debug.sendCommand(method, params, sessionId), limit]).finally(() => clearTimeout(timer));
@@ -823,39 +827,62 @@ async function turnOff(contents: WebContents, lease: Lease): Promise<void> {
 }
 
 async function turnOffAttached(contents: WebContents, lease: Lease, debug: Electron.Debugger, detached: () => boolean): Promise<void> {
-  const quiet = (method: string, params: object = {}, sessionId?: string) => command(debug, method, params, sessionId).catch(() => undefined);
-  // The service worker always back first (C3), whatever ended the lease, before anything else goes.
-  for (const sessionId of [undefined, ...lease.sessions]) await quiet('Network.setBypassServiceWorker', { bypass: false }, sessionId);
+  // #370: a session that let a command run out its COMMAND_MS is hung (a page that answers nothing): the rest of its
+  // commands are skipped, never each waiting its own COMMAND_MS, but for Fetch.disable, always tried once (a session
+  // left with Fetch on and no hold answering would stall the page's requests). Only a timeout counts: an error answer
+  // (a session gone) is quick anyway.
+  const hung = new Set<string | undefined>();
+  const quiet = (method: string, params: object = {}, sessionId?: string, always = false): Promise<unknown> =>
+    hung.has(sessionId) && !always
+      ? Promise.resolve(undefined)
+      : command(debug, method, params, sessionId).catch((error: unknown) => {
+          if (timedOut(error)) hung.add(sessionId);
+          return undefined;
+        });
+  const everywhere = [undefined, ...lease.sessions];
+  // The service worker always back first (C3), whatever ended the lease, before anything else goes; in every session
+  // at once (#370).
+  await Promise.all(everywhere.map((sessionId) => quiet('Network.setBypassServiceWorker', { bypass: false }, sessionId)));
   // #338: prints let go in every frame's documents (the hold's deadline over), whoever's attachment: a frame of
-  // another site prints again with no reload (Fable's B1).
-  await moveHold(debug, lease, 0, [undefined, ...lease.sessions]);
+  // another site prints again with no reload (Fable's B1). Not in a session that's hung (#370).
+  await moveHold(debug, lease, 0, everywhere.filter((sessionId) => !hung.has(sessionId)));
   if (lease.mine) {
     leftovers.delete(contents);
     return void debug.detach();
   }
   // Auto-attach off detaches what it attached; if it can't be turned off, those frames stay attached (and, once Fetch is
-  // off there, unheld): the next lease holds them again.
-  const off = await command(debug, 'Target.setAutoAttach', { autoAttach: false, waitForDebuggerOnStart: false, flatten: true }).then(
-    () => true,
-    () => false,
-  );
+  // off there, unheld): the next lease holds them again. The page's own session hung: as if it couldn't be (#370).
+  const off = hung.has(undefined)
+    ? false
+    : await command(debug, 'Target.setAutoAttach', { autoAttach: false, waitForDebuggerOnStart: false, flatten: true }).then(
+        () => true,
+        (error: unknown) => {
+          if (timedOut(error)) hung.add(undefined);
+          return false;
+        },
+      );
   if (off) leftovers.delete(contents);
-  // #338: the lease's own session on the page, and its binding, gone.
-  await dropPrintSession(debug, lease);
-  for (const sessionId of [...lease.sessions, undefined]) {
-    await quiet('Fetch.disable', {}, sessionId);
-    await quiet('Network.disable', {}, sessionId);
-    // #338: Page.disable leaves scripts to run in new documents: taken out (Argon's SF2), and the binding off. Documents
-    // they ran in keep them, asking each time, and nothing holds their print outside a lease (its deadline is over).
-    for (const identifier of lease.printScripts.get(sessionId) ?? []) await quiet('Page.removeScriptToEvaluateOnNewDocument', { identifier }, sessionId);
-    if (sessionId) {
-      await quiet('Runtime.removeBinding', { name: printBinding(printTokenOf(contents)) }, sessionId);
-      await quiet('Runtime.disable', {}, sessionId);
-    }
-    await quiet('Page.disable', {}, sessionId);
-    await quiet('WebAuthn.disable', {}, sessionId);
-    await quiet('Page.setInterceptFileChooserDialog', { enabled: false }, sessionId);
-  }
+  // #338: the lease's own session on the page, and its binding, gone (the page hung: let go of, unsent: #370).
+  if (hung.has(undefined)) lease.printSession = null;
+  else await dropPrintSession(debug, lease);
+  // Every session at once (#370), each in its own order: Fetch off first, then the rest.
+  await Promise.all(
+    [...lease.sessions, undefined].map(async (sessionId) => {
+      await quiet('Fetch.disable', {}, sessionId, true);
+      await quiet('Network.disable', {}, sessionId);
+      // #338: Page.disable leaves scripts to run in new documents: taken out (Argon's SF2), and the binding off.
+      // Documents they ran in keep them, asking each time, and nothing holds their print outside a lease (its deadline
+      // is over).
+      for (const identifier of lease.printScripts.get(sessionId) ?? []) await quiet('Page.removeScriptToEvaluateOnNewDocument', { identifier }, sessionId);
+      if (sessionId) {
+        await quiet('Runtime.removeBinding', { name: printBinding(printTokenOf(contents)) }, sessionId);
+        await quiet('Runtime.disable', {}, sessionId);
+      }
+      await quiet('Page.disable', {}, sessionId);
+      await quiet('WebAuthn.disable', {}, sessionId);
+      await quiet('Page.setInterceptFileChooserDialog', { enabled: false }, sessionId);
+    }),
+  );
   if (off) return;
   if (detached()) return void leftovers.delete(contents);
   // Still attached, and left for the next lease. One still paused runs now, its catches off (the lease is over: it's
