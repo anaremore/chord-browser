@@ -87,6 +87,8 @@ jobs:
       contents: read
       # Whether a merge group already tested a commit pushed to main.
       actions: read
+      # A pull request's labels and draft state as they are now, not as the event had them (#392).
+      pull-requests: read
     outputs:
       # A tier of none runs no E2E: as a pull request of docs alone does.
       code: ${{ steps.tier.outputs.tier != 'none' && steps.tier.outputs.tier != 'checks' && steps.diff.outputs.code || 'false' }}
@@ -262,7 +264,10 @@ jobs:
           else
             echo "Not platform-sensitive: none of the changed files."
           fi
-      # The tier. A pull request's labels and draft state are the event's: a run re-run by hand keeps the tier it had.
+      # The tier. A pull request's labels and draft state are read as they are when the run starts, not from the event
+      # (#392): a push and `ready` together start two runs, and the one left (the newer cancels the older) may be the
+      # push's, whose event never saw the label; it ran the fast tier only, and `E2E` passed with no Windows or macOS
+      # rows (#373, #374). A run re-run by hand reads them again too. The event's are the fallback if the API fails.
       # No merge queue (this is a personal account's repository, and GitHub offers the queue only to organizations):
       # `ready` (and not a draft) runs the merge tier on every push, which `E2E` then needs when the pull request is
       # platform-sensitive; a change to Electron's version runs the full tier, labeled `ready` or Renovate's (so its
@@ -285,7 +290,17 @@ jobs:
           PLAYER: ${{ steps.platform.outputs.player }}
           QUEUE: ${{ steps.queue.outputs.queue }}
           TESTED: ${{ steps.queue.outputs.tested }}
+          NUMBER: ${{ github.event.pull_request.number }}
+          GH_TOKEN: ${{ github.token }}
         run: |
+          if [ "$EVENT" = pull_request ]; then
+            if live=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$NUMBER" --jq '"\(any(.labels[]; .name == "ready")) \(.draft)"'); then
+              read -r READY DRAFT <<< "$live"
+              echo "The pull request now: ready=$READY, draft=$DRAFT."
+            else
+              echo "::warning::Couldn't read the pull request's labels: the event's are used (ready=$READY, draft=$DRAFT)"
+            fi
+          fi
           if [ "$EVENT" = pull_request ] && [ "$DRAFT" = true ] && [ "$READY" = true ]; then
             # Said loudly: a draft runs the checks only, so `ready` on one would otherwise wait for E2E that never comes.
             echo "::error::Labeled ready but still a draft: mark it ready for review (gh pr ready <n>), and the label runs the merge tier"
