@@ -915,6 +915,8 @@ test('#346, Neon’s B2: the top gone to a blob: page that prints as it loads, w
     // The blob: page ran past its print: it isn't held by a dialog.
     await expect(r.page.locator('#log')).toHaveText('before after', { timeout: 10_000 });
     await expect(r.panel.getByText(/^The page tried to print while the assistant acted/)).toBeVisible({ timeout: 10_000 });
+    // #348: the model hears it too: the click's own answer (refused, the blob: page never read) names it.
+    expect(r.steps()[1]!.result).toContain(PRINT_NOTE);
   } finally {
     await r.close();
   }

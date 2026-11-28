@@ -59,8 +59,10 @@ export interface DuetHost {
     offScreen(node: TabNode, windowId: WindowId): string | null;
     /** A step refused for a reason latched earlier in the message (the chat may say it now: your taking the tab). */
     latched?(why: string): void;
-    /** What the lease caught in the tab since its last result (ActHost.caught). */
-    caught?(node: TabNode): string[];
+    /** What the lease caught in the tab since its last result (ActHost.caught), split by the step's start. */
+    caught?: ActHost['caught'];
+    /** What the step left to settle there, said first (ActHost.settle). */
+    settle?: ActHost['settle'];
     siteOf(url: string): string | null;
     siteAllowed(site: string): boolean;
     keepSite(site: string): void;
@@ -176,6 +178,7 @@ export function duetScope(chat: DuetChat, host: DuetHost, actions = false, goOut
             doing: acting.doing,
             lease: acting.lease,
             ...(acting.caught ? { caught: acting.caught } : {}),
+            ...(acting.settle ? { settle: acting.settle } : {}),
             // Another site than the page's: asks every time, with the address (M2e-2c, B3; the owner's answer 2).
             // From https to plain http on the same site too: what the address carries goes in the clear (Neon's SF5 on #151).
             leaving: (from, to) => {

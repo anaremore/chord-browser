@@ -72,7 +72,8 @@ export interface UserTabDownload {
 
 export interface UserTabDeps extends Omit<SendHoldDeps, 'whose'> {
   /** Something the assistant's action set off was caught (said in the chat). */
-  note(what: UserTabNote, detail: string): void;
+  /** `from`: the address of the frame it came from (a dialog's), when that isn't the tab's page. */
+  note(what: UserTabNote, detail: string, from?: string): void;
   /** A download its click started: the chat's card (*Save invoice.pdf from shop.example?*). */
   askDownload(download: UserTabDownload, signal: AbortSignal): Promise<boolean>;
   /** The site an address is on (registrable domain, as the site card's), for what leaves it (M2e-2c). */
@@ -454,12 +455,13 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
     ]);
   };
   lease.onMessage = (_event, method, params) => {
-    const p = params as { sessionId?: string; waitingForDebugger?: boolean; message?: string; type?: string };
+    const p = params as { sessionId?: string; waitingForDebugger?: boolean; message?: string; type?: string; url?: string };
     if (!lease.ended && handedOut) {
       if (method === 'Page.fileChooserOpened') return deps.note('file', 'a file picker');
       // #338: a print the page tried, held in a frame (its binding, from its hold's world).
       if (method === 'Runtime.bindingCalled' && (params as { name?: unknown }).name === printBinding(token)) return notePrint(lease);
-      if (method === 'Page.javascriptDialogOpening') return deps.note('dialog', `${p.type ?? 'alert'}: “${String(p.message ?? '').slice(0, 120)}”`);
+      // Its frame's address, so a dialog from a site the user keeps private is never said (#348, Argon's SF3).
+      if (method === 'Page.javascriptDialogOpening') return deps.note('dialog', `${p.type ?? 'alert'}: “${String(p.message ?? '').slice(0, 120)}”`, typeof p.url === 'string' ? p.url : undefined);
     }
     if (method === 'Target.detachedFromTarget' && p.sessionId) {
       leftovers.get(contents)?.delete(p.sessionId);
@@ -657,6 +659,16 @@ async function putBackClipboard(lease: Lease): Promise<void> {
   } catch {
     // Unreadable now: left as it is.
   }
+}
+
+/**
+ * #348: the clipboard put back now, while the action is still on: its step's result, built next, then says what
+ * happened to it (Argon's point: at the action's end, after the result, the copying step never heard it). The action's
+ * end then finds nothing more to do.
+ */
+export async function userTabPutBack(contents: WebContents): Promise<void> {
+  const lease = leases.get(contents);
+  if (lease && !lease.ended) await putBackClipboard(lease);
 }
 
 /** navigate or back is going to `url` (M2e-2c): until the action ends, the page going on to another site asks. */

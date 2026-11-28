@@ -90,8 +90,17 @@ export interface ActHost {
   /**
    * What the page did in response that was caught since the last result there (a dialog answered Cancel, a picker or a
    * window refused, unsaved changes keeping the page), taken: the next result says it (Claude's S1, round 2 of #150).
+   * #348: split by `since`, when the step began (control/stamp.ts; Infinity: it never leased): its own, and earlier.
    */
-  caught?(node: TabNode): string[];
+  caught?(node: TabNode, since: number): CaughtNotes;
+  /** #348: what the step left to settle there said first (the clipboard put back), before its notes are taken. */
+  settle?(node: TabNode): Promise<void>;
+}
+
+/** #348: a step's notes: its own (from its start on), and those from before it (a late one, an earlier message's). */
+export interface CaughtNotes {
+  caught: string[];
+  earlier: string[];
 }
 
 /** propose_fill's card, which only a front door with a place to show it offers. */

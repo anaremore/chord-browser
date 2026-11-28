@@ -99,7 +99,9 @@ import { siteOfUrl } from '../agents/shares';
 import { shownOrigin, type SendHoldDeps } from '../control/sends';
 import { buildActs } from './preview';
 import { dropAgentGuard } from '../control/page';
-import { beginUserAction, endUserLease, onUserLeaseEnd, userLeaseOwner, userTabActing, userTabGoing, type UserTabNote } from '../control/user-watch';
+import { beginUserAction, endUserLease, onUserLeaseEnd, userLeaseOwner, userTabActing, userTabGoing, userTabPutBack, type UserTabNote } from '../control/user-watch';
+import { onNeverSite } from '../agents/scope';
+import { stamp } from '../control/stamp';
 
 type Decision = 'once' | 'thread' | 'always' | 'denied';
 
@@ -144,8 +146,8 @@ interface ThreadState extends DuetChat {
   stopUnsaid: boolean;
   /** What of yours stopped its acting (a key and its code, a click, Back…), said with *Stopped: you used the tab*. */
   stoppedBy: string | null;
-  /** What the lease caught in each tab since its last result there (said in the next one). */
-  caught: Map<NodeId, string[]>;
+  /** What the lease caught in each tab since its last result there (said in the next one), each with when (#348). */
+  caught: Map<NodeId, { text: string; at: number }[]>;
   /** Each action under way in a tab, its own end (user-watch's UserAction), oldest first. */
   actionEnds: Map<NodeId, (() => void)[]>;
   startedAt: number | null;
@@ -291,6 +293,10 @@ export class AssistantService {
       }
       if (before.readsNothing !== now.readsNothing || before.offChords !== now.offChords) {
         for (const state of this.threads.values()) if (now.readsNothing || now.offChords.includes(state.chordId)) this.endActing(state, USER_TAB_REFUSALS.off);
+      }
+      // #348: what the lease caught, waiting for a result, isn't said once what may be read has changed (Argon's SF3).
+      if (before.readsNothing !== now.readsNothing || before.offChords !== now.offChords || before.neverSites !== now.neverSites) {
+        for (const state of this.threads.values()) state.caught.clear();
       }
       if (change.patches.some((p) => p.path[0] === 'windows' || p.path[0] === 'nodes')) this.screenChanged();
       if (before.actSites !== now.actSites) {
@@ -725,6 +731,23 @@ export class AssistantService {
   /** The outside agent whose tab this is, by name (an Agent chord's), or null for a tab of yours. */
   private agentOf(node: TabNode): string | null {
     return this.browser.store.state.chords[node.chordId]?.agent?.name ?? null;
+  }
+
+  /**
+   * #348: what the chat says of something the lease caught in a tab of yours, or nothing, as the agents' notes do
+   * (agents/chords.ts' note; Argon's SF3): nothing while reads are off (Nothing, its chord off) or the tab, or the frame
+   * it came from (a dialog's), is on a site the user keeps private; an address there it would name (a popup's, an
+   * external one's; a blob: by the address inside it) is said as such.
+   */
+  private userTabNote(nodeId: NodeId, contents: Electron.WebContents, what: UserTabNote, detail: string, from?: string): string | null {
+    const sites = this.settings.neverSites;
+    const kept = (url: string) => onNeverSite(/^blob:/i.test(url) ? url.slice(5) : url, sites);
+    const node = nodeOf(this.browser.store.state, nodeId);
+    if (this.settings.readsNothing || node?.kind !== 'tab' || !this.readable(node)) return null;
+    if (!contents.isDestroyed() && kept(contents.getURL())) return null;
+    if (from !== undefined && kept(from)) return null;
+    const named = (what === 'popup' || what === 'external') && kept(detail) ? 'a site the user keeps private' : detail;
+    return USER_TAB_NOTES[what](plainNote(named));
   }
 
   private readable(node: TabNode): boolean {
@@ -1628,11 +1651,22 @@ export class AssistantService {
         idle.unref?.();
         this.barIdle.set(nodeId, idle);
       },
-      // What the lease caught there since the last result, for the next one (Claude's S1, round 2 of #150).
-      caught: (node) => {
+      // What the lease caught there since the last result, for the next one (Claude's S1, round 2 of #150). #348: split
+      // by when the step began: its own, and those from before it; a print once in each (Argon's B4).
+      caught: (node, since) => {
         const caught = s.caught.get(node.id) ?? [];
         s.caught.delete(node.id);
-        return caught;
+        const said = (notes: typeof caught) => {
+          const texts: string[] = [];
+          for (const { text } of notes) if (!(text === USER_TAB_NOTES.print('') && texts.includes(text))) texts.push(text);
+          return texts;
+        };
+        return { caught: said(caught.filter((n) => n.at >= since)), earlier: said(caught.filter((n) => n.at < since)) };
+      },
+      // #348: the tab's clipboard put back before its notes are taken, so the step that copied hears it.
+      settle: async (node) => {
+        const contents = this.browser.tabs.get(node.id)?.webContents;
+        if (contents && !contents.isDestroyed()) await userTabPutBack(contents);
       },
       lease: {
         begin: async (node) => {
@@ -1645,14 +1679,15 @@ export class AssistantService {
             ask: this.tailCard(s, node.id, contents),
             kept: this.sendGrantsFor(s, node.id),
             // What its click set off, caught in the moment after (M2e-2b, A6): a muted row each.
-            note: (what, detail) => {
-              const said = USER_TAB_NOTES[what](plainNote(detail));
-              // In the chat, and in the next result there, so the model never says done when the page said no.
+            note: (what, detail, from) => {
+              // Closed tabs' notes never stay behind (#348, Argon's N2).
+              for (const id of s.caught.keys()) if (nodeOf(this.browser.store.state, id)?.kind !== 'tab') s.caught.delete(id);
+              const said = this.userTabNote(node.id, contents, what, detail, from);
+              if (said === null) return;
+              // In the chat, and in the next result there, so the model never says done when the page said no. When it
+              // came, so that result tells its own from earlier ones (#348; a print once in each, as it's taken).
               const caught = s.caught.get(node.id) ?? [];
-              // A print said once an action (control/user-watch.ts), and not again while that same note still waits for
-              // this tab's next result (#338, Fable's SF1).
-              if (what === 'print' && caught.includes(said)) return;
-              if (caught.length < CAUGHT_MAX) s.caught.set(node.id, [...caught, said]);
+              if (caught.length < CAUGHT_MAX) s.caught.set(node.id, [...caught, { text: said, at: stamp() }]);
               if (s.thread) void this.activity(s, 'act', said, contents.isDestroyed() ? '' : contents.getURL(), false);
             },
             askDownload: async (download, signal) => {

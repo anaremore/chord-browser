@@ -14,7 +14,7 @@ const { AGENT_TAB_REFUSALS, duetScope, USER_TAB_REFUSALS } = await import('../..
 const { ControlAgent } = await import('../../src/main/control/gate');
 const { Store } = await import('../../src/main/store');
 const watch = await import('../../src/main/control/user-watch');
-const { AFTER_MS, askUserTabDownload, COMMAND_MS, endUserLease, onUserLease, onUserLeaseEnd, printTokenOf, PRINT_HOLD_MS, userLeaseLost, userTabActing, userTabCatching, userTabGoing, TAIL_MS } = watch;
+const { AFTER_MS, askUserTabDownload, COMMAND_MS, endUserLease, onUserLease, onUserLeaseEnd, printTokenOf, PRINT_HOLD_MS, userLeaseLost, userTabActing, userTabCatching, userTabGoing, userTabPutBack, TAIL_MS } = watch;
 const { PRINT_HOLD_WORLD, printAsks, printBinding, printHold, printUntil } = await import('../../src/main/agents/agent-scripts');
 /** Each action's own end, by tab, as its begin handed it (round 3 of #147: an end belongs to its own lease). */
 const actionEnds = new Map<object, (() => void)[]>();
@@ -267,6 +267,21 @@ describe('The lease on a tab of yours (S18 M2e-2a, C1)', () => {
     // dismissed (dismissing takes the app down: Neon's B2 on #150, checked in the build's E2E).
     expect(t.sent.some(([m]) => m.startsWith('FedCm.'))).toBe(false);
     endUserLease(t.contents);
+  });
+
+  it('#348: the clipboard put back while the action is still on (its step’s result is built next), its note said then, and once: the action’s end finds nothing more to do', async () => {
+    vi.useFakeTimers();
+    const t = yourTab();
+    await beginUserAction(t.contents, 'chat:1', t.deps());
+    t.pageCopies('the page’s');
+    const putBack = userTabPutBack(t.contents);
+    await vi.advanceTimersByTimeAsync(100);
+    await putBack;
+    expect(t.clip.get()).toBe('yours');
+    expect(t.notes.filter((n) => n.startsWith('clipboard:'))).toEqual(['clipboard: put back']);
+    endUserAction(t.contents);
+    await vi.advanceTimersByTimeAsync(AFTER_MS + 10);
+    expect(t.notes.filter((n) => n.startsWith('clipboard:'))).toEqual(['clipboard: put back']);
   });
 
   it('the clipboard the page changed in the window is put back; one you change after your own input is yours (M2e-2b)', async () => {
