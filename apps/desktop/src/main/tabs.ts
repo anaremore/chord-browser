@@ -470,7 +470,10 @@ export class TabManager {
     const url = node.url;
     const load = () => {
       if (contents.isDestroyed()) return;
-      if (nav) {
+      // An agent's tab has loaded its blank priming page by now, and Electron restores no history over a page that has
+      // loaded anything ("Cannot restore history on webContents that have previously loaded a page"): its address
+      // instead, so a read finds its page (Fable's P1 on #361; its back/forward list from before it slept is lost).
+      if (nav && !armed) {
         this.restoreInto(contents, nav, url);
       } else {
         void contents.loadURL(url).catch(() => {

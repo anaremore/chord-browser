@@ -34,6 +34,16 @@ class AgentView extends FakeView {
     let attached = false;
     let url = '';
     page['getURL'] = () => url;
+    // As Electron's: a page that has committed anything (the blank priming page, which this fake commits as it loads)
+    // has an entry, and can't be restored. A page only asked for isn't an entry until it commits.
+    let committed = '';
+    Object.assign(page.navigationHistory, {
+      length: () => (committed ? 1 : 0),
+      getEntryAtIndex: () => (committed ? { url: committed } : null),
+      restore: vi.fn(async () => {
+        if (committed) throw new Error('Cannot restore history on webContents that have previously loaded a page.');
+      }),
+    });
     page.loadURL.mockImplementation((to: string) => {
       if (page.destroyed) throw new Error('Object has been destroyed');
       return loadInto(to);
@@ -41,6 +51,7 @@ class AgentView extends FakeView {
     const loadInto = async (to: string) => {
       url = to;
       if (to === 'about:blank' && blank.held) await blank.held;
+      if (to === 'about:blank') committed = to;
     };
     page['debugger'] = {
       isAttached: () => attached,
@@ -84,7 +95,7 @@ afterEach(() => {
 });
 
 /** An agent's tab, its session waiting on `gate` (null: ready). */
-function setup(gate: Promise<void> | null = null) {
+function setup(gate: Promise<void> | null = null, nav?: { entries: { url: string; title: string }[]; index: number }) {
   const state = { nodes: nodesFrom([{ kind: 'tab', id: NODE, url: FIRST, title: '', section: 'today', chordId: 'ag' } as SidebarNode]), live: {}, windows: {}, chords: { ag: { id: 'ag' } }, settings: { tabCounts: {} } } as unknown as State;
   let waiting = gate;
   void gate?.then(() => (waiting = null));
@@ -103,6 +114,8 @@ function setup(gate: Promise<void> | null = null) {
     onPopupCreated: vi.fn(),
     onPeek: vi.fn(),
   } as never);
+  // A tab that slept: the history it had, to come back to.
+  if (nav) manager.restoreHistoryOnLoad(NODE, nav as never);
   const page = (manager.ensure(NODE) as unknown as FakeView).page as FakeContents;
   const loaded = () => page.loadURL.mock.calls.map(([url]) => url as string);
   return { manager, page, loaded, commands };
@@ -130,6 +143,18 @@ describe('an agent tab’s first page overtaken, or stopped (#277, round 1 of #2
     bypass();
     await settle();
     expect(t.loaded()).toEqual(['about:blank', SECOND]);
+  });
+
+  it('woken after it slept (Fable’s P1 on #361): its address loads after the priming page, never a restore that can’t be, so a read finds its page', async () => {
+    const nav = { entries: [{ url: 'https://before.test/', title: 'Before' }, { url: FIRST, title: 'First' }], index: 1 };
+    const t = setup(null, nav);
+    await settle();
+    expect(t.loaded()).toEqual(['about:blank', FIRST]);
+    expect(t.page.navigationHistory.restore).not.toHaveBeenCalled();
+    // A read waits for its page (firstLoadPending), and finds it once it comes.
+    expect(pickers.firstLoadPending(t.page)).toBe(true);
+    t.page.emit('did-navigate', {}, FIRST, 200);
+    expect(pickers.firstLoadPending(t.page)).toBe(false);
   });
 
   it('its first page come: a later load is only a load (the hold stays on)', async () => {
