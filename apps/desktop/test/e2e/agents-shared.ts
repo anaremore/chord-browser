@@ -638,6 +638,15 @@ export async function startAgentSite(): Promise<{ server: Server; origin: string
       '<label>Name <input id=a></label><label>Password <input id=b type=password></label><iframe title="Inner" src="/guard-inner"></iframe>' +
       '<script>document.getElementById("a").addEventListener("beforeinput", () => { if (location.search.includes("frame")) document.querySelector("iframe").contentDocument.getElementById("t").focus(); else document.getElementById("b").focus(); });</script>',
     '/guard-inner': '<title>Inner</title><label>Code <input id=t></label>',
+    // #394 (Neon's SF2): an editor frame whose beforeinput or keypress takes the focus to a password field at the top.
+    '/frame-editor-steals':
+      '<title>Editor steals</title><label>Pass <input id=pw type=password></label>' +
+      '<iframe title="Note" srcdoc="<body contenteditable><p>x</p><script>const away = () => parent.document.getElementById(&quot;pw&quot;).focus(); document.body.addEventListener(parent.location.search.includes(&quot;key&quot;) ? &quot;keypress&quot; : &quot;beforeinput&quot;, away);</script></body>"></iframe>',
+    // #394 (Opus's S1): an editor frame with a field inside it that mirrors what's typed (another field changed).
+    '/frame-editor-mirror':
+      '<title>Editor mirror</title><iframe title="Draft" srcdoc="<body contenteditable><p>x</p><input id=mirror><script>document.body.addEventListener(&quot;input&quot;, () => { document.getElementById(&quot;mirror&quot;).value = document.body.textContent; });</script></body>"></iframe>',
+    // #394 (Neon's B2): a frame navigated a second time (a form's second step), then typed into.
+    '/frame-twice': '<title>Twice</title><main><iframe title="Steps" src="/guard-inner"></iframe></main><script>const f = document.querySelector("iframe"); f.addEventListener("load", () => { if (!f.dataset.n) { f.dataset.n = "1"; f.src = "/guard-inner?step=2"; } });</script>',
     // #368 round 2 (Opus's B1): A > B > A': a frame of the page's own site inside another site's frame (its own target,
     // in A's process). The top rewrites it and listens there first, once it's in.
     '/guard-abba':

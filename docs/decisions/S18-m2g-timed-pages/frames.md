@@ -324,7 +324,7 @@ The agent's tab's own debugger (attached for its life) ran `Page.addScriptToEval
 - `deepActive(document)` (the top's `activeElement`, climbed through open shadow roots) is the chain's first frame element;
 - `deepActive(doc_i)` is the next frame element at every link;
 - `deepActive(lastDoc)` is the element;
-- `lastDoc.hasFocus()`.
+- ~~`lastDoc.hasFocus()`~~: dropped (Argon's SF3: a parked tab answers false); the `activeElement` chain proves it.
 
 A closed shadow root on the way fails the check, as at the top. `focus` calls the element's own `focus({ preventScroll: true })`; the frame elements above it take the focus with it.
 
@@ -367,7 +367,7 @@ A frame ref under a lease is refused before any card, as in PR 2 (B1, F8). The s
 
 ### PR 3 as built (#352)
 
-- **The guard:** #354's guard per document is the one relied on. Every same-origin document of the page is armed as a target for the mark. Only the document where Chord's focus check fires it takes input, for that element; every other one, unmarked, stops every trusted key and insertion, as a block does. Another process's frames block. Reads (`keySeen`) and the disarm go through the marked document; presses count in every document (the click lands in the element's own).
+- **The guard:** #354's guard per document is the one relied on. Every same-origin document of the page is armed as a target for the mark. Only the document where Chord's focus check fires it takes input, for that element; every other one, unmarked, stops every trusted key and insertion, as a block does. Another process's frames block. Reads (`keySeen`) go through the marked document; presses count in every document (the click lands in the element's own). The disarm waits for the marked document's last event first, every other document still up meanwhile, and only then brings them down (#394's B1: a focus moved during that wait found them down).
 - **Focus (SF2):** top-down through the chain (each document's `activeElement`, through open shadow roots, is the next frame, then the element), never `hasFocus()` (Argon's SF3).
 - **Realms (N1, Argon's N2):** the mark, `select`'s range and selection, `choose`'s and `setValue`'s setters and their events, all from the element's own window.
 - **Editor frames (Argon's B6):** an editor frame's ref (its document's body or root) is checked by its role alone (its frame's name was the chain's to check), its field labelled by its frame's name and its own label; `values` counts an editor document as one field.

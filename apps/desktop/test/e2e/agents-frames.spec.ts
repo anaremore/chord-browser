@@ -142,7 +142,7 @@ test('a card form in a frame is described as the same form at the top (F10)', as
   });
 });
 
-test('a click and a hover on a ref inside a frame land on its element; text, keys and choices are refused for now, and nothing reaches the frame (#347: PR 2)', async () => {
+test('a click and a hover on a ref inside a frame land on its element (#347: PR 2)', async () => {
   test.setTimeout(120_000);
   reached.length = 0;
   await agentOn(async ({ allowed, open, inTab }) => {
@@ -205,6 +205,55 @@ test('the focus taken from a frame’s field (to the top on keydown or beforeinp
       const after = (await inTab(`${site.origin}${path}`, values)) as string[];
       expect(after.map((v) => v.trim()), `${path}: nothing typed`).toEqual(['', '']);
     }
+  });
+});
+
+test('text and a key into a frame navigated a second time, and into a blob: frame, go in (#394: Neon’s B2)', async () => {
+  test.setTimeout(150_000);
+  await agentOn(async ({ allowed, open, inTab }) => {
+    const twice = await open('/frame-twice');
+    const steps = refIn(inside(twice.content, 'Steps'), 'textbox "Code"');
+    expect(steps, twice.content).toBeDefined();
+    const typed = await allowed('type', { tab_id: twice.tab_id, ref: steps!, text: 'Ada' });
+    expect(typed.isError, typed.text).toBe(false);
+    const pressed = await allowed('press_key', { tab_id: twice.tab_id, ref: steps!, key: 'Backspace' });
+    expect(pressed.isError, pressed.text).toBe(false);
+    expect(await inTab(`${site.origin}/frame-twice`, 'document.querySelector("iframe").contentDocument.getElementById("t").value')).toBe('Ad');
+    const blobs = await open('/guard-frames');
+    const blob = refIn(inside(blobs.content, 'Blob'), 'textbox "Code"');
+    expect(blob, blobs.content).toBeDefined();
+    const b1 = await allowed('type', { tab_id: blobs.tab_id, ref: blob!, text: 'Ada' });
+    expect(b1.isError, b1.text).toBe(false);
+    const b2 = await allowed('press_key', { tab_id: blobs.tab_id, ref: blob!, key: 'Backspace' });
+    expect(b2.isError, b2.text).toBe(false);
+    expect(await inTab(`${site.origin}/guard-frames`, 'document.querySelector(\'iframe[title="Blob"]\').contentDocument.getElementById("t").value')).toBe('Ad');
+  });
+});
+
+test('an editor frame whose beforeinput or keypress takes the focus to the top: nothing typed anywhere, the focus said to have moved (#394: Neon’s SF2)', async () => {
+  test.setTimeout(120_000);
+  await agentOn(async ({ allowed, open, inTab }) => {
+    for (const [path, tool, args] of [['/frame-editor-steals', 'type', { text: 'Secret' }], ['/frame-editor-steals?key', 'press_key', { key: 'Space' }]] as const) {
+      const { tab_id, content } = await open(path);
+      const ref = /- textbox "Note"[^\n]*\[ref=(e\d+)\]/.exec(content)?.[1];
+      expect(ref, `${path}: ${content}`).toBeDefined();
+      const out = await allowed(tool, { tab_id, ref: ref!, ...args });
+      expect([out.isError, out.text], path).toEqual([true, ACT_REFUSALS.focusMoved]);
+      expect(await inTab(`${site.origin}${path}`, '[document.getElementById("pw").value, document.querySelector("iframe").contentDocument.querySelector("p").textContent.trim()]'), path).toEqual(['', 'x']);
+    }
+  });
+});
+
+test('an editor frame with a field inside that mirrors what’s typed: the other field is seen, said typed elsewhere (#394: Opus’s S1)', async () => {
+  test.setTimeout(90_000);
+  await agentOn(async ({ allowed, open, inTab }) => {
+    const { tab_id, content } = await open('/frame-editor-mirror');
+    const ref = /- textbox "Draft"[^\n]*\[ref=(e\d+)\]/.exec(content)?.[1];
+    expect(ref, content).toBeDefined();
+    // Added to what's there (replace would take the mirror with the rest of the body).
+    const out = await allowed('type', { tab_id, ref: ref!, text: ' Hello', replace: false });
+    expect([out.isError, out.text]).toEqual([true, ACT_REFUSALS.typedElsewhere]);
+    expect(await inTab(`${site.origin}/frame-editor-mirror`, 'document.querySelector("iframe").contentDocument.getElementById("mirror").value')).toContain('Hello');
   });
 });
 

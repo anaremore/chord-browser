@@ -7,8 +7,9 @@
  * the page doesn't listen first), arms it in every document, and reads and disarms it, all through the action's
  * debugger session (control/deep.ts): `guardOps`.
  *
- * The target document (the top, here) takes input only for the element Chord's focus check marked, as the preload's
- * guard does; every other document stops every trusted key and insertion, and counts it as moved.
+ * Every same-origin document of the page is a target for the mark: the one where Chord's focus check fires it (the top,
+ * or a frame's: #352) takes input only for that element, as the preload's guard does; every other one, unmarked, stops
+ * every trusted key and insertion, and counts it as moved. Another process's frames block.
  */
 /** The world the guard runs in: Chord's own, never the page's nor another of Chord's (#346's print hold). */
 export const AGENT_GUARD_WORLD = 'chord-agent-guard';
@@ -117,17 +118,24 @@ export const AGENT_GUARD_SCRIPT = String.raw`(() => {
       return;
     }
     guard.moved = true;
+    // Counted above too (#394, Neon's SF1): every same-origin document is a target now, and a thief frame removed
+    // before the disarm can't take its stop with it.
+    noteAbove();
     prevent.call(e);
     stopNow.call(e);
   };
-  const left = () => {
+  const left = (e) => {
     const guard = armed;
     if (!guard || guard.role !== 'target') return;
     const c = guard.current;
-    if (!c || c.eventPhase === 0 || deepFocus() === guard.expected) return;
+    // The window's own blur: the focus left this document (an editor frame's body stays its activeElement: #394,
+    // Neon's SF2).
+    const away = (e && e.type === 'blur' && e.target === g) || deepFocus() !== guard.expected;
+    if (!c || c.eventPhase === 0 || !away) return;
     guard.current = null;
     prevent.call(c);
     guard.moved = true;
+    noteAbove();
     // Passed, then cancelled: nothing of it went in (#368 round 2), though it's never tried again.
     guard.cancelled++;
   };
@@ -207,18 +215,23 @@ export const AGENT_GUARD_SCRIPT = String.raw`(() => {
     },
     // Every document reached down at once but the marked one (this one, if none is), which waits for its input's last
     // event: its answer, moved if any other stopped anything (or was erased).
+    // The marked one (this one, if none is) waits for its input's last event first; every other document stays up
+    // meanwhile, and comes down only then (#394: Opus's and Neon's B1: a focus moved during that wait found them down),
+    // read afresh (a frame made during the wait was born blocking): its answer, moved if any other stopped anything.
     disarmAll(waitMs) {
-      const list = api.reach();
-      const main = list.find((s) => s.markedNow()) || api;
-      let moved = false;
-      let erased = false;
-      for (const s of list) {
-        if (s === main) continue;
-        const r = s.unblock();
-        if (r.moved) moved = true;
-        if (r.erased) erased = true;
-      }
-      return main.disarm(waitMs).then((r) => (r && typeof r === 'object' && 'moved' in r ? Object.assign({}, r, { moved: r.moved || moved, reached: list.length }, erased ? { erased: true } : {}) : r));
+      const main = api.reach().find((s) => s.markedNow()) || api;
+      return main.disarm(waitMs).then((r) => {
+        const list = api.reach();
+        let moved = false;
+        let erased = false;
+        for (const s of list) {
+          if (s === main) continue;
+          const u = s.unblock();
+          if (u.moved) moved = true;
+          if (u.erased) erased = true;
+        }
+        return r && typeof r === 'object' && 'moved' in r ? Object.assign({}, r, { moved: r.moved || moved, reached: list.length }, erased ? { erased: true } : {}) : r;
+      });
     },
     noteMoved() { if (armed) armed.moved = true; },
     arm(role, until, mark) {
@@ -311,7 +324,8 @@ export interface GuardOps {
   /** Every document's guard live (one put back where the page doesn't listen first): 'cant' if it can't be. */
   ready(): Promise<'ok' | 'cant' | 'no-check'>;
   /**
-   * Armed: the top for its marked element, every other document blocking. False: not armed (nothing goes in);
+   * Armed: the page's documents as targets for the mark (the marked one takes input for its element), another
+   * process's frames blocking. False: not armed (nothing goes in);
    * 'no-check': the page's frames couldn't be read at all (#368 round 2, Opus's N7).
    */
   guard(until: 'keyup' | 'beforeinput', mark: string): Promise<boolean | 'no-check'>;

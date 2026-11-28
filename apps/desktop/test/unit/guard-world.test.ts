@@ -385,6 +385,35 @@ describe('the guard’s calls through the debugger (#354: guardOps)', () => {
     expect(await ops.unguard(0)).toMatchObject({ moved: false, erased: true });
   });
 
+  it('a frame’s stop counts at the top even when every document is a target and the frame is removed before the disarm (#394, Neon’s SF1)', async () => {
+    const top = guarded();
+    const child = guarded(top);
+    const docs = [{ id: 'T', win: top }, { id: 'C', win: child }];
+    const { ops } = tab(docs);
+    expect(await ops.guard('keyup', MARK)).toBe(true);
+    // The top's field marked; the frame (a target too, unmarked) stops a key, then the page removes it (from the tree too).
+    const field = {};
+    top.document.activeElement = field;
+    send(top, MARK, [field]);
+    expect(send(child, 'keydown').reached).toBe(false);
+    top.frames.length = 0;
+    docs.splice(1, 1);
+    expect(await ops.unguard(0)).toMatchObject({ moved: true });
+  });
+
+  it('keys seen through the document the focus check marked, a frame’s (#394’s nit: seenMarked)', async () => {
+    const top = guarded();
+    const child = guarded(top);
+    const { ops } = tab([{ id: 'T', win: top }, { id: 'C', win: child }]);
+    expect(await ops.guard('keyup', MARK)).toBe(true);
+    const field = {};
+    child.document.activeElement = field;
+    send(child, MARK, [field]);
+    expect(send(child, 'keydown').reached).toBe(true);
+    expect(await ops.keySeen(1, 50)).toBe(true);
+    expect(await ops.keySeen(2, 50)).toBe(false);
+  });
+
   it('dropped (your key or click): every document down at once', async () => {
     const top = guarded();
     const child = guarded(top);

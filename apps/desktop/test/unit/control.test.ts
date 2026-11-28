@@ -4687,9 +4687,16 @@ describe('acting through the gate (S18 M2c)', () => {
 
   it('a frame ref in a tab of yours (the assistant’s lease): refused at its first look, before any card, nothing pressed (#347, frames.md’s B3 and F8)', async () => {
     const lease = { begin: async () => null, end: () => undefined, going: () => undefined };
-    for (const tool of ['click', 'hover']) {
+    // Every tool, text, keys and choices too (#394's nit).
+    for (const [tool, args] of [
+      ['click', { ref: 'e1' }],
+      ['hover', { ref: 'e1' }],
+      ['type', { ref: 'e2', text: 'Ada' }],
+      ['press_key', { ref: 'e2', key: 'Enter' }],
+      ['select_option', { ref: 'e3', option: 'Express' }],
+    ] as [string, Record<string, unknown>][]) {
       const t = await acting({ twist: { inFrame: true }, act: { lease } });
-      expect(refusal(await t.call(tool, { tab_id: t.tab, ref: 'e1' })).refused, tool).toBe(ACT_REFUSALS.inFrameYours);
+      expect(refusal(await t.call(tool, { tab_id: t.tab, ...args })).refused, tool).toBe(ACT_REFUSALS.inFrameYours);
       expect(t.steps, tool).toEqual(['describe']);
       expect(t.at.input, tool).toEqual([]);
       expect(t.cards, tool).toEqual([]);

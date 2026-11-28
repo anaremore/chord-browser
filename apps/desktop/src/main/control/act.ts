@@ -354,11 +354,12 @@ function actScript(owner: string, token: string, key: number, op: ActOp): string
     const fields = [];
     const walk = (root, depth) => {
       if (depth > 8) return;
-      // An editor document (its body or root editable, designMode): one field, as the snapshot has it (#352, B6).
-      if (root.nodeType === 9 && editorDoc(root)) {
+      // An editor document (its body or root editable, designMode): its editing is one field, its body, as the snapshot
+      // has it (#352, B6); its own fields and frames are still walked (#394, Opus's S1: a mirror field in it).
+      const editorHere = root.nodeType === 9 && editorDoc(root);
+      if (editorHere) {
         const one = root.body || root.documentElement;
         if (one) fields.push(one);
-        return;
       }
       for (const f of root.querySelectorAll('*')) {
         if (f.shadowRoot) walk(f.shadowRoot, depth + 1);
@@ -369,7 +370,7 @@ function actScript(owner: string, token: string, key: number, op: ActOp): string
         }
         if (f.localName === 'input') { if (!SKIP_TYPES.has(String(f.type).toLowerCase())) fields.push(f); }
         else if (f.localName === 'textarea' || f.localName === 'select') fields.push(f);
-        else if (f.isContentEditable && !(f.parentElement && f.parentElement.isContentEditable)) fields.push(f);
+        else if (!editorHere && f.isContentEditable && !(f.parentElement && f.parentElement.isContentEditable)) fields.push(f);
       }
     };
     walk(document, 0);

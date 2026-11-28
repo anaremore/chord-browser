@@ -165,6 +165,48 @@ test('the guard up for a frame’s field, the focus put at the top or in a sibli
   });
 });
 
+for (const where of ['frame', 'top'] as const) {
+  test(`the target at the ${where}, the focus moved while the disarm waits for the input’s last event: nothing typed in the other field (#394: Opus’s and Neon’s B1)`, async () => {
+    test.setTimeout(120_000);
+    await agentOn(async ({ open, inTab, guard, send }) => {
+      const url = `${site.origin}/guard-frames`;
+      await open('/guard-frames');
+      expect(await guard(url, 'ready')).toBe('ok');
+      const frameField = `document.querySelector('iframe[title="Static"]').contentDocument.getElementById("t")`;
+      const topField = 'document.getElementById("n")';
+      const [target, thief] = where === 'frame' ? [frameField, topField] : [topField, frameField];
+      for (const how of ['text', 'key'] as const) {
+        expect(await guard(url, 'guard', how === 'text' ? 'beforeinput' : 'keyup', MARK)).toBe(true);
+        await inTab(url, `(() => { const t = ${target}; t.focus(); t.dispatchEvent(new (t.ownerDocument.defaultView.CustomEvent)("${MARK}", { bubbles: true, composed: true })); return 1; })()`);
+        // The disarm begins (as an action's does right after sending its input), the input not in yet.
+        const down = guard(url, 'unguard', 1000);
+        await new Promise((r) => setTimeout(r, 150));
+        await inTab(url, `(() => { ${thief}.focus(); return 1; })()`);
+        await send(url, how);
+        expect(await down, `${where} ${how}`).toMatchObject({ moved: true });
+        expect(await inTab(url, `${thief}.value`), `${where} ${how}: typed in the field the focus was moved to`).toBe('');
+        await inTab(url, `(() => { ${thief}.value = ""; ${target}.value = ""; return 1; })()`);
+      }
+    });
+  });
+}
+
+test('an agent types into a field in each kind of same-origin frame: static, script-set, srcdoc, blob:, a blank one written (#394: #352’s Done-when)', async () => {
+  test.setTimeout(150_000);
+  await agentOn(async ({ allowed, open, inTab }) => {
+    const url = `${site.origin}/guard-frames`;
+    const { tab_id, content } = await open('/guard-frames');
+    const refs = [...content.matchAll(/textbox "Code" \[ref=(e\d+)\]/g)].map((m) => m[1]!);
+    expect(refs.length, content).toBe(5);
+    for (const [i, ref] of refs.entries()) {
+      const out = await allowed('type', { tab_id, ref, text: `X${i}` });
+      expect(out.isError, `${ref}: ${out.text}`).toBe(false);
+    }
+    const values = (await inTab(url, `[...document.querySelectorAll('iframe')].map((f) => { try { const t = f.contentDocument && f.contentDocument.getElementById("t"); return t ? t.value : null; } catch (e) { return null; } }).filter((v) => v !== null)`)) as string[];
+    expect(values.sort()).toEqual(['X0', 'X1', 'X2', 'X3', 'X4']);
+  });
+});
+
 test('a page whose frames are of every kind (sandboxed, another site’s, a blank one written): an agent types and presses keys at the top as usual (#354: Argon’s B5)', async () => {
   test.setTimeout(120_000);
   await agentOn(async ({ allowed, open, inTab }) => {
