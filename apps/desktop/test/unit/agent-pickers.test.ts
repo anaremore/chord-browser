@@ -53,6 +53,17 @@ describe('holdFilePickers', () => {
     expect(frameSessionsOf(contents)).toEqual([]);
   });
 
+  it('a renderer gone takes its frames’ sessions with it (#368 round 2, N3)', async () => {
+    const { contents, events, page } = fake();
+    holdFilePickers(contents, () => undefined);
+    await settle();
+    events.emit('message', {}, 'Target.attachedToTarget', { sessionId: 's2', targetInfo: { type: 'iframe' } });
+    await settle();
+    expect(frameSessionsOf(contents)).toEqual(['s2']);
+    page.emit('render-process-gone', {}, { reason: 'crashed' });
+    expect(frameSessionsOf(contents)).toEqual([]);
+  });
+
   it('intercepts in the page, and in each frame before it runs; frames and dedicated workers only, service workers bypassed; says when a picker was held', async () => {
     const { contents, events, sent } = fake();
     const held: string[] = [];

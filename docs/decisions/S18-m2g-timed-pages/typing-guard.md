@@ -27,13 +27,13 @@ Argon's probes (confirmed again here, against main 5e4325b7):
 - **`Page.createIsolatedWorld({ frameId, worldName })` answers the existing world's context**, the one the install script ran in, with no `Runtime.enable` (which replays the console).
 - **`DOMDebugger.getEventListeners` lists only the listeners of the world its object was resolved in.**
   - On the guard world's `window` it shows the guard's own listeners, never the page's.
-  - The page's window must be resolved in its main world: `DOM.getDocument` (or the frame owner's `contentDocument`), then `DOM.resolveNode` with no context, then `this.defaultView`.
+  - The page's window must be resolved in its main world: `DOM.getDocument` (or the frame owner's `contentDocument`), then `DOM.resolveNode` with no context, then the document's own global by an unbound `this` (never `defaultView`, which a page can spoof: #368, Neon's B3).
 
 ## The design
 
 ### 1. One guard script, in a world of Chord's, in every document of an agent's tab
 
-- `AGENT_GUARD_SCRIPT` lives in `agents/agent-scripts.ts`, beside PAGE_LACKS. It runs in world `chord-agent-guard`, distinct from `chord-print-hold`.
+- `AGENT_GUARD_SCRIPT` lives in `control/guard-world.ts` (installed beside PAGE_LACKS). It runs in world `chord-agent-guard`, distinct from `chord-print-hold`.
 - It's installed where PAGE_LACKS is:
   - `pickers.ts`' `hold(sessionId)`, for the page and every frame in another process (auto-attached, held at its start);
   - `tabs.ts`' `bypassServiceWorkers`, for a new page.
@@ -47,7 +47,7 @@ Argon's probes (confirmed again here, against main 5e4325b7):
 
 Install is idempotent: present and live means nothing is done (Argon's SF2).
 
-**The live check** runs in the guard's own world, by object identity (Argon's SF2). The guard dispatches its own `keydown` event at `self`. Its `stop` listener knows that object and marks it heard. A page listener that ran first and stopped it leaves it unheard; erased listeners never hear it. No page script can see or fake the object: event wrappers are per world.
+**The live check** runs in the guard's own world, by object identity (Argon's SF2). The guard dispatches its own `keydown` event at its document, as the document's own events go through its window (and it's live only for the document it was installed for: a reused Window's new document is another, #368). Its `stop` listener knows that object and marks it heard. A page listener that ran first and stopped it leaves it unheard; erased listeners never hear it. No page script can see or fake the object: event wrappers are per world.
 
 ### 2. The page's own listeners, when the guard is put back
 
@@ -65,7 +65,7 @@ Install is idempotent: present and live means nothing is done (Argon's SF2).
 
 ### 4. Which frames, and how they're reached (Argon's B4, SF4)
 
-- **One `Runtime.evaluate` in the top's guard world** walks every same-origin frame reachable in process (`frames[i]`; same origin, so the same world). It checks, arms, reads or disarms each one's guard by its Symbol: one call for any number of frames.
+- **One `Runtime.evaluate` in the top's guard world** walks every same-origin frame reachable in process (by the window's own length and index; same origin, so the same world). It checks, arms, reads or disarms each one's guard by its Symbol: one call for any number of frames.
 - **Through the session, by frame id:**
   - a frame it can't reach, or whose guard failed (`Page.getFrameTree`, then `Page.createIsolatedWorld` per frame id, cached by frame id and loader id within the session);
   - each frame of another process, through its pickers session, which `pickers.ts` exposes (`frameSessions(contents)`).
@@ -88,7 +88,7 @@ Install is idempotent: present and live means nothing is done (Argon's SF2).
 
 ### 6. The values check counts fields made meanwhile (Argon's B3)
 
-- `values`' compare also counts a field made after `remember` (not in the remembered map) that holds anything.
+- `values`' compare also counts a field made after `remember` (not in the remembered map), only if the text is in it (#368, Opus's B1: a form that grows as you type is no text elsewhere); never for a value set (setValue).
 - So text that went into a field the page made during the input says *typed elsewhere*.
 
 ### 7. A tab of yours (the assistant's lease)
@@ -146,4 +146,9 @@ Install is idempotent: present and live means nothing is done (Argon's SF2).
 - **A tab of yours after `document.open()`:** the preload's guard fails closed there (§7). The page's own listeners aren't checked; there's no debugger session to put the guard back with.
 - **`outermost()` climbs at most 16 same-origin levels;** a document deeper than that counts its stops in its own guard alone.
 - **A frame of another process whose guard can't be armed** (its session gone, or it never answers): the action goes on, and the page's own documents' blocks still hold (#368, Opus). An agent's key never reaches such a frame anyway (above).
+- **A field made meanwhile that mirrors the text** (a live preview, a mirror field): typing is refused, *typed elsewhere* (fail closed, as #112 does).
+- **`values` matches by substring:** a new field holding text that contains the typed text (a checkbox's `on` for the text "on") counts.
+- **Disarm's live check** runs when the guard comes down, not as each event lands: a document erased between its last event and the disarm says erased.
+- **Enter 10–20 ms into its window** after a page moved the focus is reported done, with the moved note, as at the top.
+- **A block only erased meanwhile** (an ad's blank frame written as the text goes in) is said apart from one that stopped something: for text, the values check decides; for a key, it counts as moved (#368 round 2, Opus's S3).
 - **The assistant's lease in a tab of yours:** frames there have no guard (no preload in your tabs' frames). Focus that ends in one is refused, as before.

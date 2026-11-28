@@ -638,6 +638,20 @@ export async function startAgentSite(): Promise<{ server: Server; origin: string
       '<label>Name <input id=a></label><label>Password <input id=b type=password></label><iframe title="Inner" src="/guard-inner"></iframe>' +
       '<script>document.getElementById("a").addEventListener("beforeinput", () => { if (location.search.includes("frame")) document.querySelector("iframe").contentDocument.getElementById("t").focus(); else document.getElementById("b").focus(); });</script>',
     '/guard-inner': '<title>Inner</title><label>Code <input id=t></label>',
+    // #368 round 2 (Opus's B1): A > B > A': a frame of the page's own site inside another site's frame (its own target,
+    // in A's process). The top rewrites it and listens there first, once it's in.
+    '/guard-abba':
+      '<title>Nested</title><label>Name <input id=n></label><p id=log></p><iframe title="B"></iframe>' +
+      '<script>document.querySelector("iframe").src = location.origin.replace("127.0.0.1", "localhost") + "/guard-b";' +
+      'const tick = setInterval(() => { try { const w = frames[0][0]; if (w && w.document && w.document.getElementById("t")) { clearInterval(tick); w.document.open(); w.document.write("<label>Code <input id=t></label><script>addEventListener(\\"keydown\\", () => {}, true);<\\/script>"); w.document.close(); window.rewritten = true; } } catch (e) {} }, 100);' +
+      'addEventListener("mousedown", () => { document.getElementById("log").textContent += " down"; }, true);</script>',
+    '/guard-b': '<title>B</title><p>b</p><script>const f = document.createElement("iframe"); f.title = "A2"; f.src = location.origin.replace("localhost", "127.0.0.1") + "/guard-a2"; document.body.append(f);</script>',
+    '/guard-a2': '<title>A2</title><label>Code <input id=t></label>',
+    // #368 round 2 (Opus's S2, S3): a field whose input handler writes a blank frame (an ad script's way): harmless, or
+    // listening on its window first.
+    '/guard-input-blank':
+      '<title>Input blank</title><form onsubmit="event.preventDefault(); document.getElementById(\'log\').textContent += \' sent\'"><label>Name <input id=n></label></form><p id=log></p>' +
+      '<script>document.getElementById("n").addEventListener("input", () => { if (document.querySelector("iframe")) return; const f = document.createElement("iframe"); f.title = "Ad"; document.body.append(f); f.contentDocument.open(); f.contentDocument.write((location.search.includes("hostile") ? "<script>addEventListener(\\"keydown\\", () => {}, true);<\\/script>" : "") + "<p>ad</p>"); f.contentDocument.close(); });</script>',
     // #368 (Opus's B1): a form that grows as you type (a checked box, a select): the typing is right, nothing elsewhere.
     '/guard-dynamic':
       '<title>Dynamic</title><label>Name <input id=n></label><div id=more></div>' +

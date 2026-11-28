@@ -95,7 +95,7 @@ describe('the agent guard (preload/agent-guard.ts)', () => {
     win.document.activeElement = {};
     expect(send('keypress')).toBe(false);
     send('keyup');
-    expect(await guard.disarm(0)).toEqual({ moved: true, lost: false, keydownPassed: true, passed: 1 });
+    expect(await guard.disarm(0)).toEqual({ moved: true, lost: false, keydownPassed: true, passed: 1, cancelled: 0 });
     // None comes: false, after the wait.
     guard.arm('keyup', MARK);
     await expect(guard.seen(1, 20)).resolves.toBe(false);
@@ -180,7 +180,7 @@ describe('the agent guard (preload/agent-guard.ts)', () => {
     expect(guard.arm('keyup', MARK)).toBe('dead');
   });
 
-  it('the focus taken inside an insertion it let through (the field’s own beforeinput handler): cancelled, moved, not passed (#354, Argon’s B3)', async () => {
+  it('the focus taken inside an insertion it let through (the field’s own beforeinput handler): cancelled, moved; passed stays, never tried again (#354, Argon’s B3; #368)', async () => {
     const { win, guard, listeners } = guardWindow();
     const field = {};
     win.document.activeElement = field;

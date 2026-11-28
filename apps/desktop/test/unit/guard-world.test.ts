@@ -92,6 +92,15 @@ describe('the guard in its own world (#354: control/guard-world.ts)', () => {
     expect(api(win).live()).toBe(true);
   });
 
+  it('a window given another document (a srcdoc or blob: frame’s reused Window): not live, and installed again it is (#368 round 2: B2’s document layer)', () => {
+    const win = guarded();
+    expect(api(win).live()).toBe(true);
+    win.document = Object.assign(Object.create(win) as object, { activeElement: null as object | null });
+    expect(api(win).live()).toBe(false);
+    expect(install(win)).toBe(true);
+    expect(api(win).live()).toBe(true);
+  });
+
   it('a page listener there first that stops its event: not live (Argon’s SF2: by the event itself, no page can fake it)', () => {
     const win = new FakeTarget() as FakeWindow;
     win.document = Object.assign(Object.create(win) as object, { activeElement: null as object | null });
@@ -123,7 +132,7 @@ describe('the guard in its own world (#354: control/guard-world.ts)', () => {
     expect(send(win, 'keydown')).toMatchObject({ reached: false, prevented: true });
     expect(send(win, 'beforeinput')).toMatchObject({ reached: false, prevented: true });
     expect(send(win, 'keyup').reached).toBe(true);
-    expect(api(win).unblock()).toEqual({ moved: true });
+    expect(api(win).unblock()).toEqual({ moved: true, erased: false });
   });
 
   it('the target takes input only for its marked element, while it has the focus', async () => {
@@ -192,14 +201,15 @@ describe('the guard in its own world (#354: control/guard-world.ts)', () => {
     expect(api(top).walk('arm', 'target', 'keyup', MARK)).toEqual([true, true, true]);
     expect(api(child).armedNow()).toBe(true);
     expect(send(child, 'keydown').reached).toBe(false);
-    expect(api(top).walk('unblock')).toEqual([true, { moved: true }, { moved: false }]);
+    expect(api(top).walk('unblock')).toEqual([true, { moved: true, erased: false }, { moved: false, erased: false }]);
   });
 
   it('erased while armed (document.open() mid-action): its disarm says moved', async () => {
     const win = guarded();
     api(win).arm('block');
     win.listeners.clear();
-    expect(api(win).unblock()).toEqual({ moved: true });
+    // A block erased: said erased (#368 round 2: what it stopped can't be told; text's values check decides).
+    expect(api(win).unblock()).toEqual({ moved: false, erased: true });
     const t = guarded();
     const field = {};
     t.document.activeElement = field;
@@ -214,12 +224,18 @@ describe('the guard in its own world (#354: control/guard-world.ts)', () => {
  * A tab as the debugger sees it: documents (stand-in windows) by frame id, each with a context in the guard's world,
  * and the page's own capture listeners on each window, for guardOps' calls.
  */
-function tab(frames: { id: string; win: FakeWindow; pageListens?: string[] }[], deadSessions: string[] = []) {
+type Docs = { id: string; win: FakeWindow; pageListens?: string[] }[];
+function tab(frames: Docs, deadSessions: string[] = [], liveSessions: Record<string, Docs> = {}) {
   const sent: string[] = [];
-  const send = async (method: string, params?: Record<string, unknown>, sessionId?: string) => {
+  const send = async (method: string, params?: Record<string, unknown>, sessionId?: string): Promise<unknown> => {
     sent.push(method);
+    // A frame of another process with a session that answers: its own documents, as the page's are answered.
+    if (sessionId && liveSessions[sessionId]) return answer(liveSessions[sessionId]!, method, params);
     // A frame of another process whose session answers its tree and nothing else (a guard that can't be armed there).
     if (sessionId) return method === 'Page.getFrameTree' ? { frameTree: { frame: { id: `root-${sessionId}`, loaderId: 'L' } } } : null;
+    return answer(frames, method, params);
+  };
+  const answer = async (frames: Docs, method: string, params?: Record<string, unknown>): Promise<unknown> => {
     if (method === 'Page.getFrameTree') {
       const [top, ...rest] = frames;
       return { frameTree: { frame: { id: top!.id, loaderId: 'L' }, childFrames: rest.map((f) => ({ frame: { id: f.id, loaderId: 'L' } })) } };
@@ -242,7 +258,7 @@ function tab(frames: { id: string; win: FakeWindow; pageListens?: string[] }[], 
     }
     return null;
   };
-  return { ops: guardOps(send as unknown as GuardSend, () => deadSessions, 'test'), sent };
+  return { ops: guardOps(send as unknown as GuardSend, () => [...deadSessions, ...Object.keys(liveSessions)], 'test'), sent };
 }
 
 describe('the guard’s calls through the debugger (#354: guardOps)', () => {
@@ -322,10 +338,10 @@ describe('the guard’s calls through the debugger (#354: guardOps)', () => {
     const { ops } = tab([{ id: 'T', win: top }, { id: 'C', win: child }, { id: 'F', win: far }]);
     expect(await ops.guard('keyup', MARK)).toBe(true);
     expect(api(far).armedNow()).toBe(true);
-    // The reached frame's document rewritten mid-action (document.open(), which no stop says above): its moved, read by
-    // the walk, survives the fallback for the one not reached.
+    // The reached frame's document rewritten mid-action (document.open(), which no stop says above): what the walk read
+    // of it (erased) survives the fallback for the one not reached.
     child.listeners.clear();
-    expect(await ops.unguard(0)).toMatchObject({ moved: true });
+    expect(await ops.unguard(0)).toMatchObject({ erased: true });
     expect(await ops.guard('keyup', MARK)).toBe(true);
     await ops.drop();
     await expect.poll(() => api(far).armedNow()).toBe(false);
@@ -337,6 +353,36 @@ describe('the guard’s calls through the debugger (#354: guardOps)', () => {
     const { ops } = tab([{ id: 'T', win: top }, { id: 'C', win: child }]);
     expect(await ops.guard('keyup', 'not-a-mark')).toBe(false);
     await expect.poll(() => api(child).armedNow()).toBe(false);
+  });
+
+  it('a frame of the page’s site inside another site’s frame (a session of its own) erased with the page listening there: refused; a session that never answers is still skipped (#368 round 2, Opus’s B1)', async () => {
+    const top = guarded();
+    const inner = guarded();
+    inner.listeners.clear();
+    const t = tab([{ id: 'T', win: top }], ['S-dead'], { 'S-live': [{ id: 'A2', win: inner, pageListens: ['keydown'] }] });
+    expect(await t.ops.ready()).toBe('cant');
+    expect(await t.ops.guard('keyup', MARK)).toBe(false);
+    await expect.poll(() => api(top).armedNow()).toBe(false);
+  });
+
+  it('a frame of another process armed: unblocked and read at the disarm, never left up (#368 round 2: Neon’s SF1, Opus’s S3)', async () => {
+    const top = guarded();
+    const other = guarded();
+    const t = tab([{ id: 'T', win: top }], [], { S1: [{ id: 'O', win: other }] });
+    expect(await t.ops.guard('keyup', MARK)).toBe(true);
+    expect(api(other).armedNow()).toBe(true);
+    expect(send(other, 'keydown').reached).toBe(false);
+    expect(await t.ops.unguard(0)).toMatchObject({ moved: true });
+    expect(api(other).armedNow()).toBe(false);
+  });
+
+  it('a block only erased meanwhile (a blank frame an ad writes as the text goes in): said erased, never moved (#368 round 2, Opus’s S3)', async () => {
+    const top = guarded();
+    const child = guarded(top);
+    const { ops } = tab([{ id: 'T', win: top }, { id: 'C', win: child }]);
+    expect(await ops.guard('beforeinput', MARK)).toBe(true);
+    child.listeners.clear();
+    expect(await ops.unguard(0)).toMatchObject({ moved: false, erased: true });
   });
 
   it('dropped (your key or click): every document down at once', async () => {

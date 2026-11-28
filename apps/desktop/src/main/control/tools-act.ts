@@ -503,6 +503,8 @@ async function actOn(call: Call, tool: ActTool, args: Record<string, unknown>, l
   let holds = false;
   /** Input reached the page (a key, a press: typing's click comes first, a value): a look-alike's refusal after it says it may have worked, and so does a crash (lostWhy). */
   let inputWent = false;
+  /** The text itself went in (typing's insertion, not its click): what a later key's refusal says is in (#368 round 2). */
+  let textWent = false;
   const halt = (): string | null => {
     if (call.stopped()) return CONTROL_REFUSALS.stopped;
     if (scope.agent.state(node.id).paused) return CONTROL_REFUSALS.paused;
@@ -683,18 +685,24 @@ async function actOn(call: Call, tool: ActTool, args: Record<string, unknown>, l
      * preload's top guard isn't armed there too: both would take the same mark, and the first to hear it stops it. A tab
      * of yours: the page preload's.
      */
-    const armGuard = async (until: 'keyup' | 'beforeinput', mark: string): Promise<boolean | 'dead'> => {
+    const armGuard = async (until: 'keyup' | 'beforeinput', mark: string): Promise<boolean | 'dead' | 'no-check'> => {
       const guards = deep?.guards;
       if (!guards) return page.guard(until, mark);
       page.frameBlocks(true);
-      return (await guards.guard(until, mark)) ? true : 'dead';
+      const armed = await guards.guard(until, mark);
+      return armed === 'no-check' ? 'no-check' : armed ? true : 'dead';
     };
     const disarmGuard = async (waitMs?: number) => {
       const guards = deep?.guards;
       if (!guards) return page.unguard(waitMs);
       const down = await guards.unguard(waitMs);
       const stopped = page.frameBlocks(false);
-      return typeof down === 'object' && stopped ? { ...down, moved: true, passed: down.passed + 1 } : down;
+      if (typeof down !== 'object') return down;
+      // A block only erased meanwhile (an ad's blank frame written as the text went in): for text, the values check
+      // after it says whether the text went elsewhere; for a key, there's none, so it counts as moved (#368 round 2,
+      // Opus's S3).
+      const erasedMoves = down.erased === true && tool !== 'type';
+      return { ...down, moved: down.moved || erasedMoves || stopped, passed: down.passed + (stopped ? 1 : 0) };
     };
     /** The guard's own counts: the session's in an agent's tab, the preload's in a tab of yours. */
     const counts = () => deep?.guards ?? page;
@@ -743,8 +751,9 @@ async function actOn(call: Call, tool: ActTool, args: Record<string, unknown>, l
       const armed = await armGuard(until, guardMark);
       if (armed !== true) {
         await disarmGuard(0);
-        // A guard erased since its check (document.open() just now), or a tab of yours whose page did it: never typed.
-        refused = armed === 'dead' ? ACT_REFUSALS.cantGuard : ACT_REFUSALS.changed;
+        // A guard erased since its check (document.open() just now), or a tab of yours whose page did it. Said as it is:
+        // the text may be in already (Enter after it: #368 round 2, Opus's S2).
+        refused = armed === 'dead' ? (textWent ? ACT_REFUSALS.cantGuardAfterText : ACT_REFUSALS.cantGuard) : armed === 'no-check' ? ACT_REFUSALS.noCheck : ACT_REFUSALS.changed;
         return false;
       }
       // Where the page's documents are, right before this input (not before a card: a navigation started and dropped
@@ -796,7 +805,9 @@ async function actOn(call: Call, tool: ActTool, args: Record<string, unknown>, l
       if (!down.keydownPassed) enterMovedFocus = false;
       if (down.moved && enterOneLine && down.keydownPassed) enterMovedFocus = true;
       else if (down.moved) {
-        refused = ACT_REFUSALS.focusMoved;
+        // Text of it went in (an insertion passed): never "nothing was typed" (#368 round 2, Opus's S3). A key's keydown
+        // passing types nothing by itself (its character was stopped), so a key keeps the old words.
+        refused = tool === 'type' && down.passed - (down.cancelled ?? 0) > 0 ? ACT_REFUSALS.focusLost : ACT_REFUSALS.focusMoved;
         nothingWent = down.passed === 0 && !down.lost && !keyUnseen;
       }
       // A key that types nothing (Tab, an arrow, Escape) may take the focus anywhere, a frame too: its keyup there is
@@ -856,7 +867,9 @@ async function actOn(call: Call, tool: ActTool, args: Record<string, unknown>, l
     const refocus = () => readyAgain(() => actOn({ op: 'focus' }), RETRY_CHECKS);
     /** After text or a value went in: this field changed, or now holds the text; and no other field changed. */
     const typedWhere = async (): Promise<string | null> => {
-      const after = await actOn({ op: 'values', mode: 'compare', text: value ?? (text as string) });
+      // A value set (setValue) can't go elsewhere by the focus: a field made meanwhile never counts against it (Opus's
+      // N6 on #368: a value like 5 in a new field).
+      const after = await actOn({ op: 'values', mode: 'compare', text: value ?? (text as string), ...(value !== undefined ? { newFields: false } : {}) });
       if (!after.ok) return after.why === 'no-values' ? ACT_REFUSALS.notTyped : actRefusal(after);
       if ((after.others ?? 0) > 0) return ACT_REFUSALS.typedElsewhere;
       // Text added to what's there (replace: false) must have changed the field: holding the text already proves nothing.
@@ -1108,6 +1121,7 @@ async function actOn(call: Call, tool: ActTool, args: Record<string, unknown>, l
           // nothing goes in (the review of #117).
           const remembered = await actOn({ op: 'values', mode: 'remember' });
           if (!remembered.ok) return actRefusal(remembered);
+          textWent = true;
           await page.insertText(text as string);
           return null;
         },

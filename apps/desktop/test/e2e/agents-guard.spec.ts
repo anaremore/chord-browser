@@ -223,6 +223,38 @@ test('a blank frame the page writes as the field is pressed (after the guard’s
   });
 });
 
+test('a frame of the page’s own site inside another site’s frame, rewritten and listening first: typing at the top is refused before anything is pressed (#368 round 2: Opus’s B1)', async () => {
+  test.setTimeout(120_000);
+  await agentOn(async ({ allowed, open, inTab }) => {
+    const url = `${site.origin}/guard-abba`;
+    const { tab_id, content } = await open('/guard-abba');
+    await expect.poll(() => inTab(url, 'window.rewritten === true'), { timeout: 15_000 }).toBe(true);
+    const name = refOf(content, 'textbox "Name"');
+    expect(name, content).toBeDefined();
+    const pressed = await allowed('press_key', { tab_id, ref: name!, key: 'Space' });
+    expect([pressed.isError, pressed.text]).toEqual([true, ACT_REFUSALS.cantGuard]);
+    expect(await inTab(url, '[document.getElementById("n").value, document.getElementById("log").textContent]')).toEqual(['', '']);
+  });
+});
+
+test('a field whose input handler writes a harmless blank frame: typed, never “nothing was typed”; listening first, the text is in and Enter isn’t, and it says so (#368 round 2: Opus’s S2, S3)', async () => {
+  test.setTimeout(120_000);
+  await agentOn(async ({ allowed, open, inTab }) => {
+    const benign = await open('/guard-input-blank');
+    const name = refOf(benign.content, 'textbox "Name"');
+    expect(name, benign.content).toBeDefined();
+    const typed = await allowed('type', { tab_id: benign.tab_id, ref: name!, text: 'Ada' });
+    expect(typed.isError, typed.text).toBe(false);
+    expect(await inTab(`${site.origin}/guard-input-blank`, 'document.getElementById("n").value')).toBe('Ada');
+    const hostile = await open('/guard-input-blank?hostile');
+    const field = refOf(hostile.content, 'textbox "Name"');
+    expect(field, hostile.content).toBeDefined();
+    const submitted = await allowed('type', { tab_id: hostile.tab_id, ref: field!, text: 'Ada', submit: true });
+    expect([submitted.isError, submitted.text]).toEqual([true, ACT_REFUSALS.cantGuardAfterText]);
+    expect(await inTab(`${site.origin}/guard-input-blank?hostile`, '[document.getElementById("n").value, document.getElementById("log").textContent]')).toEqual(['Ada', '']);
+  });
+});
+
 test('the field’s own beforeinput handler takes the focus, to a password field or a frame’s field: nothing typed anywhere, the focus said to have moved; names that shadow the guard’s change nothing (#354: Argon’s B3, SF2)', async () => {
   test.setTimeout(150_000);
   await agentOn(async ({ allowed, open, inTab }) => {

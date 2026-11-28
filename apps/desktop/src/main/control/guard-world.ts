@@ -46,7 +46,7 @@ export const AGENT_GUARD_SCRIPT = String.raw`(() => {
   const docOf = () => (docGet ? docGet.call(g) : g.document);
   const installedDoc = docOf();
   // A window's frames, by its own length and index, never its frames property (an iframe named so: Neon's nit).
-  const lenGet = typeof Window === 'function' ? (Object.getOwnPropertyDescriptor(Window.prototype, 'length') || {}).get : null;
+  const lenGet = (Object.getOwnPropertyDescriptor(g, 'length') || {}).get || null;
   const frameCount = (w) => (lenGet ? lenGet.call(w) : w.frames.length);
   const frameAt = (w, i) => (lenGet ? w[i] : w.frames[i]);
   const parentGet = (Object.getOwnPropertyDescriptor(g, 'parent') || {}).get;
@@ -126,6 +126,8 @@ export const AGENT_GUARD_SCRIPT = String.raw`(() => {
     guard.current = null;
     prevent.call(c);
     guard.moved = true;
+    // Passed, then cancelled: nothing of it went in (#368 round 2), though it's never tried again.
+    guard.cancelled++;
   };
   const pressed = (e) => {
     if (e === probe || !e.isTrusted) return;
@@ -175,7 +177,7 @@ export const AGENT_GUARD_SCRIPT = String.raw`(() => {
     arm(role, until, mark) {
       if (role === 'target' && !MARK.test(String(mark))) return false;
       if (armed) down(armed);
-      const guard = { role: role === 'target' ? 'target' : 'block', expected: null, mark: role === 'target' ? String(mark) : '', until: until === 'keyup' ? 'keyup' : 'beforeinput', moved: false, done: false, finished: null, timer: 0, keydowns: 0, keydownPassed: false, passed: 0, lastKeydownStopped: false, onKeydown: [], current: null };
+      const guard = { role: role === 'target' ? 'target' : 'block', expected: null, mark: role === 'target' ? String(mark) : '', until: until === 'keyup' ? 'keyup' : 'beforeinput', moved: false, done: false, finished: null, timer: 0, keydowns: 0, keydownPassed: false, passed: 0, cancelled: 0, lastKeydownStopped: false, onKeydown: [], current: null };
       if (guard.mark) add.call(g, guard.mark, marked, true);
       guard.timer = later(() => down(guard), ARMED_MS);
       armed = guard;
@@ -202,7 +204,7 @@ export const AGENT_GUARD_SCRIPT = String.raw`(() => {
       return new Promise((resolve) => {
         const finish = () => later(() => {
           down(guard);
-          resolve({ moved: guard.moved || !alive, lost: !guard.done, keydownPassed: guard.keydownPassed, passed: guard.passed });
+          resolve({ moved: guard.moved || !alive, lost: !guard.done, keydownPassed: guard.keydownPassed, passed: guard.passed, cancelled: guard.cancelled });
         }, 0);
         if (guard.done || waitMs <= 0) return finish();
         guard.finished = finish;
@@ -218,7 +220,7 @@ export const AGENT_GUARD_SCRIPT = String.raw`(() => {
         if (depth > 8) return;
         let s;
         try { s = w[SYM]; } catch (e) { return; }
-        out.push(!s ? null : op === 'live' ? s.live() : op === 'arm' ? s.arm(w === g ? role : 'block', until, mark) : op === 'unblock' ? (w === g ? true : s.unblock()) : op === 'drop' ? s.drop() : null);
+        out.push(!s ? null : op === 'live' ? s.live() : op === 'arm' ? s.arm(w === g ? role : 'block', until, mark) : op === 'unblock' ? (w === g && role !== 'all' ? true : s.unblock()) : op === 'drop' ? s.drop() : null);
         let n = 0;
         try { n = frameCount(w); } catch (e) { return; }
         for (let i = 0; i < n; i++) {
@@ -233,10 +235,12 @@ export const AGENT_GUARD_SCRIPT = String.raw`(() => {
     // A block's answer at once: whether it stopped anything (or was erased meanwhile).
     unblock() {
       const guard = armed;
-      if (!guard) return { moved: false };
+      if (!guard) return { moved: false, erased: false };
       const alive = api.live();
       down(guard);
-      return { moved: guard.moved || !alive };
+      // Stopped something (moved), or erased since it was armed (document.open(): what it would have stopped can't be
+      // told; #368 round 2, Opus's S3: a blank frame an ad writes as the text goes in).
+      return { moved: guard.moved, erased: !alive };
     },
   };
   Object.defineProperty(g, SYM, { value: api, configurable: true, enumerable: false, writable: false });
@@ -252,14 +256,18 @@ export const AGENT_GUARD_SCRIPT = String.raw`(() => {
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export type GuardSend = (method: string, params?: object, sessionId?: string) => Promise<any | null>;
 
-export type GuardDown = { moved: boolean; lost: boolean; keydownPassed: boolean; passed: number } | 'gone' | 'expired' | 'timeout';
+/** `erased`: a block erased meanwhile, which stopped nothing it could say (moved is what one stopped). */
+export type GuardDown = { moved: boolean; lost: boolean; keydownPassed: boolean; passed: number; cancelled?: number; erased?: boolean } | 'gone' | 'expired' | 'timeout';
 
 /** What an action asks of the guard, through its debugger session: as ControlPage's guard calls, for an agent's tab. */
 export interface GuardOps {
   /** Every document's guard live (one put back where the page doesn't listen first): 'cant' if it can't be. */
   ready(): Promise<'ok' | 'cant' | 'no-check'>;
-  /** Armed: the top for its marked element, every other document blocking. False: not armed (nothing goes in). */
-  guard(until: 'keyup' | 'beforeinput', mark: string): Promise<boolean>;
+  /**
+   * Armed: the top for its marked element, every other document blocking. False: not armed (nothing goes in);
+   * 'no-check': the page's frames couldn't be read at all (#368 round 2, Opus's N7).
+   */
+  guard(until: 'keyup' | 'beforeinput', mark: string): Promise<boolean | 'no-check'>;
   unguard(waitMs?: number): Promise<GuardDown>;
   keySeen(count: number, waitMs: number): Promise<boolean>;
   watchPress(): Promise<number | null>;
@@ -376,12 +384,17 @@ export function guardOps(send: GuardSend, sessions: () => string[], group: strin
    * Every document of a root with a live guard: one put back where it isn't, unless the page listens there first
    * (then 'cant'). One call from its top when all are live.
    */
-  const ensure = async (root: Root): Promise<'ok' | 'cant'> => {
+  const ensure = async (root: Root): Promise<'ok' | 'cant' | 'gone'> => {
     const walked = await inFrame(root.sessionId, root.top, `(() => { const s = ${OF}; return s ? s.walk('live') : null; })()`);
     if (Array.isArray(walked) && walked.length === root.local.length && walked.every((x) => x === true)) return 'ok';
     for (const frame of root.local) {
       const live = `(() => { const s = ${OF}; return Boolean(s && s.live()); })()`;
-      if ((await inFrame(root.sessionId, frame, live)) === true) continue;
+      const now = await inFrame(root.sessionId, frame, live);
+      if (now === true) continue;
+      // A frame of another process that doesn't answer at all (its session gone): skipped, not a no (Opus's S5). One
+      // that answers is the page's to guard like any other (#368 round 2, Opus's B1: a frame of the page's own site
+      // inside another site's frame, in the page's process, is a session of its own).
+      if (now === undefined && root.sessionId !== undefined) return 'gone';
       if (await pageListens(root, frame)) return 'cant';
       await inFrame(root.sessionId, frame, AGENT_GUARD_SCRIPT);
       if ((await inFrame(root.sessionId, frame, live)) !== true) return 'cant';
@@ -411,27 +424,29 @@ export function guardOps(send: GuardSend, sessions: () => string[], group: strin
     ready: async () => {
       const all = await roots();
       if (!all) return 'no-check';
-      // The page's own documents must be; a frame of another process is a second layer only (Opus's S5): never a no.
-      for (const root of all) if ((await ensure(root)) === 'cant' && root.sessionId === undefined) return 'cant';
+      // Every root that answers must be; one that doesn't is skipped (Opus's S5, and round 2's B1).
+      for (const root of all) if ((await ensure(root)) === 'cant') return 'cant';
       return 'ok';
     },
     guard: async (until, mark) => {
       const all = await roots();
-      if (!all) return false;
+      if (!all) return 'no-check';
       armedRoots = [];
       for (const root of all) {
         const main = root.sessionId === undefined;
         // Checked again as it's armed: a document made since the check (a blank frame a press wrote: Opus's S4) gets
         // its guard put back now, as at the check.
-        const ok = (await ensure(root)) === 'ok' && (await armRoot(root, main ? 'target' : 'block', until, mark));
+        const ready = await ensure(root);
+        const ok = ready === 'ok' && (await armRoot(root, main ? 'target' : 'block', until, mark));
         if (ok) armedRoots.push(root.sessionId);
-        else if (main) {
+        // A root that answered and can't be guarded: never armed (round 2's B1). One that doesn't answer: skipped.
+        else if (main || ready !== 'gone') {
           // Never left half armed (Neon's nit): whatever was armed comes down.
           await dropAll();
           armedRoots = [];
           return false;
         }
-        // A frame of another process that can't be armed: the page's own blocks still hold (Opus's S5; Limits).
+        // A frame of another process that doesn't answer: the page's own blocks still hold (Opus's S5; Limits).
       }
       return true;
     },
@@ -442,24 +457,33 @@ export function guardOps(send: GuardSend, sessions: () => string[], group: strin
         | null
         | undefined;
       let movedElsewhere = false;
+      let erasedElsewhere = false;
       const all = (await roots()) ?? [];
       const live = new Set(all.map((r) => r.sessionId));
       // A root armed that's gone (a frame of another process removed meanwhile): what it stopped can't be read.
       if (armedRoots.some((s) => !live.has(s))) movedElsewhere = true;
       for (const root of all) {
-        const walked = await inFrame(root.sessionId, root.top, `(() => { const s = ${OF}; return s ? s.walk('unblock') : null; })()`);
-        const movedIn = (answers: unknown) => Array.isArray(answers) && answers.some((a) => a && typeof a === 'object' && (a as { moved?: unknown }).moved === true);
+        // A frame of another process: its own top too, never left up (#368 round 2: Neon's SF1, Opus's S3).
+        const which = root.sessionId === undefined ? '' : 'all';
+        const walked = await inFrame(root.sessionId, root.top, `(() => { const s = ${OF}; return s ? s.walk('unblock', ${JSON.stringify(which)}) : null; })()`);
+        const said = (answers: unknown) => {
+          if (!Array.isArray(answers)) return;
+          for (const a of answers) {
+            if (!a || typeof a !== 'object') continue;
+            if ((a as { moved?: unknown }).moved === true) movedElsewhere = true;
+            if ((a as { erased?: unknown }).erased === true) erasedElsewhere = true;
+          }
+        };
         // What the walk did read counts, even when it didn't reach every document (#368, Neon's S6); the rest each on its own.
-        if (movedIn(walked)) movedElsewhere = true;
-        if (!Array.isArray(walked) || walked.length !== root.local.length) {
-          if (movedIn(await eachFrame(root, `(() => { const s = ${OF}; return s ? s.unblock() : null; })()`))) movedElsewhere = true;
-        }
+        said(walked);
+        if (!Array.isArray(walked) || walked.length !== root.local.length) said(await eachFrame(root, `(() => { const s = ${OF}; return s ? s.unblock() : null; })()`));
       }
       armedRoots = [];
       if (down === undefined) return 'timeout';
       if (!down || typeof down !== 'object') return 'gone';
       if (down.expired === true) return 'expired';
-      return { moved: down.moved === true || movedElsewhere, lost: down.lost === true, keydownPassed: down.keydownPassed === true, passed: typeof down.passed === 'number' ? down.passed : 0 };
+      const cancelled = (down as { cancelled?: unknown }).cancelled;
+      return { moved: down.moved === true || movedElsewhere, lost: down.lost === true, keydownPassed: down.keydownPassed === true, passed: typeof down.passed === 'number' ? down.passed : 0, ...(typeof cancelled === 'number' && cancelled > 0 ? { cancelled } : {}), ...(erasedElsewhere ? { erased: true } : {}) };
     },
     keySeen: async (count, waitMs) => (await top(`(() => { const s = ${OF}; return s ? s.seen(${Number(count)}, ${Number(waitMs)}) : false; })()`, true)) === true,
     watchPress: async () => {

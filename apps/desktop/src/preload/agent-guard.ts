@@ -50,6 +50,8 @@ export function installAgentGuard(win: GuardWindow): void {
     onKeydown: (() => void)[];
     /** The insertion or keypress it let through last: cancelled if the focus leaves while it's dispatched (#354, B3). */
     current: GuardEvent | null;
+    /** Those it let through, then cancelled so: nothing of them went in. */
+    cancelled: number;
   } | null = null;
   /** The live check's own event, and whether this guard's listener heard it (#354). */
   let probe: unknown = null;
@@ -118,8 +120,10 @@ export function installAgentGuard(win: GuardWindow): void {
     if (!guard || !current || current.eventPhase === 0 || current.eventPhase === undefined || deepFocus() === guard.expected) return;
     guard.current = null;
     current.preventDefault();
-    // Moved, but passed stays: the event was already dispatched, so it's never tried again (#368, Neon's nit).
+    // Moved, but passed stays: the event was already dispatched, so it's never tried again (#368, Neon's nit). Counted
+    // as cancelled: nothing of it went in (#368 round 2).
     guard.moved = true;
+    guard.cancelled++;
   };
   win.addEventListener('blur', left, true);
   win.addEventListener('focusout', left, true);
@@ -163,7 +167,7 @@ export function installAgentGuard(win: GuardWindow): void {
       if (!live()) return 'dead';
       if (armed) down(armed);
       // Nothing may take input until Chord's check says which element does.
-      const guard = { expected: null, mark, until: until === 'keyup' ? 'keyup' : 'beforeinput', moved: false, done: false, finished: null, timer: 0, keydowns: 0, keydownPassed: false, passed: 0, lastKeydownStopped: false, onKeydown: [], current: null };
+      const guard = { expected: null, mark, until: until === 'keyup' ? 'keyup' : 'beforeinput', moved: false, done: false, finished: null, timer: 0, keydowns: 0, keydownPassed: false, passed: 0, cancelled: 0, lastKeydownStopped: false, onKeydown: [], current: null };
       win.addEventListener(mark, marked, true);
       // Never left up for good: main takes it down when the input's in (or the action ends), at the latest after
       // 30 s, longer than an action's worst path between arming and the input (its checks' limits).
@@ -214,7 +218,7 @@ export function installAgentGuard(win: GuardWindow): void {
     drop(): void {
       if (armed) down(armed);
     },
-    disarm(waitMs: number): Promise<{ moved: boolean; lost: boolean; keydownPassed: boolean; passed: number } | { expired: true } | null> {
+    disarm(waitMs: number): Promise<{ moved: boolean; lost: boolean; keydownPassed: boolean; passed: number; cancelled: number } | { expired: true } | null> {
       const guard = armed;
       // None up: in this document, it ran out (or was dropped); null only in another document (the page went).
       if (!guard) return Promise.resolve(everArmed ? { expired: true } : null);
@@ -223,7 +227,7 @@ export function installAgentGuard(win: GuardWindow): void {
           // A task later: the last event's own dispatch is over.
           win.setTimeout(() => {
             down(guard);
-            resolve({ moved: guard.moved, lost: !guard.done, keydownPassed: guard.keydownPassed, passed: guard.passed });
+            resolve({ moved: guard.moved, lost: !guard.done, keydownPassed: guard.keydownPassed, passed: guard.passed, cancelled: guard.cancelled });
           }, 0);
         };
         if (guard.done) return finish();

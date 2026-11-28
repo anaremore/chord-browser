@@ -39,7 +39,7 @@ export type ActOp =
   | { op: 'hit'; x: number; y: number; onlyMove?: boolean }
   | { op: 'select' }
   | { op: 'setValue'; value: string }
-  | { op: 'values'; mode: 'remember' | 'compare'; text?: string }
+  | { op: 'values'; mode: 'remember' | 'compare'; text?: string; newFields?: boolean }
   | { op: 'focus' }
   | { op: 'focused'; guard?: string }
   | { op: 'choose'; option: string }
@@ -355,7 +355,7 @@ function actScript(owner: string, token: string, key: number, op: ActOp): string
     // A field made since it was remembered counts too, but only if the text is in it (#354, Argon's B3: one the page
     // made as the text went in). A form that grows as you type (a box checked, a select's first option) isn't the text
     // gone elsewhere (#368, Opus's B1).
-    const typed = typeof args.text === 'string' && args.text !== '' ? args.text : null;
+    const typed = args.newFields !== false && typeof args.text === 'string' && args.text !== '' ? args.text : null;
     for (const f of fields) if (f !== el && (kept.has(f) ? kept.get(f) !== valueOf(f) : typed !== null && valueOf(f).includes(typed))) others++;
     const now = valueOf(el);
     return { ok: true, ...said, changed: kept.get(el) !== now, has: typeof args.text === 'string' && args.text !== '' && now.includes(args.text), others };

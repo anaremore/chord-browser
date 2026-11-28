@@ -92,7 +92,7 @@ export interface ControlPage {
    * guard was ever up in that document (another document: the page went); `expired`: it was, and ran out or was
    * dropped (the user took the tab); `timeout`: the page didn't answer.
    */
-  unguard(waitMs?: number): Promise<{ moved: boolean; lost: boolean; keydownPassed: boolean; passed: number } | 'gone' | 'expired' | 'timeout'>;
+  unguard(waitMs?: number): Promise<{ moved: boolean; lost: boolean; keydownPassed: boolean; passed: number; cancelled?: number; erased?: boolean } | 'gone' | 'expired' | 'timeout'>;
   /**
    * Whether `count` keydowns sent have reached the page and its handlers have run (the guard's count), at most `waitMs`:
    * a key's check comes after its keydown is handled, never before (the review of #117, round 5).
@@ -402,9 +402,9 @@ export function controlPage(contents: WebContents, gate: LoadGate): ControlPage 
       if (answer === PRELOAD_TIMEOUT) return 'timeout';
       if (!answer || typeof answer !== 'object') return 'gone';
       if ((answer as { expired?: unknown }).expired === true) return 'expired';
-      const { moved, lost, keydownPassed, passed } = answer as { moved?: unknown; lost?: unknown; keydownPassed?: unknown; passed?: unknown };
+      const { moved, lost, keydownPassed, passed, cancelled } = answer as { moved?: unknown; lost?: unknown; keydownPassed?: unknown; passed?: unknown; cancelled?: unknown };
       // A frame that stopped something: as if something reached the page (never taken for nothing having gone).
-      return { moved: moved === true || frameStopped, lost: lost === true, keydownPassed: keydownPassed === true, passed: (typeof passed === 'number' ? passed : 0) + (frameStopped ? 1 : 0) };
+      return { moved: moved === true || frameStopped, lost: lost === true, keydownPassed: keydownPassed === true, passed: (typeof passed === 'number' ? passed : 0) + (frameStopped ? 1 : 0), ...(typeof cancelled === 'number' && cancelled > 0 ? { cancelled } : {}) };
     },
     keySeen: async (count, waitMs) =>
       (await inPreload(contents, `globalThis.__chordAgentGuard && globalThis.__chordAgentGuard.seen ? globalThis.__chordAgentGuard.seen(${Number(count)}, ${Number(waitMs)}) : false`)) === true,
