@@ -689,7 +689,13 @@ export class AppWindow {
     const focused = BaseWindow.getFocusedWindow?.() === this.window ? (webContents?.getFocusedWebContents?.() ?? null) : null;
     if (focused && !this.isParkedOnly(focused)) this.ownFocus = focused;
     const root = this.window.contentView;
-    for (const view of this.parked) if (!views.includes(view) && !this.panes.includes(view) && root.children.includes(view)) root.removeChildView(view);
+    // Let go: hidden as well as taken out. macOS still draws a view that's only detached, throttled or not (an agent's
+    // tab let go at its cap ran on at about 45 fps: #361's macOS merge tier); hidden, its page gets no frames anywhere.
+    for (const view of this.parked) {
+      if (views.includes(view) || this.panes.includes(view) || !root.children.includes(view)) continue;
+      view.setVisible(false);
+      root.removeChildView(view);
+    }
     this.parked = views.filter((view) => Boolean(pageOf(view)));
     for (const view of this.parked) {
       if (this.panes.includes(view)) continue;
