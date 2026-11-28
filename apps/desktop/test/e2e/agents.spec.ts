@@ -553,6 +553,38 @@ test('an agent’s tab its session runs at full speed is never put to sleep, tho
   rmSync(profile, { recursive: true, force: true, maxRetries: 3 });
 });
 
+test('an agent’s tab put to sleep past its cap wakes into its page when the agent reads it (P1 on #361)', async () => {
+  test.setTimeout(60_000);
+  const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
+  // Development builds only: the cap is 1.5 s, and a hidden tab sleeps 1.5 s after that (checked every 300 ms).
+  const app = await launch(profile, {
+    CHORD_AGENTS: '1',
+    CHORD_E2E_AGENT_STEADY_MS: '1000',
+    CHORD_E2E_AGENT_IDLE_MS: '1500',
+    CHORD_SLEEP_AFTER_MS: '1500',
+    CHORD_IDLE_CHECK_MS: '300',
+  });
+  try {
+    await expect.poll(async () => (await agents(app)).serving).toBeTruthy();
+    const mcp = relay(profile);
+    await mcp.request('initialize', CODEX);
+    const opening = mcp.call('open_tab', { url: `${site.origin}/shop?woken` });
+    await answer(app, 'Codex', 'Allow once');
+    const opened = JSON.parse((await opening).text) as { data: { tab_id: string } };
+    // Past the cap and the sleep wait: slept, so it has no page.
+    const hasPage = () => app.evaluate(({ webContents }) => webContents.getAllWebContents().some((c) => c.getURL().endsWith('?woken')));
+    await expect.poll(hasPage, { timeout: 20_000 }).toBe(false);
+    // Reading it wakes it into its page (it failed after 15 s: the restore was refused after the priming page).
+    const read = await mcp.call('read_tab', { tab_id: opened.data.tab_id });
+    expect(read.isError, read.text).toBeFalsy();
+    expect((JSON.parse(read.text) as { content: string }).content).toContain('Orders');
+    expect(await hasPage()).toBe(true);
+  } finally {
+    await app.close();
+  }
+  rmSync(profile, { recursive: true, force: true, maxRetries: 3 });
+});
+
 test('input Chord sends an agent’s tab is trusted by the page, reaches a parked tab, and is never taken for yours', async () => {
   test.setTimeout(90_000);
   const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
