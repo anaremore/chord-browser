@@ -22,7 +22,7 @@ const MAX_FILE = 200;
 
 /* ---------- The protocol's shapes (only the fields read) ---------- */
 
-export interface CdpCallFrame {
+interface CdpCallFrame {
   functionName?: string;
   url?: string;
   /** 0-based, as the protocol counts. */
@@ -31,7 +31,7 @@ export interface CdpCallFrame {
 export interface CdpStackTrace {
   callFrames?: CdpCallFrame[];
 }
-export interface CdpRemoteObject {
+interface CdpRemoteObject {
   type?: string;
   subtype?: string;
   value?: unknown;
@@ -74,7 +74,7 @@ export type DiagnosticsEvent = { kind: 'log'; entry: CdpLogEntry } | { kind: 'co
  * can shorten it), addresses whole up to 2,048 (a request's type is found by
  * its full address), and the frames that are kept.
  */
-export const DIAGNOSTICS_RAW_TEXT = 2 * DIAGNOSTICS_MAX_TEXT;
+const DIAGNOSTICS_RAW_TEXT = 2 * DIAGNOSTICS_MAX_TEXT;
 const RAW_URL = 2048;
 const RAW_ARGS = 20;
 const RAW_PROPS = 20;

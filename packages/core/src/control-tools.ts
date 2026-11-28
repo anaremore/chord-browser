@@ -134,7 +134,6 @@ export const ASSISTANT_TOOLS: readonly AssistantToolSpec[] = [
     inputSchema: object({ tab_id: { type: 'string' } }, ['tab_id']),
   },
 ];
-export const assistantTool = (name: string): AssistantToolSpec | undefined => ASSISTANT_TOOLS.find((t) => t.name === name);
 
 /** The longest text snapshot's `find` takes (M2g-1: as few tokens as can be). */
 export const SNAPSHOT_FIND_MAX = 200;
@@ -148,7 +147,7 @@ export const WAIT_FOR_TEXT_MAX = 200;
  * M2's tools (S18, docs/decisions/S18-agent-mcp.md, "M2: plan"): offered only by a build that has M2 (agentActions),
  * to the assistant and outside agents alike, and refused by a scope that doesn't say it has them (`actions`).
  */
-export const ACTION_TOOLS: readonly AssistantToolSpec[] = [
+const ACTION_TOOLS: readonly AssistantToolSpec[] = [
   {
     name: 'snapshot',
     tier: 0, level: 'read', readOnly: true,
@@ -240,8 +239,6 @@ const SNAPSHOT_FLAT_FIND: AssistantToolSpec = (() => {
 })();
 export const isActionTool = (name: string): boolean => ACTION_TOOLS.some((t) => t.name === name);
 
-/** The control layer's names for every tool, whoever calls it (M2's included: a scope says whether it offers them). */
-export type ControlToolName = AssistantToolName;
 export type ControlToolSpec = AssistantToolSpec;
 export const CONTROL_TOOLS: readonly AssistantToolSpec[] = [...ASSISTANT_TOOLS, ...ACTION_TOOLS];
 export const controlTool = (name: string): ControlToolSpec | undefined => CONTROL_TOOLS.find((t) => t.name === name);
@@ -283,7 +280,7 @@ export function cleanNeverSites(sites: readonly string[]): string[] {
  * A host as one way of writing it: lowercase, IDNA (punycode, as URL gives it), without the trailing dot of a fully
  * qualified name (`bank.example.` is `bank.example`). Empty for what isn't a host.
  */
-export function normalHost(host: string): string {
+function normalHost(host: string): string {
   const bare = host.trim().replace(/\.+$/, '');
   if (!bare) return '';
   try {
