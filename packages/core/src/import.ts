@@ -19,13 +19,13 @@ export type ImportBrowser = 'chrome' | 'edge' | 'brave' | 'firefox' | 'safari';
 
 export const IMPORT_BROWSER_NAMES: Record<ImportBrowser, string> = { chrome: 'Chrome', edge: 'Edge', brave: 'Brave', firefox: 'Firefox', safari: 'Safari' };
 
-export interface BookmarkLink {
+interface BookmarkLink {
   kind: 'link';
   title: string;
   url: string;
 }
 
-export interface BookmarkFolder {
+interface BookmarkFolder {
   kind: 'folder';
   title: string;
   items: BookmarkItem[];
@@ -116,7 +116,7 @@ export interface ImportRecord {
 /** The bookmarks bar's links that become Favorites; the rest go in a folder. The row wraps well before this. */
 export const IMPORT_FAVORITES = 24;
 /** Open tabs brought into Today at most, in the browser's order. */
-export const IMPORT_TABS = 500;
+const IMPORT_TABS = 500;
 /** New chords made by default; further folders default to the chord you're in, as pinned folders. */
 const DEFAULT_NEW_CHORDS = 6;
 const MAX_TITLE = 500;
@@ -124,23 +124,23 @@ const MAX_CHORD_NAME = 64;
 const MAX_FOLDER_TITLE = 64;
 
 /** Only web addresses are imported: no bookmarklets, `file:`, `place:` queries or browser pages. */
-export const isImportableUrl = (url: string): boolean => /^https?:\/\/[^/\s]/i.test(url) && url.length <= 32_768;
+const isImportableUrl = (url: string): boolean => /^https?:\/\/[^/\s]/i.test(url) && url.length <= 32_768;
 
 /** Web addresses in a list of bookmarks, at any depth. */
-export function countLinks(items: readonly BookmarkItem[]): number {
+function countLinks(items: readonly BookmarkItem[]): number {
   let n = 0;
   for (const item of items) n += item.kind === 'link' ? (isImportableUrl(item.url) ? 1 : 0) : countLinks(item.items);
   return n;
 }
 
 /** The open tabs that come across: web pages, once each, at most IMPORT_TABS, in the browser's order. */
-export function importableTabs(tabs: readonly ImportedTab[]): ImportedTab[] {
+function importableTabs(tabs: readonly ImportedTab[]): ImportedTab[] {
   const seen = new Set<string>();
   return tabs.filter((t) => isImportableUrl(t.url) && !seen.has(t.url) && Boolean(seen.add(t.url))).slice(0, IMPORT_TABS);
 }
 
 /** Folders with at least one web address inside, at any depth. */
-export function countFolders(items: readonly BookmarkItem[]): number {
+function countFolders(items: readonly BookmarkItem[]): number {
   let n = 0;
   for (const item of items) if (item.kind === 'folder' && countLinks(item.items) > 0) n += 1 + countFolders(item.items);
   return n;

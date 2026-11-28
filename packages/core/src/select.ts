@@ -48,18 +48,6 @@ export function descendants(state: State, folderId: NodeId): SidebarNode[] {
   return out;
 }
 
-/** How deep a node sits: 0 at a section's root, 1 inside one folder, and so on. */
-export function depthOf(state: State, nodeId: NodeId): number {
-  let depth = 0;
-  let parentId = nodeOf(state, nodeId)?.parentId ?? null;
-  // The loop guard keeps a damaged tree (a cycle) from hanging.
-  while (parentId && depth < 64) {
-    depth++;
-    parentId = nodeOf(state, parentId)?.parentId ?? null;
-  }
-  return depth;
-}
-
 /** Whether `nodeId` is `ancestorId` or somewhere inside it. */
 export function isWithin(state: State, nodeId: NodeId, ancestorId: NodeId): boolean {
   let current: NodeId | null = nodeId;
@@ -76,10 +64,10 @@ export function sortedFavorites(state: State): Favorite[] {
 }
 
 /** Whether a favorite shows in a chord's row: shared by every chord, or that chord's own. */
-export const favoriteIn = (favorite: Pick<Favorite, 'chordId'>, chordId: ChordId): boolean => !favorite.chordId || favorite.chordId === chordId;
+const favoriteIn = (favorite: Pick<Favorite, 'chordId'>, chordId: ChordId): boolean => !favorite.chordId || favorite.chordId === chordId;
 
 /** Whether two favorites, by where they belong (a chord, or every chord: null), would ever share a row. */
-export const favoritesMeet = (a: ChordId | null | undefined, b: ChordId | null | undefined): boolean => !a || !b || a === b;
+const favoritesMeet = (a: ChordId | null | undefined, b: ChordId | null | undefined): boolean => !a || !b || a === b;
 
 /** A chord's Favorites row in order: the shared ones and its own. */
 export function favoritesFor(state: State, chordId: ChordId): Favorite[] {

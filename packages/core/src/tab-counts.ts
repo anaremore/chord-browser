@@ -14,10 +14,10 @@ import { nodeOf } from './nodes';
 export type TabCount = number | 'dot' | null;
 
 /** How many hosts counts can be hidden for. */
-export const MAX_COUNT_OFF_SITES = 500;
+const MAX_COUNT_OFF_SITES = 500;
 
 /** The biggest number shown; more reads "99+", as on an app's icon. */
-export const COUNT_SHOWN_MAX = 99;
+const COUNT_SHOWN_MAX = 99;
 
 /**
  * A page's badge, as Chord's page preload reports it: a whole number (0

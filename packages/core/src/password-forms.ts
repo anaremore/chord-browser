@@ -152,7 +152,7 @@ function ownVariant(f: PasswordField): 'current' | 'new' | null {
 }
 
 /** The form's kind from its words and fields, before the username-only rule. */
-export function formKind(form: PasswordFormRecord): Exclude<PasswordFormKind, 'username-only'> {
+function formKind(form: PasswordFormRecord): Exclude<PasswordFormKind, 'username-only'> {
   const { words, fields } = form;
   const tokens = fields.flatMap(autocompleteTokens);
   if (tokens.includes('current-password') && tokens.includes('new-password')) return 'change';

@@ -139,7 +139,7 @@ export function loginProblem(login: { username: string; password: string; note?:
  * with one installed has Chord's own off by default, so nothing asks twice.
  * ⚠ The ids are from the store as remembered, not each rechecked.
  */
-export const PASSWORD_MANAGER_EXTENSIONS: ReadonlySet<string> = new Set([
+const PASSWORD_MANAGER_EXTENSIONS: ReadonlySet<string> = new Set([
   'aeblfdkhhhdcdjpifhhbdiojplfjncoa', // 1Password
   'aomjjhallfgjeglblehebfpbcfeobpgk', // 1Password (classic)
   'khgocmkkpikpnmmkgmdnfckapcdkgfaf', // 1Password Beta

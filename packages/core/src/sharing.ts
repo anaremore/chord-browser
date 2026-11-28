@@ -8,7 +8,7 @@ import type { NodeId, State, TabNode } from './model';
 import { nodeOf } from './nodes';
 
 /** The most tabs the picker lists; the rest are older than anyone would look for. */
-export const MAX_SHAREABLE_TABS = 50;
+const MAX_SHAREABLE_TABS = 50;
 
 /**
  * The tabs the page in `askingId` may share, the asking tab first, then the

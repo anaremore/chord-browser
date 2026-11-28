@@ -94,7 +94,7 @@ function restoreMiniSize(saved: unknown): Settings['miniWindowSize'] {
 }
 
 /** A dictionary language code, as Chromium names them: `en-US`, `pt-BR`, `es-419`, `fr`. */
-export const isLanguageCode = (code: string): boolean => /^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$/.test(code);
+const isLanguageCode = (code: string): boolean => /^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$/.test(code);
 
 /** Zoom levels that still make sense: a host and a factor in Chromium's range, other than 100%. */
 function restoreZoom(saved: Record<string, number> | undefined): Record<string, number> {

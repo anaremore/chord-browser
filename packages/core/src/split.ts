@@ -107,9 +107,6 @@ export function resizeSizes(sizes: readonly number[], index: number, delta: numb
   return out;
 }
 
-/** Whether a frame `along` px long has room for `n` panes of at least the minimum. */
-export const fitsPanes = (along: number, n: number, gap: number = SPLIT.gap, min: number = SPLIT.minPane): boolean => along - gap * (n - 1) >= n * min;
-
 /**
  * Keep every split whole after tabs come and go (mutates `state`, which may
  * be an Immer draft):

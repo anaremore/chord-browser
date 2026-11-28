@@ -112,7 +112,7 @@ export function dragDevtools(pane: PaneRect, side: DevtoolsSide, from: number, d
 }
 
 /** A saved or asked-for size, in range: whole px, at least the side's minimum, at most DEVTOOLS.max. */
-export function cleanDevtoolsSize(side: DevtoolsSide, value: unknown, fallback: number): number {
+function cleanDevtoolsSize(side: DevtoolsSide, value: unknown, fallback: number): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
   return Math.round(Math.min(DEVTOOLS.max, Math.max(minFor(side), value)));
 }
