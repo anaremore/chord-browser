@@ -47,7 +47,7 @@ export function firstLine(error, max = 200) {
  * A try's `[diagnostic]` lines (a test's own words about what it saw when it failed, #327: the popover's view), without
  * terminal colors: kept whole, as the first line alone would lose them, and shown even when the retry passed.
  */
-export function diagnosticLines(error) {
+function diagnosticLines(error) {
   return String(error?.message ?? error?.value ?? '')
     .replace(COLORS, '')
     .split('\n')

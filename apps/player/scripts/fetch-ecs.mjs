@@ -48,7 +48,7 @@ export function listedHash(sums, asset) {
 }
 
 /** GitHub's digest for each asset of an ECS release (`sha256:…`), or an empty map when the API doesn't answer. */
-export async function githubDigests(version) {
+async function githubDigests(version) {
   const headers = { accept: 'application/vnd.github+json', ...(process.env.GITHUB_TOKEN ? { authorization: `Bearer ${process.env.GITHUB_TOKEN}` } : {}) };
   try {
     const response = await fetch(`https://api.github.com/repos/castlabs/electron-releases/releases/tags/v${encodeURIComponent(version)}`, { headers, signal: AbortSignal.timeout(30_000) });

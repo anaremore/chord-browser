@@ -20,7 +20,7 @@ export const PACKAGE = 'apps/desktop/package.json';
 export const METAINFO = 'flatpak/io.github.anaremore.chord-browser.metainfo.xml';
 export const NOTES = 'RELEASE_NOTES.md';
 export const NOTES_TODO = '- **TODO: what this release brings, in DESIGN.md’s voice.**';
-export const KINDS = ['preview', 'security'];
+const KINDS = ['preview', 'security'];
 
 const VERSION = /^(\d+)\.(\d+)\.(\d+)$/;
 

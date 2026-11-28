@@ -17,7 +17,7 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const SEED_MS = 20_000;
 
 /** `--from 1 --to 2000 --jobs 8 --steps 120 --dump dir`, or `--from=1`. */
-export function parseArgs(argv) {
+function parseArgs(argv) {
   const out = { from: 1, to: 500, jobs: Math.max(1, Math.min(8, availableParallelism() - 2)), steps: 120, dump: null };
   for (let i = 0; i < argv.length; i++) {
     const [flag, inline] = argv[i].split('=', 2);
@@ -36,7 +36,7 @@ export function parseArgs(argv) {
 }
 
 /** The seeds split into at most `jobs` ranges of about `size`, handed out as processes finish. */
-export function ranges(from, to, jobs, size = 25) {
+function ranges(from, to, jobs, size = 25) {
   const out = [];
   const step = Math.max(1, Math.min(size, Math.ceil((to - from + 1) / jobs)));
   for (let start = from; start <= to; start += step) out.push([start, Math.min(to, start + step - 1)]);

@@ -26,7 +26,7 @@ const NOTES_URL = 'https://api.github.com/repos/electron/electron/releases/tags/
 const PACKAGE_JSON = 'apps/desktop/package.json';
 const RUNBOOK = 'docs/releasing/patch-runbook.md';
 
-export const LABELS = [
+const LABELS = [
   { name: 'security', color: 'b60205', description: 'Security fix or security process' },
   { name: 'p0', color: 'd93f0b', description: 'Drop everything: 72-hour security SLA' },
 ];
@@ -37,7 +37,7 @@ const MAX_NOTES = 20;
 const WATCH_BOT = 'github-actions[bot]';
 const RENOVATE_BOT = 'renovate[bot]';
 /** The Mend-hosted app's "run again" checkbox at the foot of the Dependency Dashboard. */
-export const MANUAL_JOB = '<!-- manual job -->';
+const MANUAL_JOB = '<!-- manual job -->';
 
 // ── Versions ────────────────────────────────────────────────────────────────
 
@@ -154,7 +154,7 @@ export function findSecurityLines(notes) {
 // ── Issues and the Renovate dashboard ───────────────────────────────────────
 
 export const securityMarker = (version) => `<!-- electron-watch:security:${version} -->`;
-export const eolMarker = (major) => `<!-- electron-watch:eol:${major} -->`;
+const eolMarker = (major) => `<!-- electron-watch:eol:${major} -->`;
 
 const releasePage = (version) => `https://releases.electronjs.org/release/v${version}`;
 const utc = (ms) => `${new Date(ms).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
