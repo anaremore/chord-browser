@@ -14,6 +14,8 @@ Thumbs.db
 test-results/
 playwright-report/
 .cache/
+# Test and QA temp folders when CHORD_TEST_TEMP isn't set (scripts/test-temp.mjs, #364)
+.tmp/
 spikes/**/results/
 
 # Design QA captures (scripts/dev/qa-windows.mjs)

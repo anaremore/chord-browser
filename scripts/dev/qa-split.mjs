@@ -7,8 +7,8 @@
 /* global document, window -- used inside Playwright page callbacks */
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { testTempBase } from '../test-temp.mjs';
 import { _electron as electron } from '@playwright/test';
 
 const outDir = resolve(process.argv[2] ?? 'qa');
@@ -20,7 +20,10 @@ const captureScript = resolve(import.meta.dirname, 'capture-window.ps1');
 const UNREACHABLE = 'http://127.0.0.1:9/';
 
 // A throwaway profile, removed when the script ends.
-const profile = mkdtempSync(join(tmpdir(), 'chord-qa-'));
+// Under the test temp base (scripts/test-temp.mjs, #364), never the system drive's temp by default.
+const tempBase = testTempBase();
+mkdirSync(tempBase, { recursive: true });
+const profile = mkdtempSync(join(tempBase, 'chord-qa-'));
 const env = {
   ...process.env,
   CHORD_USER_DATA: profile,

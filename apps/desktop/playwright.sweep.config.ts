@@ -8,6 +8,8 @@ import { defineConfig } from '@playwright/test';
 export default defineConfig({
   testDir: 'test/signin-sweep',
   outputDir: 'test-results/signin-sweep',
+  // Its profiles in the run's temp folder, under the test temp base (#364), as every suite's are.
+  globalSetup: './test/run-temp.ts',
   timeout: 180_000,
   workers: 3,
   retries: 0,
