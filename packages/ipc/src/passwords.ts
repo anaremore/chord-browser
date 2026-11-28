@@ -15,7 +15,7 @@ import { PASSWORD_LIMITS, PASSWORDS_MAX_FORMS } from '@chord/core';
 import { z } from 'zod';
 
 /** The channels, by the agent's own name for each (the sentinel prefixes `passwords:`). */
-export const PASSWORDS_AGENT_CHANNELS = ['focus', 'blur', 'forms', 'candidate', 'step', 'gone', 'still', 'hint', 'filled'] as const;
+const PASSWORDS_AGENT_CHANNELS = ['focus', 'blur', 'forms', 'candidate', 'step', 'gone', 'still', 'hint', 'filled'] as const;
 export type PasswordsAgentChannel = (typeof PASSWORDS_AGENT_CHANNELS)[number];
 /** The preload asks main for the agent's script on this one (`invoke`). */
 export const PASSWORDS_AGENT_SOURCE = 'passwords:agent';
@@ -61,8 +61,8 @@ export const PasswordsFocus = z.strictObject({
 });
 export type PasswordsFocus = z.infer<typeof PasswordsFocus>;
 
-export const PasswordsBlur = z.strictObject({ formId });
-export type PasswordsBlur = z.infer<typeof PasswordsBlur>;
+const PasswordsBlur = z.strictObject({ formId });
+type PasswordsBlur = z.infer<typeof PasswordsBlur>;
 
 /** The page's credential forms as they are now, for the reappeared-form check (S17 §6): structure only. */
 export const PasswordsForms = z.strictObject({
@@ -116,29 +116,29 @@ export type PasswordsCandidate = z.infer<typeof PasswordsCandidate>;
  * (typed or not at your Enter or click; at a form's `submit` alone, only one typed or filled). Main keeps it for the tab and site a few minutes (Chromium's `possible_usernames_`), for a
  * password step that has no username field of its own. Never sent at a blur, nor for any other kind of form.
  */
-export const PasswordsStep = z.strictObject({
+const PasswordsStep = z.strictObject({
   formId,
   signal: z.enum(['submit', 'enter', 'button']),
   username: z.string().min(1).max(PASSWORD_LIMITS.username),
 });
-export type PasswordsStep = z.infer<typeof PasswordsStep>;
+type PasswordsStep = z.infer<typeof PasswordsStep>;
 
 /** After a submit signal: the password field went, or was hidden, within the agent's watch. */
-export const PasswordsGone = z.strictObject({ formId });
+const PasswordsGone = z.strictObject({ formId });
 /** After a submit signal: the form is still shown at the end of the watch. */
-export const PasswordsStill = z.strictObject({ formId });
+const PasswordsStill = z.strictObject({ formId });
 
 /** A request to the page's own origin finished after a submit signal (the PerformanceObserver; M0 Q7): a hint, never proof. */
-export const PasswordsHint = z.strictObject({ formId, status: z.number().int().min(100).max(599) });
-export type PasswordsHint = z.infer<typeof PasswordsHint>;
+const PasswordsHint = z.strictObject({ formId, status: z.number().int().min(100).max(599) });
+type PasswordsHint = z.infer<typeof PasswordsHint>;
 
 /**
  * A fill main sent: done (`ok`), or nothing written, and why: the form changed since the menu was shown (`changed`),
  * or it has a password field the fill had no password for (`password`: main sent none, or the field isn't the
  * current password), which would have filled half.
  */
-export const PasswordsFilled = z.strictObject({ formId, ok: z.boolean(), reason: z.enum(['changed', 'password']).optional() });
-export type PasswordsFilled = z.infer<typeof PasswordsFilled>;
+const PasswordsFilled = z.strictObject({ formId, ok: z.boolean(), reason: z.enum(['changed', 'password']).optional() });
+type PasswordsFilled = z.infer<typeof PasswordsFilled>;
 
 /**
  * Main to the agent, the only way: fill the account you picked into the form the menu was shown for; or a generated
