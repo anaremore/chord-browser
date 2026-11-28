@@ -1269,6 +1269,9 @@ if (!app.requestSingleInstanceLock()) {
         };
         agentBrowser.agentShareMenu = (nodeId) => agents?.service?.shareMenu(nodeId) ?? null;
         agentBrowser.agentSharing = () => agents?.service?.sharing ?? false;
+        // #358: an agent's tabs stay parked (painting off screen) for its session, not only while its bar says working.
+        agentBrowser.agentFullSpeedTabs = () => agents?.service?.chords?.fullSpeedTabs() ?? [];
+        agentBrowser.agentIsFullSpeed = (nodeId) => agents?.service?.chords?.isFullSpeed(nodeId) ?? false;
         return new AgentService({
           userData: app.getPath('userData'),
           browser: agentBrowser,
@@ -1290,6 +1293,11 @@ if (!app.requestSingleInstanceLock()) {
             store: agentBrowser.store,
             neverSites: () => agentBrowser.store.state.settings.assistant.neverSites,
             page: (nodeId) => pageOf(agentBrowser.tabs.get(nodeId)),
+            speedChanged: () => agentBrowser.agentSpeedChanged(),
+            // Development and test builds: the bar's steady frame and the full-speed cap in seconds, so an E2E sees
+            // both end (#358; N2 on #361). Released builds keep AGENT_STEADY_MS and AGENT_UNTHROTTLED_IDLE_MS.
+            ...(devNumber('CHORD_E2E_AGENT_STEADY_MS') ? { steadyMs: devNumber('CHORD_E2E_AGENT_STEADY_MS')! } : {}),
+            ...(devNumber('CHORD_E2E_AGENT_IDLE_MS') ? { idleMs: devNumber('CHORD_E2E_AGENT_IDLE_MS')! } : {}),
             lastWindow: () => {
               const w = lastWindow();
               return w ? { id: w.id, toast: (toast) => w.toast(toast) } : null;

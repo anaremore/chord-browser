@@ -457,6 +457,102 @@ test('your hand on an agent’s tab: Back, Reload (the app menu’s, the row men
 
 /* ---------- Acting: the agent's input is the page's, never yours (S18 M2a) ---------- */
 
+test('an agent’s tab off screen keeps its animation frames for its session, past its bar’s steady frame; the cap and its being done let them go, and its next call brings them back (#358)', async () => {
+  test.setTimeout(120_000);
+  const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
+  // Development builds only: the bar's steady frame (45 s) and the full-speed cap (10 min) in seconds (N2 on #361).
+  const app = await launch(profile, { CHORD_AGENTS: '1', CHORD_E2E_AGENT_STEADY_MS: '2000', CHORD_E2E_AGENT_IDLE_MS: '8000' });
+  try {
+    const shell = await pageWhere(app, isShell);
+    await expect.poll(async () => (await agents(app)).serving).toBeTruthy();
+    const mcp = relay(profile);
+    await mcp.request('initialize', CODEX);
+    const opening = mcp.call('open_tab', { url: `${site.origin}/shop?frames` });
+    await answer(app, 'Codex', 'Allow once');
+    await opening;
+    // Your tab stays in front: the agent's is off screen.
+    await expect(shell.getByRole('tree', { name: 'Unpinned tabs' })).toBeVisible();
+    const page = await pageWhere(app, (u) => u.endsWith('?frames'));
+    await page.evaluate(() => {
+      const w = window as unknown as { frames: number };
+      w.frames = 0;
+      const tick = () => {
+        w.frames++;
+        requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+    });
+    /** Its frames a second, over a second and a half (read through Playwright, which a detached page still answers). */
+    const fps = async () => {
+      const at = await page.evaluate(() => (window as unknown as { frames: number }).frames);
+      await shell.waitForTimeout(1500);
+      return ((await page.evaluate(() => (window as unknown as { frames: number }).frames)) - at) / 1.5;
+    };
+    /**
+     * Let go. On Linux and Windows: no frames. On macOS CI the page paints whatever main does: in run 46184051883 every
+     * state painted at 40–53 fps (your own background tabs on main too, `visibilityState` "visible"; hiding, removing,
+     * throttling and an offscreen holder window all left it painting; #369). So there the test asserts what main does:
+     * throttling back on, and the view in no window.
+     */
+    const letGo = async (timeout: number) => {
+      if (process.platform !== 'darwin') return expect.poll(fps, { timeout }).toBe(0);
+      const url = page.url();
+      return expect
+        .poll(
+          () =>
+            app.evaluate(({ BaseWindow, webContents }, url) => {
+              const wc = webContents.getAllWebContents().find((c) => c.getURL() === url);
+              if (!wc) return 'no page';
+              const attached = BaseWindow.getAllWindows().some((w) =>
+                w.contentView.children.some((v) => (v as { webContents?: unknown }).webContents === wc),
+              );
+              return { throttled: wc.getBackgroundThrottling(), attached };
+            }, url),
+          { timeout },
+        )
+        .toEqual({ throttled: true, attached: false });
+    };
+    // Past the bar's steady frame (2 s here, its bar idle now): still parked, still painting.
+    await shell.waitForTimeout(2500);
+    expect(await fps()).toBeGreaterThan(20);
+    // No call for the cap (8 s here): let go.
+    await letGo(20_000);
+    // Its next call, one naming none of its tabs: full speed again (SF3 on #361).
+    await mcp.call('list_tabs');
+    await expect.poll(fps, { timeout: 10_000 }).toBeGreaterThan(20);
+    // The agent goes (its relay ends): done, and its tab is let go.
+    mcp.child.stdin!.end();
+    await expect.poll(async () => (await agents(app)).connections, { timeout: 15_000 }).toBe(0);
+    await letGo(10_000);
+  } finally {
+    await app.close();
+  }
+  rmSync(profile, { recursive: true, force: true, maxRetries: 3 });
+});
+
+test('an agent’s tab its session runs at full speed is never put to sleep, though hidden past the sleep wait and its bar quiet (SF1, round 2 of #361)', async () => {
+  test.setTimeout(60_000);
+  const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
+  // Development builds only: a hidden tab sleeps after 1.5 s (checked every 300 ms); the bar's steady frame is 1 s.
+  const app = await launch(profile, { CHORD_AGENTS: '1', CHORD_E2E_AGENT_STEADY_MS: '1000', CHORD_SLEEP_AFTER_MS: '1500', CHORD_IDLE_CHECK_MS: '300' });
+  try {
+    const shell = await pageWhere(app, isShell);
+    await expect.poll(async () => (await agents(app)).serving).toBeTruthy();
+    const mcp = relay(profile);
+    await mcp.request('initialize', CODEX);
+    const opening = mcp.call('open_tab', { url: `${site.origin}/shop?awake` });
+    await answer(app, 'Codex', 'Allow once');
+    await opening;
+    // Hidden, its bar quiet, three times past the sleep wait: still its page, never slept (a slept tab has none).
+    await shell.waitForTimeout(4500);
+    expect(await app.evaluate(({ webContents }) => webContents.getAllWebContents().some((c) => c.getURL().endsWith('?awake')))).toBe(true);
+    expect(await app.evaluate(({ webContents }) => webContents.getAllWebContents().find((c) => c.getURL().endsWith('?awake'))?.getBackgroundThrottling())).toBe(false);
+  } finally {
+    await app.close();
+  }
+  rmSync(profile, { recursive: true, force: true, maxRetries: 3 });
+});
+
 test('input Chord sends an agent’s tab is trusted by the page, reaches a parked tab, and is never taken for yours', async () => {
   test.setTimeout(90_000);
   const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));

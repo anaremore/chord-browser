@@ -35,6 +35,8 @@ export interface IdleDeps {
   memoryLow(): boolean;
   /** The computer is running on its battery. */
   onBattery(): boolean;
+  /** An agent's tab its session runs at full speed (#358): awake, though its bar went quiet at 45 s (SF1 on #361). */
+  agentFullSpeed?(nodeId: NodeId): boolean;
 }
 
 export class IdleKeeper {
@@ -83,8 +85,8 @@ export class IdleKeeper {
           const live = state().live[id];
           // A tab showing a count (unread messages) stays awake, or its count would go stale; one with its
           // developer tools open too, as in Chrome (sleeping would close them).
-          // An agent working on a tab, or held there (S18), keeps it awake too.
-          if (live?.agent || live?.audible || live?.pip || live?.sharing || live?.shared || live?.badge != null || live?.devtools || tabs.isPlaying(id) || isCapturing(id)) out.add(id);
+          // An agent working on a tab, or held there (S18), keeps it awake too, and so does its session's full speed.
+          if (live?.agent || this.deps.agentFullSpeed?.(id) || live?.audible || live?.pip || live?.sharing || live?.shared || live?.badge != null || live?.devtools || tabs.isPlaying(id) || isCapturing(id)) out.add(id);
         }
         return out;
       };
