@@ -25,7 +25,8 @@
  */
 import { userLeaseLost } from './user-watch';
 import type { WebContents } from 'electron';
-import { pickersLost, retryPickers } from '../agents/pickers';
+import { agentHeld, frameSessionsOf, pickersLost, retryPickers } from '../agents/pickers';
+import { guardOps, type GuardOps } from './guard-world';
 import { withDebugger } from '../debugger-queue';
 import { pageCall } from '../page-call';
 import { SNAPSHOT_LIB, SNAPSHOT_FIND } from './snapshot';
@@ -46,11 +47,27 @@ export interface DeepSession {
   open(): Promise<DeepAnswer>;
   /** Whether the tab's file picker hold is still on (an agent's tab's: asked before every input). */
   held(): boolean;
+  /**
+   * An agent's tab's typing guard, per document, through this session (#354: control/guard-world.ts); none in a tab of
+   * yours, whose guard is the page preload's.
+   */
+  guards?: GuardOps;
   /** Lets go of the debugger (detached if the session attached it). */
   close(): Promise<void>;
 }
 
 type Debugger = WebContents['debugger'];
+
+/**
+ * Each tab's open session's way to drop its typing guard at once (#354, Argon's SF4): your key or click there
+ * (dropAgentGuard) reaches it through the session itself, never Chord's debugger queue, which this very session holds.
+ */
+const drops = new WeakMap<WebContents, () => void>();
+
+/** Drops the typing guard of the tab's open session, if one is open (agents/chords.ts, through page.ts). */
+export function dropSessionGuard(contents: WebContents): void {
+  drops.get(contents)?.();
+}
 
 /** Chord's world's context in each page's current document (its main frame's loader), found once per document. */
 const worlds = new WeakMap<WebContents, { document: string; world: number }>();
@@ -127,10 +144,10 @@ export async function openDeep(contents: WebContents, owner: string, token: stri
     };
     /** Why the last command had no answer (for the refusal's diagnostics). */
     let lastError = '';
-    const send = async <T>(method: string, params?: object): Promise<T | null> => {
+    const send = async <T>(method: string, params?: object, sessionId?: string): Promise<T | null> => {
       if (contents.isDestroyed() || !debug.isAttached()) return null;
       const answer = await pageCall(
-        (debug.sendCommand(method, params) as Promise<T>).catch((error: unknown) => {
+        (debug.sendCommand(method, params, sessionId) as Promise<T>).catch((error: unknown) => {
           lastError = `${method}: ${error instanceof Error ? error.message : String(error)}`;
           return null;
         }),
@@ -139,13 +156,21 @@ export async function openDeep(contents: WebContents, owner: string, token: stri
       );
       return answer ?? null;
     };
+    // An agent's tab: the typing guard per document, through this session (#354).
+    const guards = agentHeld(contents) ? guardOps(send, () => frameSessionsOf(contents), OBJECT_GROUP) : undefined;
+    const dropHere = () => guards?.drop();
     let closed = false;
     const close = async (): Promise<void> => {
       if (closed) return;
       closed = true;
       debug.off('message', onMessage);
-      // What the session held of the page goes (a node a page since removed would stay alive otherwise).
-      if (!contents.isDestroyed() && debug.isAttached()) debug.sendCommand('Runtime.releaseObjectGroup', { objectGroup: OBJECT_GROUP }).catch(() => undefined);
+      if (drops.get(contents) === dropHere) drops.delete(contents);
+      // What the session held of the page goes (a node a page since removed would stay alive otherwise), and of its
+      // frames of another process (the guard's look at their windows: #354).
+      if (!contents.isDestroyed() && debug.isAttached()) {
+        debug.sendCommand('Runtime.releaseObjectGroup', { objectGroup: OBJECT_GROUP }).catch(() => undefined);
+        if (guards) for (const s of frameSessionsOf(contents)) debug.sendCommand('Runtime.releaseObjectGroup', { objectGroup: OBJECT_GROUP }, s).catch(() => undefined);
+      }
       // Only what the session attached; an agent's tab keeps its own attachment (nothing else was turned on: Runtime
       // was enabled and disabled within the session).
       if (mine && !contents.isDestroyed() && debug.isAttached()) debug.detach();
@@ -201,7 +226,9 @@ export async function openDeep(contents: WebContents, owner: string, token: stri
         for (const child of (f.childFrames ?? []) as { frame: { id: string }; childFrames?: unknown[] }[]) walk(child, f.frame.id);
       };
       walk(tree!.frameTree as { frame: { id: string }; childFrames?: unknown[] });
+      if (guards) drops.set(contents, dropHere);
       ready({
+        ...(guards ? { guards } : {}),
         hit: async (x, y) => {
           const at = await send<{ backendNodeId: number; frameId: string }>('DOM.getNodeForLocation', { x: Math.round(x), y: Math.round(y), includeUserAgentShadowDOM: false, ignorePointerEventsNone: false });
           if (!at) return { ok: false, why: 'no-check', step: `location ${lastError}` };

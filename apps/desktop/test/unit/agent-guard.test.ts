@@ -151,4 +151,48 @@ describe('the agent guard (preload/agent-guard.ts)', () => {
     // Down: the page's keys go, untouched.
     expect(send('keydown')).toBe(true);
   });
+
+  it('erased (the page ran document.open()): arming says dead, and nothing is armed (#354, Argon’s N1)', () => {
+    type Listener = (event: never) => void;
+    const listeners = new Map<string, Listener[]>();
+    const win = {
+      document: { activeElement: null as object | null },
+      addEventListener(type: string, listener: Listener) {
+        listeners.set(type, [...(listeners.get(type) ?? []), listener]);
+      },
+      removeEventListener() {},
+      setTimeout: (callback: () => void, ms: number) => setTimeout(callback, ms) as unknown as number,
+      clearTimeout: (id: number) => clearTimeout(id),
+      Event: class {
+        constructor(readonly type: string) {}
+        stopImmediatePropagation() {}
+      },
+      dispatchEvent(event: { type: string }) {
+        for (const l of listeners.get(event.type) ?? []) l(event as never);
+        return true;
+      },
+      __chordAgentGuard: undefined as unknown,
+    };
+    installAgentGuard(win as never);
+    const guard = win.__chordAgentGuard as { arm(until: string, mark: string): boolean | 'dead' };
+    expect(guard.arm('keyup', MARK)).toBe(true);
+    listeners.clear();
+    expect(guard.arm('keyup', MARK)).toBe('dead');
+  });
+
+  it('the focus taken inside an insertion it let through (the field’s own beforeinput handler): cancelled, moved, not passed (#354, Argon’s B3)', async () => {
+    const { win, guard, listeners } = guardWindow();
+    const field = {};
+    win.document.activeElement = field;
+    guard.arm('beforeinput', MARK);
+    for (const l of listeners.get(MARK) ?? []) l({ type: MARK, isTrusted: false, preventDefault() {}, stopImmediatePropagation() {}, composedPath: () => [field] } as never);
+    let prevented = false;
+    const insertion = { type: 'beforeinput', isTrusted: true, eventPhase: 2, preventDefault: () => void (prevented = true), stopImmediatePropagation() {} };
+    for (const l of listeners.get('beforeinput') ?? []) l(insertion as never);
+    // Inside its dispatch, the page's handler moves the focus: its blur comes.
+    win.document.activeElement = {};
+    for (const l of listeners.get('blur') ?? []) l({ type: 'blur', isTrusted: true, preventDefault() {}, stopImmediatePropagation() {} } as never);
+    expect(prevented).toBe(true);
+    expect(await guard.disarm(0)).toMatchObject({ moved: true, passed: 0 });
+  });
 });

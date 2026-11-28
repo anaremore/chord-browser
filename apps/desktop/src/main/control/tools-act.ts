@@ -678,6 +678,27 @@ async function actOn(call: Call, tool: ActTool, args: Record<string, unknown>, l
     /** The guard's mark while it's up (agent-guard.ts): an event name only main knows. */
     let guardMark = '';
     /**
+     * The guard's calls (#354). An agent's tab's: the one per document, through the action's debugger session
+     * (control/guard-world.ts), with the preload's frame blocks as a second layer (their stops counted as moved). The
+     * preload's top guard isn't armed there too: both would take the same mark, and the first to hear it stops it. A tab
+     * of yours: the page preload's.
+     */
+    const armGuard = async (until: 'keyup' | 'beforeinput', mark: string): Promise<boolean | 'dead'> => {
+      const guards = deep?.guards;
+      if (!guards) return page.guard(until, mark);
+      page.frameBlocks(true);
+      return (await guards.guard(until, mark)) ? true : 'dead';
+    };
+    const disarmGuard = async (waitMs?: number) => {
+      const guards = deep?.guards;
+      if (!guards) return page.unguard(waitMs);
+      const down = await guards.unguard(waitMs);
+      const stopped = page.frameBlocks(false);
+      return typeof down === 'object' && stopped ? { ...down, moved: true, passed: down.passed + 1 } : down;
+    };
+    /** The guard's own counts: the session's in an agent's tab, the preload's in a tab of yours. */
+    const counts = () => deep?.guards ?? page;
+    /**
      * Enter in a one-line field whose keydown handler took the focus elsewhere (a game takes the bet on Enter's keydown,
      * then focuses its table: the owner's retest of #117): the keydown did its work, so it's done, and the result says
      * the page moved the focus. Refused, the agent would press again: a second bet.
@@ -719,9 +740,11 @@ async function actOn(call: Call, tool: ActTool, args: Record<string, unknown>, l
      */
     const guarded = async (until: 'keyup' | 'beforeinput', input: () => Promise<string | null>, typesNothing = false): Promise<boolean> => {
       guardMark = `chord-guard-${randomBytes(16).toString('hex')}`;
-      if (!(await page.guard(until, guardMark))) {
-        await page.unguard();
-        refused = ACT_REFUSALS.changed;
+      const armed = await armGuard(until, guardMark);
+      if (armed !== true) {
+        await disarmGuard(0);
+        // A guard erased since its check (document.open() just now), or a tab of yours whose page did it: never typed.
+        refused = armed === 'dead' ? ACT_REFUSALS.cantGuard : ACT_REFUSALS.changed;
         return false;
       }
       // Where the page's documents are, right before this input (not before a card: a navigation started and dropped
@@ -742,7 +765,7 @@ async function actOn(call: Call, tool: ActTool, args: Record<string, unknown>, l
       }
       // Always down: the input's events are on their way (each its own message), and unguard waits for the last one
       // (none sent: no wait).
-      const down = await page.unguard(inputBegan ? undefined : 0);
+      const down = await disarmGuard(inputBegan ? undefined : 0);
       if (failed) {
         refused = failed;
         // Nothing reached the page, for sure: nothing was sent, or all of it was seen by the guard, stopped (none went
@@ -863,7 +886,7 @@ async function actOn(call: Call, tool: ActTool, args: Record<string, unknown>, l
         inputWent = true;
         page.keys([down!]);
         // Its keydown handled first (its handlers have run), then the check: never the check before it.
-        if (!(await page.keySeen(1, KEY_SEEN_MS))) keyUnseen = true;
+        if (!(await counts().keySeen(1, KEY_SEEN_MS))) keyUnseen = true;
         const again = await stillOk();
         // A menu that moves the focus on its keydown loses Enter's click (the character): harmless, the agent sees the
         // menu open and goes on from there.
@@ -884,7 +907,7 @@ async function actOn(call: Call, tool: ActTool, args: Record<string, unknown>, l
       inputWent = true;
       page.keys([down!]);
       // Its keydown handled first (its handlers have run), then the check: never the check before it.
-      if (!(await page.keySeen(1, KEY_SEEN_MS))) keyUnseen = true;
+      if (!(await counts().keySeen(1, KEY_SEEN_MS))) keyUnseen = true;
       const again = await stillOk();
       // Never the character: the key's let go of, nothing typed.
       if (again) {
@@ -950,6 +973,13 @@ async function actOn(call: Call, tool: ActTool, args: Record<string, unknown>, l
       deep = await page.deep(owner, lookup.token, lookup.key);
       phases.lap('debugger');
       if (!deep) return void (refused = ACT_REFUSALS.noCheck);
+      // Text or keys: every document's guard live first, before any pointer, press or key (#354, Argon's B2): one the
+      // page erased is put back, unless the page listens there before it (then nothing goes in at all).
+      if (deep.guards && (tool === 'type' || tool === 'press_key')) {
+        const ready = await deep.guards.ready();
+        phases.lap('guard');
+        if (ready !== 'ok') return void (refused = ready === 'cant' ? ACT_REFUSALS.cantGuard : ACT_REFUSALS.noCheck);
+      }
       holds = true;
       watch = page.watchSends(step.class === 'risky' ? allowedBy(element, stepSubmits(tool, args, element)) : null);
       if (!watch) return void (refused = ACT_REFUSALS.noCheck);
@@ -1000,7 +1030,7 @@ async function actOn(call: Call, tool: ActTool, args: Record<string, unknown>, l
       // pointer's move (which looks for it again), at most PRESS_TRIES times, never once anything's pressed.
       // Typing watches for its click (the page preload's guard counts presses), from before the press's checks: the
       // last check stays right before the press, nothing awaited between (Neon's B3 of round 5).
-      const pressMark = tool === 'type' ? await page.watchPress() : null;
+      const pressMark = tool === 'type' ? await counts().watchPress() : null;
       let at = pointed;
       for (let attempt = 1; ; attempt++) {
         const again = (why: string | undefined) => why === 'replaced' && attempt < PRESS_TRIES;
@@ -1065,7 +1095,7 @@ async function actOn(call: Call, tool: ActTool, args: Record<string, unknown>, l
       if (tool !== 'type') return;
       // Typing waits for the page to have seen its click (the caret goes where the click put it): only then the select
       // and the text (round 5: under load, 30 typed over 20 made 2030). Not seen: nothing typed.
-      if (pressMark === null || !(await page.pressSeen(pressMark, PRESS_SEEN_MS))) return void (refused = ACT_REFUSALS.changed);
+      if (pressMark === null || !(await counts().pressSeen(pressMark, PRESS_SEEN_MS))) return void (refused = ACT_REFUSALS.changed);
       if ((refused = halt())) return;
       if (args['replace'] !== false) {
         const selected = await actOn({ op: 'select' });

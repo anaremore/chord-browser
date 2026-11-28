@@ -20,6 +20,7 @@
 import type { WebContents } from 'electron';
 import { holdSends, sendsOn } from '../control/sends';
 import { PAGE_LACKS, WORKER_READS_ONLY } from './agent-scripts';
+import { AGENT_GUARD_SCRIPT, AGENT_GUARD_WORLD } from '../control/guard-world';
 import { withDebugger } from '../debugger-queue';
 
 type Message = { method: string; params: unknown; sessionId?: string };
@@ -37,6 +38,18 @@ export function pickersLost(contents: object): boolean {
  * The frames of another process, and the dedicated workers, the hold attached in each tab (their sessions).
  */
 const sessions = new WeakMap<object, Set<string>>();
+/** Of those, the frames' (#354: each its own root for the typing guard, control/guard-world.ts). */
+const frameSessions = new WeakMap<object, Set<string>>();
+
+/** The frames of another process held in an agent's tab, by their debugger sessions (#354). */
+export function frameSessionsOf(contents: object): string[] {
+  return [...(frameSessions.get(contents) ?? [])];
+}
+
+/** An outside agent's tab, held here for its life: its typing guard is the debugger's, per document (#354). */
+export function agentHeld(contents: object): boolean {
+  return retries.has(contents);
+}
 
 /**
  * The targets the hold attaches, each held at its start: frames of another process, and dedicated workers (made to
@@ -88,6 +101,8 @@ export async function bypassServiceWorkers(contents: WebContents): Promise<boole
       // And every document it loads from now without what could send out of the hold's sight (PAGE_LACKS).
       .then(() => debug.sendCommand('Page.enable'))
       .then(() => debug.sendCommand('Page.addScriptToEvaluateOnNewDocument', { source: PAGE_LACKS, runImmediately: true }))
+      // And the typing guard, in its own world (#354).
+      .then(() => debug.sendCommand('Page.addScriptToEvaluateOnNewDocument', { source: AGENT_GUARD_SCRIPT, worldName: AGENT_GUARD_WORLD, runImmediately: true }))
       .then(
         () => true,
         () => false,
@@ -183,11 +198,14 @@ export function holdFilePickers(contents: WebContents, held: (detail: string) =>
     // Each new document without what could send out of the hold's sight (PAGE_LACKS): a frame's before it runs, a page
     // armed again; a new page's comes with its bypass (tabs.ts, bypassServiceWorkers).
     const lacking = sessionId || contents.getURL() ? await send('Page.addScriptToEvaluateOnNewDocument', { source: PAGE_LACKS, runImmediately: true }, sessionId) : true;
+    // The typing guard too, in its own world, before each document's scripts (#354: control/guard-world.ts).
+    const guarding =
+      sessionId || contents.getURL() ? await send('Page.addScriptToEvaluateOnNewDocument', { source: AGENT_GUARD_SCRIPT, worldName: AGENT_GUARD_WORLD, runImmediately: true }, sessionId) : true;
     const intercepted =
       (await send('Page.setInterceptFileChooserDialog', { enabled: true }, sessionId)) || (await send('Page.setInterceptFileChooserDialog', { enabled: true }, sessionId));
     // What it sends held from its start too (control/sends.ts): in the page, and in a frame before it runs.
     const sending = intercepted && attached && (sessionId ? await sendsOn(contents, sessionId) : sendingFirst);
-    const on = intercepted && attached && bypassed && lacking && sending;
+    const on = intercepted && attached && bypassed && lacking && guarding && sending;
     if (sessionId && on) void send('Runtime.runIfWaitingForDebugger', undefined, sessionId);
     if (sessionId && !on) unsecured.add(contents);
     return on;
@@ -267,7 +285,11 @@ export function holdFilePickers(contents: WebContents, held: (detail: string) =>
   retries.set(contents, () => (lost.has(contents) ? arm() : Promise.resolve(true)));
   debug.on('message', (_event, method: Message['method'], params: Message['params']) => {
     if (method === 'Page.fileChooserOpened') held('a file picker');
-    else if (method === 'Target.detachedFromTarget') sessions.get(contents)?.delete(String((params as { sessionId?: string }).sessionId));
+    else if (method === 'Target.detachedFromTarget') {
+      const gone = String((params as { sessionId?: string }).sessionId);
+      sessions.get(contents)?.delete(gone);
+      frameSessions.get(contents)?.delete(gone);
+    }
     else if (method === 'Target.attachedToTarget') {
       const attached = params as { sessionId?: string; targetInfo?: { type?: string } };
       if (!attached.sessionId) return;
@@ -278,6 +300,9 @@ export function holdFilePickers(contents: WebContents, held: (detail: string) =>
         known.add(attached.sessionId);
       }
       if (type === 'iframe') {
+        let frames = frameSessions.get(contents);
+        if (!frames) frameSessions.set(contents, (frames = new Set()));
+        frames.add(attached.sessionId);
         const held = hold(attached.sessionId);
         framesArming?.push(held);
       } else if (WORKERS.has(type)) void holdWorker(attached.sessionId);

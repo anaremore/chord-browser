@@ -97,10 +97,11 @@ Install is idempotent: present and live means nothing is done (Argon's SF2).
 - The preload's top guard gains the same live check in `arm`, so `document.open()` at the top fails closed there too (Argon's N1).
 - Your tabs' frames get no preload, as now: focus that ends in one is refused.
 
-### 8. The preload's guards stay, as a second layer
+### 8. The preload's frame blocks stay, as a second layer
 
 - In an agent's tab the debugger-installed guard is the one relied on.
-- The preload's top guard and frame guards stay, as a second layer only: never waited for and never relied on.
+- **The preload's frame blocks** (the IPC block) stay as a second layer: put up with each arming, and any stop they report counts as moved. They're never waited for.
+- **The preload's top guard isn't armed in an agent's tab** (found while building). Both guards listen for the same mark, and the first to hear it stops it there. Armed together, one of them would never be marked and would stop every input. In a tab of yours, it's still the only guard.
 
 ## For #352 (PR 3), recorded here
 
@@ -133,3 +134,6 @@ Install is idempotent: present and live means nothing is done (Argon's SF2).
 - **A blank frame that the page writes into and listens on first:** the page writes into a blank frame (`document.open()`, `document.write`) and adds a window capture listener for a guarded type there first (ad and tracker frames do). Typing then fails closed for the whole tab while that frame is there.
 - **In a tab of yours:** typing stays top-frame only. A page there that already ran `document.open()` fails closed for that action.
 - **Enter in a one-line field whose `keydown` moves the focus** (a game's bet) stays done, with the note, as at the top.
+- **An agent's keys never reach a frame of another process at all** (found while testing). Electron's `sendInputEvent` delivers to the page's own widget, so a key with the focus moved into another site's frame lands nowhere, guard or not. The guard armed there, through that frame's session, is a second layer, unpinned by any test.
+- **Text into another site's frame:** Electron's `insertText` fails outright when the focus is in a frame of another process ("Render frame was disposed"). An insertion stolen there fails closed before the guard is needed, so that row is tested with a key.
+- **The live check's event** is an untrusted `keydown` with no key, seen by the page's own window listeners for that type at each check. A page that acts on any keydown, whatever its key, would see one.

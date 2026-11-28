@@ -16,7 +16,7 @@ import { fillFormPage, readFormPage, undoFillPage, type FillHighlight, type Fill
 import { fetchPdf } from './pdf';
 import { ACT_LOAD_MS, type FillWrite, type SnapshotRead } from '@chord/core';
 import { actOnPage, settle, type ActAnswer, type ActOp } from './act';
-import { openDeep, type DeepSession } from './deep';
+import { dropSessionGuard, openDeep, type DeepSession } from './deep';
 import { pickersLost, pickersUnsecured, retryPickers } from '../agents/pickers';
 import { takeDroppedAfter, watchSends, type Allowed, type SendWatch } from './sends';
 import { userLeaseLost } from './user-watch';
@@ -77,8 +77,16 @@ export interface ControlPage {
    * The page preload's guard (preload/agent-guard.ts) up, before text or keys: whatever has the focus now is all
    * input may reach. False if there's no guard to arm (then nothing is sent).
    */
-  /** Up, armed with `mark` (an event name only main knows: act.ts's focus check fires it at the element). */
-  guard(until: 'keyup' | 'beforeinput', mark: string): Promise<boolean>;
+  /**
+   * Up, armed with `mark` (an event name only main knows: act.ts's focus check fires it at the element). `dead`: the
+   * guard is there but its listeners aren't (the page ran document.open(): #354), so nothing may go in.
+   */
+  guard(until: 'keyup' | 'beforeinput', mark: string): Promise<boolean | 'dead'>;
+  /**
+   * An agent's tab (#354): only the preload's frame blocks, the second layer under the guard per document. Up (true),
+   * or down (false), answering whether one of them stopped anything meanwhile.
+   */
+  frameBlocks(up: boolean): boolean;
   /**
    * The guard down, once the input's last event came (at most 250 ms): what it (or a frame's) stopped. `gone`: no
    * guard was ever up in that document (another document: the page went); `expired`: it was, and ran out or was
@@ -209,7 +217,10 @@ export function agentGuardUp(contents: object): boolean {
  * and their keys are never stopped. The action itself stops at its next check (the pause).
  */
 export function dropAgentGuard(contents: WebContents): void {
-  if (!guardsUp.has(contents) || contents.isDestroyed()) return;
+  if (contents.isDestroyed()) return;
+  // An agent's tab's guard per document, through the action's open session (#354), whatever the preload's says.
+  dropSessionGuard(contents);
+  if (!guardsUp.has(contents)) return;
   guardsUp.delete(contents);
   toFrames(contents, false);
   void inPreload(contents, 'globalThis.__chordAgentGuard && globalThis.__chordAgentGuard.drop()');
@@ -370,7 +381,19 @@ export function controlPage(contents: WebContents, gate: LoadGate): ControlPage 
       frameStopped = false;
       contents.ipc?.on('page:agentGuardStopped', onFrameStopped);
       toFrames(contents, true);
-      return (await inPreload(contents, `globalThis.__chordAgentGuard ? globalThis.__chordAgentGuard.arm(${JSON.stringify(until)}, ${JSON.stringify(mark)}) : false`)) === true;
+      const armed = await inPreload(contents, `globalThis.__chordAgentGuard ? globalThis.__chordAgentGuard.arm(${JSON.stringify(until)}, ${JSON.stringify(mark)}) : false`);
+      return armed === true ? true : armed === 'dead' ? 'dead' : false;
+    },
+    frameBlocks: (up) => {
+      if (up) {
+        frameStopped = false;
+        contents.ipc?.on('page:agentGuardStopped', onFrameStopped);
+        toFrames(contents, true);
+        return false;
+      }
+      toFrames(contents, false);
+      contents.ipc?.off('page:agentGuardStopped', onFrameStopped);
+      return frameStopped;
     },
     unguard: async (waitMs = 250) => {
       const answer = await inPreload(contents, `globalThis.__chordAgentGuard ? globalThis.__chordAgentGuard.disarm(${Number(waitMs)}) : null`);

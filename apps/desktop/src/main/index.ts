@@ -26,6 +26,8 @@ import type { AntigravityAnswer, ProxyFailingChord, RendererCommand } from '@cho
 import { defaultChordStops, hexToRgb, rgbToOklch } from '@chord/tokens';
 import { hostname } from 'node:os';
 import { delimiter, join } from 'node:path';
+import { guardOps, type GuardOps, type GuardSend } from './control/guard-world';
+import { frameSessionsOf } from './agents/pickers';
 import { app, BaseWindow, clipboard, nativeTheme, net, powerMonitor, session, shell, webContents, type ContextMenuParams, type Session, type WebContents } from 'electron';
 import type { ImportEnv } from '../import/detect';
 import { AdBlocking } from './ad-blocking/service';
@@ -1437,6 +1439,7 @@ if (!app.requestSingleInstanceLock()) {
           passwordEvents.push({ type, at: Date.now(), contentsId: contents.id, ...rest, ...(type === 'signedIn' ? { hasValues: Boolean(values) } : {}) });
         });
       }
+      const guardsForTests = new WeakMap<WebContents, GuardOps>();
       (globalThis as Record<string, unknown>)['chordTestHooks'] = {
         /** Passwords (S17): turn detection on or off, as the vault's switch will; and what it has reported. */
         passwordsEnabled: (on: boolean, profileIds?: string[]) => passwordDetector.setEnabled(on, profileIds),
@@ -1467,6 +1470,20 @@ if (!app.requestSingleInstanceLock()) {
         /** Each window's popover focus events (#200): when, against the card's showing, a click in it and an ask. */
         cardFocus: () => browser!.allWindows.map((w) => w.cardFocusForTests()),
         launch: () => launchTimings(),
+        /**
+         * #354: the typing guard's calls in an agent's tab, as an action makes them (control/guard-world.ts), through the
+         * tab's own debugger (attached for its life): what a test arms, marks and reads, with the focus put where it likes.
+         */
+        agentGuard: async (contentsId: number, op: keyof GuardOps, ...args: unknown[]) => {
+          const contents = webContents.fromId(contentsId);
+          if (!contents || contents.isDestroyed()) return null;
+          let ops = guardsForTests.get(contents);
+          if (!ops) {
+            const send: GuardSend = (method, params, sessionId) => contents.debugger.sendCommand(method, params, sessionId).catch(() => null);
+            guardsForTests.set(contents, (ops = guardOps(send, () => frameSessionsOf(contents), 'chord-test')));
+          }
+          return (ops[op] as (...a: unknown[]) => unknown)(...args);
+        },
         /** Outside agents (S18): whether the endpoint is served, its connections, and the DACL helper's exit code (Windows). */
         agents: async () => {
           await agents?.settled();
