@@ -243,7 +243,7 @@ export interface LoadGate {
 }
 
 /** How a tool's load through the gate is let go of, and heard of (Fable's look at #333). */
-export interface GatedLoad {
+interface GatedLoad {
   /** Looked at while it waits, and as the gate lets it go: true, and it never starts (Stop, a pause, your hand, refused). */
   abandoned?: () => boolean;
   /** Aborted: it never starts, and the tab's gate drops it now (the step refused it). */
