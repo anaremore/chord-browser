@@ -74,12 +74,12 @@ export function parseHeader(raw: unknown): DataHeader | null {
 
 /** One record as its line: `type`, `id`, `at`, `set`, in that order. */
 export const recordLine = (r: DataRecord): string => `${JSON.stringify(r.at ? { type: r.type, id: r.id, at: r.at, set: r.set } : { type: r.type, id: r.id, set: r.set })}\n`;
-export const endLine = (records: number): string => `${JSON.stringify({ end: records })}\n`;
+const endLine = (records: number): string => `${JSON.stringify({ end: records })}\n`;
 
 /* ---------- Passphrases ---------- */
 
 /** S15 question 9: at least 12 characters, and *Suggest one*. Lost, it can't be recovered (D14). */
-export const PASSPHRASE_MIN = 12;
+const PASSPHRASE_MIN = 12;
 export const PASSPHRASE_MAX = 1024;
 
 /** The same passphrase however it was typed: composed characters (NFC), as macOS and Windows keyboards may differ. */
@@ -142,7 +142,7 @@ export interface DataKdf extends ScryptParams {
 }
 
 /** An encrypted file's header: a plain one's, plus how to make the key and check it. */
-export interface SealedHeader extends DataHeader {
+interface SealedHeader extends DataHeader {
   kdf: DataKdf;
   /** The file's own salt (base64, 32 bytes): its key is HKDF of the passphrase's. */
   salt: string;
@@ -402,7 +402,7 @@ class Lines {
  * whole (an import takes files up to 2 GB): `push` the bytes after the header
  * in pieces of any size, then `end`. Never throws.
  */
-export interface DataRecordStream {
+interface DataRecordStream {
   /** The next bytes: the records whole in them so far. */
   push(bytes: Uint8Array): DataRecord[];
   /** The file has ended: the last records. `problem` then says whether it was whole. */

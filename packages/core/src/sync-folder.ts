@@ -39,7 +39,7 @@ declare const TextDecoder: new (label?: string, options?: { fatal?: boolean }) =
 
 const utf8 = new TextEncoder();
 const decoder = new TextDecoder('utf-8');
-const { NONCE, TAG, KEY } = envelope;
+const { NONCE, TAG } = envelope;
 
 /** The folder, as sync's worker sees it: paths are relative to `Chord sync`, with `/` between parts. */
 export interface SyncFs {
@@ -70,16 +70,16 @@ export interface SyncFs {
 
 export const SYNC_FOLDER = 'Chord sync';
 /** A segment closes at this size and is never touched again, so a sync app uploads each closed one once. */
-export const SEGMENT_CLOSE = 1024 * 1024;
+const SEGMENT_CLOSE = 1024 * 1024;
 /**
  * The most one step of reading holds: bytes read from the folder, bytes once
  * inflated, and records. Each step is merged and answered before the next is
  * read, so a big log, or one made to inflate a thousandfold, is read over
  * many steps, each a bounded piece of memory.
  */
-export const PASS_BYTES = 16 * 1024 * 1024;
-export const STEP_INFLATED = 16 * 1024 * 1024;
-export const STEP_RECORDS = 20_000;
+const PASS_BYTES = 16 * 1024 * 1024;
+const STEP_INFLATED = 16 * 1024 * 1024;
+const STEP_RECORDS = 20_000;
 /**
  * No frame Chord writes inflates past FRAME_TARGET and one record (a synced
  * thing is at most 2 MiB), nor holds more than a few thousand records. One
@@ -120,7 +120,7 @@ const FOLDER_PROBES = 64;
  */
 export const MAX_JUNK = 4096;
 /** Sync's own format, apart from the records' (`DATA_FORMAT`) and the envelope's. */
-export const SYNC_FORMAT = 1;
+const SYNC_FORMAT = 1;
 
 export function segmentName(n: number): string {
   if (!Number.isInteger(n) || n < 1 || n > MAX_SEGMENT) throw new SegmentsFull(n);
@@ -145,7 +145,7 @@ const uint32 = (bytes: Uint8Array): number => new DataView(bytes.buffer, bytes.b
 /* ---------- sync-<n>.json ---------- */
 
 /** A generation's file: how to make the root key from the passphrase, and a check that tells a wrong one. */
-export interface SyncFile {
+interface SyncFile {
   generation: number;
   kdf: DataKdf;
   /** "chord", sealed with the check key: nonce, ciphertext, tag. */
@@ -155,10 +155,10 @@ export interface SyncFile {
   created: string;
 }
 
-export type SyncFileRead = { ok: true; file: SyncFile } | { ok: false; problem: 'missing' | 'newer' | 'damaged' };
+type SyncFileRead = { ok: true; file: SyncFile } | { ok: false; problem: 'missing' | 'newer' | 'damaged' };
 
 /** A generation's file, read and checked: its format, its key derivation within what Chord runs (as an import's), its sizes. */
-export async function readSyncFile(fs: SyncFs, generation: number): Promise<SyncFileRead> {
+async function readSyncFile(fs: SyncFs, generation: number): Promise<SyncFileRead> {
   const path = syncFileName(generation);
   const stat = await fs.stat(path);
   if (!stat) return { ok: false, problem: 'missing' };
@@ -183,7 +183,7 @@ export async function readSyncFile(fs: SyncFs, generation: number): Promise<Sync
 }
 
 /** Whether a root key opens a generation: its check, as a file's tells a wrong passphrase from damage. */
-export function keyOpens(file: SyncFile, root: Uint8Array, c: DataCrypto): boolean {
+function keyOpens(file: SyncFile, root: Uint8Array, c: DataCrypto): boolean {
   const salt = envelope.fromBase64(file.kdf.salt);
   if (!salt) return false;
   const word = c.open(envelope.checkKey(c, root, salt), file.check.subarray(0, NONCE), file.check.subarray(NONCE), new Uint8Array(0));
@@ -191,7 +191,7 @@ export function keyOpens(file: SyncFile, root: Uint8Array, c: DataCrypto): boole
 }
 
 /** The root key from a passphrase, or null when it doesn't open this generation. scrypt: about half a second. */
-export async function unlock(file: SyncFile, passphrase: string, c: DataCrypto): Promise<Uint8Array | null> {
+async function unlock(file: SyncFile, passphrase: string, c: DataCrypto): Promise<Uint8Array | null> {
   const salt = envelope.fromBase64(file.kdf.salt);
   if (!salt) return null;
   let root: Uint8Array;
@@ -245,7 +245,7 @@ export async function generations(fs: SyncFs): Promise<{ generations: number[]; 
 }
 
 /** The folders of a generation named as a computer's id (anything else is ignored); whether each holds a real log is for the reader to find. */
-export async function devicesIn(fs: SyncFs, generation: number): Promise<string[]> {
+async function devicesIn(fs: SyncFs, generation: number): Promise<string[]> {
   return ((await fs.list(String(generation))) ?? []).filter(isDeviceId).sort();
 }
 
@@ -262,7 +262,7 @@ export async function segmentsOf(fs: SyncFs, generation: number, device: string)
 /* ---------- Segments ---------- */
 
 /** A segment's header: a Chord file's, of kind `sync`, with where it belongs and its own salt. */
-export interface SegmentHeader {
+interface SegmentHeader {
   chord: 'data';
   format: number;
   kind: 'sync';
@@ -386,7 +386,7 @@ async function openFrame(fs: SyncFs, path: string, offset: number, index: number
 }
 
 /** What's under a segment's name: a real segment, one that may be (still being delivered), or junk. */
-export type SegmentKind = { kind: 'real'; header: SegmentHeader; newer: boolean } | { kind: 'pending' } | { kind: 'junk' };
+type SegmentKind = { kind: 'real'; header: SegmentHeader; newer: boolean } | { kind: 'pending' } | { kind: 'junk' };
 
 /**
  * What's under a segment's name. Real: its first frame opens with the key its
@@ -396,7 +396,7 @@ export type SegmentKind = { kind: 'real'; header: SegmentHeader; newer: boolean 
  * delivering it. Junk: anything else. At most two small reads (SYNC_HEAD and
  * FIRST_FRAME), whatever the file says.
  */
-export async function segmentKind(fs: SyncFs, where: { generation: number; device: string; segment: number }, root: Uint8Array, c: DataCrypto): Promise<SegmentKind> {
+async function segmentKind(fs: SyncFs, where: { generation: number; device: string; segment: number }, root: Uint8Array, c: DataCrypto): Promise<SegmentKind> {
   const path = `${deviceFolder(where.generation, where.device)}/${segmentName(where.segment)}`;
   const stat = await fs.stat(path);
   if (!stat) return { kind: 'junk' };
@@ -414,12 +414,6 @@ export async function segmentKind(fs: SyncFs, where: { generation: number; devic
   } finally {
     opened.opened.key.fill(0);
   }
-}
-
-/** A segment, if it's real (`segmentKind`). */
-export async function realSegment(fs: SyncFs, where: { generation: number; device: string; segment: number }, root: Uint8Array, c: DataCrypto): Promise<{ header: SegmentHeader; newer: boolean } | null> {
-  const found = await segmentKind(fs, where, root, c);
-  return found.kind === 'real' ? { header: found.header, newer: found.newer } : null;
 }
 
 /**
@@ -987,9 +981,6 @@ export async function appendRecords(
   await fs.append(path, bytes);
   return { ok: true, own: expect, frames: sealed.count, bytes: bytes.length };
 }
-
-/** Keys are 32 bytes: the root key as main keeps it (safeStorage) and hands it back. */
-export const isRootKey = (key: Uint8Array): boolean => key.length === KEY;
 
 /* ---------- The folder as a whole ---------- */
 

@@ -887,7 +887,7 @@ export function planMerge({ local: localRecords, file: fileRecords, here, choice
 }
 
 /** Things per `data.merge`: each is one store change on main, small enough to fit in a frame. */
-export const MERGE_PART = 200;
+const MERGE_PART = 200;
 
 /**
  * The plan as `data.merge` parts: chords first, then folders and tabs (parents
