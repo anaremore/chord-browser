@@ -61,6 +61,8 @@ export const AGENT_GUARD_SCRIPT = String.raw`(() => {
   const onPress = [];
   let probe = null;
   let heard = false;
+  // At watchPress, each document's presses by its guard (the top's, for pressSeenAll): a press anywhere after counts.
+  let pressBase = null;
   const deepFocus = () => {
     const doc = docOf();
     let f = doc && doc.activeElement;
@@ -173,6 +175,51 @@ export const AGENT_GUARD_SCRIPT = String.raw`(() => {
       return heard;
     },
     armedNow() { return Boolean(armed); },
+    // The one document Chord's focus check marked (#352: the target may be a frame's).
+    markedNow() { return Boolean(armed && armed.role === 'target' && armed.expected !== null); },
+    // Every guard this one reaches (itself and its same-origin frames, as walk does).
+    reach() { return api.walk('api').filter(Boolean); },
+    // Presses so far, in every document reached: what pressSeenAll waits past (the click lands in the target's).
+    pressMarkAll() {
+      const base = new Map();
+      let sum = 0;
+      for (const s of api.reach()) {
+        const n = s.pressMark();
+        base.set(s, n);
+        sum += n;
+      }
+      pressBase = base;
+      return sum;
+    },
+    pressSeenAll(waitMs) {
+      const base = pressBase || new Map();
+      return new Promise((resolve) => {
+        let done = false;
+        const finish = (v) => { if (!done) { done = true; resolve(v); } };
+        later(() => finish(false), Math.max(0, Math.min(waitMs, 1000)));
+        for (const s of api.reach()) s.pressSeen(base.has(s) ? base.get(s) : 0, waitMs).then((ok) => { if (ok) finish(true); });
+      });
+    },
+    // The marked document's keydowns (none marked: none seen).
+    seenMarked(count, waitMs) {
+      const m = api.reach().find((s) => s.markedNow());
+      return m ? m.seen(count, waitMs) : Promise.resolve(false);
+    },
+    // Every document reached down at once but the marked one (this one, if none is), which waits for its input's last
+    // event: its answer, moved if any other stopped anything (or was erased).
+    disarmAll(waitMs) {
+      const list = api.reach();
+      const main = list.find((s) => s.markedNow()) || api;
+      let moved = false;
+      let erased = false;
+      for (const s of list) {
+        if (s === main) continue;
+        const r = s.unblock();
+        if (r.moved) moved = true;
+        if (r.erased) erased = true;
+      }
+      return main.disarm(waitMs).then((r) => (r && typeof r === 'object' && 'moved' in r ? Object.assign({}, r, { moved: r.moved || moved, reached: list.length }, erased ? { erased: true } : {}) : r));
+    },
     noteMoved() { if (armed) armed.moved = true; },
     arm(role, until, mark) {
       if (role === 'target' && !MARK.test(String(mark))) return false;
@@ -220,7 +267,7 @@ export const AGENT_GUARD_SCRIPT = String.raw`(() => {
         if (depth > 8) return;
         let s;
         try { s = w[SYM]; } catch (e) { return; }
-        out.push(!s ? null : op === 'live' ? s.live() : op === 'arm' ? s.arm(w === g ? role : 'block', until, mark) : op === 'unblock' ? (w === g && role !== 'all' ? true : s.unblock()) : op === 'drop' ? s.drop() : null);
+        out.push(!s ? null : op === 'api' ? s : op === 'live' ? s.live() : op === 'arm' ? s.arm(w === g ? role : 'block', until, mark) : op === 'armAll' ? s.arm(role, until, mark) : op === 'unblock' ? (w === g && role !== 'all' ? true : s.unblock()) : op === 'drop' ? s.drop() : null);
         let n = 0;
         try { n = frameCount(w); } catch (e) { return; }
         for (let i = 0; i < n; i++) {
@@ -401,14 +448,18 @@ export function guardOps(send: GuardSend, sessions: () => string[], group: strin
     }
     return 'ok';
   };
-  /** Every document of a root armed: its top as `role`, the rest blocking. */
+  /**
+   * Every document of a root armed as `role`: the page's all as targets for the mark (#352: the element may be in a
+   * frame; only the document Chord's focus check marks takes input, and every other one, unmarked, stops it all, as a
+   * block does), another process's frames blocking.
+   */
   const armRoot = async (root: Root, role: string, until: string, mark: string): Promise<boolean> => {
     const args = `${JSON.stringify(role)}, ${JSON.stringify(until)}, ${JSON.stringify(mark)}`;
-    const walked = await inFrame(root.sessionId, root.top, `(() => { const s = ${OF}; return s ? s.walk('arm', ${args}) : null; })()`);
+    const walked = await inFrame(root.sessionId, root.top, `(() => { const s = ${OF}; return s ? s.walk('armAll', ${args}) : null; })()`);
     if (Array.isArray(walked) && walked.length === root.local.length && walked.every((x) => x === true)) return true;
-    // Each document on its own: the top as the root's role, the rest blocking.
-    const one = (f: Frame) => `(() => { const s = ${OF}; return Boolean(s && s.arm(${JSON.stringify(f.id === root.top.id ? role : 'block')}, ${JSON.stringify(until)}, ${JSON.stringify(mark)})); })()`;
-    const each = await Promise.all(root.local.map((f) => inFrame(root.sessionId, f, one(f))));
+    // Each document on its own.
+    const one = () => `(() => { const s = ${OF}; return Boolean(s && s.arm(${JSON.stringify(role)}, ${JSON.stringify(until)}, ${JSON.stringify(mark)})); })()`;
+    const each = await Promise.all(root.local.map((f) => inFrame(root.sessionId, f, one())));
     return each.every((x) => x === true);
   };
   /** Every document's guard down, at once: by one call from each root's top, and each on its own where it didn't reach. */
@@ -451,9 +502,9 @@ export function guardOps(send: GuardSend, sessions: () => string[], group: strin
       return true;
     },
     unguard: async (waitMs = 250) => {
-      // The top first, waiting for its input's last event; then every block at once.
-      const down = (await top(`(() => { const s = ${OF}; return s ? s.disarm(${Number(waitMs)}) : null; })()`, true)) as
-        | { moved?: unknown; lost?: unknown; keydownPassed?: unknown; passed?: unknown; expired?: unknown }
+      // The page's documents through its top: the marked one waits for its input's last event, the rest at once (#352).
+      const down = (await top(`(() => { const s = ${OF}; return s ? s.disarmAll(${Number(waitMs)}) : null; })()`, true)) as
+        | { moved?: unknown; lost?: unknown; keydownPassed?: unknown; passed?: unknown; expired?: unknown; reached?: unknown }
         | null
         | undefined;
       let movedElsewhere = false;
@@ -463,9 +514,6 @@ export function guardOps(send: GuardSend, sessions: () => string[], group: strin
       // A root armed that's gone (a frame of another process removed meanwhile): what it stopped can't be read.
       if (armedRoots.some((s) => !live.has(s))) movedElsewhere = true;
       for (const root of all) {
-        // A frame of another process: its own top too, never left up (#368 round 2: Neon's SF1, Opus's S3).
-        const which = root.sessionId === undefined ? '' : 'all';
-        const walked = await inFrame(root.sessionId, root.top, `(() => { const s = ${OF}; return s ? s.walk('unblock', ${JSON.stringify(which)}) : null; })()`);
         const said = (answers: unknown) => {
           if (!Array.isArray(answers)) return;
           for (const a of answers) {
@@ -474,6 +522,14 @@ export function guardOps(send: GuardSend, sessions: () => string[], group: strin
             if ((a as { erased?: unknown }).erased === true) erasedElsewhere = true;
           }
         };
+        // The page's own: what disarmAll reached is down (#352); the rest each on its own.
+        if (root.sessionId === undefined) {
+          const reached = down && typeof down === 'object' && typeof down.reached === 'number' ? down.reached : 0;
+          if (reached !== root.local.length) said(await eachFrame(root, `(() => { const s = ${OF}; return s ? s.unblock() : null; })()`));
+          continue;
+        }
+        // A frame of another process: its own top too, never left up (#368 round 2: Neon's SF1, Opus's S3).
+        const walked = await inFrame(root.sessionId, root.top, `(() => { const s = ${OF}; return s ? s.walk('unblock', 'all') : null; })()`);
         // What the walk did read counts, even when it didn't reach every document (#368, Neon's S6); the rest each on its own.
         said(walked);
         if (!Array.isArray(walked) || walked.length !== root.local.length) said(await eachFrame(root, `(() => { const s = ${OF}; return s ? s.unblock() : null; })()`));
@@ -482,15 +538,18 @@ export function guardOps(send: GuardSend, sessions: () => string[], group: strin
       if (down === undefined) return 'timeout';
       if (!down || typeof down !== 'object') return 'gone';
       if (down.expired === true) return 'expired';
+      if ((down as { erased?: unknown }).erased === true) erasedElsewhere = true;
       const cancelled = (down as { cancelled?: unknown }).cancelled;
       return { moved: down.moved === true || movedElsewhere, lost: down.lost === true, keydownPassed: down.keydownPassed === true, passed: typeof down.passed === 'number' ? down.passed : 0, ...(typeof cancelled === 'number' && cancelled > 0 ? { cancelled } : {}), ...(erasedElsewhere ? { erased: true } : {}) };
     },
-    keySeen: async (count, waitMs) => (await top(`(() => { const s = ${OF}; return s ? s.seen(${Number(count)}, ${Number(waitMs)}) : false; })()`, true)) === true,
+    // Through the document the focus check marked, wherever it is (#352).
+    keySeen: async (count, waitMs) => (await top(`(() => { const s = ${OF}; return s ? s.seenMarked(${Number(count)}, ${Number(waitMs)}) : false; })()`, true)) === true,
+    // A press anywhere in the page's documents (the click lands in the element's own): each counted from here.
     watchPress: async () => {
-      const mark = await top(`(() => { const s = ${OF}; return s ? s.pressMark() : null; })()`);
+      const mark = await top(`(() => { const s = ${OF}; return s ? s.pressMarkAll() : null; })()`);
       return typeof mark === 'number' ? mark : null;
     },
-    pressSeen: async (mark, waitMs) => (await top(`(() => { const s = ${OF}; return s ? s.pressSeen(${Number(mark)}, ${Number(waitMs)}) : false; })()`, true)) === true,
+    pressSeen: async (_mark, waitMs) => (await top(`(() => { const s = ${OF}; return s ? s.pressSeenAll(${Number(waitMs)}) : false; })()`, true)) === true,
     drop: () => void dropAll(),
   };
 }

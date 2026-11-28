@@ -1,8 +1,9 @@
 /**
  * Same-origin frames (#210: docs/decisions/S18-m2g-timed-pages/frames.md). An agent's snapshot shows a same-origin
  * frame's contents with refs, under the frame's line (PR 1); a click or a hover on one lands on its element or is
- * refused, with the same cards as at the top (PR 2, #347); text, keys and choices there are refused for now (PR 3); a
- * frame that went elsewhere makes its refs stale; other origins and sandboxed frames stay unread.
+ * refused, with the same cards as at the top (PR 2, #347); text, keys and choices there go in under the typing guard of
+ * every document (PR 3, #352, on #354's guard); a frame that went elsewhere makes its refs stale; other origins and
+ * sandboxed frames stay unread.
  */
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -163,26 +164,77 @@ test('a click and a hover on a ref inside a frame land on its element; text, key
     expect(point, hover.content).toBeDefined();
     expect((await allowed('hover', { tab_id: hover.tab_id, ref: point! })).isError, 'hover').toBe(false);
     expect(await inTab(`${site.origin}/frame-hover`, 'document.querySelector("iframe").contentDocument.getElementById("log").textContent')).toBe(' hovered');
-    // Text, keys and choices: not yet (PR 3).
+  });
+});
+
+test('text, a key and a choice inside a frame land in its own field, nothing sent (#352: PR 3)', async () => {
+  test.setTimeout(120_000);
+  reached.length = 0;
+  await agentOn(async ({ allowed, open, inTab }) => {
     const { tab_id, content } = await open('/frame-form');
     const lines = inside(content, 'Order form');
     const name = refIn(lines, 'textbox "Name"')!;
     const size = refIn(lines, 'combobox "Size"')!;
     expect([name, size].every(Boolean), content).toBe(true);
-    const calls: [string, Record<string, unknown>][] = [
-      ['type', { ref: name, text: 'Ada' }],
-      ['press_key', { ref: name, key: 'Enter' }],
-      ['select_option', { ref: size, option: 'M' }],
-    ];
-    for (const [tool, args] of calls) {
-      const out = await allowed(tool, { tab_id, ...args });
-      expect([out.isError, out.text], tool).toEqual([true, ACT_REFUSALS.inFrame]);
-    }
-    const batched = await allowed('batch', { tab_id, steps: [{ tool: 'type', ref: name, text: 'Ada' }] });
-    expect(JSON.parse(batched.text)).toMatchObject({ data: { step: 1, why: ACT_REFUSALS.inFrame } });
-    // Nothing typed, nothing chosen (#320's N4).
-    expect(await inTab(`${site.origin}/frame-form`, '(() => { const d = document.querySelector("iframe").contentDocument; return [d.querySelector("input[name=name]").value, d.querySelector("select").value]; })()')).toEqual(['', 'S']);
+    const read = () => inTab(`${site.origin}/frame-form`, '(() => { const d = document.querySelector("iframe").contentDocument; return [d.querySelector("input[name=name]").value, d.querySelector("select").value]; })()');
+    const typed = await allowed('type', { tab_id, ref: name, text: 'Ada' });
+    expect(typed.isError, typed.text).toBe(false);
+    const pressed = await allowed('press_key', { tab_id, ref: name, key: 'Backspace' });
+    expect(pressed.isError, pressed.text).toBe(false);
+    const chosen = await allowed('select_option', { tab_id, ref: size, option: 'M' });
+    expect(chosen.isError, chosen.text).toBe(false);
+    expect(await read()).toEqual(['Ad', 'M']);
     expect(reached.filter((r) => r.includes('frame-order'))).toEqual([]);
+  });
+});
+
+test('the focus taken from a frame’s field (to the top on keydown or beforeinput, to a sibling frame): nothing typed anywhere, the focus said to have moved (#352: F5)', async () => {
+  test.setTimeout(150_000);
+  await agentOn(async ({ allowed, open, inTab }) => {
+    const rows: [string, string, Record<string, unknown>, string][] = [
+      ['/frame-steals', 'press_key', { key: 'Space' }, '[document.getElementById("top").value, document.querySelector("iframe").contentDocument.getElementById("c").value]'],
+      ['/frame-steals?input', 'type', { text: 'Secret' }, '[document.getElementById("top").value, document.querySelector("iframe").contentDocument.getElementById("c").value]'],
+      ['/frame-steals-sib', 'type', { text: 'Secret' }, '[document.querySelector("iframe[title=Stealer]").contentDocument.getElementById("c").value, document.querySelector("iframe[title=Other]").contentDocument.getElementById("t").value]'],
+    ];
+    for (const [path, tool, args, values] of rows) {
+      const { tab_id, content } = await open(path);
+      const field = refIn(inside(content, 'Stealer'), 'textbox "Comment"');
+      expect(field, `${path}: ${content}`).toBeDefined();
+      const out = await allowed(tool, { tab_id, ref: field!, ...args });
+      expect([out.isError, out.text], path).toEqual([true, ACT_REFUSALS.focusMoved]);
+      const after = (await inTab(`${site.origin}${path}`, values)) as string[];
+      expect(after.map((v) => v.trim()), `${path}: nothing typed`).toEqual(['', '']);
+    }
+  });
+});
+
+test('a frame’s field the page makes a card number field after the snapshot is never typed into, as at the top (#352: F10)', async () => {
+  test.setTimeout(90_000);
+  await agentOn(async ({ allowed, open, inTab }) => {
+    const url = `${site.origin}/frame-form`;
+    const { tab_id, content } = await open('/frame-form');
+    const name = refIn(inside(content, 'Order form'), 'textbox "Name"');
+    expect(name, content).toBeDefined();
+    // A card field from now on (the snapshot gave it no such words).
+    await inTab(url, 'document.querySelector("iframe").contentDocument.querySelector("input[name=name]").setAttribute("autocomplete", "cc-number")');
+    const out = await allowed('type', { tab_id, ref: name!, text: '4242424242424242' });
+    expect([out.isError, out.text]).toEqual([true, ACT_REFUSALS.sensitive]);
+    expect(await inTab(url, 'document.querySelector("iframe").contentDocument.querySelector("input[name=name]").value')).toBe('');
+  });
+});
+
+test('an editor frame (its body editable, or designMode) takes text: never “changed”, never “typed elsewhere” (#352: Argon’s B6)', async () => {
+  test.setTimeout(120_000);
+  await agentOn(async ({ allowed, open, inTab }) => {
+    const { tab_id, content } = await open('/frame-editor');
+    for (const title of ['Message body', 'Rich note']) {
+      // Its one line: a textbox named as its frame, with its ref.
+      const ref = new RegExp(`- textbox "${title}"[^\\n]*\\[ref=(e\\d+)\\]`).exec(content)?.[1];
+      expect(ref, `${title}: ${content}`).toBeDefined();
+      const out = await allowed('type', { tab_id, ref: ref!, text: ' Hello' });
+      expect(out.isError, `${title}: ${out.text}`).toBe(false);
+      expect(await inTab(`${site.origin}/frame-editor`, `document.querySelector('iframe[title="${title}"]').contentDocument.body.textContent`), title).toContain('Hello');
+    }
   });
 });
 

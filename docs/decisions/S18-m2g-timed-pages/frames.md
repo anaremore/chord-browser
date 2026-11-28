@@ -1,6 +1,6 @@
 # Acting inside same-site frames (#210): design and threat checklist
 
-Part of #209. **Status: PR 1 (read only) shipped in #320. PR 2 (click and hover) is #347 (PR #351), in review; Argon's design pass on it is folded in (*PR 2: Argon's design pass*, below). PR 3 (text, keys and choices) is #352: its design is below (*PR 3: text, keys and choices*), for Argon, with Spike D's finding of a pre-existing hole in the frame guard.** Argon cleared the design (2026-11-26) after its round-1 blockers; their changes are in *Argon's review: what changed*, and folded into the sections they touch.
+Part of #209. **Status: PR 1 (read only) shipped in #320. PR 2 (click and hover) shipped in #351 (#347), with Argon's design pass folded in (*PR 2: Argon's design pass*, below). PR 3 (text, keys and choices) is #352, built on #354's typing guard per document (typing-guard.md): its design and how it was built are below (*PR 3: text, keys and choices*).** Argon cleared the design (2026-11-26) after its round-1 blockers; their changes are in *Argon's review: what changed*, and folded into the sections they touch.
 
 ## Outcome and Done when (#210)
 
@@ -364,6 +364,14 @@ A frame ref under a lease is refused before any card, as in PR 2 (B1, F8). The s
 
 - **A page that writes into a blank frame and listens on its window first** (an ad's frame, often) fails typing closed for the whole tab while that frame is there: *Chord can't guard typing on this page*. The live check can't tell a harmless listener from a thief.
 - **Another site's frame** is blocked by its preload and IPC alone, with the acknowledgement. Its first-document install has the same Window-reuse risk; with no live answer, the action fails closed, so a page with such a frame may refuse typing everywhere until that's fixed (to be measured in Spike E).
+
+### PR 3 as built (#352)
+
+- **The guard:** #354's guard per document is the one relied on. Every same-origin document of the page is armed as a target for the mark. Only the document where Chord's focus check fires it takes input, for that element; every other one, unmarked, stops every trusted key and insertion, as a block does. Another process's frames block. Reads (`keySeen`) and the disarm go through the marked document; presses count in every document (the click lands in the element's own).
+- **Focus (SF2):** top-down through the chain (each document's `activeElement`, through open shadow roots, is the next frame, then the element), never `hasFocus()` (Argon's SF3).
+- **Realms (N1, Argon's N2):** the mark, `select`'s range and selection, `choose`'s and `setValue`'s setters and their events, all from the element's own window.
+- **Editor frames (Argon's B6):** an editor frame's ref (its document's body or root) is checked by its role alone (its frame's name was the chain's to check), its field labelled by its frame's name and its own label; `values` counts an editor document as one field.
+- **A frame ref in a tab of yours:** still refused before any card (B1, F8).
 
 ## Spikes (run 2026-11-26, Linux container, an agent's tab; a throwaway spec, not committed)
 

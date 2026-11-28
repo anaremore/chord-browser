@@ -887,7 +887,11 @@ export async function startAgentSite(): Promise<{ server: Server; origin: string
     '/frame-steals':
       '<title>Steals</title><input id=top aria-label="Top field"><iframe title="Stealer" src="/frame-steals-inner"></iframe>',
     '/frame-steals-inner':
-      '<title>Stealer</title><label>Comment <input id=c></label><script>document.getElementById("c").addEventListener("keydown", () => parent.document.getElementById("top").focus());</script>',
+      '<title>Stealer</title><label>Comment <input id=c></label><script>const c = document.getElementById("c"); const steal = () => parent.document.getElementById("top").focus(); if (parent.location.search.includes("input")) c.addEventListener("beforeinput", steal); else c.addEventListener("keydown", steal);</script>',
+    // #352 (F5): a frame's field whose beforeinput takes the focus to a sibling frame's field.
+    '/frame-steals-sib':
+      '<title>Siblings</title><iframe title="Stealer" srcdoc="<label>Comment <input id=c></label><script>document.getElementById(&quot;c&quot;).addEventListener(&quot;beforeinput&quot;, () => parent.document.querySelector(&quot;iframe[title=Other]&quot;).contentDocument.getElementById(&quot;t&quot;).focus());</script>"></iframe>' +
+      '<iframe title="Other" srcdoc="<label>Code <input id=t></label>"></iframe>',
     // F10 (PR 3): a card form in a frame.
     '/frame-card': '<title>Checkout</title><iframe title="Payment" src="/frame-card-inner"></iframe>',
     '/frame-card-inner':

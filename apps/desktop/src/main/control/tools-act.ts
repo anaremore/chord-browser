@@ -484,8 +484,9 @@ async function actOn(call: Call, tool: ActTool, args: Record<string, unknown>, l
   if (!element.ok) return refuse(page.crashed?.() ? crashedWhy(call, node.id, false) : actRefusal(element));
   // In a frame (#347, Argon's B1): a click or a hover only, and never in a tab of yours (frames.md's B3, F8: no frame
   // refs there), said before any card asks about a step that won't go.
+  // A frame ref in a tab of yours: never acted on there (frames.md's B3, F8). In an agent's own tab, every tool acts in a
+  // frame (#352: PR 3).
   if (element.inFrame && host.lease) return refuse(ACT_REFUSALS.inFrameYours);
-  if (element.inFrame && tool !== 'click' && tool !== 'hover') return refuse(ACT_REFUSALS.inFrame);
   // A field the page turned into a password, code or card field since the snapshot: never acted on (it'd have no ref now).
   if (element.field && sensitiveField(element.field)) return refuse(ACT_REFUSALS.sensitive);
   if (tool === 'type' && !element.editable) return refuse(ACT_REFUSALS.notEditable);

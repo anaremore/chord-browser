@@ -75,7 +75,7 @@ interface ActRisk {
 
 export type ActAnswer =
   | { ok: true; role: string; name: string; items?: string; row?: string; path?: string; x?: number; y?: number; editable?: boolean; select?: boolean; disabled?: boolean; choice?: string; field?: SnapshotField; focused?: boolean; scrollX?: number; scrollY?: number; risk?: ActRisk; changed?: boolean; has?: boolean; others?: number; refound?: boolean; inFrame?: boolean; off?: { x: number; y: number } }
-  | { ok: false; there?: boolean; why: 'stale' | 'frame-loaded' | 'changed' | 'ambiguous' | 'row' | 'row-empty' | 'in-frame' | 'transformed' | 'covered' | 'no-move' | 'file' | 'bad-value' | 'no-values' | 'no-choice' | 'two-choices' | 'not-select' | 'no-answer' | 'replaced'; cover?: { role: string; name: string } };
+  | { ok: false; there?: boolean; why: 'stale' | 'frame-loaded' | 'changed' | 'ambiguous' | 'row' | 'row-empty' | 'transformed' | 'covered' | 'no-move' | 'file' | 'bad-value' | 'no-values' | 'no-choice' | 'two-choices' | 'not-select' | 'no-answer' | 'replaced'; cover?: { role: string; name: string } };
 
 /** How long `hit` waits for the page to see the pointer's move (it's sent with the page's next frame). */
 const HIT_WAIT_MS = 250;
@@ -107,8 +107,6 @@ function actScript(owner: string, token: string, key: number, op: ActOp): string
     const chained = frameChain(entry.frames.chain, el && el.isConnected ? el : undefined, document, { nameOf, itemsOf, rowOf, pathOf: refPath, placeOf: framePlace });
     if (!chained.ok) return chained;
     doc = chained.doc;
-    // Click and hover act in a frame (#347); text, keys and choices not yet (PR 3: one guard in every frame, B8).
-    if (['focus', 'focused', 'select', 'choose', 'setValue', 'values'].includes(args.op)) return { ok: false, why: 'in-frame' };
   } else if (el && el.isConnected && el.ownerDocument !== document) {
     // A top element moved (adopted) into a frame's document (#210's B5): another element now.
     return { ok: false, why: 'changed' };
@@ -174,7 +172,11 @@ function actScript(owner: string, token: string, key: number, op: ActOp): string
   // snapshot's other one (nothing keyed around it: this check doesn't walk from the top); the owner's retest of #117,
   // every generic ref was refused, its role compared with none.
   const role = entry.role === 'generic' && !roleNow(el) && pointerGeneric(el) ? 'generic' : roleNow(el);
-  if (role !== entry.role || nameOf(el, role) !== entry.name) return { ok: false, why: 'changed' };
+  // An editor frame (#352, Argon's B6): its ref is its document's body or root, named as its frame (snapshot.ts), whose
+  // name the chain check compared already.
+  // (SNAPSHOT_LIB's editorDoc: a document whose body or root is editable, or in designMode.)
+  const editorRef = inFrame && editorDoc(doc) && (el === doc.body || el === doc.documentElement);
+  if (role !== entry.role || (!editorRef && nameOf(el, role) !== entry.name)) return { ok: false, why: 'changed' };
   // And in the same items (the owner, 2026-11-24): a node the page patched in place to be another table's Sit out, or
   // moved to another row, is another element, for every step and every ref (one found again or not).
   if (entry.items !== undefined && itemsOf(el) !== entry.items) return { ok: false, why: 'changed' };
@@ -191,12 +193,30 @@ function actScript(owner: string, token: string, key: number, op: ActOp): string
   const select = el.localName === 'select';
   // A field as it is now, for main's sensitiveField: a page can turn a field into a password field after the snapshot.
   // Its items and place too (Neon's round 1 of M2g-1, B-2): part of the step a card asks about and a late Allow covers.
-  const said = { role: entry.role, name: entry.name, items: itemsOf(el), row: rowOf(el), path: refPath(el), ...(refound ? { refound: true } : {}), ...(isField(el) || TYPED.has(role) ? { field: fieldOf(el) } : {}), ...(inFrame ? { inFrame: true } : {}) };
+  // An editor frame's field: labelled by its frame's name and its own label, as the snapshot labels it (#320's SF2, S1).
+  const fieldNow = () => {
+    const own = fieldOf(el);
+    return editorRef ? { ...own, label: [entry.name, own.label].filter(Boolean).join(' ') } : own;
+  };
+  const said = { role: entry.role, name: entry.name, items: itemsOf(el), row: rowOf(el), path: refPath(el), ...(refound ? { refound: true } : {}), ...(isField(el) || TYPED.has(role) ? { field: fieldNow() } : {}), ...(inFrame ? { inFrame: true } : {}) };
   // What has the focus now, through open shadow roots: text and keys go to it, so it must be this element.
-  const deepFocus = () => {
-    let f = document.activeElement;
+  const deepActive = (d) => {
+    let f = d.activeElement;
     while (f && f.shadowRoot && f.shadowRoot.activeElement) f = f.shadowRoot.activeElement;
     return f;
+  };
+  // In a frame (#352, frames.md's SF2): the top's focus on the chain's first frame, each frame's on the next, and the
+  // last's on the element. Never hasFocus(), which a parked tab answers false (Argon's SF3).
+  const deepFocus = () => {
+    if (!inFrame) return deepActive(document);
+    let d = document;
+    for (const f of entry.frames.chain) {
+      const frame = f.frame.deref();
+      if (!frame || deepActive(d) !== frame) return null;
+      d = frame.contentDocument;
+      if (!d) return null;
+    }
+    return deepActive(d);
   };
   // An element's own window (a frame's: Argon's B4; frames.md's N1), the top's when its document has none.
   function winOf(n) { return (n && n.ownerDocument && n.ownerDocument.defaultView) || window; }
@@ -306,7 +326,7 @@ function actScript(owner: string, token: string, key: number, op: ActOp): string
   if (args.op === 'focused') {
     const focused = deepFocus() === el;
     // The guard's mark (agent-guard.ts): this element, and only while it has the focus, is the one input may reach.
-    if (focused && typeof args.guard === 'string' && /^chord-guard-[0-9a-f]{32}$/.test(args.guard)) el.dispatchEvent(new CustomEvent(args.guard, { bubbles: true, composed: true }));
+    if (focused && typeof args.guard === 'string' && /^chord-guard-[0-9a-f]{32}$/.test(args.guard)) el.dispatchEvent(new (winOf(el).CustomEvent)(args.guard, { bubbles: true, composed: true }));
     return { ok: true, ...said, focused };
   }
   // setValue (#112, the owner's hand test): a field that isn't text (a time, a date, a color, a range) set to a value,
@@ -314,15 +334,15 @@ function actScript(owner: string, token: string, key: number, op: ActOp): string
   // format) is refused, and nothing is changed.
   if (args.op === 'setValue') {
     if (el.localName !== 'input') return { ok: false, why: 'changed' };
-    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+    const setter = Object.getOwnPropertyDescriptor(winOf(el).HTMLInputElement.prototype, 'value').set;
     const before = el.value;
     setter.call(el, String(args.value));
     if (el.value !== String(args.value)) {
       setter.call(el, before);
       return { ok: false, why: 'bad-value' };
     }
-    el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
-    el.dispatchEvent(new Event('change', { bubbles: true }));
+    el.dispatchEvent(new (winOf(el).Event)('input', { bubbles: true, composed: true }));
+    el.dispatchEvent(new (winOf(el).Event)('change', { bubbles: true }));
     return { ok: true, ...said };
   }
   // values (#112): every field's value in the page, remembered before text goes in, then compared: whether this field
@@ -334,6 +354,12 @@ function actScript(owner: string, token: string, key: number, op: ActOp): string
     const fields = [];
     const walk = (root, depth) => {
       if (depth > 8) return;
+      // An editor document (its body or root editable, designMode): one field, as the snapshot has it (#352, B6).
+      if (root.nodeType === 9 && editorDoc(root)) {
+        const one = root.body || root.documentElement;
+        if (one) fields.push(one);
+        return;
+      }
       for (const f of root.querySelectorAll('*')) {
         if (f.shadowRoot) walk(f.shadowRoot, depth + 1);
         if (f.localName === 'iframe' || f.localName === 'frame') {
@@ -368,7 +394,7 @@ function actScript(owner: string, token: string, key: number, op: ActOp): string
   if (args.op === 'select') {
     el.focus({ preventScroll: true });
     if (isField(el)) el.select();
-    else { const range = document.createRange(); range.selectNodeContents(el); const sel = getSelection(); sel.removeAllRanges(); sel.addRange(range); }
+    else { const range = el.ownerDocument.createRange(); range.selectNodeContents(el); const sel = winOf(el).getSelection(); sel.removeAllRanges(); sel.addRange(range); }
     return { ok: true, ...said };
   }
   if (args.op === 'choose') {
@@ -376,9 +402,9 @@ function actScript(owner: string, token: string, key: number, op: ActOp): string
     const index = optionIndex(args.option);
     if (index < 0) return noChoice(index);
     if (el.selectedIndex !== index) {
-      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'selectedIndex').set.call(el, index);
-      el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
-      el.dispatchEvent(new Event('change', { bubbles: true }));
+      Object.getOwnPropertyDescriptor(winOf(el).HTMLSelectElement.prototype, 'selectedIndex').set.call(el, index);
+      el.dispatchEvent(new (winOf(el).Event)('input', { bubbles: true, composed: true }));
+      el.dispatchEvent(new (winOf(el).Event)('change', { bubbles: true }));
     }
     return { ok: true, ...said, choice: clip(el.options[index].label || el.options[index].text, NAME_MAX) };
   }

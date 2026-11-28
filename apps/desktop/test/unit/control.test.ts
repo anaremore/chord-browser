@@ -1379,9 +1379,7 @@ describe('acting through the gate (S18 M2c)', () => {
       // The page replaced the node, this many more times at this step (a re-render): found again only by point.
       // Look-alikes the page redrew (#211): which one can't be told.
       if (twist.ambiguous) return { ok: false, why: 'ambiguous' };
-      // A ref inside a same-origin frame (#347, PR 2): its look and the pointer's steps answer (inFrame: true); text,
-      // keys and choices not yet (act.ts, as a page answers).
-      if (twist.inFrame && ['focus', 'focused', 'select', 'choose', 'setValue', 'values'].includes(args.op)) return { ok: false, why: 'in-frame' };
+      // A ref inside a same-origin frame: its look and every step answer as at the top (inFrame: true; #352, PR 3).
       // Where the text went, checked after it went in (#211's round 2: Fable's probe).
       if (args.op === 'values' && args.mode === 'compare' && twist.ambiguousCompare) return { ok: false, why: 'ambiguous' };
       if (args.op === 'values' && args.mode === 'compare' && twist.compareWhy) return { ok: false, why: twist.compareWhy };
@@ -4664,18 +4662,16 @@ describe('acting through the gate (S18 M2c)', () => {
     expect(sharedAsked.some((c) => c.includes('"frameRefs":true'))).toBe(false);
   });
 
-  it('a ref inside a same-origin frame: text, keys and choices refused at its first look, before any card, nothing typed or pressed (#347, Argon’s B1)', async () => {
-    for (const [tool, args] of [
-      ['type', { ref: 'e2', text: 'Ada' }],
-      ['press_key', { ref: 'e2', key: 'Enter' }],
-      ['select_option', { ref: 'e3', option: 'Express' }],
-    ] as [string, Record<string, unknown>][]) {
-      const t = await acting({ twist: { inFrame: true } });
-      expect(refusal(await t.call(tool, { tab_id: t.tab, ...args })).refused, tool).toBe(ACT_REFUSALS.inFrame);
-      expect(t.steps, tool).toEqual(['describe']);
-      expect(t.at.text, tool).toEqual([]);
-      expect(t.at.input, tool).toEqual([]);
-      expect(t.cards, tool).toEqual([]);
+  it('a ref inside a same-origin frame, in an agent’s own tab: text, keys and choices go, as at the top (#352: PR 3)', async () => {
+    for (const [tool, args, went] of [
+      ['type', { ref: 'e2', text: 'Ada' }, (t: { at: { text: string[] } }) => t.at.text.length > 0],
+      ['press_key', { ref: 'e2', key: 'Enter' }, (t: { at: { input: unknown[] } }) => t.at.input.length > 0],
+      ['select_option', { ref: 'e3', option: 'Express' }, (t: { steps: string[] }) => t.steps.includes('choose')],
+    ] as [string, Record<string, unknown>, (t: never) => boolean][]) {
+      const t = await acting({ twist: { inFrame: true }, act: { siteAllowed: () => true } });
+      const out = await t.call(tool, { tab_id: t.tab, ...args });
+      expect(result(out).data['done'], `${tool}: ${out.text}`).toBeTruthy();
+      expect(went(t as never), tool).toBe(true);
     }
   });
 
