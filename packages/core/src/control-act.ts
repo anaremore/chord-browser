@@ -200,8 +200,13 @@ export const ACT_REFUSALS = {
   rowChanged: 'The row that element is in says something else now, so it may be another row’s and nothing was done. Call snapshot and use the ref it gives. If it’s refused the same way again, the row keeps changing (a timer, a live count): tell the user instead of trying again.',
   // A row that says nothing but its control, redrawn (#268's review, S5): nothing tells it from the next row's.
   rowEmpty: 'The page redrew that element, and the row it’s in says nothing that tells it from another row’s, so it can’t be found again and nothing was done. Call snapshot and use the ref it gives right away. If it’s refused the same way again, the page keeps redrawing it: tell the user instead of trying again.',
-  // Inside a same-origin frame (#210): read, but not acted on in this slice.
-  inFrame: 'That element is inside a frame on the page. Chord can read frames but can’t act inside them yet, so nothing was done. Ask the user to do it.',
+  // Inside a same-origin frame (#210), in an agent's own tab: clicked and hovered (#347), not typed, pressed or chosen in
+  // yet (PR 3). Said so, so the click that just worked there isn't taken back (#351, Fable's S1).
+  inFrame: 'That element is inside a frame. Clicking and hovering work inside this frame, but typing, keys and choosing don’t yet, so nothing was done. Ask the user to do that part.',
+  // Inside a frame in a tab of the user's (the assistant's lease): never acted on there.
+  inFrameYours: 'That element is inside a frame on the page. Chord can read frames but can’t act inside them yet, so nothing was done. Ask the user to do it.',
+  // The frame a ref is in loaded a new page since the snapshot (#351, Fable's N2: a frame that reloads itself).
+  frameLoaded: 'The frame that element is in loaded a new page since the snapshot, so nothing was done. Call snapshot and use the refs it gives. If it’s refused the same way again, the frame keeps reloading: tell the user instead of trying again.',
   // The same, for a client whose find can't name a row by its words (the packaged assistant's, until its flat find ships).
   ambiguousPlain: 'The page redrew that element, and it has a look-alike (the same name, in the same place), so which one you meant can’t be told and nothing was done. Call snapshot and use the ref of the one you mean. If it’s refused the same way again, the page keeps redrawing them: tell the user instead of trying again.',
   covered: (what: string) => `Something is covering that element: ${what}. Deal with it first, or call snapshot again.`,
@@ -245,6 +250,9 @@ export const ACT_REFUSALS = {
   crashedAfterAgentTab: 'That tab stopped working (its page crashed) during the step, so it may have gone in. Ask the user to reload it, then check before you try it again.',
   file: 'That opens a file picker: agents never choose files. Ask the user to.',
   noMove: 'The page didn’t see the pointer arrive, so nothing was clicked. Call snapshot again, then try once more.',
+  // #347 (B7): an element in a frame under a transform or a zoom (its own, a frame's, or a box's above them): where
+  // the pointer would land can't be told, so it isn't placed.
+  cantPoint: 'Chord can’t place the pointer there (that element, its frame or a box around them is transformed or zoomed), so nothing was done. If it was still moving (a panel sliding in), try once more in a moment; if it’s refused again, ask the user to do it.',
   sharedReadOnly: 'That tab is shared with you to read, not to act on. Ask the user if they want you to act in your own tab.',
   siteDenied: (site: string) => `The user didn’t let you act on ${site}. Don’t act there again unless the user asks you to.`,
   noSite: 'Chord can’t act on this page (it isn’t a web page).',

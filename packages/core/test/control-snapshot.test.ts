@@ -482,7 +482,35 @@ describe('find, flat: up to 20 matches with their items, the nearest names when 
       { depth: 2, role: 'button', name: 'Pay now', key: 0 },
     ] } as unknown as Parameters<typeof snapshotOutline>[0];
     const out = snapshotOutline(read, keyed(read), { find: 'Pay now', flat: true });
-    expect(out.text).toMatch(/^- button "Pay now" \[ref=e\d+\] \(in iframe "Payment"\)$/);
+    // The frame first, then the item it's in (#351, Fable's S2): never the region alone.
+    expect(out.text).toMatch(/^- button "Pay now" \[ref=e\d+\] \(in iframe "Payment", in region "Account"\)$/);
+  });
+
+  it('a button in a frame is found by its frame’s item’s words, and twin frames in two items are told apart (#351: Fable’s S2)', () => {
+    const read = { url: 'https://shop.test/', title: 'Shop', nodes: [
+      { depth: 0, role: 'list', name: '' },
+      { depth: 1, role: 'listitem', name: 'Linen shirt' },
+      { depth: 2, role: 'iframe', name: 'Buy box' },
+      { depth: 3, role: 'button', name: 'Buy', key: 0 },
+      { depth: 1, role: 'listitem', name: 'Wool coat' },
+      { depth: 2, role: 'iframe', name: 'Buy box' },
+      { depth: 3, role: 'button', name: 'Buy', key: 1 },
+    ] } as unknown as Parameters<typeof snapshotOutline>[0];
+    const shirt = snapshotOutline(read, keyed(read), { find: 'Buy shirt', flat: true });
+    // The shirt's button, with its ref (the frame's own line matches too: its name has Buy); never the coat's.
+    expect(shirt.text).toMatch(/^- button "Buy" \[ref=e\d+\] \(in iframe "Buy box", in listitem "Linen shirt"\)$/m);
+    expect(shirt.text).not.toContain('Wool coat');
+    const both = snapshotOutline(read, keyed(read), { find: 'Buy', flat: true }).text.split('\n').filter((l) => l.startsWith('- button'));
+    expect(both).toEqual([expect.stringContaining('in listitem "Linen shirt"'), expect.stringContaining('in listitem "Wool coat"')]);
+  });
+
+  it('a button in a frame with no name says it’s in a frame (#351: Fable’s S2)', () => {
+    const read = { url: 'https://shop.test/', title: 'Shop', nodes: [
+      { depth: 0, role: 'iframe', name: '' },
+      { depth: 1, role: 'button', name: 'Claim', key: 0 },
+    ] } as unknown as Parameters<typeof snapshotOutline>[0];
+    const out = snapshotOutline(read, keyed(read), { find: 'Claim', flat: true });
+    expect(out.text).toMatch(/^- button "Claim" \[ref=e\d+\] \(in a frame\)$/);
   });
 
   it('an item’s words narrow it: every word in the name or its item’s', () => {

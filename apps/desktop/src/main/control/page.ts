@@ -9,7 +9,7 @@
  * It goes in every read's result as `page_id`. A page starts being followed
  * the first time a tool reads it, so pages no agent reads cost nothing.
  */
-import { BaseWindow, webContents as allContents, type WebContents } from 'electron';
+import { BaseWindow, webContents as allContents, webFrameMain, type WebContents } from 'electron';
 import { readDiagnostics, type DiagnosticsRead } from './diagnostics';
 import { readPage, screenshot, type PageRead } from './extract';
 import { fillFormPage, readFormPage, undoFillPage, type FillHighlight, type FillOutcome, type FormPage } from './forms';
@@ -110,8 +110,11 @@ export interface ControlPage {
    * Runs `act` (the input), then waits for what it set off: a navigation's load (at most ACT_LOAD_MS), or the page
    * quiet for a moment. Says whether the page went somewhere else (its page id changed).
    */
-  /** `acted`: told when the action itself is done, before the page settles (phases.ts). */
-  afterActing(act: () => void | Promise<void>, acted?: () => void): Promise<{ navigated: boolean; loading: boolean }>;
+  /**
+   * `acted`: told when the action itself is done, before the page settles (phases.ts). `inFrame`: the element is in a
+   * frame, so a navigation of a frame of the top's origin it starts is waited for too (that frame's load alone).
+   */
+  afterActing(act: () => void | Promise<void>, acted?: () => void, inFrame?: boolean): Promise<{ navigated: boolean; loading: boolean }>;
   /**
    * Goes to an address once the tab's session is ready, and waits for that load (at most ACT_LOAD_MS from its start).
    * Null when it never started: overtaken while it waited (your load, a newer one), closed, or abandoned by then (round
@@ -397,7 +400,7 @@ export function controlPage(contents: WebContents, gate: LoadGate): ControlPage 
     insertText: async (text) => {
       if (!contents.isDestroyed()) await pageCall(contents.insertText(text), undefined, 3000);
     },
-    afterActing: (act, acted) => afterActing(contents, act, acted),
+    afterActing: (act, acted, inFrame) => afterActing(contents, act, acted, inFrame),
     navigate: async (url, how) => {
       const yours = await focusedPage();
       try {
@@ -470,15 +473,73 @@ function loaded(contents: WebContents, start: () => unknown): Promise<{ loading:
 /** How long after an action Chord waits for it to start a navigation before it waits for the page to settle instead. */
 const NAVIGATION_START_MS = 150;
 
+/**
+ * Waits for one frame's load to end (by its tree node id, the same across its navigations), at most ACT_LOAD_MS:
+ * `loading` if it hadn't by then. Listened for from `listen()` on, so a quick load isn't missed.
+ */
+function frameLoad(contents: WebContents, node: number): { done: Promise<boolean>; off: () => void } {
+  let finish: (loading: boolean) => void = () => undefined;
+  const done = new Promise<boolean>((resolve) => (finish = resolve));
+  const ended = (_event: unknown, isMainFrame: boolean, processId: number, routingId: number) => {
+    if (!isMainFrame && webFrameMain.fromId(processId, routingId)?.frameTreeNodeId === node) end(false);
+  };
+  const failed = (_event: unknown, _code: number, _text: string, _url: string, isMainFrame: boolean, processId: number, routingId: number) => ended(_event, isMainFrame, processId, routingId);
+  // A navigation aborted (a 204, a download, the frame removed mid-load: #351 round 2, Opus) never finishes or fails: it
+  // ends with the tab's loading over.
+  const stopped = () => {
+    if (!contents.isDestroyed() && !contents.isLoading()) end(false);
+  };
+  const gone = () => end(false);
+  const timer = setTimeout(() => end(true), ACT_LOAD_MS);
+  function off() {
+    clearTimeout(timer);
+    if (contents.isDestroyed()) return;
+    contents.off('did-frame-finish-load', ended);
+    contents.off('did-fail-load', failed);
+    contents.off('did-fail-provisional-load', failed);
+    contents.off('did-stop-loading', stopped);
+    contents.off('destroyed', gone);
+  }
+  function end(loading: boolean) {
+    off();
+    finish(loading);
+  }
+  contents.on('did-frame-finish-load', ended);
+  contents.on('did-fail-load', failed);
+  contents.on('did-fail-provisional-load', failed);
+  contents.on('did-stop-loading', stopped);
+  contents.once('destroyed', gone);
+  return { done, off };
+}
+
+/** Whether a frame's navigation to `url` stays at the top's origin (a frame's own page, its form's post). */
+function topsOrigin(contents: WebContents, url: string): boolean {
+  try {
+    const top = new URL(contents.getURL()).origin;
+    return top !== 'null' && new URL(url).origin === top;
+  } catch {
+    return false;
+  }
+}
+
 /** The input, then a navigation it set off (to its load) or the page settling. */
-async function afterActing(contents: WebContents, act: () => void | Promise<void>, acted?: () => void): Promise<{ navigated: boolean; loading: boolean }> {
+async function afterActing(contents: WebContents, act: () => void | Promise<void>, acted?: () => void, inFrame = false): Promise<{ navigated: boolean; loading: boolean }> {
   if (contents.isDestroyed()) return { navigated: false, loading: false };
   const before = pageIdOf(contents);
   // Where your focus is: an agent's tab never keeps it after its action (a page it took somewhere can take it).
   const yours = await focusedPage();
   let started = false;
+  /**
+   * An action in a frame (#347, Argon's SF1: a frame's form posting to its own address) waits for that frame's load
+   * before its diff: the first frame navigation it starts at the top's origin, that frame's load alone. Never for an
+   * action at the top (Opus's S1 on #351: a top button that adds another site's slow widget answers when the top is
+   * done), nor another site's frame. Navigated stays the main frame's (its page id).
+   */
+  let frame: ReturnType<typeof frameLoad> | null = null;
   const onStart = (details: Electron.Event<Electron.WebContentsDidStartNavigationEventParams>) => {
-    if (details.isMainFrame && !details.isSameDocument) started = true;
+    if (details.isSameDocument) return;
+    if (details.isMainFrame) started = true;
+    else if (inFrame && !frame && details.frame && topsOrigin(contents, details.url)) frame = frameLoad(contents, details.frame.frameTreeNodeId);
   };
   contents.on('did-start-navigation', onStart);
   try {
@@ -489,10 +550,15 @@ async function afterActing(contents: WebContents, act: () => void | Promise<void
     const quiet = settle(contents);
     await new Promise((r) => setTimeout(r, NAVIGATION_START_MS));
     let loading = false;
+    const framed = frame as ReturnType<typeof frameLoad> | null;
     if (started && !contents.isDestroyed() && contents.isLoading()) loading = (await loaded(contents, () => undefined)).loading;
-    else await quiet;
+    else if (framed) {
+      loading = await framed.done;
+      await quiet;
+    } else await quiet;
     return { navigated: contents.isDestroyed() || pageIdOf(contents) !== before, loading };
   } finally {
+    (frame as ReturnType<typeof frameLoad> | null)?.off();
     if (!contents.isDestroyed()) contents.off('did-start-navigation', onStart);
     await giveBackFocus(contents, yours);
   }
