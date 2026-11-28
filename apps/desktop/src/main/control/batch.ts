@@ -67,11 +67,20 @@ export async function runBatch(scope: ControlScope, browser: ControlBrowser, arg
   const released = nodeId !== null ? scope.agent.releases(nodeId) : 0;
   const done: string[] = [];
   const notes = new Set<string>();
-  // What the page was caught doing at any step (#150: a tab of yours): never lost behind a later step's done.
+  // What the page was caught doing at any step (#150: a tab of yours): never lost behind a later step's done. #348: each
+  // step's own, and what came before it, as each step said them; a refused step's too.
   const caught: string[] = [];
+  const earlier: string[] = [];
+  // A later step's earlier ones came after the batch began (after the step before it): the batch's own (#374, Opus's
+  // SF-1). Only the first step's are from before it.
+  // In the order they came: a later step's earlier ones before its own (Neon's N2, round 2 of #374).
+  const takeNotes = (data: Record<string, unknown> | undefined, step: number) => {
+    if (Array.isArray(data?.['earlier'])) for (const c of data['earlier']) if (typeof c === 'string') (step === 0 ? earlier : caught).push(c);
+    if (Array.isArray(data?.['caught'])) for (const c of data['caught']) if (typeof c === 'string') caught.push(c);
+  };
   let changes: unknown;
   let last: Record<string, unknown> = {};
-  const withNotes = (o: Record<string, unknown>) => ({ ...o, ...(notes.size ? { notes: [...notes] } : {}), ...(caught.length ? { caught } : {}) });
+  const withNotes = (o: Record<string, unknown>) => ({ ...o, ...(notes.size ? { notes: [...notes] } : {}), ...(caught.length ? { caught } : {}), ...(earlier.length ? { earlier } : {}) });
   // A step that didn't go: Chord's sentence names only the step; why, and what went before it, are in the untrusted
   // envelope (round 1 of #145, SF6: a refusal can carry an element's name, and what went is the page's words).
   const notGone = (i: number, tool: string, verb: 'was refused' | 'didn’t run', why: string): ToolOutput => ({
@@ -90,7 +99,8 @@ export async function runBatch(scope: ControlScope, browser: ControlBrowser, arg
     if (out.isError) {
       const why = (() => {
         try {
-          const data = (JSON.parse(out.text ?? '{}') as { data?: { refused?: string; error?: string } }).data;
+          const data = (JSON.parse(out.text ?? '{}') as { data?: Record<string, unknown> & { refused?: string; error?: string } }).data;
+          takeNotes(data, i);
           return data?.refused ?? data?.error ?? out.text ?? '';
         } catch {
           return out.text ?? '';
@@ -101,7 +111,7 @@ export async function runBatch(scope: ControlScope, browser: ControlBrowser, arg
     const data = (JSON.parse(out.text ?? '{}') as { data?: Record<string, unknown> }).data ?? {};
     done.push(String(data['done'] ?? tool));
     for (const k of NOTES) if (typeof data[k] === 'string') notes.add(data[k] as string);
-    if (Array.isArray(data['caught'])) for (const c of data['caught']) if (typeof c === 'string') caught.push(c);
+    takeNotes(data, i);
     last = data;
     if (data['page_changes'] !== undefined) changes = data['page_changes'];
     // #143: a step whose Send data card outlived the call's deadline: the batch stops there, saying what it sent waits

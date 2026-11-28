@@ -74,6 +74,8 @@ describe('What the assistant’s click opens from a tab of yours (S18 M2e-2b)', 
       ['a window with features', { disposition: 'new-window', features: 'width=300' }, true],
       ['an address that signs out', { url: 'https://shop.example/logout', disposition: 'background-tab' }, true],
       ['another scheme', { url: 'mailto:ada@example.com' }, true],
+      // #374: a long address, whole: the note judges it by its site before it's cut (Neon's SF1).
+      ['a long address', { url: `https://${'a'.repeat(150)}.private.test/`, disposition: 'foreground-tab' }, true],
     ];
     for (const [what, details, on] of rows) {
       assisted.on = on;
@@ -81,7 +83,7 @@ describe('What the assistant’s click opens from a tab of yours (S18 M2e-2b)', 
       const t = setup();
       expect(t.open(details), what).toEqual({ action: 'deny' });
       expect(t.commands.filter((c) => c.t === 'tab.open'), what).toEqual([]);
-      expect(assisted.notes, what).toEqual([`popup: ${(details.url ?? 'https://files.example/file.zip').slice(0, 120)}`]);
+      expect(assisted.notes, what).toEqual([`popup: ${details.url ?? 'https://files.example/file.zip'}`]);
     }
     assisted.on = false;
     const yours = setup();

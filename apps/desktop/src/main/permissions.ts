@@ -113,7 +113,8 @@ export class PermissionBroker {
       // Another program (mailto:, an app's link): never, as in every tab; while the assistant's click is setting things
       // off, said in the chat too (Neon's S4 on #150).
       if (permission === 'openExternal' && contents && userTabCatching(contents)) {
-        noteUserTab(contents, 'external', String((details as { externalURL?: string }).externalURL ?? '').slice(0, 120));
+        // Whole (to 4096): the note judges it by its site, then cuts it (#374, Neon's SF1).
+        noteUserTab(contents, 'external', String((details as { externalURL?: string }).externalURL ?? '').slice(0, 4096));
         return callback(false);
       }
       if (HARMLESS.has(permission)) return callback(true);

@@ -72,7 +72,8 @@ export interface UserTabDownload {
 
 export interface UserTabDeps extends Omit<SendHoldDeps, 'whose'> {
   /** Something the assistant's action set off was caught (said in the chat). */
-  note(what: UserTabNote, detail: string): void;
+  /** `from`: the address of the frame it came from (a dialog's), when that isn't the tab's page. */
+  note(what: UserTabNote, detail: string, from?: string): void;
   /** A download its click started: the chat's card (*Save invoice.pdf from shop.example?*). */
   askDownload(download: UserTabDownload, signal: AbortSignal): Promise<boolean>;
   /** The site an address is on (registrable domain, as the site card's), for what leaves it (M2e-2c). */
@@ -112,6 +113,13 @@ interface Lease {
   copying?: Promise<void>;
   /** A change the page's top frame didn't make was said (once a lease). */
   changeSaid?: boolean;
+  /**
+   * #374: your own input ended the lease (your key, your click): what's on the clipboard from then on is yours, never
+   * taken for the page's copy nor put back over (Neon's B2a).
+   */
+  userEnded?: boolean;
+  /** #374: the put-back under way, if one is: the next waits for it, so it's one at a time, said once (Neon's B2b). */
+  putting?: Promise<void>;
   /** Its downloads' cards, to take down when it ends. */
   cancel: AbortController;
   /** Download cards up now: the lease waits for them (up to CARD_WAIT_MS) before it ends by time. */
@@ -454,12 +462,13 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
     ]);
   };
   lease.onMessage = (_event, method, params) => {
-    const p = params as { sessionId?: string; waitingForDebugger?: boolean; message?: string; type?: string };
+    const p = params as { sessionId?: string; waitingForDebugger?: boolean; message?: string; type?: string; url?: string };
     if (!lease.ended && handedOut) {
       if (method === 'Page.fileChooserOpened') return deps.note('file', 'a file picker');
       // #338: a print the page tried, held in a frame (its binding, from its hold's world).
       if (method === 'Runtime.bindingCalled' && (params as { name?: unknown }).name === printBinding(token)) return notePrint(lease);
-      if (method === 'Page.javascriptDialogOpening') return deps.note('dialog', `${p.type ?? 'alert'}: “${String(p.message ?? '').slice(0, 120)}”`);
+      // Its frame's address, so a dialog from a site the user keeps private is never said (#348, Argon's SF3).
+      if (method === 'Page.javascriptDialogOpening') return deps.note('dialog', `${p.type ?? 'alert'}: “${String(p.message ?? '').slice(0, 120)}”`, typeof p.url === 'string' ? p.url : undefined);
     }
     if (method === 'Target.detachedFromTarget' && p.sessionId) {
       leftovers.get(contents)?.delete(p.sessionId);
@@ -615,7 +624,12 @@ export function userTabCopied(contents: object): void {
   lease.copying = new Promise<void>((done) => {
     const timer = setTimeout(done, COPY_SETTLE_MS);
     timer.unref?.();
-  }).then(async () => void (lease.pageCopy = await takeClipboard(lease.deps)));
+  }).then(async () => {
+    // Your own input ended the lease meanwhile: what's there is yours (#374, Neon's B2a).
+    if (lease.userEnded) return;
+    const copy = await takeClipboard(lease.deps);
+    if (!lease.userEnded) lease.pageCopy = copy;
+  });
 }
 
 /** How long after the page's copy event its copy is on the clipboard. */
@@ -635,28 +649,62 @@ async function takeClipboard(deps: UserTabDeps): Promise<unknown> {
  * anything you copied since (in the chat, another app) is yours (Claude's B2, round 2 of #150). What can't be put back
  * (files) is left as it is, and said.
  */
-async function putBackClipboard(lease: Lease): Promise<void> {
+function putBackClipboard(contents: WebContents, lease: Lease): Promise<void> {
+  // One at a time (#374, Neon's B2b): a step's and the lease's end at once never both put back, or both say so.
+  const next = (lease.putting ?? Promise.resolve()).then(() => putBackOnce(lease));
+  lease.putting = next;
+  // Known while it runs, even once the lease is gone (Stop, its tail): your own input then still reaches it, and what
+  // you copy is yours (#374, Neon's SF-1, round 2).
+  let running = puttingBack.get(contents);
+  if (!running) puttingBack.set(contents, (running = new Set()));
+  running.add(lease);
+  void next.finally(() => {
+    running.delete(lease);
+    if (!running.size && puttingBack.get(contents) === running) puttingBack.delete(contents);
+  });
+  return next;
+}
+
+/** #374: the leases whose put-back is under way, per tab (their lease may have ended already). */
+const puttingBack = new WeakMap<WebContents, Set<Lease>>();
+
+async function putBackOnce(lease: Lease): Promise<void> {
   await lease.copying;
-  const page = lease.pageCopy;
   const clipboard = lease.deps.clipboard;
   const start = await lease.clipboard;
-  if (start === undefined || !clipboard) return;
+  // Your own input ended the lease meanwhile: the clipboard is yours (#374, Neon's B2a), after every wait.
+  if (lease.userEnded || start === undefined || !clipboard) return;
+  // Claimed: a put-back after this one finds none (#374).
+  const page = lease.pageCopy;
+  lease.pageCopy = undefined;
   try {
     if (page === undefined) {
       // Changed with no copy the page's top frame saw (a frame's copy, or yours elsewhere): never put back, but said once,
       // to check before pasting (the final check of #150).
-      if (!lease.changeSaid && !(await clipboard.same(start))) {
+      if (!lease.changeSaid && !(await clipboard.same(start)) && !lease.changeSaid && !lease.userEnded) {
         lease.changeSaid = true;
         lease.deps.note('clipboard', 'changed');
       }
       return;
     }
-    lease.pageCopy = undefined;
-    if (!(await clipboard.same(page)) || (await clipboard.same(start))) return;
-    lease.deps.note('clipboard', (await clipboard.restore(start)) ? 'put back' : 'not put back');
+    if (!(await clipboard.same(page)) || (await clipboard.same(start)) || lease.userEnded) return;
+    const restored = await clipboard.restore(start);
+    // Not put back: said so, and never again as changed after (#374, Neon's SF-2, Opus's N-A).
+    if (!restored) lease.changeSaid = true;
+    lease.deps.note('clipboard', restored ? 'put back' : 'not put back');
   } catch {
     // Unreadable now: left as it is.
   }
+}
+
+/**
+ * #348: the clipboard put back now, while the action is still on: its step's result, built next, then says what
+ * happened to it (Argon's point: at the action's end, after the result, the copying step never heard it). The action's
+ * end then finds nothing more to do.
+ */
+export async function userTabPutBack(contents: WebContents): Promise<void> {
+  const lease = leases.get(contents);
+  if (lease && !lease.ended) await putBackClipboard(contents, lease);
 }
 
 /** navigate or back is going to `url` (M2e-2c): until the action ends, the page going on to another site asks. */
@@ -668,7 +716,7 @@ export function userTabGoing(contents: WebContents, url: string): void {
 /** The action's done: the lease ends AFTER_MS after the last one, once nothing's held (or CARD_WAIT_MS on). */
 function endAction(contents: WebContents, lease: Lease): void {
   lease.actions = Math.max(0, lease.actions - 1);
-  void putBackClipboard(lease);
+  void putBackClipboard(contents, lease);
   if (lease.actions > 0) return;
   // Where it went stays held through the tail (Neon's SF3 on #151): leaving() checks the time.
   const started = Date.now();
@@ -694,6 +742,9 @@ function endAction(contents: WebContents, lease: Lease): void {
  */
 export function endUserLease(contents: WebContents, owner?: string): void {
   for (const begin of starting.get(contents) ?? []) if (owner === undefined || begin.owner === owner) begin.cancelled = true;
+  // Your own input: a put-back still under way for a lease that's gone (Stop, its tail) leaves what you copy as yours
+  // (#374, Neon's SF-1, round 2).
+  if (owner === undefined) for (const ending of puttingBack.get(contents) ?? []) ending.userEnded = true;
   const lease = leases.get(contents);
   if (!lease || lease.ended) return;
   if (owner !== undefined && lease.owner !== owner) return;
@@ -712,7 +763,7 @@ function lose(contents: WebContents, lease: Lease): void {
   if (leases.get(contents) === lease) leases.delete(contents);
   failHeld(contents);
   ended(contents, lease);
-  void putBackClipboard(lease);
+  void putBackClipboard(contents, lease);
   if (contents.isDestroyed()) return void debugOff(contents, lease);
   contents.off('will-prevent-unload', onUnload);
   // The renderer gone with the debugger still on: Fetch off (Chord's attachment let go of), or the reloaded tab's
@@ -877,6 +928,8 @@ async function release(contents: WebContents, lease: Lease, putBack: boolean): P
   // Ended first: from here what the tab sends is yours (whose() says 'user'), and what was held for the assistant
   // fails now. The hold keeps answering until Fetch is off, so nothing of yours waits (Neon's B4 on #147).
   lease.ended = true;
+  // Your own input: the clipboard is yours from here (#374, Neon's B2a).
+  if (!putBack) lease.userEnded = true;
   if (lease.timer) clearTimeout(lease.timer);
   lease.timer = null;
   // An action still under way there (your hands mid-action) hears it as lost: deep.held() goes false (Claude's B1).
@@ -889,7 +942,7 @@ async function release(contents: WebContents, lease: Lease, putBack: boolean): P
   ended(contents, lease);
   // Off before the clipboard's await (Neon's N3): an unload after the end isn't the assistant's.
   if (!contents.isDestroyed()) contents.off('will-prevent-unload', onUnload);
-  if (putBack) await putBackClipboard(lease);
+  if (putBack) await putBackClipboard(contents, lease);
   if (contents.isDestroyed()) return void debugOff(contents, lease);
   await withDebugger(contents, async () => {
     if (superseded(contents, lease)) return supersededOff(contents, lease);

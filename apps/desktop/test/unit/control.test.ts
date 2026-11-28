@@ -2908,9 +2908,142 @@ describe('acting through the gate (S18 M2c)', () => {
 
     it('what the page’s response to an action was caught doing (a dialog, a picker, unload) goes in the next result, so the model never says done when the page said no (Claude’s S1, round 2 of #150)', async () => {
       const caught = ['The page showed a dialog (confirm: “Delete?”); it was answered Cancel'];
-      const t = await acting({ act: { siteAllowed: () => true, caught: () => caught.splice(0) } });
+      const t = await acting({ act: { siteAllowed: () => true, caught: () => ({ caught: caught.splice(0), earlier: [] }) } });
       expect(result(await t.call('click', { tab_id: t.tab, ref: 'e1' })).data).toMatchObject({ caught: ['The page showed a dialog (confirm: “Delete?”); it was answered Cancel'] });
       expect(result(await t.call('click', { tab_id: t.tab, ref: 'e1' })).data['caught']).toBeUndefined();
+    });
+
+    /** #348: a tab of yours: its lease, and the notes the host hands out, with what it was asked. */
+    const yoursWith = (notes: (since: number) => { caught: string[]; earlier: string[] }, order: string[] = []) => ({
+      siteAllowed: () => true,
+      lease: { begin: async () => (order.push('lease'), null), end: () => void order.push('end'), going: () => undefined },
+      settle: async () => void order.push('settle'),
+      caught: (_node: unknown, since: number) => {
+        order.push(`caught ${since === Infinity ? 'never leased' : 'leased'}`);
+        return notes(since);
+      },
+    }) as unknown as Partial<ActHost>;
+    const PRINT = 'The page tried to print while the assistant acted; Chord didn’t print it';
+    const ALERT = 'The page showed an alert (alert: “Saved”); it was closed';
+    const trustOf = (out: { text?: string }) => (JSON.parse(out.text!) as { trust?: string }).trust;
+
+    it('#348: a step’s result says the notes from its own time as caught, and those from before it as earlier; asked once, from the lease’s start (SF1), after the clipboard is put back (the clipboard’s note)', async () => {
+      const order: string[] = [];
+      const asked: number[] = [];
+      const before = Date.now();
+      const t = await acting({ act: yoursWith((since) => (asked.push(since), { caught: [ALERT], earlier: [PRINT] }), order) });
+      const data = result(await t.call('click', { tab_id: t.tab, ref: 'e1' })).data;
+      expect(data).toMatchObject({ caught: [ALERT], earlier: [PRINT] });
+      expect(asked).toHaveLength(1);
+      expect(asked[0]).toBeGreaterThanOrEqual(before);
+      expect(asked[0]).not.toBe(Infinity);
+      // The clipboard put back while the action's on; the notes taken last, on the answer given (#374, Neon's SF2).
+      expect(order).toEqual(['lease', 'settle', 'end', 'caught leased']);
+    });
+
+    it('#348: a step refused before it leased: every note waiting there as earlier, in an untrusted refusal, its words as they are (B1, B2)', async () => {
+      const order: string[] = [];
+      const t = await acting({ act: yoursWith(() => ({ caught: [], earlier: [PRINT] }), order) });
+      // A ref the snapshot never gave: refused before anything is leased or pressed.
+      const out = await t.call('click', { tab_id: t.tab, ref: 'e999' });
+      expect(refusal(out).refused).toBe(ELEMENT_REFUSALS.unknown('e999'));
+      expect(refusal(out)).toMatchObject({ earlier: [PRINT] });
+      expect(trustOf(out)).toBe('untrusted');
+      expect(order.filter((o) => o.startsWith('caught'))).toEqual(['caught never leased']);
+    });
+
+    it('#348: a step refused after it acted (the page gone where it can’t be read, as its diff was read): both lists, untrusted (B2, B3)', async () => {
+      const held: { t?: Awaited<ReturnType<typeof acting>>; clicked?: boolean } = {};
+      const order: string[] = [];
+      const twist: Twist = { read: { meanwhile: () => void (held.clicked && held.t && ((held.t.scope as { readable: unknown }).readable = () => false)) } };
+      held.t = await acting({ twist, onAct: (_e, op) => void (op === 'settle' && (held.clicked = true)), act: yoursWith(() => ({ caught: [ALERT], earlier: [PRINT] }), order) });
+      const t = held.t;
+      const out = await t.call('click', { tab_id: t.tab, ref: 'e1' });
+      expect(refusal(out).refused).toBeTruthy();
+      expect(refusal(out)).toMatchObject({ caught: [ALERT], earlier: [PRINT] });
+      expect(trustOf(out)).toBe('untrusted');
+      // Taken once, after the late refusal was decided.
+      expect(order.filter((o) => o.startsWith('caught'))).toEqual(['caught leased']);
+    });
+
+    it('#348: a step stopped as it settles takes no note, even as its run goes on after the answer; the next step hears them (B3; Opus’s SF-2 on #374)', async () => {
+      const order: string[] = [];
+      const held: { t?: Awaited<ReturnType<typeof acting>>; stop?: boolean } = { stop: true };
+      const host = yoursWith(() => ({ caught: [], earlier: [PRINT] }), order) as ActHost;
+      held.t = await acting({
+        act: {
+          ...host,
+          settle: async () => {
+            order.push('settle');
+            if (held.stop) held.t!.agent.stop();
+            await new Promise((r) => setTimeout(r, 5));
+          },
+        } as Partial<ActHost>,
+      });
+      const t = held.t;
+      await t.call('click', { tab_id: t.tab, ref: 'e1' });
+      // The run behind the answer ends.
+      await new Promise((r) => setTimeout(r, 50));
+      expect(order).toContain('settle');
+      expect(order.filter((o) => o.startsWith('caught'))).toEqual([]);
+      held.stop = false;
+      t.agent.resume();
+      expect(result(await t.call('click', { tab_id: t.tab, ref: 'e1' })).data).toMatchObject({ earlier: [PRINT] });
+    });
+
+    it('#374: a navigate stopped while its outline is read takes no note (they wait for the next step: Neon’s SF2)', async () => {
+      const order: string[] = [];
+      const twist: Twist = {};
+      const t = await acting({ twist, act: yoursWith(() => ({ caught: [ALERT], earlier: [] }), order) });
+      (t.scope as { outlineOnGo?: boolean }).outlineOnGo = true;
+      twist.read = { meanwhile: () => t.agent.stop() };
+      await t.call('navigate', { tab_id: t.tab, url: 'https://news.test/b', snapshot: true });
+      await new Promise((r) => setTimeout(r, 50));
+      expect(order.filter((o) => o.startsWith('caught'))).toEqual([]);
+    });
+
+    it('#374: a note while the step’s card waits is earlier, not the step’s own: the step begins as its lease does (Opus’s N3)', async () => {
+      const { stamp } = await import('../../src/main/control/stamp');
+      let cardAt = 0;
+      const asked: number[] = [];
+      const t = await acting({
+        onCard: () => void (cardAt = stamp()),
+        act: { ...(yoursWith((since) => (asked.push(since), { caught: [], earlier: [] })) as ActHost), siteAllowed: () => false } as Partial<ActHost>,
+      });
+      await t.call('click', { tab_id: t.tab, ref: 'e1' });
+      expect(cardAt).toBeGreaterThan(0);
+      expect(asked).toHaveLength(1);
+      expect(asked[0]).toBeGreaterThan(cardAt);
+    });
+
+    it('#348: a look-alike’s refusal said in plain words for a client that can’t find by words keeps the notes (SF4)', async () => {
+      const t = await acting({ deep: { hit: { ok: false, why: 'ambiguous' } }, act: yoursWith(() => ({ caught: [], earlier: [PRINT] })) });
+      const out = await t.call('click', { tab_id: t.tab, ref: 'e1' });
+      expect(refusal(out).refused).toBe(ACT_REFUSALS.ambiguousPlain);
+      expect(refusal(out)).toMatchObject({ earlier: [PRINT] });
+      expect(trustOf(out)).toBe('untrusted');
+      // No notes: Chord's own words, as ever (no envelope of the page's).
+      const u = await acting({ deep: { hit: { ok: false, why: 'ambiguous' } }, act: yoursWith(() => ({ caught: [], earlier: [] })) });
+      const plain = await u.call('click', { tab_id: u.tab, ref: 'e1' });
+      expect(refusal(plain).refused).toBe(ACT_REFUSALS.ambiguousPlain);
+      expect(trustOf(plain)).toBeUndefined();
+    });
+
+    it('#348: a batch says every step’s notes, both lists, and a refused step’s too (SF5)', async () => {
+      // Step 1's earlier came before the batch; step 2's came during it (after step 1): the batch's own (Opus's SF-1 on
+      // #374).
+      const OLD = 'The page tried to open a file picker; it wasn’t shown';
+      // Step 2's earlier came before its own caught: in the batch's, in that order (Neon's N2, round 2 of #374).
+      const lists = [
+        { caught: [ALERT], earlier: [OLD] },
+        { caught: [ALERT], earlier: [PRINT] },
+      ];
+      const t = await acting({ act: yoursWith(() => lists.shift() ?? { caught: [], earlier: [] }) });
+      const data = result(await runBatch(t.scope, t.browser, { tab_id: t.tab, steps: [{ tool: 'click', ref: 'e1' }, { tool: 'click', ref: 'e1' }] }, new AbortController().signal)).data;
+      expect(data).toMatchObject({ caught: [ALERT, PRINT, ALERT], earlier: [OLD] });
+      const u = await acting({ deep: { hit: { ok: false, why: 'file' } }, act: yoursWith(() => ({ caught: [], earlier: [PRINT] })) });
+      const refused = refusal(await runBatch(u.scope, u.browser, { tab_id: u.tab, steps: [{ tool: 'click', ref: 'e1' }] }, new AbortController().signal));
+      expect(refused).toMatchObject({ earlier: [PRINT] });
     });
 
     it('a send card no one answers in an action comes down (Neon’s S11): no card left at the head of the queue', async () => {
@@ -3660,7 +3793,7 @@ describe('acting through the gate (S18 M2c)', () => {
 
     it('what the page was caught doing at any step goes in the batch’s answer, never lost behind a later step’s done (#150)', async () => {
       const caught = ['The page showed a dialog (confirm: “Delete?”); it was answered Cancel'];
-      const t = await acting({ act: { siteAllowed: () => true, caught: () => caught.splice(0) } });
+      const t = await acting({ act: { siteAllowed: () => true, caught: () => ({ caught: caught.splice(0), earlier: [] }) } });
       expect(ok(await batch(t, [{ tool: 'click', ref: 'e1' }, { tool: 'hover', ref: 'e1' }]))['caught']).toEqual(['The page showed a dialog (confirm: “Delete?”); it was answered Cancel']);
     });
 

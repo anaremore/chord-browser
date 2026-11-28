@@ -11,7 +11,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('electron', () => ({ app: { getPath: () => '', isPackaged: false }, shell: {}, clipboard: {}, BrowserWindow: class {}, WebContentsView: class {}, net: {}, nativeImage: {}, ClipboardItem: class {} }));
 /** The lease module, as the service sees it: whose lease is on where, and what was ended (by whom). */
-const leases = vi.hoisted(() => ({ going: [] as [unknown, string][], ended: [] as unknown[], owners: new Map<unknown, string>(), begin: async (): Promise<string> => 'on', deps: null as null | { note(what: string, detail: string): void } }));
+const leases = vi.hoisted(() => ({ going: [] as [unknown, string][], ended: [] as unknown[], owners: new Map<unknown, string>(), begin: async (): Promise<string> => 'on', deps: null as null | { note(what: string, detail: string, from?: string): void }, putBack: [] as unknown[] }));
 vi.mock('../../src/main/control/user-watch', () => ({
   beginUserAction: async (contents: unknown, owner: string, deps: { note(what: string, detail: string): void }) => {
     leases.deps = deps;
@@ -29,6 +29,7 @@ vi.mock('../../src/main/control/user-watch', () => ({
   userLeaseOwner: (contents: unknown) => leases.owners.get(contents) ?? null,
   userTabActing: (contents: unknown) => leases.owners.has(contents),
   userTabGoing: (contents: unknown, url: string) => void leases.going.push([contents, url]),
+  userTabPutBack: async (contents: unknown) => void leases.putBack.push(contents),
 }));
 const guards = vi.hoisted(() => ({ dropped: [] as unknown[] }));
 vi.mock('../../src/main/control/page', async (actual) => ({ ...(await actual<Record<string, unknown>>()), dropAgentGuard: (contents: unknown) => void guards.dropped.push(contents) }));
@@ -601,25 +602,193 @@ describe('The service’s side of acting (S18 M2e-2a; the reviews of #147)', () 
   it('what the lease caught there goes to the next result in that tab, once (Claude’s S1, round 2 of #150)', async () => {
     const t = setup();
     const s = await t.turn();
-    const host = (t.service as unknown as { actingHost(s: unknown): { lease: { begin(node: unknown): Promise<string | null> }; caught(node: unknown): string[] } }).actingHost(s);
+    const host = (t.service as unknown as { actingHost(s: unknown): { lease: { begin(node: unknown): Promise<string | null> }; caught(node: unknown, since: number): { caught: string[]; earlier: string[] } } }).actingHost(s);
     await host.lease.begin({ id: t.mine });
     leases.deps!.note('dialog', 'confirm: “Delete?”');
     leases.deps!.note('file', 'a file picker');
-    expect(host.caught({ id: t.mine })).toEqual(['The page showed a dialog (confirm: “Delete?”); it was answered Cancel', 'The page tried to open a file picker; it wasn’t shown']);
-    expect(host.caught({ id: t.mine })).toEqual([]);
+    expect(host.caught({ id: t.mine }, Infinity).earlier).toEqual(['The page showed a dialog (confirm: “Delete?”); it was answered Cancel', 'The page tried to open a file picker; it wasn’t shown']);
+    expect(host.caught({ id: t.mine }, Infinity).earlier).toEqual([]);
+  });
+
+  /** #348: the acting host of a turn in the chat, its lease begun on your tab. */
+  const hostOf = async (t: ReturnType<typeof setup>) => {
+    const s = await t.turn();
+    type Host = { lease: { begin(node: unknown): Promise<string | null> }; caught(node: unknown, since: number): { caught: string[]; earlier: string[] }; settle(node: unknown): Promise<void> };
+    const host = (t.service as unknown as { actingHost(s: unknown): Host }).actingHost(s);
+    await host.lease.begin({ id: t.mine });
+    return { s, host };
+  };
+  const PRINT = 'The page tried to print while the assistant acted; Chord didn’t print it';
+  const PICKER = 'The page tried to open a file picker; it wasn’t shown';
+
+  it('#348: the notes waiting in a tab, split by the step that asks: from its start on, its own; before, earlier; each said once; the same millisecond still splits (SF2)', async () => {
+    vi.useFakeTimers({ now: 5_000 });
+    try {
+      const t = setup();
+      const { host } = await hostOf(t);
+      const { stamp } = await import('../../src/main/control/stamp');
+      leases.deps!.note('print', '');
+      // No time goes by: the step's start still comes after the note before it, before the one after it.
+      const since = stamp();
+      leases.deps!.note('file', 'a file picker');
+      expect(host.caught({ id: t.mine }, since)).toEqual({ caught: [PICKER], earlier: [PRINT] });
+      expect(host.caught({ id: t.mine }, since)).toEqual({ caught: [], earlier: [] });
+      // A step that never leased: all of them earlier.
+      leases.deps!.note('file', 'a file picker');
+      expect(host.caught({ id: t.mine }, Infinity)).toEqual({ caught: [], earlier: [PICKER] });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('#348: a print in each list (one late, the step’s own after it): both said, once each (B4)', async () => {
+    const t = setup();
+    const { host } = await hostOf(t);
+    const { stamp } = await import('../../src/main/control/stamp');
+    leases.deps!.note('print', '');
+    leases.deps!.note('print', '');
+    const since = stamp();
+    leases.deps!.note('print', '');
+    leases.deps!.note('print', '');
+    expect(host.caught({ id: t.mine }, since)).toEqual({ caught: [PRINT], earlier: [PRINT] });
+  });
+
+  it('#348: settle puts the tab’s clipboard back first (its note then waits for this step)', async () => {
+    const t = setup();
+    const { host } = await hostOf(t);
+    leases.putBack.length = 0;
+    await host.settle({ id: t.mine });
+    expect(leases.putBack).toHaveLength(1);
+  });
+
+  it('#348: nothing noted from a site the user keeps private (the tab’s, or a dialog’s frame), and an address there never named (a blob: too); Settings’ changes clear what waits (SF3)', async () => {
+    const t = setup();
+    const { host } = await hostOf(t);
+    t.store.dispatch({ t: 'settings.set', settings: { assistant: { neverSites: ['private.test'] } } });
+    // A dialog in a frame of that site.
+    leases.deps!.note('dialog', 'alert: “Your balance is 12”', 'https://private.test/frame');
+    // Popups to it, by its address or a blob: of it.
+    leases.deps!.note('popup', 'https://private.test/account');
+    leases.deps!.note('popup', 'blob:https://private.test/0b81');
+    const said = host.caught({ id: t.mine }, Infinity);
+    expect(said.earlier).toEqual([
+      'The page tried to open a site the user keeps private in a new tab or window; it wasn’t opened',
+      'The page tried to open a site the user keeps private in a new tab or window; it wasn’t opened',
+    ]);
+    expect(said.caught).toEqual([]);
+    // Waiting, then reads turned off for the chord: cleared.
+    leases.deps!.note('file', 'a file picker');
+    t.store.dispatch({ t: 'settings.set', settings: { assistant: { readsNothing: true } } });
+    expect(host.caught({ id: t.mine }, Infinity)).toEqual({ caught: [], earlier: [] });
+  });
+
+  it('#348: a page Chord never reads for what it is (gone to a blob:) is still the page that did it: its notes said (only the user’s own settings drop them)', async () => {
+    const t = setup();
+    const { host } = await hostOf(t);
+    t.store.dispatch({ t: 'tab.updated', nodeId: t.mine, url: 'blob:https://game.example/0b81' });
+    leases.deps!.note('print', '');
+    expect(host.caught({ id: t.mine }, Infinity).earlier).toEqual([PRINT]);
+    // On a site the user keeps private, by the address inside the blob:: never.
+    t.store.dispatch({ t: 'settings.set', settings: { assistant: { neverSites: ['game.example'] } } });
+    leases.deps!.note('print', '');
+    expect(host.caught({ id: t.mine }, Infinity)).toEqual({ caught: [], earlier: [] });
+  });
+
+  /** #374: pages Chord's own or the browser's, or a private site's under another scheme: never named, never noted. */
+  const PRIVATE_ADDRESSES = [
+    'chrome-extension://abcdefghijklmnop/popup.html',
+    'blob:chrome-extension://abcdefghijklmnop/0b81',
+    'chord://settings',
+    'chrome://version',
+    'devtools://devtools/bundled/inspector.html',
+    'view-source:https://private.test/account',
+    'filesystem:https://private.test/temporary/x',
+  ];
+
+  it.each(PRIVATE_ADDRESSES)('#374: a dialog from a frame at %s: never noted (Neon’s B1, Opus’s SF-3)', async (from) => {
+    const t = setup();
+    const { host } = await hostOf(t);
+    t.store.dispatch({ t: 'settings.set', settings: { assistant: { neverSites: ['private.test'] } } });
+    leases.deps!.note('dialog', 'confirm: “Fill your password?”', from);
+    expect(host.caught({ id: t.mine }, Infinity)).toEqual({ caught: [], earlier: [] });
+  });
+
+  it.each(PRIVATE_ADDRESSES)('#374: the tab itself at %s: never noted', async (url) => {
+    const t = setup();
+    const { host } = await hostOf(t);
+    t.store.dispatch({ t: 'settings.set', settings: { assistant: { neverSites: ['private.test'] } } });
+    t.store.dispatch({ t: 'tab.updated', nodeId: t.mine, url });
+    leases.deps!.note('file', 'a file picker');
+    expect(host.caught({ id: t.mine }, Infinity)).toEqual({ caught: [], earlier: [] });
+  });
+
+  it('#374: a popup to one of those, or to a private site with a long address (never cut before it’s judged): never named', async () => {
+    const t = setup();
+    const { host } = await hostOf(t);
+    t.store.dispatch({ t: 'settings.set', settings: { assistant: { neverSites: ['private.test'] } } });
+    leases.deps!.note('popup', 'chrome-extension://abcdefghijklmnop/popup.html');
+    leases.deps!.note('popup', 'data:text/html,<h1>x</h1>');
+    leases.deps!.note('popup', `https://${'a'.repeat(150)}.private.test/`);
+    // Another program's address (a mailto: link opened as a popup): judged by the user's sites only, so named.
+    leases.deps!.note('popup', 'mailto:ada@example.com');
+    // Chord's or the browser's pages: neutral words, never a private site's (the model may say it on: Opus's N-B,
+    // Neon's N1 on #374).
+    expect(host.caught({ id: t.mine }, Infinity).earlier).toEqual([
+      'The page tried to open a page Chord doesn’t name in a new tab or window; it wasn’t opened',
+      'The page tried to open a page Chord doesn’t name in a new tab or window; it wasn’t opened',
+      'The page tried to open a site the user keeps private in a new tab or window; it wasn’t opened',
+      'The page tried to open mailto:ada@example.com in a new tab or window; it wasn’t opened',
+    ]);
+  });
+
+  it('#374: a dialog from a frame of about:blank or about:srcdoc (the page’s own) is the tab’s: noted', async () => {
+    const t = setup();
+    const { host } = await hostOf(t);
+    leases.deps!.note('dialog', 'alert: “Saved”', 'about:srcdoc');
+    leases.deps!.note('dialog', 'alert: “Saved”', 'about:blank');
+    expect(host.caught({ id: t.mine }, Infinity).earlier).toHaveLength(2);
+  });
+
+  it('#374: its chord off: never noted; a Never site added while notes wait clears them (Neon’s N2)', async () => {
+    const t = setup();
+    const { host } = await hostOf(t);
+    leases.deps!.note('file', 'a file picker');
+    t.store.dispatch({ t: 'settings.set', settings: { assistant: { neverSites: ['elsewhere.test'] } } });
+    expect(host.caught({ id: t.mine }, Infinity)).toEqual({ caught: [], earlier: [] });
+    t.store.dispatch({ t: 'settings.set', settings: { assistant: { offChords: ['c1'] } } });
+    leases.deps!.note('file', 'a file picker');
+    expect(host.caught({ id: t.mine }, Infinity)).toEqual({ caught: [], earlier: [] });
+  });
+
+  it('#374: acting turned off, or the assistant, clears what waits (Neon’s N1)', async () => {
+    const t = setup();
+    const { host } = await hostOf(t);
+    leases.deps!.note('file', 'a file picker');
+    t.store.dispatch({ t: 'settings.set', settings: { assistant: { acting: false } } });
+    expect(host.caught({ id: t.mine }, Infinity)).toEqual({ caught: [], earlier: [] });
+  });
+
+  it('#348: a closed tab’s notes don’t stay behind (N2)', async () => {
+    const t = setup();
+    const { s, host } = await hostOf(t);
+    leases.deps!.note('file', 'a file picker');
+    t.store.dispatch({ t: 'tab.close', windowId: 'w1', nodeId: t.mine });
+    leases.deps!.note('file', 'a file picker');
+    expect((s as unknown as { caught: Map<string, unknown> }).caught.has(t.mine)).toBe(false);
+    void host;
   });
 
   it('#338: a print note is waiting for the tab’s next result once, however many actions printed before it was read; read, the next one is said again (Fable’s SF1 on #346)', async () => {
     const t = setup();
     const s = await t.turn();
-    const host = (t.service as unknown as { actingHost(s: unknown): { lease: { begin(node: unknown): Promise<string | null> }; caught(node: unknown): string[] } }).actingHost(s);
+    const host = (t.service as unknown as { actingHost(s: unknown): { lease: { begin(node: unknown): Promise<string | null> }; caught(node: unknown, since: number): { caught: string[]; earlier: string[] } } }).actingHost(s);
     await host.lease.begin({ id: t.mine });
     const print = 'The page tried to print while the assistant acted; Chord didn’t print it';
     leases.deps!.note('print', '');
     leases.deps!.note('file', 'a file picker');
     leases.deps!.note('print', '');
-    expect(host.caught({ id: t.mine })).toEqual([print, 'The page tried to open a file picker; it wasn’t shown']);
+    expect(host.caught({ id: t.mine }, Infinity).earlier).toEqual([print, 'The page tried to open a file picker; it wasn’t shown']);
     leases.deps!.note('print', '');
-    expect(host.caught({ id: t.mine })).toEqual([print]);
+    expect(host.caught({ id: t.mine }, Infinity).earlier).toEqual([print]);
   });
 });
