@@ -46,6 +46,11 @@ describe('Permissions while the assistant’s click sets things off (S18 M2e-2b)
     expect(t.has('clipboard-read')).toBe(false);
     expect(t.ask('openExternal', { externalURL: 'mailto:ada@example.com' })).toBe(false);
     expect(lease.notes).toEqual(['clipboard: clipboard-sanitized-write', 'clipboard: clipboard-read', 'external: mailto:ada@example.com']);
+    // #374: a long address, whole: judged by its site before it's cut (Neon's SF1).
+    const long = `https://${'a'.repeat(150)}.private.test/`;
+    lease.notes.length = 0;
+    t.ask('openExternal', { externalURL: long });
+    expect(lease.notes).toEqual([`external: ${long}`]);
     lease.on = false;
     const u = setup();
     expect(u.ask('clipboard-sanitized-write')).toBe(true);

@@ -295,7 +295,8 @@ export class AssistantService {
         for (const state of this.threads.values()) if (now.readsNothing || now.offChords.includes(state.chordId)) this.endActing(state, USER_TAB_REFUSALS.off);
       }
       // #348: what the lease caught, waiting for a result, isn't said once what may be read has changed (Argon's SF3).
-      if (before.readsNothing !== now.readsNothing || before.offChords !== now.offChords || before.neverSites !== now.neverSites) {
+      // Acting, or the assistant, turned off too (#374, Neon's N1).
+      if (before.readsNothing !== now.readsNothing || before.offChords !== now.offChords || before.neverSites !== now.neverSites || before.acting !== now.acting || before.enabled !== now.enabled) {
         for (const state of this.threads.values()) state.caught.clear();
       }
       if (change.patches.some((p) => p.path[0] === 'windows' || p.path[0] === 'nodes')) this.screenChanged();
@@ -740,16 +741,32 @@ export class AssistantService {
    * external one's; a blob: by the address inside it) is said as such.
    */
   private userTabNote(nodeId: NodeId, contents: Electron.WebContents, what: UserTabNote, detail: string, from?: string): string | null {
-    const sites = this.settings.neverSites;
-    const kept = (url: string) => onNeverSite(/^blob:/i.test(url) ? url.slice(5) : url, sites);
     const node = nodeOf(this.browser.store.state, nodeId);
     // The user's own settings only: a page Chord never reads for what it is (a blob:, by its own address) is still the
     // page that printed, and said so (#346's Neon's B2).
     if (this.settings.readsNothing || node?.kind !== 'tab' || this.isPrivateChord(node.chordId) || this.settings.offChords.includes(node.chordId)) return null;
-    if (kept(node.url) || (!contents.isDestroyed() && kept(contents.getURL()))) return null;
-    if (from !== undefined && kept(from)) return null;
-    const named = (what === 'popup' || what === 'external') && kept(detail) ? 'a site the user keeps private' : detail;
-    return USER_TAB_NOTES[what](plainNote(named));
+    if (this.privateAddress(node.url) || (!contents.isDestroyed() && this.privateAddress(contents.getURL()))) return null;
+    if (from !== undefined && this.privateAddress(from)) return null;
+    // A popup's address judged as a page; another program's (mailto:, an app's link) by the user's Never sites only.
+    const kept = what === 'popup' ? this.privateAddress(detail) : what === 'external' && this.neverAddress(detail);
+    return USER_TAB_NOTES[what](plainNote(kept ? 'a site the user keeps private' : detail));
+  }
+
+  /**
+   * #374: an address never named in a note (Neon's B1, Opus's SF-3), judged by the one inside a wrapper (blob:,
+   * view-source:, filesystem:): one of Chord's own pages or the browser's (chord:, chrome:, devtools:, an extension's),
+   * anything not a web page or a file, or a site the user keeps private. about: (blank, srcdoc) is its tab's own page.
+   */
+  private privateAddress(url: string): boolean {
+    const inner = innerAddress(url);
+    if (/^about:/i.test(inner)) return false;
+    if (!/^(https?|file):/i.test(inner)) return true;
+    return onNeverSite(inner, this.settings.neverSites);
+  }
+
+  /** #374: an address on a site the user keeps private, through any wrapper. */
+  private neverAddress(url: string): boolean {
+    return onNeverSite(innerAddress(url), this.settings.neverSites);
   }
 
   private readable(node: TabNode): boolean {
@@ -2314,6 +2331,13 @@ const electronClipboard = {
     }
   },
 };
+
+/** #374: the address inside its wrappers (blob:, view-source:, filesystem:), as far down as they go. */
+export function innerAddress(url: string): string {
+  let inner = url.trim();
+  for (let m = /^(?:blob|view-source|filesystem):([\s\S]*)$/i.exec(inner); m; m = /^(?:blob|view-source|filesystem):([\s\S]*)$/i.exec(inner)) inner = m[1]!.trim();
+  return inner;
+}
 
 /**
  * The page's own words in a note (a dialog's text, an address): one plain line, no control or bidi characters that could

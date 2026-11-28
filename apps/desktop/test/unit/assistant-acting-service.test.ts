@@ -694,6 +694,73 @@ describe('The service’s side of acting (S18 M2e-2a; the reviews of #147)', () 
     expect(host.caught({ id: t.mine }, Infinity)).toEqual({ caught: [], earlier: [] });
   });
 
+  /** #374: pages Chord's own or the browser's, or a private site's under another scheme: never named, never noted. */
+  const PRIVATE_ADDRESSES = [
+    'chrome-extension://abcdefghijklmnop/popup.html',
+    'blob:chrome-extension://abcdefghijklmnop/0b81',
+    'chord://settings',
+    'chrome://version',
+    'devtools://devtools/bundled/inspector.html',
+    'view-source:https://private.test/account',
+    'filesystem:https://private.test/temporary/x',
+  ];
+
+  it.each(PRIVATE_ADDRESSES)('#374: a dialog from a frame at %s: never noted (Neon’s B1, Opus’s SF-3)', async (from) => {
+    const t = setup();
+    const { host } = await hostOf(t);
+    t.store.dispatch({ t: 'settings.set', settings: { assistant: { neverSites: ['private.test'] } } });
+    leases.deps!.note('dialog', 'confirm: “Fill your password?”', from);
+    expect(host.caught({ id: t.mine }, Infinity)).toEqual({ caught: [], earlier: [] });
+  });
+
+  it.each(PRIVATE_ADDRESSES)('#374: the tab itself at %s: never noted', async (url) => {
+    const t = setup();
+    const { host } = await hostOf(t);
+    t.store.dispatch({ t: 'settings.set', settings: { assistant: { neverSites: ['private.test'] } } });
+    t.store.dispatch({ t: 'tab.updated', nodeId: t.mine, url });
+    leases.deps!.note('file', 'a file picker');
+    expect(host.caught({ id: t.mine }, Infinity)).toEqual({ caught: [], earlier: [] });
+  });
+
+  it('#374: a popup to one of those, or to a private site with a long address (never cut before it’s judged): never named', async () => {
+    const t = setup();
+    const { host } = await hostOf(t);
+    t.store.dispatch({ t: 'settings.set', settings: { assistant: { neverSites: ['private.test'] } } });
+    leases.deps!.note('popup', 'chrome-extension://abcdefghijklmnop/popup.html');
+    leases.deps!.note('popup', `https://${'a'.repeat(150)}.private.test/`);
+    expect(host.caught({ id: t.mine }, Infinity).earlier).toEqual([
+      'The page tried to open a site the user keeps private in a new tab or window; it wasn’t opened',
+      'The page tried to open a site the user keeps private in a new tab or window; it wasn’t opened',
+    ]);
+  });
+
+  it('#374: a dialog from a frame of about:blank or about:srcdoc (the page’s own) is the tab’s: noted', async () => {
+    const t = setup();
+    const { host } = await hostOf(t);
+    leases.deps!.note('dialog', 'alert: “Saved”', 'about:srcdoc');
+    leases.deps!.note('dialog', 'alert: “Saved”', 'about:blank');
+    expect(host.caught({ id: t.mine }, Infinity).earlier).toHaveLength(2);
+  });
+
+  it('#374: its chord off: never noted; a Never site added while notes wait clears them (Neon’s N2)', async () => {
+    const t = setup();
+    const { host } = await hostOf(t);
+    leases.deps!.note('file', 'a file picker');
+    t.store.dispatch({ t: 'settings.set', settings: { assistant: { neverSites: ['elsewhere.test'] } } });
+    expect(host.caught({ id: t.mine }, Infinity)).toEqual({ caught: [], earlier: [] });
+    t.store.dispatch({ t: 'settings.set', settings: { assistant: { offChords: ['c1'] } } });
+    leases.deps!.note('file', 'a file picker');
+    expect(host.caught({ id: t.mine }, Infinity)).toEqual({ caught: [], earlier: [] });
+  });
+
+  it('#374: acting turned off, or the assistant, clears what waits (Neon’s N1)', async () => {
+    const t = setup();
+    const { host } = await hostOf(t);
+    leases.deps!.note('file', 'a file picker');
+    t.store.dispatch({ t: 'settings.set', settings: { assistant: { acting: false } } });
+    expect(host.caught({ id: t.mine }, Infinity)).toEqual({ caught: [], earlier: [] });
+  });
+
   it('#348: a closed tab’s notes don’t stay behind (N2)', async () => {
     const t = setup();
     const { s, host } = await hostOf(t);

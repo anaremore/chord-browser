@@ -30,20 +30,21 @@ export async function actTool(call: Call, tool: ActTool, args: Record<string, un
   let out: ToolOutput;
   try {
     out = await actOn(call, tool, args, leased);
-    // #348: a refusal in a tab of yours says what the page did there too, the step's own and earlier, as a result does:
-    // a step refused after it acted (a page gone to a blob:), or before (one never read). Its words as they are.
-    // Before the lease ends (its clipboard), never once Stop answered (the notes wait for the next result).
-    if (out.isError) out = await refusalWithNotes(call, leased, out);
+    // #348: what the step left to settle (its clipboard put back), said with it: before the lease ends.
+    if (leased.node && !call.stopped()) await call.scope.act?.settle?.(leased.node);
   } finally {
     if (leased.node) call.scope.act?.lease?.end(leased.node);
   }
   // A look-alike's refusal, for a client whose find can't name a row by its words: never told to (#211's review); its
-  // notes kept (#348, Argon's SF4).
+  // envelope kept (#348, Argon's SF4).
   if (out.isError && !call.scope.findFlat && refusalOf(out) === ACT_REFUSALS.ambiguous) out = withRefused(out, ACT_REFUSALS.ambiguousPlain);
   // With snapshot: true, the page it went to, as snapshot gives it (S18 M2g-2 slice 3a, #204): once the action is over
   // and its hold let go of, by snapshot's own call, every read rule with it.
-  if (tool !== 'navigate' || args['snapshot'] !== true || !call.scope.outlineOnGo || out.isError) return out;
-  return withOutline(out, 'navigate', () => snapshotTool(call, { tab_id: args['tab_id'] }, true));
+  if (tool === 'navigate' && args['snapshot'] === true && call.scope.outlineOnGo && !out.isError) out = await withOutline(out, 'navigate', () => snapshotTool(call, { tab_id: args['tab_id'] }, true));
+  // #348: what the page did there, taken last, on the answer the call gives: a result or a refusal (a step refused after
+  // it acted, a page gone to a blob:; or before, one never read), never one Stop answered instead (Argon's B3; Neon's
+  // SF2 on #374: a navigate's outline can take seconds).
+  return withNotes(call, tool, leased, out);
 }
 
 /** #348: the tab a step is on (a tab of yours), its lease if it began, and when (control/stamp.ts; Infinity: never). */
@@ -54,29 +55,27 @@ interface Leased {
 }
 
 /**
- * #348: what the page did there, taken for this step (its clipboard put back first): split by the step's start. None
- * once Stop has answered the call (they wait for the next result: Argon's B3).
+ * #348: the answer with what the page did in its tab (a tab of yours), split by the step's start: in a result's data
+ * (or, with an outline, under the tool's name), or a refusal's, which is then untrusted (they carry the page's words:
+ * Argon's B1). Read first, then taken (Opus's N1 on #374); none once Stop has answered the call (they wait for the next
+ * result: Argon's B3).
  */
-async function notesFor(call: Call, leased: Leased, node: TabNode): Promise<CaughtNotes | null> {
+function withNotes(call: Call, tool: ActTool, leased: Leased, out: ToolOutput): ToolOutput {
   const host = call.scope.act;
-  if (!host?.caught || call.stopped()) return null;
-  if (leased.node) await host.settle?.(node);
-  if (call.stopped()) return null;
-  return host.caught(node, leased.started);
-}
-
-/** #348: a refusal with the notes waiting in its tab, untrusted (they carry the page's words: Argon's B1). */
-async function refusalWithNotes(call: Call, leased: Leased, out: ToolOutput): Promise<ToolOutput> {
-  if (!leased.tab) return out;
-  const notes = await notesFor(call, leased, leased.tab);
-  if (!notes || (!notes.caught.length && !notes.earlier.length)) return out;
+  if (!leased.tab || !host?.caught || call.stopped()) return out;
+  let parsed: { trust?: string; data?: Record<string, unknown> } & Record<string, unknown>;
   try {
-    const data = (JSON.parse(out.text ?? '') as { data?: Record<string, unknown> }).data;
-    if (!data) return out;
-    return { ...out, text: toolResult({ ...data, ...noteFields(notes) }) };
+    parsed = JSON.parse(out.text ?? '') as typeof parsed;
   } catch {
     return out;
   }
+  const into = parsed.data ?? (typeof parsed[tool] === 'object' && parsed[tool] !== null ? (parsed[tool] as Record<string, unknown>) : null);
+  if (!into) return out;
+  const fields = noteFields(host.caught(leased.tab, leased.started));
+  if (!Object.keys(fields).length) return out;
+  if (out.isError) return { ...out, text: toolResult({ ...parsed.data, ...fields }) };
+  Object.assign(into, fields);
+  return { ...out, text: JSON.stringify(parsed) };
 }
 
 /** #348: a step's notes as a result's fields: its own (`caught`), and those from before it (`earlier`). */
@@ -234,10 +233,6 @@ async function actOn(call: Call, tool: ActTool, args: Record<string, unknown>, l
       changes = null;
     }
     if (navigated) scope.memory.elements?.get(node.id)?.forget();
-    // #348: what the page did, taken last, right before the result: a refusal above leaves them for actTool's, and Stop
-    // meanwhile leaves them for the next result (Argon's B3).
-    const notes = await notesFor(call, leased, node);
-    if (call.stopped()) return refuse(CONTROL_REFUSALS.stopped);
     return {
       text: toolResult({
         tab_id: ref,
@@ -255,8 +250,8 @@ async function actOn(call: Call, tool: ActTool, args: Record<string, unknown>, l
         // Enter's keydown went, and the page then moved the focus (its handler did): done, once; never press it again.
         ...(focusTaken ? { focus: 'The page moved the focus away from that field after Enter. Enter was pressed once: call snapshot to see what it did, and don’t press it again.' } : {}),
         // What the page's response was caught doing (a tab of yours): never say done when the page said no. #348: this
-        // step's own, and what came before it (a late one, or one from an earlier message), each said as such.
-        ...noteFields(notes),
+        // step's own, and what came before it (a late one, or one from an earlier message), each said as such: added
+        // last, by actTool (withNotes).
         // #143: the call's deadline came while a Send data card for what this step sent was up: it stays up, its
         // outcome with the next result.
         ...(sendsWait ? { sending: ACT_SENDS_WAITING } : {}),

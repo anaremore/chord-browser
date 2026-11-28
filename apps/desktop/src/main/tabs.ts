@@ -917,7 +917,8 @@ export class TabManager {
     // and leaving the site asks every time.
     const opener = pageOf(this.views.get(openerNodeId));
     if (opener !== undefined && userTabCatching(opener)) {
-      noteUserTab(opener, 'popup', url.slice(0, 120));
+      // Whole (to 4096): the note judges it by its site, then cuts it (#374, Neon's SF1).
+      noteUserTab(opener, 'popup', url.slice(0, 4096));
       return { action: 'deny' };
     }
     if (disposition === 'new-window' && features) {

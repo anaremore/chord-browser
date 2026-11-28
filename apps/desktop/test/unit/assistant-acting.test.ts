@@ -269,6 +269,51 @@ describe('The lease on a tab of yours (S18 M2e-2a, C1)', () => {
     endUserLease(t.contents);
   });
 
+  it('#374: you copy while a put-back waits for the page’s copy to settle (your key ends the lease): yours stays, never taken for the page’s and replaced (Neon’s B2a)', async () => {
+    vi.useFakeTimers();
+    try {
+      const t = yourTab();
+      await beginUserAction(t.contents, 'chat:1', t.deps());
+      t.pageCopies('the page’s');
+      const putBack = userTabPutBack(t.contents);
+      await vi.advanceTimersByTimeAsync(20);
+      // Your Ctrl+C: what you copied is on the clipboard, and your key ends the lease (no owner: your own input).
+      t.clip.set('copied by you');
+      endUserLease(t.contents);
+      await vi.advanceTimersByTimeAsync(200);
+      await putBack;
+      await vi.advanceTimersByTimeAsync(AFTER_MS + 10);
+      expect(t.clip.get()).toBe('copied by you');
+      expect(t.notes.filter((n) => n.startsWith('clipboard:'))).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('#374: two put-backs at once (the step’s, and the lease’s end by Stop): one, said once (Neon’s B2b)', async () => {
+    vi.useFakeTimers();
+    try {
+      const t = yourTab();
+      let restores = 0;
+      const deps = t.deps();
+      const clipboard = deps.clipboard!;
+      deps.clipboard = { ...clipboard, restore: async (snap: unknown) => (restores++, clipboard.restore(snap)) };
+      await beginUserAction(t.contents, 'chat:1', deps);
+      t.pageCopies('the page’s');
+      const putBack = userTabPutBack(t.contents);
+      // Stop meanwhile: the lease ends, and puts the clipboard back too.
+      endUserLease(t.contents, 'chat:1');
+      await vi.advanceTimersByTimeAsync(200);
+      await putBack;
+      await vi.advanceTimersByTimeAsync(AFTER_MS + 10);
+      expect(t.clip.get()).toBe('yours');
+      expect(restores).toBe(1);
+      expect(t.notes.filter((n) => n.startsWith('clipboard:'))).toEqual(['clipboard: put back']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('#348: the clipboard put back while the action is still on (its step’s result is built next), its note said then, and once: the action’s end finds nothing more to do', async () => {
     vi.useFakeTimers();
     const t = yourTab();

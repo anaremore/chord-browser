@@ -113,6 +113,13 @@ interface Lease {
   copying?: Promise<void>;
   /** A change the page's top frame didn't make was said (once a lease). */
   changeSaid?: boolean;
+  /**
+   * #374: your own input ended the lease (your key, your click): what's on the clipboard from then on is yours, never
+   * taken for the page's copy nor put back over (Neon's B2a).
+   */
+  userEnded?: boolean;
+  /** #374: the put-back under way, if one is: the next waits for it, so it's one at a time, said once (Neon's B2b). */
+  putting?: Promise<void>;
   /** Its downloads' cards, to take down when it ends. */
   cancel: AbortController;
   /** Download cards up now: the lease waits for them (up to CARD_WAIT_MS) before it ends by time. */
@@ -617,7 +624,12 @@ export function userTabCopied(contents: object): void {
   lease.copying = new Promise<void>((done) => {
     const timer = setTimeout(done, COPY_SETTLE_MS);
     timer.unref?.();
-  }).then(async () => void (lease.pageCopy = await takeClipboard(lease.deps)));
+  }).then(async () => {
+    // Your own input ended the lease meanwhile: what's there is yours (#374, Neon's B2a).
+    if (lease.userEnded) return;
+    const copy = await takeClipboard(lease.deps);
+    if (!lease.userEnded) lease.pageCopy = copy;
+  });
 }
 
 /** How long after the page's copy event its copy is on the clipboard. */
@@ -637,24 +649,33 @@ async function takeClipboard(deps: UserTabDeps): Promise<unknown> {
  * anything you copied since (in the chat, another app) is yours (Claude's B2, round 2 of #150). What can't be put back
  * (files) is left as it is, and said.
  */
-async function putBackClipboard(lease: Lease): Promise<void> {
+function putBackClipboard(lease: Lease): Promise<void> {
+  // One at a time (#374, Neon's B2b): a step's and the lease's end at once never both put back, or both say so.
+  const next = (lease.putting ?? Promise.resolve()).then(() => putBackOnce(lease));
+  lease.putting = next;
+  return next;
+}
+
+async function putBackOnce(lease: Lease): Promise<void> {
   await lease.copying;
-  const page = lease.pageCopy;
   const clipboard = lease.deps.clipboard;
   const start = await lease.clipboard;
-  if (start === undefined || !clipboard) return;
+  // Your own input ended the lease meanwhile: the clipboard is yours (#374, Neon's B2a), after every wait.
+  if (lease.userEnded || start === undefined || !clipboard) return;
+  // Claimed: a put-back after this one finds none (#374).
+  const page = lease.pageCopy;
+  lease.pageCopy = undefined;
   try {
     if (page === undefined) {
       // Changed with no copy the page's top frame saw (a frame's copy, or yours elsewhere): never put back, but said once,
       // to check before pasting (the final check of #150).
-      if (!lease.changeSaid && !(await clipboard.same(start))) {
+      if (!lease.changeSaid && !(await clipboard.same(start)) && !lease.changeSaid && !lease.userEnded) {
         lease.changeSaid = true;
         lease.deps.note('clipboard', 'changed');
       }
       return;
     }
-    lease.pageCopy = undefined;
-    if (!(await clipboard.same(page)) || (await clipboard.same(start))) return;
+    if (!(await clipboard.same(page)) || (await clipboard.same(start)) || lease.userEnded) return;
     lease.deps.note('clipboard', (await clipboard.restore(start)) ? 'put back' : 'not put back');
   } catch {
     // Unreadable now: left as it is.
@@ -889,6 +910,8 @@ async function release(contents: WebContents, lease: Lease, putBack: boolean): P
   // Ended first: from here what the tab sends is yours (whose() says 'user'), and what was held for the assistant
   // fails now. The hold keeps answering until Fetch is off, so nothing of yours waits (Neon's B4 on #147).
   lease.ended = true;
+  // Your own input: the clipboard is yours from here (#374, Neon's B2a).
+  if (!putBack) lease.userEnded = true;
   if (lease.timer) clearTimeout(lease.timer);
   lease.timer = null;
   // An action still under way there (your hands mid-action) hears it as lost: deep.held() goes false (Claude's B1).

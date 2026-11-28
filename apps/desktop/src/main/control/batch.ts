@@ -71,9 +71,11 @@ export async function runBatch(scope: ControlScope, browser: ControlBrowser, arg
   // step's own, and what came before it, as each step said them; a refused step's too.
   const caught: string[] = [];
   const earlier: string[] = [];
-  const takeNotes = (data: Record<string, unknown> | undefined) => {
+  // A later step's earlier ones came after the batch began (after the step before it): the batch's own (#374, Opus's
+  // SF-1). Only the first step's are from before it.
+  const takeNotes = (data: Record<string, unknown> | undefined, step: number) => {
     if (Array.isArray(data?.['caught'])) for (const c of data['caught']) if (typeof c === 'string') caught.push(c);
-    if (Array.isArray(data?.['earlier'])) for (const c of data['earlier']) if (typeof c === 'string') earlier.push(c);
+    if (Array.isArray(data?.['earlier'])) for (const c of data['earlier']) if (typeof c === 'string') (step === 0 ? earlier : caught).push(c);
   };
   let changes: unknown;
   let last: Record<string, unknown> = {};
@@ -97,7 +99,7 @@ export async function runBatch(scope: ControlScope, browser: ControlBrowser, arg
       const why = (() => {
         try {
           const data = (JSON.parse(out.text ?? '{}') as { data?: Record<string, unknown> & { refused?: string; error?: string } }).data;
-          takeNotes(data);
+          takeNotes(data, i);
           return data?.refused ?? data?.error ?? out.text ?? '';
         } catch {
           return out.text ?? '';
@@ -108,7 +110,7 @@ export async function runBatch(scope: ControlScope, browser: ControlBrowser, arg
     const data = (JSON.parse(out.text ?? '{}') as { data?: Record<string, unknown> }).data ?? {};
     done.push(String(data['done'] ?? tool));
     for (const k of NOTES) if (typeof data[k] === 'string') notes.add(data[k] as string);
-    takeNotes(data);
+    takeNotes(data, i);
     last = data;
     if (data['page_changes'] !== undefined) changes = data['page_changes'];
     // #143: a step whose Send data card outlived the call's deadline: the batch stops there, saying what it sent waits
