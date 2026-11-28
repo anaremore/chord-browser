@@ -1120,6 +1120,57 @@ describe('The lease on a tab of yours (S18 M2e-2a, C1)', () => {
     for (let i = 0; i < 12; i++) await tick();
   });
 
+  it('#366: a paused frame that goes away while the cleanup runs it: never left for the next lease, which begins (Neon’s round 2, 1)', async () => {
+    const t = yourTab();
+    (t.debug as unknown as { attach(): void }).attach();
+    withFrame(t, async (m, p, s) => {
+      if (m === 'Target.setAutoAttach' && !s && (p as { autoAttach: boolean }).autoAttach === false) throw new Error('not allowed');
+      // The frame goes as it's run: its session is dead from here.
+      if (m === 'Runtime.runIfWaitingForDebugger' && s === 'f3') t.debug.emit('message', {}, 'Target.detachedFromTarget', { sessionId: 'f3' });
+      if (s === 'f3' && m !== 'Runtime.runIfWaitingForDebugger') throw new Error('No session with given id');
+    });
+    expect(await beginUserAction(t.contents, 'chat:1', deps())).toBe('on');
+    endUserLease(t.contents);
+    t.debug.emit('message', {}, 'Target.attachedToTarget', { sessionId: 'f3', waitingForDebugger: true, targetInfo: { type: 'iframe' } });
+    for (let i = 0; i < 16; i++) await tick();
+    expect(t.sent.some(([m, , s]) => m === 'Runtime.runIfWaitingForDebugger' && s === 'f3')).toBe(true);
+    expect(await beginUserAction(t.contents, 'chat:2', deps())).toBe('on');
+    endUserLease(t.contents);
+    for (let i = 0; i < 12; i++) await tick();
+  });
+
+  it.each([
+    ['while the cleanup runs', 'during'],
+    ['between leases, with nothing listening', 'between'],
+  ])('#366: someone else’s attachment let go %s (auto-attach couldn’t be turned off): its frame sessions aren’t left for the next lease, which begins (Neon’s round 2, 2 and 3)', async (_, when) => {
+    const t = yourTab();
+    (t.debug as unknown as { attach(): void }).attach();
+    let gone = false;
+    const letGo = () => {
+      // DevTools closed: its attachment, and every session on it, gone; the next lease attaches Chord's own.
+      (t.debug as unknown as { detach(): void }).detach();
+      gone = true;
+    };
+    withFrame(t, async (m, p, s) => {
+      if (gone && s === 'f1') throw new Error('No session with given id');
+      if (m === 'Target.setAutoAttach' && !s && (p as { autoAttach: boolean }).autoAttach === false) {
+        if (when === 'during') {
+          letGo();
+          (t.debug as unknown as { attach(): void }).attach();
+        }
+        throw new Error('not allowed');
+      }
+    });
+    expect(await beginUserAction(t.contents, 'chat:1', deps())).toBe('on');
+    endUserLease(t.contents);
+    for (let i = 0; i < 16; i++) await tick();
+    if (when === 'between') letGo();
+    expect(await beginUserAction(t.contents, 'chat:2', deps())).toBe('on');
+    expect(t.sent.filter(([m, , s]) => m === 'Fetch.enable' && s === 'f1')).toHaveLength(1);
+    endUserLease(t.contents);
+    for (let i = 0; i < 12; i++) await tick();
+  });
+
   it('#366: a frame gone (detached) while the lease is set up, its hold failing: not a frame that can’t be held, so the lease begins (Opus’s note)', async () => {
     const t = yourTab();
     (t.debug as unknown as { attach(): void }).attach();

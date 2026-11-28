@@ -32,8 +32,10 @@ class FakeDebugger extends EventEmitter {
   frames = 0;
   /** Frames attached: whether each was already running (not paused at its start), and whether it's running now. */
   attached = new Map<string, { runningFromStart: boolean; running: boolean }>();
-  /** A frame let run (runIfWaitingForDebugger) before its requests were held: never allowed. */
+  /** A frame let run (runIfWaitingForDebugger) before its requests were held, while a lease is on: never allowed. */
   ranUnheld: string[] = [];
+  /** Whether a lease is on (a frame run with none on is yours: the cleanup's own resume, Neon's SF-2 on #366). */
+  leaseOn: () => boolean = () => true;
   /** A Fetch.disable that failed or never answered: Fetch may be left on, which the end state allows then. */
   disableFailed = false;
   constructor(private readonly sim: Sim) {
@@ -100,7 +102,7 @@ class FakeDebugger extends EventEmitter {
             }
             if (method === 'Fetch.enable') this.fetch.add(key);
             if (method === 'Runtime.runIfWaitingForDebugger' && sessionId) {
-              if (!this.fetch.has(key)) this.ranUnheld.push(key);
+              if (!this.fetch.has(key) && this.leaseOn()) this.ranUnheld.push(key);
               const frame = this.attached.get(key);
               if (frame) frame.running = true;
             }
@@ -160,6 +162,7 @@ describe('the lease on a tab of yours, in random orders', () => {
       const tab = new FakeTab(sim);
       const contents = tab as unknown as WebContents;
       const debug = tab.debugger;
+      debug.leaseOn = () => userLeaseOwner(contents) !== null;
       // Sometimes someone else's client is attached already: used as it is, never detached.
       const someoneElse = rng.chance(0.2);
       if (someoneElse) debug.by = 'other';

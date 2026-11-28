@@ -357,6 +357,8 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
   } catch {
     return NOT_ON('no');
   }
+  // Chord's own attachment, new: no frame session an earlier one left can be on it (Neon's round 2 on #366).
+  if (mine) leftovers.delete(contents);
   const lease: Lease = {
     owner,
     deps,
@@ -808,6 +810,19 @@ async function turnOff(contents: WebContents, lease: Lease): Promise<void> {
   if (contents.isDestroyed()) return;
   const debug = contents.debugger;
   if (!debug.isAttached()) return;
+  // Someone else's attachment can let go while this runs (the lease's own listener is off by now): its frame sessions
+  // go with it, so none is left for the next lease (Neon's round 2 on #366).
+  let detached = false;
+  const onDetach = () => (detached = true);
+  debug.on('detach', onDetach);
+  try {
+    await turnOffAttached(contents, lease, debug, () => detached || !debug.isAttached());
+  } finally {
+    debug.off('detach', onDetach);
+  }
+}
+
+async function turnOffAttached(contents: WebContents, lease: Lease, debug: Electron.Debugger, detached: () => boolean): Promise<void> {
   const quiet = (method: string, params: object = {}, sessionId?: string) => command(debug, method, params, sessionId).catch(() => undefined);
   // The service worker always back first (C3), whatever ended the lease, before anything else goes.
   for (const sessionId of [undefined, ...lease.sessions]) await quiet('Network.setBypassServiceWorker', { bypass: false }, sessionId);
@@ -842,14 +857,18 @@ async function turnOff(contents: WebContents, lease: Lease): Promise<void> {
     await quiet('Page.setInterceptFileChooserDialog', { enabled: false }, sessionId);
   }
   if (off) return;
+  if (detached()) return void leftovers.delete(contents);
   // Still attached, and left for the next lease. One still paused runs now, its catches off (the lease is over: it's
   // yours), never left blank until a later lease (Neon's SF-2 on #366); left as running.
   const ran = [...lease.paused];
   // At once, in each (one COMMAND_MS in all, never one after another).
   await Promise.all(ran.map((frame) => quiet('Runtime.runIfWaitingForDebugger', {}, frame)));
-  lease.paused.clear();
+  // Only those it ran: one announced meanwhile stays paused, for the next lease (Neon's round 2 on #366).
+  for (const frame of ran) lease.paused.delete(frame);
+  if (detached()) return void leftovers.delete(contents);
   handOn(contents, lease);
-  for (const frame of ran) leftovers.get(contents)?.set(frame, false);
+  // Left as running, only if still there: a frame gone meanwhile is never put back (Neon's round 2 on #366).
+  for (const frame of ran) if (lease.sessions.has(frame)) leftovers.get(contents)?.set(frame, false);
 }
 
 /** `putBack`: the clipboard too (every end but your own input's). */
