@@ -52,4 +52,19 @@ describe('launch’s timeline (#321)', () => {
     const read = (globalThis as { chordLaunchTimeline?: () => string }).chordLaunchTimeline;
     expect(read?.()).toMatch(/\+\d+ ms {2}main started\n\+\d+ ms {2}ad blocking rules written \(default\)/);
   });
+
+  // #485: a first page that's about:blank isn't a web page, so it's never "the first page"; but the block says it
+  // loaded, so no one takes the block for a stalled launch (#476's misreading).
+  it('about:blank loaded, no web page: the block says when it loaded and that it isn’t counted', async () => {
+    const { watchLaunch } = await import('../../src/main/launch-timeline');
+    watchLaunch(5000);
+    const contents = Object.assign(new EventEmitter(), { getURL: () => 'about:blank', getTitle: () => '' });
+    app.emit('web-contents-created', {}, contents);
+    contents.emit('did-finish-load');
+    contents.emit('did-finish-load');
+    vi.advanceTimersByTime(5000);
+    expect(printed).toHaveLength(1);
+    expect(printed[0]!).toMatch(/\+\d+ ms {2}about:blank loaded \(not a web page: not counted as the first page\)/);
+    expect(printed[0]!.match(/about:blank loaded/g)).toHaveLength(1);
+  });
 });
