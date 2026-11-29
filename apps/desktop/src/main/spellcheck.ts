@@ -59,20 +59,26 @@ export function setDictionarySource(googleFree: boolean): void {
   dictionarySource = source;
 }
 
+/** Whether spelling is to be on in each session, as the settings last applied to it say (off while its proxy is set). */
+const spellingOn = new WeakMap<Session, boolean>();
+
 /**
- * A session's languages set, its spelling left on or off as it was: Electron's setSpellCheckerLanguages turns spelling
- * on when it sets languages and off when it sets none (#481 r1, measured: a session with spelling off had it on again
- * after its turn; picking a language in Settings with spelling off did the same).
+ * A session's languages set, its spelling then on or off as the settings say: Electron's setSpellCheckerLanguages turns
+ * spelling on when it sets languages and off when it sets none (#481 r1, measured: a session with spelling off had it on
+ * again after its turn; picking a language in Settings with spelling off did the same). From the settings, not as the
+ * session had it: on Windows, Chromium turns a new session's spelling off itself when its languages are cleared before
+ * its system spellchecker is up (#481 r2, Fable's N-A: 2 sessions of 3 left off).
  */
 function setLanguages(ses: Session, languages: string[]): void {
-  const on = ses.isSpellCheckerEnabled();
+  const on = spellingOn.get(ses) ?? ses.isSpellCheckerEnabled();
   ses.setSpellCheckerLanguages(languages);
   if (ses.isSpellCheckerEnabled() !== on) ses.setSpellCheckerEnabled(on);
 }
 
 /** Apply the spelling settings to a session; in Google-free mode, only dictionaries already downloaded. */
-export function applySpellcheck(ses: Session, settings: SpellcheckSettings, googleFree: boolean): void {
+function applySpellcheck(ses: Session, settings: SpellcheckSettings, googleFree: boolean): void {
   setDictionarySource(googleFree);
+  spellingOn.set(ses, settings.enabled);
   ses.setSpellCheckerEnabled(settings.enabled);
   if (systemManaged) return;
   if (!systemLanguages.has(ses)) systemLanguages.set(ses, ses.getSpellCheckerLanguages());
@@ -101,8 +107,9 @@ export function applySpellcheck(ses: Session, settings: SpellcheckSettings, goog
  * session's languages again does. So while `ready` (the session's `proxies.ready`) is pending, spelling is off in it;
  * once it resolves, the settings `settings()` gives then apply first (they set where dictionaries come from, app-wide),
  * then its languages are cleared (ending any download Chromium started as the session was made, #481 r1) and set back
- * in its turn, one session at a time (#476): with a download waited for if spelling is on and not Google-free then,
- * never from Google's CDN in Google-free mode (#464 r3, the planner's check). A proxy that never takes leaves spelling
+ * in its turn, one session at a time (#476), whatever the settings: Chromium downloads whenever a session's languages
+ * are set, spelling on or off (#481 r2), and in Google-free mode from nowhere (the source is offline), never Google's
+ * CDN (#464 r3, the planner's check). A proxy that never takes leaves spelling
  * off in that session: `ready` resolves only once the proxy takes, and never rejects (main/proxy.ts, #325), so nothing
  * here is left unhandled. No wait (no proxy being set): the settings at once.
  */
@@ -111,6 +118,7 @@ export function applySpellcheckWhenReady(ses: Session, settings: () => { spellch
     const now = settings();
     return applySpellcheck(ses, now.spellcheck, now.googleFree);
   }
+  spellingOn.set(ses, false);
   ses.setSpellCheckerEnabled(false);
   void ready.then(() => {
     const now = settings();
@@ -144,7 +152,7 @@ export const DOWNLOAD_TURN_MS = 15_000;
 const wantedLanguages = new WeakMap<Session, string[]>();
 /** Sessions whose languages are cleared until their turn (applySpellcheckWhenReady). */
 const waiting = new WeakSet<Session>();
-/** Sessions whose turn set their languages back with no download (spelling off, or Google-free, then). */
+/** Sessions whose turn found spelling off, or Google-free, then: tried again once spelling is wanted online. */
 const skipped = new WeakSet<Session>();
 
 function enqueue(turn: () => Promise<void> | void): void {
@@ -152,8 +160,11 @@ function enqueue(turn: () => Promise<void> | void): void {
 }
 
 /**
- * A waiting session's turn: its languages back, always (spelling off or Google-free still keep the list), and a
- * download waited for only if spelling is on and not Google-free now. Not macOS.
+ * A waiting session's turn: its languages back, always (spelling off or Google-free still keep the list), and the next
+ * turn only once Chromium says its dictionary is in or failed. Chromium downloads whenever languages are set, spelling
+ * on or off, so with spelling off a turn that didn't wait let every session download at once again (#481 r2, Fable's
+ * SF-A: 3–4 downloads and no file in 2 launches of 5). Google-free: the source is offline, so it fails at once. Off or
+ * Google-free, the session is marked to try again once spelling is wanted online. Not macOS.
  */
 function backInTurn(ses: Session, settings: () => { spellcheck: SpellcheckSettings; googleFree: boolean }): Promise<void> | void {
   waiting.delete(ses);
@@ -162,9 +173,8 @@ function backInTurn(ses: Session, settings: () => { spellcheck: SpellcheckSettin
   // and nothing Chromium would answer for.
   if (languages.length === 0 || languages.join() === ses.getSpellCheckerLanguages().join()) return;
   const now = settings();
-  if (now.spellcheck.enabled && !now.googleFree) return inTurn(ses, languages, () => setLanguages(ses, languages));
-  skipped.add(ses);
-  setLanguages(ses, languages);
+  if (!now.spellcheck.enabled || now.googleFree) skipped.add(ses);
+  return inTurn(ses, languages, () => setLanguages(ses, languages));
 }
 
 /**

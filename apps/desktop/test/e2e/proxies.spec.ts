@@ -461,19 +461,24 @@ test('a launch with a proxy saved and spelling off: each session keeps its langu
   } finally {
     await app.close();
   }
+  // The dictionary missing at that launch (#481 r2, Fable's SF-A): Chromium downloads it with spelling off too, so the
+  // sessions still go one at a time, and it ends up there, whole.
+  for (const file of dictionariesIn(profile)) rmSync(file, { force: true });
   app = await launch(profile, { CHORD_HOME_URL: 'about:blank' });
   try {
     await pageWhere(app, isShell);
-    // Each session's turn has set its languages back (cleared while it waited), with no download waited for.
+    // Each session's turn has set its languages back (cleared while it waited).
     const spelling = () =>
       app.evaluate(({ session }) => [session.defaultSession, session.fromPartition('persist:default')].map((s) => ({ on: s.isSpellCheckerEnabled(), languages: s.getSpellCheckerLanguages() })));
     await expect.poll(spelling).toEqual([
       { on: false, languages: ['en-US'] },
       { on: false, languages: ['en-US'] },
     ]);
+    await expect.poll(() => dictionariesIn(profile).length, { timeout: 20_000, message: 'no dictionary at the launch with spelling off' }).toBeGreaterThan(0);
   } finally {
     await app.close();
   }
+  expect(wholeDictionariesIn(profile), 'no whole dictionary after quitting').toBe(1);
   rmSync(profile, { recursive: true, force: true, maxRetries: 3 });
 });
 

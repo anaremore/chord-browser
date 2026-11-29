@@ -21,14 +21,13 @@ vi.mock('electron', () => ({
 }));
 
 type Spellcheck = typeof SpellcheckModule;
-let applySpellcheck: Spellcheck['applySpellcheck'];
 let applySpellcheckWhenReady: Spellcheck['applySpellcheckWhenReady'];
 let DOWNLOAD_TURN_MS: number;
 
 beforeEach(async () => {
   vi.resetModules();
   log.length = 0;
-  ({ applySpellcheck, applySpellcheckWhenReady, DOWNLOAD_TURN_MS } = await import('../../src/main/spellcheck'));
+  ({ applySpellcheckWhenReady, DOWNLOAD_TURN_MS } = await import('../../src/main/spellcheck'));
 });
 
 afterEach(() => {
@@ -68,10 +67,12 @@ function fakeSession({ held = false, throws = '' } = {}) {
   const answer = (event: 'initialized' | 'download-failure') => {
     for (const language of languages) events.emit(`spellcheck-dictionary-${event}`, {}, language);
   };
-  return { session, enabled, languagesSet, answer, isOn: () => on };
+  return { session, enabled, languagesSet, answer, isOn: () => on, chromiumTurnsOff: () => void (on = false) };
 }
 
 const settings = () => ({ spellcheck: DEFAULT_SETTINGS.spellcheck, googleFree: false });
+/** Settings applied to a session with nothing to wait for (a change in Settings, applied to each session as it is). */
+const applySpellcheck = (ses: Session, spellcheck: typeof DEFAULT_SETTINGS.spellcheck, googleFree: boolean) => applySpellcheckWhenReady(ses, () => ({ spellcheck, googleFree }), null);
 const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
 
 describe('spelling waits for the session’s proxy (#464 r3)', () => {
@@ -96,7 +97,7 @@ describe('spelling waits for the session’s proxy (#464 r3)', () => {
     await vi.waitFor(() => expect(languagesSet).toEqual([[], ['en-US']]));
   });
 
-  it('Google-free at ready time (turned on while the proxy was being set): the source goes offline first, and its languages come back with no download waited for (#464 r3, the planner’s check)', async () => {
+  it('Google-free at ready time (turned on while the proxy was being set): the source goes offline first, and its languages come back in turn, each waiting for its download to fail (#464 r3, #481 r2)', async () => {
     const first = fakeSession({ held: true });
     const second = fakeSession({ held: true });
     let current = { spellcheck: DEFAULT_SETTINGS.spellcheck, googleFree: false };
@@ -106,10 +107,13 @@ describe('spelling waits for the session’s proxy (#464 r3)', () => {
     applySpellcheckWhenReady(second.session, () => current, ready);
     current = { spellcheck: DEFAULT_SETTINGS.spellcheck, googleFree: true };
     take();
-    // Neither waits on Chromium: both have their languages back, the first never answering.
-    await vi.waitFor(() => expect(second.languagesSet).toEqual([[], ['en-US']]));
-    expect(first.languagesSet).toEqual([[], ['en-US']]);
+    await vi.waitFor(() => expect(first.languagesSet).toEqual([[], ['en-US']]));
     expect(log[0]).toBe('source http://127.0.0.1:9/');
+    await settle();
+    expect(second.languagesSet).toEqual([[]]);
+    // Offline, the download fails at once: the next goes then.
+    first.answer('download-failure');
+    await vi.waitFor(() => expect(second.languagesSet).toEqual([[], ['en-US']]));
   });
 
   it('online at ready time: the source is set before any of its languages are, never after', async () => {
@@ -127,11 +131,43 @@ describe('spelling waits for the session’s proxy (#464 r3)', () => {
     expect(log.indexOf('languages none')).toBeGreaterThan(source);
   });
 
-  it('spelling off at ready time: its languages come back in its turn, with no download waited for, and spelling stays off (Electron turns it on with languages set)', async () => {
+  it('spelling off at ready time: its languages come back in its turn, and spelling stays off (Electron turns it on with languages set)', async () => {
     const { session, languagesSet, isOn } = fakeSession({ held: true });
     applySpellcheckWhenReady(session, () => ({ spellcheck: { ...DEFAULT_SETTINGS.spellcheck, enabled: false }, googleFree: false }), Promise.resolve());
     await vi.waitFor(() => expect(languagesSet).toEqual([[], ['en-US']]));
     expect(isOn()).toBe(false);
+  });
+
+  // #481 r2 (Fable's SF-A): Chromium downloads whenever a session's languages are set, spelling on or off. So with
+  // spelling off the turns still wait, or every session would download at once, as in #476.
+  it('spelling off, three sessions: one download at a time all the same', async () => {
+    const off = () => ({ spellcheck: { ...DEFAULT_SETTINGS.spellcheck, enabled: false }, googleFree: false });
+    const sessions = [fakeSession({ held: true }), fakeSession({ held: true }), fakeSession({ held: true })];
+    for (const s of sessions) applySpellcheckWhenReady(s.session, off, Promise.resolve());
+    await vi.waitFor(() => expect(sessions[0]!.languagesSet).toEqual([[], ['en-US']]));
+    await settle();
+    expect(sessions.slice(1).map((s) => s.languagesSet)).toEqual([[[]], [[]]]);
+    sessions[0]!.answer('initialized');
+    await vi.waitFor(() => expect(sessions[1]!.languagesSet).toEqual([[], ['en-US']]));
+    await settle();
+    expect(sessions[2]!.languagesSet).toEqual([[]]);
+    sessions[1]!.answer('initialized');
+    await vi.waitFor(() => expect(sessions[2]!.languagesSet).toEqual([[], ['en-US']]));
+    expect(sessions.map((s) => s.isOn())).toEqual([false, false, false]);
+  });
+
+  // #481 r2 (Fable's N-A): on Windows, Chromium turns a new session's spelling off if its languages are cleared before
+  // its system spellchecker is up. Its turn sets spelling as the settings say, not as it found it.
+  it('spelling on in the settings, turned off by Chromium while it waited: on again after its turn', async () => {
+    const first = fakeSession({ held: true });
+    const second = fakeSession({ held: true });
+    applySpellcheckWhenReady(first.session, settings, Promise.resolve());
+    applySpellcheckWhenReady(second.session, settings, Promise.resolve());
+    await vi.waitFor(() => expect(second.languagesSet).toEqual([[]]));
+    second.chromiumTurnsOff();
+    first.answer('initialized');
+    await vi.waitFor(() => expect(second.languagesSet).toEqual([[], ['en-US']]));
+    expect(second.isOn()).toBe(DEFAULT_SETTINGS.spellcheck.enabled);
   });
 
   it('spelling on: still on after its languages are cleared and set back (Electron turns it off with none set)', async () => {
@@ -244,6 +280,7 @@ describe('downloads tried again one session at a time (#476)', () => {
     current = { spellcheck: DEFAULT_SETTINGS.spellcheck, googleFree: true };
     first.answer('initialized');
     await vi.waitFor(() => expect(second.languagesSet).toEqual([[], ['en-US']]));
+    second.answer('download-failure');
     // Google-free off again (Settings applies to every session): the download it skipped is tried now.
     applySpellcheck(second.session, DEFAULT_SETTINGS.spellcheck, false);
     await vi.waitFor(() => expect(second.languagesSet).toEqual([[], ['en-US'], [], ['en-US']]));
