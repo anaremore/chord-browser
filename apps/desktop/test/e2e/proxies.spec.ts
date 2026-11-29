@@ -6,12 +6,14 @@
  * (--host-resolver-rules), because Chromium never sends loopback addresses
  * through a proxy. What each server saw is the proof of which way a request went.
  */
-import { lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { createServer as createTcpServer, connect, type AddressInfo, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test';
+import { DICTIONARY_SHA256 } from '../dictionaries';
 import { failOnMainErrors, watchForMainErrors } from './main-errors';
 import { lookedUpHosts } from './netlog';
 
@@ -398,6 +400,11 @@ function dictionariesIn(dir: string): string[] {
   return found;
 }
 
+/** The profile's dictionaries once Chord has quit: whole (the pinned one, test/dictionaries.ts), never one that was there for an instant. */
+function wholeDictionariesIn(dir: string): number {
+  return dictionariesIn(dir).filter((file) => createHash('sha256').update(readFileSync(file)).digest('hex') === DICTIONARY_SHA256).length;
+}
+
 test('a launch with a proxy saved: the spelling dictionary still downloads, never inside the proxy’s check (#464 r3)', async () => {
   // Windows checks en-US with its own spellchecker, and macOS checks every language with its own (spellcheck.ts): neither
   // downloads a dictionary for it. The gate itself is pinned by test/unit/spellcheck-ready.test.ts on every platform.
@@ -423,10 +430,86 @@ test('a launch with a proxy saved: the spelling dictionary still downloads, neve
   app = await launch(profile, { CHORD_HOME_URL: 'about:blank' });
   try {
     await pageWhere(app, isShell);
+    // Its first page loads (#476: a launch missing its dictionary also printed "slow launch: no page loaded", but only
+    // because the launch timeline counts web pages, and this one is about:blank).
+    await expect
+      .poll(() => app.evaluate(({ webContents }) => webContents.getAllWebContents().some((c) => c.getURL() === 'about:blank' && !c.isLoading())), { message: 'the first page never loaded' })
+      .toBe(true);
+    // One dictionary file for the whole app: written by one session, then read by the others, never written over by
+    // several at once and deleted as broken (#476).
     await expect.poll(() => dictionariesIn(profile).length, { timeout: 20_000, message: 'no dictionary downloaded at the launch with a proxy saved' }).toBeGreaterThan(0);
   } finally {
     await app.close();
   }
+  // Still there, and whole, once Chord has quit (#481 r1, Fable's N2).
+  expect(wholeDictionariesIn(profile), 'no whole dictionary after quitting').toBe(1);
+  rmSync(profile, { recursive: true, force: true, maxRetries: 3 });
+});
+
+test('a launch with a proxy saved and spelling off: each session keeps its languages, and spelling stays off (#481 r1)', async () => {
+  test.skip(process.platform !== 'linux', 'en-US is checked by the system’s own spellchecker here: no languages are set');
+  const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
+  let app = await launch(profile, { CHORD_HOME_URL: 'about:blank' });
+  try {
+    const settings = await privacy(app, await pageWhere(app, isShell));
+    await settings.evaluate(() =>
+      (window as unknown as { chord: { settings: { set(s: unknown): Promise<void> } } }).chord.settings.set({
+        proxy: { mode: 'server', server: { scheme: 'http', host: '10.9.9.9', port: 3128, bypass: [] }, pac: null },
+        spellcheck: { enabled: false, language: null },
+      }),
+    );
+  } finally {
+    await app.close();
+  }
+  // The dictionary missing at that launch (#481 r2, Fable's SF-A): Chromium downloads it with spelling off too, so the
+  // sessions still go one at a time, and it ends up there, whole.
+  for (const file of dictionariesIn(profile)) rmSync(file, { force: true });
+  app = await launch(profile, { CHORD_HOME_URL: 'about:blank' });
+  try {
+    await pageWhere(app, isShell);
+    // Each session's turn has set its languages back (cleared while it waited).
+    const spelling = () =>
+      app.evaluate(({ session }) => [session.defaultSession, session.fromPartition('persist:default')].map((s) => ({ on: s.isSpellCheckerEnabled(), languages: s.getSpellCheckerLanguages() })));
+    await expect.poll(spelling).toEqual([
+      { on: false, languages: ['en-US'] },
+      { on: false, languages: ['en-US'] },
+    ]);
+    await expect.poll(() => dictionariesIn(profile).length, { timeout: 20_000, message: 'no dictionary at the launch with spelling off' }).toBeGreaterThan(0);
+  } finally {
+    await app.close();
+  }
+  expect(wholeDictionariesIn(profile), 'no whole dictionary after quitting').toBe(1);
+  rmSync(profile, { recursive: true, force: true, maxRetries: 3 });
+});
+
+test('a language picked in Settings: its dictionary is written once and kept, never deleted by sessions downloading it together (#481 r1)', async () => {
+  test.skip(process.platform !== 'linux', 'en-US is checked by the system’s own spellchecker here: no dictionary is downloaded');
+  const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
+  const setSpelling = (settings: Page, language: string) =>
+    settings.evaluate(
+      (spellcheck) => (window as unknown as { chord: { settings: { set(s: unknown): Promise<void> } } }).chord.settings.set({ spellcheck }),
+      { enabled: true, language },
+    );
+  // French (the test's dictionaries serve en-US only, so its download fails at once), saved for the next launch.
+  let app = await launch(profile, { CHORD_HOME_URL: 'about:blank' });
+  try {
+    await setSpelling(await privacy(app, await pageWhere(app, isShell)), 'fr');
+  } finally {
+    await app.close();
+  }
+  for (const file of dictionariesIn(profile)) rmSync(file, { force: true });
+  app = await launch(profile, { CHORD_HOME_URL: 'about:blank' });
+  try {
+    // English picked: every session wants en-US at once.
+    await setSpelling(await privacy(app, await pageWhere(app, isShell)), 'en-US');
+    await expect.poll(() => dictionariesIn(profile).length, { timeout: 20_000, message: 'no dictionary after picking English' }).toBeGreaterThan(0);
+    // Kept: a session reading it while another wrote it took it for broken and deleted it (#476's race, here by Settings).
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    expect(dictionariesIn(profile).length, 'the dictionary was deleted after it was written').toBeGreaterThan(0);
+  } finally {
+    await app.close();
+  }
+  expect(wholeDictionariesIn(profile), 'no whole dictionary after quitting').toBe(1);
   rmSync(profile, { recursive: true, force: true, maxRetries: 3 });
 });
 

@@ -27,6 +27,7 @@
     "test/packaged",
     "test/shots",
     "test/run-temp.ts",
+    "test/dictionaries.ts",
     "src/renderer/env.d.ts",
     "src/main/assistant/extract.ts",
     "src/main/assistant/forms.ts",
