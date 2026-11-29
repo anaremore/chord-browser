@@ -46,6 +46,13 @@ test.beforeAll(async () => {
     // #346, Fable's probe E: another site's frame that prints when the top asks it to (its own print posts back).
     '/xinner':
       '<title>Inner</title><script>window.print = function print() { parent.postMessage(`frame-printed`, `*`); }; addEventListener(`message`, (e) => { if (e.data !== `go`) return; window.print(); parent.postMessage(`frame-returned`, `*`); });</script><p>inner</p>',
+    // #395: a page that shows the same alert again and again (a loop).
+    '/alerter': '<title>Notes</title><button onclick="for (let i = 0; i < 5; i++) alert(`Saved`);">Save</button>',
+    // Round 2 of #395: a click and the alert it sets off 25 times (Fable's and Carbon's Burst25).
+    '/alerter-25': '<title>Notes</title><button onclick="for (let i = 0; i < 25; i++) alert(`Saved`);">Burst25</button>',
+    // #395, Carbon's probe: two buttons, the same alert each; First's a moment later (after its click's own row, so its
+    // alert's row is the chat's last as the assistant's words start).
+    '/alerter-two': '<title>Notes</title><button onclick="setTimeout(() => alert(`Saved`), 700)">First</button><button onclick="alert(`Saved`)">Second</button>',
     '/printer-native': '<title>Receipt</title><p id=log></p><button onclick="log.textContent += `before `; window.print(); log.textContent += `after `;">Print</button>',
     // Round 1 of #346, Neon's B1: a frame's execCommand, the frame then removed, called on the top's document.
     '/printer-detached':
@@ -725,7 +732,8 @@ test('a long task: earlier updates fold into one row that opens in place; the fi
     await expect(panel.getByText('Done: I’m at 512. Done.', { exact: true })).toBeVisible();
     await expect(panel.getByText('Hand 1: seven-two, I folded.', { exact: true })).toHaveCount(0);
     // The folded steps' quiet row, counted (the fourth look led to the final answer: it stays beside it).
-    await expect(panel.getByText(/Looked over “.*” \(3 times\)/)).toBeVisible();
+    // The count beside the clipped words, in the row's own name (#395).
+    await expect(panel.getByRole('button', { name: /Looked over “.*” \(3 times\)/ })).toBeVisible();
     await earlier.click();
     await expect(earlier).toHaveAttribute('aria-expanded', 'true');
     await expect(panel.getByText('Hand 1: seven-two, I folded.', { exact: true })).toBeVisible();
@@ -972,3 +980,55 @@ for (const [path, what] of [
     }
   });
 }
+
+test('#395: the same alert again and again, in two steps with the assistant’s words between: each step’s row counts its own, never one above the words (Fable’s and Carbon’s B1)', async () => {
+  test.setTimeout(120_000);
+  const r = await actOn('/alerter', [{ tool: 'snapshot' }, { tool: 'click', name: 'Save' }, { say: 'Saved once.' }, { tool: 'click', name: 'Save' }]);
+  try {
+    // Each burst said once with its count, in its own place; never one row with both.
+    await expect(r.panel.getByText(/\(5 times\)/)).toHaveCount(2);
+    await expect(r.panel.getByText(/\(10 times\)/)).toHaveCount(0);
+    // The model heard each step's own.
+    const steps = r.steps();
+    expect(steps[1]!.result).toContain('it was closed (5 times)');
+    expect(steps[2]!.result).toContain('it was closed (5 times)');
+  } finally {
+    await r.close();
+  }
+});
+
+test('#395, Carbon’s probe: an alert, the assistant’s words, then the same alert from another click: its own row after the words, never “(2 times)” on the one above', async () => {
+  test.setTimeout(120_000);
+  const r = await actOn('/alerter-two', [{ tool: 'snapshot' }, { tool: 'click', name: 'First' }, { sleep: 1500 }, { say: 'The page showed an alert on First. Trying Second now.' }, { tool: 'click', name: 'Second' }]);
+  try {
+    await expect(r.panel.getByText('The page showed an alert on First. Trying Second now.', { exact: true })).toBeVisible();
+    await expect(r.panel.getByText(/\(2 times\)/)).toHaveCount(0);
+    // First's came after its answer: the model hears it with Second's, as earlier; Second's own, as its own (#348).
+    const second = JSON.parse(r.steps()[2]!.result) as { data: { caught?: string[]; earlier?: string[] } };
+    expect(second.data.earlier).toEqual(['The page showed an alert (alert: “Saved”); it was closed']);
+    expect(second.data.caught).toEqual(['The page showed an alert (alert: “Saved”); it was closed']);
+  } finally {
+    await r.close();
+  }
+});
+
+test('#395, round 2: a click and the alert it set off 25 times: the closed row’s count is on screen, beside the clipped words, never clipped with them', async () => {
+  test.setTimeout(120_000);
+  const r = await actOn('/alerter-25', [{ tool: 'snapshot' }, { tool: 'click', name: 'Burst25' }]);
+  try {
+    const row = r.panel.locator('button[aria-expanded="false"][title*="(25 times)"]');
+    await expect(row).toBeVisible();
+    const count = row.getByText('(25 times)', { exact: true });
+    await expect(count).toBeVisible();
+    const [rowBox, countBox] = [await row.boundingBox(), await count.boundingBox()];
+    expect(rowBox && countBox).toBeTruthy();
+    // Inside the row's button, whole: its right edge within the button's, and nothing of it overflowed.
+    expect(countBox!.x + countBox!.width).toBeLessThanOrEqual(rowBox!.x + rowBox!.width + 0.5);
+    expect(await count.evaluate((el) => el.scrollWidth <= el.clientWidth + 0.5)).toBe(true);
+    // Its whole label, in the order things came (the alerts, then the click's own row), as its title.
+    expect(await row.getAttribute('title')).toBe('The page showed an alert (alert: “Saved”); it was closed (25 times) · Clicked “Burst25”');
+  } finally {
+    await r.close();
+  }
+});
+

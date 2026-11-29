@@ -4,7 +4,7 @@
  * times it looked at one tab, never that one tab was 69 tabs.
  */
 import { describe, expect, it } from 'vitest';
-import { nextReplyText, replyBlocks, replyBlockStart, toolRowLabel } from '../src';
+import { nextReplyText, replyBlocks, replyBlockStart, toolRowLabel, toolRowParts } from '../src';
 
 describe('A reply’s text across tool calls', () => {
   it('text after a tool call starts a paragraph; within one block it runs on', () => {
@@ -56,5 +56,30 @@ describe('The activity row of a run of steps', () => {
       ['one step', [{ tool: 'snapshot', summary: 'Looked over “Table 7”' }], 'Looked over “Table 7”'],
     ];
     for (const [what, steps, label] of rows) expect(toolRowLabel(steps), what).toBe(label);
+  });
+
+  it('#395: a note said N times carries its count (times), counted once: never “(2 times) (2 times)”; bursts of one note summed', () => {
+    const A = 'The page showed an alert (alert: “Saved”); it was closed';
+    const rows: [string, { tool: string; summary: string; times?: number }[], string][] = [
+      ['one row, said 25 times', [{ tool: 'act', summary: A, times: 25 }], `${A} (25 times)`],
+      ['two bursts of it', [{ tool: 'act', summary: A, times: 2 }, { tool: 'act', summary: A, times: 3 }], `${A} (5 times)`],
+      ['it, once, and a click', [{ tool: 'click', summary: 'Clicked “Save”' }, { tool: 'act', summary: A }], `Clicked “Save” · ${A}`],
+    ];
+    for (const [what, steps, label] of rows) expect(toolRowLabel(steps), what).toBe(label);
+  });
+
+  it('#395: the row’s parts: one kind of step, its words and its count apart (the count never clipped off a closed row); several, the label whole', () => {
+    const A = 'The page showed an alert (alert: “Saved”); it was closed';
+    expect(toolRowParts([{ tool: 'act', summary: A, times: 25 }])).toEqual({ label: A, times: 25 });
+    expect(toolRowParts([{ tool: 'act', summary: A }])).toEqual({ label: A });
+    // Several kinds: the most repeated note last, its count apart (unclipped: round 2 of #395); the rest as ever.
+    expect(toolRowParts([{ tool: 'click', summary: 'Clicked “Save”' }, { tool: 'act', summary: A, times: 2 }])).toEqual({ label: `Clicked “Save” · ${A}`, times: 2 });
+    const P = 'The page tried to open a file picker; it wasn’t shown';
+    expect(toolRowParts([{ tool: 'act', summary: A, times: 25 }, { tool: 'act', summary: P }, { tool: 'click', summary: 'Clicked “Burst25”' }])).toEqual({ label: `${P} · Clicked “Burst25” · ${A}`, times: 25 });
+    // Two repeated: the larger apart, the other counted in the label.
+    expect(toolRowParts([{ tool: 'act', summary: A, times: 3 }, { tool: 'act', summary: P, times: 7 }])).toEqual({ label: `${A} (3 times) · ${P}`, times: 7 });
+    // None repeated, or tabs read: the label whole.
+    expect(toolRowParts([{ tool: 'click', summary: 'Clicked “Save”' }, { tool: 'act', summary: A }])).toEqual({ label: `Clicked “Save” · ${A}` });
+    expect(toolRowParts([{ tool: 'read_tab', summary: 'Read “A”' }, { tool: 'read_tab', summary: 'Read “B”' }, { tool: 'act', summary: A, times: 4 }])).toEqual({ label: 'Read 2 tabs · 1 more' });
   });
 });

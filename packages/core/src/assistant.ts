@@ -164,7 +164,7 @@ export type AssistantMessageBody =
    * chat is open: in memory only, never saved, since it holds the values.
    * Saved, it's just the line (*Filled 4 fields in “Sign up”*).
    */
-  | { role: 'tool'; tool: string; summary: string; detail: string; ok: boolean; fill?: AssistantFillCard }
+  | { role: 'tool'; tool: string; summary: string; detail: string; ok: boolean; fill?: AssistantFillCard; /** #395: how many times its words were said (a note the page set off again and again), when more than once. */ times?: number }
   /** A read beyond the thread's scope that asked first, kept as a record of the grant. */
   | { role: 'approval'; tool: string; description: string; target: string[]; decision: AssistantApprovalDecision; act?: AssistantActCard }
   | { role: 'divider'; text: string };
@@ -530,9 +530,10 @@ export function nextReplyText(text: string, delta: string, newBlock: boolean): {
  * A run of tool steps' quiet row (the owner's card-game run: "Read 69 tabs · 44 more" for one tab looked at 69 times):
  * tabs read are counted as tabs only when they're different tabs; the same step again is counted, not repeated.
  */
-export function toolRowLabel(steps: readonly { tool: string; summary: string }[]): string {
+export function toolRowLabel(steps: readonly { tool: string; summary: string; times?: number }[]): string {
   const counts = new Map<string, number>();
-  for (const s of steps) counts.set(s.summary, (counts.get(s.summary) ?? 0) + 1);
+  // A step said N times (#395: a note the page set off again and again) counts N, once.
+  for (const s of steps) counts.set(s.summary, (counts.get(s.summary) ?? 0) + (s.times ?? 1));
   const tabs = new Set(steps.filter((s) => s.tool === 'read_tab' || s.tool === 'tab_screenshot').map((s) => s.summary)).size;
   if (tabs > 1) {
     const others = counts.size - tabs;
@@ -540,6 +541,25 @@ export function toolRowLabel(steps: readonly { tool: string; summary: string }[]
   }
   // Every different step stays in the row (what the page set off is said there: a picker refused, a window not opened).
   return [...counts].map(([summary, n]) => (n > 1 ? `${summary} (${n} times)` : summary)).join(' · ');
+}
+
+/**
+ * #395: a run of steps' row, its count apart when it's one kind of step (a note said N times), so a closed row shows the
+ * count whatever the words' length (they're clipped; the count isn't). Several kinds: the label whole (toolRowLabel).
+ */
+export function toolRowParts(steps: readonly { tool: string; summary: string; times?: number }[]): { label: string; times?: number } {
+  const whole = toolRowLabel(steps);
+  const counts = new Map<string, number>();
+  for (const s of steps) counts.set(s.summary, (counts.get(s.summary) ?? 0) + (s.times ?? 1));
+  // Tabs read: counted as tabs, as ever (toolRowLabel).
+  if (whole.startsWith('Read ') && /^Read \d+ tabs/.test(whole)) return { label: whole };
+  // The most repeated, if any, last, its count apart (round 2 of #395: a click and the alert it set off 25 times);
+  // the others as toolRowLabel says them.
+  let top: [string, number] | null = null;
+  for (const entry of counts) if (entry[1] > 1 && (!top || entry[1] > top[1])) top = entry;
+  if (!top) return { label: whole };
+  const rest = [...counts].filter(([summary]) => summary !== top[0]).map(([summary, n]) => (n > 1 ? `${summary} (${n} times)` : summary));
+  return { label: [...rest, top[0]].join(' · '), times: top[1] };
 }
 
 /** An update of a reply: where its text starts, and the id of the chat item just before it (null: none in the turn). */

@@ -174,6 +174,16 @@ describe('every type, model → record → model', () => {
       { id: 'm3', threadId: 'th1', createdAt: 3, body: { role: 'tool', tool: 'propose_fill', summary: 'Filled 4 fields', detail: 'Sign up', ok: true } },
     ],
     [
+      'a note said 25 times, its count kept (round 2 of #395)',
+      { id: 'm3c', threadId: 'th1', createdAt: 3, body: { role: 'tool', tool: 'act', summary: 'The page showed an alert (alert: “Saved”); it was closed', detail: 'https://a.example/', ok: false, times: 25 } },
+      { id: 'm3c', threadId: 'th1', createdAt: 3, body: { role: 'tool', tool: 'act', summary: 'The page showed an alert (alert: “Saved”); it was closed', detail: 'https://a.example/', ok: false, times: 25 } },
+    ],
+    ...([1, 0, -3, 2.5, '25', 2 ** 60, Number.NaN] as unknown[]).map((times): [string, AssistantMessage, AssistantMessage] => [
+      `a note’s count that isn’t sound (${String(times)}): dropped`,
+      { id: 'm3d', threadId: 'th1', createdAt: 3, body: { role: 'tool', tool: 'act', summary: 'Alert', detail: '', ok: false, times } as never },
+      { id: 'm3d', threadId: 'th1', createdAt: 3, body: { role: 'tool', tool: 'act', summary: 'Alert', detail: '', ok: false } },
+    ]),
+    [
       'an approval',
       { id: 'm4', threadId: 'th1', createdAt: 4, body: { role: 'approval', tool: 'read_tab', description: 'Read “Maps”', target: ['t3'], decision: 'once' } },
       { id: 'm4', threadId: 'th1', createdAt: 4, body: { role: 'approval', tool: 'read_tab', description: 'Read “Maps”', target: ['t3'], decision: 'once' } },

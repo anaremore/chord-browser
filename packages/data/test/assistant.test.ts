@@ -64,6 +64,16 @@ describe('The assistant store (migration 9)', () => {
     expect(loaded.find((m) => m.id === 'bad')?.body).not.toHaveProperty('blocks');
   });
 
+  it('a note’s count is read back when it’s sound, dropped when it isn’t (round 2 of #395)', () => {
+    db.assistant({ op: 'saveThread', thread: thread('a', 1) });
+    const note = (id: string, times: unknown): AssistantMessage => ({ ...message(id, 'a', 'x'), body: { role: 'tool', tool: 'act', summary: 'Alert', detail: '', ok: false, times } as never });
+    db.assistant({ op: 'saveMessage', message: note('good', 25) });
+    for (const [i, bad] of ([1, 2.5, 'x', -2] as unknown[]).entries()) db.assistant({ op: 'saveMessage', message: note(`bad${i}`, bad) });
+    const loaded = db.assistant({ op: 'thread', threadId: 'a' }).messages ?? [];
+    expect(loaded.find((m) => m.id === 'good')?.body).toMatchObject({ times: 25 });
+    for (const i of [0, 1, 2, 3]) expect(loaded.find((m) => m.id === `bad${i}`)?.body).not.toHaveProperty('times');
+  });
+
   it('finds messages by their words for @chats, and forgets them when the thread goes', () => {
     db.assistant({ op: 'saveThread', thread: thread('a', 1) });
     db.assistant({ op: 'saveMessage', message: message('m1', 'a', 'Compare these laptops') });

@@ -739,6 +739,12 @@
   color: var(--color-fg-muted);
 }
 
+/* #395: a note's count, beside its words and never clipped with them (the row's own colour and size). */
+.toolTimes {
+  flex: none;
+  white-space: nowrap;
+}
+
 .chevron {
   flex: none;
   transition: transform var(--spring-snappy-duration) var(--spring-snappy);
