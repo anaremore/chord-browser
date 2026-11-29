@@ -35,12 +35,17 @@ vi.mock('../../src/main/control/pdf', async (actual) => {
 });
 afterEach(() => void (pdfPages.pages = null));
 /** An outside agent's tab whose hold was lost (agents/pickers.ts), and whether trying again gets it back. */
-const pickers = vi.hoisted(() => ({ lost: new WeakSet<object>(), retries: 0 }));
-vi.mock('../../src/main/agents/pickers', async (actual) => ({
-  ...(await actual<Record<string, unknown>>()),
-  pickersLost: (contents: object) => pickers.lost.has(contents),
-  retryPickers: async (contents: object) => (pickers.retries++, pickers.lost.delete(contents), true),
-}));
+const pickers = vi.hoisted(() => ({ lost: new WeakSet<object>(), retries: 0, held: new WeakSet<object>() }));
+vi.mock('../../src/main/agents/pickers', async (actual) => {
+  const real = await actual<Record<string, unknown> & { agentHeld: (contents: object) => boolean }>();
+  return {
+    ...real,
+    // An agent's tab held by the pickers (its guard per document: guard-world.ts), when a test says so (#403).
+    agentHeld: (contents: object) => pickers.held.has(contents) || real.agentHeld(contents),
+    pickersLost: (contents: object) => pickers.lost.has(contents),
+    retryPickers: async (contents: object) => (pickers.retries++, pickers.lost.delete(contents), true),
+  };
+});
 
 const card = (over: Partial<Omit<ControlCard, 'id'>> = {}): Omit<ControlCard, 'id'> => ({ kind: 'read', tool: 'read_tab', description: 'Read “A”', target: [], tab: 'n1', subject: 'read_tab', ...over });
 
@@ -227,7 +232,7 @@ function fakePage(url: string, read: Answer) {
     history: { url: string; skippable?: boolean }[];
     active: number;
     /** The debugger's answers (control/deep.ts): its hit test, a closed shadow root in the element, a file picker held. */
-    deep: { hit?: unknown; foreign?: boolean; closed?: boolean; picker?: boolean; unavailable?: boolean; posts?: boolean; ping?: boolean; persistent?: boolean; opens?: string[]; postsOnLoad?: boolean; postsTo?: string[] };
+    deep: { hit?: unknown; foreign?: boolean; closed?: boolean; picker?: boolean; unavailable?: boolean; posts?: boolean; ping?: boolean; persistent?: boolean; opens?: string[]; postsOnLoad?: boolean; postsTo?: string[]; noTreeAfter?: number };
     debugging: string[];
     /** #143: the page commits another document (did-navigate), as a GET navigation of its own would. */
     navigate?: (url: string) => void;
@@ -267,6 +272,8 @@ function fakePage(url: string, read: Answer) {
   at.emitDebug = (method, params, sessionId) => void debugEvents.emit('message', {}, method, params, sessionId);
   // The debugger let go, as Chromium's does: no longer attached, and no command reaches the page after (#322's B3).
   let detached = false;
+  /** How many times the frame tree was read (#403: noTreeAfter). */
+  let trees = 0;
   at.emitDetach = () => {
     attached = false;
     detached = true;
@@ -352,7 +359,12 @@ function fakePage(url: string, read: Answer) {
         if (detached) throw new Error('No target with given id found');
         at.debugging.push(method);
         (at.commands ??= []).push([method, params]);
-        if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'F' } } };
+        if (method === 'Page.getFrameTree') {
+          // #403: the frames unreadable after the first `noTreeAfter` reads (the deep session's own), as a busy page's are.
+          trees++;
+          if (at.deep.noTreeAfter !== undefined && trees > at.deep.noTreeAfter) throw new Error('Cannot read the frame tree');
+          return { frameTree: { frame: { id: 'F' } } };
+        }
         if (method === 'Runtime.enable') debugEvents.emit('message', {}, 'Runtime.executionContextCreated', { context: { id: 7, auxData: { frameId: 'F', type: 'isolated' } } });
         if (method === 'Runtime.evaluate') {
           if (params?.expression?.includes('instanceof Map')) return { result: { value: true } };
@@ -1563,7 +1575,7 @@ describe('acting through the gate (S18 M2c)', () => {
   ];
   /** A page answering the snapshot script with ELEMENTS, and each act step; `steps` records them. */
   /** How a test changes the page's answers: a field turned sensitive, the focus elsewhere, something over the point. */
-  type Twist = { inFrame?: boolean; ambiguous?: boolean; ambiguousAt?: Record<string, number>; ambiguousCompare?: boolean; goneWhy?: 'changed' | 'ambiguous' | 'row-empty'; compareWhy?: string; part?: (events: EventEmitter) => unknown; field?: Field; focused?: boolean; hit?: { role: string; name: string }; moved?: boolean; lost?: boolean; noMove?: boolean; there?: boolean; noMoveOff?: boolean; stray?: boolean; unguard?: 'timeout' | 'gone' | 'expired'; noRisk?: boolean; keydownPassed?: boolean; passed?: number; movedTimes?: number; unseen?: boolean; goneAfterKey?: boolean; pressUnseen?: boolean; watchedAt?: number; sent?: () => { type: string }[]; multiline?: boolean; codes?: string[]; replaced?: Record<string, number>; others?: number; unchanged?: boolean; has?: boolean; place?: (op: string) => { items: string; path: string; row?: string }; read?: { url?: string; cut?: Record<string, boolean>; meanwhile?: (events: EventEmitter) => void; extra?: unknown[] }; at?: { url: string }; hold?: { op: string; mode?: string; until: Promise<unknown> } };
+  type Twist = { inFrame?: boolean; ambiguous?: boolean; ambiguousAt?: Record<string, number>; ambiguousCompare?: boolean; goneWhy?: 'changed' | 'ambiguous' | 'row-empty'; compareWhy?: string; part?: (events: EventEmitter) => unknown; field?: Field; focused?: boolean; hit?: { role: string; name: string }; moved?: boolean; lost?: boolean; noMove?: boolean; there?: boolean; noMoveOff?: boolean; stray?: boolean; unguard?: 'timeout' | 'gone' | 'expired'; noRisk?: boolean; keydownPassed?: boolean; passed?: number; movedTimes?: number; unseen?: boolean; goneAfterKey?: boolean; pressUnseen?: boolean; watchedAt?: number; sent?: () => { type: string }[]; multiline?: boolean; codes?: string[]; replaced?: Record<string, number>; others?: number; unchanged?: boolean; has?: boolean; place?: (op: string) => { items: string; path: string; row?: string }; read?: { url?: string; cut?: Record<string, boolean>; meanwhile?: (events: EventEmitter) => void; extra?: unknown[] }; at?: { url: string }; erased?: boolean; live?: 'none' | 'timeout'; hold?: { op: string; mode?: string; until: Promise<unknown> } };
   const page = (steps: string[], onAct?: (events: EventEmitter, op: string) => void, twist: Twist = {}) => async (code: string, events: EventEmitter) => {
     // The page preload's guard (preload/agent-guard.ts): what it stopped, as if the focus moved between the check and the input.
     twist.codes?.push(code);
@@ -1585,6 +1597,13 @@ describe('acting through the gate (S18 M2c)', () => {
       if (code.includes('.pressSeen(')) {
         steps.push(sent().slice(twist.watchedAt ?? 0).some((e) => e.type === 'mouseUp') ? 'pressSeen' : 'pressSeen-early');
         return !twist.pressUnseen;
+      }
+      // #403: the preload guard's live check (a tab of yours): erased by the page's document.open() (twist.erased).
+      if (code.includes('.live(')) {
+        steps.push('live');
+        if (twist.live === 'none') return null;
+        if (twist.live === 'timeout') return new Promise(() => undefined);
+        return !twist.erased;
       }
       const op = code.includes('.arm(') ? 'guard' : 'unguard';
       steps.push(op);
@@ -1661,7 +1680,7 @@ describe('acting through the gate (S18 M2c)', () => {
   };
   const result = (out: { text?: string }) => JSON.parse(out.text!) as { data: Record<string, unknown> };
 
-  async function acting(opts: { answer?: Grant | 'hold'; cardWaitMs?: number; sendWaitMs?: number; callDeadlineMs?: number; act?: Partial<ActHost>; onAct?: (events: EventEmitter, op: string) => void; twist?: Twist; onCard?: () => void; deep?: { hit?: unknown; foreign?: boolean; closed?: boolean; picker?: boolean; unavailable?: boolean; posts?: boolean; ping?: boolean; persistent?: boolean; opens?: string[]; postsOnLoad?: boolean; postsTo?: string[] } } = {}) {
+  async function acting(opts: { answer?: Grant | 'hold'; cardWaitMs?: number; sendWaitMs?: number; callDeadlineMs?: number; act?: Partial<ActHost>; onAct?: (events: EventEmitter, op: string) => void; twist?: Twist; onCard?: () => void; deep?: { hit?: unknown; foreign?: boolean; closed?: boolean; picker?: boolean; unavailable?: boolean; posts?: boolean; ping?: boolean; persistent?: boolean; opens?: string[]; postsOnLoad?: boolean; postsTo?: string[]; noTreeAfter?: number } } = {}) {
     const steps: string[] = [];
     const doings: unknown[] = [];
     const kept: string[] = [];
@@ -2056,13 +2075,13 @@ describe('acting through the gate (S18 M2c)', () => {
     // And the step checked again right before Enter (Neon's review 2 of #112).
     // And the click watched for before its checks and seen before the select; Enter's keydown seen before its check
     // (round 5 of #117: deleting a wait fails here).
-    expect(t.steps).toEqual(['describe', 'describe', 'point', 'watchPress', 'hit', 'describe', 'pressSeen', 'select', 'guard', 'focused', 'values', 'unguard', 'values', 'describe', 'guard', 'focused', 'seen', 'focused', 'unguard']);
+    expect(t.steps).toEqual(['describe', 'describe', 'point', 'live', 'watchPress', 'hit', 'describe', 'pressSeen', 'select', 'guard', 'focused', 'values', 'unguard', 'values', 'describe', 'guard', 'focused', 'seen', 'focused', 'unguard']);
     expect(t.at.text).toEqual(['wool scarf']);
     expect((t.at.input as { type: string; keyCode?: string }[]).map((e) => `${e.type}${e.keyCode ? `:${e.keyCode}` : ''}`)).toEqual(['mouseMove', 'mouseDown', 'mouseUp', 'keyDown:Return', 'char:\r', 'keyUp:Return']);
     // replace: false keeps what's there.
     t.steps.length = 0;
     await t.call('type', { tab_id: t.tab, ref: 'e2', text: ' red', replace: false });
-    expect(t.steps).toEqual(['describe', 'point', 'watchPress', 'hit', 'describe', 'pressSeen', 'guard', 'focused', 'values', 'unguard', 'values']);
+    expect(t.steps).toEqual(['describe', 'point', 'live', 'watchPress', 'hit', 'describe', 'pressSeen', 'guard', 'focused', 'values', 'unguard', 'values']);
   });
 
   it('press_key focuses the element and sends the key; select_option chooses by label', async () => {
@@ -2070,7 +2089,7 @@ describe('acting through the gate (S18 M2c)', () => {
     await t.call('press_key', { tab_id: t.tab, ref: 'e2', key: 'Escape' });
     // Focused, then the guard up and the focus checked under it (the guard takes what has the focus as the element).
     // A key that types nothing goes in at once (its keydown may move the focus: that's it working).
-    expect(t.steps).toEqual(['describe', 'point', 'focus', 'describe', 'guard', 'focused', 'unguard']);
+    expect(t.steps).toEqual(['describe', 'point', 'live', 'focus', 'describe', 'guard', 'focused', 'unguard']);
     expect(t.at.input).toEqual([
       { type: 'keyDown', keyCode: 'Escape' },
       { type: 'keyUp', keyCode: 'Escape' },
@@ -2438,10 +2457,83 @@ describe('acting through the gate (S18 M2c)', () => {
     expect((t.at.input as { type: string }[]).map((e) => e.type)).toEqual(['mouseMove']);
   });
 
+  it('a tab of yours whose page erased the guard (document.open()): type and press_key refused before any pointer or press; a click never asks (#403)', async () => {
+    for (const [tool, args] of [['type', { text: 'wool' }], ['press_key', { key: 'Tab' }]] as const) {
+      const t = await acting({ twist: { erased: true } });
+      expect(refusal(await t.call(tool, { tab_id: t.tab, ref: 'e2', ...args })).refused, tool).toBe(ACT_REFUSALS.cantGuard);
+      // Asked before the pointer moved: nothing sent at all, no press watched for, no guard armed.
+      expect(t.steps, tool).toContain('live');
+      expect(t.at.input, tool).toEqual([]);
+      expect(t.steps.filter((x) => x === 'watchPress' || x === 'guard'), tool).toEqual([]);
+      expect(t.at.text, tool).toEqual([]);
+    }
+    // A value field (a time, set as a value: no click, no key) without submit: never asked, and it's set (#430, S1).
+    ELEMENTS.push({ role: 'textbox', name: 'Delivery time', editable: true, field: field({ type: 'time' }), risk: { tag: 'input', type: 'time' } });
+    try {
+      const v = await acting({ twist: { erased: true } });
+      expect(result(await v.call('type', { tab_id: v.tab, ref: `e${ELEMENTS.length}`, text: '18:30' })).data).toMatchObject({ done: 'Typed in “Delivery time”' });
+      expect(v.steps).not.toContain('live');
+      expect(v.steps).toContain('setValue');
+      // With submit, its Enter is a key: asked first, and refused, nothing set.
+      const w = await acting({ twist: { erased: true } });
+      expect(refusal(await w.call('type', { tab_id: w.tab, ref: `e${ELEMENTS.length}`, text: '18:30', submit: true })).refused).toBe(ACT_REFUSALS.cantGuard);
+      expect(w.steps).not.toContain('setValue');
+    } finally {
+      ELEMENTS.pop();
+    }
+    // A click takes no text or key: never asked, and it goes.
+    const c = await acting({ twist: { erased: true } });
+    expect(result(await c.call('click', { tab_id: c.tab, ref: 'e1' })).data).toMatchObject({ done: 'Clicked “Home”' });
+    expect(c.steps).not.toContain('live');
+  });
+
+  it('a document with no guard at all (none), before anything’s pressed: can’t guard, ask the user, never an endless “try again” (#430, S2)', async () => {
+    const t = await acting({ twist: { live: 'none' } });
+    const refused = refusal(await t.call('type', { tab_id: t.tab, ref: 'e2', text: 'wool' })).refused;
+    expect(refused).toBe(ACT_REFUSALS.guardMissing);
+    expect(refused).toBe('Chord can’t guard typing on this page, so nothing was typed or pressed. Ask the user to do it.');
+    expect(t.at.input).toEqual([]);
+  });
+
+  it('a guard that doesn’t answer in time, before anything’s pressed: nothing went in, try once more, then ask (#430, S2)', async () => {
+    const t = await acting({ twist: { live: 'timeout' } });
+    vi.useFakeTimers();
+    try {
+      let out: { text?: string; isError?: boolean } | undefined;
+      void t.call('type', { tab_id: t.tab, ref: 'e2', text: 'wool' }).then((o) => void (out = o));
+      for (let i = 0; i < 40 && !out; i++) await vi.advanceTimersByTimeAsync(250);
+      expect(out, 'answered once the preload call timed out').toBeDefined();
+      const refused = refusal(out!).refused;
+      expect(refused).toBe(ACT_REFUSALS.guardUnanswered);
+      expect(refused).toBe('The page’s typing guard didn’t answer, so nothing was typed or pressed. Try once more; if it’s refused the same way again, ask the user to do it.');
+      expect(t.at.input).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('an agent’s tab whose frames can’t be read for its guard per document (ready: no-check), before anything’s pressed: the same words (#403)', async () => {
+    // The deep session reads the tree once as it opens; the guard's read after it fails.
+    const t = await acting({ deep: { noTreeAfter: 1 } });
+    const contents = t.pages.get('n1')!.contents;
+    pickers.held.add(contents);
+    try {
+      const refused = refusal(await t.call('press_key', { tab_id: t.tab, ref: 'e2', key: 'Tab' })).refused;
+      // Its own words, with noCheck's DevTools hint (#430, Opus's nit): nothing went in.
+      expect(refused).toBe(ACT_REFUSALS.guardUnread);
+      expect(refused).toBe('Chord couldn’t read this page’s frames to guard typing (is its DevTools window busy?), so nothing was typed or pressed. Try once more; if it’s refused the same way again, ask the user to do it.');
+      expect(t.at.input).toEqual([]);
+      // Its guard per document asked, never the preload's.
+      expect(t.steps).not.toContain('live');
+    } finally {
+      pickers.held.delete(contents);
+    }
+  });
+
   it('a key, a choice, a value: a node replaced before the input is looked for again from the pointer’s move too', async () => {
     const t = await acting({ twist: { replaced: { focus: 1 } } });
     expect(result(await t.call('press_key', { tab_id: t.tab, ref: 'e2', key: 'Tab' })).data['done']).toBe('Pressed Tab in “Search”');
-    expect(t.steps.slice(0, 5)).toEqual(['describe', 'point', 'focus', 'point', 'focus']);
+    expect(t.steps.slice(0, 6)).toEqual(['describe', 'point', 'live', 'focus', 'point', 'focus']);
     const u = await acting({ twist: { replaced: { describe: 1 } } });
     expect(result(await u.call('select_option', { tab_id: u.tab, ref: 'e3', option: 'Express' })).data['done']).toBe('Chose “Express” in “Shipping”');
     expect(u.steps).toEqual(['describe', 'point', 'describe', 'point', 'describe', 'choose']);

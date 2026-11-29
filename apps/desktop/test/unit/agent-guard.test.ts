@@ -174,9 +174,12 @@ describe('the agent guard (preload/agent-guard.ts)', () => {
       __chordAgentGuard: undefined as unknown,
     };
     installAgentGuard(win as never);
-    const guard = win.__chordAgentGuard as { arm(until: string, mark: string): boolean | 'dead' };
+    const guard = win.__chordAgentGuard as { arm(until: string, mark: string): boolean | 'dead'; live(): boolean };
+    // Fresh: its listeners hear its own check (#403's live(), asked before typing's click: #430, SF).
+    expect(guard.live()).toBe(true);
     expect(guard.arm('keyup', MARK)).toBe(true);
     listeners.clear();
+    expect(guard.live()).toBe(false);
     expect(guard.arm('keyup', MARK)).toBe('dead');
   });
 

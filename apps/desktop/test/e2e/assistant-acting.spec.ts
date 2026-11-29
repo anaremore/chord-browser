@@ -86,6 +86,10 @@ test.beforeAll(async () => {
     '/sw':
       '<title>Worker</title><p id=log></p><script>navigator.serviceWorker.register("/sw.js").then(() => navigator.serviceWorker.ready).then(() => (log.textContent += navigator.serviceWorker.controller ? "controlled " : "ready "))</script>' +
       `<button onclick="fetch('/swmove', { method: 'POST', body: 'x' }).then(() => (log.textContent += 'moved '))">Move</button>`,
+    // #403: a page that rewrites itself (document.open()) once it has loaded, then logs every press it gets. In a tab
+    // of yours the guard is the page preload's, which the rewrite erased.
+    '/rewrite':
+      '<title>Rewrite</title><p>loading</p><script>addEventListener("load", () => setTimeout(() => { document.open(); document.write(\'<title>Rewritten</title><label>Name <input id=n></label><p id=log></p><script>addEventListener("mousedown", () => { document.getElementById("log").textContent += " down"; }, true);<\\/script>\'); document.close(); }, 0));</script>',
     // A checkout: paying asks every time.
     '/checkout': '<title>Checkout</title><form method=post action=/order><label>Shipping <select name=ship><option>Standard</option><option>Express</option></select></label> <button>Place order</button></form> <button type=button>View order</button>',
   };
@@ -639,6 +643,35 @@ test('leaving the site asks with the address, an open redirect away asks too, an
     await expect.poll(() => actingTurns(config), { timeout: 20_000 }).toBe(3);
     const page = app.windows().find((p) => p.url().startsWith(`${site.origin}/order`))!;
     await expect(page.locator('input[name=order]')).toHaveValue('W-104388');
+  } finally {
+    await app.close();
+    rmSync(profile, { recursive: true, force: true });
+    rmSync(config, { recursive: true, force: true });
+  }
+});
+
+test('a page of yours that rewrote itself (document.open()): the assistant’s type is refused before its click, nothing pressed or typed (#403)', async () => {
+  test.setTimeout(120_000);
+  const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
+  const config = mkdtempSync(join(tmpdir(), 'chord-claude-'));
+  const app = await launch(profile, config);
+  try {
+    const shell = await shellOf(app);
+    const panel = await openAssistant(shell);
+    await dispatch(shell, { t: 'tab.open', windowId: (await where(shell)).windowId, url: `${site.origin}/rewrite` });
+    await expect.poll(() => app.windows().some((p) => p.url().startsWith(`${site.origin}/rewrite`))).toBe(true);
+    const page = app.windows().find((p) => p.url().startsWith(`${site.origin}/rewrite`))!;
+    await expect(page).toHaveTitle('Rewritten', { timeout: 15_000 });
+    await send(panel, act([{ tool: 'snapshot' }, { tool: 'type', name: 'Name', args: { text: 'Ada' } }]));
+    const siteCard = panel.getByRole('group', { name: /^Let the assistant click and type on / });
+    await expect(siteCard).toBeVisible({ timeout: 20_000 });
+    await shell.waitForTimeout(700);
+    await siteCard.getByRole('button', { name: 'Allow for this chat' }).click();
+    await expect.poll(() => actingTurns(config), { timeout: 30_000 }).toBe(1);
+    // Nothing pressed first (the page logs every mousedown: before #403 its click went in), then the words.
+    await expect(page.locator('#log')).toHaveText('');
+    expect(lastActing(config).find((x) => x.tool === 'type')?.result).toContain('Chord can’t guard typing on this page');
+    await expect(page.locator('#n')).toHaveValue('');
   } finally {
     await app.close();
     rmSync(profile, { recursive: true, force: true });
