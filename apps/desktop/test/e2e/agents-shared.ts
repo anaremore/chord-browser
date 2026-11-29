@@ -665,12 +665,27 @@ export async function startAgentSite(): Promise<{ server: Server; origin: string
     '/guard-dynamic':
       '<title>Dynamic</title><label>Name <input id=n></label><div id=more></div>' +
       '<script>document.getElementById("n").addEventListener("input", () => { const m = document.getElementById("more"); if (m.children.length) return; m.innerHTML = "<label>Gift <input type=checkbox checked></label><label>Size <select><option>Small</option></select></label>"; });</script>',
-    // #416: fields that can't take a keystroke, the page filling them as you type: a checkbox added (its value "on"), a
-    // read-only preview and a disabled copy of the text. And one that can: a field already there the page fills.
+    // #416: fields that can't take inserted text, the page filling them as you type: a checkbox added (its value "on"), a
+    // read-only preview and textarea, a disabled copy of the text (and a select, #417 S3). And one that can: a field already there the page fills.
     '/guard-cannot-type':
       '<title>Cannot type</title><label>Answer <input id=n></label><div id=more></div>' +
-      '<label>Preview <input id=preview readonly></label><label>Copy <input id=copy disabled></label>' +
-      '<script>document.getElementById("n").addEventListener("input", (e) => { const v = e.target.value; document.getElementById("preview").value = v; document.getElementById("copy").value = v; const m = document.getElementById("more"); if (!m.children.length) m.innerHTML = "<label>Agree <input type=checkbox></label><label>Pick <select><option value=on>on</option></select></label>"; });</script>',
+      '<label>Preview <input id=preview readonly></label><label>Copy <input id=copy disabled></label><label>Echo <textarea id=echo readonly></textarea></label>' +
+      '<script>document.getElementById("n").addEventListener("input", (e) => { const v = e.target.value; document.getElementById("preview").value = v; document.getElementById("copy").value = v; document.getElementById("echo").value = v; const m = document.getElementById("more"); if (!m.children.length) m.innerHTML = "<label>Agree <input type=checkbox></label><label>Pick <select><option value=on>on</option></select></label>"; });</script>',
+    // #417 (Neon's B2): a writable field the page makes and fills as you type; (B1) an editable fieldset, disabled.
+    '/guard-new-field':
+      '<title>New field</title><label>Answer <input id=n></label><div id=more></div>' +
+      '<script>document.getElementById("n").addEventListener("input", (e) => { const m = document.getElementById("more"); if (!m.children.length) m.innerHTML = "<label>Other <input id=o></label>"; document.getElementById("o").value = e.target.value; });</script>',
+    // #417 (Neon's B2): an editable element the page makes and fills as you type.
+    '/guard-new-editable':
+      '<title>New editable</title><label>Answer <input id=n></label><div id=more></div>' +
+      '<script>document.getElementById("n").addEventListener("input", (e) => { const m = document.getElementById("more"); if (!m.children.length) m.innerHTML = "<div contenteditable id=o></div>"; document.getElementById("o").textContent = e.target.value; });</script>',
+    // #417 (S1): a writable field that takes the text, then turns read-only, disabled or a checkbox before the check.
+    '/guard-toggle':
+      '<title>Toggle</title><label>Answer <input id=n></label><label>Other <input id=o></label>' +
+      '<script>const how = new URLSearchParams(location.search).get("how"); document.getElementById("n").addEventListener("input", (e) => { const o = document.getElementById("o"); o.value = e.target.value; if (how === "readonly") o.readOnly = true; else if (how === "disabled") o.disabled = true; else o.type = "checkbox"; });</script>',
+    '/guard-fieldset':
+      '<title>Fieldset</title><label>Answer <input id=n></label><fieldset id=fs disabled contenteditable>x</fieldset>' +
+      '<script>document.getElementById("n").addEventListener("input", (e) => { document.getElementById("fs").textContent = e.target.value; });</script>',
     '/guard-can-type':
       '<title>Can type</title><label>Answer <input id=n></label><label>Other <input id=o></label>' +
       '<script>document.getElementById("n").addEventListener("input", (e) => { document.getElementById("o").value = e.target.value; });</script>',

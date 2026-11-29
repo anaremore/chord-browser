@@ -278,7 +278,7 @@ test('a form that grows as you type (a checked box, a select with a first option
   });
 });
 
-test('#416: fields that can’t take a keystroke (a checkbox and a select added as you type, a read-only preview, a disabled copy), filled with the text: the typing goes in, never said to be elsewhere', async () => {
+test('#416: fields that can’t take inserted text (a checkbox and a select added as you type, a read-only preview and textarea, a disabled copy), filled with the text: the typing goes in, never said to be elsewhere', async () => {
   test.setTimeout(90_000);
   await agentOn(async ({ allowed, open, inTab }) => {
     const { tab_id, content } = await open('/guard-cannot-type');
@@ -289,8 +289,29 @@ test('#416: fields that can’t take a keystroke (a checkbox and a select added 
     expect(typed.isError, typed.text).toBe(false);
     expect(await inTab(`${site.origin}/guard-cannot-type`, 'document.getElementById("n").value')).toBe('on');
     expect(await inTab(`${site.origin}/guard-cannot-type`, 'document.getElementById("preview").value')).toBe('on');
+    expect(await inTab(`${site.origin}/guard-cannot-type`, 'document.getElementById("echo").value')).toBe('on');
   });
 });
+
+for (const [path, what] of [
+  ['/guard-new-field', 'a writable field the page makes and fills as you type (Neon’s B2: fields made meanwhile were never checked)'],
+  ['/guard-fieldset', 'an editable fieldset the page fills as you type, though disabled (Neon’s B1)'],
+  ['/guard-new-editable', 'an editable element the page makes and fills as you type (Neon’s B2)'],
+  ['/guard-toggle?how=readonly', 'a writable field that takes the text, then turns read-only before the check (S1)'],
+  ['/guard-toggle?how=disabled', 'a writable field that takes the text, then turns disabled before the check (S1)'],
+  ['/guard-toggle?how=checkbox', 'a writable field that takes the text, then turns a checkbox before the check (S1)'],
+] as const) {
+  test(`#417: ${what}: said to be elsewhere`, async () => {
+    test.setTimeout(90_000);
+    await agentOn(async ({ allowed, open }) => {
+      const { tab_id, content } = await open(path);
+      const answer = refOf(content, 'textbox "Answer"');
+      expect(answer, content).toBeDefined();
+      const typed = await allowed('type', { tab_id, ref: answer!, text: 'Ada' });
+      expect([typed.isError, typed.text]).toEqual([true, ACT_REFUSALS.typedElsewhere]);
+    });
+  });
+}
 
 test('#416: a field that can take keys, filled by the page as you type: still said to be elsewhere (fail closed, as before)', async () => {
   test.setTimeout(90_000);
