@@ -20,7 +20,7 @@
 import { AD_BLOCKING_NOTICE, blockingSite, DEFAULT_SETTINGS, SAFE_BROWSING_NOTICE, SEARCH_ENGINES } from '@chord/core';
 import type { AdBlockingStatus, SafeBrowsingStatus, SettingsSnapshot } from '@chord/ipc';
 import { Check, X } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { notBlockingRow } from './ad-blocking-row';
 import { api } from './api';
 import { RadioGroup, Row, SectionHeader, Switch } from './controls';
@@ -59,6 +59,35 @@ function blockingListsLine(status: AdBlockingStatus): string {
   return checked.length ? `${lists}, checked for updates ${updatedAgo(Math.min(...checked))}.` : `${lists}, as this copy of Chord came. Chord checks for newer ones every few days.`;
 }
 
+/**
+ * The not-blocking row's Try again. aria-disabled while it tries, never the native disabled, which would drop the focus
+ * (Carbon's B1). `onGone(focused)`: it's going, and whether it has the focus right then, seen in a layout effect's
+ * cleanup before it leaves the page; a blur to the page before that isn't the row's (#427, Carbon's N2; as Proxy's).
+ */
+function TryAgain({ trying, onTry, onGone, describedBy }: { trying: boolean; onTry: () => void; onGone: (focused: boolean) => void; describedBy?: string }) {
+  const button = useRef<HTMLButtonElement>(null);
+  const gone = useRef(onGone);
+  useLayoutEffect(() => {
+    gone.current = onGone;
+  });
+  useLayoutEffect(() => {
+    const el = button.current;
+    return () => gone.current(el !== null && el === document.activeElement);
+  }, []);
+  return (
+    <button
+      ref={button}
+      type="button"
+      className={trying ? `${styles.linkButton} ${styles.trying}` : styles.linkButton}
+      aria-disabled={trying || undefined}
+      aria-describedby={describedBy}
+      onClick={onTry}
+    >
+      {trying ? 'Trying…' : 'Try again'}
+    </button>
+  );
+}
+
 function AdBlocking({ snapshot }: { snapshot: SettingsSnapshot }) {
   const { enabled, offSites } = snapshot.settings.adBlocking;
   const [status, setStatus] = useState<AdBlockingStatus | null>(null);
@@ -74,6 +103,26 @@ function AdBlocking({ snapshot }: { snapshot: SettingsSnapshot }) {
   const hadFocus = useRef(false);
   // What a screen reader hears, politely: the warning showing, a try that failed again, blocking on again (Carbon's B2).
   const [said, setSaid] = useState('');
+  // Emptied, then said a moment later: the same words again (a second try failing alike) are a change a screen reader
+  // hears, never the region left as it was (#316 round 2).
+  const sayLater = useRef<number | undefined>(undefined);
+  const say = (text: string) => {
+    setSaid('');
+    window.clearTimeout(sayLater.current);
+    sayLater.current = window.setTimeout(() => setSaid(text), 100);
+  };
+  useEffect(() => () => window.clearTimeout(sayLater.current), []);
+  // Blocking off: nothing is failing to block, so nothing said is left (set as it renders, React's way for a prop that
+  // changed) and nothing due is said (#427, Carbon's SF1).
+  const [wasOn, setWasOn] = useState(enabled);
+  if (wasOn !== enabled) {
+    setWasOn(enabled);
+    if (!enabled) setSaid('');
+  }
+  // In the same task as the render that cleared it, so a due one can't land in between.
+  useLayoutEffect(() => {
+    if (!enabled) window.clearTimeout(sayLater.current);
+  }, [enabled]);
   const before = useRef<{ label: string; trying: boolean; names: string } | null>(null);
   useEffect(() => {
     const refresh = () => {
@@ -89,9 +138,9 @@ function AdBlocking({ snapshot }: { snapshot: SettingsSnapshot }) {
   }, [enabled, showing]);
   useEffect(() => {
     const was = before.current;
-    if (notBlocking && !was) setSaid(`${notBlocking.label}.`);
-    else if (notBlocking && was?.trying && !notBlocking.trying && !asked) setSaid(`Still ${notBlocking.label.charAt(0).toLowerCase()}${notBlocking.label.slice(1)}.`);
-    else if (!notBlocking && was && enabled) setSaid(`Blocking ads in ${was.names} again.`);
+    if (notBlocking && !was) say(`${notBlocking.label}.`);
+    else if (notBlocking && was?.trying && !notBlocking.trying && !asked) say(`Still ${notBlocking.label.charAt(0).toLowerCase()}${notBlocking.label.slice(1)}.`);
+    else if (!notBlocking && was && enabled) say(`Blocking ads in ${was.names} again.`);
     before.current = notBlocking ? { label: notBlocking.label, trying: notBlocking.trying || asked, names: notBlocking.label.replace(/^Not blocking in /, '') } : null;
     if (!notBlocking && hadFocus.current) {
       hadFocus.current = false;
@@ -102,6 +151,8 @@ function AdBlocking({ snapshot }: { snapshot: SettingsSnapshot }) {
     if (trying) return;
     setAsked(true);
     void Promise.all(profiles.map((profileId) => api.settings.retryAdBlocking(profileId)))
+      // Trying… held a moment, so a try that fails at once is seen, never a flash (#427, Carbon's N1; as Proxy's).
+      .then(() => new Promise((r) => setTimeout(r, 600)))
       .then(() => api.settings.adBlocking().then(setStatus))
       .finally(() => setAsked(false));
   };
@@ -131,22 +182,7 @@ function AdBlocking({ snapshot }: { snapshot: SettingsSnapshot }) {
             tone="warning"
             label={notBlocking.label}
             description={notBlocking.description}
-            control={
-              // aria-disabled while it tries, never the native disabled, which would drop the focus (Carbon's B1).
-              <button
-                type="button"
-                className={trying ? `${styles.linkButton} ${styles.trying}` : styles.linkButton}
-                aria-disabled={trying || undefined}
-                onFocus={() => (hadFocus.current = true)}
-                onBlur={(e) => {
-                  // Only where the focus went somewhere: the row going takes it with no relatedTarget, and is handled above.
-                  if (e.relatedTarget) hadFocus.current = false;
-                }}
-                onClick={() => tryAgain(notBlocking.profiles)}
-              >
-                {trying ? 'Trying…' : 'Try again'}
-              </button>
-            }
+            control={<TryAgain trying={trying} onTry={() => tryAgain(notBlocking.profiles)} onGone={(focused) => (hadFocus.current = focused)} />}
           />
         )}
         {enabled && status && <Row label="The lists" description={blockingListsLine(status)} control={null} />}
