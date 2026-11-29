@@ -97,16 +97,19 @@ const SYSTEM = JSON.stringify(DEFAULT_PROXY_CONFIG);
 const UNKNOWN = 'unknown';
 
 /**
- * The check proxy (#464, Opus's sentinel): a proxy that answers nothing, on a name that never resolves. Each try sets
- * it first and waits until the network service answers it, then sets the config wanted and waits until the answer is
- * anything else. So whatever the config (a server, a PAC file's, direct, the system's), its answer needn't be known
- * ahead, bypass rules needn't be read, and a request between the two fails at the check proxy: none goes direct.
+ * The check proxy (#464, Opus's sentinel): a proxy that answers nothing, port 9 on this computer, a port Chromium won't
+ * connect to. Each try sets it first and waits until the network service answers it, then sets the config wanted and
+ * waits until the answer is anything else. So whatever the config (a server, a PAC file's, direct, the system's), its
+ * answer needn't be known ahead, bypass rules needn't be read, and a request between the two fails at the check proxy:
+ * none goes direct. An address, never a name, so a request landing on it looks nothing up on this computer; and
+ * `<-loopback>`, so this computer's own addresses (which Chromium otherwise sends around any proxy) go to it too
+ * (#464 r2, Fable's SF1 and N1).
  */
-export const CHECK_PROXY = { mode: 'fixed_servers', proxyRules: 'http://chord-proxy-check.invalid:9' } as const;
+export const CHECK_PROXY = { mode: 'fixed_servers', proxyRules: 'http://127.0.0.1:9', proxyBypassRules: '<-loopback>' } as const;
 /** What resolveProxy answers for `PROBE` while CHECK_PROXY is in use, as Chromium writes it. */
-const CHECK_ANSWER = 'proxy chord-proxy-check.invalid:9';
-/** The address asked about. */
-const PROBE = 'https://chord-proxy-check.invalid/';
+const CHECK_ANSWER = 'proxy 127.0.0.1:9';
+/** The address asked about: an address too (TEST-NET-1), so a PAC file's `dnsResolve` looks nothing up for it. */
+const PROBE = 'https://192.0.2.1/';
 /** The waits between asks before a config counts as not taken (#462): 5, 10, 20… ms, then 200 ms, about 1.5 s in all. */
 const TAKEN_WAITS_MS = [0, 5, 10, 20, 40, 80, 160, 200, 200, 200, 200, 200, 200];
 /** One ask at most this long: a PAC file on a slow host fails the try (said, held, tried again), never holds launch. */
@@ -349,7 +352,11 @@ export class Proxies {
     const set = (): Promise<void> =>
       key !== tracked.wanted
         ? Promise.reject(new Error('a newer config is wanted'))
-        : ses
+        : // In place already (A, then B, then A again, its first try having taken meanwhile): nothing to set, and never
+          // the check proxy again with nothing waiting on it (#464 r2, Fable's N2).
+          tracked.applied === key
+          ? Promise.resolve()
+          : ses
             .setProxy(CHECK_PROXY)
             .then(() => {
               tracked.applied = UNKNOWN;

@@ -10,4 +10,4 @@ export function answerOf(config: { mode: string; proxyRules?: string } | null | 
 }
 
 /** Chord's check proxy (main/proxy.ts' CHECK_PROXY): what a test of the configs wanted leaves out of what it records. */
-export const isCheckProxy = (config: { proxyRules?: string } | null | undefined): boolean => config?.proxyRules === 'http://chord-proxy-check.invalid:9';
+export const isCheckProxy = (config: { proxyRules?: string } | null | undefined): boolean => config?.proxyRules === 'http://127.0.0.1:9';

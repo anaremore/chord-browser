@@ -8,7 +8,7 @@
 import type { ProxySettings } from '@chord/core';
 import type { Session, WebContents } from 'electron';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { Proxies, type ProxyOwner } from '../../src/main/proxy';
+import { CHECK_PROXY, Proxies, type ProxyOwner } from '../../src/main/proxy';
 import { answerOf, isCheckProxy } from './proxy-fakes';
 
 const A: ProxySettings = { mode: 'server', server: { scheme: 'http', host: '10.0.0.2', port: 3128, bypass: [] }, pac: null };
@@ -157,6 +157,49 @@ describe('a proxy counts as applied only once the network service uses it (#462,
     settings.proxy = B;
     proxies.sync();
     expect(await resolvedAfter(proxies.ready(made.session), 300)).toBe(true);
+  });
+
+  it('the check proxy is an address, never a name: a request landing on it looks nothing up on this computer (#464 r2, Fable’s SF1)', () => {
+    const host = new URL(CHECK_PROXY.proxyRules).hostname;
+    expect(host).toMatch(/^\d+\.\d+\.\d+\.\d+$/);
+  });
+
+  it('the check proxy takes loopback addresses too, so none goes direct meanwhile (#464 r2, Fable’s N1)', () => {
+    expect((CHECK_PROXY as { proxyBypassRules?: string }).proxyBypassRules).toBe('<-loopback>');
+  });
+
+  it('A, then B, then A again while A’s first try is under way: A is set once, never the check proxy again after it took (#464 r2, Fable’s N2)', async () => {
+    const { proxies, settings } = setup(A);
+    const made = fakeSession((c) => (isCheckProxy(c) ? 1 : 1));
+    proxies.created(made.session);
+    settings.proxy = B;
+    proxies.sync();
+    settings.proxy = A;
+    proxies.sync();
+    expect(await resolvedAfter(proxies.ready(made.session), 1_000)).toBe(true);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(made.state.log.filter((l) => l === 'setProxy check')).toHaveLength(1);
+    expect(made.state.log.filter((l) => l.startsWith('setProxy http'))).toEqual(['setProxy http://10.0.0.2:3128']);
+  });
+
+  it('Fable’s sequence: a try that fails while a newer one for the same config waits takes; its retry timer is gone with it (#464 r2, N4)', async () => {
+    const { proxies, settings } = setup(A);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    // The first check proxy never takes (try 1 fails after about 1.5 s); every later set takes at once.
+    let sets = 0;
+    const made = fakeSession((c) => (isCheckProxy(c) && ++sets === 1 ? Infinity : 0));
+    proxies.created(made.session);
+    // B, then A again: B's try, then a second A try, queue behind the first.
+    await vi.advanceTimersByTimeAsync(20);
+    settings.proxy = B;
+    proxies.sync();
+    settings.proxy = A;
+    proxies.sync();
+    // Try 1 fails (its 1 s retry armed), B is skipped, the second A try takes.
+    expect(await resolvedAfter(proxies.ready(made.session), 1_700)).toBe(true);
+    expect(proxies.failing()).toEqual([]);
+    // Nothing left waiting to set the check proxy and A again a second later.
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it('a failed try’s next one, waiting, is dropped once a try takes: nothing is set and closed again after (Fable)', async () => {
