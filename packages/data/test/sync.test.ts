@@ -11,10 +11,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { StatementSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { apply, CLOCK_DRIFT_MS, compareStamps, isStamp, MAX_COUNTER, MAX_STAMP_MS, seedState, SYNC_LIMITS, thingKey, nodeOf, nodeList, nodesFrom, type Command, type Context, type DataRecord, type Stamp, type State, type SidebarNode } from '@chord/core';
+import { apply, restoreState, CLOCK_DRIFT_MS, compareStamps, isStamp, MAX_COUNTER, MAX_STAMP_MS, seedState, SYNC_LIMITS, thingKey, nodeOf, nodeList, nodesFrom, type Command, type Context, type DataRecord, type Stamp, type State, type SidebarNode } from '@chord/core';
 import { ChordDatabase } from '../src/db';
 import { MIGRATIONS } from '../src/migrations';
-import { coalesceOps, opsForState, opsFromPatches, type WriteOp } from '../src';
+import { coalesceOps, opsForState, opsFromPatches, repairWrites, type WriteOp } from '../src';
 
 let dir: string;
 let db: ChordDatabase;
@@ -544,6 +544,22 @@ describe('stamping by origin: yours is stamped, sync’s and tidying’s never a
     expect(tombstoned(id)).toBe(true);
     expect(live(type, id)).toBe(false);
     expect(unapplied().has(thingKey(type, id))).toBe(false);
+  });
+
+  // #496 r1 (the planner's decision): restore prunes deleted chords' ids from the per-chord lists, and main writes that
+  // back at launch as tidying: saved here, never stamped as yours, so sync never carries the pruned list over another
+  // computer's "off" (last write wins, #495).
+  it('restore’s prune of the per-chord lists, written back as tidying: saved, and nothing in the outbox', () => {
+    const state = setUp();
+    const here = chordId(state);
+    drive(state, [{ t: 'settings.set', settings: { passwords: { ...state.settings.passwords, offChords: [here, 'gone-chord'] } } }]);
+    const before = outbox().length;
+    const saved = db.load()!;
+    const repaired = { nodes: [], settings: [] };
+    const restored = restoreState(saved, { now: 2000, newId: ctx.newId, theme: THEME, homeUrl: 'https://home.test/' }, repaired);
+    db.write(opsFromPatches(repairWrites(repaired), restored).map((op): WriteOp => ({ ...op, origin: 'tidy' })));
+    expect((db.load()!.settings['passwords'] as { offChords: string[] }).offChords).toEqual([here]);
+    expect(outbox().length).toBe(before);
   });
 
   it.each(['sync', 'tidy'] as const)('the same deletion from %s: never stamped, and the copy, which still has it, puts it back', (origin) => {

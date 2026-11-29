@@ -182,10 +182,20 @@ describe('restoreState', () => {
       windows: [],
       settings: { passwords: { enabled: true, lockAfter: 30, onChords: ['c1', 'gone1'], offChords: ['gone2', 'c2'] }, assistant: { offChords: ['gone3', 'c1'] } },
     };
-    const state = restoreState(saved, seed);
+    const repaired = { nodes: [], settings: [] };
+    const state = restoreState(saved, seed, repaired);
     expect(state.settings.passwords.onChords).toEqual(['c1']);
     expect(state.settings.passwords.offChords).toEqual(['c2']);
     expect(state.settings.assistant.offChords).toEqual(['c1']);
+    // Said, so main writes them back at launch, as tidying (#496 r1).
+    expect(repaired.settings.sort()).toEqual(['assistant', 'passwords']);
+  });
+
+  it('per-chord lists with nothing to prune: nothing said to write back (#496 r1)', () => {
+    const saved: PersistedState = { chords: [chord('c1', 'a1')], nodes: [], windows: [], settings: { passwords: { enabled: true, lockAfter: 30, onChords: ['c1'], offChords: [] } } };
+    const repaired = { nodes: [], settings: [] };
+    restoreState(saved, seed, repaired);
+    expect(repaired.settings).toEqual([]);
   });
 
   it('repairs dangling references instead of trusting them', () => {

@@ -443,25 +443,42 @@ describe('reducer', () => {
       expect(t.state.chords['c1']).toMatchObject({ name: 'Home', icon: '⌂' });
     });
 
-    // #39 item 1: ids of deleted chords left in the per-chord lists filled them up (500 at most), after which a chord's
-    // switch did nothing. A deleted chord's id stays while Undo can bring it back, and goes once it can't.
-    it('a deleted chord’s id stays in the per-chord lists while Undo can bring it back, and goes once it can’t (#39)', () => {
+    // #39 item 1, as #496 r1 decided: ids of deleted chords leave the per-chord lists only at the next launch (restore),
+    // never as a deletion falls out of Undo. A chord can be in Undo twice (sync or an import made it again), and a
+    // pruned list written then is a whole-list write, stamped as yours, that sync could carry over another computer's
+    // "off" (Fable's SF1, SF2). The per-chord switches are privacy switches: "off" must never be lost.
+    it('deleted chords’ ids stay in the per-chord lists for the session, however many are deleted (#39, #496 r1)', () => {
       const t = setup();
       const ids: string[] = [];
-      for (let i = 0; i < 6; i++) {
+      for (let i = 0; i < 7; i++) {
         t.run({ t: 'chord.create', windowId: 'w1', name: `C${i}`, icon: 'C', theme });
         ids.push(t.state.windows['w1']!.activeChordId);
       }
-      t.run({ t: 'settings.set', settings: { passwords: { ...t.state.settings.passwords, offChords: ids, onChords: ids.slice(0, 2) }, assistant: { ...t.state.settings.assistant, offChords: ids } } });
-      for (const id of ids.slice(0, 5)) t.run({ t: 'chord.delete', chordId: id });
-      // Five deleted, all still undoable: kept.
+      t.run({ t: 'settings.set', settings: { passwords: { ...t.state.settings.passwords, offChords: ids }, assistant: { ...t.state.settings.assistant, offChords: ids } } });
+      for (const id of ids.slice(0, 6)) t.run({ t: 'chord.delete', chordId: id });
+      expect(t.state.deletedChords).toHaveLength(5);
       expect(t.state.settings.passwords.offChords).toEqual(ids);
-      // A sixth: the first deleted falls out of Undo, and out of the lists.
-      t.run({ t: 'chord.delete', chordId: ids[5]! });
-      expect(t.state.deletedChords.map((d) => d.chord.id)).not.toContain(ids[0]);
-      expect(t.state.settings.passwords.offChords).toEqual(ids.slice(1));
-      expect(t.state.settings.passwords.onChords).toEqual(ids.slice(1, 2));
-      expect(t.state.settings.assistant.offChords).toEqual(ids.slice(1));
+      expect(t.state.settings.assistant.offChords).toEqual(ids);
+    });
+
+    it('a chord deleted, made again by sync, and deleted again: when its older Undo expires, its "off" stays (Fable’s SF1 on #496)', () => {
+      const t = setup();
+      t.run({ t: 'chord.create', windowId: 'w1', name: 'X', icon: 'X', theme });
+      const x = t.state.windows['w1']!.activeChordId;
+      t.run({ t: 'settings.set', settings: { passwords: { ...t.state.settings.passwords, offChords: [x] } } });
+      t.run({ t: 'chord.delete', chordId: x });
+      // Another computer's Undo brings X back: Undo here still holds the first deletion.
+      t.run({ t: 'sync.apply', chords: [{ ...t.state.deletedChords[0]!.chord }] });
+      expect(t.state.chords[x]).toBeDefined();
+      t.run({ t: 'chord.delete', chordId: x });
+      // Four more deletions: the older X entry falls out of Undo (five kept); the newer one can still bring X back.
+      for (let i = 0; i < 4; i++) {
+        t.run({ t: 'chord.create', windowId: 'w1', name: `F${i}`, icon: 'F', theme });
+        t.run({ t: 'chord.delete', chordId: t.state.windows['w1']!.activeChordId });
+      }
+      t.run({ t: 'chord.restore', windowId: 'w1', chordId: x });
+      expect(t.state.chords[x]).toBeDefined();
+      expect(t.state.settings.passwords.offChords).toContain(x);
     });
 
     it('deletes a chord: its tabs go with it, windows move to a neighbor, and Undo brings it all back', () => {

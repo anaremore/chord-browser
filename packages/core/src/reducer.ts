@@ -58,7 +58,7 @@ import {
 import { routeFor, routeKey } from './links';
 import { emptyMergeUndo, type MergePart, type MergeUndo } from './merge';
 import { isTabUrl } from './records';
-import { forgetChordIds, restoreChord, validTheme } from './restore';
+import { restoreChord, validTheme } from './restore';
 import { applyPasswordPatch } from './passwords';
 import { cleanProxy, sameProxy, type ProxySettings } from './proxy';
 import { cleanReaderSettings } from './reader';
@@ -2368,9 +2368,7 @@ function run(draft: Draft<State>, cmd: Command, ctx: Context, effects: Effect[])
         ...(favorites.length > 0 ? { favorites: favorites.map((f) => ({ ...f })) } : {}),
       });
       for (const favorite of favorites) delete draft.favorites[favorite.id];
-      // One past Undo's reach can't come back: its id leaves the per-chord lists too (#39).
-      const expired = new Set(draft.deletedChords.splice(MAX_DELETED_CHORDS).map((d) => d.chord.id));
-      if (expired.size > 0) forgetChordIds(draft.settings, (id) => expired.has(id) && !draft.chords[id]);
+      if (draft.deletedChords.length > MAX_DELETED_CHORDS) draft.deletedChords.length = MAX_DELETED_CHORDS;
       for (const node of nodes) {
         if (node.kind === 'tab') effects.push({ e: 'view.destroy', nodeId: node.id });
         deleteNode(draft, node.id);
