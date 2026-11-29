@@ -526,10 +526,24 @@ export interface OtherFrameRead {
   mark?: boolean;
   origin?: string;
   depth?: number;
+  /**
+   * An internal read's (a wait's settle: #451 round 3): `keep` false never keeps it as one of the agent's snapshots (its
+   * refs stay good, S1); `nameMax`, its lines' cap (whole lines for a wait's text, B1).
+   */
+  keep?: boolean;
+  nameMax?: number;
+}
+
+/** What a snapshot reads of the frames of another origin, and how (#275; #451 round 3 for keep and nameMax). */
+export interface OthersRead {
+  never: () => readonly string[];
+  keep?: boolean;
+  nameMax?: number;
 }
 
 export function snapshotScript(owner: string, token: string, pinned = true, boxes = false, probe: SnapshotProbe = {}, frameRefs = false, other: OtherFrameRead = {}): string {
-  const args = { owner, token, pinned, boxes, probe, frameRefs, scan: SNAPSHOT_SCAN, ms: SNAPSHOT_SCAN_MS, maxRefs: SNAPSHOT_MAX_REFS, nameMax: SNAPSHOT_NAME_MAX, owners: SNAPSHOT_OWNERS, history: SNAPSHOT_HISTORY, mark: other.mark === true, expectOrigin: other.origin ?? null, depthBase: other.depth ?? 0 };
+  const args = { owner, token, pinned, boxes, probe, frameRefs, scan: SNAPSHOT_SCAN, ms: SNAPSHOT_SCAN_MS, maxRefs: SNAPSHOT_MAX_REFS, nameMax: SNAPSHOT_NAME_MAX, owners: SNAPSHOT_OWNERS, history: SNAPSHOT_HISTORY, mark: other.mark === true, expectOrigin: other.origin ?? null, depthBase: other.depth ?? 0, keepRead: other.keep !== false };
+  if (other.nameMax !== undefined) args.nameMax = Math.max(1, Math.min(2000, other.nameMax));
   return String.raw`((args) => {
   ${SNAPSHOT_LIB}
   ${boxes ? TEXT_LIB : ''}
@@ -841,6 +855,8 @@ export function snapshotScript(owner: string, token: string, pinned = true, boxe
     globalThis.__chordBeforeFinish = null;
     try { beforeFinish(); } catch {}
   }
+  // An internal read (a wait's settle: #451 round 3, S1) is never one of the agent's: nothing of it kept, no finish.
+  if (args.keepRead) {
   setTimeout(finish, 0);
   // Each owner's latest snapshot, its own: another agent's snapshot of this page never takes it away. The ones before it
   // stay behind it, at most SNAPSHOT_HISTORY in all (M2g-1): a ref the agent got from one of them (a diff after an action
@@ -862,6 +878,7 @@ export function snapshotScript(owner: string, token: string, pinned = true, boxe
   reads.delete(args.owner);
   reads.set(args.owner, read);
   while (reads.size > args.owners) reads.delete(reads.keys().next().value);
+  }
   if (args.mark && marks.size) {
     const all = (globalThis.__chordFrameMarks = globalThis.__chordFrameMarks || new Map());
     all.delete(args.token);
@@ -1029,7 +1046,6 @@ export async function pageShows(contents: WebContents, waitMs: number): Promise<
   return (await pageCall(contents.executeJavaScriptInIsolatedWorld(ASSISTANT_WORLD, [{ code: SHOWS_SCRIPT(waitMs) }]), null, waitMs + 1000)) === true;
 }
 
-/** A snapshot of the page for `owner`, or null if it couldn't be taken (gone, hung, or not a page). */
 /** Each tab's Chord world (4400) as its debugger names it, by the top's document (#451 round 2, NS1). */
 const walkWorlds = new WeakMap<WebContents, { document: string; id: number }>();
 
@@ -1040,11 +1056,13 @@ const frameWorlds = new WeakMap<WebContents, Map<string, number>>();
  * `others`: read the frames of another origin of the site too (#275, slice 1), with the Never sites as they are now. Only
  * in an outside agent's own tab (its debugger is held for its life: agents/pickers.ts), never a tab of yours.
  */
-export async function snapshotPage(contents: WebContents, owner: string, token: string, pinned = true, boxes = false, probe: SnapshotProbe = {}, frameRefs = false, others?: { never: () => readonly string[] }): Promise<SnapshotRead | null> {
+/** A snapshot of the page for `owner`, or null if it couldn't be taken (gone, hung, or not a page). */
+export async function snapshotPage(contents: WebContents, owner: string, token: string, pinned = true, boxes = false, probe: SnapshotProbe = {}, frameRefs = false, others?: OthersRead): Promise<SnapshotRead | null> {
   if (contents.isDestroyed()) return null;
   const started = Date.now();
   const mark = Boolean(others) && agentHeld(contents);
-  const read = cleanSnapshotRead(await pageCall(contents.executeJavaScriptInIsolatedWorld(ASSISTANT_WORLD, [{ code: snapshotScript(owner, token, pinned, boxes, probe, frameRefs, { mark }) }]), null, SNAPSHOT_MS));
+  const internal = { ...(others?.keep === false ? { keep: false } : {}), ...(others?.nameMax !== undefined ? { nameMax: others.nameMax } : {}) };
+  const read = cleanSnapshotRead(await pageCall(contents.executeJavaScriptInIsolatedWorld(ASSISTANT_WORLD, [{ code: snapshotScript(owner, token, pinned, boxes, probe, frameRefs, { mark, ...internal }) }]), null, SNAPSHOT_MS));
   if (!read || !others || !mark || !read.nodes.some((n) => n.frameAt !== undefined)) return read && withoutFrameKeys(read);
   // One deadline for the whole stitched read (Fable's SF7): the top's, then every frame's, within SNAPSHOT_MS.
   const timeLeft = () => SNAPSHOT_MS - (Date.now() - started);
@@ -1077,9 +1095,10 @@ export async function snapshotPage(contents: WebContents, owner: string, token: 
       debug.on('message', onMessage);
       try {
         if (!(await send('Runtime.enable'))) return null;
-        await send('Runtime.disable');
       } finally {
         debug.off('message', onMessage);
+        // Never left on, whatever the deadline (round 3's nit a): a raw command, as the hold's own are.
+        if (!contents.isDestroyed() && debug.isAttached()) await debug.sendCommand('Runtime.disable').catch(() => undefined);
       }
       for (const c of found) {
         if (c.frameId !== top.id || c.type !== 'isolated' || !(await holds(c.id))) continue;
@@ -1088,7 +1107,7 @@ export async function snapshotPage(contents: WebContents, owner: string, token: 
       }
       return null;
     };
-    const answer = await readOtherFrames(read, { send, topUrl: read.url, never: others.never, script: (origin, depth) => snapshotScript(owner, token, false, false, {}, false, { mark: true, origin, depth }), keyFn: FRAME_KEY_FN, token, topWorld, timeLeft, worlds: kept });
+    const answer = await readOtherFrames(read, { send, topUrl: read.url, never: others.never, script: (origin, depth) => snapshotScript(owner, token, false, false, {}, false, { mark: true, origin, depth, ...internal }), keyFn: FRAME_KEY_FN, token, topWorld, timeLeft, worlds: kept });
     // What the reads held of the owners goes (an element a page since removed would stay alive otherwise).
     if (!contents.isDestroyed() && debug.isAttached()) debug.sendCommand('Runtime.releaseObjectGroup', { objectGroup: OTHER_FRAMES_WORLD }).catch(() => undefined);
     return answer;

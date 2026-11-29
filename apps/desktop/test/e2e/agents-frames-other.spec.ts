@@ -101,6 +101,17 @@ test('a frame of another origin of the site: read in its own world, under its li
     const clicked = JSON.parse((await allowed('click', { tab_id: look.tab_id, ref: note })).text) as { data: Record<string, unknown> };
     // Nothing changed, frame and all: no page_changes at all (a bailed diff would have one, with a note: round 2's nit).
     expect(clicked.data['page_changes']).toBeUndefined();
+    // Gone, past it, for what the frame shows (#451 round 3): its button, and a long line's tail past the snapshot's
+    // 120-character clip (B1). Never met while it shows; the note says why.
+    for (const text of ['Pay now', 'and the tail of the long card note']) {
+      const held = JSON.parse((await allowed('wait_for', { tab_id: look.tab_id, text, gone: true, timeout_ms: 1500 })).text) as { data: { met: boolean; note?: string } };
+      expect(held.data.met, text).toBe(false);
+      expect(held.data.note, text).toContain('wait_for doesn’t look inside frames from another origin yet');
+    }
+    // The waits' own reads never take the agent's snapshot's place (S1): its refs still good after four of them.
+    for (let i = 0; i < 4; i++) await allowed('wait_for', { tab_id: look.tab_id, text: `Nothing ${i}`, gone: i % 2 === 0, timeout_ms: 300 });
+    const again = JSON.parse((await allowed('click', { tab_id: look.tab_id, ref: note })).text) as { data?: { done?: string } };
+    expect(again.data?.done, 'the same ref after four waits').toBe('Clicked “Note”');
     // Gone, past it: met once the text is nowhere, the frame's read included (#451 round 2, NB1).
     const nowhere = JSON.parse((await allowed('wait_for', { tab_id: look.tab_id, text: 'Nothing like this anywhere', gone: true, timeout_ms: 3000 })).text) as { data: { met: boolean; waited_ms: number; note?: string } };
     expect(nowhere.data.met).toBe(true);

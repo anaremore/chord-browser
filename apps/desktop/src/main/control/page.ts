@@ -23,7 +23,7 @@ import { userLeaseLost } from './user-watch';
 import { pageCall } from '../page-call';
 import { windowShown } from '../window-shown';
 import { sendAgentInput, type AgentInputEvent } from './input';
-import { pageShows, readBoxPage, snapshotPage, waitInPage, type BoxAnswer, type WaitAnswer, type WaitFor } from './snapshot';
+import { pageShows, readBoxPage, snapshotPage, waitInPage, type BoxAnswer, type OthersRead, type WaitAnswer, type WaitFor } from './snapshot';
 
 export interface ControlPage {
   /** The page id now (see above). */
@@ -46,7 +46,7 @@ export interface ControlPage {
   /** `pinned`: the agent's own (it reads it), kept until its next; false for a diff's (M2g-1). */
   /** `frameRefs`: refs inside same-origin frames (#210): an agent's own tab only. */
   /** `others`: the frames of another origin of the site read too (#275), with the Never sites as they are now. */
-  snapshot(owner: string, token: string, pinned?: boolean, boxes?: boolean, frameRefs?: boolean, others?: { never: () => readonly string[] }): Promise<SnapshotRead | null>;
+  snapshot(owner: string, token: string, pinned?: boolean, boxes?: boolean, frameRefs?: boolean, others?: OthersRead): Promise<SnapshotRead | null>;
   /** One part's shown text by its container ref (#207: snapshot.ts' boxTextScript); null if the page didn't answer. */
   readBox(owner: string, token: string, box: number): Promise<BoxAnswer | null>;
   /** wait_for in the page, at most `ms` (snapshot.ts' waitScript); null if the page didn't answer. */

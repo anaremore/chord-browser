@@ -393,7 +393,7 @@ const FRAME_STATES: Readonly<Record<string, string>> = {
   'too-deep': '[contents not read: too deep]',
   'too-many': '[contents not read: too many frames]',
   'out-of-time': '[contents not read: out of time]',
-  // #451 round 2: two lines at one place, or one whose place moved while it was read.
+  // #451: two lines at one place, or a frame whose owner wasn't the one the walk marked once it was read.
   unmatched: '[contents not read: couldn’t be matched to its frame]',
 };
 

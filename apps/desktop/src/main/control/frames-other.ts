@@ -3,9 +3,9 @@
  *
  * The page's own walk (snapshot.ts, in Chord's world 4400) can't enter a frame of another origin: it marks each one it
  * would read with its place in its document (`frameAt`). Here, through the agent's tab's debugger, each such frame gets a
- * Chord world of its own (`Page.createIsolatedWorld`, as the typing guard's: guard-world.ts), is paired with its owner by
- * that same place (computed on the owner `DOM.getFrameOwner` names, in its parent's world), and is read there by the
- * same snapshot script, with no refs. It's read only when its **document's own origin** (`self.origin`, never the frame
+ * Chord world of its own (`Page.createIsolatedWorld`, as the typing guard's: guard-world.ts), is paired with its line by
+ * identity (#451 round 2): the owner `DOM.getFrameOwner` names is looked up among the elements the walk marked, in the
+ * world the walk ran in. It's read there by the same snapshot script, with no refs. It's read only when its **document's own origin** (`self.origin`, never the frame
  * tree's `securityOrigin`, which is the URL's: Fable's B1) is http or https, of the top's site but not its origin, and
  * not Never; it's checked again after the read (the frame's `loaderId`, its owner, Never), and dropped if anything moved.
  * At most OTHER_FRAMES_MAX are read, counting only those that would be; all within the snapshot's one deadline.
@@ -195,9 +195,13 @@ async function level(nodes: readonly SnapshotNode[], here: Tree, depth: number, 
   };
   // The top's world found again once if the one cached answers no more (#451 round 2's nit). A frame's walk world is
   // the one it was read in just now: never made again (its marks are in it).
-  if (parent !== null && !(await pair(parent)) && deps.timeLeft() > 0 && walkWorld === null) {
-    parent = await walkIn(true);
-    if (parent !== null) await pair(parent);
+  if (parent !== null && !(await pair(parent))) {
+    // Never a pairing only partly made (round 3's nit b).
+    byKey.clear();
+    if (deps.timeLeft() > 0 && walkWorld === null) {
+      parent = await walkIn(true);
+      if (parent === null || !(await pair(parent))) byKey.clear();
+    }
   }
   if (deps.timeLeft() <= 0) ranOut = true;
   const out: SnapshotNode[] = [];
@@ -246,7 +250,12 @@ async function level(nodes: readonly SnapshotNode[], here: Tree, depth: number, 
     }
     // After the read: the same document in the frame, the same owner, still not Never. Anything moved: not read.
     const after = (await deps.send('Page.getFrameTree'))?.['frameTree'] as Tree | undefined;
-    const still = loaderIn(after, child.frame.id) === (child.frame.loaderId ?? '') && loaderIn(after, state.top.id) === (state.top.loaderId ?? '') && (await ownerKey(child.frame.id, parent!, deps)) === frameAt && otherFrameReadable(origin, deps.topUrl, deps.never());
+    const still = loaderIn(after, child.frame.id) === (child.frame.loaderId ?? '') && loaderIn(after, state.top.id) === (state.top.loaderId ?? '') && otherFrameReadable(origin, deps.topUrl, deps.never());
+    // Its owner no longer the one the walk marked (round 3's nit c): said so, never "another site".
+    if (still && (await ownerKey(child.frame.id, parent!, deps)) !== frameAt) {
+      out.push(withState(node, 'other-site', 'unmatched'));
+      continue;
+    }
     if (!still) {
       out.push(node);
       continue;

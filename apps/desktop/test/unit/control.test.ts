@@ -1216,6 +1216,37 @@ describe('wait_for (S18 M2g-1)', () => {
     expect(framesHold(read([{ depth: 0, role: 'iframe', name: 'Ads', states: ['other-site'] }]), { text: 'x' })).toBe(false);
     // One left out: can't be told, so held.
     expect(framesHold(read([{ depth: 0, role: 'iframe', name: 'Tenth', states: ['too-many'] }]), { text: 'x' })).toBe(true);
+    // #451 round 3, B1: what the read's own limits hid is never "not there": a line still clipped under a frame read,
+    // a read cut short, a frame that couldn't be matched to its line.
+    expect(framesHold(read([...pay.slice(0, 1), { depth: 1, role: 'text', name: `${'x'.repeat(1999)}…` }]), { text: 'the tail' })).toBe(true);
+    expect(framesHold({ ...read(pay), cut: { time: true } }, { text: 'gone text' })).toBe(true);
+    expect(framesHold(read([{ depth: 0, role: 'iframe', name: 'Moved', states: ['unmatched'] }]), { text: 'x' })).toBe(true);
+  });
+
+  it('wait_for gone, settled by a stitched read: held, said so, waited on; met once the read no longer holds it (#451 round 3, S2)', async () => {
+    let reads = 0;
+    const frames = (state: string) => ({ url: 'https://news.test/a', title: 'A', nodes: [{ depth: 0, role: 'iframe', name: 'Pay', states: [state] }], cut: {} });
+    const answers = (state: string | (() => string)) => async (code: string) => {
+      if (code.includes('const want =')) return { met: true, cut: false, unwatched: true };
+      if (code.includes('__chordSnapshots')) {
+        const now = frames(typeof state === 'function' ? state() : state);
+        reads++;
+        return now;
+      }
+      return { title: 'A', url: 'https://news.test/a', contentType: 'text/html', text: 'x', selection: '' };
+    };
+    // Held at first (a frame that couldn't be matched), then not (another site's frame): met, nothing said.
+    const t = setup({ read: answers(() => (reads < 1 ? 'unmatched' : 'other-site')), actions: true, act: {} });
+    const met = data(await t.call('wait_for', { tab_id: t.scope.refs.refFor('n1'), text: 'Pay now', gone: true, timeout_ms: 3000 }));
+    expect(met.data).toMatchObject({ met: true });
+    expect(reads).toBeGreaterThanOrEqual(2);
+    expect(met.data).not.toHaveProperty('note');
+    // Held throughout: not met, with the note.
+    const u = setup({ read: answers('unmatched'), actions: true, act: {} });
+    expect(data(await u.call('wait_for', { tab_id: u.scope.refs.refFor('n1'), text: 'Pay now', gone: true, timeout_ms: 1200 })).data).toMatchObject({ met: false, note: 'wait_for doesn’t look inside frames from another origin yet, so what’s in them may be there: call snapshot to read them.' });
+    // Held by the cap (round 3's nit e): a snapshot can't read them either, so the note says so.
+    const v = setup({ read: answers('too-many'), actions: true, act: {} });
+    expect(data(await v.call('wait_for', { tab_id: v.scope.refs.refFor('n1'), text: 'Pay now', gone: true, timeout_ms: 1200 })).data).toMatchObject({ met: false, note: 'This page has more frames from another origin than Chord reads at once, so wait_for can’t tell what’s in all of them.' });
   });
 
   it('not met past a frame it can’t look in, where no snapshot reads such frames: no frame note, as on main (#275; #451 round 2, NB1)', async () => {
