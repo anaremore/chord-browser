@@ -399,6 +399,9 @@ function dictionariesIn(dir: string): string[] {
 }
 
 test('a launch with a proxy saved: the spelling dictionary still downloads, never inside the proxy’s check (#464 r3)', async () => {
+  // Windows checks en-US with its own spellchecker, and macOS checks every language with its own (spellcheck.ts): neither
+  // downloads a dictionary for it. The gate itself is pinned by test/unit/spellcheck-ready.test.ts on every platform.
+  test.skip(process.platform !== 'linux', 'en-US is checked by the system’s own spellchecker here: no dictionary is downloaded');
   const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
   let app = await launch(profile, { CHORD_HOME_URL: 'about:blank' });
   try {
