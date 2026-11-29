@@ -23,8 +23,8 @@ const SIZE_TAG = 'chord-popup-size:';
  * is what Chrome's popup auto-resize does.
  */
 export const SIZER_SCRIPT = `(() => {
-  if (globalThis.__chordSizer) return;
-  globalThis.__chordSizer = true;
+  if (globalThis[Symbol.for('__chordSizer')]) return;
+  globalThis[Symbol.for('__chordSizer')] = true;
   const html = document.documentElement;
   let last = '';
   let queued = false;

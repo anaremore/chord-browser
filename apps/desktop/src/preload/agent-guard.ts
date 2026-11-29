@@ -13,6 +13,13 @@
  */
 type GuardEvent = { type: string; isTrusted: boolean; eventPhase?: number; preventDefault(): void; stopImmediatePropagation(): void; composedPath?(): unknown[] };
 type Focusable = { shadowRoot?: { activeElement?: Focusable | null } | null };
+/**
+ * Where the guard is kept in the preload's world (#499): a Symbol.for key, which no element's id or name can be. Under a
+ * plain name, a page's <div id=__chordAgentGuard> showed through wherever the guard wasn't set (file:, about:blank,
+ * blob: tops), and main's calls on it threw.
+ */
+export const AGENT_GUARD_KEY = Symbol.for('__chordAgentGuard');
+
 type GuardWindow = {
   document: { activeElement: Focusable | null };
   addEventListener(type: string, listener: (event: GuardEvent) => void, capture: boolean): void;
@@ -22,7 +29,7 @@ type GuardWindow = {
   /** For the guard's live check (#354): a stand-in without them is taken as live. */
   dispatchEvent?(event: unknown): boolean;
   Event?: new (type: string) => unknown;
-  __chordAgentGuard?: unknown;
+  [AGENT_GUARD_KEY]?: unknown;
 };
 
 export const GUARDED_EVENTS = ['keydown', 'keypress', 'keyup', 'beforeinput', 'compositionstart', 'compositionupdate', 'compositionend'] as const;
@@ -160,7 +167,7 @@ export function installAgentGuard(win: GuardWindow): void {
     win.removeEventListener(guard.mark, marked, true);
     if (armed === guard) armed = null;
   };
-  win.__chordAgentGuard = {
+  win[AGENT_GUARD_KEY] = {
     /** Whether this guard's listeners still hear (not erased by document.open()): asked before anything's pressed (#403). */
     live(): boolean {
       return live();

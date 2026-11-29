@@ -24,6 +24,8 @@ test.beforeAll(async () => {
       ' #inner { margin: 20px; width: 100px; height: 40px; background: rgb(40, 40, 220) }' +
       ' #tall { position: absolute; left: 400px; top: 300px; width: 120px; height: 2000px; background: rgb(40, 160, 40) }</style>' +
       '<div id="box"><div id="inner"></div></div><div id="tall"></div>',
+    // #499: a page with an element named after the picker's own state (Fable's round 1, B3).
+    '/named-shot': '<title>Named</title><style>body { margin: 0 } #box { position: absolute; left: 100px; top: 80px; width: 200px; height: 120px; background: rgb(220, 40, 40) }</style><div id="__chordShot" style="position: absolute; left: 400px; top: 300px; width: 60px; height: 40px; background: rgb(40, 160, 40)"></div><div id="box"></div>',
   });
 });
 test.afterAll(() => site.server.close());
@@ -146,6 +148,32 @@ test('⌘⇧2: an element by pointer or ↑, one taller than the screen, an area
     await shell.getByRole('button', { name: /^Downloads/ }).click();
     await expect(overlay.getByRole('dialog', { name: 'Downloads' })).toBeVisible();
     await expect(overlay.getByRole('region', { name: 'Screenshots' })).toHaveCount(0);
+  } finally {
+    await app.close();
+  }
+});
+
+test('↑ before any pick, with a page element named after the picker’s own state, outlines nothing (#499)', async () => {
+  const app = await launch({ CHORD_HOME_URL: `${site.origin}/named-shot` });
+  try {
+    const shell = await pageWhere(app, isShell);
+    const overlay = await pageWhere(app, isOverlay);
+    await expect(shell.getByRole('tree', { name: 'Unpinned tabs' })).toContainText('Named');
+    // The pointer outside the page pane as capture opens (over the sidebar), so no hover picks first (Fable's recipe).
+    await app.evaluate(({ BaseWindow, screen }) => {
+      const at = screen.getCursorScreenPoint();
+      const win = BaseWindow.getAllWindows().find((w) => w.isVisible())!;
+      const { width, height } = win.getBounds();
+      win.setBounds({ x: at.x - 120, y: at.y - 200, width, height });
+    });
+    const { dialog, pane } = await startCapture(shell, overlay);
+    // A hover outside the page pane: it returns before the hit, so nothing is picked yet.
+    await overlay.mouse.move(Math.max(1, pane.x - 40), pane.y + 100);
+    await overlay.waitForTimeout(300);
+    await overlay.keyboard.press('ArrowUp');
+    await overlay.waitForTimeout(800);
+    await expect(dialog).not.toContainText('div#');
+    await overlay.keyboard.press('Escape');
   } finally {
     await app.close();
   }

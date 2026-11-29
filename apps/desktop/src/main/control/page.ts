@@ -233,7 +233,7 @@ export function dropAgentGuard(contents: WebContents): void {
   if (!guardsUp.has(contents)) return;
   guardsUp.delete(contents);
   toFrames(contents, false);
-  void inPreload(contents, 'globalThis.__chordAgentGuard && globalThis.__chordAgentGuard.drop()');
+  void inPreload(contents, `globalThis[Symbol.for('__chordAgentGuard')] && globalThis[Symbol.for('__chordAgentGuard')].drop()`);
 }
 
 /** Tells every frame of the page but the top one whether the guard is up. */
@@ -373,11 +373,11 @@ export function controlPage(contents: WebContents, gate: LoadGate): ControlPage 
     act: (owner, token, key, op) => actOnPage(contents, owner, token, key, op),
     pointer: (x, y) => sendAgentInput(contents, [{ type: 'mouseMove', ...viewPoint(contents, x, y) }]),
     watchPress: async () => {
-      const mark = await inPreload(contents, 'globalThis.__chordAgentGuard && globalThis.__chordAgentGuard.pressMark ? globalThis.__chordAgentGuard.pressMark() : null');
+      const mark = await inPreload(contents, `globalThis[Symbol.for('__chordAgentGuard')] && globalThis[Symbol.for('__chordAgentGuard')].pressMark ? globalThis[Symbol.for('__chordAgentGuard')].pressMark() : null`);
       return typeof mark === 'number' ? mark : null;
     },
     pressSeen: async (mark, waitMs) =>
-      (await inPreload(contents, `globalThis.__chordAgentGuard && globalThis.__chordAgentGuard.pressSeen ? globalThis.__chordAgentGuard.pressSeen(${Number(mark)}, ${Number(waitMs)}) : false`)) === true,
+      (await inPreload(contents, `globalThis[Symbol.for('__chordAgentGuard')] && globalThis[Symbol.for('__chordAgentGuard')].pressSeen ? globalThis[Symbol.for('__chordAgentGuard')].pressSeen(${Number(mark)}, ${Number(waitMs)}) : false`)) === true,
     press: (x, y) => {
       const at = viewPoint(contents, x, y);
       sendAgentInput(contents, [
@@ -391,11 +391,11 @@ export function controlPage(contents: WebContents, gate: LoadGate): ControlPage 
       frameStopped = false;
       contents.ipc?.on('page:agentGuardStopped', onFrameStopped);
       toFrames(contents, true);
-      const armed = await inPreload(contents, `globalThis.__chordAgentGuard ? globalThis.__chordAgentGuard.arm(${JSON.stringify(until)}, ${JSON.stringify(mark)}) : false`);
+      const armed = await inPreload(contents, `globalThis[Symbol.for('__chordAgentGuard')] ? globalThis[Symbol.for('__chordAgentGuard')].arm(${JSON.stringify(until)}, ${JSON.stringify(mark)}) : false`);
       return armed === true ? true : armed === 'dead' ? 'dead' : false;
     },
     guardLive: async () => {
-      const live = await inPreload(contents, 'globalThis.__chordAgentGuard && globalThis.__chordAgentGuard.live ? globalThis.__chordAgentGuard.live() : null');
+      const live = await inPreload(contents, `globalThis[Symbol.for('__chordAgentGuard')] && globalThis[Symbol.for('__chordAgentGuard')].live ? globalThis[Symbol.for('__chordAgentGuard')].live() : null`);
       return live === PRELOAD_TIMEOUT ? 'timeout' : live === true ? 'live' : live === false ? 'dead' : 'none';
     },
     frameBlocks: (up) => {
@@ -410,7 +410,7 @@ export function controlPage(contents: WebContents, gate: LoadGate): ControlPage 
       return frameStopped;
     },
     unguard: async (waitMs = 250) => {
-      const answer = await inPreload(contents, `globalThis.__chordAgentGuard ? globalThis.__chordAgentGuard.disarm(${Number(waitMs)}) : null`);
+      const answer = await inPreload(contents, `globalThis[Symbol.for('__chordAgentGuard')] ? globalThis[Symbol.for('__chordAgentGuard')].disarm(${Number(waitMs)}) : null`);
       toFrames(contents, false);
       contents.ipc?.off('page:agentGuardStopped', onFrameStopped);
       if (answer === PRELOAD_TIMEOUT) return 'timeout';
@@ -421,7 +421,7 @@ export function controlPage(contents: WebContents, gate: LoadGate): ControlPage 
       return { moved: moved === true || frameStopped, lost: lost === true, keydownPassed: keydownPassed === true, passed: (typeof passed === 'number' ? passed : 0) + (frameStopped ? 1 : 0), ...(typeof cancelled === 'number' && cancelled > 0 ? { cancelled } : {}) };
     },
     keySeen: async (count, waitMs) =>
-      (await inPreload(contents, `globalThis.__chordAgentGuard && globalThis.__chordAgentGuard.seen ? globalThis.__chordAgentGuard.seen(${Number(count)}, ${Number(waitMs)}) : false`)) === true,
+      (await inPreload(contents, `globalThis[Symbol.for('__chordAgentGuard')] && globalThis[Symbol.for('__chordAgentGuard')].seen ? globalThis[Symbol.for('__chordAgentGuard')].seen(${Number(count)}, ${Number(waitMs)}) : false`)) === true,
     deep: (owner, token, key) => openDeep(contents, owner, token, key),
     unsecured: () => pickersUnsecured(contents),
     // An agent's tab whose hold is down, or a tab of yours whose lease was lost (S18 M2e-2a): nothing goes there.

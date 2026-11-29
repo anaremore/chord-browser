@@ -57,7 +57,6 @@ const REQUEST = (heard: boolean) => `(async () => {
   if (!best) return 'none';
   try {
     await best.requestPictureInPicture();
-    globalThis.__chordPipVideo = best;
     return 'entered';
   } catch (e) {
     return 'error:' + e.name;
@@ -66,8 +65,10 @@ const REQUEST = (heard: boolean) => `(async () => {
 
 /** Resolves when the video leaves PiP: 'left' if it's still playing ("Back to tab"), 'closed' if ✕ paused it. */
 const WATCH = `new Promise((resolve) => {
-  const v = globalThis.__chordPipVideo;
-  if (!v || document.pictureInPictureElement === null) return resolve('gone');
+  // The video in PiP, as the document says (#499: never a name Chord keeps, which a page's element could stand in for),
+  // by Document's own getter (a frame's script runs in the page's world, where a named element can shadow the document's).
+  const v = Object.getOwnPropertyDescriptor(Document.prototype, 'pictureInPictureElement').get.call(document);
+  if (!v) return resolve('gone');
   v.addEventListener('leavepictureinpicture', () => setTimeout(() => resolve(v.paused ? 'closed' : 'left'), ${SETTLE_MS}), { once: true });
 })`;
 

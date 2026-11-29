@@ -7,7 +7,7 @@
  *   roles and sizes, and a few headings. Never a form field's value, nor
  *   what's typed in an editor.
  * - A selector for the element you picked to hide: screenshots' picker keeps
- *   it in its own world (`__chordShot`, screenshots/scripts.ts), and this
+ *   it in its own world (`Symbol.for('__chordShot')`, screenshots/scripts.ts), and this
  *   names it so a stylesheet can find it again on the site's other pages.
  *
  * Plain JavaScript source, as the assistant's extractor is: bundling may rename or wrap
@@ -110,13 +110,13 @@ export interface PickedElement {
 }
 
 /**
- * A selector for the picked element (screenshots' `__chordShot`, in their
+ * A selector for the picked element (screenshots' `Symbol.for('__chordShot')`, in their
  * world): its id if that's unique and looks stable, else the shortest chain of
  * tags, stable-looking classes and `:nth-of-type` up from it that finds it alone.
  * Inside a shadow root, its host (a page's stylesheet can't reach further).
  */
 export const SELECTOR_SCRIPT = String.raw`(() => {
-  let el = globalThis.__chordShot;
+  let el = globalThis[Symbol.for('__chordShot')];
   if (!el || !el.isConnected) return null;
   for (let i = 0; i < 16 && el.getRootNode() instanceof ShadowRoot; i++) el = el.getRootNode().host;
   if (!el || el === document.documentElement || el === document.body || el === document.head) return null;
