@@ -64,10 +64,13 @@ export const AGENT_GUARD_SCRIPT = String.raw`(() => {
   let heard = false;
   // At watchPress, each document's presses by its guard (the top's, for pressSeenAll): a press anywhere after counts.
   let pressBase = null;
+  // Through the prototype's getter (#472): a focused form's control named shadowRoot is never its root. (A page's world
+  // always has Element; the unit tests' stand-ins don't, and read their own.)
+  const SHADOW_OF = typeof Element === 'function' ? Object.getOwnPropertyDescriptor(Element.prototype, 'shadowRoot').get : function () { return this.shadowRoot; };
   const deepFocus = () => {
     const doc = docOf();
     let f = doc && doc.activeElement;
-    while (f && f.shadowRoot && f.shadowRoot.activeElement) f = f.shadowRoot.activeElement;
+    for (let root = f && SHADOW_OF.call(f); root && root.activeElement; root = SHADOW_OF.call(f)) f = root.activeElement;
     return f;
   };
   // The outermost guard above of the same origin (the top's, for a frame of its site).

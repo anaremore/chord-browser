@@ -249,7 +249,9 @@ function actScript(owner: string, token: string, key: number, op: ActOp): string
     // The type the browser goes by (a button's invalid or missing type is submit), not the attribute as written.
     const type = tag === 'input' || tag === 'button' ? String(target.type || '').toLowerCase() : '';
     // Its form owner; a control in a shadow root has none, so the form around its host (it may submit it by script).
-    const formOf = (target.form !== undefined ? target.form : null) || closestDeep(target, 'form');
+    // A control's form, when it really is one (#472 round 2: a clickable form's control named form isn't its form).
+    const own = target.form;
+    const formOf = (own && domLocal(own) === 'form' ? own : null) || closestDeep(target, 'form');
     // A submit button submits only in a form (a button outside one, the default type or not, is a page's own button).
     const submits = Boolean(formOf) && ((tag === 'button' && type === 'submit') || (tag === 'input' && (type === 'submit' || type === 'image')));
     // An address's words; null when it can't be read (too long, not decodable): unknown, so it asks.
@@ -304,7 +306,7 @@ function actScript(owner: string, token: string, key: number, op: ActOp): string
       const action = addressOf(url);
       form = {
         method: String(method).toLowerCase(),
-        search: Boolean(winOf(formOf).Element.prototype.closest.call(formOf, '[role=search]')), // dom-ok: the form window's own prototype, never off the form.
+        search: Boolean(winOf(formOf).Element.prototype.closest.call(formOf, '[role=search]')),
         searchFields,
         hidden,
         // A form described only in part, or whose address can't be read, is never a search.
@@ -326,11 +328,11 @@ function actScript(owner: string, token: string, key: number, op: ActOp): string
     if (index < 0) return noChoice(index);
     return { ok: true, ...said, disabled, editable, select, choice: clip(el.options[index].label || el.options[index].text, NAME_MAX) };
   }
-  if (args.op === 'focus') { el.focus({ preventScroll: true }); return { ok: true, ...said, focused: deepFocus() === el }; }
+  if (args.op === 'focus') { domFocus(el, { preventScroll: true }); return { ok: true, ...said, focused: deepFocus() === el }; }
   if (args.op === 'focused') {
     const focused = deepFocus() === el;
     // The guard's mark (agent-guard.ts): this element, and only while it has the focus, is the one input may reach.
-    if (focused && typeof args.guard === 'string' && /^chord-guard-[0-9a-f]{32}$/.test(args.guard)) el.dispatchEvent(new (winOf(el).CustomEvent)(args.guard, { bubbles: true, composed: true }));
+    if (focused && typeof args.guard === 'string' && /^chord-guard-[0-9a-f]{32}$/.test(args.guard)) domDispatch(el, new (winOf(el).CustomEvent)(args.guard, { bubbles: true, composed: true }));
     return { ok: true, ...said, focused };
   }
   // setValue (#112, the owner's hand test): a field that isn't text (a time, a date, a color, a range) set to a value,
@@ -345,8 +347,8 @@ function actScript(owner: string, token: string, key: number, op: ActOp): string
       setter.call(el, before);
       return { ok: false, why: 'bad-value' };
     }
-    el.dispatchEvent(new (winOf(el).Event)('input', { bubbles: true, composed: true }));
-    el.dispatchEvent(new (winOf(el).Event)('change', { bubbles: true }));
+    domDispatch(el, new (winOf(el).Event)('input', { bubbles: true, composed: true }));
+    domDispatch(el, new (winOf(el).Event)('change', { bubbles: true }));
     return { ok: true, ...said };
   }
   // values (#112): every field's value in the page, remembered before text goes in, then compared: whether this field
@@ -419,7 +421,7 @@ function actScript(owner: string, token: string, key: number, op: ActOp): string
     return { ok: true, ...said, changed: kept.get(el) !== now, has: typeof args.text === 'string' && args.text !== '' && now.includes(args.text), others };
   }
   if (args.op === 'select') {
-    el.focus({ preventScroll: true });
+    domFocus(el, { preventScroll: true });
     if (isField(el)) el.select();
     else { const range = domDoc(el).createRange(); range.selectNodeContents(el); const sel = winOf(el).getSelection(); sel.removeAllRanges(); sel.addRange(range); }
     return { ok: true, ...said };
@@ -430,8 +432,8 @@ function actScript(owner: string, token: string, key: number, op: ActOp): string
     if (index < 0) return noChoice(index);
     if (el.selectedIndex !== index) {
       Object.getOwnPropertyDescriptor(winOf(el).HTMLSelectElement.prototype, 'selectedIndex').set.call(el, index);
-      el.dispatchEvent(new (winOf(el).Event)('input', { bubbles: true, composed: true }));
-      el.dispatchEvent(new (winOf(el).Event)('change', { bubbles: true }));
+      domDispatch(el, new (winOf(el).Event)('input', { bubbles: true, composed: true }));
+      domDispatch(el, new (winOf(el).Event)('change', { bubbles: true }));
     }
     return { ok: true, ...said, choice: clip(el.options[index].label || el.options[index].text, NAME_MAX) };
   }
@@ -586,7 +588,7 @@ function actScript(owner: string, token: string, key: number, op: ActOp): string
     return { ok: true, ...said, scrollX, scrollY };
   }
   // point: to the middle of the view, then the hit test at its middle and its quarters' middles.
-  el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+  domScrollTo(el, { block: 'center', inline: 'center', behavior: 'instant' });
   if (bent()) return { ok: false, why: 'transformed' };
   const bs = boxes();
   const box = outOf(domRect(el), bs);
@@ -622,9 +624,9 @@ function actScript(owner: string, token: string, key: number, op: ActOp): string
       globalThis[Symbol.for('__chordMoved')] = watch;
       setTimeout(() => { if (globalThis[Symbol.for('__chordMoved')] === watch) { win.removeEventListener('mousemove', watch.listen, true); globalThis[Symbol.for('__chordMoved')] = null; } }, 5000);
       if (args.highlight) {
-        const quiet = matchMedia('(prefers-reduced-motion: reduce)').matches; // dom-ok: a media query, not a node.
+        const quiet = matchMedia('(prefers-reduced-motion: reduce)').matches;
         const ring = '0 0 0 3px oklch(0.55 0.12 250 / 0.9), 0 0 0 7px oklch(0.55 0.12 250 / 0.18)';
-        el.animate(quiet ? [{ boxShadow: ring }, { boxShadow: ring }] : [{ boxShadow: ring, offset: 0 }, { boxShadow: ring, offset: 0.7 }, { boxShadow: 'none', offset: 1 }], { duration: 1200 });
+        domAnimate(el, quiet ? [{ boxShadow: ring }, { boxShadow: ring }] : [{ boxShadow: ring, offset: 0 }, { boxShadow: ring, offset: 0.7 }, { boxShadow: 'none', offset: 1 }], { duration: 1200 });
       }
       return { ok: true, ...said, x, y, off: offOf(x, y), disabled, editable, select };
     }
@@ -643,7 +645,7 @@ const SETTLE_SCRIPT = String.raw`new Promise((done) => {
   const observe = (d, depth) => {
     watch.observe(d, { subtree: true, childList: true, attributes: true, characterData: true });
     if (depth >= 3) return;
-    for (const f of d.querySelectorAll('iframe, frame')) { // dom-ok: SETTLE_SCRIPT has no DOM_LIB; a document's own frames (#463)
+    for (const f of d.querySelectorAll('iframe, frame')) {
       let inner = null;
       try { inner = f.contentWindow && f.contentWindow.origin === window.origin && window.origin !== 'null' ? f.contentDocument : null; } catch { inner = null; }
       if (inner) observe(inner, depth + 1);

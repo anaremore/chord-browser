@@ -267,7 +267,8 @@ export const SNAPSHOT_LIB = String.raw`
     const inButton = !control && domLocal(el) !== 'button' ? nearest('button', 'button', false) : null;
     const t = control || inButton || el;
     const link = nearest('a', 'a[href], area[href]', (domLocal(el) === 'a' || domLocal(el) === 'area') && domHas(el, 'href'));
-    const form = (t.form !== undefined ? t.form : null) || (t === el ? nearest('form', 'form', domLocal(el) === 'form') : closestDeep(t, 'form'));
+    const tForm = t.form;
+    const form = (tForm && domLocal(tForm) === 'form' ? tForm : null) || (t === el ? nearest('form', 'form', domLocal(el) === 'form') : closestDeep(t, 'form'));
     const own = domAttr(el, 'aria-label') ? clip(String(domInnerText(el) || ''), NAME_MAX) : '';
     return { el, t, link, form, own };
   };
@@ -1036,7 +1037,7 @@ export async function waitInPage(contents: WebContents, want: WaitFor, ms: numbe
  * at most `waitMs`, as the page changes. True at once on a page that already does.
  */
 const SHOWS_SCRIPT = (waitMs: number) => `new Promise((done) => {
-  const has = () => { const b = document.body; return Boolean(b && (String(b.innerText || '').trim() || b.querySelector('img, svg, canvas, video, input, button, select, textarea, iframe, [role]'))); }; // dom-ok: SHOWS_SCRIPT has no DOM_LIB; the document's own body (#463)
+  const has = () => { const b = document.body; return Boolean(b && (String(b.innerText || '').trim() || b.querySelector('img, svg, canvas, video, input, button, select, textarea, iframe, [role]'))); };
   if (has()) return done(true);
   let timer = 0;
   const watch = new MutationObserver(() => { if (has()) { watch.disconnect(); clearTimeout(timer); setTimeout(() => done(true), 50); } });

@@ -256,9 +256,9 @@ const WRITE_LIB = String.raw`
   // What a person's typing or clicking sends: React listens for click on checkboxes and radios, and input on
   // text; Vue and Angular for input and change. A plain Event named click: a MouseEvent would toggle it again.
   const fire = (el, toggled) => {
-    if (toggled) el.dispatchEvent(new Event('click', { bubbles: true, composed: true }));
-    el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
-    el.dispatchEvent(new Event('change', { bubbles: true }));
+    if (toggled) domDispatch(el, new Event('click', { bubbles: true, composed: true }));
+    domDispatch(el, new Event('input', { bubbles: true, composed: true }));
+    domDispatch(el, new Event('change', { bubbles: true }));
   };
   // A field's state, as Undo needs it: text, the selected option, checked or not, the radio checked.
   const stateOf = (kind, els) =>
@@ -337,14 +337,14 @@ function fillScript(args: { token: string; writes: FillWrite[]; undo: string; hi
   while (undos.size > 10) undos.delete(undos.keys().next().value);
   // Where the values went: each field outlined for a moment (a checkbox or radio by its label if the box is hidden).
   const h = args.highlight;
-  const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches; // dom-ok: a media query, not a node.
+  const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
   const marks = done.map((d) => {
     const el = d.w.kind === 'radio' ? d.els[Math.max(0, d.w.choice)] : d.els[0];
     return shown(el) ? el : labelsOf(el).find(shown) || el;
   });
   const ring = (color) => ({ outline: '2px solid ' + color, outlineOffset: '2px' });
   marks.forEach((el, i) => {
-    el.animate([ring('transparent'), { ...ring(h.color), offset: 0.1 }, { ...ring(h.color), offset: 0.7 }, ring('transparent')], {
+    domAnimate(el, [ring('transparent'), { ...ring(h.color), offset: 0.1 }, { ...ring(h.color), offset: 0.7 }, ring('transparent')], {
       duration: h.ms,
       delay: reduce ? 0 : Math.min(i, 6) * h.stagger,
       easing: h.easing,
@@ -353,7 +353,7 @@ function fillScript(args: { token: string; writes: FillWrite[]; undo: string; hi
   const first = marks[0];
   if (first) {
     const r = domRect(first);
-    if (r.top < 0 || r.bottom > innerHeight || r.left < 0 || r.right > innerWidth) first.scrollIntoView({ block: 'center', inline: 'nearest', behavior: reduce ? 'auto' : 'smooth' });
+    if (r.top < 0 || r.bottom > innerHeight || r.left < 0 || r.right > innerWidth) domScrollTo(first, { block: 'center', inline: 'nearest', behavior: reduce ? 'auto' : 'smooth' });
   }
   return { ok: true, filled: done.length, skipped };
 })(${JSON.stringify(args)})`;

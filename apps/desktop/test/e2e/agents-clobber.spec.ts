@@ -148,6 +148,8 @@ test('round 1’s shapes: isContentEditable, parentElement climbs (an img, an ou
     if (!pointed.includes('Clicked')) broken.push(`pointer: ${pointed.slice(0, 140)}`);
     // S4: a ref that is itself a form, with ownerDocument and isConnected clobbered.
     broken.push(...(await brokenOn(ctx, 'ref form', '/clobber-ref-form', INSIDE)));
+    // Round 2: a clickable form whose controls are named form, focus, scrollIntoView, animate and dispatchEvent.
+    broken.push(...(await brokenOn(ctx, 'act methods', '/clobber-act-methods', INSIDE)));
     // A nit: what covers a button is named by its own role (the dialog), never as the form's clobbering input.
     const cover = await ctx.open('/clobber-cover');
     const coverRef = /button "Press under" \[ref=(e\d+)\]/.exec(cover.content)?.[1];

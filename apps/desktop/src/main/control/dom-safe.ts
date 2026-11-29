@@ -3,7 +3,7 @@
  * clobbering: `<form><input name=childNodes></form>` makes `form.childNodes` that input), whatever world reads it. So the
  * page scripts' walks read the properties and call the methods that a page could use to hide itself through the
  * prototypes, captured once in Chord's world, never off the element. Plain JavaScript, as the scripts are; `var`, so a
- * script that has it twice (FORM_LIB and TEXT_LIB together) is fine.
+ * script that has it twice is fine, though each is sent with it once (#472).
  */
 export const DOM_LIB = String.raw`
   var DOM_GET = function (proto, name) { return Object.getOwnPropertyDescriptor(proto, name).get; };
@@ -17,12 +17,26 @@ export const DOM_LIB = String.raw`
   var DOM_MATCHES = Element.prototype.matches;
   var DOM_RECT = Element.prototype.getBoundingClientRect;
   var domKids = function (n) { return DOM_CHILD_NODES.call(n); };
-  var domType = function (n) { return DOM_NODE_TYPE.call(n); };
+  // The last node asked about, and what never changes on it (its type, tag and namespace; #472 round 2): a walk asks
+  // several helpers about one element in a row, so each read is one comparison, never the getters again.
+  var DOM_SEEN = null;
+  var DOM_SEEN_TYPE = 0;
+  var DOM_SEEN_LOCAL;
+  var DOM_SEEN_HTML = false;
+  var domSee = function (n) {
+    if (n === DOM_SEEN && n !== null) return;
+    var t = DOM_NODE_TYPE.call(n);
+    DOM_SEEN = n;
+    DOM_SEEN_TYPE = t;
+    DOM_SEEN_LOCAL = t === 1 ? DOM_LOCAL_NAME.call(n) : undefined;
+    DOM_SEEN_HTML = t === 1 && DOM_NAMESPACE.call(n) === DOM_HTML;
+  };
+  var domType = function (n) { domSee(n); return DOM_SEEN_TYPE; };
   var domParent = function (n) { return DOM_PARENT_NODE.call(n); };
   // An HTML element, by its namespace through the getter (#472 B1: never a try/catch per element, 2.6–3.6 µs each on SVG).
   var DOM_HTML = 'http://www.w3.org/1999/xhtml';
   var DOM_NAMESPACE = DOM_GET(Element.prototype, 'namespaceURI');
-  var domIsHtml = function (n) { return domType(n) === 1 && DOM_NAMESPACE.call(n) === DOM_HTML; };
+  var domIsHtml = function (n) { domSee(n); return DOM_SEEN_HTML; };
   // What an element that isn't an HTML one (an SVG element) gives for these off itself: undefined.
   var domHidden = function (el) { return domIsHtml(el) ? DOM_HIDDEN.call(el) : undefined; };
   var DOM_EDITABLE = DOM_GET(HTMLElement.prototype, 'isContentEditable');
@@ -50,8 +64,8 @@ export const DOM_LIB = String.raw`
   var domText = function (n) { return DOM_TEXT_CONTENT.call(n); };
   var domAttrs = function (el) { return DOM_ATTRIBUTES.call(el); };
   // Off a node that isn't an element (a text node, a shadow root, a document), as reading it off one gives: undefined.
-  var domLocal = function (n) { return domType(n) === 1 ? DOM_LOCAL_NAME.call(n) : undefined; };
-  var domShadow = function (n) { return domType(n) === 1 ? DOM_SHADOW_ROOT.call(n) : undefined; };
+  var domLocal = function (n) { domSee(n); return DOM_SEEN_LOCAL; };
+  var domShadow = function (n) { domSee(n); return DOM_SEEN_TYPE === 1 ? DOM_SHADOW_ROOT.call(n) : undefined; };
   // A ref's own document and whether it's still in one (a ref can be a form: never its named control).
   var domDoc = function (n) { return DOM_OWNER_DOCUMENT.call(n); };
   var domConnected = function (n) { return DOM_CONNECTED.call(n); };
@@ -63,6 +77,17 @@ export const DOM_LIB = String.raw`
   var domClosest = function (el, selector) { return DOM_CLOSEST.call(el, selector); };
   var domMatches = function (el, selector) { return DOM_MATCHES.call(el, selector); };
   var domRect = function (el) { return DOM_RECT.call(el); };
+  // What an action does to its element (#472 round 2: a clickable form whose control is named focus, scrollIntoView,
+  // animate or dispatchEvent is still focused, scrolled to, ringed and told). Focus is HTMLElement's for an HTML
+  // element; any other kind (SVG, MathML) is never a form, so its own.
+  var DOM_FOCUS = HTMLElement.prototype.focus;
+  var DOM_DISPATCH = EventTarget.prototype.dispatchEvent;
+  var DOM_SCROLL_INTO_VIEW = Element.prototype.scrollIntoView;
+  var DOM_ANIMATE = Element.prototype.animate;
+  var domFocus = function (el, options) { return domIsHtml(el) ? DOM_FOCUS.call(el, options) : el.focus(options); };
+  var domDispatch = function (n, event) { return DOM_DISPATCH.call(n, event); };
+  var domScrollTo = function (el, options) { return DOM_SCROLL_INTO_VIEW.call(el, options); };
+  var domAnimate = function (el, frames, options) { return DOM_ANIMATE.call(el, frames, options); };
   // querySelector(All) on an element, a document or a shadow root (a fragment), each by its own prototype's.
   var DOM_QS = [Element.prototype.querySelector, Document.prototype.querySelector, DocumentFragment.prototype.querySelector];
   var DOM_QSA = [Element.prototype.querySelectorAll, Document.prototype.querySelectorAll, DocumentFragment.prototype.querySelectorAll];

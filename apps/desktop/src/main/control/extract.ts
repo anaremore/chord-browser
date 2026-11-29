@@ -33,8 +33,8 @@ export interface PageRead {
  * text field's (TEXT_TYPED) whatever its tag, on top of fields' values, which neither ever reads. (The page read keeps
  * `inert` text as it always has: a modal's backdrop inerts the article a summary is asked of: round 1 of #260.)
  */
+// DOM_LIB comes first from the script that has it (EXTRACT_SCRIPT's own; the snapshot's in FORM_LIB): sent once (#472).
 export const TEXT_LIB = String.raw`
-  ${DOM_LIB}
   const TEXT_SKIP = new Set(['SCRIPT','STYLE','NOSCRIPT','TEMPLATE','INPUT','TEXTAREA','SELECT','OPTION','DATALIST','BUTTON','SVG','CANVAS','IFRAME','OBJECT','EMBED','VIDEO','AUDIO','PICTURE','HEAD','LINK','META']);
   const TEXT_BLOCK = /^(P|DIV|SECTION|ARTICLE|MAIN|HEADER|FOOTER|ASIDE|NAV|UL|OL|LI|TABLE|THEAD|TBODY|TR|BLOCKQUOTE|PRE|FIGURE|FIGCAPTION|H[1-6]|DL|DT|DD|FORM|FIELDSET|BR|HR|DETAILS|SUMMARY)$/;
   const TEXT_MAX = 400000;
@@ -111,6 +111,7 @@ export const TEXT_LIB = String.raw`
 `;
 
 export const EXTRACT_SCRIPT = String.raw`(() => {
+  ${DOM_LIB}
   ${TEXT_LIB}
   const focused = document.activeElement;
   const text = readText(document.body || document.documentElement, false);
