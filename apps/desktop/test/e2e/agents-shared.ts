@@ -823,6 +823,20 @@ export async function startAgentSite(): Promise<{ server: Server; origin: string
       // #320's round 2 (Fable's S1): sensitive by the editor's own label, whatever the frame is called (or not called).
       '<iframe title="Notes" srcdoc="<body contenteditable aria-label=&quot;Card number&quot;>4111</body>"></iframe><iframe srcdoc="<body contenteditable aria-label=&quot;Password&quot;>s3cret</body>"></iframe></main>',
     '/frame-editor-inner': '<title>Body</title><body contenteditable><p>typed secret words</p>direct secret words<span contenteditable="false">island secret words <button>Mention chip</button></span></body>',
+    // #275 slice 1: frames of another origin of the same site (the page at a.localhost, its frames at <sub>.a.localhost),
+    // read in their own worlds, with no ref; and those that stay closed.
+    '/xo-top': '<title>Checkout</title><main><h1>Checkout</h1><script>const add = (title, sub, path, set) => { const f = document.createElement("iframe"); f.title = title; f.src = location.protocol + "//" + (sub ? sub + "." + location.host : "127.0.0.1:" + location.port) + path; f.width = 300; f.height = 120; if (set) set(f); document.querySelector("main").append(f); };add("Payment", "pay", "/xo-pay");</script></main>',
+    '/xo-pay': '<title>Card</title><h1>Card</h1><p>Card accepted soon</p><button>Pay now</button><iframe title="Inner" srcdoc="<button>Inner button</button>"></iframe>',
+    '/xo-csp': '<title>Boxed</title><button>CSP inside</button>',
+    '/xo-wrap': '<title>Wrap</title><main><p>Wrapped words</p><script>const f = document.createElement("iframe"); f.title = "Deep"; f.src = location.protocol + "//pay.a.localhost:" + location.port + "/xo-pay"; document.querySelector("main").append(f);</script></main>',
+    '/xo-closed':
+      '<title>Closed</title><main><h1>Closed</h1><script>const add = (title, sub, path, set) => { const f = document.createElement("iframe"); f.title = title; f.src = location.protocol + "//" + (sub ? sub + "." + location.host : "127.0.0.1:" + location.port) + path; f.width = 300; f.height = 120; if (set) set(f); document.querySelector("main").append(f); };' +
+      'add("Sandboxed", "pay", "/xo-pay", (f) => f.setAttribute("sandbox", "allow-scripts")); add("CSP", "pay", "/xo-csp"); ' +
+      'add("Zero", "pay", "/xo-pay", (f) => { f.width = 0; f.height = 0; f.style.border = "0"; }); add("Away", "pay", "/xo-pay", (f) => { f.style.position = "absolute"; f.style.left = "-9999px"; }); ' +
+      'add("Never", "never", "/xo-pay"); add("Other site", "", "/xo-wrap");</script></main>',
+    '/xo-nine': '<title>Nine</title><main><h1>Nine</h1><script>const add = (title, sub, path, set) => { const f = document.createElement("iframe"); f.title = title; f.src = location.protocol + "//" + (sub ? sub + "." + location.host : "127.0.0.1:" + location.port) + path; f.width = 300; f.height = 120; if (set) set(f); document.querySelector("main").append(f); };for (let i = 0; i < 9; i++) add("Frame " + i, "p" + i, "/xo-pay");</script></main>',
+    '/xo-eight': '<title>Eight</title><main><h1>Eight</h1><script>const add = (title, sub, path, set) => { const f = document.createElement("iframe"); f.title = title; f.src = location.protocol + "//" + (sub ? sub + "." + location.host : "127.0.0.1:" + location.port) + path; f.width = 300; f.height = 120; if (set) set(f); document.querySelector("main").append(f); };for (let i = 0; i < 8; i++) add("Frame " + i, "p" + i, "/xo-pay");</script></main>',
+    '/xo-none': '<title>None</title><main><h1>None</h1><p>No frames here</p><button>Plain</button></main>',
     // B1: a top whose origin is opaque (a CSP sandbox, its header set by the server) with a srcdoc frame.
     // B1: a frame of another origin made readable by document.domain (both relax to a.localhost, with
     // Origin-Agent-Cluster: ?0): its document can be read, but its origin isn't the top's, so it's never entered.
@@ -1210,7 +1224,7 @@ export async function startAgentSite(): Promise<{ server: Server; origin: string
             ? noisy
             : (pages[req.url ?? '/'] ?? pages[(req.url ?? '/').split('?')[0]!]);
     // /lookout sends a Permissions-Policy that doesn't parse (the final pass of #112: an agent's tab replaces it).
-    res.writeHead(body ? 200 : 404, { 'content-type': 'text/html; charset=utf-8', ...(req.url === '/lookout' ? { 'permissions-policy': '@' } : {}), ...(req.url === '/frame-opaque' ? { 'content-security-policy': 'sandbox allow-scripts' } : {}), ...(req.url === '/frame-dd' || req.url === '/frame-dd-inner' ? { 'origin-agent-cluster': '?0' } : {}) });
+    res.writeHead(body ? 200 : 404, { 'content-type': 'text/html; charset=utf-8', ...(req.url === '/lookout' ? { 'permissions-policy': '@' } : {}), ...(req.url === '/frame-opaque' || req.url === '/xo-csp' ? { 'content-security-policy': 'sandbox allow-scripts' } : {}), ...(req.url === '/frame-dd' || req.url === '/frame-dd-inner' ? { 'origin-agent-cluster': '?0' } : {}) });
     res.end(body ?? 'not found');
   });
   await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));

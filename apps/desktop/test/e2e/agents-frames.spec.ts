@@ -691,8 +691,10 @@ test('a sandboxed frame, a frame of another origin, and any frame of an opaque t
     // The frame really is readable from the top (else this proves nothing).
     expect(await inTab(relaxedUrl, 'document.querySelector("iframe").contentDocument.body.textContent')).toContain('Relaxed inside');
     const relaxedLook = (JSON.parse((await mcp.call('snapshot', { tab_id: relaxedTab })).text) as Look).content;
-    expect(relaxedLook).toContain('iframe "Relaxed" [contents not accessible: another site]');
-    expect(relaxedLook).not.toContain('Relaxed inside');
+    // Never entered by the top's world (its origin isn't the top's, whatever document.domain says). Since #275 it's read in
+    // its own world as a frame of another origin of the site, with no ref (slice 1), and says where it's from.
+    expect(relaxedLook).toContain(`iframe "Relaxed" [from b.${new URL(relaxedUrl).host}]`);
+    expect(relaxedLook).toMatch(/button "Relaxed inside"(?! \[ref=)/);
   });
 });
 

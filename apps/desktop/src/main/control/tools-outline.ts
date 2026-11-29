@@ -33,6 +33,14 @@ function frameRefsFor(scope: ControlScope, node: TabNode): boolean {
   return Boolean(scope.act) && !scope.act?.lease && scope.act?.mayAct(node) === null;
 }
 
+/**
+ * Frames of another origin of the site, read too (#275, slice 1): where refs inside frames are (an agent's own tab,
+ * frameRefsFor), with the Never sites as they are at each frame's read. Never a tab of yours, nor under a lease.
+ */
+function othersFor(scope: ControlScope, node: TabNode): { never: () => readonly string[] } | undefined {
+  return frameRefsFor(scope, node) ? { never: () => scope.neverSites() } : undefined;
+}
+
 export async function snapshotTool(call: Call, args: Record<string, unknown>, settled = false): Promise<ToolOutput> {
   const { scope, browser } = call;
   const found = resolveTab(call, args['tab_id'], 'No such tab. Use list_tabs or an attached tab id.');
@@ -78,7 +86,7 @@ export async function snapshotTool(call: Call, args: Record<string, unknown>, se
   const pageId = page.id;
   let token = randomBytes(12).toString('hex');
   // A flat find's read is unpinned (round 1 of #263): it never takes the agent's full snapshot's place in the page.
-  let read = await page.snapshot(scope.agent.id, token, !flat, Boolean(scope.boxes), frameRefsFor(scope, node));
+  let read = await page.snapshot(scope.agent.id, token, !flat, Boolean(scope.boxes), frameRefsFor(scope, node), othersFor(scope, node));
   // Nothing in it: a page that draws itself after it loads (the owner, 2026-11-24: a new tab's first look came back
   // empty). Taken once more when the page shows something, at most FIRST_LOOK_MS later; still nothing, the result says so.
   // Not for a page that went somewhere it may not be read, or (for an action's answer) began loading or went elsewhere:
@@ -86,7 +94,7 @@ export async function snapshotTool(call: Call, args: Record<string, unknown>, se
   const movedOn = () => (read ? blockedNow(call, node.id, page, 'That page could not be read.', read.url) !== null : false) || (settled && (loadingNow() || !sameId(page, pageId)));
   if (read && read.nodes.length === 0 && !call.stopped() && !movedOn() && (await page.shows(FIRST_LOOK_MS)) && !call.stopped() && !movedOn()) {
     token = randomBytes(12).toString('hex');
-    read = await page.snapshot(scope.agent.id, token, !flat, Boolean(scope.boxes), frameRefsFor(scope, node));
+    read = await page.snapshot(scope.agent.id, token, !flat, Boolean(scope.boxes), frameRefsFor(scope, node), othersFor(scope, node));
   }
   if (call.stopped()) return refuse(CONTROL_REFUSALS.stopped);
   const after = blockedNow(call, node.id, page, 'That page could not be read.', ...(read ? [read.url] : []));
@@ -110,8 +118,9 @@ export async function snapshotTool(call: Call, args: Record<string, unknown>, se
   // A flat find that matched nothing (#208): said in Chord's words, never the page's (the nearest names are in the
   // content, inside the untrusted envelope).
   const findNote = flat && outline.matched === 0 ? (outline.nearest ? FIND_NEAREST_NOTE : FIND_NONE_NOTE) : undefined;
-  // (A read cut short says so too, a find's with it: round 1 of #263.)
-  const cutNote = snapshotNote(read.cut);
+  // (A read cut short says so too, a find's with it: round 1 of #263.) And frames of another origin it left out, by the
+  // cap or the deadline (#275): what's in them isn't in this read, so a find there is no "not there".
+  const cutNote = [snapshotNote(read.cut), read.nodes.some((n) => n.role === 'iframe' && n.states?.some((s) => s === 'too-many' || s === 'out-of-time')) ? FRAMES_LEFT_NOTE : undefined].filter(Boolean).join(' ') || undefined;
   const note = read.nodes.length === 0 ? NOTHING_SHOWN('Call snapshot') : onlyText ? ONLY_TEXT : findNote ? [findNote, cutNote].filter(Boolean).join(' ') : cutNote;
   const retrievedAt = Date.now();
   // Its later ranges are of the page's whole outline (of its kind), never a find's (N-3). A flat find keeps none: its
@@ -141,6 +150,11 @@ export async function snapshotTool(call: Call, args: Record<string, unknown>, se
 }
 
 /** A flat find's notes (#208): Chord's words alone. */
+/** wait_for past a frame it can't look in (#275, slice 1): what's in it may be there. */
+export const WAIT_FRAMES_NOTE = 'wait_for doesn’t look inside frames from another origin yet, so what’s in them may be there: call snapshot to read them.';
+/** A read whose frames of another origin weren't all read (#275: the cap, or the deadline). */
+export const FRAMES_LEFT_NOTE = 'Some frames weren’t read (too many, or out of time), so what’s in them isn’t here.';
+
 export const FIND_NEAREST_NOTE = 'Nothing here is named with that. The nearest names are below: a find with their words finds them.';
 export const FIND_NONE_NOTE = 'Nothing here is named with that, nor with any of its words.';
 
@@ -329,6 +343,8 @@ export async function waitForTool(call: Call, args: Record<string, unknown>): Pr
   const notes = [
     ...(looked?.cut && !met ? [gone ? 'The page is too big to look at all of it, so it can’t be told whether that’s gone.' : 'The page is too big to look at all of it: it may be in the part not looked at.'] : []),
     ...(moved ? ['The page went to another address while you waited (the same document): refs from before are stale.'] : []),
+    // Frames it can't look in (another origin of the site, or another site: #275, slice 1): never taken for "not there".
+    ...(looked?.unwatched && !met ? [WAIT_FRAMES_NOTE] : []),
   ];
   const result = { tab_id: scope.refs.refFor(node.id), met, waited_ms: waited, ...(moved ? { navigated: true } : {}), ...(notes.length ? { note: notes.join(' ') } : {}) };
   if (!met || args['snapshot'] !== true) return { text: toolResult(result) };

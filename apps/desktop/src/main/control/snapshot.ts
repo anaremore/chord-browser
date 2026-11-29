@@ -31,12 +31,43 @@
  */
 import { ASSISTANT_FORM_MAX_OPTIONS, cleanSnapshotRead, SNAPSHOT_MAX_REFS, SNAPSHOT_NAME_MAX, SNAPSHOT_OWNERS, SNAPSHOT_SCAN, SNAPSHOT_SCAN_MS, type SnapshotRead } from '@chord/core';
 import type { WebContents } from 'electron';
+import { agentHeld } from '../agents/pickers';
+import { withDebugger } from '../debugger-queue';
 import { pageCall } from '../page-call';
 import { ASSISTANT_WORLD, TEXT_LIB } from './extract';
 import { FORM_LIB } from './forms';
+import { readOtherFrames, withoutFrameKeys } from './frames-other';
 
 /** How long a snapshot may take to come back: a busy page answers within it, a hung one is a refusal. */
 const SNAPSHOT_MS = 5000;
+
+/**
+ * Where an element is, for refs and frames (one copy: SNAPSHOT_LIB has it, and so does the debugger's world that pairs
+ * a frame of another origin with its owner, #275). A frame's place (#347; Argon's SF3): its index among its sibling
+ * frames; a reorder (moveBefore keeps its document, name and items) moves it, a banner or another element put beside it
+ * doesn't. Where a kept element is (the owner's bug #2): its ancestors' tags and roles, out through open shadow roots to
+ * their hosts, up to the root (at most 64), as JSON (a role's words can't pass for another ancestor: the review of #117).
+ */
+export const FRAME_KEY_LIB = String.raw`
+  const framePlace = (el) => {
+    let i = 0;
+    for (let n = el.previousElementSibling; n; n = n.previousElementSibling) if (n.localName === 'iframe' || n.localName === 'frame') i++;
+    return i;
+  };
+  const refPath = (el) => {
+    const parts = [];
+    let node = el.parentElement || (el.parentNode && el.parentNode.host) || null;
+    while (node && parts.length < 64) {
+      parts.push([node.localName, node.getAttribute('role') || '']);
+      node = node.parentElement || (node.parentNode && node.parentNode.host) || null;
+    }
+    return JSON.stringify(parts);
+  };
+  const frameKey = (el) => JSON.stringify([refPath(el), framePlace(el)]);
+`;
+
+/** The debugger world's look at a frame's owner element (#275): its pairing key, as the walk gave its frame node. */
+export const FRAME_KEY_FN = `function () { ${FRAME_KEY_LIB} return frameKey(this); }`;
 
 /**
  * What a snapshot and an action (control/act.ts) both need to know of an element: its role (editability first), its
@@ -190,22 +221,7 @@ export const SNAPSHOT_LIB = String.raw`
   // Where a kept element is (the owner's bug #2: a ref whose node the page replaced is found again by it): its ancestors'
   // tags and roles, out through open shadow roots to their hosts, up to the root (at most 64), as JSON (a role's words
   // can't pass for another ancestor: the review of #117).
-  // A frame's place (#347; Argon's SF3): its index among its sibling frames. A reorder (moveBefore keeps its document,
-  // name and items) moves it; a banner or another element put beside it doesn't.
-  const framePlace = (el) => {
-    let i = 0;
-    for (let n = el.previousElementSibling; n; n = n.previousElementSibling) if (n.localName === 'iframe' || n.localName === 'frame') i++;
-    return i;
-  };
-  const refPath = (el) => {
-    const parts = [];
-    let node = el.parentElement || (el.parentNode && el.parentNode.host) || null;
-    while (node && parts.length < 64) {
-      parts.push([node.localName, node.getAttribute('role') || '']);
-      node = node.parentElement || (node.parentNode && node.parentNode.host) || null;
-    }
-    return JSON.stringify(parts);
-  };
+  ${FRAME_KEY_LIB}
   // Where risk lives in it, from what a click acts on (actTarget), as riskOf reads it (the review of #117): the target's
   // tag, type and id (a label's for), its link's address (a, area, across shadow roots), its form's address and method
   // (through the form's prototype: a field named action can't stand in), its own formaction and formmethod where it has
@@ -476,11 +492,28 @@ export const SNAPSHOT_FIND = String.raw`const snapshotFind = (owner, token) => {
  */
 export type SnapshotProbe = Partial<Record<'shape' | 'near' | 'items' | 'eagerPart' | 'row', true>>;
 
-function snapshotScript(owner: string, token: string, pinned = true, boxes = false, probe: SnapshotProbe = {}, frameRefs = false): string {
-  const args = { owner, token, pinned, boxes, probe, frameRefs, scan: SNAPSHOT_SCAN, ms: SNAPSHOT_SCAN_MS, maxRefs: SNAPSHOT_MAX_REFS, nameMax: SNAPSHOT_NAME_MAX, owners: SNAPSHOT_OWNERS, history: SNAPSHOT_HISTORY };
+/**
+ * How the snapshot reads frames of another origin of the site (#275): `mark` marks each the walk can't enter with its
+ * place (frameAt); `origin` is a frame's own read, in its own world, refused unless its document's origin is still the
+ * one decided on; `depth` is how many frames deep that world's document is.
+ */
+export interface OtherFrameRead {
+  mark?: boolean;
+  origin?: string;
+  depth?: number;
+}
+
+export function snapshotScript(owner: string, token: string, pinned = true, boxes = false, probe: SnapshotProbe = {}, frameRefs = false, other: OtherFrameRead = {}): string {
+  const args = { owner, token, pinned, boxes, probe, frameRefs, scan: SNAPSHOT_SCAN, ms: SNAPSHOT_SCAN_MS, maxRefs: SNAPSHOT_MAX_REFS, nameMax: SNAPSHOT_NAME_MAX, owners: SNAPSHOT_OWNERS, history: SNAPSHOT_HISTORY, mark: other.mark === true, expectOrigin: other.origin ?? null, depthBase: other.depth ?? 0 };
   return String.raw`((args) => {
   ${SNAPSHOT_LIB}
   ${boxes ? TEXT_LIB : ''}
+  // A frame of another origin, read in its own world (#275): its document's own origin (never its URL's: a sandboxed
+  // frame's is 'null' at a same-site address), the one decided on, in this same script; and a root that shows (NSF3).
+  if (args.expectOrigin !== null) {
+    if (self.origin !== args.expectOrigin) return { wrongOrigin: true };
+    if (docHidden(document)) return { hidden: true };
+  }
   const started = performance.now();
   const nodes = [];
   const keep = [];
@@ -663,10 +696,16 @@ function snapshotScript(owner: string, token: string, pinned = true, boxes = fal
       let inFrame = null;
       if (role === 'iframe') {
         inFrame = frameDoc(el);
-        if (!inFrame) states.push('other-site');
+        if (!inFrame) {
+          states.push('other-site');
+          // One the debugger may read in its own world (#275): shown, in this world's own document (frames of another
+          // origin inside a same-origin frame aren't, in slice 1), within FRAME_DEPTH, and this document's origin not
+          // opaque. Main pairs it with its frame by this place, and decides by the frame's own origin.
+          if (args.mark && window.origin !== 'null' && frames.length === 0 && args.depthBase + 1 <= FRAME_DEPTH && shown(el)) node.frameAt = frameKey(el);
+        }
         // Of the top's origin but not read: said why (#320's N5), never left to look empty.
         else if (!shown(el) || docHidden(inFrame)) { states.push('not-shown'); inFrame = null; }
-        else if (frames.length >= FRAME_DEPTH) { states.push('too-deep'); inFrame = null; }
+        else if (frames.length + args.depthBase >= FRAME_DEPTH) { states.push('too-deep'); inFrame = null; }
       }
       if (states.length) node.states = states;
       if (el.localName === 'select' && !el.multiple) { const o = el.options[el.selectedIndex]; if (o) node.choice = clip(o.label || o.text, args.nameMax); }
@@ -797,7 +836,8 @@ export type WaitFor = { text?: string; role?: string; name?: string; gone: boole
  * One chunk's answer: met, and whether its last look was cut short (then it never proves something gone); `ms`, that
  * look's time, and `since`, how long ago it ended (the next chunk's throttle); `looked` false when there was none.
  */
-export type WaitAnswer = { met: boolean; cut: boolean; editor?: boolean; ms?: number; since?: number; looked?: boolean };
+/** `unwatched`: it passed a shown frame it couldn't look in (another origin: #275), so its inside wasn't waited for. */
+export type WaitAnswer = { met: boolean; cut: boolean; editor?: boolean; ms?: number; since?: number; looked?: boolean; unwatched?: boolean };
 
 /**
  * wait_for in the page, for at most `ms` (the caller waits in chunks: tools.ts). It looks as the snapshot does (SNAPSHOT_LIB:
@@ -823,6 +863,8 @@ function waitScript(want: WaitFor, ms: number): string {
     let looked = 0;
     let cut = false;
     let found = false;
+    // A shown frame it couldn't look in (another origin: #275): its inside isn't watched, and the answer says so.
+    let unwatched = false;
     const over = () => {
       if (++looked > args.scan) { cut = true; return true; }
       if (looked % 100 === 0 && performance.now() - began > args.scanMs) { cut = true; return true; }
@@ -852,6 +894,7 @@ function waitScript(want: WaitFor, ms: number): string {
         // (SF1); an editor frame's text never (what's typed). Any other frame's inside is its fallback, never shown (S-5).
         if (role === 'iframe') {
           const doc = depthNow < FRAME_DEPTH && shown(el) ? frameDoc(el) : null;
+          if (!doc && depthNow < FRAME_DEPTH && shown(el) && window.origin !== 'null') unwatched = true;
           if (!doc || docHidden(doc) || !(doc.body || doc.documentElement)) continue;
           // An editor frame (#320's NSF1), as the snapshot gives it: one textbox named as its frame, matched by that line
           // alone; never walked or watched (what's typed, and what's pasted in an island, is never read).
@@ -873,7 +916,7 @@ function waitScript(want: WaitFor, ms: number): string {
     };
     if (!pageHidden()) walk(document.body || document.documentElement, false);
     const ended = performance.now();
-    return { found, cut, ms: ended - began, ended };
+    return { found, cut, ms: ended - began, ended, unwatched };
   };
   const met = (r) => (args.gone ? !r.found && !r.cut : r.found);
   // Open shadow roots a look passed: watched too (N-6), so a change inside a component wakes a look.
@@ -882,7 +925,7 @@ function waitScript(want: WaitFor, ms: number): string {
   const OBSERVE = { subtree: true, childList: true, characterData: true, attributes: true };
   const observeRoots = () => { if (!watch) return; for (const r of roots) if (!observed.has(r)) { observed.add(r); watch.observe(r, OBSERVE); } };
   // The chunk's answer: its last look's, how long it took and how long ago it ended (the next chunk's throttle).
-  const answer = (r) => (r ? { met: met(r), cut: r.cut, ms: r.ms, since: performance.now() - r.ended } : { met: false, cut: false, looked: false });
+  const answer = (r) => (r ? { met: met(r), cut: r.cut, ms: r.ms, since: performance.now() - r.ended, ...(r.unwatched ? { unwatched: true } : {}) } : { met: false, cut: false, looked: false });
   let last = null;
   let timer = 0;
   let pending = false;
@@ -919,7 +962,7 @@ export async function waitInPage(contents: WebContents, want: WaitFor, ms: numbe
   if (!answer || typeof answer !== 'object' || typeof (answer as WaitAnswer).met !== 'boolean') return null;
   const a = answer as WaitAnswer;
   const num = (n: unknown) => (typeof n === 'number' && Number.isFinite(n) && n >= 0 && n < 60_000 ? n : 0);
-  return { met: a.met, cut: a.cut === true, ms: num(a.ms), since: num(a.since), ...(a.editor === true ? { editor: true } : {}), ...(a.looked === false ? { looked: false } : {}) };
+  return { met: a.met, cut: a.cut === true, ms: num(a.ms), since: num(a.since), ...(a.editor === true ? { editor: true } : {}), ...(a.looked === false ? { looked: false } : {}), ...(a.unwatched === true ? { unwatched: true } : {}) };
 }
 
 /**
@@ -942,9 +985,38 @@ export async function pageShows(contents: WebContents, waitMs: number): Promise<
 }
 
 /** A snapshot of the page for `owner`, or null if it couldn't be taken (gone, hung, or not a page). */
-export async function snapshotPage(contents: WebContents, owner: string, token: string, pinned = true, boxes = false, probe: SnapshotProbe = {}, frameRefs = false): Promise<SnapshotRead | null> {
+/** Each tab's frame worlds (#275), by frame and document: made once for each, gone with the tab. */
+const frameWorlds = new WeakMap<WebContents, Map<string, number>>();
+
+/**
+ * `others`: read the frames of another origin of the site too (#275, slice 1), with the Never sites as they are now. Only
+ * in an outside agent's own tab (its debugger is held for its life: agents/pickers.ts), never a tab of yours.
+ */
+export async function snapshotPage(contents: WebContents, owner: string, token: string, pinned = true, boxes = false, probe: SnapshotProbe = {}, frameRefs = false, others?: { never: () => readonly string[] }): Promise<SnapshotRead | null> {
   if (contents.isDestroyed()) return null;
-  return cleanSnapshotRead(await pageCall(contents.executeJavaScriptInIsolatedWorld(ASSISTANT_WORLD, [{ code: snapshotScript(owner, token, pinned, boxes, probe, frameRefs) }]), null, SNAPSHOT_MS));
+  const started = Date.now();
+  const mark = Boolean(others) && agentHeld(contents);
+  const read = cleanSnapshotRead(await pageCall(contents.executeJavaScriptInIsolatedWorld(ASSISTANT_WORLD, [{ code: snapshotScript(owner, token, pinned, boxes, probe, frameRefs, { mark }) }]), null, SNAPSHOT_MS));
+  if (!read || !others || !mark || !read.nodes.some((n) => n.frameAt !== undefined)) return read && withoutFrameKeys(read);
+  // One deadline for the whole stitched read (Fable's SF7): the top's, then every frame's, within SNAPSHOT_MS.
+  const timeLeft = () => SNAPSHOT_MS - (Date.now() - started);
+  let worlds = frameWorlds.get(contents);
+  if (!worlds) frameWorlds.set(contents, (worlds = new Map()));
+  const kept = worlds;
+  // Through Chord's debugger queue, as every user of the tab's debugger is: never riding another's attachment.
+  const stitched = await withDebugger(contents, async () => {
+    const debug = contents.debugger;
+    const send = async (method: string, params?: object): Promise<Record<string, unknown> | null> => {
+      const left = timeLeft();
+      if (left <= 0 || contents.isDestroyed() || !debug.isAttached()) return null;
+      return pageCall((debug.sendCommand(method, params) as Promise<Record<string, unknown>>).catch(() => null), null, left);
+    };
+    const answer = await readOtherFrames(read, { send, topUrl: read.url, never: others.never, script: (origin, depth) => snapshotScript(owner, token, false, false, {}, false, { mark: true, origin, depth }), keyFn: FRAME_KEY_FN, timeLeft, worlds: kept });
+    // What the reads held of the owners goes (an element a page since removed would stay alive otherwise).
+    if (!contents.isDestroyed() && debug.isAttached()) debug.sendCommand('Runtime.releaseObjectGroup', { objectGroup: 'chord-frames' }).catch(() => undefined);
+    return answer;
+  });
+  return withoutFrameKeys(stitched);
 }
 
 /** One part's shown text by its container ref (#207), or why not: changed since the snapshot, or the page an editor. */

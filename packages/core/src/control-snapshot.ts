@@ -68,6 +68,16 @@ export interface SnapshotNode {
    * agent; a replaced one gets another. Refs are made from it, so an element still there keeps its ref.
    */
   sid?: number;
+  /**
+   * A frame read from another origin of the same site (#275): the host its document's origin names (its port too, when
+   * not the default). The outline says `[from host]`, so the agent knows which part of the site the contents are from.
+   */
+  from?: string;
+  /**
+   * A frame of another origin the page's own walk couldn't enter (#275): its place in its document, which pairs it with
+   * the debugger's frame of that owner. Main's own, never in the outline.
+   */
+  frameAt?: string;
 }
 
 /** What the page script returns. */
@@ -376,7 +386,16 @@ const clipName = (text: string): string => {
   return clean.length > SNAPSHOT_NAME_MAX ? `${clean.slice(0, SNAPSHOT_NAME_MAX - 1)}…` : clean;
 };
 const quoted = (text: string) => JSON.stringify(text);
-const STATE = /^(checked|mixed|selected|expanded|collapsed|pressed|disabled|required|empty|filled|readonly|other-site|not-shown|too-deep)$/;
+/** A frame's contents, said when they aren't read (#112, #320's N5, #275's cap and deadline): never an empty node. */
+const FRAME_STATES: Readonly<Record<string, string>> = {
+  'other-site': '[contents not accessible: another site]',
+  'not-shown': '[contents not read: not shown]',
+  'too-deep': '[contents not read: too deep]',
+  'too-many': '[contents not read: too many frames]',
+  'out-of-time': '[contents not read: out of time]',
+};
+
+const STATE = /^(checked|mixed|selected|expanded|collapsed|pressed|disabled|required|empty|filled|readonly|other-site|not-shown|too-deep|too-many|out-of-time)$/;
 
 /**
  * The keys that get refs: every keyed node but a field Chord never lets an agent touch (forms' `sensitiveField`). A
@@ -433,8 +452,10 @@ export function snapshotOutline(read: SnapshotRead, refs: ReadonlyMap<number, st
     for (const state of node.states ?? []) {
       if (!STATE.test(state) || (sensitive && (state === 'empty' || state === 'filled'))) continue;
       // A frame of another site: what's in it can't be read (#112: never an empty node).
-      parts.push(state === 'other-site' ? '[contents not accessible: another site]' : state === 'not-shown' ? '[contents not read: not shown]' : state === 'too-deep' ? '[contents not read: too deep]' : `[${state}]`);
+      parts.push(FRAME_STATES[state] ?? `[${state}]`);
     }
+    // A frame read from another origin of the site (#275): where its contents are from.
+    if (node.role === 'iframe' && node.from) parts.push(`[from ${node.from}]`);
     if (node.choice && !sensitive) parts.push(`[choice=${quoted(clipName(node.choice))}]`);
     if (sensitive) parts.push(`[${SENSITIVE_NOTE[sensitive]}]`);
     return parts.join(' ');
@@ -874,6 +895,9 @@ export function cleanSnapshotRead(raw: unknown): SnapshotRead | null {
       node.box = n['box'];
       boxes.add(n['box']);
     }
+    // A frame's host (#275): only as a host (letters, digits, dots, hyphens, a port), never words of the page's.
+    if (typeof n['from'] === 'string' && /^[a-z0-9.-]{1,253}(:\d{1,5})?$/.test(n['from'])) node.from = n['from'];
+    if (typeof n['frameAt'] === 'string' && n['frameAt'].length <= 4000) node.frameAt = n['frameAt'];
     const f = n['field'] as Record<string, unknown> | undefined;
     if (f && typeof f === 'object') {
       const s = (k: string) => (typeof f[k] === 'string' ? (f[k] as string).slice(0, 200) : '');

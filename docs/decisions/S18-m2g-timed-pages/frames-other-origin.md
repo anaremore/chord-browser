@@ -63,6 +63,7 @@ Each opened frame gets **its own Chord world**, made through the debugger in tha
 
 **The snapshot:**
 - It runs at the top as today, then in each opened frame's world, its outline stitched under the frame's `- iframe` node.
+- **How a frame is paired with its line** (slice 1): the top's walk marks each `<iframe>` it would open (shown, in its own document, within depth) with its place: its ancestors' path and its index among its sibling frames (snapshot.ts' `FRAME_KEY_LIB`, the same code `#347` uses for a frame's place). The debugger world of its parent computes the same place for the owner `DOM.getFrameOwner` names. A place two owners share pairs neither. In slice 1, frames of another origin inside a same-origin (#210) frame aren't marked: their owner is in that frame's document, not the walk's own.
 - **One deadline for the whole stitched read** (Fable's SF7): `SNAPSHOT_MS` covers the top and every frame. A frame not done by then reads `[contents not read: out of time]`, never a 3 s wait per frame.
 - **No debugger command at all** when the top's walk found no candidate frame (an `<iframe>` of another origin that's shown). Slice 1 measures the read with no frames, and with 1 and 8 frames.
 
@@ -125,8 +126,19 @@ Each opened frame gets **its own Chord world**, made through the debugger in tha
 
 ## Slices (as #210's)
 
-1. **Read only:** per-frame worlds, the origin and Never rules, the stitched snapshot with refs and its deadline, staleness, the outline's frame line. No acting.
-2. **Click and hover:** pointing, `deep.ts`'s hit and open checks in the frame's world, and the card and bar lines, after the owner's mock.
+1. **Read only, with no refs** (the planner, 2026-11-29: as #210 reads frames under a lease). It covers:
+   - per-frame worlds;
+   - the origin and Never rules, before and after each read;
+   - owners paired by their place in their parent's world;
+   - #210's read rules;
+   - the cap of 8, and one deadline, with no command without a candidate;
+   - the outline's frame line (`[from host]`, the mock's recommended form for now).
+
+   `wait_for` says it doesn't look inside these frames yet. A snapshot or find whose frames the cap or the deadline left out says so too. No acting.
+2. **Refs, click and hover:**
+   - refs inside these frames, with their (session, frame, `loaderId`) keying and ops pinned to the recorded context (SF4);
+   - pointing, and `deep.ts`'s hit and open checks in the frame's world (SF5);
+   - the card and bar lines, after the owner's mock.
 3. **Text, keys and choices:** the guard by frame id, the frame's own block lifted, focus, `values` and insertion in the frame's world. After #444.
 
 ## Limits
@@ -134,6 +146,8 @@ Each opened frame gets **its own Chord world**, made through the debugger in tha
 - **A navigation between the last hit test and the press** lands the press on the new document, as at the top. The press is one input; nothing typed follows it, since text waits for `pressSeen` in the recorded document.
 - **A `javascript:` URL that replaces a frame's document can keep its `loaderId`.** The in-world identity check (the recorded document, connected) catches it.
 - **8 decoy frames placed first** use up the cap, and the frame the user cares about reads `[contents not read: too many frames]`. That fails closed: it isn't read.
+- **A page that moves its frames between the top's walk and the pairing** can put a frame's contents under another frame's line. The `[from host]` is always the frame's own origin, so the host shown is right. The re-check of the owner after the read narrows the window.
+- **Frames of another origin inside a same-origin frame** stay `[contents not accessible]` in slice 1 (above).
 
 ## Fable's review (2026-11-29): what changed
 
