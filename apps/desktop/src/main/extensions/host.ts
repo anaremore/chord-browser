@@ -136,9 +136,14 @@ export class ExtensionHost {
    * before the proxy is in place. Nothing being set: at once, as before.
    */
   async load(path: string): Promise<Electron.Extension> {
-    const waiting = proxies.takenOrHeld(this.session);
+    const waiting = this.ready();
     if (waiting) await waiting;
     return await this.session.extensions.loadExtension(path, { allowFileAccess: false });
+  }
+
+  /** What a load waits for: the session's proxy taken, or the session held (#468); null when nothing's being set. */
+  ready(): Promise<void> | null {
+    return proxies.takenOrHeld(this.session);
   }
 
   unload(id: string): void {

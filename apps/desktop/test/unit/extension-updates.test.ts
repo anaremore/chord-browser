@@ -35,6 +35,10 @@ vi.mock('../../src/main/extensions/host', () => ({
     unload(id: string) {
       engine.loaded.delete(id);
     }
+    // No proxy being set in these sessions (#468): nothing to wait for.
+    ready() {
+      return null;
+    }
     get(id: string) {
       const path = engine.loaded.get(id);
       return path ? { id, manifest: {} } : null;
