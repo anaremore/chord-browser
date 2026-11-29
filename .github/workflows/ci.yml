@@ -838,6 +838,18 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+      # Each failed try's page state (Playwright's error-context.md: the page's accessibility tree as the assertion
+      # failed), whatever the job's outcome: a test that passed on retry leaves the job green, and the failure details
+      # below upload only when it fails (#405).
+      - name: Upload failed tries' page state
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-contexts-${{ env.ARTIFACT_SUFFIX }}
+          path: apps/desktop/test-results/**/error-context.md
+          if-no-files-found: ignore
+          retention-days: 14
+
       - name: Upload design QA captures
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
