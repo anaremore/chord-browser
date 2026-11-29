@@ -497,25 +497,31 @@ export function submitButtonFor(target: Element, anchor: Element | null, form: H
   return button;
 }
 
+/** Ancestors climbed at most, as the page draws them: a page can't make the walk run on. */
+const SHARED_DEPTH_MAX = 1024;
+/**
+ * How deep the nearest element holding both `a` and `b` sits, as the page draws them (up through open roots' hosts,
+ * `composedParentOf`): the larger, the nearer they are. -1 when none does (not in one tree, or deeper than
+ * SHARED_DEPTH_MAX). Through the prototype, as the rest of the scan (#439, both reviewers' B1: a field in a component's
+ * root and its Next outside it share the page).
+ */
+export function sharedDepth(a: Element, b: Element): number {
+  const ofB = new Set<Element>();
+  for (let el: Element | null = b, n = 0; el && n < SHARED_DEPTH_MAX; el = composedParentOf(el), n++) ofB.add(el);
+  let scope: Element | null = a;
+  for (let n = 0; scope && !ofB.has(scope) && n < SHARED_DEPTH_MAX; n++) scope = composedParentOf(scope);
+  if (!scope || !ofB.has(scope)) return -1;
+  let depth = 0;
+  for (let el = composedParentOf(scope); el && depth < SHARED_DEPTH_MAX; el = composedParentOf(el)) depth++;
+  return depth;
+}
+
 /**
  * Whether a button may submit the form of `anchor` (its password field, or a first step's username) by the click rule's
  * own refusals: never one whose words read as a toggle, help or another way in, a pressed one, one holding the field or
  * naming it in `aria-controls`, or a button in the password field's own wrapper (its eye). A provider's recipe asks
  * this of its submit (S17, phase 3D).
  */
-/**
- * How deep the nearest element holding both `a` and `b` sits (the larger, the nearer they are); -1 when none does (not
- * in one tree). Through the prototype, as the rest of the scan.
- */
-export function sharedDepth(a: Element, b: Element): number {
-  let scope: Element | null = a;
-  while (scope && !contains(scope, b)) scope = parentOf(scope);
-  if (!scope) return -1;
-  let depth = 0;
-  for (let el = parentOf(scope); el; el = parentOf(el)) depth++;
-  return depth;
-}
-
 export function safeSubmit(button: Element, anchor: Element): boolean {
   const words = `${buttonText(button)} ${attrOf(button, 'aria-label') ?? ''} ${attrOf(button, 'title') ?? ''}`;
   if (notSubmit(words) || button.hasAttribute('aria-pressed') || contains(button, anchor)) return false;

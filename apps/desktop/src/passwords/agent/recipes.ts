@@ -31,9 +31,13 @@ const matches = (el: Element, selectors: readonly string[] | undefined): boolean
     }
   });
 
-/** Whether a scanned form holds a field one of the recipe's field selectors matches. */
-const holdsRecipeField = (scanned: ScannedForm, recipe: PasswordRecipe): boolean =>
-  scanned.elements.some((el) => matches(el, recipe.username) || (controlType(el) === 'password' && matches(el, recipe.password)));
+/** Whether a field is one the recipe's field selectors match. */
+const recipeField = (el: Element, recipe: PasswordRecipe): boolean => matches(el, recipe.username) || (controlType(el) === 'password' && matches(el, recipe.password));
+/** Whether a scanned form holds a field the recipe's selectors match. */
+const holdsRecipeField = (scanned: ScannedForm, recipe: PasswordRecipe): boolean => scanned.elements.some((el) => recipeField(el, recipe));
+/** Whether it holds one you can see (the scan's own `visible`). */
+const showsRecipeField = (scanned: ScannedForm, recipe: PasswordRecipe): boolean =>
+  scanned.elements.some((el, i) => recipeField(el, recipe) && scanned.record.fields[i]?.visible === true);
 
 /** Kinds a recipe never changes: a recipe is for signing in. */
 const NOT_SIGN_IN = new Set(['sign-up', 'change', 'reset']);
@@ -78,9 +82,11 @@ export function withRecipe(scanned: ScannedForm, base: PasswordFormClassificatio
 /**
  * A click on (or in) an element a recipe's `submits` selector matches: the form holding the recipe's fields, when the
  * click rule's own refusals let it (`safeSubmit`: never a toggle's, help's or another way in's words, a pressed button,
- * one holding or controlling the field, or the password's own wrapper's). Of several such forms, the one nearest the
- * button (its field and the button sharing the deepest scope); two as near, none: a guess could offer the wrong one
- * (#71: two sign-in widgets side by side). The click rule's refusals are the nearest one's: refused, it's none.
+ * one holding or controlling the field, or the password's own wrapper's). One such form: it, as before. Of several (#71:
+ * two sign-in widgets side by side): those with a recipe field you can see, when some have one (#439, Fable's S1: a
+ * later step's form already in the page, hidden); then the one nearest the button, its field and the button sharing the
+ * deepest scope as the page draws them (`sharedDepth`). Two as near: none, a guess could offer the wrong one. The click
+ * rule's refusals are the chosen one's: refused, it's none, never a farther form.
  */
 export function recipeSubmit<T extends { readonly scanned: ScannedForm; readonly classified: PasswordFormClassification | null }>(
   target: Element,
@@ -99,17 +105,25 @@ export function recipeSubmit<T extends { readonly scanned: ScannedForm; readonly
     if (button) break;
   }
   if (!button) return null;
-  let best: { form: T; anchor: Element } | null = null;
-  let bestDepth = -1;
-  let tie = false;
+  let candidates: { form: T; anchor: Element }[] = [];
   for (const f of forms) {
     if (!f.classified || NOT_SIGN_IN.has(f.classified.kind) || !holdsRecipeField(f.scanned, recipe)) continue;
     const anchor = anchorOf(f);
-    if (!anchor) continue;
-    const depth = sharedDepth(button, anchor);
-    if (depth > bestDepth) [best, bestDepth, tie] = [{ form: f, anchor }, depth, false];
-    else if (depth === bestDepth) tie = true;
+    if (anchor) candidates.push({ form: f, anchor });
   }
-  // The nearest is the one the button is for: refused by the click rule, it's no form's (never a farther one's).
-  return best && !tie && safeSubmit(button, best.anchor) ? best.form : null;
+  if (candidates.length > 1) {
+    const shown = candidates.filter((c) => showsRecipeField(c.form.scanned, recipe));
+    if (shown.length) candidates = shown;
+  }
+  let best = candidates.length === 1 ? candidates[0]! : null;
+  if (candidates.length > 1) {
+    let bestDepth = -1;
+    for (const c of candidates) {
+      const depth = sharedDepth(button, c.anchor);
+      if (depth > bestDepth) [best, bestDepth] = [c, depth];
+      else if (depth === bestDepth) best = null;
+    }
+  }
+  // The chosen one is the one the button is for: refused by the click rule, it's no form's (never a farther one's).
+  return best && safeSubmit(button, best.anchor) ? best.form : null;
 }
