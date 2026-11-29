@@ -1287,16 +1287,20 @@ describe('The lease on a tab of yours (S18 M2e-2a, C1)', () => {
 
   /**
    * #370: a tab of yours on someone else's attachment, with two frames in other processes; once `stall` is on, each
-   * session answers after `slow` ms (Infinity: never, a hung page), and what was sent from then on is kept.
+   * session answers after `slow` ms (Infinity: never, a hung page), and what was sent from then on is kept. Once
+   * auto-attach is turned off, Chromium detaches the frames' sessions: a command to one fails, as Chromium's does,
+   * until auto-attach is on again (#431).
    */
   const stalling = (t: ReturnType<typeof yourTab>, slow: (session: string | undefined, method: string) => number, fails: (session: string | undefined, method: string, params: unknown) => boolean = () => false) => {
     (t.debug as unknown as { attach(): void }).attach();
     const send = (t.debug as unknown as { sendCommand: (m: string, p: unknown, s?: string) => Promise<unknown> }).sendCommand;
     const state = { stall: false, sent: [] as { m: string; s: string | undefined; at: number; p: unknown }[] };
     let announced = false;
+    let framesGone = false;
     (t.debug as unknown as { sendCommand: typeof send }).sendCommand = async (m, p, s) => {
+      if (state.stall) state.sent.push({ m, s, at: Date.now(), p });
+      if (s && framesGone) throw new Error(`No session with given id: ${s}`);
       if (state.stall) {
-        state.sent.push({ m, s, at: Date.now(), p });
         if (fails(s, m, p)) throw new Error('not allowed');
         // A hung page's renderer answers nothing; what the browser process answers (Target, Fetch, WebAuthn) still
         // answers, as Chromium does (Opus's probe on #379).
@@ -1305,6 +1309,7 @@ describe('The lease on a tab of yours (S18 M2e-2a, C1)', () => {
         await new Promise((r) => setTimeout(r, ms));
       }
       const answer = await send(m, p, s);
+      if (m === 'Target.setAutoAttach' && !s) framesGone = (p as { autoAttach: boolean }).autoAttach === false;
       if (m === 'Target.setAutoAttach' && !s && !announced) {
         announced = true;
         for (const sessionId of ['f1', 'f2']) t.debug.emit('message', {}, 'Target.attachedToTarget', { sessionId, waitingForDebugger: false, targetInfo: { type: 'iframe' } });
@@ -1405,7 +1410,8 @@ describe('The lease on a tab of yours (S18 M2e-2a, C1)', () => {
       const t = yourTab();
       const state = stalling(
         t,
-        (s, m) => (s === 'f3' && m === 'Runtime.runIfWaitingForDebugger' ? Infinity : 0),
+        // Every renderer command on f3 hangs, not only its run (#431).
+        (s) => (s === 'f3' ? Infinity : 0),
         // Auto-attach can't be turned off: the frames are left for the next lease.
         (s, m, p) => m === 'Target.setAutoAttach' && s === undefined && (p as { autoAttach: boolean }).autoAttach === false,
       );
@@ -1417,10 +1423,12 @@ describe('The lease on a tab of yours (S18 M2e-2a, C1)', () => {
       expect(state.sent.filter((c) => c.s === 'f3' && c.m === 'Runtime.runIfWaitingForDebugger')).toHaveLength(1);
       // The frame wakes; the next lease holds it and runs it.
       state.stall = false;
+      const beforeLease2 = t.sent.length;
       const next = beginUserAction(t.contents, 'chat:2', deps());
       await vi.advanceTimersByTimeAsync(COMMAND_MS);
       expect(await next).toBe('on');
-      expect(t.sent.filter(([m, , s]) => m === 'Runtime.runIfWaitingForDebugger' && s === 'f3').length).toBeGreaterThanOrEqual(1);
+      // Run by lease 2 itself, not by anything before it (#431).
+      expect(t.sent.slice(beforeLease2).filter(([m, , s]) => m === 'Runtime.runIfWaitingForDebugger' && s === 'f3').length).toBeGreaterThanOrEqual(1);
       endUserLease(t.contents);
       await vi.advanceTimersByTimeAsync(10 * COMMAND_MS);
     } finally {
