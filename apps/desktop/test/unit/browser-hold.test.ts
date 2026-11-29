@@ -21,6 +21,8 @@ function browser(
   state: object = { windows: {}, nodes: {}, chords: {}, live: {} },
   peeking: Record<string, object> = {},
   minisHeld: { nodeId: string; chordId: string | null; url: string }[] = [],
+  /** Windows whose Peek is growing into the frame (Open in Today), and its page's session: out of Peeks' open ones. */
+  growing: Record<string, object> = {},
 ) {
   const live = new Set(Object.keys(pages));
   const tabs = {
@@ -36,10 +38,12 @@ function browser(
     if (command.t === 'tab.sleep' && command.nodeId && pages[command.nodeId]?.reducerSleeps) live.delete(command.nodeId);
   });
   // Open windows, and the session of the page each one's Peek shows (if any).
-  const windows = new Map(Object.keys(peeking).map((id) => [id, { id }]));
+  const windows = new Map([...Object.keys(peeking), ...Object.keys(growing)].map((id) => [id, { id }]));
   const peeks = {
     contents: (w: { id: string }) => (peeking[w.id] ? { isDestroyed: () => false, session: peeking[w.id], getURL: () => '' } : null),
-    nodeOf: (w: { id: string }) => `peek-${w.id}`,
+    nodeOf: (w: { id: string }) => (peeking[w.id] ? `peek-${w.id}` : null),
+    growingOf: (w: { id: string }) =>
+      growing[w.id] ? { nodeId: `peek-${w.id}`, contents: { isDestroyed: () => false, session: growing[w.id], getURL: () => 'https://growing.test/' } } : null,
     close: vi.fn(),
   };
   const minis = { closeIn: vi.fn(() => minisHeld) };
@@ -89,6 +93,15 @@ describe('holdPages (#331)', () => {
     expect(peeks.close).toHaveBeenCalledWith({ id: 'w1' });
     expect(dispatch).toHaveBeenCalledWith({ t: 'tab.open', windowId: 'w1', url: 'https://peeked.test/' });
     expect(dispatch).toHaveBeenCalledTimes(1);
+  });
+
+  it('a Peek growing into the frame (Open in Today) on that session: its address is held as a tab too, never lost (#461)', () => {
+    const { peeks, dispatch, tabs } = browser({}, undefined, {}, [], { w1: failing, w2: other });
+    // Its page closes with the session's floating pages; the growth ends without a tab of it (#455), so this is the one.
+    expect(tabs.closeFloatingIn).toHaveBeenCalledWith(failing);
+    expect(peeks.close).not.toHaveBeenCalled();
+    expect(dispatch).toHaveBeenCalledWith({ t: 'tab.open', windowId: 'w1', url: 'https://peeked.test/' });
+    expect(dispatch).not.toHaveBeenCalledWith(expect.objectContaining({ t: 'tab.open', windowId: 'w2' }));
   });
 
   it('a mini window on that session: a tab in its chord’s window (Carbon’s SF6), opened after the tabs are held, so it isn’t put to sleep too', () => {

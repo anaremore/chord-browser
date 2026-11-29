@@ -179,6 +179,23 @@ describe('Peek’s Open in Today when its window closes while the page grows (#4
   });
 });
 
+describe('Peek’s page while Open in Today grows it (#461)', () => {
+  it('growingOf answers its id and page until the growth ends, for holdPages; contents() and nodeOf() don’t (it isn’t open)', () => {
+    const tabs = { adopt: vi.fn(() => undefined), floatingAddress: vi.fn(), closeFloating: vi.fn() };
+    const peeks = new Peeks({ state: vi.fn(), dispatch: vi.fn(), tabs, sessionFor: vi.fn(), animates: () => true, adopted: vi.fn(), changed: vi.fn() } as never);
+    (peeks as unknown as { open: Map<string, object> }).open.set('w1', { nodeId: 'p1', chordId: 'c1' });
+    const page = { id: 'page' };
+    let done: () => void = () => undefined;
+    const w = { id: 'w1', peekContents: page, growPeekToFrame: (_a: boolean, end: () => void) => void (done = end), closePeek: vi.fn() };
+    peeks.expand(w as never);
+    expect(peeks.growingOf(w as never)).toEqual({ nodeId: 'p1', contents: page });
+    expect(peeks.contents(w as never)).toBeNull();
+    expect(peeks.nodeOf(w as never)).toBeNull();
+    done();
+    expect(peeks.growingOf(w as never)).toBeNull();
+  });
+});
+
 describe('Peek’s Open in Today while its page waits for the session (Neon’s NSF2 on #323)', () => {
   it('the tab gets the address it’s on its way to, and shows loading', () => {
     const contents = { isDestroyed: () => false, isLoading: () => false, getURL: () => '', getTitle: () => '', navigationHistory: { canGoBack: () => false, canGoForward: () => false } };

@@ -93,6 +93,16 @@ export class Peeks {
     return this.open.has(w.id) ? w.peekContents : null;
   }
 
+  /**
+   * Peek's page growing into this window's frame (Open in Today): its id and page, out of the open ones until it's a
+   * tab. A session whose proxy begins failing keeps its address as it does an open Peek's (#461).
+   */
+  growingOf(w: AppWindow): { nodeId: NodeId; contents: WebContents } | null {
+    const nodeId = this.growing.get(w.id);
+    const contents = nodeId ? w.peekContents : null;
+    return nodeId && contents ? { nodeId, contents } : null;
+  }
+
   /** The id Peek's page in this window has (as it would as a tab), while one is open. */
   nodeOf(w: AppWindow): NodeId | null {
     return this.open.get(w.id)?.nodeId ?? null;

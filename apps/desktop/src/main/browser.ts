@@ -2867,11 +2867,15 @@ export class Browser {
     // its chord's. After the tabs below are held, so a new one isn't put to sleep with them.
     const promoted: { w: AppWindow; url: string }[] = [];
     for (const w of this.windows.values()) {
-      const peek = this.peeks.contents(w);
+      // An open Peek, or one growing into the frame (Open in Today): its page closes below with the session's floating
+      // pages, so the growth ends with no tab of it (#455), and its address is kept here as for an open one (#461).
+      const open = this.peeks.contents(w);
+      const growing = open ? null : this.peeks.growingOf(w);
+      const peek = open ?? growing?.contents ?? null;
       if (!peek || peek.isDestroyed() || peek.session !== ses) continue;
-      const nodeId = this.peeks.nodeOf(w);
+      const nodeId = open ? this.peeks.nodeOf(w) : growing!.nodeId;
       const url = (nodeId && this.tabs.floatingAddress(nodeId)) || peek.getURL();
-      this.peeks.close(w);
+      if (open) this.peeks.close(w);
       if (url) promoted.push({ w, url });
     }
     for (const { chordId, url } of this.minis.closeIn(ses)) {
