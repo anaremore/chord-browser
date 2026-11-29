@@ -27,8 +27,8 @@ const SYM = "Symbol.for('chord.agentGuard')";
  * - **The focus taken inside an input it let through** (Argon's B3): the event it let pass (`beforeinput`, `keypress`)
  *   is kept; a `blur` or `focusout` while it's still being dispatched, the focus off the marked element, cancels it.
  * - **Born while one above is armed** (Argon's SF1): it climbs its same-origin parents as it installs, and starts
- *   blocking. What a block stops is counted on the outermost same-origin guard above too: a frame removed meanwhile
- *   can't take it with it.
+ *   blocking. What a block or an unmarked target stops is counted on the outermost same-origin guard above too: a frame
+ *   removed meanwhile can't take it with it.
  */
 export const AGENT_GUARD_SCRIPT = String.raw`(() => {
   const g = globalThis;
@@ -213,8 +213,6 @@ export const AGENT_GUARD_SCRIPT = String.raw`(() => {
       const m = api.reach().find((s) => s.markedNow());
       return m ? m.seen(count, waitMs) : Promise.resolve(false);
     },
-    // Every document reached down at once but the marked one (this one, if none is), which waits for its input's last
-    // event: its answer, moved if any other stopped anything (or was erased).
     // The marked one (this one, if none is) waits for its input's last event first; every other document stays up
     // meanwhile, and comes down only then (#394: Opus's and Neon's B1: a focus moved during that wait found them down),
     // read afresh (a frame made during the wait was born blocking): its answer, moved if any other stopped anything.
@@ -516,7 +514,8 @@ export function guardOps(send: GuardSend, sessions: () => string[], group: strin
       return true;
     },
     unguard: async (waitMs = 250) => {
-      // The page's documents through its top: the marked one waits for its input's last event, the rest at once (#352).
+      // The page's documents through its top: the marked one waits for its input's last event, every other one up
+      // meanwhile, and they come down after it (#352; #394's B1).
       const down = (await top(`(() => { const s = ${OF}; return s ? s.disarmAll(${Number(waitMs)}) : null; })()`, true)) as
         | { moved?: unknown; lost?: unknown; keydownPassed?: unknown; passed?: unknown; expired?: unknown; reached?: unknown }
         | null
