@@ -2,6 +2,9 @@
  * Walking up a node's parents, on trees built to be slow (#480): isWithin through a 100,000-deep chain, and through a
  * 100,000-long cycle (damaged state: counted as within). Each is held to 2 s, far over what it takes, so a walk that
  * stops being bounded fails. Budgets run alone, in `pnpm test:perf` (issue #85).
+ *
+ * The plain walk, on a plain state. Callers pass Immer drafts (through `apply`), where each step costs more: a
+ * 100,000-deep move through `apply` took about 1.2 s (#482 r1, Fable). Not timed here at that size.
  */
 import { describe, expect, it } from 'vitest';
 import { emptyState, isWithin, setNode, type SidebarNode, type State } from '../src';

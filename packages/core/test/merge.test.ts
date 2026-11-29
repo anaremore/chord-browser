@@ -661,6 +661,32 @@ describe('data.merge and its Undo', () => {
       expect(parents).toEqual({ t1: null, t2: null, t3: null });
     });
 
+    // #482 r1 (Fable): what's between the rescued node and the cycle (this computer's, unplanned) still leads into it.
+    it('the planner: tabs the file puts in a folder of this computer’s inside such a cycle both come out', () => {
+      const here = used();
+      setNode(here, folder('x', 'y'));
+      setNode(here, folder('y', 'x'));
+      setNode(here, folder('n', 'x'));
+      const file = [tab('t1', 'work', { parentId: 'n' }), tab('t2', 'work', { parentId: 'n', rank: 'a1' })].map((node) => nodeRecord(node, late));
+      const p = plan(recordsOf(here, mid), [...recordsOf(here, mid), ...file]);
+      const parents = Object.fromEntries(p.nodes.filter((n) => ['t1', 't2'].includes(n.id)).map((n) => [n.id, n.parentId]));
+      expect(parents).toEqual({ t1: null, t2: null });
+    });
+
+    // #482 r1 (Fable's nit): the planned node nearest the cycle leaves it, so what's planned inside that one stays in it.
+    it('the planner: planned folders in such a cycle, one inside the other: the outer comes out, the inner and its tab stay in it', () => {
+      const here = used();
+      setNode(here, folder('x', 'y'));
+      setNode(here, folder('y', 'x'));
+      // The inner folder first (the planner walks folders in the file's order), so the walk from it meets the outer
+      // one on its way to the cycle.
+      const file = [folder('f2', 'f1'), folder('f1', 'y'), tab('t1', 'work', { parentId: 'f2' })].map((node) => nodeRecord(node, late));
+      const p = plan(recordsOf(here, mid), [...recordsOf(here, mid), ...file]);
+      const parents = Object.fromEntries(p.nodes.filter((n) => ['f1', 'f2', 't1'].includes(n.id)).map((n) => [n.id, n.parentId]));
+      expect(parents).toEqual({ f1: null, f2: 'f1', t1: 'f2' });
+      expect(p.capped.deep).toBe(0);
+    });
+
     it('a drag into a descendant 70 levels below is refused', () => {
       const s = used();
       setNode(s, folder('a', null));
