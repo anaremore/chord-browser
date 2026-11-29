@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { apply, seedState, nodeOf, nodeIds, nodeList, restoreState, type Context, type NodeId, type PersistedState, type SidebarNode } from '@chord/core';
+import { apply, seedState, nodeOf, nodeIds, nodeList, restoreState, type Context, type NodeId, type PersistedState, type Repaired, type SidebarNode } from '@chord/core';
 import { nodeWrites, opsFromPatches, type WriteOp } from '../src';
 
 let n = 0;
@@ -49,13 +49,13 @@ describe('a cycle restore breaks stays broken on disk (#27)', () => {
         else rows.delete(op.id);
       }
     };
-    const launch = (repaired?: NodeId[]) => restoreState({ chords: Object.values(state.chords), nodes: [...rows.values()], windows: [], settings: {} } as PersistedState, seed, repaired);
+    const launch = (repaired?: Repaired) => restoreState({ chords: Object.values(state.chords), nodes: [...rows.values()], windows: [], settings: {} } as PersistedState, seed, repaired);
 
-    const repaired: NodeId[] = [];
+    const repaired: Repaired = { nodes: [], settings: [] };
     let s = launch(repaired);
     expect(nodeOf(s, 'a')!.parentId).toBeNull();
-    expect(repaired).toEqual(['a']);
-    write(opsFromPatches(nodeWrites(repaired), s));
+    expect(repaired.nodes).toEqual(['a']);
+    write(opsFromPatches(nodeWrites(repaired.nodes), s));
     // You drag B out to the top: B's row alone is written.
     const moved = apply(s, { t: 'node.move', nodeId: 'b', section: 'pinned', index: 0, parentId: null }, ctx);
     write(opsFromPatches(moved.patches, moved.state));

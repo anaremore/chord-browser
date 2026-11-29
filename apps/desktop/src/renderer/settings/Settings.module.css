@@ -566,6 +566,24 @@
     background: HighlightText;
   }
 
+  /* One that can't be changed (a chord's own passwords switch, with passwords off): gray, on or off, as the chord dots
+     beside it are (#39). */
+  .switch:disabled {
+    border-color: GrayText;
+  }
+
+  .switch[aria-checked='true']:disabled {
+    background: GrayText;
+  }
+
+  .switch:disabled .knob {
+    background: GrayText;
+  }
+
+  .switch[aria-checked='true']:disabled .knob {
+    background: Canvas;
+  }
+
   .group {
     border: var(--size-hairline) solid CanvasText;
   }

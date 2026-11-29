@@ -326,13 +326,45 @@ export function breakCycles(state: State): NodeId[] {
   return cut;
 }
 
+/** What restore repaired that main writes back at launch, as tidying (#473 r1, #496 r1): nodes, and settings by key. */
+export interface Repaired {
+  nodes: NodeId[];
+  settings: (keyof Settings)[];
+}
+
+/**
+ * Chords that aren't there out of the lists of chords settings keep: where passwords are on despite a password manager,
+ * or off, and where the assistant is off (#39). Left in, they filled the lists (500 ids at most), after which a chord's
+ * own switch did nothing. Only at restore (#496 r1): Undo isn't kept across a launch, so a chord that isn't there then
+ * can't come back here. Never as a deletion falls out of Undo: a chord can be in Undo twice (made again by sync or an
+ * import) and come back from the newer, and a list pruned then would be a whole-list write stamped as yours, which sync
+ * could carry over another computer's "off". Returns the settings it changed.
+ */
+export function forgetChordIds(settings: Settings, gone: (id: string) => boolean): (keyof Settings)[] {
+  const changed = new Set<keyof Settings>();
+  const keep = (ids: string[]) => (ids.some(gone) ? ids.filter((id) => !gone(id)) : ids);
+  const on = keep(settings.passwords.onChords);
+  const off = keep(settings.passwords.offChords);
+  if (on !== settings.passwords.onChords || off !== settings.passwords.offChords) {
+    settings.passwords = { ...settings.passwords, onChords: on, offChords: off };
+    changed.add('passwords');
+  }
+  const assistant = keep(settings.assistant.offChords);
+  if (assistant !== settings.assistant.offChords) {
+    settings.assistant = { ...settings.assistant, offChords: assistant };
+    changed.add('assistant');
+  }
+  return [...changed];
+}
+
 /**
  * The state to start with: the saved one, repaired, or a fresh seed when
  * nothing usable was saved. `seed` supplies ids, time, the home page and the
- * first chord's theme for that case. `repaired` gets the nodes whose saved
- * row the repair changed and that main writes back (a cycle's cut, #473 r1).
+ * first chord's theme for that case. `repaired` gets what the repair changed
+ * that main writes back: nodes (a cycle's cut, #473 r1) and settings (the
+ * per-chord lists pruned, #496 r1).
  */
-export function restoreState(saved: PersistedState | null, seed: SeedOptions, repaired?: NodeId[]): State {
+export function restoreState(saved: PersistedState | null, seed: SeedOptions, repaired?: Repaired): State {
   if (!saved || !saved.chords.some((c) => !c.private)) {
     const fresh = seedState(seed);
     if (saved) {
@@ -357,6 +389,9 @@ export function restoreState(saved: PersistedState | null, seed: SeedOptions, re
   state.siteZoom = restoreZoom(saved.siteZoom);
   // A private window's chord is never saved; if one ever were, it doesn't come back.
   for (const chord of saved.chords) if (!chord.private) state.chords[chord.id] = restoreChord(chord);
+  // A deleted chord can't come back after a relaunch (Undo isn't kept): its id leaves the per-chord lists (#39).
+  const pruned = forgetChordIds(state.settings, (id) => !Object.hasOwn(state.chords, id));
+  if (repaired) repaired.settings.push(...pruned);
   state.linkRoutes = restoreRoutes(saved.linkRoutes, state.chords);
   for (const node of saved.nodes) {
     if (!state.chords[node.chordId]) continue;
@@ -368,7 +403,7 @@ export function restoreState(saved: PersistedState | null, seed: SeedOptions, re
   }
   // What it cut is written back (`repaired`): otherwise a later write of one member alone brings the old shape back.
   const cut = breakCycles(state);
-  if (repaired) repaired.push(...cut);
+  if (repaired) repaired.nodes.push(...cut);
   // Splits come back whole: two to four panes, sizes that match (split.ts).
   for (const node of nodeList(state)) {
     if (node.kind === 'split') node.sizes = Array.isArray(node.sizes) ? node.sizes.filter((s) => typeof s === 'number') : [];

@@ -762,6 +762,31 @@ test('Windows High Contrast: tints off; focus, selection, the active tab, switch
     await expect.poll(() => chosen.evaluate((el) => getComputedStyle(el).backgroundColor)).toBe(settingsHighlight);
     await settle(settings);
     await settings.screenshot({ path: resolve(capturesDir, `forced-colors-settings-${process.platform}.png`) });
+
+    // A switch that's on but can't be changed (a chord's own passwords switch, with passwords off): gray, as the
+    // chord dots beside it are, never the selection color (#39).
+    await settings.evaluate(() => (window as unknown as { chord: { settings: { set(s: unknown): Promise<void> } } }).chord.settings.set({ passwords: { enabled: false } }));
+    await settings.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: 'Passwords' }).click();
+    const chordSwitch = settings.locator('[data-chord] [role="switch"]').first();
+    await expect(chordSwitch).toBeDisabled();
+    await expect(chordSwitch).toHaveAttribute('aria-checked', 'true');
+    const grayText = await systemColor(settings, 'GrayText');
+    await expect.poll(() => chordSwitch.evaluate((el) => getComputedStyle(el).backgroundColor)).toBe(grayText);
+    // At full strength: the off list's dimming (opacity) would take GrayText to 3.4:1 (#496 r1, Fable's SF3).
+    const opacity = (el: Element) => {
+      let o = 1;
+      for (let at: Element | null = el; at; at = at.parentElement) o *= Number(getComputedStyle(at).opacity);
+      return o;
+    };
+    expect(await chordSwitch.evaluate(opacity)).toBe(1);
+    expect(await settings.locator('[data-chord] [class*="chordDot"]').first().evaluate(opacity)).toBe(1);
+    // And off: its edge and knob gray too.
+    const chordId = await settings.locator('[data-chord]').first().getAttribute('data-chord');
+    await settings.evaluate((id) => (window as unknown as { chord: { settings: { set(s: unknown): Promise<void> } } }).chord.settings.set({ passwords: { enabled: false, offChords: [id] } }), chordId);
+    await expect(chordSwitch).toHaveAttribute('aria-checked', 'false');
+    await expect.poll(() => chordSwitch.evaluate((el) => getComputedStyle(el).borderTopColor)).toBe(grayText);
+    expect(await chordSwitch.locator('span').first().evaluate((el) => getComputedStyle(el).backgroundColor)).toBe(grayText);
+    expect(await chordSwitch.evaluate(opacity)).toBe(1);
   } finally {
     await app.close();
   }

@@ -17,6 +17,7 @@ import type {
   LinkRoute,
   NodeId,
   PersistedState,
+  Repaired,
   SavedEffects,
   Settings,
   SidebarNode,
@@ -420,6 +421,11 @@ function isPrivate(op: WriteOp, state: State): boolean {
     default:
       return false;
   }
+}
+
+/** What restore repaired (`restoreState`'s `repaired`): its nodes, each its own row, and its settings, each whole. */
+export function repairWrites(repaired: Repaired): PathPatch[] {
+  return [...nodeWrites(repaired.nodes), ...repaired.settings.map((key) => ({ path: ['settings', key] }))];
 }
 
 /** These nodes, each written whole as its own row, as a change to it would be (restore's repairs: `restoreState`'s `repaired`). */
