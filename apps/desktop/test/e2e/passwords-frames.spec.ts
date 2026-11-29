@@ -13,7 +13,7 @@
  *    awake on the page's own field, and the frame's sign-in gets no menu and sends nothing.
  * 5. **A frame sign-in's own answer** (#68): a form in the frame posts within the frame. A 401, or a 200 with the form
  *    drawn again, takes the sign-in back (no save card left); a frame sandboxed by a CSP header (allow-same-origin)
- *    sends nothing; a 200 to another page is saved as before.
+ *    sends nothing; a 302 then a 200 is signed in; a 200 to another page is saved as before.
  */
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -61,18 +61,23 @@ function startSite(): Promise<Site> {
       req.resume();
       req.on('end', () => {
         if (mode === '401') res.writeHead(401, { 'content-type': 'text/html; charset=utf-8' }).end('<!doctype html><p>Wrong password.</p>');
+        else if (mode === 'redirect') res.writeHead(302, { location: '/frame-done' }).end();
         else if (mode === 'again') res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(FRAME_FORM('again'));
         else res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end('<!doctype html><p>Signed in.</p>');
       });
       return;
     }
-    const framed = req.url?.match(/^\/frame-form\/(401|again|ok|csp)$/);
+    if (req.url === '/frame-done') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end('<!doctype html><p>Signed in.</p>');
+      return;
+    }
+    const framed = req.url?.match(/^\/frame-form\/(401|again|ok|csp|redirect)$/);
     if (framed) {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', ...(framed[1] === 'csp' ? { 'content-security-policy': 'sandbox allow-same-origin allow-scripts allow-forms' } : {}) });
       res.end(FRAME_FORM(framed[1]!));
       return;
     }
-    const outer = req.url?.match(/^\/frame-login\/(401|again|ok|csp)$/);
+    const outer = req.url?.match(/^\/frame-login\/(401|again|ok|csp|redirect)$/);
     if (outer) {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
       res.end(`<!doctype html><title>Sign in</title><h1>Sign in</h1><iframe id="fr" src="/frame-form/${outer[1]}" style="width:420px;height:260px;border:0"></iframe>`);
@@ -238,6 +243,11 @@ test('passwords: a frame sign-in’s own answer: a 401 or its form again takes i
     // A frame sandboxed by a CSP header, allow-same-origin: never used.
     await signIn('csp');
     expect(await types(app)).not.toContain('submitted');
+
+    // A 302, then a 200: signed in, nothing taken back.
+    await signIn('redirect');
+    expect(await types(app)).toContain('signedIn');
+    expect(await types(app)).not.toContain('failed');
 
     // A 200 to another page: saved as before.
     await signIn('ok');
