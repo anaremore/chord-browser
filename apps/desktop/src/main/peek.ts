@@ -9,6 +9,7 @@ import { springCurve, springs } from '@chord/tokens';
 import type { Session, WebContents } from 'electron';
 import { firstLoadPending } from './agents/pickers';
 import { uiScale } from './platform';
+import { pageOf } from './view-page';
 import type { TabManager } from './tabs';
 import type { AppWindow } from './window';
 
@@ -91,6 +92,18 @@ export class Peeks {
   /** Peek's page in this window, while one is open. */
   contents(w: AppWindow): WebContents | null {
     return this.open.has(w.id) ? w.peekContents : null;
+  }
+
+  /**
+   * Peek's page growing into this window's frame (Open in Today): its id and page, out of the open ones until it's a
+   * tab. A session whose proxy begins failing keeps its address as it does an open Peek's (#461). The page is the tab
+   * manager's: once it's let go (closeFloatingIn), none, though the window shows it until the growth ends (#469 r1,
+   * Fable's N1: a second hold would keep it twice).
+   */
+  growingOf(w: AppWindow): { nodeId: NodeId; contents: WebContents } | null {
+    const nodeId = this.growing.get(w.id);
+    const contents = nodeId ? pageOf(this.deps.tabs.getFloating(nodeId)) : undefined;
+    return nodeId && contents ? { nodeId, contents } : null;
   }
 
   /** The id Peek's page in this window has (as it would as a tab), while one is open. */

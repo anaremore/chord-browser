@@ -2867,12 +2867,21 @@ export class Browser {
     // its chord's. After the tabs below are held, so a new one isn't put to sleep with them.
     const promoted: { w: AppWindow; url: string }[] = [];
     for (const w of this.windows.values()) {
-      const peek = this.peeks.contents(w);
-      if (!peek || peek.isDestroyed() || peek.session !== ses) continue;
-      const nodeId = this.peeks.nodeOf(w);
-      const url = (nodeId && this.tabs.floatingAddress(nodeId)) || peek.getURL();
-      this.peeks.close(w);
-      if (url) promoted.push({ w, url });
+      // An open Peek, and one growing into the frame (Open in Today), each: a growing one's page closes below with the
+      // session's floating pages, so its growth ends with no tab of it (#455), and its address is kept here as an open
+      // one's is (#461). Both at once when one opened while the last still grew (#469 r1, Fable's N2).
+      const open = this.peeks.contents(w);
+      const growing = this.peeks.growingOf(w);
+      const found = [
+        ...(open ? [{ page: open, nodeId: this.peeks.nodeOf(w), isOpen: true }] : []),
+        ...(growing && growing.contents !== open ? [{ page: growing.contents, nodeId: growing.nodeId, isOpen: false }] : []),
+      ];
+      for (const { page, nodeId, isOpen } of found) {
+        if (page.isDestroyed() || page.session !== ses) continue;
+        const url = (nodeId && this.tabs.floatingAddress(nodeId)) || page.getURL();
+        if (isOpen) this.peeks.close(w);
+        if (url) promoted.push({ w, url });
+      }
     }
     for (const { chordId, url } of this.minis.closeIn(ses)) {
       if (!chordId || !url) continue;
