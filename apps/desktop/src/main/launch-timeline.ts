@@ -22,6 +22,8 @@ const started = Date.now();
 const marks: string[] = [];
 let firstLoaded = false;
 let titled = false;
+/** about:blank has loaded in some page (#485): said once in the marks. */
+let blankLoaded = false;
 let enabled = false;
 /** The 5 s block was printed: the launch was slow, so its quit says how it ended too (#321). */
 let dumped = false;
@@ -74,6 +76,12 @@ export function watchLaunch(slowAfterMs = 5000): void {
       stopNetLog();
     });
     contents.on('did-finish-load', () => {
+      // Not a web page, so never the first page (a tab can load it on the way to its page), but said, once: a launch
+      // whose first page is about:blank would otherwise read as one that never loaded one (#485, #476's misreading).
+      if (!blankLoaded && !firstLoaded && contents.getURL() === 'about:blank') {
+        blankLoaded = true;
+        mark('about:blank loaded (not a web page: not counted as the first page)');
+      }
       if (firstLoaded || !web()) return;
       mark('first page loaded');
       firstLoaded = true;
