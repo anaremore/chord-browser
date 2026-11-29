@@ -318,9 +318,12 @@ function ToolRow({ messages }: { messages: AssistantMessage[] }) {
   const [open, setOpen] = useState(false);
   // The same step again counted, never one tab as many (the owner's card-game run on 982ce10); a note said N times
   // counted once (#395). One kind of step: its count apart, never clipped off with its words; the whole label its title.
-  const steps = messages.flatMap((m) => (m.body.role === 'tool' ? [{ tool: m.body.tool, summary: m.body.summary, ...((m.body.times ?? 0) > 1 ? { times: m.body.times } : {}) }] : []));
-  // Its most repeated note's count apart, last (round 2 of #395); the whole label, in order, as its title.
-  const { label, times } = toolRowParts(steps);
+  const steps = messages.flatMap((m) =>
+    m.body.role === 'tool' ? [{ tool: m.body.tool, summary: m.body.summary, ...((m.body.times ?? 0) > 1 ? { times: m.body.times } : {}), ...((m.body.more ?? 0) > 0 ? { more: m.body.more } : {}) }] : [],
+  );
+  // Its most repeated note's count apart, last (round 2 of #395), or a tab's “N more notes” (#412); the whole label, in
+  // order, as its title.
+  const { label, times, tail } = toolRowParts(steps);
   const whole = toolRowLabel(steps);
   return (
     <div className={styles.toolRow}>
@@ -328,6 +331,7 @@ function ToolRow({ messages }: { messages: AssistantMessage[] }) {
         <span className={styles.ellipsis}>{label}</span>
         {/* Its space inside, for the button's name (*… (3 times)*); the row's gap spaces it on screen. */}
         {(times ?? 0) > 1 && <span className={styles.toolTimes}>{` (${times} times)`}</span>}
+        {tail && <span className={styles.toolTimes}>{label ? ` · ${tail}` : tail}</span>}
         <ChevronDown size={13} strokeWidth={2} className={styles.chevron} aria-hidden />
       </button>
       {open && (

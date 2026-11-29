@@ -665,7 +665,10 @@ function bodyFrom(raw: unknown): AssistantMessageBody | null {
       // How many times a note was said (#395), only when it's sound.
       const times = b['times'];
       const counted = typeof times === 'number' && Number.isSafeInteger(times) && times > 1 ? { times } : {};
-      return tool !== null && summary !== null && detail !== null ? { role: 'tool', tool, summary, detail, ok: b['ok'] === true, ...counted } : null;
+      // A tab's row of how many more notes came (#412): its count, only when it's sound.
+      const more = b['more'];
+      const mores = typeof more === 'number' && Number.isSafeInteger(more) && more > 0 ? { more } : {};
+      return tool !== null && summary !== null && detail !== null ? { role: 'tool', tool, summary, detail, ok: b['ok'] === true, ...counted, ...mores } : null;
     }
     case 'approval': {
       const tool = text(b['tool'], 100);

@@ -164,7 +164,7 @@ export type AssistantMessageBody =
    * chat is open: in memory only, never saved, since it holds the values.
    * Saved, it's just the line (*Filled 4 fields in “Sign up”*).
    */
-  | { role: 'tool'; tool: string; summary: string; detail: string; ok: boolean; fill?: AssistantFillCard; /** #395: how many times its words were said (a note the page set off again and again), when more than once. */ times?: number }
+  | { role: 'tool'; tool: string; summary: string; detail: string; ok: boolean; fill?: AssistantFillCard; /** #395: how many times its words were said (a note the page set off again and again), when more than once. */ times?: number; /** #412: a tab's row of how many more notes came (its words say it): their count. */ more?: number }
   /** A read beyond the thread's scope that asked first, kept as a record of the grant. */
   | { role: 'approval'; tool: string; description: string; target: string[]; decision: AssistantApprovalDecision; act?: AssistantActCard }
   | { role: 'divider'; text: string };
@@ -547,7 +547,11 @@ export function toolRowLabel(steps: readonly { tool: string; summary: string; ti
  * #395: a run of steps' row, its count apart when it's one kind of step (a note said N times), so a closed row shows the
  * count whatever the words' length (they're clipped; the count isn't). Several kinds: the label whole (toolRowLabel).
  */
-export function toolRowParts(steps: readonly { tool: string; summary: string; times?: number }[]): { label: string; times?: number } {
+export function toolRowParts(steps: readonly { tool: string; summary: string; times?: number; more?: number }[]): { label: string; times?: number; tail?: string } {
+  // #412: a tab's row of how many more notes came (its flag, never its words): said apart, after the clipped label, and
+  // every other count with its own words in the label (never one lifted beside another note's).
+  const mores = steps.filter((s) => (s.more ?? 0) > 0);
+  if (mores.length) return { label: toolRowLabel(steps.filter((s) => !((s.more ?? 0) > 0))), tail: mores.map((s) => s.summary).join(' · ') };
   const whole = toolRowLabel(steps);
   const counts = new Map<string, number>();
   for (const s of steps) counts.set(s.summary, (counts.get(s.summary) ?? 0) + (s.times ?? 1));

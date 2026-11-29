@@ -151,8 +151,10 @@ interface ThreadState extends DuetChat {
    * how many times past the cap (#371).
    */
   caught: Map<NodeId, CaughtNote[]>;
-  /** #371: each tab's last note's chat row, while it may still count repeats (it's the chat's last message). */
-  noteRows: Map<NodeId, { text: string; detail: string; message: AssistantMessage; count: number }>;
+  /** #371, #398: each tab's note rows in the chat (since your last message: the ones a repeat may count on). */
+  noteRows: Map<NodeId, NoteRow[]>;
+  /** #398: each tab's row of how many more notes came, past NOTE_ROWS since your last message. */
+  moreRows: Map<NodeId, NoteRow>;
   /** #395: when each tab's current lease began (control/stamp.ts): a repeat past the cap folds only onto one since. */
   leaseStarts: Map<NodeId, number>;
   /** Each action under way in a tab, its own end (user-watch's UserAction), oldest first. */
@@ -440,6 +442,7 @@ export class AssistantService {
       actionEnds: new Map(),
       caught: new Map(),
       noteRows: new Map(),
+      moreRows: new Map(),
       leaseStarts: new Map(),
       stopUnsaid: false,
       stoppedBy: null,
@@ -1719,13 +1722,14 @@ export class AssistantService {
               // Closed tabs' notes never stay behind (#348, Argon's N2), nor their rows' (#395).
               for (const id of s.caught.keys()) if (nodeOf(this.browser.store.state, id)?.kind !== 'tab') s.caught.delete(id);
               for (const id of s.noteRows.keys()) if (nodeOf(this.browser.store.state, id)?.kind !== 'tab') s.noteRows.delete(id);
+              for (const id of s.moreRows.keys()) if (nodeOf(this.browser.store.state, id)?.kind !== 'tab') s.moreRows.delete(id);
               for (const id of s.leaseStarts.keys()) if (nodeOf(this.browser.store.state, id)?.kind !== 'tab') s.leaseStarts.delete(id);
               const said = this.userTabNote(node.id, contents, what, detail, from);
               if (said === null) return;
               // In the chat, and in the next result there, so the model never says done when the page said no. When it
               // came, so that result tells its own from earlier ones (#348); the same words grouped as it's taken (#371).
               waitFor(s.caught, node.id, said, PAGE_WORDED.has(what), s.leaseStarts.get(node.id) ?? 0);
-              if (s.thread) this.noteRow(s, node.id, said, contents.isDestroyed() ? '' : contents.getURL());
+              if (s.thread) this.noteRow(s, node.id, said, contents.isDestroyed() ? '' : contents.getURL(), PAGE_WORDED.has(what));
             },
             askDownload: async (download, signal) => {
               if (contents.isDestroyed()) return false;
@@ -1855,33 +1859,59 @@ export class AssistantService {
   }
 
   /**
-   * #371: a note's muted row in the chat: a repeat of the tab's last note, while its row is still the chat's last
-   * message, counts on that row (*… (N times)*), never a row per alert; anything else in between, a new row.
+   * #371, #398: a note's muted row in the chat. A repeat (the same words and address) counts on its tab's row anywhere in
+   * the current run of activity rows (*… (N times)*), never on one the user has moved past (anything else after it: the
+   * assistant's words or image, a card, your message); else a new row. The page's own words (`pageWorded`) are at most
+   * NOTE_ROWS rows a tab since your last message, then one row of how many more came; Chord's own notes (a picker, a
+   * print, the clipboard) always get their row (#412).
    */
-  private noteRow(state: ThreadState, nodeId: NodeId, said: string, detail: string): void {
-    const last = state.noteRows.get(nodeId);
-    // Moved past: anything after it in the chat, the assistant's words streaming after it included (a block or an image
-    // after it, on the reply still being written: Fable's and Carbon's B1 on #395), or the page gone elsewhere (its
-    // address isn't the row's: both reviewers' nit).
-    const streamedAfter = (id: string) => {
+  private noteRow(state: ThreadState, nodeId: NodeId, said: string, detail: string, pageWorded: boolean): void {
+    // Your last message: a tab's rows, and its cap, are counted from there (#398).
+    const yours = state.messages.findLastIndex((m) => m.body.role === 'user');
+    const since = (row: NoteRow) => state.messages.indexOf(row.message) > yours;
+    const rows = (state.noteRows.get(nodeId) ?? []).filter(since);
+    // A row a repeat may count on: in the current run of activity rows, nothing but activity rows after it in the chat,
+    // and none of the assistant's reply streaming after them (a block, an image being made: Fable's and Carbon's B1 on
+    // #395). Never one the user has moved past (#395's rule).
+    const inRun = (message: AssistantMessage) => {
+      const at = state.messages.indexOf(message);
+      if (at < 0) return false;
+      const after = state.messages.slice(at);
+      // A fill card breaks it, as the chat shows it (#412: only plain steps are a run).
+      if (!after.slice(1).every((m) => m.body.role === 'tool' && !m.body.fill)) return false;
       const body = state.streaming?.body;
-      return body?.role === 'assistant' && (Boolean(body.blocks?.some((b) => b.after === id)) || (body.making ?? 0) > 0);
+      if (body?.role !== 'assistant') return true;
+      return (body.making ?? 0) === 0 && !after.some((m) => body.blocks?.some((b) => b.after === m.id));
     };
-    if (last && last.text === said && last.detail === detail && state.messages.at(-1) === last.message && !streamedAfter(last.message.id)) {
-      last.count++;
-      // Its words as they are, its count apart (the row's label counts it: #395); saved with the next push, never once
-      // a repeat (both reviewers' nit).
-      if (last.message.body.role === 'tool') last.message.body = { ...last.message.body, times: last.count };
-      this.dirtyRows.add(last.message);
+    const counted = (row: NoteRow, summary?: string) => {
+      row.count++;
+      // Its words as they are, its count apart (#395); the more row's words are its count (Chord's own, never the
+      // page's: #398). Saved with the next push, never once a repeat.
+      if (row.message.body.role === 'tool') row.message.body = { ...row.message.body, ...(summary === undefined ? { times: row.count } : { summary, more: row.count }) };
+      this.dirtyRows.add(row.message);
       this.schedulePush();
+    };
+    // The same words and address, anywhere in the run (A, B, A, B: two rows: #398); else a new row.
+    const same = rows.findLast((r) => r.text === said && r.detail === detail && inRun(r.message));
+    if (same) return counted(same);
+    // Past NOTE_ROWS of this tab's since your last message: one row says how many more came (#398).
+    // Chord's own notes never count against it, nor are folded into it (#412, Carbon's SF1: the clipboard's warning).
+    if (pageWorded && rows.filter((r) => r.pageWorded).length >= NOTE_ROWS) {
+      const more = state.moreRows.get(nodeId);
+      if (more && since(more) && inRun(more.message)) return counted(more, moreNotes(more.count + 1));
+      state.moreRows.set(nodeId, { text: '', detail, message: this.addNoteRow(state, moreNotes(1), detail, 1), count: 1, pageWorded: true });
       return;
     }
-    const message: AssistantMessage = { id: uuidv7(), threadId: state.thread!.id, createdAt: Date.now(), body: { role: 'tool', tool: 'act', summary: said, detail, ok: false } };
-    // Now, not after its save: the next repeat finds it.
+    state.noteRows.set(nodeId, [...rows, { text: said, detail, message: this.addNoteRow(state, said, detail), count: 1, pageWorded }]);
+  }
+
+  /** A note's row, added now, not after its save: the next repeat finds it. */
+  private addNoteRow(state: ThreadState, summary: string, detail: string, more?: number): AssistantMessage {
+    const message: AssistantMessage = { id: uuidv7(), threadId: state.thread!.id, createdAt: Date.now(), body: { role: 'tool', tool: 'act', summary, detail, ok: false, ...(more ? { more } : {}) } };
     state.messages.push(message);
     void this.persistence.assistant({ op: 'saveMessage', message: saved(message) }).catch(() => undefined);
     this.schedulePush();
-    state.noteRows.set(nodeId, { text: said, detail, message, count: 1 });
+    return message;
   }
 
   /** #395: note rows whose count changed since they were saved, saved together (each push, and as Chord quits). */
@@ -2508,6 +2538,20 @@ export function actCard(card: ControlCard): AssistantActCard | null {
 const CAUGHT_KINDS = 10;
 /** #371: at most this many waiting notes kept in a tab; past it, a repeat counts on its latest kept one. */
 const CAUGHT_KEPT = 100;
+/** #371, #398: a note's row in the chat: its words, the address it came from, the row, and how many times. */
+interface NoteRow {
+  text: string;
+  detail: string;
+  message: AssistantMessage;
+  count: number;
+  /** #412: the page's own words (a dialog's text, an address), which the rows' cap counts. */
+  pageWorded: boolean;
+}
+/** #398: at most this many note rows a tab between two of your messages; past them, one row says how many more. */
+const NOTE_ROWS = 20;
+/** #398: that row's words: Chord's own, a count (never the page's words). */
+const moreNotes = (count: number): string => (count === 1 ? '1 more note from this page' : `${count} more notes from this page`);
+
 /** #371: a note waiting in a tab: its words, when it came, how many times (past the cap), and whether the page worded it. */
 interface CaughtNote {
   text: string;

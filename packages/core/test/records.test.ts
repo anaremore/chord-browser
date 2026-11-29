@@ -174,6 +174,16 @@ describe('every type, model → record → model', () => {
       { id: 'm3', threadId: 'th1', createdAt: 3, body: { role: 'tool', tool: 'propose_fill', summary: 'Filled 4 fields', detail: 'Sign up', ok: true } },
     ],
     [
+      'the row of how many more notes came (#398): a tool line like the others',
+      { id: 'm3e', threadId: 'th1', createdAt: 3, body: { role: 'tool', tool: 'act', summary: '480 more notes from this page', detail: 'https://a.example/', ok: false, more: 480 } },
+      { id: 'm3e', threadId: 'th1', createdAt: 3, body: { role: 'tool', tool: 'act', summary: '480 more notes from this page', detail: 'https://a.example/', ok: false, more: 480 } },
+    ],
+    ...([0, -1, 1.5, 'x', 2 ** 60] as unknown[]).map((more): [string, AssistantMessage, AssistantMessage] => [
+      `a “more” row’s count that isn’t sound (${String(more)}): dropped (#412)`,
+      { id: 'm3f', threadId: 'th1', createdAt: 3, body: { role: 'tool', tool: 'act', summary: 'More', detail: '', ok: false, more } as never },
+      { id: 'm3f', threadId: 'th1', createdAt: 3, body: { role: 'tool', tool: 'act', summary: 'More', detail: '', ok: false } },
+    ]),
+    [
       'a note said 25 times, its count kept (round 2 of #395)',
       { id: 'm3c', threadId: 'th1', createdAt: 3, body: { role: 'tool', tool: 'act', summary: 'The page showed an alert (alert: “Saved”); it was closed', detail: 'https://a.example/', ok: false, times: 25 } },
       { id: 'm3c', threadId: 'th1', createdAt: 3, body: { role: 'tool', tool: 'act', summary: 'The page showed an alert (alert: “Saved”); it was closed', detail: 'https://a.example/', ok: false, times: 25 } },

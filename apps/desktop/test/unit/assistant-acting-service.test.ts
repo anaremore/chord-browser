@@ -787,7 +787,7 @@ describe('The service’s side of acting (S18 M2e-2a; the reviews of #147)', () 
     await vi.waitFor(async () => expect(await rows(t)).toEqual([`${ALERT} ×25`, PICKER]));
   });
 
-  it('#371: an alert, a picker, then the alert again: grouped in the result, but a new chat row once something came between', async () => {
+  it('#371: an alert, a picker, then the alert again: grouped in the result; in the chat, the repeat counts on its row in the same run (#398)', async () => {
     const t = setup();
     const { s, host } = await hostOf(t);
     (s as unknown as { thread: unknown }).thread = { id: 'th1' };
@@ -795,7 +795,8 @@ describe('The service’s side of acting (S18 M2e-2a; the reviews of #147)', () 
     leases.deps!.note('file', 'a file picker');
     alert();
     expect(host.caught({ id: t.mine }, Infinity).earlier).toEqual([`${ALERT} (2 times)`, PICKER]);
-    await vi.waitFor(async () => expect(await rows(t)).toEqual([ALERT, PICKER, ALERT]));
+    // The picker's row is in the same run of activity rows: the repeat counts on the alert's (#398).
+    await vi.waitFor(async () => expect(await rows(t)).toEqual([`${ALERT} ×2`, PICKER]));
   });
 
   it('#371: an alert, then the assistant’s own words in the chat, then the alert again: a new row, never a count on one above what came between', async () => {
@@ -864,7 +865,7 @@ describe('The service’s side of acting (S18 M2e-2a; the reviews of #147)', () 
     expect(said.caught).toEqual(['1 more note from the page wasn’t kept']);
   });
 
-  it('#395: rows are each tab’s: an alert in one tab, the same words in another, then the first again: three rows (Fable’s SF4)', async () => {
+  it('#395: rows are each tab’s: an alert in one tab, the same words in another, then the first again: each tab its own row, the repeat counted on its tab’s (Fable’s SF4; #398)', async () => {
     const t = setup();
     const { s } = await hostOf(t);
     (s as unknown as { thread: unknown }).thread = { id: 'th1' };
@@ -874,7 +875,8 @@ describe('The service’s side of acting (S18 M2e-2a; the reviews of #147)', () 
     mine.note('dialog', 'alert: “Saved”');
     other.note('dialog', 'alert: “Saved”');
     mine.note('dialog', 'alert: “Saved”');
-    await vi.waitFor(async () => expect(await rows(t)).toEqual([ALERT, ALERT, ALERT]));
+    // Each tab its own row; the first tab's repeat counts on its own, in the same run (#398).
+    await vi.waitFor(async () => expect(await rows(t)).toEqual([`${ALERT} ×2`, ALERT]));
   });
 
   it('#395: the same words after the page went elsewhere: a new row, with its new address (both reviewers’ nit)', async () => {
@@ -935,6 +937,163 @@ describe('The service’s side of acting (S18 M2e-2a; the reviews of #147)', () 
     const since = stamp();
     alert();
     expect(host.caught({ id: t.mine }, since)).toEqual({ caught: [ALERT], earlier: [`${ALERT} (120 times)`] });
+  });
+
+  /** #398: alert number i, its own words. */
+  const alertN = (i: number, deps = leases.deps!) => deps.note('dialog', `alert: “${i}”`);
+  const alertText = (i: number) => `The page showed an alert (alert: “${i}”); it was closed`;
+  /** #398: the chat's state, a chat thread on it. */
+  const chatOf = async (t: ReturnType<typeof setup>) => {
+    const { s, host } = await hostOf(t);
+    (s as unknown as { thread: unknown }).thread = { id: 'th1' };
+    return { s: s as unknown as { messages: { id: string; body: Record<string, unknown> }[]; streaming: unknown }, host };
+  };
+
+  it('#398: A and B alternating 100 times each: two rows, each with its count (a repeat counts on its row anywhere in the run)', async () => {
+    const t = setup();
+    await chatOf(t);
+    for (let i = 0; i < 100; i++) {
+      leases.deps!.note('dialog', 'alert: “A”');
+      leases.deps!.note('dialog', 'alert: “B”');
+    }
+    await vi.waitFor(async () => expect(await rows(t)).toEqual([`${'The page showed an alert (alert: “A”); it was closed'} ×100`, `${'The page showed an alert (alert: “B”); it was closed'} ×100`]));
+  });
+
+  it('#398: 500 different alerts: 20 rows, then one row with how many more (“480 more notes from this page”); the model still hears them as #395 caps them', async () => {
+    const t = setup();
+    const { host } = await chatOf(t);
+    for (let i = 0; i < 500; i++) alertN(i);
+    await vi.waitFor(async () => {
+      const said = await rows(t);
+      expect(said).toHaveLength(21);
+      expect(said.slice(0, 20)).toEqual(Array.from({ length: 20 }, (_, i) => alertText(i)));
+      expect(said[20]).toBe('480 more notes from this page');
+    });
+    // Only the chat's rows are folded: the model's notes, as #395 says them.
+    const heard = host.caught({ id: t.mine }, Infinity).earlier;
+    expect(heard.slice(0, 10)).toEqual(Array.from({ length: 10 }, (_, i) => alertText(i)));
+    expect(heard[10]).toBe('490 more notes from the page weren’t kept');
+  });
+
+  it('#412: Chord’s own notes after 20 of the page’s (a picker, a print, the clipboard): rows of their own, never folded into “N more” (Carbon’s SF1)', async () => {
+    const t = setup();
+    await chatOf(t);
+    for (let i = 0; i < 20; i++) alertN(i);
+    leases.deps!.note('file', 'a file picker');
+    leases.deps!.note('print', '');
+    leases.deps!.note('clipboard', 'not put back');
+    alertN(20);
+    await vi.waitFor(async () => {
+      const said = await rows(t);
+      expect(said.slice(20)).toEqual([PICKER, PRINT, 'The page copied something to your clipboard while the assistant acted, and Chord couldn’t put back what you had; check it before you paste', '1 more note from this page']);
+    });
+  });
+
+  it('#412: the “more” row carries its count as a flag (more), its words Chord’s', async () => {
+    const t = setup();
+    const { s } = await chatOf(t);
+    for (let i = 0; i < 23; i++) alertN(i);
+    await vi.waitFor(() => expect(s.messages.at(-1)!.body).toMatchObject({ summary: '3 more notes from this page', more: 3 }));
+  });
+
+  it('#412: a fill card between two alerts breaks the run, as the chat shows it (Carbon’s SF3)', async () => {
+    const t = setup();
+    const { s } = await chatOf(t);
+    leases.deps!.note('dialog', 'alert: “A”');
+    s.messages.push({ id: 'fill', body: { role: 'tool', tool: 'propose_fill', summary: 'Proposed 2 fields', detail: '', ok: true, fill: { formId: 'f', fields: [] } } } as never);
+    leases.deps!.note('dialog', 'alert: “A”');
+    await vi.waitFor(async () => expect(await rows(t)).toEqual(['The page showed an alert (alert: “A”); it was closed', 'The page showed an alert (alert: “A”); it was closed']));
+    // Past the cap too (the two A rows count: 18 more fill it, 2 go in its more row): a more row after the card, its own.
+    for (let i = 0; i < 20; i++) alertN(i);
+    s.messages.push({ id: 'fill2', body: { role: 'tool', tool: 'propose_fill', summary: 'Proposed 2 fields', detail: '', ok: true, fill: { formId: 'f', fields: [] } } } as never);
+    alertN(99);
+    await vi.waitFor(async () => expect((await rows(t)).filter((r) => r?.endsWith('from this page'))).toEqual(['2 more notes from this page', '1 more note from this page']));
+  });
+
+  it('#412: past the cap, the assistant’s words, then more: the first more row keeps its count, a new one after the words (Carbon’s SF4)', async () => {
+    const t = setup();
+    const { s } = await chatOf(t);
+    for (let i = 0; i < 25; i++) alertN(i);
+    const more = s.messages.at(-1)!;
+    s.streaming = { id: 'reply', body: { role: 'assistant', text: 'Many alerts.', blocks: [{ at: 0, after: more.id }] } };
+    alertN(25);
+    alertN(26);
+    await vi.waitFor(async () => expect((await rows(t)).filter((r) => r?.endsWith('from this page'))).toEqual(['5 more notes from this page', '2 more notes from this page']));
+  });
+
+  it('#412: two tabs past 20 in one turn: each its own “more” row and count; a closed tab’s is let go of (Carbon’s SF4)', async () => {
+    const t = setup();
+    const { s } = await chatOf(t);
+    const mine = leases.deps!;
+    await (t.service as unknown as { actingHost(s: unknown): { lease: { begin(node: unknown): Promise<string | null> } } }).actingHost(s).lease.begin({ id: t.other });
+    const other = leases.deps!;
+    for (let i = 0; i < 25; i++) alertN(i, mine);
+    for (let i = 0; i < 23; i++) alertN(i, other);
+    await vi.waitFor(async () => expect((await rows(t)).filter((r) => r?.endsWith('from this page'))).toEqual(['5 more notes from this page', '3 more notes from this page']));
+    t.store.dispatch({ t: 'tab.close', windowId: 'w1', nodeId: t.mine });
+    alertN(50, other);
+    expect((s as unknown as { moreRows: Map<string, unknown> }).moreRows.has(t.mine)).toBe(false);
+  });
+
+  it('#398: one past the cap: “1 more note from this page”', async () => {
+    const t = setup();
+    await chatOf(t);
+    for (let i = 0; i < 21; i++) alertN(i);
+    await vi.waitFor(async () => expect((await rows(t)).at(-1)).toBe('1 more note from this page'));
+  });
+
+  it('#398: a page whose own words read like the row (“37 more notes from this page”) is its own note, never the count', async () => {
+    const t = setup();
+    await chatOf(t);
+    leases.deps!.note('dialog', 'alert: “37 more notes from this page”');
+    await vi.waitFor(async () => expect(await rows(t)).toEqual(['The page showed an alert (alert: “37 more notes from this page”); it was closed']));
+  });
+
+  it('#398: the assistant’s words between: a repeat after them starts a new row, never one above them (#395’s rule)', async () => {
+    const t = setup();
+    const { s } = await chatOf(t);
+    leases.deps!.note('dialog', 'alert: “A”');
+    leases.deps!.note('dialog', 'alert: “B”');
+    const b = s.messages.at(-1)!;
+    s.streaming = { id: 'reply', body: { role: 'assistant', text: 'Two alerts.', blocks: [{ at: 0, after: b.id }] } };
+    leases.deps!.note('dialog', 'alert: “A”');
+    await vi.waitFor(async () => expect(await rows(t)).toEqual(['The page showed an alert (alert: “A”); it was closed', 'The page showed an alert (alert: “B”); it was closed', 'The page showed an alert (alert: “A”); it was closed']));
+  });
+
+  it('#398: the cap starts again at your next message, and is each tab’s', async () => {
+    const t = setup();
+    const { s } = await chatOf(t);
+    for (let i = 0; i < 25; i++) alertN(i);
+    s.messages.push({ id: 'u2', body: { role: 'user', text: 'again', attachments: [] } } as never);
+    for (let i = 100; i < 105; i++) alertN(i);
+    await (t.service as unknown as { actingHost(s: unknown): { lease: { begin(node: unknown): Promise<string | null> } } }).actingHost(s).lease.begin({ id: t.other });
+    for (let i = 200; i < 203; i++) alertN(i);
+    await vi.waitFor(async () => {
+      const said = await rows(t);
+      // 20 + the more row, then 5 after your message, then the other tab's 3.
+      expect(said).toHaveLength(21 + 5 + 3);
+      expect(said[20]).toBe('5 more notes from this page');
+      expect(said.slice(21, 26)).toEqual([100, 101, 102, 103, 104].map(alertText));
+    });
+  });
+
+  it('#398: the more row’s count saved with the push, and as Chord quits (as #395’s counts are), its words Chord’s own', async () => {
+    const t = setup();
+    const { s } = await chatOf(t);
+    const persistence = (t.service as unknown as { persistence: { assistant: (q: { op: string; message?: { body: { summary?: string } } }) => Promise<unknown> } }).persistence;
+    const real = persistence.assistant.bind(persistence);
+    const saved: (string | undefined)[] = [];
+    persistence.assistant = async (q) => {
+      if (q.op === 'saveMessage') saved.push(q.message?.body.summary);
+      return real(q);
+    };
+    for (let i = 0; i < 30; i++) alertN(i);
+    // 20 rows and the more row, each saved as made; its count not yet.
+    expect(saved).toHaveLength(21);
+    expect(saved.at(-1)).toBe('1 more note from this page');
+    s.streaming = null;
+    await (t.service as unknown as { quit(): Promise<void> }).quit();
+    expect(saved.at(-1)).toBe('10 more notes from this page');
   });
 
   it('#371: repeats on both sides of a step’s start: each list counts its own', async () => {
