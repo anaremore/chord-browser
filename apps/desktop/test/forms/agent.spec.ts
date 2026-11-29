@@ -429,6 +429,47 @@ test('a one-step sign-in that shows its password field when the email takes focu
   expect(await page.inputValue('#p')).toBe('secret pass');
 });
 
+// #41 item 1: a page that shows its password field a moment after the email takes focus (a timer, a fetch), with no
+// event the agent hears. The agent watches the focused form for a short while after focus, so the menu's kind is a
+// sign-in by the time you pick, and the pick fills both; quiet where nothing shows.
+const LATE_REVEAL = '<form id="f"><input id="u" type="email" name="email" aria-label="Email"><input id="p" type="password" name="password" aria-label="Password" style="display:none"><button>Log in</button></form>';
+
+test('a password field the page shows 300 ms after the email takes focus, with no event: a sign-in by then, and a pick fills both (#41)', async ({ page }) => {
+  const a = await open(page, LATE_REVEAL);
+  await page.evaluate(() => document.getElementById('u')!.addEventListener('focus', () => setTimeout(() => ((document.getElementById('p') as HTMLElement).style.display = ''), 300)));
+  await a.clear();
+  await page.focus('#u');
+  await a.settle();
+  expect((await a.of('focus')).at(-1)).toMatchObject({ formId: 'f1', role: 'username' });
+  expect((await a.of('focus')).at(-1)?.['kind']).not.toBe('sign-in');
+  await page.waitForTimeout(600);
+  expect((await a.of('focus')).at(-1)).toMatchObject({ formId: 'f1', kind: 'sign-in', role: 'username' });
+  await a.clear();
+  await fill(page, FILL);
+  expect(await a.of('filled')).toEqual([{ formId: 'f1', ok: true }]);
+  expect(await page.inputValue('#p')).toBe('secret pass');
+});
+
+test('the watch after focus is quiet where nothing shows, and stops: no scan, no message past its first answer (#41)', async ({ page }) => {
+  const a = await open(page, LATE_REVEAL);
+  await page.evaluate(() => {
+    const own = Document.prototype.querySelectorAll;
+    const g = globalThis as unknown as { scans: number };
+    g.scans = 0;
+    Document.prototype.querySelectorAll = function (this: Document, selector: string) {
+      if (selector === 'input, select, textarea') g.scans++;
+      return own.call(this, selector);
+    } as typeof own;
+  });
+  await page.focus('#u');
+  await a.settle();
+  await a.clear();
+  // Longer than any watch: nothing shown, so nothing scanned and nothing sent.
+  await page.waitForTimeout(3_000);
+  expect(await page.evaluate(() => (globalThis as unknown as { scans: number }).scans)).toBe(0);
+  expect(await a.messages()).toEqual([]);
+});
+
 test('a first step whose password field waits transparent in the same form: no password to it, then a sign-in once it shows', async ({ page }) => {
   const { password: _password, ...noPassword } = FILL;
   const a = await open(

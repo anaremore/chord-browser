@@ -86,6 +86,13 @@ const SCAN_GAP_MS = 50;
 /** The flush runs on the next animation frame, or after this long if frames don't come. */
 const FLUSH_MS = 100;
 /**
+ * After a field takes focus in a form whose password field the last scan saw hidden: how long, and how often, the agent
+ * looks whether the page has shown it with no event it hears (a timer, a fetch's answer), #41. Then the form is classed
+ * again (a sign-in now), so the menu offers both. Only that form's hidden password fields are looked at.
+ */
+const REVEAL_WATCH_MS = 2_000;
+const REVEAL_LOOK_MS = 100;
+/**
  * `focus` goes out at most this often, with a trailing flush: a smooth scroll moves the field every
  * frame, and at 60 a second main's bucket (20 a second) would drop the last box. At 10 a second the
  * last state always gets through.
@@ -430,6 +437,34 @@ export function startAgent(bridge: PasswordsBridge, options: AgentOptions = {}):
     if (!frame) frame = clock.requestAnimationFrame(flush);
     if (!timer) timer = clock.setTimeout(flush, FLUSH_MS);
   }
+  // ----- A password field shown with no event, after a focus (#41): a short watch of the focused field's form -----
+  let revealTimer = 0;
+  let revealField: HTMLInputElement | null = null;
+  const stopRevealWatch = () => {
+    if (revealTimer) clock.clearTimeout(revealTimer);
+    revealTimer = 0;
+    revealField = null;
+  };
+  stops.push(stopRevealWatch);
+  /** Bounded: it stops at the first reveal (and classes the form again), when the field loses focus, or at the deadline. */
+  const watchForReveal = (el: HTMLInputElement) => {
+    stopRevealWatch();
+    const k = byElement.get(el);
+    if (!k || !k.scanned.elements.some((e, i) => hiddenAt(k, i) && controlType(e) === 'password')) return;
+    const until = performance.now() + REVEAL_WATCH_MS;
+    revealField = el;
+    const look = () => {
+      revealTimer = 0;
+      if (released || revealField !== el || activeElementOf(doc) !== el || performance.now() > until) return stopRevealWatch();
+      if (revealed(byElement.get(el))) {
+        stopRevealWatch();
+        rescanSoon();
+        return;
+      }
+      revealTimer = clock.setTimeout(look, REVEAL_LOOK_MS);
+    };
+    revealTimer = clock.setTimeout(look, REVEAL_LOOK_MS);
+  };
   const onFocusIn = (event: FocusEvent) => {
     if (!live()) return;
     fromRoot(event);
@@ -437,11 +472,13 @@ export function startAgent(bridge: PasswordsBridge, options: AgentOptions = {}):
     if (!isTextField(el)) return;
     focusOn(el);
     if (!focused && !byElement.has(el) && scanWanted) pending = new WeakRef(el);
+    watchForReveal(el);
     schedule();
   };
   const onFocusOut = (event: FocusEvent) => {
     const el = pathOf(event)[0];
     if (!isTextField(el)) return;
+    if (revealField === el) stopRevealWatch();
     if (focused && focused.ref.deref() === el) {
       focused = null;
       schedule();
