@@ -6,7 +6,7 @@
  * (--host-resolver-rules), because Chromium never sends loopback addresses
  * through a proxy. What each server saw is the proof of which way a request went.
  */
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { createServer as createTcpServer, connect, type AddressInfo, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -376,6 +376,51 @@ test('the proxy for every chord and a chord’s own, set in Settings: pages, pri
     await expect(popover.getByRole('alertdialog', { name: `The proxy 127.0.0.1:${proxyB.port} needs you to sign in` })).toBeVisible();
     expect(proxyB.seen).toContain(at('/work'));
     expect([...proxyA.seen, ...direct.seen]).not.toContain(at('/work'));
+  } finally {
+    await app.close();
+  }
+  rmSync(profile, { recursive: true, force: true, maxRetries: 3 });
+});
+
+/** The spelling dictionaries Chromium has downloaded into a profile (`*.bdic`, wherever its sessions keep them). */
+function dictionariesIn(dir: string): string[] {
+  const found: string[] = [];
+  const walk = (at: string) => {
+    for (const name of readdirSync(at)) {
+      const path = join(at, name);
+      // lstat: Chromium's Singleton* files are links to nowhere.
+      const kind = lstatSync(path);
+      if (kind.isDirectory()) walk(path);
+      else if (kind.isFile() && name.endsWith('.bdic')) found.push(path);
+    }
+  };
+  walk(dir);
+  return found;
+}
+
+test('a launch with a proxy saved: the spelling dictionary still downloads, never inside the proxy’s check (#464 r3)', async () => {
+  const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
+  let app = await launch(profile, { CHORD_HOME_URL: 'about:blank' });
+  try {
+    const shell = await pageWhere(app, isShell);
+    const settings = await privacy(app, shell);
+    // A proxy for every chord (one nothing answers at: the test is about the dictionary, which comes from this
+    // computer, test/dictionaries.ts, and a proxy leaves this computer's own addresses direct).
+    await settings.evaluate(() =>
+      (window as unknown as { chord: { settings: { set(s: unknown): Promise<void> } } }).chord.settings.set({
+        proxy: { mode: 'server', server: { scheme: 'http', host: '10.9.9.9', port: 3128, bypass: [] }, pac: null },
+      }),
+    );
+    await expect.poll(() => dictionariesIn(profile).length).toBeGreaterThan(0);
+  } finally {
+    await app.close();
+  }
+  // As a first launch with the proxy saved: no dictionary yet, so this launch downloads it, as its sessions get the proxy.
+  for (const file of dictionariesIn(profile)) rmSync(file, { force: true });
+  app = await launch(profile, { CHORD_HOME_URL: 'about:blank' });
+  try {
+    await pageWhere(app, isShell);
+    await expect.poll(() => dictionariesIn(profile).length, { timeout: 20_000, message: 'no dictionary downloaded at the launch with a proxy saved' }).toBeGreaterThan(0);
   } finally {
     await app.close();
   }

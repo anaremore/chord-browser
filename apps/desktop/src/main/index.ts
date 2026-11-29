@@ -57,7 +57,7 @@ import { PermissionBroker } from './permissions';
 import { ScreenShareBroker, systemPickerFor } from './screen-share';
 import { AuthBroker } from './http-auth';
 import { memoryLow } from './memory';
-import { applySpellcheck, setDictionarySource } from './spellcheck';
+import { applySpellcheckWhenReady, setDictionarySource } from './spellcheck';
 import { openable, urlsFromArgv } from './os-links';
 import { seedForPerformance } from './perf-seed';
 import { originOf } from '@chord/data';
@@ -879,12 +879,20 @@ if (!app.requestSingleInstanceLock()) {
 
     // No dictionary downloads until the saved settings say whether Google-free mode is on.
     setDictionarySource(true);
+    // Electron's own session (Chord's own requests, the Web Store): spelling is on in it by default, and it downloads
+    // into the shared Dictionaries folder; off until its proxy is in use (below, with Chord's own pages', #464 r3).
+    session.defaultSession.setSpellCheckerEnabled(false);
     const ui = session.fromPartition('chord-ui');
     configureUiSession(ui);
     handleChordProtocol(ui);
     hardenAllWebContents();
 
     const profiles = new Map<string, Session>();
+    /** The spelling settings now, for a session whose spelling waited for its proxy. */
+    const spellingSettings = () => {
+      const settings = browser?.store.state.settings ?? DEFAULT_SETTINGS;
+      return { spellcheck: settings.spellcheck, googleFree: settings.googleFree };
+    };
     /** Profiles whose sign-ins couldn't be moved to their partition's new folder this launch, and the old partition each runs on (#315). */
     let partitionFallbacks = new Map<string, string>();
     profileSession = (profileId: string) => {
@@ -916,8 +924,8 @@ if (!app.requestSingleInstanceLock()) {
           listening.add(versionId);
           worker.ipc.on('page:badge', (_event, raw: unknown) => browser?.tabs.setScopeBadge(own, worker.scope, raw));
         });
-        const settings = browser?.store.state.settings ?? DEFAULT_SETTINGS;
-        applySpellcheck(ses, settings.spellcheck, settings.googleFree);
+        // Once its proxy is in use: a dictionary download inside the proxy's check fails for the run (#464 r3).
+        applySpellcheckWhenReady(ses, spellingSettings, proxies.ready(ses));
         profiles.set(profileId, ses);
       }
       return ses;
@@ -1186,7 +1194,8 @@ if (!app.requestSingleInstanceLock()) {
       // Spelling settings (and where dictionaries come from) apply to every profile's session at once,
       // and to Chord's own: its text fields are checked too, so in Google-free mode they mustn't download.
       if (change.patches.some((p) => p.path[0] === 'settings' && (p.path[1] === 'spellcheck' || p.path[1] === 'googleFree'))) {
-        for (const ses of [ui, ...profiles.values()]) applySpellcheck(ses, change.state.settings.spellcheck, change.state.settings.googleFree);
+        // Never on again in a session whose proxy is still being set (#464 r3): it follows once that's done.
+        for (const ses of [ui, session.defaultSession, ...profiles.values()]) applySpellcheckWhenReady(ses, spellingSettings, proxies.ready(ses));
       }
       // Safe Browsing starts or stops with its switch, and with Google-free mode (which keeps it off).
       if (change.patches.some((p) => p.path[0] === 'settings' && (p.path[1] === 'safeBrowsing' || p.path[1] === 'googleFree'))) safeBrowsing.sync();
@@ -1214,7 +1223,8 @@ if (!app.requestSingleInstanceLock()) {
     // Development and tests: the E2E harness's gate opens (first-pages-gate.ts, #321).
     if (!app.isPackaged) void adBlocking.rulesSettled().then(openFirstPagesGate);
     // Before any of Chord's own pages loads (a text field there is what starts a dictionary download).
-    applySpellcheck(ui, browser.store.state.settings.spellcheck, browser.store.state.settings.googleFree);
+    applySpellcheckWhenReady(ui, spellingSettings, proxies.ready(ui));
+    applySpellcheckWhenReady(session.defaultSession, spellingSettings, proxies.ready(session.defaultSession));
     // One-time move for profiles from 0.6.x, whose assistant kept its files (panel.json, images, its empty working
     // folder) in userData/duet. A chat's Claude session was keyed by that folder, so it continues with a summary.
     const oldAssistantFolder = join(app.getPath('userData'), 'duet');
