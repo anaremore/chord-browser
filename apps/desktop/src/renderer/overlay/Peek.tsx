@@ -13,7 +13,7 @@ import { PEEK_CURSOR, PEEK_GRIP, peekGripAt, type PeekGrip, type PeekTarget } fr
 import type { PeekState, SystemInfo } from '@chord/ipc';
 import { Globe, Lock, PanelTopOpen, X } from 'lucide-react';
 import { animate, motion, type Transition } from 'motion/react';
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react';
 import { api } from './api';
 import { CardMotion } from './peek-motion';
 import styles from './Peek.module.css';
@@ -57,7 +57,8 @@ export function PeekChrome({
 
   // While the card moves it's drawn straight into the DOM each frame, and React gets the box once it ends
   // (rendering the chrome every frame cost more than the move itself).
-  const card = useMemo(
+  // Made once: the chrome is keyed per Peek (CommandBar), so a new `initial` with the same key never ends a drag (#80).
+  const [card] = useState(
     () =>
       new CardMotion(initial.card, {
         draw: (b) => {
@@ -81,14 +82,13 @@ export function PeekChrome({
           return 'type' in t && t.type === 'spring' ? animate(0, 1, { ...t, onUpdate, onComplete }) : null;
         },
       }),
-    [initial.card],
   );
 
   useEffect(
     () =>
       api.peek.onState((state) => {
         setPeek(state);
-        card.fromMain(state.card);
+        card.fromMain(state.card, state.growing === true);
       }),
     [card],
   );
@@ -96,19 +96,24 @@ export function PeekChrome({
   useEffect(() => () => card.stop(), [card]);
 
   /** Open as tab: the card stops where it is first, so the page grows from there without a late box moving it. */
-  const openAsTab = () => {
+  const openAsTab = useCallback(() => {
     card.stop();
     setLifted(false);
     void api.peek.expand();
-  };
+  }, [card]);
 
+  // The latest onClose (the command bar's is made anew each render), so the key listener needn't follow it.
+  const close = useRef(onClose);
+  useLayoutEffect(() => {
+    close.current = onClose;
+  });
   // While the overlay has focus (before the page is in, or after a click on the header): the same keys the page has.
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       const command = info.platform === 'darwin' ? event.metaKey : event.ctrlKey;
       if (event.key === 'Escape') {
         event.preventDefault();
-        onClose();
+        close.current();
       } else if (event.key === 'Enter' && command) {
         event.preventDefault();
         openAsTab();
@@ -116,7 +121,8 @@ export function PeekChrome({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  });
+    // Added once (per platform), never again on each render (#80).
+  }, [info.platform, openAsTab]);
 
   const gripAt = (event: ReactPointerEvent) => peekGripAt({ x: event.clientX, y: event.clientY }, card.box, targetOf(event));
 

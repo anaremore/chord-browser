@@ -375,6 +375,16 @@ describe('Peek moved and resized', () => {
     expect(told(again).card).toEqual(told(again).home);
   });
 
+  // #80: ⌘↵ / Ctrl+Enter in Peek's page reaches main, not the overlay: main tells the overlay its page is growing.
+  it('Open as tab tells the overlay the page is growing, so its card stops', () => {
+    const s = newWindow();
+    open(s);
+    expect((told(s) as { growing?: boolean }).growing).toBeFalsy();
+    s.w.growPeekToFrame(true, () => undefined);
+    expect((told(s) as { growing?: boolean }).growing).toBe(true);
+    vi.runAllTimers();
+  });
+
   it('Open as tab grows the page from where the card is', () => {
     const s = newWindow();
     open(s);

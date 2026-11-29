@@ -847,6 +847,8 @@ export class AppWindow {
     if (!view || !this.peek || this.window.isDestroyed()) return done();
     clearTimeout(this.peekTimer);
     this.peekGrowing = true;
+    // The overlay's card stops too: a glide home or a drag no longer moves its header as the page grows (#80).
+    send(this.overlay.webContents, 'peek:state', this.peekState());
     const root = this.window.contentView;
     if (!root.children.includes(view)) root.addChildView(view, root.children.indexOf(this.popover));
     const from = this.peekPageRect();
@@ -876,7 +878,7 @@ export class AppWindow {
   }
 
   private peekState(): PeekState {
-    return { ...this.peek!, card: this.peekCard(), home: this.peekHome(), area: this.frameRect() };
+    return { ...this.peek!, card: this.peekCard(), home: this.peekHome(), area: this.frameRect(), ...(this.peekGrowing ? { growing: true } : {}) };
   }
 
   /** The window's content area in UI units. */
