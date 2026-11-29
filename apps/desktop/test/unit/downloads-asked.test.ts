@@ -102,6 +102,9 @@ function setup(threat: 'malware' | null | undefined = undefined, pendingList?: s
 }
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
+/** A rename to its own name waits through renameWhenFree's backoff (10 tries, about 6.5 s), past vi.waitFor's 1 s default:
+ * a file Windows' scan holds fails the real rename too (#421). */
+const RENAMED = { timeout: 10_000 };
 
 describe('A download the assistant’s click started (S18 M2e-2b)', () => {
   it('is asked about with its own site and a name that can’t spoof one; pending until you say; Allow saves it under its name', async () => {
@@ -117,7 +120,7 @@ describe('A download the assistant’s click started (S18 M2e-2b)', () => {
     t.finish();
     // Renamed to its own name (an async rename): waited for, never assumed after a few ticks (#294: it failed under a
     // full test run's load).
-    await vi.waitFor(() => expect(t.files()).toEqual(['invoicepiz.exe']));
+    await vi.waitFor(() => expect(t.files()).toEqual(['invoicepiz.exe']), RENAMED);
   });
 
   it('Allow, just as Windows’ scan holds the finished file: its rename is tried again until it goes, never left under its pending name (main’s Windows E2E, run 45585360658)', async () => {
@@ -127,7 +130,7 @@ describe('A download the assistant’s click started (S18 M2e-2b)', () => {
     renames.failing = 3;
     renames.tries = 0;
     t.finish();
-    await vi.waitFor(() => expect(t.files()).toEqual(['invoicepiz.exe']), { timeout: 5_000 });
+    await vi.waitFor(() => expect(t.files()).toEqual(['invoicepiz.exe']), RENAMED);
     expect(renames.tries).toBe(4);
     // One that never lets go: it stays where it is, under its pending name, after a bounded number of tries.
     const u = setup();
@@ -151,7 +154,7 @@ describe('A download the assistant’s click started (S18 M2e-2b)', () => {
     await tick();
     expect(t.files()).toEqual([`invoicepiz.exe${PENDING_SUFFIX}`]);
     asked.answer!(true);
-    await vi.waitFor(() => expect(t.files()).toEqual(['invoicepiz.exe']));
+    await vi.waitFor(() => expect(t.files()).toEqual(['invoicepiz.exe']), RENAMED);
   });
 
   it('Don’t deletes it, finished or not; nothing is left in the folder, nor in the list', async () => {
@@ -175,7 +178,7 @@ describe('A download the assistant’s click started (S18 M2e-2b)', () => {
     t.downloads.run('d1', 'open');
     expect(shell.openPath).not.toHaveBeenCalled();
     asked.answer!(true);
-    await vi.waitFor(() => expect(t.row()?.download).toMatchObject({ state: 'completed' }));
+    await vi.waitFor(() => expect(t.row()?.download).toMatchObject({ state: 'completed' }), RENAMED);
   });
 
   it('a crash while asked: what it left under its pending name is deleted at the next launch; one that took its name stays', async () => {
@@ -192,8 +195,10 @@ describe('A download the assistant’s click started (S18 M2e-2b)', () => {
     // One allowed and named before the crash isn't touched.
     const u = setup(undefined, list);
     asked.answer!(true);
+    // Held by the scan through four tries (1.5 s of backoff), as the real rename can be (#421).
+    renames.failing = 4;
     u.finish();
-    await vi.waitFor(() => expect(u.files()).toEqual(['invoicepiz.exe']));
+    await vi.waitFor(() => expect(u.files()).toEqual(['invoicepiz.exe']), RENAMED);
     new DownloadManager({ state: () => emptyState(), dispatch: () => undefined, newId: () => 'd3', defaultSession: () => ({}) as never, pendingList: list });
     expect(u.files()).toEqual(['invoicepiz.exe']);
   });
