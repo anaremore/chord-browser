@@ -357,7 +357,9 @@ export class Proxies {
             })
             .then(() => ses.setProxy(config))
             // Any answer but the check proxy's is the config wanted: the only other one set. A direct one is DIRECT,
-            // as a system with none says too; neither goes anywhere but where it's set to (#464, Opus's N4).
+            // as a system with none says too; neither goes anywhere but where it's set to (#464, Opus's N4). An empty
+            // one can be a PAC file that failed to load: that config is in use all the same, and its requests fail
+            // closed (Electron makes a PAC mandatory), never direct (#464 r2, Opus's nit).
             .then(() => answered(ses, current, (answer) => answer !== CHECK_ANSWER, 'The proxy'))
             .then(() => ses.closeAllConnections())
             .then(() => void (tracked.applied = key));
@@ -371,7 +373,8 @@ export class Proxies {
       },
       (error: unknown) => {
         if (tracked.attempt === attempt) tracked.attempt = null;
-        if (key !== tracked.wanted || this.sessions.get(ses) !== tracked) return;
+        // Not wanted any more, forgotten, or quitting (a try stopped mid-ask: #464 r2, Opus's nit): nothing to say.
+        if (key !== tracked.wanted || this.sessions.get(ses) !== tracked || this.stopped) return;
         console.error('Setting a proxy failed:', error);
         this.settle(ses, tracked, error instanceof Error ? error.message : String(error));
         // One timer at a time: a try started meanwhile (Settings, a sync) never forks a second chain (Opus's SF1 on #331).

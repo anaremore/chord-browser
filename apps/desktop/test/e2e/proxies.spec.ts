@@ -461,10 +461,11 @@ test('SOCKS5 sends sites’ names to the proxy, never to this computer’s DNS; 
       async ({ session }, { rules, address, want }) => {
         const probe = session.fromPartition('socks4-probe', { cache: false });
         // Chord sets every new session's proxy itself, its check proxy first, then the proxy for every chord (#464):
-        // that's done before this one is set, so it isn't set over it.
-        for (const until = Date.now() + 10_000; Date.now() < until; ) {
-          if ((await probe.resolveProxy(address)).startsWith('SOCKS5 ')) break;
+        // that's done before this one is set, so it isn't set over it. Said if it never is (#464 r2, Opus's nit).
+        let chords = await probe.resolveProxy(address);
+        for (const until = Date.now() + 10_000; !chords.startsWith('SOCKS5 ') && Date.now() < until; ) {
           await new Promise((done) => setTimeout(done, 20));
+          chords = await probe.resolveProxy(address);
         }
         await new Promise((done) => setTimeout(done, 100));
         await probe.setProxy({ proxyRules: rules });
@@ -474,11 +475,12 @@ test('SOCKS5 sends sites’ names to the proxy, never to this computer’s DNS; 
           proxy = await probe.resolveProxy(address);
         }
         const body = await probe.fetch(address).then((r) => r.text());
-        return { proxy, body };
+        return { proxy, body, chords };
       },
       { rules: `socks4://127.0.0.1:${socks.port}`, address: `http://socks4.test:${direct.port}/socks4`, want: `SOCKS 127.0.0.1:${socks.port}` },
     );
     const what = `the probe's proxy ${probed.proxy}, its answer ${JSON.stringify(probed.body)}, the proxy saw ${JSON.stringify(socks.seen)}`;
+    expect(probed.chords, `Chord's own proxy for the probe session never came: ${probed.chords}`).toMatch(/^SOCKS5 /);
     expect(probed.proxy, what).toBe(`SOCKS 127.0.0.1:${socks.port}`);
     await expect.poll(() => socks.seen.filter((s) => s.version === 4), { message: what }).toEqual([{ version: 4, host: '127.0.0.1', port: direct.port }]);
   } finally {

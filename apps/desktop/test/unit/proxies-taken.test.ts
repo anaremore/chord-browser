@@ -175,6 +175,19 @@ describe('a proxy counts as applied only once the network service uses it (#462,
     expect(made.state.log.filter((l) => l.startsWith('setProxy')).length).toBe(sets);
   });
 
+  it('quitting while a try asks: it stops, says nothing, and nothing is counted as failing (#464 r2, Opus’s nit)', async () => {
+    const { proxies } = setup(A);
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const made = fakeSession((c) => (isCheckProxy(c) ? 0 : Infinity));
+    proxies.created(made.session);
+    await vi.advanceTimersByTimeAsync(20);
+    proxies.stop();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(error).not.toHaveBeenCalled();
+    expect(proxies.failing()).toEqual([]);
+    expect(proxies.blocked(made.session)).toBe(false);
+  });
+
   it('an ask that never answers (a PAC file’s host stalls): the try fails closed in 10 s, so launch never waits on it', async () => {
     const { proxies } = setup(PAC);
     const made = fakeSession();
