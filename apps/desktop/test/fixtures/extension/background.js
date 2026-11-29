@@ -19,4 +19,11 @@ const drawn = (side) => {
   g.fillRect(0, 0, side, side);
   return g.getImageData(0, 0, side, side);
 };
-chrome.action.setIcon({ imageData: { 16: drawn(16), 32: drawn(32) } });
+// #413: how it went, said in its button's title when it fails (the shelf's error context shows it): a canvas the
+// runner can't give, or a setIcon refused.
+const iconFailed = (error) => chrome.action.setTitle({ title: `Chord Test (icon failed: ${String(error).slice(0, 120)})` });
+try {
+  chrome.action.setIcon({ imageData: { 16: drawn(16), 32: drawn(32) } }).catch(iconFailed);
+} catch (error) {
+  iconFailed(error);
+}

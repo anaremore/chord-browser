@@ -84,7 +84,14 @@ test('an extension: told it was installed once, its scripts and rules run, and i
     await expect(shell.locator('[data-placement="bar"]')).toHaveCount(0);
     // The icon its service worker drew (setIcon with imageData), not the puzzle piece buttons show without one.
     const icon = shelf.getByRole('button', { name: 'Chord Test, 7' }).locator('img');
-    await expect(icon).toHaveAttribute('src', /^data:image\/png/, { timeout: 10_000 });
+    try {
+      await expect(icon).toHaveAttribute('src', /^data:image\/png/, { timeout: 10_000 });
+    } catch (error) {
+      // #413: what the shell was given for the button (its icon, or none), and every button's name (a failed draw says so).
+      const bar = await shell.evaluate(() => (window as unknown as { chord: { extensions: { state(): Promise<{ actions: { title: string; badgeText: string; icon: string | null }[] }> } } }).chord.extensions.state());
+      console.log(`[#413] the bar's actions: ${JSON.stringify(bar.actions.map((a) => ({ title: a.title, badge: a.badgeText, icon: a.icon ? `${a.icon.slice(0, 22)}… (${a.icon.length})` : null })))}`);
+      throw error;
+    }
     const middle = await icon.evaluate(async (img: HTMLImageElement) => {
       await img.decode();
       const g = new OffscreenCanvas(img.naturalWidth, img.naturalHeight).getContext('2d')!;
@@ -133,7 +140,17 @@ test('an extension: told it was installed once, its scripts and rules run, and i
       await shelf.getByRole('button', { name: 'Chord Test, 7' }).click();
       await pageWhere(app, isPopup);
       await app.evaluate(({ webContents }, id) => webContents.fromId(id!)?.focus(), tabId);
-      await expect.poll(() => app.windows().some((p) => isPopup(p.url()))).toBe(false);
+      try {
+        await expect.poll(() => app.windows().some((p) => isPopup(p.url()))).toBe(false);
+      } catch (error) {
+        // #413: whether Chord's window had the keyboard, and Chord was the active app, as the tab took focus.
+        const focus = await app.evaluate(({ BaseWindow, BrowserWindow }) => ({
+          windows: BaseWindow.getAllWindows().map((w) => ({ focused: w.isFocused(), visible: w.isVisible() })),
+          focusedWindow: Boolean(BrowserWindow.getFocusedWindow() ?? BaseWindow.getFocusedWindow?.()),
+        }));
+        console.log(`[#413] focus as the popup stayed open: ${JSON.stringify(focus)}`);
+        throw error;
+      }
     }
 
     // The puzzle piece lists every extension; unpinning takes the button off the shelf but not off the list.
