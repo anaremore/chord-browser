@@ -210,3 +210,25 @@ export function safeHost(url: string): string {
     return '';
   }
 }
+
+/** How long a page's title a step's row or card says, in characters (`cleanTitle`). */
+export const TITLE_MAX = 100;
+
+/**
+ * A page's title as a row or a card says it (Carbon's SF1 on #408): no control or format characters (direction marks,
+ * zero-width spaces, tag characters: a title can't reverse or hide Chord's own words), no line breaks, curly quotes
+ * straight (a title can't close Chord's quote and go on as if Chord said it), its space collapsed, at most TITLE_MAX
+ * characters with an ellipsis. Empty when nothing is left: the caller then names the page another way.
+ */
+export function cleanTitle(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const text = raw
+    .replace(/[\p{Cc}\u2028\u2029]/gu, ' ')
+    .replace(/\p{Cf}/gu, '')
+    .replace(/[“”„‟«»]/g, '"')
+    .replace(/[‘’‚‛‹›]/g, "'")
+    .replace(/\s+/g, ' ')
+    .trim();
+  const chars = [...text];
+  return chars.length > TITLE_MAX ? `${chars.slice(0, TITLE_MAX - 1).join('').trimEnd()}…` : text;
+}

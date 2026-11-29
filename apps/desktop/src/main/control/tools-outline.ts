@@ -4,7 +4,7 @@ import { CONTROL_REFUSALS, ACT_REFUSALS, ElementRefs, nodeOf, snapshotKeys, snap
 import { pageOf } from '../view-page';
 import type { WaitAnswer } from './snapshot';
 import type { ControlScope, ToolOutput } from './scope';
-import { type Call, blockedNow, currentPage, isOutput, loadedPage, markRead, originOf, refuse, resolveTab, safeHost, sameId, unreadable } from './tool-call';
+import { type Call, blockedNow, cleanTitle, currentPage, isOutput, loadedPage, markRead, originOf, refuse, resolveTab, safeHost, sameId, unreadable } from './tool-call';
 import { STILL_LOADING } from './tools-act';
 
 /* ---------- snapshot (S18 M2b) ---------- */
@@ -131,7 +131,13 @@ export async function snapshotTool(call: Call, args: Record<string, unknown>, se
   else
     refs.remember({ pageId: samePage ?? '', retrievedAt, url: read.url, title: read.title, text: whole.text, refs: whole.refs, lineRefs: whole.lineRefs, lines: snapshotLines(read, issued), ...(note ? { note } : {}), ...(read.cut.elements || read.cut.time || read.cut.refs ? { cut: true } : {}) });
   markRead(scope.memory, node.id, read.url);
-  await call.activity('snapshot', `Looked over “${title}”`, `${outline.refs} element${outline.refs === 1 ? '' : 's'} to act on`);
+  // Named by the page as it was read (#356: the tab's title in Chord's state can lag a page still loading, and a look
+  // named by the host never counted with the task's others), cleaned (Carbon's SF1 on #408); then by the tab's title only
+  // while the tab is still that page at that address, never one from before a navigation during the card (SF2); then
+  // by the read page's host.
+  const live = nodeOf(browser.store.state, node.id);
+  const liveTitle = samePage && live?.kind === 'tab' && live.url === read.url ? cleanTitle(live.title) : '';
+  await call.activity('snapshot', `Looked over “${cleanTitle(read.title) || liveTitle || safeHost(read.url)}”`, `${outline.refs} element${outline.refs === 1 ? '' : 's'} to act on`);
   const text = snapshotResult({ ref: scope.refs.refFor(node.id), url: read.url, title: read.title, outline: outline.text, refs: outline.refs, start, retrievedAt, ...(samePage ? { pageId: samePage } : {}), ...(note ? { note } : {}) });
   // Only the refs on the lines this answer shows are acted on (#208: rule 1): its range of the outline, or the find's
   // lines, by each line's own element, never read out of the text (round 1 of #263).
