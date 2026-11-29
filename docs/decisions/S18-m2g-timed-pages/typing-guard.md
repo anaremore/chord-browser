@@ -167,3 +167,23 @@ Install is idempotent: present and live means nothing is done (Argon's SF2).
 - **A hostile frame of another process that stalls its live check** past the session's command limit (DEEP_COMMAND_MS) twice answers nothing, so it's skipped like a session gone. The top's own *lost* and *moved* stay honest.
 - **No E2E for the user typing into another site's frame after the guard comes down;** the unit covers its top unblocked (S1).
 - **The assistant's lease in a tab of yours:** frames there have no guard (no preload in your tabs' frames). Focus that ends in one is refused, as before.
+
+## #391's items
+
+#391 listed the limits #354's and #368's reviews accepted. Each is fixed with a test, or kept here with its reason:
+
+| #391's item | Now |
+| --- | --- |
+| A `document.open()` on a timer between the guard's check and the insertion | Kept: *A `document.open()` on a timer…* (the disarm's live check says *moved*) |
+| Your tabs after `document.open()`: `type` still sent the click before failing | Fixed in #403 (#430): the preload guard's `live()` is asked before any pointer or press (*In a tab of yours*, *A tab of yours after `document.open()`*). A rewrite between that check and the press is still refused by `arm`, after the click |
+| The assistant's lease: same-origin frames in your own tabs | Kept: *The assistant's lease in a tab of yours* and *In a tab of yours* (top frame only; focus that ends in a frame is refused) |
+| `outermost()` stops at 16 levels | Kept: *`outermost()` climbs at most 16…* |
+| A frame of another process that can't be armed is skipped | Kept: *A frame of another process whose guard can't be armed* (the page's own documents' blocks still hold) |
+| A hostile frame of another process that stalls its live check | Kept: *A hostile frame of another process that stalls…* (skipped like a session gone; the top's *lost* and *moved* stay honest) |
+| `values` matches substrings: typing "on" matched a new checkbox | Fixed in #416: only a field text can be inserted into counts (§6). The substring match on a new writable field is kept (fail closed) |
+| A mirror or live preview made during typing is refused as *typed elsewhere* | Fixed in #416 for a read-only or disabled mirror, a checkbox and a select. A writable mirror is kept (fail closed, as #112) |
+| The live check runs on entry to `disarm()`, not in `finish()` | Kept: *Disarm's live check* |
+| Erased-only blocks: the values check decides for `type`, `lost` for keys | Kept: *A block only erased meanwhile* and *A key with a block only erased meanwhile* |
+| No E2E for the user typing into another site's frame after the guard comes down | Kept: *No E2E for the user typing into another site's frame…* (`sendInputEvent` can't reach it; the unit covers its top unblocked) |
+
+The values check's own gaps found since (#417, #420) are in the limits above.
