@@ -54,11 +54,11 @@ const FORM_MS = 5000;
  */
 export const SHOWN_LIB = String.raw`
   const shown = (el) => {
-    if (el.hidden || el.closest('[inert]')) return false;
-    if (typeof el.checkVisibility === 'function' && !el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return false;
-    const r = el.getBoundingClientRect();
+    if (domHidden(el) || domClosest(el, '[inert]')) return false;
+    if (typeof DOM_CHECK_VISIBILITY === 'function' && !domCheckVisible(el, { opacityProperty: true, visibilityProperty: true })) return false;
+    const r = domRect(el);
     if (r.width < 4 || r.height < 4) return false;
-    const win = (el.ownerDocument && el.ownerDocument.defaultView) || window;
+    const win = (domDoc(el) && domDoc(el).defaultView) || window;
     if (win.getComputedStyle(el).position === 'fixed') return r.right > 0 && r.bottom > 0 && r.left < win.innerWidth && r.top < win.innerHeight;
     return r.right + win.scrollX > 0 && r.bottom + win.scrollY > 0;
   };

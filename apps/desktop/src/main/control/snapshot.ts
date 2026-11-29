@@ -36,6 +36,7 @@ import { withDebugger } from '../debugger-queue';
 import { pageCall } from '../page-call';
 import { ASSISTANT_WORLD, TEXT_LIB } from './extract';
 import { FORM_LIB, SHOWN_LIB } from './forms';
+import { DOM_LIB } from './dom-safe';
 import { OTHER_FRAMES_WORLD, readOtherFrames, withoutFrameKeys } from './frames-other';
 
 /** How long a snapshot may take to come back: a busy page answers within it, a hung one is a refusal. */
@@ -51,15 +52,15 @@ const SNAPSHOT_MS = 5000;
 const FRAME_KEY_LIB = String.raw`
   const framePlace = (el) => {
     let i = 0;
-    for (let n = el.previousElementSibling; n; n = n.previousElementSibling) if (n.localName === 'iframe' || n.localName === 'frame') i++;
+    for (let n = domPrevEl(el); n; n = domPrevEl(n)) if (domLocal(n) === 'iframe' || domLocal(n) === 'frame') i++;
     return i;
   };
   const refPath = (el) => {
     const parts = [];
-    let node = el.parentElement || (el.parentNode && el.parentNode.host) || null;
+    let node = domParentEl(el) || (domParent(el) && domParent(el).host) || null;
     while (node && parts.length < 64) {
-      parts.push([node.localName, node.getAttribute('role') || '']);
-      node = node.parentElement || (node.parentNode && node.parentNode.host) || null;
+      parts.push([domLocal(node), domAttr(node, 'role') || '']);
+      node = domParentEl(node) || (domParent(node) && domParent(node).host) || null;
     }
     return JSON.stringify(parts);
   };
@@ -70,16 +71,16 @@ const FRAME_KEY_LIB = String.raw`
     const parts = [];
     let node = el;
     while (parts.length < 256) {
-      const parent = node.parentNode;
+      const parent = domParent(node);
       if (!parent) return null;
-      const at = Array.prototype.indexOf.call(parent.childNodes, node);
-      if (parent.nodeType === 11 && parent.host) {
+      const at = Array.prototype.indexOf.call(domKids(parent), node);
+      if (domType(parent) === 11 && parent.host) {
         parts.push(['S', at]);
         node = parent.host;
         continue;
       }
       parts.push(at);
-      if (parent.nodeType === 9) return JSON.stringify(parts);
+      if (domType(parent) === 9) return JSON.stringify(parts);
       node = parent;
     }
     return null;
@@ -92,7 +93,7 @@ const FRAME_KEY_LIB = String.raw`
  * between can't make one frame another's). Null when it wasn't marked, isn't shown now, or a root on its way up is a
  * closed shadow root (the walk never sees into one). Asked at the pairing and again after the read.
  */
-const FRAME_KEY_FN = `function (token) { ${SHOWN_LIB} const all = globalThis.__chordFrameMarks; const m = all && all.get(token); if (!m || !shown(this)) return null; for (let r = this.getRootNode(); r && r.host; r = r.host.getRootNode()) if (r.mode === 'closed') return null; for (const [k, ref] of m) if (ref.deref() === this) return k; return null; }`;
+const FRAME_KEY_FN = `function (token) { ${DOM_LIB} ${SHOWN_LIB} const all = globalThis[Symbol.for('__chordFrameMarks')]; const m = all && all.get(token); if (!m || !shown(this)) return null; for (let r = domRoot(this); r && r.host; r = domRoot(r.host)) if (r.mode === 'closed') return null; for (const [k, ref] of m) if (ref.deref() === this) return k; return null; }`;
 
 /**
  * What a snapshot and an action (control/act.ts) both need to know of an element: its role (editability first), its
@@ -882,7 +883,7 @@ function snapshotScript(owner: string, token: string, pinned = true, boxes = fal
   while (reads.size > args.owners) reads.delete(reads.keys().next().value);
   }
   if (args.mark && marks.size) {
-    const all = (globalThis.__chordFrameMarks = globalThis.__chordFrameMarks || new Map());
+    const all = (globalThis[Symbol.for('__chordFrameMarks')] = globalThis[Symbol.for('__chordFrameMarks')] || new Map());
     all.delete(args.token);
     all.set(args.token, marks);
     while (all.size > 8) all.delete(all.keys().next().value);
@@ -1082,7 +1083,7 @@ export async function snapshotPage(contents: WebContents, owner: string, token: 
     // The top's walk ran in Chord's world (4400): the debugger's name for it, found as deep.ts finds it (its isolated
     // contexts in the main frame, the one holding this snapshot's marks), once for each document.
     const holds = async (id: number) => {
-      const answer = await send('Runtime.evaluate', { contextId: id, expression: `globalThis.__chordFrameMarks instanceof Map && globalThis.__chordFrameMarks.has(${JSON.stringify(token)})`, returnByValue: true });
+      const answer = await send('Runtime.evaluate', { contextId: id, expression: `globalThis[Symbol.for('__chordFrameMarks')] instanceof Map && globalThis[Symbol.for('__chordFrameMarks')].has(${JSON.stringify(token)})`, returnByValue: true });
       return (answer?.['result'] as { value?: unknown } | undefined)?.value === true;
     };
     const topWorld = async (top: { id: string; loaderId?: string }, fresh: boolean): Promise<number | null> => {
