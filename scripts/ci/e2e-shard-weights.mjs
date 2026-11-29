@@ -1,10 +1,11 @@
-// Refreshes E2E's shard weights (scripts/ci/e2e-shards.json) from a CI run: how long each spec file took on
-// Linux x64 X11, every shard of the run and the perf job added up, retries included (they take time too).
+// Refreshes E2E's shard weights (scripts/ci/e2e-shards.json) from CI runs: how long each spec file took on
+// Linux x64 X11, every shard of a run and the perf job added up, retries included (they take time too); with
+// several runs, each file's median across them, so one run's slow file or retry doesn't decide its weight (#449).
 //
-//   node scripts/ci/e2e-shard-weights.mjs <run-id>      (gh run list --workflow ci.yml --branch main)
-//   node scripts/ci/e2e-shard-weights.mjs <run-id> --runner "macOS arm64"   (that platform's own weights, #436)
+//   node scripts/ci/e2e-shard-weights.mjs <run-id> [<run-id>…]      (gh run list --workflow ci.yml --branch main)
+//   node scripts/ci/e2e-shard-weights.mjs <run-id> [<run-id>…] --runner "macOS arm64"   (that platform's own, #436)
 //
-// Take a run that passed, ideally a full one on main, then commit the new map. Needs gh, signed in.
+// Take runs that passed, ideally several recent ones on main, then commit the new map. Needs gh, signed in.
 import { spawnSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { MAP_FILE } from './e2e-shards.mjs';
@@ -49,6 +50,25 @@ export function weightsFrom(logs) {
   );
 }
 
+/**
+ * Each file's weight across several runs (#449): its seconds in each run it ran in (that run's jobs added up, as
+ * weightsFrom does), then the median of those, rounded to a tenth of a second. `runs`: each run's logs.
+ */
+export function medianWeights(runs) {
+  const per = {};
+  for (const logs of runs) for (const [file, s] of Object.entries(weightsFrom(logs))) (per[file] ??= []).push(s);
+  return Object.fromEntries(
+    Object.keys(per)
+      .sort()
+      .map((file) => {
+        const xs = per[file].sort((a, b) => a - b);
+        const mid = xs.length >> 1;
+        const median = xs.length % 2 ? xs[mid] : (xs[mid - 1] + xs[mid]) / 2;
+        return [file, Math.round(median * 10) / 10];
+      }),
+  );
+}
+
 function gh(args) {
   const result = spawnSync('gh', args, { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
   if (result.status !== 0) throw new Error(`gh ${args.join(' ')} failed: ${result.stderr}`);
@@ -56,29 +76,31 @@ function gh(args) {
 }
 
 if (process.argv[1] && import.meta.filename === process.argv[1]) {
-  const run = process.argv[2];
   const at = process.argv.indexOf('--runner');
   const runner = at > 0 ? process.argv[at + 1] : RUNNER;
-  if (!/^\d+$/.test(run ?? '') || !runner) {
-    console.error('Usage: node scripts/ci/e2e-shard-weights.mjs <run-id> [--runner "macOS arm64"]');
+  const runs = process.argv.slice(2).filter((arg, i, all) => arg !== '--runner' && all[i - 1] !== '--runner');
+  if (runs.length === 0 || !runs.every((run) => /^\d+$/.test(run)) || !runner) {
+    console.error('Usage: node scripts/ci/e2e-shard-weights.mjs <run-id> [<run-id>…] [--runner "macOS arm64"]');
     process.exit(2);
   }
-  const jobs = gh(['api', '--paginate', `repos/{owner}/{repo}/actions/runs/${run}/jobs?per_page=100`, '--jq', `.jobs[] | select(.name | contains("${runner}")) | select(.name | startswith("E2E")) | "\\(.id)\\t\\(.name)"`])
-    .split('\n')
-    .filter(Boolean)
-    .map((row) => row.split('\t'));
-  if (jobs.length === 0) {
-    console.error(`Run ${run} has no ${runner} E2E jobs.`);
-    process.exit(1);
-  }
-  const logs = jobs.map(([id, name]) => {
-    console.log(`Reading ${name}`);
-    return gh(['api', `repos/{owner}/{repo}/actions/jobs/${id}/logs`]);
+  const perRun = runs.map((run) => {
+    const jobs = gh(['api', '--paginate', `repos/{owner}/{repo}/actions/runs/${run}/jobs?per_page=100`, '--jq', `.jobs[] | select(.name | contains("${runner}")) | select(.name | startswith("E2E")) | "\\(.id)\\t\\(.name)"`])
+      .split('\n')
+      .filter(Boolean)
+      .map((row) => row.split('\t'));
+    if (jobs.length === 0) {
+      console.error(`Run ${run} has no ${runner} E2E jobs.`);
+      process.exit(1);
+    }
+    return jobs.map(([id, name]) => {
+      console.log(`Reading ${run}: ${name}`);
+      return gh(['api', `repos/{owner}/{repo}/actions/jobs/${id}/logs`]);
+    });
   });
-  const weights = weightsFrom(logs);
+  const weights = medianWeights(perRun);
   const old = JSON.parse(readFileSync(MAP_FILE, 'utf8'));
-  const map = withWeights(old, runner, Number(run), weights);
+  const map = withWeights(old, runner, runs.length === 1 ? Number(runs[0]) : runs.map(Number), weights);
   writeFileSync(MAP_FILE, `${JSON.stringify(map, null, 2)}\n`);
   const total = Object.values(weights).reduce((a, b) => a + b, 0);
-  console.log(`${runner}: ${Object.keys(weights).length} spec files, ${Math.round(total / 60)} min in all, from run ${run}: ${MAP_FILE}`);
+  console.log(`${runner}: ${Object.keys(weights).length} spec files, ${Math.round(total / 60)} min in all, the median of runs ${runs.join(', ')}: ${MAP_FILE}`);
 }
