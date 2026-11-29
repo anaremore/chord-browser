@@ -1714,14 +1714,9 @@ test('export: 50,000 visits while typing in the command bar', async () => {
   const out = mkdtempSync(join(tmpdir(), 'chord-perf-export-'));
   const app = await launch({ CHORD_PERF_TABS: String(EXPORT.tabs), CHORD_PERF_VISITS: String(EXPORT.visits), CHORD_PERF_PAGES: String(EXPORT.pages) });
   try {
-    const shell = await pageWhere(app, isShell);
     const overlay = await pageWhere(app, isOverlay);
-    await shell.evaluate(() => (window as unknown as { chord: { action: { run(a: string): Promise<void> } } }).chord.action.run('app.settings'));
-    const settings = await pageWhere(app, isSettings);
-    await settings.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: 'Your data' }).click();
-    await settings.getByRole('button', { name: 'Export…' }).click();
-    // Counted once every visit is written: the seeded pages, and the home page.
-    await expect(settings.getByText('15,001 pages', { exact: true })).toBeVisible({ timeout: 60_000 });
+    // Once every visit is written: the seeded pages, and the home page.
+    const { shell, settings } = await yourData(app);
     const target = join(out, 'export.jsonl');
     await app.evaluate(({ dialog }, path) => {
       dialog.showSaveDialog = (async () => ({ canceled: false, filePath: path })) as typeof dialog.showSaveDialog;
@@ -1840,14 +1835,21 @@ const SEEDED = { CHORD_PERF_TABS: String(EXPORT.tabs), CHORD_PERF_VISITS: String
  */
 const FRESH = { CHORD_PERF_TABS: '0', CHORD_PERF_VISITS: '15', CHORD_PERF_PAGES: '15' };
 
-/** Settings → Your data, once every seeded visit is written (the Export card counts them). */
+/**
+ * Settings → Your data, its Export card open, once every seeded visit is written. The card counts once, as it opens, so
+ * chord-data's count is waited for first: the first tab's page can be written after the seeded ones, and on a slow
+ * runner after the card has counted, which then never showed the last page (#459).
+ */
 async function yourData(app: ElectronApplication, pages = '15,001 pages'): Promise<{ shell: Page; settings: Page }> {
   const shell = await pageWhere(app, isShell);
   await shell.evaluate(() => (window as unknown as { chord: { action: { run(a: string): Promise<void> } } }).chord.action.run('app.settings'));
   const settings = await pageWhere(app, isSettings);
+  const want = Number(pages.replace(/\D/g, ''));
+  const written = () => settings.evaluate(() => (window as unknown as { chord: { exports: { counts(): Promise<{ pages: number }> } } }).chord.exports.counts().then((c) => c.pages));
+  await expect.poll(written, { timeout: 60_000 }).toBe(want);
   await settings.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: 'Your data' }).click();
   await settings.getByRole('button', { name: 'Export…' }).click();
-  await expect(settings.getByText(pages, { exact: true })).toBeVisible({ timeout: 60_000 });
+  await expect(settings.getByText(pages, { exact: true })).toBeVisible();
   return { shell, settings };
 }
 
