@@ -129,7 +129,7 @@ export function classifyField(c: FormControl): { kind: AssistantFieldKind } | { 
 }
 
 /** A field the assistant may fill, as Chord keeps it from a read. */
-export interface AssistantFormField {
+interface AssistantFormField {
   /** Chord's id for it: unique in the chat, so an id from an earlier read is caught, never taken for another field. */
   id: string;
   /** The page script's handle for it in that read. */
@@ -346,7 +346,7 @@ const FORMATS: Record<string, { test(value: string): boolean; like: string }> = 
  * of a select's or radio group's choices (by its label, any case), or true or
  * false for a checkbox. The problem says why not, for the assistant or for the card.
  */
-export function fieldValue(field: Pick<AssistantFormField, 'kind' | 'type' | 'maxLength' | 'options'>, value: unknown): { ok: true; value: string | boolean; choice?: number } | { ok: false; problem: string } {
+function fieldValue(field: Pick<AssistantFormField, 'kind' | 'type' | 'maxLength' | 'options'>, value: unknown): { ok: true; value: string | boolean; choice?: number } | { ok: false; problem: string } {
   if (field.kind === 'checkbox') return typeof value === 'boolean' ? { ok: true, value } : { ok: false, problem: 'needs true (checked) or false (not checked)' };
   if (typeof value !== 'string') return { ok: false, problem: field.kind === 'select' || field.kind === 'radio' ? 'needs one of its choices' : 'needs text' };
   if (field.kind === 'select' || field.kind === 'radio') {

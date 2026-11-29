@@ -13,7 +13,6 @@
 
 /** press_key's keys, by Electron's names for them (accelerator names, as `sendInputEvent` takes them). */
 export const AGENT_KEYS = ['Return', 'Enter', 'Tab', 'Escape', 'Backspace', 'Delete', 'Space', 'Up', 'Down', 'Left', 'Right', 'Home', 'End', 'PageUp', 'PageDown'] as const;
-export type AgentKey = (typeof AGENT_KEYS)[number];
 
 /** A `char` event's character, for the keys that type one (Enter's keypress, which submits a form; Space; Tab). */
 const AGENT_CHARS = new Set(['\r', ' ', '\t']);

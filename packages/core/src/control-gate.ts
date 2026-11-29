@@ -124,4 +124,3 @@ export const CONTROL_REFUSALS = {
   closed: 'That tab is closed. Use list_tabs for the tabs there are now.',
   paused: 'The user is using this tab right now. Wait for them to finish, then call this tool again.',
 } as const;
-export type ControlRefusal = keyof typeof CONTROL_REFUSALS;

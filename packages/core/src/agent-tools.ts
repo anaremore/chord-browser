@@ -134,7 +134,7 @@ const read = (name: string, description: string): AgentToolSpec => ({ name, leve
  * that works in its own tabs, plus opening and closing its own tabs. Never
  * offered: history, the archive, filling (M2), and the never-offered list.
  */
-export const AGENT_TOOLS: readonly AgentToolSpec[] = [
+const AGENT_TOOLS: readonly AgentToolSpec[] = [
   read('list_tabs', "List the tabs you can use: your own, and any the user shared with you. An id, a title and a site for each."),
   {
     name: 'open_tab',
@@ -165,7 +165,7 @@ export const BATCH_STEPS_MAX = 20;
  * M2's tools for outside agents (docs/decisions/S18-agent-mcp.md, "M2: plan"), in builds that have M2 (agentActions).
  * Fixed names, never added or taken away as pages come and go (WebMCP's tools, later, come behind fixed meta-tools).
  */
-export const AGENT_ACTION_TOOLS: readonly AgentToolSpec[] = [
+const AGENT_ACTION_TOOLS: readonly AgentToolSpec[] = [
   read(
     'snapshot',
     // The safe diet (M2g-2 slice 2): its words pinned in tool-words.test.ts.
