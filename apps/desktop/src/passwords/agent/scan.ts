@@ -783,6 +783,43 @@ export function componentSubmit(target: Element, anchor: Element, kind: string |
   return false;
 }
 
+/**
+ * The component path's form for a click (#66), shared by the agent's click listener and the corpus twin: only forms
+ * with a password typed in or filled (`typed`), or a first step with a username in it (`hasValue`): the gate, before
+ * any walk. Each form's anchor is its typed password nearest the click (where they meet is deepest; at a tie, the one
+ * fewer levels below that), or its username. A shadow root on one side or the other; then componentSubmit's rule.
+ */
+export function componentForm<T extends { readonly scanned: ScannedForm; readonly classified: { readonly kind: string; readonly username: Pick<PasswordField, 'key'> | null } | null }>(
+  target: Element,
+  forms: readonly T[],
+  typed: (el: Element) => boolean,
+  hasValue: (el: Element) => boolean,
+): T | null {
+  let best: { k: T; anchor: Element; depth: number } | null = null;
+  for (const k of forms) {
+    if (!k.classified) continue;
+    let anchor: Element | null = null;
+    let depth = -1;
+    let below = Infinity;
+    for (const p of k.scanned.elements) {
+      if (controlType(p) !== 'password' || !typed(p)) continue;
+      const d = sharedDepth(p, target);
+      const own = sharedDepth(p, p);
+      const b = d >= 0 && own >= 0 ? own - d : Infinity;
+      if (d > depth || (d === depth && b < below)) [anchor, depth, below] = [p, d, b];
+    }
+    const user = k.classified.username;
+    if (!anchor && k.classified.kind === 'username-only' && user) {
+      const el = k.scanned.elements[k.scanned.record.fields.findIndex((x) => x.key === user.key)];
+      if (el && hasValue(el)) [anchor, depth] = [el, sharedDepth(el, target)];
+    }
+    if (!anchor || !(isShadowRootNode(rootOf(target)) || isShadowRootNode(rootOf(anchor)))) continue;
+    if (!best || depth > best.depth) best = { k, anchor, depth };
+  }
+  if (!best) return null;
+  return componentSubmit(target, best.anchor, best.k.classified?.kind ?? null, best.k.scanned.form) ? best.k : null;
+}
+
 /** `closest`, through at most `roots` hosts. */
 function composedClosestWithin(el: Element, selector: string, roots: number): Element | null {
   let node: Element | null = el;

@@ -39,7 +39,7 @@
 import { classifyPasswordForm, PASSWORD_LIMITS, type PasswordField, type PasswordFieldRole, type PasswordFormClassification, type PasswordFormKind } from '@chord/core';
 import type { PasswordsAgentChannel, PasswordsAgentMessage, PasswordsFieldSignature, PasswordsFill } from '@chord/ipc';
 import { recipeOf, recipeSubmit, withRecipe } from './recipes';
-import { activeElementOf, componentSubmit, controlType, formlessScope, isElementNode, isShadowRootNode, isShown, isTag, MAX_REPORTED_FORMS, rootOf, scanDocument, setControlValue, sharedDepth, SKIP_TYPES, submittedWhy, valueOfControl, type ScannedForm } from './scan';
+import { activeElementOf, componentForm, controlType, formlessScope, isElementNode, isShadowRootNode, isShown, isTag, MAX_REPORTED_FORMS, rootOf, scanDocument, setControlValue, SKIP_TYPES, submittedWhy, valueOfControl, type ScannedForm } from './scan';
 
 /** What the sentinel exposes in this world (contextBridge.exposeInIsolatedWorld). */
 export interface PasswordsBridge {
@@ -546,37 +546,6 @@ export function startAgent(bridge: PasswordsBridge, options: AgentOptions = {}):
     const k = byElement.get(el);
     if (k) candidate(k, 'enter');
   };
-  /**
-   * The component path's form for a click (#66): only forms with a password typed in or filled, or a first step with a
-   * username in it (the gate, before any walk); each one's anchor its typed or filled password nearest the click (by
-   * how deep they meet, then by how few levels below that it sits), or its username; a shadow root on one side or the other; then componentSubmit's rule.
-   */
-  const componentClick = (target: Element): KnownForm | null => {
-    let best: { k: KnownForm; anchor: Element; depth: number } | null = null;
-    for (const k of known) {
-      if (!k.classified) continue;
-      const passwords = k.scanned.elements.filter((e) => controlType(e) === 'password' && (typed.has(e) || filled.has(e)));
-      let anchor: Element | null = null;
-      let depth = -1;
-      // Nearest: where they meet is deepest; where two meet the click at the same place, the one fewer levels below it.
-      let below = Infinity;
-      for (const p of passwords) {
-        const d = sharedDepth(p, target);
-        const own = sharedDepth(p, p);
-        const b = d >= 0 && own >= 0 ? own - d : Infinity;
-        if (d > depth || (d === depth && b < below)) [anchor, depth, below] = [p, d, b];
-      }
-      if (!anchor && k.classified.kind === 'username-only' && k.classified.username) {
-        const i = k.scanned.record.fields.findIndex((x) => x.key === k.classified!.username!.key);
-        const user = k.scanned.elements[i];
-        if (user && valueOfControl(user)) [anchor, depth] = [user, sharedDepth(user, target)];
-      }
-      if (!anchor || !(isShadowRootNode(rootOf(target)) || isShadowRootNode(rootOf(anchor)))) continue;
-      if (!best || depth > best.depth) best = { k, anchor, depth };
-    }
-    if (!best) return null;
-    return componentSubmit(target, best.anchor, best.k.classified?.kind ?? null, best.k.scanned.form) ? best.k : null;
-  };
   const onClick = (event: MouseEvent) => {
     if (!live()) return;
     fromRoot(event);
@@ -597,7 +566,7 @@ export function startAgent(bridge: PasswordsBridge, options: AgentOptions = {}):
       k = main.form;
     }
     // Where a shadow root kept main from a scope or a button (never where main refused): the component path (#66).
-    if (!k && main.why !== 'refused') k = componentClick(target);
+    if (!k && main.why !== 'refused') k = componentForm(target, known, (el) => typed.has(el) || filled.has(el), (el) => valueOfControl(el) !== '');
     // A provider's own submit the click rule doesn't see (its recipe, S17 phase 3D): through the click rule's refusals.
     // Typed in or filled now, from the agent's own sets: the scan's record is as of its last scan (#446, Opus's S1).
     if (!k) k = recipeSubmit(target, recipe, known, anchorOf, (el) => typed.has(el) || filled.has(el));
