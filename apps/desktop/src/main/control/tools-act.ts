@@ -1089,6 +1089,12 @@ async function actOn(call: Call, tool: ActTool, args: Record<string, unknown>, l
         const ready = await deep.guards.ready();
         phases.lap('guard');
         if (ready !== 'ok') return void (refused = ready === 'cant' ? ACT_REFUSALS.cantGuard : ACT_REFUSALS.noCheck);
+      } else if (tool === 'type' || tool === 'press_key') {
+        // A tab of yours (#403): the page preload's guard, live before any pointer or press, never erased by the page's
+        // document.open() (its arm would refuse only after typing's click went in).
+        const live = await page.guardLive();
+        phases.lap('guard');
+        if (live !== 'live') return void (refused = live === 'dead' ? ACT_REFUSALS.cantGuard : ACT_REFUSALS.noCheck);
       }
       holds = true;
       watch = page.watchSends(step.class === 'risky' ? allowedBy(element, stepSubmits(tool, args, element)) : null);

@@ -1385,7 +1385,7 @@ describe('acting through the gate (S18 M2c)', () => {
   ];
   /** A page answering the snapshot script with ELEMENTS, and each act step; `steps` records them. */
   /** How a test changes the page's answers: a field turned sensitive, the focus elsewhere, something over the point. */
-  type Twist = { inFrame?: boolean; ambiguous?: boolean; ambiguousAt?: Record<string, number>; ambiguousCompare?: boolean; goneWhy?: 'changed' | 'ambiguous' | 'row-empty'; compareWhy?: string; part?: (events: EventEmitter) => unknown; field?: Field; focused?: boolean; hit?: { role: string; name: string }; moved?: boolean; lost?: boolean; noMove?: boolean; there?: boolean; noMoveOff?: boolean; stray?: boolean; unguard?: 'timeout' | 'gone' | 'expired'; noRisk?: boolean; keydownPassed?: boolean; passed?: number; movedTimes?: number; unseen?: boolean; goneAfterKey?: boolean; pressUnseen?: boolean; watchedAt?: number; sent?: () => { type: string }[]; multiline?: boolean; codes?: string[]; replaced?: Record<string, number>; others?: number; unchanged?: boolean; has?: boolean; place?: (op: string) => { items: string; path: string; row?: string }; read?: { url?: string; cut?: Record<string, boolean>; meanwhile?: (events: EventEmitter) => void; extra?: unknown[] }; at?: { url: string }; hold?: { op: string; mode?: string; until: Promise<unknown> } };
+  type Twist = { inFrame?: boolean; ambiguous?: boolean; ambiguousAt?: Record<string, number>; ambiguousCompare?: boolean; goneWhy?: 'changed' | 'ambiguous' | 'row-empty'; compareWhy?: string; part?: (events: EventEmitter) => unknown; field?: Field; focused?: boolean; hit?: { role: string; name: string }; moved?: boolean; lost?: boolean; noMove?: boolean; there?: boolean; noMoveOff?: boolean; stray?: boolean; unguard?: 'timeout' | 'gone' | 'expired'; noRisk?: boolean; keydownPassed?: boolean; passed?: number; movedTimes?: number; unseen?: boolean; goneAfterKey?: boolean; pressUnseen?: boolean; watchedAt?: number; sent?: () => { type: string }[]; multiline?: boolean; codes?: string[]; replaced?: Record<string, number>; others?: number; unchanged?: boolean; has?: boolean; place?: (op: string) => { items: string; path: string; row?: string }; read?: { url?: string; cut?: Record<string, boolean>; meanwhile?: (events: EventEmitter) => void; extra?: unknown[] }; at?: { url: string }; erased?: boolean; hold?: { op: string; mode?: string; until: Promise<unknown> } };
   const page = (steps: string[], onAct?: (events: EventEmitter, op: string) => void, twist: Twist = {}) => async (code: string, events: EventEmitter) => {
     // The page preload's guard (preload/agent-guard.ts): what it stopped, as if the focus moved between the check and the input.
     twist.codes?.push(code);
@@ -1407,6 +1407,11 @@ describe('acting through the gate (S18 M2c)', () => {
       if (code.includes('.pressSeen(')) {
         steps.push(sent().slice(twist.watchedAt ?? 0).some((e) => e.type === 'mouseUp') ? 'pressSeen' : 'pressSeen-early');
         return !twist.pressUnseen;
+      }
+      // #403: the preload guard's live check (a tab of yours): erased by the page's document.open() (twist.erased).
+      if (code.includes('.live(')) {
+        steps.push('live');
+        return !twist.erased;
       }
       const op = code.includes('.arm(') ? 'guard' : 'unguard';
       steps.push(op);
@@ -1878,13 +1883,13 @@ describe('acting through the gate (S18 M2c)', () => {
     // And the step checked again right before Enter (Neon's review 2 of #112).
     // And the click watched for before its checks and seen before the select; Enter's keydown seen before its check
     // (round 5 of #117: deleting a wait fails here).
-    expect(t.steps).toEqual(['describe', 'describe', 'point', 'watchPress', 'hit', 'describe', 'pressSeen', 'select', 'guard', 'focused', 'values', 'unguard', 'values', 'describe', 'guard', 'focused', 'seen', 'focused', 'unguard']);
+    expect(t.steps).toEqual(['describe', 'describe', 'point', 'live', 'watchPress', 'hit', 'describe', 'pressSeen', 'select', 'guard', 'focused', 'values', 'unguard', 'values', 'describe', 'guard', 'focused', 'seen', 'focused', 'unguard']);
     expect(t.at.text).toEqual(['wool scarf']);
     expect((t.at.input as { type: string; keyCode?: string }[]).map((e) => `${e.type}${e.keyCode ? `:${e.keyCode}` : ''}`)).toEqual(['mouseMove', 'mouseDown', 'mouseUp', 'keyDown:Return', 'char:\r', 'keyUp:Return']);
     // replace: false keeps what's there.
     t.steps.length = 0;
     await t.call('type', { tab_id: t.tab, ref: 'e2', text: ' red', replace: false });
-    expect(t.steps).toEqual(['describe', 'point', 'watchPress', 'hit', 'describe', 'pressSeen', 'guard', 'focused', 'values', 'unguard', 'values']);
+    expect(t.steps).toEqual(['describe', 'point', 'live', 'watchPress', 'hit', 'describe', 'pressSeen', 'guard', 'focused', 'values', 'unguard', 'values']);
   });
 
   it('press_key focuses the element and sends the key; select_option chooses by label', async () => {
@@ -1892,7 +1897,7 @@ describe('acting through the gate (S18 M2c)', () => {
     await t.call('press_key', { tab_id: t.tab, ref: 'e2', key: 'Escape' });
     // Focused, then the guard up and the focus checked under it (the guard takes what has the focus as the element).
     // A key that types nothing goes in at once (its keydown may move the focus: that's it working).
-    expect(t.steps).toEqual(['describe', 'point', 'focus', 'describe', 'guard', 'focused', 'unguard']);
+    expect(t.steps).toEqual(['describe', 'point', 'live', 'focus', 'describe', 'guard', 'focused', 'unguard']);
     expect(t.at.input).toEqual([
       { type: 'keyDown', keyCode: 'Escape' },
       { type: 'keyUp', keyCode: 'Escape' },
@@ -2260,10 +2265,26 @@ describe('acting through the gate (S18 M2c)', () => {
     expect((t.at.input as { type: string }[]).map((e) => e.type)).toEqual(['mouseMove']);
   });
 
+  it('a tab of yours whose page erased the guard (document.open()): type and press_key refused before any pointer or press; a click never asks (#403)', async () => {
+    for (const [tool, args] of [['type', { text: 'wool' }], ['press_key', { key: 'Tab' }]] as const) {
+      const t = await acting({ twist: { erased: true } });
+      expect(refusal(await t.call(tool, { tab_id: t.tab, ref: 'e2', ...args })).refused, tool).toBe(ACT_REFUSALS.cantGuard);
+      // Asked before the pointer moved: nothing sent at all, no press watched for, no guard armed.
+      expect(t.steps, tool).toContain('live');
+      expect(t.at.input, tool).toEqual([]);
+      expect(t.steps.filter((x) => x === 'watchPress' || x === 'guard'), tool).toEqual([]);
+      expect(t.at.text, tool).toEqual([]);
+    }
+    // A click takes no text or key: never asked, and it goes.
+    const c = await acting({ twist: { erased: true } });
+    expect(result(await c.call('click', { tab_id: c.tab, ref: 'e1' })).data).toMatchObject({ done: 'Clicked “Home”' });
+    expect(c.steps).not.toContain('live');
+  });
+
   it('a key, a choice, a value: a node replaced before the input is looked for again from the pointer’s move too', async () => {
     const t = await acting({ twist: { replaced: { focus: 1 } } });
     expect(result(await t.call('press_key', { tab_id: t.tab, ref: 'e2', key: 'Tab' })).data['done']).toBe('Pressed Tab in “Search”');
-    expect(t.steps.slice(0, 5)).toEqual(['describe', 'point', 'focus', 'point', 'focus']);
+    expect(t.steps.slice(0, 6)).toEqual(['describe', 'point', 'live', 'focus', 'point', 'focus']);
     const u = await acting({ twist: { replaced: { describe: 1 } } });
     expect(result(await u.call('select_option', { tab_id: u.tab, ref: 'e3', option: 'Express' })).data['done']).toBe('Chose “Express” in “Shipping”');
     expect(u.steps).toEqual(['describe', 'point', 'describe', 'point', 'describe', 'choose']);
@@ -4237,7 +4258,7 @@ describe('acting through the gate (S18 M2c)', () => {
       const ref = `e${ELEMENTS.length}`;
       const t = await acting({ twist: { replaced: { describe: 1 } } });
       expect(result(await t.call('type', { tab_id: t.tab, ref, text: '18:30' })).data).toMatchObject({ done: 'Typed in “Delivery time”' });
-      expect(t.steps.slice(0, 7)).toEqual(['describe', 'point', 'describe', 'point', 'describe', 'values', 'setValue']);
+      expect(t.steps.slice(0, 8)).toEqual(['describe', 'point', 'live', 'describe', 'point', 'describe', 'values', 'setValue']);
       // The user taking the tab during the step's last check (stepNow): nothing set, nothing chosen.
       let stop = () => undefined as void;
       const onAct = (_events: EventEmitter, op: string) => void (op === 'describe' && stop());

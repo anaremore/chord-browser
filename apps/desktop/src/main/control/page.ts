@@ -83,6 +83,12 @@ export interface ControlPage {
    */
   guard(until: 'keyup' | 'beforeinput', mark: string): Promise<boolean | 'dead'>;
   /**
+   * Whether the page preload's guard is live (#403): `dead` once the page ran document.open() (its listeners gone),
+   * `none` with no guard there, `timeout` when the page didn't answer. Asked before typing's click or a key in a tab
+   * of yours, which has no guard per document.
+   */
+  guardLive(): Promise<'live' | 'dead' | 'none' | 'timeout'>;
+  /**
    * An agent's tab (#354): only the preload's frame blocks, the second layer under the guard per document. Up (true),
    * or down (false), answering whether one of them stopped anything meanwhile.
    */
@@ -386,6 +392,10 @@ export function controlPage(contents: WebContents, gate: LoadGate): ControlPage 
       toFrames(contents, true);
       const armed = await inPreload(contents, `globalThis.__chordAgentGuard ? globalThis.__chordAgentGuard.arm(${JSON.stringify(until)}, ${JSON.stringify(mark)}) : false`);
       return armed === true ? true : armed === 'dead' ? 'dead' : false;
+    },
+    guardLive: async () => {
+      const live = await inPreload(contents, 'globalThis.__chordAgentGuard && globalThis.__chordAgentGuard.live ? globalThis.__chordAgentGuard.live() : null');
+      return live === PRELOAD_TIMEOUT ? 'timeout' : live === true ? 'live' : live === false ? 'dead' : 'none';
     },
     frameBlocks: (up) => {
       if (up) {

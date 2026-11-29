@@ -161,6 +161,10 @@ export function installAgentGuard(win: GuardWindow): void {
     if (armed === guard) armed = null;
   };
   win.__chordAgentGuard = {
+    /** Whether this guard's listeners still hear (not erased by document.open()): asked before anything's pressed (#403). */
+    live(): boolean {
+      return live();
+    },
     arm(until: string, mark: string): boolean | 'dead' {
       if (!GUARD_MARK.test(mark)) return false;
       // Erased (the page ran document.open(): #354, Argon's N1): nothing may go in, and it says so.
