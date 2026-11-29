@@ -74,8 +74,8 @@ export * from './passwords';
  */
 export type Role = 'shell' | 'overlay' | 'popover' | 'internal' | 'archive' | 'preview' | 'mini' | 'reader' | 'devtools';
 
-export const Platform = z.enum(['darwin', 'win32', 'linux']);
-export type Platform = z.infer<typeof Platform>;
+const Platform = z.enum(['darwin', 'win32', 'linux']);
+type Platform = z.infer<typeof Platform>;
 
 export const SystemInfo = z.object({
   platform: Platform,
@@ -94,11 +94,11 @@ export const SystemInfo = z.object({
 });
 export type SystemInfo = z.infer<typeof SystemInfo>;
 
-export const NavAction = z.enum(['back', 'forward', 'reload', 'stop']);
-export type NavAction = z.infer<typeof NavAction>;
+const NavAction = z.enum(['back', 'forward', 'reload', 'stop']);
+type NavAction = z.infer<typeof NavAction>;
 
 /** Any action in the shortcut registry, by id. */
-export const ActionId = z.custom<CoreActionId>((value) => typeof value === 'string' && SHORTCUTS.some((s) => s.id === value));
+const ActionId = z.custom<CoreActionId>((value) => typeof value === 'string' && SHORTCUTS.some((s) => s.id === value));
 
 const id = z.string().min(1).max(64);
 const url = z.string().min(1).max(32_768);
@@ -123,7 +123,7 @@ const proxyServer = z.strictObject({
   bypass: z.array(z.string().min(1).max(260)).max(MAX_PROXY_BYPASS),
 });
 const proxyPac = z.string().min(1).max(8192);
-export const ProxySettingsSchema = z.discriminatedUnion('mode', [
+const ProxySettingsSchema = z.discriminatedUnion('mode', [
   z.strictObject({ mode: z.literal('system'), server: proxyServer.nullable(), pac: proxyPac.nullable() }),
   z.strictObject({ mode: z.literal('none'), server: proxyServer.nullable(), pac: proxyPac.nullable() }),
   z.strictObject({ mode: z.literal('server'), server: proxyServer, pac: proxyPac.nullable() }),
@@ -134,7 +134,7 @@ const _proxyMatch = (p: z.infer<typeof ProxySettingsSchema>): CoreProxySettings 
 void _proxyMatch;
 
 /** A theme in the library (Settings → Appearance). */
-export const CustomThemeSchema = z.strictObject({
+const CustomThemeSchema = z.strictObject({
   id: z.string().min(1).max(64),
   name: z.string().max(40),
   stops: z.array(Oklch).min(1).max(3),
@@ -259,7 +259,7 @@ const engineIds = SEARCH_ENGINES.map((e) => e.id) as [SearchEngineId, ...SearchE
 
 const archiveAfterIds = Object.keys(ARCHIVE_AFTER_MS) as [ArchiveAfter, ...ArchiveAfter[]];
 
-export const SettingsPatch = z.strictObject({
+const SettingsPatch = z.strictObject({
   searchEngine: z.enum(engineIds).optional(),
   archiveAfter: z.enum(archiveAfterIds).optional(),
   sleepTabs: z.boolean().optional(),
@@ -345,12 +345,12 @@ export const SettingsPatch = z.strictObject({
     .partial()
     .optional(),
 });
-export type SettingsPatch = z.infer<typeof SettingsPatch>;
+type SettingsPatch = z.infer<typeof SettingsPatch>;
 const _settingsMatch = (p: SettingsPatch): CoreSettingsPatch => p;
 void _settingsMatch;
 
-export const ChordThemePatch = ChordTheme.partial();
-export type ChordThemePatch = z.infer<typeof ChordThemePatch>;
+const ChordThemePatch = ChordTheme.partial();
+type ChordThemePatch = z.infer<typeof ChordThemePatch>;
 
 /** An installed extension, as Settings → Extensions lists it. */
 export interface ExtensionInfo {
@@ -429,7 +429,7 @@ export const EffectsSiteChange = z.discriminatedUnion('do', [
 export type EffectsSiteChange = z.infer<typeof EffectsSiteChange>;
 
 /** Something the sanitizer left out ("url()", "@import"), the line it was on, and why: it would load a file, or Chord doesn't know it. */
-export interface EffectsRemoval {
+interface EffectsRemoval {
   what: string;
   line: number;
   kind: 'fetch' | 'unknown';
@@ -1030,7 +1030,7 @@ export interface AgentsView {
 }
 
 /** Settings → Agents' *Add to Antigravity*: add Chord to its MCP config, or Undo that. */
-export type AntigravityRequest = { do: 'add' } | { do: 'undo'; token: string };
+type AntigravityRequest = { do: 'add' } | { do: 'undo'; token: string };
 /**
  * `invalid`: its config can't be read as JSONC, or isn't an object (left as it was); `link`: it's a symbolic link (never
  * written through); `unwritable`: it couldn't be read or written; `changed`: Chord's entry isn't the one it wrote any
@@ -1038,9 +1038,9 @@ export type AntigravityRequest = { do: 'add' } | { do: 'undo'; token: string };
  */
 export type AntigravityAnswer = { ok: true; token: string | null } | { ok: false; why: 'invalid' | 'link' | 'unwritable' | 'changed' | 'gone' };
 
-export type AgentsRequest = { do: 'view' } | { do: 'remove'; name: string; parent: string } | { do: 'removeSite'; name: string; parent: string; site: string } | { do: 'continue'; id: string };
+type AgentsRequest = { do: 'view' } | { do: 'remove'; name: string; parent: string } | { do: 'removeSite'; name: string; parent: string; site: string } | { do: 'continue'; id: string };
 
-export const OTHER_BROWSERS = ['chrome', 'edge', 'firefox', 'safari', 'brave'] as const;
+const OTHER_BROWSERS = ['chrome', 'edge', 'firefox', 'safari', 'brave'] as const;
 export type OtherBrowserId = (typeof OTHER_BROWSERS)[number];
 
 /** The DRM notice: the service, Chord Player when it's offered, and up to two other browsers on this computer to open its page in. */
@@ -1150,7 +1150,7 @@ export interface AdBlockingStatus {
 }
 
 /** The permissions a site can be asked for, in Settings' order. */
-export const SITE_PERMISSIONS = ['camera', 'microphone', 'location', 'notifications', 'clipboard-read'] as const satisfies readonly SitePermission[];
+const SITE_PERMISSIONS = ['camera', 'microphone', 'location', 'notifications', 'clipboard-read'] as const satisfies readonly SitePermission[];
 const _permissionsMatch = (p: SitePermission): (typeof SITE_PERMISSIONS)[number] => p;
 void _permissionsMatch;
 const siteOrigin = z.string().max(300).regex(/^https?:[/][/][^/]+$/);
@@ -1190,7 +1190,7 @@ export interface ReaderLook {
 }
 
 /** A change to the reader's controls, from the reader itself. */
-export const ReaderSettingsPatch = z
+const ReaderSettingsPatch = z
   .strictObject({
     size: z.number().int().min(0).max(READER_SIZES - 1),
     width: z.enum(READER_WIDTHS),
@@ -1299,7 +1299,7 @@ export interface AboutInfo {
 export const Rect = z.object({ x: z.number(), y: z.number(), width: z.number(), height: z.number() });
 export type Rect = z.infer<typeof Rect>;
 
-export const OverlayOpen = z.object({
+const OverlayOpen = z.object({
   /**
    * `new`: centered command bar for a new tab. `edit`: anchored on the address,
    * editing the current tab. `downloads`: the downloads panel, anchored on the
@@ -1308,7 +1308,7 @@ export const OverlayOpen = z.object({
   mode: z.enum(['new', 'edit', 'downloads', 'extensions', 'split']),
   anchor: z.object({ x: z.number(), y: z.number(), width: z.number(), height: z.number() }).optional(),
 });
-export type OverlayOpen = z.infer<typeof OverlayOpen>;
+type OverlayOpen = z.infer<typeof OverlayOpen>;
 
 /** What main tells the overlay when it opens. */
 export interface OverlayOpenEvent {
@@ -1348,7 +1348,7 @@ export interface StatePatchEvent {
 
 /* ---------- Assistant (ARCHITECTURE.md §11) ---------- */
 
-export const AssistantProviderSchema = z.enum(['claude', 'codex']);
+const AssistantProviderSchema = z.enum(['claude', 'codex']);
 
 /** What the panel asks main to do. Everything is checked again in main (scope, private, never-sites). */
 export const AssistantAction = z.discriminatedUnion('do', [
@@ -1516,7 +1516,7 @@ export interface ImportProgress {
 const importTarget = z.custom<ImportTarget>((v) => typeof v === 'string' && /^(new|favorites|skip|chord:[A-Za-z0-9-]{1,64})$/.test(v));
 
 /** Where each group, the open tabs and the history go. Main checks every chord again, and never uses a private window's. */
-export const ImportChoicesSchema = z.strictObject({
+const ImportChoicesSchema = z.strictObject({
   groups: z.record(z.string().regex(/^r\d{1,4}(\/\d{1,6})?$/), importTarget).refine((groups) => Object.keys(groups).length <= 2000),
   tabs: importTarget,
   history: z.boolean(),
@@ -1562,7 +1562,7 @@ export interface ExportProgress {
 }
 
 /** What goes in, and how (a passphrase only when Encrypt with a passphrase is on). Main checks the passphrase's length again. */
-export const ExportRequestSchema = z.strictObject({
+const ExportRequestSchema = z.strictObject({
   history: z.boolean(),
   assistant: z.boolean(),
   /**
@@ -1636,9 +1636,9 @@ export type FileOpenResult = { ok: true; preview: FileImportPreview } | { ok: fa
 
 /** The preview's switches. Main checks the file again, and the reducer every part of it. */
 /** For a file's passwords that differ from yours: keep yours or take the file's, and those chosen the other way, by their place. */
-export const PasswordImportChoicesSchema = z.strictObject({ take: z.enum(['yours', 'file']), except: z.array(z.number().int().min(0).max(1_000_000)).max(100_000) });
+const PasswordImportChoicesSchema = z.strictObject({ take: z.enum(['yours', 'file']), except: z.array(z.number().int().min(0).max(1_000_000)).max(100_000) });
 
-export const FileImportChoicesSchema = z.strictObject({
+const FileImportChoicesSchema = z.strictObject({
   history: z.boolean(),
   assistant: z.boolean(),
   effects: z.boolean(),
@@ -2142,7 +2142,7 @@ export const invokeChannels = {
 } as const satisfies Record<string, { roles: readonly Role[]; request: z.ZodType; response: z.ZodType }>;
 
 /** Main → renderer events (`webContents.send`). */
-export interface EventPayloads {
+interface EventPayloads {
   'system:changed': SystemInfo;
   'state:patch': StatePatchEvent;
   'overlay:open': OverlayOpenEvent;
@@ -2472,7 +2472,7 @@ export interface SettingsApi {
 }
 
 /** Settings → Passwords (docs/decisions/S17-passwords.md §9). */
-export interface PasswordsApi {
+interface PasswordsApi {
   view(): Promise<PasswordsView>;
   setup(passphrase: string): Promise<PasswordStepResult>;
   unlock(passphrase: string): Promise<PasswordStepResult>;
@@ -2506,7 +2506,7 @@ export interface PasswordsApi {
 }
 
 /** Your data's sync (Settings → Your data → Sync, docs/decisions/S15-your-data.md §8). */
-export interface SyncApi {
+interface SyncApi {
   status(): Promise<SyncView>;
   /** The system's folder picker; the folder is then the session's, by its id. */
   chooseFolder(): Promise<SyncFolderResult>;
@@ -2531,7 +2531,7 @@ export interface SyncApi {
 }
 
 /** Your data's import from a Chord file (Settings → Your data, docs/decisions/S15-your-data.md §8). */
-export interface FileImportApi {
+interface FileImportApi {
   /** The system's open dialog; the file is then the session's, by its id. */
   choose(): Promise<FileChooseResult>;
   /** Read it (off main), with its passphrase if it's encrypted, and count what it would bring. */
@@ -2542,7 +2542,7 @@ export interface FileImportApi {
 }
 
 /** Your data's export (Settings → Your data, docs/decisions/S15-your-data.md §8). */
-export interface ExportApi {
+interface ExportApi {
   counts(): Promise<ExportCounts>;
   /** The save dialog, then the export, which goes on by itself and reports through `onProgress`. */
   run(request: ExportRequest): Promise<ExportRunResult>;
