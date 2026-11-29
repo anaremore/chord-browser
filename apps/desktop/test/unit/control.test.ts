@@ -988,7 +988,8 @@ describe('every step’s row names the page as it was read, and every card and r
               retitle('n1', '');
               where.url = 'https://other.test/b';
               where.title = '';
-              t.pages.get('n1')!.at.title = '';
+              // An untitled page: Chromium's getTitle gives its address (NS1, round 2 of #415).
+              t.pages.get('n1')!.at.title = 'other.test/b';
             },
           }
         : {}),
@@ -1032,6 +1033,67 @@ describe('every step’s row names the page as it was read, and every card and r
     t.pages.get('n1')!.at.deep.unavailable = true;
     await t.call('page_diagnostics', { tab_id: t.scope.refs.refFor('n1') });
     expect(t.activity.at(-1)).toBe('Couldn’t check “other.test” for problems');
+  });
+
+  // Round 2 of #415 (Carbon's NB1, NS1): the page goes elsewhere during the read itself; the row's title is the read
+  // document's, taken before, never one from where the page went (a Never site's).
+  const toNever = (at: { url: string; title?: string }) => {
+    at.url = 'https://private.test/inbox';
+    at.title = 'Secret inbox';
+  };
+  it('page_diagnostics: the page gone to a Never site as it was read: its row never says that site’s title', async () => {
+    const step = steps.find((s) => s[1] === 'page_diagnostics')!;
+    const t = run(step, { title: 'Article', url: 'https://news.test/a' });
+    const at = t.pages.get('n1')!.at;
+    // The navigation lands as Chord attaches to read; DevTools has the debugger, so the read fails.
+    Object.defineProperty(at.deep, 'unavailable', { configurable: true, get: () => (toNever(at), true) });
+    await t.call('page_diagnostics', { tab_id: t.scope.refs.refFor('n1') });
+    expect(t.activity.join(' ')).not.toContain('Secret');
+    expect(t.activity.at(-1)).toBe('Couldn’t check “Article” for problems');
+  });
+
+  it.each([
+    ['read', ['page one'], 'Read “Article”'],
+    ['couldn’t read', null, 'Couldn’t read “Article”'],
+  ] as const)('a PDF, %s: the page gone to a Never site as its bytes were fetched: its row never says that site’s title', async (_what, pages, row) => {
+    const step = steps.find((s) => s[5])!;
+    pdfPages.pages = pages ? [...pages] : null;
+    // The viewer gives no title of its own: the page's, taken before the fetch.
+    const t = run(step, { title: '', url: 'https://news.test/a' });
+    const at = t.pages.get('n1')!.at;
+    at.title = 'Article';
+    Object.defineProperty(at, 'pdfLandsAt', { configurable: true, get: () => (toNever(at), undefined) });
+    await t.call('read_tab', { tab_id: t.scope.refs.refFor('n1') });
+    expect(t.activity.join(' ')).not.toContain('Secret');
+    expect(t.activity.at(-1)).toBe(row);
+  });
+
+  it('a PDF that couldn’t be read, the tab gone to an untitled page on another site during the card: that site (NS1)', async () => {
+    const step = steps.find((s) => s[5])!;
+    pdfPages.pages = null;
+    const t = run(step, { title: 'Article', url: 'https://news.test/a' }, true);
+    await t.call('read_tab', { tab_id: t.scope.refs.refFor('n1') });
+    expect(t.activity.at(-1)).toBe('Couldn’t read “other.test”');
+  });
+
+  it('read_form: the page gone to another page as its form was read: its row names the form’s page, never the new one', async () => {
+    // The fake page, once there is one: the read moves it as the form is read.
+    const fake: { at?: { url: string; title?: string } } = {};
+    const t = setup({
+      read: async (code: string) => {
+        if (code.includes('MAX_OPTIONS')) {
+          fake.at!.title = 'Another page';
+          return { url: 'https://news.test/a', forms: [], controls: [], truncated: false };
+        }
+        return { title: 'Article', url: 'https://news.test/a', contentType: 'text/html', text: 'x', selection: '' };
+      },
+      needsCard: true,
+    });
+    fake.at = t.pages.get('n1')!.at;
+    fake.at.title = 'Article';
+    await t.call('read_form', { tab_id: t.scope.refs.refFor('n1') });
+    expect(t.activity.join(' ')).not.toContain('Another page');
+    expect(t.activity.at(-1)).toBe('Read the form on “Article”');
   });
 
   it.each(steps.map((s) => [label(s), s] as const))('%s: its card names the tab cleaned (a direction mark and a line separator gone)', async (_name, step) => {
@@ -1263,8 +1325,8 @@ describe('wait_for (S18 M2g-1)', () => {
       read: page([{ met: false, cut: false }, { met: true, cut: false }], (events) => {
         if (moved) return;
         moved = true;
-        // The page's own title isn't one; the tab follows the pushState to its new address, keeping its title.
-        t.pages.get('n1')!.at.title = '';
+        // The page's own title isn't one (Chromium gives its address); the tab follows the pushState, keeping its title.
+        t.pages.get('n1')!.at.title = 'news.test/b';
         t.go('n1', 'https://news.test/b');
         events.emit('did-navigate-in-page', {}, 'https://news.test/b', true);
       }),
