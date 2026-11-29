@@ -104,6 +104,24 @@ describe('CardMotion', () => {
     expect(off.sent).toEqual([null]);
   });
 
+  // #80: ⌘↵ / Ctrl+Enter in Peek's page goes to main, which grows the page and says so: the overlay never asked.
+  it('main says the page is growing (Open as tab from Peek’s page) during the glide home: the card stops, and sends nothing more', async () => {
+    const c = card();
+    c.motion.goHome(home, area);
+    c.glide.update(0.3);
+    // Main's box: the one it last placed, a frame behind the glide's.
+    const mains = { ...c.motion.box, x: c.motion.box.x - 8 };
+    const sentBefore = c.sent.length;
+    c.motion.fromMain(mains, true);
+    expect(c.glide.stopped).toBe(true);
+    c.glide.update(0.9);
+    c.glide.complete();
+    await c.answer();
+    expect(c.motion.box).toEqual(mains);
+    expect(c.committed.at(-1)).toEqual(mains);
+    expect(c.sent.length).toBe(sentBefore);
+  });
+
   it('a press on its way home: the glide stops where it got to, and the drag starts from there', () => {
     const c = card();
     c.motion.goHome(home, area);

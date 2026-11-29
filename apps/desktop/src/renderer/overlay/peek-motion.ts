@@ -63,9 +63,16 @@ export class CardMotion {
     return this.gesture?.grip ?? null;
   }
 
-  /** Main's box (`peek:state`): drawn unless ours are on their way, which are newer (the reply puts it right). */
-  fromMain(card: PeekBox): void {
-    if (!this.busy && this.mover.idle) this.commit(card);
+  /**
+   * Main's box (`peek:state`): drawn unless ours are on their way, which are newer (the reply puts it right). With the
+   * page growing into the frame (Open as tab, from Peek's page too: #80), everything stops, at main's box: the page
+   * grows from there, and a frame drawn ahead of it would hang over the page as it grows.
+   */
+  fromMain(card: PeekBox, growing = false): void {
+    if (growing) {
+      this.stop();
+      this.commit(card);
+    } else if (!this.busy && this.mover.idle) this.commit(card);
   }
 
   /** A press took hold of `grip`: a glide home stops where it got to. */
@@ -138,6 +145,8 @@ export class CardMotion {
     this.gesture = null;
     this.stopGlide();
     this.mover.cancel();
+    // An answer still on its way is to a box from before: it doesn't move the card where it stopped (#80).
+    this.lastSent = undefined;
   }
 
   private stopGlide(): void {

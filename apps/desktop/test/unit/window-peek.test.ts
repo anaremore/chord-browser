@@ -252,7 +252,7 @@ describe('Peek moved and resized', () => {
     const last = toOverlay(s.overlay)
       .filter((m) => m.channel === 'peek:state' || m.channel === 'overlay:open')
       .at(-1)!;
-    return (last.channel === 'overlay:open' ? last.payload['peek'] : last.payload) as { card: Box; home: Box; area: Box };
+    return (last.channel === 'overlay:open' ? last.payload['peek'] : last.payload) as { card: Box; home: Box; area: Box; growing?: boolean };
   };
   const inside = (b: Box, a: Box) => b.x >= a.x && b.y >= a.y && b.x + b.width <= a.x + a.width && b.y + b.height <= a.y + a.height;
   const pageIn = (card: Box) => ({ x: card.x, y: card.y + 40, width: card.width, height: card.height - 40 });
@@ -373,6 +373,16 @@ describe('Peek moved and resized', () => {
     const again = newWindow();
     open(again);
     expect(told(again).card).toEqual(told(again).home);
+  });
+
+  // #80: ⌘↵ / Ctrl+Enter in Peek's page reaches main, not the overlay: main tells the overlay its page is growing.
+  it('Open as tab tells the overlay the page is growing, so its card stops', () => {
+    const s = newWindow();
+    open(s);
+    expect(told(s).growing).toBeFalsy();
+    s.w.growPeekToFrame(true, () => undefined);
+    expect(told(s).growing).toBe(true);
+    vi.runAllTimers();
   });
 
   it('Open as tab grows the page from where the card is', () => {

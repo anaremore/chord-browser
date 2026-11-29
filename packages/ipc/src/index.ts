@@ -546,6 +546,11 @@ export interface PeekState {
   area: Rect;
   /** Where the card grows from: the click that opened it. */
   origin: { x: number; y: number } | null;
+  /**
+   * Open as tab is growing the page into the frame: the card stops where it is (#80: ⌘↵ / Ctrl+Enter in Peek's page
+   * goes to main, so the overlay hears it here).
+   */
+  growing?: boolean;
 }
 
 /** One extension's toolbar button, for the window's current tab. */
