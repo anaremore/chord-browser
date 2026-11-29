@@ -37,15 +37,15 @@ export function hitScript(x: number, y: number): string {
     if (!inner || inner === el) break;
     el = inner;
   }
-  globalThis.__chordShot = pickable(el) ? el : null;
-  return describe(globalThis.__chordShot);
+  globalThis[Symbol.for('__chordShot')] = pickable(el) ? el : null;
+  return describe(globalThis[Symbol.for('__chordShot')]);
 })()`;
 }
 
 /** The picked element's parent (up to, not including, the page itself) or its first visible child. */
 export function stepScript(to: 'parent' | 'child'): string {
   return String.raw`(() => {${DESCRIBE}
-  const now = globalThis.__chordShot;
+  const now = globalThis[Symbol.for('__chordShot')];
   if (!now || !now.isConnected) return null;
   let next = null;
   if (${JSON.stringify(to)} === 'parent') {
@@ -54,15 +54,15 @@ export function stepScript(to: 'parent' | 'child'): string {
   } else {
     for (const child of now.children) if (describe(child)) { next = child; break; }
   }
-  if (next) globalThis.__chordShot = next;
-  return describe(globalThis.__chordShot);
+  if (next) globalThis[Symbol.for('__chordShot')] = next;
+  return describe(globalThis[Symbol.for('__chordShot')]);
 })()`;
 }
 
 /** The picked element as it is now (it may have moved since it was picked). */
 export const PICKED_SCRIPT = String.raw`(() => {${DESCRIBE}
-  return describe(globalThis.__chordShot);
+  return describe(globalThis[Symbol.for('__chordShot')]);
 })()`;
 
 /** Forget the pick (the screenshot is done or cancelled). */
-export const FORGET_SCRIPT = `globalThis.__chordShot = null;`;
+export const FORGET_SCRIPT = `globalThis[Symbol.for('__chordShot')] = null;`;

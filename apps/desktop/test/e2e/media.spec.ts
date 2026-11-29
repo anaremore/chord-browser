@@ -27,6 +27,8 @@ test.beforeAll(async () => {
     '/radio': mediaPage({ title: 'Radio', track: { title: 'Radio Song', artist: 'Radio Artist', album: '' } }),
     '/plain': mediaPage({ title: 'Plain audio' }),
     '/quiet': mediaPage({ title: 'Quiet', autoplay: false }),
+    // #499: a page with an element named after Chord's own global for what it paused (named access on window).
+    '/named': mediaPage({ title: 'Named', track: { title: 'Named Song', artist: 'Named Artist', album: '' } }) + '<div id="__chordPaused"></div>',
     '/movie': mediaPage({ title: 'Movie', video: true, track: { title: 'Movie Night', artist: 'Director', album: '' } }),
     '/film': mediaPage({ title: 'Film', video: true, track: { title: 'Film Score', artist: 'Composer', album: '' } }),
     // A video its page muted (a player you muted there): silent to Chord.
@@ -102,6 +104,25 @@ test('a tab making sound shows a speaker on its row that mutes and unmutes it; s
     const page = await pageWhere(app, (url) => url === `${site.origin}/audio`);
     await page.evaluate(() => document.querySelector('audio')!.pause());
     await expect(audio.locator('[aria-label="Mute tab"]')).toHaveCount(0);
+  } finally {
+    await app.close();
+  }
+});
+
+test('Play still plays a page that names an element after Chord’s own global for what it paused (#499)', async () => {
+  const app = await launch({ CHORD_HOME_URL: `${site.origin}/second` });
+  try {
+    const shell = await pageWhere(app, isShell);
+    await expect(row(shell, 'Second page')).toBeVisible();
+    await leavePlaying(app, shell, `${site.origin}/named`);
+    const named = await pageWhere(app, (url) => url === `${site.origin}/named`);
+    await expect(card(shell)).toContainText('Named Song');
+    // Paused by the page itself, never by Chord: Play takes the player it got furthest into, never the page's element.
+    await named.evaluate(() => document.querySelector('audio')!.pause());
+    await expect.poll(() => paused(named)).toBe(true);
+    await expect(card(shell).getByRole('button', { name: 'Play', exact: true })).toBeVisible();
+    await card(shell).getByRole('button', { name: 'Play', exact: true }).click();
+    await expect.poll(() => paused(named)).toBe(false);
   } finally {
     await app.close();
   }

@@ -57,7 +57,7 @@ const REQUEST = (heard: boolean) => `(async () => {
   if (!best) return 'none';
   try {
     await best.requestPictureInPicture();
-    globalThis.__chordPipVideo = best;
+    globalThis[Symbol.for('__chordPipVideo')] = best;
     return 'entered';
   } catch (e) {
     return 'error:' + e.name;
@@ -66,7 +66,7 @@ const REQUEST = (heard: boolean) => `(async () => {
 
 /** Resolves when the video leaves PiP: 'left' if it's still playing ("Back to tab"), 'closed' if ✕ paused it. */
 const WATCH = `new Promise((resolve) => {
-  const v = globalThis.__chordPipVideo;
+  const v = globalThis[Symbol.for('__chordPipVideo')];
   if (!v || document.pictureInPictureElement === null) return resolve('gone');
   v.addEventListener('leavepictureinpicture', () => setTimeout(() => resolve(v.paused ? 'closed' : 'left'), ${SETTLE_MS}), { once: true });
 })`;

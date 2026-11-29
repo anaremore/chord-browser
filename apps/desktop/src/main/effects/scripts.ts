@@ -116,7 +116,7 @@ export interface PickedElement {
  * Inside a shadow root, its host (a page's stylesheet can't reach further).
  */
 export const SELECTOR_SCRIPT = String.raw`(() => {
-  let el = globalThis.__chordShot;
+  let el = globalThis[Symbol.for('__chordShot')];
   if (!el || !el.isConnected) return null;
   for (let i = 0; i < 16 && el.getRootNode() instanceof ShadowRoot; i++) el = el.getRootNode().host;
   if (!el || el === document.documentElement || el === document.body || el === document.head) return null;
