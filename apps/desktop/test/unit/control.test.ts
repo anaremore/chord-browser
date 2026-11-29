@@ -6,7 +6,7 @@
  * behaviour is covered, unchanged, by assistant.spec.ts.
  */
 import { EventEmitter } from 'node:events';
-import { ACT_REFUSALS, ACT_SENDS_WAITING, sendsLater, AGENT_READ_DEFAULT, ASSISTANT_READ_MAX, bucketOf, CONTROL_REFUSALS, CONTROL_WAIT_MS, ELEMENT_REFUSALS, TabRefs, toolResult, type Grant, type NodeId, type State, type TabNode } from '@chord/core';
+import { ACT_REFUSALS, ACT_SENDS_WAITING, sendsLater, AGENT_READ_DEFAULT, ASSISTANT_READ_MAX, bucketOf, CONTROL_REFUSALS, CONTROL_WAIT_MS, ELEMENT_REFUSALS, TabRefs, toolResult, toolRowLabel, type Grant, type NodeId, type State, type TabNode } from '@chord/core';
 import type { WebContents, WebContentsView } from 'electron';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ControlAgent, type ControlCard } from '../../src/main/control/gate';
@@ -448,6 +448,11 @@ function setup(
     page.at.onCapture = () => opts.onCapture?.({ go, close });
     if (opts.pdfLandsAt) page.at.pdfLandsAt = opts.pdfLandsAt;
   }
+  /** The tab's title in Chord's state, as page-title-updated sets it (a page still loading has none yet). */
+  const retitle = (id: NodeId, title: string) => {
+    nodes = nodes.map((n) => (n.id === id ? { ...n, title } : n));
+    state = stateWith(nodes);
+  };
   const go: Go = (id, url, pageOnly = false) => {
     pages.get(id)!.at.url = url;
     if (pageOnly) return;
@@ -492,7 +497,7 @@ function setup(
   const call = (name: string, args: Record<string, unknown> = {}) => runControlTool(scope, browser, name, args);
   /** A call the client can give up on (MCP's notifications/cancelled). */
   const callUntil = (name: string, args: Record<string, unknown>, cancelled: AbortSignal) => runControlTool(scope, browser, name, args, cancelled);
-  return { scope, agent, call, callUntil, close, cards, activity, pages, go, browser, holds };
+  return { scope, agent, call, callUntil, close, cards, activity, pages, go, retitle, browser, holds };
 }
 
 const refusal = (out: { text?: string }) => (JSON.parse(out.text!) as { data: { refused?: string; error?: string } }).data;
@@ -1177,6 +1182,19 @@ describe('snapshot through the gate (S18 M2b)', () => {
   type Snap = { source: string; tab_id: string; page_id?: string; refs: number; content: string };
   const snap = (out: { text?: string }) => JSON.parse(out.text!) as Snap;
 
+  it('names each look by the page it read: a title that comes mid-task still counts the looks as one (#356)', async () => {
+    const { scope, call, activity, retitle } = setup({ read: page(nodes), actions: true });
+    const ref = scope.refs.refFor('n1');
+    // The first look before the tab has its title in Chord's state (a slow launch), the rest after.
+    retitle('n1', '');
+    await call('snapshot', { tab_id: ref });
+    retitle('n1', 'Orders');
+    await call('snapshot', { tab_id: ref });
+    await call('snapshot', { tab_id: ref });
+    expect(activity).toEqual(['Looked over “Orders”', 'Looked over “Orders”', 'Looked over “Orders”']);
+    expect(toolRowLabel(activity.map((summary) => ({ tool: 'snapshot', summary })))).toBe('Looked over “Orders” (3 times)');
+  });
+
   it('is unknown where the scope doesn’t offer M2’s tools (a packaged build before it ships)', async () => {
     const { scope, call } = setup({ read: page(nodes) });
     const out = await call('snapshot', { tab_id: scope.refs.refFor('n1') });
@@ -1192,7 +1210,8 @@ describe('snapshot through the gate (S18 M2b)', () => {
     expect(first.page_id).toMatch(/^p\d+$/);
     // The password field gets no ref, not even an unshown one: the numbers go on without it.
     expect(first.content).toBe('- link "Home" [ref=e1]\n- textbox "Password" [password: the user signs in]\n- button "Go" [ref=e2]');
-    expect(activity).toEqual(['Looked over “Article”']);
+    // Named by the page it read (Orders), not the tab's title in Chord's state (Article), which can lag the page (#356).
+    expect(activity).toEqual(['Looked over “Orders”']);
     const second = snap(await call('snapshot', { tab_id: ref }));
     expect(second.content).toContain('[ref=e3]');
     const refs = scope.memory.elements!.get('n1')!;

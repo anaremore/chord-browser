@@ -131,7 +131,9 @@ export async function snapshotTool(call: Call, args: Record<string, unknown>, se
   else
     refs.remember({ pageId: samePage ?? '', retrievedAt, url: read.url, title: read.title, text: whole.text, refs: whole.refs, lineRefs: whole.lineRefs, lines: snapshotLines(read, issued), ...(note ? { note } : {}), ...(read.cut.elements || read.cut.time || read.cut.refs ? { cut: true } : {}) });
   markRead(scope.memory, node.id, read.url);
-  await call.activity('snapshot', `Looked over “${title}”`, `${outline.refs} element${outline.refs === 1 ? '' : 's'} to act on`);
+  // Named by the page as it was read, then the tab's title, then its host: the tab's title in Chord's state can lag a
+  // page still loading, and a look named by the host would never count with the rest of the task's (#356).
+  await call.activity('snapshot', `Looked over “${read.title || title}”`, `${outline.refs} element${outline.refs === 1 ? '' : 's'} to act on`);
   const text = snapshotResult({ ref: scope.refs.refFor(node.id), url: read.url, title: read.title, outline: outline.text, refs: outline.refs, start, retrievedAt, ...(samePage ? { pageId: samePage } : {}), ...(note ? { note } : {}) });
   // Only the refs on the lines this answer shows are acted on (#208: rule 1): its range of the outline, or the find's
   // lines, by each line's own element, never read out of the text (round 1 of #263).
