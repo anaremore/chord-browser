@@ -1,4 +1,5 @@
 /** What every control tool shares (split from tools.ts, #213): one call's view of its agent, the tab it names, its page, and the refusals. */
+import { committedTitle } from '../page-title';
 import { firstLoadPending, pickersUnsecured } from '../agents/pickers';
 import { type RiskWhy, CONTROL_REFUSALS, ACT_REFUSALS, barAddress, wholeAddress, isNeverReadable, nodeOf, toolResult, type AssistantToolName, type NodeId, type State, type TabNode } from '@chord/core';
 import type { WebContents, WebContentsView } from 'electron';
@@ -212,7 +213,7 @@ export function safeHost(url: string): string {
 }
 
 /** How long a page's title a step's row or card says, in characters (`cleanTitle`). */
-export const TITLE_MAX = 100;
+const TITLE_MAX = 100;
 
 /**
  * A page's title as a row or a card says it (Carbon's SF1 on #408): no control or format characters (direction marks,
@@ -240,10 +241,11 @@ export const tabName = (node: { title?: string; url: string }): string => cleanT
  * A page as a step's row names it once it's read (#407, #409): the read page's own title, cleaned; then the tab's title,
  * only while the tab is still the page read at the address read (Chord takes a committed entry's own title with its
  * address, so a matching address never carries the last page's title); then the read page's host. Never a title
- * from before a navigation during the card. `samePage`: the page read is the one the call began with.
+ * from before a navigation during the card. `samePage`: the page didn't move on while it was read.
  */
 export function readName(browser: ControlBrowser, nodeId: NodeId, read: { title?: string; url: string }, samePage: boolean): string {
   const live = nodeOf(browser.store.state, nodeId);
   const liveTitle = samePage && live?.kind === 'tab' && live.url === read.url ? cleanTitle(live.title) : '';
-  return cleanTitle(read.title) || liveTitle || safeHost(read.url);
+  // A title that's only the page's address (Chromium's getTitle for an untitled page) is none (page-title.ts).
+  return cleanTitle(committedTitle(read.title ?? '', read.url)) || liveTitle || safeHost(read.url);
 }

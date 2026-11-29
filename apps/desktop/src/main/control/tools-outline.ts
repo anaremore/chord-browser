@@ -2,6 +2,7 @@
 import { randomBytes } from 'node:crypto';
 import { CONTROL_REFUSALS, ACT_REFUSALS, ElementRefs, nodeOf, snapshotKeys, snapshotNote, snapshotOutline, snapshotResult, toolResult, type NodeId, type TabNode, SNAPSHOT_FIND_MAX, WAIT_FOR_DEFAULT_MS, WAIT_FOR_MAX_MS, WAIT_FOR_TEXT_MAX, snapshotDiff, snapshotDiffShown, snapshotLines, snapshotLinesWithRefs, snapshotRange, refsInRange, type SnapshotRead } from '@chord/core';
 import { pageOf } from '../view-page';
+import type { ControlPage } from './page';
 import type { WaitAnswer } from './snapshot';
 import type { ControlScope, ToolOutput } from './scope';
 import { type Call, blockedNow, currentPage, isOutput, loadedPage, markRead, originOf, readName, refuse, resolveTab, sameId, tabName, unreadable } from './tool-call';
@@ -263,6 +264,8 @@ export async function waitForTool(call: Call, args: Record<string, unknown>): Pr
   let looked: WaitAnswer | null = null;
   let page: Awaited<ReturnType<typeof loadedPage>> = null;
   let pageId = '';
+  /** The document the wait began in: its row names the page while it's still that one, a pushState or not (#415, S2). */
+  let begunIn: ControlPage['mark']['document'] | undefined;
   let gaveUp: (() => void) | null = null;
   const began = Date.now();
   try {
@@ -273,6 +276,7 @@ export async function waitForTool(call: Call, args: Record<string, unknown>): Pr
     if (before) return refuse(before);
     pageId = page.id;
     const document = page.mark.document;
+    begunIn = document;
     // The user taking the tab over (its cards let go of) ends it too (S-2).
     const released = scope.agent.releases(node.id);
     scope.act?.doing(node.id, { tool: 'wait_for' });
@@ -317,7 +321,8 @@ export async function waitForTool(call: Call, args: Record<string, unknown>): Pr
   const waited = Date.now() - began;
   const met = looked?.met === true;
   markRead(scope.memory, node.id, page.url());
-  await call.activity('wait_for', `Watched “${readName(browser, node.id, { url: page.url() }, page.id === pageId)}” for a change`, met ? `met after ${waited} ms` : `not met after ${waited} ms`, met);
+  // The same document, however its address moved (a pushState): the page's own title (#415, S1, S2).
+  await call.activity('wait_for', `Watched “${readName(browser, node.id, { title: page.title(), url: page.url() }, page.mark.document === begunIn)}” for a change`, met ? `met after ${waited} ms` : `not met after ${waited} ms`, met);
   const moved = page.id !== pageId;
   // Every note that's so (S-3): a cut look says what it couldn't tell, waiting to show or to go; a pushState, that refs
   // went with it.

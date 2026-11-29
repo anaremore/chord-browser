@@ -67,7 +67,7 @@ export async function readTool(call: Call, tool: AssistantToolName, args: Record
     const taken = blockedNow(call, node.id, page, 'Could not take the picture.');
     if (taken) return refuse(taken);
     if (shot) markRead(scope.memory, node.id, page.url());
-    await call.activity(tool, `Looked at “${readName(browser, node.id, { url: page.url() }, sameId(page, pageId) !== undefined)}”`, node.url, Boolean(shot));
+    await call.activity(tool, `Looked at “${readName(browser, node.id, { title: (reader ? controlPage(reader, browser.tabs) : page).title(), url: page.url() }, sameId(page, pageId) !== undefined)}”`, page.url(), Boolean(shot));
     return shot ? { image: shot } : refuse('Could not take the picture.');
   }
   const read = await page.read();
@@ -79,11 +79,11 @@ export async function readTool(call: Call, tool: AssistantToolName, args: Record
   markRead(scope.memory, node.id, read?.url ?? page.url());
   if (pdf) {
     if (tool === 'read_selection') return refuse('What’s selected inside a PDF can’t be seen. Read the PDF with read_tab instead.');
-    return readPdf(call, node, page, ref, args, pageId);
+    return readPdf(call, node, page, ref, args, pageId, read?.title);
   }
   if (!read) return refuse('That page could not be read.');
   if (tool === 'read_selection') {
-    await call.activity(tool, `Read your selection in “${readName(browser, node.id, read, sameId(page, pageId) !== undefined)}”`, node.url);
+    await call.activity(tool, `Read your selection in “${readName(browser, node.id, read, sameId(page, pageId) !== undefined)}”`, read.url);
     return { text: pageResult({ ref, url: read.url, text: read.selection, retrievedAt: Date.now(), pageId: sameId(page, pageId) }) };
   }
   // Whole numbers only (round 1 of #252, SF-1): a length that isn't one is none asked for, never a way past the
@@ -91,7 +91,7 @@ export async function readTool(call: Call, tool: AssistantToolName, args: Record
   const start = wholeArg(args['start']) ?? 0;
   const length = wholeArg(args['length']) ?? call.scope.readDefault;
   const text = pageResult({ ref, url: read.url, text: read.text, start, ...(length !== undefined ? { length } : {}), retrievedAt: Date.now(), pageId: sameId(page, pageId) });
-  await call.activity(tool, `Read “${readName(browser, node.id, read, sameId(page, pageId) !== undefined)}”`, node.url);
+  await call.activity(tool, `Read “${readName(browser, node.id, read, sameId(page, pageId) !== undefined)}”`, read.url);
   return { text };
 }
 
@@ -129,8 +129,8 @@ async function readPart(call: Call, node: TabNode, page: ControlPage, pageId: st
   const start = wholeArg(args['start']) ?? 0;
   const length = wholeArg(args['length']) ?? call.scope.readDefault;
   const text = pageResult({ ref: tabRef, url: answer.url, text: answer.text, start, ...(length !== undefined ? { length } : {}), retrievedAt: Date.now(), pageId, part: { ref: String(args['ref']), role: answer.role, name: answer.name } });
-  // The same page as began (checked above); a part read has no title of its own.
-  await call.activity('read_tab', `Read a part of “${readName(call.browser, node.id, { url: answer.url }, true)}”`, node.url);
+  // The same page as began (checked above): the page's own title as it is now.
+  await call.activity('read_tab', `Read a part of “${readName(call.browser, node.id, { title: page.title(), url: answer.url }, true)}”`, answer.url);
   return { text };
 }
 
@@ -139,10 +139,11 @@ async function readPart(call: Call, node: TabNode, page: ControlPage, pageId: st
  * text from pdf.js in a utility process, with [Page n] markers. Reading on
  * from `start` reuses the same read; a new read fetches it again.
  */
-async function readPdf(call: Call, node: TabNode, page: ControlPage, ref: string, args: Record<string, unknown>, pageId: string): Promise<ToolOutput> {
+async function readPdf(call: Call, node: TabNode, page: ControlPage, ref: string, args: Record<string, unknown>, pageId: string, readTitle?: string): Promise<ToolOutput> {
   const { memory } = call.scope;
-  const title = tabName(node);
   const url = page.url();
+  // Its rows name the PDF read (#415, B1): the viewer's title, the page's, the tab's while it's still that page, its host.
+  const named = () => readName(call.browser, node.id, { title: readTitle || page.title(), url }, sameId(page, pageId) !== undefined);
   // Whole numbers only (round 1 of #252, SF-1): a length that isn't one is none asked for, never a way past the
   // scope's default (#206: outside agents read 20000 at a time) or the one-character minimum.
   const start = wholeArg(args['start']) ?? 0;
@@ -165,7 +166,7 @@ async function readPdf(call: Call, node: TabNode, page: ControlPage, ref: string
     } catch (error) {
       if (offSite) return refuse(unreadable(call.scope, node));
       const why = error instanceof PdfError ? pdfProblemCopy(error.problem, error.detail) : pdfProblemCopy('crashed');
-      await call.activity('read_tab', `Couldn’t read “${title}”`, why, false);
+      await call.activity('read_tab', `Couldn’t read “${named()}”`, why, false);
       return { text: toolResult({ refused: `Couldn’t read this PDF: ${why}.` }, false), isError: true };
     }
     if (call.stopped()) return refuse(CONTROL_REFUSALS.stopped);
@@ -179,7 +180,7 @@ async function readPdf(call: Call, node: TabNode, page: ControlPage, ref: string
     pdf.pages.every((p) => !p.trim()) ? 'This PDF has no text to read (it may be scanned pages); tab_screenshot shows the page on screen.' : '',
   ].filter(Boolean);
   const text = pageResult({ ref, url, text: pdf.text, start, ...(length !== undefined ? { length } : {}), retrievedAt: Date.now(), pdf: { pages: pdf.totalPages, read }, ...(notes.length ? { note: notes.join(' ') } : {}), pageId: sameId(page, pageId) });
-  await call.activity('read_tab', `Read “${title}”`, pdf.totalPages > read ? `PDF, pages 1–${read} of ${pdf.totalPages}` : `PDF, ${pdf.totalPages} page${pdf.totalPages === 1 ? '' : 's'}`);
+  await call.activity('read_tab', `Read “${named()}”`, pdf.totalPages > read ? `PDF, pages 1–${read} of ${pdf.totalPages}` : `PDF, ${pdf.totalPages} page${pdf.totalPages === 1 ? '' : 's'}`);
   return { text };
 }
 
@@ -230,7 +231,7 @@ export async function diagnosticsTool(call: Call, args: Record<string, unknown>)
   if (!read.ok) {
     // A crash while it read says so, never the read's own words (NSF2).
     const why = blocked() ?? read.why;
-    await call.activity('page_diagnostics', `Couldn’t check “${title}” for problems`, why, false);
+    await call.activity('page_diagnostics', `Couldn’t check “${readName(browser, node.id, { title: page.title(), url }, sameId(page, pageId) !== undefined)}” for problems`, why, false);
     return refuse(why);
   }
   // What was read belongs to the page that was asked about, still on screen and still readable.
@@ -241,7 +242,8 @@ export async function diagnosticsTool(call: Call, args: Record<string, unknown>)
   const { entries, total } = diagnosticsEntries(read.events, read.types, { sites: scope.neverSites(), contexts: read.contexts, page: url });
   markRead(scope.memory, node.id, url);
   const note = total > entries.length ? `The page has ${total} problems; the newest ${entries.length} are here.` : entries.length ? '' : 'Chromium kept no errors, warnings or failed requests for this page since it loaded.';
-  await call.activity('page_diagnostics', `Checked “${title}” for problems`, diagnosticsSummary(entries));
+  // Named by the page read (#415, B1), never by the tab as it was before the card.
+  await call.activity('page_diagnostics', `Checked “${readName(browser, node.id, { title: page.title(), url }, sameId(page, pageId) !== undefined)}” for problems`, diagnosticsSummary(entries));
   return { text: diagnosticsResult({ ref: scope.refs.refFor(node.id), url, retrievedAt: Date.now(), entries, total, ...(note ? { note } : {}), pageId: sameId(page, pageId) }) };
 }
 
@@ -290,7 +292,8 @@ export async function formTool(call: Call, tool: 'read_form' | 'propose_fill', a
     memory.nextField += form.fields.length;
     memory.form = { nodeId: node.id, token, read: form };
     markRead(memory, node.id, read.url);
-    await call.activity(tool, `Read the form on “${title}”`, `${fieldCount(form.fields.length)}${form.leftOut.length ? ` · ${form.leftOut.length} left out` : ''}`);
+    // Named by the page read (#415, B1), never by the tab as it was before the card.
+    await call.activity(tool, `Read the form on “${readName(browser, node.id, { title: page.title(), url: read.url }, sameId(page, pageId) !== undefined)}”`, `${fieldCount(form.fields.length)}${form.leftOut.length ? ` · ${form.leftOut.length} left out` : ''}`);
     return { text: formResult(form, { ref: scope.refs.refFor(node.id), retrievedAt: Date.now(), ...(sameId(page, pageId) ? { pageId } : {}) }) };
   }
   const fills = scope.fills!;
