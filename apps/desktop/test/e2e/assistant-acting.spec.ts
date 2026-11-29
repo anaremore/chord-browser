@@ -713,6 +713,9 @@ test('a long task: earlier updates fold into one row that opens in place; the fi
   try {
     const shell = await shellOf(app);
     const panel = await openAssistant(shell);
+    // Its page titled first (#356): each look is named by the tab's title, so after a slow launch the first look, taken
+    // before the title came, was named by the host and never counted with the rest.
+    await expect(shell.getByRole('tree', { name: 'Unpinned tabs' }).getByRole('treeitem', { name: 'Table 7', exact: true })).toBeVisible({ timeout: 20_000 });
     const steps = ['Hand 1: seven-two, I folded.', 'Hand 2: I called.', 'Hand 3: I won the pot.', 'Hand 4: dealing now.'].flatMap((say) => [{ say }, { tool: 'snapshot' }]);
     await send(panel, act([...steps, { say: 'Done: I’m at 512. ' }]));
     await expect.poll(() => actingTurns(config), { timeout: 30_000 }).toBe(1);
