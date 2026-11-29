@@ -103,7 +103,9 @@ test('a frame of another origin of the site: read in its own world, under its li
     expect(clicked.data['page_changes']).toBeUndefined();
     // Gone, past it, for what the frame shows (#451 round 3): its button, and a long line's tail past the snapshot's
     // 120-character clip (B1). Never met while it shows; the note says why.
-    for (const text of ['Pay now', 'and the tail of the long card note']) {
+    // And round 4's shapes (Fable): a long link's tail, a long heading's, the tail of a pointer container's second
+    // paragraph, a button's words under an aria-label that says something else.
+    for (const text of ['Pay now', 'and the tail of the long card note', 'the tail of the long link', 'the tail of the long heading', 'and the tail of the pointer box', 'Processing payment']) {
       const held = JSON.parse((await allowed('wait_for', { tab_id: look.tab_id, text, gone: true, timeout_ms: 1500 })).text) as { data: { met: boolean; note?: string } };
       expect(held.data.met, text).toBe(false);
       expect(held.data.note, text).toContain('wait_for doesn’t look inside frames from another origin yet');
@@ -221,7 +223,7 @@ test('at most 8 frames of another origin a snapshot: the ninth says so, and the 
     const look = await open('/xo-nine');
     expect(look.content.match(/\[from p\d\./g) ?? []).toHaveLength(8);
     expect(look.content).toContain('[contents not read: too many frames]');
-    expect(look.note).toContain('Some frames weren’t read (too many, or out of time), so what’s in them isn’t here.');
+    expect(look.note).toContain('Some frames weren’t read (too many, out of time, or not matched to their lines), so what’s in them isn’t here.');
   });
 });
 

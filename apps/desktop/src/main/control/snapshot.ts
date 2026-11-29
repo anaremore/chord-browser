@@ -542,7 +542,7 @@ export interface OthersRead {
 }
 
 export function snapshotScript(owner: string, token: string, pinned = true, boxes = false, probe: SnapshotProbe = {}, frameRefs = false, other: OtherFrameRead = {}): string {
-  const args = { owner, token, pinned, boxes, probe, frameRefs, scan: SNAPSHOT_SCAN, ms: SNAPSHOT_SCAN_MS, maxRefs: SNAPSHOT_MAX_REFS, nameMax: SNAPSHOT_NAME_MAX, owners: SNAPSHOT_OWNERS, history: SNAPSHOT_HISTORY, mark: other.mark === true, expectOrigin: other.origin ?? null, depthBase: other.depth ?? 0, keepRead: other.keep !== false };
+  const args = { owner, token, pinned, boxes, probe, frameRefs, scan: SNAPSHOT_SCAN, ms: SNAPSHOT_SCAN_MS, maxRefs: SNAPSHOT_MAX_REFS, nameMax: SNAPSHOT_NAME_MAX, owners: SNAPSHOT_OWNERS, history: SNAPSHOT_HISTORY, mark: other.mark === true, expectOrigin: other.origin ?? null, depthBase: other.depth ?? 0, keepRead: other.keep !== false, allText: other.keep === false };
   if (other.nameMax !== undefined) args.nameMax = Math.max(1, Math.min(2000, other.nameMax));
   return String.raw`((args) => {
   ${SNAPSHOT_LIB}
@@ -704,7 +704,9 @@ export function snapshotScript(owner: string, token: string, pinned = true, boxe
       if (child.nodeType === 3) {
         // Text counts as looked at too: a page of millions of text nodes is cut like any other.
         if (++looked && stop()) { stopped = true; return; }
-        if (named) continue;
+        // Under a named element, its name stands for its words; an internal read (a wait's settle: #451 round 4) reads
+        // every line, since a name can be clipped or say something else (an aria-label). Text lines carry no ids.
+        if (named && !args.allText) continue;
         const text = (child.nodeValue || '').replace(/\s+/g, ' ').trim();
         if (text) nodes.push({ depth, role: 'text', name: clip(text, args.nameMax) });
         continue;
@@ -1053,10 +1055,10 @@ const walkWorlds = new WeakMap<WebContents, { document: string; id: number }>();
 const frameWorlds = new WeakMap<WebContents, Map<string, number>>();
 
 /**
- * `others`: read the frames of another origin of the site too (#275, slice 1), with the Never sites as they are now. Only
- * in an outside agent's own tab (its debugger is held for its life: agents/pickers.ts), never a tab of yours.
+ * A snapshot of the page for `owner`, or null if it couldn't be taken (gone, hung, or not a page). `others`: read the
+ * frames of another origin of the site too (#275, slice 1), with the Never sites as they are now; only in an outside
+ * agent's own tab (its debugger is held for its life: agents/pickers.ts), never a tab of yours.
  */
-/** A snapshot of the page for `owner`, or null if it couldn't be taken (gone, hung, or not a page). */
 export async function snapshotPage(contents: WebContents, owner: string, token: string, pinned = true, boxes = false, probe: SnapshotProbe = {}, frameRefs = false, others?: OthersRead): Promise<SnapshotRead | null> {
   if (contents.isDestroyed()) return null;
   const started = Date.now();
@@ -1098,7 +1100,7 @@ export async function snapshotPage(contents: WebContents, owner: string, token: 
       } finally {
         debug.off('message', onMessage);
         // Never left on, whatever the deadline (round 3's nit a): a raw command, as the hold's own are.
-        if (!contents.isDestroyed() && debug.isAttached()) await debug.sendCommand('Runtime.disable').catch(() => undefined);
+        if (!contents.isDestroyed() && debug.isAttached()) void debug.sendCommand('Runtime.disable').catch(() => undefined);
       }
       for (const c of found) {
         if (c.frameId !== top.id || c.type !== 'isolated' || !(await holds(c.id))) continue;

@@ -191,8 +191,8 @@ export function framesLeft(read: SnapshotRead): boolean {
 function framesCapped(read: SnapshotRead): boolean {
   return read.nodes.some((n) => n.role === 'iframe' && n.states?.includes('too-many'));
 }
-/** A read whose frames of another origin weren't all read (#275: the cap, or the deadline). */
-export const FRAMES_LEFT_NOTE = 'Some frames weren’t read (too many, or out of time), so what’s in them isn’t here.';
+/** A read whose frames of another origin weren't all read (#275: the cap, the deadline; #451: not matched). */
+export const FRAMES_LEFT_NOTE = 'Some frames weren’t read (too many, out of time, or not matched to their lines), so what’s in them isn’t here.';
 
 export const FIND_NEAREST_NOTE = 'Nothing here is named with that. The nearest names are below: a find with their words finds them.';
 export const FIND_NONE_NOTE = 'Nothing here is named with that, nor with any of its words.';

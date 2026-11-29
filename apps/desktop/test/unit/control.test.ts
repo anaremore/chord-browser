@@ -1191,7 +1191,7 @@ describe('wait_for (S18 M2g-1)', () => {
         actions: true,
       });
       const tab = t.scope.refs.refFor('n1');
-      for (const args of [{ tab_id: tab }, { tab_id: tab, find: 'Card' }]) expect((data(await t.call('snapshot', args)) as Record<string, unknown>)['note'], `${state} ${JSON.stringify(args)}`).toContain('Some frames weren’t read (too many, or out of time), so what’s in them isn’t here.');
+      for (const args of [{ tab_id: tab }, { tab_id: tab, find: 'Card' }]) expect((data(await t.call('snapshot', args)) as Record<string, unknown>)['note'], `${state} ${JSON.stringify(args)}`).toContain('Some frames weren’t read (too many, out of time, or not matched to their lines), so what’s in them isn’t here.');
     }
   });
 
