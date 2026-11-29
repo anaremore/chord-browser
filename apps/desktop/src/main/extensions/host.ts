@@ -7,6 +7,7 @@
  */
 import { ElectronChromeExtensions } from '@chord/chrome-extensions';
 import type { BaseWindow, ContextMenuParams, MenuItem, Session, WebContents } from 'electron';
+import { proxies } from '../proxy';
 
 /** What a tab looks like to `chrome.tabs`, beyond what the library reads from the page itself. */
 interface TabFacts {
@@ -129,9 +130,20 @@ export class ExtensionHost {
     this.lib.on('browser-action-updated', () => callbacks.actionsChanged());
   }
 
-  /** Load an unpacked extension folder. */
+  /**
+   * Load an unpacked extension folder, once its session's proxy has taken or the session is held (#468): a session made
+   * on demand (reconcile, an install) loads its extensions at once, and its worker's first request must never go out
+   * before the proxy is in place. Nothing being set: at once, as before.
+   */
   async load(path: string): Promise<Electron.Extension> {
+    const waiting = this.ready();
+    if (waiting) await waiting;
     return await this.session.extensions.loadExtension(path, { allowFileAccess: false });
+  }
+
+  /** What a load waits for: the session's proxy taken, or the session held (#468); null when nothing's being set. */
+  ready(): Promise<void> | null {
+    return proxies.takenOrHeld(this.session);
   }
 
   unload(id: string): void {

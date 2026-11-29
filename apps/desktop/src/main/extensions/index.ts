@@ -823,6 +823,13 @@ export class Extensions {
       return false;
     }
     const host = this.host(e.profileId, true)!;
+    // The session's proxy first (#468), then the old version out: it isn't off for the whole wait (#471 r1, Fable's N2).
+    const waiting = host.ready();
+    if (waiting) await waiting;
+    if (!this.stillCurrent(e)) {
+      await this.removeFolder(path);
+      return false;
+    }
     host.unload(e.id);
     try {
       await host.load(path);
@@ -881,6 +888,10 @@ export class Extensions {
       this.loading.add(key);
       void host
         .load(e.path)
+        // Removed while it waited for its session's proxy (#468; Undo, then Remove): it doesn't stay loaded (#471 r1).
+        .then(() => {
+          if (!this.deps.state().extensions[key]) host.unload(e.id);
+        })
         .catch((error: unknown) => {
           this.unloadable.add(key);
           console.error(`Extension ${e.name} (${e.id}) didn't load:`, error);

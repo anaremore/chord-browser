@@ -230,6 +230,27 @@ export class Proxies {
     });
   }
 
+  /**
+   * The session's proxy has taken, or has failed and the session is held (#331's block): what an extension's load
+   * waits for, so its worker's first request never goes out before the proxy is in place, and a failing proxy never
+   * leaves the load waiting for good (#468). Null when nothing's being set.
+   */
+  takenOrHeld(ses: Session): Promise<void> | null {
+    const waiting = () => {
+      const tracked = this.sessions.get(ses);
+      return Boolean(tracked?.pending && !tracked.answered);
+    };
+    if (!waiting()) return null;
+    return new Promise<void>((resolve) => {
+      const check = () => {
+        if (waiting()) return;
+        this.waiters.delete(check);
+        resolve();
+      };
+      this.waiters.add(check);
+    });
+  }
+
   /** A private window's session is gone with it. */
   forget(ses: Session): void {
     const tracked = this.sessions.get(ses);
