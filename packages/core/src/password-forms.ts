@@ -76,13 +76,19 @@ export interface ClassifyOptions {
 /** registerForm, sign_in, login-form → separate words, so `\b` matches. */
 const spaced = (s: string) => s.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[_./?=&#-]+/g, ' ');
 /**
- * An id React's `useId` made up, which says nothing about the field: `:r2:` (React 18), `«r2»` (19.0, 19.1) and
- * `_r_2_` (19.2), with `R` where rendered on the server, then a base-32 counter (0-9, a-v). Spaced, `_r_2_` reads as
- * the word `2`. Only that format: a JSF id's segments (`form:retypePassword:input`) are words.
+ * An id React's `useId` made up, which says nothing about the field: `:r2:` (React 18), `«r2»` (19.1; 19.0's unconfirmed) and
+ * `_r_2_` (19.2), with `R` where rendered on the server, then a base-32 counter (0-9, a-v), and on the server a hook's
+ * `H` and its own counter (`:R2kH1:`). Spaced, `_r_2_` reads as the word `2`. Only that shape: a JSF id's segments
+ * (`form:retypePassword:input`) are words, and so is one of letters a–v that starts with r (`form:repeat:input`,
+ * `reenter`, `register`): a counter in letters alone is at most 3 of them (React's first 32,768 ids), and a longer
+ * one has a digit (#41).
  */
-const GENERATED_ID = /:[rR][0-9a-v]+:|«[rR][0-9a-v]+»|_[rR]_[0-9a-v]+_/g;
+const REACT_COUNTER = '(?:[0-9a-v]{1,3}|[0-9a-v]*[0-9][0-9a-v]*)(?:H[0-9a-v]+)?';
+const GENERATED_ID = new RegExp(`:[rR]${REACT_COUNTER}:|«[rR]${REACT_COUNTER}»|_[rR]_${REACT_COUNTER}_`, 'g');
 /** A field's own words: its name, id (less what React generated), label and placeholder. */
-const fieldText = (f: PasswordField) => spaced(`${f.name} ${f.id.replace(GENERATED_ID, ' ')} ${f.label} ${f.placeholder}`);
+/** An id with what React's `useId` made up taken out (a space in its place): the words a page gave the field are left. */
+export const withoutGeneratedIds = (id: string): string => id.replace(GENERATED_ID, ' ');
+const fieldText = (f: PasswordField) => spaced(`${f.name} ${withoutGeneratedIds(f.id)} ${f.label} ${f.placeholder}`);
 
 const SIGN_IN = /\b(sign|log)[ -]?(in|on)\b|\blogin\b|\bsignin\b|\banmelden\b|iniciar sesi|connexion|se connecter|\baccedi\b|\bentrar\b|inloggen|logga in/i;
 const SIGN_UP = /\bsign[ -]?up\b|\bregist(er|ration|rieren)\b|create (an |your |a free |new |my )?account|\bjoin\b|get started|\bsignup\b|crear cuenta|cr[ée]er un compte|konto erstellen|new account|\benroll/i;

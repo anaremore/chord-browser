@@ -5,7 +5,7 @@
  * password-parser.test.ts, and real sites' forms in apps/desktop/test/forms.
  */
 import { describe, expect, it } from 'vitest';
-import { classifyPasswordForm, submitWords, type FormWords, type PasswordField, type PasswordFieldRole, type PasswordFormKind, type PasswordFormRecord } from '../src/index';
+import { classifyPasswordForm, submitWords, withoutGeneratedIds, type FormWords, type PasswordField, type PasswordFieldRole, type PasswordFormKind, type PasswordFormRecord } from '../src/index';
 
 let nextKey = 1;
 /** A field as the agent's scan reports it; `f('password', { name: 'pw' })`. */
@@ -75,6 +75,25 @@ const brokerSignIn = (ids: [string, string]) =>
     { buttons: ['Forgot your password?', 'Log In'], submits: ['Log In'], headings: ['\u200b', '\u200b'], title: 'Example - User Dashboard' },
   );
 
+// #504 r1 (both reviewers' nit): what's taken out of an id, by shape, true and false, beside what classifying shows.
+describe('withoutGeneratedIds: React’s useId shapes only', () => {
+  it.each<[string, string]>([
+    ['form:r2:', 'form '],
+    ['form:ra:', 'form '],
+    ['form:r1a5:', 'form '],
+    ['form:R2kH1:', 'form '],
+    ['«r2»', ' '],
+    ['_r_2_', ' '],
+    ['form_R_2H1_', 'form '],
+    ['radix-:r0:', 'radix- '],
+  ])('%s: taken out', (id, left) => {
+    expect(withoutGeneratedIds(id)).toBe(left);
+  });
+  it.each(['form:repeat:input', 'form:reenter:input', 'form:register:input', 'form:remember:input', 'form:retypePassword:input', 'username'])('%s: kept', (id) => {
+    expect(withoutGeneratedIds(id)).toBe(id);
+  });
+});
+
 describe('ids a framework generated say nothing', () => {
   it.each<[string, [string, string]]>([
     ['React 19.2', ['_r_0_', '_r_2_']],
@@ -113,6 +132,12 @@ describe('ids a framework generated say nothing', () => {
     // JSF's colon ids name the field: the words stay (its "retype" makes it a new password's).
     ['a JSF id keeps its words', 'form:retypePassword:input', 'new-password'],
     ['a React id says nothing', 'form:r2:', 'current-password'],
+    // #41: a JSF segment of letters a–v that starts with r is a word, not React's counter.
+    ['a JSF id’s "repeat" stays', 'form:repeat:input', 'new-password'],
+    ['a JSF id’s "reenter" stays', 'form:reenter:input', 'new-password'],
+    ['React’s counter in letters only (its 10th id) says nothing', 'form:ra:', 'current-password'],
+    ['React 18 on the server, with a hook’s suffix, says nothing', 'form:R2kH1:', 'current-password'],
+    ['React 19.2 on the server, with a hook’s suffix, says nothing', 'form_R_2H1_', 'current-password'],
   ])('%s', (_name, id, role) => {
     const record = form([user(), f('password', { id, label: '' })], { submits: ['Log in'] });
     expect(classify(record).roles[id]).toBe(role);

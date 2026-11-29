@@ -22,6 +22,11 @@ let onFill: ((payload: unknown) => void) | null = null;
         : {}),
     });
   },
+  /** The agent stopped, as the sentinel stops it (the switch off, the page gone). */
+  stop() {
+    stop?.();
+    stop = null;
+  },
   /** A fill as main sends it, through the bridge. */
   fill: (payload: unknown) => onFill?.(structuredClone(payload)),
   messages: () => messages.slice(),
