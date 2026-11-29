@@ -25,6 +25,9 @@ failOnMainErrors();
 const capturer = (title: string) =>
   `<title>${title}</title><button id="share">Share</button><video id="v" autoplay muted width="320" height="200"></video><script>{` +
   `let stream = null, analyser = null;` +
+  // Whether it still captures, by readyState's own getter saved before anything patches it (#510's pages do).
+  `const realReady = Object.getOwnPropertyDescriptor(MediaStreamTrack.prototype, 'readyState').get;` +
+  `window.capturing = () => !!stream && stream.getTracks().some((t) => realReady.call(t) === 'live');` +
   `document.getElementById('share').onclick = () => navigator.mediaDevices.getDisplayMedia({ video: true, audio: true }).then((s) => {` +
   `stream = s; document.getElementById('v').srcObject = s;` +
   `if (s.getAudioTracks().length) { const ctx = new AudioContext(); analyser = ctx.createAnalyser(); ctx.createMediaStreamSource(s).connect(analyser); }` +
@@ -61,6 +64,17 @@ test.beforeAll(async () => {
       '<title>Inner</title><script>navigator.mediaDevices.getUserMedia({ audio: false, video: { mandatory: { chromeMediaSource: "desktop" } } }).then((s) => fetch("/got?frame-" + encodeURIComponent(s.getVideoTracks()[0].label)), () => {});</script>',
     '/desktop-source':
       '<title>Desktop</title><button id="go">Go</button><script>document.getElementById("go").onclick = () => navigator.mediaDevices.getUserMedia({ audio: false, video: { mandatory: { chromeMediaSource: "desktop" } } }).then((s) => { fetch("/got?" + encodeURIComponent(s.getVideoTracks()[0].label)); document.documentElement.dataset.share = "got " + s.getVideoTracks()[0].readyState; }, (e) => { document.documentElement.dataset.share = "refused: " + e.name; });</script>',
+    // #510: pages that try to make Chord say sharing ended while they still capture. Each patches its own world before
+    // it shares: Set.prototype.add (Chord's hook kept its tracks in a Set there), MediaStreamTrack's readyState, or the
+    // names Chord's hook answered to, read in an earlier document and claimed before the hook comes.
+    '/cheat-set': capturer('Cheat set') + '<script>Set.prototype.add = function () { return this; };</script>',
+    '/cheat-ready': capturer('Cheat ready') + "<script>Object.defineProperty(MediaStreamTrack.prototype, 'readyState', { get() { return 'ended'; } });</script>",
+    // Every event the page's world dispatches dropped (Chord's hook reports what it sees by an event: #510's design).
+    '/cheat-dispatch': capturer('Cheat dispatch') + '<script>EventTarget.prototype.dispatchEvent = function () { return true; };</script>',
+    '/cheat-key':
+      capturer('Cheat key') +
+      "<script>for (const n of JSON.parse(sessionStorage.getItem('names') || '[]')) Object.defineProperty(window, n, { value: () => 0 });" +
+      "window.saveNames = () => sessionStorage.setItem('names', JSON.stringify(Object.getOwnPropertyNames(window).filter((n) => n.startsWith('__chord'))));</script>",
   };
   const server = createServer((req, res) => {
     if ((req.url ?? '').startsWith('/got')) reached.push(req.url!);
@@ -314,6 +328,53 @@ test('a frame of another site in a page can’t capture the screen without Chord
       await new Promise((r) => setTimeout(r, 1500));
       expect(reached, `try ${i}`).toEqual([]);
     }
+  } finally {
+    await app.close();
+  }
+});
+
+test('a page that patches its own world, or claims the hook’s names from an earlier document, is still shown sharing while it captures (#510)', async () => {
+  const app = await launch({ CHORD_HOME_URL: `${site.origin}/slides` });
+  try {
+    const shell = await pageWhere(app, isShell);
+    const popover = await pageWhere(app, isPopover);
+    const slides = await pageWhere(app, (url) => url === `${site.origin}/slides`);
+    await slides.waitForLoadState('load');
+    const broken: string[] = [];
+    // Whether the page still captures, by the track's own state (a getter saved before the page patched anything).
+    const captured = (page: Page) => page.evaluate(() => (window as unknown as { capturing(): boolean }).capturing());
+    // Past Chord's checks (every 2 s): the page still captures, and its row still says so. Each case is said, never stops the rest.
+    const stillSharing = async (page: Page, title: string) => {
+      await page.waitForTimeout(6_500);
+      const shown = await row(shell, title).locator('[aria-label="Stop sharing"]').count();
+      if (!(await captured(page))) broken.push(`${title}: the page stopped capturing`);
+      else if (shown === 0) broken.push(`${title}: shown as ended while it captures`);
+      return shown > 0;
+    };
+    for (const [path, title] of [['/cheat-set', 'Cheat set'], ['/cheat-ready', 'Cheat ready'], ['/cheat-dispatch', 'Cheat dispatch']] as const) {
+      await open(shell, path, false);
+      const page = await pageWhere(app, (url) => url === `${site.origin}${path}`);
+      await expect(row(shell, title)).toBeVisible();
+      await shareTab(page, popover, /Slides/, false);
+      if (await stillSharing(page, title)) {
+        // Stop still ends it: the page no longer captures.
+        await row(shell, title).locator('[aria-label="Stop sharing"]').click();
+        await expect.poll(() => captured(page), title).toBe(false);
+      }
+      // The capturing page goes elsewhere: a share shown as ended on main is still going, and ends with its document.
+      await page.goto(`${site.origin}/other`);
+    }
+    // The names the hook answered to in one document, claimed by the next before it shares again.
+    await open(shell, '/cheat-key', false);
+    const key = await pageWhere(app, (url) => url === `${site.origin}/cheat-key`);
+    await expect(row(shell, 'Cheat key')).toBeVisible();
+    await shareTab(key, popover, /Slides/, false);
+    await key.evaluate(() => (window as unknown as { saveNames(): void }).saveNames());
+    await key.reload();
+    await expect(row(shell, 'Cheat key').locator('[aria-label="Stop sharing"]')).toHaveCount(0);
+    await shareTab(key, popover, /Slides/, false);
+    await stillSharing(key, 'Cheat key');
+    expect(broken).toEqual([]);
   } finally {
     await app.close();
   }

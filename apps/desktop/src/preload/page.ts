@@ -27,6 +27,7 @@ import { contextBridge, ipcRenderer } from 'electron';
 import { installAgentGuard, installFrameGuard } from './agent-guard';
 import { installCopyReport } from './copy-report';
 import { holdForAgent } from './agent-hold';
+import { shareHook, watchShares } from './share-hook';
 
 /** The page's globals this touches (the preload's project has no DOM types; this runs in the page's own world). */
 interface Signal {
@@ -151,6 +152,18 @@ if (!agentTab && isTop && (protocol === 'https:' || protocol === 'http:')) {
   installAgentGuard(globalThis as unknown as Parameters<typeof installAgentGuard>[0]);
   // The page copying: reported, so the assistant's lease puts back only what the page copied (copy-report.ts).
   installCopyReport(globalThis as unknown as Parameters<typeof installCopyReport>[0], () => ipcRenderer.send('page:copied'));
+}
+// Sharing's watch (#510, share-hook.ts): the page's shared tracks, followed from this world, so main can tell when its
+// share is over and stop it from the sidebar. The hook goes into the page's world now, before any of its scripts, with
+// an event type made for this document; an agent's tab never shares.
+if (!agentTab && isTop && (protocol === 'https:' || protocol === 'http:')) {
+  const bytes = (globalThis as unknown as { crypto: { getRandomValues(a: Uint8Array): Uint8Array } }).crypto.getRandomValues(new Uint8Array(16));
+  const type = `chord-share-${[...bytes].map((b) => b.toString(16).padStart(2, '0')).join('')}`;
+  contextBridge.executeInMainWorld({ func: shareHook, args: [type] });
+  const shares = watchShares(globalThis as unknown as Parameters<typeof watchShares>[0], type);
+  ipcRenderer.on('chord:share', (_event, ask: { id: number; op: string }) =>
+    ipcRenderer.send('page:share', { id: ask.id, value: ask.op === 'stop' ? shares.stop() : shares.count() }),
+  );
 }
 // An outside agent's tab: every frame of it, whatever its address (an about:blank, srcdoc or blob: frame takes its
 // parent's origin, and its pickers and dialogs would be the page's), but never an extension's or DevTools' page.

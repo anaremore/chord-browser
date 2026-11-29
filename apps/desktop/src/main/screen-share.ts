@@ -12,18 +12,19 @@
  * attached to a window when it isn't on screen (Browser parks it), or its
  * stream would freeze.
  *
- * Electron can't end a share from outside the page, so while one is granted
- * Chord adds a small hook to that page's script world. It keeps the shared
- * screen's tracks as the page uses them (a call, a preview, a recording), so
- * Stop can end them and Chord can tell when sharing is over. A page that
- * never uses its stream that way can't be stopped from Chord; its own Stop
- * button still works. The hook gives the page nothing it didn't have.
+ * Electron can't end a share from outside the page, and nothing in main says
+ * whether a page still captures a screen or a window, so Chord follows the
+ * page's shared tracks itself (preload/share-hook.ts, #510): a hook in the
+ * page's world as each document starts reports each track it gets to Chord's
+ * own world there, which counts them and stops them for the sidebar's Stop.
+ * The page can't make Chord say its share ended while it captures. Until a
+ * page's tracks are heard of (a frame of yours, which has no preload), Chord
+ * keeps showing its share and says it can't stop it; the page's own Stop
+ * still works. The hook gives the page nothing it didn't have.
  */
 import type { Command, NodeId, State, TabNode } from '@chord/core';
 import { SYSTEM_SHARE_SOURCE, type SharePrompt, type ShareSource } from '@chord/ipc';
-import { randomUUID } from 'node:crypto';
 import { desktopCapturer, webContents, type DesktopCapturerSource, type Session, type Streams, type WebContents, type WebFrameMain } from 'electron';
-import { pageCall } from './page-call';
 import { pickerAsked } from './display-capture';
 import { nodeOf } from '@chord/core';
 
@@ -125,76 +126,42 @@ function desktopSource(source: DesktopCapturerSource): ShareSource {
   };
 }
 
+/** How long a page's preload has to answer how its share goes (a hung page answers -1: keep showing it). */
+const ASK_MS = 1000;
+let asked = 0;
+
 /**
- * The names the hook answers to: new each launch and never in the global
- * symbol registry, so a page can't claim them before sharing to fake "ended"
- * (it would have hidden the sidebar's sharing state while still capturing).
+ * Asks the frame's preload (preload/share-hook.ts, Chord's own world there) how many of its shared tracks still
+ * capture (`count`), or to end them (`stop`). -1 when it hasn't heard of one, has no preload (a frame of yours: only a
+ * tab's top frame has one), or doesn't answer in time: Chord keeps showing the share. Only that frame's preload can
+ * answer: the page has no way to send on it.
  */
-const KEY = randomUUID().replace(/-/g, '');
-const LIVE = `__chordSharing${KEY}`;
-const STOP_NAME = `__chordStopSharing${KEY}`;
-
-/** Installed in the sharing page's own world; see the file comment. Idempotent. */
-const HOOK = `(() => {
-  if (window[${JSON.stringify(LIVE)}]) return;
-  const tracks = new Set();
-  let seen = false;
-  const keep = (t) => {
-    try {
-      if (t && t.kind === 'video' && 'displaySurface' in t.getSettings()) { tracks.add(t); seen = true; }
-    } catch {}
-  };
-  // A copy of a shared track captures just the same.
-  const clone = MediaStreamTrack.prototype.clone;
-  MediaStreamTrack.prototype.clone = function (...args) { const c = clone.apply(this, args); try { if (tracks.has(this)) keep(c); } catch {} return c; };
-  const keepStream = (s) => { try { if (s && s.getTracks) s.getTracks().forEach(keep); } catch {} };
-  const wrap = (proto, name, pick) => {
-    const f = proto && proto[name];
-    if (typeof f !== 'function') return;
-    proto[name] = function (...args) { try { pick(args); } catch {} return f.apply(this, args); };
-  };
-  const gdm = MediaDevices.prototype.getDisplayMedia;
-  MediaDevices.prototype.getDisplayMedia = function (...args) { return gdm.apply(this, args).then((s) => (keepStream(s), s)); };
-  wrap(window.RTCPeerConnection && RTCPeerConnection.prototype, 'addTrack', ([t, ...s]) => { keep(t); s.forEach(keepStream); });
-  wrap(window.RTCPeerConnection && RTCPeerConnection.prototype, 'addTransceiver', ([t, init]) => { keep(t); if (init && init.streams) init.streams.forEach(keepStream); });
-  wrap(window.RTCRtpSender && RTCRtpSender.prototype, 'replaceTrack', ([t]) => keep(t));
-  wrap(window.MediaStream && MediaStream.prototype, 'addTrack', ([t]) => keep(t));
-  const src = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'srcObject');
-  if (src && src.set) Object.defineProperty(HTMLMediaElement.prototype, 'srcObject', { ...src, set(v) { keepStream(v); src.set.call(this, v); } });
-  for (const name of ['MediaRecorder', 'MediaStreamTrackProcessor', 'ImageCapture']) {
-    const C = window[name];
-    if (typeof C !== 'function') continue;
-    window[name] = new Proxy(C, { construct(target, args) { try { const a = args[0]; keepStream(a); keep(a && a.track ? a.track : a); } catch {} return Reflect.construct(target, args); } });
-  }
-  // How many shared tracks are still live: -1 until the page has used one Chord could see. Ended ones are let go,
-  // so the page can drop them.
-  const count = () => {
-    if (!seen) return -1;
-    for (const t of tracks) if (t.readyState !== 'live') tracks.delete(t);
-    return tracks.size;
-  };
-  Object.defineProperty(window, ${JSON.stringify(LIVE)}, { value: count });
-  Object.defineProperty(window, ${JSON.stringify(STOP_NAME)}, {
-    value: () => {
-      let stopped = 0;
-      for (const t of tracks) {
-        if (t.readyState !== 'live') continue;
-        t.stop();
-        // stop() doesn't fire "ended"; pages listen for it to say sharing stopped, as when the OS ends it.
-        t.dispatchEvent(new Event('ended'));
-        stopped++;
+function askFrame(frame: WebFrameMain, op: 'count' | 'stop'): Promise<number> {
+  return new Promise((resolve) => {
+    const id = ++asked;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const listener = (_event: unknown, answer: unknown) => {
+      const a = answer as { id?: unknown; value?: unknown } | null;
+      if (a?.id === id) done(Number.isInteger(a.value) && (a.value as number) >= -1 ? (a.value as number) : -1);
+    };
+    const done = (value: number) => {
+      if (timer) clearTimeout(timer);
+      try {
+        frame.ipc.off('page:share', listener);
+      } catch {
+        // The frame is gone: nothing to take off.
       }
-      return stopped;
-    },
+      resolve(value);
+    };
+    try {
+      frame.ipc.on('page:share', listener);
+      frame.send('chord:share', { id, op });
+    } catch {
+      return done(-1);
+    }
+    timer = setTimeout(() => done(-1), ASK_MS);
   });
-})();`;
-
-/** Ends what the hook saw: how many tracks stopped, or -1 when it saw none Chord could stop. */
-const STOP = `(() => {
-  const live = window[${JSON.stringify(LIVE)}];
-  const count = live ? live() : -1;
-  return count < 0 ? -1 : window[${JSON.stringify(STOP_NAME)}]();
-})()`;
+}
 
 export class ScreenShareBroker {
   private deps: ScreenShareDeps | null = null;
@@ -312,9 +279,6 @@ export class ScreenShareBroker {
     const chosen = sourceId ? this.choose(pending, sourceId, audio) : null;
     // Refusing reaches the page as AbortError (Chrome says NotAllowedError; Electron has no way to).
     if (!chosen || pending.frame.isDestroyed()) return pending.answer(null);
-    // The hook goes in before the page gets its stream, so it sees the page use it.
-    await pageCall(pending.frame.executeJavaScript(HOOK), undefined);
-    if (pending.frame.isDestroyed()) return;
     // The tab picked may have closed meanwhile.
     if (chosen.source.kind === 'tab' && chosen.source.contents.isDestroyed()) return pending.answer(null);
     pending.answer(chosen.streams);
@@ -380,7 +344,7 @@ export class ScreenShareBroker {
       for (const by of [...(this.shared.get(nodeId)?.by ?? [])]) await this.stop(by);
       return;
     }
-    const stopped = share.frame.isDestroyed() ? 0 : ((await pageCall(share.frame.executeJavaScript(STOP), -1)) as number);
+    const stopped = share.frame.isDestroyed() ? 0 : await askFrame(share.frame, 'stop');
     if (stopped < 0) this.deps?.cantStop(nodeId, share.host);
     else this.ended(nodeId);
   }
@@ -472,7 +436,7 @@ export class ScreenShareBroker {
     if (share.frame.isDestroyed()) return this.ended(nodeId);
     share.checking = true;
     // -1: the page hasn't used its share where Chord can see yet, the hook is gone, or the page didn't answer: keep showing it.
-    const live = (await pageCall(share.frame.executeJavaScript(`window[${JSON.stringify(LIVE)}]?.() ?? -1`), -1)) as number;
+    const live = await askFrame(share.frame, 'count');
     share.checking = false;
     if (live === 0) this.ended(nodeId);
   }
