@@ -388,7 +388,17 @@ function actScript(owner: string, token: string, key: number, op: ActOp): string
     // made as the text went in). A form that grows as you type (a box checked, a select's first option) isn't the text
     // gone elsewhere (#368, Opus's B1).
     const typed = args.newFields !== false && typeof args.text === 'string' && args.text !== '' ? args.text : null;
-    for (const f of fields) if (f !== el && (kept.has(f) ? kept.get(f) !== valueOf(f) : typed !== null && valueOf(f).includes(typed))) others++;
+    // Only a field a keystroke can land in counts (#416): an enabled, writable text field or editable element. A
+    // checkbox's or a select's value ("on"), a read-only preview, a disabled copy: the page set them, nothing was typed
+    // there.
+    const TEXT_TYPES = new Set(['text', 'search', 'email', 'url', 'tel', 'password', 'number']);
+    const takesKeys = (f) => {
+      if (f.disabled) return false;
+      if (f.localName === 'input') return TEXT_TYPES.has(String(f.type).toLowerCase()) && !f.readOnly;
+      if (f.localName === 'textarea') return !f.readOnly;
+      return f.localName !== 'select';
+    };
+    for (const f of fields) if (f !== el && takesKeys(f) && (kept.has(f) ? kept.get(f) !== valueOf(f) : typed !== null && valueOf(f).includes(typed))) others++;
     const now = valueOf(el);
     return { ok: true, ...said, changed: kept.get(el) !== now, has: typeof args.text === 'string' && args.text !== '' && now.includes(args.text), others };
   }

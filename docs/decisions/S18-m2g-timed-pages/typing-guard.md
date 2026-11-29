@@ -90,6 +90,7 @@ Install is idempotent: present and live means nothing is done (Argon's SF2).
 
 - `values`' compare also counts a field made after `remember` (not in the remembered map), only if the text is in it (#368, Opus's B1: a form that grows as you type is no text elsewhere); never for a value set (setValue).
 - So text that went into a field the page made during the input says *typed elsewhere*.
+- **Only a field a keystroke can land in counts** (#416): an enabled, writable text field (`text`, `search`, `email`, `url`, `tel`, `password`, `number`), a textarea, or an editable element. A checkbox, a radio, a select, another kind of input, or a read-only or disabled field never takes a keystroke, so text in one was set by the page (a checkbox's `on`, a live preview, a copy). It's never said to be elsewhere.
 
 ### 7. A tab of yours (the assistant's lease)
 
@@ -146,8 +147,9 @@ Install is idempotent: present and live means nothing is done (Argon's SF2).
 - **A tab of yours after `document.open()`:** the preload's guard fails closed there (§7). The page's own listeners aren't checked; there's no debugger session to put the guard back with.
 - **`outermost()` climbs at most 16 same-origin levels;** a document deeper than that counts its stops in its own guard alone.
 - **A frame of another process whose guard can't be armed** (its session gone, or it never answers): the action goes on, and the page's own documents' blocks still hold (#368, Opus). An agent's key never reaches such a frame anyway (above).
-- **A field made meanwhile that mirrors the text** (a live preview, a mirror field): typing is refused, *typed elsewhere* (fail closed, as #112 does).
-- **`values` matches by substring:** a new field holding text that contains the typed text (a checkbox's `on` for the text "on") counts.
+- **A field that can take keys and mirrors the text** (an editable mirror, made meanwhile or already there): typing is refused, *typed elsewhere* (fail closed, as #112 does). A read-only or disabled mirror, or a checkbox's or select's `on`, doesn't count since #416.
+- **`values` matches a writable field by substring:** a new text field holding text that contains the typed text counts.
+- **A page that makes a field writable, takes the keys there, then makes it read-only again** before the check: not counted (#416's own limit).
 - **Disarm's live check** runs when the guard comes down, not as each event lands: a document erased between its last event and the disarm says erased.
 - **Enter 10–20 ms into its window** after a page moved the focus is reported done, with the moved note, as at the top.
 - **A block only erased meanwhile** (an ad's blank frame written as the text goes in) is said apart from one that stopped something: for text, the values check decides; for a key, it counts as moved (#368 round 2, Opus's S3).

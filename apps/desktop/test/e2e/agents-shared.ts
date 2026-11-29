@@ -665,6 +665,15 @@ export async function startAgentSite(): Promise<{ server: Server; origin: string
     '/guard-dynamic':
       '<title>Dynamic</title><label>Name <input id=n></label><div id=more></div>' +
       '<script>document.getElementById("n").addEventListener("input", () => { const m = document.getElementById("more"); if (m.children.length) return; m.innerHTML = "<label>Gift <input type=checkbox checked></label><label>Size <select><option>Small</option></select></label>"; });</script>',
+    // #416: fields that can't take a keystroke, the page filling them as you type: a checkbox added (its value "on"), a
+    // read-only preview and a disabled copy of the text. And one that can: a field already there the page fills.
+    '/guard-cannot-type':
+      '<title>Cannot type</title><label>Answer <input id=n></label><div id=more></div>' +
+      '<label>Preview <input id=preview readonly></label><label>Copy <input id=copy disabled></label>' +
+      '<script>document.getElementById("n").addEventListener("input", (e) => { const v = e.target.value; document.getElementById("preview").value = v; document.getElementById("copy").value = v; const m = document.getElementById("more"); if (!m.children.length) m.innerHTML = "<label>Agree <input type=checkbox></label><label>Pick <select><option value=on>on</option></select></label>"; });</script>',
+    '/guard-can-type':
+      '<title>Can type</title><label>Answer <input id=n></label><label>Other <input id=o></label>' +
+      '<script>document.getElementById("n").addEventListener("input", (e) => { document.getElementById("o").value = e.target.value; });</script>',
     // #368 (Opus's S4): a blank frame the page writes as the field is pressed, so after the guard's first check.
     '/guard-late-blank':
       '<title>Late blank</title><label>Name <input id=n></label>' +

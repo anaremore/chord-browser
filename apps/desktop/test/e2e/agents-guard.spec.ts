@@ -278,6 +278,31 @@ test('a form that grows as you type (a checked box, a select with a first option
   });
 });
 
+test('#416: fields that can’t take a keystroke (a checkbox and a select added as you type, a read-only preview, a disabled copy), filled with the text: the typing goes in, never said to be elsewhere', async () => {
+  test.setTimeout(90_000);
+  await agentOn(async ({ allowed, open, inTab }) => {
+    const { tab_id, content } = await open('/guard-cannot-type');
+    const answer = refOf(content, 'textbox "Answer"');
+    expect(answer, content).toBeDefined();
+    // "on": a checkbox's value, and the new select's.
+    const typed = await allowed('type', { tab_id, ref: answer!, text: 'on' });
+    expect(typed.isError, typed.text).toBe(false);
+    expect(await inTab(`${site.origin}/guard-cannot-type`, 'document.getElementById("n").value')).toBe('on');
+    expect(await inTab(`${site.origin}/guard-cannot-type`, 'document.getElementById("preview").value')).toBe('on');
+  });
+});
+
+test('#416: a field that can take keys, filled by the page as you type: still said to be elsewhere (fail closed, as before)', async () => {
+  test.setTimeout(90_000);
+  await agentOn(async ({ allowed, open }) => {
+    const { tab_id, content } = await open('/guard-can-type');
+    const answer = refOf(content, 'textbox "Answer"');
+    expect(answer, content).toBeDefined();
+    const typed = await allowed('type', { tab_id, ref: answer!, text: 'Ada' });
+    expect([typed.isError, typed.text]).toEqual([true, ACT_REFUSALS.typedElsewhere]);
+  });
+});
+
 test('a blank frame the page writes as the field is pressed (after the guard’s first check): its guard is put back, and the typing goes in (#368: Opus’s S4)', async () => {
   test.setTimeout(90_000);
   await agentOn(async ({ allowed, open, inTab }) => {
