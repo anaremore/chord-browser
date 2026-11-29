@@ -7,6 +7,8 @@
  * used only while all of these hold, checked at every use (each event, the focus box, a fill), never cached:
  * - it has no `sandbox` attribute at all, `allow-same-origin` included (S17 §5; Bitwarden refuses them too), and its
  *   document was never seen with one (the flags last until the frame's next navigation);
+ * - its document isn't sandboxed by any other way either: a CSP `sandbox` header, or a sandboxed parent (#68, the
+ *   `document.domain` probe: `sandboxedDocument`);
  * - its document is reachable (`contentDocument`, through the top realm's getter: another site's is null);
  * - that document's address is http(s): never `about:blank`, `about:srcdoc`, `data:` or `blob:`, which inherit or hide
  *   an origin; and a navigation made it (its window has a navigation timing entry of the top's origin): an
@@ -53,6 +55,42 @@ const rootElementOf = getter(Document.prototype, 'documentElement');
 const windowOrigin = Object.getOwnPropertyDescriptor(window, 'origin')?.get ?? null;
 /** The effective CSS zoom on an element (Chromium's `currentCSSZoom`), where there's a getter for it. */
 const zoomOf = Object.getOwnPropertyDescriptor(Element.prototype, 'currentCSSZoom')?.get ?? null;
+/**
+ * The top realm's `document.domain` setter, taken at the agent's start (a page can't swap it), or null where there's
+ * none (N4 of #68): then every frame is refused, and the top document's agent runs as ever.
+ */
+const domainSetter = Object.getOwnPropertyDescriptor(Document.prototype, 'domain')?.set ?? null;
+/** What Chromium throws setting `''` on a document that isn't sandboxed (the canary rows guard the string). */
+export const CLEAN_DOMAIN_MESSAGE = "Failed to set the 'domain' property on 'Document': '' is an empty domain.";
+/** The probe's answer per document: sound, as a document's sandbox flags are fixed for its life. */
+const sandboxedDocs = new WeakMap<Document, boolean>();
+
+/**
+ * Whether `doc` is sandboxed, by its sandbox flags rather than its frame's attribute (#68: a CSP `sandbox` header, or a
+ * sandboxed parent, sets them too). `''` is refused either way, so the domain never changes: a clean document throws
+ * exactly CLEAN_DOMAIN_MESSAGE, and anything else (the sandboxed message, no throw, another message, no setter) reads
+ * as sandboxed. It fails closed.
+ */
+export function sandboxedDocument(doc: Document, setter: ((this: Document, v: string) => void) | null = domainSetter): boolean {
+  const known = sandboxedDocs.get(doc);
+  if (known !== undefined) return known;
+  let sandboxed = true;
+  if (setter) {
+    try {
+      setter.call(doc, '');
+    } catch (e) {
+      let message: unknown = null;
+      try {
+        message = (e as { message?: unknown } | null)?.message;
+      } catch {
+        message = null;
+      }
+      sandboxed = message !== CLEAN_DOMAIN_MESSAGE;
+    }
+  }
+  sandboxedDocs.set(doc, sandboxed);
+  return sandboxed;
+}
 
 /**
  * Documents refused for good: one seen in a frame with a `sandbox` attribute (the flags last until its next navigation),
@@ -110,6 +148,11 @@ function frameCheck(el: Element, origin: string, record: SandboxRecord): Documen
     if (!/^https?:/i.test(url)) return null;
     const own = new URL(url).origin;
     if (own === 'null' || own !== origin) return null;
+    // Its sandbox flags (#68): a header's or a parent's, not only the attribute's. Refused for good.
+    if (sandboxedDocument(doc)) {
+      refused.add(doc);
+      return null;
+    }
     const made = navigated(doc, origin);
     return made === true ? doc : made === 'unknown' ? 'unnavigated' : null;
   } catch {

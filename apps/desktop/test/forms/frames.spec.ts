@@ -761,3 +761,81 @@ test('P12, before the agent wakes: the BL1 setup in the page’s own script, the
   test.skip(!(await page.evaluate(() => (window as unknown as { moved?: boolean }).moved)), 'this Chromium has no moveBefore');
   await notUsed(page, a);
 });
+
+/* ---------- #68: the sandbox flags, read by the document.domain probe ---------- */
+
+const SANDBOX_MESSAGE = "Failed to set the 'domain' property on 'Document': Assignment is forbidden for sandboxed iframes.";
+/** What the page realm's native setter throws, setting `''` on the frame's document (the canary: Chromium's strings). */
+const probeThrows = (page: Page) =>
+  page.evaluate(() => {
+    const set = Object.getOwnPropertyDescriptor(Document.prototype, 'domain')!.set!;
+    try {
+      set.call((document.getElementById('fr') as HTMLIFrameElement).contentDocument!, '');
+      return 'no throw';
+    } catch (e) {
+      return String((e as Error).message);
+    }
+  });
+
+test('#68 canary: a clean same-origin frame reads as clean (Chromium’s message for it unchanged)', async ({ page }) => {
+  await open(page, frame('/login'), { '/login': SIGN_IN() });
+  expect(await probeThrows(page)).toBe("Failed to set the 'domain' property on 'Document': '' is an empty domain.");
+});
+
+test('#68 canary: a header-sandboxed frame reads as sandboxed (Chromium’s message for it unchanged)', async ({ page }) => {
+  headers['/login'] = { 'content-security-policy': 'sandbox allow-same-origin allow-scripts allow-forms' };
+  await open(page, frame('/login'), { '/login': SIGN_IN() });
+  expect(await probeThrows(page)).toBe(SANDBOX_MESSAGE);
+});
+
+test('#68: a frame sandboxed by a CSP header with allow-same-origin: never used', async ({ page }) => {
+  headers['/login'] = { 'content-security-policy': 'sandbox allow-same-origin allow-scripts allow-forms' };
+  const a = await open(page, frame('/login'), { '/login': SIGN_IN() });
+  await notUsed(page, a);
+  await page.frameLocator('#fr').locator('#p').fill('secret pass');
+  await page.frameLocator('#fr').locator('#p').press('Enter');
+  await a.settle();
+  expect(await a.of('candidate')).toEqual([]);
+});
+
+test('#68: a clean sign-in frame inside a header-sandboxed parent (its flags inherited): never used', async ({ page }) => {
+  headers['/outer'] = { 'content-security-policy': 'sandbox allow-same-origin allow-scripts allow-forms' };
+  const a = await open(page, `<iframe id="outer" src="/outer" style="width:500px;height:300px"></iframe>`, {
+    '/outer': `<iframe id="fr" src="/login" style="width:400px;height:200px"></iframe>`,
+    '/login': SIGN_IN(),
+  });
+  await a.clear();
+  const inner = page.frameLocator('#outer').frameLocator('#fr');
+  await inner.locator('#p').click();
+  await inner.locator('#p').fill('secret pass');
+  await inner.locator('#p').press('Enter');
+  await a.settle();
+  expect(await a.of('focus')).toEqual([]);
+  expect(await a.of('candidate')).toEqual([]);
+  expect(await formIds(a)).toEqual([]);
+});
+
+test('#68: no document.domain setter at the agent’s start: every frame refused, and the top’s own sign-in still works', async ({ page }) => {
+  await page.addInitScript(() => {
+    const d = Object.getOwnPropertyDescriptor(Document.prototype, 'domain')!;
+    Object.defineProperty(Document.prototype, 'domain', { get: d.get, set: undefined, configurable: true });
+  });
+  const a = await open(page, `${SIGN_IN('top')}${frame('/login')}`, { '/login': SIGN_IN() });
+  await notUsed(page, a);
+  await page.locator('#top #p').click();
+  await a.settle();
+  expect((await a.of('focus')).at(-1)).toMatchObject({ kind: 'sign-in', role: 'current-password' });
+});
+
+for (const [name, outcome, sandboxed] of [
+  ['clean (the exact message)', 'clean', false],
+  ['sandboxed (its message)', 'sandboxed', true],
+  ['another message', 'other', true],
+  ['no throw', 'none', true],
+  ['no setter', 'no-setter', true],
+] as const) {
+  test(`#68 unit: the probe, ${name}: ${sandboxed ? 'sandboxed (refused)' : 'clean'}`, async ({ page }) => {
+    await open(page, '<p>Top</p>');
+    expect(await page.evaluate((o) => (globalThis as unknown as { chordAgentTest: { probe(o: string): boolean } }).chordAgentTest.probe(o), outcome)).toBe(sandboxed);
+  });
+}
