@@ -5,7 +5,7 @@
  * reset's form; its submit is refused for the same words, states and places the click rule refuses (`safeSubmit`).
  */
 import { recipeFor, type PasswordField, type PasswordFieldRole, type PasswordFormClassification, type PasswordRecipe } from '@chord/core';
-import { controlType, safeSubmit, sharedDepth, type ScannedForm } from './scan';
+import { controlType, safeSubmit, sharedDepth, TOO_DEEP, type ScannedForm } from './scan';
 
 const urlOf = Object.getOwnPropertyDescriptor(Document.prototype, 'URL')!.get!;
 
@@ -35,9 +35,12 @@ const matches = (el: Element, selectors: readonly string[] | undefined): boolean
 const recipeField = (el: Element, recipe: PasswordRecipe): boolean => matches(el, recipe.username) || (controlType(el) === 'password' && matches(el, recipe.password));
 /** Whether a scanned form holds a field the recipe's selectors match. */
 const holdsRecipeField = (scanned: ScannedForm, recipe: PasswordRecipe): boolean => scanned.elements.some((el) => recipeField(el, recipe));
-/** Whether it holds one you can see (the scan's own `visible`). */
-const showsRecipeField = (scanned: ScannedForm, recipe: PasswordRecipe): boolean =>
-  scanned.elements.some((el, i) => recipeField(el, recipe) && scanned.record.fields[i]?.visible === true);
+/**
+ * Whether it shows you something to sign in with: a recipe field you can see (the scan's own `visible`), or its anchor
+ * (#441: a username carried hidden, beside a shown password the recipe doesn't name).
+ */
+const showsSignIn = (scanned: ScannedForm, recipe: PasswordRecipe, anchor: Element): boolean =>
+  scanned.elements.some((el, i) => (el === anchor || recipeField(el, recipe)) && scanned.record.fields[i]?.visible === true);
 
 /** Kinds a recipe never changes: a recipe is for signing in. */
 const NOT_SIGN_IN = new Set(['sign-up', 'change', 'reset']);
@@ -83,10 +86,11 @@ export function withRecipe(scanned: ScannedForm, base: PasswordFormClassificatio
  * A click on (or in) an element a recipe's `submits` selector matches: the form holding the recipe's fields, when the
  * click rule's own refusals let it (`safeSubmit`: never a toggle's, help's or another way in's words, a pressed button,
  * one holding or controlling the field, or the password's own wrapper's). One such form: it, as before. Of several (#71:
- * two sign-in widgets side by side): those with a recipe field you can see, when some have one (#439, Fable's S1: a
- * later step's form already in the page, hidden); then the one nearest the button, its field and the button sharing the
- * deepest scope as the page draws them (`sharedDepth`). Two as near: none, a guess could offer the wrong one. The click
- * rule's refusals are the chosen one's: refused, it's none, never a farther form.
+ * two sign-in widgets side by side): those with a recipe field or their anchor you can see, when some have one (#439,
+ * Fable's S1: a later step's form already in the page, hidden; #441); then the one nearest the button, its field and
+ * the button sharing the deepest scope as the page draws them (`sharedDepth`, through slots and open roots). Two as near,
+ * or one too deep to tell: none, a guess could offer the wrong one. The click rule's refusals are the chosen one's:
+ * refused, it's none, never a farther form.
  */
 export function recipeSubmit<T extends { readonly scanned: ScannedForm; readonly classified: PasswordFormClassification | null }>(
   target: Element,
@@ -112,7 +116,7 @@ export function recipeSubmit<T extends { readonly scanned: ScannedForm; readonly
     if (anchor) candidates.push({ form: f, anchor });
   }
   if (candidates.length > 1) {
-    const shown = candidates.filter((c) => showsRecipeField(c.form.scanned, recipe));
+    const shown = candidates.filter((c) => showsSignIn(c.form.scanned, recipe, c.anchor));
     if (shown.length) candidates = shown;
   }
   let best = candidates.length === 1 ? candidates[0]! : null;
@@ -120,6 +124,8 @@ export function recipeSubmit<T extends { readonly scanned: ScannedForm; readonly
     let bestDepth = -1;
     for (const c of candidates) {
       const depth = sharedDepth(button, c.anchor);
+      // How near one is can't be said: it could be the nearest, so none, never a farther one (#441).
+      if (depth === TOO_DEEP) return null;
       if (depth > bestDepth) [best, bestDepth] = [c, depth];
       else if (depth === bestDepth) best = null;
     }

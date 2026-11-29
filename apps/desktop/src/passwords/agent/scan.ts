@@ -499,20 +499,34 @@ export function submitButtonFor(target: Element, anchor: Element | null, form: H
 
 /** Ancestors climbed at most, as the page draws them: a page can't make the walk run on. */
 const SHARED_DEPTH_MAX = 1024;
+/** `sharedDepth`'s answer when a walk ran past SHARED_DEPTH_MAX: how near is unknown (#441). */
+export const TOO_DEEP = -2;
+const assignedSlotGetter = getter(Element.prototype, 'assignedSlot');
 /**
- * How deep the nearest element holding both `a` and `b` sits, as the page draws them (up through open roots' hosts,
- * `composedParentOf`): the larger, the nearer they are. -1 when none does (not in one tree, or deeper than
- * SHARED_DEPTH_MAX). Through the prototype, as the rest of the scan (#439, both reviewers' B1: a field in a component's
- * root and its Next outside it share the page).
+ * The element's parent as the page draws it (the flat tree): the slot it's assigned to in an open root, else its parent,
+ * else, at the top of an open root, its host (#441: two forms slotted into one host are as near as their slots are).
+ */
+const drawnParentOf = (el: Element): Element | null => (assignedSlotGetter.call(el) as Element | null) ?? composedParentOf(el);
+/**
+ * How deep the nearest element holding both `a` and `b` sits, as the page draws them (`drawnParentOf`: through slots and
+ * open roots' hosts): the larger, the nearer they are. -1 when none does (not in one tree); TOO_DEEP when a walk ran
+ * past SHARED_DEPTH_MAX, so how near can't be said (#441). Through the prototype, as the rest of the scan (#439, both
+ * reviewers' B1: a field in a component's root and its Next outside it share the page).
  */
 export function sharedDepth(a: Element, b: Element): number {
   const ofB = new Set<Element>();
-  for (let el: Element | null = b, n = 0; el && n < SHARED_DEPTH_MAX; el = composedParentOf(el), n++) ofB.add(el);
+  let el: Element | null = b;
+  for (let n = 0; el && n < SHARED_DEPTH_MAX; el = drawnParentOf(el), n++) ofB.add(el);
+  if (el) return TOO_DEEP;
   let scope: Element | null = a;
-  for (let n = 0; scope && !ofB.has(scope) && n < SHARED_DEPTH_MAX; n++) scope = composedParentOf(scope);
-  if (!scope || !ofB.has(scope)) return -1;
+  for (let n = 0; scope && !ofB.has(scope); n++) {
+    if (n >= SHARED_DEPTH_MAX) return TOO_DEEP;
+    scope = drawnParentOf(scope);
+  }
+  if (!scope) return -1;
+  // Its ancestors are b's, already walked: fewer than SHARED_DEPTH_MAX.
   let depth = 0;
-  for (let el = composedParentOf(scope); el && depth < SHARED_DEPTH_MAX; el = composedParentOf(el)) depth++;
+  for (let up = drawnParentOf(scope); up; up = drawnParentOf(up)) depth++;
   return depth;
 }
 

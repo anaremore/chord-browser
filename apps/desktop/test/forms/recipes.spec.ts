@@ -124,6 +124,66 @@ for (const [what, body, click] of [
   });
 }
 
+/** `levels` `display: contents` wrappers inside `#id`, built by the page's script, then `inner` at the bottom. */
+const deepIn = (id: string, levels: number, inner: string) =>
+  `<script>{ let el = document.getElementById(${JSON.stringify(id)}); for (let i = 0; i < ${levels}; i++) { const d = document.createElement('div'); d.style.display = 'contents'; el = el.appendChild(d); } el.innerHTML = ${JSON.stringify(inner)}; }</script>`;
+
+test('one identifier step under 1,100 wrappers, deeper than the nearness walk climbs (#441, Fable’s nit on #439): a lone form is submitted, as on main, never measured', async ({ page }) => {
+  const a = await open(page, GOOGLE, `<div id="deep"></div>${NEXT}${deepIn('deep', 1100, IDENTIFIER_FORM)}`);
+  await page.locator('input[aria-label="Email or phone"]').fill('ada@example.com');
+  await a.clear();
+  await page.locator('#identifierNext span').click();
+  await a.settle();
+  expect(await submits(a)).toEqual([{ formId: expect.any(String), signal: 'button', username: 'ada@example.com' }]);
+});
+
+test('the nearest form deeper than the walk climbs, a farther one shallow (#441, Fable’s limit on #439): none, never the farther one', async ({ page }) => {
+  const a = await open(page, GOOGLE, `<div id="w"><div id="deep"></div>${NEXT}</div><section id="far">${IDENTIFIER_FORM}</section>${deepIn('deep', 1100, IDENTIFIER_FORM)}`);
+  await page.locator('#w input').fill('ada@example.com');
+  await page.locator('#far input').fill('bea@example.com');
+  await a.clear();
+  await page.locator('#w #identifierNext span').click();
+  await a.settle();
+  expect(await submits(a)).toEqual([]);
+});
+
+test('Okta’s password step, its username carried hidden, its password not the recipe’s, a shown identifier step beside it (#441, Fable’s nit on #439): its own Next submits it', async ({ page }) => {
+  const a = await open(
+    page,
+    'https://example.okta.com/signin',
+    '<section id="pw"><form onsubmit="return false"><input name="identifier" value="ada@example.com" hidden><input type="password" name="pw" aria-label="Password"></form>' +
+      '<div id="okta-signin-submit" role="button" tabindex="0">Verify</div></section>' +
+      '<section id="other"><form onsubmit="return false"><input name="identifier" aria-label="Username"></form></section>',
+  );
+  await page.locator('#pw input[name="pw"]').fill('secret pass');
+  await a.clear();
+  await page.locator('#okta-signin-submit').click();
+  await a.settle();
+  const c = await submits(a);
+  expect(c).toHaveLength(1);
+  expect(c[0]).toMatchObject({ signal: 'button', kind: 'sign-in', values: { username: 'ada@example.com', password: 'secret pass' } });
+});
+
+test('two identifier steps slotted into one component, each Next beside its slot (#441, Fable’s limit on #439): each Next submits its own', async ({ page }) => {
+  const step = (slot: string) => `<form slot="${slot}" onsubmit="return false"><input type="email" name="identifier" aria-label="Email or phone ${slot}"></form>`;
+  const root = `<div id="a"><slot name="a"></slot>${NEXT}</div><div id="b"><slot name="b"></slot>${NEXT}</div>`;
+  const a = await open(
+    page,
+    GOOGLE,
+    `<x-signin id="w">${step('a')}${step('b')}</x-signin><script>document.getElementById('w').attachShadow({ mode: 'open' }).innerHTML = ${JSON.stringify(root)};</script>`,
+  );
+  await page.locator('input[aria-label="Email or phone a"]').fill('ada@example.com');
+  await page.locator('input[aria-label="Email or phone b"]').fill('bea@example.com');
+  await a.clear();
+  await page.locator('#w #b #identifierNext span').click();
+  await a.settle();
+  expect(await submits(a)).toEqual([{ formId: expect.any(String), signal: 'button', username: 'bea@example.com' }]);
+  await a.clear();
+  await page.locator('#w #a #identifierNext span').click();
+  await a.settle();
+  expect(await submits(a)).toEqual([{ formId: expect.any(String), signal: 'button', username: 'ada@example.com' }]);
+});
+
 test('Google’s password step with Passwd in a component’s open root (#439, Fable’s B1): Next submits it with the carried email, as on main', async ({ page }) => {
   const a = await open(
     page,
