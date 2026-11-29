@@ -50,6 +50,7 @@ import {
   settingFields,
   settingsFromFields,
   isChordSwitchField,
+  chordOfSwitchField,
   SETTING_TRAVEL,
   shortcutFamily,
   themeFromRecord,
@@ -529,7 +530,13 @@ export function setupRecord(r: DataRecord, platform: Platform): DataRecord | nul
   const set: Record<string, unknown> = {};
   for (const name of names) if (Object.hasOwn(r.set, name)) set[name] = r.set[name];
   // A chord's switch, one field each, and the lists an older Chord wrote (#495).
-  if (r.type === 'settings') for (const name of Object.keys(r.set)) if (isChordSwitchField(name)) set[name] = r.set[name];
+  if (r.type === 'settings') {
+    for (const name of Object.keys(r.set)) {
+      const chord = chordOfSwitchField(name);
+      // A chord's id as Settings keeps them: not empty, at most 100 characters (#507 r1).
+      if (isChordSwitchField(name) && (chord === null || chord.length <= 100)) set[name] = r.set[name];
+    }
+  }
   return r.at ? { type: r.type, id: r.id, at: r.at, set } : { type: r.type, id: r.id, set };
 }
 

@@ -409,7 +409,10 @@ const isGroup = (key: string): key is Group => (GROUPS as readonly string[]).inc
  * assistant is off. Settings keeps each as a list; they travel one field per chord (`passwords.chord.<id>`: `'on'`,
  * `'off'`, or `null` for the rule; `assistant.chordOff.<id>`: `true`, or `null`), each with its own stamp, so a switch
  * flipped on one computer never undoes another chord's flipped on another. A list field (`passwords.offChords`), as an
- * older Chord or an older file has it, is still read: per-chord fields, where there are some, win over it.
+ * older Chord or an older file has it, is still read, but a chord's own field (a value, or null for the rule) always
+ * masks the list for that chord, whatever the stamps: an older computer's whole-list write never undoes a flip made on
+ * an updated one (#507 r1, the planner's call). The other way, an older computer doesn't see an updated one's flips
+ * until it's updated too.
  */
 const PASSWORD_CHORD = 'passwords.chord.';
 const ASSISTANT_CHORD_OFF = 'assistant.chordOff.';
@@ -420,6 +423,9 @@ export const isChordSwitchField = (name: string): boolean => name.startsWith(PAS
 /** The chord a per-chord switch's field is for, or null for any other field. */
 export const chordOfSwitchField = (name: string): string | null =>
   name.startsWith(PASSWORD_CHORD) ? name.slice(PASSWORD_CHORD.length) || null : name.startsWith(ASSISTANT_CHORD_OFF) ? name.slice(ASSISTANT_CHORD_OFF.length) || null : null;
+/** For an older Chord's list field, the per-chord field each of its chords travels in now; null for any other field. */
+export const chordListField = (name: string): ((chordId: string) => string) | null =>
+  name === 'passwords.onChords' || name === 'passwords.offChords' ? passwordChordField : name === 'assistant.offChords' ? assistantChordOffField : null;
 /** The field a chord's passwords switch travels in, and the assistant's. */
 export const passwordChordField = (chordId: string): string => `${PASSWORD_CHORD}${chordId}`;
 export const assistantChordOffField = (chordId: string): string => `${ASSISTANT_CHORD_OFF}${chordId}`;

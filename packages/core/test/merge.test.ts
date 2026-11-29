@@ -508,6 +508,10 @@ describe('the merge planner', () => {
     expect(r).toEqual({ type: 'chord', id: 'c1', at: old, set: { name: 'Work', icon: 'W', rank: 'a0', profile: 'default' } });
     expect(setupRecord({ type: 'settings', id: 'settings', set: { searchEngine: 'kagi', 'shortcuts.other': {}, 'shortcuts.mac': { x: 1 }, made_up: junk } }, 'linux')!.set).toEqual({ searchEngine: 'kagi', 'shortcuts.other': {} });
     expect(setupRecord({ type: 'page', id: 'https://a.test/', set: {} }, 'linux')).toBeNull();
+    // #495, #507 r1: a chord's switch, both kinds, and an older Chord's lists are kept for the planner; an id past 100
+    // characters isn't a chord's.
+    const switches = { 'passwords.chord.work': 'off', 'assistant.chordOff.home': true, 'passwords.offChords': ['a'], 'passwords.onChords': ['b'], 'assistant.offChords': ['c'] };
+    expect(setupRecord({ type: 'settings', id: 'settings', set: { ...switches, [`passwords.chord.${'x'.repeat(101)}`]: 'off' } }, 'linux')!.set).toEqual(switches);
   });
 
   it('brings a page’s newest visits, a batch’s worth at a time, however many a line holds', () => {

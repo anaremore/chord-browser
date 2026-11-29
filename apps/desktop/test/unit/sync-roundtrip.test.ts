@@ -489,6 +489,18 @@ describe('the per-chord lists, pruned at launch, with sync on', { timeout: 20_00
     await vi.waitFor(() => expect(state.chords['chord-a']).toBeDefined(), { timeout: 6_000 });
     await vi.waitFor(() => expect(offChords()).toContain('chord-a'), { timeout: 8_000 });
   });
+
+  // #507 r1 (Fable's SF2): an older Chord's list (one field) naming a chord that arrives after it: kept too, never
+  // dropped for good (the switch would fail open).
+  it('an older Chord’s list naming a chord that arrives after it: once the chord lands, its id is in the list', async () => {
+    const first = await launch();
+    await read(first.worker, A, [{ type: 'settings', id: 'settings', at: at(A), set: { 'passwords.offChords': ['chord-a'] } }]);
+    await quiet(300);
+    expect(offChords()).not.toContain('chord-a');
+    await read(first.worker, A, [chordRecord('chord-a', 'Work')]);
+    await vi.waitFor(() => expect(state.chords['chord-a']).toBeDefined(), { timeout: 6_000 });
+    await vi.waitFor(() => expect(offChords()).toContain('chord-a'), { timeout: 8_000 });
+  });
 });
 
 // #495: the per-chord switches (passwords on or off, the assistant off) merge chord by chord. A switch flipped on one
@@ -550,6 +562,55 @@ describe('per-chord switches merge chord by chord', { timeout: 20_000 }, () => {
     await quiet(800);
     expect(state.settings.passwords.offChords).toEqual([]);
     expect((db.load()!.settings['passwords'] as { offChords: string[] }).offChords).toEqual([]);
+  });
+
+  // #507 r1 (Fable's SF1, SF4): what the copy keeps that this computer won't take is never pushed again launch after
+  // launch: a deleted chord's switch, and another computer's tombstone for a chord this one never switched.
+  it('a deleted chord’s switch, relaunched twice: nothing pushed, nothing written', async () => {
+    const first = await launch();
+    await read(first.worker, A, [chordRecord('chord-a', 'Work')]);
+    await vi.waitFor(() => expect(state.chords['chord-a']).toBeDefined(), { timeout: 6_000 });
+    yours(first.controller, { t: 'settings.set', settings: { passwords: { ...state.settings.passwords, offChords: ['chord-a'] } } });
+    await quiet(300);
+    yours(first.controller, { t: 'chord.delete', chordId: 'chord-a' });
+    await quiet(300);
+    for (let i = 0; i < 2; i++) {
+      const repaired: Repaired = { nodes: [], settings: [] };
+      state = restoreState(db.load(), { ...SEED, newId: ctx.newId }, repaired);
+      db.write(opsFromPatches(repairWrites(repaired), state).map((op): WriteOp => ({ ...op, origin: 'tidy' })));
+      const before = writes;
+      const again = await launch();
+      await quiet(600);
+      expect(applies(again.pushes), `launch ${i + 1}: pushed`).toEqual([]);
+      expect(writes, `launch ${i + 1}: written`).toBe(before);
+    }
+  });
+
+  it('another computer’s "off" for a chord this one never has (deleted there before it got here), relaunched twice: nothing pushed', async () => {
+    const first = await launch();
+    await read(first.worker, A, [{ type: 'settings', id: 'settings', at: at(A), set: { [passwordChordField('chord-z')]: 'off' } }]);
+    await quiet(600);
+    expect(state.chords['chord-z']).toBeUndefined();
+    for (let i = 0; i < 2; i++) {
+      state = restoreState(db.load(), { ...SEED, newId: ctx.newId });
+      const again = await launch();
+      await quiet(600);
+      expect(applies(again.pushes), `launch ${i + 1}: pushed`).toEqual([]);
+    }
+  });
+
+  it('another computer’s tombstone for a chord this one never switched, relaunched twice: nothing pushed', async () => {
+    const first = await launch();
+    await read(first.worker, A, [chordRecord('chord-a', 'Work')]);
+    await vi.waitFor(() => expect(state.chords['chord-a']).toBeDefined(), { timeout: 6_000 });
+    await read(first.worker, A, [{ type: 'settings', id: 'settings', at: at(A), set: { [passwordChordField('chord-a')]: null } }]);
+    await quiet(600);
+    for (let i = 0; i < 2; i++) {
+      state = restoreState(db.load(), { ...SEED, newId: ctx.newId });
+      const again = await launch();
+      await quiet(600);
+      expect(applies(again.pushes), `launch ${i + 1}: pushed`).toEqual([]);
+    }
   });
 
   it('an older Chord’s list (one field for the whole list) still applies', async () => {
