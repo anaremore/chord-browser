@@ -118,7 +118,7 @@ describe('ad blocking: what a page waits for (#189)', () => {
   it('a fresh profile: past launch’s cap while Chromium adds the extension, and until its rules are on, not just loaded', async () => {
     const blocking = service();
     const { session, loads, applies } = chromium();
-    blocking.attach('default', session, false);
+    blocking.attach('Work', session, false);
     const gate = blocking.pending(session);
     expect(gate).toBeInstanceOf(Promise);
     await until(() => loads.length === 1);
@@ -134,14 +134,15 @@ describe('ad blocking: what a page waits for (#189)', () => {
     expect(blocking.pending(session)).toBeNull();
     // What the E2E harness hears (#321): its rules came on.
     expect(await blocking.rulesSettled()).toBe('ok');
-    expect(marks()).toEqual(['ad blocking rules on (default)']);
-    // Each step of a fresh profile's rules, in launch's timeline: which one took the time on a slow disk (#321, #342).
+    expect(marks()).toEqual(['ad blocking rules on (Work)']);
+    // Each step of a fresh profile's rules, in launch's timeline, named by its profile, never its folder (Work's is hashed:
+    // Carbon's N2 on #343): which one took the time on a slow disk (#321, #342).
     expect(allMarks()).toEqual([
-      'ad blocking rules staged (default)',
-      'ad blocking rules written (default)',
-      'ad blocking extension loaded (default)',
-      'ad blocking rules applied (default)',
-      'ad blocking rules on (default)',
+      'ad blocking rules staged (Work)',
+      'ad blocking rules written (Work)',
+      'ad blocking extension loaded (Work)',
+      'ad blocking rules applied (Work)',
+      'ad blocking rules on (Work)',
     ]);
   });
 

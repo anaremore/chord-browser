@@ -74,6 +74,15 @@ function AdBlocking({ snapshot }: { snapshot: SettingsSnapshot }) {
   const hadFocus = useRef(false);
   // What a screen reader hears, politely: the warning showing, a try that failed again, blocking on again (Carbon's B2).
   const [said, setSaid] = useState('');
+  // Emptied, then said a moment later: the same words again (a second try failing alike) are a change a screen reader
+  // hears, never the region left as it was (#316 round 2).
+  const sayLater = useRef<number | undefined>(undefined);
+  const say = (text: string) => {
+    setSaid('');
+    window.clearTimeout(sayLater.current);
+    sayLater.current = window.setTimeout(() => setSaid(text), 100);
+  };
+  useEffect(() => () => window.clearTimeout(sayLater.current), []);
   const before = useRef<{ label: string; trying: boolean; names: string } | null>(null);
   useEffect(() => {
     const refresh = () => {
@@ -89,9 +98,9 @@ function AdBlocking({ snapshot }: { snapshot: SettingsSnapshot }) {
   }, [enabled, showing]);
   useEffect(() => {
     const was = before.current;
-    if (notBlocking && !was) setSaid(`${notBlocking.label}.`);
-    else if (notBlocking && was?.trying && !notBlocking.trying && !asked) setSaid(`Still ${notBlocking.label.charAt(0).toLowerCase()}${notBlocking.label.slice(1)}.`);
-    else if (!notBlocking && was && enabled) setSaid(`Blocking ads in ${was.names} again.`);
+    if (notBlocking && !was) say(`${notBlocking.label}.`);
+    else if (notBlocking && was?.trying && !notBlocking.trying && !asked) say(`Still ${notBlocking.label.charAt(0).toLowerCase()}${notBlocking.label.slice(1)}.`);
+    else if (!notBlocking && was && enabled) say(`Blocking ads in ${was.names} again.`);
     before.current = notBlocking ? { label: notBlocking.label, trying: notBlocking.trying || asked, names: notBlocking.label.replace(/^Not blocking in /, '') } : null;
     if (!notBlocking && hadFocus.current) {
       hadFocus.current = false;

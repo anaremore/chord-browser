@@ -351,8 +351,10 @@ export class AdBlocking {
     const blocker = profile.blocker;
     // Off (attached off, or turned off mid-wait): no page waits for rules that won't be on, nor for a change still under way.
     if (!on || this.stopping) profile.release('off');
-    // Off: nothing is failing to block, and what failed is tried afresh when it's on again (Neon's SF1 on #316).
-    if (!on) Object.assign(profile, { notOn: null, applyFailed: false });
+    // Off: nothing is failing to block, and what failed is tried afresh when it's on again (Neon's SF1 on #316). Only the
+    // queued off step, after the unload, says the rules needn't be applied again: one still applying could fail after this
+    // and the next go skip the apply (Neon's limit on #316).
+    if (!on) profile.notOn = null;
     const seq = ++profile.syncSeq;
     // Closed, off or quitting since: whatever this go was doing is no longer wanted (Neon's SF5).
     const gone = () => this.stopping || !this.deps.enabled() || this.profiles.get(profileId) !== profile;

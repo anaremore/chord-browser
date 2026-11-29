@@ -263,7 +263,7 @@ test('a chord whose blocking still won’t come on (#284): Try again, Trying…,
   }
 });
 
-test('Try again from the keyboard (#284, Carbon’s B1, B2): focus stays on it while it tries; a screen reader hears which chord, and each change', async () => {
+test('Try again from the keyboard (#284, Carbon’s B1, B2): focus stays on it while it tries; a screen reader hears which chord, and each change, a second failure too', async () => {
   const app = await launch({ CHORD_E2E_AD_BLOCKING_FAIL: 'always', CHORD_E2E_AD_BLOCKING_DELAY_MS: '1500' });
   try {
     const shell = await pageWhere(app, isShell);
@@ -284,6 +284,17 @@ test('Try again from the keyboard (#284, Carbon’s B1, B2): focus stays on it w
     await expect(settings.getByRole('button', { name: 'Try again' })).toBeVisible({ timeout: 20_000 });
     expect(await settings.evaluate(() => document.activeElement?.textContent)).toBe('Try again');
     await expect(status).toHaveText(/^Still not blocking in \S/);
+    // A second try failing the same way is said again: the region's text changes, never left as it was (#316 round 2).
+    await status.evaluate((el) => {
+      const said: string[] = [];
+      (window as unknown as { said: string[] }).said = said;
+      new MutationObserver(() => said.push(el.textContent ?? '')).observe(el, { childList: true, characterData: true, subtree: true });
+    });
+    await button.focus();
+    await settings.keyboard.press('Enter');
+    await expect(settings.getByRole('button', { name: 'Trying…' })).toBeVisible();
+    await expect(settings.getByRole('button', { name: 'Try again' })).toBeVisible({ timeout: 20_000 });
+    await expect.poll(() => settings.evaluate(() => (window as unknown as { said: string[] }).said.filter((t) => /^Still not blocking in \S/.test(t)).length)).toBe(1);
   } finally {
     await app.close();
   }

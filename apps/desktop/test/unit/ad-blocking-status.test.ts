@@ -208,6 +208,39 @@ describe('Settings: the chords whose ad blocking didn’t come on (#284)', () =>
     expect(blocking.status().notOn).toEqual([{ profileId: 'work', state: 'failed' }]);
   });
 
+  it('turned off and on again while its rules are applied, and that apply failing: the next go applies them again, never left off unlisted (Neon’s limit on #316)', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    let on = true;
+    const blocking = service(() => on);
+    const { session, loads } = chromium();
+    blocking.attach('work', session, false);
+    await until(() => loads.length === 1);
+    loads[0]!.resolve({ id: 'ext' });
+    await blocking.settled();
+    on = false;
+    blocking.sync();
+    await blocking.settled();
+    // On again: added again, so its rules are applied again; held.
+    const apply = vi.spyOn(BlockerExtension.prototype, 'apply');
+    const applying = held<void>();
+    apply.mockReturnValueOnce(applying.promise);
+    const before = apply.mock.calls.length;
+    on = true;
+    blocking.sync();
+    await until(() => loads.length === 2);
+    loads[1]!.resolve({ id: 'ext' });
+    await until(() => apply.mock.calls.length === before + 1);
+    // Off and on again while it applies; then that apply fails.
+    on = false;
+    blocking.sync();
+    on = true;
+    blocking.sync();
+    applying.reject(new Error('no'));
+    await blocking.settled();
+    expect(apply.mock.calls.length).toBe(before + 2);
+    expect(blocking.status().notOn).toEqual([]);
+  });
+
   it('a try that fails while a newer one is still to come: still trying, and the newer one decides (Neon’s SF2)', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     const blocking = service();
