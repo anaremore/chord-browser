@@ -8,7 +8,12 @@ import { DEFAULT_SETTINGS } from '@chord/core';
 import type { Session } from 'electron';
 import { describe, expect, it, vi } from 'vitest';
 
-vi.mock('electron', () => ({ app: { isPackaged: false }, session: { defaultSession: { setSpellCheckerDictionaryDownloadURL: vi.fn(), availableSpellCheckerLanguages: [] } } }));
+/** What's done, in order, across the app: where dictionaries come from (app-wide) and a session's languages set. */
+const log = vi.hoisted(() => [] as string[]);
+vi.mock('electron', () => ({
+  app: { isPackaged: false },
+  session: { defaultSession: { setSpellCheckerDictionaryDownloadURL: vi.fn((url: string) => log.push(`source ${url}`)), availableSpellCheckerLanguages: [] } },
+}));
 
 const { applySpellcheckWhenReady } = await import('../../src/main/spellcheck');
 
@@ -22,6 +27,7 @@ function fakeSession() {
     availableSpellCheckerLanguages: ['en-US'],
     setSpellCheckerLanguages: vi.fn((next: string[]) => {
       languagesSet.push(next);
+      log.push(`languages ${next.join(',') || 'none'}`);
       languages = next;
     }),
   } as unknown as Session;
@@ -53,6 +59,49 @@ describe('spelling waits for the session’s proxy (#464 r3)', () => {
     await ready;
     await Promise.resolve();
     expect(languagesSet).toEqual([[], ['en-US']]);
+  });
+
+  it('Google-free at ready time (turned on while the proxy was being set): the source goes offline first, and no download is tried again (#464 r3, the planner’s check)', async () => {
+    const { session, languagesSet } = fakeSession();
+    let current = { spellcheck: DEFAULT_SETTINGS.spellcheck, googleFree: false };
+    let take!: () => void;
+    const ready = new Promise<void>((resolve) => (take = resolve));
+    applySpellcheckWhenReady(session, () => current, ready);
+    current = { spellcheck: DEFAULT_SETTINGS.spellcheck, googleFree: true };
+    log.length = 0;
+    take();
+    await ready;
+    await Promise.resolve();
+    expect(languagesSet).toEqual([]);
+    expect(log[0]).toBe('source http://127.0.0.1:9/');
+  });
+
+  it('online at ready time: the source is set before the languages are set again, never after', async () => {
+    const { session } = fakeSession();
+    let take!: () => void;
+    const ready = new Promise<void>((resolve) => (take = resolve));
+    // The source as an earlier apply left it: offline (Google-free), so this apply sets it online again.
+    applySpellcheckWhenReady(session, () => ({ spellcheck: DEFAULT_SETTINGS.spellcheck, googleFree: true }), null);
+    applySpellcheckWhenReady(session, settings, ready);
+    log.length = 0;
+    take();
+    await ready;
+    await Promise.resolve();
+    const source = log.findIndex((l) => l.startsWith('source '));
+    const reset = log.indexOf('languages none');
+    expect(source).toBeGreaterThanOrEqual(0);
+    expect(reset).toBeGreaterThan(source);
+  });
+
+  it('spelling off at ready time: no download tried again', async () => {
+    const { session, languagesSet } = fakeSession();
+    let take!: () => void;
+    const ready = new Promise<void>((resolve) => (take = resolve));
+    applySpellcheckWhenReady(session, () => ({ spellcheck: { ...DEFAULT_SETTINGS.spellcheck, enabled: false }, googleFree: false }), ready);
+    take();
+    await ready;
+    await Promise.resolve();
+    expect(languagesSet).toEqual([]);
   });
 
   it('no wait: nothing set again (nothing failed in a check)', () => {
