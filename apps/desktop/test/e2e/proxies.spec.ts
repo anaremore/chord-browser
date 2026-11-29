@@ -437,6 +437,36 @@ test('a launch with a proxy saved: the spelling dictionary still downloads, neve
   rmSync(profile, { recursive: true, force: true, maxRetries: 3 });
 });
 
+test('a language picked in Settings: its dictionary is written once and kept, never deleted by sessions downloading it together (#481 r1)', async () => {
+  test.skip(process.platform !== 'linux', 'en-US is checked by the system’s own spellchecker here: no dictionary is downloaded');
+  const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
+  const setSpelling = (settings: Page, language: string) =>
+    settings.evaluate(
+      (spellcheck) => (window as unknown as { chord: { settings: { set(s: unknown): Promise<void> } } }).chord.settings.set({ spellcheck }),
+      { enabled: true, language },
+    );
+  // French (the test's dictionaries serve en-US only, so its download fails at once), saved for the next launch.
+  let app = await launch(profile, { CHORD_HOME_URL: 'about:blank' });
+  try {
+    await setSpelling(await privacy(app, await pageWhere(app, isShell)), 'fr');
+  } finally {
+    await app.close();
+  }
+  for (const file of dictionariesIn(profile)) rmSync(file, { force: true });
+  app = await launch(profile, { CHORD_HOME_URL: 'about:blank' });
+  try {
+    // English picked: every session wants en-US at once.
+    await setSpelling(await privacy(app, await pageWhere(app, isShell)), 'en-US');
+    await expect.poll(() => dictionariesIn(profile).length, { timeout: 20_000, message: 'no dictionary after picking English' }).toBeGreaterThan(0);
+    // Kept: a session reading it while another wrote it took it for broken and deleted it (#476's race, here by Settings).
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    expect(dictionariesIn(profile).length, 'the dictionary was deleted after it was written').toBeGreaterThan(0);
+  } finally {
+    await app.close();
+  }
+  rmSync(profile, { recursive: true, force: true, maxRetries: 3 });
+});
+
 test('a PAC file served over http, set in Settings (#464, B1): the first page and a typed suggestion go through its proxy at once, never direct', async () => {
   // The file names proxy A for every address; it's fetched by the network service over http, as a company's would be.
   const fetched: string[] = [];

@@ -16,7 +16,7 @@ vi.mock('electron', () => ({
   session: { defaultSession: { setSpellCheckerDictionaryDownloadURL: vi.fn((url: string) => log.push(`source ${url}`)), availableSpellCheckerLanguages: [] } },
 }));
 
-const { applySpellcheckWhenReady } = await import('../../src/main/spellcheck');
+const { applySpellcheck, applySpellcheckWhenReady } = await import('../../src/main/spellcheck');
 
 /**
  * A session as Electron's: setting its languages starts each one's dictionary, and (unless `held`) Chromium says it's
@@ -30,7 +30,7 @@ function fakeSession({ held = false } = {}) {
   const session = Object.assign(events, {
     setSpellCheckerEnabled: vi.fn((on: boolean) => enabled.push(on)),
     getSpellCheckerLanguages: () => languages,
-    availableSpellCheckerLanguages: ['en-US'],
+    availableSpellCheckerLanguages: ['en-US', 'fr'],
     setSpellCheckerLanguages: vi.fn((next: string[]) => {
       languagesSet.push(next);
       log.push(`languages ${next.join(',') || 'none'}`);
@@ -205,6 +205,26 @@ describe('downloads tried again one session at a time (#476)', () => {
     applySpellcheckWhenReady(second.session, () => current, Promise.resolve());
     await vi.waitFor(() => expect(first.languagesSet).toEqual([[], ['en-US']]));
     current = { spellcheck: DEFAULT_SETTINGS.spellcheck, googleFree: true };
+    first.answer('initialized');
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(second.languagesSet).toEqual([]);
+  });
+});
+
+// #481 r1 (Opus): a language picked in Settings is set in every session at once, so each downloads it into the one
+// file too (measured: deleted in 4 of 6). That change goes in turn as well.
+describe('a language picked in Settings: set one session at a time (#481 r1)', () => {
+  it('the second session’s language is set only once the first’s dictionary is in, and it’s the one wanted then', async () => {
+    const first = fakeSession({ held: true });
+    const second = fakeSession({ held: true });
+    const fr = { ...DEFAULT_SETTINGS.spellcheck, language: 'fr' };
+    applySpellcheck(first.session, fr, false);
+    applySpellcheck(second.session, fr, false);
+    await vi.waitFor(() => expect(first.languagesSet).toEqual([['fr']]));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(second.languagesSet).toEqual([]);
+    // Back to English before its turn: the second is set to what's wanted then, never French first.
+    applySpellcheck(second.session, { ...DEFAULT_SETTINGS.spellcheck, language: 'en-US' }, false);
     first.answer('initialized');
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(second.languagesSet).toEqual([]);

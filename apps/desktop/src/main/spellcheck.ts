@@ -69,7 +69,10 @@ export function applySpellcheck(ses: Session, settings: SpellcheckSettings, goog
   const wanted = settings.language && available.has(settings.language) ? [settings.language] : systemLanguages.get(ses)!;
   // Electron throws for a language it has no dictionary for.
   const languages = wanted.filter((language) => available.has(language));
-  if (languages.length > 0 && languages.join() !== ses.getSpellCheckerLanguages().join()) ses.setSpellCheckerLanguages(languages);
+  if (languages.length === 0) return;
+  // What's wanted now, even if it's what the session has: a change queued before this one is then set to it, not to the older.
+  wantedLanguages.set(ses, languages);
+  if (languages.join() !== ses.getSpellCheckerLanguages().join()) setInTurn(ses);
 }
 
 /**
@@ -122,10 +125,34 @@ function downloadAgain(ses: Session, still: () => boolean): void {
   downloads = downloads.then(() => (still() ? languagesAgain(ses) : undefined));
 }
 
-/** The languages set again; resolves once each says its dictionary is in or its download failed, or DOWNLOAD_TURN_MS. */
+/** What each session's languages are to be, for its turn (the latest asked, so a quick second change is the one set). */
+const wantedLanguages = new WeakMap<Session, string[]>();
+
+/**
+ * A session's languages changed (Settings → Spelling's language, or "Same as your computer"): set in its turn, as a
+ * download tried again is, since each session downloads a new language into the same file (#481 r1, Opus: deleted in
+ * 4 of 6 changes). Set then to what's wanted then; nothing if that's what it has.
+ */
+function setInTurn(ses: Session): void {
+  downloads = downloads.then(() => {
+    const now = wantedLanguages.get(ses);
+    if (!now || now.join() === ses.getSpellCheckerLanguages().join()) return;
+    return inTurn(ses, now, () => ses.setSpellCheckerLanguages(now));
+  });
+}
+
+/** The languages set again (none, then the same). */
 function languagesAgain(ses: Session): Promise<void> {
   const languages = ses.getSpellCheckerLanguages();
   if (languages.length === 0) return Promise.resolve();
+  return inTurn(ses, languages, () => {
+    ses.setSpellCheckerLanguages([]);
+    ses.setSpellCheckerLanguages(languages);
+  });
+}
+
+/** `set` run; resolves once each of `languages` says its dictionary is in or its download failed, or DOWNLOAD_TURN_MS. */
+function inTurn(ses: Session, languages: readonly string[], set: () => void): Promise<void> {
   return new Promise<void>((resolve) => {
     const left = new Set(languages);
     const answered = (_event: unknown, language: string) => {
@@ -141,7 +168,6 @@ function languagesAgain(ses: Session): Promise<void> {
     const timer = setTimeout(done, DOWNLOAD_TURN_MS);
     ses.on('spellcheck-dictionary-initialized', answered);
     ses.on('spellcheck-dictionary-download-failure', answered);
-    ses.setSpellCheckerLanguages([]);
-    ses.setSpellCheckerLanguages(languages);
+    set();
   });
 }
