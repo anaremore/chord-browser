@@ -33,9 +33,12 @@ const { BlockerExtension } = await import('../../src/main/ad-blocking/extension'
 const { FILTER_LISTS } = await import('../../src/main/ad-blocking/lists');
 
 const dirs: string[] = [];
-afterEach(() => {
-  vi.restoreAllMocks();
+/** Each test's services: stopped before their folders go (#438: settled() doesn't wait for state.json's save, still writing). */
+const made: { stop(): Promise<void> }[] = [];
+afterEach(async () => {
   held.staging = false;
+  await Promise.all(made.splice(0).map((blocking) => blocking.stop()));
+  vi.restoreAllMocks();
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
@@ -68,6 +71,7 @@ function setup() {
   for (const l of FILTER_LISTS) writeFileSync(join(bundledDir, 'rules', `${l.id}.json`), `[{"id":1,"list":"${l.id}"}]`);
   vi.spyOn(BlockerExtension.prototype, 'apply').mockResolvedValue(undefined);
   const blocking = new AdBlocking({ bundledDir, root, workerPath: join(root, 'none.js'), listUrl: null, firstRefreshMs: 60_000 }, { enabled: () => true, offSites: () => [] });
+  made.push(blocking);
   return { root, blocking };
 }
 const hasRules = (root: string, id: string) => FILTER_LISTS.every((l) => existsSync(join(root, 'Extension', id, 'rules', `${l.id}.json`)));
