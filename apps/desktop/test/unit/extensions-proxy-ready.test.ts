@@ -1,0 +1,92 @@
+/**
+ * #468: an extension loads into its session only once that session's proxy has taken, or has failed and the session
+ * is held (#331's block). Its worker's first fetch must never go out before the proxy is in place: a session made on
+ * demand (reconcile, an install) loads extensions at once, and that was safe only because a worker starts more slowly
+ * than session-created's synchronous setProxy. A proxy that fails never leaves a load waiting for good.
+ */
+import type { ProxySettings } from '@chord/core';
+import type { Session } from 'electron';
+import { describe, expect, it, vi } from 'vitest';
+
+vi.mock('electron', () => ({ BaseWindow: class {}, BrowserWindow: class {}, Menu: {}, nativeImage: {}, WebContentsView: class {} }));
+vi.mock('@chord/chrome-extensions', () => ({ ElectronChromeExtensions: class {} }));
+
+const { Proxies, proxies } = await import('../../src/main/proxy');
+const { ExtensionHost } = await import('../../src/main/extensions/host');
+
+const A: ProxySettings = { mode: 'server', server: { scheme: 'http', host: '10.0.0.2', port: 3128, bypass: [] }, pac: null };
+
+/** A session whose setProxy answers when the test says, or fails. */
+function fakeSession() {
+  const answers: { resolve: () => void; reject: (e: Error) => void }[] = [];
+  const session = {
+    setProxy: () => new Promise<void>((resolve, reject) => answers.push({ resolve, reject })),
+    closeAllConnections: () => Promise.resolve(),
+    resolveProxy: () => Promise.resolve('PROXY 10.0.0.2:3128'),
+    webRequest: { onBeforeRequest: () => {} },
+  } as unknown as Session;
+  return { session, answers };
+}
+
+const flush = async () => {
+  for (let i = 0; i < 10; i++) await Promise.resolve();
+};
+
+describe('Proxies.takenOrHeld (#468)', () => {
+  it('nothing being set: nothing to wait for', () => {
+    const p = new Proxies();
+    p.start({ proxyFor: () => ({ mode: 'system', server: null, pac: null }), contents: () => [] });
+    const { session } = fakeSession();
+    p.created(session);
+    expect(p.takenOrHeld(session)).toBeNull();
+  });
+
+  it('being set: waits until it takes', async () => {
+    const p = new Proxies();
+    p.start({ proxyFor: () => A, contents: () => [] });
+    const { session, answers } = fakeSession();
+    p.created(session);
+    const wait = p.takenOrHeld(session);
+    expect(wait).not.toBeNull();
+    let done = false;
+    void wait!.then(() => (done = true));
+    await flush();
+    expect(done).toBe(false);
+    answers.at(-1)!.resolve();
+    await vi.waitFor(() => expect(done).toBe(true));
+  });
+
+  it('failing: waits only until the session is held (blocked), never for good', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const p = new Proxies();
+    p.start({ proxyFor: () => A, contents: () => [] });
+    const { session, answers } = fakeSession();
+    p.created(session);
+    const wait = p.takenOrHeld(session)!;
+    let done = false;
+    void wait.then(() => (done = true));
+    answers.at(-1)!.reject(new Error('net::ERR_INVALID_ARGUMENT'));
+    await vi.waitFor(() => expect(done).toBe(true));
+    expect(p.blocked(session)).toBe(true);
+    p.stop();
+  });
+});
+
+describe('ExtensionHost.load waits for its session’s proxy (#468)', () => {
+  it('loads only once the proxy has taken or the session is held; at once with nothing to wait for', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const waiting = vi.spyOn(proxies, 'takenOrHeld').mockReturnValueOnce(gate).mockReturnValueOnce(null);
+    const loadExtension = vi.fn(async () => ({ id: 'ext' }));
+    const host = Object.assign(Object.create(ExtensionHost.prototype) as object, { session: { extensions: { loadExtension } } }) as unknown as InstanceType<typeof ExtensionHost>;
+    const loading = host.load('/x/ext');
+    await flush();
+    expect(loadExtension).not.toHaveBeenCalled();
+    release();
+    await loading;
+    expect(loadExtension).toHaveBeenCalledTimes(1);
+    await host.load('/x/ext');
+    expect(loadExtension).toHaveBeenCalledTimes(2);
+    waiting.mockRestore();
+  });
+});
