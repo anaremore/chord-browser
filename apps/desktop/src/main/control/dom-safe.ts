@@ -17,26 +17,30 @@ export const DOM_LIB = String.raw`
   var DOM_MATCHES = Element.prototype.matches;
   var DOM_RECT = Element.prototype.getBoundingClientRect;
   var domKids = function (n) { return DOM_CHILD_NODES.call(n); };
-  // The last node asked about, and what never changes on it (its type, tag and namespace; #472 round 2): a walk asks
-  // several helpers about one element in a row, so each read is one comparison, never the getters again.
+  // The last node asked about, and what never changes on it (its type, tag and namespace; #472 round 2, #502): a walk
+  // asks several helpers about one element in a row, so each read is one comparison, never the getters again. The
+  // check is inline in each reader (no call when it's the same node), and the namespace is read only when asked.
   var DOM_SEEN = null;
   var DOM_SEEN_TYPE = 0;
   var DOM_SEEN_LOCAL;
-  var DOM_SEEN_HTML = false;
+  var DOM_SEEN_HTML = null;
   var domSee = function (n) {
-    if (n === DOM_SEEN && n !== null) return;
     var t = DOM_NODE_TYPE.call(n);
     DOM_SEEN = n;
     DOM_SEEN_TYPE = t;
     DOM_SEEN_LOCAL = t === 1 ? DOM_LOCAL_NAME.call(n) : undefined;
-    DOM_SEEN_HTML = t === 1 && DOM_NAMESPACE.call(n) === DOM_HTML;
+    DOM_SEEN_HTML = t === 1 ? null : false;
   };
-  var domType = function (n) { domSee(n); return DOM_SEEN_TYPE; };
+  var domType = function (n) { if (n !== DOM_SEEN || n === null) domSee(n); return DOM_SEEN_TYPE; };
   var domParent = function (n) { return DOM_PARENT_NODE.call(n); };
   // An HTML element, by its namespace through the getter (#472 B1: never a try/catch per element, 2.6–3.6 µs each on SVG).
   var DOM_HTML = 'http://www.w3.org/1999/xhtml';
   var DOM_NAMESPACE = DOM_GET(Element.prototype, 'namespaceURI');
-  var domIsHtml = function (n) { domSee(n); return DOM_SEEN_HTML; };
+  var domIsHtml = function (n) {
+    if (n !== DOM_SEEN || n === null) domSee(n);
+    if (DOM_SEEN_HTML === null) DOM_SEEN_HTML = DOM_NAMESPACE.call(n) === DOM_HTML;
+    return DOM_SEEN_HTML;
+  };
   // What an element that isn't an HTML one (an SVG element) gives for these off itself: undefined.
   var domHidden = function (el) { return domIsHtml(el) ? DOM_HIDDEN.call(el) : undefined; };
   var DOM_EDITABLE = DOM_GET(HTMLElement.prototype, 'isContentEditable');
@@ -64,8 +68,8 @@ export const DOM_LIB = String.raw`
   var domText = function (n) { return DOM_TEXT_CONTENT.call(n); };
   var domAttrs = function (el) { return DOM_ATTRIBUTES.call(el); };
   // Off a node that isn't an element (a text node, a shadow root, a document), as reading it off one gives: undefined.
-  var domLocal = function (n) { domSee(n); return DOM_SEEN_LOCAL; };
-  var domShadow = function (n) { domSee(n); return DOM_SEEN_TYPE === 1 ? DOM_SHADOW_ROOT.call(n) : undefined; };
+  var domLocal = function (n) { if (n !== DOM_SEEN || n === null) domSee(n); return DOM_SEEN_LOCAL; };
+  var domShadow = function (n) { if (n !== DOM_SEEN || n === null) domSee(n); return DOM_SEEN_TYPE === 1 ? DOM_SHADOW_ROOT.call(n) : undefined; };
   // A ref's own document and whether it's still in one (a ref can be a form: never its named control).
   var domDoc = function (n) { return DOM_OWNER_DOCUMENT.call(n); };
   var domConnected = function (n) { return DOM_CONNECTED.call(n); };

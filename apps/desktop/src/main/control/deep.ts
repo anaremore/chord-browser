@@ -108,7 +108,7 @@ const CHECK_FN = String.raw`function (owner, token, key) {
   const up = (n) => domParent(n) ? (domType(domParent(n)) === 11 ? domParent(n).host : domParent(n)) : null;
   const coverOf = (cover) => {
     for (let n = cover; n && domType(n) === 1; n = up(n)) {
-      if (FRAMES.has(domLocal(n))) return { role: 'frame', name: clip(domAttr(n, 'title') || '', NAME_MAX) };
+      if (FRAMES.has(domLocal(n))) return { role: 'frame', name: clip(DOM_GET_ATTRIBUTE.call(n, 'title') || '', NAME_MAX) };
       const r2 = roleNow(n);
       if (r2) return { role: r2, name: nameOf(n, r2) };
     }

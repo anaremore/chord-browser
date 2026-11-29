@@ -144,7 +144,7 @@ function actScript(owner: string, token: string, key: number, op: ActOp): string
         if (over || found.length > (entry.twins ? 0 : 1)) return;
         looked++;
         if (looked > args.refindScan || (looked % 16 === 0 && performance.now() - started > args.refindMs)) { over = true; return; }
-        if (SKIP.has(domLocal(c)) || String(domAttr(c, 'aria-hidden')).toLowerCase() === 'true' || !visible(c)) continue;
+        if (SKIP.has(domLocal(c)) || String(DOM_GET_ATTRIBUTE.call(c, 'aria-hidden')).toLowerCase() === 'true' || !visible(c)) continue;
         if (refPath(c) === entry.path && refShape(c) === entry.shape) {
           const r = entry.role === 'generic' ? (!roleNow(c) && pointerGeneric(c) ? 'generic' : null) : roleNow(c);
           if (r === entry.role && nameOf(c, r) === entry.name && itemsOf(c) === entry.items && (isField(c) ? visibleField(c, typeOf(c)) : shown(c))) {
@@ -190,7 +190,7 @@ function actScript(owner: string, token: string, key: number, op: ActOp): string
   if (opensFiles(el)) return { ok: false, why: 'file' };
   // Found again, and as the snapshot described it: the ref is this element from now on.
   if (refound) entry.ref = new WeakRef(el);
-  const disabled = domMatches(el, ':disabled') || String(domAttr(el, 'aria-disabled')).toLowerCase() === 'true';
+  const disabled = DOM_MATCHES.call(el, ':disabled') || String(DOM_GET_ATTRIBUTE.call(el, 'aria-disabled')).toLowerCase() === 'true';
   const editable = domEditable(el) || (domLocal(el) === 'textarea' && !el.readOnly) || (domLocal(el) === 'input' && !el.readOnly && TEXT_TYPES.has(String(el.type || '').toLowerCase()));
   const select = domLocal(el) === 'select';
   // A field as it is now, for main's sensitiveField: a page can turn a field into a password field after the snapshot.
@@ -229,7 +229,7 @@ function actScript(owner: string, token: string, key: number, op: ActOp): string
     const label = norm(want);
     const found = [];
     [...el.options].forEach((o, i) => {
-      if (domMatches(o, ':disabled') || domHidden(o) || (domParentEl(o) && domLocal(domParentEl(o)) === 'optgroup' && domHidden(domParentEl(o)))) return;
+      if (DOM_MATCHES.call(o, ':disabled') || domHidden(o) || (domParentEl(o) && domLocal(domParentEl(o)) === 'optgroup' && domHidden(domParentEl(o)))) return;
       if (norm(o.label || o.text) === label) found.push(i);
     });
     return found.length === 1 ? found[0] : found.length ? -2 : -1;
@@ -273,7 +273,7 @@ function actScript(owner: string, token: string, key: number, op: ActOp): string
     const showsName = shownText.trim() !== '' && !text;
     // A link, or a link it's inside.
     const link = closestDeep(el, 'a[href], area[href]');
-    const linkWords = link ? addressOf(domAttr(link, 'href')) : '';
+    const linkWords = link ? addressOf(DOM_GET_ATTRIBUTE.call(link, 'href')) : '';
     const multiline = domLocal(target) === 'textarea' || (domEditable(el) && domLocal(el) !== 'input');
     let form = null;
     // A form's own properties, never what a field named action, method or elements puts in their place (clobbering):
@@ -300,8 +300,8 @@ function actScript(owner: string, token: string, key: number, op: ActOp): string
       }
       // As it would be sent: a submit button's own formaction and formmethod win over its form's (a GET to a delete
       // address is no search).
-      const own = submits && domHas(target, 'formaction') ? target.formAction : '';
-      const method = submits && domHas(target, 'formmethod') && target.formMethod ? target.formMethod : formGet(formOf, 'method') || 'get';
+      const own = submits && DOM_HAS_ATTRIBUTE.call(target, 'formaction') ? target.formAction : '';
+      const method = submits && DOM_HAS_ATTRIBUTE.call(target, 'formmethod') && target.formMethod ? target.formMethod : formGet(formOf, 'method') || 'get';
       const url = own || formGet(formOf, 'action') || base;
       const action = addressOf(url);
       form = {
@@ -385,7 +385,7 @@ function actScript(owner: string, token: string, key: number, op: ActOp): string
     // checkbox's or a select's value ("on"), a read-only preview, a disabled copy: the page set them, nothing was
     // inserted there. :read-write is the browser's own answer (#417, Opus's B1: a disabled fieldset or button that's
     // editable still takes text; Neon's SF2: a field in a disabled fieldset doesn't).
-    const takesKeys = (f) => { try { return domMatches(f, ':read-write'); } catch { return true; } };
+    const takesKeys = (f) => { try { return DOM_MATCHES.call(f, ':read-write'); } catch { return true; } };
     if (args.mode === 'remember') {
       // What could take text then counts too: a field the page turns read-only, disabled or a checkbox after the text
       // went in is still where it went (#417, S1).
@@ -453,7 +453,7 @@ function actScript(owner: string, token: string, key: number, op: ActOp): string
   // What covers it, by its nearest named ancestor with a role.
   const coverOf = (cover) => {
     for (let n = cover; n && domType(n) === 1; n = domParentEl(n) || domRoot(n).host) {
-      if (FRAMES.has(domLocal(n))) return { role: 'frame', name: clip(domAttr(n, 'title') || '', NAME_MAX) };
+      if (FRAMES.has(domLocal(n))) return { role: 'frame', name: clip(DOM_GET_ATTRIBUTE.call(n, 'title') || '', NAME_MAX) };
       const r2 = roleNow(n);
       if (r2) return { role: r2, name: nameOf(n, r2) };
     }
@@ -498,7 +498,7 @@ function actScript(owner: string, token: string, key: number, op: ActOp): string
   // in), and how much of its own viewport shows (its classic scrollbars out, and its content box: Argon's SF2).
   const boxes = () =>
     chainFrames.map((f) => {
-      const r = domRect(f);
+      const r = DOM_RECT.call(f);
       const cs = winOf(f).getComputedStyle(f);
       const pl = parseFloat(cs.paddingLeft) || 0, pt = parseFloat(cs.paddingTop) || 0, pr = parseFloat(cs.paddingRight) || 0, pb = parseFloat(cs.paddingBottom) || 0;
       const inner = f.contentDocument, iw = inner && inner.defaultView, de = inner && inner.documentElement;
@@ -591,7 +591,7 @@ function actScript(owner: string, token: string, key: number, op: ActOp): string
   domScrollTo(el, { block: 'center', inline: 'center', behavior: 'instant' });
   if (bent()) return { ok: false, why: 'transformed' };
   const bs = boxes();
-  const box = outOf(domRect(el), bs);
+  const box = outOf(DOM_RECT.call(el), bs);
   if (box.right - box.left < 1 || box.bottom - box.top < 1) return { ok: false, why: 'changed' };
   const w = box.right - box.left, h = box.bottom - box.top;
   const { left, top } = box;

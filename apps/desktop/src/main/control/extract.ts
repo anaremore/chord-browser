@@ -41,7 +41,7 @@ export const TEXT_LIB = String.raw`
   // Something typed in, by its ARIA role, whatever its tag (round 1 of #260: one set). snapshot.ts' TYPED is narrower on
   // purpose: a combobox's options are walked there, and named by its words.
   const TEXT_TYPED = new Set(['textbox', 'searchbox', 'combobox', 'spinbutton']);
-  const textRole = (el) => String(domAttr(el, 'role') || '').trim().split(/\s+/)[0].toLowerCase();
+  const textRole = (el) => String(DOM_GET_ATTRIBUTE.call(el, 'role') || '').trim().split(/\s+/)[0].toLowerCase();
   // Hidden is what CSS hides, not what's off screen: a section that skips rendering until it's scrolled to,
   // and a long page's top once you've scrolled past it, are still the page's text.
   const textVisible = (el) => {
@@ -52,7 +52,7 @@ export const TEXT_LIB = String.raw`
       const style = getComputedStyle(el);
       return style.display === 'contents' && style.visibility !== 'hidden' && style.visibility !== 'collapse' && Number(style.opacity) !== 0;
     }
-    const r = domRect(el);
+    const r = DOM_RECT.call(el);
     if (r.right >= -500 && r.bottom >= -5000) return true;
     // Far off to the left or top: hidden only if it was put there (text moved off screen), not scrolled there.
     const position = getComputedStyle(el).position;
@@ -66,7 +66,7 @@ export const TEXT_LIB = String.raw`
   const partBlocked = (el) => {
     for (let n = el; n; n = domParentEl(n) || (domParent(n) && domParent(n).host) || null) {
       if (domEditable(n)) return 'editor';
-      if (TEXT_SKIP.has(n.tagName) || TEXT_TYPED.has(textRole(n)) || domHas(n, 'inert') || !textVisible(n)) return 'stale';
+      if (TEXT_SKIP.has(n.tagName) || TEXT_TYPED.has(textRole(n)) || DOM_HAS_ATTRIBUTE.call(n, 'inert') || !textVisible(n)) return 'stale';
     }
     return null;
   };
@@ -75,7 +75,7 @@ export const TEXT_LIB = String.raw`
     let total = 0;
     const focused = document.activeElement;
     const walk = (node) => {
-      for (const child of Array.from(domKids(node))) {
+      for (const child of Array.from(DOM_CHILD_NODES.call(node))) {
         if (total > TEXT_MAX) return;
         if (domType(child) === 3) {
           const t = (child.nodeValue || '').replace(/\s+/g, ' ');
@@ -85,13 +85,13 @@ export const TEXT_LIB = String.raw`
         if (domType(child) !== 1) continue;
         const tag = child.tagName;
         if (tag === 'IMG') {
-          const alt = (domAttr(child, 'alt') || '').trim().slice(0, 120);
+          const alt = (DOM_GET_ATTRIBUTE.call(child, 'alt') || '').trim().slice(0, 120);
           if (alt) out.push(' ' + alt + ' ');
           continue;
         }
         if (TEXT_SKIP.has(tag)) continue;
         if (domEditable(child) && (strict || (focused && domContains(child, focused)))) continue;
-        if (strict && (domHas(child, 'inert') || TEXT_TYPED.has(textRole(child)))) continue;
+        if (strict && (DOM_HAS_ATTRIBUTE.call(child, 'inert') || TEXT_TYPED.has(textRole(child)))) continue;
         if (!textVisible(child)) continue;
         const block = TEXT_BLOCK.test(tag);
         if (block) out.push('\n');
