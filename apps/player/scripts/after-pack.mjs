@@ -22,7 +22,7 @@ import { join } from 'node:path';
 import { vmpSign } from './evs.mjs';
 
 /** castLabs' supported set, exactly; every fuse not named here keeps Electron's default. */
-export const FUSES = {
+const FUSES = {
   runAsNode: false,
   enableCookieEncryption: true,
   enableNodeOptionsEnvironmentVariable: false,

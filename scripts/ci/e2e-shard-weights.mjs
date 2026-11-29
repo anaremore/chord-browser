@@ -9,7 +9,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { MAP_FILE } from './e2e-shards.mjs';
 
 /** The jobs whose logs count: Linux x64 X11's, the platform the fast tier runs. */
-export const RUNNER = 'Linux x64 · X11';
+const RUNNER = 'Linux x64 · X11';
 
 /**
  * Seconds per spec file from Playwright's `list` reporter: lines like

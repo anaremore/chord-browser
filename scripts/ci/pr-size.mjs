@@ -15,7 +15,7 @@ import { fileURLToPath } from 'node:url';
 export const SOFT_CAP = 1500;
 
 /** What review doesn't read line by line, and why. */
-export const NOT_COUNTED = [
+const NOT_COUNTED = [
   [/(^|\/)pnpm-lock\.yaml$/, 'a lockfile'],
   [/(^|\/)fixtures\//, 'a fixture'],
   [/(^|\/)__snapshots__\//, 'a snapshot'],

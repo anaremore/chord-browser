@@ -5,10 +5,10 @@
 // the network: the stream, the licence and the CDM all come from it.
 import { encodePng, RGBA } from '../../../scripts/png.mjs';
 
-export const SHAKA = 'https://cdn.jsdelivr.net/npm/shaka-player@5.3.2/dist/shaka-player.compiled.js';
-export const SHAKA_SRI = 'sha384-cNMtf7EC3JIqrwIpsr1hDQDbBR9rnVVLHCbjUgZPo9m72/iIz0wcktRKKc6OIsEE';
-export const ANGEL_ONE = 'https://storage.googleapis.com/shaka-demo-assets/angel-one-widevine/dash.mpd';
-export const LICENCE = 'https://cwip-shaka-proxy.appspot.com/no_auth';
+const SHAKA = 'https://cdn.jsdelivr.net/npm/shaka-player@5.3.2/dist/shaka-player.compiled.js';
+const SHAKA_SRI = 'sha384-cNMtf7EC3JIqrwIpsr1hDQDbBR9rnVVLHCbjUgZPo9m72/iIz0wcktRKKc6OIsEE';
+const ANGEL_ONE = 'https://storage.googleapis.com/shaka-demo-assets/angel-one-widevine/dash.mpd';
+const LICENCE = 'https://cwip-shaka-proxy.appspot.com/no_auth';
 
 /** The page: the video fills it; its Media Session names the track; `links` are plain links for hand-off tests. */
 export function watchPage({ links = [] } = {}) {

@@ -15,7 +15,7 @@ export type EffectsWorkerRequest = { id: number; type: 'compile'; parts: Effects
 export type EffectsWorkerReply = { id: number; ok: true; result: Compiled | Sanitized } | { id: number; ok: false; error: string };
 
 /** One request's answer (exported for the unit tests, which run it without a thread). */
-export function handle(request: EffectsWorkerRequest): EffectsWorkerReply {
+function handle(request: EffectsWorkerRequest): EffectsWorkerReply {
   try {
     // A patch is kept without the !important that joining adds, so it reads as it was written when it's edited.
     const result = request.type === 'compile' ? compileEffects(request.parts) : sanitizeCss(request.css, { important: false });

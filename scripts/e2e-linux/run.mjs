@@ -47,7 +47,7 @@ import { fileURLToPath } from 'node:url';
 export const STORE_VOLUME = 'chord-e2e-pnpm-store';
 export const ELECTRON_VOLUME = 'chord-e2e-electron-cache';
 /** What a run can leave in apps/desktop: Playwright's outputDir, and the html and blob reporters' folders. */
-export const OUTPUTS = ['test-results', 'playwright-report', 'blob-report'];
+const OUTPUTS = ['test-results', 'playwright-report', 'blob-report'];
 
 /** A spec path, maybe with :line, typed with Windows separators (test\e2e\launch.spec.ts:12). */
 const WINDOWS_SPEC_PATH = /^[^-][^\\]*\\.*\.[cm]?[jt]sx?(:\d+)*$/;
@@ -94,7 +94,7 @@ export function slowDefaults(options) {
 /** CPUs 0..RESERVED_CPUS-1 are never given to a run: they're left for you. */
 export const RESERVED_CPUS = 4;
 /** A run's CPUs when --cpus isn't given: CI's runners have 4. */
-export const DEFAULT_CPUS = 4;
+const DEFAULT_CPUS = 4;
 
 /** A cpuset ("4-7,10") as the CPUs it names. */
 export function cpusetCpus(cpuset) {
@@ -162,7 +162,7 @@ export function imageTag(dockerfile, pnpmVersion) {
  * Files no build reads: tests and their configs, docs, the website, CI. A change to these alone keeps the last
  * build (buildKey). When unsure, a path is left out of this list: it then counts, and the build just runs again.
  */
-export const NOT_BUILT_FROM = [
+const NOT_BUILT_FROM = [
   /^(apps|packages)\/[^/]+\/test\//,
   /^apps\/[^/]+\/playwright(\.[\w-]+)?\.config\.ts$/,
   /^scripts\/(test|ci|dev|e2e-linux)\//,
@@ -215,7 +215,7 @@ export function staleRuns(inspected, now = Date.now()) {
  * unminified build to profile (CHORD_NO_MINIFY), the performance spec's enforcement and CPU profiles,
  * and a bigger Xvfb screen (CHORD_E2E_SCREEN, for scripts/dev/shots.mjs).
  */
-export const PASSED_ENV = ['CHORD_NO_MINIFY', 'CHORD_PERF_ENFORCE', 'CHORD_PERF_PROFILE', 'CHORD_E2E_SCREEN', 'CHORD_E2E_CPU_THROTTLE'];
+const PASSED_ENV = ['CHORD_NO_MINIFY', 'CHORD_PERF_ENFORCE', 'CHORD_PERF_PROFILE', 'CHORD_E2E_SCREEN', 'CHORD_E2E_CPU_THROTTLE'];
 
 /** `docker run`'s arguments: the tar of the working tree arrives on stdin and is unpacked in /work. */
 export function dockerRunArgs({ name, image, display, root, startedAt, playwright, cpuset = null, quota = null, share = null, build = null, env = {} }) {

@@ -17,7 +17,7 @@ const REPO = process.env.GITHUB_REPOSITORY || 'anaremore/chord-browser';
 const SITE = resolve(import.meta.dirname, '..');
 
 /** Each download's address under /download/, and how its file is named in a release. */
-export const FILES = {
+const FILES = {
   'win-x64': /-win-x64-setup\.exe$/,
   'win-arm64': /-win-arm64-setup\.exe$/,
   'mac-arm64': /-mac-arm64\.dmg$/,
@@ -32,7 +32,7 @@ export const FILES = {
 };
 
 /** A tag's version as numbers to compare, or null for a tag that isn't Chord's (player-v…). */
-export function version(tag) {
+function version(tag) {
   const m = /^v(\d+)\.(\d+)\.(\d+)$/.exec(tag);
   return m ? m.slice(1).map(Number) : null;
 }
