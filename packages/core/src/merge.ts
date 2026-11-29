@@ -706,15 +706,21 @@ export function planMerge({ local: localRecords, file: fileRecords, here, choice
     else (node as { section: string }).section = sectionOf(parent) ?? node.section;
   }
   // A folder inside itself (two computers moved each into the other): one member of the cycle goes to its section's
-  // root, the planned one with the smallest id, as restore's breakCycles; what hangs below it stays (#473 r1). One walk:
-  // a node an earlier walk met reaches a root.
+  // root, the planned one with the smallest id, as restore's breakCycles; what hangs below it stays (#473 r1). A cycle
+  // of this computer's alone (none of it planned; restore cuts those, so only from a damaged chord.db): each planned
+  // node leading into it leaves, the one nearest it, so none is left unlisted (#480). One walk: a node an earlier walk
+  // met reaches a root, or (STUCK) leads into such a cycle.
+  const STUCK = -1;
   const met = new Map<string, number>();
   let walk = 0;
   for (const { node } of planned.values()) {
     if (node.parentId === null || met.has(node.id)) continue;
     walk++;
+    const path: string[] = [];
+    let stuck = false;
     for (let id = node.id; ; ) {
       met.set(id, walk);
+      path.push(id);
       const up = parentOf(id);
       if (up === null) break;
       const seen = met.get(up);
@@ -725,11 +731,24 @@ export function planMerge({ local: localRecords, file: fileRecords, here, choice
       if (seen === walk) {
         let pick = planned.has(up) ? up : null;
         for (let x = parentOf(up)!; x !== up; x = parentOf(x)!) if (planned.has(x) && (pick === null || x < pick)) pick = x;
-        // A cycle of this computer's alone (none planned): this node leaves it.
-        planned.get(pick ?? node.id)!.node.parentId = null;
-      }
+        if (pick !== null) planned.get(pick)!.node.parentId = null;
+        else {
+          for (let x = up; ; ) {
+            met.set(x, STUCK);
+            x = parentOf(x)!;
+            if (x === up) break;
+          }
+          stuck = true;
+        }
+      } else stuck = seen === STUCK;
       break;
     }
+    if (!stuck) continue;
+    // The planned node nearest the cycle leaves it; what's between them (this computer's) still leads into it.
+    let last = path.length - 1;
+    while (!planned.has(path[last]!)) last--;
+    planned.get(path[last]!)!.node.parentId = null;
+    for (let i = last + 1; i < path.length; i++) met.set(path[i]!, STUCK);
   }
   for (const { node } of planned.values()) {
     if (node.kind === 'tab') node.pinnedUrl = node.section === 'pinned' ? (node.pinnedUrl ?? node.url) : null;

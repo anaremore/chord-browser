@@ -35,6 +35,7 @@ import {
   deleteNode,
   nodeList,
   tabsInOrder,
+  isWithin,
   type Chord,
   type Command,
   type DataRecord,
@@ -638,6 +639,66 @@ describe('data.merge and its Undo', () => {
     expect(nodeOf(s, 'a')!.parentId).toBeNull();
     expect(nodeOf(s, 'inA')!.parentId).toBe('a');
     expect(tabsInOrder(s, 'work').map((t) => t.id)).toContain('inA');
+  });
+
+  // #480: however deep. isWithin stopped after 64 steps and said "not within", so a folder could go into a descendant
+  // 64 or more levels below it, by a drag or by Undo, and make a cycle.
+  describe('a folder never goes inside its own descendant, however deep (#480)', () => {
+    const DEEP = 70;
+    const folder = (id: string, parentId: string | null): SidebarNode => ({ kind: 'folder', id, chordId: 'work', section: 'pinned', parentId, rank: 'a0', title: id, collapsed: false, createdAt: 1 }) as SidebarNode;
+    /** `top` with a chain of DEEP folders below it: c1 in top, c2 in c1… */
+    const chain = (state: State, top: string) => {
+      for (let i = 1; i <= DEEP; i++) setNode(state, folder(`c${i}`, i === 1 ? top : `c${i - 1}`));
+    };
+
+    it('the planner: tabs the file puts into a cycle of this computer’s folders all come out of it, not only the first', () => {
+      const here = used();
+      setNode(here, folder('x', 'y'));
+      setNode(here, folder('y', 'x'));
+      const file = [tab('t1', 'work', { parentId: 'y' }), tab('t2', 'work', { parentId: 'y', rank: 'a1' }), tab('t3', 'work', { parentId: 'x', rank: 'a2' })].map((node) => nodeRecord(node, late));
+      const p = plan(recordsOf(here, mid), [...recordsOf(here, mid), ...file]);
+      const parents = Object.fromEntries(p.nodes.filter((n) => ['t1', 't2', 't3'].includes(n.id)).map((n) => [n.id, n.parentId]));
+      expect(parents).toEqual({ t1: null, t2: null, t3: null });
+    });
+
+    it('a drag into a descendant 70 levels below is refused', () => {
+      const s = used();
+      setNode(s, folder('a', null));
+      chain(s, 'a');
+      const after = apply(s, { t: 'node.move', nodeId: 'a', section: 'pinned', index: 0, parentId: `c${DEEP}` }, { now: NOW, newId }).state;
+      expect(nodeOf(after, 'a')!.parentId).toBeNull();
+    });
+
+    it('Undo with 70 folders between: the folder goes to the top instead, no cycle', () => {
+      const before = used();
+      setNode(before, folder('b', null));
+      setNode(before, folder('a', 'b'));
+      chain(before, 'a');
+      const ctx = { now: NOW, newId };
+      let s = apply(before, { t: 'data.merge', importId: 'imp', nodes: [{ ...(nodeOf(before, 'a') as SidebarNode), parentId: null, rank: 'a6' }] }, ctx).state;
+      s = apply(s, { t: 'node.move', nodeId: 'b', section: 'pinned', index: 0, parentId: `c${DEEP}` }, ctx).state;
+      expect(nodeOf(s, 'b')!.parentId).toBe(`c${DEEP}`);
+      s = undo(s);
+      expect(nodeOf(s, 'a')!.parentId).toBeNull();
+      expect(nodeOf(s, 'b')!.parentId).toBe(`c${DEEP}`);
+    });
+
+    it('isWithin: through any depth, and a chain in a cycle counts as within (fails closed); its time: parents.perf.test.ts', () => {
+      const s = used();
+      setNode(s, folder('a', null));
+      chain(s, 'a');
+      expect(isWithin(s, `c${DEEP}`, 'a')).toBe(true);
+      expect(isWithin(s, 'a', `c${DEEP}`)).toBe(false);
+      // x and y each in the other, z below them: is z within 'a'? Not knowable by walking up: counted as within.
+      setNode(s, folder('x', 'y'));
+      setNode(s, folder('y', 'x'));
+      setNode(s, folder('z', 'x'));
+      expect(isWithin(s, 'z', 'a')).toBe(true);
+      const long = used();
+      for (let i = 0; i < 10_000; i++) setNode(long, folder(`d${i}`, i === 0 ? null : `d${i - 1}`));
+      expect(isWithin(long, 'd9999', 'd0')).toBe(true);
+      expect(isWithin(long, 'd9999', 'nowhere')).toBe(false);
+    });
   });
 
   it('a part that arrives while Undo is under way changes nothing', () => {
