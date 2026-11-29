@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { installAgentGuard } from '../../src/preload/agent-guard';
+import { AGENT_GUARD_KEY, installAgentGuard } from '../../src/preload/agent-guard';
 
 /** A window with the guard installed: its listeners, its focus, and events sent through it. */
 function guardWindow() {
@@ -18,10 +18,10 @@ function guardWindow() {
     },
     setTimeout: (callback: () => void, ms: number) => setTimeout(callback, ms) as unknown as number,
     clearTimeout: (id: number) => clearTimeout(id),
-    __chordAgentGuard: undefined as unknown,
+    [AGENT_GUARD_KEY]: undefined as unknown,
   };
   installAgentGuard(win as never);
-  const guard = win.__chordAgentGuard as {
+  const guard = win[AGENT_GUARD_KEY] as {
     arm(until: string, mark: string): boolean;
     disarm(waitMs: number): Promise<{ moved: boolean; lost: boolean; keydownPassed?: boolean } | { expired: true } | null>;
     seen(count: number, waitMs: number): Promise<boolean>;
@@ -171,10 +171,10 @@ describe('the agent guard (preload/agent-guard.ts)', () => {
         for (const l of listeners.get(event.type) ?? []) l(event as never);
         return true;
       },
-      __chordAgentGuard: undefined as unknown,
+      [AGENT_GUARD_KEY]: undefined as unknown,
     };
     installAgentGuard(win as never);
-    const guard = win.__chordAgentGuard as { arm(until: string, mark: string): boolean | 'dead'; live(): boolean };
+    const guard = win[AGENT_GUARD_KEY] as { arm(until: string, mark: string): boolean | 'dead'; live(): boolean };
     // Fresh: its listeners hear its own check (#403's live(), asked before typing's click: #430, SF).
     expect(guard.live()).toBe(true);
     expect(guard.arm('keyup', MARK)).toBe(true);

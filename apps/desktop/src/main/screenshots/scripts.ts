@@ -2,7 +2,7 @@
  * What screenshots run in a page (DESIGN.md §7.12): finding the element
  * under the pointer, and walking to its parent or child, from Chord's own
  * isolated world, so the page never sees the pointer or the picker. The
- * picked element is kept in that world (`__chordShot`) between calls; its
+ * picked element is kept in that world (`Symbol.for('__chordShot')`) between calls; its
  * rect is in the page's CSS pixels, from the top-left of its viewport, plus
  * the scroll, so a capture can reach past the screen.
  */

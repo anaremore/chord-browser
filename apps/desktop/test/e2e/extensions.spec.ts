@@ -129,7 +129,8 @@ test('an extension: told it was installed once, its scripts and rules run, and i
     const popup = await pageWhere(app, isPopup);
     await expect(popup.locator('#installs')).toHaveText('Installed 1 time(s), reason install');
     await expect(popup.locator('#tab')).toHaveText('Active tab: First page');
-    // Sized to its page once the page reports its size; a page slow to report shows at full size first.
+    // Sized to its page once the page reports its size; a page slow to report shows at full size first. Its page has a
+    // <div id="__chordSizer"> (#499): the sizer's own state is a Symbol.for key, which the div can't stand in for.
     await expect.poll(() => popup.evaluate(() => window.innerWidth)).toBeLessThanOrEqual(300);
     expect(await popup.evaluate(() => window.innerWidth)).toBeGreaterThanOrEqual(260);
     await popup.locator('#close').click();

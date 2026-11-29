@@ -40,14 +40,14 @@ const PAUSE = `(() => {
     el.pause();
     paused.push(new WeakRef(el));
   }
-  if (paused.length > 0) globalThis.__chordPaused = paused;
+  if (paused.length > 0) globalThis[Symbol.for('__chordPaused')] = paused;
   return paused.length;
 })()`;
 
 /** Plays what Chord paused, or, paused in the page, the player it got furthest into. */
 const PLAY = `(() => {
-  const mine = (globalThis.__chordPaused || []).map((r) => r.deref()).filter((el) => el && el.isConnected && el.paused && !el.ended);
-  globalThis.__chordPaused = [];
+  const mine = (globalThis[Symbol.for('__chordPaused')] || []).map((r) => r.deref()).filter((el) => el && el.isConnected && el.paused && !el.ended);
+  globalThis[Symbol.for('__chordPaused')] = [];
   const last = [...document.querySelectorAll('video, audio')].filter((el) => el.paused && !el.ended && el.currentTime > 0).sort((a, b) => b.currentTime - a.currentTime);
   const players = mine.length > 0 ? mine : last.slice(0, 1);
   for (const el of players) el.play().catch(() => {});

@@ -312,7 +312,7 @@ test('acting: what a page hides from scripts, its own capture listeners, file in
       app.evaluate(async ({ webContents }, url) => {
         const c = webContents.getAllWebContents().find((x) => x.getURL().startsWith(url) && !x.isDestroyed());
         if (!c) return null;
-        return { guard: await c.executeJavaScriptInIsolatedWorld(999, [{ code: 'typeof globalThis.__chordAgentGuard' }]), debugger: c.debugger.isAttached() };
+        return { guard: await c.executeJavaScriptInIsolatedWorld(999, [{ code: "typeof globalThis[Symbol.for('__chordAgentGuard')]" }]), debugger: c.debugger.isAttached() };
       }, `${site.origin}/neon`);
     await expect.poll(settingsOf, { timeout: 15_000 }).toEqual({ guard: 'object', debugger: false });
   } finally {

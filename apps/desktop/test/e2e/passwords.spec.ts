@@ -34,6 +34,8 @@ const signIn = (action: string) =>
 const PAGES = {
   '/nothing': '<title>Nothing</title><form><input type="search" id="q" placeholder="Search"></form><p>No sign-in here.</p>',
   '/plain': signIn('/welcome'),
+  // #499: a sign-in page with an element named after the agent's own once-per-document flag.
+  '/named': '<div id="__chordPasswordsAgent"></div>' + signIn('/welcome'),
   '/welcome': '<title>Welcome</title><p>Signed in.</p>',
   // A sign-in that fails: the same form comes back.
   '/wrong': signIn('/wrong'),
@@ -72,6 +74,20 @@ test.beforeAll(async () => {
   site = await startSite(PAGES);
 });
 test.afterAll(() => site.server.close());
+
+test('a sign-in page whose element is named after the agent’s own flag still wakes it: focus is told (#499)', async () => {
+  const app = await launch({ CHORD_HOME_URL: `${site.origin}/nothing`, CHORD_E2E_HOOKS: '1' });
+  try {
+    const page = await pageWhere(app, (u) => u.endsWith('/nothing'));
+    await enable(app, true);
+    await page.goto(`${site.origin}/named`);
+    await expect.poll(() => inAgentWorld(app, `${site.origin}/named`, 'typeof chordPasswords')).toBe('object');
+    await page.focus('#u');
+    await expect.poll(() => types(app)).toContain('focus');
+  } finally {
+    await app.close();
+  }
+});
 
 test('passwords: the agent wakes only on sign-in pages, adds nothing, and tells main what you did without a value', async () => {
   const app = await launch({ CHORD_HOME_URL: `${site.origin}/nothing`, CHORD_E2E_HOOKS: '1' });
