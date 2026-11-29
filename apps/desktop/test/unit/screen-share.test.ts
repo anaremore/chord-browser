@@ -17,7 +17,12 @@ class FakePage extends EventEmitter {
   readonly mainFrame: WebFrameMain;
   constructor(origin: string) {
     super();
-    this.mainFrame = { origin, isDestroyed: () => this.destroyed, executeJavaScript: vi.fn(async () => 1) } as unknown as WebFrameMain;
+    // Its preload's share watch (preload/share-hook.ts), as main asks it (#510): one track, stopped on Stop.
+    const ipc = new EventEmitter();
+    const send = vi.fn((channel: string, ask: { id: number; op: string }) => {
+      if (channel === 'chord:share') queueMicrotask(() => ipc.emit('page:share', {}, { id: ask.id, value: 1 }));
+    });
+    this.mainFrame = { origin, isDestroyed: () => this.destroyed, ipc, send } as unknown as WebFrameMain;
   }
   isDestroyed() {
     return this.destroyed;
