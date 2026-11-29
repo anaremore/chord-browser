@@ -137,13 +137,13 @@ Install is idempotent: present and live means nothing is done (Argon's SF2).
 ## Limits
 
 - **A blank frame that the page writes into and listens on first:** the page writes into a blank frame (`document.open()`, `document.write`) and adds a window capture listener for a guarded type there first (ad and tracker frames do). Typing then fails closed for the whole tab while that frame is there.
-- **In a tab of yours:** typing stays top-frame only. A page there that already ran `document.open()` fails closed for that action.
+- **In a tab of yours:** typing stays top-frame only. A page there that already ran `document.open()` is refused before the field's click, nothing pressed (#403: the preload guard's `live()`, asked before any pointer or press).
 - **Enter in a one-line field whose `keydown` moves the focus** (a game's bet) stays done, with the note, as at the top.
 - **An agent's keys never reach a frame of another process at all** (found while testing). Electron's `sendInputEvent` delivers to the page's own widget, so a key with the focus moved into another site's frame lands nowhere, guard or not. The guard armed there, through that frame's session, is a second layer, unpinned by any test.
 - **Text into another site's frame:** Electron's `insertText` fails outright when the focus is in a frame of another process ("Render frame was disposed"). An insertion stolen there fails closed before the guard is needed, so that row is tested with a key.
 - **The live check's event** is an untrusted `keydown` with no key, dispatched at the document. The page's own listeners for that type on the document and its window see one at each check. A page that acts on any keydown, whatever its key, would see one.
 - **A `document.open()` on a timer between the last check and the insertion** erases the guard with the text on its way. The disarm's live check then says *moved*, but the text may have gone where the focus was.
-- **A tab of yours after `document.open()`:** the preload's guard fails closed there (§7). The page's own listeners aren't checked; there's no debugger session to put the guard back with.
+- **A tab of yours after `document.open()`:** the preload's guard fails closed there (§7), before anything's pressed (#403). The page's own listeners aren't checked; there's no debugger session to put the guard back with. A rewrite between that check and the press is still refused by `arm`, after the click.
 - **`outermost()` climbs at most 16 same-origin levels;** a document deeper than that counts its stops in its own guard alone.
 - **A frame of another process whose guard can't be armed** (its session gone, or it never answers): the action goes on, and the page's own documents' blocks still hold (#368, Opus). An agent's key never reaches such a frame anyway (above).
 - **A field made meanwhile that mirrors the text** (a live preview, a mirror field): typing is refused, *typed elsewhere* (fail closed, as #112 does).

@@ -252,9 +252,14 @@ export const ACT_REFUSALS = {
   // The typing guard can't be made sure of (#354): a document that rewrote itself (document.open()) with the page
   // listening on its window before Chord, or a guard that can't be armed. Nothing was typed or pressed.
   // Said the same before the field's click and after it (#368, Opus's S4): no text or key, either way.
-  // #403: the guard asked before anything's pressed didn't answer (or isn't there): nothing went in, so it's safe to try again.
-  guardUnanswered: 'The page’s typing guard didn’t answer, so nothing was typed or pressed. Try again.',
   cantGuard: 'Chord can’t guard typing on this page (it rewrote itself, or listens to keys before Chord can), so no text or key went in. Ask the user to do it.',
+  // #403, asked before anything's pressed, so nothing went in (never noCheck's *may have gone in*), #430's S2:
+  // - no guard in the document at all (a top document that isn't http or https): no retry will find one;
+  guardMissing: 'Chord can’t guard typing on this page, so nothing was typed or pressed. Ask the user to do it.',
+  // - the guard didn't answer in time: one more try, then the user;
+  guardUnanswered: 'The page’s typing guard didn’t answer, so nothing was typed or pressed. Try once more; if it’s refused the same way again, ask the user to do it.',
+  // - an agent's tab whose frames couldn't be read for its guard per document (its DevTools busy: noCheck's hint).
+  guardUnread: 'Chord couldn’t read this page’s frames to guard typing (is its DevTools window busy?), so nothing was typed or pressed. Try once more; if it’s refused the same way again, ask the user to do it.',
   // The same once the text went in, for the key after it (Enter, to submit: #368 round 2, Opus's S2).
   cantGuardAfterText: 'The text went in, but Chord can’t guard the key after it on this page now (it rewrote itself, or listens to keys before Chord can), so Enter wasn’t pressed. Call snapshot and check the field, then ask the user to submit it.',
   noCheck: 'Chord couldn’t check that page right now (is its DevTools window busy?). The step may have gone in: call snapshot before you try it again.',

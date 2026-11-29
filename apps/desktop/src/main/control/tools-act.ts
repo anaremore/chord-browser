@@ -1088,15 +1088,15 @@ async function actOn(call: Call, tool: ActTool, args: Record<string, unknown>, l
       if (deep.guards && (tool === 'type' || tool === 'press_key')) {
         const ready = await deep.guards.ready();
         phases.lap('guard');
-        // Before any pointer or press (#403): a guard that couldn't be read says nothing went in (never noCheck's *may
-        // have gone in*), unless the tab's hold is gone, which says so.
-        if (ready !== 'ok') return void (refused = ready === 'cant' ? ACT_REFUSALS.cantGuard : page.lost() ? lostWhy(call, node.id, page, false) : ACT_REFUSALS.guardUnanswered);
-      } else if (tool === 'type' || tool === 'press_key') {
-        // A tab of yours (#403): the page preload's guard, live before any pointer or press, never erased by the page's
-        // document.open() (its arm would refuse only after typing's click went in).
+        // Before any pointer or press (#403): frames that couldn't be read say nothing went in, never noCheck's *may
+        // have gone in*. A crash meanwhile is said by crashAnswer; a hold lost, by the next action's own check.
+        if (ready !== 'ok') return void (refused = ready === 'cant' ? ACT_REFUSALS.cantGuard : ACT_REFUSALS.guardUnread);
+      } else if ((tool === 'type' && (valueType === null || args['submit'] === true)) || tool === 'press_key') {
+        // A tab of yours (#403): the page preload's guard live (not erased by the page's document.open()) before any
+        // pointer or press. A value field's value is set with no click or key, so only its submit's Enter asks (#430, S1).
         const live = await page.guardLive();
         phases.lap('guard');
-        if (live !== 'live') return void (refused = live === 'dead' ? ACT_REFUSALS.cantGuard : page.lost() ? lostWhy(call, node.id, page, false) : ACT_REFUSALS.guardUnanswered);
+        if (live !== 'live') return void (refused = live === 'dead' ? ACT_REFUSALS.cantGuard : live === 'none' ? ACT_REFUSALS.guardMissing : ACT_REFUSALS.guardUnanswered);
       }
       holds = true;
       watch = page.watchSends(step.class === 'risky' ? allowedBy(element, stepSubmits(tool, args, element)) : null);

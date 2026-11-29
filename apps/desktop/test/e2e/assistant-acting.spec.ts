@@ -668,9 +668,9 @@ test('a page of yours that rewrote itself (document.open()): the assistant’s t
     await shell.waitForTimeout(700);
     await siteCard.getByRole('button', { name: 'Allow for this chat' }).click();
     await expect.poll(() => actingTurns(config), { timeout: 30_000 }).toBe(1);
-    expect(lastActing(config).find((x) => x.tool === 'type')?.result).toContain('Chord can’t guard typing on this page');
-    // Nothing pressed (the page logs every mousedown) and nothing typed.
+    // Nothing pressed first (the page logs every mousedown: before #403 its click went in), then the words.
     await expect(page.locator('#log')).toHaveText('');
+    expect(lastActing(config).find((x) => x.tool === 'type')?.result).toContain('Chord can’t guard typing on this page');
     await expect(page.locator('#n')).toHaveValue('');
   } finally {
     await app.close();

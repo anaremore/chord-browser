@@ -2289,19 +2289,48 @@ describe('acting through the gate (S18 M2c)', () => {
       expect(t.steps.filter((x) => x === 'watchPress' || x === 'guard'), tool).toEqual([]);
       expect(t.at.text, tool).toEqual([]);
     }
+    // A value field (a time, set as a value: no click, no key) without submit: never asked, and it's set (#430, S1).
+    ELEMENTS.push({ role: 'textbox', name: 'Delivery time', editable: true, field: field({ type: 'time' }), risk: { tag: 'input', type: 'time' } });
+    try {
+      const v = await acting({ twist: { erased: true } });
+      expect(result(await v.call('type', { tab_id: v.tab, ref: `e${ELEMENTS.length}`, text: '18:30' })).data).toMatchObject({ done: 'Typed in “Delivery time”' });
+      expect(v.steps).not.toContain('live');
+      expect(v.steps).toContain('setValue');
+      // With submit, its Enter is a key: asked first, and refused, nothing set.
+      const w = await acting({ twist: { erased: true } });
+      expect(refusal(await w.call('type', { tab_id: w.tab, ref: `e${ELEMENTS.length}`, text: '18:30', submit: true })).refused).toBe(ACT_REFUSALS.cantGuard);
+      expect(w.steps).not.toContain('setValue');
+    } finally {
+      ELEMENTS.pop();
+    }
     // A click takes no text or key: never asked, and it goes.
     const c = await acting({ twist: { erased: true } });
     expect(result(await c.call('click', { tab_id: c.tab, ref: 'e1' })).data).toMatchObject({ done: 'Clicked “Home”' });
     expect(c.steps).not.toContain('live');
   });
 
-  it('a guard that isn’t there or doesn’t answer, before anything’s pressed: said so, never “may have gone in” (#403)', async () => {
-    for (const live of ['none', 'timeout'] as const) {
-      const t = await acting({ twist: { live } });
-      const refused = refusal(await t.call('type', { tab_id: t.tab, ref: 'e2', text: 'wool' })).refused;
-      expect(refused, live).toBe(ACT_REFUSALS.guardUnanswered);
-      expect(refused, live).toBe('The page’s typing guard didn’t answer, so nothing was typed or pressed. Try again.');
-      expect(t.at.input, live).toEqual([]);
+  it('a document with no guard at all (none), before anything’s pressed: can’t guard, ask the user, never an endless “try again” (#430, S2)', async () => {
+    const t = await acting({ twist: { live: 'none' } });
+    const refused = refusal(await t.call('type', { tab_id: t.tab, ref: 'e2', text: 'wool' })).refused;
+    expect(refused).toBe(ACT_REFUSALS.guardMissing);
+    expect(refused).toBe('Chord can’t guard typing on this page, so nothing was typed or pressed. Ask the user to do it.');
+    expect(t.at.input).toEqual([]);
+  });
+
+  it('a guard that doesn’t answer in time, before anything’s pressed: nothing went in, try once more, then ask (#430, S2)', async () => {
+    const t = await acting({ twist: { live: 'timeout' } });
+    vi.useFakeTimers();
+    try {
+      let out: { text?: string; isError?: boolean } | undefined;
+      void t.call('type', { tab_id: t.tab, ref: 'e2', text: 'wool' }).then((o) => void (out = o));
+      for (let i = 0; i < 40 && !out; i++) await vi.advanceTimersByTimeAsync(250);
+      expect(out, 'answered once the preload call timed out').toBeDefined();
+      const refused = refusal(out!).refused;
+      expect(refused).toBe(ACT_REFUSALS.guardUnanswered);
+      expect(refused).toBe('The page’s typing guard didn’t answer, so nothing was typed or pressed. Try once more; if it’s refused the same way again, ask the user to do it.');
+      expect(t.at.input).toEqual([]);
+    } finally {
+      vi.useRealTimers();
     }
   });
 
@@ -2312,7 +2341,9 @@ describe('acting through the gate (S18 M2c)', () => {
     pickers.held.add(contents);
     try {
       const refused = refusal(await t.call('press_key', { tab_id: t.tab, ref: 'e2', key: 'Tab' })).refused;
-      expect(refused).toBe(ACT_REFUSALS.guardUnanswered);
+      // Its own words, with noCheck's DevTools hint (#430, Opus's nit): nothing went in.
+      expect(refused).toBe(ACT_REFUSALS.guardUnread);
+      expect(refused).toBe('Chord couldn’t read this page’s frames to guard typing (is its DevTools window busy?), so nothing was typed or pressed. Try once more; if it’s refused the same way again, ask the user to do it.');
       expect(t.at.input).toEqual([]);
       // Its guard per document asked, never the preload's.
       expect(t.steps).not.toContain('live');
@@ -4298,7 +4329,7 @@ describe('acting through the gate (S18 M2c)', () => {
       const ref = `e${ELEMENTS.length}`;
       const t = await acting({ twist: { replaced: { describe: 1 } } });
       expect(result(await t.call('type', { tab_id: t.tab, ref, text: '18:30' })).data).toMatchObject({ done: 'Typed in “Delivery time”' });
-      expect(t.steps.slice(0, 8)).toEqual(['describe', 'point', 'live', 'describe', 'point', 'describe', 'values', 'setValue']);
+      expect(t.steps.slice(0, 7)).toEqual(['describe', 'point', 'describe', 'point', 'describe', 'values', 'setValue']);
       // The user taking the tab during the step's last check (stepNow): nothing set, nothing chosen.
       let stop = () => undefined as void;
       const onAct = (_events: EventEmitter, op: string) => void (op === 'describe' && stop());
