@@ -1066,3 +1066,74 @@ test('a chord’s own proxy carries its Peek, its mini window and its download, 
   }
   rmSync(profile, { recursive: true, force: true, maxRetries: 3 });
 });
+
+/**
+ * A site a page keeps talking to (#467): `/page` opens a response that never ends (`/stream`) and a WebSocket (`/ws`),
+ * and opens the socket again half a second after it closes, as an app does. Everything that reaches it came direct (a
+ * proxy here serves its own pages, and can't tunnel a socket): it counts what's open, and every request.
+ */
+async function startLive(): Promise<{ server: Server; port: number; streams: () => number; sockets: () => number; requests: string[] }> {
+  const streams = new Set<ServerResponse>();
+  const sockets = new Set<Socket>();
+  const requests: string[] = [];
+  const server = createServer((req, res) => {
+    requests.push(req.url ?? '');
+    if (req.url === '/stream') {
+      res.writeHead(200, { 'content-type': 'text/plain', 'cache-control': 'no-store' });
+      streams.add(res);
+      const tick = setInterval(() => res.write('x\n'), 200);
+      res.on('close', () => {
+        clearInterval(tick);
+        streams.delete(res);
+      });
+      return;
+    }
+    res.writeHead(200, { 'content-type': 'text/html' });
+    res.end(`<title>Live</title><script>
+      fetch('/stream').then((r) => { const read = r.body.getReader(); const pump = () => read.read().then((c) => { if (!c.done) pump(); }).catch(() => {}); pump(); }).catch(() => {});
+      const open = () => { const ws = new WebSocket('ws://' + location.host + '/ws'); ws.onclose = () => setTimeout(open, 500); };
+      open();
+    </script>`);
+  });
+  server.on('upgrade', (req: IncomingMessage, socket: Socket) => {
+    requests.push(`upgrade ${req.url ?? ''}`);
+    const accept = createHash('sha1').update(`${req.headers['sec-websocket-key']}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest('base64');
+    socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
+    sockets.add(socket);
+    socket.on('close', () => sockets.delete(socket));
+    socket.on('error', () => sockets.delete(socket));
+  });
+  const { port } = await listen(server);
+  return { server, port, streams: () => streams.size, sockets: () => sockets.size, requests };
+}
+
+test('a page’s open stream and WebSocket don’t carry on around a proxy set after they opened (#467)', async () => {
+  const live = await startLive();
+  const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
+  const app = await launch(profile, { CHORD_HOME_URL: 'about:blank' });
+  try {
+    const shell = await pageWhere(app, isShell);
+    const overlay = await pageWhere(app, isOverlay);
+    // No proxy yet: the page opens both, direct.
+    await visit(shell, overlay, `http://site.test:${live.port}/page`);
+    await expect.poll(() => [live.streams(), live.sockets()], { timeout: 15_000 }).toEqual([1, 1]);
+    const before = live.requests.length;
+    // A proxy for every chord, set now.
+    const settings = await privacy(app, shell);
+    await settings.evaluate(
+      (port) =>
+        (window as unknown as { chord: { settings: { set(s: unknown): Promise<void> } } }).chord.settings.set({
+          proxy: { mode: 'server', server: { scheme: 'http', host: '127.0.0.1', port, bypass: [] }, pac: null },
+        }),
+      proxyA.port,
+    );
+    // What was open ends, and nothing reaches the site direct again (the page's socket would open again at once).
+    await expect.poll(() => [live.streams(), live.sockets()], { timeout: 10_000, message: 'the stream and the socket opened before the proxy still open, direct' }).toEqual([0, 0]);
+    await new Promise((resolve) => setTimeout(resolve, 2_000));
+    expect(live.requests.slice(before), 'requests that reached the site direct after the proxy was set').toEqual([]);
+  } finally {
+    await app.close();
+    live.server.close();
+  }
+  rmSync(profile, { recursive: true, force: true, maxRetries: 3 });
+});

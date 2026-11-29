@@ -59,6 +59,12 @@ export interface ProxiesDeps {
    * what they'd start next, but a page open before it (in a session with extensions) sends around it (measured).
    */
   failed?(ses: Session): void;
+  /**
+   * The session's route just changed (a config in use replaced by another that took): what its pages opened before
+   * (a response still streaming, a WebSocket) stays on the old route, as closeAllConnections closes only idle and
+   * pooled connections (#467, measured). Its pages load again, so they open them anew on the new route.
+   */
+  rerouted?(ses: Session): void;
 }
 
 interface Tracked {
@@ -89,6 +95,8 @@ interface Tracked {
   tries: number;
   /** Failing for an owner no live chord uses: not retried until a chord does again (make, sync). */
   parked: boolean;
+  /** The config the session's requests last went by (Electron's own, the system's, as it's made): `rerouted` when it changes (#467). */
+  route: string;
 }
 
 const SYSTEM = JSON.stringify(DEFAULT_PROXY_CONFIG);
@@ -177,6 +185,7 @@ export class Proxies {
       retry: null,
       tries: 0,
       parked: false,
+      route: SYSTEM,
     });
     this.apply(ses);
   }
@@ -397,7 +406,13 @@ export class Proxies {
         // Forgotten meanwhile (a private window closed): nothing to say (Neon's N2 on #331).
         if (this.sessions.get(ses) !== tracked) return;
         // A newer config was wanted meanwhile: its own try follows this one, and the wait stays for it.
-        if (key === tracked.wanted) this.settle(ses, tracked, null);
+        if (key !== tracked.wanted) return;
+        this.settle(ses, tracked, null);
+        // On a new route now: what its pages opened on the old one ends with them, as they load again (#467).
+        if (tracked.route !== key) {
+          tracked.route = key;
+          if (!this.stopped) this.deps?.rerouted?.(ses);
+        }
       },
       (error: unknown) => {
         if (tracked.attempt === attempt) tracked.attempt = null;
