@@ -5,7 +5,7 @@ import { pageOf } from '../view-page';
 import { controlPage, type ControlPage } from './page';
 import { extractPdf, PdfError, pdfProblemCopy } from './pdf';
 import type { ToolOutput } from './scope';
-import { type Call, NEVER, PDFS_KEPT, READABLE_ADDRESS, blockedNow, crashedWhy, currentPage, isOutput, isPdf, loadedPage, markRead, refuse, resolveTab, safeHost, sameId, unreadable } from './tool-call';
+import { type Call, NEVER, PDFS_KEPT, READABLE_ADDRESS, blockedNow, crashedWhy, currentPage, isOutput, isPdf, loadedPage, markRead, readName, refuse, resolveTab, safeHost, sameId, tabName, unreadable } from './tool-call';
 import { FIRST_LOOK_MS, NOTHING_SHOWN } from './tools-outline';
 
 /* ---------- Reading: list_tabs, searches, read_tab, read_selection, tab_screenshot ---------- */
@@ -38,7 +38,7 @@ export async function readTool(call: Call, tool: AssistantToolName, args: Record
   const node = found;
   if (!scope.readable(node)) return refuse(unreadable(scope, node));
   const verb = tool === 'tab_screenshot' ? 'Take a picture of' : 'Read';
-  const refused = await call.card(tool, node, `${verb} “${node.title || safeHost(node.url)}”`, [node.url], 'The user said no to reading that tab. Carry on without it, or ask them.');
+  const refused = await call.card(tool, node, `${verb} “${tabName(node)}”`, [node.url], 'The user said no to reading that tab. Carry on without it, or ask them.');
   if (refused) return refused;
   const moved = blockedNow(call, node.id, null, 'That tab could not be loaded.');
   if (moved) return refuse(moved);
@@ -67,7 +67,7 @@ export async function readTool(call: Call, tool: AssistantToolName, args: Record
     const taken = blockedNow(call, node.id, page, 'Could not take the picture.');
     if (taken) return refuse(taken);
     if (shot) markRead(scope.memory, node.id, page.url());
-    await call.activity(tool, `Looked at “${node.title || safeHost(node.url)}”`, node.url, Boolean(shot));
+    await call.activity(tool, `Looked at “${readName(browser, node.id, { url: page.url() }, sameId(page, pageId) !== undefined)}”`, node.url, Boolean(shot));
     return shot ? { image: shot } : refuse('Could not take the picture.');
   }
   const read = await page.read();
@@ -83,7 +83,7 @@ export async function readTool(call: Call, tool: AssistantToolName, args: Record
   }
   if (!read) return refuse('That page could not be read.');
   if (tool === 'read_selection') {
-    await call.activity(tool, `Read your selection in “${node.title || safeHost(node.url)}”`, node.url);
+    await call.activity(tool, `Read your selection in “${readName(browser, node.id, read, sameId(page, pageId) !== undefined)}”`, node.url);
     return { text: pageResult({ ref, url: read.url, text: read.selection, retrievedAt: Date.now(), pageId: sameId(page, pageId) }) };
   }
   // Whole numbers only (round 1 of #252, SF-1): a length that isn't one is none asked for, never a way past the
@@ -91,7 +91,7 @@ export async function readTool(call: Call, tool: AssistantToolName, args: Record
   const start = wholeArg(args['start']) ?? 0;
   const length = wholeArg(args['length']) ?? call.scope.readDefault;
   const text = pageResult({ ref, url: read.url, text: read.text, start, ...(length !== undefined ? { length } : {}), retrievedAt: Date.now(), pageId: sameId(page, pageId) });
-  await call.activity(tool, `Read “${node.title || safeHost(node.url)}”`, node.url);
+  await call.activity(tool, `Read “${readName(browser, node.id, read, sameId(page, pageId) !== undefined)}”`, node.url);
   return { text };
 }
 
@@ -129,7 +129,8 @@ async function readPart(call: Call, node: TabNode, page: ControlPage, pageId: st
   const start = wholeArg(args['start']) ?? 0;
   const length = wholeArg(args['length']) ?? call.scope.readDefault;
   const text = pageResult({ ref: tabRef, url: answer.url, text: answer.text, start, ...(length !== undefined ? { length } : {}), retrievedAt: Date.now(), pageId, part: { ref: String(args['ref']), role: answer.role, name: answer.name } });
-  await call.activity('read_tab', `Read a part of “${node.title || safeHost(node.url)}”`, node.url);
+  // The same page as began (checked above); a part read has no title of its own.
+  await call.activity('read_tab', `Read a part of “${readName(call.browser, node.id, { url: answer.url }, true)}”`, node.url);
   return { text };
 }
 
@@ -140,7 +141,7 @@ async function readPart(call: Call, node: TabNode, page: ControlPage, pageId: st
  */
 async function readPdf(call: Call, node: TabNode, page: ControlPage, ref: string, args: Record<string, unknown>, pageId: string): Promise<ToolOutput> {
   const { memory } = call.scope;
-  const title = node.title || safeHost(node.url);
+  const title = tabName(node);
   const url = page.url();
   // Whole numbers only (round 1 of #252, SF-1): a length that isn't one is none asked for, never a way past the
   // scope's default (#206: outside agents read 20000 at a time) or the one-character minimum.
@@ -218,7 +219,7 @@ export async function diagnosticsTool(call: Call, args: Record<string, unknown>)
   };
   const before = blocked();
   if (before || !page) return refuse(before ?? 'That tab could not be read.');
-  const title = node.title || safeHost(node.url);
+  const title = tabName(node);
   const refused = await call.card('page_diagnostics', node, `Read the problems on “${title}”`, [node.url], 'The user said no to reading that page’s problems. Carry on without it, or ask them.');
   if (refused) return refused;
   const asked = blocked();
@@ -263,7 +264,7 @@ export async function formTool(call: Call, tool: 'read_form' | 'propose_fill', a
   const inspect = scope.mayInspect(node, tool);
   if (inspect) return refuse(inspect);
   if (browser.readers.viewFor(node.id)) return refuse('That tab is in reader view, which hides its form. Ask the user to close reader view first.');
-  const title = node.title || safeHost(node.url);
+  const title = tabName(node);
   const { memory } = scope;
   if (tool === 'read_form') {
     const refused = await call.card(tool, node, `Read the form on “${title}”`, [node.url], 'The user said no to reading that form. Carry on without it, or ask them.');

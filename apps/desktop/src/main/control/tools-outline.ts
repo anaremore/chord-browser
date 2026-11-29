@@ -4,7 +4,7 @@ import { CONTROL_REFUSALS, ACT_REFUSALS, ElementRefs, nodeOf, snapshotKeys, snap
 import { pageOf } from '../view-page';
 import type { WaitAnswer } from './snapshot';
 import type { ControlScope, ToolOutput } from './scope';
-import { type Call, blockedNow, cleanTitle, currentPage, isOutput, loadedPage, markRead, originOf, refuse, resolveTab, safeHost, sameId, unreadable } from './tool-call';
+import { type Call, blockedNow, currentPage, isOutput, loadedPage, markRead, originOf, readName, refuse, resolveTab, sameId, tabName, unreadable } from './tool-call';
 import { STILL_LOADING } from './tools-act';
 
 /* ---------- snapshot (S18 M2b) ---------- */
@@ -63,8 +63,7 @@ export async function snapshotTool(call: Call, args: Record<string, unknown>, se
     tabRefs!.showRefs(kept.pageId, refsInRange(kept.lineRefs ?? [], snapshotRange(kept.text, start)));
     return { text };
   }
-  const title = node.title || safeHost(node.url);
-  const refused = await call.card('snapshot', node, `Look over “${title}”`, [node.url], 'The user said no to reading that tab. Carry on without it, or ask them.');
+  const refused = await call.card('snapshot', node, `Look over “${tabName(node)}”`, [node.url], 'The user said no to reading that tab. Carry on without it, or ask them.');
   if (refused) return refused;
   const moved = blockedNow(call, node.id, null, 'That tab could not be loaded.');
   if (moved) return refuse(moved);
@@ -131,13 +130,8 @@ export async function snapshotTool(call: Call, args: Record<string, unknown>, se
   else
     refs.remember({ pageId: samePage ?? '', retrievedAt, url: read.url, title: read.title, text: whole.text, refs: whole.refs, lineRefs: whole.lineRefs, lines: snapshotLines(read, issued), ...(note ? { note } : {}), ...(read.cut.elements || read.cut.time || read.cut.refs ? { cut: true } : {}) });
   markRead(scope.memory, node.id, read.url);
-  // Named by the page as it was read (#356: the tab's title in Chord's state can lag a page still loading, and a look
-  // named by the host never counted with the task's others), cleaned (Carbon's SF1 on #408); then by the tab's title only
-  // while the tab is still that page at that address, never one from before a navigation during the card (SF2); then
-  // by the read page's host.
-  const live = nodeOf(browser.store.state, node.id);
-  const liveTitle = samePage && live?.kind === 'tab' && live.url === read.url ? cleanTitle(live.title) : '';
-  await call.activity('snapshot', `Looked over “${cleanTitle(read.title) || liveTitle || safeHost(read.url)}”`, `${outline.refs} element${outline.refs === 1 ? '' : 's'} to act on`);
+  // Named by the page as it was read (#356, #408): the tab's title in Chord's state can lag a page still loading.
+  await call.activity('snapshot', `Looked over “${readName(browser, node.id, read, samePage !== undefined)}”`, `${outline.refs} element${outline.refs === 1 ? '' : 's'} to act on`);
   const text = snapshotResult({ ref: scope.refs.refFor(node.id), url: read.url, title: read.title, outline: outline.text, refs: outline.refs, start, retrievedAt, ...(samePage ? { pageId: samePage } : {}), ...(note ? { note } : {}) });
   // Only the refs on the lines this answer shows are acted on (#208: rule 1): its range of the outline, or the find's
   // lines, by each line's own element, never read out of the text (round 1 of #263).
@@ -261,7 +255,7 @@ export async function waitForTool(call: Call, args: Record<string, unknown>): Pr
   if (!scope.readable(node)) return refuse(unreadable(scope, node));
   if (browser.readers.viewFor(node.id)) return refuse('That tab is in reader view, which hides its page. Ask the user to close reader view first.');
   // Chord's words on the card and in the activity, never the agent's (what it waits for: B-4).
-  const refused = await call.card('snapshot', node, `Watch “${node.title || safeHost(node.url)}” for a change`, [node.url], 'The user said no to reading that tab. Carry on without it, or ask them.');
+  const refused = await call.card('snapshot', node, `Watch “${tabName(node)}” for a change`, [node.url], 'The user said no to reading that tab. Carry on without it, or ask them.');
   if (refused) return refused;
   // The agent's one wait, held from here (S-2): a second started meanwhile is refused, even while this one loads.
   if (waiting.has(scope.agent)) return refuse('You’re waiting already: one wait at a time.');
@@ -323,7 +317,7 @@ export async function waitForTool(call: Call, args: Record<string, unknown>): Pr
   const waited = Date.now() - began;
   const met = looked?.met === true;
   markRead(scope.memory, node.id, page.url());
-  await call.activity('wait_for', `Watched “${node.title || safeHost(node.url)}” for a change`, met ? `met after ${waited} ms` : `not met after ${waited} ms`, met);
+  await call.activity('wait_for', `Watched “${readName(browser, node.id, { url: page.url() }, page.id === pageId)}” for a change`, met ? `met after ${waited} ms` : `not met after ${waited} ms`, met);
   const moved = page.id !== pageId;
   // Every note that's so (S-3): a cut look says what it couldn't tell, waiting to show or to go; a pushState, that refs
   // went with it.

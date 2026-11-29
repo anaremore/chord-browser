@@ -944,6 +944,47 @@ describe('A shared tab is read only on its site (S18 M1e, review 1 of #96)', () 
   });
 });
 
+/* ---------- A step's row and card name the page cleanly, and the page read (#409) ---------- */
+
+describe('the read steps’ rows name the page as it was read, and every card and row cleans its title (#409)', () => {
+  /** The page as it answers: its title and address (moved during the card in one case), a wait met, a snapshot. */
+  const answering = (where: { title: string; url: string }) => async (code: string) => {
+    if (code.includes('const want =')) return { met: true, cut: false };
+    if (code.includes('__chordSnapshots')) return { url: where.url, title: where.title, nodes: [{ depth: 0, role: 'generic', name: 'Call', key: 0 }], cut: {} };
+    return { title: where.title, url: where.url, contentType: 'text/html', text: 'x', selection: 'picked' };
+  };
+  const tools: [string, Record<string, unknown>, (name: string) => string][] = [
+    ['read_tab', {}, (n) => `Read “${n}”`],
+    ['read_selection', {}, (n) => `Read your selection in “${n}”`],
+    ['tab_screenshot', {}, (n) => `Looked at “${n}”`],
+    ['wait_for', { text: 'Done' }, (n) => `Watched “${n}” for a change`],
+  ];
+  // [what, the tab's title in Chord's state, the page's own title as read, whether the tab goes to an untitled page during
+  // the card, the name each tool's row says: [read_tab, read_selection, tab_screenshot, wait_for]]
+  const cases: [string, string, string, boolean, string[]][] = [
+    ['a tab title with a direction mark and a line separator, the page untitled', '\u202eArticle\u2028Two', '', false, ['Article Two', 'Article Two', 'Article Two', 'Article Two']],
+    // A screenshot and a wait read no title of the page's own: the tab's, still lagging, leaves its host.
+    ['the tab’s title lagging a titled page', '', 'Orders', false, ['Orders', 'Orders', 'news.test', 'news.test']],
+    ['the tab gone to an untitled page during the card', 'Article', '', true, ['other.test', 'other.test', 'other.test', 'other.test']],
+  ];
+  for (const [what, stateTitle, pageTitle, moves, names] of cases) {
+    it.each(tools.map(([tool, args, row], i) => [tool, args, row, names[i]!] as const))(`${what}: %s`, async (tool, args, row, name) => {
+      const where = { title: pageTitle, url: 'https://news.test/a' };
+      const t = setup({
+        read: answering(where),
+        actions: true,
+        needsCard: true,
+        ...(moves ? { onCard: ({ go, retitle }: Meanwhile) => (go('n1', 'https://other.test/b'), retitle('n1', ''), (where.url = 'https://other.test/b')) } : {}),
+      });
+      if (stateTitle !== 'Article') t.retitle('n1', stateTitle);
+      await t.call(tool, { tab_id: t.scope.refs.refFor('n1'), ...args });
+      expect(t.activity.at(-1)).toBe(row(name));
+      // The card, before anything was read: the tab's own title, cleaned (no direction mark, no line break), or its host.
+      for (const card of t.cards) expect(card.description).not.toMatch(/[\u202e\u2028]/);
+    });
+  }
+});
+
 /* ---------- snapshot (S18 M2b) ---------- */
 
 describe('wait_for (S18 M2g-1)', () => {
@@ -4556,6 +4597,13 @@ describe('acting through the gate (S18 M2c)', () => {
       const range = JSON.parse((await t.call('read_tab', { tab_id: t.tab, ref: t.part, start: 9, length: 7 })).text!) as Part;
       expect(range.content).toBe('shipped');
       expect(range.range).toEqual({ start: 9, end: 16, total: 41 });
+    });
+
+    it('its row names the tab cleaned, the part read having no title of its own (#409)', async () => {
+      const t = await withParts();
+      t.retitle('n1', 'Orders\u2028\u202eof today');
+      await t.call('read_tab', { tab_id: t.tab, ref: t.part });
+      expect(t.activity.at(-1)).toBe('Read a part of “Orders of today”');
     });
 
     it('never given where the scope doesn’t read parts (the assistant): no c refs in its outline', async () => {
