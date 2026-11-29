@@ -140,6 +140,40 @@ test('the focus put in a frame’s field, while the guard is up for a field at t
   });
 });
 
+test('a frame of another origin made while the guard is up (another site’s, and the same site’s in the page’s process): nothing typed there (#444)', async () => {
+  test.setTimeout(150_000);
+  await agentOn(async ({ allowed, inTab, guard, send }) => {
+    const port = new URL(site.origin).port;
+    // The page's top, and a frame of another origin: of another site (its own process), and of the same site (a.localhost
+    // and b.a.localhost: another origin in the page's process).
+    for (const [top, frame, label] of [
+      [site.origin, `http://localhost:${port}`, 'another site'],
+      [`http://a.localhost:${port}`, `http://b.a.localhost:${port}`, 'the same site'],
+    ] as const) {
+      const url = `${top}/guard-born`;
+      await allowed('open_tab', { url });
+      await new Promise((r) => setTimeout(r, 900));
+      expect(await guard(url, 'ready'), label).toBe('ok');
+      // An insertion into another process's frame fails outright (Electron's insertText), which is closed anyway: a key there.
+      for (const how of label === 'another site' ? (['key'] as const) : (['key', 'text'] as const)) {
+        expect(await guard(url, 'guard', how === 'text' ? 'beforeinput' : 'keyup', MARK), `${label} ${how}`).toBe(true);
+        // The top's field marked, as Chord's focus check marks it; then the page makes the frame and puts the focus in it.
+        await inTab(url, `(() => { document.getElementById("n").focus(); document.getElementById("n").dispatchEvent(new CustomEvent("${MARK}", { bubbles: true, composed: true })); return 1; })()`);
+        await inTab(url, `(async () => { document.querySelectorAll('iframe[title="Born"]').forEach((f) => f.remove()); await window.makeFrame(${JSON.stringify(frame)}); const f = document.querySelector('iframe[title="Born"]'); f.focus(); f.contentWindow.postMessage("focus", "*"); return 1; })()`);
+        await new Promise((r) => setTimeout(r, 300));
+        await send(url, how);
+        expect(await guard(url, 'unguard', 0), `${label} ${how}`).toMatchObject({ moved: true });
+        const value = await inTab(
+          url,
+          `new Promise((done) => { const t = setTimeout(() => done(null), 2000); addEventListener("message", (e) => { if (String(e.data).startsWith("value:")) { clearTimeout(t); done(String(e.data).slice(6)); } }); document.querySelector('iframe[title="Born"]').contentWindow.postMessage("read", "*"); })`,
+        );
+        expect(value, `${label} ${how}: nothing typed in the frame`).toBe('');
+        expect(await inTab(url, 'document.getElementById("n").value'), `${label} ${how}: nor at the top`).toBe('');
+      }
+    }
+  });
+});
+
 test('the guard up for a frame’s field, the focus put at the top or in a sibling frame before the input comes: stopped, nothing typed there (#352: Argon’s test list, F5)', async () => {
   test.setTimeout(150_000);
   await agentOn(async ({ open, inTab, guard, send }) => {

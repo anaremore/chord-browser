@@ -188,7 +188,7 @@ export async function openDeep(contents: WebContents, owner: string, token: stri
       return answer ?? null;
     };
     // An agent's tab: the typing guard per document, through this session (#354).
-    const guards = agentHeld(contents) ? guardOps(send, () => frameSessionsOf(contents), OBJECT_GROUP) : undefined;
+    const guards = agentHeld(contents) ? guardOps(send, () => frameSessionsOf(contents), OBJECT_GROUP, contents) : undefined;
     const dropHere = () => guards?.drop();
     let closed = false;
     const close = async (): Promise<void> => {

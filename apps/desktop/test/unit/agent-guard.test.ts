@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { AGENT_GUARD_KEY, installAgentGuard } from '../../src/preload/agent-guard';
+import { AGENT_GUARD_KEY, installAgentGuard, installFrameGuard } from '../../src/preload/agent-guard';
 
 /** A window with the guard installed: its listeners, its focus, and events sent through it. */
 function guardWindow() {
@@ -197,5 +197,52 @@ describe('the agent guard (preload/agent-guard.ts)', () => {
     for (const l of listeners.get('blur') ?? []) l({ type: 'blur', isTrusted: true, preventDefault() {}, stopImmediatePropagation() {} } as never);
     expect(prevented).toBe(true);
     expect(await guard.disarm(0)).toMatchObject({ moved: true, passed: 1 });
+  });
+});
+
+/**
+ * #444: a frame's block, the preload's second layer in an agent's tab. A frame made while main's guard is up (asked as its
+ * page starts: `upNow`) stops every trusted key and insertion from its start, whatever its origin: the cover for a
+ * frame of another origin whose own guard in Chord's world isn't armed yet.
+ */
+describe('a frame’s block (preload/agent-guard.ts: installFrameGuard)', () => {
+  function frameWindow(upNow: boolean) {
+    type Listener = (event: never) => void;
+    const listeners = new Map<string, Listener[]>();
+    const win = {
+      document: { activeElement: null as object | null },
+      addEventListener: (type: string, listener: Listener) => listeners.set(type, [...(listeners.get(type) ?? []), listener]),
+      removeEventListener: () => undefined,
+      setTimeout: (callback: () => void, ms: number) => setTimeout(callback, ms) as unknown as number,
+      clearTimeout: (id: number) => clearTimeout(id),
+    };
+    let arm: (up: boolean) => void = () => undefined;
+    let stops = 0;
+    installFrameGuard(win as never, (listener) => (arm = listener), () => stops++, upNow);
+    const send = (type: string, isTrusted = true) => {
+      let stopped = false;
+      const event = { type, isTrusted, preventDefault: () => undefined, stopImmediatePropagation: () => void (stopped = true), composedPath: () => [] };
+      for (const l of listeners.get(type) ?? []) l(event as never);
+      return !stopped;
+    };
+    return { send, arm: (up: boolean) => arm(up), stops: () => stops };
+  }
+
+  it('made while the guard is up: every trusted key and insertion stopped from its start (never keyup, never the page’s own), and said', () => {
+    const f = frameWindow(true);
+    for (const type of ['keydown', 'keypress', 'beforeinput', 'compositionstart']) expect(f.send(type), type).toBe(false);
+    expect(f.send('keyup')).toBe(true);
+    expect(f.send('keydown', false), 'an untrusted one is the page’s own').toBe(true);
+    expect(f.stops()).toBe(4);
+    // Down: keys pass again.
+    f.arm(false);
+    expect(f.send('keydown')).toBe(true);
+  });
+
+  it('made while it’s down: keys pass until main puts it up', () => {
+    const f = frameWindow(false);
+    expect(f.send('keydown')).toBe(true);
+    f.arm(true);
+    expect(f.send('keydown')).toBe(false);
   });
 });

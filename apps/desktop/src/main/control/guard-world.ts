@@ -338,6 +338,13 @@ export interface GuardOps {
   drop(): void;
 }
 
+/**
+ * #444: an agent's tab whose guard is armed now, by its page: the script each new document runs as it starts (blocking
+ * from its start), so a frame of another process attached meanwhile gets it too (agents/pickers.ts adds it as the
+ * frame's session starts, and says where), and it's all taken off when the guard comes down.
+ */
+export const armedBorn = new WeakMap<object, { source: string; added(sessionId: string, identifier: string): void }>();
+
 type Frame = { id: string; loaderId?: string; url?: string };
 type Tree = { frame: Frame; childFrames?: Tree[] };
 type Root = { sessionId?: string; top: Frame; local: Frame[] };
@@ -351,7 +358,7 @@ const OF = `globalThis[${SYM}]`;
  * The guard's calls for one action. `sessions`: the tab's frames of another process (agents/pickers.ts), each its own
  * root; the page's own frames are reached from the top's world, in one call, and by frame id where that can't.
  */
-export function guardOps(send: GuardSend, sessions: () => string[], group: string): GuardOps {
+export function guardOps(send: GuardSend, sessions: () => string[], group: string, tab?: object): GuardOps {
   /** Each document's context in the guard's world, by session, frame and document. */
   const contexts = new Map<string, number>();
   /** How many documents each root armed (a root gone by the disarm counts as moved). */
@@ -477,8 +484,29 @@ export function guardOps(send: GuardSend, sessions: () => string[], group: strin
     const each = await Promise.all(root.local.map((f) => inFrame(root.sessionId, f, one())));
     return each.every((x) => x === true);
   };
+  /**
+   * #444: what each new document of an armed root runs in the guard's world as it starts, after the guard itself (the
+   * tab's scripts for new documents run in the order they were added: agents/pickers.ts adds the guard first): blocking
+   * from its start, whatever its origin. One of the page's own origin climbs to the guard above it and blocks anyway;
+   * one of another origin can't, and without this its own guard waited for the next action's walk. Taken off when the
+   * guard comes down, so no later document starts blocking.
+   */
+  const BORN = `(() => { const s = ${OF}; if (s && !s.armedNow()) s.arm('block'); })()`;
+  let born: { sessionId?: string; identifier: string }[] = [];
+  const bornOn = async (sessionId?: string) => {
+    if (tab) armedBorn.set(tab, { source: BORN, added: (s, identifier) => born.push({ sessionId: s, identifier }) });
+    const added = await send('Page.addScriptToEvaluateOnNewDocument', { source: BORN, worldName: AGENT_GUARD_WORLD }, sessionId);
+    if (added && typeof added.identifier === 'string') born.push({ sessionId, identifier: added.identifier });
+  };
+  const bornOff = async () => {
+    if (tab) armedBorn.delete(tab);
+    const was = born;
+    born = [];
+    await Promise.all(was.map((b) => send('Page.removeScriptToEvaluateOnNewDocument', { identifier: b.identifier }, b.sessionId)));
+  };
   /** Every document's guard down, at once: by one call from each root's top, and each on its own where it didn't reach. */
   const dropAll = async () => {
+    await bornOff();
     for (const root of (await roots()) ?? []) {
       const walked = await inFrame(root.sessionId, root.top, `(() => { const s = ${OF}; return s ? s.walk('drop') : null; })()`);
       // Past what one call reaches (deeper than 8, under another site's frame): each on its own (#368, Neon's S7).
@@ -503,6 +531,8 @@ export function guardOps(send: GuardSend, sessions: () => string[], group: strin
         // Checked again as it's armed: a document made since the check (a blank frame a press wrote: Opus's S4) gets
         // its guard put back now, as at the check.
         const ready = await ensure(root);
+        // New documents block from their start before this root's are armed, so none made meanwhile is missed (#444).
+        if (ready === 'ok') await bornOn(root.sessionId);
         const ok = ready === 'ok' && (await armRoot(root, main ? 'target' : 'block', until, mark));
         if (ok) armedRoots.push(root.sessionId);
         // A root that answered and can't be guarded: never armed (round 2's B1). One that doesn't answer: skipped.
@@ -517,6 +547,8 @@ export function guardOps(send: GuardSend, sessions: () => string[], group: strin
       return true;
     },
     unguard: async (waitMs = 250) => {
+      // No document starts blocking from here on (#444).
+      await bornOff();
       // The page's documents through its top: the marked one waits for its input's last event, every other one up
       // meanwhile, and they come down after it (#352; #394's B1).
       const down = (await top(`(() => { const s = ${OF}; return s ? s.disarmAll(${Number(waitMs)}) : null; })()`, true)) as
