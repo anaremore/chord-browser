@@ -362,6 +362,7 @@ function fillScript(args: { token: string; writes: FillWrite[]; undo: string; hi
 /** Undo: each field back as it was, unless it no longer holds what Chord put there (you've changed it since). */
 function undoScript(args: { undo: string }): string {
   return String.raw`((args) => {
+  ${DOM_LIB}
   ${WRITE_LIB}
   const undos = globalThis[Symbol.for('__chordFillUndo')];
   const fill = undos && undos.get(args.undo);
