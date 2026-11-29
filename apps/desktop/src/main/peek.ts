@@ -43,6 +43,11 @@ export class Peeks {
   private readonly open = new Map<WindowId, OpenPeek>();
   /** Pages growing into their window's frame (Open in Today), out of `open`: the window closing lets them go too (#456). */
   private readonly growing = new Map<WindowId, NodeId>();
+  /**
+   * A link opened in Peek while its window's last page still grows into the frame: opened once that ends, the last one
+   * asked for (#460). Opened over it, the growth's end closed the new card and left it open in Peeks: a ghost.
+   */
+  private readonly waiting = new Map<WindowId, { openerNodeId: NodeId; url: string; point: { x: number; y: number } | null }>();
 
   constructor(private readonly deps: PeekDeps) {}
 
@@ -51,6 +56,11 @@ export class Peeks {
     const state = this.deps.state();
     const opener = nodeOf(state, openerNodeId);
     if (opener?.kind !== 'tab') return;
+    // The last page still growing into the frame (about 300 ms): this one opens once that's done (#460).
+    if (this.growing.has(w.id)) {
+      this.waiting.set(w.id, { openerNodeId, url, point });
+      return;
+    }
     this.close(w);
     const nodeId = uuidv7();
     const view = this.deps.tabs.createFloating(nodeId, {
@@ -140,6 +150,7 @@ export class Peeks {
     const grown = this.growing.get(windowId);
     this.growing.delete(windowId);
     if (grown) this.deps.tabs.closeFloating(grown);
+    this.waiting.delete(windowId);
   }
 
   /** "Open in Today": the page grows into the frame and becomes the top tab of the pinned tab's chord. */
@@ -150,28 +161,50 @@ export class Peeks {
     this.growing.set(w.id, peek.nodeId);
     w.growPeekToFrame(this.deps.animates(), () => {
       this.growing.delete(w.id);
-      w.closePeek();
-      // Before its first page came, its address is where it's going (Neon's NSF2 on #323).
-      const url = this.deps.tabs.floatingAddress(peek.nodeId);
-      const view = this.deps.tabs.adopt(peek.nodeId);
-      // Its page gone by the end of the growth: no tab, and its floating page is let go (#455).
-      if (!view) {
-        this.deps.tabs.closeFloating(peek.nodeId);
-        this.deps.changed();
-        return;
-      }
-      const contents = view.webContents;
-      this.deps.dispatch({
-        t: 'tab.adopt',
-        windowId: w.id,
-        nodeId: peek.nodeId,
-        chordId: peek.chordId,
-        url: url ?? contents.getURL(),
-        title: contents.getTitle(),
-        live: liveOf(contents),
-      });
-      this.deps.adopted(contents, peek.nodeId, w);
-      this.deps.changed();
+      // Taken first: a growth whose end throws never leaves it for the next one's end (#470 r1, Fable's N1).
+      const next = this.waiting.get(w.id);
+      this.waiting.delete(w.id);
+      const kept = this.grown(w, peek);
+      if (next) this.openWaiting(w, next, kept);
     });
+  }
+
+  /**
+   * A link asked for while the last page grew (#460). Peek opens over the pinned tab it came from, as every opening does
+   * (browser.ts' onPeek): only if that's still the window's front tab. The page just kept is the front tab now, and a
+   * card over it, a moment after, would cover what the person just chose (#470 r1, Fable's S1): so then, as when the
+   * pinned tab isn't in front, a tab behind.
+   */
+  private openWaiting(w: AppWindow, next: { openerNodeId: NodeId; url: string; point: { x: number; y: number } | null }, kept: boolean): void {
+    const opener = this.deps.tabs.get(next.openerNodeId)?.webContents;
+    if (!kept && opener && w.activeTabContents === opener) this.show(w, next.openerNodeId, next.url, next.point);
+    else this.deps.dispatch({ t: 'tab.open', windowId: w.id, url: next.url, background: true });
+  }
+
+  /** Open in Today's growth ended: Peek closes, and its page becomes the tab (or, gone meanwhile, is let go: #455). Kept? */
+  private grown(w: AppWindow, peek: OpenPeek): boolean {
+    w.closePeek();
+    // Before its first page came, its address is where it's going (Neon's NSF2 on #323).
+    const url = this.deps.tabs.floatingAddress(peek.nodeId);
+    const view = this.deps.tabs.adopt(peek.nodeId);
+    // Its page gone by the end of the growth: no tab, and its floating page is let go (#455).
+    if (!view) {
+      this.deps.tabs.closeFloating(peek.nodeId);
+      this.deps.changed();
+      return false;
+    }
+    const contents = view.webContents;
+    this.deps.dispatch({
+      t: 'tab.adopt',
+      windowId: w.id,
+      nodeId: peek.nodeId,
+      chordId: peek.chordId,
+      url: url ?? contents.getURL(),
+      title: contents.getTitle(),
+      live: liveOf(contents),
+    });
+    this.deps.adopted(contents, peek.nodeId, w);
+    this.deps.changed();
+    return true;
   }
 }
