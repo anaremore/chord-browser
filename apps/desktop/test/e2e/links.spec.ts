@@ -335,6 +335,19 @@ test('a pinned tab’s link to another site opens in Peek: Esc or a click outsid
   }
 });
 
+/**
+ * Motion on, whatever the OS says (as perf.spec.ts' setMotion): main's reduced-motion setting replaced and announced,
+ * and the overlay's own `prefers-reduced-motion` too, for Motion's `reducedMotion="user"`.
+ */
+async function motionOn(app: ElectronApplication, overlay: Page): Promise<void> {
+  await app.evaluate(({ nativeTheme, systemPreferences }) => {
+    systemPreferences.getAnimationSettings = () => ({ shouldRenderRichAnimation: true, scrollAnimationsEnabledBySystem: true, prefersReducedMotion: false, prefersAnimatedImagesStartPaused: false });
+    nativeTheme.emit('updated');
+  });
+  await overlay.emulateMedia({ reducedMotion: 'no-preference' });
+  await expect.poll(() => overlay.evaluate(() => matchMedia('(prefers-reduced-motion: reduce)').matches)).toBe(false);
+}
+
 /** A page's view in main, by its address: where it's placed in its window, in window pixels. */
 const viewBounds = (app: ElectronApplication, url: string) =>
   app.evaluate(({ BaseWindow }, u) => {
@@ -461,28 +474,31 @@ test('Peek moves and resizes: dragged, resized, remembered for the next Peek, an
     await expect.poll(() => contentsId(app, `${site.other}/other2`)).toBeNull();
 
     // #80: ⌘↵ / Ctrl+Enter in Peek's page while the card glides home: main grows the page, and the card stops on its way.
+    // Motion on whatever the runner's OS says (Windows CI reduces it: the card would jump home, nothing to stop).
+    await motionOn(app, overlay);
     await openPeek();
     await press(await centerOf(empty), { x: -3000, y: -3000 });
+    // The card's place every few ms, on a timer: never on requestAnimationFrame, which a throttled view may not run.
     await overlay.evaluate(() => {
       const seen: { t: number; x: number; y: number }[] = [];
       (window as unknown as { seen: typeof seen }).seen = seen;
-      const each = () => {
+      setInterval(() => {
         const card = document.querySelector('[role="dialog"][aria-label^="Peek"]');
-        if (card) {
-          const r = card.getBoundingClientRect();
-          seen.push({ t: performance.timeOrigin + performance.now(), x: Math.round(r.x), y: Math.round(r.y) });
-        }
-        requestAnimationFrame(each);
-      };
-      requestAnimationFrame(each);
+        if (!card) return;
+        const r = card.getBoundingClientRect();
+        seen.push({ t: performance.timeOrigin + performance.now(), x: Math.round(r.x), y: Math.round(r.y) });
+      }, 4);
     });
+    const seenNow = () => overlay.evaluate(() => (window as unknown as { seen: { t: number; x: number; y: number }[] }).seen);
     const homeAt = await centerOf(empty);
     await overlay.mouse.dblclick(homeAt.x, homeAt.y);
-    // On its way: the card has left the corner.
-    await overlay.waitForFunction(() => {
-      const seen = (window as unknown as { seen: { x: number; y: number }[] }).seen;
-      return seen.length > 1 && (seen.at(-1)!.x !== seen[0]!.x || seen.at(-1)!.y !== seen[0]!.y);
-    });
+    // On its way: the card has left the corner (polled from here).
+    await expect
+      .poll(async () => {
+        const seen = await seenNow();
+        return seen.length > 1 && (seen.at(-1)!.x !== seen[0]!.x || seen.at(-1)!.y !== seen[0]!.y);
+      }, { message: 'the card never left the corner after the double-click (no glide home)' })
+      .toBe(true);
     // ⌘↵ on macOS, Ctrl+Enter elsewhere (peek.ts), read where main runs.
     const keyAt = await app.evaluate(({ webContents }, u) => {
       const c = webContents.getAllWebContents().find((w) => w.getURL() === u)!;
@@ -494,7 +510,7 @@ test('Peek moves and resizes: dragged, resized, remembered for the next Peek, an
     }, `${site.other}/other`);
     await expect(peek).toBeHidden();
     expect(await tabsAt(`${site.other}/other`)).toBe(1);
-    const seen = await overlay.evaluate(() => (window as unknown as { seen: { t: number; x: number; y: number }[] }).seen);
+    const seen = await seenNow();
     const atKey = seen.filter((s) => s.t <= keyAt).at(-1)!;
     // A glide (about 300 ms) can be over before a slow machine's key arrives: then there's nothing to stop.
     test.skip(atKey.x === home.x && atKey.y === home.y, 'the glide was home before the key came');
