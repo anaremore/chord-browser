@@ -40,6 +40,8 @@ export function liveOf(contents: WebContents): Partial<LiveTab> {
 
 export class Peeks {
   private readonly open = new Map<WindowId, OpenPeek>();
+  /** Pages growing into their window's frame (Open in Today), out of `open`: the window closing lets them go too (#456). */
+  private readonly growing = new Map<WindowId, NodeId>();
 
   constructor(private readonly deps: PeekDeps) {}
 
@@ -121,6 +123,10 @@ export class Peeks {
     const peek = this.open.get(windowId);
     this.open.delete(windowId);
     if (peek) this.deps.tabs.closeFloating(peek.nodeId);
+    // One growing when the window went: its growth never ends, so its page goes here (#456, Fable's should-fix).
+    const grown = this.growing.get(windowId);
+    this.growing.delete(windowId);
+    if (grown) this.deps.tabs.closeFloating(grown);
   }
 
   /** "Open in Today": the page grows into the frame and becomes the top tab of the pinned tab's chord. */
@@ -128,7 +134,9 @@ export class Peeks {
     const peek = this.open.get(w.id);
     if (!peek) return;
     this.open.delete(w.id);
+    this.growing.set(w.id, peek.nodeId);
     w.growPeekToFrame(this.deps.animates(), () => {
+      this.growing.delete(w.id);
       w.closePeek();
       // Before its first page came, its address is where it's going (Neon's NSF2 on #323).
       const url = this.deps.tabs.floatingAddress(peek.nodeId);

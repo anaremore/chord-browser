@@ -385,7 +385,8 @@ describe('Peek moved and resized', () => {
     vi.runAllTimers();
   });
 
-  // #455: the page gone mid-growth (a crash, its renderer killed): the growth still ends, so Peek closes, its scrim too.
+  // #455: the page closed mid-growth (a failing proxy closes its session's floating pages: closeFloatingIn): the growth
+  // still ends, so Peek closes, its scrim too.
   it('Peek’s page destroyed while Open as tab grows it: done still comes, and Peek closes', () => {
     const s = newWindow();
     open(s);

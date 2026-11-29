@@ -856,9 +856,10 @@ export class AppWindow {
     if (!animate) return done();
     const start = performance.now();
     const timer = setInterval(() => {
-      // The window gone: nothing of it is left to settle (`Peeks.forget`).
+      // The window gone: the growth just stops; `Peeks.forget` lets its page go.
       if (this.window.isDestroyed()) return clearInterval(timer);
-      // The page gone mid-growth (a crash): the growth still ends, so Peek closes and its scrim with it (#455).
+      // The page closed mid-growth (Chord closing its session's floating pages as a proxy fails: `closeFloatingIn`):
+      // the growth still ends, so Peek closes and its scrim with it (#455).
       if (!pageOf(view)) {
         clearInterval(timer);
         return done();
