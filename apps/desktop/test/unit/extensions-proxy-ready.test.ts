@@ -12,17 +12,39 @@ vi.mock('electron', () => ({ BaseWindow: class {}, BrowserWindow: class {}, Menu
 vi.mock('@chord/chrome-extensions', () => ({ ElectronChromeExtensions: class {} }));
 
 const { Proxies, proxies } = await import('../../src/main/proxy');
+const { answerOf, isCheckProxy } = await import('./proxy-fakes');
 const { ExtensionHost } = await import('../../src/main/extensions/host');
 
 const A: ProxySettings = { mode: 'server', server: { scheme: 'http', host: '10.0.0.2', port: 3128, bypass: [] }, pac: null };
 
-/** A session whose setProxy answers when the test says, or fails. */
+type Config = { mode: string; proxyRules?: string };
+
+/**
+ * A session as Electron's is (#464's order: Chord's check proxy, then the config wanted): the check proxy takes at
+ * once; the config wanted answers when the test says (`answers`, one per set), or fails. resolveProxy answers the
+ * config set last that took (proxy-fakes' answerOf).
+ */
 function fakeSession() {
   const answers: { resolve: () => void; reject: (e: Error) => void }[] = [];
+  let inUse: Config | null = null;
   const session = {
-    setProxy: () => new Promise<void>((resolve, reject) => answers.push({ resolve, reject })),
+    setProxy: (config: Config) => {
+      if (isCheckProxy(config)) {
+        inUse = config;
+        return Promise.resolve();
+      }
+      return new Promise<void>((resolve, reject) =>
+        answers.push({
+          resolve: () => {
+            inUse = config;
+            resolve();
+          },
+          reject,
+        }),
+      );
+    },
     closeAllConnections: () => Promise.resolve(),
-    resolveProxy: () => Promise.resolve('PROXY 10.0.0.2:3128'),
+    resolveProxy: () => Promise.resolve(answerOf(inUse)),
     webRequest: { onBeforeRequest: () => {} },
   } as unknown as Session;
   return { session, answers };
@@ -50,10 +72,13 @@ describe('Proxies.takenOrHeld (#468)', () => {
     expect(wait).not.toBeNull();
     let done = false;
     void wait!.then(() => (done = true));
-    await flush();
+    await vi.waitFor(() => expect(answers.length).toBe(1));
     expect(done).toBe(false);
     answers.at(-1)!.resolve();
     await vi.waitFor(() => expect(done).toBe(true));
+    // Taken, never the held path (#471 r1, Fable's SF1).
+    expect(p.blocked(session)).toBe(false);
+    expect(p.ready(session)).toBeNull();
   });
 
   it('failing: waits only until the session is held (blocked), never for good', async () => {
@@ -65,6 +90,7 @@ describe('Proxies.takenOrHeld (#468)', () => {
     const wait = p.takenOrHeld(session)!;
     let done = false;
     void wait.then(() => (done = true));
+    await vi.waitFor(() => expect(answers.length).toBe(1));
     answers.at(-1)!.reject(new Error('net::ERR_INVALID_ARGUMENT'));
     await vi.waitFor(() => expect(done).toBe(true));
     expect(p.blocked(session)).toBe(true);
@@ -82,6 +108,7 @@ describe('takenOrHeld’s invariants (#471 r1, Fable’s N4)', () => {
     const wait = p.takenOrHeld(session)!;
     let done = false;
     void wait.then(() => (done = true));
+    await vi.waitFor(() => expect(answers.length).toBe(1));
     settings.proxy = { mode: 'server', server: { scheme: 'socks5', host: '10.0.0.3', port: 1080, bypass: [] }, pac: null };
     p.sync();
     // The first answers: not the one wanted now.
@@ -101,6 +128,7 @@ describe('takenOrHeld’s invariants (#471 r1, Fable’s N4)', () => {
     p.created(session);
     let blockedThen: boolean | null = null;
     void p.takenOrHeld(session)!.then(() => (blockedThen = p.blocked(session)));
+    await vi.waitFor(() => expect(answers.length).toBe(1));
     answers.at(-1)!.reject(new Error('net::ERR_INVALID_ARGUMENT'));
     await vi.waitFor(() => expect(blockedThen).toBe(true));
     p.stop();
