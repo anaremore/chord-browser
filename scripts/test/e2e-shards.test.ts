@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { parseDurations, weightsFrom, withWeights } from '../ci/e2e-shard-weights.mjs';
+import { medianWeights, parseDurations, weightsFrom, withWeights } from '../ci/e2e-shard-weights.mjs';
 import { filesFor, plan, readMap, specFiles } from '../ci/e2e-shards.mjs';
 
 const E2E = join(import.meta.dirname, '..', '..', 'apps', 'desktop', 'test', 'e2e');
@@ -89,6 +89,31 @@ describe('filesFor, on the real spec files and map', () => {
   it('knows almost every file: a map that knows few balances nothing (refresh it: scripts/ci/e2e-shard-weights.mjs)', () => {
     const unknown = files.filter((file) => map.weights[file] === undefined);
     expect(unknown.length).toBeLessThanOrEqual(Math.max(3, Math.ceil(files.length / 10)));
+  });
+});
+
+describe('medianWeights (#449)', () => {
+  /** One job's log: a test of `file` that took `s` seconds. */
+  const job = (...tests: [string, number][]) => tests.map(([file, s], i) => `2026-11-29T06:00:00.0000000Z   ✓   ${i + 1} test/e2e/${file}:1:1 › a test (${s}s)`).join('\n');
+
+  it('weighs each file by its median across runs, each run’s jobs (and retries) added up first', () => {
+    const weights = medianWeights([
+      // A run with a.spec.ts's retry (two jobs' worth): 100 + 100.
+      [job(['a.spec.ts', 100]), job(['a.spec.ts', 100], ['b.spec.ts', 30])],
+      [job(['a.spec.ts', 60], ['b.spec.ts', 40])],
+      [job(['a.spec.ts', 70], ['b.spec.ts', 50])],
+    ]);
+    // a: 200, 60, 70 → 70 (the retry's run never decides it); b: 30, 40, 50 → 40.
+    expect(weights).toEqual({ 'a.spec.ts': 70, 'b.spec.ts': 40 });
+  });
+
+  it('a file in only some runs is weighed by those; two runs give the middle of the two', () => {
+    expect(medianWeights([[job(['a.spec.ts', 10], ['new.spec.ts', 5])], [job(['a.spec.ts', 20])]])).toEqual({ 'a.spec.ts': 15, 'new.spec.ts': 5 });
+  });
+
+  it('one run gives that run’s own weights, as before', () => {
+    const logs = [job(['a.spec.ts', 12.34]), job(['b.spec.ts', 1])];
+    expect(medianWeights([logs])).toEqual(weightsFrom(logs));
   });
 });
 
