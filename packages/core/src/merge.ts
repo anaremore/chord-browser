@@ -49,6 +49,7 @@ import {
   routeFromRecord,
   settingFields,
   settingsFromFields,
+  isChordSwitchField,
   SETTING_TRAVEL,
   shortcutFamily,
   themeFromRecord,
@@ -420,15 +421,6 @@ const pathOf = settingPath;
 export const valueAt = (from: unknown, path: readonly string[]): unknown => path.reduce<unknown>((v, step) => (v && typeof v === 'object' ? (v as Record<string, unknown>)[step] : undefined), from);
 const at = valueAt;
 
-function deepMerge(base: Record<string, unknown>, over: Record<string, unknown>): Record<string, unknown> {
-  const out: Record<string, unknown> = { ...base };
-  for (const [key, value] of Object.entries(over)) {
-    const had = out[key];
-    out[key] = value && typeof value === 'object' && !Array.isArray(value) && had && typeof had === 'object' && !Array.isArray(had) ? { ...had, ...value } : value;
-  }
-  return out;
-}
-
 /**
  * The file's settings that win, checked as restore checks saved ones: a value
  * restore keeps (or tidies, as a list of sites) comes in; one it would replace
@@ -442,18 +434,20 @@ function settingsMerge(file: Thing, mine: Thing | undefined, restore: boolean, p
   // A setting still at its default here counts as never set: the file's comes in, whatever the stamps say.
   const won = winners(file, mine, restore, (name) => same(mine?.fields.get(name)?.value, defaults.get(name)));
   for (const name of [...won.keys()]) {
-    const known = defaults.has(name) || name === family;
+    const known = defaults.has(name) || name === family || isChordSwitchField(name);
     if (!known || (name.startsWith('shortcuts.') && name !== family)) won.delete(name);
   }
   const fieldsOf = (fields: Iterable<[string, Field]>) => Object.fromEntries([...fields].map(([name, f]) => [name, f.value]));
   const ours = settingsFromFields(fieldsOf(mine?.fields ?? []), platform);
   const current = restoreSettings(ours, platform);
-  const next = restoreSettings(deepMerge(ours, settingsFromFields(fieldsOf(won), platform)), platform);
+  // Field by field, then read: a chord's switch is a field of its own, so the file's and ours combine chord by chord (#495).
+  const next = restoreSettings(settingsFromFields({ ...fieldsOf(mine?.fields ?? []), ...fieldsOf(won) }, platform), platform);
   const patch: Record<string, unknown> = {};
   const changes: SettingChange[] = [];
   if (won.size === 0) return { patch: {}, changes };
   // In Settings' order. A field the file doesn't win can still change with one it does (Google-free mode moves search off Google).
-  for (const name of new Set([...defaults.keys(), family])) {
+  // The per-chord switches' lists, by path: their fields are one per chord (#495).
+  for (const name of new Set([...defaults.keys(), family, 'passwords.onChords', 'passwords.offChords', 'assistant.offChords'])) {
     const path = pathOf(name);
     const value = at(next, path);
     const before = at(current, path);
@@ -534,6 +528,8 @@ export function setupRecord(r: DataRecord, platform: Platform): DataRecord | nul
   if (!names) return null;
   const set: Record<string, unknown> = {};
   for (const name of names) if (Object.hasOwn(r.set, name)) set[name] = r.set[name];
+  // A chord's switch, one field each, and the lists an older Chord wrote (#495).
+  if (r.type === 'settings') for (const name of Object.keys(r.set)) if (isChordSwitchField(name)) set[name] = r.set[name];
   return r.at ? { type: r.type, id: r.id, at: r.at, set } : { type: r.type, id: r.id, set };
 }
 

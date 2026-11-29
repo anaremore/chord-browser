@@ -37,6 +37,7 @@ import {
   localNodeFields,
   localRouteFields,
   localSettingFields,
+  chordOfSwitchField,
   localThemeFields,
   mergeRecord,
   nextStamp,
@@ -745,6 +746,12 @@ export class SyncStore {
       if (!owns) after[name] = v;
     }
     Object.assign(after, fields);
+    // A chord's switch turned back to the rule (#495): its field stays, as null, so the change travels and beats the
+    // copy's older 'off'. A field that just vanished would leave the copy's in place. Never an older Chord's list field:
+    // a stamped null would empty that whole list on a computer that still reads it.
+    for (const name of Object.keys(before ?? {})) {
+      if (!(name in after) && name.startsWith(`${key}.`) && (name.startsWith('passwords.chord.') || name.startsWith('assistant.chordOff.'))) after[name] = null;
+    }
     if (origin !== 'user') {
       if (had) this.setLocal('settings', 'settings', after);
       return;
@@ -1756,6 +1763,14 @@ export class SyncStore {
         }
         const skip = never[thing.type] ?? [];
         const names = Object.keys(thing.fields).filter((name) => name !== 'deleted' && name in local && !skip.includes(name) && !same(thing.fields[name]!.v, local[name]));
+        // A chord's switch this computer doesn't have (#495): its chord wasn't here when it applied (dropped then), or it
+        // came while it wasn't. Applied once that chord is here; never for one gone (deleted), which would only drop again.
+        if (thing.type === 'settings') {
+          for (const name of Object.keys(thing.fields)) {
+            const chord = chordOfSwitchField(name);
+            if (chord && !(name in local) && thing.fields[name]!.v !== null && live('chord', chord)) names.push(name);
+          }
+        }
         if (names.length > 0) out.set(key, new Set(names));
       }
       yield out;

@@ -37,6 +37,7 @@ import {
   routeRecord,
   settingFields,
   settingsFromFields,
+  isChordSwitchField,
   SETTING_TRAVEL,
   shortcutFamily,
   themeFromRecord,
@@ -520,6 +521,13 @@ function syncSettingsPatch(merged: SyncThing, changed: readonly string[], local:
   const patch: Record<string, unknown> = {};
   for (const name of changed) {
     if (!allowed(name) || !(name in values)) continue;
+    // A chord's switch (#495): the lists it's in, whole, as the merged copy has them all.
+    if (isChordSwitchField(name)) {
+      const group = name.startsWith('passwords.') ? 'passwords' : 'assistant';
+      const lists = group === 'passwords' ? (['onChords', 'offChords'] as const) : (['offChords'] as const);
+      for (const list of lists) ((patch[group] ??= {}) as Record<string, unknown>)[list] = valueAt(restored, [group, list]);
+      continue;
+    }
     const path = settingPath(name);
     const value = valueAt(restored, path);
     const fallback = valueAt(DEFAULT_SETTINGS, path);

@@ -403,7 +403,29 @@ type Group = (typeof GROUPS)[number];
 const NOT_EXPORTED: Partial<Record<Group, readonly string[]>> = { assistant: ['provider', 'model', 'acting', 'actSites'], passwords: ['lockAfter'] };
 
 const isGroup = (key: string): key is Group => (GROUPS as readonly string[]).includes(key);
-const groupParts = (group: Group): string[] => Object.keys(DEFAULT_SETTINGS[group]).filter((part) => !NOT_EXPORTED[group]?.includes(part));
+
+/**
+ * The per-chord switches (#495): where passwords are on despite a password manager or off by hand, and where the
+ * assistant is off. Settings keeps each as a list; they travel one field per chord (`passwords.chord.<id>`: `'on'`,
+ * `'off'`, or `null` for the rule; `assistant.chordOff.<id>`: `true`, or `null`), each with its own stamp, so a switch
+ * flipped on one computer never undoes another chord's flipped on another. A list field (`passwords.offChords`), as an
+ * older Chord or an older file has it, is still read: per-chord fields, where there are some, win over it.
+ */
+const PASSWORD_CHORD = 'passwords.chord.';
+const ASSISTANT_CHORD_OFF = 'assistant.chordOff.';
+const CHORD_LIST_PARTS: Partial<Record<Group, readonly string[]>> = { passwords: ['onChords', 'offChords'], assistant: ['offChords'] };
+const CHORD_LISTS: ReadonlySet<string> = new Set(['passwords.onChords', 'passwords.offChords', 'assistant.offChords']);
+/** A per-chord switch's field, or a list field an older Chord wrote for them. */
+export const isChordSwitchField = (name: string): boolean => name.startsWith(PASSWORD_CHORD) || name.startsWith(ASSISTANT_CHORD_OFF) || CHORD_LISTS.has(name);
+/** The chord a per-chord switch's field is for, or null for any other field. */
+export const chordOfSwitchField = (name: string): string | null =>
+  name.startsWith(PASSWORD_CHORD) ? name.slice(PASSWORD_CHORD.length) || null : name.startsWith(ASSISTANT_CHORD_OFF) ? name.slice(ASSISTANT_CHORD_OFF.length) || null : null;
+/** The field a chord's passwords switch travels in, and the assistant's. */
+export const passwordChordField = (chordId: string): string => `${PASSWORD_CHORD}${chordId}`;
+export const assistantChordOffField = (chordId: string): string => `${ASSISTANT_CHORD_OFF}${chordId}`;
+const chordIds = (value: unknown): string[] => (Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string' && v.length > 0 && v.length <= 100) : []);
+
+const groupParts = (group: Group): string[] => Object.keys(DEFAULT_SETTINGS[group]).filter((part) => !NOT_EXPORTED[group]?.includes(part) && !CHORD_LIST_PARTS[group]?.includes(part));
 /** A Mac's shortcuts don't fit Windows or Linux, and the other way round. */
 export const shortcutFamily = (platform: Platform): 'mac' | 'other' => (platform === 'darwin' ? 'mac' : 'other');
 
@@ -426,6 +448,12 @@ export function settingFields(key: string, value: unknown, platform: Platform): 
       const v = (value as Record<string, unknown>)[part];
       if (v !== undefined) fields[`${key}.${part}`] = v;
     }
+    // The per-chord switches, one field each (#495): off wins where a chord is in both lists, as Settings reads them.
+    const group = value as Record<string, unknown>;
+    if (key === 'passwords') {
+      for (const id of chordIds(group['onChords'])) fields[passwordChordField(id)] = 'on';
+      for (const id of chordIds(group['offChords'])) fields[passwordChordField(id)] = 'off';
+    } else if (key === 'assistant') for (const id of chordIds(group['offChords'])) fields[assistantChordOffField(id)] = true;
     return Object.keys(fields).length > 0 ? fields : null;
   }
   if (travel === 'family') return { [`shortcuts.${shortcutFamily(platform)}`]: value ?? {} };
@@ -439,6 +467,34 @@ export function settingFields(key: string, value: unknown, platform: Platform): 
  */
 export function settingsFromFields(fields: Record<string, unknown>, platform: Platform): Record<string, unknown> {
   const out: Record<string, unknown> = {};
+  // The per-chord switches (#495): the lists an older Chord wrote, then each chord's own field over them.
+  const lists = new Map<string, Set<string>>();
+  const switches: [string, unknown][] = [];
+  for (const [name, value] of Object.entries(fields)) {
+    if (CHORD_LISTS.has(name)) lists.set(name, new Set(chordIds(value)));
+    else if (name.startsWith(PASSWORD_CHORD) || name.startsWith(ASSISTANT_CHORD_OFF)) switches.push([name, value]);
+  }
+  if (lists.size > 0 || switches.length > 0) {
+    const on = lists.get('passwords.onChords') ?? new Set<string>();
+    const off = lists.get('passwords.offChords') ?? new Set<string>();
+    const assistantOff = lists.get('assistant.offChords') ?? new Set<string>();
+    for (const [name, value] of switches) {
+      if (name.startsWith(PASSWORD_CHORD)) {
+        const id = name.slice(PASSWORD_CHORD.length);
+        on.delete(id);
+        off.delete(id);
+        if (value === 'on') on.add(id);
+        else if (value === 'off') off.add(id);
+      } else {
+        const id = name.slice(ASSISTANT_CHORD_OFF.length);
+        if (value === true) assistantOff.add(id);
+        else assistantOff.delete(id);
+      }
+    }
+    const touched = (prefix: string, ...names: string[]) => switches.some(([name]) => name.startsWith(prefix)) || names.some((n) => lists.has(n));
+    if (touched(PASSWORD_CHORD, 'passwords.onChords', 'passwords.offChords')) Object.assign((out['passwords'] ??= {}) as Record<string, unknown>, { onChords: [...on], offChords: [...off] });
+    if (touched(ASSISTANT_CHORD_OFF, 'assistant.offChords')) Object.assign((out['assistant'] ??= {}) as Record<string, unknown>, { offChords: [...assistantOff] });
+  }
   for (const [name, value] of Object.entries(fields)) {
     const dot = name.indexOf('.');
     const key = dot < 0 ? name : name.slice(0, dot);

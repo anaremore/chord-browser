@@ -589,6 +589,36 @@ describe('data.merge and its Undo', () => {
     expect(setupOf(back)).toEqual(setupOf(before));
   });
 
+  // #495: the per-chord switches are one field per chord in a file too, so a file's and this computer's combine chord by
+  // chord; an older file's list (one field) still comes in.
+  it.each<[string, (s: State) => void, DataRecord[], (s: State) => void]>([
+    [
+      'a file’s chord switched off: off here too',
+      () => {},
+      [{ type: 'settings', id: 'settings', at: late, set: { 'passwords.chord.work': 'off' } }],
+      (s) => expect(s.settings.passwords.offChords).toEqual(['work']),
+    ],
+    [
+      'one chord off here, another in the file: both off',
+      (s) => void (s.settings.passwords = { ...s.settings.passwords, offChords: ['home'] }),
+      [{ type: 'settings', id: 'settings', at: late, set: { 'passwords.chord.work': 'off' } }],
+      (s) => expect([...s.settings.passwords.offChords].sort()).toEqual(['home', 'work']),
+    ],
+    [
+      'an older file’s list (one field) still comes in',
+      () => {},
+      [{ type: 'settings', id: 'settings', at: late, set: { 'passwords.offChords': ['work'], 'assistant.offChords': ['home'] } }],
+      (s) => {
+        expect(s.settings.passwords.offChords).toEqual(['work']);
+        expect(s.settings.assistant.offChords).toEqual(['home']);
+      },
+    ],
+  ])('per-chord switches in a file (#495): %s', (_what, here, file, check) => {
+    const before = used();
+    here(before);
+    check(applyPlan(before, plan(recordsOf(before, mid), [...recordsOf(before, mid), ...file])));
+  });
+
   it('Undo leaves a setting you changed since as you set it', () => {
     const before = used();
     const p = plan(recordsOf(before, mid), [{ type: 'settings', id: 'settings', at: late, set: { searchEngine: 'kagi' } }]);
