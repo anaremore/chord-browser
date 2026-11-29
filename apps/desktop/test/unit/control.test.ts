@@ -19,6 +19,7 @@ import { focusToGiveBack, shownFor } from '../../src/main/control/page';
 import { imageTokens } from '../../src/main/control/extract';
 import { cleanTitle } from '../../src/main/control/tool-call';
 import { endUntil, holdSends, sendHoldDeps, failHeld, type SendAnswer, type SendWatch } from '../../src/main/control/sends';
+import { framesHold, othersFor } from '../../src/main/control/tools-outline';
 import { NOT_SHARED } from '../../src/main/agents/scope';
 import { siteOfUrl } from '../../src/main/agents/shares';
 
@@ -1120,7 +1121,7 @@ describe('every step’s row names the page as it was read, and every card and r
 /* ---------- snapshot (S18 M2b) ---------- */
 
 describe('wait_for (S18 M2g-1)', () => {
-  type Answer = { met: boolean; cut: boolean; editor?: boolean; ms?: number; since?: number } | 'hold' | 'slow';
+  type Answer = { met: boolean; cut: boolean; editor?: boolean; ms?: number; since?: number; unwatched?: boolean } | 'hold' | 'slow';
   /** The page answers wait_for's looks in turn (the last one again after), the snapshot with a button, else as a read. */
   const page = (answers: Answer[], onWait?: (events: EventEmitter) => void) => {
     let i = 0;
@@ -1181,6 +1182,82 @@ describe('wait_for (S18 M2g-1)', () => {
     expect(out.content).toBe('- generic "Call" [ref=e1]');
     expect(scope.memory.elements!.get('n1')!.resolve('e1', (out as { page_id: string }).page_id)).toMatchObject({ ok: true });
     expect(refusal(await call('wait_for', { tab_id: scope.refs.refFor('n2'), text: 'x' })).refused).toBe('This page can never be read (a private window, a Chord page, or a site the user keeps private).');
+  });
+
+  it('a snapshot or find whose frames of another origin weren’t all read (the cap, the deadline): says what’s not in it (#275)', async () => {
+    for (const state of ['too-many', 'out-of-time']) {
+      const t = setup({
+        read: async (code: string) => (code.includes('__chordSnapshots') ? { url: 'https://news.test/a', title: 'Shop', nodes: [{ depth: 0, role: 'iframe', name: 'Tenth', states: [state] }, { depth: 0, role: 'button', name: 'Pay', key: 0, sid: 1 }], cut: {} } : { title: 'Shop', url: 'https://news.test/a', contentType: 'text/html', text: 'x', selection: '' }),
+        actions: true,
+      });
+      const tab = t.scope.refs.refFor('n1');
+      for (const args of [{ tab_id: tab }, { tab_id: tab, find: 'Card' }]) expect((data(await t.call('snapshot', args)) as Record<string, unknown>)['note'], `${state} ${JSON.stringify(args)}`).toContain('Some frames weren’t read (too many, out of time, or not matched to their lines), so what’s in them isn’t here.');
+    }
+  });
+
+  it('where frames of another origin are read (othersFor): an outside agent’s own tab acting; never a lease, a tab it doesn’t act in, or a read-only scope (#451, S4)', () => {
+    const tab = { kind: 'tab', id: 'n1' } as unknown as TabNode;
+    const scope = (act: unknown) => ({ act, neverSites: () => ['never.example'] }) as unknown as ControlScope;
+    expect(othersFor(scope({ mayAct: () => null }), tab)?.never()).toEqual(['never.example']);
+    expect(othersFor(scope({ mayAct: () => null, lease: {} }), tab)).toBeUndefined();
+    expect(othersFor(scope({ mayAct: () => 'That tab is yours now.' }), tab)).toBeUndefined();
+    expect(othersFor(scope(undefined), tab)).toBeUndefined();
+  });
+
+  it('whether a snapshot’s frames of the site hold what a wait looks for: in a frame read from another origin, or one left out (#451 round 2, NB1)', () => {
+    const read = (nodes: object[]) => ({ url: 'https://www.example.com/', title: '', nodes, cut: {} }) as unknown as Parameters<typeof framesHold>[0];
+    const pay = [{ depth: 0, role: 'iframe', name: 'Payment', from: 'pay.example.com' }, { depth: 1, role: 'text', name: 'Card  accepted soon' }, { depth: 1, role: 'button', name: 'Pay now' }];
+    expect(framesHold(read(pay), { text: 'Card accepted soon' })).toBe(true);
+    expect(framesHold(read(pay), { role: 'button', name: 'Pay now' })).toBe(true);
+    // Only at the top (the page's own look covers that), or nowhere: not held.
+    expect(framesHold(read([{ depth: 0, role: 'text', name: 'Card accepted soon' }, ...pay.slice(0, 1)]), { text: 'Card accepted soon' })).toBe(false);
+    expect(framesHold(read([...pay, { depth: 0, role: 'text', name: 'After the frame' }]), { text: 'After the frame' })).toBe(false);
+    // Another site's frame (never read): not held.
+    expect(framesHold(read([{ depth: 0, role: 'iframe', name: 'Ads', states: ['other-site'] }]), { text: 'x' })).toBe(false);
+    // One left out: can't be told, so held.
+    expect(framesHold(read([{ depth: 0, role: 'iframe', name: 'Tenth', states: ['too-many'] }]), { text: 'x' })).toBe(true);
+    // #451 round 3, B1: what the read's own limits hid is never "not there": a line still clipped under a frame read,
+    // a read cut short, a frame that couldn't be matched to its line.
+    expect(framesHold(read([...pay.slice(0, 1), { depth: 1, role: 'text', name: `${'x'.repeat(1999)}…` }]), { text: 'the tail' })).toBe(true);
+    expect(framesHold({ ...read(pay), cut: { time: true } }, { text: 'gone text' })).toBe(true);
+    expect(framesHold(read([{ depth: 0, role: 'iframe', name: 'Moved', states: ['unmatched'] }]), { text: 'x' })).toBe(true);
+  });
+
+  it('wait_for gone, settled by a stitched read: held, said so, waited on; met once the read no longer holds it (#451 round 3, S2)', async () => {
+    let reads = 0;
+    const frames = (state: string) => ({ url: 'https://news.test/a', title: 'A', nodes: [{ depth: 0, role: 'iframe', name: 'Pay', states: [state] }], cut: {} });
+    const answers = (state: string | (() => string)) => async (code: string) => {
+      if (code.includes('const want =')) return { met: true, cut: false, unwatched: true };
+      if (code.includes('__chordSnapshots')) {
+        const now = frames(typeof state === 'function' ? state() : state);
+        reads++;
+        return now;
+      }
+      return { title: 'A', url: 'https://news.test/a', contentType: 'text/html', text: 'x', selection: '' };
+    };
+    // Held at first (a frame that couldn't be matched), then not (another site's frame): met, nothing said.
+    const t = setup({ read: answers(() => (reads < 1 ? 'unmatched' : 'other-site')), actions: true, act: {} });
+    const met = data(await t.call('wait_for', { tab_id: t.scope.refs.refFor('n1'), text: 'Pay now', gone: true, timeout_ms: 3000 }));
+    expect(met.data).toMatchObject({ met: true });
+    expect(reads).toBeGreaterThanOrEqual(2);
+    expect(met.data).not.toHaveProperty('note');
+    // Held throughout: not met, with the note.
+    const u = setup({ read: answers('unmatched'), actions: true, act: {} });
+    expect(data(await u.call('wait_for', { tab_id: u.scope.refs.refFor('n1'), text: 'Pay now', gone: true, timeout_ms: 1200 })).data).toMatchObject({ met: false, note: 'wait_for doesn’t look inside frames from another origin yet, so what’s in them may be there: call snapshot to read them.' });
+    // Held by the cap (round 3's nit e): a snapshot can't read them either, so the note says so.
+    const v = setup({ read: answers('too-many'), actions: true, act: {} });
+    expect(data(await v.call('wait_for', { tab_id: v.scope.refs.refFor('n1'), text: 'Pay now', gone: true, timeout_ms: 1200 })).data).toMatchObject({ met: false, note: 'This page has more frames from another origin than Chord reads at once, so wait_for can’t tell what’s in all of them.' });
+  });
+
+  it('not met past a frame it can’t look in, where no snapshot reads such frames: no frame note, as on main (#275; #451 round 2, NB1)', async () => {
+    const { scope, call } = setup({ read: page([{ met: false, cut: false, unwatched: true }]), actions: true });
+    const out = data(await call('wait_for', { tab_id: scope.refs.refFor('n1'), text: 'Card accepted', timeout_ms: 100 }));
+    // This scope isn't an agent acting in its own tab, so no snapshot reads those frames: no note, as on main (#451 round 2, NB1).
+    expect(out.data).toMatchObject({ met: false });
+    expect(out.data).not.toHaveProperty('note');
+    // Met: nothing to say.
+    const u = setup({ read: page([{ met: true, cut: false, unwatched: true }]), actions: true });
+    expect(data(await u.call('wait_for', { tab_id: u.scope.refs.refFor('n1'), text: 'Card accepted', timeout_ms: 100 })).data).not.toHaveProperty('note');
   });
 
   it('not met by timeout_ms: says so (never an error); a look cut short says what it couldn’t tell, waiting for it to show or to go (S-3)', async () => {
@@ -1803,6 +1880,9 @@ describe('acting through the gate (S18 M2c)', () => {
       [{ url: 'https://other.test/a' }, undefined],
       // Its page and address are the answer's, said there once (#206).
       [{ cut: { elements: true } }, { note: 'The page is too big to compare all of it: call snapshot to see it.' }],
+      // A frame of another origin left out (the cap, the deadline: #451, B2): what's in it would read as gone.
+      [{ extra: [{ depth: 0, role: 'iframe', name: 'Tenth', states: ['too-many'] }] }, { note: 'The page is too big to compare all of it: call snapshot to see it.' }],
+      [{ extra: [{ depth: 0, role: 'iframe', name: 'Slow', states: ['out-of-time'] }] }, { note: 'The page is too big to compare all of it: call snapshot to see it.' }],
     ];
     for (const [read, says] of table) {
       const twist: Twist = {};

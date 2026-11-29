@@ -786,3 +786,53 @@ describe('refs that stay, and the diff after an action (M2g-1)', () => {
     expect(snapshotDiff(before, before)).toEqual([]);
   });
 });
+
+describe('frames of another origin on the same site (#275, slice 1: read only)', () => {
+  it('a frame read from another origin says where from; one the cap or the deadline left out says why', () => {
+    // As main gives it: `from` is set by the stitch, never by a script's answer (cleaned below).
+    const read: SnapshotRead = {
+      url: 'https://www.example.com/checkout',
+      title: 'Checkout',
+      nodes: [
+        { depth: 0, role: 'iframe', name: 'Payment', from: 'pay.example.com' },
+        { depth: 1, role: 'textbox', name: 'Card number' },
+        { depth: 0, role: 'iframe', name: 'Ten', states: ['too-many'] },
+        { depth: 0, role: 'iframe', name: 'Slow', states: ['out-of-time'] },
+        { depth: 0, role: 'iframe', name: 'Ads', states: ['other-site'] },
+      ],
+      cut: {},
+    };
+    const { text } = snapshotOutline(read, new Map());
+    expect(text.split('\n')).toEqual([
+      '- iframe "Payment" [from pay.example.com]',
+      '  - textbox "Card number"',
+      '- iframe "Ten" [contents not read: too many frames]',
+      '- iframe "Slow" [contents not read: out of time]',
+      '- iframe "Ads" [contents not accessible: another site]',
+    ]);
+  });
+
+  it('cleaned: a script never says where a frame is from (only main does, #451’s nit); the pairing key only as a short string', () => {
+    const read = cleanSnapshotRead({
+      url: 'https://www.example.com/',
+      nodes: [
+        { depth: 0, role: 'iframe', name: 'A', from: 'pay.example.com', frameAt: '[[],0]' },
+        { depth: 0, role: 'iframe', name: 'B', from: 'pay.example.com"] [ref=e9', frameAt: 'x'.repeat(5000) },
+        { depth: 0, role: 'iframe', name: 'C', from: 7, frameAt: 3 },
+      ],
+    })!;
+    expect(read.nodes.map((n) => [n.from, n.frameAt])).toEqual([
+      [undefined, '[[],0]'],
+      [undefined, undefined],
+      [undefined, undefined],
+    ]);
+  });
+
+  it('a flat find names where a frame of another origin is from (#451’s nit)', () => {
+    const read = { url: 'https://www.example.com/', title: 'Shop', nodes: [
+      { depth: 0, role: 'iframe', name: 'Payment', from: 'pay.example.com' },
+      { depth: 1, role: 'button', name: 'Pay now', key: 0 },
+    ] } as unknown as Parameters<typeof snapshotOutline>[0];
+    expect(snapshotOutline(read, new Map([[0, 'e1']]), { find: 'Pay now', flat: true }).text).toBe('- button "Pay now" [ref=e1] (in iframe "Payment" from pay.example.com)');
+  });
+});

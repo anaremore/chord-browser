@@ -46,6 +46,23 @@ import { ASSISTANT_WORLD } from './extract';
 const FORM_MS = 5000;
 
 /** What describes a field, shared by the read and the fill (which checks a field is still as it was read). */
+/**
+ * On screen: not hidden by CSS, at least a few pixels, and not put off the page's top or left (scrolled past is fine).
+ * Against the element's own window (a frame's, #210's B4), never the top's. One copy: FORM_LIB has it, and so does the
+ * debugger's world that pairs a frame of another origin with its owner (#451, B1).
+ */
+export const SHOWN_LIB = String.raw`
+  const shown = (el) => {
+    if (el.hidden || el.closest('[inert]')) return false;
+    if (typeof el.checkVisibility === 'function' && !el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return false;
+    const r = el.getBoundingClientRect();
+    if (r.width < 4 || r.height < 4) return false;
+    const win = (el.ownerDocument && el.ownerDocument.defaultView) || window;
+    if (win.getComputedStyle(el).position === 'fixed') return r.right > 0 && r.bottom > 0 && r.left < win.innerWidth && r.top < win.innerHeight;
+    return r.right + win.scrollX > 0 && r.bottom + win.scrollY > 0;
+  };
+`;
+
 export const FORM_LIB = String.raw`
   const SKIP_TYPES = new Set(['hidden', 'submit', 'button', 'reset', 'image', 'file']);
   // A frame's children are its fallback, never rendered (#320's NSF2): no words, inside a button, a label or a labelledby.
@@ -57,17 +74,7 @@ export const FORM_LIB = String.raw`
   // Control characters as spaces, format characters and stray combining marks gone, before the cut (Neon's review 2 of
   // #112: padding that pushes a word past the cut, or splits it, never hides it).
   const clip = (s, n) => { s = String(s || '').normalize('NFKC').replace(/\p{Cc}/gu, ' ').replace(/[\p{Cf}\p{Mn}]/gu, '').replace(/\s+/g, ' ').trim(); return s.length > n ? s.slice(0, n - 1) + '…' : s; };
-  // On screen: not hidden by CSS, at least a few pixels, and not put off the page's top or left (scrolled past is fine).
-  // Against the element's own window (a frame's, #210's B4), never the top's.
-  const shown = (el) => {
-    if (el.hidden || el.closest('[inert]')) return false;
-    if (typeof el.checkVisibility === 'function' && !el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return false;
-    const r = el.getBoundingClientRect();
-    if (r.width < 4 || r.height < 4) return false;
-    const win = (el.ownerDocument && el.ownerDocument.defaultView) || window;
-    if (win.getComputedStyle(el).position === 'fixed') return r.right > 0 && r.bottom > 0 && r.left < win.innerWidth && r.top < win.innerHeight;
-    return r.right + win.scrollX > 0 && r.bottom + win.scrollY > 0;
-  };
+  ${SHOWN_LIB}
   // A field's labels, as el.labels finds them (label[for] its id, or a label it's the first field in), from one map of
   // each tree's label[for]s. el.labels walks the whole document the first time each field asks: 46 ms for 300 fields
   // on a page of 5,000 (measured 2026-10-25, the Linux container), three times this whole read.

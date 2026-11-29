@@ -63,6 +63,12 @@ Each opened frame gets **its own Chord world**, made through the debugger in tha
 
 **The snapshot:**
 - It runs at the top as today, then in each opened frame's world, its outline stitched under the frame's `- iframe` node.
+- **How a frame is paired with its line** (slice 1, as #451's rounds 1 and 2 left it):
+  - The top's walk marks each `<iframe>` it would open (shown, in its own document, within depth) with its place: its index among its parent's child nodes at each step up, a shadow root's crossing marked. That's unique in the document. Past 256 steps there's no mark, and past FRAME_DEPTH the line says *too deep*. The walk keeps each element it marked, by its place, under the snapshot's token, in its own world.
+  - **The pairing is by identity, in the walk's own world** (round 2, NS1). The owner `DOM.getFrameOwner` names is resolved into the world the walk ran in: Chord's 4400 for the top, found through the debugger as `deep.ts` finds it and kept for each document; a frame's own world for frames inside it. There it's looked up among the walk's marked elements, so a page that moves things in between can't make one frame another's: places are only the names. None is given when the owner wasn't marked, isn't shown, or a root on its way up is a closed shadow root, both at the pairing and again after the read.
+  - A frame pairs only when exactly one marked line and exactly one of the tree's child frames have that place. Frames of another site aren't in the main session's tree, so their lines pair with nothing.
+  - Child frames at the document's own origin are #210's and are never looked at. A document with no child frames gets no world.
+  - In slice 1, frames of another origin inside a same-origin (#210) frame aren't marked: their owner is in that frame's document.
 - **One deadline for the whole stitched read** (Fable's SF7): `SNAPSHOT_MS` covers the top and every frame. A frame not done by then reads `[contents not read: out of time]`, never a 3 s wait per frame.
 - **No debugger command at all** when the top's walk found no candidate frame (an `<iframe>` of another origin that's shown). Slice 1 measures the read with no frames, and with 1 and 8 frames.
 
@@ -125,8 +131,19 @@ Each opened frame gets **its own Chord world**, made through the debugger in tha
 
 ## Slices (as #210's)
 
-1. **Read only:** per-frame worlds, the origin and Never rules, the stitched snapshot with refs and its deadline, staleness, the outline's frame line. No acting.
-2. **Click and hover:** pointing, `deep.ts`'s hit and open checks in the frame's world, and the card and bar lines, after the owner's mock.
+1. **Read only, with no refs** (the planner, 2026-11-29: as #210 reads frames under a lease). It covers:
+   - per-frame worlds;
+   - the origin and Never rules, before and after each read;
+   - owners paired by their place in their parent's world;
+   - #210's read rules;
+   - the cap of 8, and one deadline, with no command without a candidate;
+   - the outline's frame line (`[from host]`, the mock's recommended form for now).
+
+   `wait_for` says it doesn't look inside these frames yet. A snapshot or find whose frames the cap or the deadline left out says so too. No acting.
+2. **Refs, click and hover:**
+   - refs inside these frames, with their (session, frame, `loaderId`) keying and ops pinned to the recorded context (SF4);
+   - pointing, and `deep.ts`'s hit and open checks in the frame's world (SF5);
+   - the card and bar lines, after the owner's mock.
 3. **Text, keys and choices:** the guard by frame id, the frame's own block lifted, focus, `values` and insertion in the frame's world. After #444.
 
 ## Limits
@@ -134,6 +151,15 @@ Each opened frame gets **its own Chord world**, made through the debugger in tha
 - **A navigation between the last hit test and the press** lands the press on the new document, as at the top. The press is one input; nothing typed follows it, since text waits for `pressSeen` in the recorded document.
 - **A `javascript:` URL that replaces a frame's document can keep its `loaderId`.** The in-world identity check (the recorded document, connected) catches it.
 - **8 decoy frames placed first** use up the cap, and the frame the user cares about reads `[contents not read: too many frames]`. That fails closed: it isn't read.
+- **A page that moves its frames between the top’s walk and the pairing** can no longer put one frame’s contents under another’s line (#451 round 2): pairing is by identity in the walk’s own world. Such a frame is read under its own line, or, if its owner changed after the read, says it couldn’t be matched.
+- **The top, pinned:** the tree's top must be the read's address, and its document unchanged after each frame's read (#451, S3). A tree that can't be had, or the deadline lost waiting for it, makes every marked frame say *out of time* (S2).
+- **The diff after an action** reads these frames as the snapshot does. A frame left out by the cap or the deadline makes the read count as cut, so the diff bails rather than call the frame's contents gone (#451, B2). Slice 2's refs inside frames have no page ids yet, so they'll show as new in each diff until frame ids get their own span.
+- **`wait_for` with `gone`** (round 2, NB1):
+  - In the page, it's met as on main: by what it can look at.
+  - Where a snapshot reads these frames (an agent's own tab), a page that passed a frame it can't enter is settled by one stitched read. It's met unless a frame read from the site holds what's waited for, or one was left out. Otherwise it waits on, with the note.
+  - Elsewhere, or past another site's frame alone, it's met as on main, with no note: "call snapshot" is never said about a frame no snapshot reads.
+- **Carried to slice 2:** once frames inside same-origin frames are read, a place must carry its document. A reload to the same address between the walk and the tree isn't caught by the top pin (the read's address and the tree's agree).
+- **Frames of another origin inside a same-origin frame** stay `[contents not accessible]` in slice 1 (above).
 
 ## Fable's review (2026-11-29): what changed
 
