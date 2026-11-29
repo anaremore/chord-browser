@@ -382,6 +382,47 @@ test('the proxy for every chord and a chord’s own, set in Settings: pages, pri
   rmSync(profile, { recursive: true, force: true, maxRetries: 3 });
 });
 
+test('a PAC file served over http, set in Settings (#464, B1): the first page and a typed suggestion go through its proxy at once, never direct', async () => {
+  // The file names proxy A for every address; it's fetched by the network service over http, as a company's would be.
+  const fetched: string[] = [];
+  const pacServer = createServer((req, res) => {
+    fetched.push(req.url ?? '');
+    res.writeHead(200, { 'content-type': 'application/x-ns-proxy-autoconfig' });
+    res.end(`function FindProxyForURL(url, host) { return "PROXY 127.0.0.1:${proxyA.port}"; }`);
+  });
+  const pac = await listen(pacServer);
+  const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
+  const app = await launch(profile, { CHORD_HOME_URL: 'about:blank' });
+  try {
+    const shell = await pageWhere(app, isShell);
+    const overlay = await pageWhere(app, isOverlay);
+    clearSeen();
+    const settings = await privacy(app, shell);
+    const forAll = settings.getByRole('radiogroup', { name: 'Proxy for every chord' });
+    await forAll.getByRole('radio', { name: /^An automatic configuration file/ }).click();
+    await settings.getByLabel('Proxy for every chord: configuration file address', { exact: true }).fill(`http://127.0.0.1:${pac.port}/proxy.pac`);
+    await settings.getByRole('button', { name: 'Use this proxy' }).click();
+    await expect(forAll.getByRole('radio', { name: /^An automatic configuration file/ }).getByLabel('In use')).toBeVisible();
+    // A page at once: closing connections right after setProxy cancelled the file's download, and every request
+    // failed (ERR_MANDATORY_PROXY_CONFIGURATION_FAILED) for about 8 s.
+    await visit(shell, overlay, url('/pac'));
+    await expect.poll(titleOf(app, '/pac'), { timeout: 4_000 }).toBe('Via A /pac');
+    // Chord's suggestions: a session made on the first query, behind the file too.
+    await commandBar(shell, overlay);
+    await overlay.keyboard.type('files');
+    await expect(overlay.getByRole('option').filter({ hasText: 'files via Via A' })).toBeVisible({ timeout: 4_000 });
+    await overlay.keyboard.press('Escape');
+    expect(fetched.length).toBeGreaterThan(0);
+    // What was asked for behind the file: never direct. (The update check a second after launch, before the file was
+    // set, went direct as it should with no proxy.)
+    expect(direct.seen.filter((seen) => /\/pac$|\/suggest\?q=/.test(seen))).toEqual([]);
+  } finally {
+    await app.close();
+    pacServer.close();
+  }
+  rmSync(profile, { recursive: true, force: true, maxRetries: 3 });
+});
+
 test('SOCKS5 sends sites’ names to the proxy, never to this computer’s DNS; SOCKS4, which Chord doesn’t offer, would look them up here', async () => {
   const socks = await startSocks(direct.port);
   const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
@@ -419,6 +460,13 @@ test('SOCKS5 sends sites’ names to the proxy, never to this computer’s DNS; 
     const probed = await app.evaluate(
       async ({ session }, { rules, address, want }) => {
         const probe = session.fromPartition('socks4-probe', { cache: false });
+        // Chord sets every new session's proxy itself, its check proxy first, then the proxy for every chord (#464):
+        // that's done before this one is set, so it isn't set over it.
+        for (const until = Date.now() + 10_000; Date.now() < until; ) {
+          if ((await probe.resolveProxy(address)).startsWith('SOCKS5 ')) break;
+          await new Promise((done) => setTimeout(done, 20));
+        }
+        await new Promise((done) => setTimeout(done, 100));
         await probe.setProxy({ proxyRules: rules });
         let proxy = await probe.resolveProxy(address);
         for (const until = Date.now() + 10_000; proxy !== want && Date.now() < until; ) {

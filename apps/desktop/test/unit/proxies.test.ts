@@ -8,7 +8,7 @@ import { DEFAULT_SETTINGS, type ProxySettings } from '@chord/core';
 import type { Session, WebContents } from 'electron';
 import { describe, expect, it } from 'vitest';
 import { Proxies, type ProxyOwner } from '../../src/main/proxy';
-import { answerOf } from './proxy-fakes';
+import { answerOf, isCheckProxy } from './proxy-fakes';
 
 const SYSTEM = DEFAULT_SETTINGS.proxy;
 const A: ProxySettings = { mode: 'server', server: { scheme: 'http', host: '10.0.0.2', port: 3128, bypass: [] }, pac: null };
@@ -18,11 +18,15 @@ const NONE: ProxySettings = { mode: 'none', server: null, pac: null };
 /** A session that records what it's told, answering setProxy and closeAllConnections a tick later, as Electron does. */
 function fakeSession(name: string) {
   const calls: string[] = [];
+  /** Chord's check proxy set (#464), apart from the configs. */
+  const checks = { count: 0 };
   let config: { mode: string; proxyRules?: string } | null = null;
   const session = {
     name,
     setProxy: (next: { mode: string; proxyRules?: string }) => {
-      calls.push(`setProxy ${next.mode}${next.proxyRules ? ` ${next.proxyRules}` : ''}`);
+      // Chord's check proxy, set before each config (#464), isn't what these tests are about.
+      if (isCheckProxy(next)) checks.count++;
+      else calls.push(`setProxy ${next.mode}${next.proxyRules ? ` ${next.proxyRules}` : ''}`);
       config = next;
       return new Promise<void>((resolve) => setTimeout(resolve, 1));
     },
@@ -33,7 +37,7 @@ function fakeSession(name: string) {
       return new Promise<void>((resolve) => setTimeout(resolve, 1));
     },
   } as unknown as Session;
-  return { session, calls };
+  return { session, calls, checks };
 }
 
 function fakeContents(session: Session) {
@@ -70,9 +74,11 @@ describe('Proxies', () => {
     const { proxies, start } = setup(A);
     start();
     const made = fakeSession('chord-updates');
-    // session-created fires inside fromPartition: setProxy is called before the session is handed back.
+    // session-created fires inside fromPartition: the check proxy is set before the session is handed back (nothing can
+    // go direct from it), and the proxy wanted once the network service answers that (#464).
     proxies.created(made.session);
-    expect(made.calls).toEqual(['setProxy fixed_servers http://10.0.0.2:3128']);
+    expect(made.checks.count).toBe(1);
+    expect(made.calls).toEqual([]);
     const ready = proxies.ready(made.session);
     expect(ready).not.toBeNull();
     await ready;
@@ -96,7 +102,7 @@ describe('Proxies', () => {
     ['a chord with its own sign-ins but no proxy of its own: the one for every chord', 'p-quiet', { 'p-lab': B }, ['setProxy fixed_servers http://10.0.0.2:3128']],
     ['shared sign-ins: the one for every chord', 'default', { 'p-lab': B }, ['setProxy fixed_servers http://10.0.0.2:3128']],
     ['a private window: the one for every chord', 'private-w2', { 'p-lab': B }, ['setProxy fixed_servers http://10.0.0.2:3128']],
-  ])('makes a profile’s session with its proxy, once: %s', (_name, owner, own, calls) => {
+  ])('makes a profile’s session with its proxy, once: %s', async (_name, owner, own, calls) => {
     const { proxies, start } = setup(A, own);
     start();
     const made = fakeSession(String(owner));
@@ -105,7 +111,10 @@ describe('Proxies', () => {
       proxies.created(made.session);
       return made.session;
     });
-    expect(made.calls).toEqual(calls);
+    // The check proxy at once, as it's made (#464); its own once that's answered, then its connections close.
+    expect(made.checks.count).toBe(1);
+    await proxies.settled();
+    expect(made.calls).toEqual([...calls, 'closeAllConnections']);
   });
 
   it('after a change, sets each session that should change, closes its connections, and only then lets requests go', async () => {
@@ -126,13 +135,13 @@ describe('Proxies', () => {
     expect(proxies.ready(lab.session)).toBeNull();
     const ready = proxies.ready(shared.session)!;
     expect(ready).not.toBeNull();
-    let letGo = false;
-    void ready.then(() => (letGo = true));
+    // What was done by the time requests could go: set, then closed (#464: last, once the network service uses it).
+    let doneThen: string[] | null = null;
+    void ready.then(() => (doneThen = [...shared.calls]));
     await new Promise((r) => setTimeout(r, 1));
-    expect(shared.calls).toEqual(['setProxy direct', 'closeAllConnections']);
-    expect(letGo).toBe(false);
+    expect(doneThen).toBeNull();
     await ready;
-    expect(letGo).toBe(true);
+    expect(doneThen).toEqual(['setProxy direct', 'closeAllConnections']);
 
     // The same again changes nothing.
     proxies.sync();
@@ -151,7 +160,8 @@ describe('Proxies', () => {
     settings.all = NONE;
     proxies.sync();
     await proxies.settled();
-    expect(made.calls).toEqual(['setProxy fixed_servers socks5://10.0.0.3:1080', 'closeAllConnections', 'setProxy direct', 'closeAllConnections']);
+    // B, no longer wanted while it was on the check proxy, stops before it's set (#464, Opus's N2): direct alone.
+    expect(made.calls).toEqual(['setProxy direct', 'closeAllConnections']);
   });
 
   it('keeps WebRTC to the proxy in pages behind one, and lets it be again without', async () => {

@@ -10,11 +10,14 @@
  *   proxy there. Profiles' sessions are made through `make`, which says whose.
  * - **Nothing loads first.** setProxy resolves before Chromium's network
  *   service uses the new config (#462: a session made just now sent its first
- *   request direct). So until the old connections are closed and the network
- *   service answers the config for a probe address (`resolveProxy`, `taken`),
- *   `ready` is pending, and TabManager and Chord's own requests wait for it. A
- *   network service that never does fails closed, as a failed setProxy does. A
- *   page already open isn't stopped, but its connections are.
+ *   request direct). So each try sets a check proxy that answers nothing
+ *   (CHECK_PROXY), waits until the network service answers it, sets the config
+ *   wanted, waits until the answer is anything else, and only then closes the
+ *   old connections; until then `ready` is pending, and TabManager and Chord's
+ *   own requests wait for it. A network service that never answers fails
+ *   closed, as a failed setProxy does. A page already open isn't stopped; its
+ *   idle and pooled connections close, but a response still streaming or a
+ *   WebSocket can stay on the route it opened on (#467).
  * - **No work without one.** A session that should use the system's proxy,
  *   as Electron's do already, is never touched: no setProxy, nothing pending.
  * - **WebRTC** sends nothing past a proxy: its pages get `disable_non_proxied_udp`.
@@ -93,54 +96,46 @@ const SYSTEM = JSON.stringify(DEFAULT_PROXY_CONFIG);
 /** `applied` once setProxy has changed what's in place but closing the old connections hasn't answered: not known. */
 const UNKNOWN = 'unknown';
 
-/** Probe addresses for `taken`: the first no bypass rule names is asked about. */
-const PROBE_HOSTS = ['chord-proxy-check.invalid', 'chord-proxy-check.example', 'chord-proxy-check.test', 'chord-proxy-check.localhost.example'];
-/** How long `taken` asks before the config counts as failed (#462): 5, 10, 20… ms, then 200 ms, about 1.7 s in all. */
+/**
+ * The check proxy (#464, Opus's sentinel): a proxy that answers nothing, on a name that never resolves. Each try sets
+ * it first and waits until the network service answers it, then sets the config wanted and waits until the answer is
+ * anything else. So whatever the config (a server, a PAC file's, direct, the system's), its answer needn't be known
+ * ahead, bypass rules needn't be read, and a request between the two fails at the check proxy: none goes direct.
+ */
+export const CHECK_PROXY = { mode: 'fixed_servers', proxyRules: 'http://chord-proxy-check.invalid:9' } as const;
+/** What resolveProxy answers for `PROBE` while CHECK_PROXY is in use, as Chromium writes it. */
+const CHECK_ANSWER = 'proxy chord-proxy-check.invalid:9';
+/** The address asked about. */
+const PROBE = 'https://chord-proxy-check.invalid/';
+/** The waits between asks before a config counts as not taken (#462): 5, 10, 20… ms, then 200 ms, about 1.5 s in all. */
 const TAKEN_WAITS_MS = [0, 5, 10, 20, 40, 80, 160, 200, 200, 200, 200, 200, 200];
+/** One ask at most this long: a PAC file on a slow host fails the try (said, held, tried again), never holds launch. */
+const ASK_MS = 10_000;
 
-/** Whether a bypass rule (`*.example.com`, `.example.com`, `example.com`, `*`) names `host`. Addresses and ranges never name ours. */
-function bypasses(rule: string, host: string): boolean {
-  const r = rule.trim().toLowerCase().replace(/^[a-z]+:\/\//, '').replace(/:\d+$/, '');
-  if (r === '*') return true;
-  const suffix = r.replace(/^\*/, '');
-  if (!suffix) return false;
-  return suffix.startsWith('.') ? host.endsWith(suffix) || host === suffix.slice(1) : host === suffix || host.endsWith(`.${suffix}`) || (r.startsWith('*') && host.endsWith(suffix));
+/** The first proxy resolveProxy answers for PROBE, lower case; a timeout (ASK_MS) rejects. */
+function ask(ses: Session): Promise<string> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => reject(new Error('The network service didn’t answer which proxy it uses')), ASK_MS);
+  });
+  return Promise.race([ses.resolveProxy(PROBE), timeout])
+    .then((answer) => answer.split(';')[0]!.trim().toLowerCase())
+    .finally(() => clearTimeout(timer));
 }
 
 /**
- * What the network service answers once `config` is in use, for a probe address no bypass rule names: a PAC string
- * (`PROXY host:port`, `HTTPS …`, `SOCKS5 …`, `DIRECT`). Null when that can't be known ahead (a PAC script's answer is
- * its own), so `taken` asks once, as a sync point after the close, and doesn't compare.
+ * Asked until `done` says the answer is the one wanted, within TAKEN_WAITS_MS; rejects if it never is (the try fails
+ * closed), and stops asking once `current` says a newer config is wanted (#464, Opus's N2).
  */
-export function proxyAnswer(config: { mode?: string; proxyRules?: string; proxyBypassRules?: string }): { probe: string; answer: string } | null {
-  const bypass = (config.proxyBypassRules ?? '').split(/[,;]/).filter((r) => r.trim());
-  const host = PROBE_HOSTS.find((h) => !bypass.some((rule) => bypasses(rule, h)));
-  if (config.mode === 'direct') return { probe: `https://${PROBE_HOSTS[0]}/`, answer: 'direct' };
-  if (config.mode !== 'fixed_servers' || !config.proxyRules) return null;
-  if (!host) return bypass.some((rule) => rule.trim() === '*') ? { probe: `https://${PROBE_HOSTS[0]}/`, answer: 'direct' } : null;
-  const [scheme, hostPort] = config.proxyRules.split('://');
-  if (!hostPort) return null;
-  const word = scheme === 'http' ? 'PROXY' : scheme === 'https' ? 'HTTPS' : scheme === 'socks5' ? 'SOCKS5' : null;
-  return word ? { probe: `https://${host}/`, answer: `${word} ${hostPort}`.toLowerCase() } : null;
-}
-
-/**
- * Whether the network service uses `config` now: asked until it answers what `config` gives, within TAKEN_WAITS_MS;
- * rejects if it never does, so the try fails closed (#462). A config whose answer can't be known: asked once.
- */
-async function taken(ses: Session, config: Parameters<Session['setProxy']>[0]): Promise<void> {
-  const want = proxyAnswer(config as { mode?: string; proxyRules?: string; proxyBypassRules?: string });
-  if (!want) {
-    await ses.resolveProxy(`https://${PROBE_HOSTS[0]}/`);
-    return;
-  }
+async function answered(ses: Session, current: () => boolean, done: (answer: string) => boolean, what: string): Promise<void> {
   let last = '';
   for (const wait of TAKEN_WAITS_MS) {
     if (wait) await new Promise((resolve) => setTimeout(resolve, wait));
-    last = (await ses.resolveProxy(want.probe)).split(';')[0]!.trim().toLowerCase();
-    if (last === want.answer) return;
+    if (!current()) throw new Error('a newer config is wanted');
+    last = await ask(ses);
+    if (done(last)) return;
   }
-  throw new Error(`The proxy didn't take in the network service (it said ${last || 'nothing'})`);
+  throw new Error(`${what} didn't take in the network service (it said ${last || 'nothing'})`);
 }
 
 /** After a failed setProxy, the waits before each next try: then the last, for as long as it's wanted. */
@@ -347,16 +342,24 @@ export class Proxies {
     // network service uses it (`taken`), then the config (Opus's SF2, Neon's B2 on #331; #462: a session made just
     // now too, whose first request went direct). A close or a check that fails leaves it unknown: any config is set
     // again. A try queued behind another for a config no longer wanted: skipped, never set over the newer one.
+    const current = () => key === tracked.wanted && this.sessions.get(ses) === tracked && !this.stopped;
+    // In this order (#464, B1): closing connections right after setProxy cancelled a PAC file's download, and closing
+    // before the config took left a connection made in between on the old route. The check proxy first (CHECK_PROXY),
+    // then the config wanted, each until the network service answers it; then the old connections go.
     const set = (): Promise<void> =>
       key !== tracked.wanted
         ? Promise.reject(new Error('a newer config is wanted'))
         : ses
-            .setProxy(config)
+            .setProxy(CHECK_PROXY)
             .then(() => {
               tracked.applied = UNKNOWN;
-              return ses.closeAllConnections();
+              return answered(ses, current, (answer) => answer === CHECK_ANSWER, 'The check proxy');
             })
-            .then(() => taken(ses, config))
+            .then(() => ses.setProxy(config))
+            // Any answer but the check proxy's is the config wanted: the only other one set. A direct one is DIRECT,
+            // as a system with none says too; neither goes anywhere but where it's set to (#464, Opus's N4).
+            .then(() => answered(ses, current, (answer) => answer !== CHECK_ANSWER, 'The proxy'))
+            .then(() => ses.closeAllConnections())
             .then(() => void (tracked.applied = key));
     const attempt: Promise<unknown> = (tracked.attempt ? tracked.attempt.then(set, set) : set()).then(
       () => {
@@ -400,6 +403,9 @@ export class Proxies {
     tracked.answered = true;
     if (failure === null) {
       tracked.tries = 0;
+      // A failed try's next one, still waiting, isn't wanted: it would set and close again a moment later (#464, Fable).
+      if (tracked.retry) clearTimeout(tracked.retry);
+      tracked.retry = null;
       tracked.resolve?.();
       tracked.resolve = null;
       tracked.pending = null;
