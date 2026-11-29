@@ -11,7 +11,9 @@
  * the tarball's SHA-256 (logged only, since GitHub doesn't promise its bytes), and the tree hash
  * of `client/` (and the one API file it imports), which must match. Then `npm ci --ignore-scripts` and `docusaurus build` in a
  * staging folder; only the built site (about 5 MB) is kept, and the 600 MB of `node_modules` is
- * deleted at once.
+ * deleted at once. The built site's own tree hash goes in `built.json` beside it, and every cache hit hashes the site
+ * again and checks it (#44): a site changed since it was built isn't trusted, it's built again. (The build's output
+ * can't be pinned as the source is: a docusaurus build isn't the same bytes twice.)
  *
  * **Never blocks a build:** if the download or the install fails (no network, the registry down),
  * or the build does, `ensureSite` says why and the suite skips. A tree that doesn't match the pin
@@ -38,6 +40,11 @@ const sha256 = (data: Buffer) => createHash('sha256').update(data).digest('hex')
 
 export type SiteResult = { ok: true; siteDir: string } | { ok: false; reason: string };
 
+/** What `built.json` records of a built site: the commit and source tree it was built from, and its own files' tree hash. */
+export function siteRecord(dir: string): { commit: string; tree: string; site: string } {
+  return { commit: SITE_COMMIT, tree: SITE_TREE_SHA256, site: treeHash(dir) };
+}
+
 /** Runs a command; on Windows npm and npx are scripts, so through the shell. */
 function run(command: string, args: string[], cwd: string, log: (line: string) => void): boolean {
   log(`${command} ${args.join(' ')}`);
@@ -53,10 +60,14 @@ function run(command: string, args: string[], cwd: string, log: (line: string) =
 /** The built site, fetched and built once, or why it isn't there. */
 export async function ensureSite(log: (line: string) => void = () => {}): Promise<SiteResult> {
   if (existsSync(stamp) && existsSync(join(siteDir, 'index.html'))) {
-    const built = JSON.parse(readFileSync(stamp, 'utf8')) as { commit?: string; tree?: string };
+    const built = JSON.parse(readFileSync(stamp, 'utf8')) as { commit?: string; tree?: string; site?: string };
     if (built.commit === SITE_COMMIT && built.tree === SITE_TREE_SHA256) {
-      log(`test-the-web@${SITE_COMMIT.slice(0, 12)}: built, cached`);
-      return { ok: true, siteDir };
+      // Checked on every hit, as corpus.ts checks its files: a site changed since it was built is built again (#44).
+      if (built.site && built.site === treeHash(siteDir)) {
+        log(`test-the-web@${SITE_COMMIT.slice(0, 12)}: built, cached, its files as built`);
+        return { ok: true, siteDir };
+      }
+      log(built.site ? 'the cached site changed since it was built: building it again' : 'the cached site has no hash of its files (built before #44): building it again');
     }
   }
   const url = `https://codeload.github.com/bitwarden/test-the-web/tar.gz/${SITE_COMMIT}`;
@@ -89,7 +100,7 @@ export async function ensureSite(log: (line: string) => void = () => {}): Promis
     rmSync(join(siteDir, '..'), { recursive: true, force: true });
     mkdirSync(join(siteDir, '..'), { recursive: true });
     renameSync(join(client, 'build'), siteDir);
-    writeFileSync(stamp, `${JSON.stringify({ commit: SITE_COMMIT, tree: SITE_TREE_SHA256 })}\n`);
+    writeFileSync(stamp, `${JSON.stringify(siteRecord(siteDir))}\n`);
     log(`built into ${siteDir}`);
     return { ok: true, siteDir };
   } finally {

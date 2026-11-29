@@ -126,8 +126,13 @@ async function fillStep(page: Page, step: SignInStep): Promise<string[]> {
   return problems;
 }
 
-/** A negative step's field clicked, as a person would: the agent's `focus` must open no menu. */
-async function noMenu(page: Page, step: NegativeStep): Promise<string[]> {
+/**
+ * A negative step's field clicked, as a person would: the agent's `focus` must open no menu. `started`: the agent sent
+ * its first `forms` on this page (it always does, an empty list too). Without it, no `focus` would mean nothing: a
+ * dead agent sends none either (#44).
+ */
+async function noMenu(page: Page, step: NegativeStep, started: boolean): Promise<string[]> {
+  if (!started) return ['menu: the agent sent nothing on this page (it didn’t start?)'];
   await call(page, 'clear');
   await loc(page, step.field).click({ timeout: 5000 });
   await settle(page);
@@ -169,6 +174,7 @@ test('test-the-web, held to its baseline', async ({ page, context }) => {
     // Woken at load, as the sentinel wakes it, and left running through the steps.
     await call(page, 'start');
     await settle(page);
+    const started = (await call(page, 'messages')).some(([channel]) => channel === 'forms');
     let pageRight = true;
     for (const step of p.steps) {
       steps++;
@@ -189,7 +195,7 @@ test('test-the-web, held to its baseline', async ({ page, context }) => {
         } else wrong.push(...result.wrong);
         if (step.kind === null) {
           negatives++;
-          const menu = result.notFound.length ? [] : await noMenu(page, step);
+          const menu = result.notFound.length ? [] : await noMenu(page, step, started);
           if (!menu.length && !result.notFound.length) rightNegatives++;
           wrong.push(...menu);
         } else {
