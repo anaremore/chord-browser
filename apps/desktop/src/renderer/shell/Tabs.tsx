@@ -256,9 +256,13 @@ export function SidebarDnd({
             const next = moveId(ids, String(source.id), String(target.id));
             if (next !== ids) {
               const order = { chordId: c, section, ids: next, moved: String(source.id), hiding: d.active?.type === 'folder' ? d.active.id : null };
+              // Pinned's projection from its new place too: onDragMove projected from the place before this move, and the
+              // pointer may not move again before it's let go (#503).
+              const { position } = event.operation;
+              const projected = section === 'pinned' ? (projectWithin(String(source.id), next.indexOf(String(source.id)), position.current.x - position.initial.x) ?? d.projected) : d.projected;
               // A second move before React draws the first builds on it.
-              latest.current = { ...latest.current, drag: { ...d, order } };
-              setDrag((dd) => ({ ...dd, order }));
+              latest.current = { ...latest.current, drag: { ...d, order, projected } };
+              setDrag((dd) => ({ ...dd, order, projected }));
               // As dnd-kit does after its own moves: the dragged row is under the pointer now, until it moves on.
               manager.collisionObserver.disable();
               void manager.renderer.rendering
@@ -339,9 +343,12 @@ export function SidebarDnd({
           // Within Pinned: where the projection says, at the depth it showed. The rows stay in the order the drag
           // left them until main has the move (the move puts it there), so nothing jumps back.
           if (isSortable(source) && from === 'pinned' && (to === 'pinned' || to === null)) {
-            const drop = projected ?? projectWithin(nodeId, source.index, position.current.x - position.initial.x);
-            if (!drop) return;
+            // From the place the drag shows the row in (the order it left), never a projection from a move before the
+            // last one: a move that gave the row its place, let go right after, landed it one row above (#503).
             const held = order?.chordId === c && order.section === 'pinned' ? order : null;
+            const shown = held ? held.ids.indexOf(nodeId) : -1;
+            const drop = projectWithin(nodeId, shown >= 0 ? shown : source.index, position.current.x - position.initial.x) ?? projected;
+            if (!drop) return;
             if (held) setDrag((d) => ({ ...d, order: held }));
             void api.state
               .dispatch({ t: 'node.move', nodeId, section: 'pinned', index: drop.index, parentId: drop.parentId })

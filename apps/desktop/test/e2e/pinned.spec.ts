@@ -216,6 +216,42 @@ async function carry(shell: Page, from: Locator, to: { x: number; y: number }) {
   await shell.mouse.move(to.x, to.y, { steps: 12 });
 }
 
+// #503: a drop lands where the drag showed the row, even when the pointer's last move before letting go is the one that
+// moved it (its place changed with no move after it). Carried down a pixel at a time until its place changes, then let
+// go at once: before, the drop used the place from the move before (one row short).
+test('let go right after the move that gave the row its place: it lands there, never one above (#503)', async () => {
+  const { app, shell } = await longPinned();
+  try {
+    const pinned = pinnedTree(shell);
+    const order = await pinnedOrder(shell);
+    const id = order[1]!;
+    const row = pinned.locator(`[data-row][data-id="${id}"]`).first();
+    const b = (await row.boundingBox())!;
+    const x = b.x + b.width / 2;
+    let y = b.y + b.height / 2;
+    await shell.mouse.move(x, y);
+    await shell.mouse.down();
+    await shell.mouse.move(x, y + 6, { steps: 4 });
+    y += 6;
+    // Down to just short of where the row would move past the one under it (a few rows down), a pixel at a time.
+    const place = async () => Number(await row.getAttribute('aria-posinset'));
+    let shown = await place();
+    const start = shown;
+    for (let i = 0; i < 6 * ROW && shown - start < 3; i++) {
+      y += 1;
+      await shell.mouse.move(x, y);
+      shown = await place();
+    }
+    expect(shown - start).toBeGreaterThanOrEqual(3);
+    // That move gave it its place: let go now.
+    await shell.mouse.up();
+    await expect.poll(async () => (await pinnedOrder(shell)).indexOf(id)).toBe(shown - 1);
+    await expect(row).toHaveAttribute('aria-posinset', String(shown));
+  } finally {
+    await app.close();
+  }
+});
+
 test('a drag past the edge of a long Pinned scrolls it, and the row lands among rows that weren’t mounted when it began', async () => {
   const { app, shell } = await longPinned();
   try {
