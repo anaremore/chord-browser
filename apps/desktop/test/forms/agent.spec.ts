@@ -35,6 +35,7 @@ test.beforeEach(async ({ context }) => {
 type Message = [string, Record<string, unknown>];
 interface AgentTest {
   start(): void;
+  stop(): void;
   fill(payload: unknown): void;
   messages(): Message[];
   clear(): void;
@@ -201,8 +202,9 @@ test('a password field shown and hidden every frame while its form has focus: sc
     const u = document.getElementById('u') as HTMLInputElement;
     u.focus();
     const before = g.scans;
-    // 120 frames (about 2 s): the page flips the password field each frame, before the agent's flush runs. A letter
-    // typed in the first wakes the agent; from there each scan asks for the next flush.
+    // 120 frames (about 2 s): the page flips the password field each frame, before the agent's flush runs. The focus
+    // above asked for the first flush; from there each scan asks for the next. (The input event changes nothing: the
+    // agent hears only a person's.)
     const p = document.getElementById('p') as HTMLElement;
     let frame = 0;
     g.pump(120, () => {
@@ -434,20 +436,123 @@ test('a one-step sign-in that shows its password field when the email takes focu
 // sign-in by the time you pick, and the pick fills both; quiet where nothing shows.
 const LATE_REVEAL = '<form id="f"><input id="u" type="email" name="email" aria-label="Email"><input id="p" type="password" name="password" aria-label="Password" style="display:none"><button>Log in</button></form>';
 
-test('a password field the page shows 300 ms after the email takes focus, with no event: a sign-in by then, and a pick fills both (#41)', async ({ page }) => {
+test('a password field the page shows after the email takes focus, with no event: a sign-in then, and a pick fills both (#41)', async ({ page }) => {
   const a = await open(page, LATE_REVEAL);
-  await page.evaluate(() => document.getElementById('u')!.addEventListener('focus', () => setTimeout(() => ((document.getElementById('p') as HTMLElement).style.display = ''), 300)));
   await a.clear();
   await page.focus('#u');
   await a.settle();
   expect((await a.of('focus')).at(-1)).toMatchObject({ formId: 'f1', role: 'username' });
   expect((await a.of('focus')).at(-1)?.['kind']).not.toBe('sign-in');
-  await page.waitForTimeout(600);
-  expect((await a.of('focus')).at(-1)).toMatchObject({ formId: 'f1', kind: 'sign-in', role: 'username' });
+  // The page shows it now, as a timer would: a style set from here fires no event the agent hears (#504 r1, Fable's S3).
+  await page.evaluate(() => void ((document.getElementById('p') as HTMLElement).style.display = ''));
+  await expect.poll(async () => (await a.of('focus')).at(-1)?.['kind'], { timeout: 2_000 }).toBe('sign-in');
   await a.clear();
   await fill(page, FILL);
   expect(await a.of('filled')).toEqual([{ formId: 'f1', ok: true }]);
   expect(await page.inputValue('#p')).toBe('secret pass');
+});
+
+// #504 r1 (Fable's S1): a React conditional render: the password field isn't in the form at all until 300 ms after the
+// email takes focus. The watch starts on a username-only form too, and a password field added counts as a reveal.
+test('a password field the page adds 300 ms after the email takes focus: a sign-in by then, and a pick fills both (#504)', async ({ page }) => {
+  const a = await open(page, '<form id="f"><input id="u" type="email" name="email" aria-label="Email"><button>Log in</button></form>');
+  await page.evaluate(() =>
+    document.getElementById('u')!.addEventListener('focus', () =>
+      setTimeout(() => {
+        const p = document.createElement('input');
+        Object.assign(p, { id: 'p', type: 'password', name: 'password' });
+        p.setAttribute('aria-label', 'Password');
+        document.getElementById('u')!.after(p);
+      }, 300),
+    ),
+  );
+  await a.clear();
+  await page.focus('#u');
+  await expect.poll(async () => (await a.of('focus')).at(-1)?.['kind'], { timeout: 3_000 }).toBe('sign-in');
+  await a.clear();
+  await fill(page, FILL);
+  expect(await a.of('filled')).toEqual([{ formId: 'f1', ok: true }]);
+  expect(await page.inputValue('#p')).toBe('secret pass');
+});
+
+/** Counts the watch's looks: each asks the focused form for its password fields once (#504 r1, Fable's S2). */
+const countLooks = (page: Page) =>
+  page.evaluate(() => {
+    const own = Element.prototype.querySelectorAll;
+    const g = globalThis as unknown as { looks: number };
+    g.looks = 0;
+    Element.prototype.querySelectorAll = function (this: Element, selector: string) {
+      if (selector === 'input[type=password]') g.looks++;
+      return own.call(this, selector);
+    } as typeof own;
+  });
+const looks = (page: Page) => page.evaluate(() => (globalThis as unknown as { looks: number }).looks);
+
+test('the watch’s bounds: about 20 looks in its 2 s, then none; none after blur, after stop, or on a form whose password shows (#504)', async ({ page }) => {
+  // Its deadline: nothing shown, a look every 100 ms for 2 s, then none.
+  await open(page, LATE_REVEAL);
+  await countLooks(page);
+  await page.focus('#u');
+  await page.waitForTimeout(2_600);
+  const atDeadline = await looks(page);
+  expect(atDeadline).toBeGreaterThan(10);
+  expect(atDeadline).toBeLessThanOrEqual(21);
+  await page.waitForTimeout(600);
+  expect(await looks(page)).toBe(atDeadline);
+  // Blur: none after it.
+  await open(page, LATE_REVEAL);
+  await countLooks(page);
+  await page.focus('#u');
+  await page.waitForTimeout(350);
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  const atBlur = await looks(page);
+  await page.waitForTimeout(600);
+  expect(await looks(page)).toBe(atBlur);
+  // The agent stopped: none after.
+  await open(page, LATE_REVEAL);
+  await countLooks(page);
+  await page.focus('#u');
+  await page.waitForTimeout(350);
+  await page.evaluate(() => (globalThis as unknown as { chordAgentTest: AgentTest }).chordAgentTest.stop());
+  const atStop = await looks(page);
+  await page.waitForTimeout(600);
+  expect(await looks(page)).toBe(atStop);
+  // A form whose password field shows already: no watch at all.
+  await open(page, SIGN_IN);
+  await countLooks(page);
+  await page.focus('#u');
+  await page.waitForTimeout(600);
+  expect(await looks(page)).toBe(0);
+});
+
+// #504 r1 (Fable's N1, N2): a field focused while a scan waits out its gap (pending): its watch starts once it's looked
+// at, and main hears no blur in between (the field before it, then this one).
+test('a field focused while a scan waits: no blur in between, and its watch starts once it’s looked at (#504)', async ({ page }) => {
+  const a = await open(page, LATE_REVEAL);
+  await page.focus('#u');
+  await a.settle();
+  await a.clear();
+  // Inside one task: a new form's field, focused (a scan now); that form gone, and another's email focused at once
+  // (within the scan gap: it waits). Its form's password field is hidden.
+  await page.evaluate(() => {
+    const make = (id: string, password: boolean) => {
+      const form = document.createElement('form');
+      form.id = id;
+      form.innerHTML = `<input id="${id}-u" type="email" name="email" aria-label="Email">${password ? `<input id="${id}-p" type="password" name="password" aria-label="Password" style="display:none">` : ''}<button>Log in</button>`;
+      document.body.append(form);
+      (document.getElementById(`${id}-u`) as HTMLInputElement).focus();
+      return form;
+    };
+    make('one', false).remove();
+    make('two', true);
+  });
+  await a.settle();
+  const said = (await a.messages()).map(([c]) => c);
+  expect(said).not.toContain('blur');
+  expect((await a.of('focus')).at(-1)).toMatchObject({ role: 'username' });
+  // Its password field shows now, with no event: the watch, started once the field was looked at, sees it.
+  await page.evaluate(() => void ((document.getElementById('two-p') as HTMLElement).style.display = ''));
+  await expect.poll(async () => (await a.of('focus')).at(-1)?.['kind'], { timeout: 2_000 }).toBe('sign-in');
 });
 
 test('the watch after focus is quiet where nothing shows, and stops: no scan, no message past its first answer (#41)', async ({ page }) => {

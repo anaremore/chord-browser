@@ -5,7 +5,7 @@
  * password-parser.test.ts, and real sites' forms in apps/desktop/test/forms.
  */
 import { describe, expect, it } from 'vitest';
-import { classifyPasswordForm, submitWords, type FormWords, type PasswordField, type PasswordFieldRole, type PasswordFormKind, type PasswordFormRecord } from '../src/index';
+import { classifyPasswordForm, submitWords, withoutGeneratedIds, type FormWords, type PasswordField, type PasswordFieldRole, type PasswordFormKind, type PasswordFormRecord } from '../src/index';
 
 let nextKey = 1;
 /** A field as the agent's scan reports it; `f('password', { name: 'pw' })`. */
@@ -74,6 +74,25 @@ const brokerSignIn = (ids: [string, string]) =>
     ],
     { buttons: ['Forgot your password?', 'Log In'], submits: ['Log In'], headings: ['\u200b', '\u200b'], title: 'Example - User Dashboard' },
   );
+
+// #504 r1 (both reviewers' nit): what's taken out of an id, by shape, true and false, beside what classifying shows.
+describe('withoutGeneratedIds: React’s useId shapes only', () => {
+  it.each<[string, string]>([
+    ['form:r2:', 'form '],
+    ['form:ra:', 'form '],
+    ['form:r1a5:', 'form '],
+    ['form:R2kH1:', 'form '],
+    ['«r2»', ' '],
+    ['_r_2_', ' '],
+    ['form_R_2H1_', 'form '],
+    ['radix-:r0:', 'radix- '],
+  ])('%s: taken out', (id, left) => {
+    expect(withoutGeneratedIds(id)).toBe(left);
+  });
+  it.each(['form:repeat:input', 'form:reenter:input', 'form:register:input', 'form:remember:input', 'form:retypePassword:input', 'username'])('%s: kept', (id) => {
+    expect(withoutGeneratedIds(id)).toBe(id);
+  });
+});
 
 describe('ids a framework generated say nothing', () => {
   it.each<[string, [string, string]]>([

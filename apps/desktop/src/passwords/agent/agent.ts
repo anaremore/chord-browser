@@ -39,7 +39,7 @@
 import { classifyPasswordForm, PASSWORD_LIMITS, type PasswordField, type PasswordFieldRole, type PasswordFormClassification, type PasswordFormKind } from '@chord/core';
 import type { PasswordsAgentChannel, PasswordsAgentMessage, PasswordsFieldSignature, PasswordsFill } from '@chord/ipc';
 import { recipeOf, recipeSubmit, withRecipe } from './recipes';
-import { activeElementOf, controlType, isElementNode, isShadowRootNode, isShown, isTag, MAX_REPORTED_FORMS, rootOf, scanDocument, setControlValue, SKIP_TYPES, submittedBy, valueOfControl, type ScannedForm } from './scan';
+import { activeElementOf, controlType, formlessScope, isElementNode, isShadowRootNode, isShown, isTag, MAX_REPORTED_FORMS, rootOf, scanDocument, setControlValue, SKIP_TYPES, submittedBy, valueOfControl, type ScannedForm } from './scan';
 
 /** What the sentinel exposes in this world (contextBridge.exposeInIsolatedWorld). */
 export interface PasswordsBridge {
@@ -81,7 +81,7 @@ const MAX_ERROR_HINTS = 10;
 const DEADLINE_TAIL_MS = 3000;
 /** Submit signals for one form within this long are one submit: Enter, then the form's `submit`, then the click a browser makes. */
 const ONE_SUBMIT_MS = 1000;
-/** A scan of the page runs at most this often; one wanted sooner runs at the next flush. */
+/** A scan of the page runs at most this often; one wanted sooner runs at the first flush after the gap. */
 const SCAN_GAP_MS = 50;
 /** The flush runs on the next animation frame, or after this long if frames don't come. */
 const FLUSH_MS = 100;
@@ -395,7 +395,11 @@ export function startAgent(bridge: PasswordsBridge, options: AgentOptions = {}):
     else if (scanWanted) rescan();
     const waiting = deferred ? undefined : pending?.deref();
     if (!deferred) pending = null;
-    if (waiting && activeElementOf(doc) === waiting) focusOn(waiting, true);
+    if (waiting && activeElementOf(doc) === waiting) {
+      focusOn(waiting, true);
+      // Its watch, now that it's looked at: onFocusIn couldn't start it, the field not known then (#504 r1, Fable's N1).
+      watchForReveal(waiting);
+    }
     // The page showed a password field in the focused field's form since the last scan: classed again now.
     const active = activeElementOf(doc);
     if (active && revealed(byElement.get(active))) rescanSoon();
@@ -406,6 +410,9 @@ export function startAgent(bridge: PasswordsBridge, options: AgentOptions = {}):
       lastForms = json;
       bridge.send('forms', { forms });
     }
+    // A field focused while the scan waits out its gap is about to be looked at: nothing said of focus until then, so
+    // main hears no blur of the field before it ahead of this one's focus (#504 r1, Fable's N2).
+    if (deferred && pending?.deref() && activeElementOf(doc) === pending.deref()) return;
     const el = focused?.ref.deref();
     const at = live() ? (inFrame ? inFrame.offset() : { x: 0, y: 0, scale: 1 }) : null;
     if (focused && el && isConnectedNode(el) && at) {
@@ -446,17 +453,28 @@ export function startAgent(bridge: PasswordsBridge, options: AgentOptions = {}):
     revealField = null;
   };
   stops.push(stopRevealWatch);
-  /** Bounded: it stops at the first reveal (and classes the form again), when the field loses focus, or at the deadline. */
+  /**
+   * Bounded: it stops at the first reveal (and classes the form again), when the field loses focus, when the agent
+   * stops, or at the deadline. For a form whose password field the last scan saw hidden, or one with none yet (a
+   * username-only form: a page that adds its password field once the email has focus, a React render, #504 r1).
+   */
   const watchForReveal = (el: HTMLInputElement) => {
     stopRevealWatch();
     const k = byElement.get(el);
-    if (!k || !k.scanned.elements.some((e, i) => hiddenAt(k, i) && controlType(e) === 'password')) return;
+    const passwords = (form: KnownForm) => form.scanned.elements.filter((e) => controlType(e) === 'password').length;
+    if (!k || !(k.scanned.elements.some((e, i) => hiddenAt(k, i) && controlType(e) === 'password') || k.classified?.kind === 'username-only')) return;
+    // Where to count the form's password fields: its <form>, or the formless fields' scope.
+    const scope: Element | null = k.scanned.form ?? formlessScope(el);
+    const scanned = passwords(k);
     const until = performance.now() + REVEAL_WATCH_MS;
     revealField = el;
     const look = () => {
       revealTimer = 0;
-      if (released || revealField !== el || activeElementOf(doc) !== el || performance.now() > until) return stopRevealWatch();
-      if (revealed(byElement.get(el))) {
+      if (!live() || revealField !== el || activeElementOf(doc) !== el || performance.now() > until) return stopRevealWatch();
+      const now = byElement.get(el);
+      // One the page shows, or one it adds (the count of the form's password fields isn't the scan's any more).
+      const added = scope !== null && Element.prototype.querySelectorAll.call(scope, 'input[type=password]').length !== scanned;
+      if (added || revealed(now)) {
         stopRevealWatch();
         rescanSoon();
         return;
