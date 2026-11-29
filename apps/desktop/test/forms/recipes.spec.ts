@@ -86,6 +86,113 @@ test('Google’s identifier step: Next, outside the form, submits the first step
   expect(c[0]).toEqual({ formId: expect.any(String), signal: 'button', username: 'ada@example.com' });
 });
 
+test('two identifier steps side by side, each with its own Next (#71): a click on the second’s Next submits the second, never the first', async ({ page }) => {
+  const widget = (id: string) =>
+    `<section id="${id}"><form onsubmit="return false"><input type="email" name="identifier" aria-label="Email or phone"></form>` +
+    '<div id="identifierNext"><div><button type="button"><span>Next</span></button></div></div></section>';
+  const a = await open(page, GOOGLE, widget('one') + widget('two'));
+  await page.locator('#one input').fill('ada@example.com');
+  await page.locator('#two input').fill('bea@example.com');
+  await a.clear();
+  await page.locator('#two #identifierNext span').click();
+  await a.settle();
+  expect(await submits(a)).toEqual([{ formId: expect.any(String), signal: 'button', username: 'bea@example.com' }]);
+  await a.clear();
+  await page.locator('#one #identifierNext span').click();
+  await a.settle();
+  expect(await submits(a)).toEqual([{ formId: expect.any(String), signal: 'button', username: 'ada@example.com' }]);
+});
+
+/** A host element `id` whose open root holds `inner`, made by the page's own script. */
+const inRoot = (id: string, inner: string) =>
+  `<x-signin id="${id}"></x-signin><script>document.getElementById(${JSON.stringify(id)}).attachShadow({ mode: 'open' }).innerHTML = ${JSON.stringify(inner)};</script>`;
+const NEXT = '<div id="identifierNext"><div><button type="button"><span>Next</span></button></div></div>';
+const IDENTIFIER_FORM = '<form onsubmit="return false"><input type="email" name="identifier" aria-label="Email or phone"></form>';
+
+for (const [what, body, click] of [
+  ['its field in a component’s open root, Next outside it', inRoot('w', IDENTIFIER_FORM) + NEXT, '#identifierNext span'],
+  ['the whole step, Next too, in a component’s open root', inRoot('w', IDENTIFIER_FORM + NEXT), '#w #identifierNext span'],
+  ['its form and Next side by side in a component’s open root', inRoot('w', `<div>${IDENTIFIER_FORM}</div><div>${NEXT}</div>`), '#w #identifierNext span'],
+] as const) {
+  test(`one identifier step, ${what} (#439, Fable’s B1): Next submits it, as on main`, async ({ page }) => {
+    const a = await open(page, GOOGLE, body);
+    await page.locator('#w input').fill('ada@example.com');
+    await a.clear();
+    await page.locator(click).click();
+    await a.settle();
+    expect(await submits(a)).toEqual([{ formId: expect.any(String), signal: 'button', username: 'ada@example.com' }]);
+  });
+}
+
+test('Google’s password step with Passwd in a component’s open root (#439, Fable’s B1): Next submits it with the carried email, as on main', async ({ page }) => {
+  const a = await open(
+    page,
+    'https://accounts.google.com/v3/signin/challenge/pwd',
+    inRoot('w', '<form onsubmit="return false"><input type="email" name="identifier" value="ada@example.com" hidden><input type="password" name="Passwd" aria-label="Enter your password"></form>') +
+      '<div id="passwordNext"><div><button type="button"><span>Next</span></button></div></div>',
+  );
+  await page.locator('#w input[name="Passwd"]').fill('secret pass');
+  await a.clear();
+  await page.locator('#passwordNext button').click();
+  await a.settle();
+  const c = await submits(a);
+  expect(c).toHaveLength(1);
+  expect(c[0]).toMatchObject({ signal: 'button', kind: 'sign-in', values: { username: 'ada@example.com', password: 'secret pass' } });
+});
+
+test('two identifier steps, each in its own component’s root with its own Next beside it (#439, Opus’s B1): each Next submits its own', async ({ page }) => {
+  const a = await open(page, GOOGLE, `<section id="s1">${inRoot('one', IDENTIFIER_FORM)}${NEXT}</section><section id="s2">${inRoot('two', IDENTIFIER_FORM)}${NEXT}</section>`);
+  await page.locator('#one input').fill('ada@example.com');
+  await page.locator('#two input').fill('bea@example.com');
+  await a.clear();
+  await page.locator('#s2 #identifierNext span').click();
+  await a.settle();
+  expect(await submits(a)).toEqual([{ formId: expect.any(String), signal: 'button', username: 'bea@example.com' }]);
+  await a.clear();
+  await page.locator('#s1 #identifierNext span').click();
+  await a.settle();
+  expect(await submits(a)).toEqual([{ formId: expect.any(String), signal: 'button', username: 'ada@example.com' }]);
+});
+
+test('Google’s identifier step with the password step’s form already in the page, hidden (#439, Fable’s S1): Next submits the shown one', async ({ page }) => {
+  const a = await open(
+    page,
+    GOOGLE,
+    IDENTIFIER_FORM + '<form style="display:none" onsubmit="return false"><input type="email" name="identifier" value="old@example.com" hidden><input type="password" name="Passwd"></form>' + NEXT,
+  );
+  await page.locator('input[aria-label="Email or phone"]').fill('ada@example.com');
+  await a.clear();
+  await page.locator('#identifierNext span').click();
+  await a.settle();
+  expect(await submits(a)).toEqual([{ formId: expect.any(String), signal: 'button', username: 'ada@example.com' }]);
+});
+
+test('Okta’s identifier step with a hidden second form and a div submit outside both (#439, Fable’s S1): it submits the shown one', async ({ page }) => {
+  const a = await open(
+    page,
+    'https://example.okta.com/signin',
+    '<form onsubmit="return false"><input name="identifier" aria-label="Username"></form>' +
+      '<form style="display:none" onsubmit="return false"><input id="okta-signin-username" name="username" aria-label="Username"><input id="okta-signin-password" name="password" type="password" aria-label="Password"></form>' +
+      '<div id="okta-signin-submit" role="button" tabindex="0">Next</div>',
+  );
+  await page.locator('input[name="identifier"]').first().fill('ada@example.com');
+  await a.clear();
+  await page.locator('#okta-signin-submit').click();
+  await a.settle();
+  expect(await submits(a)).toEqual([{ formId: expect.any(String), signal: 'button', username: 'ada@example.com' }]);
+});
+
+test('two identifier steps that share one Next, neither nearer (#71): nothing is submitted, rather than a guess', async ({ page }) => {
+  const field = (id: string) => `<form id="${id}" onsubmit="return false"><input type="email" name="identifier" aria-label="Email or phone"></form>`;
+  const a = await open(page, GOOGLE, field('one') + field('two') + '<div id="identifierNext"><div><button type="button"><span>Next</span></button></div></div>');
+  await page.locator('#one input').fill('ada@example.com');
+  await page.locator('#two input').fill('bea@example.com');
+  await a.clear();
+  await page.locator('#identifierNext span').click();
+  await a.settle();
+  expect(await submits(a)).toEqual([]);
+});
+
 test('Google’s password step: the password’s role, and Next submits it with the carried email', async ({ page }) => {
   const a = await open(page, 'https://accounts.google.com/v3/signin/challenge/pwd', GOOGLE_PASSWORD);
   await page.locator('input[name="Passwd"]').click();
@@ -138,6 +245,22 @@ test('a recipe’s submit that reads as a toggle, is pressed, or is the password
     '<form id="f" onsubmit="return false"><input type="email" name="loginfmt" aria-label="Email"><span><input type="password" name="passwd" aria-label="Password"><button type="button" id="idSIButton9">o</button></span></form>',
   );
   await page.locator('input[name="passwd"]').fill('secret pass');
+  await a.clear();
+  await page.locator('#idSIButton9').click();
+  await a.settle();
+  expect(await submits(a)).toEqual([]);
+});
+
+for (const [order, eyeFirst] of [
+  ['the eye’s form first', true],
+  ['the plain form first (#439, Opus’s S2: main submitted the plain one)', false],
+] as const) test(`the eye in one sign-in’s password wrapper, another sign-in beside it, ${order} (#71): never a submit of the other, the farther one`, async ({ page }) => {
+  const eye = '<form id="one" onsubmit="return false"><input type="email" name="loginfmt" aria-label="Email"><span><input type="password" name="passwd" aria-label="Password"><button type="button" id="idSIButton9">o</button></span></form>';
+  const plain = '<form id="two" onsubmit="return false"><input type="email" name="loginfmt" aria-label="Email"><input type="password" name="passwd" aria-label="Password"></form>';
+  const a = await open(page, 'https://login.live.com/ppsecure/post.srf', eyeFirst ? eye + plain : plain + eye);
+  await page.locator('#one input[name="passwd"]').fill('secret pass');
+  await page.locator('#two input[name="loginfmt"]').fill('bea@example.com');
+  await page.locator('#two input[name="passwd"]').fill('other pass');
   await a.clear();
   await page.locator('#idSIButton9').click();
   await a.settle();

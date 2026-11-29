@@ -4,9 +4,11 @@
  * and classifier, and only adds to them:
  * - a field a recipe's `username` or `password` selector matches, in a form the scan found, gets that role (a password
  *   only on a `type=password` field); the form reads as a sign-in with a visible password, a first step without one;
- * - an element a recipe's `submits` selector matches (or holds the click) submits the form holding the recipe's fields,
- *   but only through the click rule's own refusals: never a button that reads as a toggle, help or another way in,
- *   never a pressed one, one holding the field or controlling it, or the password's own wrapper's (`recipeSubmit`);
+ * - an element a recipe's `submits` selector matches (or holds the click) submits the form holding the recipe's fields:
+ *   of several, those with one you can see, then the one nearest the button; two as near, none (`recipeSubmit`). Only
+ *   through the click rule's own refusals: never a button that reads as a toggle, help or another way in, never a
+ *   pressed one, one holding the field or controlling it, or the password's own wrapper's; the nearest refused is
+ *   none, never a farther form;
  * - a recipe never makes a frame usable (the frames' rules come first) and never reaches past its host's documents.
  * A selector that matches nothing changes nothing: a provider's redesign falls back to the generic detector.
  *
