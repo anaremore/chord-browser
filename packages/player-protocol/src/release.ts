@@ -10,7 +10,7 @@
  * them with `parseManifest`.
  */
 
-export const PLAYER_TAG_PREFIX = 'player-v';
+const PLAYER_TAG_PREFIX = 'player-v';
 
 /** What Chord Player is built for. Linux arm64 isn't: no Widevine CDM there that S14 could test. */
 export const PLAYER_TARGETS = ['win32-x64', 'darwin-x64', 'darwin-arm64', 'linux-x64'] as const;

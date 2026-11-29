@@ -115,7 +115,7 @@ export const THEME_VARS = [
   '--color-accent-fg',
   '--color-focus-ring',
 ] as const;
-export type ThemeVar = (typeof THEME_VARS)[number];
+type ThemeVar = (typeof THEME_VARS)[number];
 
 export interface Theme {
   appearance: 'light' | 'dark';

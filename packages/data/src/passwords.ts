@@ -76,7 +76,7 @@ export interface LoginPatch {
  * nothing saved for that username on the site, a new password for a saved
  * one, or exactly what's saved.
  */
-export type Candidate = { kind: 'new' } | { kind: 'update'; id: string } | { kind: 'same'; id: string };
+type Candidate = { kind: 'new' } | { kind: 'update'; id: string } | { kind: 'same'; id: string };
 
 export type PasswordOp =
   | { op: 'status' }

@@ -26,7 +26,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Readable } from 'node:stream';
 
-export const MAX_LINE = 512 * 1024;
+const MAX_LINE = 512 * 1024;
 const HANDSHAKE_MS = 3000;
 
 /** A fresh address: a random pipe name, or a socket in a new private folder (removed by cleanup). */

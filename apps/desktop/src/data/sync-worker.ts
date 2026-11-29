@@ -15,8 +15,6 @@ import { nodeCrypto } from '@chord/data/crypto';
 import { createSyncWorker, type FromWorker, type ToWorker } from './sync-worker-core';
 import { abandonFolder, NodeFolder } from './sync-folder';
 
-export type { FromWorker, ToWorker } from './sync-worker-core';
-
 const port = parentPort!;
 const send = (message: FromWorker) => port.postMessage(message);
 

@@ -15,7 +15,7 @@ import {
 } from './color';
 
 export type Appearance = 'light' | 'dark';
-export type AppearancePreference = Appearance | 'auto';
+type AppearancePreference = Appearance | 'auto';
 
 /** Curated swatches at display lightness (DESIGN.md §5.1). */
 export const SWATCHES = {
@@ -121,7 +121,7 @@ export const WARNING: Record<Appearance, Oklch> = {
  * An outside agent at work (S18; mocks/agents-s18-m1.html): its bar's text and Stop, the edge of the tab it's
  * reading, its section in the sidebar. A blue apart from any chord's accent, so it never reads as yours.
  */
-export const AGENT: Record<Appearance, { fg: Oklch; bg: Oklch; edge: Oklch }> = {
+const AGENT: Record<Appearance, { fg: Oklch; bg: Oklch; edge: Oklch }> = {
   light: { fg: { l: 0.55, c: 0.12, h: 250 }, bg: { l: 0.95, c: 0.03, h: 250 }, edge: { l: 0.88, c: 0.04, h: 250 } },
   dark: { fg: { l: 0.78, c: 0.1, h: 250 }, bg: { l: 0.3, c: 0.05, h: 250 }, edge: { l: 0.38, c: 0.06, h: 250 } },
 };
@@ -184,7 +184,7 @@ export const WORST_MATERIAL: Record<Appearance, Oklch> = {
  * guard: light mode lifts it pale, dark mode sinks it deep. The theme
  * editor's color wheel is drawn with this.
  */
-export function mapToBand(stop: Oklch, appearance: Appearance): Oklch {
+function mapToBand(stop: Oklch, appearance: Appearance): Oklch {
   const c = Math.min(Math.max(stop.c, 0), 0.16);
   return appearance === 'light'
     ? { l: 0.94 - 0.5 * c, c: 0.7 * c, h: stop.h }

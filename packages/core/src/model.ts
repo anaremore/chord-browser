@@ -295,7 +295,7 @@ export interface LiveTab {
   devtools: DevtoolsPlace | null;
 }
 
-export type DownloadState = 'progressing' | 'paused' | 'completed' | 'cancelled' | 'interrupted';
+type DownloadState = 'progressing' | 'paused' | 'completed' | 'cancelled' | 'interrupted';
 
 /** A file being or having been downloaded (ARCHITECTURE.md §9). */
 export interface Download {
@@ -495,7 +495,7 @@ export interface Settings {
 }
 
 /** Settings → Effects: dry everywhere keeps every site's Effects and applies none; each site keeps its own switch too. */
-export interface EffectsSettings {
+interface EffectsSettings {
   wet: boolean;
 }
 
@@ -524,7 +524,7 @@ export interface TabCountsSettings {
   offSites: string[];
 }
 
-export interface AdBlockingSettings {
+interface AdBlockingSettings {
   enabled: boolean;
   /** Sites (registrable domains, `nytimes.com`) where nothing is blocked, subdomains included. */
   offSites: string[];
@@ -597,7 +597,7 @@ export function cleanAgentsAllowed(value: unknown): AgentAllowance[] {
   return out.filter((a) => keep.has(a));
 }
 
-export interface AssistantSettings {
+interface AssistantSettings {
   /** Off removes the panel, its button, shortcut and menu items; nothing is ever spawned. */
   enabled: boolean;
   /** Chosen in Setup; null until then. */
@@ -804,14 +804,14 @@ export interface State {
   agentsLetIn: number;
 }
 
-export interface DeletedFolder {
+interface DeletedFolder {
   folder: FolderNode;
   /** Everything that was inside, at any depth. */
   nodes: SidebarNode[];
   deletedAt: number;
 }
 
-export interface DeletedChord {
+interface DeletedChord {
   chord: Chord;
   nodes: SidebarNode[];
   deletedAt: number;

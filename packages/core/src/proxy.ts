@@ -20,7 +20,7 @@ export type ProxyMode = 'system' | 'none' | 'server' | 'pac';
 export const PROXY_SCHEMES = ['http', 'https', 'socks5'] as const;
 export type ProxyScheme = (typeof PROXY_SCHEMES)[number];
 
-export interface ProxyServer {
+interface ProxyServer {
   scheme: ProxyScheme;
   /** A host name, an IPv4 address, or an IPv6 one in brackets, as `proxyHost` gives it. */
   host: string;
