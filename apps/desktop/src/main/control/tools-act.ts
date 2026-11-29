@@ -541,10 +541,9 @@ async function actOn(call: Call, tool: ActTool, args: Record<string, unknown>, l
   if (call.stopped()) return refuse(CONTROL_REFUSALS.stopped);
   // A look that failed on a page that crashed: the crash, before any input (#336, Neon's SF1).
   if (!element.ok) return refuse(page.crashed?.() ? crashedWhy(call, node.id, false) : actRefusal(element));
-  // In a frame (#347, Argon's B1): a click or a hover only, and never in a tab of yours (frames.md's B3, F8: no frame
-  // refs there), said before any card asks about a step that won't go.
+  // A frame ref in a tab of yours: never acted on there (frames.md's B3, F8). In an agent's own tab, every tool acts in a
+  // frame (#352: PR 3).
   if (element.inFrame && host.lease) return refuse(ACT_REFUSALS.inFrameYours);
-  if (element.inFrame && tool !== 'click' && tool !== 'hover') return refuse(ACT_REFUSALS.inFrame);
   // A field the page turned into a password, code or card field since the snapshot: never acted on (it'd have no ref now).
   if (element.field && sensitiveField(element.field)) return refuse(ACT_REFUSALS.sensitive);
   if (tool === 'type' && !element.editable) return refuse(ACT_REFUSALS.notEditable);
@@ -751,7 +750,10 @@ async function actOn(call: Call, tool: ActTool, args: Record<string, unknown>, l
     const armGuard = async (until: 'keyup' | 'beforeinput', mark: string): Promise<boolean | 'dead' | 'no-check'> => {
       const guards = deep?.guards;
       if (!guards) return page.guard(until, mark);
-      page.frameBlocks(true);
+      // The preload's frame blocks, a second layer, never for an element in a frame: they'd block its own frame too
+      // (#394, Neon's B2: a frame navigated a second time, whose preload guard holds). The guard per document blocks
+      // every other frame there.
+      if (!element.inFrame) page.frameBlocks(true);
       const armed = await guards.guard(until, mark);
       return armed === 'no-check' ? 'no-check' : armed ? true : 'dead';
     };
@@ -759,7 +761,7 @@ async function actOn(call: Call, tool: ActTool, args: Record<string, unknown>, l
       const guards = deep?.guards;
       if (!guards) return page.unguard(waitMs);
       const down = await guards.unguard(waitMs);
-      const stopped = page.frameBlocks(false);
+      const stopped = !element.inFrame && page.frameBlocks(false);
       if (typeof down !== 'object') return down;
       // A block only erased meanwhile (an ad's blank frame written as the input went in): for text, the values check
       // after it says whether the text went elsewhere (#368 round 2, Opus's S3); for a key, there's none, so it may have
@@ -789,8 +791,8 @@ async function actOn(call: Call, tool: ActTool, args: Record<string, unknown>, l
      */
     let keyUnseen = false;
     /**
-     * Under the guard, before each input: the focus the element's (in this document, so not in a frame; the check marks
-     * it for the guard, which takes no input until then), its insides all to be seen (no closed shadow root), the
+     * Under the guard, before each input: the focus the element's (through its frames, for one in a frame: #352; the
+     * check marks it for the guard, which takes no input until then), its insides all to be seen (no closed shadow root), the
      * file picker hold, Stop and a pause.
      */
     const stillOk = async (): Promise<string | null> => {

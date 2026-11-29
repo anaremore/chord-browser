@@ -203,8 +203,6 @@ export function actRefusal(answer: Extract<ActAnswer, { ok: false }>): string {
   // The same node, its unnamed row saying something else now (#268's review): maybe another row's, never pressed.
   if (answer.why === 'row') return ACT_REFUSALS.rowChanged;
   if (answer.why === 'row-empty') return ACT_REFUSALS.rowEmpty;
-  // Inside a same-origin frame: text, keys and choices not yet (#210 PR 3; act.ts' second layer behind tools-act's).
-  if (answer.why === 'in-frame') return ACT_REFUSALS.inFrame;
   // In a frame under a transform or a zoom (#347, B7): where the pointer would land can't be told.
   if (answer.why === 'transformed') return ACT_REFUSALS.cantPoint;
   // A cover with no name is said once (#351: "a frame", never "frame the frame").

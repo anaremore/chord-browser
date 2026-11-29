@@ -206,9 +206,6 @@ export const ACT_REFUSALS = {
   rowChanged: 'The row that element is in says something else now, so it may be another row’s and nothing was done. Call snapshot and use the ref it gives. If it’s refused the same way again, the row keeps changing (a timer, a live count): tell the user instead of trying again.',
   // A row that says nothing but its control, redrawn (#268's review, S5): nothing tells it from the next row's.
   rowEmpty: 'The page redrew that element, and the row it’s in says nothing that tells it from another row’s, so it can’t be found again and nothing was done. Call snapshot and use the ref it gives right away. If it’s refused the same way again, the page keeps redrawing it: tell the user instead of trying again.',
-  // Inside a same-origin frame (#210), in an agent's own tab: clicked and hovered (#347), not typed, pressed or chosen in
-  // yet (PR 3). Said so, so the click that just worked there isn't taken back (#351, Fable's S1).
-  inFrame: 'That element is inside a frame. Clicking and hovering work inside this frame, but typing, keys and choosing don’t yet, so nothing was done. Ask the user to do that part.',
   // Inside a frame in a tab of the user's (the assistant's lease): never acted on there.
   inFrameYours: 'That element is inside a frame on the page. Chord can read frames but can’t act inside them yet, so nothing was done. Ask the user to do it.',
   // The frame a ref is in loaded a new page since the snapshot (#351, Fable's N2: a frame that reloads itself).
