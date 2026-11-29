@@ -6,7 +6,7 @@
  * (--host-resolver-rules), because Chromium never sends loopback addresses
  * through a proxy. What each server saw is the proof of which way a request went.
  */
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { createServer as createTcpServer, connect, type AddressInfo, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -367,8 +367,10 @@ test('the proxy for every chord and a chord’s own, set in Settings: pages, pri
     const shell = await pageWhere(app, isShell);
     const popover = await pageWhere(app, isPopover);
     await expect.poll(titleOf(app, '/home')).toBe('Via A /home');
-    await expect.poll(() => proxyA.seen).toContain(at('/releases'));
+    // The update check by either route, then which (#462: one gone direct used to read as never sent).
+    await expect.poll(() => [...proxyA.seen, ...direct.seen]).toContain(at('/releases'));
     expect(direct.seen).toEqual([]);
+    expect(proxyA.seen).toContain(at('/releases'));
     // Work's tab, when shown, asks B again: Chord kept no password.
     await shell.getByRole('tablist', { name: 'Chords' }).getByRole('tab', { name: 'Work' }).click();
     await expect(popover.getByRole('alertdialog', { name: `The proxy 127.0.0.1:${proxyB.port} needs you to sign in` })).toBeVisible();
@@ -376,6 +378,95 @@ test('the proxy for every chord and a chord’s own, set in Settings: pages, pri
     expect([...proxyA.seen, ...direct.seen]).not.toContain(at('/work'));
   } finally {
     await app.close();
+  }
+  rmSync(profile, { recursive: true, force: true, maxRetries: 3 });
+});
+
+/** The spelling dictionaries Chromium has downloaded into a profile (`*.bdic`, wherever its sessions keep them). */
+function dictionariesIn(dir: string): string[] {
+  const found: string[] = [];
+  const walk = (at: string) => {
+    for (const name of readdirSync(at)) {
+      const path = join(at, name);
+      // lstat: Chromium's Singleton* files are links to nowhere.
+      const kind = lstatSync(path);
+      if (kind.isDirectory()) walk(path);
+      else if (kind.isFile() && name.endsWith('.bdic')) found.push(path);
+    }
+  };
+  walk(dir);
+  return found;
+}
+
+test('a launch with a proxy saved: the spelling dictionary still downloads, never inside the proxy’s check (#464 r3)', async () => {
+  // Windows checks en-US with its own spellchecker, and macOS checks every language with its own (spellcheck.ts): neither
+  // downloads a dictionary for it. The gate itself is pinned by test/unit/spellcheck-ready.test.ts on every platform.
+  test.skip(process.platform !== 'linux', 'en-US is checked by the system’s own spellchecker here: no dictionary is downloaded');
+  const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
+  let app = await launch(profile, { CHORD_HOME_URL: 'about:blank' });
+  try {
+    const shell = await pageWhere(app, isShell);
+    const settings = await privacy(app, shell);
+    // A proxy for every chord (one nothing answers at: the test is about the dictionary, which comes from this
+    // computer, test/dictionaries.ts, and a proxy leaves this computer's own addresses direct).
+    await settings.evaluate(() =>
+      (window as unknown as { chord: { settings: { set(s: unknown): Promise<void> } } }).chord.settings.set({
+        proxy: { mode: 'server', server: { scheme: 'http', host: '10.9.9.9', port: 3128, bypass: [] }, pac: null },
+      }),
+    );
+    await expect.poll(() => dictionariesIn(profile).length).toBeGreaterThan(0);
+  } finally {
+    await app.close();
+  }
+  // As a first launch with the proxy saved: no dictionary yet, so this launch downloads it, as its sessions get the proxy.
+  for (const file of dictionariesIn(profile)) rmSync(file, { force: true });
+  app = await launch(profile, { CHORD_HOME_URL: 'about:blank' });
+  try {
+    await pageWhere(app, isShell);
+    await expect.poll(() => dictionariesIn(profile).length, { timeout: 20_000, message: 'no dictionary downloaded at the launch with a proxy saved' }).toBeGreaterThan(0);
+  } finally {
+    await app.close();
+  }
+  rmSync(profile, { recursive: true, force: true, maxRetries: 3 });
+});
+
+test('a PAC file served over http, set in Settings (#464, B1): the first page and a typed suggestion go through its proxy at once, never direct', async () => {
+  // The file names proxy A for every address; it's fetched by the network service over http, as a company's would be.
+  const fetched: string[] = [];
+  const pacServer = createServer((req, res) => {
+    fetched.push(req.url ?? '');
+    res.writeHead(200, { 'content-type': 'application/x-ns-proxy-autoconfig' });
+    res.end(`function FindProxyForURL(url, host) { return "PROXY 127.0.0.1:${proxyA.port}"; }`);
+  });
+  const pac = await listen(pacServer);
+  const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
+  const app = await launch(profile, { CHORD_HOME_URL: 'about:blank' });
+  try {
+    const shell = await pageWhere(app, isShell);
+    const overlay = await pageWhere(app, isOverlay);
+    clearSeen();
+    const settings = await privacy(app, shell);
+    const forAll = settings.getByRole('radiogroup', { name: 'Proxy for every chord' });
+    await forAll.getByRole('radio', { name: /^An automatic configuration file/ }).click();
+    await settings.getByLabel('Proxy for every chord: configuration file address', { exact: true }).fill(`http://127.0.0.1:${pac.port}/proxy.pac`);
+    await settings.getByRole('button', { name: 'Use this proxy' }).click();
+    await expect(forAll.getByRole('radio', { name: /^An automatic configuration file/ }).getByLabel('In use')).toBeVisible();
+    // A page at once: closing connections right after setProxy cancelled the file's download, and every request
+    // failed (ERR_MANDATORY_PROXY_CONFIGURATION_FAILED) for about 8 s.
+    await visit(shell, overlay, url('/pac'));
+    await expect.poll(titleOf(app, '/pac'), { timeout: 4_000 }).toBe('Via A /pac');
+    // Chord's suggestions: a session made on the first query, behind the file too.
+    await commandBar(shell, overlay);
+    await overlay.keyboard.type('files');
+    await expect(overlay.getByRole('option').filter({ hasText: 'files via Via A' })).toBeVisible({ timeout: 4_000 });
+    await overlay.keyboard.press('Escape');
+    expect(fetched.length).toBeGreaterThan(0);
+    // What was asked for behind the file: never direct. (The update check a second after launch, before the file was
+    // set, went direct as it should with no proxy.)
+    expect(direct.seen.filter((seen) => /\/pac$|\/suggest\?q=/.test(seen))).toEqual([]);
+  } finally {
+    await app.close();
+    pacServer.close();
   }
   rmSync(profile, { recursive: true, force: true, maxRetries: 3 });
 });
@@ -417,6 +508,14 @@ test('SOCKS5 sends sites’ names to the proxy, never to this computer’s DNS; 
     const probed = await app.evaluate(
       async ({ session }, { rules, address, want }) => {
         const probe = session.fromPartition('socks4-probe', { cache: false });
+        // Chord sets every new session's proxy itself, its check proxy first, then the proxy for every chord (#464):
+        // that's done before this one is set, so it isn't set over it. Said if it never is (#464 r2, Opus's nit).
+        let chords = await probe.resolveProxy(address);
+        for (const until = Date.now() + 10_000; !chords.startsWith('SOCKS5 ') && Date.now() < until; ) {
+          await new Promise((done) => setTimeout(done, 20));
+          chords = await probe.resolveProxy(address);
+        }
+        await new Promise((done) => setTimeout(done, 100));
         await probe.setProxy({ proxyRules: rules });
         let proxy = await probe.resolveProxy(address);
         for (const until = Date.now() + 10_000; proxy !== want && Date.now() < until; ) {
@@ -424,11 +523,12 @@ test('SOCKS5 sends sites’ names to the proxy, never to this computer’s DNS; 
           proxy = await probe.resolveProxy(address);
         }
         const body = await probe.fetch(address).then((r) => r.text());
-        return { proxy, body };
+        return { proxy, body, chords };
       },
       { rules: `socks4://127.0.0.1:${socks.port}`, address: `http://socks4.test:${direct.port}/socks4`, want: `SOCKS 127.0.0.1:${socks.port}` },
     );
     const what = `the probe's proxy ${probed.proxy}, its answer ${JSON.stringify(probed.body)}, the proxy saw ${JSON.stringify(socks.seen)}`;
+    expect(probed.chords, `Chord's own proxy for the probe session never came: ${probed.chords}`).toMatch(/^SOCKS5 /);
     expect(probed.proxy, what).toBe(`SOCKS 127.0.0.1:${socks.port}`);
     await expect.poll(() => socks.seen.filter((s) => s.version === 4), { message: what }).toEqual([{ version: 4, host: '127.0.0.1', port: direct.port }]);
   } finally {

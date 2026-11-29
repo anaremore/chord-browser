@@ -7,6 +7,7 @@ import type { ProxySettings } from '@chord/core';
 import type { Session, WebContents } from 'electron';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Proxies, type ProxyOwner } from '../../src/main/proxy';
+import { answerOf, isCheckProxy } from './proxy-fakes';
 
 const A: ProxySettings = { mode: 'server', server: { scheme: 'http', host: '10.0.0.2', port: 3128, bypass: [] }, pac: null };
 const B: ProxySettings = { mode: 'server', server: { scheme: 'socks5', host: '10.0.0.3', port: 1080, bypass: [] }, pac: null };
@@ -14,13 +15,18 @@ const B: ProxySettings = { mode: 'server', server: { scheme: 'socks5', host: '10
 /** A session whose setProxy fails while `failing` says so, answering a tick later as Electron does. */
 function fakeSession() {
   const state = { failing: true, calls: [] as string[], blocking: false };
+  let taken: { mode: string; proxyRules?: string } | null = null;
   const session = {
     setProxy: (config: { mode: string; proxyRules?: string }) => {
-      state.calls.push(`setProxy ${config.proxyRules ?? config.mode}`);
-      const fail = state.failing;
+      // Chord's check proxy (#464) always takes; the config wanted fails while `failing` says so.
+      const check = isCheckProxy(config);
+      if (!check) state.calls.push(`setProxy ${config.proxyRules ?? config.mode}`);
+      const fail = state.failing && !check;
+      if (!fail) taken = config;
       return new Promise<void>((resolve, reject) => setTimeout(() => (fail ? reject(new Error('net::ERR_INVALID_ARGUMENT')) : resolve()), 1));
     },
     closeAllConnections: () => Promise.resolve(),
+    resolveProxy: () => Promise.resolve(answerOf(taken)),
     // requests.ts' one listener: what the session sends while its proxy is failing (#331).
     webRequest: {
       onBeforeRequest: (filter: unknown, listener?: unknown) => {
@@ -83,7 +89,8 @@ describe('a proxy that can’t be set (#325)', () => {
     await vi.advanceTimersByTimeAsync(2_000);
     expect(work.state.calls.length).toBe(3);
     work.state.failing = false;
-    await vi.advanceTimersByTimeAsync(4_000);
+    // The 4 s wait, and the check proxy's few ms before the config is set (#464).
+    await vi.advanceTimersByTimeAsync(4_100);
     expect(work.state.calls.length).toBe(4);
     expect(await settled(ready)).toBe(true);
     expect(proxies.ready(work.session)).toBeNull();
@@ -212,10 +219,12 @@ describe('#331 round 1 (Opus)', () => {
     const proxies = new Proxies();
     proxies.start({ proxyFor: (owner: ProxyOwner) => (owner === 'work' ? settings.own : { mode: 'system', server: null, pac: null }), contents: () => [] });
     const calls: string[] = [];
+    let last: { proxyRules?: string; mode: string } | null = null;
     let closeFails = false;
     const session = {
-      setProxy: (c: { proxyRules?: string; mode: string }) => (calls.push(c.proxyRules ?? c.mode), Promise.resolve()),
+      setProxy: (c: { proxyRules?: string; mode: string }) => (isCheckProxy(c) || calls.push(c.proxyRules ?? c.mode), (last = c), Promise.resolve()),
       closeAllConnections: () => (closeFails ? Promise.reject(new Error('closing failed')) : Promise.resolve()),
+      resolveProxy: () => Promise.resolve(answerOf(last)),
       webRequest: { onBeforeRequest: () => {} },
     } as unknown as Session;
     vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -259,9 +268,11 @@ describe('#331 round 1 (Opus)', () => {
     const proxies = new Proxies();
     proxies.start({ proxyFor: (owner: ProxyOwner) => (owner === 'work' ? settings.own : { mode: 'system', server: null, pac: null }), contents: () => [], changed });
     let closes = 0;
+    let last: { proxyRules?: string; mode: string } | null = null;
     const session = {
-      setProxy: () => Promise.resolve(),
+      setProxy: (c: { proxyRules?: string; mode: string }) => ((last = c), Promise.resolve()),
       closeAllConnections: () => (++closes === 1 ? Promise.reject(new Error('closing failed')) : Promise.resolve()),
+      resolveProxy: () => Promise.resolve(answerOf(last)),
       webRequest: { onBeforeRequest: () => {} },
     } as unknown as Session;
     vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -372,7 +383,8 @@ describe('#331 round 1 (Opus)', () => {
     settings.own = C;
     proxies.sync();
     await vi.advanceTimersByTimeAsync(20);
-    expect(work.state.calls).toEqual(['setProxy http://10.0.0.2:3128', 'setProxy http://10.0.0.4:8080']);
+    // A was still on the check proxy when C was wanted: it stopped before it was set (#464, Opus's N2), and B never ran.
+    expect(work.state.calls).toEqual(['setProxy http://10.0.0.4:8080']);
     expect(proxies.ready(work.session)).toBeNull();
   });
 });

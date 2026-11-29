@@ -71,3 +71,38 @@ export function applySpellcheck(ses: Session, settings: SpellcheckSettings, goog
   const languages = wanted.filter((language) => available.has(language));
   if (languages.length > 0 && languages.join() !== ses.getSpellCheckerLanguages().join()) ses.setSpellCheckerLanguages(languages);
 }
+
+/**
+ * Spelling for a session once its proxy is in use (#464 r3). Chromium starts a session's dictionary download as the
+ * session is made, and again when a text field asks; while Chord checks the session's proxy, that download goes to the
+ * check proxy (main/proxy.ts) and fails, and turning spelling off and on doesn't try it again (measured): setting the
+ * session's languages again does. So while `ready` (the session's `proxies.ready`) is pending, spelling is off in it;
+ * once it resolves, the settings `settings()` gives then apply first (they set where dictionaries come from, app-wide),
+ * and only then, with spelling on and not in Google-free mode, its languages are set again (none, then its own) so a
+ * download that failed is tried now: never from Google's CDN in Google-free mode (#464 r3, the planner's check). A proxy
+ * that never takes leaves spelling off in that session: `ready` resolves only once the proxy takes, and never rejects
+ * (main/proxy.ts, #325), so nothing here is left unhandled. No wait (no proxy being set): the settings at once.
+ */
+export function applySpellcheckWhenReady(ses: Session, settings: () => { spellcheck: SpellcheckSettings; googleFree: boolean }, ready: Promise<void> | null): void {
+  if (!ready) {
+    const now = settings();
+    return applySpellcheck(ses, now.spellcheck, now.googleFree);
+  }
+  ses.setSpellCheckerEnabled(false);
+  void ready.then(() => {
+    const now = settings();
+    applySpellcheck(ses, now.spellcheck, now.googleFree);
+    if (now.spellcheck.enabled && !now.googleFree) downloadAgain(ses);
+  });
+}
+
+/** A session's languages set again (none, then the same): Chromium tries a dictionary download that failed. Not macOS. */
+function downloadAgain(ses: Session): void {
+  if (systemManaged) return;
+  // Its own languages first, as applySpellcheck keeps them: what "System" goes back to.
+  if (!systemLanguages.has(ses)) systemLanguages.set(ses, ses.getSpellCheckerLanguages());
+  const languages = ses.getSpellCheckerLanguages();
+  if (languages.length === 0) return;
+  ses.setSpellCheckerLanguages([]);
+  ses.setSpellCheckerLanguages(languages);
+}

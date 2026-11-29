@@ -8,10 +8,16 @@
  * - **Made with it.** `app`'s session-created fires inside
  *   session.fromPartition, before anything can use the session; it gets its
  *   proxy there. Profiles' sessions are made through `make`, which says whose.
- * - **Nothing loads first.** setProxy hands Chromium the new config before it
- *   returns, and resolves once that's done; until it has (and old connections
- *   are closed), `ready` is pending, and TabManager and Chord's own requests
- *   wait for it. A page already open isn't stopped, but its connections are.
+ * - **Nothing loads first.** setProxy resolves before Chromium's network
+ *   service uses the new config (#462: a session made just now sent its first
+ *   request direct). So each try sets a check proxy that answers nothing
+ *   (CHECK_PROXY), waits until the network service answers it, sets the config
+ *   wanted, waits until the answer is anything else, and only then closes the
+ *   old connections; until then `ready` is pending, and TabManager and Chord's
+ *   own requests wait for it. A network service that never answers fails
+ *   closed, as a failed setProxy does. A page already open isn't stopped; its
+ *   idle and pooled connections close, but a response still streaming or a
+ *   WebSocket can stay on the route it opened on (#467).
  * - **No work without one.** A session that should use the system's proxy,
  *   as Electron's do already, is never touched: no setProxy, nothing pending.
  * - **WebRTC** sends nothing past a proxy: its pages get `disable_non_proxied_udp`.
@@ -90,6 +96,51 @@ const SYSTEM = JSON.stringify(DEFAULT_PROXY_CONFIG);
 /** `applied` once setProxy has changed what's in place but closing the old connections hasn't answered: not known. */
 const UNKNOWN = 'unknown';
 
+/**
+ * The check proxy (#464, Opus's sentinel): a proxy that answers nothing, port 9 on this computer, a port Chromium won't
+ * connect to. Each try sets it first and waits until the network service answers it, then sets the config wanted and
+ * waits until the answer is anything else. So whatever the config (a server, a PAC file's, direct, the system's), its
+ * answer needn't be known ahead, bypass rules needn't be read, and a request between the two fails at the check proxy:
+ * none goes direct. An address, never a name, so a request landing on it looks nothing up on this computer; and
+ * `<-loopback>`, so this computer's own addresses (which Chromium otherwise sends around any proxy) go to it too
+ * (#464 r2, Fable's SF1 and N1).
+ */
+export const CHECK_PROXY = { mode: 'fixed_servers', proxyRules: 'http://127.0.0.1:9', proxyBypassRules: '<-loopback>' } as const;
+/** What resolveProxy answers for `PROBE` while CHECK_PROXY is in use, as Chromium writes it. */
+const CHECK_ANSWER = 'proxy 127.0.0.1:9';
+/** The address asked about: an address too (TEST-NET-1), so a PAC file's `dnsResolve` looks nothing up for it. */
+const PROBE = 'https://192.0.2.1/';
+/** The waits between asks before a config counts as not taken (#462): 5, 10, 20… ms, then 200 ms, about 1.5 s in all. */
+const TAKEN_WAITS_MS = [0, 5, 10, 20, 40, 80, 160, 200, 200, 200, 200, 200, 200];
+/** One ask at most this long: a PAC file on a slow host fails the try (said, held, tried again), never holds launch. */
+const ASK_MS = 10_000;
+
+/** The first proxy resolveProxy answers for PROBE, lower case; a timeout (ASK_MS) rejects. */
+function ask(ses: Session): Promise<string> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => reject(new Error('The network service didn’t answer which proxy it uses')), ASK_MS);
+  });
+  return Promise.race([ses.resolveProxy(PROBE), timeout])
+    .then((answer) => answer.split(';')[0]!.trim().toLowerCase())
+    .finally(() => clearTimeout(timer));
+}
+
+/**
+ * Asked until `done` says the answer is the one wanted, within TAKEN_WAITS_MS; rejects if it never is (the try fails
+ * closed), and stops asking once `current` says a newer config is wanted (#464, Opus's N2).
+ */
+async function answered(ses: Session, current: () => boolean, done: (answer: string) => boolean, what: string): Promise<void> {
+  let last = '';
+  for (const wait of TAKEN_WAITS_MS) {
+    if (wait) await new Promise((resolve) => setTimeout(resolve, wait));
+    if (!current()) throw new Error('a newer config is wanted');
+    last = await ask(ses);
+    if (done(last)) return;
+  }
+  throw new Error(`${what} didn't take in the network service (it said ${last || 'nothing'})`);
+}
+
 /** After a failed setProxy, the waits before each next try: then the last, for as long as it's wanted. */
 const RETRY_MS = [1_000, 2_000, 4_000, 8_000, 16_000, 30_000];
 
@@ -127,7 +178,7 @@ export class Proxies {
       tries: 0,
       parked: false,
     });
-    this.apply(ses, true);
+    this.apply(ses);
   }
 
   /** A profile's session (or, with null, one of Chord's own): `create` calls session.fromPartition. */
@@ -137,11 +188,11 @@ export class Proxies {
       const ses = create();
       const tracked = this.sessions.get(ses);
       if (!tracked) this.created(ses);
-      else if (tracked.parked) this.apply(ses, false);
+      else if (tracked.parked) this.apply(ses);
       else if (tracked.owner !== owner) {
         // fromPartition handed back a session made before, for someone else.
         tracked.owner = owner;
-        this.apply(ses, false);
+        this.apply(ses);
       }
       return ses;
     } finally {
@@ -222,7 +273,7 @@ export class Proxies {
       if (tracked.failure === null || tracked.attempt || (owner !== null && tracked.owner !== owner)) continue;
       if (tracked.retry) clearTimeout(tracked.retry);
       tracked.retry = null;
-      this.attempt(ses, tracked, false);
+      this.attempt(ses, tracked);
     }
   }
 
@@ -235,7 +286,7 @@ export class Proxies {
 
   /** The proxy for every chord, or a chord's own or its sign-ins, changed: each session that should now use another one gets it. */
   sync(): void {
-    for (const ses of this.sessions.keys()) this.apply(ses, false);
+    for (const ses of this.sessions.keys()) this.apply(ses);
   }
 
   /** A page or view was made: behind a proxy, its WebRTC sends nothing around it. */
@@ -243,8 +294,7 @@ export class Proxies {
     if (this.sessions.get(contents.session)?.proxied) contents.setWebRTCIPHandlingPolicy('disable_non_proxied_udp');
   }
 
-  /** `fresh`: made just now, so it has no connections to close. */
-  private apply(ses: Session, fresh: boolean): void {
+  private apply(ses: Session): void {
     const tracked = this.sessions.get(ses);
     if (!tracked || !this.deps) return;
     const proxy = this.deps.proxyFor(tracked.owner);
@@ -259,7 +309,7 @@ export class Proxies {
       if (!tracked.pending || tracked.failure === null || tracked.attempt || this.stopped) return;
       if (tracked.retry) clearTimeout(tracked.retry);
       tracked.retry = null;
-      this.attempt(ses, tracked, fresh);
+      this.attempt(ses, tracked);
       return;
     }
     tracked.wanted = key;
@@ -280,7 +330,7 @@ export class Proxies {
     }
     // One wait per change, until the config wanted takes; a newer one replaces the one being set, under the same wait.
     tracked.pending ??= new Promise<void>((resolve) => (tracked.resolve = resolve));
-    this.attempt(ses, tracked, fresh);
+    this.attempt(ses, tracked);
   }
 
   /**
@@ -288,23 +338,38 @@ export class Proxies {
    * closing them ends what's in flight, so whatever waits for `ready` starts only after. A try waits for the one
    * under way to answer first, so an older one's closing never cuts the newer one's requests.
    */
-  private attempt(ses: Session, tracked: Tracked, fresh: boolean): void {
+  private attempt(ses: Session, tracked: Tracked): void {
     const key = tracked.wanted;
     const config = JSON.parse(key) as Parameters<Session['setProxy']>[0];
-    // What's in place: unknown from the moment setProxy changed it until the old connections are closed too, then
-    // the config (Opus's SF2, Neon's B2 on #331). A close that fails leaves it unknown: any config is set again.
-    // A try queued behind another for a config no longer wanted: skipped, never set over the newer one (Opus's nit).
+    // What's in place: unknown from the moment setProxy changed it until the old connections are closed and the
+    // network service uses it (`taken`), then the config (Opus's SF2, Neon's B2 on #331; #462: a session made just
+    // now too, whose first request went direct). A close or a check that fails leaves it unknown: any config is set
+    // again. A try queued behind another for a config no longer wanted: skipped, never set over the newer one.
+    const current = () => key === tracked.wanted && this.sessions.get(ses) === tracked && !this.stopped;
+    // In this order (#464, B1): closing connections right after setProxy cancelled a PAC file's download, and closing
+    // before the config took left a connection made in between on the old route. The check proxy first (CHECK_PROXY),
+    // then the config wanted, each until the network service answers it; then the old connections go.
     const set = (): Promise<void> =>
       key !== tracked.wanted
         ? Promise.reject(new Error('a newer config is wanted'))
-        : ses.setProxy(config).then(() => {
-        if (fresh) {
-          tracked.applied = key;
-          return;
-        }
-        tracked.applied = UNKNOWN;
-        return ses.closeAllConnections().then(() => void (tracked.applied = key));
-      });
+        : // In place already (A, then B, then A again, its first try having taken meanwhile): nothing to set, and never
+          // the check proxy again with nothing waiting on it (#464 r2, Fable's N2).
+          tracked.applied === key
+          ? Promise.resolve()
+          : ses
+            .setProxy(CHECK_PROXY)
+            .then(() => {
+              tracked.applied = UNKNOWN;
+              return answered(ses, current, (answer) => answer === CHECK_ANSWER, 'The check proxy');
+            })
+            .then(() => ses.setProxy(config))
+            // Any answer but the check proxy's is the config wanted: the only other one set. A direct one is DIRECT,
+            // as a system with none says too; neither goes anywhere but where it's set to (#464, Opus's N4). An empty
+            // one can be a PAC file that failed to load: that config is in use all the same, and its requests fail
+            // closed (Electron makes a PAC mandatory), never direct (#464 r2, Opus's nit).
+            .then(() => answered(ses, current, (answer) => answer !== CHECK_ANSWER, 'The proxy'))
+            .then(() => ses.closeAllConnections())
+            .then(() => void (tracked.applied = key));
     const attempt: Promise<unknown> = (tracked.attempt ? tracked.attempt.then(set, set) : set()).then(
       () => {
         if (tracked.attempt === attempt) tracked.attempt = null;
@@ -315,7 +380,8 @@ export class Proxies {
       },
       (error: unknown) => {
         if (tracked.attempt === attempt) tracked.attempt = null;
-        if (key !== tracked.wanted || this.sessions.get(ses) !== tracked) return;
+        // Not wanted any more, forgotten, or quitting (a try stopped mid-ask: #464 r2, Opus's nit): nothing to say.
+        if (key !== tracked.wanted || this.sessions.get(ses) !== tracked || this.stopped) return;
         console.error('Setting a proxy failed:', error);
         this.settle(ses, tracked, error instanceof Error ? error.message : String(error));
         // One timer at a time: a try started meanwhile (Settings, a sync) never forks a second chain (Opus's SF1 on #331).
@@ -331,7 +397,7 @@ export class Proxies {
             tracked.parked = true;
             return;
           }
-          this.attempt(ses, tracked, false);
+          this.attempt(ses, tracked);
         }, wait);
         tracked.retry.unref?.();
       },
@@ -347,6 +413,9 @@ export class Proxies {
     tracked.answered = true;
     if (failure === null) {
       tracked.tries = 0;
+      // A failed try's next one, still waiting, isn't wanted: it would set and close again a moment later (#464, Fable).
+      if (tracked.retry) clearTimeout(tracked.retry);
+      tracked.retry = null;
       tracked.resolve?.();
       tracked.resolve = null;
       tracked.pending = null;

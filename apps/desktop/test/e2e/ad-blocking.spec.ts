@@ -553,12 +553,13 @@ test('a proxy that couldn’t be set, then one that takes (#331): the held page 
     await pageWhere(app, (url) => url.startsWith(newsUrl()));
     await rulesReady(app);
     const ad = `http://securepubads.g.doubleclick.net:${site.port}/tag/js/gpt.js`;
-    // Chromium refusing the proxy about to be set, as it refuses a config it can't use.
+    // Chromium refusing the proxy about to be set, as it refuses a config it can't use. Port 19: never Chord's own check
+    // proxy (127.0.0.1:9, set before every config, #464), which must still take.
     await app.evaluate(({ session }) => {
       const proto = Object.getPrototypeOf(session.defaultSession) as { setProxy(config: { proxyRules?: string }): Promise<void> };
       const real = proto.setProxy;
       proto.setProxy = function (this: unknown, config: { proxyRules?: string }) {
-        if (String(config?.proxyRules ?? '').includes(':9')) return Promise.reject(new Error('net::ERR_INVALID_ARGUMENT'));
+        if (String(config?.proxyRules ?? '').includes(':19')) return Promise.reject(new Error('net::ERR_INVALID_ARGUMENT'));
         return real.call(this, config);
       };
     });
@@ -568,7 +569,7 @@ test('a proxy that couldn’t be set, then one that takes (#331): the held page 
     const forAll = settings.getByRole('radiogroup', { name: 'Proxy for every chord' });
     await forAll.getByRole('radio', { name: /^A proxy server/ }).click();
     await settings.getByLabel('Proxy for every chord: address', { exact: true }).fill('127.0.0.1');
-    await settings.getByLabel('Proxy for every chord: port', { exact: true }).fill('9');
+    await settings.getByLabel('Proxy for every chord: port', { exact: true }).fill('19');
     await settings.getByRole('button', { name: 'Use this proxy' }).click();
     await expect(settings.locator('[data-tone="warning"]').getByText('Can’t use this proxy.')).toBeVisible({ timeout: 10_000 });
     // No proxy: it takes, and the news page (held meanwhile) comes back, its own script loaded, its ad still blocked by
