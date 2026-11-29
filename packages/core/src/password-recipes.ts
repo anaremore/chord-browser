@@ -5,7 +5,8 @@
  * - a field a recipe's `username` or `password` selector matches, in a form the scan found, gets that role (a password
  *   only on a `type=password` field); the form reads as a sign-in with a visible password, a first step without one;
  * - an element a recipe's `submits` selector matches (or holds the click) submits the form holding the recipe's fields:
- *   of several, those with one you can see, then the one nearest the button; two as near, none (`recipeSubmit`). Only
+ *   of several, those with one you can see (or a field you can see you typed in or had filled), then the one nearest
+ *   the button, through slots and open roots; two as near, or one too deep to measure, none (`recipeSubmit`). Only
  *   through the click rule's own refusals: never a button that reads as a toggle, help or another way in, never a
  *   pressed one, one holding the field or controlling it, or the password's own wrapper's; the nearest refused is
  *   none, never a farther form;
