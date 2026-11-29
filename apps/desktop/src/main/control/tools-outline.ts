@@ -154,13 +154,13 @@ export async function snapshotTool(call: Call, args: Record<string, unknown>, se
  * wait_for past a frame of the site's it can't look in (#275): what's in it may be there. Said only where a snapshot
  * reads such frames and the agent's snapshot has one (#451 round 2, NB1): never about another site's frame.
  */
-export const WAIT_FRAMES_NOTE = 'wait_for doesn’t look inside frames from another origin yet, so what’s in them may be there: call snapshot to read them.';
+const WAIT_FRAMES_NOTE = 'wait_for doesn’t look inside frames from another origin yet, so what’s in them may be there: call snapshot to read them.';
 
 /** How long a settle read's lines may be (#451 round 3, B1): core's own cap, never the snapshot's 120. */
-export const WAIT_NAME_MAX = 2000;
+const WAIT_NAME_MAX = 2000;
 
 /** A wait past frames over the cap (#451 round 3's nit e): a snapshot can't read them either. */
-export const WAIT_FRAMES_CAP_NOTE = 'This page has more frames from another origin than Chord reads at once, so wait_for can’t tell what’s in all of them.';
+const WAIT_FRAMES_CAP_NOTE = 'This page has more frames from another origin than Chord reads at once, so wait_for can’t tell what’s in all of them.';
 
 /**
  * Whether a snapshot's frames of another origin hold what a wait looks for (#451 round 2, NB1): its text in a line
@@ -183,7 +183,7 @@ export function framesHold(read: SnapshotRead, want: { text?: string; role?: str
 }
 
 /** A frame of another origin left out of a read (the cap, the deadline: #451, B2): what's in it isn't there, so it's cut. */
-export function framesLeft(read: SnapshotRead): boolean {
+function framesLeft(read: SnapshotRead): boolean {
   return read.nodes.some((n) => n.role === 'iframe' && n.states?.some((s) => s === 'too-many' || s === 'out-of-time' || s === 'unmatched'));
 }
 
@@ -192,7 +192,7 @@ function framesCapped(read: SnapshotRead): boolean {
   return read.nodes.some((n) => n.role === 'iframe' && n.states?.includes('too-many'));
 }
 /** A read whose frames of another origin weren't all read (#275: the cap, the deadline; #451: not matched). */
-export const FRAMES_LEFT_NOTE = 'Some frames weren’t read (too many, out of time, or not matched to their lines), so what’s in them isn’t here.';
+const FRAMES_LEFT_NOTE = 'Some frames weren’t read (too many, out of time, or not matched to their lines), so what’s in them isn’t here.';
 
 export const FIND_NEAREST_NOTE = 'Nothing here is named with that. The nearest names are below: a find with their words finds them.';
 export const FIND_NONE_NOTE = 'Nothing here is named with that, nor with any of its words.';
