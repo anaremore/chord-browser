@@ -547,7 +547,14 @@ export class ChordDatabase {
       if (!ORIGIN_KINDS.has(op.k)) continue;
       if (op.value === null) this.sql('DELETE FROM row_origin WHERE k = ? AND id = ?').run(op.k, op.id);
       else if (op.synced !== false)
-        this.sql('INSERT INTO row_origin (k, id, origin, at) VALUES (?, ?, ?, ?) ON CONFLICT(k, id) DO UPDATE SET origin = excluded.origin, at = excluded.at').run(op.k, op.id, op.origin ?? 'user', op.at ?? now);
+        // A tidy write of a setting (restore's prune of the per-chord lists, #496) leaves a group you changed as yours:
+        // otherwise every field of it would count as older than anything at a later join, and the copy's would win
+        // over yours (#496 r2, Fable's SF2).
+        this.sql(
+          `INSERT INTO row_origin (k, id, origin, at) VALUES (?, ?, ?, ?) ON CONFLICT(k, id) DO UPDATE SET
+             origin = CASE WHEN excluded.k = 'setting' AND excluded.origin = 'tidy' AND origin = 'user' THEN origin ELSE excluded.origin END,
+             at = CASE WHEN excluded.k = 'setting' AND excluded.origin = 'tidy' AND origin = 'user' THEN at ELSE excluded.at END`,
+        ).run(op.k, op.id, op.origin ?? 'user', op.at ?? now);
     }
     // Histories last: a tab's row may be made in this same batch. A tab that's gone takes its history with it.
     for (const op of ops) {

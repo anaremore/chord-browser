@@ -58,7 +58,7 @@ import {
 import { routeFor, routeKey } from './links';
 import { emptyMergeUndo, type MergePart, type MergeUndo } from './merge';
 import { isTabUrl } from './records';
-import { restoreChord, validTheme } from './restore';
+import { forgetChordIds, restoreChord, validTheme } from './restore';
 import { applyPasswordPatch } from './passwords';
 import { cleanProxy, sameProxy, type ProxySettings } from './proxy';
 import { cleanReaderSettings } from './reader';
@@ -1247,7 +1247,16 @@ function syncIn(draft: Draft<State>, cmd: Extract<Command, { t: 'sync.apply' }>,
   }
 
   // Settings, through settings.set's own checks (main checked the patch with the schema Settings' changes pass).
-  if (cmd.settings) run(draft, { t: 'settings.set', settings: cmd.settings }, ctx, effects);
+  if (cmd.settings) {
+    run(draft, { t: 'settings.set', settings: cmd.settings }, ctx, effects);
+    // The per-chord lists keep only chords that are here or can come back (Undo, sync's own): restore pruned the rest,
+    // and the merged copy still has them, so the launch's reconcile pushes them again; here they apply as nothing
+    // (#496 r2, Fable's SF1). A chord whose record comes later is pushed again once it's here (the next reconcile).
+    if (cmd.settings.passwords || cmd.settings.assistant) {
+      const keep = new Set([...draft.deletedChords.map((d) => d.chord.id), ...draft.syncUndo.map((d) => d.chord.id)]);
+      forgetChordIds(draft.settings, (id) => !Object.hasOwn(draft.chords, id) && !keep.has(id));
+    }
+  }
 
   // What went. A tab another computer unpinned or deleted: an open one moves to the top of Today here, an unloaded one
   // goes. A folder: what's still in it (moved in meanwhile) goes to the top of its section. A split: its panes stay, where it was.

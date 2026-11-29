@@ -61,7 +61,7 @@ import { memoryLow } from './memory';
 import { applySpellcheckWhenReady, setDictionarySource } from './spellcheck';
 import { openable, urlsFromArgv } from './os-links';
 import { seedForPerformance } from './perf-seed';
-import { originOf, repairWrites } from '@chord/data';
+import { originOf } from '@chord/data';
 import { Persistence, removeUnusedPartitions } from './persistence';
 import { foldersInUse, launchProfiles, migratePartitions, partitionFsFailingFor } from './partitions';
 import { ProxyAlerts, proxyStatus, type ProxyChord } from './proxy-alerts';
@@ -986,7 +986,8 @@ if (!app.requestSingleInstanceLock()) {
     const accent = systemInfo().accentColor;
     const accentRgb = accent ? hexToRgb(accent) : null;
     // What restore repaired (a cycle cut, #27; deleted chords' ids out of the per-chord lists, #496): written back as this
-    // computer's tidying, so the next launch has it as here, never stamped as yours (sync never carries it).
+    // computer's tidying (Persistence.recordRepairs), never stamped as yours, so sync never carries it. With sync on, the
+    // merged copy can still have what was pruned: its values are pruned again as they're applied (#496 r2).
     const repaired: Repaired = { nodes: [], settings: [] };
     const initial = restoreState(opened.saved, {
       now: Date.now(),
@@ -999,7 +1000,7 @@ if (!app.requestSingleInstanceLock()) {
       // Saved shortcut changes this OS keeps for itself are dropped.
       platform,
     }, repaired);
-    if (repaired.nodes.length > 0 || repaired.settings.length > 0) persistence.record(repairWrites(repaired), initial, 'tidy');
+    persistence.recordRepairs(repaired, initial);
     if (!opened.saved || opened.saved.chords.length === 0) {
       // Development and performance runs only: a full sidebar and a used history to measure against.
       const perfTabs = devNumber('CHORD_PERF_TABS') ?? 0;

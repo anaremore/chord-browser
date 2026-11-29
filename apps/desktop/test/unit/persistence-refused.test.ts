@@ -221,6 +221,23 @@ describe('a write chord-data refused', () => {
     expect(written).toContain(unarchive);
   });
 
+  it('what restore repaired is written as tidying, never as yours: its nodes and its settings (#496 r2)', async () => {
+    const { persistence } = await Persistence.open('/profile/chord.db');
+    const state = seed();
+    const tab = Object.values(state.nodes).flatMap((bucket) => Object.keys(bucket))[0]!;
+    persistence.recordRepairs({ nodes: [tab], settings: ['passwords'] }, state);
+    await persistence.flush();
+    expect(child.writes.at(-1)!.map((op) => [op.k, op.id, op.origin ?? 'user'])).toEqual([
+      ['node', tab, 'tidy'],
+      ['setting', 'passwords', 'tidy'],
+    ]);
+    // Nothing repaired: nothing written.
+    const before = child.writes.length;
+    persistence.recordRepairs({ nodes: [], settings: [] }, state);
+    await persistence.flush();
+    expect(child.writes.length).toBe(before);
+  });
+
   it('a change of yours waiting, then sync’s or tidying’s to the same entity: both written, yours first, so yours is stamped and theirs isn’t', async () => {
     const { persistence } = await Persistence.open('/profile/chord.db');
     const state = seed();

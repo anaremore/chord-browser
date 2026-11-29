@@ -191,6 +191,11 @@ describe('restoreState', () => {
     expect(repaired.settings.sort()).toEqual(['assistant', 'passwords']);
   });
 
+  it('an id that names something every object has (constructor): pruned like any other (#496 r2)', () => {
+    const saved: PersistedState = { chords: [chord('c1', 'a1')], nodes: [], windows: [], settings: { passwords: { enabled: true, lockAfter: 30, onChords: [], offChords: ['constructor', 'c1'] } } };
+    expect(restoreState(saved, seed).settings.passwords.offChords).toEqual(['c1']);
+  });
+
   it('per-chord lists with nothing to prune: nothing said to write back (#496 r1)', () => {
     const saved: PersistedState = { chords: [chord('c1', 'a1')], nodes: [], windows: [], settings: { passwords: { enabled: true, lockAfter: 30, onChords: ['c1'], offChords: [] } } };
     const repaired = { nodes: [], settings: [] };

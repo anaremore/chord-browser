@@ -15,9 +15,9 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { apply, MAX_FAVORITES, restoreState, seedState, nodeOf, nodeList, type Command, type DataRecord, type SegmentCursor, type State } from '@chord/core';
+import { apply, MAX_FAVORITES, restoreState, seedState, nodeOf, nodeList, type Command, type DataRecord, type Repaired, type SegmentCursor, type State } from '@chord/core';
 import { ChordDatabase } from '@chord/data/db';
-import { opKey, opOrigin, opsForState, opsFromPatches, originOf, type DataPush, type WriteOp, type WriteSeq } from '@chord/data';
+import { opKey, opOrigin, opsForState, opsFromPatches, originOf, repairWrites, type DataPush, type WriteOp, type WriteSeq } from '@chord/data';
 import { SyncController, type WorkerLike } from '../../src/data/sync';
 import type { FromWorker, ToWorker } from '../../src/data/sync-worker-core';
 
@@ -443,5 +443,50 @@ describe('reconciling stays cheap', { timeout: 20_000 }, () => {
       expect(state.chords[home()]!.theme).toEqual(before.chords[home()]!.theme);
       expect(writes).toBe(before.writes);
     }
+  });
+});
+
+// #496 r2 (Fable's SF1): restore prunes deleted chords' ids from the per-chord lists and writes that back as tidying,
+// but the merged copy still had the whole list, so the launch's reconcile pushed it again and it came back, every launch.
+// Sync's apply prunes too (chords neither here nor in Undo), so that push applies as nothing.
+describe('the per-chord lists, pruned at launch, with sync on', { timeout: 20_000 }, () => {
+  const offChords = () => state.settings.passwords.offChords;
+  const onDisk = () => (db.load()!.settings['passwords'] as { offChords: string[] }).offChords;
+  /** A relaunch as main does it: restore from chord.db, its repairs written back as tidying, then sync starts. */
+  async function relaunch() {
+    const repaired: Repaired = { nodes: [], settings: [] };
+    state = restoreState(db.load(), { ...SEED, newId: ctx.newId }, repaired);
+    db.write(opsFromPatches(repairWrites(repaired), state).map((op): WriteOp => ({ ...op, origin: 'tidy' })));
+    return launch();
+  }
+
+  it('a deleted chord’s id: pruned at launch, and the reconcile leaves it pruned, launch after launch', async () => {
+    const first = await launch();
+    const dispatch = (command: Command) => {
+      const before = state;
+      const result = apply(state, command, ctx);
+      state = result.state;
+      written(first.controller, opsFromPatches(result.patches, result.state, before));
+      first.controller.afterWrite();
+    };
+    dispatch({ t: 'settings.set', settings: { passwords: { ...state.settings.passwords, offChords: [home(), 'gone-chord'] } } });
+    await quiet(300);
+    for (let i = 0; i < 2; i++) {
+      await relaunch();
+      await quiet(600);
+      expect(offChords(), `launch ${i + 1}: in memory`).toEqual([home()]);
+      expect(onDisk(), `launch ${i + 1}: in chord.db`).toEqual([home()]);
+    }
+  });
+
+  it('a chord whose settings arrive before it: once the chord lands, its id is in the list', async () => {
+    const first = await launch();
+    await read(first.worker, A, [{ type: 'settings', id: 'settings', at: at(A), set: { 'passwords.offChords': ['chord-a'] } }]);
+    await quiet(300);
+    // Not here yet: the list applied as nothing.
+    expect(offChords()).not.toContain('chord-a');
+    await read(first.worker, A, [chordRecord('chord-a', 'Work')]);
+    await vi.waitFor(() => expect(state.chords['chord-a']).toBeDefined(), { timeout: 6_000 });
+    await vi.waitFor(() => expect(offChords()).toContain('chord-a'), { timeout: 8_000 });
   });
 });

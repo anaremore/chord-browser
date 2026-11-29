@@ -562,6 +562,18 @@ describe('stamping by origin: yours is stamped, sync’s and tidying’s never a
     expect(outbox().length).toBe(before);
   });
 
+  // #496 r2 (Fable's SF2): a tidy write of a settings group never takes it from you: its fields keep the time you set
+  // them, so a later join doesn't let the copy's values win over yours (passwords.enabled, the assistant's sites).
+  it('a tidy write of a settings group you changed: its fields keep your time', () => {
+    const state = setUp();
+    drive(state, [{ t: 'settings.set', settings: { passwords: { ...state.settings.passwords, enabled: false, offChords: ['gone-chord'] } } }]);
+    const stampOf = (name: string) => db.sync.localThings().find((r) => r.type === 'settings' && name in r.set)!.at![0];
+    const yours = stampOf('passwords.enabled');
+    expect(yours).toBeGreaterThan(0);
+    db.write([{ k: 'setting', id: 'passwords', value: { ...state.settings.passwords, enabled: false, offChords: [] }, origin: 'tidy' } as WriteOp]);
+    expect(stampOf('passwords.enabled')).toBe(yours);
+  });
+
   it.each(['sync', 'tidy'] as const)('the same deletion from %s: never stamped, and the copy, which still has it, puts it back', (origin) => {
     setUp();
     theirs('chord', 'their-chord', chordSet);

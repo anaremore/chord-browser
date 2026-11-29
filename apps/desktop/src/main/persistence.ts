@@ -6,13 +6,14 @@
  */
 import { readdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
-import type { ArchiveReason, AssistantThread, ExportCounts, PersistedState, SavedEffects, State } from '@chord/core';
+import type { ArchiveReason, AssistantThread, ExportCounts, PersistedState, Repaired, SavedEffects, State } from '@chord/core';
 import {
   opKey,
   opOrigin,
   opsForState,
   opsFromPatches,
   coalesceOps,
+  repairWrites,
   type ArchiveEntry,
   type ArchivePage,
   type DataRequest,
@@ -381,6 +382,15 @@ export class Persistence {
 
   onRespawn(listener: () => void): void {
     this.respawned = listener;
+  }
+
+  /**
+   * What restore repaired (`restoreState`'s `repaired`: a cycle cut, #473; deleted chords' ids out of the per-chord
+   * lists, #496), written at launch as this computer's tidying: never stamped as yours, so sync never sends it, and
+   * the merged copy's values are pruned again as they're applied (the reducer's syncIn).
+   */
+  recordRepairs(repaired: Repaired, state: State): void {
+    if (repaired.nodes.length > 0 || repaired.settings.length > 0) this.record(repairWrites(repaired), state, 'tidy');
   }
 
   /** Queue a whole state (a brand-new profile's first save). */
