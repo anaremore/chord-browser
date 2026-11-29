@@ -460,7 +460,7 @@ test('Peek moves and resizes: dragged, resized, remembered for the next Peek, an
     await expect(peek).toBeHidden();
     await expect.poll(() => contentsId(app, `${site.other}/other2`)).toBeNull();
 
-    // #80: Ctrl+Enter in Peek's page while the card glides home: main grows the page, and the card stops on its way.
+    // #80: ⌘↵ / Ctrl+Enter in Peek's page while the card glides home: main grows the page, and the card stops on its way.
     await openPeek();
     await press(await centerOf(empty), { x: -3000, y: -3000 });
     await overlay.evaluate(() => {
@@ -483,11 +483,13 @@ test('Peek moves and resizes: dragged, resized, remembered for the next Peek, an
       const seen = (window as unknown as { seen: { x: number; y: number }[] }).seen;
       return seen.length > 1 && (seen.at(-1)!.x !== seen[0]!.x || seen.at(-1)!.y !== seen[0]!.y);
     });
+    // ⌘↵ on macOS, Ctrl+Enter elsewhere (peek.ts), read where main runs.
     const keyAt = await app.evaluate(({ webContents }, u) => {
       const c = webContents.getAllWebContents().find((w) => w.getURL() === u)!;
+      const command = process.platform === 'darwin' ? 'meta' : 'control';
       c.focus();
-      c.sendInputEvent({ type: 'keyDown', keyCode: 'Enter', modifiers: ['control'] });
-      c.sendInputEvent({ type: 'keyUp', keyCode: 'Enter', modifiers: ['control'] });
+      c.sendInputEvent({ type: 'keyDown', keyCode: 'Enter', modifiers: [command] });
+      c.sendInputEvent({ type: 'keyUp', keyCode: 'Enter', modifiers: [command] });
       return Date.now();
     }, `${site.other}/other`);
     await expect(peek).toBeHidden();
@@ -502,7 +504,7 @@ test('Peek moves and resizes: dragged, resized, remembered for the next Peek, an
     while (still > 0 && seen[still - 1]!.x === last.x && seen[still - 1]!.y === last.y) still--;
     expect(seen[still]!.t - keyAt, 'the card stopped within a few frames of the key').toBeLessThan(100);
 
-    // #80: Ctrl+Enter in the overlay keeps the page as a tab, once. The pinned tab first: the kept page is the window's tab now.
+    // #80: ⌘↵ / Ctrl+Enter in the overlay keeps the page as a tab, once. The pinned tab first: the kept page is the window's tab now.
     const kept = await snapshot(shell);
     await dispatch(shell, { t: 'tab.activate', windowId: kept.windowId, nodeId: tabWith(kept.state, `${site.origin}/pinned`)!.id });
     await expect.poll(async () => (await viewBounds(app, `${site.origin}/pinned`))?.width ?? 0).toBeGreaterThan(0);
@@ -510,7 +512,7 @@ test('Peek moves and resizes: dragged, resized, remembered for the next Peek, an
     await expect(peek).toBeVisible();
     await expect.poll(() => peek.evaluate((card) => getComputedStyle(card).transform)).toBe('none');
     // One more tab of the page: the one kept above is a tab already, at the same address.
-    await overlay.keyboard.press('Control+Enter');
+    await overlay.keyboard.press('ControlOrMeta+Enter');
     await expect(peek).toBeHidden();
     await expect.poll(() => tabsAt(`${site.other}/other`)).toBe(2);
     await shell.waitForTimeout(300);
