@@ -727,7 +727,8 @@ test('a long task: earlier updates fold into one row that opens in place; the fi
     await expect(panel.getByText('Done: I’m at 512. Done.', { exact: true })).toBeVisible();
     await expect(panel.getByText('Hand 1: seven-two, I folded.', { exact: true })).toHaveCount(0);
     // The folded steps' quiet row, counted (the fourth look led to the final answer: it stays beside it).
-    await expect(panel.getByText(/Looked over “.*” \(3 times\)/)).toBeVisible();
+    // The count beside the clipped words, in the row's own name (#395).
+    await expect(panel.getByRole('button', { name: /Looked over “.*” \(3 times\)/ })).toBeVisible();
     await earlier.click();
     await expect(earlier).toHaveAttribute('aria-expanded', 'true');
     await expect(panel.getByText('Hand 1: seven-two, I folded.', { exact: true })).toBeVisible();

@@ -323,7 +323,8 @@ function ToolRow({ messages }: { messages: AssistantMessage[] }) {
     <div className={styles.toolRow}>
       <button type="button" className={styles.toolSummary} aria-expanded={open} onClick={() => setOpen(!open)} title={whole}>
         <span className={styles.ellipsis}>{label}</span>
-        {times && <span className={styles.toolTimes}>({times} times)</span>}
+        {/* Its space inside, for the button's name (*… (3 times)*); the row's gap spaces it on screen. */}
+        {times && <span className={styles.toolTimes}>{` (${times} times)`}</span>}
         <ChevronDown size={13} strokeWidth={2} className={styles.chevron} aria-hidden />
       </button>
       {open && (
