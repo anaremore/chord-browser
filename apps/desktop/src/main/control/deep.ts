@@ -102,10 +102,10 @@ const CHECK_FN = String.raw`function (owner, token, key) {
     lastDoc = chained.doc;
   }
   const FRAMES = new Set(['iframe', 'frame', 'embed', 'object', 'fencedframe']);
-  const up = (n) => n.parentNode ? (n.parentNode.nodeType === 11 ? n.parentNode.host : n.parentNode) : null;
+  const up = (n) => domParent(n) ? (domType(domParent(n)) === 11 ? domParent(n).host : domParent(n)) : null;
   const coverOf = (cover) => {
-    for (let n = cover; n && n.nodeType === 1; n = up(n)) {
-      if (FRAMES.has(n.localName)) return { role: 'frame', name: clip(n.getAttribute('title') || '', NAME_MAX) };
+    for (let n = cover; n && domType(n) === 1; n = up(n)) {
+      if (FRAMES.has(n.localName)) return { role: 'frame', name: clip(domAttr(n, 'title') || '', NAME_MAX) };
       const r2 = roleNow(n);
       if (r2) return { role: r2, name: nameOf(n, r2) };
     }
@@ -125,17 +125,17 @@ const CHECK_FN = String.raw`function (owner, token, key) {
     if (!fe) break;
     at = fe;
   }
-  if (!at || at.ownerDocument !== lastDoc) return { ok: false, why: 'covered', cover: coverOf(at && at.nodeType === 1 ? at : at && up(at)) };
+  if (!at || at.ownerDocument !== lastDoc) return { ok: false, why: 'covered', cover: coverOf(at && domType(at) === 1 ? at : at && up(at)) };
   let ours = false;
   for (let n = at; n; n = up(n)) {
-    if (n.nodeType === 1 && FRAMES.has(n.localName)) return { ok: false, why: 'covered', cover: coverOf(n) };
-    if (n.nodeType === 1 && opensFiles(n)) return { ok: false, why: 'file' };
+    if (domType(n) === 1 && FRAMES.has(n.localName)) return { ok: false, why: 'covered', cover: coverOf(n) };
+    if (domType(n) === 1 && opensFiles(n)) return { ok: false, why: 'file' };
     if (n === el) { ours = true; break; }
     // Inside a closed shadow root (Neon's review of #112): what it is can't be classified there, so it isn't clicked.
-    if (n.parentNode && n.parentNode.nodeType === 11 && n.parentNode.mode === 'closed') return { ok: false, why: 'closed' };
+    if (domParent(n) && domType(domParent(n)) === 11 && domParent(n).mode === 'closed') return { ok: false, why: 'closed' };
   }
-  if (!ours) return { ok: false, why: 'covered', cover: coverOf(at.nodeType === 1 ? at : up(at)) };
-  for (let n = el; n; n = up(n)) if (n.nodeType === 1 && n.localName === 'label' && opensFiles(n)) return { ok: false, why: 'file' };
+  if (!ours) return { ok: false, why: 'covered', cover: coverOf(domType(at) === 1 ? at : up(at)) };
+  for (let n = el; n; n = up(n)) if (domType(n) === 1 && n.localName === 'label' && opensFiles(n)) return { ok: false, why: 'file' };
   return { ok: true };
 }`;
 

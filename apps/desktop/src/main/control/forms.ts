@@ -29,6 +29,7 @@
  * Plain JavaScript source, as the assistant's extractor is: bundling may rename or
  * wrap functions in ways a page can't run. Arguments go in as JSON.
  */
+import { DOM_LIB } from './dom-safe';
 import {
   cleanFormPage,
   ASSISTANT_FORM_MAX_CONTROLS,
@@ -64,6 +65,7 @@ export const SHOWN_LIB = String.raw`
 `;
 
 export const FORM_LIB = String.raw`
+  ${DOM_LIB}
   const SKIP_TYPES = new Set(['hidden', 'submit', 'button', 'reset', 'image', 'file']);
   // A frame's children are its fallback, never rendered (#320's NSF2): no words, inside a button, a label or a labelledby.
   const NO_WORDS = new Set(['INPUT', 'TEXTAREA', 'SELECT', 'OPTION', 'BUTTON', 'SCRIPT', 'STYLE', 'TEMPLATE', 'NOSCRIPT', 'IFRAME', 'FRAME']);
@@ -85,12 +87,12 @@ export const FORM_LIB = String.raw`
     let byFor = forLabels.get(root);
     if (!byFor) {
       byFor = new Map();
-      for (const l of root.querySelectorAll('label[for]')) { const id = l.getAttribute('for'); if (!byFor.has(id)) byFor.set(id, []); byFor.get(id).push(l); }
+      for (const l of domQueryAll(root, 'label[for]')) { const id = domAttr(l, 'for'); if (!byFor.has(id)) byFor.set(id, []); byFor.get(id).push(l); }
       forLabels.set(root, byFor);
     }
     const labels = el.id && byFor.has(el.id) ? byFor.get(el.id).filter((l) => byId(l, el.id) === el) : [];
-    const around = el.parentElement && el.parentElement.closest('label');
-    if (around && !around.hasAttribute('for') && around.querySelector(LABELABLE) === el) labels.push(around);
+    const around = el.parentElement && domClosest(el.parentElement, 'label');
+    if (around && !domHas(around, 'for') && domQuery(around, LABELABLE) === el) labels.push(around);
     return labels;
   };
   // A checkbox or radio styled by its label (the box itself hidden) counts when its label shows.
@@ -105,24 +107,24 @@ export const FORM_LIB = String.raw`
     let out = '';
     let steps = 0;
     const walk = (n) => {
-      for (const c of n.childNodes) {
+      for (const c of domKids(n)) {
         if (out.length > 240 || ++steps > 2000) return;
-        if (c.nodeType === 3) out += c.nodeValue;
-        else if (c.nodeType === 1 && !NO_WORDS.has(c.tagName) && !c.isContentEditable && !c.hidden && getComputedStyle(c).display !== 'none') walk(c);
+        if (domType(c) === 3) out += c.nodeValue;
+        else if (domType(c) === 1 && !NO_WORDS.has(c.tagName) && !c.isContentEditable && !domHidden(c) && getComputedStyle(c).display !== 'none') walk(c);
       }
     };
     walk(node);
     return clip(out, 120);
   };
   const labelOf = (el) => {
-    const ids = String(el.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean).slice(0, 4);
+    const ids = String(domAttr(el, 'aria-labelledby') || '').split(/\s+/).filter(Boolean).slice(0, 4);
     const by = clip(ids.map((id) => byId(el, id)).filter(Boolean).map(words).join(' '), 120);
     if (by) return by;
-    const aria = clip(el.getAttribute('aria-label'), 120);
+    const aria = clip(domAttr(el, 'aria-label'), 120);
     if (aria) return aria;
     const labels = labelsOf(el).map(words).filter(Boolean);
     if (labels.length) return clip(labels.join(' '), 120);
-    return clip(el.getAttribute('title'), 120);
+    return clip(domAttr(el, 'title'), 120);
   };
   const enabledOptions = (select) => [...select.options].filter((o) => !o.disabled);
   const describe = (el, type) => {
@@ -130,14 +132,14 @@ export const FORM_LIB = String.raw`
     const options = select ? enabledOptions(el) : null;
     return {
       type,
-      name: clip(el.getAttribute('name'), 60),
+      name: clip(domAttr(el, 'name'), 60),
       id: clip(el.id, 60),
-      autocomplete: clip(el.getAttribute('autocomplete'), 80).toLowerCase(),
+      autocomplete: clip(domAttr(el, 'autocomplete'), 80).toLowerCase(),
       label: labelOf(el),
-      placeholder: clip(el.getAttribute('placeholder'), 100),
+      placeholder: clip(domAttr(el, 'placeholder'), 100),
       required: el.required === true,
       visible: visibleField(el, type),
-      disabled: el.matches(':disabled'),
+      disabled: domMatches(el, ':disabled'),
       readOnly: el.readOnly === true,
       maxLength: !select && el.maxLength >= 0 ? el.maxLength : null,
       options: options ? (options.length > MAX_OPTIONS ? null : options.map((o) => clip(o.label || o.value, 100))) : null,
@@ -145,9 +147,9 @@ export const FORM_LIB = String.raw`
   };
   // A radio group as one field: its legend or radiogroup's name, each enabled button on screen by its label.
   const groupLabel = (radio) => {
-    const group = radio.closest('[role=radiogroup]');
+    const group = domClosest(radio, '[role=radiogroup]');
     if (group) { const l = labelOf(group); if (l) return l; }
-    const legend = radio.closest('fieldset') && radio.closest('fieldset').querySelector(':scope > legend');
+    const legend = domClosest(radio, 'fieldset') && domClosest(radio, 'fieldset').querySelector(':scope > legend');
     return legend ? words(legend) : '';
   };
   const describeGroup = (radios) => ({
@@ -159,7 +161,7 @@ export const FORM_LIB = String.raw`
     placeholder: '',
     required: radios.some((r) => r.required),
     visible: radios.every((r) => visibleField(r, 'radio')),
-    disabled: radios.some((r) => r.matches(':disabled')),
+    disabled: radios.some((r) => domMatches(r, ':disabled')),
     readOnly: false,
     maxLength: null,
     options: radios.length > MAX_OPTIONS ? null : radios.map((r) => clip(labelOf(r) || r.value, 100)),
@@ -181,24 +183,24 @@ function readScript(token: string): string {
   ${FORM_LIB}
   const started = performance.now();
   // The page's fields, then those in open shadow roots (a frame's are never reached).
-  const all = [...document.querySelectorAll('input, textarea, select')];
+  const all = [...domQueryAll(document, 'input, textarea, select')];
   const roots = [];
   let seen = 0;
   const findRoots = (root) => {
-    for (const el of root.querySelectorAll('*')) {
+    for (const el of domQueryAll(root, '*')) {
       if (++seen > 50000) return;
       if (el.shadowRoot) { roots.push(el.shadowRoot); findRoots(el.shadowRoot); }
     }
   };
   findRoots(document);
-  for (const root of roots) all.push(...root.querySelectorAll('input, textarea, select'));
+  for (const root of roots) all.push(...domQueryAll(root, 'input, textarea, select'));
   const forms = [];
   const formIndex = new Map();
   const formLabel = (f) => {
-    const aria = clip(f.getAttribute('aria-label'), 80);
+    const aria = clip(domAttr(f, 'aria-label'), 80);
     if (aria) return aria;
-    const head = f.querySelector('legend, h1, h2, h3, h4');
-    return head ? clip(words(head), 80) : clip(f.getAttribute('name') || f.id, 60);
+    const head = domQuery(f, 'legend, h1, h2, h3, h4');
+    return head ? clip(words(head), 80) : clip(domAttr(f, 'name') || f.id, 60);
   };
   const formOf = (el) => {
     const f = el.form;
@@ -216,8 +218,8 @@ function readScript(token: string): string {
     const type = typeOf(el);
     if (SKIP_TYPES.has(type) || !visibleField(el, type)) continue;
     if (type === 'radio') {
-      if (el.matches(':disabled')) continue;
-      const name = el.getAttribute('name');
+      if (domMatches(el, ':disabled')) continue;
+      const name = domAttr(el, 'name');
       const group = name ? formOf(el) + '\u0000' + name : null;
       if (group && groups.has(group)) { groups.get(group).radios.push(el); continue; }
       const entry = { key: controls.length, radios: [el], form: formOf(el) };
@@ -350,7 +352,7 @@ function fillScript(args: { token: string; writes: FillWrite[]; undo: string; hi
   });
   const first = marks[0];
   if (first) {
-    const r = first.getBoundingClientRect();
+    const r = domRect(first);
     if (r.top < 0 || r.bottom > innerHeight || r.left < 0 || r.right > innerWidth) first.scrollIntoView({ block: 'center', inline: 'nearest', behavior: reduce ? 'auto' : 'smooth' });
   }
   return { ok: true, filled: done.length, skipped };

@@ -144,7 +144,7 @@ function actScript(owner: string, token: string, key: number, op: ActOp): string
         if (over || found.length > (entry.twins ? 0 : 1)) return;
         looked++;
         if (looked > args.refindScan || (looked % 16 === 0 && performance.now() - started > args.refindMs)) { over = true; return; }
-        if (SKIP.has(c.localName) || String(c.getAttribute('aria-hidden')).toLowerCase() === 'true' || !visible(c)) continue;
+        if (SKIP.has(c.localName) || String(domAttr(c, 'aria-hidden')).toLowerCase() === 'true' || !visible(c)) continue;
         if (refPath(c) === entry.path && refShape(c) === entry.shape) {
           const r = entry.role === 'generic' ? (!roleNow(c) && pointerGeneric(c) ? 'generic' : null) : roleNow(c);
           if (r === entry.role && nameOf(c, r) === entry.name && itemsOf(c) === entry.items && (isField(c) ? visibleField(c, typeOf(c)) : shown(c))) {
@@ -190,7 +190,7 @@ function actScript(owner: string, token: string, key: number, op: ActOp): string
   if (opensFiles(el)) return { ok: false, why: 'file' };
   // Found again, and as the snapshot described it: the ref is this element from now on.
   if (refound) entry.ref = new WeakRef(el);
-  const disabled = el.matches(':disabled') || String(el.getAttribute('aria-disabled')).toLowerCase() === 'true';
+  const disabled = domMatches(el, ':disabled') || String(domAttr(el, 'aria-disabled')).toLowerCase() === 'true';
   const editable = el.isContentEditable || (el.localName === 'textarea' && !el.readOnly) || (el.localName === 'input' && !el.readOnly && TEXT_TYPES.has(String(el.type || '').toLowerCase()));
   const select = el.localName === 'select';
   // A field as it is now, for main's sensitiveField: a page can turn a field into a password field after the snapshot.
@@ -229,7 +229,7 @@ function actScript(owner: string, token: string, key: number, op: ActOp): string
     const label = norm(want);
     const found = [];
     [...el.options].forEach((o, i) => {
-      if (o.matches(':disabled') || o.hidden || (o.parentElement && o.parentElement.localName === 'optgroup' && o.parentElement.hidden)) return;
+      if (domMatches(o, ':disabled') || domHidden(o) || (o.parentElement && o.parentElement.localName === 'optgroup' && domHidden(o.parentElement))) return;
       if (norm(o.label || o.text) === label) found.push(i);
     });
     return found.length === 1 ? found[0] : found.length ? -2 : -1;
@@ -271,7 +271,7 @@ function actScript(owner: string, token: string, key: number, op: ActOp): string
     const showsName = shownText.trim() !== '' && !text;
     // A link, or a link it's inside.
     const link = closestDeep(el, 'a[href], area[href]');
-    const linkWords = link ? addressOf(link.getAttribute('href')) : '';
+    const linkWords = link ? addressOf(domAttr(link, 'href')) : '';
     const multiline = target.localName === 'textarea' || (el.isContentEditable && el.localName !== 'input');
     let form = null;
     // A form's own properties, never what a field named action, method or elements puts in their place (clobbering):
@@ -298,8 +298,8 @@ function actScript(owner: string, token: string, key: number, op: ActOp): string
       }
       // As it would be sent: a submit button's own formaction and formmethod win over its form's (a GET to a delete
       // address is no search).
-      const own = submits && target.hasAttribute('formaction') ? target.formAction : '';
-      const method = submits && target.hasAttribute('formmethod') && target.formMethod ? target.formMethod : formGet(formOf, 'method') || 'get';
+      const own = submits && domHas(target, 'formaction') ? target.formAction : '';
+      const method = submits && domHas(target, 'formmethod') && target.formMethod ? target.formMethod : formGet(formOf, 'method') || 'get';
       const url = own || formGet(formOf, 'action') || base;
       const action = addressOf(url);
       form = {
@@ -360,12 +360,12 @@ function actScript(owner: string, token: string, key: number, op: ActOp): string
       if (depth > 8) return;
       // An editor document (its body or root editable, designMode): its editing is one field, its body, as the snapshot
       // has it (#352, B6); its own fields and frames are still walked (#394, Opus's S1: a mirror field in it).
-      const editorHere = root.nodeType === 9 && editorDoc(root);
+      const editorHere = domType(root) === 9 && editorDoc(root);
       if (editorHere) {
         const one = root.body || root.documentElement;
         if (one) fields.push(one);
       }
-      for (const f of root.querySelectorAll('*')) {
+      for (const f of domQueryAll(root, '*')) {
         if (f.shadowRoot) walk(f.shadowRoot, depth + 1);
         if (f.localName === 'iframe' || f.localName === 'frame') {
           let inner = null;
@@ -383,7 +383,7 @@ function actScript(owner: string, token: string, key: number, op: ActOp): string
     // checkbox's or a select's value ("on"), a read-only preview, a disabled copy: the page set them, nothing was
     // inserted there. :read-write is the browser's own answer (#417, Opus's B1: a disabled fieldset or button that's
     // editable still takes text; Neon's SF2: a field in a disabled fieldset doesn't).
-    const takesKeys = (f) => { try { return f.matches(':read-write'); } catch { return true; } };
+    const takesKeys = (f) => { try { return domMatches(f, ':read-write'); } catch { return true; } };
     if (args.mode === 'remember') {
       // What could take text then counts too: a field the page turns read-only, disabled or a checkbox after the text
       // went in is still where it went (#417, S1).
@@ -436,7 +436,7 @@ function actScript(owner: string, token: string, key: number, op: ActOp): string
     return { ok: true, ...said, choice: clip(el.options[index].label || el.options[index].text, NAME_MAX) };
   }
   const within = (hit) => {
-    for (let n = hit; n; n = n.parentNode || n.host) if (n === el) return true;
+    for (let n = hit; n; n = domParent(n) || n.host) if (n === el) return true;
     return false;
   };
   // What's at a point of a document, through its open shadow roots.
@@ -450,8 +450,8 @@ function actScript(owner: string, token: string, key: number, op: ActOp): string
   const ours = (hit) => hit && within(hit) && !FRAMES.has(hit.localName);
   // What covers it, by its nearest named ancestor with a role.
   const coverOf = (cover) => {
-    for (let n = cover; n && n.nodeType === 1; n = n.parentElement || (n.getRootNode && n.getRootNode().host)) {
-      if (FRAMES.has(n.localName)) return { role: 'frame', name: clip(n.getAttribute('title') || '', NAME_MAX) };
+    for (let n = cover; n && domType(n) === 1; n = n.parentElement || (n.getRootNode && n.getRootNode().host)) {
+      if (FRAMES.has(n.localName)) return { role: 'frame', name: clip(domAttr(n, 'title') || '', NAME_MAX) };
       const r2 = roleNow(n);
       if (r2) return { role: r2, name: nameOf(n, r2) };
     }
@@ -482,7 +482,7 @@ function actScript(owner: string, token: string, key: number, op: ActOp): string
     return (m && (m.e !== 0 || m.f !== 0)) || t.some((x) => x !== 0) ? 'shift' : 'none';
   };
   const bentFrom = (n0) => {
-    for (let n = n0; n && n.nodeType === 1; n = n.parentElement || (n.parentNode && n.parentNode.host) || null) {
+    for (let n = n0; n && domType(n) === 1; n = n.parentElement || (domParent(n) && domParent(n).host) || null) {
       if (typeof n.currentCSSZoom === 'number' && n.currentCSSZoom !== 1) return true;
       const cs = winOf(n).getComputedStyle(n);
       const how = moves(n, cs);
@@ -496,7 +496,7 @@ function actScript(owner: string, token: string, key: number, op: ActOp): string
   // in), and how much of its own viewport shows (its classic scrollbars out, and its content box: Argon's SF2).
   const boxes = () =>
     chainFrames.map((f) => {
-      const r = f.getBoundingClientRect();
+      const r = domRect(f);
       const cs = winOf(f).getComputedStyle(f);
       const pl = parseFloat(cs.paddingLeft) || 0, pt = parseFloat(cs.paddingTop) || 0, pr = parseFloat(cs.paddingRight) || 0, pb = parseFloat(cs.paddingBottom) || 0;
       const inner = f.contentDocument, iw = inner && inner.defaultView, de = inner && inner.documentElement;
@@ -589,7 +589,7 @@ function actScript(owner: string, token: string, key: number, op: ActOp): string
   el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
   if (bent()) return { ok: false, why: 'transformed' };
   const bs = boxes();
-  const box = outOf(el.getBoundingClientRect(), bs);
+  const box = outOf(domRect(el), bs);
   if (box.right - box.left < 1 || box.bottom - box.top < 1) return { ok: false, why: 'changed' };
   const w = box.right - box.left, h = box.bottom - box.top;
   const { left, top } = box;

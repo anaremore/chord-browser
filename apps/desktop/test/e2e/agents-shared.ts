@@ -231,6 +231,12 @@ const TWIN_SCRIPT =
 export async function startAgentSite(): Promise<{ server: Server; origin: string }> {
   const pages: Record<string, string> = {
     '/notes': '<title>Release notes</title><h1>Notes</h1><p>Electron 46 brings a faster start.</p>',
+    // #463: DOM clobbering. A form whose named inputs shadow the form element's own DOM properties (?form=a,b), and
+    // named elements that shadow the document's (?doc=a,b: an <img name=…>, an <embed name=…>, a <form name=…>), then
+    // the page's own words and a button the agent must still see and press.
+    '/clobber':
+      '<title>Clobber</title><main><h1>Before</h1><div id=slot></div><h2>After</h2><p>Words after the forms</p><button onclick="this.textContent = &quot;Pressed after&quot;">Press after</button></main>' +
+      '<script>const q = new URLSearchParams(location.search); const slot = document.getElementById("slot"); for (const n of (q.get("form") || "").split(",").filter(Boolean)) { const f = document.createElement("form"); const i = document.createElement("input"); i.name = n; i.setAttribute("aria-label", "Field " + n); f.append(i); if (q.get("inside")) { const p = document.createElement("p"); p.textContent = "Words inside the form"; const b = document.createElement("button"); b.type = "button"; b.textContent = "Press inside"; b.onclick = () => { b.textContent = "Pressed inside"; }; f.append(p, b); } slot.append(f); } for (const n of (q.get("doc") || "").split(",").filter(Boolean)) { const kind = q.get("kind") || "img"; const e = document.createElement(kind); e.setAttribute("name", n); if (kind === "img") e.alt = ""; slot.append(e); }</script>',
     // M2e-1: a page that reloads itself twice, then sends itself on with a meta refresh (no hand of yours in it).
     // It waits 1.5 s each time, so the test can show it first (a tab no window shows is let go of anyway).
     '/ticker':
