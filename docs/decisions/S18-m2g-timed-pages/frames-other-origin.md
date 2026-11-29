@@ -63,7 +63,12 @@ Each opened frame gets **its own Chord world**, made through the debugger in tha
 
 **The snapshot:**
 - It runs at the top as today, then in each opened frame's world, its outline stitched under the frame's `- iframe` node.
-- **How a frame is paired with its line** (slice 1): the top's walk marks each `<iframe>` it would open (shown, in its own document, within depth) with its place: its ancestors' path and its index among its sibling frames (snapshot.ts' `FRAME_KEY_LIB`, the same code `#347` uses for a frame's place). The debugger world of its parent computes the same place for the owner `DOM.getFrameOwner` names. A place two owners share pairs neither. In slice 1, frames of another origin inside a same-origin (#210) frame aren't marked: their owner is in that frame's document, not the walk's own.
+- **How a frame is paired with its line** (slice 1, as #451's round 1 left it):
+  - The top's walk marks each `<iframe>` it would open (shown, in its own document, within depth) with its place: its index among its parent's child nodes at each step up, a shadow root's crossing marked. That's unique in the document. Past 64 steps there's no mark, and past FRAME_DEPTH the line says *too deep*.
+  - The debugger world of its parent computes the same place for the owner `DOM.getFrameOwner` names. It gives none when the owner isn't shown, or when a root on its way up is a closed shadow root, both at the pairing and again after the read.
+  - A frame pairs only when exactly one marked line and exactly one of the tree's child frames have that place. Frames of another site aren't in the main session's tree, so their lines pair with nothing.
+  - Child frames at the document's own origin are #210's and are never looked at. A document with no child frames gets no world.
+  - In slice 1, frames of another origin inside a same-origin (#210) frame aren't marked: their owner is in that frame's document.
 - **One deadline for the whole stitched read** (Fable's SF7): `SNAPSHOT_MS` covers the top and every frame. A frame not done by then reads `[contents not read: out of time]`, never a 3 s wait per frame.
 - **No debugger command at all** when the top's walk found no candidate frame (an `<iframe>` of another origin that's shown). Slice 1 measures the read with no frames, and with 1 and 8 frames.
 
@@ -147,6 +152,9 @@ Each opened frame gets **its own Chord world**, made through the debugger in tha
 - **A `javascript:` URL that replaces a frame's document can keep its `loaderId`.** The in-world identity check (the recorded document, connected) catches it.
 - **8 decoy frames placed first** use up the cap, and the frame the user cares about reads `[contents not read: too many frames]`. That fails closed: it isn't read.
 - **A page that moves its frames between the top's walk and the pairing** can put a frame's contents under another frame's line. The `[from host]` is always the frame's own origin, so the host shown is right. The re-check of the owner after the read narrows the window.
+- **The top, pinned:** the tree's top must be the read's address, and its document unchanged after each frame's read (#451, S3). A tree that can't be had, or the deadline lost waiting for it, makes every marked frame say *out of time* (S2).
+- **The diff after an action** reads these frames as the snapshot does. A frame left out by the cap or the deadline makes the read count as cut, so the diff bails rather than call the frame's contents gone (#451, B2). Slice 2's refs inside frames have no page ids yet, so they'll show as new in each diff until frame ids get their own span.
+- **`wait_for` with `gone`** is never met past a frame it can't look in (#451, S1).
 - **Frames of another origin inside a same-origin frame** stay `[contents not accessible]` in slice 1 (above).
 
 ## Fable's review (2026-11-29): what changed

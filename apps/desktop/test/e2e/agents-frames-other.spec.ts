@@ -90,10 +90,17 @@ test('a frame of another origin of the site: read in its own world, under its li
     // No ref inside it (slice 1: read only), nor in its own frame.
     expect(look.content).not.toMatch(/button "Pay now" \[ref=/);
     expect(look.content).not.toMatch(/button "Inner button" \[ref=/);
-    // wait_for doesn't look inside it yet, and says so, never "not there".
-    const waited = JSON.parse((await allowed('wait_for', { tab_id: look.tab_id, text: 'Card accepted soon', timeout_ms: 1500 })).text) as { data: { met: boolean; note?: string } };
-    expect(waited.data.met).toBe(false);
-    expect(waited.data.note).toContain('wait_for doesn’t look inside frames from another origin yet');
+    // wait_for doesn't look inside it yet, and says so, never "not there"; nor ever "gone" past it (#451, S1).
+    for (const gone of [false, true]) {
+      const waited = JSON.parse((await allowed('wait_for', { tab_id: look.tab_id, text: 'Card accepted soon', gone, timeout_ms: 1500 })).text) as { data: { met: boolean; note?: string } };
+      expect(waited.data.met, `gone: ${gone}`).toBe(false);
+      expect(waited.data.note, `gone: ${gone}`).toContain('wait_for doesn’t look inside frames from another origin yet, so what’s in them may be there: call snapshot to read them.');
+    }
+    // The diff after an action reads the frame as the snapshot does (#451, B2): nothing of it gone.
+    const note = /button "Note" \[ref=(e\d+)\]/.exec(look.content)![1]!;
+    const clicked = JSON.stringify(JSON.parse((await allowed('click', { tab_id: look.tab_id, ref: note })).text));
+    expect(clicked).not.toContain('Pay now');
+    expect(clicked).not.toContain('Payment');
   });
 });
 
@@ -101,10 +108,49 @@ test('closed: a sandboxed frame and a CSP sandbox at same-site addresses, a 0×0
   test.setTimeout(90_000);
   await agentOn(async ({ open }) => {
     const look = await open('/xo-closed');
-    for (const name of ['Sandboxed', 'CSP', 'Zero', 'Away', 'Never', 'Other site']) expect(look.content, name).toContain(`iframe "${name}" [contents not accessible: another site]`);
-    for (const inside of ['Pay now', 'CSP inside', 'Wrapped words', 'Inner button']) expect(look.content, inside).not.toContain(inside);
+    // Which rule closes each (Fable's S5): Sandboxed and CSP, another process (sandboxed documents are), so never in the
+    // main session's tree; Zero and Away, not shown (B4: never marked); Never, its origin a Never host; Other site, another
+    // process, and the same-site frame inside it under it; Data, in process, its document's origin 'null' (self.origin).
+    for (const name of ['Sandboxed', 'CSP', 'Zero', 'Away', 'Never', 'Other site', 'Data']) expect(look.content, name).toContain(`iframe "${name}" [contents not accessible: another site]`);
+    for (const inside of ['Pay now', 'CSP inside', 'Wrapped words', 'Inner button', 'Data inside']) expect(look.content, inside).not.toContain(inside);
     expect(look.content).not.toContain('[from ');
   }, [host('never')]);
+});
+
+test('pairing is by a unique place (#451, B1): another site’s frame beside a pay frame in same-shaped wrappers, the pay frame at 0×0, one in a closed shadow root, twin same-site frames', async () => {
+  test.setTimeout(120_000);
+  await agentOn(async ({ open }) => {
+    const sibs = await open('/xo-sibs');
+    expect(sibs.content).toContain('iframe "Ads" [contents not accessible: another site]');
+    expect(sibs.content).toContain(`iframe "Payment" [from ${host('pay')}]`);
+    expect(sibs.content.split('button "Pay now"').length - 1, 'the pay frame read once').toBe(1);
+    const zero = await open('/xo-sibs-zero');
+    expect(zero.content).not.toContain('Pay now');
+    expect(zero.content).not.toContain('[from ');
+    const shadow = await open('/xo-shadow');
+    expect(shadow.content).not.toContain('Pay now');
+    expect(shadow.content).not.toContain('[from ');
+    const twins = await open('/xo-twins');
+    expect(twins.content).toContain(`iframe "Pay one" [from ${host('pay')}]`);
+    expect(twins.content).toContain(`iframe "Help one" [from ${host('help')}]`);
+    expect(twins.content).toContain('button "Help button"');
+  });
+});
+
+test('a hidden root, a chain four deep, a frame of another origin under a same-origin frame (#451, S4)', async () => {
+  test.setTimeout(120_000);
+  await agentOn(async ({ open }) => {
+    const hidden = await open('/xo-hidden-top');
+    expect(hidden.content).toContain('iframe "Hides" [contents not read: not shown]');
+    expect(hidden.content).not.toContain('Hidden button');
+    const nest = await open('/xo-nest');
+    for (const n of [1, 2, 3]) expect(nest.content, `level ${n}`).toContain(`iframe "Level ${n}" [from ${host(`d${n}`)}]`);
+    expect(nest.content).toContain('iframe "Level 4" [contents not read: too deep]');
+    const under = await open('/xo-under-same');
+    expect(under.content).toContain('button "Same button"');
+    expect(under.content).toContain('iframe "Pay under same" [contents not accessible: another site]');
+    expect(under.content).not.toContain('Pay now');
+  });
 });
 
 test('at most 8 frames of another origin a snapshot: the ninth says so, and the snapshot says what’s not in it', async () => {
@@ -121,7 +167,7 @@ test('the cost of a snapshot, at 0, 1 and 8 frames of another origin (measured, 
   test.setTimeout(120_000);
   await agentOn(async ({ mcp, open }) => {
     const out: Record<string, number> = {};
-    for (const [label, path] of [['0 frames', '/xo-none'], ['1 frame', '/xo-top'], ['8 frames', '/xo-eight']] as const) {
+    for (const [label, path] of [['0 frames', '/xo-none'], ['ads and same-origin only', '/xo-ads'], ['1 frame', '/xo-top'], ['8 frames', '/xo-eight']] as const) {
       const { tab_id } = await open(path);
       const times: number[] = [];
       for (let i = 0; i < 11; i++) {

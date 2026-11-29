@@ -789,7 +789,8 @@ describe('refs that stay, and the diff after an action (M2g-1)', () => {
 
 describe('frames of another origin on the same site (#275, slice 1: read only)', () => {
   it('a frame read from another origin says where from; one the cap or the deadline left out says why', () => {
-    const read = cleanSnapshotRead({
+    // As main gives it: `from` is set by the stitch, never by a script's answer (cleaned below).
+    const read: SnapshotRead = {
       url: 'https://www.example.com/checkout',
       title: 'Checkout',
       nodes: [
@@ -800,7 +801,7 @@ describe('frames of another origin on the same site (#275, slice 1: read only)',
         { depth: 0, role: 'iframe', name: 'Ads', states: ['other-site'] },
       ],
       cut: {},
-    })!;
+    };
     const { text } = snapshotOutline(read, new Map());
     expect(text.split('\n')).toEqual([
       '- iframe "Payment" [from pay.example.com]',
@@ -811,7 +812,7 @@ describe('frames of another origin on the same site (#275, slice 1: read only)',
     ]);
   });
 
-  it('cleaned: a frame’s host only as a host, the pairing key only as a short string', () => {
+  it('cleaned: a script never says where a frame is from (only main does, #451’s nit); the pairing key only as a short string', () => {
     const read = cleanSnapshotRead({
       url: 'https://www.example.com/',
       nodes: [
@@ -821,9 +822,17 @@ describe('frames of another origin on the same site (#275, slice 1: read only)',
       ],
     })!;
     expect(read.nodes.map((n) => [n.from, n.frameAt])).toEqual([
-      ['pay.example.com', '[[],0]'],
+      [undefined, '[[],0]'],
       [undefined, undefined],
       [undefined, undefined],
     ]);
+  });
+
+  it('a flat find names where a frame of another origin is from (#451’s nit)', () => {
+    const read = { url: 'https://www.example.com/', title: 'Shop', nodes: [
+      { depth: 0, role: 'iframe', name: 'Payment', from: 'pay.example.com' },
+      { depth: 1, role: 'button', name: 'Pay now', key: 0 },
+    ] } as unknown as Parameters<typeof snapshotOutline>[0];
+    expect(snapshotOutline(read, new Map([[0, 'e1']]), { find: 'Pay now', flat: true }).text).toBe('- button "Pay now" [ref=e1] (in iframe "Payment" from pay.example.com)');
   });
 });

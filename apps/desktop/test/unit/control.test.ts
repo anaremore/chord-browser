@@ -19,6 +19,7 @@ import { focusToGiveBack, shownFor } from '../../src/main/control/page';
 import { imageTokens } from '../../src/main/control/extract';
 import { cleanTitle } from '../../src/main/control/tool-call';
 import { endUntil, holdSends, sendHoldDeps, failHeld, type SendAnswer, type SendWatch } from '../../src/main/control/sends';
+import { othersFor, waitFramesNote } from '../../src/main/control/tools-outline';
 import { NOT_SHARED } from '../../src/main/agents/scope';
 import { siteOfUrl } from '../../src/main/agents/shares';
 
@@ -1194,10 +1195,25 @@ describe('wait_for (S18 M2g-1)', () => {
     }
   });
 
+  it('where frames of another origin are read (othersFor): an outside agent’s own tab acting; never a lease, a tab it doesn’t act in, or a read-only scope (#451, S4)', () => {
+    const tab = { kind: 'tab', id: 'n1' } as unknown as TabNode;
+    const scope = (act: unknown) => ({ act, neverSites: () => ['never.example'] }) as unknown as ControlScope;
+    expect(othersFor(scope({ mayAct: () => null }), tab)?.never()).toEqual(['never.example']);
+    expect(othersFor(scope({ mayAct: () => null, lease: {} }), tab)).toBeUndefined();
+    expect(othersFor(scope({ mayAct: () => 'That tab is yours now.' }), tab)).toBeUndefined();
+    expect(othersFor(scope(undefined), tab)).toBeUndefined();
+  });
+
+  it('wait_for’s note says to call snapshot only where a snapshot reads those frames (#451, S1)', () => {
+    expect(waitFramesNote(true)).toBe('wait_for doesn’t look inside frames from another origin yet, so what’s in them may be there: call snapshot to read them.');
+    expect(waitFramesNote(false)).toBe('wait_for doesn’t look inside frames from another origin, so what’s in them may be there.');
+  });
+
   it('not met past a frame it can’t look in (another origin): says so, never taken for “not there” (#275, slice 1)', async () => {
     const { scope, call } = setup({ read: page([{ met: false, cut: false, unwatched: true }]), actions: true });
     const out = data(await call('wait_for', { tab_id: scope.refs.refFor('n1'), text: 'Card accepted', timeout_ms: 100 }));
-    expect(out.data).toMatchObject({ met: false, note: 'wait_for doesn’t look inside frames from another origin yet, so what’s in them may be there: call snapshot to read them.' });
+    // This scope isn't an agent acting in its own tab, so no snapshot reads those frames: no "call snapshot" (#451, S1).
+    expect(out.data).toMatchObject({ met: false, note: waitFramesNote(false) });
     // Met: nothing to say.
     const u = setup({ read: page([{ met: true, cut: false, unwatched: true }]), actions: true });
     expect(data(await u.call('wait_for', { tab_id: u.scope.refs.refFor('n1'), text: 'Card accepted', timeout_ms: 100 })).data).not.toHaveProperty('note');
@@ -1823,6 +1839,9 @@ describe('acting through the gate (S18 M2c)', () => {
       [{ url: 'https://other.test/a' }, undefined],
       // Its page and address are the answer's, said there once (#206).
       [{ cut: { elements: true } }, { note: 'The page is too big to compare all of it: call snapshot to see it.' }],
+      // A frame of another origin left out (the cap, the deadline: #451, B2): what's in it would read as gone.
+      [{ extra: [{ depth: 0, role: 'iframe', name: 'Tenth', states: ['too-many'] }] }, { note: 'The page is too big to compare all of it: call snapshot to see it.' }],
+      [{ extra: [{ depth: 0, role: 'iframe', name: 'Slow', states: ['out-of-time'] }] }, { note: 'The page is too big to compare all of it: call snapshot to see it.' }],
     ];
     for (const [read, says] of table) {
       const twist: Twist = {};

@@ -9,8 +9,12 @@ import { OTHER_FRAMES_MAX, otherFrameReadable, readOtherFrames, withoutFrameKeys
 interface FakeFrame {
   id: string;
   loader?: string;
-  /** Its owner's place, as its parent's world reads it. */
-  key: string;
+  /** Its owner's place, as its parent's world reads it (null: not shown, or under a closed root). */
+  key: string | null;
+  /** Its address in the tree (its URL's, not its document's origin). */
+  url?: string;
+  /** Its world's first evaluate fails (the world gone with a document since). */
+  stale?: boolean;
   /** Its document's own origin (self.origin). */
   origin: string;
   /** What the snapshot script reads there. */
@@ -20,7 +24,7 @@ interface FakeFrame {
 
 const TOP = 'https://www.example.com/checkout';
 
-function fake(frames: FakeFrame[], opts: { left?: () => number; never?: () => readonly string[]; afterRead?: (id: string) => void } = {}) {
+function fake(frames: FakeFrame[], opts: { left?: () => number; never?: () => readonly string[]; afterRead?: (id: string) => void; top?: { url?: string; loader?: string }; noTree?: boolean } = {}) {
   const sent: string[] = [];
   const scripts: [string, number][] = [];
   const all = new Map<string, FakeFrame>();
@@ -28,12 +32,13 @@ function fake(frames: FakeFrame[], opts: { left?: () => number; never?: () => re
   index(frames);
   const ctxFrame = new Map<number, string>();
   let ctx = 100;
-  const treeOf = (f: FakeFrame): object => ({ frame: { id: f.id, loaderId: f.loader ?? `L-${f.id}` }, childFrames: (f.children ?? []).map(treeOf) });
+  const topUrl = () => opts.top?.url ?? TOP;
+  const treeOf = (f: FakeFrame): object => ({ frame: { id: f.id, loaderId: f.id === 'top' ? (opts.top?.loader ?? 'L-top') : (f.loader ?? `L-${f.id}`), url: f.id === 'top' ? topUrl() : (f.url ?? `${f.origin === 'null' ? 'https://pay.example.com' : f.origin}/x`) }, childFrames: (f.children ?? []).map(treeOf) });
   const top: FakeFrame = { id: 'top', key: '', origin: new URL(TOP).origin, children: frames };
   const send: OtherFramesDeps['send'] = async (method, params) => {
     sent.push(method);
     const p = (params ?? {}) as Record<string, unknown>;
-    if (method === 'Page.getFrameTree') return { frameTree: treeOf(top) };
+    if (method === 'Page.getFrameTree') return opts.noTree ? null : { frameTree: treeOf(top) };
     if (method === 'Page.createIsolatedWorld') {
       ctxFrame.set(++ctx, p['frameId'] as string);
       return { executionContextId: ctx };
@@ -43,6 +48,10 @@ function fake(frames: FakeFrame[], opts: { left?: () => number; never?: () => re
     if (method === 'Runtime.callFunctionOn') return { result: { value: [...all.values()][Number(String(p['objectId']).slice(1)) - 1]!.key } };
     if (method === 'Runtime.evaluate') {
       const f = all.get(ctxFrame.get(p['contextId'] as number)!)!;
+      if (f.stale) {
+        f.stale = false;
+        return null;
+      }
       if (p['expression'] === 'self.origin') return { result: { value: f.origin } };
       const [origin, depth] = JSON.parse(p['expression'] as string) as [string, number];
       scripts.push([origin, depth]);
@@ -93,7 +102,7 @@ describe('frames of another origin of the site, read (#275, slice 1)', () => {
   it('at most 8 read, counting only frames that would be: the ninth says so, a closed one doesn’t count', async () => {
     const frames: FakeFrame[] = [{ id: 'X', key: 'kx', origin: 'null' }, ...Array.from({ length: OTHER_FRAMES_MAX + 1 }, (_, i) => ({ id: `F${i}`, key: `k${i}`, origin: `https://p${i}.example.com`, read: pay() }))];
     const { deps } = fake(frames);
-    const out = await readOtherFrames(page([frameNode('Sandboxed', 'kx'), ...frames.slice(1).map((f) => frameNode(f.id, f.key))]), deps);
+    const out = await readOtherFrames(page([frameNode('Sandboxed', 'kx'), ...frames.slice(1).map((f) => frameNode(f.id, f.key!))]), deps);
     const lines = out.nodes.filter((n) => n.role === 'iframe');
     expect(lines.filter((n) => n.from)).toHaveLength(OTHER_FRAMES_MAX);
     expect(lines.at(-1)!.states).toEqual(['too-many']);
@@ -170,5 +179,51 @@ describe('frames of another origin of the site, read (#275, slice 1)', () => {
     expect(otherFrameReadable('https://www.example.com:8443', TOP, ['www.example.com:8443'])).toBe(false);
     expect(otherFrameReadable('null', TOP, [])).toBe(false);
     expect(otherFrameReadable('https://pay.example.com/x', TOP, [])).toBe(false);
+  });
+
+  describe('#451 round 1', () => {
+    it('out of time before the pairing (no tree, or the deadline lost waiting for the debugger): said so, never “another site” (S2)', async () => {
+      const none = fake([{ id: 'F1', key: 'k1', origin: 'https://pay.example.com', read: pay() }], { noTree: true });
+      expect((await readOtherFrames(page([frameNode('A', 'k1')]), none.deps)).nodes).toEqual([{ depth: 0, role: 'iframe', name: 'A', states: ['out-of-time'] }]);
+      const late = fake([{ id: 'F1', key: 'k1', origin: 'https://pay.example.com', read: pay() }], { left: () => 0 });
+      expect((await readOtherFrames(page([frameNode('A', 'k1')]), late.deps)).nodes).toEqual([{ depth: 0, role: 'iframe', name: 'A', states: ['out-of-time'] }]);
+    });
+
+    it('the top pinned: a tree whose top isn’t the read’s address, or whose top document changed after the read, reads nothing (S3)', async () => {
+      const elsewhere = fake([{ id: 'F1', key: 'k1', origin: 'https://pay.example.com', read: pay() }], { top: { url: 'https://www.example.com/other' } });
+      const out = await readOtherFrames(page([frameNode('A', 'k1')]), elsewhere.deps);
+      expect(out.nodes[0]!.from).toBeUndefined();
+      expect(elsewhere.scripts).toEqual([]);
+      const top = { loader: 'L-top' };
+      const moved = fake([{ id: 'F1', key: 'k1', origin: 'https://pay.example.com', read: pay() }], { top, afterRead: () => void (top.loader = 'L-top-2') });
+      expect((await readOtherFrames(page([frameNode('A', 'k1')]), moved.deps)).nodes[0]!.from).toBeUndefined();
+    });
+
+    it('a place two marked lines share, or one the owner’s world won’t give (not shown, a closed root), pairs nothing (B1)', async () => {
+      const twins = fake([{ id: 'F1', key: 'k', origin: 'https://pay.example.com', read: pay() }]);
+      const out = await readOtherFrames(page([frameNode('Ads', 'k'), frameNode('Payment', 'k')]), twins.deps);
+      expect(out.nodes.map((n) => n.from)).toEqual([undefined, undefined]);
+      expect(twins.scripts).toEqual([]);
+      const unshown = fake([{ id: 'F1', key: null, origin: 'https://pay.example.com', read: pay() }]);
+      expect((await readOtherFrames(page([frameNode('A', 'k1')]), unshown.deps)).nodes[0]!.from).toBeUndefined();
+    });
+
+    it('cheaper: no world for a document with no frames, no pairing for a frame of the top’s own origin (#210’s)', async () => {
+      const bare = fake([]);
+      await readOtherFrames(page([frameNode('A', 'k1')]), bare.deps);
+      expect(bare.sent).toEqual(['Page.getFrameTree']);
+      const own = fake([{ id: 'F1', key: 'k1', origin: 'https://www.example.com', url: 'https://www.example.com/same' }]);
+      await readOtherFrames(page([frameNode('A', 'k1')]), own.deps);
+      expect(own.sent).not.toContain('DOM.getFrameOwner');
+    });
+
+    it('the same scheme as the top: an http frame under an https top stays closed', () => {
+      expect(otherFrameReadable('http://pay.example.com', TOP, [])).toBe(false);
+    });
+
+    it('a world gone with its document is made again once, not taken as “another site”', async () => {
+      const f = fake([{ id: 'F1', key: 'k1', origin: 'https://pay.example.com', read: pay(), stale: true }]);
+      expect((await readOtherFrames(page([frameNode('A', 'k1')]), f.deps)).nodes[0]!.from).toBe('pay.example.com');
+    });
   });
 });

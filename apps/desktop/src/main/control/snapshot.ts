@@ -35,8 +35,8 @@ import { agentHeld } from '../agents/pickers';
 import { withDebugger } from '../debugger-queue';
 import { pageCall } from '../page-call';
 import { ASSISTANT_WORLD, TEXT_LIB } from './extract';
-import { FORM_LIB } from './forms';
-import { readOtherFrames, withoutFrameKeys } from './frames-other';
+import { FORM_LIB, SHOWN_LIB } from './forms';
+import { OTHER_FRAMES_WORLD, readOtherFrames, withoutFrameKeys } from './frames-other';
 
 /** How long a snapshot may take to come back: a busy page answers within it, a hung one is a refusal. */
 const SNAPSHOT_MS = 5000;
@@ -63,11 +63,35 @@ export const FRAME_KEY_LIB = String.raw`
     }
     return JSON.stringify(parts);
   };
-  const frameKey = (el) => JSON.stringify([refPath(el), framePlace(el)]);
+  // A frame owner's place, for pairing it with its frame in the debugger's world (#451, B1): unique in its document, its
+  // index among its parent's child nodes at each step up, a shadow root's crossing marked; null past 64 steps (never a
+  // place that could be another element's).
+  const frameKey = (el) => {
+    const parts = [];
+    let node = el;
+    while (parts.length < 64) {
+      const parent = node.parentNode;
+      if (!parent) return null;
+      const at = Array.prototype.indexOf.call(parent.childNodes, node);
+      if (parent.nodeType === 11 && parent.host) {
+        parts.push(['S', at]);
+        node = parent.host;
+        continue;
+      }
+      parts.push(at);
+      if (parent.nodeType === 9) return JSON.stringify(parts);
+      node = parent;
+    }
+    return null;
+  };
 `;
 
-/** The debugger world's look at a frame's owner element (#275): its pairing key, as the walk gave its frame node. */
-export const FRAME_KEY_FN = `function () { ${FRAME_KEY_LIB} return frameKey(this); }`;
+/**
+ * The debugger world's look at a frame's owner element (#275): its pairing key, as the walk gave its frame node. Null
+ * when it isn't shown now, or a root on its way up is a closed shadow root (the walk never sees into one): never paired
+ * then (#451, B1), at the pairing and again after the read.
+ */
+export const FRAME_KEY_FN = `function () { ${SHOWN_LIB} ${FRAME_KEY_LIB} if (!shown(this)) return null; for (let r = this.getRootNode(); r && r.host; r = r.host.getRootNode()) if (r.mode === 'closed') return null; return frameKey(this); }`;
 
 /**
  * What a snapshot and an action (control/act.ts) both need to know of an element: its role (editability first), its
@@ -701,7 +725,14 @@ export function snapshotScript(owner: string, token: string, pinned = true, boxe
           // One the debugger may read in its own world (#275): shown, in this world's own document (frames of another
           // origin inside a same-origin frame aren't, in slice 1), within FRAME_DEPTH, and this document's origin not
           // opaque. Main pairs it with its frame by this place, and decides by the frame's own origin.
-          if (args.mark && window.origin !== 'null' && frames.length === 0 && args.depthBase + 1 <= FRAME_DEPTH && shown(el)) node.frameAt = frameKey(el);
+          if (args.mark && window.origin !== 'null' && frames.length === 0 && shown(el)) {
+            // Past the depth: said so (#451's nit), never "another site".
+            if (args.depthBase + 1 > FRAME_DEPTH) states.splice(states.indexOf('other-site'), 1, 'too-deep');
+            else {
+              const at = frameKey(el);
+              if (at !== null) node.frameAt = at;
+            }
+          }
         }
         // Of the top's origin but not read: said why (#320's N5), never left to look empty.
         else if (!shown(el) || docHidden(inFrame)) { states.push('not-shown'); inFrame = null; }
@@ -918,7 +949,8 @@ function waitScript(want: WaitFor, ms: number): string {
     const ended = performance.now();
     return { found, cut, ms: ended - began, ended, unwatched };
   };
-  const met = (r) => (args.gone ? !r.found && !r.cut : r.found);
+  // Gone only when it could all be looked at: never past a frame it can't look in (#451, S1), whose inside may hold it.
+  const met = (r) => (args.gone ? !r.found && !r.cut && !r.unwatched : r.found);
   // Open shadow roots a look passed: watched too (N-6), so a change inside a component wakes a look.
   const roots = new Set();
   const observed = new Set();
@@ -1013,7 +1045,7 @@ export async function snapshotPage(contents: WebContents, owner: string, token: 
     };
     const answer = await readOtherFrames(read, { send, topUrl: read.url, never: others.never, script: (origin, depth) => snapshotScript(owner, token, false, false, {}, false, { mark: true, origin, depth }), keyFn: FRAME_KEY_FN, timeLeft, worlds: kept });
     // What the reads held of the owners goes (an element a page since removed would stay alive otherwise).
-    if (!contents.isDestroyed() && debug.isAttached()) debug.sendCommand('Runtime.releaseObjectGroup', { objectGroup: 'chord-frames' }).catch(() => undefined);
+    if (!contents.isDestroyed() && debug.isAttached()) debug.sendCommand('Runtime.releaseObjectGroup', { objectGroup: OTHER_FRAMES_WORLD }).catch(() => undefined);
     return answer;
   });
   return withoutFrameKeys(stitched);

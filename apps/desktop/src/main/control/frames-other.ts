@@ -21,6 +21,8 @@ export const OTHER_FRAMES_WORLD = 'chord-frames';
 interface Frame {
   id: string;
   loaderId?: string;
+  /** Its document's address (the URL's, never its document's origin: Fable's B1; for shape only). */
+  url?: string;
 }
 interface Tree {
   frame: Frame;
@@ -58,9 +60,12 @@ export function otherFrameReadable(origin: string, topUrl: string, never: readon
   } catch {
     return false;
   }
-  if (!/^https?:$/.test(u.protocol) || u.origin !== origin) return false;
+  // The protocol check is defense in depth: isNeverReadable closes every non-http(s) address too.
+  if (!/^https?:$/.test(u.protocol) || u.origin !== origin || u.protocol !== top.protocol) return false;
   const topHost = hostOf(topUrl);
   if (!topHost || u.origin === top.origin) return false;
+  // A frame of another site is closed already by the tree (it's another process's, never the main session's: Fable's
+  // SF1); this is a second layer, never the only one (siteOf's TWO_PART_SUFFIXES aren't the public suffix list).
   if (siteOf(u.hostname) !== siteOf(topHost)) return false;
   return !isNeverReadable(`${origin}/`, never);
 }
@@ -75,11 +80,28 @@ export async function readOtherFrames(read: SnapshotRead, deps: OtherFramesDeps)
   // No frame the walk could have opened: not one debugger command (Fable's SF7).
   if (!read.nodes.some((n) => n.frameAt !== undefined)) return read;
   const tree = (await deps.send('Page.getFrameTree'))?.['frameTree'] as Tree | undefined;
-  if (!tree?.frame?.id) return withoutFrameKeys(read);
-  const state = { opened: 0, cut: { ...read.cut } };
-  const nodes = await level(read.nodes, tree, 0, deps, state);
+  // No tree (the deadline lost waiting for the debugger, or no answer): every marked frame says it ran out of time,
+  // never "another site" (#451, S2).
+  if (!tree?.frame?.id) return { ...read, nodes: read.nodes.map(({ frameAt, ...n }) => (frameAt === undefined ? n : withState(n, 'other-site', 'out-of-time'))) };
+  // The top the walk read, pinned (#451, S3): the tree's top is that address, and its document is still it after.
+  if (bare(tree.frame.url) !== bare(read.url)) return withoutFrameKeys(read);
+  const state = { opened: 0, cut: { ...read.cut }, top: tree.frame };
+  const nodes = await level(read.nodes, tree, 0, deps, state, originOf(read.url));
   const capped = nodes.length > SNAPSHOT_SCAN;
   return { ...read, nodes: capped ? nodes.slice(0, SNAPSHOT_SCAN) : nodes, cut: { ...state.cut, ...(capped ? { elements: true } : {}) } };
+}
+
+/** An address without its fragment (the tree's are; a read's may not be). */
+function bare(url: string | undefined): string {
+  return (url ?? '').split('#')[0]!;
+}
+
+function originOf(url: string | undefined): string {
+  try {
+    return new URL(url ?? '').origin;
+  } catch {
+    return 'null';
+  }
 }
 
 /** A frame's Chord world, made once for each of its documents. */
@@ -132,18 +154,29 @@ function withState(node: SnapshotNode, drop: string, add?: string): SnapshotNode
  * One document's nodes (the top's, or a frame's own read), its marked frames read and put in under their lines. `here`
  * is that document's frame in the tree, `depth` how many frames deep it is.
  */
-async function level(nodes: readonly SnapshotNode[], here: Tree, depth: number, deps: OtherFramesDeps, state: { opened: number; cut: SnapshotRead['cut'] }): Promise<SnapshotNode[]> {
-  const marked = nodes.some((n) => n.frameAt !== undefined);
-  const parent = marked ? await worldOf(here.frame, deps) : null;
-  // Each child frame by its owner's place; a place two owners share pairs neither (never a guess).
+async function level(nodes: readonly SnapshotNode[], here: Tree, depth: number, deps: OtherFramesDeps, state: { opened: number; cut: SnapshotRead['cut']; top: Frame }, hereOrigin: string): Promise<SnapshotNode[]> {
+  // A place two marked lines share pairs neither (#451, B1): the walk's side, as the tree's below.
+  const marks = new Map<string, number>();
+  for (const n of nodes) if (n.frameAt !== undefined) marks.set(n.frameAt, (marks.get(n.frameAt) ?? 0) + 1);
+  // Only frames that could be another origin's: never one at this document's own origin (#210 reads those), and no
+  // world at all for a document with no frames (#451's perf nit).
+  const children = (here.childFrames ?? []).filter((c) => originOf(c.frame.url) !== hereOrigin);
+  const parent = marks.size && children.length ? await worldOf(here.frame, deps) : null;
+  // Each child frame by its owner's place; a place two owners share pairs neither (never a guess). One the owner's world
+  // won't give (not shown, under a closed root: FRAME_KEY_FN) pairs nothing.
   const byKey = new Map<string, Tree | null>();
+  let ranOut = false;
   if (parent !== null) {
-    for (const child of here.childFrames ?? []) {
-      if (deps.timeLeft() <= 0) break;
+    for (const child of children) {
+      if (deps.timeLeft() <= 0) {
+        ranOut = true;
+        break;
+      }
       const key = await ownerKey(child.frame.id, parent, deps);
       if (key !== null) byKey.set(key, byKey.has(key) ? null : child);
     }
   }
+  if (deps.timeLeft() <= 0) ranOut = true;
   const out: SnapshotNode[] = [];
   for (const n of nodes) {
     const { frameAt, ...node } = n;
@@ -151,17 +184,24 @@ async function level(nodes: readonly SnapshotNode[], here: Tree, depth: number, 
       out.push(node);
       continue;
     }
-    const child = byKey.get(frameAt);
+    const child = marks.get(frameAt) === 1 ? byKey.get(frameAt) : undefined;
     if (!child) {
-      out.push(node);
+      // Unpaired because time ran out (#451, S2): said so, never "another site".
+      out.push(ranOut ? withState(node, 'other-site', 'out-of-time') : node);
       continue;
     }
     if (deps.timeLeft() <= 0) {
       out.push(withState(node, 'other-site', 'out-of-time'));
       continue;
     }
-    const world = await worldOf(child.frame, deps);
-    const origin = world === null ? undefined : await evaluate(world, 'self.origin', deps);
+    let world = await worldOf(child.frame, deps);
+    let origin = world === null ? undefined : await evaluate(world, 'self.origin', deps);
+    // A world gone with a document since (the cache's): made once more (#451's nit), never taken for "another site".
+    if (origin === undefined && world !== null && deps.timeLeft() > 0) {
+      deps.worlds.delete(`${child.frame.id}|${child.frame.loaderId ?? ''}`);
+      world = await worldOf(child.frame, deps);
+      origin = world === null ? undefined : await evaluate(world, 'self.origin', deps);
+    }
     // Its document's own origin, before the read: http(s), the top's site, not Never.
     if (typeof origin !== 'string' || !otherFrameReadable(origin, deps.topUrl, deps.never())) {
       out.push(node);
@@ -183,7 +223,7 @@ async function level(nodes: readonly SnapshotNode[], here: Tree, depth: number, 
     }
     // After the read: the same document in the frame, the same owner, still not Never. Anything moved: not read.
     const after = (await deps.send('Page.getFrameTree'))?.['frameTree'] as Tree | undefined;
-    const still = loaderIn(after, child.frame.id) === (child.frame.loaderId ?? '') && (await ownerKey(child.frame.id, parent!, deps)) === frameAt && otherFrameReadable(origin, deps.topUrl, deps.never());
+    const still = loaderIn(after, child.frame.id) === (child.frame.loaderId ?? '') && loaderIn(after, state.top.id) === (state.top.loaderId ?? '') && (await ownerKey(child.frame.id, parent!, deps)) === frameAt && otherFrameReadable(origin, deps.topUrl, deps.never());
     if (!still) {
       out.push(node);
       continue;
@@ -193,7 +233,7 @@ async function level(nodes: readonly SnapshotNode[], here: Tree, depth: number, 
     if (sub.cut.time) state.cut.time = true;
     out.push({ ...withState(node, 'other-site'), from: new URL(origin).host });
     // Its own frames of another origin, in its world; then its nodes under its line, with no refs (slice 1).
-    const inner = await level(sub.nodes, child, depth + 1, deps, state);
+    const inner = await level(sub.nodes, child, depth + 1, deps, state, origin);
     for (const { key: _k, sid: _s, box: _b, ...m } of inner) out.push({ ...m, depth: m.depth + node.depth + 1 });
   }
   return out;

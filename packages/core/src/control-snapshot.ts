@@ -684,9 +684,11 @@ function flatFind(nodes: SnapshotRead['nodes'], find: string, noText: boolean, l
     const item = itemOf[i];
     const outer = outerOf(i);
     const where: string[] = [];
-    if (item !== null && item !== undefined) where.push(`in ${nodes[item]!.role} ${JSON.stringify(label(item))}`);
+    // A frame of another origin says where it's from (#451's nit), as its own line does.
+    const from = (at: number) => (nodes[at]!.role === 'iframe' && nodes[at]!.from ? ` from ${nodes[at]!.from}` : '');
+    if (item !== null && item !== undefined) where.push(`in ${nodes[item]!.role} ${JSON.stringify(label(item))}${from(item)}`);
     else if (frameOf[i] !== undefined) where.push('in a frame');
-    if (outer !== null) where.push(`in ${nodes[outer]!.role} ${JSON.stringify(label(outer))}`);
+    if (outer !== null) where.push(`in ${nodes[outer]!.role} ${JSON.stringify(label(outer))}${from(outer)}`);
     return `- ${line.trimStart().slice(2)}${where.length ? ` (${where.join(', ')})` : ''}`;
   };
   const hasDigit = (w: string) => /\p{N}/u.test(w);
@@ -895,8 +897,7 @@ export function cleanSnapshotRead(raw: unknown): SnapshotRead | null {
       node.box = n['box'];
       boxes.add(n['box']);
     }
-    // A frame's host (#275): only as a host (letters, digits, dots, hyphens, a port), never words of the page's.
-    if (typeof n['from'] === 'string' && /^[a-z0-9.-]{1,253}(:\d{1,5})?$/.test(n['from'])) node.from = n['from'];
+    // (A frame's `from` is main's own, set by the stitch from the frame's origin: never taken from a script's answer.)
     if (typeof n['frameAt'] === 'string' && n['frameAt'].length <= 4000) node.frameAt = n['frameAt'];
     const f = n['field'] as Record<string, unknown> | undefined;
     if (f && typeof f === 'object') {

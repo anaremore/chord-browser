@@ -37,7 +37,7 @@ function frameRefsFor(scope: ControlScope, node: TabNode): boolean {
  * Frames of another origin of the site, read too (#275, slice 1): where refs inside frames are (an agent's own tab,
  * frameRefsFor), with the Never sites as they are at each frame's read. Never a tab of yours, nor under a lease.
  */
-function othersFor(scope: ControlScope, node: TabNode): { never: () => readonly string[] } | undefined {
+export function othersFor(scope: ControlScope, node: TabNode): { never: () => readonly string[] } | undefined {
   return frameRefsFor(scope, node) ? { never: () => scope.neverSites() } : undefined;
 }
 
@@ -138,7 +138,7 @@ export async function snapshotTool(call: Call, args: Record<string, unknown>, se
   if (flat) refs.markFind(samePage ?? '');
   else if (outlineOnly) refs.rememberTextless({ pageId: samePage ?? '', retrievedAt, url: read.url, title: read.title, text: whole.text, refs: whole.refs, lineRefs: whole.lineRefs, ...(note ? { note } : {}) });
   else
-    refs.remember({ pageId: samePage ?? '', retrievedAt, url: read.url, title: read.title, text: whole.text, refs: whole.refs, lineRefs: whole.lineRefs, lines: snapshotLines(read, issued), ...(note ? { note } : {}), ...(read.cut.elements || read.cut.time || read.cut.refs ? { cut: true } : {}) });
+    refs.remember({ pageId: samePage ?? '', retrievedAt, url: read.url, title: read.title, text: whole.text, refs: whole.refs, lineRefs: whole.lineRefs, lines: snapshotLines(read, issued), ...(note ? { note } : {}), ...(read.cut.elements || read.cut.time || read.cut.refs || framesLeft(read) ? { cut: true } : {}) });
   markRead(scope.memory, node.id, read.url);
   // Named by the page as it was read (#356, #408): the tab's title in Chord's state can lag a page still loading.
   await call.activity('snapshot', `Looked over “${readName(browser, node.id, read, samePage !== undefined)}”`, `${outline.refs} element${outline.refs === 1 ? '' : 's'} to act on`);
@@ -150,8 +150,20 @@ export async function snapshotTool(call: Call, args: Record<string, unknown>, se
 }
 
 /** A flat find's notes (#208): Chord's words alone. */
-/** wait_for past a frame it can't look in (#275, slice 1): what's in it may be there. */
-export const WAIT_FRAMES_NOTE = 'wait_for doesn’t look inside frames from another origin yet, so what’s in them may be there: call snapshot to read them.';
+/**
+ * wait_for past a frame it can't look in (#275, slice 1): what's in it may be there. "Call snapshot" only where a
+ * snapshot reads those frames (othersFor: #451, S1), never in a tab of yours or under a lease.
+ */
+export function waitFramesNote(snapshotReadsThem: boolean): string {
+  return snapshotReadsThem
+    ? 'wait_for doesn’t look inside frames from another origin yet, so what’s in them may be there: call snapshot to read them.'
+    : 'wait_for doesn’t look inside frames from another origin, so what’s in them may be there.';
+}
+
+/** A frame of another origin left out of a read (the cap, the deadline: #451, B2): what's in it isn't there, so it's cut. */
+export function framesLeft(read: SnapshotRead): boolean {
+  return read.nodes.some((n) => n.role === 'iframe' && n.states?.some((s) => s === 'too-many' || s === 'out-of-time'));
+}
 /** A read whose frames of another origin weren't all read (#275: the cap, or the deadline). */
 export const FRAMES_LEFT_NOTE = 'Some frames weren’t read (too many, or out of time), so what’s in them isn’t here.';
 
@@ -208,7 +220,8 @@ export async function pageChanges(call: Call, nodeId: NodeId, page: NonNullable<
   const issuedBefore = refs.issues;
   // A diff's snapshot: kept a while, never in place of the agent's own (pinned).
   const tab = nodeOf(call.browser.store.state, nodeId);
-  const read = await page.snapshot(call.scope.agent.id, token, false, false, tab?.kind === 'tab' && frameRefsFor(call.scope, tab as TabNode));
+  // Its frames of another origin read as the agent's own snapshot reads them (#451, B2): else each would read as gone.
+  const read = await page.snapshot(call.scope.agent.id, token, false, false, tab?.kind === 'tab' && frameRefsFor(call.scope, tab as TabNode), tab?.kind === 'tab' ? othersFor(call.scope, tab as TabNode) : undefined);
   if (!read || call.stopped() || page.id !== kept.pageId) return null;
   // A snapshot of the agent's landed meanwhile: it wins (round 2 of #145), and this read is no diff of it. An outline
   // without text too, which keeps no baseline (round 1 of #247, Neon's SF2): any refs issued meanwhile.
@@ -220,7 +233,8 @@ export async function pageChanges(call: Call, nodeId: NodeId, page: NonNullable<
   // Its own envelope (S-4): the page and address it's of.
   const of = { page_id: page.id, url: read.url };
   // A read cut short (too big, or too slow) would show what it didn't reach as gone.
-  if (read.cut.elements || read.cut.time || read.cut.refs) return { page_changes: { ...of, note: `The page is too big to compare all of it: ${again} to see it.` } };
+  // A frame of another origin it left out too (#451, B2).
+  if (read.cut.elements || read.cut.time || read.cut.refs || framesLeft(read)) return { page_changes: { ...of, note: `The page is too big to compare all of it: ${again} to see it.` } };
   // Its refs as they'd be, not yet issued (round 1 of #145, B1): a diff too big to show is never taken as seen, so the
   // agent's refs, and the next diff's baseline, stay its last seen snapshot's.
   const keys = snapshotKeys(read);
@@ -344,7 +358,7 @@ export async function waitForTool(call: Call, args: Record<string, unknown>): Pr
     ...(looked?.cut && !met ? [gone ? 'The page is too big to look at all of it, so it can’t be told whether that’s gone.' : 'The page is too big to look at all of it: it may be in the part not looked at.'] : []),
     ...(moved ? ['The page went to another address while you waited (the same document): refs from before are stale.'] : []),
     // Frames it can't look in (another origin of the site, or another site: #275, slice 1): never taken for "not there".
-    ...(looked?.unwatched && !met ? [WAIT_FRAMES_NOTE] : []),
+    ...(looked?.unwatched && !met ? [waitFramesNote(othersFor(scope, node) !== undefined)] : []),
   ];
   const result = { tab_id: scope.refs.refFor(node.id), met, waited_ms: waited, ...(moved ? { navigated: true } : {}), ...(notes.length ? { note: notes.join(' ') } : {}) };
   if (!met || args['snapshot'] !== true) return { text: toolResult(result) };
