@@ -48,14 +48,26 @@ export function descendants(state: State, folderId: NodeId): SidebarNode[] {
   return out;
 }
 
-/** Whether `nodeId` is `ancestorId` or somewhere inside it. */
+/**
+ * Whether `nodeId` is `ancestorId` or somewhere inside it, however deep (#480: a limit of 64 steps let a folder go into
+ * a descendant further down, and made a cycle). Parents already in a cycle (damaged state; restore cuts them): counted
+ * as within, so a move or a put back that asks is refused, never the cycle made worse. Two walkers up the parents, one
+ * twice as fast (Floyd's): no memory per call, and a cycle is found within its length.
+ */
 export function isWithin(state: State, nodeId: NodeId, ancestorId: NodeId): boolean {
-  let current: NodeId | null = nodeId;
-  for (let guard = 0; current && guard < 64; guard++) {
-    if (current === ancestorId) return true;
-    current = nodeOf(state, current)?.parentId ?? null;
+  const up = (id: NodeId): NodeId | null => nodeOf(state, id)?.parentId ?? null;
+  let slow: NodeId = nodeId;
+  let fast: NodeId | null = nodeId;
+  for (;;) {
+    if (fast === ancestorId) return true;
+    fast = up(fast);
+    if (fast === null) return false;
+    if (fast === ancestorId) return true;
+    fast = up(fast);
+    if (fast === null) return false;
+    slow = up(slow)!;
+    if (fast === slow) return true;
   }
-  return false;
 }
 
 /** Every favorite, every chord's and the shared ones, in order. */
