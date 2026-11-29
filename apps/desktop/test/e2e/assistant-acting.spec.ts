@@ -46,6 +46,11 @@ test.beforeAll(async () => {
     // #346, Fable's probe E: another site's frame that prints when the top asks it to (its own print posts back).
     '/xinner':
       '<title>Inner</title><script>window.print = function print() { parent.postMessage(`frame-printed`, `*`); }; addEventListener(`message`, (e) => { if (e.data !== `go`) return; window.print(); parent.postMessage(`frame-returned`, `*`); });</script><p>inner</p>',
+    // #395: a page that shows the same alert again and again (a loop).
+    '/alerter': '<title>Notes</title><button onclick="for (let i = 0; i < 5; i++) alert(`Saved`);">Save</button>',
+    // #395, Carbon's probe: two buttons, the same alert each; First's a moment later (after its click's own row, so its
+    // alert's row is the chat's last as the assistant's words start).
+    '/alerter-two': '<title>Notes</title><button onclick="setTimeout(() => alert(`Saved`), 700)">First</button><button onclick="alert(`Saved`)">Second</button>',
     '/printer-native': '<title>Receipt</title><p id=log></p><button onclick="log.textContent += `before `; window.print(); log.textContent += `after `;">Print</button>',
     // Round 1 of #346, Neon's B1: a frame's execCommand, the frame then removed, called on the top's document.
     '/printer-detached':
@@ -969,3 +974,35 @@ for (const [path, what] of [
     }
   });
 }
+
+test('#395: the same alert again and again, in two steps with the assistant’s words between: each step’s row counts its own, never one above the words (Fable’s and Carbon’s B1)', async () => {
+  test.setTimeout(120_000);
+  const r = await actOn('/alerter', [{ tool: 'snapshot' }, { tool: 'click', name: 'Save' }, { say: 'Saved once.' }, { tool: 'click', name: 'Save' }]);
+  try {
+    // Each burst said once with its count, in its own place; never one row with both.
+    await expect(r.panel.getByText(/\(5 times\)/)).toHaveCount(2);
+    await expect(r.panel.getByText(/\(10 times\)/)).toHaveCount(0);
+    // The model heard each step's own.
+    const steps = r.steps();
+    expect(steps[1]!.result).toContain('it was closed (5 times)');
+    expect(steps[2]!.result).toContain('it was closed (5 times)');
+  } finally {
+    await r.close();
+  }
+});
+
+test('#395, Carbon’s probe: an alert, the assistant’s words, then the same alert from another click: its own row after the words, never “(2 times)” on the one above', async () => {
+  test.setTimeout(120_000);
+  const r = await actOn('/alerter-two', [{ tool: 'snapshot' }, { tool: 'click', name: 'First' }, { sleep: 1500 }, { say: 'The page showed an alert on First. Trying Second now.' }, { tool: 'click', name: 'Second' }]);
+  try {
+    await expect(r.panel.getByText('The page showed an alert on First. Trying Second now.', { exact: true })).toBeVisible();
+    await expect(r.panel.getByText(/\(2 times\)/)).toHaveCount(0);
+    // First's came after its answer: the model hears it with Second's, as earlier; Second's own, as its own (#348).
+    const second = JSON.parse(r.steps()[2]!.result) as { data: { caught?: string[]; earlier?: string[] } };
+    expect(second.data.earlier).toEqual(['The page showed an alert (alert: “Saved”); it was closed']);
+    expect(second.data.caught).toEqual(['The page showed an alert (alert: “Saved”); it was closed']);
+  } finally {
+    await r.close();
+  }
+});
+
