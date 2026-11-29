@@ -128,6 +128,35 @@ export interface PasswordDetectorOptions {
   /** For tests: how the agent's script is read, and a clock. */
   readonly readAgent?: (path: string) => Promise<string>;
   readonly now?: () => number;
+  /**
+   * A frame's tree node id (`webFrameMain.fromId(…).frameTreeNodeId`), for a frame sign-in's commits (#68). Without it,
+   * no frame's status is followed (judged as before).
+   */
+  readonly frameOf?: (processId: number, routingId: number) => number | undefined;
+  /** The tab's frames now (`mainFrame.framesInSubtree`): their tree node ids and addresses (#68). */
+  readonly framesOf?: (contents: WebContents) => Iterable<{ readonly id: number; readonly url: string }>;
+}
+
+/**
+ * A frame sign-in's `frameUrl` as main accepts it (#68): http(s), of the sender's origin (3C's frames are the top's
+ * origin), its fragment already stripped. Null when it's malformed or isn't: the candidate is refused then.
+ */
+export function acceptedFrameUrl(frameUrl: string, origin: string): string | null {
+  try {
+    const url = new URL(frameUrl);
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
+    if (url.origin !== origin || url.hash !== '' || frameUrl.includes('#')) return null;
+    return frameUrl;
+  } catch {
+    return null;
+  }
+}
+
+/** The ids of the frames whose address, its fragment aside, is `frameUrl` (#68): its twins too. */
+export function framesAt(frames: Iterable<{ readonly id: number; readonly url: string }>, frameUrl: string): number[] {
+  const out: number[] = [];
+  for (const f of frames) if (f.url.split('#')[0] === frameUrl) out.push(f.id);
+  return out;
 }
 
 export interface PasswordDetector {
@@ -262,12 +291,20 @@ export function createPasswordDetector(options: PasswordDetectorOptions): Passwo
       events.emit('blur', { contents, formId: m.formId });
     });
     on('candidate', (m, origin) => {
+      // A frame's sign-in (#68): its frames, found by address now and followed by id. A malformed address refuses the
+      // candidate; none found, it's judged as before.
+      let frames: number[] = [];
+      if (m.frameUrl !== undefined) {
+        const url = acceptedFrameUrl(m.frameUrl, origin);
+        if (!url) return;
+        frames = options.framesOf ? framesAt(options.framesOf(contents), url) : [];
+      }
       // A private window never saves: what was typed there isn't even held.
       if ((entryOf()?.isPrivate ?? true) && m.values) {
         const { values: _values, ...rest } = m;
-        return emit(tracker.candidate(rest, origin));
+        return emit(tracker.candidate(rest, origin, frames));
       }
-      emit(tracker.candidate(m, origin));
+      emit(tracker.candidate(m, origin, frames));
     });
     // A first step's username: never held from a private window, which never saves.
     on('step', (m, origin) => {
@@ -289,6 +326,12 @@ export function createPasswordDetector(options: PasswordDetectorOptions): Passwo
       settleTimer = null;
       // Started by the page (a form's post, a script's location change), not by you from Chord's address bar or Back.
       emit(tracker.navigationStarted(!!details.initiator));
+    });
+    // A frame sign-in's commits (#68): nothing to do unless its frames are followed; one that can't be named is skipped.
+    contents.on('did-frame-navigate', (_event, _url, code, _status, isMainFrame, processId, routingId) => {
+      if (isMainFrame || !tracker.followsFrames || !options.frameOf) return;
+      const id = options.frameOf(processId, routingId);
+      if (id !== undefined) emit(tracker.frameCommitted(id, code));
     });
     contents.on('did-navigate', (_event, _url, code) => {
       // A new document: its agent starts with full buckets, and nothing of the last page has focus.

@@ -836,3 +836,37 @@ for (const [name, outcome, sandboxed] of [
     expect(await page.evaluate((o) => (globalThis as unknown as { chordAgentTest: { probe(o: string): boolean } }).chordAgentTest.probe(o), outcome)).toBe(sandboxed);
   });
 }
+
+test('#68: a frame’s submit carries its address (no fragment), its blur and the top’s submit carry none', async ({ page }) => {
+  const a = await open(page, `${SIGN_IN('top')}<iframe id="fr" src="/login#step" style="width:400px;height:200px"></iframe>`, { '/login': SIGN_IN() });
+  const fr = page.frameLocator('#fr');
+  await fr.locator('#p').fill('typed pass');
+  await page.locator('#top #u').click();
+  await a.settle();
+  await a.clear();
+  await fr.locator('#p').press('Enter');
+  await a.settle();
+  const frameSubmit = (await a.of('candidate')).find((c) => c['signal'] !== 'blur');
+  expect(frameSubmit?.['frameUrl']).toBe(`${ORIGIN}/login`);
+  expect((await a.of('candidate')).filter((c) => c['signal'] === 'blur' && 'frameUrl' in c)).toEqual([]);
+  await page.waitForTimeout(1100);
+  await a.clear();
+  await page.locator('#top #p').fill('top pass');
+  await page.locator('#top #p').press('Enter');
+  await a.settle();
+  const topSubmit = (await a.of('candidate')).find((c) => c['signal'] !== 'blur');
+  expect(topSubmit).toBeDefined();
+  expect('frameUrl' in topSubmit!).toBe(false);
+});
+
+test('#68: a frame whose address is over 2,048 characters: its submit carries none (main judges it as before)', async ({ page }) => {
+  const long = `/login?${'q'.repeat(2100)}`;
+  const a = await open(page, `<iframe id="fr" src="${long}" style="width:400px;height:200px"></iframe>`, { '/login': SIGN_IN() });
+  await a.clear();
+  await page.frameLocator('#fr').locator('#p').fill('typed pass');
+  await page.frameLocator('#fr').locator('#p').press('Enter');
+  await a.settle();
+  const c = (await a.of('candidate')).find((x) => x['signal'] !== 'blur');
+  expect(c).toBeDefined();
+  expect('frameUrl' in c!).toBe(false);
+});

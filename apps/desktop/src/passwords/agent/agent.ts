@@ -189,6 +189,9 @@ export interface AgentOptions {
   /** Whose timers to use: the top window's, so a frame that navigates away doesn't take a watch's timers with it. */
   readonly timers?: Window;
 }
+/** @chord/ipc's FRAME_URL_MAX (#68), kept here so the agent's bundle takes no schema code. */
+const FRAME_URL_MAX = 2048;
+const documentUrl = Object.getOwnPropertyDescriptor(Document.prototype, 'URL')!.get!;
 const inputDisabled = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'disabled')!.get!;
 const inputReadOnly = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'readOnly')!.get!;
 const rectOf = (el: Element) => Element.prototype.getBoundingClientRect.call(el);
@@ -573,6 +576,15 @@ export function startAgent(bridge: PasswordsBridge, options: AgentOptions = {}):
   const changed = new Set<string>();
   /** When each form's last candidate was sent, by kind of signal: one submit, however many events it makes, is one candidate. */
   const sentAt = new Map<string, number>();
+  /**
+   * A frame's sign-in (#68): its document's address, the fragment stripped, for main to find the frame and follow its
+   * status. None for the top document, and none past FRAME_URL_MAX (main then judges it as before).
+   */
+  function frameUrl(): { frameUrl?: string } {
+    if (!inFrame) return {};
+    const url = String(documentUrl.call(doc)).split('#')[0]!;
+    return url && url.length <= FRAME_URL_MAX ? { frameUrl: url } : {};
+  }
   function candidate(k: KnownForm, signal: PasswordsAgentMessage<'candidate'>['signal']): void {
     // A first step, unless a password was typed in it: a form whose password field is still hidden to the last scan (a
     // transparent one), but typed in, is a sign-in, and its candidate goes as one (review round 1 of #59).
@@ -610,6 +622,7 @@ export function startAgent(bridge: PasswordsBridge, options: AgentOptions = {}):
       hasUsername: hasValue(c.username),
       hasPassword: hasValue(c.password) || hasValue(c.newPassword),
       ...(values ? { values } : {}),
+      ...(signal !== 'blur' ? frameUrl() : {}),
     });
     if (signal !== 'blur') watch(k, heldFields(fresh ?? k.scanned, c));
   }

@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events';
 import type { Session, WebContents } from 'electron';
 import { describe, expect, it, vi } from 'vitest';
-import { checkMessage, createPasswordDetector, MESSAGE_RATE, pageOrigin, SENTINEL_ID, tokenBucket } from '../../src/main/passwords/detector';
+import { acceptedFrameUrl, checkMessage, createPasswordDetector, framesAt, MESSAGE_RATE, pageOrigin, SENTINEL_ID, tokenBucket } from '../../src/main/passwords/detector';
 import { LATE_ERROR_MS, LATE_NAV_CAP_MS, SETTLE_MS } from '../../src/main/passwords/saving';
 
 interface Frame {
@@ -459,5 +459,94 @@ describe('a late window’s navigation, judged by the real tracker (review round
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe('a frame sign-in’s address (#68)', () => {
+  it('travels only at a submit signal, within its cap', () => {
+    const url = 'https://example.com/login';
+    expect(checkMessage('candidate', { ...CANDIDATE, frameUrl: url })).toEqual({ ...CANDIDATE, frameUrl: url });
+    expect(checkMessage('candidate', { ...CANDIDATE, signal: 'blur', frameUrl: url })).toBeNull();
+    expect(checkMessage('candidate', { ...CANDIDATE, frameUrl: `${url}?${'q'.repeat(2048)}` })).toBeNull();
+    expect(checkMessage('candidate', { ...CANDIDATE, frameUrl: '' })).toBeNull();
+  });
+
+  it.each<[string, string, string | null]>([
+    ['the sender’s origin, http(s)', 'https://example.com/login?next=1', 'https://example.com/login?next=1'],
+    ['another origin', 'https://other.example/login', null],
+    ['another scheme', 'ftp://example.com/login', null],
+    ['a fragment left in', 'https://example.com/login#x', null],
+    ['malformed', 'not a url', null],
+  ])('main accepts %s: %s', (_name, frameUrl, want) => {
+    expect(acceptedFrameUrl(frameUrl, 'https://example.com')).toBe(want);
+  });
+
+  it('finds every frame at the address, fragments aside (twins too), and none elsewhere', () => {
+    const frames = [
+      { id: 1, url: 'https://example.com/' },
+      { id: 7, url: 'https://example.com/login' },
+      { id: 8, url: 'https://example.com/login#top' },
+      { id: 9, url: 'https://example.com/login?x' },
+    ];
+    expect(framesAt(frames, 'https://example.com/login')).toEqual([7, 8]);
+    expect(framesAt(frames, 'https://example.com/gone')).toEqual([]);
+  });
+});
+
+describe('a frame sign-in’s commits, through the detector (#68)', () => {
+  const make = (frames = [{ id: 7, url: 'https://example.com/login' }]) => {
+    const session = fakeSession();
+    const frameOf = vi.fn((_p: number, routingId: number) => (routingId === 70 ? 7 : routingId === 90 ? 9 : undefined));
+    const detector = createPasswordDetector({ preloadPath: '/p.cjs', agentPath: '/a.js', readAgent: async () => '', now: () => 0, frameOf, framesOf: () => frames });
+    detector.attachSession('p1', session as unknown as Session, false);
+    detector.setEnabled(true);
+    const page = fakeContents(session);
+    detector.attachPage(page.contents);
+    const seen: string[] = [];
+    for (const type of ['submitted', 'signedIn', 'failed'] as const) detector.events.on(type, (e: unknown) => seen.push(`${type}${type === 'failed' ? `:${(e as { why: string }).why}` : ''}`));
+    const commit = (routingId: number, code: number, main = false) => page.emitter.emit('did-frame-navigate', {}, 'https://example.com/login', code, '', main, 1, routingId);
+    return { page, seen, frameOf, commit };
+  };
+  const values = { username: 'ada@example.com', password: 'pw' };
+
+  it('a 401 on the sign-in’s frame after gone takes it back', () => {
+    const { page, seen, commit } = make();
+    page.send('passwords:candidate', { ...CANDIDATE, values, frameUrl: 'https://example.com/login' });
+    page.send('passwords:gone', { formId: 'f1' });
+    commit(70, 401);
+    expect(seen).toEqual(['submitted', 'signedIn', 'failed:error-response']);
+  });
+
+  it('another frame’s 401, the main frame’s, and a frame it can’t name: nothing', () => {
+    const { page, seen, commit } = make();
+    page.send('passwords:candidate', { ...CANDIDATE, values, frameUrl: 'https://example.com/login' });
+    page.send('passwords:gone', { formId: 'f1' });
+    commit(90, 401);
+    commit(70, 401, true);
+    commit(55, 401);
+    expect(seen).toEqual(['submitted', 'signedIn']);
+  });
+
+  it('no frame at the address: judged as before', () => {
+    const { page, seen, commit } = make([{ id: 3, url: 'https://example.com/other' }]);
+    page.send('passwords:candidate', { ...CANDIDATE, values, frameUrl: 'https://example.com/login' });
+    page.send('passwords:gone', { formId: 'f1' });
+    commit(70, 401);
+    expect(seen).toEqual(['submitted', 'signedIn']);
+  });
+
+  it('a malformed or another origin’s address refuses the candidate', () => {
+    const { page, seen } = make();
+    page.send('passwords:candidate', { ...CANDIDATE, values, frameUrl: 'https://other.example/login' });
+    page.send('passwords:candidate', { ...CANDIDATE, values, frameUrl: 'nonsense' });
+    expect(seen).toEqual([]);
+  });
+
+  it('with no frames followed, a commit returns before naming its frame', () => {
+    const { page, frameOf, commit } = make();
+    commit(70, 401);
+    page.send('passwords:candidate', { ...CANDIDATE, values });
+    commit(70, 401);
+    expect(frameOf).not.toHaveBeenCalled();
   });
 });

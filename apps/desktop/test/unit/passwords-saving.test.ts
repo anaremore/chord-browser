@@ -479,3 +479,55 @@ describe('a late window’s navigation, review round 3 of #62', () => {
     expect(late).toEqual([]);
   });
 });
+
+describe('a frame’s sign-in: its frames’ status and its form drawn again (#68)', () => {
+  type FStep = ['submit', number[]?, string?] | ['commit', number, number] | ['gone', string?] | ['forms', PasswordsForms['forms']] | ['wait', number] | ['top-nav'] | ['reset'];
+  /** A frame form `f2` (its frame id 7, a twin 8), beside the top's own form `f1` with the same password field. */
+  const frameForm = (formId: string) => ({ formId, kind: 'sign-in' as const, username, password, newPassword: null });
+  const runF = (steps: FStep[]): { out: string[]; follows: boolean } => {
+    let now = 0;
+    const t = new SubmissionTracker(() => now);
+    const out: SavingOutcome[] = [];
+    for (const step of steps) {
+      if (step[0] === 'submit') out.push(...t.candidate(candidate({ formId: step[2] ?? 'f2', frameUrl: `${ORIGIN}/login` }), ORIGIN, step[1] ?? [7]));
+      else if (step[0] === 'commit') out.push(...t.frameCommitted(step[1], step[2]));
+      else if (step[0] === 'gone') out.push(...t.gone(step[1] ?? 'f2'));
+      else if (step[0] === 'forms') out.push(...t.forms(formsWith(step[1])));
+      else if (step[0] === 'wait') now += step[1];
+      else if (step[0] === 'top-nav') out.push(...t.navigationStarted(true));
+      else t.reset();
+    }
+    const label = (o: SavingOutcome) => (o.type === 'submitted' ? 'submitted' : o.type === 'signedIn' ? `signedIn:${o.hint ?? '-'}` : o.type === 'failed' ? `failed:${o.why}` : o.type);
+    return { out: out.map(label), follows: t.followsFrames };
+  };
+  const before: FStep = ['forms', [signInForm, frameForm('f2')]];
+
+  it.each<[string, FStep[], string[]]>([
+    ['a 401 before gone: vetoed', [before, ['submit'], ['commit', 7, 401], ['gone']], ['submitted', 'failed:error-response']],
+    ['a 401 in the late window: taken back', [before, ['submit'], ['gone'], ['commit', 7, 401]], ['submitted', 'signedIn:-', 'failed:error-response']],
+    ['a twin frame’s 200, then the sign-in’s 401: taken back', [before, ['submit', [7, 8]], ['gone'], ['commit', 8, 200], ['commit', 7, 401]], ['submitted', 'signedIn:-', 'failed:error-response']],
+    ['a 200: signed in, nothing taken back', [before, ['submit'], ['gone'], ['commit', 7, 200], ['forms', [signInForm]]], ['submitted', 'signedIn:-']],
+    ['code -1 (no response): ignored', [before, ['submit'], ['commit', 7, -1], ['gone']], ['submitted', 'signedIn:-']],
+    ['another frame’s 404: not this sign-in’s', [before, ['submit'], ['commit', 9, 404], ['gone']], ['submitted', 'signedIn:-']],
+    ['no frame matched (none followed): judged as before', [before, ['submit', []], ['commit', 7, 401], ['gone']], ['submitted', 'signedIn:-']],
+    ['a 401 after the late window: nothing', [before, ['submit'], ['gone'], ['wait', LATE_ERROR_MS + 1], ['commit', 7, 401]], ['submitted', 'signedIn:-']],
+    ['a main-frame navigation drops the frames: a later 401 is no one’s', [before, ['submit'], ['top-nav'], ['commit', 7, 401]], ['submitted']],
+    ['a new submit without frames drops the old ones', [before, ['submit'], ['submit', [], 'f3'], ['commit', 7, 401], ['gone', 'f3']], ['submitted', 'submitted', 'signedIn:-']],
+    // S3 (N1): read every report from the commit; only forms not in the report just before it count.
+    ['200 with the form again (the first report after the commit lacks it): taken back', [before, ['submit'], ['gone'], ['commit', 7, 200], ['forms', [signInForm]], ['forms', [signInForm, frameForm('f4')]]], ['submitted', 'signedIn:-', 'failed:reappeared']],
+    ['the top’s own form with the same field, and a working frame sign-in: still saved', [before, ['submit'], ['gone'], ['commit', 7, 200], ['forms', [signInForm]], ['forms', [signInForm]]], ['submitted', 'signedIn:-']],
+    ['the form drawn again before gone: failed', [before, ['submit'], ['commit', 7, 200], ['forms', [signInForm, frameForm('f4')]], ['gone']], ['submitted', 'failed:reappeared']],
+    ['a first step drawn in the frame after: not the form again', [before, ['submit'], ['gone'], ['commit', 7, 200], ['forms', [signInForm, { ...frameForm('f4'), kind: 'username-only', password: null }]]], ['submitted', 'signedIn:-']],
+  ])('%s', (_name, steps, want) => {
+    expect(runF(steps).out).toEqual(want);
+  });
+
+  it('the frames are followed from the submit through the late window, and not after it, a reset, or a top navigation', () => {
+    expect(runF([before, ['submit']]).follows).toBe(true);
+    expect(runF([before, ['submit'], ['gone']]).follows).toBe(true);
+    expect(runF([before, ['submit'], ['gone'], ['wait', LATE_ERROR_MS]]).follows).toBe(false);
+    expect(runF([before, ['submit'], ['reset']]).follows).toBe(false);
+    expect(runF([before, ['submit'], ['top-nav']]).follows).toBe(false);
+    expect(runF([before, ['submit', []]]).follows).toBe(false);
+  });
+});

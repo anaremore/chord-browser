@@ -62,6 +62,14 @@ const zoomOf = Object.getOwnPropertyDescriptor(Element.prototype, 'currentCSSZoo
 const domainSetter = Object.getOwnPropertyDescriptor(Document.prototype, 'domain')?.set ?? null;
 /** What Chromium throws setting `''` on a document that isn't sandboxed (the canary rows guard the string). */
 export const CLEAN_DOMAIN_MESSAGE = "Failed to set the 'domain' property on 'Document': '' is an empty domain.";
+/** An exception's message, or null where reading it throws. */
+const messageOf = (e: unknown): unknown => {
+  try {
+    return (e as { message?: unknown } | null)?.message;
+  } catch {
+    return null;
+  }
+};
 /** The probe's answer per document: sound, as a document's sandbox flags are fixed for its life. */
 const sandboxedDocs = new WeakMap<Document, boolean>();
 
@@ -79,13 +87,7 @@ export function sandboxedDocument(doc: Document, setter: ((this: Document, v: st
     try {
       setter.call(doc, '');
     } catch (e) {
-      let message: unknown = null;
-      try {
-        message = (e as { message?: unknown } | null)?.message;
-      } catch {
-        message = null;
-      }
-      sandboxed = message !== CLEAN_DOMAIN_MESSAGE;
+      sandboxed = messageOf(e) !== CLEAN_DOMAIN_MESSAGE;
     }
   }
   sandboxedDocs.set(doc, sandboxed);
