@@ -181,10 +181,11 @@ describe('Peek’s Open in Today when its window closes while the page grows (#4
 
 describe('Peek’s page while Open in Today grows it (#461)', () => {
   it('growingOf answers its id and page until the growth ends, for holdPages; contents() and nodeOf() don’t (it isn’t open)', () => {
-    const tabs = { adopt: vi.fn(() => undefined), floatingAddress: vi.fn(), closeFloating: vi.fn() };
+    const page = { id: 'page', isDestroyed: () => false };
+    // The tab manager's floating page (its view), as long as it keeps it.
+    const tabs = { adopt: vi.fn(() => undefined), floatingAddress: vi.fn(), closeFloating: vi.fn(), getFloating: vi.fn(() => ({ webContents: page })) };
     const peeks = new Peeks({ state: vi.fn(), dispatch: vi.fn(), tabs, sessionFor: vi.fn(), animates: () => true, adopted: vi.fn(), changed: vi.fn() } as never);
     (peeks as unknown as { open: Map<string, object> }).open.set('w1', { nodeId: 'p1', chordId: 'c1' });
-    const page = { id: 'page' };
     let done: () => void = () => undefined;
     const w = { id: 'w1', peekContents: page, growPeekToFrame: (_a: boolean, end: () => void) => void (done = end), closePeek: vi.fn() };
     peeks.expand(w as never);

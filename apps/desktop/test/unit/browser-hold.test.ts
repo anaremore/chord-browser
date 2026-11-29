@@ -11,6 +11,7 @@ vi.mock('electron', () => {
 });
 
 const { Browser } = await import('../../src/main/browser');
+const { Peeks } = await import('../../src/main/peek');
 
 const failing = { id: 'failing' };
 const other = { id: 'other' };
@@ -164,3 +165,104 @@ describe('MiniWindows.closeIn (Neon’s SF1-r3, Carbon’s SF6 on #331)', () => 
     expect(kept.window.close).not.toHaveBeenCalled();
   });
 });
+
+/**
+ * #469 r1 (Fable's SF1, N1, N2): the real Peeks inside the real holdPages. A tab manager whose floating pages close as
+ * closeFloatingIn says (gone from it at once; the page itself goes a moment later, as Electron's does).
+ */
+describe('holdPages with Peeks as they are (#461, #469)', () => {
+  function world() {
+    const page = (id: string, ses: object) => ({
+      id,
+      session: ses,
+      isDestroyed: () => false,
+      isLoading: () => false,
+      getURL: () => `https://${id}.test/`,
+      getTitle: () => id,
+      navigationHistory: { canGoBack: () => false, canGoForward: () => false },
+    });
+    const floating = new Map<string, { webContents: ReturnType<typeof page> }>();
+    const tabs = {
+      *entries() {},
+      get: () => undefined,
+      sleep: vi.fn(),
+      floatingAddress: (id: string) => (floating.has(id) ? `https://${id}.test/` : undefined),
+      getFloating: (id: string) => floating.get(id),
+      adopt: vi.fn((id: string) => {
+        const view = floating.get(id);
+        floating.delete(id);
+        return view;
+      }),
+      closeFloating: vi.fn((id: string) => void floating.delete(id)),
+      closeFloatingIn: vi.fn((ses: object) => {
+        for (const [id, view] of [...floating]) if (view.webContents.session === ses) floating.delete(id);
+      }),
+    };
+    const dispatch = vi.fn();
+    const peeks = new Peeks({ state: vi.fn(), dispatch, tabs, sessionFor: vi.fn(), animates: () => true, adopted: vi.fn(), changed: vi.fn() } as never);
+    let end: () => void = () => undefined;
+    const w = { id: 'w1', peekContents: null as unknown, closePeek: vi.fn(), growPeekToFrame: (_a: boolean, done: () => void) => void (end = done) };
+    /** A Peek of `id`'s page in the window, open. */
+    const openPeek = (id: string, ses: object) => {
+      const view = { webContents: page(id, ses) };
+      floating.set(id, view);
+      (peeks as unknown as { open: Map<string, object> }).open.set('w1', { nodeId: id, chordId: 'c1' });
+      w.peekContents = view.webContents;
+    };
+    const self = Object.assign(Object.create(Browser.prototype) as object, {
+      tabs,
+      peeks,
+      minis: { closeIn: () => [] },
+      store: { state: { windows: {}, nodes: {}, chords: {}, live: {} }, dispatch },
+      windows: new Map([['w1', w]]),
+      histories: { touch: vi.fn() },
+      showPanes: vi.fn(),
+      normalWindowForLinks: () => ({ id: 'w9' }),
+    });
+    const hold = (ses: object) => (Browser.prototype as unknown as { holdPages(s: object): void }).holdPages.call(self, ses);
+    const opened = () => dispatch.mock.calls.map(([c]) => c as { t: string; url?: string }).filter((c) => c.t === 'tab.open');
+    const adopted = () => dispatch.mock.calls.map(([c]) => c as { t: string }).filter((c) => c.t === 'tab.adopt');
+    return { peeks, w, openPeek, hold, opened, adopted, end: () => end(), tabs };
+  }
+
+  it('SF1: the proxy fails while the page grows: one held tab at its address; the growth then ends with no tab of it', () => {
+    const { peeks, w, openPeek, hold, opened, adopted, end } = world();
+    openPeek('grow', failing);
+    peeks.expand(w as never);
+    hold(failing);
+    expect(opened()).toEqual([{ t: 'tab.open', windowId: 'w1', url: 'https://grow.test/' }]);
+    end();
+    expect(adopted()).toEqual([]);
+    expect(opened()).toHaveLength(1);
+  });
+
+  it('SF1, the other order: the growth ends first (a tab of it), then the proxy fails: nothing held twice', () => {
+    const { peeks, w, openPeek, hold, opened, adopted, end } = world();
+    openPeek('grow', failing);
+    peeks.expand(w as never);
+    end();
+    expect(adopted()).toHaveLength(1);
+    hold(failing);
+    expect(opened()).toEqual([]);
+  });
+
+  it('N1: failing, taken, failing again within one growth: held once, never twice', () => {
+    const { peeks, w, openPeek, hold, opened } = world();
+    openPeek('grow', failing);
+    peeks.expand(w as never);
+    hold(failing);
+    // Its page is out of the tab manager now, though the window still shows it until the growth ends.
+    hold(failing);
+    expect(opened()).toHaveLength(1);
+  });
+
+  it('N2: a Peek open while the last one still grows, both on the failing session: both addresses held', () => {
+    const { peeks, w, openPeek, hold, opened } = world();
+    openPeek('grow', failing);
+    peeks.expand(w as never);
+    openPeek('next', failing);
+    hold(failing);
+    expect(opened().map((c) => c.url).sort()).toEqual(['https://grow.test/', 'https://next.test/']);
+  });
+});
+
