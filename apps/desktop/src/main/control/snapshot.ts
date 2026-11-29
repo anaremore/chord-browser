@@ -48,7 +48,7 @@ const SNAPSHOT_MS = 5000;
  * doesn't. Where a kept element is (the owner's bug #2): its ancestors' tags and roles, out through open shadow roots to
  * their hosts, up to the root (at most 64), as JSON (a role's words can't pass for another ancestor: the review of #117).
  */
-export const FRAME_KEY_LIB = String.raw`
+const FRAME_KEY_LIB = String.raw`
   const framePlace = (el) => {
     let i = 0;
     for (let n = el.previousElementSibling; n; n = n.previousElementSibling) if (n.localName === 'iframe' || n.localName === 'frame') i++;
@@ -92,7 +92,7 @@ export const FRAME_KEY_LIB = String.raw`
  * between can't make one frame another's). Null when it wasn't marked, isn't shown now, or a root on its way up is a
  * closed shadow root (the walk never sees into one). Asked at the pairing and again after the read.
  */
-export const FRAME_KEY_FN = `function (token) { ${SHOWN_LIB} const all = globalThis.__chordFrameMarks; const m = all && all.get(token); if (!m || !shown(this)) return null; for (let r = this.getRootNode(); r && r.host; r = r.host.getRootNode()) if (r.mode === 'closed') return null; for (const [k, ref] of m) if (ref.deref() === this) return k; return null; }`;
+const FRAME_KEY_FN = `function (token) { ${SHOWN_LIB} const all = globalThis.__chordFrameMarks; const m = all && all.get(token); if (!m || !shown(this)) return null; for (let r = this.getRootNode(); r && r.host; r = r.host.getRootNode()) if (r.mode === 'closed') return null; for (const [k, ref] of m) if (ref.deref() === this) return k; return null; }`;
 
 /**
  * What a snapshot and an action (control/act.ts) both need to know of an element: its role (editability first), its
@@ -522,7 +522,7 @@ export type SnapshotProbe = Partial<Record<'shape' | 'near' | 'items' | 'eagerPa
  * place (frameAt); `origin` is a frame's own read, in its own world, refused unless its document's origin is still the
  * one decided on; `depth` is how many frames deep that world's document is.
  */
-export interface OtherFrameRead {
+interface OtherFrameRead {
   mark?: boolean;
   origin?: string;
   depth?: number;
@@ -541,7 +541,7 @@ export interface OthersRead {
   nameMax?: number;
 }
 
-export function snapshotScript(owner: string, token: string, pinned = true, boxes = false, probe: SnapshotProbe = {}, frameRefs = false, other: OtherFrameRead = {}): string {
+function snapshotScript(owner: string, token: string, pinned = true, boxes = false, probe: SnapshotProbe = {}, frameRefs = false, other: OtherFrameRead = {}): string {
   const args = { owner, token, pinned, boxes, probe, frameRefs, scan: SNAPSHOT_SCAN, ms: SNAPSHOT_SCAN_MS, maxRefs: SNAPSHOT_MAX_REFS, nameMax: SNAPSHOT_NAME_MAX, owners: SNAPSHOT_OWNERS, history: SNAPSHOT_HISTORY, mark: other.mark === true, expectOrigin: other.origin ?? null, depthBase: other.depth ?? 0, keepRead: other.keep !== false, allText: other.keep === false };
   if (other.nameMax !== undefined) args.nameMax = Math.max(1, Math.min(2000, other.nameMax));
   return String.raw`((args) => {
