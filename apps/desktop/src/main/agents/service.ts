@@ -9,7 +9,7 @@
  * Agents' switch (off by default) is the only way here.
  */
 import { execFile } from 'node:child_process';
-import { AGENT_ACT_SITES_MAX, sendTitle, stepDanger, stepTitle, type AgentAllowance, type AgentHello, type Command, type Grant, type NodeId, type ProfileId, type WindowId } from '@chord/core';
+import { AGENT_ACT_SITES_MAX, sendTitle, stepDanger, stepHint, stepTitle, type AgentAllowance, type AgentHello, type Command, type Grant, type NodeId, type ProfileId, type WindowId } from '@chord/core';
 import type { ControlBrowser } from '../control/tools';
 import { startEndpoint, type Endpoint } from './endpoint';
 import type { AgentChords, AgentChordsDeps } from './chords';
@@ -179,7 +179,8 @@ export class AgentService {
                   return this.deps.askStep(
                     {
                       name: held.connection.name,
-                      title: sends ? sendTitle(sends.sites) : stepTitle(step.why, step.site),
+                      title: sends ? sendTitle(sends.sites) : stepTitle(step.why, step.site, step.look),
+                      ...(!sends && stepHint(step.why, step.look) ? { hint: stepHint(step.why, step.look)! } : {}),
                       action: card.description,
                       fields: step.fields,
                       more: step.more,

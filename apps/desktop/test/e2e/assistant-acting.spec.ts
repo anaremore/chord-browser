@@ -87,7 +87,7 @@ test.beforeAll(async () => {
       '<title>Worker</title><p id=log></p><script>navigator.serviceWorker.register("/sw.js").then(() => navigator.serviceWorker.ready).then(() => (log.textContent += navigator.serviceWorker.controller ? "controlled " : "ready "))</script>' +
       `<button onclick="fetch('/swmove', { method: 'POST', body: 'x' }).then(() => (log.textContent += 'moved '))">Move</button>`,
     // A checkout: paying asks every time.
-    '/checkout': '<title>Checkout</title><form method=post action=/order><label>Shipping <select name=ship><option>Standard</option><option>Express</option></select></label> <button>Place order</button></form>',
+    '/checkout': '<title>Checkout</title><form method=post action=/order><label>Shipping <select name=ship><option>Standard</option><option>Express</option></select></label> <button>Place order</button></form> <button type=button>View order</button>',
   };
   const server = createServer((req, res) => {
     if (req.url === '/w.js') {
@@ -278,6 +278,17 @@ test('the assistant acts in your tab: the site card and Send data card in the ch
     await expect.poll(() => actingTurns(config), { timeout: 20_000 }).toBe(4);
     expect(lastActing(config).find((s) => s.tool === 'click')?.result).toContain('The user said no to this step');
     expect(reached.filter((r) => r.startsWith('POST /order'))).toEqual([]);
+
+    // #360: a plain button whose words only suggest paying: its card names it, with the hint as its last line.
+    await send(panel, act([{ tool: 'snapshot' }, { tool: 'click', name: 'View order' }]));
+    const view = card(/^Click “View order” on localhost:\d+\?$/);
+    await expect(view).toBeVisible({ timeout: 20_000 });
+    await expect(view).toContainText('The assistant is about to click “View order”.');
+    await expect(view).toContainText('This could place an order or pay.');
+    await shell.waitForTimeout(700);
+    await view.getByRole('button', { name: 'Don’t' }).click();
+    await expect.poll(() => actingTurns(config), { timeout: 20_000 }).toBe(5);
+    expect(lastActing(config).find((s) => s.tool === 'click')?.result).toContain('The user said no to this step');
 
     // Once more, and Stop (the bar's, as Ctrl+.: every agent and reply) ends it: the card comes down, nothing is sent.
     await send(panel, act([{ tool: 'snapshot' }, { tool: 'click', name: 'Place order' }]));

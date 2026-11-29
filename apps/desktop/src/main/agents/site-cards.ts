@@ -33,6 +33,8 @@ export interface StepQuestion {
   danger: boolean;
   shows?: string;
   typed?: string;
+  /** What a title that names the button's words suggest (#360). */
+  hint?: string;
   sends?: { sites: string[]; other: boolean };
   idle?: boolean;
   untilDone?: boolean;
@@ -107,6 +109,7 @@ export class SiteCards {
           danger: question.danger,
           ...(question.shows ? { shows: plain(question.shows).slice(0, 60) } : {}),
           ...(question.typed !== undefined ? { typed: cut(plain(question.typed), 120) } : {}),
+          ...(question.hint ? { hint: plain(question.hint).slice(0, 200) } : {}),
           ...(question.sends ? { sends: { sites: question.sends.sites.map((s) => plain(s).slice(0, 253)).slice(0, 8), other: question.sends.other } } : {}),
           ...(question.idle ? { idle: true } : {}),
           ...(question.untilDone ? { untilDone: true } : {}),

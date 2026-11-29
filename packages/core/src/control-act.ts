@@ -73,10 +73,18 @@ export function pressKeyEvents(key: PressKey): (AgentInputLike & { keyCode: stri
   return [{ type: 'keyDown', keyCode: k.keyCode, ...modifiers }, ...(k.char ? [{ type: 'char', keyCode: k.char, ...modifiers }] : []), { type: 'keyUp', keyCode: k.keyCode, ...modifiers }];
 }
 
+/**
+ * A name from the page as Chord's own words show it: composed (NFC), without control and format characters, its
+ * spaces collapsed, and without a field label's trailing colon (*Customer name:*: the owner's test of 0.15's preview).
+ * What a step card checks the length of is what it shows (#360, Argon's SF1).
+ */
+export function cleanName(name: string): string {
+  return name.normalize('NFC').replace(/[\p{Cc}\p{Cf}]/gu, '').replace(/\s+/g, ' ').trim().replace(/\s*:$/, '');
+}
+
 /** A name from the page, for Chord's own words: cut to 60 characters, in curly quotes. Empty names say what the element is. */
 export function quotedName(name: string, role: string): string {
-  // A field's label's trailing colon (*Customer name:*) isn't part of its name on a card (the owner's test of 0.15's preview).
-  const clean = name.replace(/[\p{Cc}\p{Cf}]/gu, '').replace(/\s+/g, ' ').trim().replace(/\s*:$/, '');
+  const clean = cleanName(name);
   if (!clean) return `the ${role === 'generic' ? 'element' : role}`;
   return `“${clean.length > 60 ? `${clean.slice(0, 59)}…` : clean}”`;
 }
@@ -230,6 +238,8 @@ export const ACT_REFUSALS = {
   typedElsewhere: 'Another field changed while typing, so the text may have gone there instead. Nothing more was done: call snapshot and check the fields.',
   badValue: (type: string) => `A ${type} field takes a value like ${VALUE_EXAMPLE[type] ?? 'the page’s own format'}; nothing was put in it.`,
   stepDenied: 'The user said no to this step. Don’t try it another way; ask the user what to do.',
+  // #360: Don't on a Send data card once the step's own input went in (the click happened; only its sends didn't).
+  sendsDenied: 'The step went in, but the user said no to what the page then tried to send, so it wasn’t sent. Call snapshot to see the page, and don’t do the step again; ask the user what to do.',
   stepChanged: 'The page changed what that step would do while the card was up, so nothing was done. Call snapshot again.',
   sendsDropped: 'The user didn’t answer in time, so what the page was sending was dropped. Ask the user, then do that step again.',
   sendsTooMany: 'The page kept sending data to more sites, so Chord dropped the rest and stopped. Ask the user what to do.',

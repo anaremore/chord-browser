@@ -224,7 +224,7 @@ export class HandedOver {
     if (this.o.w.cancelled.aborted) return 'ended';
     if (refusal === null) return 'allowed';
     if (refusal === ACT_REFUSALS.sendsDropped) return 'no-answer';
-    if (refusal === ACT_REFUSALS.stepDenied) return 'no';
+    if (refusal === ACT_REFUSALS.stepDenied || refusal === ACT_REFUSALS.sendsDenied) return 'no';
     if (refusal === ACT_REFUSALS.sendsTooMany) return 'too-many';
     if (refusal === CONTROL_REFUSALS.stopped) return 'stopped';
     if (refusal === CONTROL_REFUSALS.paused || refusal === ACT_REFUSALS.takenOver) return 'took-over';

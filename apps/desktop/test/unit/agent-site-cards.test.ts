@@ -79,4 +79,16 @@ describe('The site card', () => {
     expect(card.shows).toBe('Pay $500');
     expect(card.typed).toHaveLength(120);
   });
+
+  it('a step card’s hint (#360) is plain text, cut as the card’s other words; none when not given', () => {
+    const t = setup();
+    void t.cards.askStep({ name: 'Codex', title: 'Click “View order” on shop.test?', action: 'click “View order”', fields: [], more: 0, danger: true, hint: `This could place an order or pay.‮${'x'.repeat(300)}`, show: () => undefined }, new AbortController().signal);
+    const hint = (t.cards.cardFor('w1') as { hint?: string }).hint!;
+    expect(hint.startsWith('This could place an order or pay.')).toBe(true);
+    expect(hint).not.toContain('‮');
+    expect(hint.length).toBeLessThanOrEqual(200);
+    const u = setup();
+    void u.cards.askStep({ name: 'Codex', title: 'Place the order on shop.test?', action: 'click “Place order”', fields: [], more: 0, danger: true, show: () => undefined }, new AbortController().signal);
+    expect(u.cards.cardFor('w1')).not.toHaveProperty('hint');
+  });
 });

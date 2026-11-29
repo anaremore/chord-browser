@@ -1609,6 +1609,16 @@ describe('The acting cards in the chat (S18 M2e-2a)', () => {
       danger: true,
       showable: false,
     });
+    // #360: a plain click on a button whose words only suggest paying names the button, its hint the last line.
+    expect(actCard({ ...base, kind: 'step', subject: 's', description: 'click “View order”', step: { why: 'pay', site: 'shop.example', fields: [], more: 0, look: { tool: 'click', name: 'View order', showsName: true, submits: false } } })).toEqual({
+      kind: 'step',
+      title: 'Click “View order” on shop.example?',
+      note: 'The assistant is about to click “View order”.',
+      lines: ['This could place an order or pay.'],
+      danger: true,
+      showable: false,
+    });
+    expect(actCard({ ...base, kind: 'step', subject: 's', description: 'click “Accept”', step: { why: 'sign-up', site: 'shop.example', fields: ['Email'], more: 0, look: { tool: 'click', name: 'Accept', showsName: true, submits: false } } })?.lines).toEqual(['Goes with it: Email', 'This could accept terms or create an account.']);
     expect(actCard({ ...base, kind: 'step', subject: 's', description: 'Clicked “Raise”', step: { why: 'send', site: 'https://game.example', fields: [], more: 0, sends: ['https://game.example'] }, show: () => undefined })).toEqual({
       kind: 'send',
       title: 'Send data to https://game.example?',

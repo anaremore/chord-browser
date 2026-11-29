@@ -27,6 +27,7 @@ import {
   type ControlState,
   type ControlStateKind,
   type Grant,
+  type StepLook,
 } from '@chord/core';
 
 /** A card for the user: what the agent wants to do, and what the answer covers. */
@@ -52,6 +53,8 @@ export interface ControlCard {
     more: number;
     shows?: string;
     typed?: string;
+    /** What the card shows of the step, for its title (core's StepLook, #360): its tool, name, and whether it submits. */
+    look?: StepLook;
     /** The assistant typing in a chat that read anything but the tab it acts on (S18 M2e-2c, B3): the card shows the text. */
     taint?: boolean;
     /** A download the assistant's click started in a tab of yours (S18 M2e-2b): its file's name. */

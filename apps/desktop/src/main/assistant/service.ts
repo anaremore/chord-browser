@@ -19,7 +19,7 @@ import { CONTROL_REFUSALS, ACT_REFUSALS,
   splitOf,
   shownTabs,
   stepDanger,
-  stepTitle,
+  stepHint, stepTitle,
   type AssistantActCard,
   children,
   nodesOfChord,
@@ -2514,9 +2514,12 @@ export function actCard(card: ControlCard): AssistantActCard | null {
   if (step.shows) lines.push(`It reads “${step.shows}”.`);
   if (step.typed !== undefined) lines.push(`It types: “${step.typed}”`);
   if (step.fields.length) lines.push(`Goes with it: ${step.fields.join(', ')}${step.more ? ` and ${step.more} more` : ''}`);
+  // A title that names the button (#360): what its words suggest, after the other lines.
+  const hint = stepHint(step.why, step.look);
+  if (hint) lines.push(hint);
   return {
     kind: 'step',
-    title: stepTitle(step.why, step.site),
+    title: stepTitle(step.why, step.site, step.look),
     // A tail card (idle): the page's own doing after the last action, never the assistant's next step (round 2 of #147).
     note: step.idle
       ? step.going

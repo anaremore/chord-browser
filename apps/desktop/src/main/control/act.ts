@@ -61,6 +61,8 @@ interface ActRisk {
   hrefUrl: string;
   /** What it shows, when that isn't its name (an aria-label over other words): both count, and the card shows both. */
   text: string;
+  /** Its visible text is its name (#414, Neon's B1): never for an element that shows nothing (an icon, a picture of words). */
+  showsName?: boolean;
   multiline: boolean;
   submits: boolean;
   /** A link (or one it's inside) whose address couldn't be read: asks, as unknown. */
@@ -265,6 +267,8 @@ function actScript(owner: string, token: string, key: number, op: ActOp): string
     const buttonValue = target.localName === 'input' && ['submit', 'button', 'reset'].includes(String(target.type).toLowerCase()) ? target.value : '';
     const shownText = clip(String(target.innerText || buttonValue || el.innerText || ''), NAME_MAX);
     const text = shownText && shownText.toLowerCase() !== String(entry.name).toLowerCase() ? shownText : '';
+    // It shows its name (a card may name it by that, #360): an icon's or a picture's empty text never does (#414, B1).
+    const showsName = shownText.trim() !== '' && !text;
     // A link, or a link it's inside.
     const link = closestDeep(el, 'a[href], area[href]');
     const linkWords = link ? addressOf(link.getAttribute('href')) : '';
@@ -313,7 +317,7 @@ function actScript(owner: string, token: string, key: number, op: ActOp): string
     // The link's whole address too (its origin: Neon's review 2 of #112), for the step's shape and what an allowed step lets go.
     const hrefUrl = link ? clip(String(link.href || ''), 2048) : '';
     // A link's own (not a label's control or a button inside one): the target is the element itself.
-    return { tag: link && target === el ? 'a' : tag, type, href: linkWords || '', hrefUrl, hrefUnknown: Boolean(link) && linkWords === null, text, multiline, submits, form };
+    return { tag: link && target === el ? 'a' : tag, type, href: linkWords || '', hrefUrl, hrefUnknown: Boolean(link) && linkWords === null, text, showsName, multiline, submits, form };
   };
   if (args.op === 'describe') {
     if (args.option === undefined) return { ok: true, ...said, disabled, editable, select, risk: riskOf() };
