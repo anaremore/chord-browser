@@ -295,13 +295,18 @@ test('#416: fields that can’t take inserted text (a checkbox and a select adde
 
 for (const [path, what] of [
   ['/guard-new-field', 'a writable field the page makes and fills as you type (Neon’s B2: fields made meanwhile were never checked)'],
-  ['/guard-fieldset', 'an editable fieldset the page fills as you type, though disabled (Neon’s B1)'],
+  ['/guard-fieldset', 'an editable fieldset the page fills as you type, though disabled (Opus’s B1)'],
   ['/guard-new-editable', 'an editable element the page makes and fills as you type (Neon’s B2)'],
   ['/guard-toggle?how=readonly', 'a writable field that takes the text, then turns read-only before the check (S1)'],
   ['/guard-toggle?how=disabled', 'a writable field that takes the text, then turns disabled before the check (S1)'],
   ['/guard-toggle?how=checkbox', 'a writable field that takes the text, then turns a checkbox before the check (S1)'],
+  ['/guard-gone?how=remove', 'a writable field that takes the text, then is removed before the check (#420)'],
+  ['/guard-gone?how=hidden', 'a writable field that takes the text, then turns hidden before the check (#420)'],
+  ['/guard-gone?how=submit', 'a writable field that takes the text, then turns a submit button before the check (#420)'],
+  ['/guard-gone?how=uneditable', 'an editable element that takes the text, then stops being editable before the check (#420)'],
+  ['/guard-gone?how=designmode', 'an editor frame that takes the text, then turns designMode off before the check (#420)'],
 ] as const) {
-  test(`#417: ${what}: said to be elsewhere`, async () => {
+  test(`${path.startsWith('/guard-gone') ? '#420' : '#417'}: ${what}: said to be elsewhere`, async () => {
     test.setTimeout(90_000);
     await agentOn(async ({ allowed, open }) => {
       const { tab_id, content } = await open(path);
@@ -313,7 +318,7 @@ for (const [path, what] of [
   });
 }
 
-test('#416: a field that can take keys, filled by the page as you type: still said to be elsewhere (fail closed, as before)', async () => {
+test('#416: a field that can take inserted text, filled by the page as you type: still said to be elsewhere (fail closed, as before)', async () => {
   test.setTimeout(90_000);
   await agentOn(async ({ allowed, open }) => {
     const { tab_id, content } = await open('/guard-can-type');

@@ -403,6 +403,16 @@ function actScript(owner: string, token: string, key: number, op: ActOp): string
     // gone elsewhere (#368, Opus's B1).
     const typed = args.newFields !== false && typeof args.text === 'string' && args.text !== '' ? args.text : null;
     for (const f of fields) if (f !== el && (takesKeys(f) || keysThen.has(f)) && (kept.has(f) ? kept.get(f) !== valueOf(f) : typed !== null && valueOf(f).includes(typed))) others++;
+    // A field that could take text then and is gone from the walk now (removed; switched to hidden, file or a button;
+    // its contenteditable or its frame's designMode off) still counts if its value changed: it still reads one (#420,
+    // Opus's SF1 on #417). One that can't be read counts (fail closed).
+    const walked = new Set(fields);
+    for (const f of keysThen) {
+      if (f === el || walked.has(f)) continue;
+      let now = null;
+      try { now = valueOf(f); } catch { now = null; }
+      if (now === null || now !== kept.get(f)) others++;
+    }
     const now = valueOf(el);
     return { ok: true, ...said, changed: kept.get(el) !== now, has: typeof args.text === 'string' && args.text !== '' && now.includes(args.text), others };
   }
