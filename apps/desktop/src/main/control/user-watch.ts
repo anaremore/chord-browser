@@ -956,8 +956,10 @@ async function turnOffAttached(contents: WebContents, lease: Lease, debug: Elect
       ]),
     ),
   ]);
-  if (off) leftovers.delete(contents);
-  if (off) return;
+  if (off) {
+    leftovers.delete(contents);
+    return;
+  }
   if (detached()) return void leftovers.delete(contents);
   // Still attached, and left for the next lease. One still paused runs now, its catches off (the lease is over: it's
   // yours), never left blank until a later lease (Neon's SF-2 on #366). At once, in each (one COMMAND_MS in all), and
