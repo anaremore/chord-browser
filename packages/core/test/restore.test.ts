@@ -114,6 +114,46 @@ describe('restoreState', () => {
     expect(tabsInOrder(state, 'c1').map((t) => t.id).sort()).toEqual(tabs);
   });
 
+  // #473 r1 (Fable's B1): only a cycle's own members move, never what hangs below one, whatever order the nodes come
+  // in. Ids as the app makes them (UUIDs), so the nodes' buckets order them as in a real profile; many tries, as which
+  // node the walk meets first depends on that order.
+  describe('parents in a cycle: only one member of each cycle is cut (#473 r1)', () => {
+    const uuid = () => 'xxxxxxxx-xxxx-4xxx-8xxx-xxxxxxxxxxxx'.replace(/x/g, () => Math.floor(Math.random() * 16).toString(16));
+    const restore = (nodes: PersistedState['nodes']) => restoreState({ chords: [chord('c1', 'a1')], nodes, windows: [], settings: {} }, seed);
+
+    it('a folder its own parent: its tabs stay in it', () => {
+      for (let trial = 0; trial < 50; trial++) {
+        const f = uuid();
+        const tabs = Array.from({ length: 20 }, () => uuid());
+        const state = restore([folder(f, f), ...tabs.map((t) => pinned(t, f))]);
+        expect(nodeOf(state, f)!.parentId).toBeNull();
+        for (const t of tabs) expect(nodeOf(state, t)!.parentId, `trial ${trial}`).toBe(f);
+      }
+    });
+
+    it('three folders in a ring, a clean folder inside one: one ring member cut, the clean folder and its tab stay', () => {
+      for (let trial = 0; trial < 50; trial++) {
+        const [a, b, c, g, t] = [uuid(), uuid(), uuid(), uuid(), uuid()];
+        const state = restore([folder(a, c), folder(b, a), folder(c, b), folder(g, b), pinned(t, g)]);
+        expect(nodeOf(state, g)!.parentId, `trial ${trial}`).toBe(b);
+        expect(nodeOf(state, t)!.parentId, `trial ${trial}`).toBe(g);
+        const cut = [a, b, c].filter((id) => nodeOf(state, id)!.parentId === null);
+        expect(cut, `trial ${trial}`).toEqual([[a, b, c].sort()[0]]);
+      }
+    });
+
+    it('two splits, each in the other: both kept, each with its own two panes', () => {
+      for (let trial = 0; trial < 50; trial++) {
+        const [s1, s2, t1, t2, t3, t4] = [uuid(), uuid(), uuid(), uuid(), uuid(), uuid()];
+        const state = restore([split(s1, s2), split(s2, s1), tab(t1, 'c1', s1), tab(t2, 'c1', s1), tab(t3, 'c1', s2), tab(t4, 'c1', s2)]);
+        expect(nodeOf(state, s1)?.kind, `trial ${trial}`).toBe('split');
+        expect(nodeOf(state, s2)?.kind, `trial ${trial}`).toBe('split');
+        expect([t1, t2].map((t) => nodeOf(state, t)!.parentId), `trial ${trial}`).toEqual([s1, s1]);
+        expect([t3, t4].map((t) => nodeOf(state, t)!.parentId), `trial ${trial}`).toEqual([s2, s2]);
+      }
+    });
+  });
+
   it('parents in a cycle, saved again and restored again, three rounds: the same nodes, the same tabs in the same order, nothing new (#27)', () => {
     const nodes = [folder('f1', 'f3'), folder('f2', 'f1'), folder('f3', 'f2'), pinned('t1', 'f2'), split('s1', 's2'), split('s2', 's1'), tab('t2', 'c1', 's1'), tab('t3', 'c1', 's1'), tab('t4', 'c1', 's2'), tab('t5', 'c1', 's2')];
     /** What chord-data keeps of a state: its chords, nodes, windows and settings. */

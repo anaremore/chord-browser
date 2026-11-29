@@ -34,6 +34,7 @@ import {
   setNode,
   deleteNode,
   nodeList,
+  tabsInOrder,
   type Chord,
   type Command,
   type DataRecord,
@@ -608,6 +609,35 @@ describe('data.merge and its Undo', () => {
     const state = used();
     state.chords['private'] = chord('private', { private: true, profileId: 'private-w9' });
     check(apply(state, { t: 'data.merge', importId: 'imp', ...part }, { now: NOW, newId }).state);
+  });
+
+  // #473 r1 (Fable's S2): a cycle made at runtime. Folder A is in B; the file moves A to the top; you move B into A;
+  // Undo would put A back in B, each then the other's parent. A goes to the top instead, and keeps what's in it.
+  // #473 r1's nit: the planner's cycle break cuts one member of the cycle (its smallest id), never a folder hanging
+  // below one, whichever the file lists first.
+  it('a file whose folders are each in the other: one is cut, and a folder inside them stays where it is (#27)', () => {
+    const before = used();
+    const folder = (id: string, parentId: string): SidebarNode => ({ kind: 'folder', id, chordId: 'work', section: 'pinned', parentId, rank: 'a0', title: id, collapsed: false, createdAt: 1 }) as SidebarNode;
+    const file = [...recordsOf(before, mid), ...[folder('g', 'y'), folder('y', 'x'), folder('x', 'y')].map((node) => nodeRecord(node, late))];
+    const s = applyPlan(before, plan(recordsOf(before, mid), file));
+    expect([nodeOf(s, 'x')!.parentId, nodeOf(s, 'y')!.parentId, nodeOf(s, 'g')!.parentId]).toEqual([null, 'x', 'y']);
+  });
+
+  it('Undo never puts a folder back into one you have moved inside it since (#27)', () => {
+    const before = used();
+    setNode(before, { kind: 'folder', id: 'b', chordId: 'work', section: 'pinned', parentId: null, rank: 'a5', title: 'B', collapsed: false, createdAt: 1 } as SidebarNode);
+    setNode(before, { kind: 'folder', id: 'a', chordId: 'work', section: 'pinned', parentId: 'b', rank: 'a0', title: 'A', collapsed: false, createdAt: 1 } as SidebarNode);
+    setNode(before, tab('inA', 'work', { parentId: 'a' }));
+    const ctx = { now: NOW, newId };
+    let s = apply(before, { t: 'data.merge', importId: 'imp', nodes: [{ ...(nodeOf(before, 'a') as SidebarNode), parentId: null, rank: 'a6' }] }, ctx).state;
+    expect(nodeOf(s, 'a')!.parentId).toBeNull();
+    s = apply(s, { t: 'node.move', nodeId: 'b', section: 'pinned', index: 0, parentId: 'a' }, ctx).state;
+    expect(nodeOf(s, 'b')!.parentId).toBe('a');
+    s = undo(s);
+    expect(nodeOf(s, 'b')!.parentId).toBe('a');
+    expect(nodeOf(s, 'a')!.parentId).toBeNull();
+    expect(nodeOf(s, 'inA')!.parentId).toBe('a');
+    expect(tabsInOrder(s, 'work').map((t) => t.id)).toContain('inA');
   });
 
   it('a part that arrives while Undo is under way changes nothing', () => {

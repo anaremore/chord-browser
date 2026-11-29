@@ -15,6 +15,7 @@ import type {
   ImportedPage,
   InstalledExtension,
   LinkRoute,
+  NodeId,
   PersistedState,
   SavedEffects,
   Settings,
@@ -24,7 +25,7 @@ import type {
   WindowModel,
 } from '@chord/core';
 import type { DataRecord, ExportCounts, FolderInspection, SyncApply, SyncStatus } from '@chord/core';
-import { localChordFields, localFavoriteFields, localNodeFields, localRouteFields, same, nodeIdsOfPatch, nodeList, nodeOf } from '@chord/core';
+import { bucketOf, localChordFields, localFavoriteFields, localNodeFields, localRouteFields, same, nodeIdsOfPatch, nodeList, nodeOf } from '@chord/core';
 import type { AssistantOp, AssistantResult } from './assistant';
 import type { PasswordOp, PasswordResult } from './passwords';
 import type { SyncTimings } from './sync';
@@ -419,6 +420,11 @@ function isPrivate(op: WriteOp, state: State): boolean {
     default:
       return false;
   }
+}
+
+/** These nodes, each written whole as its own row, as a change to it would be (restore's repairs: `restoreState`'s `repaired`). */
+export function nodeWrites(ids: readonly NodeId[]): PathPatch[] {
+  return ids.map((id) => ({ path: ['nodes', bucketOf(id), id] }));
 }
 
 /**
