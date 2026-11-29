@@ -118,6 +118,9 @@ async function reload(tab: Page): Promise<{ ad: string; own: string; adHits: num
 
 const slotHidden = (tab: Page) => tab.evaluate(() => getComputedStyle(document.getElementById('slot')!).display === 'none');
 
+/** Settings → Privacy's live region for ad blocking (it's under the group's title). */
+const adStatus = (settings: Page) => settings.locator('h2:text-is("Ads and trackers") + [role="status"]');
+
 const contentsId = (app: ElectronApplication, url: string) =>
   app.evaluate(({ webContents }, u) => webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL() === u)?.id ?? null, url);
 
@@ -255,9 +258,11 @@ test('a chord whose blocking still won’t come on (#284): Try again, Trying…,
     await expect(settings.getByRole('button', { name: 'Trying…' })).toBeVisible();
     await expect(settings.getByRole('button', { name: 'Try again' })).toBeVisible({ timeout: 20_000 });
     await expect(settings.getByText(/^Not blocking in [^.]+$/)).toBeVisible();
-    // Blocking off: no row (nothing to block).
+    // Blocking off: no row (nothing to block), and nothing left said about it (#427, Carbon’s SF1).
+    await expect(adStatus(settings)).toHaveText(/blocking/i);
     await settings.getByRole('switch', { name: 'Block ads and trackers' }).click();
     await expect(settings.getByText(/^Not blocking in [^.]+$/)).toBeHidden();
+    await expect(adStatus(settings)).toHaveText('');
   } finally {
     await app.close();
   }
@@ -294,7 +299,7 @@ test('Try again from the keyboard (#284, Carbon’s B1, B2): focus stays on it w
     await settings.keyboard.press('Enter');
     await expect(settings.getByRole('button', { name: 'Trying…' })).toBeVisible();
     await expect(settings.getByRole('button', { name: 'Try again' })).toBeVisible({ timeout: 20_000 });
-    await expect.poll(() => settings.evaluate(() => (window as unknown as { said: string[] }).said.filter((t) => /^Still not blocking in \S/.test(t)).length)).toBe(1);
+    await expect.poll(() => settings.evaluate(() => (window as unknown as { said: string[] }).said)).toEqual(['', expect.stringMatching(/^Still not blocking in \S/)]);
   } finally {
     await app.close();
   }
@@ -313,6 +318,91 @@ test('Try again from the keyboard, and it works (#284, Carbon’s B1): the row g
     await expect(settings.getByText(/^Not blocking in [^.]+$/)).toBeHidden({ timeout: 20_000 });
     expect(await settings.evaluate(() => document.activeElement?.getAttribute('aria-label') ?? document.activeElement?.tagName)).toBe('Block ads and trackers');
     await expect(settings.getByRole('status').filter({ hasText: /blocking/i })).toHaveText(/^Blocking ads in \S.* again\.$/);
+  } finally {
+    await app.close();
+  }
+});
+
+test('blocking turned off just as the failure is to be said (#427, Carbon’s SF1): never said once it’s off', async () => {
+  const app = await launch({ CHORD_E2E_AD_BLOCKING_FAIL: 'always' });
+  try {
+    const shell = await pageWhere(app, isShell);
+    await shell.evaluate(() => (window as unknown as Chord).chord.action.run('app.settings'));
+    const settings = await pageWhere(app, isSettings);
+    // The moment the row shows (its words due 100 ms later), the switch is turned off; then every word said is kept.
+    await settings.evaluate(() => {
+      const w = window as unknown as { said: string[]; off: boolean };
+      w.said = [];
+      w.off = false;
+      new MutationObserver(() => {
+        const region = [...document.querySelectorAll('h2')].find((h) => h.textContent === 'Ads and trackers')?.nextElementSibling;
+        if (w.off) {
+          if (region?.textContent) w.said.push(region.textContent);
+          return;
+        }
+        const row = [...document.querySelectorAll('*')].some((el) => el.children.length === 0 && /^Not blocking in [^.]+$/.test(el.textContent ?? ''));
+        if (!row) return;
+        w.off = true;
+        document.querySelector<HTMLElement>('[role="switch"][aria-label="Block ads and trackers"]')?.click();
+      }).observe(document.body, { childList: true, subtree: true, characterData: true });
+    });
+    await settings.getByRole('button', { name: 'Privacy' }).click();
+    await expect.poll(() => settings.evaluate(() => (window as unknown as { off: boolean }).off), { timeout: 20_000 }).toBe(true);
+    await expect(settings.getByRole('switch', { name: 'Block ads and trackers' })).not.toBeChecked();
+    await settings.waitForTimeout(500);
+    expect(await settings.evaluate(() => (window as unknown as { said: string[] }).said)).toEqual([]);
+    await expect(adStatus(settings)).toHaveText('');
+  } finally {
+    await app.close();
+  }
+});
+
+test('a try that fails at once (#427, Carbon’s N1): Trying… is held long enough to be seen, never a flash', async () => {
+  const app = await launch({ CHORD_E2E_AD_BLOCKING_FAIL: 'always' });
+  try {
+    const shell = await pageWhere(app, isShell);
+    await shell.evaluate(() => (window as unknown as Chord).chord.action.run('app.settings'));
+    const settings = await pageWhere(app, isSettings);
+    await settings.getByRole('button', { name: 'Privacy' }).click();
+    await expect(settings.getByText(/^Not blocking in [^.]+$/)).toBeVisible({ timeout: 20_000 });
+    await settings.evaluate(() => {
+      const w = window as unknown as { shown: number[] };
+      w.shown = [];
+      let since = 0;
+      new MutationObserver(() => {
+        const now = [...document.querySelectorAll('button')].some((b) => b.textContent === 'Trying…');
+        if (now && !since) since = performance.now();
+        if (!now && since) {
+          w.shown.push(performance.now() - since);
+          since = 0;
+        }
+      }).observe(document.body, { childList: true, subtree: true, characterData: true });
+    });
+    await settings.getByRole('button', { name: 'Try again' }).click();
+    await expect.poll(() => settings.evaluate(() => (window as unknown as { shown: number[] }).shown.length), { timeout: 20_000 }).toBe(1);
+    const shown = await settings.evaluate(() => (window as unknown as { shown: number[] }).shown);
+    expect(shown[0], String(shown)).toBeGreaterThanOrEqual(600);
+  } finally {
+    await app.close();
+  }
+});
+
+test('Try again, the focus then left for the page itself, and it works (#427, Carbon’s N2): the switch isn’t focused, nothing scrolls', async () => {
+  const app = await launch({ CHORD_E2E_AD_BLOCKING_FAIL: 'once', CHORD_E2E_AD_BLOCKING_DELAY_MS: '1500' });
+  try {
+    const shell = await pageWhere(app, isShell);
+    await shell.evaluate(() => (window as unknown as Chord).chord.action.run('app.settings'));
+    const settings = await pageWhere(app, isSettings);
+    await settings.getByRole('button', { name: 'Privacy' }).click();
+    await expect(settings.getByText(/^Not blocking in [^.]+$/)).toBeVisible({ timeout: 20_000 });
+    await settings.getByRole('button', { name: 'Try again' }).focus();
+    await settings.keyboard.press('Enter');
+    await expect(settings.getByRole('button', { name: 'Trying…' })).toBeVisible();
+    // The focus leaves for the page (a click on nothing): no relatedTarget.
+    await settings.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+    await expect(settings.getByText(/^Not blocking in [^.]+$/)).toBeHidden({ timeout: 20_000 });
+    await settings.waitForTimeout(300);
+    expect(await settings.evaluate(() => document.activeElement === document.body)).toBe(true);
   } finally {
     await app.close();
   }

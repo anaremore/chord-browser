@@ -239,6 +239,7 @@ describe('Settings: the chords whose ad blocking didn’t come on (#284)', () =>
     await blocking.settled();
     expect(apply.mock.calls.length).toBe(before + 2);
     expect(blocking.status().notOn).toEqual([]);
+    expect(blocking.inspect().profiles['work']?.applied).toBe(true);
   });
 
   it('a try that fails while a newer one is still to come: still trying, and the newer one decides (Neon’s SF2)', async () => {
