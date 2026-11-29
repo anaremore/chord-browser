@@ -38,8 +38,15 @@ export interface OtherFramesDeps {
   never: () => readonly string[];
   /** The snapshot script for a frame whose document's origin is `origin`, `depth` frames deep. */
   script: (origin: string, depth: number) => string;
-  /** The function the owner element's own world runs for its place (snapshot.ts' FRAME_KEY_FN). */
+  /**
+   * The function the walk's own world runs on a frame's owner (snapshot.ts' FRAME_KEY_FN): the place the walk marked
+   * that very element with, by identity in that world (#451 round 2, NS1), or null.
+   */
   keyFn: string;
+  /** The snapshot's token: the walk's marks in each world are kept under it. */
+  token: string;
+  /** The top's walk's world (Chord's 4400) as the debugger names it, found for `top`'s document; `fresh`: not the cached one. */
+  topWorld: (top: Frame, fresh: boolean) => Promise<number | null>;
   /** How long is left of the snapshot's deadline, in ms. */
   timeLeft: () => number;
   /** Worlds made so far, by frame and document (a frame's world goes with its document). */
@@ -86,7 +93,7 @@ export async function readOtherFrames(read: SnapshotRead, deps: OtherFramesDeps)
   // The top the walk read, pinned (#451, S3): the tree's top is that address, and its document is still it after.
   if (bare(tree.frame.url) !== bare(read.url)) return withoutFrameKeys(read);
   const state = { opened: 0, cut: { ...read.cut }, top: tree.frame };
-  const nodes = await level(read.nodes, tree, 0, deps, state, originOf(read.url));
+  const nodes = await level(read.nodes, tree, 0, deps, state, originOf(read.url), null);
   const capped = nodes.length > SNAPSHOT_SCAN;
   return { ...read, nodes: capped ? nodes.slice(0, SNAPSHOT_SCAN) : nodes, cut: { ...state.cut, ...(capped ? { elements: true } : {}) } };
 }
@@ -122,13 +129,17 @@ async function evaluate(contextId: number, expression: string, deps: OtherFrames
   return (answer['result'] as { value?: unknown } | undefined)?.value;
 }
 
-/** A child frame's owner's place, read in its parent's world (`parent`): never the owner's attributes. */
-async function ownerKey(frameId: string, parent: number, deps: OtherFramesDeps): Promise<string | null> {
+/**
+ * A child frame's owner, by identity: the place the walk marked it with, asked in the world the walk ran in (`walk`), where
+ * the walk kept its marked elements. Null for none (not marked, not shown, under a closed root); undefined when that
+ * world is gone.
+ */
+async function ownerKey(frameId: string, walk: number, deps: OtherFramesDeps): Promise<string | null | undefined> {
   const owner = (await deps.send('DOM.getFrameOwner', { frameId }))?.['backendNodeId'];
   if (typeof owner !== 'number') return null;
-  const resolved = (await deps.send('DOM.resolveNode', { backendNodeId: owner, executionContextId: parent, objectGroup: OTHER_FRAMES_WORLD }))?.['object'] as { objectId?: string } | undefined;
-  if (!resolved?.objectId) return null;
-  const key = (await deps.send('Runtime.callFunctionOn', { objectId: resolved.objectId, functionDeclaration: deps.keyFn, returnByValue: true }))?.['result'] as { value?: unknown } | undefined;
+  const resolved = (await deps.send('DOM.resolveNode', { backendNodeId: owner, executionContextId: walk, objectGroup: OTHER_FRAMES_WORLD }))?.['object'] as { objectId?: string } | undefined;
+  if (!resolved?.objectId) return undefined;
+  const key = (await deps.send('Runtime.callFunctionOn', { objectId: resolved.objectId, functionDeclaration: deps.keyFn, arguments: [{ value: deps.token }], returnByValue: true }))?.['result'] as { value?: unknown } | undefined;
   return typeof key?.value === 'string' ? key.value : null;
 }
 
@@ -154,27 +165,39 @@ function withState(node: SnapshotNode, drop: string, add?: string): SnapshotNode
  * One document's nodes (the top's, or a frame's own read), its marked frames read and put in under their lines. `here`
  * is that document's frame in the tree, `depth` how many frames deep it is.
  */
-async function level(nodes: readonly SnapshotNode[], here: Tree, depth: number, deps: OtherFramesDeps, state: { opened: number; cut: SnapshotRead['cut']; top: Frame }, hereOrigin: string): Promise<SnapshotNode[]> {
+/** `walkWorld`: the world this document's walk ran in, where its marks are (null for the top: Chord's 4400, found). */
+async function level(nodes: readonly SnapshotNode[], here: Tree, depth: number, deps: OtherFramesDeps, state: { opened: number; cut: SnapshotRead['cut']; top: Frame }, hereOrigin: string, walkWorld: number | null): Promise<SnapshotNode[]> {
   // A place two marked lines share pairs neither (#451, B1): the walk's side, as the tree's below.
   const marks = new Map<string, number>();
   for (const n of nodes) if (n.frameAt !== undefined) marks.set(n.frameAt, (marks.get(n.frameAt) ?? 0) + 1);
   // Only frames that could be another origin's: never one at this document's own origin (#210 reads those), and no
   // world at all for a document with no frames (#451's perf nit).
   const children = (here.childFrames ?? []).filter((c) => originOf(c.frame.url) !== hereOrigin);
-  const parent = marks.size && children.length ? await worldOf(here.frame, deps) : null;
+  const walkIn = (fresh: boolean) => (walkWorld === null ? deps.topWorld(here.frame, fresh) : Promise.resolve(walkWorld));
+  let parent = marks.size && children.length ? await walkIn(false) : null;
   // Each child frame by its owner's place; a place two owners share pairs neither (never a guess). One the owner's world
   // won't give (not shown, under a closed root: FRAME_KEY_FN) pairs nothing.
   const byKey = new Map<string, Tree | null>();
   let ranOut = false;
-  if (parent !== null) {
+  const pair = async (world: number): Promise<boolean> => {
+    byKey.clear();
     for (const child of children) {
       if (deps.timeLeft() <= 0) {
         ranOut = true;
         break;
       }
-      const key = await ownerKey(child.frame.id, parent, deps);
+      const key = await ownerKey(child.frame.id, world, deps);
+      // The owner's world gone (its resolve failed): made once more below (#451 round 2's nit).
+      if (key === undefined) return false;
       if (key !== null) byKey.set(key, byKey.has(key) ? null : child);
     }
+    return true;
+  };
+  // The top's world found again once if the one cached answers no more (#451 round 2's nit). A frame's walk world is
+  // the one it was read in just now: never made again (its marks are in it).
+  if (parent !== null && !(await pair(parent)) && deps.timeLeft() > 0 && walkWorld === null) {
+    parent = await walkIn(true);
+    if (parent !== null) await pair(parent);
   }
   if (deps.timeLeft() <= 0) ranOut = true;
   const out: SnapshotNode[] = [];
@@ -186,8 +209,8 @@ async function level(nodes: readonly SnapshotNode[], here: Tree, depth: number, 
     }
     const child = marks.get(frameAt) === 1 ? byKey.get(frameAt) : undefined;
     if (!child) {
-      // Unpaired because time ran out (#451, S2): said so, never "another site".
-      out.push(ranOut ? withState(node, 'other-site', 'out-of-time') : node);
+      // Unpaired because time ran out (#451, S2), or two lines at one place (round 2): said so, never "another site".
+      out.push(ranOut ? withState(node, 'other-site', 'out-of-time') : (marks.get(frameAt) ?? 0) > 1 || byKey.get(frameAt) === null ? withState(node, 'other-site', 'unmatched') : node);
       continue;
     }
     if (deps.timeLeft() <= 0) {
@@ -233,7 +256,7 @@ async function level(nodes: readonly SnapshotNode[], here: Tree, depth: number, 
     if (sub.cut.time) state.cut.time = true;
     out.push({ ...withState(node, 'other-site'), from: new URL(origin).host });
     // Its own frames of another origin, in its world; then its nodes under its line, with no refs (slice 1).
-    const inner = await level(sub.nodes, child, depth + 1, deps, state, origin);
+    const inner = await level(sub.nodes, child, depth + 1, deps, state, origin, world!);
     for (const { key: _k, sid: _s, box: _b, ...m } of inner) out.push({ ...m, depth: m.depth + node.depth + 1 });
   }
   return out;

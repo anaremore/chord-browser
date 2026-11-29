@@ -19,7 +19,7 @@ import { focusToGiveBack, shownFor } from '../../src/main/control/page';
 import { imageTokens } from '../../src/main/control/extract';
 import { cleanTitle } from '../../src/main/control/tool-call';
 import { endUntil, holdSends, sendHoldDeps, failHeld, type SendAnswer, type SendWatch } from '../../src/main/control/sends';
-import { othersFor, waitFramesNote } from '../../src/main/control/tools-outline';
+import { framesHold, othersFor } from '../../src/main/control/tools-outline';
 import { NOT_SHARED } from '../../src/main/agents/scope';
 import { siteOfUrl } from '../../src/main/agents/shares';
 
@@ -1204,16 +1204,26 @@ describe('wait_for (S18 M2g-1)', () => {
     expect(othersFor(scope(undefined), tab)).toBeUndefined();
   });
 
-  it('wait_for’s note says to call snapshot only where a snapshot reads those frames (#451, S1)', () => {
-    expect(waitFramesNote(true)).toBe('wait_for doesn’t look inside frames from another origin yet, so what’s in them may be there: call snapshot to read them.');
-    expect(waitFramesNote(false)).toBe('wait_for doesn’t look inside frames from another origin, so what’s in them may be there.');
+  it('whether a snapshot’s frames of the site hold what a wait looks for: in a frame read from another origin, or one left out (#451 round 2, NB1)', () => {
+    const read = (nodes: object[]) => ({ url: 'https://www.example.com/', title: '', nodes, cut: {} }) as unknown as Parameters<typeof framesHold>[0];
+    const pay = [{ depth: 0, role: 'iframe', name: 'Payment', from: 'pay.example.com' }, { depth: 1, role: 'text', name: 'Card  accepted soon' }, { depth: 1, role: 'button', name: 'Pay now' }];
+    expect(framesHold(read(pay), { text: 'Card accepted soon' })).toBe(true);
+    expect(framesHold(read(pay), { role: 'button', name: 'Pay now' })).toBe(true);
+    // Only at the top (the page's own look covers that), or nowhere: not held.
+    expect(framesHold(read([{ depth: 0, role: 'text', name: 'Card accepted soon' }, ...pay.slice(0, 1)]), { text: 'Card accepted soon' })).toBe(false);
+    expect(framesHold(read([...pay, { depth: 0, role: 'text', name: 'After the frame' }]), { text: 'After the frame' })).toBe(false);
+    // Another site's frame (never read): not held.
+    expect(framesHold(read([{ depth: 0, role: 'iframe', name: 'Ads', states: ['other-site'] }]), { text: 'x' })).toBe(false);
+    // One left out: can't be told, so held.
+    expect(framesHold(read([{ depth: 0, role: 'iframe', name: 'Tenth', states: ['too-many'] }]), { text: 'x' })).toBe(true);
   });
 
-  it('not met past a frame it can’t look in (another origin): says so, never taken for “not there” (#275, slice 1)', async () => {
+  it('not met past a frame it can’t look in, where no snapshot reads such frames: no frame note, as on main (#275; #451 round 2, NB1)', async () => {
     const { scope, call } = setup({ read: page([{ met: false, cut: false, unwatched: true }]), actions: true });
     const out = data(await call('wait_for', { tab_id: scope.refs.refFor('n1'), text: 'Card accepted', timeout_ms: 100 }));
-    // This scope isn't an agent acting in its own tab, so no snapshot reads those frames: no "call snapshot" (#451, S1).
-    expect(out.data).toMatchObject({ met: false, note: waitFramesNote(false) });
+    // This scope isn't an agent acting in its own tab, so no snapshot reads those frames: no note, as on main (#451 round 2, NB1).
+    expect(out.data).toMatchObject({ met: false });
+    expect(out.data).not.toHaveProperty('note');
     // Met: nothing to say.
     const u = setup({ read: page([{ met: true, cut: false, unwatched: true }]), actions: true });
     expect(data(await u.call('wait_for', { tab_id: u.scope.refs.refFor('n1'), text: 'Card accepted', timeout_ms: 100 })).data).not.toHaveProperty('note');

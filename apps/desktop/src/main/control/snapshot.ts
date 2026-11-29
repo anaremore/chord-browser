@@ -64,12 +64,12 @@ export const FRAME_KEY_LIB = String.raw`
     return JSON.stringify(parts);
   };
   // A frame owner's place, for pairing it with its frame in the debugger's world (#451, B1): unique in its document, its
-  // index among its parent's child nodes at each step up, a shadow root's crossing marked; null past 64 steps (never a
-  // place that could be another element's).
+  // index among its parent's child nodes at each step up, a shadow root's crossing marked; null past 256 steps (never a
+  // place that could be another element's; within core's 4,000 characters for it).
   const frameKey = (el) => {
     const parts = [];
     let node = el;
-    while (parts.length < 64) {
+    while (parts.length < 256) {
       const parent = node.parentNode;
       if (!parent) return null;
       const at = Array.prototype.indexOf.call(parent.childNodes, node);
@@ -87,11 +87,12 @@ export const FRAME_KEY_LIB = String.raw`
 `;
 
 /**
- * The debugger world's look at a frame's owner element (#275): its pairing key, as the walk gave its frame node. Null
- * when it isn't shown now, or a root on its way up is a closed shadow root (the walk never sees into one): never paired
- * then (#451, B1), at the pairing and again after the read.
+ * The walk's own world's look at a frame's owner (#275; #451 round 2, NS1): the place the walk marked that very element
+ * with, under the snapshot's token, by identity in this world (never by where it is now: a page that moves things in
+ * between can't make one frame another's). Null when it wasn't marked, isn't shown now, or a root on its way up is a
+ * closed shadow root (the walk never sees into one). Asked at the pairing and again after the read.
  */
-export const FRAME_KEY_FN = `function () { ${SHOWN_LIB} ${FRAME_KEY_LIB} if (!shown(this)) return null; for (let r = this.getRootNode(); r && r.host; r = r.host.getRootNode()) if (r.mode === 'closed') return null; return frameKey(this); }`;
+export const FRAME_KEY_FN = `function (token) { ${SHOWN_LIB} const all = globalThis.__chordFrameMarks; const m = all && all.get(token); if (!m || !shown(this)) return null; for (let r = this.getRootNode(); r && r.host; r = r.host.getRootNode()) if (r.mode === 'closed') return null; for (const [k, ref] of m) if (ref.deref() === this) return k; return null; }`;
 
 /**
  * What a snapshot and an action (control/act.ts) both need to know of an element: its role (editability first), its
@@ -649,6 +650,8 @@ export function snapshotScript(owner: string, token: string, pinned = true, boxe
   // there gets the same list (its frame chain, WeakRefs: checked at every step), and the frames' ids are its frame key.
   const frames = [];
   let frameHere = null;
+  // The frames it marked, by their places, for the look again after the stitch (#451 round 2, NS1).
+  const marks = new Map();
   const enterFrame = (el, doc, depth, frameSid) => {
     // Its name and the items it's in, too (#320's SF3): a frame retitled, or moved into another item, is another frame.
     frames.push({ el, doc, sid: frameSid, name: nameOf(el, 'iframe'), items: itemsOf(el), row: rowOf(el), path: refPath(el), place: framePlace(el) });
@@ -730,7 +733,10 @@ export function snapshotScript(owner: string, token: string, pinned = true, boxe
             if (args.depthBase + 1 > FRAME_DEPTH) states.splice(states.indexOf('other-site'), 1, 'too-deep');
             else {
               const at = frameKey(el);
-              if (at !== null) node.frameAt = at;
+              if (at !== null) {
+                node.frameAt = at;
+                marks.set(at, new WeakRef(el));
+              }
             }
           }
         }
@@ -856,6 +862,12 @@ export function snapshotScript(owner: string, token: string, pinned = true, boxe
   reads.delete(args.owner);
   reads.set(args.owner, read);
   while (reads.size > args.owners) reads.delete(reads.keys().next().value);
+  if (args.mark && marks.size) {
+    const all = (globalThis.__chordFrameMarks = globalThis.__chordFrameMarks || new Map());
+    all.delete(args.token);
+    all.set(args.token, marks);
+    while (all.size > 8) all.delete(all.keys().next().value);
+  }
   return { url: location.href, title: document.title, nodes, cut };
 })(${JSON.stringify(args)})`;
 }
@@ -949,8 +961,9 @@ function waitScript(want: WaitFor, ms: number): string {
     const ended = performance.now();
     return { found, cut, ms: ended - began, ended, unwatched };
   };
-  // Gone only when it could all be looked at: never past a frame it can't look in (#451, S1), whose inside may hold it.
-  const met = (r) => (args.gone ? !r.found && !r.cut && !r.unwatched : r.found);
+  // Gone, as on main: what it can look at (#451 round 2, NB1). A frame it can't enter is the tool's to settle, by a
+  // snapshot where one reads such frames (tools-outline.ts' waitTool), never "not gone" for every ad's frame.
+  const met = (r) => (args.gone ? !r.found && !r.cut : r.found);
   // Open shadow roots a look passed: watched too (N-6), so a change inside a component wakes a look.
   const roots = new Set();
   const observed = new Set();
@@ -1017,6 +1030,9 @@ export async function pageShows(contents: WebContents, waitMs: number): Promise<
 }
 
 /** A snapshot of the page for `owner`, or null if it couldn't be taken (gone, hung, or not a page). */
+/** Each tab's Chord world (4400) as its debugger names it, by the top's document (#451 round 2, NS1). */
+const walkWorlds = new WeakMap<WebContents, { document: string; id: number }>();
+
 /** Each tab's frame worlds (#275), by frame and document: made once for each, gone with the tab. */
 const frameWorlds = new WeakMap<WebContents, Map<string, number>>();
 
@@ -1043,7 +1059,36 @@ export async function snapshotPage(contents: WebContents, owner: string, token: 
       if (left <= 0 || contents.isDestroyed() || !debug.isAttached()) return null;
       return pageCall((debug.sendCommand(method, params) as Promise<Record<string, unknown>>).catch(() => null), null, left);
     };
-    const answer = await readOtherFrames(read, { send, topUrl: read.url, never: others.never, script: (origin, depth) => snapshotScript(owner, token, false, false, {}, false, { mark: true, origin, depth }), keyFn: FRAME_KEY_FN, timeLeft, worlds: kept });
+    // The top's walk ran in Chord's world (4400): the debugger's name for it, found as deep.ts finds it (its isolated
+    // contexts in the main frame, the one holding this snapshot's marks), once for each document.
+    const holds = async (id: number) => {
+      const answer = await send('Runtime.evaluate', { contextId: id, expression: `globalThis.__chordFrameMarks instanceof Map && globalThis.__chordFrameMarks.has(${JSON.stringify(token)})`, returnByValue: true });
+      return (answer?.['result'] as { value?: unknown } | undefined)?.value === true;
+    };
+    const topWorld = async (top: { id: string; loaderId?: string }, fresh: boolean): Promise<number | null> => {
+      const known = walkWorlds.get(contents);
+      if (!fresh && known && known.document === (top.loaderId ?? '') && (await holds(known.id))) return known.id;
+      const found: { id: number; frameId?: string; type?: string }[] = [];
+      const onMessage = (_event: unknown, method: string, params: unknown, sessionId?: string) => {
+        if (sessionId || method !== 'Runtime.executionContextCreated') return;
+        const c = (params as { context?: { id?: number; auxData?: { frameId?: string; type?: string } } }).context;
+        if (typeof c?.id === 'number') found.push({ id: c.id, ...(c.auxData?.frameId ? { frameId: c.auxData.frameId } : {}), ...(c.auxData?.type ? { type: c.auxData.type } : {}) });
+      };
+      debug.on('message', onMessage);
+      try {
+        if (!(await send('Runtime.enable'))) return null;
+        await send('Runtime.disable');
+      } finally {
+        debug.off('message', onMessage);
+      }
+      for (const c of found) {
+        if (c.frameId !== top.id || c.type !== 'isolated' || !(await holds(c.id))) continue;
+        walkWorlds.set(contents, { document: top.loaderId ?? '', id: c.id });
+        return c.id;
+      }
+      return null;
+    };
+    const answer = await readOtherFrames(read, { send, topUrl: read.url, never: others.never, script: (origin, depth) => snapshotScript(owner, token, false, false, {}, false, { mark: true, origin, depth }), keyFn: FRAME_KEY_FN, token, topWorld, timeLeft, worlds: kept });
     // What the reads held of the owners goes (an element a page since removed would stay alive otherwise).
     if (!contents.isDestroyed() && debug.isAttached()) debug.sendCommand('Runtime.releaseObjectGroup', { objectGroup: OTHER_FRAMES_WORLD }).catch(() => undefined);
     return answer;

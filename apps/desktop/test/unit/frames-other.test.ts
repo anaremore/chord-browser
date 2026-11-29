@@ -24,7 +24,7 @@ interface FakeFrame {
 
 const TOP = 'https://www.example.com/checkout';
 
-function fake(frames: FakeFrame[], opts: { left?: () => number; never?: () => readonly string[]; afterRead?: (id: string) => void; top?: { url?: string; loader?: string }; noTree?: boolean } = {}) {
+function fake(frames: FakeFrame[], opts: { left?: () => number; never?: () => readonly string[]; afterRead?: (id: string) => void; top?: { url?: string; loader?: string }; noTree?: boolean; staleOwnerWorld?: boolean } = {}) {
   const sent: string[] = [];
   const scripts: [string, number][] = [];
   const all = new Map<string, FakeFrame>();
@@ -44,7 +44,14 @@ function fake(frames: FakeFrame[], opts: { left?: () => number; never?: () => re
       return { executionContextId: ctx };
     }
     if (method === 'DOM.getFrameOwner') return { backendNodeId: [...all.keys()].indexOf(p['frameId'] as string) + 1 };
-    if (method === 'DOM.resolveNode') return { object: { objectId: `o${p['backendNodeId'] as number}` } };
+    if (method === 'DOM.resolveNode') {
+      // The owner's world gone with its document once (#451 round 2's nit): its first resolve fails.
+      if (opts.staleOwnerWorld) {
+        opts.staleOwnerWorld = false;
+        return null;
+      }
+      return { object: { objectId: `o${p['backendNodeId'] as number}` } };
+    }
     if (method === 'Runtime.callFunctionOn') return { result: { value: [...all.values()][Number(String(p['objectId']).slice(1)) - 1]!.key } };
     if (method === 'Runtime.evaluate') {
       const f = all.get(ctxFrame.get(p['contextId'] as number)!)!;
@@ -61,7 +68,9 @@ function fake(frames: FakeFrame[], opts: { left?: () => number; never?: () => re
     }
     return null;
   };
-  const deps: OtherFramesDeps = { send, topUrl: TOP, never: opts.never ?? (() => []), script: (origin, depth) => JSON.stringify([origin, depth]), keyFn: 'fn', timeLeft: opts.left ?? (() => 1000), worlds: new Map() };
+  // The top's walk's world (4400), as the debugger names it: found again (another id) when asked fresh.
+  let walk = 50;
+  const deps: OtherFramesDeps = { send, topUrl: TOP, never: opts.never ?? (() => []), script: (origin, depth) => JSON.stringify([origin, depth]), keyFn: 'fn', timeLeft: opts.left ?? (() => 1000), worlds: new Map(), token: 'tok', topWorld: async (_top, fresh) => (fresh ? ++walk : walk) };
   return { deps, sent, scripts };
 }
 
@@ -224,6 +233,33 @@ describe('frames of another origin of the site, read (#275, slice 1)', () => {
     it('a world gone with its document is made again once, not taken as “another site”', async () => {
       const f = fake([{ id: 'F1', key: 'k1', origin: 'https://pay.example.com', read: pay(), stale: true }]);
       expect((await readOtherFrames(page([frameNode('A', 'k1')]), f.deps)).nodes[0]!.from).toBe('pay.example.com');
+    });
+  });
+
+  describe('#451 round 2', () => {
+    it('the owner paired by identity in the walk’s own world (NS1): asked of the top’s world (4400) with the token, a frame’s inner ones of its own', async () => {
+      const f = fake([{ id: 'F1', key: 'k1', origin: 'https://pay.example.com', read: pay() }]);
+      const asked: unknown[] = [];
+      const send = f.deps.send;
+      f.deps.send = async (m, p) => {
+        if (m === 'DOM.resolveNode' || m === 'Runtime.callFunctionOn') asked.push([m, (p as Record<string, unknown>)['executionContextId'] ?? (p as Record<string, unknown>)['arguments']]);
+        return send(m, p);
+      };
+      expect((await readOtherFrames(page([frameNode('Payment', 'k1')]), f.deps)).nodes[0]!.from).toBe('pay.example.com');
+      // Resolved into the top's walk world (50), its key asked with the snapshot's token; never a world made for it.
+      expect(asked.slice(0, 2)).toEqual([['DOM.resolveNode', 50], ['Runtime.callFunctionOn', [{ value: 'tok' }]]]);
+      expect(f.sent.filter((m) => m === 'Page.createIsolatedWorld')).toHaveLength(1);
+    });
+
+    it('two marked lines at one place say they couldn’t be matched, never “another site” (round 2’s nit)', async () => {
+      const twins = fake([{ id: 'F1', key: 'k', origin: 'https://pay.example.com', read: pay() }]);
+      const out = await readOtherFrames(page([frameNode('A', 'k'), frameNode('B', 'k')]), twins.deps);
+      expect(out.nodes.map((n) => n.states)).toEqual([['unmatched'], ['unmatched']]);
+    });
+
+    it('an owner’s world gone with its document is made again once, as a frame’s is (round 2’s nit)', async () => {
+      const f = fake([{ id: 'F1', key: 'k1', origin: 'https://pay.example.com', read: pay() }], { staleOwnerWorld: true });
+      expect((await readOtherFrames(page([frameNode('Payment', 'k1')]), f.deps)).nodes[0]!.from).toBe('pay.example.com');
     });
   });
 });

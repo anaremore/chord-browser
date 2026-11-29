@@ -98,9 +98,60 @@ test('a frame of another origin of the site: read in its own world, under its li
     }
     // The diff after an action reads the frame as the snapshot does (#451, B2): nothing of it gone.
     const note = /button "Note" \[ref=(e\d+)\]/.exec(look.content)![1]!;
-    const clicked = JSON.stringify(JSON.parse((await allowed('click', { tab_id: look.tab_id, ref: note })).text));
-    expect(clicked).not.toContain('Pay now');
-    expect(clicked).not.toContain('Payment');
+    const clicked = JSON.parse((await allowed('click', { tab_id: look.tab_id, ref: note })).text) as { data: Record<string, unknown> };
+    // Nothing changed, frame and all: no page_changes at all (a bailed diff would have one, with a note: round 2's nit).
+    expect(clicked.data['page_changes']).toBeUndefined();
+    // Gone, past it: met once the text is nowhere, the frame's read included (#451 round 2, NB1).
+    const nowhere = JSON.parse((await allowed('wait_for', { tab_id: look.tab_id, text: 'Nothing like this anywhere', gone: true, timeout_ms: 3000 })).text) as { data: { met: boolean; waited_ms: number; note?: string } };
+    expect(nowhere.data.met).toBe(true);
+    expect(nowhere.data.note).toBeUndefined();
+  });
+});
+
+test('wait_for gone past another site’s frame (an ad): met at once, as on main, with no note (#451 round 2, NB1)', async () => {
+  test.setTimeout(90_000);
+  await agentOn(async ({ allowed, open }) => {
+    const look = await open('/xo-ads');
+    const gone = JSON.parse((await allowed('wait_for', { tab_id: look.tab_id, text: 'Not on this page', gone: true, timeout_ms: 3000 })).text) as { data: { met: boolean; waited_ms: number; note?: string } };
+    expect(gone.data.met).toBe(true);
+    expect(gone.data.waited_ms).toBeLessThan(1000);
+    expect(gone.data.note).toBeUndefined();
+    // Appearing, not met: nothing said about another site's frames either.
+    const shows = JSON.parse((await allowed('wait_for', { tab_id: look.tab_id, text: 'Not on this page', timeout_ms: 800 })).text) as { data: { met: boolean; note?: string } };
+    expect(shows.data.met).toBe(false);
+    expect(shows.data.note).toBeUndefined();
+  });
+});
+
+test('a banner put in and taken out before the frames as they’re read: never a frame’s contents under another’s line (#451 round 2, NS1)', async () => {
+  test.setTimeout(120_000);
+  await agentOn(async ({ mcp, open }) => {
+    const { tab_id } = await open('/xo-banner');
+    let read = 0;
+    for (let i = 0; i < 25; i++) {
+      const content = (JSON.parse((await mcp.call('snapshot', { tab_id })).text) as Look).content;
+      // Another site's frame is never read; each frame read is under its own line.
+      expect(content, `snapshot ${i}`).not.toContain('iframe "Ads" [from');
+      expect(content, `snapshot ${i}`).not.toMatch(/iframe "Payment" \[from (?!pay\.)/);
+      expect(content, `snapshot ${i}`).not.toMatch(/iframe "Help" \[from (?!help\.)/);
+      // Pay's contents only under Payment's line, Help's only under Help's.
+      const lines = content.split('\n');
+      const owner = (needle: string) => {
+        const at = lines.findIndex((l) => l.includes(needle));
+        if (at < 0) return null;
+        const indent = lines[at]!.search(/\S/);
+        for (let j = at - 1; j >= 0; j--) if (lines[j]!.search(/\S/) < indent && lines[j]!.includes('- iframe')) return lines[j]!.trim();
+        return null;
+      };
+      const pay = owner('button "Pay now"');
+      if (pay) {
+        read++;
+        expect(pay, `snapshot ${i}`).toMatch(/^- iframe "Payment" \[from pay\./);
+      }
+      const help = owner('button "Help button"');
+      if (help) expect(help, `snapshot ${i}`).toMatch(/^- iframe "Help" \[from help\./);
+    }
+    console.log(`#451 NS1: pay read under its own line in ${read} of 25 snapshots`);
   });
 });
 

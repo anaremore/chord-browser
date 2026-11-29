@@ -393,9 +393,11 @@ const FRAME_STATES: Readonly<Record<string, string>> = {
   'too-deep': '[contents not read: too deep]',
   'too-many': '[contents not read: too many frames]',
   'out-of-time': '[contents not read: out of time]',
+  // #451 round 2: two lines at one place, or one whose place moved while it was read.
+  unmatched: '[contents not read: couldn’t be matched to its frame]',
 };
 
-const STATE = /^(checked|mixed|selected|expanded|collapsed|pressed|disabled|required|empty|filled|readonly|other-site|not-shown|too-deep|too-many|out-of-time)$/;
+const STATE = /^(checked|mixed|selected|expanded|collapsed|pressed|disabled|required|empty|filled|readonly|other-site|not-shown|too-deep|too-many|out-of-time|unmatched)$/;
 
 /**
  * The keys that get refs: every keyed node but a field Chord never lets an agent touch (forms' `sensitiveField`). A
