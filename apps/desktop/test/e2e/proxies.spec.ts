@@ -423,6 +423,13 @@ test('a launch with a proxy saved: the spelling dictionary still downloads, neve
   app = await launch(profile, { CHORD_HOME_URL: 'about:blank' });
   try {
     await pageWhere(app, isShell);
+    // Its first page loads (#476: a launch missing its dictionary also printed "slow launch: no page loaded", but only
+    // because the launch timeline counts web pages, and this one is about:blank).
+    await expect
+      .poll(() => app.evaluate(({ webContents }) => webContents.getAllWebContents().some((c) => c.getURL() === 'about:blank' && !c.isLoading())), { message: 'the first page never loaded' })
+      .toBe(true);
+    // One dictionary file for the whole app: written by one session, then read by the others, never written over by
+    // several at once and deleted as broken (#476).
     await expect.poll(() => dictionariesIn(profile).length, { timeout: 20_000, message: 'no dictionary downloaded at the launch with a proxy saved' }).toBeGreaterThan(0);
   } finally {
     await app.close();

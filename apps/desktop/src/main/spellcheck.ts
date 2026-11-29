@@ -92,17 +92,56 @@ export function applySpellcheckWhenReady(ses: Session, settings: () => { spellch
   void ready.then(() => {
     const now = settings();
     applySpellcheck(ses, now.spellcheck, now.googleFree);
-    if (now.spellcheck.enabled && !now.googleFree) downloadAgain(ses);
+    if (now.spellcheck.enabled && !now.googleFree)
+      downloadAgain(ses, () => {
+        const then = settings();
+        return then.spellcheck.enabled && !then.googleFree;
+      });
   });
 }
 
-/** A session's languages set again (none, then the same): Chromium tries a dictionary download that failed. Not macOS. */
-function downloadAgain(ses: Session): void {
+/**
+ * The sessions whose downloads are tried again, one at a time (#476). Chromium keeps one dictionary file per language
+ * for the whole app (userData/Dictionaries), not one per session: sessions whose proxies were set together (a launch
+ * with one saved) tried theirs again together, each writing that one file, and one that read it mid-write took it
+ * for broken and deleted it (measured: 3 launches of 12 ended with no dictionary, though each session said its own
+ * was in). One at a time, the next finds the file whole and reads it, writing nothing.
+ */
+let downloads: Promise<void> = Promise.resolve();
+/** How long one session's turn waits for Chromium to say its dictionaries are in, or failed: never the next held for good. */
+const DOWNLOAD_TURN_MS = 15_000;
+
+/**
+ * A session's languages set again (none, then the same): Chromium tries a dictionary download that failed. In its turn
+ * (`downloads`), and only if `still` says it's still wanted then (spelling on, not Google-free). Not macOS.
+ */
+function downloadAgain(ses: Session, still: () => boolean): void {
   if (systemManaged) return;
   // Its own languages first, as applySpellcheck keeps them: what "System" goes back to.
   if (!systemLanguages.has(ses)) systemLanguages.set(ses, ses.getSpellCheckerLanguages());
+  downloads = downloads.then(() => (still() ? languagesAgain(ses) : undefined));
+}
+
+/** The languages set again; resolves once each says its dictionary is in or its download failed, or DOWNLOAD_TURN_MS. */
+function languagesAgain(ses: Session): Promise<void> {
   const languages = ses.getSpellCheckerLanguages();
-  if (languages.length === 0) return;
-  ses.setSpellCheckerLanguages([]);
-  ses.setSpellCheckerLanguages(languages);
+  if (languages.length === 0) return Promise.resolve();
+  return new Promise<void>((resolve) => {
+    const left = new Set(languages);
+    const answered = (_event: unknown, language: string) => {
+      left.delete(language);
+      if (left.size === 0) done();
+    };
+    const done = () => {
+      clearTimeout(timer);
+      ses.off('spellcheck-dictionary-initialized', answered);
+      ses.off('spellcheck-dictionary-download-failure', answered);
+      resolve();
+    };
+    const timer = setTimeout(done, DOWNLOAD_TURN_MS);
+    ses.on('spellcheck-dictionary-initialized', answered);
+    ses.on('spellcheck-dictionary-download-failure', answered);
+    ses.setSpellCheckerLanguages([]);
+    ses.setSpellCheckerLanguages(languages);
+  });
 }

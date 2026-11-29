@@ -5,6 +5,7 @@
  * its proxy is in use, then follows the settings as they are then; a proxy that never takes keeps it off.
  */
 import { DEFAULT_SETTINGS } from '@chord/core';
+import { EventEmitter } from 'node:events';
 import type { Session } from 'electron';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -17,11 +18,16 @@ vi.mock('electron', () => ({
 
 const { applySpellcheckWhenReady } = await import('../../src/main/spellcheck');
 
-function fakeSession() {
+/**
+ * A session as Electron's: setting its languages starts each one's dictionary, and (unless `held`) Chromium says it's
+ * initialized a moment later; `answer` says it for a held one (initialized, or the download failed).
+ */
+function fakeSession({ held = false } = {}) {
   const enabled: boolean[] = [];
   const languagesSet: string[][] = [];
   let languages = ['en-US'];
-  const session = {
+  const events = new EventEmitter();
+  const session = Object.assign(events, {
     setSpellCheckerEnabled: vi.fn((on: boolean) => enabled.push(on)),
     getSpellCheckerLanguages: () => languages,
     availableSpellCheckerLanguages: ['en-US'],
@@ -29,9 +35,13 @@ function fakeSession() {
       languagesSet.push(next);
       log.push(`languages ${next.join(',') || 'none'}`);
       languages = next;
+      if (!held) for (const language of next) setTimeout(() => events.emit('spellcheck-dictionary-initialized', {}, language), 0);
     }),
-  } as unknown as Session;
-  return { session, enabled, languagesSet };
+  }) as unknown as Session;
+  const answer = (event: 'initialized' | 'download-failure') => {
+    for (const language of languages) events.emit(`spellcheck-dictionary-${event}`, {}, language);
+  };
+  return { session, enabled, languagesSet, answer };
 }
 
 const settings = () => ({ spellcheck: DEFAULT_SETTINGS.spellcheck, googleFree: false });
@@ -57,8 +67,7 @@ describe('spelling waits for the session’s proxy (#464 r3)', () => {
     expect(languagesSet).toEqual([]);
     take();
     await ready;
-    await Promise.resolve();
-    expect(languagesSet).toEqual([[], ['en-US']]);
+    await vi.waitFor(() => expect(languagesSet).toEqual([[], ['en-US']]));
   });
 
   it('Google-free at ready time (turned on while the proxy was being set): the source goes offline first, and no download is tried again (#464 r3, the planner’s check)', async () => {
@@ -86,7 +95,7 @@ describe('spelling waits for the session’s proxy (#464 r3)', () => {
     log.length = 0;
     take();
     await ready;
-    await Promise.resolve();
+    await vi.waitFor(() => expect(log).toContain('languages none'));
     const source = log.findIndex((l) => l.startsWith('source '));
     const reset = log.indexOf('languages none');
     expect(source).toBeGreaterThanOrEqual(0);
@@ -134,5 +143,70 @@ describe('spelling waits for the session’s proxy (#464 r3)', () => {
     await ready;
     await Promise.resolve();
     expect(enabled.at(-1)).toBe(false);
+  });
+});
+
+// #476: Chromium keeps one dictionary file per language for the whole app, not one per session. Sessions whose proxies
+// were set together (a launch with one saved) tried their downloads again together, all writing that one file; one
+// read it mid-write, took it for broken and deleted it (measured: 3 of 12 launches ended with no dictionary). So one
+// session's download is tried again at a time: the next once the one before has its dictionary, or its download failed.
+describe('downloads tried again one session at a time (#476)', () => {
+  it('two sessions ready together: the second’s languages are set again only once the first’s dictionary is in', async () => {
+    const first = fakeSession({ held: true });
+    const second = fakeSession({ held: true });
+    let take!: () => void;
+    const ready = new Promise<void>((resolve) => (take = resolve));
+    applySpellcheckWhenReady(first.session, settings, ready);
+    applySpellcheckWhenReady(second.session, settings, ready);
+    take();
+    await vi.waitFor(() => expect(first.languagesSet).toEqual([[], ['en-US']]));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(second.languagesSet).toEqual([]);
+    first.answer('initialized');
+    await vi.waitFor(() => expect(second.languagesSet).toEqual([[], ['en-US']]));
+    second.answer('initialized');
+  });
+
+  it('the first’s download failed: the second is tried then', async () => {
+    const first = fakeSession({ held: true });
+    const second = fakeSession({ held: true });
+    applySpellcheckWhenReady(first.session, settings, Promise.resolve());
+    applySpellcheckWhenReady(second.session, settings, Promise.resolve());
+    await vi.waitFor(() => expect(first.languagesSet).toEqual([[], ['en-US']]));
+    expect(second.languagesSet).toEqual([]);
+    first.answer('download-failure');
+    await vi.waitFor(() => expect(second.languagesSet).toEqual([[], ['en-US']]));
+    second.answer('initialized');
+  });
+
+  it('a session Chromium never answers for: the next is tried after a wait, never held for good', async () => {
+    vi.useFakeTimers();
+    try {
+      const first = fakeSession({ held: true });
+      const second = fakeSession({ held: true });
+      applySpellcheckWhenReady(first.session, settings, Promise.resolve());
+      applySpellcheckWhenReady(second.session, settings, Promise.resolve());
+      await vi.advanceTimersByTimeAsync(0);
+      expect(first.languagesSet).toEqual([[], ['en-US']]);
+      expect(second.languagesSet).toEqual([]);
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(second.languagesSet).toEqual([[], ['en-US']]);
+      second.answer('initialized');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('Google-free by the time its turn comes: not tried again', async () => {
+    const first = fakeSession({ held: true });
+    const second = fakeSession({ held: true });
+    let current = { spellcheck: DEFAULT_SETTINGS.spellcheck, googleFree: false };
+    applySpellcheckWhenReady(first.session, settings, Promise.resolve());
+    applySpellcheckWhenReady(second.session, () => current, Promise.resolve());
+    await vi.waitFor(() => expect(first.languagesSet).toEqual([[], ['en-US']]));
+    current = { spellcheck: DEFAULT_SETTINGS.spellcheck, googleFree: true };
+    first.answer('initialized');
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(second.languagesSet).toEqual([]);
   });
 });
