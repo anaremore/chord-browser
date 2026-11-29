@@ -106,10 +106,10 @@ function actScript(owner: string, token: string, key: number, op: ActOp): string
   const inFrame = Boolean(entry && entry.frames);
   let doc = document;
   if (inFrame) {
-    const chained = frameChain(entry.frames.chain, el && el.isConnected ? el : undefined, document, { nameOf, itemsOf, rowOf, pathOf: refPath, placeOf: framePlace });
+    const chained = frameChain(entry.frames.chain, el && domConnected(el) ? el : undefined, document, { nameOf, itemsOf, rowOf, pathOf: refPath, placeOf: framePlace });
     if (!chained.ok) return chained;
     doc = chained.doc;
-  } else if (el && el.isConnected && el.ownerDocument !== document) {
+  } else if (el && domConnected(el) && domDoc(el) !== document) {
     // A top element moved (adopted) into a frame's document (#210's B5): another element now.
     return { ok: false, why: 'changed' };
   }
@@ -118,7 +118,7 @@ function actScript(owner: string, token: string, key: number, op: ActOp): string
   // and every check below is on it. None, or more than one (two named alike in one place: bug #5), or past the budget:
   // changed, as before. A node that's still here but says something else is never looked for again.
   let refound = false;
-  if (entry && (!el || !el.isConnected)) {
+  if (entry && (!el || !domConnected(el))) {
     // Only where the action asks (the review of #117): its first look, the look after a card, and the pointer's move.
     // Never once the element is checked and pointed at (the hit test, the step again, the focus, the text, a choice):
     // there a node replaced since is said so (replaced, when it could be found again), and the action starts over from
@@ -144,7 +144,7 @@ function actScript(owner: string, token: string, key: number, op: ActOp): string
         if (over || found.length > (entry.twins ? 0 : 1)) return;
         looked++;
         if (looked > args.refindScan || (looked % 16 === 0 && performance.now() - started > args.refindMs)) { over = true; return; }
-        if (SKIP.has(c.localName) || String(domAttr(c, 'aria-hidden')).toLowerCase() === 'true' || !visible(c)) continue;
+        if (SKIP.has(domLocal(c)) || String(domAttr(c, 'aria-hidden')).toLowerCase() === 'true' || !visible(c)) continue;
         if (refPath(c) === entry.path && refShape(c) === entry.shape) {
           const r = entry.role === 'generic' ? (!roleNow(c) && pointerGeneric(c) ? 'generic' : null) : roleNow(c);
           if (r === entry.role && nameOf(c, r) === entry.name && itemsOf(c) === entry.items && (isField(c) ? visibleField(c, typeOf(c)) : shown(c))) {
@@ -152,7 +152,7 @@ function actScript(owner: string, token: string, key: number, op: ActOp): string
             else rowOnly++;
           }
         }
-        if (c.shadowRoot && shadows < 4) visit(c.shadowRoot, shadows + 1);
+        if (domShadow(c) && shadows < 4) visit(domShadow(c), shadows + 1);
         visit(c, shadows);
       }
     };
@@ -168,7 +168,7 @@ function actScript(owner: string, token: string, key: number, op: ActOp): string
     el = found[0];
     refound = true;
   }
-  if (!el || !el.isConnected) return { ok: false, why: 'changed' };
+  if (!el || !domConnected(el)) return { ok: false, why: 'changed' };
   // The same element as the snapshot described: its role and name now, and on screen. A clickable element by its look
   // (the snapshot's generic: no role, a pointer cursor its parent doesn't give it) is checked by that rule, without the
   // snapshot's other one (nothing keyed around it: this check doesn't walk from the top); the owner's retest of #117,
@@ -191,8 +191,8 @@ function actScript(owner: string, token: string, key: number, op: ActOp): string
   // Found again, and as the snapshot described it: the ref is this element from now on.
   if (refound) entry.ref = new WeakRef(el);
   const disabled = domMatches(el, ':disabled') || String(domAttr(el, 'aria-disabled')).toLowerCase() === 'true';
-  const editable = el.isContentEditable || (el.localName === 'textarea' && !el.readOnly) || (el.localName === 'input' && !el.readOnly && TEXT_TYPES.has(String(el.type || '').toLowerCase()));
-  const select = el.localName === 'select';
+  const editable = domEditable(el) || (domLocal(el) === 'textarea' && !el.readOnly) || (domLocal(el) === 'input' && !el.readOnly && TEXT_TYPES.has(String(el.type || '').toLowerCase()));
+  const select = domLocal(el) === 'select';
   // A field as it is now, for main's sensitiveField: a page can turn a field into a password field after the snapshot.
   // Its items and place too (Neon's round 1 of M2g-1, B-2): part of the step a card asks about and a late Allow covers.
   // An editor frame's field: labelled by its frame's name and its own label, as the snapshot labels it (#320's SF2, S1).
@@ -204,7 +204,7 @@ function actScript(owner: string, token: string, key: number, op: ActOp): string
   // What has the focus now, through open shadow roots: text and keys go to it, so it must be this element.
   const deepActive = (d) => {
     let f = d.activeElement;
-    while (f && f.shadowRoot && f.shadowRoot.activeElement) f = f.shadowRoot.activeElement;
+    while (f && domShadow(f) && domShadow(f).activeElement) f = domShadow(f).activeElement;
     return f;
   };
   // In a frame (#352, frames.md's SF2): the top's focus on the chain's first frame, each frame's on the next, and the
@@ -221,7 +221,7 @@ function actScript(owner: string, token: string, key: number, op: ActOp): string
     return deepActive(d);
   };
   // An element's own window (a frame's: Argon's B4; frames.md's N1), the top's when its document has none.
-  function winOf(n) { return (n && n.ownerDocument && n.ownerDocument.defaultView) || window; }
+  function winOf(n) { return (n && domDoc(n) && domDoc(n).defaultView) || window; }
   // A choice by the page's own label, whole (clipped only to show it): matched before anything is asked, so only the
   // page's words are ever shown. Never a disabled one (itself or its group) nor a hidden one; two with the label, none.
   const norm = (text) => String(text).replace(/\s+/g, ' ').trim();
@@ -229,7 +229,7 @@ function actScript(owner: string, token: string, key: number, op: ActOp): string
     const label = norm(want);
     const found = [];
     [...el.options].forEach((o, i) => {
-      if (domMatches(o, ':disabled') || domHidden(o) || (o.parentElement && o.parentElement.localName === 'optgroup' && domHidden(o.parentElement))) return;
+      if (domMatches(o, ':disabled') || domHidden(o) || (domParentEl(o) && domLocal(domParentEl(o)) === 'optgroup' && domHidden(domParentEl(o)))) return;
       if (norm(o.label || o.text) === label) found.push(i);
     });
     return found.length === 1 ? found[0] : found.length ? -2 : -1;
@@ -240,12 +240,12 @@ function actScript(owner: string, token: string, key: number, op: ActOp): string
   // button are the snapshot's name, already checked above.
   const riskOf = () => {
     // Addresses as the element's own document reads them (a frame's base: Argon's B4), never the top's.
-    const base = (el.ownerDocument && el.ownerDocument.baseURI) || location.href;
+    const base = (domDoc(el) && domDoc(el).baseURI) || location.href;
     // What a click on it acts on (#112 review 1): a label's control (a label for a submit button submits), else a
     // submit button or link it's inside (a span in a link goes where the link does), else itself.
     // (closestDeep and actTarget: snapshot.ts' SNAPSHOT_LIB, shared with the ref's shape.)
     const target = actTarget(el);
-    const tag = target.localName;
+    const tag = domLocal(target);
     // The type the browser goes by (a button's invalid or missing type is submit), not the attribute as written.
     const type = tag === 'input' || tag === 'button' ? String(target.type || '').toLowerCase() : '';
     // Its form owner; a control in a shadow root has none, so the form around its host (it may submit it by script).
@@ -264,15 +264,15 @@ function actScript(owner: string, token: string, key: number, op: ActOp): string
     };
     // What it shows, when its name says otherwise (an aria-label over other words).
     // A button's words (an input button's are its value); never a field's value, which is what's typed in it.
-    const buttonValue = target.localName === 'input' && ['submit', 'button', 'reset'].includes(String(target.type).toLowerCase()) ? target.value : '';
-    const shownText = clip(String(target.innerText || buttonValue || el.innerText || ''), NAME_MAX);
+    const buttonValue = domLocal(target) === 'input' && ['submit', 'button', 'reset'].includes(String(target.type).toLowerCase()) ? target.value : '';
+    const shownText = clip(String(domInnerText(target) || buttonValue || domInnerText(el) || ''), NAME_MAX);
     const text = shownText && shownText.toLowerCase() !== String(entry.name).toLowerCase() ? shownText : '';
     // It shows its name (a card may name it by that, #360): an icon's or a picture's empty text never does (#414, B1).
     const showsName = shownText.trim() !== '' && !text;
     // A link, or a link it's inside.
     const link = closestDeep(el, 'a[href], area[href]');
     const linkWords = link ? addressOf(domAttr(link, 'href')) : '';
-    const multiline = target.localName === 'textarea' || (el.isContentEditable && el.localName !== 'input');
+    const multiline = domLocal(target) === 'textarea' || (domEditable(el) && domLocal(el) !== 'input');
     let form = null;
     // A form's own properties, never what a field named action, method or elements puts in their place (clobbering):
     // its own window's (a frame's form: Argon's B4).
@@ -293,8 +293,8 @@ function actScript(owner: string, token: string, key: number, op: ActOp): string
         if (seen && t === 'search') searchFields++;
         // Whether a submit sends it: a box or a radio checked, a select, a field with something in it; never a disabled one.
         // Only that it would, never what (its value stays in the page).
-        const goes = !f.disabled && (t === 'checkbox' || t === 'radio' ? Boolean(f.checked) : f.localName === 'select' ? f.selectedIndex >= 0 : f.isContentEditable ? Boolean((f.textContent || '').trim()) : String(f.value ?? '') !== '');
-        fields.push({ ...fieldOf(f), text: seen && (f.localName === 'textarea' || (f.localName === 'input' && TEXTY.has(t))), goes });
+        const goes = !f.disabled && (t === 'checkbox' || t === 'radio' ? Boolean(f.checked) : domLocal(f) === 'select' ? f.selectedIndex >= 0 : domEditable(f) ? Boolean((domText(f) || '').trim()) : String(f.value ?? '') !== '');
+        fields.push({ ...fieldOf(f), text: seen && (domLocal(f) === 'textarea' || (domLocal(f) === 'input' && TEXTY.has(t))), goes });
       }
       // As it would be sent: a submit button's own formaction and formmethod win over its form's (a GET to a delete
       // address is no search).
@@ -304,7 +304,7 @@ function actScript(owner: string, token: string, key: number, op: ActOp): string
       const action = addressOf(url);
       form = {
         method: String(method).toLowerCase(),
-        search: Boolean(winOf(formOf).Element.prototype.closest.call(formOf, '[role=search]')),
+        search: Boolean(winOf(formOf).Element.prototype.closest.call(formOf, '[role=search]')), // dom-ok: the form window's own prototype, never off the form.
         searchFields,
         hidden,
         // A form described only in part, or whose address can't be read, is never a search.
@@ -337,7 +337,7 @@ function actScript(owner: string, token: string, key: number, op: ActOp): string
   // as the fill sets one (the native setter, then input and change); one the browser won't take (out of range, not its
   // format) is refused, and nothing is changed.
   if (args.op === 'setValue') {
-    if (el.localName !== 'input') return { ok: false, why: 'changed' };
+    if (domLocal(el) !== 'input') return { ok: false, why: 'changed' };
     const setter = Object.getOwnPropertyDescriptor(winOf(el).HTMLInputElement.prototype, 'value').set;
     const before = el.value;
     setter.call(el, String(args.value));
@@ -366,19 +366,19 @@ function actScript(owner: string, token: string, key: number, op: ActOp): string
         if (one) fields.push(one);
       }
       for (const f of domQueryAll(root, '*')) {
-        if (f.shadowRoot) walk(f.shadowRoot, depth + 1);
-        if (f.localName === 'iframe' || f.localName === 'frame') {
+        if (domShadow(f)) walk(domShadow(f), depth + 1);
+        if (domLocal(f) === 'iframe' || domLocal(f) === 'frame') {
           let inner = null;
           try { inner = f.contentDocument; } catch { inner = null; }
           if (inner) walk(inner, depth + 1);
         }
-        if (f.localName === 'input') { if (!SKIP_TYPES.has(String(f.type).toLowerCase())) fields.push(f); }
-        else if (f.localName === 'textarea' || f.localName === 'select') fields.push(f);
-        else if (!editorHere && f.isContentEditable && !(f.parentElement && f.parentElement.isContentEditable)) fields.push(f);
+        if (domLocal(f) === 'input') { if (!SKIP_TYPES.has(String(f.type).toLowerCase())) fields.push(f); }
+        else if (domLocal(f) === 'textarea' || domLocal(f) === 'select') fields.push(f);
+        else if (!editorHere && domEditable(f) && !(domParentEl(f) && domEditable(domParentEl(f)))) fields.push(f);
       }
     };
     walk(document, 0);
-    const valueOf = (f) => (f.localName === 'input' || f.localName === 'textarea' || f.localName === 'select' ? String(f.value) : String(f.textContent));
+    const valueOf = (f) => (domLocal(f) === 'input' || domLocal(f) === 'textarea' || domLocal(f) === 'select' ? String(f.value) : String(domText(f)));
     // Only a field text insertion (insertText) can land in counts (#416): a writable text field or editable element. A
     // checkbox's or a select's value ("on"), a read-only preview, a disabled copy: the page set them, nothing was
     // inserted there. :read-write is the browser's own answer (#417, Opus's B1: a disabled fieldset or button that's
@@ -387,15 +387,15 @@ function actScript(owner: string, token: string, key: number, op: ActOp): string
     if (args.mode === 'remember') {
       // What could take text then counts too: a field the page turns read-only, disabled or a checkbox after the text
       // went in is still where it went (#417, S1).
-      globalThis.__chordKeysThen = new Set(fields.filter(takesKeys));
-      globalThis.__chordValues = new Map(fields.map((f) => [f, valueOf(f)]));
-      if (!globalThis.__chordValues.has(el)) globalThis.__chordValues.set(el, valueOf(el));
+      globalThis[Symbol.for('__chordKeysThen')] = new Set(fields.filter(takesKeys));
+      globalThis[Symbol.for('__chordValues')] = new Map(fields.map((f) => [f, valueOf(f)]));
+      if (!globalThis[Symbol.for('__chordValues')].has(el)) globalThis[Symbol.for('__chordValues')].set(el, valueOf(el));
       return { ok: true, ...said };
     }
-    const kept = globalThis.__chordValues;
-    const keysThen = globalThis.__chordKeysThen || new Set();
-    globalThis.__chordValues = null;
-    globalThis.__chordKeysThen = null;
+    const kept = globalThis[Symbol.for('__chordValues')];
+    const keysThen = globalThis[Symbol.for('__chordKeysThen')] || new Set();
+    globalThis[Symbol.for('__chordValues')] = null;
+    globalThis[Symbol.for('__chordKeysThen')] = null;
     if (!kept) return { ok: false, why: 'no-values' };
     let others = 0;
     // A field made since it was remembered counts too, but only if the text is in it (#354, Argon's B3: one the page
@@ -421,7 +421,7 @@ function actScript(owner: string, token: string, key: number, op: ActOp): string
   if (args.op === 'select') {
     el.focus({ preventScroll: true });
     if (isField(el)) el.select();
-    else { const range = el.ownerDocument.createRange(); range.selectNodeContents(el); const sel = winOf(el).getSelection(); sel.removeAllRanges(); sel.addRange(range); }
+    else { const range = domDoc(el).createRange(); range.selectNodeContents(el); const sel = winOf(el).getSelection(); sel.removeAllRanges(); sel.addRange(range); }
     return { ok: true, ...said };
   }
   if (args.op === 'choose') {
@@ -442,20 +442,20 @@ function actScript(owner: string, token: string, key: number, op: ActOp): string
   // What's at a point of a document, through its open shadow roots.
   const deepestIn = (d, x, y) => {
     let hit = d.elementFromPoint(x, y);
-    while (hit && hit.shadowRoot) { const inner = hit.shadowRoot.elementFromPoint(x, y); if (!inner || inner === hit) break; hit = inner; }
+    while (hit && domShadow(hit)) { const inner = domShadow(hit).elementFromPoint(x, y); if (!inner || inner === hit) break; hit = inner; }
     return hit;
   };
   // A hit on a frame (another document, maybe another site's) is never the element's, even inside it.
   const FRAMES = new Set(['iframe', 'frame', 'embed', 'object', 'fencedframe']);
-  const ours = (hit) => hit && within(hit) && !FRAMES.has(hit.localName);
+  const ours = (hit) => hit && within(hit) && !FRAMES.has(domLocal(hit));
   // What covers it, by its nearest named ancestor with a role.
   const coverOf = (cover) => {
-    for (let n = cover; n && domType(n) === 1; n = n.parentElement || (n.getRootNode && n.getRootNode().host)) {
-      if (FRAMES.has(n.localName)) return { role: 'frame', name: clip(domAttr(n, 'title') || '', NAME_MAX) };
+    for (let n = cover; n && domType(n) === 1; n = domParentEl(n) || domRoot(n).host) {
+      if (FRAMES.has(domLocal(n))) return { role: 'frame', name: clip(domAttr(n, 'title') || '', NAME_MAX) };
       const r2 = roleNow(n);
       if (r2) return { role: r2, name: nameOf(n, r2) };
     }
-    return { role: cover ? cover.localName : 'element', name: '' };
+    return { role: cover ? domLocal(cover) : 'element', name: '' };
   };
   // The frames it's in, outermost first (none at the top).
   const chainFrames = inFrame ? entry.frames.chain.map((f) => f.frame.deref()) : [];
@@ -482,7 +482,7 @@ function actScript(owner: string, token: string, key: number, op: ActOp): string
     return (m && (m.e !== 0 || m.f !== 0)) || t.some((x) => x !== 0) ? 'shift' : 'none';
   };
   const bentFrom = (n0) => {
-    for (let n = n0; n && domType(n) === 1; n = n.parentElement || (domParent(n) && domParent(n).host) || null) {
+    for (let n = n0; n && domType(n) === 1; n = domParentEl(n) || (domParent(n) && domParent(n).host) || null) {
       if (typeof n.currentCSSZoom === 'number' && n.currentCSSZoom !== 1) return true;
       const cs = winOf(n).getComputedStyle(n);
       const how = moves(n, cs);
@@ -537,7 +537,7 @@ function actScript(owner: string, token: string, key: number, op: ActOp): string
   // agent acts there); and the window whose moves this action watches: the element's own (Argon's B2: a frame's moves
   // never reach the top's window, and its clientX and clientY are its own).
   const win = winOf(el);
-  const pointers = globalThis.__chordPointers || (globalThis.__chordPointers = new WeakMap());
+  const pointers = globalThis[Symbol.for('__chordPointers')] || (globalThis[Symbol.for('__chordPointers')] = new WeakMap());
   // hit: just before the button goes down, the point is still the element's (nothing moved over it since point). The
   // pointer's move first: the page sees it with its next frame, after main sent it, and its mouseover and mouseenter
   // handlers run before the move's own listeners, so once the move is seen here (and its dispatch over: a task later),
@@ -551,7 +551,7 @@ function actScript(owner: string, token: string, key: number, op: ActOp): string
     if (bent()) return { ok: false, why: 'transformed' };
     const at = localOf(args.x, args.y, boxes());
     const near = (e) => Math.abs(e.clientX - at.x) <= 2 && Math.abs(e.clientY - at.y) <= 2;
-    const moved = globalThis.__chordMoved;
+    const moved = globalThis[Symbol.for('__chordMoved')];
     let arrived = Boolean(moved && moved.win === win && moved.seen && near(moved.seen));
     if (!arrived) {
       arrived = await new Promise((done) => {
@@ -564,7 +564,7 @@ function actScript(owner: string, token: string, key: number, op: ActOp): string
     await new Promise((done) => setTimeout(done, 0));
     // Replaced while the move was awaited (a page that re-renders): said so, and the action starts over (tools.ts).
     // Twins (#211): which one can't be told, never looked for again.
-    if (!el.isConnected) return { ok: false, why: entry.twins ? 'ambiguous' : entry.path !== undefined ? 'replaced' : 'changed' };
+    if (!domConnected(el)) return { ok: false, why: entry.twins ? 'ambiguous' : entry.path !== undefined ? 'replaced' : 'changed' };
     // Its frames, as they are after the wait (#351: Neon's SF1, Opus's N1): one removed or gone elsewhere meanwhile is
     // stale, before anything else is asked of it.
     if (inFrame) {
@@ -581,7 +581,7 @@ function actScript(owner: string, token: string, key: number, op: ActOp): string
     if (bent()) return { ok: false, why: 'transformed' };
     const now = hitAt(args.x, args.y, boxes());
     if (!now.ok) return { ok: false, why: 'covered', cover: coverOf(now.cover) };
-    if (moved) { moved.win.removeEventListener('mousemove', moved.listen, true); globalThis.__chordMoved = null; }
+    if (moved) { moved.win.removeEventListener('mousemove', moved.listen, true); globalThis[Symbol.for('__chordMoved')] = null; }
     // Where the top page is scrolled to: the debugger's hit test takes the top document's coordinates (Argon's B3).
     return { ok: true, ...said, scrollX, scrollY };
   }
@@ -607,7 +607,7 @@ function actScript(owner: string, token: string, key: number, op: ActOp): string
     if (at.ok) {
       // From here, the pointer's move is watched for, in the element's own window: main sends it next, and hit waits
       // for the page to see it.
-      const was = globalThis.__chordMoved;
+      const was = globalThis[Symbol.for('__chordMoved')];
       if (was) was.win.removeEventListener('mousemove', was.listen, true);
       // Where the pointer was last seen there, before this action's move.
       let pointer = pointers.get(win);
@@ -619,10 +619,10 @@ function actScript(owner: string, token: string, key: number, op: ActOp): string
       }
       const watch = { win, seen: null, before: pointer.at, listen: (e) => { if (e.isTrusted) watch.seen = { clientX: e.clientX, clientY: e.clientY }; } };
       win.addEventListener('mousemove', watch.listen, true);
-      globalThis.__chordMoved = watch;
-      setTimeout(() => { if (globalThis.__chordMoved === watch) { win.removeEventListener('mousemove', watch.listen, true); globalThis.__chordMoved = null; } }, 5000);
+      globalThis[Symbol.for('__chordMoved')] = watch;
+      setTimeout(() => { if (globalThis[Symbol.for('__chordMoved')] === watch) { win.removeEventListener('mousemove', watch.listen, true); globalThis[Symbol.for('__chordMoved')] = null; } }, 5000);
       if (args.highlight) {
-        const quiet = matchMedia('(prefers-reduced-motion: reduce)').matches;
+        const quiet = matchMedia('(prefers-reduced-motion: reduce)').matches; // dom-ok: a media query, not a node.
         const ring = '0 0 0 3px oklch(0.55 0.12 250 / 0.9), 0 0 0 7px oklch(0.55 0.12 250 / 0.18)';
         el.animate(quiet ? [{ boxShadow: ring }, { boxShadow: ring }] : [{ boxShadow: ring, offset: 0 }, { boxShadow: ring, offset: 0.7 }, { boxShadow: 'none', offset: 1 }], { duration: 1200 });
       }
@@ -643,7 +643,7 @@ const SETTLE_SCRIPT = String.raw`new Promise((done) => {
   const observe = (d, depth) => {
     watch.observe(d, { subtree: true, childList: true, attributes: true, characterData: true });
     if (depth >= 3) return;
-    for (const f of d.querySelectorAll('iframe, frame')) {
+    for (const f of d.querySelectorAll('iframe, frame')) { // dom-ok: SETTLE_SCRIPT has no DOM_LIB; a document's own frames (#463)
       let inner = null;
       try { inner = f.contentWindow && f.contentWindow.origin === window.origin && window.origin !== 'null' ? f.contentDocument : null; } catch { inner = null; }
       if (inner) observe(inner, depth + 1);

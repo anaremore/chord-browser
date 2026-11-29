@@ -46,7 +46,7 @@ export const TEXT_LIB = String.raw`
   // and a long page's top once you've scrolled past it, are still the page's text.
   const textVisible = (el) => {
     if (domHidden(el)) return false;
-    if (typeof el.checkVisibility === 'function' && !el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) {
+    if (typeof DOM_CHECK_VISIBILITY === 'function' && !domCheckVisible(el, { opacityProperty: true, visibilityProperty: true })) {
       // display: contents has no box of its own, so it never counts as visible; its children do (Substack wraps whole pages
       // in one). Only if it isn't hidden itself (round 1 of #260): its visibility and opacity still count.
       const style = getComputedStyle(el);
@@ -64,8 +64,8 @@ export const TEXT_LIB = String.raw`
   // editor is said as one. Null if it can; else 'stale' or 'editor'. The snapshot gives no ref to a part it refuses
   // (round 2 of #260: never a ref whose read is always refused), and the read checks it again.
   const partBlocked = (el) => {
-    for (let n = el; n; n = n.parentElement || (domParent(n) && domParent(n).host) || null) {
-      if (n.isContentEditable) return 'editor';
+    for (let n = el; n; n = domParentEl(n) || (domParent(n) && domParent(n).host) || null) {
+      if (domEditable(n)) return 'editor';
       if (TEXT_SKIP.has(n.tagName) || TEXT_TYPED.has(textRole(n)) || domHas(n, 'inert') || !textVisible(n)) return 'stale';
     }
     return null;
@@ -90,21 +90,21 @@ export const TEXT_LIB = String.raw`
           continue;
         }
         if (TEXT_SKIP.has(tag)) continue;
-        if (child.isContentEditable && (strict || (focused && child.contains(focused)))) continue;
+        if (domEditable(child) && (strict || (focused && domContains(child, focused)))) continue;
         if (strict && (domHas(child, 'inert') || TEXT_TYPED.has(textRole(child)))) continue;
         if (!textVisible(child)) continue;
         const block = TEXT_BLOCK.test(tag);
         if (block) out.push('\n');
         if (/^H[1-6]$/.test(tag)) out.push('#'.repeat(Number(tag[1])) + ' ');
         if (tag === 'LI') out.push('- ');
-        if (child.shadowRoot) walk(child.shadowRoot);
+        if (domShadow(child)) walk(domShadow(child));
         walk(child);
         if (tag === 'TD' || tag === 'TH') out.push(' | ');
         if (block) out.push('\n');
       }
     };
     // A part that is a shadow host reads its shadow root first, as the walk does every host inside it (round 1 of #260).
-    if (root.shadowRoot) walk(root.shadowRoot);
+    if (domShadow(root)) walk(domShadow(root));
     walk(root);
     return out.join('').replace(/[ \t]+\n/g, '\n').replace(/\n[ \t]+/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
   };

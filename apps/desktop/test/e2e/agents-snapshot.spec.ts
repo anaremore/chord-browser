@@ -87,7 +87,8 @@ test('snapshot: the outline of a tab an agent opened, its refs, and its budgets 
     const timesOf = (url: string, runs: number) => app.evaluate((_e, [u, r]) => (globalThis as unknown as { chordTestHooks: { agentSnapshotTimes(u: string, r: number): Promise<Times> } }).chordTestHooks.agentSnapshotTimes(u, r), [url, runs] as const);
     const sorted = (xs: number[]) => [...xs].sort((a, b) => a - b);
     // (/article50: fifty named sections, each a part whose ref the snapshot decides by its ancestors: #207.)
-    for (const [path, rows, runs] of [['/rows-300', 300, 20], ['/noisy', 300, 20], ['/article50', 50, 20], ['/rows-4000', 4000, 5], ['/texts', 0, 5]] as const) {
+    // (/svg-icons: 400 icon buttons and 400 fields, 2,800 SVG elements: #472's B1, an SVG element's checks as cheap as an HTML one's.)
+    for (const [path, rows, runs] of [['/rows-300', 300, 20], ['/noisy', 300, 20], ['/article50', 50, 20], ['/rows-4000', 4000, 5], ['/texts', 0, 5], ['/svg-icons', 160, 10]] as const) {
       await mcp.call('open_tab', { url: `${site.origin}${path}` });
       const measured = (await timesOf(`${site.origin}${path}`, runs))!;
       const ms = sorted(measured.times);
@@ -106,6 +107,16 @@ test('snapshot: the outline of a tab an agent opened, its refs, and its budgets 
         const walk = sorted(measured.walk);
         const walkMedian = walk[Math.floor(walk.length / 2)]!;
         console.log(`[snapshot ratio] ${process.env['CHORD_E2E_DISPLAY'] ?? ''} ${path}: the snapshot ${(median / walkMedian).toFixed(2)}x a plain walk of the page (snapshot median ${median.toFixed(1)} ms, walk median ${walkMedian.toFixed(1)} ms; logged, not held)`);
+      }
+      if (path === '/svg-icons') {
+        // #472, B1: the snapshot against a plain walk of the same page, held as the 300-row pages' is. A per-element cost on
+        // SVG elements (domHidden's try/catch was 2.6–3.6 µs each) shows here, where the walk has none.
+        const walk = sorted(measured.walk);
+        const walkMedian = walk[Math.floor(walk.length / 2)]!;
+        const ratio = median / walkMedian;
+        const ratioSeen = `${path}: the snapshot ${ratio.toFixed(2)}x a plain walk of the page${measured.cut?.['time'] ? ' (cut for time)' : ''} (snapshot median ${median.toFixed(1)} ms, walk median ${walkMedian.toFixed(1)} ms)`;
+        console.log(`[snapshot ratio] ${process.env['CHORD_E2E_DISPLAY'] ?? ''} ${ratioSeen}`);
+        if (!measured.cut?.['time']) expect(ratio, ratioSeen).toBeLessThanOrEqual(SNAPSHOT_RATIO_MAX);
       }
       if (path === '/rows-300' && TIMES_HELD) {
         // #166: what each part of the walk costs here, each left out in turn with the full snapshot (logged, never held).
