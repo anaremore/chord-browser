@@ -161,16 +161,28 @@ export class Peeks {
     this.growing.set(w.id, peek.nodeId);
     w.growPeekToFrame(this.deps.animates(), () => {
       this.growing.delete(w.id);
-      this.grown(w, peek);
-      // A link opened meanwhile: now, over the tab this page became (or with it let go).
+      // Taken first: a growth whose end throws never leaves it for the next one's end (#470 r1, Fable's N1).
       const next = this.waiting.get(w.id);
       this.waiting.delete(w.id);
-      if (next) this.show(w, next.openerNodeId, next.url, next.point);
+      const kept = this.grown(w, peek);
+      if (next) this.openWaiting(w, next, kept);
     });
   }
 
-  /** Open in Today's growth ended: Peek closes, and its page becomes the tab (or, gone meanwhile, is let go: #455). */
-  private grown(w: AppWindow, peek: OpenPeek): void {
+  /**
+   * A link asked for while the last page grew (#460). Peek opens over the pinned tab it came from, as every opening does
+   * (browser.ts' onPeek): only if that's still the window's front tab. The page just kept is the front tab now, and a
+   * card over it, a moment after, would cover what the person just chose (#470 r1, Fable's S1): so then, as when the
+   * pinned tab isn't in front, a tab behind.
+   */
+  private openWaiting(w: AppWindow, next: { openerNodeId: NodeId; url: string; point: { x: number; y: number } | null }, kept: boolean): void {
+    const opener = this.deps.tabs.get(next.openerNodeId)?.webContents;
+    if (!kept && opener && w.activeTabContents === opener) this.show(w, next.openerNodeId, next.url, next.point);
+    else this.deps.dispatch({ t: 'tab.open', windowId: w.id, url: next.url, background: true });
+  }
+
+  /** Open in Today's growth ended: Peek closes, and its page becomes the tab (or, gone meanwhile, is let go: #455). Kept? */
+  private grown(w: AppWindow, peek: OpenPeek): boolean {
     w.closePeek();
     // Before its first page came, its address is where it's going (Neon's NSF2 on #323).
     const url = this.deps.tabs.floatingAddress(peek.nodeId);
@@ -179,7 +191,7 @@ export class Peeks {
     if (!view) {
       this.deps.tabs.closeFloating(peek.nodeId);
       this.deps.changed();
-      return;
+      return false;
     }
     const contents = view.webContents;
     this.deps.dispatch({
@@ -193,5 +205,6 @@ export class Peeks {
     });
     this.deps.adopted(contents, peek.nodeId, w);
     this.deps.changed();
+    return true;
   }
 }
