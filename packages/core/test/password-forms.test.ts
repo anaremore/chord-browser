@@ -113,6 +113,12 @@ describe('ids a framework generated say nothing', () => {
     // JSF's colon ids name the field: the words stay (its "retype" makes it a new password's).
     ['a JSF id keeps its words', 'form:retypePassword:input', 'new-password'],
     ['a React id says nothing', 'form:r2:', 'current-password'],
+    // #41: a JSF segment of letters a–v that starts with r is a word, not React's counter.
+    ['a JSF id’s "repeat" stays', 'form:repeat:input', 'new-password'],
+    ['a JSF id’s "reenter" stays', 'form:reenter:input', 'new-password'],
+    ['React’s counter in letters only (its 10th id) says nothing', 'form:ra:', 'current-password'],
+    ['React 18 on the server, with a hook’s suffix, says nothing', 'form:R2kH1:', 'current-password'],
+    ['React 19.2 on the server, with a hook’s suffix, says nothing', 'form_R_2H1_', 'current-password'],
   ])('%s', (_name, id, role) => {
     const record = form([user(), f('password', { id, label: '' })], { submits: ['Log in'] });
     expect(classify(record).roles[id]).toBe(role);

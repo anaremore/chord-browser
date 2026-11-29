@@ -379,9 +379,15 @@ export function startAgent(bridge: PasswordsBridge, options: AgentOptions = {}):
     if (frame) clock.cancelAnimationFrame(frame);
     if (timer) clock.clearTimeout(timer);
     frame = timer = 0;
-    if (scanWanted) rescan();
-    const waiting = pending?.deref();
-    pending = null;
+    // At most once in the scan gap, here too: a page showing and hiding the focused form's password field every frame
+    // drove a scan every other frame (#41).
+    // Within the gap, it waits for a later flush, and so does a field focused while it waited (`pending`): looked at once
+    // the scan has run.
+    const deferred = scanWanted && performance.now() - scannedAt < SCAN_GAP_MS;
+    if (deferred) schedule();
+    else if (scanWanted) rescan();
+    const waiting = deferred ? undefined : pending?.deref();
+    if (!deferred) pending = null;
     if (waiting && activeElementOf(doc) === waiting) focusOn(waiting, true);
     // The page showed a password field in the focused field's form since the last scan: classed again now.
     const active = activeElementOf(doc);

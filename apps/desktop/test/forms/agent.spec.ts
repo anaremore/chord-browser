@@ -159,6 +159,64 @@ test('buttons: a type="button" that signs in counts, a show-password eye and "Fo
   expect(await submits(b)).toEqual(['button']);
 });
 
+// #41 item 3: a page that shows and hides the focused form's password field every frame drove a scan of the whole page
+// every other frame (the flush ignored the scan gap). Frames and time are the test's here (a pump in place of the
+// page's requestAnimationFrame and performance.now), so each flush sees the field as the page set it that frame.
+// Scans at most once in SCAN_GAP_MS (50 ms), counted as the scan's own query of the page's fields (a page with no
+// shadow roots is scanned by one querySelectorAll after the first).
+test('a password field shown and hidden every frame while its form has focus: scans at most once in the scan gap', async ({ page }) => {
+  await page.addInitScript(() => {
+    const g = globalThis as unknown as { pump: (frames: number, each: () => void) => void; scans: number };
+    let now = 0;
+    let next = 1;
+    const queue = new Map<number, FrameRequestCallback>();
+    performance.now = () => now;
+    window.requestAnimationFrame = (cb) => {
+      queue.set(next, cb);
+      return next++;
+    };
+    window.cancelAnimationFrame = (id) => void queue.delete(id);
+    g.pump = (frames, each) => {
+      for (let i = 0; i < frames; i++) {
+        now += 16;
+        each();
+        const run = [...queue.values()];
+        queue.clear();
+        for (const cb of run) cb(now);
+      }
+    };
+    const own = Document.prototype.querySelectorAll;
+    g.scans = 0;
+    Document.prototype.querySelectorAll = function (this: Document, selector: string) {
+      if (selector === 'input, select, textarea') g.scans++;
+      return own.call(this, selector);
+    } as typeof own;
+  });
+  body = `<!doctype html><html><head><meta charset="utf-8"><title>Test</title></head><body><form id="f"><input id="u" type="email" name="email" aria-label="Email"><input id="p" type="password" name="password" aria-label="Password" style="display:none"><button>Log in</button></form></body></html>`;
+  await page.goto(`${ORIGIN}/page`);
+  await page.addScriptTag({ content: script });
+  const scans = await page.evaluate(() => {
+    const g = globalThis as unknown as { pump: (frames: number, each: () => void) => void; scans: number; chordAgentTest: AgentTest };
+    g.chordAgentTest.start();
+    const u = document.getElementById('u') as HTMLInputElement;
+    u.focus();
+    const before = g.scans;
+    // 120 frames (about 2 s): the page flips the password field each frame, before the agent's flush runs. A letter
+    // typed in the first wakes the agent; from there each scan asks for the next flush.
+    const p = document.getElementById('p') as HTMLElement;
+    let frame = 0;
+    g.pump(120, () => {
+      p.style.display = p.style.display === 'none' ? '' : 'none';
+      if (frame++ === 0) u.dispatchEvent(new InputEvent('input', { bubbles: true, data: 'a', inputType: 'insertText' }));
+    });
+    return g.scans - before;
+  });
+  console.log(`[agent] ${scans} scans in 120 frames of flips`);
+  expect(scans).toBeGreaterThan(0);
+  // 1,920 ms of frames: at most one scan in every 50 ms, and one more for the edges.
+  expect(scans).toBeLessThanOrEqual(Math.ceil((120 * 16) / 50) + 1);
+});
+
 test('fields added and focused in a loop: forms at most once a frame', async ({ page }) => {
   const a = await open(page, SIGN_IN);
   await a.clear();
