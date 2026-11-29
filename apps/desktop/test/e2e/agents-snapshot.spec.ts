@@ -163,9 +163,12 @@ test('snapshot: the outline of a tab an agent opened, its refs, and its budgets 
         const rf = sorted(act.refind);
         const refindSeen = `${path}: the point step on a replaced element, found again ${act.refound}/${rf.length}, median ${rf[Math.floor(rf.length / 2)]!.toFixed(1)} ms, p95 ${rf[Math.floor(rf.length * 0.95)]!.toFixed(1)} ms`;
         console.log(`[act timing] ${process.env['CHORD_E2E_DISPLAY'] ?? ''} ${refindSeen}`);
-        // Each row's button is unique there, so each is found again; well within act.ts' REFIND_MS (50 ms).
+        // Each row's button is unique there, so each is found again, within act.ts' REFIND_MS (50 ms, its own cap): held
+        // on every runner. Its median is held on reference hardware only (#428): the step pays the page's fresh layout
+        // after the copy goes in, which a loaded machine slows unlike the walk (a full container set: 34.4 ms, where a
+        // quiet one gives 6.2 to 8.0 ms).
         expect(act.refound, refindSeen).toBe(rf.length);
-        within(rf[Math.floor(rf.length / 2)]!, 25, refindSeen);
+        onReference(rf[Math.floor(rf.length / 2)]!, 25, refindSeen);
         // Neon's review of #110: the debugger's session a press or typing opens, on this page. The document's first
         // finds Chord's world (Runtime enabled once: the page's stored console replayed, ~1,000 entries at most on
         // /noisy); the rest don't.
