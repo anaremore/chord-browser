@@ -8,10 +8,13 @@
  * - **Made with it.** `app`'s session-created fires inside
  *   session.fromPartition, before anything can use the session; it gets its
  *   proxy there. Profiles' sessions are made through `make`, which says whose.
- * - **Nothing loads first.** setProxy hands Chromium the new config before it
- *   returns, and resolves once that's done; until it has (and old connections
- *   are closed), `ready` is pending, and TabManager and Chord's own requests
- *   wait for it. A page already open isn't stopped, but its connections are.
+ * - **Nothing loads first.** setProxy resolves before Chromium's network
+ *   service uses the new config (#462: a session made just now sent its first
+ *   request direct). So until the old connections are closed and the network
+ *   service answers the config for a probe address (`resolveProxy`, `taken`),
+ *   `ready` is pending, and TabManager and Chord's own requests wait for it. A
+ *   network service that never does fails closed, as a failed setProxy does. A
+ *   page already open isn't stopped, but its connections are.
  * - **No work without one.** A session that should use the system's proxy,
  *   as Electron's do already, is never touched: no setProxy, nothing pending.
  * - **WebRTC** sends nothing past a proxy: its pages get `disable_non_proxied_udp`.
@@ -90,6 +93,56 @@ const SYSTEM = JSON.stringify(DEFAULT_PROXY_CONFIG);
 /** `applied` once setProxy has changed what's in place but closing the old connections hasn't answered: not known. */
 const UNKNOWN = 'unknown';
 
+/** Probe addresses for `taken`: the first no bypass rule names is asked about. */
+const PROBE_HOSTS = ['chord-proxy-check.invalid', 'chord-proxy-check.example', 'chord-proxy-check.test', 'chord-proxy-check.localhost.example'];
+/** How long `taken` asks before the config counts as failed (#462): 5, 10, 20… ms, then 200 ms, about 1.7 s in all. */
+const TAKEN_WAITS_MS = [0, 5, 10, 20, 40, 80, 160, 200, 200, 200, 200, 200, 200];
+
+/** Whether a bypass rule (`*.example.com`, `.example.com`, `example.com`, `*`) names `host`. Addresses and ranges never name ours. */
+function bypasses(rule: string, host: string): boolean {
+  const r = rule.trim().toLowerCase().replace(/^[a-z]+:\/\//, '').replace(/:\d+$/, '');
+  if (r === '*') return true;
+  const suffix = r.replace(/^\*/, '');
+  if (!suffix) return false;
+  return suffix.startsWith('.') ? host.endsWith(suffix) || host === suffix.slice(1) : host === suffix || host.endsWith(`.${suffix}`) || (r.startsWith('*') && host.endsWith(suffix));
+}
+
+/**
+ * What the network service answers once `config` is in use, for a probe address no bypass rule names: a PAC string
+ * (`PROXY host:port`, `HTTPS …`, `SOCKS5 …`, `DIRECT`). Null when that can't be known ahead (a PAC script's answer is
+ * its own), so `taken` asks once, as a sync point after the close, and doesn't compare.
+ */
+export function proxyAnswer(config: { mode?: string; proxyRules?: string; proxyBypassRules?: string }): { probe: string; answer: string } | null {
+  const bypass = (config.proxyBypassRules ?? '').split(/[,;]/).filter((r) => r.trim());
+  const host = PROBE_HOSTS.find((h) => !bypass.some((rule) => bypasses(rule, h)));
+  if (config.mode === 'direct') return { probe: `https://${PROBE_HOSTS[0]}/`, answer: 'direct' };
+  if (config.mode !== 'fixed_servers' || !config.proxyRules) return null;
+  if (!host) return bypass.some((rule) => rule.trim() === '*') ? { probe: `https://${PROBE_HOSTS[0]}/`, answer: 'direct' } : null;
+  const [scheme, hostPort] = config.proxyRules.split('://');
+  if (!hostPort) return null;
+  const word = scheme === 'http' ? 'PROXY' : scheme === 'https' ? 'HTTPS' : scheme === 'socks5' ? 'SOCKS5' : null;
+  return word ? { probe: `https://${host}/`, answer: `${word} ${hostPort}`.toLowerCase() } : null;
+}
+
+/**
+ * Whether the network service uses `config` now: asked until it answers what `config` gives, within TAKEN_WAITS_MS;
+ * rejects if it never does, so the try fails closed (#462). A config whose answer can't be known: asked once.
+ */
+async function taken(ses: Session, config: Parameters<Session['setProxy']>[0]): Promise<void> {
+  const want = proxyAnswer(config as { mode?: string; proxyRules?: string; proxyBypassRules?: string });
+  if (!want) {
+    await ses.resolveProxy(`https://${PROBE_HOSTS[0]}/`);
+    return;
+  }
+  let last = '';
+  for (const wait of TAKEN_WAITS_MS) {
+    if (wait) await new Promise((resolve) => setTimeout(resolve, wait));
+    last = (await ses.resolveProxy(want.probe)).split(';')[0]!.trim().toLowerCase();
+    if (last === want.answer) return;
+  }
+  throw new Error(`The proxy didn't take in the network service (it said ${last || 'nothing'})`);
+}
+
 /** After a failed setProxy, the waits before each next try: then the last, for as long as it's wanted. */
 const RETRY_MS = [1_000, 2_000, 4_000, 8_000, 16_000, 30_000];
 
@@ -127,7 +180,7 @@ export class Proxies {
       tries: 0,
       parked: false,
     });
-    this.apply(ses, true);
+    this.apply(ses);
   }
 
   /** A profile's session (or, with null, one of Chord's own): `create` calls session.fromPartition. */
@@ -137,11 +190,11 @@ export class Proxies {
       const ses = create();
       const tracked = this.sessions.get(ses);
       if (!tracked) this.created(ses);
-      else if (tracked.parked) this.apply(ses, false);
+      else if (tracked.parked) this.apply(ses);
       else if (tracked.owner !== owner) {
         // fromPartition handed back a session made before, for someone else.
         tracked.owner = owner;
-        this.apply(ses, false);
+        this.apply(ses);
       }
       return ses;
     } finally {
@@ -222,7 +275,7 @@ export class Proxies {
       if (tracked.failure === null || tracked.attempt || (owner !== null && tracked.owner !== owner)) continue;
       if (tracked.retry) clearTimeout(tracked.retry);
       tracked.retry = null;
-      this.attempt(ses, tracked, false);
+      this.attempt(ses, tracked);
     }
   }
 
@@ -235,7 +288,7 @@ export class Proxies {
 
   /** The proxy for every chord, or a chord's own or its sign-ins, changed: each session that should now use another one gets it. */
   sync(): void {
-    for (const ses of this.sessions.keys()) this.apply(ses, false);
+    for (const ses of this.sessions.keys()) this.apply(ses);
   }
 
   /** A page or view was made: behind a proxy, its WebRTC sends nothing around it. */
@@ -243,8 +296,7 @@ export class Proxies {
     if (this.sessions.get(contents.session)?.proxied) contents.setWebRTCIPHandlingPolicy('disable_non_proxied_udp');
   }
 
-  /** `fresh`: made just now, so it has no connections to close. */
-  private apply(ses: Session, fresh: boolean): void {
+  private apply(ses: Session): void {
     const tracked = this.sessions.get(ses);
     if (!tracked || !this.deps) return;
     const proxy = this.deps.proxyFor(tracked.owner);
@@ -259,7 +311,7 @@ export class Proxies {
       if (!tracked.pending || tracked.failure === null || tracked.attempt || this.stopped) return;
       if (tracked.retry) clearTimeout(tracked.retry);
       tracked.retry = null;
-      this.attempt(ses, tracked, fresh);
+      this.attempt(ses, tracked);
       return;
     }
     tracked.wanted = key;
@@ -280,7 +332,7 @@ export class Proxies {
     }
     // One wait per change, until the config wanted takes; a newer one replaces the one being set, under the same wait.
     tracked.pending ??= new Promise<void>((resolve) => (tracked.resolve = resolve));
-    this.attempt(ses, tracked, fresh);
+    this.attempt(ses, tracked);
   }
 
   /**
@@ -288,23 +340,24 @@ export class Proxies {
    * closing them ends what's in flight, so whatever waits for `ready` starts only after. A try waits for the one
    * under way to answer first, so an older one's closing never cuts the newer one's requests.
    */
-  private attempt(ses: Session, tracked: Tracked, fresh: boolean): void {
+  private attempt(ses: Session, tracked: Tracked): void {
     const key = tracked.wanted;
     const config = JSON.parse(key) as Parameters<Session['setProxy']>[0];
-    // What's in place: unknown from the moment setProxy changed it until the old connections are closed too, then
-    // the config (Opus's SF2, Neon's B2 on #331). A close that fails leaves it unknown: any config is set again.
-    // A try queued behind another for a config no longer wanted: skipped, never set over the newer one (Opus's nit).
+    // What's in place: unknown from the moment setProxy changed it until the old connections are closed and the
+    // network service uses it (`taken`), then the config (Opus's SF2, Neon's B2 on #331; #462: a session made just
+    // now too, whose first request went direct). A close or a check that fails leaves it unknown: any config is set
+    // again. A try queued behind another for a config no longer wanted: skipped, never set over the newer one.
     const set = (): Promise<void> =>
       key !== tracked.wanted
         ? Promise.reject(new Error('a newer config is wanted'))
-        : ses.setProxy(config).then(() => {
-        if (fresh) {
-          tracked.applied = key;
-          return;
-        }
-        tracked.applied = UNKNOWN;
-        return ses.closeAllConnections().then(() => void (tracked.applied = key));
-      });
+        : ses
+            .setProxy(config)
+            .then(() => {
+              tracked.applied = UNKNOWN;
+              return ses.closeAllConnections();
+            })
+            .then(() => taken(ses, config))
+            .then(() => void (tracked.applied = key));
     const attempt: Promise<unknown> = (tracked.attempt ? tracked.attempt.then(set, set) : set()).then(
       () => {
         if (tracked.attempt === attempt) tracked.attempt = null;
@@ -331,7 +384,7 @@ export class Proxies {
             tracked.parked = true;
             return;
           }
-          this.attempt(ses, tracked, false);
+          this.attempt(ses, tracked);
         }, wait);
         tracked.retry.unref?.();
       },

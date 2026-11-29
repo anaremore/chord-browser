@@ -8,6 +8,7 @@ import { DEFAULT_SETTINGS, type ProxySettings } from '@chord/core';
 import type { Session, WebContents } from 'electron';
 import { describe, expect, it } from 'vitest';
 import { Proxies, type ProxyOwner } from '../../src/main/proxy';
+import { answerOf } from './proxy-fakes';
 
 const SYSTEM = DEFAULT_SETTINGS.proxy;
 const A: ProxySettings = { mode: 'server', server: { scheme: 'http', host: '10.0.0.2', port: 3128, bypass: [] }, pac: null };
@@ -17,12 +18,16 @@ const NONE: ProxySettings = { mode: 'none', server: null, pac: null };
 /** A session that records what it's told, answering setProxy and closeAllConnections a tick later, as Electron does. */
 function fakeSession(name: string) {
   const calls: string[] = [];
+  let config: { mode: string; proxyRules?: string } | null = null;
   const session = {
     name,
-    setProxy: (config: { mode: string; proxyRules?: string }) => {
-      calls.push(`setProxy ${config.mode}${config.proxyRules ? ` ${config.proxyRules}` : ''}`);
+    setProxy: (next: { mode: string; proxyRules?: string }) => {
+      calls.push(`setProxy ${next.mode}${next.proxyRules ? ` ${next.proxyRules}` : ''}`);
+      config = next;
       return new Promise<void>((resolve) => setTimeout(resolve, 1));
     },
+    // The network service uses it once setProxy has answered (#462).
+    resolveProxy: () => Promise.resolve(answerOf(config)),
     closeAllConnections: () => {
       calls.push('closeAllConnections');
       return new Promise<void>((resolve) => setTimeout(resolve, 1));
@@ -72,8 +77,8 @@ describe('Proxies', () => {
     expect(ready).not.toBeNull();
     await ready;
     expect(proxies.ready(made.session)).toBeNull();
-    // Made just now, it had no connections to close.
-    expect(made.calls).toEqual(['setProxy fixed_servers http://10.0.0.2:3128']);
+    // Made just now, its connections are closed too: the round trip before the network service is asked (#462).
+    expect(made.calls).toEqual(['setProxy fixed_servers http://10.0.0.2:3128', 'closeAllConnections']);
   });
 
   it('gives sessions made before the settings were read (Chord’s UI, Electron’s default) theirs once they are', async () => {
@@ -188,6 +193,6 @@ describe('Proxies', () => {
     proxies.forget(made.session);
     settings.all = B;
     proxies.sync();
-    expect(made.calls).toEqual(['setProxy fixed_servers http://10.0.0.2:3128']);
+    expect(made.calls).toEqual(['setProxy fixed_servers http://10.0.0.2:3128', 'closeAllConnections']);
   });
 });

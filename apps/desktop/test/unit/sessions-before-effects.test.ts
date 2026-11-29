@@ -16,6 +16,7 @@ import type { Session, WebContentsView } from 'electron';
 import { describe, expect, it, vi } from 'vitest';
 import { FakeView } from './fake-view';
 import { code } from './source-code';
+import { answerOf } from './proxy-fakes';
 
 /** Each page's loads, with the proxy its session had in place at the time. */
 const loads: Array<{ url: string; proxy: string }> = [];
@@ -87,10 +88,12 @@ function app() {
     proxies.make(profileId, () => {
       let ses = sessions.get(profileId);
       if (!ses) {
+        let set: { mode: string; proxyRules?: string } | null = null;
         const made = {
           name: profileId,
-          setProxy: (config: { mode: string; proxyRules?: string }) => new Promise<void>((resolve) => setTimeout(() => (applied.set(made, config.proxyRules ?? config.mode), resolve()), 5)),
+          setProxy: (config: { mode: string; proxyRules?: string }) => new Promise<void>((resolve) => setTimeout(() => (applied.set(made, config.proxyRules ?? config.mode), (set = config), resolve()), 5)),
           closeAllConnections: async () => undefined,
+          resolveProxy: async () => answerOf(set),
         };
         ses = made as unknown as Session;
         sessions.set(profileId, ses);

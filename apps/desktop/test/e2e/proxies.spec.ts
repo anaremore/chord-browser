@@ -367,8 +367,10 @@ test('the proxy for every chord and a chord’s own, set in Settings: pages, pri
     const shell = await pageWhere(app, isShell);
     const popover = await pageWhere(app, isPopover);
     await expect.poll(titleOf(app, '/home')).toBe('Via A /home');
-    await expect.poll(() => proxyA.seen).toContain(at('/releases'));
+    // The update check by either route, then which (#462: one gone direct used to read as never sent).
+    await expect.poll(() => [...proxyA.seen, ...direct.seen]).toContain(at('/releases'));
     expect(direct.seen).toEqual([]);
+    expect(proxyA.seen).toContain(at('/releases'));
     // Work's tab, when shown, asks B again: Chord kept no password.
     await shell.getByRole('tablist', { name: 'Chords' }).getByRole('tab', { name: 'Work' }).click();
     await expect(popover.getByRole('alertdialog', { name: `The proxy 127.0.0.1:${proxyB.port} needs you to sign in` })).toBeVisible();

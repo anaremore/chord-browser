@@ -7,6 +7,7 @@ import type { ProxySettings } from '@chord/core';
 import type { Session, WebContents } from 'electron';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Proxies, type ProxyOwner } from '../../src/main/proxy';
+import { answerOf } from './proxy-fakes';
 
 const A: ProxySettings = { mode: 'server', server: { scheme: 'http', host: '10.0.0.2', port: 3128, bypass: [] }, pac: null };
 const B: ProxySettings = { mode: 'server', server: { scheme: 'socks5', host: '10.0.0.3', port: 1080, bypass: [] }, pac: null };
@@ -14,13 +15,16 @@ const B: ProxySettings = { mode: 'server', server: { scheme: 'socks5', host: '10
 /** A session whose setProxy fails while `failing` says so, answering a tick later as Electron does. */
 function fakeSession() {
   const state = { failing: true, calls: [] as string[], blocking: false };
+  let taken: { mode: string; proxyRules?: string } | null = null;
   const session = {
     setProxy: (config: { mode: string; proxyRules?: string }) => {
       state.calls.push(`setProxy ${config.proxyRules ?? config.mode}`);
+      if (!state.failing) taken = config;
       const fail = state.failing;
       return new Promise<void>((resolve, reject) => setTimeout(() => (fail ? reject(new Error('net::ERR_INVALID_ARGUMENT')) : resolve()), 1));
     },
     closeAllConnections: () => Promise.resolve(),
+    resolveProxy: () => Promise.resolve(answerOf(taken)),
     // requests.ts' one listener: what the session sends while its proxy is failing (#331).
     webRequest: {
       onBeforeRequest: (filter: unknown, listener?: unknown) => {
@@ -212,10 +216,12 @@ describe('#331 round 1 (Opus)', () => {
     const proxies = new Proxies();
     proxies.start({ proxyFor: (owner: ProxyOwner) => (owner === 'work' ? settings.own : { mode: 'system', server: null, pac: null }), contents: () => [] });
     const calls: string[] = [];
+    let last: { proxyRules?: string; mode: string } | null = null;
     let closeFails = false;
     const session = {
-      setProxy: (c: { proxyRules?: string; mode: string }) => (calls.push(c.proxyRules ?? c.mode), Promise.resolve()),
+      setProxy: (c: { proxyRules?: string; mode: string }) => (calls.push(c.proxyRules ?? c.mode), (last = c), Promise.resolve()),
       closeAllConnections: () => (closeFails ? Promise.reject(new Error('closing failed')) : Promise.resolve()),
+      resolveProxy: () => Promise.resolve(answerOf(last)),
       webRequest: { onBeforeRequest: () => {} },
     } as unknown as Session;
     vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -262,6 +268,7 @@ describe('#331 round 1 (Opus)', () => {
     const session = {
       setProxy: () => Promise.resolve(),
       closeAllConnections: () => (++closes === 1 ? Promise.reject(new Error('closing failed')) : Promise.resolve()),
+      resolveProxy: () => Promise.resolve('PROXY 10.0.0.2:3128'),
       webRequest: { onBeforeRequest: () => {} },
     } as unknown as Session;
     vi.spyOn(console, 'error').mockImplementation(() => {});
