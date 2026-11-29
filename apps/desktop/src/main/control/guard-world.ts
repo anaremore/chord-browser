@@ -315,7 +315,7 @@ export const AGENT_GUARD_SCRIPT = String.raw`(() => {
 export type GuardSend = (method: string, params?: object, sessionId?: string) => Promise<any | null>;
 
 /** `erased`: a block erased meanwhile, which stopped nothing it could say (moved is what one stopped). */
-export type GuardDown = { moved: boolean; lost: boolean; keydownPassed: boolean; passed: number; cancelled?: number; erased?: boolean } | 'gone' | 'expired' | 'timeout';
+type GuardDown = { moved: boolean; lost: boolean; keydownPassed: boolean; passed: number; cancelled?: number; erased?: boolean } | 'gone' | 'expired' | 'timeout';
 
 /** What an action asks of the guard, through its debugger session: as ControlPage's guard calls, for an agent's tab. */
 export interface GuardOps {
