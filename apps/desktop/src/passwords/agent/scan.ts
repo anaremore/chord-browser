@@ -755,15 +755,17 @@ export function componentSubmit(target: Element, anchor: Element, kind: string |
   if (contains(b, f) || chain.some((el) => contains(el, anchor))) return false;
   const controls = chain.flatMap((el) => (attrOf(el, 'aria-controls') ?? '').split(/\s+/));
   if (anchor.id && controls.includes(anchor.id)) return false;
-  // M1: the field's own wrapper (its parent, or at a root's top, that root's host) holds no submit of its.
   const fieldRoot = rootOf(anchor);
-  // As safeSubmit's: a password's wrapper, not a form, holding no other field (a box with only it and its eye).
+  // M1, the field's own wrapper. At a root's top, its host: a button that host holds (a slotted eye) is refused. Else
+  // its parent, as safeSubmit has it: a password's wrapper, not a form, holding no other field (a box with it and its eye).
   const host = isShadowRootNode(fieldRoot) ? (hostGetter.call(fieldRoot) as Element) : null;
-  const wrapper = controlType(anchor) === 'password' ? (parentOf(anchor) ?? host) : null;
-  const fields = wrapper === host && host ? DocumentFragment.prototype.querySelectorAll.call(fieldRoot, 'input, select, textarea').length : wrapper ? allIn(wrapper, 'input, select, textarea').length : 0;
-  if (wrapper && tagOf(wrapper) !== 'FORM' && fields === 1) {
-    for (let at: Element | null = button, n = 0; at && n < 64; at = composedParentOf(at), n++) if (at === wrapper) return false;
-  }
+  const parent = parentOf(anchor);
+  const wrapper = parent
+    ? controlType(anchor) === 'password' && tagOf(parent) !== 'FORM' && allIn(parent, 'input, select, textarea').length === 1
+      ? parent
+      : null
+    : host;
+  if (wrapper) for (let at: Element | null = button, n = 0; at && n < 64; at = composedParentOf(at), n++) if (at === wrapper) return false;
   // A <form> through roots (at most two): its own buttons, by their words; the button's form must be the field's.
   if (formOf) {
     const owner = composedClosestWithin(button, 'form', COMPONENT_ROOTS_MAX);

@@ -549,7 +549,7 @@ export function startAgent(bridge: PasswordsBridge, options: AgentOptions = {}):
   /**
    * The component path's form for a click (#66): only forms with a password typed in or filled, or a first step with a
    * username in it (the gate, before any walk); each one's anchor its typed or filled password nearest the click (by
-   * how deep they meet), or its username; a shadow root on one side or the other; then componentSubmit's rule.
+   * how deep they meet, then by how few levels below that it sits), or its username; a shadow root on one side or the other; then componentSubmit's rule.
    */
   const componentClick = (target: Element): KnownForm | null => {
     let best: { k: KnownForm; anchor: Element; depth: number } | null = null;
@@ -558,9 +558,13 @@ export function startAgent(bridge: PasswordsBridge, options: AgentOptions = {}):
       const passwords = k.scanned.elements.filter((e) => controlType(e) === 'password' && (typed.has(e) || filled.has(e)));
       let anchor: Element | null = null;
       let depth = -1;
+      // Nearest: where they meet is deepest; where two meet the click at the same place, the one fewer levels below it.
+      let below = Infinity;
       for (const p of passwords) {
         const d = sharedDepth(p, target);
-        if (d > depth) [anchor, depth] = [p, d];
+        const own = sharedDepth(p, p);
+        const b = d >= 0 && own >= 0 ? own - d : Infinity;
+        if (d > depth || (d === depth && b < below)) [anchor, depth, below] = [p, d, b];
       }
       if (!anchor && k.classified.kind === 'username-only' && k.classified.username) {
         const i = k.scanned.record.fields.findIndex((x) => x.key === k.classified!.username!.key);
