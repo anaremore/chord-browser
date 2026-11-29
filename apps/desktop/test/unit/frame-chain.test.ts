@@ -11,7 +11,8 @@ type Frame = { isConnected: boolean; ownerDocument: Doc; contentDocument: Doc | 
 type Link = { frame: { deref(): Frame | undefined }; doc: { deref(): Doc | undefined }; name: string; items: string; place: number; row?: string; path?: string };
 type Answer = { ok: true; doc: Doc } | { ok: false; why: string };
 
-const frameChain = new Function(`${FRAME_CHAIN_FN}; return frameChain;`)() as (chain: Link[], el: { isConnected: boolean; ownerDocument: Doc } | null | undefined, top: Doc, at: object) => Answer;
+// In Chord, DOM_LIB gives these by the prototypes (#472); here, they read the stand-ins.
+const frameChain = new Function('domConnected', 'domDoc', `${FRAME_CHAIN_FN}; return frameChain;`)((n: Frame) => n.isConnected, (n: Frame) => n.ownerDocument) as (chain: Link[], el: { isConnected: boolean; ownerDocument: Doc } | null | undefined, top: Doc, at: object) => Answer;
 const at = { nameOf: (f: Frame) => f.title, itemsOf: (f: Frame) => f.items, placeOf: (f: Frame) => f.place, rowOf: (f: Frame) => f.row, pathOf: (f: Frame) => f.path };
 const ref = <T,>(x: T | undefined) => ({ deref: () => x });
 

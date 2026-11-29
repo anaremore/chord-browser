@@ -10,6 +10,7 @@
  * The extractor is plain JavaScript source rather than a function's
  * toString(): bundling may rename or wrap functions in ways the page can't run.
  */
+import { DOM_LIB } from './dom-safe';
 import type { WebContents } from 'electron';
 import { pageCall } from '../page-call';
 
@@ -32,6 +33,7 @@ export interface PageRead {
  * text field's (TEXT_TYPED) whatever its tag, on top of fields' values, which neither ever reads. (The page read keeps
  * `inert` text as it always has: a modal's backdrop inerts the article a summary is asked of: round 1 of #260.)
  */
+// DOM_LIB comes first from the script that has it (EXTRACT_SCRIPT's own; the snapshot's in FORM_LIB): sent once (#472).
 export const TEXT_LIB = String.raw`
   const TEXT_SKIP = new Set(['SCRIPT','STYLE','NOSCRIPT','TEMPLATE','INPUT','TEXTAREA','SELECT','OPTION','DATALIST','BUTTON','SVG','CANVAS','IFRAME','OBJECT','EMBED','VIDEO','AUDIO','PICTURE','HEAD','LINK','META']);
   const TEXT_BLOCK = /^(P|DIV|SECTION|ARTICLE|MAIN|HEADER|FOOTER|ASIDE|NAV|UL|OL|LI|TABLE|THEAD|TBODY|TR|BLOCKQUOTE|PRE|FIGURE|FIGCAPTION|H[1-6]|DL|DT|DD|FORM|FIELDSET|BR|HR|DETAILS|SUMMARY)$/;
@@ -39,18 +41,18 @@ export const TEXT_LIB = String.raw`
   // Something typed in, by its ARIA role, whatever its tag (round 1 of #260: one set). snapshot.ts' TYPED is narrower on
   // purpose: a combobox's options are walked there, and named by its words.
   const TEXT_TYPED = new Set(['textbox', 'searchbox', 'combobox', 'spinbutton']);
-  const textRole = (el) => String(el.getAttribute('role') || '').trim().split(/\s+/)[0].toLowerCase();
+  const textRole = (el) => String(domAttr(el, 'role') || '').trim().split(/\s+/)[0].toLowerCase();
   // Hidden is what CSS hides, not what's off screen: a section that skips rendering until it's scrolled to,
   // and a long page's top once you've scrolled past it, are still the page's text.
   const textVisible = (el) => {
-    if (el.hidden) return false;
-    if (typeof el.checkVisibility === 'function' && !el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) {
+    if (domHidden(el)) return false;
+    if (typeof DOM_CHECK_VISIBILITY === 'function' && !domCheckVisible(el, { opacityProperty: true, visibilityProperty: true })) {
       // display: contents has no box of its own, so it never counts as visible; its children do (Substack wraps whole pages
       // in one). Only if it isn't hidden itself (round 1 of #260): its visibility and opacity still count.
       const style = getComputedStyle(el);
       return style.display === 'contents' && style.visibility !== 'hidden' && style.visibility !== 'collapse' && Number(style.opacity) !== 0;
     }
-    const r = el.getBoundingClientRect();
+    const r = domRect(el);
     if (r.right >= -500 && r.bottom >= -5000) return true;
     // Far off to the left or top: hidden only if it was put there (text moved off screen), not scrolled there.
     const position = getComputedStyle(el).position;
@@ -62,9 +64,9 @@ export const TEXT_LIB = String.raw`
   // editor is said as one. Null if it can; else 'stale' or 'editor'. The snapshot gives no ref to a part it refuses
   // (round 2 of #260: never a ref whose read is always refused), and the read checks it again.
   const partBlocked = (el) => {
-    for (let n = el; n; n = n.parentElement || (n.parentNode && n.parentNode.host) || null) {
-      if (n.isContentEditable) return 'editor';
-      if (TEXT_SKIP.has(n.tagName) || TEXT_TYPED.has(textRole(n)) || n.hasAttribute('inert') || !textVisible(n)) return 'stale';
+    for (let n = el; n; n = domParentEl(n) || (domParent(n) && domParent(n).host) || null) {
+      if (domEditable(n)) return 'editor';
+      if (TEXT_SKIP.has(n.tagName) || TEXT_TYPED.has(textRole(n)) || domHas(n, 'inert') || !textVisible(n)) return 'stale';
     }
     return null;
   };
@@ -73,42 +75,43 @@ export const TEXT_LIB = String.raw`
     let total = 0;
     const focused = document.activeElement;
     const walk = (node) => {
-      for (const child of Array.from(node.childNodes)) {
+      for (const child of Array.from(domKids(node))) {
         if (total > TEXT_MAX) return;
-        if (child.nodeType === 3) {
+        if (domType(child) === 3) {
           const t = (child.nodeValue || '').replace(/\s+/g, ' ');
           if (t.trim()) { out.push(t); total += t.length; }
           continue;
         }
-        if (child.nodeType !== 1) continue;
+        if (domType(child) !== 1) continue;
         const tag = child.tagName;
         if (tag === 'IMG') {
-          const alt = (child.getAttribute('alt') || '').trim().slice(0, 120);
+          const alt = (domAttr(child, 'alt') || '').trim().slice(0, 120);
           if (alt) out.push(' ' + alt + ' ');
           continue;
         }
         if (TEXT_SKIP.has(tag)) continue;
-        if (child.isContentEditable && (strict || (focused && child.contains(focused)))) continue;
-        if (strict && (child.hasAttribute('inert') || TEXT_TYPED.has(textRole(child)))) continue;
+        if (domEditable(child) && (strict || (focused && domContains(child, focused)))) continue;
+        if (strict && (domHas(child, 'inert') || TEXT_TYPED.has(textRole(child)))) continue;
         if (!textVisible(child)) continue;
         const block = TEXT_BLOCK.test(tag);
         if (block) out.push('\n');
         if (/^H[1-6]$/.test(tag)) out.push('#'.repeat(Number(tag[1])) + ' ');
         if (tag === 'LI') out.push('- ');
-        if (child.shadowRoot) walk(child.shadowRoot);
+        if (domShadow(child)) walk(domShadow(child));
         walk(child);
         if (tag === 'TD' || tag === 'TH') out.push(' | ');
         if (block) out.push('\n');
       }
     };
     // A part that is a shadow host reads its shadow root first, as the walk does every host inside it (round 1 of #260).
-    if (root.shadowRoot) walk(root.shadowRoot);
+    if (domShadow(root)) walk(domShadow(root));
     walk(root);
     return out.join('').replace(/[ \t]+\n/g, '\n').replace(/\n[ \t]+/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
   };
 `;
 
 export const EXTRACT_SCRIPT = String.raw`(() => {
+  ${DOM_LIB}
   ${TEXT_LIB}
   const focused = document.activeElement;
   const text = readText(document.body || document.documentElement, false);

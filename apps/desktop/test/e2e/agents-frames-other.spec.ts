@@ -121,6 +121,16 @@ test('a frame of another origin of the site: read in its own world, under its li
   });
 });
 
+test('a frame of another origin in a form whose controls shadow parentNode, childNodes, parentElement and previousElementSibling is read as any (#472, DOM_LIB in #451’s frame key)', async () => {
+  test.setTimeout(90_000);
+  await agentOn(async ({ open }) => {
+    const look = await open('/xo-clobber');
+    expect(look.content).toContain(`iframe "Help" [from ${host('help')}]`);
+    expect(look.content).toContain('button "Help button"');
+    expect(look.content).toContain('Words after the forms');
+  });
+});
+
 test('wait_for gone past another site’s frame (an ad): met at once, as on main, with no note (#451 round 2, NB1)', async () => {
   test.setTimeout(90_000);
   await agentOn(async ({ allowed, open }) => {

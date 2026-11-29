@@ -31,6 +31,7 @@
     "src/renderer/env.d.ts",
     "src/main/assistant/extract.ts",
     "src/main/assistant/forms.ts",
+    "src/main/control/dom-safe.ts",
     "src/main/control/extract.ts",
     "src/main/control/forms.ts",
     "src/main/page-call.ts",

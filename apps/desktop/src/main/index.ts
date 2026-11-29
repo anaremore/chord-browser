@@ -1594,7 +1594,7 @@ if (!app.requestSingleInstanceLock()) {
             await new Promise((done) => setTimeout(done, 30));
             // Its task run by now, as it always is by an agent's next call (seconds later): on a slow runner its timer
             // can still be pending after 30 ms, and the next snapshot timed would wait behind it (#154's macOS x64 run).
-            const ms = await contents.executeJavaScriptInIsolatedWorld(ASSISTANT_WORLD, [{ code: `(() => { const r = globalThis.__chordSnapshots.get('timing'); if (r && r.finish) r.finish(); return r ? r.finishMs : -1; })()` }]);
+            const ms = await contents.executeJavaScriptInIsolatedWorld(ASSISTANT_WORLD, [{ code: `(() => { const r = globalThis[Symbol.for('__chordSnapshots')].get('timing'); if (r && r.finish) r.finish(); return r ? r.finishMs : -1; })()` }]);
             after.push(Number(ms));
             // The baseline, in turn with the snapshot (so load that comes and goes falls on both).
             const walked = performance.now();
@@ -1612,7 +1612,7 @@ if (!app.requestSingleInstanceLock()) {
           const { ASSISTANT_WORLD } = await import('./control/extract');
           const contents = [...browser!.tabs.entries()].find(([, c]) => c.getURL() === url)?.[1];
           if (!contents) return false;
-          await contents.executeJavaScriptInIsolatedWorld(ASSISTANT_WORLD, [{ code: `globalThis.__chordBeforeFinish = () => { ${code} }; true` }]);
+          await contents.executeJavaScriptInIsolatedWorld(ASSISTANT_WORLD, [{ code: `globalThis[Symbol.for('__chordBeforeFinish')] = () => { ${code} }; true` }]);
           return true;
         },
         /**
@@ -1637,10 +1637,10 @@ if (!app.requestSingleInstanceLock()) {
               (times[name] ??= []).push(performance.now() - started);
               // Its task after the snapshot run before the next is timed (as agentSnapshotTimes does).
               await new Promise((done) => setTimeout(done, 20));
-              await contents.executeJavaScriptInIsolatedWorld(ASSISTANT_WORLD, [{ code: `(() => { const r = globalThis.__chordSnapshots.get(${JSON.stringify(owner)}); if (r && r.finish) r.finish(); return 0; })()` }]);
+              await contents.executeJavaScriptInIsolatedWorld(ASSISTANT_WORLD, [{ code: `(() => { const r = globalThis[Symbol.for('__chordSnapshots')].get(${JSON.stringify(owner)}); if (r && r.finish) r.finish(); return 0; })()` }]);
             }
           }
-          await contents.executeJavaScriptInIsolatedWorld(ASSISTANT_WORLD, [{ code: `(() => { for (const o of ${JSON.stringify(owners)}) { globalThis.__chordSnapshots && globalThis.__chordSnapshots.delete(o); globalThis.__chordSids && globalThis.__chordSids.delete(o); } return 0; })()` }]);
+          await contents.executeJavaScriptInIsolatedWorld(ASSISTANT_WORLD, [{ code: `(() => { for (const o of ${JSON.stringify(owners)}) { globalThis[Symbol.for('__chordSnapshots')] && globalThis[Symbol.for('__chordSnapshots')].delete(o); globalThis[Symbol.for('__chordSids')] && globalThis[Symbol.for('__chordSids')].delete(o); } return 0; })()` }]);
           return times;
         },
         /**
@@ -1711,7 +1711,7 @@ if (!app.requestSingleInstanceLock()) {
           let refound = 0;
           for (let i = 0; i < runs; i++) {
             await contents.executeJavaScriptInIsolatedWorld(ASSISTANT_WORLD, [
-              { code: `(() => { const e = globalThis.__chordSnapshots.get('timing').keep[${key}].ref.deref(); if (e) e.replaceWith(e.cloneNode(true)); })()` },
+              { code: `(() => { const e = globalThis[Symbol.for('__chordSnapshots')].get('timing').keep[${key}].ref.deref(); if (e) e.replaceWith(e.cloneNode(true)); })()` },
             ]);
             const started = performance.now();
             const answer = await actOnPage(contents, 'timing', 'timing-act', key, { op: 'point', highlight: false });

@@ -31,6 +31,7 @@ import { withDebugger } from '../debugger-queue';
 import { pageCall } from '../page-call';
 import { FRAME_CHAIN_FN } from './frame-chain';
 import { SNAPSHOT_LIB, SNAPSHOT_FIND } from './snapshot';
+import { DOM_LIB } from './dom-safe';
 
 /** At most this long for the whole session (a hung page): then it's let go, and whatever waited is refused. */
 const DEEP_SESSION_MS = 20_000;
@@ -79,6 +80,8 @@ type Node = { shadowRoots?: (Node & { shadowRootType?: string })[]; children?: N
  * own line: a part that ends in a line comment would otherwise comment out the next.
  */
 const OPEN_LIB = [SNAPSHOT_LIB, SNAPSHOT_FIND, FRAME_CHAIN_FN].join('\n');
+/** Without frames, the refind's own reads (a ref's document, whether it's still in one) go through DOM_LIB too (#472). */
+const FIND_LIB = [DOM_LIB, SNAPSHOT_FIND].join('\n');
 
 /** A frame's title or what covers a point, as act.ts names it. */
 const CHECK_FN = String.raw`function (owner, token, key) {
@@ -93,7 +96,7 @@ const CHECK_FN = String.raw`function (owner, token, key) {
   const el = entry && entry.ref.deref();
   // Replaced since the action pointed at it (a page that re-renders): said so, and the action starts over (tools.ts).
   // Twins (#211): which one can't be told, never looked for again.
-  if (!el || !el.isConnected) return { ok: false, why: entry && entry.twins ? 'ambiguous' : entry && entry.path !== undefined ? 'replaced' : 'stale' };
+  if (!el || !domConnected(el)) return { ok: false, why: entry && entry.twins ? 'ambiguous' : entry && entry.path !== undefined ? 'replaced' : 'stale' };
   // The element's own document: a frame's, for a ref in one, its chain checked as the act checks it (#347).
   let lastDoc = document;
   if (entry.frames) {
@@ -102,14 +105,14 @@ const CHECK_FN = String.raw`function (owner, token, key) {
     lastDoc = chained.doc;
   }
   const FRAMES = new Set(['iframe', 'frame', 'embed', 'object', 'fencedframe']);
-  const up = (n) => n.parentNode ? (n.parentNode.nodeType === 11 ? n.parentNode.host : n.parentNode) : null;
+  const up = (n) => domParent(n) ? (domType(domParent(n)) === 11 ? domParent(n).host : domParent(n)) : null;
   const coverOf = (cover) => {
-    for (let n = cover; n && n.nodeType === 1; n = up(n)) {
-      if (FRAMES.has(n.localName)) return { role: 'frame', name: clip(n.getAttribute('title') || '', NAME_MAX) };
+    for (let n = cover; n && domType(n) === 1; n = up(n)) {
+      if (FRAMES.has(domLocal(n))) return { role: 'frame', name: clip(domAttr(n, 'title') || '', NAME_MAX) };
       const r2 = roleNow(n);
       if (r2) return { role: r2, name: nameOf(n, r2) };
     }
-    return { role: cover && cover.localName ? cover.localName : 'element', name: '' };
+    return { role: cover && domLocal(cover) ? domLocal(cover) : 'element', name: '' };
   };
   // From the node up to the element, through closed roots too; a frame anywhere on the way is never the element's.
   // What opens a file picker on the way too: a file input, or a label for one (its text, an icon in it).
@@ -120,22 +123,22 @@ const CHECK_FN = String.raw`function (owner, token, key) {
   // there, at the frame that covers (#351, Neon's N1: a decoy beside the inner frame is "Decoy", never "Outer").
   const chainDocs = new Set([document]);
   if (entry.frames) for (const f of entry.frames.chain) chainDocs.add(f.doc.deref());
-  while (at && !chainDocs.has(at.ownerDocument)) {
-    const fe = at.ownerDocument && at.ownerDocument.defaultView && at.ownerDocument.defaultView.frameElement;
+  while (at && !chainDocs.has(domDoc(at))) {
+    const fe = domDoc(at) && domDoc(at).defaultView && domDoc(at).defaultView.frameElement;
     if (!fe) break;
     at = fe;
   }
-  if (!at || at.ownerDocument !== lastDoc) return { ok: false, why: 'covered', cover: coverOf(at && at.nodeType === 1 ? at : at && up(at)) };
+  if (!at || domDoc(at) !== lastDoc) return { ok: false, why: 'covered', cover: coverOf(at && domType(at) === 1 ? at : at && up(at)) };
   let ours = false;
   for (let n = at; n; n = up(n)) {
-    if (n.nodeType === 1 && FRAMES.has(n.localName)) return { ok: false, why: 'covered', cover: coverOf(n) };
-    if (n.nodeType === 1 && opensFiles(n)) return { ok: false, why: 'file' };
+    if (domType(n) === 1 && FRAMES.has(domLocal(n))) return { ok: false, why: 'covered', cover: coverOf(n) };
+    if (domType(n) === 1 && opensFiles(n)) return { ok: false, why: 'file' };
     if (n === el) { ours = true; break; }
     // Inside a closed shadow root (Neon's review of #112): what it is can't be classified there, so it isn't clicked.
-    if (n.parentNode && n.parentNode.nodeType === 11 && n.parentNode.mode === 'closed') return { ok: false, why: 'closed' };
+    if (domParent(n) && domType(domParent(n)) === 11 && domParent(n).mode === 'closed') return { ok: false, why: 'closed' };
   }
-  if (!ours) return { ok: false, why: 'covered', cover: coverOf(at.nodeType === 1 ? at : up(at)) };
-  for (let n = el; n; n = up(n)) if (n.nodeType === 1 && n.localName === 'label' && opensFiles(n)) return { ok: false, why: 'file' };
+  if (!ours) return { ok: false, why: 'covered', cover: coverOf(domType(at) === 1 ? at : up(at)) };
+  for (let n = el; n; n = up(n)) if (domType(n) === 1 && domLocal(n) === 'label' && opensFiles(n)) return { ok: false, why: 'file' };
   return { ok: true };
 }`;
 
@@ -218,7 +221,7 @@ export async function openDeep(contents: WebContents, owner: string, token: stri
       const main = tree?.frameTree.frame.id;
       const document = tree?.frameTree.frame.loaderId ?? '';
       const isOurs = async (id: number) =>
-        (await send<{ result: { value?: unknown } }>('Runtime.evaluate', { expression: 'globalThis.__chordSnapshots instanceof Map', contextId: id, returnByValue: true }))?.result.value === true;
+        (await send<{ result: { value?: unknown } }>('Runtime.evaluate', { expression: `globalThis[Symbol.for('__chordSnapshots')] instanceof Map`, contextId: id, returnByValue: true }))?.result.value === true;
       // Chord's world: the one found before in this document, if it still answers; else found now (see above).
       let world: number | null = null;
       const known = worlds.get(contents);
@@ -307,7 +310,7 @@ export async function openDeep(contents: WebContents, owner: string, token: stri
             send<{ result: { objectId?: string; value?: unknown } }>('Runtime.evaluate', {
               contextId: worldId,
               objectGroup: OBJECT_GROUP,
-              expression: `(() => {\n${frames ? OPEN_LIB : SNAPSHOT_FIND}\nconst r = snapshotFind(${JSON.stringify(owner)}, ${JSON.stringify(token)}); if (!r) return 'stale'; if (r.finish) r.finish(); const e = r.keep[${JSON.stringify(key)}]; if (!e) return 'stale'; const el = e.ref.deref(); if (el && el.isConnected) { if (e.frames) { ${frames ? "const c = frameChain(e.frames.chain, el, document, { nameOf, itemsOf, rowOf, pathOf: refPath, placeOf: framePlace }); if (!c.ok) return c.why;" : "return 'in-frames';"} } else if (el.ownerDocument !== document) return 'changed'; return el; } return e.twins ? 'ambiguous' : e.path !== undefined ? 'replaced' : 'changed'; })()`,
+              expression: `(() => {\n${frames ? OPEN_LIB : FIND_LIB}\nconst r = snapshotFind(${JSON.stringify(owner)}, ${JSON.stringify(token)}); if (!r) return 'stale'; if (r.finish) r.finish(); const e = r.keep[${JSON.stringify(key)}]; if (!e) return 'stale'; const el = e.ref.deref(); if (el && domConnected(el)) { if (e.frames) { ${frames ? "const c = frameChain(e.frames.chain, el, document, { nameOf, itemsOf, rowOf, pathOf: refPath, placeOf: framePlace }); if (!c.ok) return c.why;" : "return 'in-frames';"} } else if (domDoc(el) !== document) return 'changed'; return el; } return e.twins ? 'ambiguous' : e.path !== undefined ? 'replaced' : 'changed'; })()`,
             });
           let now = await look(false);
           if (now && now.result.value === 'in-frames') now = await look(true);

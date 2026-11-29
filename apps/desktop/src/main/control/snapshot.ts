@@ -36,6 +36,7 @@ import { withDebugger } from '../debugger-queue';
 import { pageCall } from '../page-call';
 import { ASSISTANT_WORLD, TEXT_LIB } from './extract';
 import { FORM_LIB, SHOWN_LIB } from './forms';
+import { DOM_LIB } from './dom-safe';
 import { OTHER_FRAMES_WORLD, readOtherFrames, withoutFrameKeys } from './frames-other';
 
 /** How long a snapshot may take to come back: a busy page answers within it, a hung one is a refusal. */
@@ -51,15 +52,15 @@ const SNAPSHOT_MS = 5000;
 const FRAME_KEY_LIB = String.raw`
   const framePlace = (el) => {
     let i = 0;
-    for (let n = el.previousElementSibling; n; n = n.previousElementSibling) if (n.localName === 'iframe' || n.localName === 'frame') i++;
+    for (let n = domPrevEl(el); n; n = domPrevEl(n)) if (domLocal(n) === 'iframe' || domLocal(n) === 'frame') i++;
     return i;
   };
   const refPath = (el) => {
     const parts = [];
-    let node = el.parentElement || (el.parentNode && el.parentNode.host) || null;
+    let node = domParentEl(el) || (domParent(el) && domParent(el).host) || null;
     while (node && parts.length < 64) {
-      parts.push([node.localName, node.getAttribute('role') || '']);
-      node = node.parentElement || (node.parentNode && node.parentNode.host) || null;
+      parts.push([domLocal(node), domAttr(node, 'role') || '']);
+      node = domParentEl(node) || (domParent(node) && domParent(node).host) || null;
     }
     return JSON.stringify(parts);
   };
@@ -70,16 +71,16 @@ const FRAME_KEY_LIB = String.raw`
     const parts = [];
     let node = el;
     while (parts.length < 256) {
-      const parent = node.parentNode;
+      const parent = domParent(node);
       if (!parent) return null;
-      const at = Array.prototype.indexOf.call(parent.childNodes, node);
-      if (parent.nodeType === 11 && parent.host) {
+      const at = Array.prototype.indexOf.call(domKids(parent), node);
+      if (domType(parent) === 11 && parent.host) {
         parts.push(['S', at]);
         node = parent.host;
         continue;
       }
       parts.push(at);
-      if (parent.nodeType === 9) return JSON.stringify(parts);
+      if (domType(parent) === 9) return JSON.stringify(parts);
       node = parent;
     }
     return null;
@@ -92,7 +93,7 @@ const FRAME_KEY_LIB = String.raw`
  * between can't make one frame another's). Null when it wasn't marked, isn't shown now, or a root on its way up is a
  * closed shadow root (the walk never sees into one). Asked at the pairing and again after the read.
  */
-const FRAME_KEY_FN = `function (token) { ${SHOWN_LIB} const all = globalThis.__chordFrameMarks; const m = all && all.get(token); if (!m || !shown(this)) return null; for (let r = this.getRootNode(); r && r.host; r = r.host.getRootNode()) if (r.mode === 'closed') return null; for (const [k, ref] of m) if (ref.deref() === this) return k; return null; }`;
+const FRAME_KEY_FN = `function (token) { ${DOM_LIB} ${SHOWN_LIB} const all = globalThis[Symbol.for('__chordFrameMarks')]; const m = all && all.get(token); if (!m || !shown(this)) return null; for (let r = domRoot(this); r && r.host; r = domRoot(r.host)) if (r.mode === 'closed') return null; for (const [k, ref] of m) if (ref.deref() === this) return k; return null; }`;
 
 /**
  * What a snapshot and an action (control/act.ts) both need to know of an element: its role (editability first), its
@@ -122,11 +123,11 @@ export const SNAPSHOT_LIB = String.raw`
     if (type === 'file' || type === 'color') return 'button';
     return TEXT_TYPES.has(type) ? 'textbox' : null;
   };
-  const landmark = (el, role) => (el.closest('article, aside, main, nav, section') && el.parentElement && el.parentElement.closest('article, aside, main, nav, section') ? null : role);
+  const landmark = (el, role) => (domClosest(el, 'article, aside, main, nav, section') && domParentEl(el) && domClosest(domParentEl(el), 'article, aside, main, nav, section') ? null : role);
   const implicitRole = (el) => {
-    const tag = el.localName;
+    const tag = domLocal(el);
     switch (tag) {
-      case 'a': case 'area': return el.hasAttribute('href') ? 'link' : null;
+      case 'a': case 'area': return domHas(el, 'href') ? 'link' : null;
       case 'button': return 'button';
       case 'input': return inputRole(el);
       case 'textarea': return 'textbox';
@@ -140,14 +141,14 @@ export const SNAPSHOT_LIB = String.raw`
       case 'header': return landmark(el, 'banner');
       case 'footer': return landmark(el, 'contentinfo');
       case 'aside': return 'complementary';
-      case 'form': return el.getAttribute('aria-label') || el.getAttribute('aria-labelledby') ? 'form' : null;
+      case 'form': return domAttr(el, 'aria-label') || domAttr(el, 'aria-labelledby') ? 'form' : null;
       case 'search': return 'search';
       case 'dialog': return 'dialog';
       case 'table': return 'table';
       case 'tr': return 'row';
       case 'td': return 'cell';
       case 'th': return 'columnheader';
-      case 'img': return (el.getAttribute('alt') || '').trim() ? 'img' : null;
+      case 'img': return (domAttr(el, 'alt') || '').trim() ? 'img' : null;
       case 'figure': return 'figure';
       case 'article': return 'article';
       // A section with a name is a region (#207), as ARIA maps it and itemRole reads it: decided on the name it computes,
@@ -161,52 +162,52 @@ export const SNAPSHOT_LIB = String.raw`
     return null;
   };
   const roleOf = (el) => {
-    const own = String(el.getAttribute('role') || '').trim().split(/\s+/)[0].toLowerCase();
+    const own = String(domAttr(el, 'role') || '').trim().split(/\s+/)[0].toLowerCase();
     if (own === 'none' || own === 'presentation') return null;
     if (own && (ACTED.has(own) || SHOWN.has(own))) return own;
     return implicitRole(el);
   };
-  const isField = (el) => el.localName === 'input' || el.localName === 'textarea' || el.localName === 'select';
+  const isField = (el) => domLocal(el) === 'input' || domLocal(el) === 'textarea' || domLocal(el) === 'select';
   // Roles of something typed in: named by labels alone, described as a field, never walked into.
   const TYPED = new Set(['textbox', 'searchbox', 'spinbutton']);
   // A name: what assistive tech would read first, then the element's own words; never a field's value.
   const nameOf = (el, role) => {
     // A text field of any kind: its labels and placeholder only. Its words are what's typed in it.
-    if (TYPED.has(role) && !isField(el)) return labelOf(el) || clip(el.getAttribute('aria-placeholder') || el.getAttribute('placeholder'), NAME_MAX);
-    const ids = String(el.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean).slice(0, 4);
+    if (TYPED.has(role) && !isField(el)) return labelOf(el) || clip(domAttr(el, 'aria-placeholder') || domAttr(el, 'placeholder'), NAME_MAX);
+    const ids = String(domAttr(el, 'aria-labelledby') || '').split(/\s+/).filter(Boolean).slice(0, 4);
     const by = clip(ids.map((id) => byId(el, id)).filter(Boolean).map(words).join(' '), NAME_MAX);
     if (by) return by;
-    const aria = clip(el.getAttribute('aria-label'), NAME_MAX);
+    const aria = clip(domAttr(el, 'aria-label'), NAME_MAX);
     if (aria) return aria;
     if (isField(el)) {
       const type = typeOf(el);
       if (type === 'submit' || type === 'button' || type === 'reset') return clip(el.value || (type === 'submit' ? 'Submit' : ''), NAME_MAX);
-      if (type === 'image') return clip(el.getAttribute('alt') || 'Submit', NAME_MAX);
-      return labelOf(el) || clip(el.getAttribute('placeholder'), NAME_MAX);
+      if (type === 'image') return clip(domAttr(el, 'alt') || 'Submit', NAME_MAX);
+      return labelOf(el) || clip(domAttr(el, 'placeholder'), NAME_MAX);
     }
-    if (el.localName === 'img') return clip(el.getAttribute('alt'), NAME_MAX);
-    if (role === 'iframe') return clip(el.getAttribute('title') || el.getAttribute('name'), NAME_MAX);
+    if (domLocal(el) === 'img') return clip(domAttr(el, 'alt'), NAME_MAX);
+    if (role === 'iframe') return clip(domAttr(el, 'title') || domAttr(el, 'name'), NAME_MAX);
     // Containers are named only by what's said of them; acted-on elements and headings by their words too.
     if (ACTED.has(role) || role === 'heading' || role === 'generic') {
-      const own = words(el) || clip([...el.querySelectorAll('img[alt]')].slice(0, 3).map((i) => i.getAttribute('alt')).join(' '), NAME_MAX);
+      const own = words(el) || clip([...domQueryAll(el, 'img[alt]')].slice(0, 3).map((i) => domAttr(i, 'alt')).join(' '), NAME_MAX);
       if (own) return clip(own, NAME_MAX);
     }
-    return clip(el.getAttribute('title'), NAME_MAX);
+    return clip(domAttr(el, 'title'), NAME_MAX);
   };
   const statesOf = (el, role) => {
     const s = [];
-    const aria = (name) => el.getAttribute('aria-' + name);
-    if (el.localName === 'input' && (el.type === 'checkbox' || el.type === 'radio')) { if (el.indeterminate) s.push('mixed'); else if (el.checked) s.push('checked'); }
+    const aria = (name) => domAttr(el, 'aria-' + name);
+    if (domLocal(el) === 'input' && (el.type === 'checkbox' || el.type === 'radio')) { if (el.indeterminate) s.push('mixed'); else if (el.checked) s.push('checked'); }
     else if (aria('checked') === 'true') s.push('checked');
     else if (aria('checked') === 'mixed') s.push('mixed');
     if (aria('selected') === 'true') s.push('selected');
-    if (aria('expanded') === 'true' || (el.localName === 'summary' && el.parentElement && el.parentElement.open)) s.push('expanded');
-    else if (aria('expanded') === 'false' || (el.localName === 'summary' && el.parentElement && !el.parentElement.open)) s.push('collapsed');
+    if (aria('expanded') === 'true' || (domLocal(el) === 'summary' && domParentEl(el) && domParentEl(el).open)) s.push('expanded');
+    else if (aria('expanded') === 'false' || (domLocal(el) === 'summary' && domParentEl(el) && !domParentEl(el).open)) s.push('collapsed');
     if (aria('pressed') === 'true') s.push('pressed');
-    if (el.matches(':disabled') || aria('disabled') === 'true') s.push('disabled');
+    if (domMatches(el, ':disabled') || aria('disabled') === 'true') s.push('disabled');
     if (el.required === true || aria('required') === 'true') s.push('required');
     if (role === 'textbox' || role === 'searchbox' || role === 'spinbutton') {
-      const length = isField(el) ? String(el.value || '').length : (el.textContent || '').trim().length;
+      const length = isField(el) ? String(el.value || '').length : (domText(el) || '').trim().length;
       s.push(length ? 'filled' : 'empty');
       if (el.readOnly === true || aria('readonly') === 'true') s.push('readonly');
     }
@@ -214,22 +215,22 @@ export const SNAPSHOT_LIB = String.raw`
   };
   // Shown at all: hidden by CSS is left out, off screen isn't (a long page's top, a section not yet rendered).
   const visible = (el) => {
-    if (el.hidden || el.closest('[inert]')) return false;
-    if (typeof el.checkVisibility === 'function' && !el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return getComputedStyle(el).display === 'contents';
+    if (domHidden(el) || domClosest(el, '[inert]')) return false;
+    if (typeof DOM_CHECK_VISIBILITY === 'function' && !domCheckVisible(el, { opacityProperty: true, visibilityProperty: true })) return getComputedStyle(el).display === 'contents';
     return true;
   };
   const SKIP = new Set(['script', 'style', 'template', 'noscript', 'head', 'link', 'meta', 'option', 'optgroup', 'datalist', 'svg', 'canvas', 'video', 'audio', 'object', 'embed', 'br']);
   // A field's description, for core's sensitiveField: an input's type, a text area's, a select's, or text for any other
   // field (an editor). The snapshot gives it with each field, and an action checks it again before text or a key goes in.
   // What opens a file picker: a file input, or a label for one (Neon's review of #110). Agents never choose files: no ref.
-  const opensFiles = (el) => (el.localName === 'input' && String(el.type).toLowerCase() === 'file') || (el.localName === 'label' && Boolean(el.control) && String(el.control.type).toLowerCase() === 'file');
+  const opensFiles = (el) => (domLocal(el) === 'input' && String(el.type).toLowerCase() === 'file') || (domLocal(el) === 'label' && Boolean(el.control) && String(el.control.type).toLowerCase() === 'file');
   // closest(), across open shadow roots to their hosts (a button in a component, inside a form or a link, is that
   // form's or that link's), as deep.ts walks them. Shared by act.ts' riskOf and refShape.
   const closestDeep = (from, selector) => {
     for (let node = from; node; ) {
-      const found = node.closest(selector);
+      const found = domClosest(node, selector);
       if (found) return found;
-      const root = node.getRootNode();
+      const root = domRoot(node);
       node = root && root.host ? root.host : null;
     }
     return null;
@@ -238,11 +239,11 @@ export const SNAPSHOT_LIB = String.raw`
   const actTarget = (el) => {
     const label = closestDeep(el, 'label');
     const control = label && label.control && label.control !== el ? label.control : null;
-    const inButton = !control && el.localName !== 'button' ? closestDeep(el, 'button') : null;
+    const inButton = !control && domLocal(el) !== 'button' ? closestDeep(el, 'button') : null;
     return control || inButton || el;
   };
   // A clickable element by its look (the snapshot's own rule): a pointer cursor, not just inherited from its parent.
-  const pointerGeneric = (el) => getComputedStyle(el).cursor === 'pointer' && (!el.parentElement || getComputedStyle(el.parentElement).cursor !== 'pointer');
+  const pointerGeneric = (el) => getComputedStyle(el).cursor === 'pointer' && (!domParentEl(el) || getComputedStyle(domParentEl(el)).cursor !== 'pointer');
   // Where a kept element is (the owner's bug #2: a ref whose node the page replaced is found again by it): its ancestors'
   // tags and roles, out through open shadow roots to their hosts, up to the root (at most 64), as JSON (a role's words
   // can't pass for another ancestor: the review of #117).
@@ -261,42 +262,43 @@ export const SNAPSHOT_LIB = String.raw`
   // refShape on the same node.
   const shapeParts = (el, near) => {
     const nearest = (key, selector, self) => (self ? el : near ? near[key] : closestDeep(el, selector));
-    const label = nearest('label', 'label', el.localName === 'label');
+    const label = nearest('label', 'label', domLocal(el) === 'label');
     const control = label && label.control && label.control !== el ? label.control : null;
-    const inButton = !control && el.localName !== 'button' ? nearest('button', 'button', false) : null;
+    const inButton = !control && domLocal(el) !== 'button' ? nearest('button', 'button', false) : null;
     const t = control || inButton || el;
-    const link = nearest('a', 'a[href], area[href]', (el.localName === 'a' || el.localName === 'area') && el.hasAttribute('href'));
-    const form = (t.form !== undefined ? t.form : null) || (t === el ? nearest('form', 'form', el.localName === 'form') : closestDeep(t, 'form'));
-    const own = el.getAttribute('aria-label') ? clip(String(el.innerText || ''), NAME_MAX) : '';
+    const link = nearest('a', 'a[href], area[href]', (domLocal(el) === 'a' || domLocal(el) === 'area') && domHas(el, 'href'));
+    const tForm = t.form;
+    const form = (tForm && domLocal(tForm) === 'form' ? tForm : null) || (t === el ? nearest('form', 'form', domLocal(el) === 'form') : closestDeep(t, 'form'));
+    const own = domAttr(el, 'aria-label') ? clip(String(domInnerText(el) || ''), NAME_MAX) : '';
     return { el, t, link, form, own };
   };
   const shapeOf = ({ el, t, link, form, own }) => {
     const formGet = (f, prop) => {
       // The form's own window's (#351, Neon's SF2: a frame's form, as riskOf reads it).
-      try { return String(Object.getOwnPropertyDescriptor(((f.ownerDocument && f.ownerDocument.defaultView) || window).HTMLFormElement.prototype, prop).get.call(f)); } catch { return ''; }
+      try { return String(Object.getOwnPropertyDescriptor(((domDoc(f) && domDoc(f).defaultView) || window).HTMLFormElement.prototype, prop).get.call(f)); } catch { return ''; }
     };
-    const has = (a) => typeof t.hasAttribute === 'function' && t.hasAttribute(a);
+    const has = (a) => domType(t) === 1 && domHas(t, a);
     return JSON.stringify([
-      t.localName, String(t.type || ''), t.id || '', el.localName === 'label' ? String(el.htmlFor || '') : '',
+      domLocal(t), String(t.type || ''), (domType(t) === 1 && domAttr(t, 'id')) || '', domLocal(el) === 'label' ? String(el.htmlFor || '') : '',
       link ? String(link.href) : '', form ? [formGet(form, 'action'), formGet(form, 'method')] : null,
       has('formaction') ? String(t.formAction) : '', has('formmethod') ? String(t.formMethod) : '',
-      t.getAttribute('autocomplete') || '', t.getAttribute('name') || '', t.getAttribute('placeholder') || '',
-      Boolean(t.disabled), t.getAttribute('aria-disabled') || '', Boolean(t.readOnly), Boolean(t.isContentEditable), own,
+      domAttr(t, 'autocomplete') || '', domAttr(t, 'name') || '', domAttr(t, 'placeholder') || '',
+      Boolean(t.disabled), domAttr(t, 'aria-disabled') || '', Boolean(t.readOnly), Boolean(domEditable(t)), own,
     ]);
   };
   const refShape = (el) => shapeOf(shapeParts(el, null));
-  const fieldOf = (el) => ({ type: isField(el) ? typeOf(el) : 'text', autocomplete: clip(el.getAttribute('autocomplete'), 80).toLowerCase(), name: clip(el.getAttribute('name'), 60), id: clip(el.id, 60), label: labelOf(el), placeholder: clip(el.getAttribute('placeholder') || el.getAttribute('aria-placeholder'), 100) });
+  const fieldOf = (el) => ({ type: isField(el) ? typeOf(el) : 'text', autocomplete: clip(domAttr(el, 'autocomplete'), 80).toLowerCase(), name: clip(domAttr(el, 'name'), 60), id: clip(el.id, 60), label: labelOf(el), placeholder: clip(domAttr(el, 'placeholder') || domAttr(el, 'aria-placeholder'), 100) });
   // The role an element has now, editability first (an editor is a typed field whatever its tag or role).
   const roleNow = (el) => {
-    const own = String(el.getAttribute('role') || '').trim().split(/\s+/)[0].toLowerCase();
-    return el.isContentEditable ? (TYPED.has(own) ? own : 'textbox') : roleOf(el);
+    const own = String(domAttr(el, 'role') || '').trim().split(/\s+/)[0].toLowerCase();
+    return domEditable(el) ? (TYPED.has(own) ? own : 'textbox') : roleOf(el);
   };
   // The items an element is in (the owner, 2026-11-24; the review of #117): its rows, list items, articles, dialogs, tab
   // panels and regions (a section counts as one), each by its role and its name as the outline names it (what
   // aria-labelledby names, its aria-label, its title: never its text, which a turn timer changes), nearest first; an
   // unnamed one says nothing and is left out. The same control for another item (Table 4, not 3) is another element.
   const ITEMS = new Set(['row', 'listitem', 'article', 'dialog', 'alertdialog', 'tabpanel', 'region']);
-  const itemRole = (n, role) => (ITEMS.has(role) ? role : !role && n.localName === 'section' ? 'region' : null);
+  const itemRole = (n, role) => (ITEMS.has(role) ? role : !role && domLocal(n) === 'section' ? 'region' : null);
   const itemOf = (n, role) => {
     const r = itemRole(n, role);
     if (!r) return null;
@@ -318,26 +320,26 @@ export const SNAPSHOT_LIB = String.raw`
   };
   // A frame is a frame by its tag (#320's NSF2), whatever role the page gives it: never walked into (its children are
   // fallback, never rendered), never a ref of its own.
-  const isFrameEl = (el) => el.localName === 'iframe' || el.localName === 'frame';
+  const isFrameEl = (el) => domLocal(el) === 'iframe' || domLocal(el) === 'frame';
   // A document hidden at its root (#320's NSF3): its html or its body hidden, aria-hidden, inert, or not shown by CSS
   // (display, visibility, opacity). Nothing in it is read. At the top (top true), aria-hidden doesn't count (round 2,
   // Fable's S3): it hides nothing on screen, sites set it there by mistake, and WebKit and Firefox ignore it there.
   const docHidden = (doc, top = false) => {
     for (const n of [doc.documentElement, doc.body]) {
       if (!n) continue;
-      if (n.hidden || n.hasAttribute('inert') || (!top && String(n.getAttribute('aria-hidden')).toLowerCase() === 'true') || !visible(n)) return true;
+      if (domHidden(n) || domHas(n, 'inert') || (!top && String(domAttr(n, 'aria-hidden')).toLowerCase() === 'true') || !visible(n)) return true;
     }
     return false;
   };
   // A document that is an editor (its body or root editable, or designMode on): one typed field, never walked.
-  const editorDoc = (doc) => doc.designMode === 'on' || Boolean(doc.body && doc.body.isContentEditable) || Boolean(doc.documentElement && doc.documentElement.isContentEditable);
+  const editorDoc = (doc) => doc.designMode === 'on' || Boolean(doc.body && domEditable(doc.body)) || Boolean(doc.documentElement && domEditable(doc.documentElement));
   const itemsOf = (el) => {
     const parts = [];
-    let node = el.parentElement || (el.parentNode && el.parentNode.host) || null;
+    let node = domParentEl(el) || (domParent(el) && domParent(el).host) || null;
     for (let i = 0; node && i < 64; i++) {
       const part = itemOf(node, roleNow(node));
       if (part) parts.push(part);
-      node = node.parentElement || (node.parentNode && node.parentNode.host) || null;
+      node = domParentEl(node) || (domParent(node) && domParent(node).host) || null;
     }
     return JSON.stringify(parts);
   };
@@ -379,11 +381,11 @@ export const SNAPSHOT_LIB = String.raw`
   const rowRole = (c, tag, outer) => {
     // A frame's children are its fallback, never rendered (#320's NSF2): no part of a row's words.
     if (SKIP.has(tag) || ROW_CONTROLS.has(tag) || tag === 'iframe' || tag === 'frame') return null;
-    if (!c.attributes.length) return outer && ROW_ITEM_TAGS.has(tag) ? null : '';
-    const editable = c.getAttribute('contenteditable');
-    if (c.hidden || c.hasAttribute('inert') || (editable !== null && editable.toLowerCase() !== 'false') || String(c.getAttribute('aria-hidden')).toLowerCase() === 'true') return null;
-    const r = String(c.getAttribute('role') || '').trim().split(/\s+/)[0].toLowerCase();
-    const live = c.getAttribute('aria-live');
+    if (!domAttrs(c).length) return outer && ROW_ITEM_TAGS.has(tag) ? null : '';
+    const editable = domAttr(c, 'contenteditable');
+    if (domHidden(c) || domHas(c, 'inert') || (editable !== null && editable.toLowerCase() !== 'false') || String(domAttr(c, 'aria-hidden')).toLowerCase() === 'true') return null;
+    const r = String(domAttr(c, 'role') || '').trim().split(/\s+/)[0].toLowerCase();
+    const live = domAttr(c, 'aria-live');
     if (ROW_TICKERS.has(r) || (live && live.toLowerCase() !== 'off')) return null;
     if (r && r !== 'link' && r !== 'heading' && ACTED.has(r)) return null;
     if (outer && (r ? ROW_ITEM_ROLES.has(r) : ROW_ITEM_TAGS.has(tag))) return null;
@@ -396,8 +398,8 @@ export const SNAPSHOT_LIB = String.raw`
     let raw = 0;
     let looked = 0;
     const visit = (n) => {
-      for (let c = n.firstChild; c && raw < ROW_LABEL_RAW && looked < ROW_LABEL_VISIT; c = c.nextSibling) {
-        if (c.nodeType === 3) {
+      for (let c = domFirst(n); c && raw < ROW_LABEL_RAW && looked < ROW_LABEL_VISIT; c = domNext(c)) {
+        if (domType(c) === 3) {
           const t = c.nodeValue.trim();
           if (!t) continue;
           looked++;
@@ -405,23 +407,23 @@ export const SNAPSHOT_LIB = String.raw`
           raw += t.length + 1;
           continue;
         }
-        if (c.nodeType !== 1) continue;
-        const tag = c.localName;
+        if (domType(c) !== 1) continue;
+        const tag = domLocal(c);
         const r = rowRole(c, tag, outer);
         if (r === null) continue;
         looked++;
         if (tag === 'img') {
-          const alt = (c.getAttribute('alt') || '').trim();
+          const alt = (domAttr(c, 'alt') || '').trim();
           if (alt) { out.push(alt.slice(0, ROW_LABEL_RAW)); raw += alt.length + 1; }
           continue;
         }
-        const label = (tag === 'a' || r === 'link') && (c.getAttribute('aria-label') || '').trim();
+        const label = (tag === 'a' || r === 'link') && (domAttr(c, 'aria-label') || '').trim();
         if (label) { out.push(label.slice(0, ROW_LABEL_RAW)); raw += label.length + 1; continue; }
-        if (c.shadowRoot) visit(c.shadowRoot);
+        if (domShadow(c)) visit(domShadow(c));
         visit(c);
       }
     };
-    if (root.shadowRoot) visit(root.shadowRoot);
+    if (domShadow(root)) visit(domShadow(root));
     visit(root);
     return out;
   };
@@ -435,10 +437,10 @@ export const SNAPSHOT_LIB = String.raw`
     let raw = 0;
     let looked = 0;
     const visit = (n) => {
-      for (let c = n.firstChild; c && looked < ROW_LABEL_VISIT; c = c.nextSibling) {
+      for (let c = domFirst(n); c && looked < ROW_LABEL_VISIT; c = domNext(c)) {
         const full = raw >= ROW_LABEL_RAW;
         if (full && heading) return;
-        if (c.nodeType === 3) {
+        if (domType(c) === 3) {
           if (full) continue;
           const t = c.nodeValue.trim();
           if (!t) continue;
@@ -447,8 +449,8 @@ export const SNAPSHOT_LIB = String.raw`
           raw += t.length + 1;
           continue;
         }
-        if (c.nodeType !== 1) continue;
-        const tag = c.localName;
+        if (domType(c) !== 1) continue;
+        const tag = domLocal(c);
         const r = rowRole(c, tag, outer);
         if (r === null) continue;
         looked++;
@@ -459,18 +461,18 @@ export const SNAPSHOT_LIB = String.raw`
         }
         if (!full) {
           if (tag === 'img') {
-            const alt = (c.getAttribute('alt') || '').trim();
+            const alt = (domAttr(c, 'alt') || '').trim();
             if (alt) { rest.push(alt.slice(0, ROW_LABEL_RAW)); raw += alt.length + 1; }
             continue;
           }
-          const label = (tag === 'a' || r === 'link') && (c.getAttribute('aria-label') || '').trim();
+          const label = (tag === 'a' || r === 'link') && (domAttr(c, 'aria-label') || '').trim();
           if (label) { rest.push(label.slice(0, ROW_LABEL_RAW)); raw += label.length + 1; continue; }
         }
-        if (c.shadowRoot) visit(c.shadowRoot);
+        if (domShadow(c)) visit(domShadow(c));
         visit(c);
       }
     };
-    if (item.shadowRoot) visit(item.shadowRoot);
+    if (domShadow(item)) visit(domShadow(item));
     visit(item);
     const all = clip((heading ? heading.concat(rest) : rest).join(' '), 2 * ROW_LABEL_RAW);
     return all.length > ROW_LABEL_MAX ? all.slice(0, ROW_LABEL_MAX) + ' #' + rowHash(all) : all;
@@ -478,14 +480,14 @@ export const SNAPSHOT_LIB = String.raw`
   // Climbing as itemsOf does (as the walk: rowAt): '' when the nearest item is named, or there is none.
   const rowOf = (el) => {
     const labels = [];
-    let node = el.parentElement || (el.parentNode && el.parentNode.host) || null;
+    let node = domParentEl(el) || (domParent(el) && domParent(el).host) || null;
     for (let i = 0; node && i < 64 && labels.length < ROW_ITEMS; i++) {
       const role = roleNow(node);
       if (itemRole(node, role)) {
         if (itemOf(node, role)) break;
         labels.push(rowLabel(node, labels.some(Boolean)));
       }
-      node = node.parentElement || (node.parentNode && node.parentNode.host) || null;
+      node = domParentEl(node) || (domParent(node) && domParent(node).host) || null;
     }
     return labels.length ? JSON.stringify(labels) : '';
   };
@@ -505,7 +507,7 @@ const SNAPSHOT_HISTORY = 4;
  * An owner's snapshot by its token, in the page: the latest, or one kept behind it (SNAPSHOT_HISTORY). For act.ts' and
  * deep.ts' scripts: `snapshotFind(owner, token)` there.
  */
-export const SNAPSHOT_FIND = String.raw`const snapshotFind = (owner, token) => { let r = globalThis.__chordSnapshots && globalThis.__chordSnapshots.get(owner); while (r && r.token !== token) r = r.prev; return r || null; };`;
+export const SNAPSHOT_FIND = String.raw`const snapshotFind = (owner, token) => { let r = globalThis[Symbol.for('__chordSnapshots')] && globalThis[Symbol.for('__chordSnapshots')].get(owner); while (r && r.token !== token) r = r.prev; return r || null; };`;
 
 /** `owner`: whose snapshot it is (the agent's gate id), so each keeps its own latest one; `token`: this read's. */
 /** `boxes`: the parts it may read by their container refs (#207), kept as its keyed elements are, in their own list. */
@@ -565,9 +567,9 @@ function snapshotScript(owner: string, token: string, pinned = true, boxes = fal
   // state alone (checked, filled) keeps it. At most as many owners as snapshots keep (args.owners).
   // An owner's ids start above every id given in this document (round 2 of #145): one whose map was let go of (the
   // owners' cap) and comes back never gets an id an earlier element had, so an old ref never names another element.
-  const sidsAll = (globalThis.__chordSids = globalThis.__chordSids || new Map());
+  const sidsAll = (globalThis[Symbol.for('__chordSids')] = globalThis[Symbol.for('__chordSids')] || new Map());
   let sidsMine = sidsAll.get(args.owner);
-  if (!sidsMine) sidsMine = { ids: new WeakMap(), next: globalThis.__chordSidNext || 1 };
+  if (!sidsMine) sidsMine = { ids: new WeakMap(), next: globalThis[Symbol.for('__chordSidNext')] || 1 };
   sidsAll.delete(args.owner);
   sidsAll.set(args.owner, sidsMine);
   while (sidsAll.size > args.owners) sidsAll.delete(sidsAll.keys().next().value);
@@ -580,7 +582,7 @@ function snapshotScript(owner: string, token: string, pinned = true, boxes = fal
     if (!had || had.role !== role || had.name !== name || had.items !== items || had.row !== row || had.frame !== frame) {
       had = { id: sidsMine.next++, role, name, items, row, frame };
       sidsMine.ids.set(el, had);
-      if (sidsMine.next > (globalThis.__chordSidNext || 1)) globalThis.__chordSidNext = sidsMine.next;
+      if (sidsMine.next > (globalThis[Symbol.for('__chordSidNext')] || 1)) globalThis[Symbol.for('__chordSidNext')] = sidsMine.next;
     }
     return had.id;
   };
@@ -603,10 +605,10 @@ function snapshotScript(owner: string, token: string, pinned = true, boxes = fal
   const nearHere = (el, up) => {
     if (args.probe.near) return NO_NEAR;
     const above = up ? up.near : NO_NEAR;
-    const tag = el.localName;
+    const tag = domLocal(el);
     if (tag === 'label') return { ...above, label: el };
     if (tag === 'button') return { ...above, button: el };
-    if ((tag === 'a' || tag === 'area') && el.hasAttribute('href')) return { ...above, a: el };
+    if ((tag === 'a' || tag === 'area') && domHas(el, 'href')) return { ...above, a: el };
     if (tag === 'form') return { ...above, form: el };
     return above;
   };
@@ -617,7 +619,7 @@ function snapshotScript(owner: string, token: string, pinned = true, boxes = fal
     // Its tag and role as the walk saw them, as strings: never the element, whose role the page can change before the task
     // after the snapshot (round 1 of #270, B1: a twin row's ref then found the other row). The place's pairs are built
     // in that task (placeOf), only for a kept ref's ancestors, never one array per element (#166).
-    const at = { tag: el.localName, role: el.getAttribute('role') || '', up, n, items: part ? { part, n, up: items } : items, near: nearHere(el, up) };
+    const at = { tag: domLocal(el), role: domAttr(el, 'role') || '', up, n, items: part ? { part, n, up: items } : items, near: nearHere(el, up) };
     // (As main did before #166, for agentSnapshotParts' comparison: measured only.)
     if (args.probe.eagerPart) at.part = [at.tag, at.role];
     // The nearest item, named or not, and the ones above it (rowAt): the unnamed ones' words are the row a ref is in
@@ -691,7 +693,7 @@ function snapshotScript(owner: string, token: string, pinned = true, boxes = fal
       // Its own document's ancestors (#210's B6): a place and items within it, as refPath and itemsOf climb there.
       let inner = null;
       const above = [];
-      for (let n = start; n; n = n.parentElement) above.push(n);
+      for (let n = start; n; n = domParentEl(n)) above.push(n);
       for (const n of above.reverse()) inner = link(n, inner, roleNow(n));
       walk(start, depth, false, false, inner);
     }
@@ -699,9 +701,9 @@ function snapshotScript(owner: string, token: string, pinned = true, boxes = fal
     frameHere = before;
   };
   const walk = (parent, depth, keyed, named, chain) => {
-    for (const child of parent.childNodes) {
+    for (const child of domKids(parent)) {
       if (stopped) return;
-      if (child.nodeType === 3) {
+      if (domType(child) === 3) {
         // Text counts as looked at too: a page of millions of text nodes is cut like any other.
         if (++looked && stop()) { stopped = true; return; }
         // Under a named element, its name stands for its words; an internal read (a wait's settle: #451 round 4) reads
@@ -711,10 +713,10 @@ function snapshotScript(owner: string, token: string, pinned = true, boxes = fal
         if (text) nodes.push({ depth, role: 'text', name: clip(text, args.nameMax) });
         continue;
       }
-      if (child.nodeType !== 1) continue;
+      if (domType(child) !== 1) continue;
       const el = child;
       if (++looked && stop()) { stopped = true; return; }
-      if (SKIP.has(el.localName) || String(el.getAttribute('aria-hidden')).toLowerCase() === 'true' || !visible(el)) continue;
+      if (SKIP.has(domLocal(el)) || String(domAttr(el, 'aria-hidden')).toLowerCase() === 'true' || !visible(el)) continue;
       // Editability first, whatever the tag or role (a td, an li, an h1, role=none): an editor is a typed field, named by
       // its labels alone, described as a field for sensitiveField, and never walked into (its inside is what's typed).
       let role = isFrameEl(el) ? 'iframe' : roleNow(el);
@@ -722,7 +724,7 @@ function snapshotScript(owner: string, token: string, pinned = true, boxes = fal
       if (!role && !keyed && pointerGeneric(el)) role = 'generic';
       if (!role) {
         const inner = link(el, chain, role);
-        if (el.shadowRoot) walk(el.shadowRoot, depth, keyed, named, inner);
+        if (domShadow(el)) walk(domShadow(el), depth, keyed, named, inner);
         walk(el, depth, keyed, named, inner);
         continue;
       }
@@ -732,7 +734,7 @@ function snapshotScript(owner: string, token: string, pinned = true, boxes = fal
       const name = nameOf(el, role);
       const row = actable ? rowAt(chain) : '';
       const node = { depth, role, name, sid: sidOf(el, role, name, itemsAt(chain), row, frameHere ? frameHere.key : '') };
-      if (role === 'heading') node.level = Number(el.getAttribute('aria-level')) || Number((el.localName.match(/^h([1-6])$/) || [])[1]) || 2;
+      if (role === 'heading') node.level = Number(domAttr(el, 'aria-level')) || Number((domLocal(el).match(/^h([1-6])$/) || [])[1]) || 2;
       const states = statesOf(el, role);
       // A frame of another origin: its contents can't be read from here (#112: said so, never an empty node). One of the
       // top's own origin is read (#210), if it's shown and at most FRAME_DEPTH deep; else listed, empty.
@@ -761,7 +763,7 @@ function snapshotScript(owner: string, token: string, pinned = true, boxes = fal
         else if (frames.length + args.depthBase >= FRAME_DEPTH) { states.push('too-deep'); inFrame = null; }
       }
       if (states.length) node.states = states;
-      if (el.localName === 'select' && !el.multiple) { const o = el.options[el.selectedIndex]; if (o) node.choice = clip(o.label || o.text, args.nameMax); }
+      if (domLocal(el) === 'select' && !el.multiple) { const o = el.options[el.selectedIndex]; if (o) node.choice = clip(o.label || o.text, args.nameMax); }
       // Described as a field, for core's sensitiveField: inputs, text areas, selects (a card's expiry month), and any
       // other text field (a contenteditable, a role=textbox), whose type is text.
       if (isField(el) || TYPED.has(role)) node.field = fieldOf(el);
@@ -784,7 +786,7 @@ function snapshotScript(owner: string, token: string, pinned = true, boxes = fal
       const inside = named || acted || role === 'heading';
       // (A pointer-cursor element's role, for its items, as itemsOf reads it: none.)
       const inner = link(el, chain, role === 'generic' ? null : role);
-      if (el.shadowRoot) walk(el.shadowRoot, depth + 1, keyed || acted, inside, inner);
+      if (domShadow(el)) walk(domShadow(el), depth + 1, keyed || acted, inside, inner);
       walk(el, depth + 1, keyed || acted, inside, inner);
     }
   };
@@ -793,7 +795,7 @@ function snapshotScript(owner: string, token: string, pinned = true, boxes = fal
   const start = document.body || document.documentElement;
   if (docHidden(document, true)) {
     // Hidden at its root (#320's NSF3): nothing to read.
-  } else if (document.designMode === 'on' || start.isContentEditable || document.documentElement.isContentEditable) {
+  } else if (document.designMode === 'on' || domEditable(start) || domEditable(document.documentElement)) {
     const startName = nameOf(start, 'textbox');
     const node = { depth: 0, role: 'textbox', name: startName, sid: sidOf(start, 'textbox', startName, itemsOf(start), shown(start) ? rowOf(start) : '') };
     const states = statesOf(start, 'textbox');
@@ -805,7 +807,7 @@ function snapshotScript(owner: string, token: string, pinned = true, boxes = fal
     // The start's own ancestors, and itself, as its children's place.
     let chain = null;
     const above = [];
-    for (let n = start; n; n = n.parentElement) above.push(n);
+    for (let n = start; n; n = domParentEl(n)) above.push(n);
     for (const n of above.reverse()) chain = link(n, chain, roleNow(n));
     walk(start, 0, false, false, chain);
   }
@@ -815,7 +817,7 @@ function snapshotScript(owner: string, token: string, pinned = true, boxes = fal
   // typical page's snapshot about 5 ms (12.8 → 17.9 ms median, interleaved in one page), and arm64 its budget; and a
   // page that redraws before that task can't take it away (round 6). If anything here throws, none is found again.
   let pending = true;
-  const reads = (globalThis.__chordSnapshots = globalThis.__chordSnapshots || new Map());
+  const reads = (globalThis[Symbol.for('__chordSnapshots')] = globalThis[Symbol.for('__chordSnapshots')] || new Map());
   const read = { token: args.token, url: location.href, keep, boxes, finish: null, finishMs: 0 };
   const finish = () => {
     if (!pending) return;
@@ -852,9 +854,9 @@ function snapshotScript(owner: string, token: string, pinned = true, boxes = fal
   read.finish = finish;
   // (Tests only: the one change of the page chordTestHooks.agentBeforeFinish set, made between the answer and the task
   // after it, where a page can change before that task runs (round 1 of #270, B1). Only Chord's world can set it.)
-  const beforeFinish = globalThis.__chordBeforeFinish;
+  const beforeFinish = globalThis[Symbol.for('__chordBeforeFinish')];
   if (typeof beforeFinish === 'function') {
-    globalThis.__chordBeforeFinish = null;
+    globalThis[Symbol.for('__chordBeforeFinish')] = null;
     try { beforeFinish(); } catch {}
   }
   // An internal read (a wait's settle: #451 round 3, S1) is never one of the agent's: nothing of it kept, no finish.
@@ -882,7 +884,7 @@ function snapshotScript(owner: string, token: string, pinned = true, boxes = fal
   while (reads.size > args.owners) reads.delete(reads.keys().next().value);
   }
   if (args.mark && marks.size) {
-    const all = (globalThis.__chordFrameMarks = globalThis.__chordFrameMarks || new Map());
+    const all = (globalThis[Symbol.for('__chordFrameMarks')] = globalThis[Symbol.for('__chordFrameMarks')] || new Map());
     all.delete(args.token);
     all.set(args.token, marks);
     while (all.size > 8) all.delete(all.keys().next().value);
@@ -916,7 +918,7 @@ function waitScript(want: WaitFor, ms: number): string {
   const want = args.text !== undefined ? norm(args.text) : '';
   // A page that is an editor (its body editable, or designMode on: Neon's round 1 of M2g-1, B-3): what shows is what's
   // typed, so its text is never looked at, or a wait would be an oracle on it. Only an element by role and name.
-  const editorPage = document.designMode === 'on' || Boolean(document.body && document.body.isContentEditable) || Boolean(document.documentElement && document.documentElement.isContentEditable);
+  const editorPage = document.designMode === 'on' || Boolean(document.body && domEditable(document.body)) || Boolean(document.documentElement && domEditable(document.documentElement));
   if (editorPage && args.text !== undefined) return done({ met: false, cut: false, editor: true });
   // A page hidden at its root (#320's NSF3): nothing in it is ever met.
   const pageHidden = () => docHidden(document, true);
@@ -934,19 +936,19 @@ function waitScript(want: WaitFor, ms: number): string {
     };
     let depthNow = 0;
     const walk = (parent, keyed) => {
-      for (const child of parent.childNodes) {
+      for (const child of domKids(parent)) {
         if (found || cut) return;
-        if (child.nodeType === 3) {
+        if (domType(child) === 3) {
           if (over()) return;
           // Never text in an editor (what's typed), wherever it is.
-          if (parent.nodeType === 1 && parent.isContentEditable) continue;
+          if (domType(parent) === 1 && domEditable(parent)) continue;
           if (args.text !== undefined && norm(child.nodeValue).includes(want)) found = true;
           continue;
         }
-        if (child.nodeType !== 1) continue;
+        if (domType(child) !== 1) continue;
         const el = child;
         if (over()) return;
-        if (SKIP.has(el.localName) || String(el.getAttribute('aria-hidden')).toLowerCase() === 'true' || !visible(el)) continue;
+        if (SKIP.has(domLocal(el)) || String(domAttr(el, 'aria-hidden')).toLowerCase() === 'true' || !visible(el)) continue;
         let role = isFrameEl(el) ? 'iframe' : roleNow(el);
         if (!role && !keyed && pointerGeneric(el)) role = 'generic';
         // One that can be acted on counts only when it's on screen, as the snapshot gives it a ref (S-5).
@@ -972,7 +974,7 @@ function waitScript(want: WaitFor, ms: number): string {
         }
         if (isField(el) || TYPED.has(role)) continue;
         const inner = keyed || ACTED.has(role) || role === 'generic';
-        if (el.shadowRoot) { roots.add(el.shadowRoot); walk(el.shadowRoot, inner); }
+        if (domShadow(el)) { roots.add(domShadow(el)); walk(domShadow(el), inner); }
         walk(el, inner);
       }
     };
@@ -1082,7 +1084,7 @@ export async function snapshotPage(contents: WebContents, owner: string, token: 
     // The top's walk ran in Chord's world (4400): the debugger's name for it, found as deep.ts finds it (its isolated
     // contexts in the main frame, the one holding this snapshot's marks), once for each document.
     const holds = async (id: number) => {
-      const answer = await send('Runtime.evaluate', { contextId: id, expression: `globalThis.__chordFrameMarks instanceof Map && globalThis.__chordFrameMarks.has(${JSON.stringify(token)})`, returnByValue: true });
+      const answer = await send('Runtime.evaluate', { contextId: id, expression: `globalThis[Symbol.for('__chordFrameMarks')] instanceof Map && globalThis[Symbol.for('__chordFrameMarks')].has(${JSON.stringify(token)})`, returnByValue: true });
       return (answer?.['result'] as { value?: unknown } | undefined)?.value === true;
     };
     const topWorld = async (top: { id: string; loaderId?: string }, fresh: boolean): Promise<number | null> => {
@@ -1132,12 +1134,12 @@ function boxTextScript(owner: string, token: string, box: number): string {
   ${TEXT_LIB}
   ${SNAPSHOT_FIND}
   const html = document.documentElement;
-  if (document.designMode === 'on' || (document.body && document.body.isContentEditable) || (html && html.isContentEditable)) return { ok: false, why: 'editor' };
+  if (document.designMode === 'on' || (document.body && domEditable(document.body)) || (html && domEditable(html))) return { ok: false, why: 'editor' };
   const read = snapshotFind(args.owner, args.token);
   const b = read && read.boxes ? read.boxes[args.box] : null;
   const el = b ? b.ref.deref() : null;
   // Still in this document (never one adopted into a frame).
-  if (!el || !el.isConnected || el.ownerDocument !== document) return { ok: false, why: 'stale' };
+  if (!el || !domConnected(el) || domDoc(el) !== document) return { ok: false, why: 'stale' };
   // Never more than the page read gives (rule 1): itself and every ancestor, as the snapshot checked them (partBlocked),
   // again now: made inert, hidden, an editor since are refused (rounds 1 and 2 of #260).
   const blocked = partBlocked(el);

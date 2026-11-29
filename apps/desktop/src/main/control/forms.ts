@@ -29,6 +29,7 @@
  * Plain JavaScript source, as the assistant's extractor is: bundling may rename or
  * wrap functions in ways a page can't run. Arguments go in as JSON.
  */
+import { DOM_LIB } from './dom-safe';
 import {
   cleanFormPage,
   ASSISTANT_FORM_MAX_CONTROLS,
@@ -53,24 +54,25 @@ const FORM_MS = 5000;
  */
 export const SHOWN_LIB = String.raw`
   const shown = (el) => {
-    if (el.hidden || el.closest('[inert]')) return false;
-    if (typeof el.checkVisibility === 'function' && !el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return false;
-    const r = el.getBoundingClientRect();
+    if (domHidden(el) || domClosest(el, '[inert]')) return false;
+    if (typeof DOM_CHECK_VISIBILITY === 'function' && !domCheckVisible(el, { opacityProperty: true, visibilityProperty: true })) return false;
+    const r = domRect(el);
     if (r.width < 4 || r.height < 4) return false;
-    const win = (el.ownerDocument && el.ownerDocument.defaultView) || window;
+    const win = (domDoc(el) && domDoc(el).defaultView) || window;
     if (win.getComputedStyle(el).position === 'fixed') return r.right > 0 && r.bottom > 0 && r.left < win.innerWidth && r.top < win.innerHeight;
     return r.right + win.scrollX > 0 && r.bottom + win.scrollY > 0;
   };
 `;
 
 export const FORM_LIB = String.raw`
+  ${DOM_LIB}
   const SKIP_TYPES = new Set(['hidden', 'submit', 'button', 'reset', 'image', 'file']);
   // A frame's children are its fallback, never rendered (#320's NSF2): no words, inside a button, a label or a labelledby.
   const NO_WORDS = new Set(['INPUT', 'TEXTAREA', 'SELECT', 'OPTION', 'BUTTON', 'SCRIPT', 'STYLE', 'TEMPLATE', 'NOSCRIPT', 'IFRAME', 'FRAME']);
   // Whose own text is a value, options or code, never words: what words() gives nothing for when it starts at one. A
   // button's text is its name, so it isn't here (a label skips a button inside it: NO_WORDS).
   const VALUE_TAGS = new Set(['INPUT', 'TEXTAREA', 'SELECT', 'OPTION', 'SCRIPT', 'STYLE', 'TEMPLATE', 'NOSCRIPT', 'IFRAME', 'FRAME']);
-  const byId = (el, id) => { const root = el.getRootNode(); return typeof root.getElementById === 'function' ? root.getElementById(id) : null; };
+  const byId = (el, id) => { const root = domRoot(el); return typeof root.getElementById === 'function' ? root.getElementById(id) : null; };
   // Control characters as spaces, format characters and stray combining marks gone, before the cut (Neon's review 2 of
   // #112: padding that pushes a word past the cut, or splits it, never hides it).
   const clip = (s, n) => { s = String(s || '').normalize('NFKC').replace(/\p{Cc}/gu, ' ').replace(/[\p{Cf}\p{Mn}]/gu, '').replace(/\s+/g, ' ').trim(); return s.length > n ? s.slice(0, n - 1) + '…' : s; };
@@ -81,63 +83,63 @@ export const FORM_LIB = String.raw`
   const forLabels = new Map();
   const LABELABLE = 'input:not([type=hidden]), select, textarea, button, meter, output, progress';
   const labelsOf = (el) => {
-    const root = el.getRootNode();
+    const root = domRoot(el);
     let byFor = forLabels.get(root);
     if (!byFor) {
       byFor = new Map();
-      for (const l of root.querySelectorAll('label[for]')) { const id = l.getAttribute('for'); if (!byFor.has(id)) byFor.set(id, []); byFor.get(id).push(l); }
+      for (const l of domQueryAll(root, 'label[for]')) { const id = domAttr(l, 'for'); if (!byFor.has(id)) byFor.set(id, []); byFor.get(id).push(l); }
       forLabels.set(root, byFor);
     }
     const labels = el.id && byFor.has(el.id) ? byFor.get(el.id).filter((l) => byId(l, el.id) === el) : [];
-    const around = el.parentElement && el.parentElement.closest('label');
-    if (around && !around.hasAttribute('for') && around.querySelector(LABELABLE) === el) labels.push(around);
+    const around = domParentEl(el) && domClosest(domParentEl(el), 'label');
+    if (around && !domHas(around, 'for') && domQuery(around, LABELABLE) === el) labels.push(around);
     return labels;
   };
   // A checkbox or radio styled by its label (the box itself hidden) counts when its label shows.
   const visibleField = (el, type) => shown(el) || ((type === 'checkbox' || type === 'radio') && labelsOf(el).some(shown));
-  const typeOf = (el) => (el.localName === 'textarea' ? 'textarea' : String(el.type || '').toLowerCase());
+  const typeOf = (el) => (domLocal(el) === 'textarea' ? 'textarea' : String(el.type || '').toLowerCase());
   // A label's words: its text, never a field's value inside it (a text area's text is its value), nor an editor's.
   // An editor's own text is what's typed in it, and a field's is its value or its options: none (aria-labelledby
   // pointing at an editor, a text area or a select, or a button labelled by one; VALUE_TAGS). The walk is bounded in steps too: a
   // label of a million empty spans costs no more than a short one.
   const words = (node) => {
-    if (node.isContentEditable || VALUE_TAGS.has(node.tagName)) return '';
+    if (domEditable(node) || VALUE_TAGS.has(node.tagName)) return '';
     let out = '';
     let steps = 0;
     const walk = (n) => {
-      for (const c of n.childNodes) {
+      for (const c of domKids(n)) {
         if (out.length > 240 || ++steps > 2000) return;
-        if (c.nodeType === 3) out += c.nodeValue;
-        else if (c.nodeType === 1 && !NO_WORDS.has(c.tagName) && !c.isContentEditable && !c.hidden && getComputedStyle(c).display !== 'none') walk(c);
+        if (domType(c) === 3) out += c.nodeValue;
+        else if (domType(c) === 1 && !NO_WORDS.has(c.tagName) && !domEditable(c) && !domHidden(c) && getComputedStyle(c).display !== 'none') walk(c);
       }
     };
     walk(node);
     return clip(out, 120);
   };
   const labelOf = (el) => {
-    const ids = String(el.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean).slice(0, 4);
+    const ids = String(domAttr(el, 'aria-labelledby') || '').split(/\s+/).filter(Boolean).slice(0, 4);
     const by = clip(ids.map((id) => byId(el, id)).filter(Boolean).map(words).join(' '), 120);
     if (by) return by;
-    const aria = clip(el.getAttribute('aria-label'), 120);
+    const aria = clip(domAttr(el, 'aria-label'), 120);
     if (aria) return aria;
     const labels = labelsOf(el).map(words).filter(Boolean);
     if (labels.length) return clip(labels.join(' '), 120);
-    return clip(el.getAttribute('title'), 120);
+    return clip(domAttr(el, 'title'), 120);
   };
   const enabledOptions = (select) => [...select.options].filter((o) => !o.disabled);
   const describe = (el, type) => {
-    const select = el.localName === 'select';
+    const select = domLocal(el) === 'select';
     const options = select ? enabledOptions(el) : null;
     return {
       type,
-      name: clip(el.getAttribute('name'), 60),
+      name: clip(domAttr(el, 'name'), 60),
       id: clip(el.id, 60),
-      autocomplete: clip(el.getAttribute('autocomplete'), 80).toLowerCase(),
+      autocomplete: clip(domAttr(el, 'autocomplete'), 80).toLowerCase(),
       label: labelOf(el),
-      placeholder: clip(el.getAttribute('placeholder'), 100),
+      placeholder: clip(domAttr(el, 'placeholder'), 100),
       required: el.required === true,
       visible: visibleField(el, type),
-      disabled: el.matches(':disabled'),
+      disabled: domMatches(el, ':disabled'),
       readOnly: el.readOnly === true,
       maxLength: !select && el.maxLength >= 0 ? el.maxLength : null,
       options: options ? (options.length > MAX_OPTIONS ? null : options.map((o) => clip(o.label || o.value, 100))) : null,
@@ -145,21 +147,21 @@ export const FORM_LIB = String.raw`
   };
   // A radio group as one field: its legend or radiogroup's name, each enabled button on screen by its label.
   const groupLabel = (radio) => {
-    const group = radio.closest('[role=radiogroup]');
+    const group = domClosest(radio, '[role=radiogroup]');
     if (group) { const l = labelOf(group); if (l) return l; }
-    const legend = radio.closest('fieldset') && radio.closest('fieldset').querySelector(':scope > legend');
+    const legend = domClosest(radio, 'fieldset') && domQuery(domClosest(radio, 'fieldset'), ':scope > legend');
     return legend ? words(legend) : '';
   };
   const describeGroup = (radios) => ({
     type: 'radio',
-    name: clip(radios[0].getAttribute('name'), 60),
+    name: clip(domAttr(radios[0], 'name'), 60),
     id: '',
-    autocomplete: clip(radios[0].getAttribute('autocomplete'), 80).toLowerCase(),
-    label: groupLabel(radios[0]) || clip(radios[0].getAttribute('name'), 60),
+    autocomplete: clip(domAttr(radios[0], 'autocomplete'), 80).toLowerCase(),
+    label: groupLabel(radios[0]) || clip(domAttr(radios[0], 'name'), 60),
     placeholder: '',
     required: radios.some((r) => r.required),
     visible: radios.every((r) => visibleField(r, 'radio')),
-    disabled: radios.some((r) => r.matches(':disabled')),
+    disabled: radios.some((r) => domMatches(r, ':disabled')),
     readOnly: false,
     maxLength: null,
     options: radios.length > MAX_OPTIONS ? null : radios.map((r) => clip(labelOf(r) || r.value, 100)),
@@ -168,7 +170,7 @@ export const FORM_LIB = String.raw`
   // each read from the element as it is now (a field turned into a password field doesn't match).
   const signature = (item) => {
     const els = item.refs.map((r) => r.deref());
-    if (els.some((el) => !el || !el.isConnected)) return null;
+    if (els.some((el) => !el || !domConnected(el))) return null;
     return item.radio ? JSON.stringify([describeGroup(els), els.map((el) => describe(el, typeOf(el)))]) : JSON.stringify(describe(els[0], typeOf(els[0])));
   };
 `;
@@ -181,24 +183,24 @@ function readScript(token: string): string {
   ${FORM_LIB}
   const started = performance.now();
   // The page's fields, then those in open shadow roots (a frame's are never reached).
-  const all = [...document.querySelectorAll('input, textarea, select')];
+  const all = [...domQueryAll(document, 'input, textarea, select')];
   const roots = [];
   let seen = 0;
   const findRoots = (root) => {
-    for (const el of root.querySelectorAll('*')) {
+    for (const el of domQueryAll(root, '*')) {
       if (++seen > 50000) return;
-      if (el.shadowRoot) { roots.push(el.shadowRoot); findRoots(el.shadowRoot); }
+      if (domShadow(el)) { roots.push(domShadow(el)); findRoots(domShadow(el)); }
     }
   };
   findRoots(document);
-  for (const root of roots) all.push(...root.querySelectorAll('input, textarea, select'));
+  for (const root of roots) all.push(...domQueryAll(root, 'input, textarea, select'));
   const forms = [];
   const formIndex = new Map();
   const formLabel = (f) => {
-    const aria = clip(f.getAttribute('aria-label'), 80);
+    const aria = clip(domAttr(f, 'aria-label'), 80);
     if (aria) return aria;
-    const head = f.querySelector('legend, h1, h2, h3, h4');
-    return head ? clip(words(head), 80) : clip(f.getAttribute('name') || f.id, 60);
+    const head = domQuery(f, 'legend, h1, h2, h3, h4');
+    return head ? clip(words(head), 80) : clip(domAttr(f, 'name') || domAttr(f, 'id') || '', 60);
   };
   const formOf = (el) => {
     const f = el.form;
@@ -216,8 +218,8 @@ function readScript(token: string): string {
     const type = typeOf(el);
     if (SKIP_TYPES.has(type) || !visibleField(el, type)) continue;
     if (type === 'radio') {
-      if (el.matches(':disabled')) continue;
-      const name = el.getAttribute('name');
+      if (domMatches(el, ':disabled')) continue;
+      const name = domAttr(el, 'name');
       const group = name ? formOf(el) + '\u0000' + name : null;
       if (group && groups.has(group)) { groups.get(group).radios.push(el); continue; }
       const entry = { key: controls.length, radios: [el], form: formOf(el) };
@@ -240,7 +242,7 @@ function readScript(token: string): string {
     controls[i] = { key: entry.key, ...describeGroup(entry.radios), form: entry.form };
   }
   // A few reads are kept, so an earlier card still fills after the assistant reads again.
-  const reads = (globalThis.__chordForms = globalThis.__chordForms || new Map());
+  const reads = (globalThis[Symbol.for('__chordForms')] = globalThis[Symbol.for('__chordForms')] || new Map());
   reads.set(args.token, { url: location.href.split('#')[0], items });
   while (reads.size > 4) reads.delete(reads.keys().next().value);
   return { url: location.href, forms, controls, truncated };
@@ -254,9 +256,9 @@ const WRITE_LIB = String.raw`
   // What a person's typing or clicking sends: React listens for click on checkboxes and radios, and input on
   // text; Vue and Angular for input and change. A plain Event named click: a MouseEvent would toggle it again.
   const fire = (el, toggled) => {
-    if (toggled) el.dispatchEvent(new Event('click', { bubbles: true, composed: true }));
-    el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
-    el.dispatchEvent(new Event('change', { bubbles: true }));
+    if (toggled) domDispatch(el, new Event('click', { bubbles: true, composed: true }));
+    domDispatch(el, new Event('input', { bubbles: true, composed: true }));
+    domDispatch(el, new Event('change', { bubbles: true }));
   };
   // A field's state, as Undo needs it: text, the selected option, checked or not, the radio checked.
   const stateOf = (kind, els) =>
@@ -305,7 +307,7 @@ function fillScript(args: { token: string; writes: FillWrite[]; undo: string; hi
   const MAX_OPTIONS = ${ASSISTANT_FORM_MAX_OPTIONS};
   ${FORM_LIB}
   ${WRITE_LIB}
-  const read = globalThis.__chordForms && globalThis.__chordForms.get(args.token);
+  const read = globalThis[Symbol.for('__chordForms')] && globalThis[Symbol.for('__chordForms')].get(args.token);
   if (!read || read.url !== location.href.split('#')[0]) return { ok: false, why: 'navigated' };
   const targets = [];
   let gone = 0;
@@ -330,7 +332,7 @@ function fillScript(args: { token: string; writes: FillWrite[]; undo: string; hi
   }
   if (done.length === 0) return { ok: false, why: 'changed' };
   // What was there before stays here, for Undo, with what Chord put in: a field you've changed since is left alone.
-  const undos = (globalThis.__chordFillUndo = globalThis.__chordFillUndo || new Map());
+  const undos = (globalThis[Symbol.for('__chordFillUndo')] = globalThis[Symbol.for('__chordFillUndo')] || new Map());
   undos.set(args.undo, { url: read.url, entries: done.map((d) => ({ kind: d.kind, refs: d.els.map((el) => new WeakRef(el)), before: d.before, after: d.after })) });
   while (undos.size > 10) undos.delete(undos.keys().next().value);
   // Where the values went: each field outlined for a moment (a checkbox or radio by its label if the box is hidden).
@@ -342,7 +344,7 @@ function fillScript(args: { token: string; writes: FillWrite[]; undo: string; hi
   });
   const ring = (color) => ({ outline: '2px solid ' + color, outlineOffset: '2px' });
   marks.forEach((el, i) => {
-    el.animate([ring('transparent'), { ...ring(h.color), offset: 0.1 }, { ...ring(h.color), offset: 0.7 }, ring('transparent')], {
+    domAnimate(el, [ring('transparent'), { ...ring(h.color), offset: 0.1 }, { ...ring(h.color), offset: 0.7 }, ring('transparent')], {
       duration: h.ms,
       delay: reduce ? 0 : Math.min(i, 6) * h.stagger,
       easing: h.easing,
@@ -350,8 +352,8 @@ function fillScript(args: { token: string; writes: FillWrite[]; undo: string; hi
   });
   const first = marks[0];
   if (first) {
-    const r = first.getBoundingClientRect();
-    if (r.top < 0 || r.bottom > innerHeight || r.left < 0 || r.right > innerWidth) first.scrollIntoView({ block: 'center', inline: 'nearest', behavior: reduce ? 'auto' : 'smooth' });
+    const r = domRect(first);
+    if (r.top < 0 || r.bottom > innerHeight || r.left < 0 || r.right > innerWidth) domScrollTo(first, { block: 'center', inline: 'nearest', behavior: reduce ? 'auto' : 'smooth' });
   }
   return { ok: true, filled: done.length, skipped };
 })(${JSON.stringify(args)})`;
@@ -360,8 +362,9 @@ function fillScript(args: { token: string; writes: FillWrite[]; undo: string; hi
 /** Undo: each field back as it was, unless it no longer holds what Chord put there (you've changed it since). */
 function undoScript(args: { undo: string }): string {
   return String.raw`((args) => {
+  ${DOM_LIB}
   ${WRITE_LIB}
-  const undos = globalThis.__chordFillUndo;
+  const undos = globalThis[Symbol.for('__chordFillUndo')];
   const fill = undos && undos.get(args.undo);
   if (!fill || fill.url !== location.href.split('#')[0]) return { ok: false };
   undos.delete(args.undo);
@@ -369,7 +372,7 @@ function undoScript(args: { undo: string }): string {
   let kept = 0;
   for (const e of fill.entries.reverse()) {
     const els = e.refs.map((r) => r.deref());
-    if (els.some((el) => !el || !el.isConnected) || stateOf(e.kind, els) !== e.after) { kept++; continue; }
+    if (els.some((el) => !el || !domConnected(el)) || stateOf(e.kind, els) !== e.after) { kept++; continue; }
     put(e.kind, els, e.before);
     restored++;
   }

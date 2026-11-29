@@ -24,7 +24,7 @@ export const FRAME_CHAIN_FN = String.raw`const frameChain = (chain, el, top, at)
   for (const f of chain) {
     const frame = f.frame.deref();
     const held = f.doc.deref();
-    if (!frame || !held || !frame.isConnected || frame.ownerDocument !== doc) return { ok: false, why: 'stale' };
+    if (!frame || !held || !domConnected(frame) || domDoc(frame) !== doc) return { ok: false, why: 'stale' };
     // Still there, holding another page (#351, Fable's N2): said as such, for a frame that reloads itself.
     if (frame.contentDocument !== held) return { ok: false, why: 'frame-loaded' };
     if (at.nameOf(frame, 'iframe') !== f.name || at.itemsOf(frame) !== f.items || at.placeOf(frame) !== f.place) return { ok: false, why: 'changed' };
@@ -32,7 +32,7 @@ export const FRAME_CHAIN_FN = String.raw`const frameChain = (chain, el, top, at)
     doc = held;
   }
   if (el === undefined) return { ok: true, doc };
-  if (!el || !el.isConnected) return { ok: false, why: 'changed' };
-  if (el.ownerDocument !== doc) return { ok: false, why: 'stale' };
+  if (!el || !domConnected(el)) return { ok: false, why: 'changed' };
+  if (domDoc(el) !== doc) return { ok: false, why: 'stale' };
   return { ok: true, doc };
 }`;
