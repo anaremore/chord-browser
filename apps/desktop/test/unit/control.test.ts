@@ -1326,7 +1326,7 @@ describe('acting through the gate (S18 M2c)', () => {
   ];
   /** A page answering the snapshot script with ELEMENTS, and each act step; `steps` records them. */
   /** How a test changes the page's answers: a field turned sensitive, the focus elsewhere, something over the point. */
-  type Twist = { inFrame?: boolean; ambiguous?: boolean; ambiguousAt?: Record<string, number>; ambiguousCompare?: boolean; goneWhy?: 'changed' | 'ambiguous' | 'row-empty'; compareWhy?: string; part?: (events: EventEmitter) => unknown; field?: Field; focused?: boolean; hit?: { role: string; name: string }; moved?: boolean; lost?: boolean; noMove?: boolean; there?: boolean; noMoveOff?: boolean; stray?: boolean; unguard?: 'timeout' | 'gone' | 'expired'; noRisk?: boolean; keydownPassed?: boolean; passed?: number; movedTimes?: number; unseen?: boolean; goneAfterKey?: boolean; pressUnseen?: boolean; watchedAt?: number; sent?: () => { type: string }[]; multiline?: boolean; codes?: string[]; replaced?: Record<string, number>; others?: number; unchanged?: boolean; has?: boolean; place?: (op: string) => { items: string; path: string; row?: string }; read?: { url?: string; cut?: Record<string, boolean>; meanwhile?: (events: EventEmitter) => void; extra?: unknown[] }; at?: { url: string } };
+  type Twist = { inFrame?: boolean; ambiguous?: boolean; ambiguousAt?: Record<string, number>; ambiguousCompare?: boolean; goneWhy?: 'changed' | 'ambiguous' | 'row-empty'; compareWhy?: string; part?: (events: EventEmitter) => unknown; field?: Field; focused?: boolean; hit?: { role: string; name: string }; moved?: boolean; lost?: boolean; noMove?: boolean; there?: boolean; noMoveOff?: boolean; stray?: boolean; unguard?: 'timeout' | 'gone' | 'expired'; noRisk?: boolean; keydownPassed?: boolean; passed?: number; movedTimes?: number; unseen?: boolean; goneAfterKey?: boolean; pressUnseen?: boolean; watchedAt?: number; sent?: () => { type: string }[]; multiline?: boolean; codes?: string[]; replaced?: Record<string, number>; others?: number; unchanged?: boolean; has?: boolean; place?: (op: string) => { items: string; path: string; row?: string }; read?: { url?: string; cut?: Record<string, boolean>; meanwhile?: (events: EventEmitter) => void; extra?: unknown[] }; at?: { url: string }; hold?: { op: string; mode?: string; until: Promise<unknown> } };
   const page = (steps: string[], onAct?: (events: EventEmitter, op: string) => void, twist: Twist = {}) => async (code: string, events: EventEmitter) => {
     // The page preload's guard (preload/agent-guard.ts): what it stopped, as if the focus moved between the check and the input.
     twist.codes?.push(code);
@@ -1373,6 +1373,8 @@ describe('acting through the gate (S18 M2c)', () => {
     if (args.op) {
       steps.push(args.op);
       onAct?.(events, args.op);
+      // An op that waits on the test (#414, S4): the page answering it only once something else has happened.
+      if (twist.hold && twist.hold.op === args.op && (twist.hold.mode === undefined || twist.hold.mode === args.mode)) await twist.hold.until;
       const el = ELEMENTS[args.key!]!;
       const f = twist.field ?? el.field;
       const said = { role: el.role, name: el.name, ...(f ? { field: f } : {}), ...(twist.place ? twist.place(args.op) : {}), ...(twist.inFrame ? { inFrame: true } : {}) };
@@ -2428,7 +2430,7 @@ describe('acting through the gate (S18 M2c)', () => {
       expect(refusal(await t.call('click', { tab_id: t.tab, ref })).refused).toBe('The user said no to this step. Don’t try it another way; ask the user what to do.');
       expect(t.at.input.filter((e) => (e as { type: string }).type === 'mouseDown')).toEqual([]);
       const step = t.cards.find((c) => c.kind === 'step')!;
-      expect([step.description, step.step]).toEqual(['click “Delete draft”', { why: 'delete', site: 'news.test', fields: [], more: 0, look: { tool: 'click', name: 'Delete draft', submits: false } }]);
+      expect([step.description, step.step]).toEqual(['click “Delete draft”', { why: 'delete', site: 'news.test', fields: [], more: 0, look: { tool: 'click', name: 'Delete draft', showsName: false, submits: false } }]);
       // Allowed: it goes, and the next time asks again.
       const u = await acting();
       await u.call('click', { tab_id: u.tab, ref });
@@ -2446,7 +2448,7 @@ describe('acting through the gate (S18 M2c)', () => {
     try {
       const t = await acting({ answer: 'deny', act: { siteAllowed: () => true } });
       await t.call('click', { tab_id: t.tab, ref: `e${ELEMENTS.length}` });
-      expect(t.cards.find((c) => c.kind === 'step')!.step).toEqual({ why: 'submit', site: 'news.test', fields: ['Name', 'Email', 'Reason'], more: 0, look: { tool: 'click', name: 'Continue', submits: true } });
+      expect(t.cards.find((c) => c.kind === 'step')!.step).toEqual({ why: 'submit', site: 'news.test', fields: ['Name', 'Email', 'Reason'], more: 0, look: { tool: 'click', name: 'Continue', showsName: false, submits: true } });
     } finally {
       ELEMENTS.pop();
     }
@@ -2494,9 +2496,9 @@ describe('acting through the gate (S18 M2c)', () => {
       expect(t.at.debugging).not.toContain('Fetch.continueRequest');
     });
 
-    it('a Don’t that lands while the text goes in: kept in its own slot, never overwritten to “done” by the checks after it (Argon’s B3a)', async () => {
-      // The text goes in slowly (a real timer), so the Send data card the click's post opened is up meanwhile, and its
-      // Don't comes before the action's own checks after the text (typedWhere), which answer null.
+    it('a Don’t that lands while the text goes in: what went in is judged once the action answered, so sendsDenied', async () => {
+      // The text goes in slowly (a real timer), so the Send data card the click's post opened is up meanwhile. The text
+      // went in after the Don't: judged at the Don't, it would be stepDenied (the slot itself: the row below).
       const box: { t?: Awaited<ReturnType<typeof acting>> } = {};
       let typing = false;
       let answered = false;
@@ -2514,6 +2516,56 @@ describe('acting through the gate (S18 M2c)', () => {
       expect(refusal(out).refused).toBe(ACT_REFUSALS.sendsDenied);
       expect(t.at.text).toEqual(['wool']);
       expect(t.at.debugging).not.toContain('Fetch.continueRequest');
+    });
+
+    it('a Don’t applied while the action still checks where its text went: the check’s null never overwrites it (#414, Opus’s S4)', async () => {
+      // The fields' compare (typedWhere, after the text) held until the card's Don't has been applied to the call.
+      let release: () => void = () => undefined;
+      const until = new Promise<void>((r) => (release = r));
+      const box: { t?: Awaited<ReturnType<typeof acting>> } = {};
+      let answered = false;
+      const t = await acting({
+        deep: { posts: true },
+        answer: 'hold',
+        twist: { passed: 1, hold: { op: 'values', mode: 'compare', until } },
+        act: { siteAllowed: () => true },
+        onCard: () =>
+          void queueMicrotask(() => {
+            answered = true;
+            box.t!.holds.at(-1)!('deny');
+            // Let the Don't reach the call (askHeld, byDeadline, its answer applied), then the compare answers null.
+            setTimeout(release, 50);
+          }),
+      });
+      box.t = t;
+      const out = await t.call('type', { tab_id: t.tab, ref: 'e2', text: 'wool' });
+      expect(answered).toBe(true);
+      expect(t.steps.filter((s) => s === 'values')).toHaveLength(2);
+      expect(refusal(out).refused).toBe(ACT_REFUSALS.sendsDenied);
+      expect(t.at.debugging).not.toContain('Fetch.continueRequest');
+    });
+
+    it('a Don’t, then the hold lost right after it (a debugger detached, no crash): still the user’s no, never “couldn’t check” (#414, Opus’s nit)', async () => {
+      // The Don't drops what was held (Fetch.fulfillRequest, sent as askHeld answers); the hold is lost right after,
+      // past askHeld's own check and before the call's (tools-act's `!sentRefused`).
+      const t = await acting({ deep: { posts: true }, answer: 'deny', act: { siteAllowed: () => true } });
+      const contents = t.pages.get('n1')!.contents as unknown as { debugger: { sendCommand(method: string, params?: unknown): Promise<unknown> } };
+      const send = contents.debugger.sendCommand.bind(contents.debugger);
+      let dropped = false;
+      contents.debugger.sendCommand = (method: string, params?: unknown) => {
+        if (method === 'Fetch.fulfillRequest' && !dropped) {
+          dropped = true;
+          queueMicrotask(() => void leaseLost.add(contents));
+        }
+        return send(method, params);
+      };
+      try {
+        expect(refusal(await t.call('click', { tab_id: t.tab, ref: 'e1' })).refused).toBe(ACT_REFUSALS.sendsDenied);
+        expect(dropped).toBe(true);
+        expect(leaseLost.has(contents)).toBe(true);
+      } finally {
+        leaseLost.delete(contents);
+      }
     });
 
     it('type whose text the page never let in (its beforeinput not passed): only its focus click went in, so stepDenied (Argon’s B3b)', async () => {

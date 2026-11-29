@@ -365,6 +365,10 @@ test('step cards say what the step is (#360): a button’s weak words name it, w
     expect(await deny(viewing, at('Click “View order”'), 'This could place an order or pay.')).toBe(STEP_NO);
     expect(await deny(mcp.call('click', { tab_id: 'a1', ref: refOf(outline, 'button "Subscribe"') }), at('Subscribe'), null)).toBe(STEP_NO);
     expect(await deny(mcp.call('click', { tab_id: 'a1', ref: refOf(outline, 'button "Accept"') }), at('Click “Accept”'), 'This could accept terms or create an account.')).toBe(STEP_NO);
+    // #414: an icon-only button (its name isn't what it shows: B1), and a link to a delete address (S2): today's title.
+    const today = at('Place the order');
+    expect(await deny(mcp.call('click', { tab_id: 'a1', ref: refOf(outline, 'button "Track order"') }), today, null)).toBe(STEP_NO);
+    expect(await deny(mcp.call('click', { tab_id: 'a1', ref: refOf(outline, 'link "View my order"') }), today, null)).toBe(STEP_NO);
     // None of them pressed.
     expect(await log()).toBe('');
     // A plain button whose script posts: no step card; its Send data card's Don't, after the click went in.

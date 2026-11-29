@@ -55,7 +55,8 @@ describe('the gate doesn’t change (#360)', () => {
       for (const [shape, a, e] of shapes(w)) {
         const c = classifyStep(a, e);
         if (c.class === 'act') continue;
-        const look = { tool: a.tool, name: e.name, ...(e.text ? { shows: e.text } : {}), submits: e.submits };
+        // As tools-act gives it (#414: whether it shows its name, its address's words).
+        const look = { tool: a.tool, name: e.name, ...(e.text ? { shows: e.text } : {}), showsName: !e.text, href: e.href, submits: e.submits };
         const plain = stepTitle(c.why, 'shop.example');
         const soft = stepTitle(c.why, 'shop.example', look) !== plain || stepHint(c.why, look) !== null;
         // Softened only where the word is weak (or Subscribe's), it's a click on its own name, and it doesn't submit.

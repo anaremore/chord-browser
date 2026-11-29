@@ -334,7 +334,10 @@ export async function startAgentSite(): Promise<{ server: Server; origin: string
       '<title>Orders</title><main><output id=log></output> ' +
       '<button data-n=view>View order</button> <button data-n=sub>Subscribe</button> ' +
       '<div class=cookies><p>We use cookies.</p><button data-n=accept>Accept</button></div> ' +
-      '<button data-n=heart>Heart</button></main><script>' +
+      '<button data-n=heart>Heart</button> ' +
+      // #414: an icon-only button named by its aria-label (B1), and a link whose name reads but whose address deletes (S2).
+      '<button data-n=icon aria-label="Track order"><svg width=12 height=12 aria-hidden=true><rect width=12 height=12 /></svg></button> ' +
+      '<a data-n=link href="/orders/7/delete">View my order</a></main><script>' +
       'addEventListener("click", (e) => { const n = e.target.dataset && e.target.dataset.n; if (!n) return; log.textContent += n + " ";' +
       ' if (n === "heart") fetch("/titles-heart", { method: "POST", body: "x" }).catch(() => {}); });' +
       '</script>',

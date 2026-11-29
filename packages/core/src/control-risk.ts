@@ -50,6 +50,11 @@ export interface RiskElement {
   name: string;
   /** What it shows, when that isn't its name (an `aria-label` that says *Save draft* on a button that reads *Pay $500*): both count. */
   text?: string;
+  /**
+   * Its visible text is its name (#360, Neon's B1 of #414): never set for an element that shows nothing (an icon, a
+   * picture of words), whose `text` is empty too. Only a step card's title reads it; whether a step asks never does.
+   */
+  showsName?: boolean;
   /** A link's address's words (its path and query), else empty. */
   href: string;
   /** A link whose address couldn't be read (too long, not decodable): asked, as unknown (#112 review 1). */
@@ -290,7 +295,49 @@ export interface StepLook {
   tool: string;
   name: string;
   shows?: string;
+  /** Its visible text is its name (RiskElement's showsName): an element that shows nothing is never named on its card. */
+  showsName?: boolean;
+  /** A link's address's words (RiskElement's href). */
+  href?: string;
   submits?: boolean;
+}
+
+/**
+ * Words that only read (#414, Opus's S1): a name is soft only when each of its words is one of its weak ones, one of
+ * these, or a number. *Track my order* is soft; *Place your order*, *Book now*, *Realizar pedido* and *Jetzt buchen*
+ * aren't, whatever phrase lists say. Kept short on purpose: a word missing here only keeps today's title.
+ */
+const READING_WORDS: ReadonlySet<string> = new Set([
+  // English, and a cookie banner's.
+  'view', 'see', 'show', 'track', 'tracking', 'review', 'details', 'detail', 'history', 'status', 'summary', 'info',
+  'my', 'your', 'our', 'all', 'the', 'this', 'a', 'an', 'of', 'for', 'and', 'to', 'i', 'cookies', 'cookie', 'only', 'necessary', 'essential', 'selected',
+  // Spanish and Portuguese.
+  'ver', 'detalles', 'detalhes', 'mi', 'mis', 'meu', 'meus', 'minha', 'minhas', 'estado', 'historial', 'histórico', 'todo', 'todos', 'todas', 'tudo', 'el', 'los', 'las', 'del', 'do', 'da', 'o',
+  // French.
+  'voir', 'détails', 'mon', 'mes', 'ma', 'suivre', 'historique', 'le', 'la', 'les', 'de', 'du', 'des', 'tout', 'tous',
+  // German.
+  'ansehen', 'anzeigen', 'meine', 'mein', 'meinen', 'verlauf', 'alle', 'die', 'der', 'das',
+  // Italian.
+  'vedi', 'visualizza', 'dettagli', 'mio', 'miei', 'mia', 'mie', 'stato', 'storico', 'tutto', 'tutti', 'il', 'lo', 'le', 'di',
+]);
+
+/** Japanese reading words, matched within a name (no spaces): 注文履歴, 予約を見る. Never する (注文する is ordering). */
+const READING_CJK: readonly string[] = ['履歴', '見る', '一覧', '詳細', '状況', '内容', '表示', 'を', 'の'];
+
+/** Quote marks: a name with one could make the title read as another (*order” on yourbank.com? “*: #414, S3). */
+const QUOTES = /["“”„‟«»〝〞＂]/u;
+
+/** Each word of the name is one of `matched` (its weak or Subscribe words), a reading word, or a number. */
+function onlyReading(name: string, matched: readonly string[]): boolean {
+  for (const word of wordsOf(name)) {
+    if (matched.includes(word) || READING_WORDS.has(word) || /^\p{N}+$/u.test(word)) continue;
+    if (!CJK.test(word)) return false;
+    // Japanese runs together: what's left once its matched and reading words are taken out must be nothing.
+    let rest = word;
+    for (const w of [...matched.filter((m) => CJK.test(m)), ...READING_CJK].sort((x, y) => y.length - x.length)) rest = rest.split(w).join('');
+    if (rest !== '') return false;
+  }
+  return true;
 }
 
 /** Every RISK_WORDS word the text has, of every why, matched as riskWordsWhy matches. */
@@ -310,12 +357,15 @@ function matchesOf(text: string): { why: RiskWhy; word: string }[] {
  * all of whose words of every why are weak ones of this why (Argon's B1, B2); null keeps today's title.
  */
 function softness(why: RiskWhy, look: StepLook | undefined): 'weak' | 'subscribe' | null {
-  if (!look || look.tool !== 'click' || look.submits) return null;
+  // A click that shows its name (never an icon or a picture of words: #414, B1) and doesn't submit.
+  if (!look || look.tool !== 'click' || look.submits || look.showsName !== true) return null;
   const name = cleanName(look.name);
-  if (!name || name.length > 60) return null;
+  if (!name || name.length > 60 || QUOTES.test(name)) return null;
   if (look.shows !== undefined && look.shows !== '' && cleanName(look.shows).toLowerCase() !== name.toLowerCase()) return null;
+  // A link to a delete or sign-out address is never named softly (#414, S2), whatever its why.
+  if (look.href && riskWordsWhy(look.href, ['delete', 'sign-out'], NOT_IN_ADDRESSES)) return null;
   const found = matchesOf(name);
-  if (!found.length) return null;
+  if (!found.length || !onlyReading(name, found.map((m) => m.word))) return null;
   if (why === 'pay' && found.every((m) => m.why === 'pay' && SUBSCRIBE_WORDS.includes(m.word))) return 'subscribe';
   const weak = WEAK_RISK_WORDS[why] ?? [];
   return found.every((m) => m.why === why && weak.includes(m.word)) ? 'weak' : null;

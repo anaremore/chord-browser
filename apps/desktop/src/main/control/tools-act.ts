@@ -696,7 +696,15 @@ async function actOn(call: Call, tool: ActTool, args: Record<string, unknown>, l
           ...(tool === 'type' && typeof text === 'string' ? { typed: text } : {}),
           ...targetOf(element, site, host.siteOf),
           // For its title (#360): a click whose words aren't sure names the button, never a guess.
-          look: { tool, name: element.name, ...(element.risk?.text ? { shows: element.risk.text } : {}), submits: element.risk?.submits === true },
+          // Whether it shows its name (#414, B1), and a link's address words (S2).
+          look: {
+            tool,
+            name: element.name,
+            ...(element.risk?.text ? { shows: element.risk.text } : {}),
+            showsName: element.risk?.showsName === true,
+            ...(element.risk?.href ? { href: element.risk.href } : {}),
+            submits: element.risk?.submits === true,
+          },
         },
         // Show me: the element outlined in its page, the card still up (the service shows the tab in the window).
         show: () => void actOn({ op: 'point', highlight: true }),

@@ -38,9 +38,12 @@ What changes:
 The new `stepTitle(why, site, look?)` and `stepHint(why, look?)`. `look` is `{ tool, name, shows?, submits? }`: the step's tool, the element's name, its visible text when that differs (the card's *It reads*), and whether it submits a form (`risk.submits`). A **soft** look is one where all of these hold:
 - it's a **click** (never `type`, `press_key`, `select_option` or `hover`);
 - the element **doesn't submit** a form (Argon's B1: a form-submit button gets its why from the form, which the title can't see);
-- its **visible text, if any, is its name** (Argon's B1: an aria-label "View order" on a button that shows "Pay $500" is never softened);
+- its **visible text is its name** (Argon's B1: an aria-label "View order" on a button that shows "Pay $500" is never softened). An element that **shows nothing**, such as an icon or a picture of words, is never softened either (#414, Neon's B1: the page's `showsName`);
 - its name, cleaned as `quotedName` shows it (one shared `cleanName`: Argon's SF1), is **not empty and at most 60 characters**;
-- **every** `RISK_WORDS` match in that name, **across all whys** (Argon's B2: "Delete order", "Agree and submit"), is a weak word of the step's why, or, for `pay`, one of Subscribe's words.
+- **every** `RISK_WORDS` match in that name, **across all whys** (Argon's B2: "Delete order", "Agree and submit"), is a weak word of the step's why, or, for `pay`, one of Subscribe's words;
+- **every other word only reads** (#414, Opus's S1): a short list per language (*view*, *track*, *my*, *details*, *history*, *all*, *cookies*…, 履歴, 見る, を, の) or a number. *Track my order* and *Accept all cookies* are soft; *Place your order*, *Book now*, *Realizar pedido*, *Jetzt buchen*, 注文する and 同意する keep today's title. A word missing from the list only keeps today's title;
+- a link's **address** has no delete or sign-out words (#414, S2: *View order* to `/orders/7/delete`);
+- the name has **no quote marks** (#414, S3: *order” on yourbank.com? “* would make the title read as another site).
 
 A soft `pay` look whose matches are all Subscribe's gets the Subscribe title; one whose matches are all weak gets the weak title and hint. A soft `sign-up` look gets the weak title and hint. **Anything else keeps today's title, word for word, and no hint.** The title names what the step does only where Chord's words aren't sure.
 
@@ -146,4 +149,6 @@ In each, `classifyStep`'s class and why, and `stepDanger`, are the same as befor
 - **A button named only by an icon** (an empty name) keeps today's title.
 - **Danger stays by why:** a weak `pay` card's Allow is still red.
 - **A hostile one-click purchase named "View order"** (a script on a plain button) still asks, with the hint, a red Allow, and its sends held. Its title is softer; it's #212's (risk from context) to judge by what the page does.
-- **"Upgrade" and "Book now" as links** get the soft title too: a deliberate trade-off, since links to such pages are mostly reading.
+- **"Upgrade" alone, as a link or a button**, gets the soft title: a deliberate trade-off. *Book now* and *Upgrade now* don't (*now* isn't a reading word).
+- **A Send data *Don't* doesn't stop the rest of the action** (#414): what the page sends after it is still dropped (`sends.ts`). Aborting the rest of the input could be a follow-up.
+- **The action's own failure wins over the user's no**, so the agent may try again; its next card asks again.
