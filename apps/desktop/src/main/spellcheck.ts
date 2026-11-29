@@ -59,6 +59,17 @@ export function setDictionarySource(googleFree: boolean): void {
   dictionarySource = source;
 }
 
+/**
+ * A session's languages set, its spelling left on or off as it was: Electron's setSpellCheckerLanguages turns spelling
+ * on when it sets languages and off when it sets none (#481 r1, measured: a session with spelling off had it on again
+ * after its turn; picking a language in Settings with spelling off did the same).
+ */
+function setLanguages(ses: Session, languages: string[]): void {
+  const on = ses.isSpellCheckerEnabled();
+  ses.setSpellCheckerLanguages(languages);
+  if (ses.isSpellCheckerEnabled() !== on) ses.setSpellCheckerEnabled(on);
+}
+
 /** Apply the spelling settings to a session; in Google-free mode, only dictionaries already downloaded. */
 export function applySpellcheck(ses: Session, settings: SpellcheckSettings, googleFree: boolean): void {
   setDictionarySource(googleFree);
@@ -72,6 +83,14 @@ export function applySpellcheck(ses: Session, settings: SpellcheckSettings, goog
   if (languages.length === 0) return;
   // What's wanted now, even if it's what the session has: a change queued before this one is then set to it, not to the older.
   wantedLanguages.set(ses, languages);
+  // Waiting for its turn (its languages cleared meanwhile): the turn sets what's wanted then (#481 r1, Fable's SF1).
+  if (waiting.has(ses)) return;
+  // Its download skipped in its turn (Google-free, or spelling off, then): tried now that it's wanted (#481 r1).
+  if (skipped.has(ses) && settings.enabled && !googleFree) {
+    skipped.delete(ses);
+    enqueue(() => languagesAgain(ses));
+    return;
+  }
   if (languages.join() !== ses.getSpellCheckerLanguages().join()) setInTurn(ses);
 }
 
@@ -81,10 +100,11 @@ export function applySpellcheck(ses: Session, settings: SpellcheckSettings, goog
  * check proxy (main/proxy.ts) and fails, and turning spelling off and on doesn't try it again (measured): setting the
  * session's languages again does. So while `ready` (the session's `proxies.ready`) is pending, spelling is off in it;
  * once it resolves, the settings `settings()` gives then apply first (they set where dictionaries come from, app-wide),
- * and only then, with spelling on and not in Google-free mode, its languages are set again (none, then its own) so a
- * download that failed is tried now: never from Google's CDN in Google-free mode (#464 r3, the planner's check). A proxy
- * that never takes leaves spelling off in that session: `ready` resolves only once the proxy takes, and never rejects
- * (main/proxy.ts, #325), so nothing here is left unhandled. No wait (no proxy being set): the settings at once.
+ * then its languages are cleared (ending any download Chromium started as the session was made, #481 r1) and set back
+ * in its turn, one session at a time (#476): with a download waited for if spelling is on and not Google-free then,
+ * never from Google's CDN in Google-free mode (#464 r3, the planner's check). A proxy that never takes leaves spelling
+ * off in that session: `ready` resolves only once the proxy takes, and never rejects (main/proxy.ts, #325), so nothing
+ * here is left unhandled. No wait (no proxy being set): the settings at once.
  */
 export function applySpellcheckWhenReady(ses: Session, settings: () => { spellcheck: SpellcheckSettings; googleFree: boolean }, ready: Promise<void> | null): void {
   if (!ready) {
@@ -94,66 +114,85 @@ export function applySpellcheckWhenReady(ses: Session, settings: () => { spellch
   ses.setSpellCheckerEnabled(false);
   void ready.then(() => {
     const now = settings();
+    if (systemManaged) return applySpellcheck(ses, now.spellcheck, now.googleFree);
+    // Its own languages first, as applySpellcheck keeps them (what "System" goes back to), before they're cleared.
+    if (!systemLanguages.has(ses)) systemLanguages.set(ses, ses.getSpellCheckerLanguages());
+    waiting.add(ses);
     applySpellcheck(ses, now.spellcheck, now.googleFree);
-    if (now.spellcheck.enabled && !now.googleFree)
-      downloadAgain(ses, () => {
-        const then = settings();
-        return then.spellcheck.enabled && !then.googleFree;
-      });
+    // Nothing downloads until its turn: one started as the session was made would write the shared file beside the
+    // turn before (#481 r1, Fable's SF1: a second download in 23 of 60 launches, the file deleted in 3).
+    setLanguages(ses, []);
+    enqueue(() => backInTurn(ses, settings));
   });
 }
 
 /**
- * The sessions whose downloads are tried again, one at a time (#476). Chromium keeps one dictionary file per language
- * for the whole app (userData/Dictionaries), not one per session: sessions whose proxies were set together (a launch
- * with one saved) tried theirs again together, each writing that one file, and one that read it mid-write took it
- * for broken and deleted it (measured: 3 launches of 12 ended with no dictionary, though each session said its own
- * was in). One at a time, the next finds the file whole and reads it, writing nothing.
+ * The sessions' turns, one at a time (#476, #481). Chromium keeps one dictionary file per language for the whole app
+ * (userData/Dictionaries), not one per session: sessions downloading together (their proxies set together at a launch
+ * with one saved, or a language picked in Settings) each wrote that one file, and one that read it mid-write took it
+ * for broken and deleted it (measured: 3 launches of 12, and 4 Settings changes of 6, ended with no dictionary, though
+ * each session said its own was in). In turn, the first downloads it; the next starts once the one before says its
+ * dictionary is in, or failed, or after DOWNLOAD_TURN_MS, and then usually finds the file and reads it. Not always: a
+ * turn that ran out its DOWNLOAD_TURN_MS can still be writing when the next starts, and a session that never waited
+ * (no proxy being set as it was made) downloads as Chromium starts it, outside the turns. A turn that throws is
+ * logged, and the next goes on.
  */
-let downloads: Promise<void> = Promise.resolve();
+let turns: Promise<void> = Promise.resolve();
 /** How long one session's turn waits for Chromium to say its dictionaries are in, or failed: never the next held for good. */
-const DOWNLOAD_TURN_MS = 15_000;
-
-/**
- * A session's languages set again (none, then the same): Chromium tries a dictionary download that failed. In its turn
- * (`downloads`), and only if `still` says it's still wanted then (spelling on, not Google-free). Not macOS.
- */
-function downloadAgain(ses: Session, still: () => boolean): void {
-  if (systemManaged) return;
-  // Its own languages first, as applySpellcheck keeps them: what "System" goes back to.
-  if (!systemLanguages.has(ses)) systemLanguages.set(ses, ses.getSpellCheckerLanguages());
-  downloads = downloads.then(() => (still() ? languagesAgain(ses) : undefined));
-}
-
+export const DOWNLOAD_TURN_MS = 15_000;
 /** What each session's languages are to be, for its turn (the latest asked, so a quick second change is the one set). */
 const wantedLanguages = new WeakMap<Session, string[]>();
+/** Sessions whose languages are cleared until their turn (applySpellcheckWhenReady). */
+const waiting = new WeakSet<Session>();
+/** Sessions whose turn set their languages back with no download (spelling off, or Google-free, then). */
+const skipped = new WeakSet<Session>();
+
+function enqueue(turn: () => Promise<void> | void): void {
+  turns = turns.then(turn).catch((error: unknown) => console.error('Spelling: a session’s dictionary turn failed:', error));
+}
 
 /**
- * A session's languages changed (Settings → Spelling's language, or "Same as your computer"): set in its turn, as a
- * download tried again is, since each session downloads a new language into the same file (#481 r1, Opus: deleted in
- * 4 of 6 changes). Set then to what's wanted then; nothing if that's what it has.
+ * A waiting session's turn: its languages back, always (spelling off or Google-free still keep the list), and a
+ * download waited for only if spelling is on and not Google-free now. Not macOS.
+ */
+function backInTurn(ses: Session, settings: () => { spellcheck: SpellcheckSettings; googleFree: boolean }): Promise<void> | void {
+  waiting.delete(ses);
+  const languages = wantedLanguages.get(ses) ?? systemLanguages.get(ses) ?? [];
+  // Back already (a second wait queued for it, the settings changed while its proxy was being set): nothing to set,
+  // and nothing Chromium would answer for.
+  if (languages.length === 0 || languages.join() === ses.getSpellCheckerLanguages().join()) return;
+  const now = settings();
+  if (now.spellcheck.enabled && !now.googleFree) return inTurn(ses, languages, () => setLanguages(ses, languages));
+  skipped.add(ses);
+  setLanguages(ses, languages);
+}
+
+/**
+ * A session's languages changed (Settings → Spelling's language, or "Same as your computer"): set in its turn, since
+ * each session downloads a new language into the same file (#481 r1, Opus). Set then to what's wanted then; nothing if
+ * that's what it has.
  */
 function setInTurn(ses: Session): void {
-  downloads = downloads.then(() => {
+  enqueue(() => {
     const now = wantedLanguages.get(ses);
-    if (!now || now.join() === ses.getSpellCheckerLanguages().join()) return;
-    return inTurn(ses, now, () => ses.setSpellCheckerLanguages(now));
+    if (!now || waiting.has(ses) || now.join() === ses.getSpellCheckerLanguages().join()) return;
+    return inTurn(ses, now, () => setLanguages(ses, now));
   });
 }
 
-/** The languages set again (none, then the same). */
-function languagesAgain(ses: Session): Promise<void> {
-  const languages = ses.getSpellCheckerLanguages();
-  if (languages.length === 0) return Promise.resolve();
+/** The languages set again (none, then the same): Chromium tries a download it skipped or that failed. */
+function languagesAgain(ses: Session): Promise<void> | void {
+  const languages = wantedLanguages.get(ses) ?? ses.getSpellCheckerLanguages();
+  if (languages.length === 0 || waiting.has(ses)) return;
   return inTurn(ses, languages, () => {
-    ses.setSpellCheckerLanguages([]);
-    ses.setSpellCheckerLanguages(languages);
+    setLanguages(ses, []);
+    setLanguages(ses, languages);
   });
 }
 
 /** `set` run; resolves once each of `languages` says its dictionary is in or its download failed, or DOWNLOAD_TURN_MS. */
 function inTurn(ses: Session, languages: readonly string[], set: () => void): Promise<void> {
-  return new Promise<void>((resolve) => {
+  return new Promise<void>((resolve, reject) => {
     const left = new Set(languages);
     const answered = (_event: unknown, language: string) => {
       left.delete(language);
@@ -168,6 +207,13 @@ function inTurn(ses: Session, languages: readonly string[], set: () => void): Pr
     const timer = setTimeout(done, DOWNLOAD_TURN_MS);
     ses.on('spellcheck-dictionary-initialized', answered);
     ses.on('spellcheck-dictionary-download-failure', answered);
-    set();
+    try {
+      set();
+    } catch (error) {
+      clearTimeout(timer);
+      ses.off('spellcheck-dictionary-initialized', answered);
+      ses.off('spellcheck-dictionary-download-failure', answered);
+      reject(error);
+    }
   });
 }

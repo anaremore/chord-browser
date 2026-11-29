@@ -6,12 +6,14 @@
  * (--host-resolver-rules), because Chromium never sends loopback addresses
  * through a proxy. What each server saw is the proof of which way a request went.
  */
-import { lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { createServer as createTcpServer, connect, type AddressInfo, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test';
+import { DICTIONARY_SHA256 } from '../dictionaries';
 import { failOnMainErrors, watchForMainErrors } from './main-errors';
 import { lookedUpHosts } from './netlog';
 
@@ -398,6 +400,11 @@ function dictionariesIn(dir: string): string[] {
   return found;
 }
 
+/** The profile's dictionaries once Chord has quit: whole (the pinned one, test/dictionaries.ts), never one that was there for an instant. */
+function wholeDictionariesIn(dir: string): number {
+  return dictionariesIn(dir).filter((file) => createHash('sha256').update(readFileSync(file)).digest('hex') === DICTIONARY_SHA256).length;
+}
+
 test('a launch with a proxy saved: the spelling dictionary still downloads, never inside the proxy’s check (#464 r3)', async () => {
   // Windows checks en-US with its own spellchecker, and macOS checks every language with its own (spellcheck.ts): neither
   // downloads a dictionary for it. The gate itself is pinned by test/unit/spellcheck-ready.test.ts on every platform.
@@ -434,6 +441,39 @@ test('a launch with a proxy saved: the spelling dictionary still downloads, neve
   } finally {
     await app.close();
   }
+  // Still there, and whole, once Chord has quit (#481 r1, Fable's N2).
+  expect(wholeDictionariesIn(profile), 'no whole dictionary after quitting').toBe(1);
+  rmSync(profile, { recursive: true, force: true, maxRetries: 3 });
+});
+
+test('a launch with a proxy saved and spelling off: each session keeps its languages, and spelling stays off (#481 r1)', async () => {
+  test.skip(process.platform !== 'linux', 'en-US is checked by the system’s own spellchecker here: no languages are set');
+  const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
+  let app = await launch(profile, { CHORD_HOME_URL: 'about:blank' });
+  try {
+    const settings = await privacy(app, await pageWhere(app, isShell));
+    await settings.evaluate(() =>
+      (window as unknown as { chord: { settings: { set(s: unknown): Promise<void> } } }).chord.settings.set({
+        proxy: { mode: 'server', server: { scheme: 'http', host: '10.9.9.9', port: 3128, bypass: [] }, pac: null },
+        spellcheck: { enabled: false, language: null },
+      }),
+    );
+  } finally {
+    await app.close();
+  }
+  app = await launch(profile, { CHORD_HOME_URL: 'about:blank' });
+  try {
+    await pageWhere(app, isShell);
+    // Each session's turn has set its languages back (cleared while it waited), with no download waited for.
+    const spelling = () =>
+      app.evaluate(({ session }) => [session.defaultSession, session.fromPartition('persist:default')].map((s) => ({ on: s.isSpellCheckerEnabled(), languages: s.getSpellCheckerLanguages() })));
+    await expect.poll(spelling).toEqual([
+      { on: false, languages: ['en-US'] },
+      { on: false, languages: ['en-US'] },
+    ]);
+  } finally {
+    await app.close();
+  }
   rmSync(profile, { recursive: true, force: true, maxRetries: 3 });
 });
 
@@ -464,6 +504,7 @@ test('a language picked in Settings: its dictionary is written once and kept, ne
   } finally {
     await app.close();
   }
+  expect(wholeDictionariesIn(profile), 'no whole dictionary after quitting').toBe(1);
   rmSync(profile, { recursive: true, force: true, maxRetries: 3 });
 });
 
