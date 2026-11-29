@@ -133,7 +133,12 @@ export class Peeks {
       // Before its first page came, its address is where it's going (Neon's NSF2 on #323).
       const url = this.deps.tabs.floatingAddress(peek.nodeId);
       const view = this.deps.tabs.adopt(peek.nodeId);
-      if (!view) return;
+      // Its page gone by the end of the growth: no tab, and its floating page is let go (#455).
+      if (!view) {
+        this.deps.tabs.closeFloating(peek.nodeId);
+        this.deps.changed();
+        return;
+      }
       const contents = view.webContents;
       this.deps.dispatch({
         t: 'tab.adopt',

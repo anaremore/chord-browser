@@ -385,6 +385,25 @@ describe('Peek moved and resized', () => {
     vi.runAllTimers();
   });
 
+  // #455: the page gone mid-growth (a crash, its renderer killed): the growth still ends, so Peek closes, its scrim too.
+  it('Peek’s page destroyed while Open as tab grows it: done still comes, and Peek closes', () => {
+    const s = newWindow();
+    open(s);
+    let done = 0;
+    s.w.growPeekToFrame(true, () => {
+      done++;
+      s.w.closePeek();
+    });
+    vi.advanceTimersByTime(17);
+    (s.view as unknown as FakeView).page.destroy();
+    vi.runAllTimers();
+    expect(done).toBe(1);
+    expect(toOverlay(s.overlay).at(-1)?.channel).toBe('overlay:dismiss');
+    // Nothing growing any more: the next Peek moves as any does.
+    open(s, new FakeView() as unknown as WebContentsView);
+    expect(s.w.movePeek({ x: 320, y: 120, width: 500, height: 400 })).toEqual({ x: 320, y: 120, width: 500, height: 400 });
+  });
+
   it('Open as tab grows the page from where the card is', () => {
     const s = newWindow();
     open(s);

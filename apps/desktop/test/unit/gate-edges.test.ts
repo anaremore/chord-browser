@@ -138,6 +138,22 @@ describe('a mini window fading out after Open in (Neon’s NN1 on #323)', () => 
   });
 });
 
+describe('Peek’s Open in Today when its page is gone by the end (#455)', () => {
+  it('no tab is made; its floating page is let go, and the window hears of it', () => {
+    const dispatch = vi.fn();
+    const changed = vi.fn();
+    const tabs = { adopt: vi.fn(() => undefined), floatingAddress: vi.fn(() => null), closeFloating: vi.fn() };
+    const peeks = new Peeks({ state: vi.fn(), dispatch, tabs, sessionFor: vi.fn(), animates: () => false, adopted: vi.fn(), changed } as never);
+    (peeks as unknown as { open: Map<string, object> }).open.set('w1', { nodeId: 'p1', chordId: 'c1' });
+    const closePeek = vi.fn();
+    peeks.expand({ id: 'w1', growPeekToFrame: (_a: boolean, done: () => void) => done(), closePeek } as never);
+    expect(closePeek).toHaveBeenCalled();
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(tabs.closeFloating).toHaveBeenCalledWith('p1');
+    expect(changed).toHaveBeenCalled();
+  });
+});
+
 describe('Peek’s Open in Today while its page waits for the session (Neon’s NSF2 on #323)', () => {
   it('the tab gets the address it’s on its way to, and shows loading', () => {
     const contents = { isDestroyed: () => false, isLoading: () => false, getURL: () => '', getTitle: () => '', navigationHistory: { canGoBack: () => false, canGoForward: () => false } };
