@@ -1,4 +1,5 @@
 /** The control layer's acting tools (split from tools.ts, #213): click, type, press_key, select_option, hover, navigate and back. */
+import { isFrameKey } from './frames-other';
 import { phaseClock } from './phases';
 import { createHash, randomBytes } from 'node:crypto';
 import { type NodeId, ACT_SENDS_WAITING, addressWhy, BOX_REF, VALUE_TYPES, valueFits, sentLabels, stepFields, type RiskClass, type RiskWhy, CONTROL_REFUSALS, ACT_REFUSALS, actDone, actPhrase, barAddress, wholeAddress, ELEMENT_REFUSALS, sensitiveField, isPressKey, CONTROL_WAIT_MS, NAVIGATE_URL_MAX, pressKeyEvents, TYPE_TEXT_MAX, type ActDescription, type ActTool, type ElementTool, type PressKey, isNeverReadable, toolResult, nodeOf, type TabNode } from '@chord/core';
@@ -505,6 +506,9 @@ async function actOn(call: Call, tool: ActTool, args: Record<string, unknown>, l
   if (!lookup.ok) return refuse(lookup.why === 'unknown' ? ELEMENT_REFUSALS.unknown(String(refArg ?? '')) : ELEMENT_REFUSALS.stale);
   // Never one the agent wasn't shown (#208: rule 1): a collapsed row's, one past the range it read, one a find didn't list.
   if (!tabRefs!.wasShown(refArg, page.id)) return refuse(ELEMENT_REFUSALS.notShown(String(refArg)));
+  // Inside a frame of another origin (#275): read, with refs, but never acted on from the top's world. Until its own
+  // world acts (slice 2's click and hover), refused before anything is looked at or pressed.
+  if (isFrameKey(lookup.key)) return refuse(ACT_REFUSALS.inFrameOther);
   /**
    * One step in the page on the ref's element (act.ts). A ref whose node the page replaced may be found again there
    * (the owner's bug #2): the result says so.

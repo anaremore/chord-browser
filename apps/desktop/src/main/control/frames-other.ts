@@ -10,13 +10,37 @@
  * not Never; it's checked again after the read (the frame's `loaderId`, its owner, Never), and dropped if anything moved.
  * At most OTHER_FRAMES_MAX are read, counting only those that would be; all within the snapshot's one deadline.
  */
-import { cleanSnapshotRead, hostOf, isNeverReadable, siteOf, SNAPSHOT_SCAN, type SnapshotNode, type SnapshotRead } from '@chord/core';
+import { cleanSnapshotRead, hostOf, isNeverReadable, siteOf, SNAPSHOT_MAX_REFS, SNAPSHOT_SCAN, type SnapshotNode, type SnapshotRead } from '@chord/core';
 
 /** At most this many frames of another origin are read in one snapshot (Fable's call): the rest say so. */
 export const OTHER_FRAMES_MAX = 8;
 
 /** The debugger world each such frame (and the document that owns it) is read in: Chord's own, never the page's. */
 export const OTHER_FRAMES_WORLD = 'chord-frames';
+
+/**
+ * A read's keys for elements inside frames of another origin (#275, slice 2): above every key the top's own read gives
+ * (those are below SNAPSHOT_MAX_REFS), in a span of their own for each frame read. Core's refs table maps a ref to its
+ * snapshot's token and key as for any element; the key says which frame it's in.
+ */
+export const FRAME_KEY_BASE = 1_000_000;
+const FRAME_KEY_SPAN = 100_000;
+
+/** Whether a read's key names an element inside a frame of another origin. */
+export const isFrameKey = (key: number): boolean => key >= FRAME_KEY_BASE;
+
+/**
+ * Where a frame key's element is (#275, slice 2; Fable's SF4): the frame and its document (`loaderId`: the frame id
+ * survives a swap), the Chord world it was read in (its execution context, never made again for an op: a failure there is
+ * the stale signal), and its key in that world's own read.
+ */
+export interface FrameTarget {
+  frameId: string;
+  loaderId: string;
+  contextId: number;
+  origin: string;
+  key: number;
+}
 
 interface Frame {
   id: string;
@@ -34,14 +58,16 @@ export interface OtherFramesDeps {
   topUrl: string;
   /** The Never sites, as they are now (asked before each frame's read and after it). */
   never: () => readonly string[];
-  /** The snapshot script for a frame whose document's origin is `origin`, `depth` frames deep. */
-  script: (origin: string, depth: number) => string;
+  /** The snapshot script for a frame whose document's origin is `origin`, `depth` frames deep, giving at most `maxRefs` refs. */
+  script: (origin: string, depth: number, maxRefs: number) => string;
   /** The function the owner element's own world runs for its place (snapshot.ts' FRAME_KEY_FN). */
   keyFn: string;
   /** How long is left of the snapshot's deadline, in ms. */
   timeLeft: () => number;
   /** Worlds made so far, by frame and document (a frame's world goes with its document). */
   worlds: Map<string, number>;
+  /** Filled with each frame key's target, for the read's refs (slice 2). */
+  targets?: Map<number, FrameTarget>;
 }
 
 /**
@@ -76,7 +102,8 @@ export async function readOtherFrames(read: SnapshotRead, deps: OtherFramesDeps)
   if (!read.nodes.some((n) => n.frameAt !== undefined)) return read;
   const tree = (await deps.send('Page.getFrameTree'))?.['frameTree'] as Tree | undefined;
   if (!tree?.frame?.id) return withoutFrameKeys(read);
-  const state = { opened: 0, cut: { ...read.cut } };
+  // The refs a snapshot gives are one budget, the top's and every frame's (SNAPSHOT_MAX_REFS).
+  const state = { opened: 0, cut: { ...read.cut }, refsLeft: SNAPSHOT_MAX_REFS - read.nodes.filter((n) => n.key !== undefined).length };
   const nodes = await level(read.nodes, tree, 0, deps, state);
   const capped = nodes.length > SNAPSHOT_SCAN;
   return { ...read, nodes: capped ? nodes.slice(0, SNAPSHOT_SCAN) : nodes, cut: { ...state.cut, ...(capped ? { elements: true } : {}) } };
@@ -132,7 +159,7 @@ function withState(node: SnapshotNode, drop: string, add?: string): SnapshotNode
  * One document's nodes (the top's, or a frame's own read), its marked frames read and put in under their lines. `here`
  * is that document's frame in the tree, `depth` how many frames deep it is.
  */
-async function level(nodes: readonly SnapshotNode[], here: Tree, depth: number, deps: OtherFramesDeps, state: { opened: number; cut: SnapshotRead['cut'] }): Promise<SnapshotNode[]> {
+async function level(nodes: readonly SnapshotNode[], here: Tree, depth: number, deps: OtherFramesDeps, state: { opened: number; cut: SnapshotRead['cut']; refsLeft: number }): Promise<SnapshotNode[]> {
   const marked = nodes.some((n) => n.frameAt !== undefined);
   const parent = marked ? await worldOf(here.frame, deps) : null;
   // Each child frame by its owner's place; a place two owners share pairs neither (never a guess).
@@ -171,7 +198,7 @@ async function level(nodes: readonly SnapshotNode[], here: Tree, depth: number, 
       out.push(withState(node, 'other-site', 'too-many'));
       continue;
     }
-    const raw = await evaluate(world!, deps.script(origin, depth + 1), deps);
+    const raw = await evaluate(world!, deps.script(origin, depth + 1, Math.max(0, state.refsLeft)), deps);
     if (raw && typeof raw === 'object' && (raw as { hidden?: unknown }).hidden === true) {
       out.push(withState(node, 'other-site', 'not-shown'));
       continue;
@@ -188,13 +215,25 @@ async function level(nodes: readonly SnapshotNode[], here: Tree, depth: number, 
       out.push(node);
       continue;
     }
-    state.opened++;
+    const slot = state.opened++;
     if (sub.cut.elements) state.cut.elements = true;
     if (sub.cut.time) state.cut.time = true;
+    if (sub.cut.refs) state.cut.refs = true;
     out.push({ ...withState(node, 'other-site'), from: new URL(origin).host });
-    // Its own frames of another origin, in its world; then its nodes under its line, with no refs (slice 1).
-    const inner = await level(sub.nodes, child, depth + 1, deps, state);
-    for (const { key: _k, sid: _s, box: _b, ...m } of inner) out.push({ ...m, depth: m.depth + node.depth + 1 });
+    // This frame's own keys, in its span, each with where its element is (slice 2: refs, never acted on from the top's
+    // world). Without the targets table (slice 1's read), no ref at all.
+    const mine = new Map<number, number>();
+    for (const m of sub.nodes) {
+      if (m.key === undefined || !deps.targets || state.refsLeft <= 0) continue;
+      const key = FRAME_KEY_BASE + slot * FRAME_KEY_SPAN + m.key;
+      mine.set(m.key, key);
+      deps.targets.set(key, { frameId: child.frame.id, loaderId: child.frame.loaderId ?? '', contextId: world!, origin, key: m.key });
+      state.refsLeft--;
+    }
+    const keyed = sub.nodes.map(({ key, sid: _s, box: _b, ...m }) => (key !== undefined && mine.has(key) ? { ...m, key: mine.get(key)! } : m));
+    // Its own frames of another origin, in its world; then its nodes under its line.
+    const inner = await level(keyed, child, depth + 1, deps, state);
+    for (const { box: _b, ...m } of inner) out.push({ ...m, depth: m.depth + node.depth + 1 });
   }
   return out;
 }

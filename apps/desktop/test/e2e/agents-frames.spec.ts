@@ -694,7 +694,7 @@ test('a sandboxed frame, a frame of another origin, and any frame of an opaque t
     // Never entered by the top's world (its origin isn't the top's, whatever document.domain says). Since #275 it's read in
     // its own world as a frame of another origin of the site, with no ref (slice 1), and says where it's from.
     expect(relaxedLook).toContain(`iframe "Relaxed" [from b.${new URL(relaxedUrl).host}]`);
-    expect(relaxedLook).toMatch(/button "Relaxed inside"(?! \[ref=)/);
+    expect(relaxedLook).toMatch(/button "Relaxed inside" \[ref=e\d+\]/);
   });
 });
 

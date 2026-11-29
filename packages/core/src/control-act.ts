@@ -215,6 +215,8 @@ export const ACT_REFUSALS = {
   // A row that says nothing but its control, redrawn (#268's review, S5): nothing tells it from the next row's.
   rowEmpty: 'The page redrew that element, and the row it’s in says nothing that tells it from another row’s, so it can’t be found again and nothing was done. Call snapshot and use the ref it gives right away. If it’s refused the same way again, the page keeps redrawing it: tell the user instead of trying again.',
   // Inside a frame in a tab of the user's (the assistant's lease): never acted on there.
+  // #275: a ref inside a frame of another origin of the site, read (slice 1) and given refs (slice 2) before acting there.
+  inFrameOther: 'That element is in a frame from another part of the site. Chord can read it but can’t act in it yet, so nothing was done. Ask the user to do it.',
   inFrameYours: 'That element is inside a frame on the page. Chord can read frames but can’t act inside them yet, so nothing was done. Ask the user to do it.',
   // The frame a ref is in loaded a new page since the snapshot (#351, Fable's N2: a frame that reloads itself).
   frameLoaded: 'The frame that element is in loaded a new page since the snapshot, so nothing was done. Call snapshot and use the refs it gives. If it’s refused the same way again, the frame keeps reloading: tell the user instead of trying again.',

@@ -36,7 +36,7 @@ import { withDebugger } from '../debugger-queue';
 import { pageCall } from '../page-call';
 import { ASSISTANT_WORLD, TEXT_LIB } from './extract';
 import { FORM_LIB } from './forms';
-import { readOtherFrames, withoutFrameKeys } from './frames-other';
+import { readOtherFrames, withoutFrameKeys, type FrameTarget } from './frames-other';
 
 /** How long a snapshot may take to come back: a busy page answers within it, a hung one is a refusal. */
 const SNAPSHOT_MS = 5000;
@@ -501,10 +501,13 @@ export interface OtherFrameRead {
   mark?: boolean;
   origin?: string;
   depth?: number;
+  /** The refs this read may give at most (a frame's share of the snapshot's one budget: #275, slice 2). */
+  maxRefs?: number;
 }
 
 export function snapshotScript(owner: string, token: string, pinned = true, boxes = false, probe: SnapshotProbe = {}, frameRefs = false, other: OtherFrameRead = {}): string {
   const args = { owner, token, pinned, boxes, probe, frameRefs, scan: SNAPSHOT_SCAN, ms: SNAPSHOT_SCAN_MS, maxRefs: SNAPSHOT_MAX_REFS, nameMax: SNAPSHOT_NAME_MAX, owners: SNAPSHOT_OWNERS, history: SNAPSHOT_HISTORY, mark: other.mark === true, expectOrigin: other.origin ?? null, depthBase: other.depth ?? 0 };
+  if (other.maxRefs !== undefined) args.maxRefs = Math.max(0, Math.min(SNAPSHOT_MAX_REFS, other.maxRefs));
   return String.raw`((args) => {
   ${SNAPSHOT_LIB}
   ${boxes ? TEXT_LIB : ''}
@@ -988,6 +991,15 @@ export async function pageShows(contents: WebContents, waitMs: number): Promise<
 /** Each tab's frame worlds (#275), by frame and document: made once for each, gone with the tab. */
 const frameWorlds = new WeakMap<WebContents, Map<string, number>>();
 
+/** Each tab's frame keys (#275, slice 2), by the snapshot token that gave them: as many snapshots as core's refs keep. */
+const frameTargets = new WeakMap<WebContents, Map<string, Map<number, FrameTarget>>>();
+const FRAME_TARGET_SNAPSHOTS = 8;
+
+/** Where a frame key of a snapshot (`token`) names its element (#275, slice 2), or null. */
+export function frameTarget(contents: WebContents, token: string, key: number): FrameTarget | null {
+  return frameTargets.get(contents)?.get(token)?.get(key) ?? null;
+}
+
 /**
  * `others`: read the frames of another origin of the site too (#275, slice 1), with the Never sites as they are now. Only
  * in an outside agent's own tab (its debugger is held for its life: agents/pickers.ts), never a tab of yours.
@@ -1011,7 +1023,16 @@ export async function snapshotPage(contents: WebContents, owner: string, token: 
       if (left <= 0 || contents.isDestroyed() || !debug.isAttached()) return null;
       return pageCall((debug.sendCommand(method, params) as Promise<Record<string, unknown>>).catch(() => null), null, left);
     };
-    const answer = await readOtherFrames(read, { send, topUrl: read.url, never: others.never, script: (origin, depth) => snapshotScript(owner, token, false, false, {}, false, { mark: true, origin, depth }), keyFn: FRAME_KEY_FN, timeLeft, worlds: kept });
+    // Refs inside them where refs inside frames are (frameRefs: an agent's own tab), kept in each frame's world as the top's
+    // are in 4400 (under the same owner and token).
+    const targets = frameRefs ? new Map<number, FrameTarget>() : undefined;
+    const answer = await readOtherFrames(read, { send, topUrl: read.url, never: others.never, script: (origin, depth, maxRefs) => snapshotScript(owner, token, pinned, false, {}, frameRefs, { mark: true, origin, depth, maxRefs }), keyFn: FRAME_KEY_FN, timeLeft, worlds: kept, ...(targets ? { targets } : {}) });
+    if (targets?.size) {
+      let byToken = frameTargets.get(contents);
+      if (!byToken) frameTargets.set(contents, (byToken = new Map()));
+      byToken.set(token, targets);
+      while (byToken.size > FRAME_TARGET_SNAPSHOTS) byToken.delete(byToken.keys().next().value!);
+    }
     // What the reads held of the owners goes (an element a page since removed would stay alive otherwise).
     if (!contents.isDestroyed() && debug.isAttached()) debug.sendCommand('Runtime.releaseObjectGroup', { objectGroup: 'chord-frames' }).catch(() => undefined);
     return answer;

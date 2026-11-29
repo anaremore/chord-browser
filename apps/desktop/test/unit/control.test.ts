@@ -2771,6 +2771,17 @@ describe('acting through the gate (S18 M2c)', () => {
 
   // ---------- Risky steps (S18 M2d) ----------
 
+  it('a ref inside a frame of another origin (#275, slice 2’s refs): refused before anything is looked at or pressed, until acting there lands', async () => {
+    // The read as the stitch gives it: the frame's element by its frame key.
+    const t = await acting({ twist: { read: { extra: [{ depth: 0, role: 'button', name: 'Pay now', key: 1_000_000 }] } } });
+    const look = result(await t.call('snapshot', { tab_id: t.tab })).content as string;
+    const ref = /button "Pay now" \[ref=(e\d+)\]/.exec(look)![1]!;
+    t.steps.length = 0;
+    expect(refusal(await t.call('click', { tab_id: t.tab, ref })).refused).toBe(ACT_REFUSALS.inFrameOther);
+    expect(t.at.input).toEqual([]);
+    expect(t.steps).toEqual([]);
+  });
+
   it('a risky step asks every time (the step card, never remembered): Don’t sends nothing; Allow goes', async () => {
     ELEMENTS.push({ role: 'button', name: 'Delete draft' });
     try {

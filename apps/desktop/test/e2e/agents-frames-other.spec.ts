@@ -87,9 +87,13 @@ test('a frame of another origin of the site: read in its own world, under its li
     expect(look.content).toContain(`iframe "Payment" [from ${host('pay')}]`);
     expect(look.content).toContain('button "Pay now"');
     expect(look.content).toContain('button "Inner button"');
-    // No ref inside it (slice 1: read only), nor in its own frame.
-    expect(look.content).not.toMatch(/button "Pay now" \[ref=/);
-    expect(look.content).not.toMatch(/button "Inner button" \[ref=/);
+    // A ref inside it (slice 2), and in its own srcdoc frame; acting there is refused until click and hover land, with
+    // nothing pressed (the page counts its presses).
+    const ref = /button "Pay now" \[ref=(e\d+)\]/.exec(look.content)?.[1];
+    expect(ref, 'a ref inside the frame').toBeTruthy();
+    expect(look.content).toMatch(/button "Inner button" \[ref=/);
+    const clicked = await allowed('click', { tab_id: look.tab_id, ref });
+    expect(clicked.text).toContain('That element is in a frame from another part of the site. Chord can read it but can’t act in it yet');
     // wait_for doesn't look inside it yet, and says so, never "not there".
     const waited = JSON.parse((await allowed('wait_for', { tab_id: look.tab_id, text: 'Card accepted soon', timeout_ms: 1500 })).text) as { data: { met: boolean; note?: string } };
     expect(waited.data.met).toBe(false);

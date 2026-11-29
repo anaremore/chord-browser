@@ -4,7 +4,8 @@
  */
 import type { SnapshotNode, SnapshotRead } from '@chord/core';
 import { describe, expect, it } from 'vitest';
-import { OTHER_FRAMES_MAX, otherFrameReadable, readOtherFrames, withoutFrameKeys, type OtherFramesDeps } from '../../src/main/control/frames-other';
+import { FRAME_KEY_BASE, isFrameKey, OTHER_FRAMES_MAX, otherFrameReadable, readOtherFrames, withoutFrameKeys, type FrameTarget, type OtherFramesDeps } from '../../src/main/control/frames-other';
+import { SNAPSHOT_MAX_REFS } from '@chord/core';
 
 interface FakeFrame {
   id: string;
@@ -23,6 +24,7 @@ const TOP = 'https://www.example.com/checkout';
 function fake(frames: FakeFrame[], opts: { left?: () => number; never?: () => readonly string[]; afterRead?: (id: string) => void } = {}) {
   const sent: string[] = [];
   const scripts: [string, number][] = [];
+  const budgets: number[] = [];
   const all = new Map<string, FakeFrame>();
   const index = (list: FakeFrame[]) => list.forEach((f) => (all.set(f.id, f), index(f.children ?? [])));
   index(frames);
@@ -52,8 +54,8 @@ function fake(frames: FakeFrame[], opts: { left?: () => number; never?: () => re
     }
     return null;
   };
-  const deps: OtherFramesDeps = { send, topUrl: TOP, never: opts.never ?? (() => []), script: (origin, depth) => JSON.stringify([origin, depth]), keyFn: 'fn', timeLeft: opts.left ?? (() => 1000), worlds: new Map() };
-  return { deps, sent, scripts };
+  const deps: OtherFramesDeps = { send, topUrl: TOP, never: opts.never ?? (() => []), script: (origin, depth, maxRefs) => (budgets.push(maxRefs), JSON.stringify([origin, depth])), keyFn: 'fn', timeLeft: opts.left ?? (() => 1000), worlds: new Map() };
+  return { deps, sent, scripts, budgets };
 }
 
 const frameNode = (name: string, key: string, depth = 0): SnapshotNode => ({ depth, role: 'iframe', name, states: ['other-site'], frameAt: key });
@@ -170,5 +172,37 @@ describe('frames of another origin of the site, read (#275, slice 1)', () => {
     expect(otherFrameReadable('https://www.example.com:8443', TOP, ['www.example.com:8443'])).toBe(false);
     expect(otherFrameReadable('null', TOP, [])).toBe(false);
     expect(otherFrameReadable('https://pay.example.com/x', TOP, [])).toBe(false);
+  });
+
+  it('slice 2: with a targets table, a frame’s keys in a span of their own, each with its frame, document, world and own key; the snapshot’s one ref budget', async () => {
+    const { deps, budgets } = fake([
+      { id: 'F1', key: 'k1', origin: 'https://pay.example.com', loader: 'L1', read: pay() },
+      { id: 'F2', key: 'k2', origin: 'https://help.example.com', loader: 'L2', read: pay() },
+    ]);
+    const targets = new Map<number, FrameTarget>();
+    deps.targets = targets;
+    const top = page([{ depth: 0, role: 'button', name: 'Top', key: 0 }, frameNode('Payment', 'k1'), frameNode('Help', 'k2')]);
+    const out = await readOtherFrames(top, deps);
+    const keys = out.nodes.filter((n) => n.key !== undefined).map((n) => [n.name, n.key]);
+    expect(keys).toEqual([
+      ['Top', 0],
+      ['Card number', FRAME_KEY_BASE],
+      ['Pay', FRAME_KEY_BASE + 1],
+      ['Card number', FRAME_KEY_BASE + 100_000],
+      ['Pay', FRAME_KEY_BASE + 100_001],
+    ]);
+    expect(isFrameKey(0)).toBe(false);
+    expect(isFrameKey(FRAME_KEY_BASE + 1)).toBe(true);
+    expect(targets.get(FRAME_KEY_BASE + 1)).toMatchObject({ frameId: 'F1', loaderId: 'L1', origin: 'https://pay.example.com', key: 1 });
+    expect(targets.get(FRAME_KEY_BASE + 100_000)).toMatchObject({ frameId: 'F2', loaderId: 'L2', key: 0 });
+    // The two frames' worlds are their own.
+    expect(targets.get(FRAME_KEY_BASE)!.contextId).not.toBe(targets.get(FRAME_KEY_BASE + 100_000)!.contextId);
+    // No sid from a frame's world (its ids are its own): no ref kept across snapshots by one (slice 2's limit).
+    expect(out.nodes.filter((n) => n.key !== undefined && isFrameKey(n.key)).every((n) => n.sid === undefined)).toBe(true);
+    // Each frame's read gets what's left of the one budget.
+    expect(budgets).toEqual([SNAPSHOT_MAX_REFS - 1, SNAPSHOT_MAX_REFS - 3]);
+    // Without the table (slice 1's read, a tab of yours): no key at all inside.
+    const plain = fake([{ id: 'F1', key: 'k1', origin: 'https://pay.example.com', read: pay() }]);
+    expect((await readOtherFrames(page([frameNode('Payment', 'k1')]), plain.deps)).nodes.some((n) => n.key !== undefined)).toBe(false);
   });
 });
