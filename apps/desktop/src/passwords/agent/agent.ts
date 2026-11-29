@@ -503,7 +503,8 @@ export function startAgent(bridge: PasswordsBridge, options: AgentOptions = {}):
       k = submittedBy(target, known, anchorOf);
     }
     // A provider's own submit the click rule doesn't see (its recipe, S17 phase 3D): through the click rule's refusals.
-    if (!k) k = recipeSubmit(target, recipe, known, anchorOf);
+    // Typed in or filled now, from the agent's own sets: the scan's record is as of its last scan (#446, Opus's S1).
+    if (!k) k = recipeSubmit(target, recipe, known, anchorOf, (el) => typed.has(el) || filled.has(el));
     if (k) candidate(k, 'button');
   };
 

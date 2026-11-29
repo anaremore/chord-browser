@@ -156,6 +156,8 @@ test('Okta’s password step, its username carried hidden, its password not the 
       '<section id="other"><form onsubmit="return false"><input name="identifier" aria-label="Username"></form></section>',
   );
   await page.locator('#pw input[name="pw"]').fill('secret pass');
+  // The other step typed in too: the wrong form, not nothing, is what a miss would give (#446, Fable's nit).
+  await page.locator('#other input[name="identifier"]').fill('bea@example.com');
   await a.clear();
   await page.locator('#okta-signin-submit').click();
   await a.settle();
@@ -164,8 +166,47 @@ test('Okta’s password step, its username carried hidden, its password not the 
   expect(c[0]).toMatchObject({ signal: 'button', kind: 'sign-in', values: { username: 'ada@example.com', password: 'secret pass' } });
 });
 
+test('Okta’s password step with a hidden first password before the shown one you typed in, a typed identifier step beside it (#446, Fable’s N1): its own Verify submits it', async ({ page }) => {
+  const a = await open(
+    page,
+    'https://example.okta.com/signin',
+    '<section id="pw"><form onsubmit="return false"><input name="identifier" value="ada@example.com" hidden><input type="password" name="old" hidden><input type="password" name="pw" aria-label="Password"></form>' +
+      '<div id="okta-signin-submit" role="button" tabindex="0">Verify</div></section>' +
+      '<section id="other"><form onsubmit="return false"><input name="identifier" aria-label="Username"></form></section>',
+  );
+  await page.locator('#pw input[name="pw"]').fill('secret pass');
+  await page.locator('#other input[name="identifier"]').fill('bea@example.com');
+  await a.clear();
+  await page.locator('#okta-signin-submit').click();
+  await a.settle();
+  const c = await submits(a);
+  expect(c).toHaveLength(1);
+  expect(c[0]).toMatchObject({ signal: 'button', kind: 'sign-in', values: { username: 'ada@example.com', password: 'secret pass' } });
+});
+
+const LATER_STEP = '<form onsubmit="return false"><input type="email" name="identifier" value="zed@example.com" hidden><input type="password" name="pw" aria-label="Password"></form>';
+for (const [what, body] of [
+  ['off screen (left: -9999px)', `<section>${IDENTIFIER_FORM}<div style="position:absolute;left:-9999px">${LATER_STEP}</div>${NEXT}</section>`],
+  [
+    'in the next slide of a carousel that clips it',
+    `<section><div style="overflow:hidden;width:300px"><div style="display:flex;width:600px"><div style="width:300px;flex:none">${IDENTIFIER_FORM}</div><div style="width:300px;flex:none">${LATER_STEP}</div></div></div>${NEXT}</section>`,
+  ],
+] as const) {
+  test(`Google’s identifier step, the password step’s form beside it ${what}, its password not the recipe’s, untouched (#446, Opus’s S1): Next submits the identifier step`, async ({ page }) => {
+    const a = await open(page, GOOGLE, body);
+    await page.locator('input[aria-label="Email or phone"]').fill('ada@example.com');
+    await a.clear();
+    await page.locator('#identifierNext span').click();
+    await a.settle();
+    expect(await submits(a)).toEqual([{ formId: expect.any(String), signal: 'button', username: 'ada@example.com' }]);
+  });
+}
+
 test('two identifier steps slotted into one component, each Next beside its slot (#441, Fable’s limit on #439): each Next submits its own', async ({ page }) => {
-  const step = (slot: string) => `<form slot="${slot}" onsubmit="return false"><input type="email" name="identifier" aria-label="Email or phone ${slot}"></form>`;
+  // Slot b's form has a field named assignedSlot: a plain read of the form's own would get that field, never its slot (#446,
+  // Fable's S2: read through the prototype).
+  const step = (slot: string) =>
+    `<form slot="${slot}" onsubmit="return false"><input type="email" name="identifier" aria-label="Email or phone ${slot}">${slot === 'b' ? '<input type="hidden" name="assignedSlot">' : ''}</form>`;
   const root = `<div id="a"><slot name="a"></slot>${NEXT}</div><div id="b"><slot name="b"></slot>${NEXT}</div>`;
   const a = await open(
     page,

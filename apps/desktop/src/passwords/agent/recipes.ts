@@ -36,11 +36,14 @@ const recipeField = (el: Element, recipe: PasswordRecipe): boolean => matches(el
 /** Whether a scanned form holds a field the recipe's selectors match. */
 const holdsRecipeField = (scanned: ScannedForm, recipe: PasswordRecipe): boolean => scanned.elements.some((el) => recipeField(el, recipe));
 /**
- * Whether it shows you something to sign in with: a recipe field you can see (the scan's own `visible`), or its anchor
- * (#441: a username carried hidden, beside a shown password the recipe doesn't name).
+ * Whether it shows you something to sign in with: a recipe field you can see (the scan's own `visible`), or any field
+ * you can see that you typed in or had filled (#441: a username carried hidden, beside a shown password the recipe
+ * doesn't name; #446, Fable's N1: a hidden first password before the one you typed in). Only touched: `visible` reads a
+ * field off screen or in a clipped slide as shown, so an untouched later step waiting there would tie with the step
+ * you're on (#446, Opus's S1).
  */
-const showsSignIn = (scanned: ScannedForm, recipe: PasswordRecipe, anchor: Element): boolean =>
-  scanned.elements.some((el, i) => (el === anchor || recipeField(el, recipe)) && scanned.record.fields[i]?.visible === true);
+const showsSignIn = (scanned: ScannedForm, recipe: PasswordRecipe, touched: (el: Element) => boolean): boolean =>
+  scanned.elements.some((el, i) => (recipeField(el, recipe) || touched(el)) && scanned.record.fields[i]?.visible === true);
 
 /** Kinds a recipe never changes: a recipe is for signing in. */
 const NOT_SIGN_IN = new Set(['sign-up', 'change', 'reset']);
@@ -86,8 +89,8 @@ export function withRecipe(scanned: ScannedForm, base: PasswordFormClassificatio
  * A click on (or in) an element a recipe's `submits` selector matches: the form holding the recipe's fields, when the
  * click rule's own refusals let it (`safeSubmit`: never a toggle's, help's or another way in's words, a pressed button,
  * one holding or controlling the field, or the password's own wrapper's). One such form: it, as before. Of several (#71:
- * two sign-in widgets side by side): those with a recipe field or their anchor you can see, when some have one (#439,
- * Fable's S1: a later step's form already in the page, hidden; #441); then the one nearest the button, its field and
+ * two sign-in widgets side by side): those with a recipe field you can see, or a field you can see that you typed in or
+ * had filled, when some have one (#439, Fable's S1: a later step's form already in the page, hidden; #441, #446); then the one nearest the button, its field and
  * the button sharing the deepest scope as the page draws them (`sharedDepth`, through slots and open roots). Two as near,
  * or one too deep to tell: none, a guess could offer the wrong one. The click rule's refusals are the chosen one's:
  * refused, it's none, never a farther form.
@@ -97,6 +100,8 @@ export function recipeSubmit<T extends { readonly scanned: ScannedForm; readonly
   recipe: PasswordRecipe | null,
   forms: readonly T[],
   anchorOf: (form: T) => Element | null,
+  /** Whether a field was typed in or filled, now (the agent's own sets). */
+  touched: (el: Element) => boolean = () => false,
 ): T | null {
   if (!recipe?.submits?.length) return null;
   let button: Element | null = null;
@@ -116,7 +121,7 @@ export function recipeSubmit<T extends { readonly scanned: ScannedForm; readonly
     if (anchor) candidates.push({ form: f, anchor });
   }
   if (candidates.length > 1) {
-    const shown = candidates.filter((c) => showsSignIn(c.form.scanned, recipe, c.anchor));
+    const shown = candidates.filter((c) => showsSignIn(c.form.scanned, recipe, touched));
     if (shown.length) candidates = shown;
   }
   let best = candidates.length === 1 ? candidates[0]! : null;

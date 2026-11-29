@@ -497,7 +497,7 @@ export function submitButtonFor(target: Element, anchor: Element | null, form: H
   return button;
 }
 
-/** Ancestors climbed at most, as the page draws them: a page can't make the walk run on. */
+/** Elements a walk visits at most, as the page draws them (the element and 1,023 ancestors): a page can't make it run on. */
 const SHARED_DEPTH_MAX = 1024;
 /** `sharedDepth`'s answer when a walk ran past SHARED_DEPTH_MAX: how near is unknown (#441). */
 export const TOO_DEEP = -2;
@@ -524,9 +524,9 @@ export function sharedDepth(a: Element, b: Element): number {
     scope = drawnParentOf(scope);
   }
   if (!scope) return -1;
-  // Its ancestors are b's, already walked: fewer than SHARED_DEPTH_MAX.
+  // Its ancestors are b's, already walked, so fewer than SHARED_DEPTH_MAX; bounded anyway (#446, Opus's nit).
   let depth = 0;
-  for (let up = drawnParentOf(scope); up; up = drawnParentOf(up)) depth++;
+  for (let up = drawnParentOf(scope); up && depth < SHARED_DEPTH_MAX; up = drawnParentOf(up)) depth++;
   return depth;
 }
 
