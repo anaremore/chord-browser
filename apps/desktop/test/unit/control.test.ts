@@ -35,12 +35,17 @@ vi.mock('../../src/main/control/pdf', async (actual) => {
 });
 afterEach(() => void (pdfPages.pages = null));
 /** An outside agent's tab whose hold was lost (agents/pickers.ts), and whether trying again gets it back. */
-const pickers = vi.hoisted(() => ({ lost: new WeakSet<object>(), retries: 0 }));
-vi.mock('../../src/main/agents/pickers', async (actual) => ({
-  ...(await actual<Record<string, unknown>>()),
-  pickersLost: (contents: object) => pickers.lost.has(contents),
-  retryPickers: async (contents: object) => (pickers.retries++, pickers.lost.delete(contents), true),
-}));
+const pickers = vi.hoisted(() => ({ lost: new WeakSet<object>(), retries: 0, held: new WeakSet<object>() }));
+vi.mock('../../src/main/agents/pickers', async (actual) => {
+  const real = await actual<Record<string, unknown> & { agentHeld: (contents: object) => boolean }>();
+  return {
+    ...real,
+    // An agent's tab held by the pickers (its guard per document: guard-world.ts), when a test says so (#403).
+    agentHeld: (contents: object) => pickers.held.has(contents) || real.agentHeld(contents),
+    pickersLost: (contents: object) => pickers.lost.has(contents),
+    retryPickers: async (contents: object) => (pickers.retries++, pickers.lost.delete(contents), true),
+  };
+});
 
 const card = (over: Partial<Omit<ControlCard, 'id'>> = {}): Omit<ControlCard, 'id'> => ({ kind: 'read', tool: 'read_tab', description: 'Read “A”', target: [], tab: 'n1', subject: 'read_tab', ...over });
 
@@ -227,7 +232,7 @@ function fakePage(url: string, read: Answer) {
     history: { url: string; skippable?: boolean }[];
     active: number;
     /** The debugger's answers (control/deep.ts): its hit test, a closed shadow root in the element, a file picker held. */
-    deep: { hit?: unknown; foreign?: boolean; closed?: boolean; picker?: boolean; unavailable?: boolean; posts?: boolean; ping?: boolean; persistent?: boolean; opens?: string[]; postsOnLoad?: boolean; postsTo?: string[] };
+    deep: { hit?: unknown; foreign?: boolean; closed?: boolean; picker?: boolean; unavailable?: boolean; posts?: boolean; ping?: boolean; persistent?: boolean; opens?: string[]; postsOnLoad?: boolean; postsTo?: string[]; noTreeAfter?: number };
     debugging: string[];
     /** #143: the page commits another document (did-navigate), as a GET navigation of its own would. */
     navigate?: (url: string) => void;
@@ -265,6 +270,8 @@ function fakePage(url: string, read: Answer) {
   at.emitDebug = (method, params, sessionId) => void debugEvents.emit('message', {}, method, params, sessionId);
   // The debugger let go, as Chromium's does: no longer attached, and no command reaches the page after (#322's B3).
   let detached = false;
+  /** How many times the frame tree was read (#403: noTreeAfter). */
+  let trees = 0;
   at.emitDetach = () => {
     attached = false;
     detached = true;
@@ -350,7 +357,12 @@ function fakePage(url: string, read: Answer) {
         if (detached) throw new Error('No target with given id found');
         at.debugging.push(method);
         (at.commands ??= []).push([method, params]);
-        if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'F' } } };
+        if (method === 'Page.getFrameTree') {
+          // #403: the frames unreadable after the first `noTreeAfter` reads (the deep session's own), as a busy page's are.
+          trees++;
+          if (at.deep.noTreeAfter !== undefined && trees > at.deep.noTreeAfter) throw new Error('Cannot read the frame tree');
+          return { frameTree: { frame: { id: 'F' } } };
+        }
         if (method === 'Runtime.enable') debugEvents.emit('message', {}, 'Runtime.executionContextCreated', { context: { id: 7, auxData: { frameId: 'F', type: 'isolated' } } });
         if (method === 'Runtime.evaluate') {
           if (params?.expression?.includes('instanceof Map')) return { result: { value: true } };
@@ -1385,7 +1397,7 @@ describe('acting through the gate (S18 M2c)', () => {
   ];
   /** A page answering the snapshot script with ELEMENTS, and each act step; `steps` records them. */
   /** How a test changes the page's answers: a field turned sensitive, the focus elsewhere, something over the point. */
-  type Twist = { inFrame?: boolean; ambiguous?: boolean; ambiguousAt?: Record<string, number>; ambiguousCompare?: boolean; goneWhy?: 'changed' | 'ambiguous' | 'row-empty'; compareWhy?: string; part?: (events: EventEmitter) => unknown; field?: Field; focused?: boolean; hit?: { role: string; name: string }; moved?: boolean; lost?: boolean; noMove?: boolean; there?: boolean; noMoveOff?: boolean; stray?: boolean; unguard?: 'timeout' | 'gone' | 'expired'; noRisk?: boolean; keydownPassed?: boolean; passed?: number; movedTimes?: number; unseen?: boolean; goneAfterKey?: boolean; pressUnseen?: boolean; watchedAt?: number; sent?: () => { type: string }[]; multiline?: boolean; codes?: string[]; replaced?: Record<string, number>; others?: number; unchanged?: boolean; has?: boolean; place?: (op: string) => { items: string; path: string; row?: string }; read?: { url?: string; cut?: Record<string, boolean>; meanwhile?: (events: EventEmitter) => void; extra?: unknown[] }; at?: { url: string }; erased?: boolean; hold?: { op: string; mode?: string; until: Promise<unknown> } };
+  type Twist = { inFrame?: boolean; ambiguous?: boolean; ambiguousAt?: Record<string, number>; ambiguousCompare?: boolean; goneWhy?: 'changed' | 'ambiguous' | 'row-empty'; compareWhy?: string; part?: (events: EventEmitter) => unknown; field?: Field; focused?: boolean; hit?: { role: string; name: string }; moved?: boolean; lost?: boolean; noMove?: boolean; there?: boolean; noMoveOff?: boolean; stray?: boolean; unguard?: 'timeout' | 'gone' | 'expired'; noRisk?: boolean; keydownPassed?: boolean; passed?: number; movedTimes?: number; unseen?: boolean; goneAfterKey?: boolean; pressUnseen?: boolean; watchedAt?: number; sent?: () => { type: string }[]; multiline?: boolean; codes?: string[]; replaced?: Record<string, number>; others?: number; unchanged?: boolean; has?: boolean; place?: (op: string) => { items: string; path: string; row?: string }; read?: { url?: string; cut?: Record<string, boolean>; meanwhile?: (events: EventEmitter) => void; extra?: unknown[] }; at?: { url: string }; erased?: boolean; live?: 'none' | 'timeout'; hold?: { op: string; mode?: string; until: Promise<unknown> } };
   const page = (steps: string[], onAct?: (events: EventEmitter, op: string) => void, twist: Twist = {}) => async (code: string, events: EventEmitter) => {
     // The page preload's guard (preload/agent-guard.ts): what it stopped, as if the focus moved between the check and the input.
     twist.codes?.push(code);
@@ -1411,6 +1423,8 @@ describe('acting through the gate (S18 M2c)', () => {
       // #403: the preload guard's live check (a tab of yours): erased by the page's document.open() (twist.erased).
       if (code.includes('.live(')) {
         steps.push('live');
+        if (twist.live === 'none') return null;
+        if (twist.live === 'timeout') return new Promise(() => undefined);
         return !twist.erased;
       }
       const op = code.includes('.arm(') ? 'guard' : 'unguard';
@@ -1488,7 +1502,7 @@ describe('acting through the gate (S18 M2c)', () => {
   };
   const result = (out: { text?: string }) => JSON.parse(out.text!) as { data: Record<string, unknown> };
 
-  async function acting(opts: { answer?: Grant | 'hold'; cardWaitMs?: number; sendWaitMs?: number; callDeadlineMs?: number; act?: Partial<ActHost>; onAct?: (events: EventEmitter, op: string) => void; twist?: Twist; onCard?: () => void; deep?: { hit?: unknown; foreign?: boolean; closed?: boolean; picker?: boolean; unavailable?: boolean; posts?: boolean; ping?: boolean; persistent?: boolean; opens?: string[]; postsOnLoad?: boolean; postsTo?: string[] } } = {}) {
+  async function acting(opts: { answer?: Grant | 'hold'; cardWaitMs?: number; sendWaitMs?: number; callDeadlineMs?: number; act?: Partial<ActHost>; onAct?: (events: EventEmitter, op: string) => void; twist?: Twist; onCard?: () => void; deep?: { hit?: unknown; foreign?: boolean; closed?: boolean; picker?: boolean; unavailable?: boolean; posts?: boolean; ping?: boolean; persistent?: boolean; opens?: string[]; postsOnLoad?: boolean; postsTo?: string[]; noTreeAfter?: number } } = {}) {
     const steps: string[] = [];
     const doings: unknown[] = [];
     const kept: string[] = [];
@@ -2279,6 +2293,32 @@ describe('acting through the gate (S18 M2c)', () => {
     const c = await acting({ twist: { erased: true } });
     expect(result(await c.call('click', { tab_id: c.tab, ref: 'e1' })).data).toMatchObject({ done: 'Clicked “Home”' });
     expect(c.steps).not.toContain('live');
+  });
+
+  it('a guard that isn’t there or doesn’t answer, before anything’s pressed: said so, never “may have gone in” (#403)', async () => {
+    for (const live of ['none', 'timeout'] as const) {
+      const t = await acting({ twist: { live } });
+      const refused = refusal(await t.call('type', { tab_id: t.tab, ref: 'e2', text: 'wool' })).refused;
+      expect(refused, live).toBe(ACT_REFUSALS.guardUnanswered);
+      expect(refused, live).toBe('The page’s typing guard didn’t answer, so nothing was typed or pressed. Try again.');
+      expect(t.at.input, live).toEqual([]);
+    }
+  });
+
+  it('an agent’s tab whose frames can’t be read for its guard per document (ready: no-check), before anything’s pressed: the same words (#403)', async () => {
+    // The deep session reads the tree once as it opens; the guard's read after it fails.
+    const t = await acting({ deep: { noTreeAfter: 1 } });
+    const contents = t.pages.get('n1')!.contents;
+    pickers.held.add(contents);
+    try {
+      const refused = refusal(await t.call('press_key', { tab_id: t.tab, ref: 'e2', key: 'Tab' })).refused;
+      expect(refused).toBe(ACT_REFUSALS.guardUnanswered);
+      expect(t.at.input).toEqual([]);
+      // Its guard per document asked, never the preload's.
+      expect(t.steps).not.toContain('live');
+    } finally {
+      pickers.held.delete(contents);
+    }
   });
 
   it('a key, a choice, a value: a node replaced before the input is looked for again from the pointer’s move too', async () => {
