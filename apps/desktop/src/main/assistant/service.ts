@@ -2392,7 +2392,7 @@ const electronClipboard = {
 };
 
 /** #374: the address inside its wrappers (blob:, view-source:, filesystem:), as far down as they go. */
-export function innerAddress(url: string): string {
+function innerAddress(url: string): string {
   let inner = url.trim();
   for (let m = /^(?:blob|view-source|filesystem):([\s\S]*)$/i.exec(inner); m; m = /^(?:blob|view-source|filesystem):([\s\S]*)$/i.exec(inner)) inner = m[1]!.trim();
   return inner;

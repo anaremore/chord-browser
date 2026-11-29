@@ -14,7 +14,7 @@ import type { AGENT_KEYS, AgentInputLike } from './agent-input';
 /** The acting tools (navigate and back need no element). */
 export type ActTool = 'click' | 'type' | 'press_key' | 'select_option' | 'hover' | 'navigate' | 'back';
 /** Tools that act on an element by its ref, and so on a site: they ask the site card first. */
-export const ELEMENT_TOOLS = ['click', 'type', 'press_key', 'select_option', 'hover'] as const;
+const ELEMENT_TOOLS = ['click', 'type', 'press_key', 'select_option', 'hover'] as const;
 export type ElementTool = (typeof ELEMENT_TOOLS)[number];
 
 /** The most text `type` puts in at once. */
@@ -284,7 +284,7 @@ export const ACT_SENDS_WAITING = 'What the page is sending waits for the user on
 export type SendsWhy = 'allowed' | 'no' | 'no-answer' | 'took-over' | 'stopped' | 'moved-on' | 'closed' | 'ended' | 'too-many' | 'unchecked';
 
 /** Each reason a step's sends didn't go, in the past tense: what happened, never what to call next. */
-export const SENDS_WHY: Record<Exclude<SendsWhy, 'allowed'>, string> = {
+const SENDS_WHY: Record<Exclude<SendsWhy, 'allowed'>, string> = {
   no: 'the user said no.',
   'no-answer': 'the user didn’t answer in time.',
   'took-over': 'the user took the tab.',
