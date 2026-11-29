@@ -622,6 +622,12 @@ function AgentStepCardView({ card }: { card: AgentStepCard }) {
             )}
             {goes && <br />}
             {goes}
+            {card.hint && (
+              <>
+                <br />
+                {card.hint}
+              </>
+            )}
           </>
         }
         closeLabel="Close"

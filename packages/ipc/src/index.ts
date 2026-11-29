@@ -1000,6 +1000,8 @@ export interface AgentStepCard {
   shows?: string;
   /** What type will put in (and send), cut: the user is allowing that text. */
   typed?: string;
+  /** For a title that names the button (core's stepHint, #360): what its words suggest, after the card's other lines. */
+  hint?: string;
   /**
    * An action that's sending data (the owner's default, 2026-11-23): the sites it goes to (the page's own first), and
    * whether any is another site. The action's done; `action` is what it did: `Clicked “Mark as read”`.

@@ -567,6 +567,12 @@ async function actOn(call: Call, tool: ActTool, args: Record<string, unknown>, l
   let inputWent = false;
   /** The text itself went in (typing's insertion, not its click): what a later key's refusal says is in (#368 round 2). */
   let textWent = false;
+  /**
+   * Don't on the action's Send data card (askHeld's stepDenied) once the step's own input went in: the step happened,
+   * only its sends didn't (#360). Typing's input is its text, never its focus click (Argon's B3b).
+   */
+  const theirNo = (sent: string | null): string | null =>
+    sent === ACT_REFUSALS.stepDenied && (tool === 'type' && valueType === null ? textWent : inputWent) ? ACT_REFUSALS.sendsDenied : sent;
   const halt = (): string | null => {
     if (call.stopped()) return CONTROL_REFUSALS.stopped;
     if (scope.agent.state(node.id).paused) return CONTROL_REFUSALS.paused;
@@ -588,7 +594,7 @@ async function actOn(call: Call, tool: ActTool, args: Record<string, unknown>, l
    */
   const crashAnswer = (refused: string | null): string | null => {
     if (!refused || !page.crashed?.()) return refused;
-    const kept = [CONTROL_REFUSALS.stopped, CONTROL_REFUSALS.paused, CONTROL_REFUSALS.closed, ACT_REFUSALS.takenOver, ACT_REFUSALS.stepDenied, ACT_REFUSALS.sendsDropped, ACT_REFUSALS.sendsTooMany, ACT_REFUSALS.movedOn, NEVER, notHereNow()];
+    const kept = [CONTROL_REFUSALS.stopped, CONTROL_REFUSALS.paused, CONTROL_REFUSALS.closed, ACT_REFUSALS.takenOver, ACT_REFUSALS.stepDenied, ACT_REFUSALS.sendsDenied, ACT_REFUSALS.sendsDropped, ACT_REFUSALS.sendsTooMany, ACT_REFUSALS.movedOn, NEVER, notHereNow()];
     return kept.includes(refused) ? refused : crashedWhy(call, node.id, inputWent);
   };
   /**
@@ -681,7 +687,17 @@ async function actOn(call: Call, tool: ActTool, args: Record<string, unknown>, l
         target: [page.url()],
         tab: node.id,
         subject: stepKey,
-        step: { why: step.why, site, fields, more, ...(element.risk?.text ? { shows: element.risk.text } : {}), ...(tool === 'type' && typeof text === 'string' ? { typed: text } : {}), ...targetOf(element, site, host.siteOf) },
+        step: {
+          why: step.why,
+          site,
+          fields,
+          more,
+          ...(element.risk?.text ? { shows: element.risk.text } : {}),
+          ...(tool === 'type' && typeof text === 'string' ? { typed: text } : {}),
+          ...targetOf(element, site, host.siteOf),
+          // For its title (#360): a click whose words aren't sure names the button, never a guess.
+          look: { tool, name: element.name, ...(element.risk?.text ? { shows: element.risk.text } : {}), submits: element.risk?.submits === true },
+        },
         // Show me: the element outlined in its page, the card still up (the service shows the tab in the window).
         show: () => void actOn({ op: 'point', highlight: true }),
       },
@@ -739,6 +755,11 @@ async function actOn(call: Call, tool: ActTool, args: Record<string, unknown>, l
   let past = false;
   try {
     let refused: string | null = null;
+    /**
+     * The Send data card's answer, kept apart from the action's own (Argon's B3a): applied once the action has answered,
+     * so a failure of the action wins, and its own later checks never overwrite it.
+     */
+    let sentRefused: string | null = null;
     /** The guard's mark while it's up (agent-guard.ts): an event name only main knows. */
     let guardMark = '';
     /**
@@ -1241,18 +1262,18 @@ async function actOn(call: Call, tool: ActTool, args: Record<string, unknown>, l
       );
       const settled = await byDeadline(sending, call.deadline, cards, inputDone, () => w.held().length);
       if ('past' in settled) past = true;
-      else if (!settled.later) refused ??= settled.sent;
+      else if (!settled.later) sentRefused = settled.sent;
       else if (refused || call.stopped()) {
         // The step's own refusal after its input, or Stop: nothing waits on the user, its cards come down and what it
         // sent is dropped (Neon's B3).
         cardsEnd.abort();
         w.deny();
         refused ??= CONTROL_REFUSALS.stopped;
-      } else handed = handOver(w, counted.allowed, cards, cardsEnd, actDone(description), sending);
+      } else handed = handOver(w, counted.allowed, cards, cardsEnd, actDone(description), sending.then(theirNo));
     }
     // The hold lost during the action (a detach, the renderer gone): what it sent wasn't asked about, so never done
     // (Neon's B5, round 2 of #147).
-    if (!refused && holds && page.lost()) refused = lostWhy(call, node.id, page, inputWent);
+    if (!refused && !sentRefused && holds && page.lost()) refused = lostWhy(call, node.id, page, inputWent);
     // Any "couldn't check" on a page that crashed meanwhile is said as the crash (#336, Neon's NB1: render-process-gone
     // cancels the watch, and the checks answer noCheck before lostWhy would): with whether input had gone in.
     if (refused === ACT_REFUSALS.noCheck) refused = lostWhy(call, node.id, page, inputWent);
@@ -1280,6 +1301,8 @@ async function actOn(call: Call, tool: ActTool, args: Record<string, unknown>, l
     if (deep) await (deep as DeepSession).close();
     // A look-alike's refusal once input had gone in: it may have worked, never "nothing was done" (#211's round 2).
     if ((refused === ACT_REFUSALS.ambiguous || refused === ACT_REFUSALS.rowChanged || refused === ACT_REFUSALS.rowEmpty) && inputWent) refused = INPUT_REDRAWN;
+    // The Send data card's no, once the action has answered (its own failure first: Argon's B3a), as what went in says.
+    refused ??= theirNo(sentRefused);
     // After the action's own end (`await acting` can set its refusal again: Neon's B1): one last word on a crash.
     refused = crashAnswer(refused);
     if (refused) return refuse(refused);

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { addressWhy, classifyStep, pageAddressWhy, riskWordsWhy, sentLabels, stepDanger, stepFields, stepTitle, type RiskAction, type RiskElement, type RiskForm } from '../src/control-risk';
+import { addressWhy, classifyStep, pageAddressWhy, riskWordsWhy, sentLabels, stepDanger, stepFields, stepHint, stepTitle, type RiskAction, type RiskElement, type RiskForm } from '../src/control-risk';
 
 const form = (f: Partial<RiskForm> = {}): RiskForm => ({ method: 'post', search: false, searchFields: 0, hidden: 0, overflow: false, textFields: 2, otherFields: 1, payment: false, password: false, labels: [], action: '', ...f });
 const el = (e: Partial<RiskElement> = {}): RiskElement => ({ tag: 'button', role: 'button', type: 'button', name: '', href: '', editable: false, multiline: false, submits: false, form: null, ...e });
@@ -165,5 +165,69 @@ describe('pageAddressWhy: an address a page sends to or goes to itself (the fina
   it('full-width letters read as plain ones (NFKC)', () => {
     expect(riskWordsWhy('ｄｅｌｅｔｅ')).toBe('delete');
     expect(riskWordsWhy('Ｐａｙ now')).toBe('pay');
+  });
+});
+
+describe('step titles that say what the step is (#360)', () => {
+  const PAY_HINT = 'This could place an order or pay.';
+  const SIGNUP_HINT = 'This could accept terms or create an account.';
+  /** The card for a click on a button: its why from classifyStep, its title and hint for that look. */
+  const card = (e: RiskElement, a: RiskAction = { tool: 'click' }) => {
+    const c = classifyStep(a, e);
+    if (c.class === 'act') return { why: null, title: '', hint: null };
+    const look = { tool: a.tool, name: e.name, ...(e.text ? { shows: e.text } : {}), submits: e.submits };
+    return { why: c.why, title: stepTitle(c.why, 'shop.example', look), hint: stepHint(c.why, look) };
+  };
+  const button = (name: string, more: Partial<RiskElement> = {}) => el({ name, ...more });
+  it('weak words of a plain click name the button, with a hint; the step still asks with the same why', () => {
+    expect(card(button('View order'))).toEqual({ why: 'pay', title: 'Click “View order” on shop.example?', hint: PAY_HINT });
+    expect(card(button('Track my order'))).toEqual({ why: 'pay', title: 'Click “Track my order” on shop.example?', hint: PAY_HINT });
+    expect(card(button('Review order'))).toEqual({ why: 'pay', title: 'Click “Review order” on shop.example?', hint: PAY_HINT });
+    expect(card(button('Accept'))).toEqual({ why: 'sign-up', title: 'Click “Accept” on shop.example?', hint: SIGNUP_HINT });
+    expect(card(link('Book a table'))).toEqual({ why: 'pay', title: 'Click “Book a table” on shop.example?', hint: PAY_HINT });
+  });
+  it('Subscribe has its own title, and no hint', () => {
+    expect(card(button('Subscribe'))).toEqual({ why: 'pay', title: 'Subscribe on shop.example?', hint: null });
+  });
+  it('strong words, and a weak word with a strong one of any why, keep today’s title (Argon’s B2)', () => {
+    for (const name of ['Place order', 'Accept and pay', 'Confirm order', 'Submit order', 'Order now', 'Valider la commande', 'Passer la commande', 'Delete order', 'Upgrade and delete account', 'Agree and submit']) {
+      const c = card(button(name));
+      expect(c.hint, name).toBeNull();
+      expect(c.title, name).toBe(stepTitle(c.why!, 'shop.example'));
+    }
+  });
+  it('a button that submits, or whose visible text isn’t its name, keeps today’s title (Argon’s B1)', () => {
+    const shows = card(button('View order', { text: 'Pay $500' }));
+    expect([shows.title, shows.hint]).toEqual([stepTitle(shows.why!, 'shop.example'), null]);
+    const submits = card(submitIn(form(), 'Review order'));
+    expect([submits.title, submits.hint]).toEqual([stepTitle(submits.why!, 'shop.example'), null]);
+    const plainSubmit = card(el({ type: 'submit', name: 'Order', submits: true }));
+    expect([plainSubmit.title, plainSubmit.hint]).toEqual([stepTitle(plainSubmit.why!, 'shop.example'), null]);
+  });
+  it('an empty name, one past 60 characters, and one padded past 60 with combining marks keep today’s title (Argon’s SF1)', () => {
+    for (const name of ['', `View order ${'x'.repeat(50)}`, `View order${'\u0336'.repeat(60)}`]) {
+      const c = card(button(name || 'Order'));
+      if (!name) expect(stepTitle('pay', 'shop.example', { tool: 'click', name: '', submits: false })).toBe(stepTitle('pay', 'shop.example'));
+      else expect([c.title, c.hint], name.slice(0, 20)).toEqual([stepTitle('pay', 'shop.example'), null]);
+    }
+  });
+  it('the length checked is the length shown: a decomposed name past 60 that composes to under it is named, composed (cleanName’s NFC)', () => {
+    // "Café " decomposed (e + U+0301) 10 times: 61 code units as the page gives it, 51 as the card shows it.
+    const name = `View order ${'Café '.repeat(10)}`.trimEnd();
+    expect(name.length).toBeGreaterThan(60);
+    const shown = name.normalize('NFC');
+    expect(shown.length).toBeLessThanOrEqual(60);
+    expect(card(button(name))).toMatchObject({ why: 'pay', title: `Click “${shown}” on shop.example?`, hint: PAY_HINT });
+  });
+  it('Japanese: 注文 and 予約 are weak pay, 同意 weak sign-up (Argon’s SF2)', () => {
+    expect(card(button('注文履歴'))).toMatchObject({ why: 'pay', hint: PAY_HINT });
+    expect(card(button('予約を見る'))).toMatchObject({ why: 'pay', hint: PAY_HINT });
+    expect(card(button('同意する'))).toMatchObject({ why: 'sign-up', hint: SIGNUP_HINT });
+  });
+  it('a key or text with submit keeps today’s title', () => {
+    const typed = card(field(form()), { tool: 'type', submit: true });
+    expect([typed.title, typed.hint]).toEqual([stepTitle(typed.why!, 'shop.example'), null]);
+    const entered = card(button('View order'), { tool: 'press_key', key: 'Enter' });
+    expect([entered.title, entered.hint]).toEqual([stepTitle(entered.why!, 'shop.example'), null]);
   });
 });

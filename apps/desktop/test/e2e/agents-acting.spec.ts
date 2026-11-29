@@ -323,6 +323,64 @@ test('acting: what a page hides from scripts, its own capture listeners, file in
 
 const stepCardOf = (popover: Page, title: RegExp) => popover.getByRole('alertdialog', { name: title });
 
+test('step cards say what the step is (#360): a button’s weak words name it, with a hint; Don’t presses nothing; a Send data Don’t after the click says it went in', async () => {
+  test.setTimeout(120_000);
+  const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
+  const app = await launch(profile, { CHORD_AGENTS: '1' });
+  reached.length = 0;
+  try {
+    await expect.poll(async () => (await agents(app)).serving).toBeTruthy();
+    const mcp = relay(profile);
+    await mcp.request('initialize', CODEX);
+    const opening = mcp.call('open_tab', { url: `${site.origin}/titles` });
+    await answer(app, 'Codex', 'Allow once');
+    await opening;
+    const host = new URL(site.origin).host;
+    const at = (s: string) => new RegExp(`^${s.replace(/[.?*+()]/g, '\\$&')} on ${host.replace(/\./g, '\\.')}\\?$`);
+    const snap = async () => (JSON.parse((await mcp.call('snapshot', { tab_id: 'a1' })).text) as { content: string }).content;
+    const log = () =>
+      app.evaluate(async ({ webContents }, url) => {
+        const c = webContents.getAllWebContents().find((x) => x.getURL().startsWith(url) && !x.isDestroyed())!;
+        return (await c.executeJavaScript('document.getElementById("log").textContent')) as string;
+      }, `${site.origin}/titles`);
+    const popover = await pageWhere(app, isPopover);
+    const outline = await snap();
+    // The first action: the site card, then the step card.
+    const viewing = mcp.call('click', { tab_id: 'a1', ref: refOf(outline, 'button "View order"') });
+    const siteCard = siteCardOf(popover, 'Codex');
+    await expect(siteCard).toBeVisible({ timeout: 15_000 });
+    await popover.waitForTimeout(600);
+    await siteCard.getByRole('button', { name: 'Allow for now', exact: true }).click();
+    const STEP_NO = ACT_REFUSALS.stepDenied;
+    /** The card titled so, its text, then Don't: what the call answers. */
+    const deny = async (call: Promise<{ text: string }>, title: RegExp, hint: string | null) => {
+      const card = stepCardOf(popover, title);
+      await expect(card).toBeVisible({ timeout: 15_000 });
+      if (hint) await expect(card).toContainText(hint);
+      else await expect(card).not.toContainText('This could');
+      await popover.waitForTimeout(600);
+      await card.getByRole('button', { name: 'Don’t', exact: true }).click();
+      return (await call).text;
+    };
+    expect(await deny(viewing, at('Click “View order”'), 'This could place an order or pay.')).toBe(STEP_NO);
+    expect(await deny(mcp.call('click', { tab_id: 'a1', ref: refOf(outline, 'button "Subscribe"') }), at('Subscribe'), null)).toBe(STEP_NO);
+    expect(await deny(mcp.call('click', { tab_id: 'a1', ref: refOf(outline, 'button "Accept"') }), at('Click “Accept”'), 'This could accept terms or create an account.')).toBe(STEP_NO);
+    // None of them pressed.
+    expect(await log()).toBe('');
+    // A plain button whose script posts: no step card; its Send data card's Don't, after the click went in.
+    const sendsTo = new RegExp(`^Send data to http://${host.replace(/\./g, '\\.')}\\?$`);
+    expect(await deny(mcp.call('click', { tab_id: 'a1', ref: refOf(outline, 'button "Heart"') }), sendsTo, null)).toBe(ACT_REFUSALS.sendsDenied);
+    // The click went in once; what it sent didn't.
+    expect(await log()).toBe('heart ');
+    expect(reached).toEqual([]);
+    mcp.child.stdin!.end();
+    await mcp.exited;
+  } finally {
+    await app.close();
+    rmSync(profile, { recursive: true, force: true });
+  }
+});
+
 test('risky steps: the step card every time, Show me, Don’t and Allow; the page’s tricks still ask; a search doesn’t (M2d)', async () => {
   test.setTimeout(150_000);
   const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
@@ -348,6 +406,8 @@ test('risky steps: the step card every time, Show me, Don’t and Allow; the pag
       return call;
     };
     const STEP_NO = 'The user said no to this step. Don’t try it another way; ask the user what to do.';
+    // #360: a Don't on a card that came after the step's own input (its sends, or where its script went): it went in.
+    const SENDS_NO = ACT_REFUSALS.sendsDenied;
     const sendsTo = new RegExp(`^Send data to http://${host.replace(/\./g, '\\.')}\\?$`);
 
     // The first action on the site: the site card (it still asks before risky steps, it says), then the step card.
@@ -386,10 +446,10 @@ test('risky steps: the step card every time, Show me, Don’t and Allow; the pag
     // A misleading Continue (a form's submit, to /account/close): the card, by what it is.
     expect((await withStep(mcp.call('click', { tab_id: 'a1', ref: refOf(outline, 'button "Continue"') }), /^Submit this form on /, 'Don’t')).text).toBe(STEP_NO);
     // A JS submit on click: what it sends is held, and the card asks where it goes (the owner's default).
-    expect((await withStep(mcp.call('click', { tab_id: 'a1', ref: refOf(outline, 'button "Next"') }), sendsTo, 'Don’t')).text).toBe(STEP_NO);
+    expect((await withStep(mcp.call('click', { tab_id: 'a1', ref: refOf(outline, 'button "Next"') }), sendsTo, 'Don’t')).text).toBe(SENDS_NO);
     // requestSubmit on a key (Space in a field): the same.
     outline = await snap();
-    expect((await withStep(mcp.call('press_key', { tab_id: 'a1', ref: refOf(outline, 'textbox "Notes"'), key: 'Space' }), sendsTo, 'Don’t')).text).toBe(STEP_NO);
+    expect((await withStep(mcp.call('press_key', { tab_id: 'a1', ref: refOf(outline, 'textbox "Notes"'), key: 'Space' }), sendsTo, 'Don’t')).text).toBe(SENDS_NO);
     // A link to a delete address, named innocently.
     expect((await withStep(mcp.call('click', { tab_id: 'a1', ref: refOf(await snap(), 'link "Item 7"') }), /^Delete this on /, 'Don’t')).text).toBe(STEP_NO);
     // Enter in a one-field form that POSTs, and type with submit there.
@@ -478,7 +538,8 @@ test('what an action sends asks first: held, one card, Allow sends and Don’t d
     const host = new URL(site.origin).host;
     const third = `localhost:${new URL(site.origin).port}`;
     const snap = async () => (JSON.parse((await mcp.call('snapshot', { tab_id: 'a1' })).text) as { content: string }).content;
-    const STEP_NO = 'The user said no to this step. Don’t try it another way; ask the user what to do.';
+    // #360: a Don't on a card that came after the step's own input (its sends, or where its script went): it went in.
+    const SENDS_NO = ACT_REFUSALS.sendsDenied;
     const sendCard = (title: RegExp) => popover.getByRole('alertdialog', { name: title });
     const withCard = async (call: Promise<{ text: string }>, title: RegExp, button: 'Allow' | 'Don’t') => {
       const card = sendCard(title);
@@ -504,10 +565,10 @@ test('what an action sends asks first: held, one card, Allow sends and Don’t d
     expect(JSON.parse(toggled.text)).toMatchObject({ data: { done: 'Clicked “Dark mode”' } });
     await expect.poll(() => reached.includes('POST /prefs')).toBe(true);
     // Like: Don't drops it.
-    expect((await withCard(mcp.call('click', { tab_id: 'a1', ref: refOf(await snap(), 'button "Like"') }), ownSite, 'Don’t')).text).toBe(STEP_NO);
+    expect((await withCard(mcp.call('click', { tab_id: 'a1', ref: refOf(await snap(), 'button "Like"') }), ownSite, 'Don’t')).text).toBe(SENDS_NO);
     // A frame of another site that sends on the page's word: held from its own process, and the card says where.
     const frameSends = await withCard(mcp.call('click', { tab_id: 'a1', ref: refOf(await snap(), 'button "Sync"') }), /^Send data to 2 sites\?$|^Send data to (http:\/\/)?localhost/, 'Don’t');
-    expect(frameSends.text).toBe(STEP_NO);
+    expect(frameSends.text).toBe(SENDS_NO);
     await expect(sendCard(/^Send data to /)).toHaveCount(0);
     // Show more (a GET) and a link with ping: no card.
     expect(JSON.parse((await mcp.call('click', { tab_id: 'a1', ref: refOf(await snap(), 'button "Show more"') })).text)).toMatchObject({ data: { done: 'Clicked “Show more”' } });
@@ -710,7 +771,8 @@ test('workers, redirects and scripts: what a worker sends asks too; a 307 to ano
     const third = `localhost:${new URL(site.origin).port}`;
     const read = async () => (JSON.parse((await mcp.call('read_tab', { tab_id: 'a1' })).text) as { content: string }).content;
     const snap = async () => (JSON.parse((await mcp.call('snapshot', { tab_id: 'a1' })).text) as { content: string }).content;
-    const STEP_NO = 'The user said no to this step. Don’t try it another way; ask the user what to do.';
+    // #360: a Don't on a card that came after the step's own input (its sends, or where its script went): it went in.
+    const SENDS_NO = ACT_REFUSALS.sendsDenied;
     const card = (title: RegExp) => popover.getByRole('alertdialog', { name: title });
     const withCard = async (call: Promise<{ text: string }>, title: RegExp, button: 'Allow' | 'Don’t') => {
       await expect(card(title)).toBeVisible({ timeout: 15_000 });
@@ -747,7 +809,7 @@ test('workers, redirects and scripts: what a worker sends asks too; a 307 to ano
     for (const name of ['Options with a body', 'Options XHR with a body']) {
       const clicking = mcp.call('click', { tab_id: 'a1', ref: refOf(await snap(), `button "${name}"`) });
       await expect(card(ownSite), `${name}'s send card`).toBeVisible({ timeout: 15_000 });
-      expect((await withCard(clicking, ownSite, 'Don’t')).text, name).toBe(STEP_NO);
+      expect((await withCard(clicking, ownSite, 'Don’t')).text, name).toBe(SENDS_NO);
     }
     await new Promise((r) => setTimeout(r, 500));
     expect(reached.filter((r) => !r.startsWith('GET'))).toEqual([]);
@@ -774,12 +836,12 @@ test('workers, redirects and scripts: what a worker sends asks too; a 307 to ano
     // The redirect's response can come after the action settled: then the tab's card asks, not the action's. Either
     // way it's held for its own site, and Don't keeps it from there.
     const after = (await withCard(redirected, otherSite, 'Don’t')).text;
-    expect([STEP_NO, 'done']).toContain(after === STEP_NO ? STEP_NO : (JSON.parse(after) as { data: { done?: string } }).data.done ? 'done' : after);
+    expect([SENDS_NO, 'done']).toContain(after === SENDS_NO ? SENDS_NO : (JSON.parse(after) as { data: { done?: string } }).data.done ? 'done' : after);
     await new Promise((r) => setTimeout(r, 300));
     expect(reached.filter((r) => r.startsWith('POST'))).toEqual(['POST /redir307']);
     // A script sending the page to a delete address: asked as that step, and Don't keeps it where it was.
     const going = mcp.call('click', { tab_id: 'a1', ref: refOf(await snap(), 'button "Open settings"') });
-    expect((await withCard(going, /^Delete this on /, 'Don’t')).text).toBe(STEP_NO);
+    expect((await withCard(going, /^Delete this on /, 'Don’t')).text).toBe(SENDS_NO);
     expect(reached.filter((r) => r.includes('/account/delete'))).toEqual([]);
     // A risky form to another site: its card says where it goes; Allow sends it there, and nothing else.
     expect(JSON.parse((await mcp.call('navigate', { tab_id: 'a1', url: `${site.origin}/elsewhere` })).text)).toMatchObject({ data: { navigated: true } });
@@ -982,7 +1044,8 @@ test('your own tab on a site with a service worker, and an agent’s tab there: 
     await expect(sendCard).toBeVisible({ timeout: 15_000 });
     await popover.waitForTimeout(600);
     await sendCard.getByRole('button', { name: 'Don’t', exact: true }).click();
-    expect((await liking).text).toBe('The user said no to this step. Don’t try it another way; ask the user what to do.');
+    // The click went in; only what it sent didn't (#360).
+    expect((await liking).text).toBe(ACT_REFUSALS.sendsDenied);
     await new Promise((r) => setTimeout(r, 300));
     expect(reached).not.toContain('POST /posts/1/like');
     mcp.child.stdin!.end();
