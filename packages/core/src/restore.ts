@@ -327,6 +327,21 @@ export function breakCycles(state: State): NodeId[] {
 }
 
 /**
+ * Chords that can't come back (deleted, with no Undo left) out of the lists of chords settings keep: where passwords are
+ * on despite a password manager, or off, and where the assistant is off (#39). Left in, they filled the lists (500 ids at
+ * most), after which a chord's own switch did nothing. Changes the lists in place (an Immer draft's too), only if needed.
+ */
+export function forgetChordIds(settings: Settings, gone: (id: string) => boolean): void {
+  const keep = (ids: string[]) => (ids.some(gone) ? ids.filter((id) => !gone(id)) : ids);
+  const on = keep(settings.passwords.onChords);
+  if (on !== settings.passwords.onChords) settings.passwords.onChords = on;
+  const off = keep(settings.passwords.offChords);
+  if (off !== settings.passwords.offChords) settings.passwords.offChords = off;
+  const assistant = keep(settings.assistant.offChords);
+  if (assistant !== settings.assistant.offChords) settings.assistant.offChords = assistant;
+}
+
+/**
  * The state to start with: the saved one, repaired, or a fresh seed when
  * nothing usable was saved. `seed` supplies ids, time, the home page and the
  * first chord's theme for that case. `repaired` gets the nodes whose saved
@@ -357,6 +372,8 @@ export function restoreState(saved: PersistedState | null, seed: SeedOptions, re
   state.siteZoom = restoreZoom(saved.siteZoom);
   // A private window's chord is never saved; if one ever were, it doesn't come back.
   for (const chord of saved.chords) if (!chord.private) state.chords[chord.id] = restoreChord(chord);
+  // A deleted chord can't come back after a relaunch (Undo isn't kept): its id leaves the per-chord lists (#39).
+  forgetChordIds(state.settings, (id) => !state.chords[id]);
   state.linkRoutes = restoreRoutes(saved.linkRoutes, state.chords);
   for (const node of saved.nodes) {
     if (!state.chords[node.chordId]) continue;

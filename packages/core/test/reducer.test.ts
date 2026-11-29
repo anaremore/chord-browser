@@ -443,6 +443,27 @@ describe('reducer', () => {
       expect(t.state.chords['c1']).toMatchObject({ name: 'Home', icon: '⌂' });
     });
 
+    // #39 item 1: ids of deleted chords left in the per-chord lists filled them up (500 at most), after which a chord's
+    // switch did nothing. A deleted chord's id stays while Undo can bring it back, and goes once it can't.
+    it('a deleted chord’s id stays in the per-chord lists while Undo can bring it back, and goes once it can’t (#39)', () => {
+      const t = setup();
+      const ids: string[] = [];
+      for (let i = 0; i < 6; i++) {
+        t.run({ t: 'chord.create', windowId: 'w1', name: `C${i}`, icon: 'C', theme });
+        ids.push(t.state.windows['w1']!.activeChordId);
+      }
+      t.run({ t: 'settings.set', settings: { passwords: { ...t.state.settings.passwords, offChords: ids, onChords: ids.slice(0, 2) }, assistant: { ...t.state.settings.assistant, offChords: ids } } });
+      for (const id of ids.slice(0, 5)) t.run({ t: 'chord.delete', chordId: id });
+      // Five deleted, all still undoable: kept.
+      expect(t.state.settings.passwords.offChords).toEqual(ids);
+      // A sixth: the first deleted falls out of Undo, and out of the lists.
+      t.run({ t: 'chord.delete', chordId: ids[5]! });
+      expect(t.state.deletedChords.map((d) => d.chord.id)).not.toContain(ids[0]);
+      expect(t.state.settings.passwords.offChords).toEqual(ids.slice(1));
+      expect(t.state.settings.passwords.onChords).toEqual(ids.slice(1, 2));
+      expect(t.state.settings.assistant.offChords).toEqual(ids.slice(1));
+    });
+
     it('deletes a chord: its tabs go with it, windows move to a neighbor, and Undo brings it all back', () => {
       const t = setup();
       t.run({ t: 'tab.open', windowId: 'w1', url: 'https://a.test/' });

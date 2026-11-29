@@ -425,6 +425,7 @@ Sign-ins aren't in the model or the reducer: nothing in the shell renders them, 
 - **A known password manager installed in a chord's profile turns Chord's off there** by default: no menu, no save card. Known by Web Store id: 1Password, Bitwarden, Proton Pass, KeePassXC-Browser, Dashlane, LastPass, NordPass, Keeper, Enpass, RoboForm ⚠ (ids to confirm from the store). Chrome lets an extension turn its own off through `chrome.privacy`, which Electron lacks ⚠, so the list stands in for it.
 - Settings says which chords are affected and lets you turn Chord's on there anyway. The vault is still there for Settings and for other chords.
 - The first time Chord would show a save card in a chord with an unknown extension that also draws in the field, nothing can be detected; the switch is the answer.
+- **A chord's switch is a gate, not the detector's reach** (#39). The detector works per profile (sign-ins), not per chord: a profile is watched while any chord using it has passwords on. So a chord switched off by hand, sharing its profile with one that's on, still gets the sentinel in its pages, and the tracker can hold what's typed there for up to 5 minutes. Nothing shows there: every menu, fill and save card checks the chord's own switch first. A chord with sign-ins of its own (its own profile) is off all the way down.
 - **The assistant.**
   - Its world (4400) and the agent's (4440) can't see each other, and no assistant tool reaches `main/passwords`.
   - `read_form` already leaves out password fields and never reads values ✅.

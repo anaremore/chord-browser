@@ -175,6 +175,19 @@ describe('restoreState', () => {
     }
   });
 
+  it('per-chord lists keep only chords that are there: a deleted chord can’t come back after a relaunch (#39)', () => {
+    const saved: PersistedState = {
+      chords: [chord('c1', 'a1'), chord('c2', 'a2')],
+      nodes: [],
+      windows: [],
+      settings: { passwords: { enabled: true, lockAfter: 30, onChords: ['c1', 'gone1'], offChords: ['gone2', 'c2'] }, assistant: { offChords: ['gone3', 'c1'] } },
+    };
+    const state = restoreState(saved, seed);
+    expect(state.settings.passwords.onChords).toEqual(['c1']);
+    expect(state.settings.passwords.offChords).toEqual(['c2']);
+    expect(state.settings.assistant.offChords).toEqual(['c1']);
+  });
+
   it('repairs dangling references instead of trusting them', () => {
     const saved: PersistedState = {
       chords: [chord('c1', 'a1'), chord('c0', 'a0')],

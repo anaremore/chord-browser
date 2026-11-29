@@ -762,6 +762,16 @@ test('Windows High Contrast: tints off; focus, selection, the active tab, switch
     await expect.poll(() => chosen.evaluate((el) => getComputedStyle(el).backgroundColor)).toBe(settingsHighlight);
     await settle(settings);
     await settings.screenshot({ path: resolve(capturesDir, `forced-colors-settings-${process.platform}.png`) });
+
+    // A switch that's on but can't be changed (a chord's own passwords switch, with passwords off): gray, as the
+    // chord dots beside it are, never the selection color (#39).
+    await settings.evaluate(() => (window as unknown as { chord: { settings: { set(s: unknown): Promise<void> } } }).chord.settings.set({ passwords: { enabled: false } }));
+    await settings.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: 'Passwords' }).click();
+    const chordSwitch = settings.locator('[data-chord] [role="switch"]').first();
+    await expect(chordSwitch).toBeDisabled();
+    await expect(chordSwitch).toHaveAttribute('aria-checked', 'true');
+    const grayText = await systemColor(settings, 'GrayText');
+    await expect.poll(() => chordSwitch.evaluate((el) => getComputedStyle(el).backgroundColor)).toBe(grayText);
   } finally {
     await app.close();
   }
