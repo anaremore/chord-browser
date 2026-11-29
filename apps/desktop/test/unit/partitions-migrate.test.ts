@@ -278,7 +278,8 @@ describe('the move list comes off one profile at a time, as each moves (Neon’s
     // The launch dies in its third move: that rename never answers.
     const dying: PartitionFs = { ...fsp, rename: (from, to) => (++renames === 3 ? new Promise<void>(() => {}) : fsp.rename(from, to)) };
     void migratePartitions(root, moves.rows, ids, dying, moves.onMoved);
-    await vi.waitFor(() => expect(renames).toBe(3));
+    // Real renames on a busy machine (the whole suite at once) can take past vi.waitFor's 1 s default.
+    await vi.waitFor(() => expect(renames).toBe(3), { timeout: 10_000 });
     // Each came off the list as it moved: only the one that never finished is still listed (Neon's SF2-R3 on #329).
     expect(moves.rows).toEqual(['Work']);
     // Relaunch: what's still listed moves, on the same disk.
