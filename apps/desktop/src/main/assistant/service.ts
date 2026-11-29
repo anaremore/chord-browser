@@ -1719,6 +1719,7 @@ export class AssistantService {
               // Closed tabs' notes never stay behind (#348, Argon's N2), nor their rows' (#395).
               for (const id of s.caught.keys()) if (nodeOf(this.browser.store.state, id)?.kind !== 'tab') s.caught.delete(id);
               for (const id of s.noteRows.keys()) if (nodeOf(this.browser.store.state, id)?.kind !== 'tab') s.noteRows.delete(id);
+              for (const id of s.leaseStarts.keys()) if (nodeOf(this.browser.store.state, id)?.kind !== 'tab') s.leaseStarts.delete(id);
               const said = this.userTabNote(node.id, contents, what, detail, from);
               if (said === null) return;
               // In the chat, and in the next result there, so the model never says done when the page said no. When it
@@ -2545,7 +2546,9 @@ function waitFor(caught: Map<NodeId, CaughtNote[]>, nodeId: NodeId, text: string
 /** #371: a note said N times: its words, with how many (a print, never: it's said once an action, #346). */
 const timesSaid = (text: string, count: number): string =>
   text === NOT_KEPT
-    ? `${count} more ${count === 1 ? 'note' : 'notes'} from the page weren’t kept`
+    ? count === 1
+      ? '1 more note from the page wasn’t kept'
+      : `${count} more notes from the page weren’t kept`
     : count > 1 && text !== USER_TAB_NOTES.print('')
       ? `${text} (${count} times)`
       : text;

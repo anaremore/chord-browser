@@ -27,6 +27,7 @@ import {
   splitCitations,
   stripCitations,
   timelineRows,
+  toolRowLabel,
   toolRowParts,
   type AssistantActCard,
   type AssistantContextUsage,
@@ -317,14 +318,16 @@ function ToolRow({ messages }: { messages: AssistantMessage[] }) {
   const [open, setOpen] = useState(false);
   // The same step again counted, never one tab as many (the owner's card-game run on 982ce10); a note said N times
   // counted once (#395). One kind of step: its count apart, never clipped off with its words; the whole label its title.
-  const { label, times } = toolRowParts(messages.flatMap((m) => (m.body.role === 'tool' ? [{ tool: m.body.tool, summary: m.body.summary, ...(m.body.times ? { times: m.body.times } : {}) }] : [])));
-  const whole = times ? `${label} (${times} times)` : label;
+  const steps = messages.flatMap((m) => (m.body.role === 'tool' ? [{ tool: m.body.tool, summary: m.body.summary, ...((m.body.times ?? 0) > 1 ? { times: m.body.times } : {}) }] : []));
+  // Its most repeated note's count apart, last (round 2 of #395); the whole label, in order, as its title.
+  const { label, times } = toolRowParts(steps);
+  const whole = toolRowLabel(steps);
   return (
     <div className={styles.toolRow}>
       <button type="button" className={styles.toolSummary} aria-expanded={open} onClick={() => setOpen(!open)} title={whole}>
         <span className={styles.ellipsis}>{label}</span>
         {/* Its space inside, for the button's name (*… (3 times)*); the row's gap spaces it on screen. */}
-        {times && <span className={styles.toolTimes}>{` (${times} times)`}</span>}
+        {(times ?? 0) > 1 && <span className={styles.toolTimes}>{` (${times} times)`}</span>}
         <ChevronDown size={13} strokeWidth={2} className={styles.chevron} aria-hidden />
       </button>
       {open && (
@@ -333,7 +336,7 @@ function ToolRow({ messages }: { messages: AssistantMessage[] }) {
             m.body.role === 'tool' ? (
               <li key={m.id}>
                 {m.body.summary}
-                {m.body.times && m.body.times > 1 && ` (${m.body.times} times)`}
+                {(m.body.times ?? 0) > 1 && ` (${m.body.times} times)`}
                 {m.body.detail && <span className={styles.muted}> · {m.body.detail}</span>}
               </li>
             ) : null,

@@ -548,10 +548,18 @@ export function toolRowLabel(steps: readonly { tool: string; summary: string; ti
  * count whatever the words' length (they're clipped; the count isn't). Several kinds: the label whole (toolRowLabel).
  */
 export function toolRowParts(steps: readonly { tool: string; summary: string; times?: number }[]): { label: string; times?: number } {
-  const kinds = new Set(steps.map((s) => s.summary));
-  if (kinds.size !== 1) return { label: toolRowLabel(steps) };
-  const times = steps.reduce((n, s) => n + (s.times ?? 1), 0);
-  return times > 1 ? { label: steps[0]!.summary, times } : { label: steps[0]!.summary };
+  const whole = toolRowLabel(steps);
+  const counts = new Map<string, number>();
+  for (const s of steps) counts.set(s.summary, (counts.get(s.summary) ?? 0) + (s.times ?? 1));
+  // Tabs read: counted as tabs, as ever (toolRowLabel).
+  if (whole.startsWith('Read ') && /^Read \d+ tabs/.test(whole)) return { label: whole };
+  // The most repeated, if any, last, its count apart (round 2 of #395: a click and the alert it set off 25 times);
+  // the others as toolRowLabel says them.
+  let top: [string, number] | null = null;
+  for (const entry of counts) if (entry[1] > 1 && (!top || entry[1] > top[1])) top = entry;
+  if (!top) return { label: whole };
+  const rest = [...counts].filter(([summary]) => summary !== top[0]).map(([summary, n]) => (n > 1 ? `${summary} (${n} times)` : summary));
+  return { label: [...rest, top[0]].join(' · '), times: top[1] };
 }
 
 /** An update of a reply: where its text starts, and the id of the chat item just before it (null: none in the turn). */

@@ -48,6 +48,8 @@ test.beforeAll(async () => {
       '<title>Inner</title><script>window.print = function print() { parent.postMessage(`frame-printed`, `*`); }; addEventListener(`message`, (e) => { if (e.data !== `go`) return; window.print(); parent.postMessage(`frame-returned`, `*`); });</script><p>inner</p>',
     // #395: a page that shows the same alert again and again (a loop).
     '/alerter': '<title>Notes</title><button onclick="for (let i = 0; i < 5; i++) alert(`Saved`);">Save</button>',
+    // Round 2 of #395: a click and the alert it sets off 25 times (Fable's and Carbon's Burst25).
+    '/alerter-25': '<title>Notes</title><button onclick="for (let i = 0; i < 25; i++) alert(`Saved`);">Burst25</button>',
     // #395, Carbon's probe: two buttons, the same alert each; First's a moment later (after its click's own row, so its
     // alert's row is the chat's last as the assistant's words start).
     '/alerter-two': '<title>Notes</title><button onclick="setTimeout(() => alert(`Saved`), 700)">First</button><button onclick="alert(`Saved`)">Second</button>',
@@ -1002,6 +1004,26 @@ test('#395, Carbon’s probe: an alert, the assistant’s words, then the same a
     const second = JSON.parse(r.steps()[2]!.result) as { data: { caught?: string[]; earlier?: string[] } };
     expect(second.data.earlier).toEqual(['The page showed an alert (alert: “Saved”); it was closed']);
     expect(second.data.caught).toEqual(['The page showed an alert (alert: “Saved”); it was closed']);
+  } finally {
+    await r.close();
+  }
+});
+
+test('#395, round 2: a click and the alert it set off 25 times: the closed row’s count is on screen, beside the clipped words, never clipped with them', async () => {
+  test.setTimeout(120_000);
+  const r = await actOn('/alerter-25', [{ tool: 'snapshot' }, { tool: 'click', name: 'Burst25' }]);
+  try {
+    const row = r.panel.locator('button[aria-expanded="false"][title*="(25 times)"]');
+    await expect(row).toBeVisible();
+    const count = row.getByText('(25 times)', { exact: true });
+    await expect(count).toBeVisible();
+    const [rowBox, countBox] = [await row.boundingBox(), await count.boundingBox()];
+    expect(rowBox && countBox).toBeTruthy();
+    // Inside the row's button, whole: its right edge within the button's, and nothing of it overflowed.
+    expect(countBox!.x + countBox!.width).toBeLessThanOrEqual(rowBox!.x + rowBox!.width + 0.5);
+    expect(await count.evaluate((el) => el.scrollWidth <= el.clientWidth + 0.5)).toBe(true);
+    // Its whole label, in the order things came (the alerts, then the click's own row), as its title.
+    expect(await row.getAttribute('title')).toBe('The page showed an alert (alert: “Saved”); it was closed (25 times) · Clicked “Burst25”');
   } finally {
     await r.close();
   }

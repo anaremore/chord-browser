@@ -820,6 +820,50 @@ describe('The service’s side of acting (S18 M2e-2a; the reviews of #147)', () 
     await vi.waitFor(async () => expect(await rows(t)).toEqual([ALERT, ALERT]));
   });
 
+  it('#395: an image being made after a note’s row moves past it too: a repeat starts a new row (round 2)', async () => {
+    const t = setup();
+    const { s } = await hostOf(t);
+    (s as unknown as { thread: unknown }).thread = { id: 'th1' };
+    alert();
+    (s as unknown as { streaming: unknown }).streaming = { id: 'reply', body: { role: 'assistant', text: '', making: 1 } };
+    alert();
+    await vi.waitFor(async () => expect(await rows(t)).toEqual([ALERT, ALERT]));
+  });
+
+  it('#395: a repeat’s count not yet saved is saved as Chord quits (round 2)', async () => {
+    const t = setup();
+    const { s } = await hostOf(t);
+    (s as unknown as { thread: unknown }).thread = { id: 'th1' };
+    const persistence = (t.service as unknown as { persistence: { assistant: (q: { op: string; message?: { body: { times?: number } } }) => Promise<unknown> } }).persistence;
+    const real = persistence.assistant.bind(persistence);
+    const saved: (number | undefined)[] = [];
+    persistence.assistant = async (q) => {
+      if (q.op === 'saveMessage') saved.push(q.message?.body.times);
+      return real(q);
+    };
+    alert();
+    alert();
+    alert();
+    expect(saved).toEqual([undefined]);
+    // The turn over (this harness's stand-in reply has no body to save).
+    (s as unknown as { streaming: unknown }).streaming = null;
+    await (t.service as unknown as { quit(): Promise<void> }).quit();
+    expect(saved).toContain(3);
+  });
+
+  it('#395: the page’s notes past the cap: one not kept said as one (“1 more note … wasn’t kept”), and counted within its lease only (round 2)', async () => {
+    const t = setup();
+    const { s, host } = await hostOf(t);
+    const { stamp } = await import('../../src/main/control/stamp');
+    for (let k = 1; k <= 11; k++) leases.deps!.note('dialog', `alert: “Saved ${k}”`);
+    await (t.service as unknown as { actingHost(s: unknown): { lease: { begin(node: unknown): Promise<string | null> } } }).actingHost(s).lease.begin({ id: t.mine });
+    const since = stamp();
+    leases.deps!.note('dialog', 'alert: “Saved 12”');
+    const said = host.caught({ id: t.mine }, since);
+    expect(said.earlier.at(-1)).toBe('1 more note from the page wasn’t kept');
+    expect(said.caught).toEqual(['1 more note from the page wasn’t kept']);
+  });
+
   it('#395: rows are each tab’s: an alert in one tab, the same words in another, then the first again: three rows (Fable’s SF4)', async () => {
     const t = setup();
     const { s } = await hostOf(t);
@@ -951,8 +995,9 @@ describe('The service’s side of acting (S18 M2e-2a; the reviews of #147)', () 
     t.store.dispatch({ t: 'tab.close', windowId: 'w1', nodeId: t.mine });
     leases.deps!.note('file', 'a file picker');
     expect((s as unknown as { caught: Map<string, unknown> }).caught.has(t.mine)).toBe(false);
-    // Nor its chat row's (#395, both reviewers' nit).
+    // Nor its chat row's (#395, both reviewers' nit), nor its lease's start (round 2).
     expect((s as unknown as { noteRows: Map<string, unknown> }).noteRows.has(t.mine)).toBe(false);
+    expect((s as unknown as { leaseStarts: Map<string, unknown> }).leaseStarts.has(t.mine)).toBe(false);
     void host;
   });
 

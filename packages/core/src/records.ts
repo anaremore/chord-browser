@@ -662,7 +662,10 @@ function bodyFrom(raw: unknown): AssistantMessageBody | null {
       const tool = text(b['tool'], 100);
       const summary = text(b['summary'], 4000);
       const detail = text(b['detail'], 20_000);
-      return tool !== null && summary !== null && detail !== null ? { role: 'tool', tool, summary, detail, ok: b['ok'] === true } : null;
+      // How many times a note was said (#395), only when it's sound.
+      const times = b['times'];
+      const counted = typeof times === 'number' && Number.isSafeInteger(times) && times > 1 ? { times } : {};
+      return tool !== null && summary !== null && detail !== null ? { role: 'tool', tool, summary, detail, ok: b['ok'] === true, ...counted } : null;
     }
     case 'approval': {
       const tool = text(b['tool'], 100);

@@ -72,6 +72,14 @@ describe('The activity row of a run of steps', () => {
     const A = 'The page showed an alert (alert: “Saved”); it was closed';
     expect(toolRowParts([{ tool: 'act', summary: A, times: 25 }])).toEqual({ label: A, times: 25 });
     expect(toolRowParts([{ tool: 'act', summary: A }])).toEqual({ label: A });
-    expect(toolRowParts([{ tool: 'click', summary: 'Clicked “Save”' }, { tool: 'act', summary: A, times: 2 }])).toEqual({ label: `Clicked “Save” · ${A} (2 times)` });
+    // Several kinds: the most repeated note last, its count apart (unclipped: round 2 of #395); the rest as ever.
+    expect(toolRowParts([{ tool: 'click', summary: 'Clicked “Save”' }, { tool: 'act', summary: A, times: 2 }])).toEqual({ label: `Clicked “Save” · ${A}`, times: 2 });
+    const P = 'The page tried to open a file picker; it wasn’t shown';
+    expect(toolRowParts([{ tool: 'act', summary: A, times: 25 }, { tool: 'act', summary: P }, { tool: 'click', summary: 'Clicked “Burst25”' }])).toEqual({ label: `${P} · Clicked “Burst25” · ${A}`, times: 25 });
+    // Two repeated: the larger apart, the other counted in the label.
+    expect(toolRowParts([{ tool: 'act', summary: A, times: 3 }, { tool: 'act', summary: P, times: 7 }])).toEqual({ label: `${A} (3 times) · ${P}`, times: 7 });
+    // None repeated, or tabs read: the label whole.
+    expect(toolRowParts([{ tool: 'click', summary: 'Clicked “Save”' }, { tool: 'act', summary: A }])).toEqual({ label: `Clicked “Save” · ${A}` });
+    expect(toolRowParts([{ tool: 'read_tab', summary: 'Read “A”' }, { tool: 'read_tab', summary: 'Read “B”' }, { tool: 'act', summary: A, times: 4 }])).toEqual({ label: 'Read 2 tabs · 1 more' });
   });
 });
