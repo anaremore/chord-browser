@@ -8,6 +8,7 @@
  *   rejected wait doesn't spin.
  */
 import { EventEmitter } from 'node:events';
+import { emptyState, setNode } from '@chord/core';
 import { describe, expect, it, vi } from 'vitest';
 
 // Electron as far as these modules touch it at load: anything answers itself.
@@ -194,6 +195,59 @@ describe('Peek’s page while Open in Today grows it (#461)', () => {
     expect(peeks.nodeOf(w as never)).toBeNull();
     done();
     expect(peeks.growingOf(w as never)).toBeNull();
+  });
+});
+
+describe('a link opened in Peek while Open in Today grows the last one (#460)', () => {
+  /** A window that records what's done to its Peek, and a Peeks whose opener is a pinned tab in chord c1. */
+  function setup() {
+    const state = emptyState();
+    state.chords = { c1: { id: 'c1', profileId: 'default', name: 'c1', icon: '✦', theme: { stops: [], grain: 0, appearance: 'auto' }, rank: 'a', createdAt: 0 } } as never;
+    setNode(state, { kind: 'tab', id: 'pin', chordId: 'c1', section: 'pinned', parentId: null, rank: 'a0', url: 'https://a.test/', title: '', pinnedUrl: null, customTitle: null, favicon: null, lastActiveAt: 0, createdAt: 0 } as never);
+    const shown: string[] = [];
+    let done: (() => void) | null = null;
+    const page = () => ({ webContents: { on: vi.fn(), getURL: () => '', getTitle: () => '', isDestroyed: () => false } });
+    const tabs = { adopt: vi.fn(() => undefined), floatingAddress: vi.fn(), closeFloating: vi.fn(), createFloating: vi.fn(page), get: vi.fn(() => undefined) };
+    const peeks = new Peeks({ state: () => state, dispatch: vi.fn(), tabs, sessionFor: vi.fn(), animates: () => true, adopted: vi.fn(), changed: vi.fn() } as never);
+    const w = {
+      id: 'w1',
+      openPeek: vi.fn((_view: unknown, info: { url: string }) => shown.push(`open ${info.url}`)),
+      closePeek: vi.fn(() => shown.push('close')),
+      growPeekToFrame: (_animate: boolean, end: () => void) => void (done = end),
+    };
+    return { peeks, w: w as never, shown, end: () => done?.(), tabs };
+  }
+
+  it('it opens once the growth ends: the card on screen is the new one, and the one Peeks has open (no ghost)', () => {
+    const { peeks, w, shown, end } = setup();
+    peeks.show(w, 'pin', 'https://first.test/', null);
+    peeks.expand(w);
+    // Mid-growth, another link: nothing opens over the page growing into the frame.
+    peeks.show(w, 'pin', 'https://second.test/', null);
+    expect(shown).toEqual(['open https://first.test/']);
+    // The growth ends (its page let go: closed mid-growth, #455): the old card closes, then the new one opens.
+    end();
+    expect(shown).toEqual(['open https://first.test/', 'close', 'open https://second.test/']);
+    expect(peeks.isOpen(w)).toBe(true);
+  });
+
+  it('the last of several links opened meanwhile is the one that opens; the window closing drops it', () => {
+    const { peeks, w, shown, end } = setup();
+    peeks.show(w, 'pin', 'https://first.test/', null);
+    peeks.expand(w);
+    peeks.show(w, 'pin', 'https://second.test/', null);
+    peeks.show(w, 'pin', 'https://third.test/', null);
+    end();
+    expect(shown.at(-1)).toBe('open https://third.test/');
+    expect(shown.filter((s) => s.startsWith('open'))).toHaveLength(2);
+
+    const again = setup();
+    again.peeks.show(again.w, 'pin', 'https://first.test/', null);
+    again.peeks.expand(again.w);
+    again.peeks.show(again.w, 'pin', 'https://second.test/', null);
+    again.peeks.forget('w1');
+    again.end();
+    expect(again.shown.filter((s) => s.startsWith('open'))).toEqual(['open https://first.test/']);
   });
 });
 
