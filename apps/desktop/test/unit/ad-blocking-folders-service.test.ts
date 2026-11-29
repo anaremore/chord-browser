@@ -18,8 +18,11 @@ const { folderName } = await import('../../src/main/ad-blocking/folders');
 
 const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
 const dirs: string[] = [];
-afterEach(() => {
+/** Each test's services: stopped before their folders go (#438: settled() doesn't wait for state.json's save, still writing). */
+const made: { stop(): Promise<void> }[] = [];
+afterEach(async () => {
   Object.defineProperty(process, 'platform', platform);
+  await Promise.all(made.splice(0).map((blocking) => blocking.stop()));
   vi.restoreAllMocks();
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
@@ -36,6 +39,7 @@ function service(before: (root: string) => void = () => undefined) {
   for (const l of FILTER_LISTS) writeFileSync(join(bundledDir, 'rules', `${l.id}.json`), '[]');
   before(root);
   const blocking = new AdBlocking({ bundledDir, root, workerPath: join(root, 'none.js'), listUrl: null, firstRefreshMs: 60_000 }, { enabled: () => true, offSites: () => [] });
+  made.push(blocking);
   return { blocking, root };
 }
 
