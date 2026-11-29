@@ -206,3 +206,63 @@ describe('Proxies', () => {
     expect(made.calls).toEqual(['setProxy fixed_servers http://10.0.0.2:3128', 'closeAllConnections']);
   });
 });
+
+describe('a route that changed (#467): its session’s pages load again', () => {
+  const setupRerouted = (all: ProxySettings) => {
+    const settings = { all };
+    const rerouted: string[] = [];
+    const proxies = new Proxies();
+    proxies.start({ proxyFor: () => settings.all, contents: () => [], rerouted: (ses) => void rerouted.push((ses as unknown as { name: string }).name) });
+    const s = fakeSession('persist:default');
+    proxies.make('default', () => (proxies.created(s.session), s.session));
+    return { proxies, settings, rerouted, s };
+  };
+
+  it('set as the session is made (its pages wait at the gate): no reroute', async () => {
+    const { proxies, rerouted } = setupRerouted(A);
+    await proxies.settled();
+    expect(rerouted).toEqual([]);
+  });
+
+  it('none, then a proxy; then another; then none again: each change once, after it took', async () => {
+    const { proxies, settings, rerouted } = setupRerouted(SYSTEM);
+    await proxies.settled();
+    expect(rerouted).toEqual([]);
+    for (const next of [A, B, NONE]) {
+      settings.all = next;
+      proxies.sync();
+      expect(rerouted).toHaveLength(rerouted.length);
+      await proxies.settled();
+    }
+    expect(rerouted).toEqual(['persist:default', 'persist:default', 'persist:default']);
+  });
+
+  it('the same config again, and a change undone before it took: no reroute', async () => {
+    const { proxies, settings, rerouted } = setupRerouted(A);
+    await proxies.settled();
+    proxies.sync();
+    settings.all = B;
+    proxies.sync();
+    settings.all = A;
+    proxies.sync();
+    await proxies.settled();
+    expect(rerouted).toEqual([]);
+  });
+
+  it('a session made before the settings were read, with the system’s: then one set as it starts: a later change is a reroute either way, the first never', async () => {
+    for (const first of [SYSTEM, A]) {
+      const settings = { all: first };
+      const rerouted: string[] = [];
+      const proxies = new Proxies();
+      const s = fakeSession('persist:default');
+      proxies.make('default', () => (proxies.created(s.session), s.session));
+      proxies.start({ proxyFor: () => settings.all, contents: () => [], rerouted: (ses) => void rerouted.push((ses as unknown as { name: string }).name) });
+      await proxies.settled();
+      expect(rerouted).toEqual([]);
+      settings.all = B;
+      proxies.sync();
+      await proxies.settled();
+      expect(rerouted).toEqual(['persist:default']);
+    }
+  });
+});

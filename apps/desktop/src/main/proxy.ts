@@ -95,8 +95,12 @@ interface Tracked {
   tries: number;
   /** Failing for an owner no live chord uses: not retried until a chord does again (make, sync). */
   parked: boolean;
-  /** The config the session's requests last went by (Electron's own, the system's, as it's made): `rerouted` when it changes (#467). */
-  route: string;
+  /**
+   * The config the session's requests last went by: `rerouted` when it changes (#467). Null until its first one is in
+   * place (being set as it's made, or before the settings were read): that one is no change of route, as nothing of
+   * the session's has loaded yet.
+   */
+  route: string | null;
 }
 
 const SYSTEM = JSON.stringify(DEFAULT_PROXY_CONFIG);
@@ -185,9 +189,12 @@ export class Proxies {
       retry: null,
       tries: 0,
       parked: false,
-      route: SYSTEM,
+      route: null,
     });
     this.apply(ses);
+    // Nothing to set (the system's, in place): that's its route from the start.
+    const made = this.sessions.get(ses)!;
+    if (this.deps && !made.attempt && made.applied === made.wanted) made.route = made.applied;
   }
 
   /** A profile's session (or, with null, one of Chord's own): `create` calls session.fromPartition. */
@@ -336,6 +343,8 @@ export class Proxies {
       // In place: nothing to do. Being set: its try answers. Failing: try it again now (Settings synced, or asked, or
       // a chord using it again after it was parked), unless a try is under way, which answers by itself (#331).
       tracked.parked = false;
+      // In place from the start (the system's, before the settings were read): its first route (#467).
+      if (tracked.route === null && !tracked.attempt && tracked.applied === key) tracked.route = key;
       if (!tracked.pending || tracked.failure === null || tracked.attempt || this.stopped) return;
       if (tracked.retry) clearTimeout(tracked.retry);
       tracked.retry = null;
@@ -409,10 +418,9 @@ export class Proxies {
         if (key !== tracked.wanted) return;
         this.settle(ses, tracked, null);
         // On a new route now: what its pages opened on the old one ends with them, as they load again (#467).
-        if (tracked.route !== key) {
-          tracked.route = key;
-          if (!this.stopped) this.deps?.rerouted?.(ses);
-        }
+        const before = tracked.route;
+        tracked.route = key;
+        if (before !== null && before !== key && !this.stopped) this.deps?.rerouted?.(ses);
       },
       (error: unknown) => {
         if (tracked.attempt === attempt) tracked.attempt = null;
