@@ -650,6 +650,9 @@ jobs:
       ARTIFACT_SUFFIX: ${{ matrix.os }}${{ matrix.display && format('-{0}', matrix.display) || '' }}-${{ matrix.shard }}of${{ matrix.shards }}
       # The spec files this job runs (playwright.config.ts): <shard>/<shards>, or `perf` for perf.spec.ts alone.
       CHORD_E2E_SHARD: ${{ matrix.shard == 'perf' && 'perf' || format('{0}/{1}', matrix.shard, matrix.shards) }}
+      # The platform, by its runner name: a platform with weights of its own in e2e-shards.json is balanced by them
+      # (#436: macOS arm64's); any other by Linux x64 X11's.
+      CHORD_E2E_PLATFORM: ${{ matrix.name }}
       # A repro by hand (workflow_dispatch with a platform): which spec files, which tests, how many times.
       CHORD_E2E_SPEC: ${{ github.event_name == 'workflow_dispatch' && inputs.platform != 'all' && inputs.spec || '' }}
       CHORD_E2E_GREP: ${{ github.event_name == 'workflow_dispatch' && inputs.platform != 'all' && inputs.grep || '' }}

@@ -6,18 +6,24 @@
 //
 // The plan: files in the map go, longest first, to whichever shard has the least time so far; files not in
 // the map yet (a new spec) are dealt round-robin after them, so a new file always runs somewhere. Files the
-// map sets apart (perf.spec.ts) never go in a shard. Refresh the weights from a CI run:
-//   node scripts/ci/e2e-shard-weights.mjs <run-id>
+// map sets apart (perf.spec.ts) never go in a shard. A platform the map has weights of its own for (`platforms`,
+// by CI's runner name, CHORD_E2E_PLATFORM: macOS arm64's, #436) is planned with those, any other with Linux x64
+// X11's. Refresh the weights from a CI run:
+//   node scripts/ci/e2e-shard-weights.mjs <run-id> [--runner "macOS arm64"]
 import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const MAP_FILE = join(dirname(fileURLToPath(import.meta.url)), 'e2e-shards.json');
 
-/** The map: `{ separate: string[], weights: { [file]: seconds } }`. */
-export function readMap(file = MAP_FILE) {
+/**
+ * The map: `{ separate: string[], weights: { [file]: seconds }, platforms?: { [runner]: { run, weights } } }`, with
+ * `platform`'s own weights when it has them (#436: each platform's shards balanced by its own times), else Linux's.
+ */
+export function readMap(file = MAP_FILE, platform = process.env['CHORD_E2E_PLATFORM']) {
   const map = JSON.parse(readFileSync(file, 'utf8'));
-  return { separate: map.separate ?? [], weights: map.weights ?? {} };
+  const own = platform ? map.platforms?.[platform]?.weights : undefined;
+  return { separate: map.separate ?? [], weights: own ?? map.weights ?? {} };
 }
 
 /** Every spec file in the E2E folder, by name. */

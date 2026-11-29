@@ -1,6 +1,8 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { parseDurations, weightsFrom } from '../ci/e2e-shard-weights.mjs';
+import { parseDurations, weightsFrom, withWeights } from '../ci/e2e-shard-weights.mjs';
 import { filesFor, plan, readMap, specFiles } from '../ci/e2e-shards.mjs';
 
 const E2E = join(import.meta.dirname, '..', '..', 'apps', 'desktop', 'test', 'e2e');
@@ -27,6 +29,43 @@ describe('plan', () => {
   it('refuses a shard count that isn’t a whole number from 1', () => {
     expect(() => plan([], 0, map)).toThrow();
     expect(() => plan([], 1.5, map)).toThrow();
+  });
+});
+
+describe('a platform’s own weights (#436)', () => {
+  const linux = { 'a.spec.ts': 100, 'b.spec.ts': 10 };
+  const mac = { 'a.spec.ts': 10, 'b.spec.ts': 100 };
+  const written = (map: object) => {
+    const dir = mkdtempSync(join(tmpdir(), 'chord-shards-'));
+    const file = join(dir, 'map.json');
+    writeFileSync(file, JSON.stringify(map));
+    return { file, done: () => rmSync(dir, { recursive: true, force: true }) };
+  };
+
+  it('readMap gives a platform its own weights when the map has them, and every other platform Linux’s', () => {
+    const { file, done } = written({ separate: ['perf.spec.ts'], weights: linux, platforms: { 'macOS arm64': { run: 1, weights: mac } } });
+    try {
+      expect(readMap(file, 'macOS arm64')).toEqual({ separate: ['perf.spec.ts'], weights: mac });
+      expect(readMap(file, 'Windows x64')).toEqual({ separate: ['perf.spec.ts'], weights: linux });
+      expect(readMap(file, '')).toEqual({ separate: ['perf.spec.ts'], weights: linux });
+    } finally {
+      done();
+    }
+  });
+
+  it('withWeights puts Linux x64 X11’s run at the top and another runner’s under platforms, keeping the rest', () => {
+    const old = { separate: ['perf.spec.ts'], run: 1, weights: linux, platforms: { 'macOS x64': { run: 2, weights: mac } } };
+    expect(withWeights(old, 'Linux x64 · X11', 9, mac)).toEqual({ ...old, run: 9, weights: mac });
+    expect(withWeights(old, 'macOS arm64', 9, mac)).toEqual({ ...old, platforms: { 'macOS x64': { run: 2, weights: mac }, 'macOS arm64': { run: 9, weights: mac } } });
+  });
+
+  it('every platform’s shards in the real map run every file but perf.spec.ts exactly once', () => {
+    const files = specFiles(E2E);
+    for (const platform of ['Linux x64 · X11', 'macOS arm64', 'Windows x64']) {
+      const map = readMap(undefined, platform);
+      const all = [1, 2].map((i) => filesFor(`${i}/2`, E2E, map)).flat();
+      expect(all.sort(), platform).toEqual(files.filter((file) => file !== 'perf.spec.ts'));
+    }
   });
 });
 
