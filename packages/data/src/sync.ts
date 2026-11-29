@@ -37,6 +37,8 @@ import {
   localNodeFields,
   localRouteFields,
   localSettingFields,
+  chordOfSwitchField,
+  chordListField,
   localThemeFields,
   mergeRecord,
   nextStamp,
@@ -745,6 +747,19 @@ export class SyncStore {
       if (!owns) after[name] = v;
     }
     Object.assign(after, fields);
+    // A chord's switch turned back to the rule (#495): its field stays, as null, so the change travels and beats the
+    // copy's older 'off'. A field that just vanished would leave the copy's in place. Never an older Chord's list field:
+    // a stamped null would empty that whole list on a computer that still reads it.
+    // An older Chord's list here before (never written per chord yet) counts too: each chord it named that's gone now
+    // gets its tombstone (#507 r1, Fable's nit).
+    const hadBefore = new Set(Object.keys(before ?? {}));
+    for (const [name, value] of Object.entries(before ?? {})) {
+      const field = name.startsWith(`${key}.`) ? chordListField(name) : null;
+      if (field && Array.isArray(value)) for (const id of value) if (typeof id === 'string') hadBefore.add(field(id));
+    }
+    for (const name of hadBefore) {
+      if (!(name in after) && name.startsWith(`${key}.`) && (name.startsWith('passwords.chord.') || name.startsWith('assistant.chordOff.'))) after[name] = null;
+    }
     if (origin !== 'user') {
       if (had) this.setLocal('settings', 'settings', after);
       return;
@@ -1755,7 +1770,28 @@ export class SyncStore {
           continue;
         }
         const skip = never[thing.type] ?? [];
-        const names = Object.keys(thing.fields).filter((name) => name !== 'deleted' && name in local && !skip.includes(name) && !same(thing.fields[name]!.v, local[name]));
+        // A chord's switch for a chord that isn't live (deleted): never pushed, which would only drop again, launch after
+        // launch (restore's tidy prune left it null here; #507 r1, Fable's SF1).
+        const dead = (name: string) => {
+          const chord = chordOfSwitchField(name);
+          return chord !== null && !live('chord', chord);
+        };
+        const names = Object.keys(thing.fields).filter((name) => name !== 'deleted' && name in local && !skip.includes(name) && !dead(name) && !same(thing.fields[name]!.v, local[name]));
+        if (thing.type === 'settings') {
+          for (const name of Object.keys(thing.fields)) {
+            const chord = chordOfSwitchField(name);
+            // A chord's switch this computer doesn't have (#495): its chord wasn't here when it applied (dropped then), or it
+            // came while it wasn't. Applied once that chord is here.
+            if (chord && !(name in local) && thing.fields[name]!.v !== null && live('chord', chord)) names.push(name);
+            // An older Chord's list naming such a chord, with no field of its own for it here or in the copy (#507 r1,
+            // Fable's SF2): the list applied again, so the switch doesn't fail open.
+            const field = chordListField(name);
+            if (field && !names.includes(name)) {
+              const ids = Array.isArray(thing.fields[name]!.v) ? (thing.fields[name]!.v as unknown[]).filter((v): v is string => typeof v === 'string') : [];
+              if (ids.some((id) => live('chord', id) && !(field(id) in thing.fields) && !(field(id) in local))) names.push(name);
+            }
+          }
+        }
         if (names.length > 0) out.set(key, new Set(names));
       }
       yield out;

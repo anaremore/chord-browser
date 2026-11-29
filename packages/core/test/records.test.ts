@@ -5,6 +5,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import {
+  DEFAULT_SETTINGS,
   chordFromRecord,
   chordRecord,
   defaultSettings,
@@ -304,11 +305,27 @@ describe('which settings travel', () => {
     const back = settingsFromFields(fields, 'darwin');
     expect(back['searchEngine']).toBe('duckduckgo');
     expect(back['adBlocking']).toEqual({ enabled: true, offSites: ['nytimes.com'] });
-    expect(back['assistant']).toEqual({ enabled: true, keep: 'forever', scope: 'ask', readsNothing: false, neverSites: ['https://bank.example'], offChords: [], codexImages: true });
+    // No chord switched off: no per-chord field (#495), and restore fills in the empty list.
+    expect(back['assistant']).toEqual({ enabled: true, keep: 'forever', scope: 'ask', readsNothing: false, neverSites: ['https://bank.example'], codexImages: true });
     expect(back['shortcuts']).toEqual({ 'tab.new': ['Ctrl+Alt+T'] });
     expect(back['proxy']).toEqual(settings.proxy);
     expect(settingsFromFields(fields, 'linux')['shortcuts']).toBeUndefined();
     for (const key of ['uiScale', 'checkForUpdates', 'onboarded', 'devtools', 'themes', 'miniWindowSize']) expect(back[key]).toBeUndefined();
+  });
+
+  // #495: the per-chord switches travel one field per chord, so two computers' flips merge chord by chord.
+  it('per-chord switches: one field per chord, read back as the lists; an older Chord’s list read too, the chord’s own field over it', () => {
+    const passwords = { ...DEFAULT_SETTINGS.passwords, onChords: ['a'], offChords: ['b', 'c'] };
+    const fields = settingFields('passwords', passwords, 'linux')!;
+    expect(fields).toMatchObject({ 'passwords.chord.a': 'on', 'passwords.chord.b': 'off', 'passwords.chord.c': 'off' });
+    expect(fields).not.toHaveProperty('passwords.onChords');
+    expect(fields).not.toHaveProperty('passwords.offChords');
+    expect(settingFields('assistant', { ...DEFAULT_SETTINGS.assistant, offChords: ['a'] }, 'linux')).toMatchObject({ 'assistant.chordOff.a': true });
+    expect(settingsFromFields(fields, 'linux')['passwords']).toMatchObject({ onChords: ['a'], offChords: ['b', 'c'] });
+    // An older Chord's list, with this computer's own field for one chord over it (null: back to the rule).
+    const mixed = settingsFromFields({ 'passwords.offChords': ['b', 'c'], 'passwords.chord.c': null, 'passwords.chord.d': 'on', 'assistant.offChords': ['x'], 'assistant.chordOff.x': null }, 'linux');
+    expect(mixed['passwords']).toEqual({ onChords: ['d'], offChords: ['b'] });
+    expect(mixed['assistant']).toEqual({ offChords: [] });
   });
 
   it('fields that aren’t settings, or don’t travel, aren’t read', () => {

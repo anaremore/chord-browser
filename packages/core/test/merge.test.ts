@@ -508,6 +508,10 @@ describe('the merge planner', () => {
     expect(r).toEqual({ type: 'chord', id: 'c1', at: old, set: { name: 'Work', icon: 'W', rank: 'a0', profile: 'default' } });
     expect(setupRecord({ type: 'settings', id: 'settings', set: { searchEngine: 'kagi', 'shortcuts.other': {}, 'shortcuts.mac': { x: 1 }, made_up: junk } }, 'linux')!.set).toEqual({ searchEngine: 'kagi', 'shortcuts.other': {} });
     expect(setupRecord({ type: 'page', id: 'https://a.test/', set: {} }, 'linux')).toBeNull();
+    // #495, #507 r1: a chord's switch, both kinds, and an older Chord's lists are kept for the planner; an id past 100
+    // characters isn't a chord's.
+    const switches = { 'passwords.chord.work': 'off', 'assistant.chordOff.home': true, 'passwords.offChords': ['a'], 'passwords.onChords': ['b'], 'assistant.offChords': ['c'] };
+    expect(setupRecord({ type: 'settings', id: 'settings', set: { ...switches, [`passwords.chord.${'x'.repeat(101)}`]: 'off' } }, 'linux')!.set).toEqual(switches);
   });
 
   it('brings a page’s newest visits, a batch’s worth at a time, however many a line holds', () => {
@@ -587,6 +591,36 @@ describe('data.merge and its Undo', () => {
 
     const back = undo(after);
     expect(setupOf(back)).toEqual(setupOf(before));
+  });
+
+  // #495: the per-chord switches are one field per chord in a file too, so a file's and this computer's combine chord by
+  // chord; an older file's list (one field) still comes in.
+  it.each<[string, (s: State) => void, DataRecord[], (s: State) => void]>([
+    [
+      'a file’s chord switched off: off here too',
+      () => {},
+      [{ type: 'settings', id: 'settings', at: late, set: { 'passwords.chord.work': 'off' } }],
+      (s) => expect(s.settings.passwords.offChords).toEqual(['work']),
+    ],
+    [
+      'one chord off here, another in the file: both off',
+      (s) => void (s.settings.passwords = { ...s.settings.passwords, offChords: ['home'] }),
+      [{ type: 'settings', id: 'settings', at: late, set: { 'passwords.chord.work': 'off' } }],
+      (s) => expect([...s.settings.passwords.offChords].sort()).toEqual(['home', 'work']),
+    ],
+    [
+      'an older file’s list (one field) still comes in',
+      () => {},
+      [{ type: 'settings', id: 'settings', at: late, set: { 'passwords.offChords': ['work'], 'assistant.offChords': ['home'] } }],
+      (s) => {
+        expect(s.settings.passwords.offChords).toEqual(['work']);
+        expect(s.settings.assistant.offChords).toEqual(['home']);
+      },
+    ],
+  ])('per-chord switches in a file (#495): %s', (_what, here, file, check) => {
+    const before = used();
+    here(before);
+    check(applyPlan(before, plan(recordsOf(before, mid), [...recordsOf(before, mid), ...file])));
   });
 
   it('Undo leaves a setting you changed since as you set it', () => {
