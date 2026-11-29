@@ -5,7 +5,7 @@
  * reset's form; its submit is refused for the same words, states and places the click rule refuses (`safeSubmit`).
  */
 import { recipeFor, type PasswordField, type PasswordFieldRole, type PasswordFormClassification, type PasswordRecipe } from '@chord/core';
-import { controlType, safeSubmit, type ScannedForm } from './scan';
+import { controlType, safeSubmit, sharedDepth, type ScannedForm } from './scan';
 
 const urlOf = Object.getOwnPropertyDescriptor(Document.prototype, 'URL')!.get!;
 
@@ -78,7 +78,9 @@ export function withRecipe(scanned: ScannedForm, base: PasswordFormClassificatio
 /**
  * A click on (or in) an element a recipe's `submits` selector matches: the form holding the recipe's fields, when the
  * click rule's own refusals let it (`safeSubmit`: never a toggle's, help's or another way in's words, a pressed button,
- * one holding or controlling the field, or the password's own wrapper's).
+ * one holding or controlling the field, or the password's own wrapper's). Of several such forms, the one nearest the
+ * button (its field and the button sharing the deepest scope); two as near, none: a guess could offer the wrong one
+ * (#71: two sign-in widgets side by side). The click rule's refusals are the nearest one's: refused, it's none.
  */
 export function recipeSubmit<T extends { readonly scanned: ScannedForm; readonly classified: PasswordFormClassification | null }>(
   target: Element,
@@ -97,7 +99,17 @@ export function recipeSubmit<T extends { readonly scanned: ScannedForm; readonly
     if (button) break;
   }
   if (!button) return null;
-  const k = forms.find((f) => f.classified && !NOT_SIGN_IN.has(f.classified.kind) && holdsRecipeField(f.scanned, recipe));
-  const anchor = k ? anchorOf(k) : null;
-  return k && anchor && safeSubmit(button, anchor) ? k : null;
+  let best: { form: T; anchor: Element } | null = null;
+  let bestDepth = -1;
+  let tie = false;
+  for (const f of forms) {
+    if (!f.classified || NOT_SIGN_IN.has(f.classified.kind) || !holdsRecipeField(f.scanned, recipe)) continue;
+    const anchor = anchorOf(f);
+    if (!anchor) continue;
+    const depth = sharedDepth(button, anchor);
+    if (depth > bestDepth) [best, bestDepth, tie] = [{ form: f, anchor }, depth, false];
+    else if (depth === bestDepth) tie = true;
+  }
+  // The nearest is the one the button is for: refused by the click rule, it's no form's (never a farther one's).
+  return best && !tie && safeSubmit(button, best.anchor) ? best.form : null;
 }

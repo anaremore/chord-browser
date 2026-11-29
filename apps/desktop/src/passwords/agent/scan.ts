@@ -503,6 +503,19 @@ export function submitButtonFor(target: Element, anchor: Element | null, form: H
  * naming it in `aria-controls`, or a button in the password field's own wrapper (its eye). A provider's recipe asks
  * this of its submit (S17, phase 3D).
  */
+/**
+ * How deep the nearest element holding both `a` and `b` sits (the larger, the nearer they are); -1 when none does (not
+ * in one tree). Through the prototype, as the rest of the scan.
+ */
+export function sharedDepth(a: Element, b: Element): number {
+  let scope: Element | null = a;
+  while (scope && !contains(scope, b)) scope = parentOf(scope);
+  if (!scope) return -1;
+  let depth = 0;
+  for (let el = parentOf(scope); el; el = parentOf(el)) depth++;
+  return depth;
+}
+
 export function safeSubmit(button: Element, anchor: Element): boolean {
   const words = `${buttonText(button)} ${attrOf(button, 'aria-label') ?? ''} ${attrOf(button, 'title') ?? ''}`;
   if (notSubmit(words) || button.hasAttribute('aria-pressed') || contains(button, anchor)) return false;
