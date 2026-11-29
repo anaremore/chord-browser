@@ -469,32 +469,44 @@ function near(field: Element, el: Element, levels: number): boolean {
  * `div`. Outside a `<form>`, it must be near the fields (within the scope's six levels).
  */
 export function submitButtonFor(target: Element, anchor: Element | null, form: HTMLFormElement | null, kind: string | null = null): Element | null {
+  return submitButtonWhy(target, anchor, form, kind).button;
+}
+
+/**
+ * Main's answer, and why it's none (#66): `refused` is final (a toggle's or help's words, a pressed button, one holding
+ * or naming the field, the field's own wrapper, a form's non-submit); `no-scope` and `no-button` are where a shadow root
+ * may have been in the way, which the component path (componentSubmit) may answer.
+ */
+export type SubmitWhy = 'ok' | 'refused' | 'no-scope' | 'no-button';
+export function submitButtonWhy(target: Element, anchor: Element | null, form: HTMLFormElement | null, kind: string | null = null): { button: Element | null; why: SubmitWhy } {
+  const none = (why: SubmitWhy) => ({ button: null, why });
   const button = target.closest(ANY_BUTTON);
   if (!button) {
     const plain = plainSubmit(target, kind);
-    if (!plain || !anchor || contains(plain, anchor)) return null;
-    if (!form && !near(anchor, plain, 6)) return null;
-    return plain;
+    if (!plain) return none('no-button');
+    if (!anchor || contains(plain, anchor)) return none('refused');
+    if (!form && !near(anchor, plain, 6)) return none('no-scope');
+    return { button: plain, why: 'ok' };
   }
   const words = `${buttonText(button)} ${attrOf(button, 'aria-label') ?? ''} ${attrOf(button, 'title') ?? ''}`;
-  if (notSubmit(words) || button.hasAttribute('aria-pressed')) return null;
+  if (notSubmit(words) || button.hasAttribute('aria-pressed')) return none('refused');
   // In a <form>: its submit buttons, and a plain button that a script signs in with (React apps, banks):
   // one whose words say sign in, sign up, Next or Continue, or the form's only button.
-  if (form && !isSubmit(button) && !readsAsSubmit(words) && allIn(form, ANY_BUTTON).length !== 1) return null;
+  if (form && !isSubmit(button) && !readsAsSubmit(words) && allIn(form, ANY_BUTTON).length !== 1) return none('refused');
   if (anchor) {
-    if (contains(button, anchor)) return null;
+    if (contains(button, anchor)) return none('refused');
     const controls = (attrOf(button, 'aria-controls') ?? '').split(/\s+/);
-    if (anchor.id && controls.includes(anchor.id)) return null;
+    if (anchor.id && controls.includes(anchor.id)) return none('refused');
     // The password field's own wrapper (a box holding only it and its eye): a button there toggles it. A first step's
     // username and its Next often share one.
     const wrapper = controlType(anchor) === 'password' ? parentOf(anchor) : null;
-    if (wrapper && tagOf(wrapper) !== 'FORM' && contains(wrapper, button) && allIn(wrapper, 'input, select, textarea').length === 1) return null;
+    if (wrapper && tagOf(wrapper) !== 'FORM' && contains(wrapper, button) && allIn(wrapper, 'input, select, textarea').length === 1) return none('refused');
     if (!form) {
       const scope = formlessScope(anchor);
-      if (!scope || !contains(scope, button)) return null;
+      if (!scope || !contains(scope, button)) return none('no-scope');
     }
   }
-  return button;
+  return { button, why: 'ok' };
 }
 
 /** Elements a walk visits at most, as the page draws them (the element and 1,023 ancestors): a page can't make it run on. */
@@ -551,13 +563,18 @@ export function safeSubmit(button: Element, anchor: Element): boolean {
  * click listener and the corpus's measure of false submit signals both use this.
  */
 export function submittedBy<T extends { readonly scanned: ScannedForm; readonly classified: { readonly kind: string } | null }>(target: Element, forms: readonly T[], anchorOf: (form: T) => Element | null): T | null {
+  return submittedWhy(target, forms, anchorOf).form;
+}
+
+/** `submittedBy`, with why it's none (#66, nit 1): a refusal of main's is final; only a scope or a button a root kept from main opens the component path. */
+export function submittedWhy<T extends { readonly scanned: ScannedForm; readonly classified: { readonly kind: string } | null }>(target: Element, forms: readonly T[], anchorOf: (form: T) => Element | null): { form: T | null; why: SubmitWhy } {
   const form = target.closest('form');
   const k = form ? forms.find((x) => x.scanned.form === form) : forms.find((x) => x.scanned.form === null);
-  if (!k) return null;
-  const button = submitButtonFor(target, anchorOf(k), k.scanned.form, k.classified?.kind ?? null);
-  if (!button) return null;
+  if (!k) return { form: null, why: 'no-scope' };
+  const { button, why } = submitButtonWhy(target, anchorOf(k), k.scanned.form, k.classified?.kind ?? null);
+  if (!button) return { form: null, why };
   const owner = (button as HTMLButtonElement).form ?? button.closest('form');
-  return (owner ? forms.find((x) => x.scanned.form === owner) : forms.find((x) => x.scanned.form === null)) === k ? k : null;
+  return (owner ? forms.find((x) => x.scanned.form === owner) : forms.find((x) => x.scanned.form === null)) === k ? { form: k, why: 'ok' } : { form: null, why: 'refused' };
 }
 
 /** Any button a person can press to submit: a `<button>`, an input button, or an element with `role=button`. */
@@ -570,6 +587,225 @@ export function formlessScope(el: Element): Element | null {
     if (allIn(node, 'button, input[type=submit], input[type=button], [role=button]').length) return node;
   }
   return null;
+}
+
+/* ---------- Formless submits through web components (#66) ---------- */
+
+/** Roots between an element and the nearest tree it shares with the other side, at most this many on each side. */
+const COMPONENT_ROOTS_MAX = 2;
+/** Composed levels between a real element and its stand-in in the common tree, at most. */
+const COMPONENT_DEPTH_MAX = 6;
+/** Elements and non-empty texts a button's words are read from, at most; past it, none (an svg or a style is one). */
+const COMPONENT_WORD_NODES_MAX = 64;
+/** Hosts and buttons looked at for a nearer submit in the scope, at most. */
+const COMPONENT_SCOPE_BUTTONS_MAX = 64;
+
+/** Another way in, read on the component path only (stricter than main's NOT_SUBMIT, which stays as it is there). */
+const COMPONENT_NOT_SUBMIT =
+  /\banother way\b|\busing\b|\bwith\b|\binstead\b|\bmagic link\b|\bone[- ]time\b|\ba code\b|\b(as|without|guest|skip|later|shopping)\b/i;
+/** A provider's name, in any language: a label holding one is never this form's submit. */
+const PROVIDERS = /\b(google|apple|facebook|microsoft|github|amazon|twitter|linkedin|okta|saml|sso|passkeys?|x)\b/i;
+/** After a sign-in phrase: "with", "via", "without" in the languages the accept words have. */
+const AFTER_SIGN_IN = /\b(mit|avec|con|par|via|met|ohne|sans|sin|senza)\b/i;
+/** A next-word, as the whole label. */
+const NEXT_ALONE = /^\s*(next|continue|weiter|suivant|siguiente|continuar|volgende|avanti)\s*$/i;
+
+/** The roots above `n`, innermost first: its own (a shadow root, or the document), then its host's, … at most `max`. */
+function rootChain(n: Node, max: number): Node[] {
+  const out: Node[] = [];
+  for (let root = rootOf(n); out.length < max; ) {
+    out.push(root);
+    if (!isShadowRootNode(root)) break;
+    root = rootOf(hostGetter.call(root) as Element);
+  }
+  return out;
+}
+
+/** `el`'s stand-in in the tree `chain[i]` of its own roots: itself for i = 0, else the host of the root just inside. */
+const standIn = (el: Element, chain: readonly Node[], i: number): Element => (i === 0 ? el : (hostGetter.call(chain[i - 1] as ShadowRoot) as Element));
+
+/** Composed levels from `el` up to `to` (an ancestor through roots), or Infinity past COMPONENT_DEPTH_MAX. */
+function composedLevels(el: Element, to: Element): number {
+  let n = 0;
+  for (let at: Element | null = el; at && at !== to; at = composedParentOf(at)) if (++n > COMPONENT_DEPTH_MAX) return Infinity;
+  return n;
+}
+
+/** The elements from a real button up to its stand-in: the button, then each host on the way (S2). */
+function buttonChain(button: Element, to: Element): Element[] {
+  const out: Element[] = [button];
+  for (let at: Element | null = button; at && at !== to; ) {
+    const root = rootOf(at);
+    if (!isShadowRootNode(root)) break;
+    at = hostGetter.call(root) as Element;
+    out.push(at);
+    if (out.length > COMPONENT_DEPTH_MAX + 1) break;
+  }
+  return out;
+}
+
+/**
+ * A button's text as people see it, read from each element of `chain` (its text content, slotted text included: a
+ * host's), at most COMPONENT_WORD_NODES_MAX elements and non-empty texts, an svg or a style one node each. Null past it.
+ */
+function chainText(chain: readonly Element[]): string | null {
+  let nodes = 0;
+  const parts: string[] = [];
+  const walk = (n: Node): boolean => {
+    for (const c of childrenOf(n)) {
+      const type = nodeTypeOf(c);
+      if (type === Node.TEXT_NODE) {
+        const t = (c.nodeValue ?? '').trim();
+        if (!t) continue;
+        if (++nodes > COMPONENT_WORD_NODES_MAX) return false;
+        parts.push(t);
+      } else if (type === Node.ELEMENT_NODE) {
+        if (++nodes > COMPONENT_WORD_NODES_MAX) return false;
+        const tag = tagOf(c as Element).toUpperCase();
+        if (tag === 'SVG' || tag === 'STYLE' || tag === 'SCRIPT' || tag === 'TEMPLATE') continue;
+        if (!walk(c)) return false;
+      }
+    }
+    return true;
+  };
+  for (const el of chain) if (!walk(el)) return null;
+  return clip(parts.join(' '), 120);
+}
+
+/** The words a provider's name may hide in: `img[alt]`, an svg's `<title>`, and `aria-labelledby`'s text (S1). */
+function hiddenNames(chain: readonly Element[]): string {
+  const out: string[] = [];
+  for (const el of chain) {
+    for (const img of allIn(el, 'img[alt]')) out.push(attrOf(img, 'alt') ?? '');
+    for (const t of allIn(el, 'svg title')) out.push(textOf(t));
+    for (const id of (attrOf(el, 'aria-labelledby') ?? '').split(/\s+/).filter(Boolean).slice(0, 4)) {
+      const root = rootOf(el) as Document | ShadowRoot;
+      const named = (root as Document).getElementById ? (root as Document).getElementById(id) : null;
+      if (named) out.push(textOf(named));
+    }
+  }
+  return clip(out.join(' '), 200);
+}
+
+/** Whether `chain` (a real button and its hosts) reads as this form's submit, by words alone (rule 3, 4). */
+function componentWordsSubmit(chain: readonly Element[], kind: string | null): boolean {
+  const text = chainText(chain);
+  if (text === null) return false;
+  const label = chain.map((el) => attrOf(el, 'aria-label') ?? '').filter(Boolean).join(' ');
+  const title = chain.map((el) => attrOf(el, 'title') ?? '').filter(Boolean).join(' ');
+  // Accepted on what people see; aria-label only when there's no text. Wordless: neither.
+  const accept = text || label;
+  if (!accept) return false;
+  // Refused on all of it together.
+  const all = `${text} ${label} ${title} ${hiddenNames(chain)}`;
+  if (notSubmit(all) || COMPONENT_NOT_SUBMIT.test(all) || PROVIDERS.test(all)) return false;
+  if (chain.some((el) => el.hasAttribute('aria-pressed'))) return false;
+  const says = submitWords(accept);
+  if (says === 'next') return NEXT_ALONE.test(accept);
+  if (says === 'sign-in') return kind !== 'sign-up' && !AFTER_SIGN_IN.test(accept);
+  if (says === 'sign-up') return kind === 'sign-up' && !AFTER_SIGN_IN.test(accept);
+  return false;
+}
+
+/** A button on the way up from the click: one with a button's role, or a host whose root's top element is a `<button>`. */
+function realButtonFrom(target: Element): Element | null {
+  const own = target.closest(ANY_BUTTON);
+  if (own) return own;
+  for (let at: Element | null = target, n = 0; at && n <= COMPONENT_DEPTH_MAX; at = composedParentOf(at), n++) {
+    if (elementProto.matches.call(at, ANY_BUTTON)) return at;
+    const inner = shadowOf(at);
+    const top = inner ? (DocumentFragment.prototype.querySelector.call(inner, ':scope > *') as Element | null) : null;
+    if (top && tagOf(top) === 'BUTTON') return at;
+  }
+  return null;
+}
+
+/**
+ * The component path (#66): where a shadow root kept main from finding a scope or a button, a click on a real,
+ * worded button in the fields' own neighbourhood, read in the nearest tree they share:
+ * - both sides stand in for themselves there, or for their host (M2: at most six composed levels below it), with at
+ *   most two roots below that tree on each side (B3);
+ * - the button reads as a submit by its words alone (none for wordless, another way in, a provider, *as guest*);
+ *   attributes and words from the real button and each host up to its stand-in (S2); aria-hidden or tabindex=-1 on
+ *   the outermost refuses;
+ * - never one in the field's own wrapper (M1: its parent, or its root's host at a root's top), holding the field, or
+ *   naming it in aria-controls (safeSubmit's checks on the pair);
+ * - a <form> found through roots (at most two) takes its own buttons by their words; outside one, main's six levels run
+ *   in the common tree, by its own parents, from the field's stand-in, and end at its top (M3): the nearest level
+ *   holding a submit this path accepts must hold this one.
+ * `anchor` is the form's password field that was typed in or filled (a first step's username).
+ */
+export function componentSubmit(target: Element, anchor: Element, kind: string | null, formOf: HTMLFormElement | null): boolean {
+  const button = realButtonFrom(target);
+  if (!button) return false;
+  const bChain = rootChain(button, 32);
+  const fChain = rootChain(anchor, 32);
+  const common = bChain.findIndex((r) => fChain.includes(r));
+  if (common < 0) return false;
+  const fi = fChain.indexOf(bChain[common]!);
+  if (common > COMPONENT_ROOTS_MAX || fi > COMPONENT_ROOTS_MAX) return false;
+  const b = standIn(button, bChain, common);
+  const f = standIn(anchor, fChain, fi);
+  if (composedLevels(button, b) > COMPONENT_DEPTH_MAX || composedLevels(anchor, f) > COMPONENT_DEPTH_MAX) return false;
+  const chain = buttonChain(button, b);
+  // The outermost: aria-hidden or out of the tab order says it isn't the control (nit 2).
+  if (attrOf(b, 'aria-hidden') === 'true' || attrOf(b, 'tabindex') === '-1') return false;
+  if (!componentWordsSubmit(chain, kind)) return false;
+  // safeSubmit's checks on the pair: holding the field, naming it.
+  if (contains(b, f) || chain.some((el) => contains(el, anchor))) return false;
+  const controls = chain.flatMap((el) => (attrOf(el, 'aria-controls') ?? '').split(/\s+/));
+  if (anchor.id && controls.includes(anchor.id)) return false;
+  // M1: the field's own wrapper (its parent, or at a root's top, that root's host) holds no submit of its.
+  const fieldRoot = rootOf(anchor);
+  // As safeSubmit's: a password's wrapper, not a form, holding no other field (a box with only it and its eye).
+  const host = isShadowRootNode(fieldRoot) ? (hostGetter.call(fieldRoot) as Element) : null;
+  const wrapper = controlType(anchor) === 'password' ? (parentOf(anchor) ?? host) : null;
+  const fields = wrapper === host && host ? DocumentFragment.prototype.querySelectorAll.call(fieldRoot, 'input, select, textarea').length : wrapper ? allIn(wrapper, 'input, select, textarea').length : 0;
+  if (wrapper && tagOf(wrapper) !== 'FORM' && fields === 1) {
+    for (let at: Element | null = button, n = 0; at && n < 64; at = composedParentOf(at), n++) if (at === wrapper) return false;
+  }
+  // A <form> through roots (at most two): its own buttons, by their words; the button's form must be the field's.
+  if (formOf) {
+    const owner = composedClosestWithin(button, 'form', COMPONENT_ROOTS_MAX);
+    return owner === formOf;
+  }
+  // Outside one: the six levels in the common tree, by its own parents, ending at its top (M3).
+  for (let level = parentOf(f), n = 0; level && n < 6 && tagOf(level) !== 'BODY'; level = parentOf(level), n++) {
+    if (!contains(level, b)) {
+      // A nearer level holding a submit this path accepts that isn't this one: the scope is that one's.
+      if (nearerSubmit(level, b, anchor, kind)) return false;
+      continue;
+    }
+    return true;
+  }
+  return false;
+}
+
+/** `closest`, through at most `roots` hosts. */
+function composedClosestWithin(el: Element, selector: string, roots: number): Element | null {
+  let node: Element | null = el;
+  for (let hops = 0; node && hops <= roots; hops++) {
+    const found = elementProto.closest.call(node, selector);
+    if (found) return found;
+    const root = rootOf(node);
+    node = isShadowRootNode(root) ? (hostGetter.call(root) as Element) : null;
+  }
+  return null;
+}
+
+/** Whether `level` holds a submit this path would accept, other than `clicked`: its buttons and its hosts' (bounded). */
+function nearerSubmit(level: Element, clicked: Element, anchor: Element, kind: string | null): boolean {
+  let seen = 0;
+  for (const el of allIn(level, `${ANY_BUTTON}, *`)) {
+    if (++seen > COMPONENT_SCOPE_BUTTONS_MAX * 8) return false;
+    if (el === clicked || contains(el, anchor)) continue;
+    const isButton = elementProto.matches.call(el, ANY_BUTTON);
+    const inner = shadowOf(el);
+    const top = inner ? (DocumentFragment.prototype.querySelector.call(inner, ':scope > *') as Element | null) : null;
+    if (!isButton && !(top && tagOf(top) === 'BUTTON')) continue;
+    if (componentWordsSubmit(top && !isButton ? [top, el] : [el], kind)) return true;
+  }
+  return false;
 }
 
 const NO_WORDS_AT_ALL: FormWords = { buttons: [], submits: [], headings: [], attrs: '', title: '' };
