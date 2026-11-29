@@ -966,7 +966,8 @@ async function actOn(call: Call, tool: ActTool, args: Record<string, unknown>, l
     const typedWhere = async (): Promise<string | null> => {
       // A value set (setValue) can't go elsewhere by the focus: a field made meanwhile never counts against it (Opus's
       // N6 on #368: a value like 5 in a new field).
-      const after = await actOn({ op: 'values', mode: 'compare', text: value ?? (text as string), ...(value !== undefined ? { newFields: false } : {}) });
+      // Only a value set (value is null for typing: #417, Neon's B2: fields made meanwhile went unchecked since #368).
+      const after = await actOn({ op: 'values', mode: 'compare', text: value ?? (text as string), ...(value !== null ? { newFields: false } : {}) });
       if (!after.ok) return after.why === 'no-values' ? ACT_REFUSALS.notTyped : actRefusal(after);
       if ((after.others ?? 0) > 0) return ACT_REFUSALS.typedElsewhere;
       // Text added to what's there (replace: false) must have changed the field: holding the text already proves nothing.

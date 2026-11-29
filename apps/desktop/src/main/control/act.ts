@@ -379,20 +379,30 @@ function actScript(owner: string, token: string, key: number, op: ActOp): string
     };
     walk(document, 0);
     const valueOf = (f) => (f.localName === 'input' || f.localName === 'textarea' || f.localName === 'select' ? String(f.value) : String(f.textContent));
+    // Only a field text insertion (insertText) can land in counts (#416): a writable text field or editable element. A
+    // checkbox's or a select's value ("on"), a read-only preview, a disabled copy: the page set them, nothing was
+    // inserted there. :read-write is the browser's own answer (#417, Opus's B1: a disabled fieldset or button that's
+    // editable still takes text; Neon's SF2: a field in a disabled fieldset doesn't).
+    const takesKeys = (f) => { try { return f.matches(':read-write'); } catch { return true; } };
     if (args.mode === 'remember') {
+      // What could take text then counts too: a field the page turns read-only, disabled or a checkbox after the text
+      // went in is still where it went (#417, S1).
+      globalThis.__chordKeysThen = new Set(fields.filter(takesKeys));
       globalThis.__chordValues = new Map(fields.map((f) => [f, valueOf(f)]));
       if (!globalThis.__chordValues.has(el)) globalThis.__chordValues.set(el, valueOf(el));
       return { ok: true, ...said };
     }
     const kept = globalThis.__chordValues;
+    const keysThen = globalThis.__chordKeysThen || new Set();
     globalThis.__chordValues = null;
+    globalThis.__chordKeysThen = null;
     if (!kept) return { ok: false, why: 'no-values' };
     let others = 0;
     // A field made since it was remembered counts too, but only if the text is in it (#354, Argon's B3: one the page
     // made as the text went in). A form that grows as you type (a box checked, a select's first option) isn't the text
     // gone elsewhere (#368, Opus's B1).
     const typed = args.newFields !== false && typeof args.text === 'string' && args.text !== '' ? args.text : null;
-    for (const f of fields) if (f !== el && (kept.has(f) ? kept.get(f) !== valueOf(f) : typed !== null && valueOf(f).includes(typed))) others++;
+    for (const f of fields) if (f !== el && (takesKeys(f) || keysThen.has(f)) && (kept.has(f) ? kept.get(f) !== valueOf(f) : typed !== null && valueOf(f).includes(typed))) others++;
     const now = valueOf(el);
     return { ok: true, ...said, changed: kept.get(el) !== now, has: typeof args.text === 'string' && args.text !== '' && now.includes(args.text), others };
   }
