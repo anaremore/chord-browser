@@ -705,15 +705,30 @@ export function planMerge({ local: localRecords, file: fileRecords, here, choice
     if (!fits) node.parentId = null;
     else (node as { section: string }).section = sectionOf(parent) ?? node.section;
   }
-  // A folder inside itself (two computers moved each into the other) goes to its section's root.
+  // A folder inside itself (two computers moved each into the other): one member of the cycle goes to its section's
+  // root, the planned one with the smallest id, as restore's breakCycles; what hangs below it stays (#473 r1). One walk:
+  // a node an earlier walk met reaches a root.
+  const met = new Map<string, number>();
+  let walk = 0;
   for (const { node } of planned.values()) {
-    const seen = new Set<string>([node.id]);
-    for (let up = node.parentId; up !== null; up = parentOf(up)) {
-      if (seen.has(up)) {
-        node.parentId = null;
-        break;
+    if (node.parentId === null || met.has(node.id)) continue;
+    walk++;
+    for (let id = node.id; ; ) {
+      met.set(id, walk);
+      const up = parentOf(id);
+      if (up === null) break;
+      const seen = met.get(up);
+      if (seen === undefined) {
+        id = up;
+        continue;
       }
-      seen.add(up);
+      if (seen === walk) {
+        let pick = planned.has(up) ? up : null;
+        for (let x = parentOf(up)!; x !== up; x = parentOf(x)!) if (planned.has(x) && (pick === null || x < pick)) pick = x;
+        // A cycle of this computer's alone (none planned): this node leaves it.
+        planned.get(pick ?? node.id)!.node.parentId = null;
+      }
+      break;
     }
   }
   for (const { node } of planned.values()) {

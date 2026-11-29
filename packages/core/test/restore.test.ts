@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_SETTINGS, restoreState, nodeOf, nodeList, nodeIds, type Chord, type PersistedState, type SeedOptions, type TabNode, type WindowModel } from '../src';
+import { DEFAULT_SETTINGS, restoreState, nodeOf, nodeList, nodeIds, tabsInOrder, type Chord, type FolderNode, type PersistedState, type SeedOptions, type SplitNode, type TabNode, type WindowModel } from '../src';
 
 let n = 0;
 const seed: SeedOptions = {
@@ -34,6 +34,11 @@ const tab = (id: string, chordId: string, parentId: string | null = null): TabNo
   lastActiveAt: 0,
   createdAt: 0,
 });
+
+const folder = (id: string, parentId: string | null = null): FolderNode => ({ kind: 'folder', id, chordId: 'c1', section: 'pinned', parentId, rank: 'a0', title: id, collapsed: false, createdAt: 0 });
+const split = (id: string, parentId: string | null = null, section: SplitNode['section'] = 'today'): SplitNode => ({ kind: 'split', id, chordId: 'c1', section, parentId, rank: 'a0', sizes: [0.5, 0.5], direction: 'row', createdAt: 0 });
+/** A pinned tab, as a folder holds. */
+const pinned = (id: string, parentId: string | null): TabNode => ({ ...tab(id, 'c1', parentId), section: 'pinned', pinnedUrl: `https://${id}.test/` });
 
 const win = (id: string, activeChordId: string, activeTab: WindowModel['activeTab']): WindowModel => ({
   id,
@@ -84,6 +89,90 @@ describe('restoreState', () => {
     expect(state.settings.motion).toEqual({ ...DEFAULT_SETTINGS.motion, sidebar: false });
     expect(state.version).toBe(0);
     expect(state.closed).toEqual([]);
+  });
+
+  // #27: damaged or adversarial saved state (a sync, a merge, a hand-edited file) whose parents form a cycle. Restore
+  // breaks it (each node in one moves to its section's root), never leaves a node its own ancestor, and keeps every tab.
+  it.each<[string, PersistedState['nodes']]>([
+    ['a node its own parent', [folder('f1', 'f1'), pinned('t1', 'f1')]],
+    ['two splits, each in the other', [split('s1', 's2'), split('s2', 's1'), tab('t1', 'c1', 's1'), tab('t2', 'c1', 's1'), tab('t3', 'c1', 's2'), tab('t4', 'c1', 's2')]],
+    ['three folders in a ring', [folder('f1', 'f3'), folder('f2', 'f1'), folder('f3', 'f2'), pinned('t1', 'f2')]],
+    ['a folder and a split in each other', [folder('f1', 's1'), split('s1', 'f1', 'pinned'), pinned('t1', 's1'), pinned('t2', 's1')]],
+  ])('parents in a cycle (%s): broken, no node its own ancestor, every tab kept and listed (#27)', (_name, nodes) => {
+    const saved: PersistedState = { chords: [chord('c1', 'a1')], nodes, windows: [], settings: {} };
+    const state = restoreState(saved, seed);
+    const all = nodeList(state);
+    for (const node of all) {
+      const seen = new Set<string>([node.id]);
+      for (let up = node.parentId; up !== null; up = nodeOf(state, up)?.parentId ?? null) {
+        expect(seen.has(up), `${node.id} is its own ancestor through ${up}`).toBe(false);
+        seen.add(up);
+      }
+    }
+    const tabs = nodes.filter((n) => n.kind === 'tab').map((n) => n.id).sort();
+    expect(all.filter((n) => n.kind === 'tab').map((n) => n.id).sort()).toEqual(tabs);
+    expect(tabsInOrder(state, 'c1').map((t) => t.id).sort()).toEqual(tabs);
+  });
+
+  // #473 r1 (Fable's B1): only a cycle's own members move, never what hangs below one, whatever order the nodes come
+  // in. Ids as the app makes them (UUIDs), so the nodes' buckets order them as in a real profile; many tries, as which
+  // node the walk meets first depends on that order.
+  describe('parents in a cycle: only one member of each cycle is cut (#473 r1)', () => {
+    const uuid = () => 'xxxxxxxx-xxxx-4xxx-8xxx-xxxxxxxxxxxx'.replace(/x/g, () => Math.floor(Math.random() * 16).toString(16));
+    const restore = (nodes: PersistedState['nodes']) => restoreState({ chords: [chord('c1', 'a1')], nodes, windows: [], settings: {} }, seed);
+
+    it('a folder its own parent: its tabs stay in it', () => {
+      for (let trial = 0; trial < 50; trial++) {
+        const f = uuid();
+        const tabs = Array.from({ length: 20 }, () => uuid());
+        const state = restore([folder(f, f), ...tabs.map((t) => pinned(t, f))]);
+        expect(nodeOf(state, f)!.parentId).toBeNull();
+        for (const t of tabs) expect(nodeOf(state, t)!.parentId, `trial ${trial}`).toBe(f);
+      }
+    });
+
+    it('three folders in a ring, a clean folder inside one: one ring member cut, the clean folder and its tab stay', () => {
+      for (let trial = 0; trial < 50; trial++) {
+        const [a, b, c, g, t] = [uuid(), uuid(), uuid(), uuid(), uuid()];
+        const state = restore([folder(a, c), folder(b, a), folder(c, b), folder(g, b), pinned(t, g)]);
+        expect(nodeOf(state, g)!.parentId, `trial ${trial}`).toBe(b);
+        expect(nodeOf(state, t)!.parentId, `trial ${trial}`).toBe(g);
+        const cut = [a, b, c].filter((id) => nodeOf(state, id)!.parentId === null);
+        expect(cut, `trial ${trial}`).toEqual([[a, b, c].sort()[0]]);
+      }
+    });
+
+    it('two splits, each in the other: both kept, each with its own two panes', () => {
+      for (let trial = 0; trial < 50; trial++) {
+        const [s1, s2, t1, t2, t3, t4] = [uuid(), uuid(), uuid(), uuid(), uuid(), uuid()];
+        const state = restore([split(s1, s2), split(s2, s1), tab(t1, 'c1', s1), tab(t2, 'c1', s1), tab(t3, 'c1', s2), tab(t4, 'c1', s2)]);
+        expect(nodeOf(state, s1)?.kind, `trial ${trial}`).toBe('split');
+        expect(nodeOf(state, s2)?.kind, `trial ${trial}`).toBe('split');
+        expect([t1, t2].map((t) => nodeOf(state, t)!.parentId), `trial ${trial}`).toEqual([s1, s1]);
+        expect([t3, t4].map((t) => nodeOf(state, t)!.parentId), `trial ${trial}`).toEqual([s2, s2]);
+      }
+    });
+  });
+
+  it('parents in a cycle, saved again and restored again, three rounds: the same nodes, the same tabs in the same order, nothing new (#27)', () => {
+    const nodes = [folder('f1', 'f3'), folder('f2', 'f1'), folder('f3', 'f2'), pinned('t1', 'f2'), split('s1', 's2'), split('s2', 's1'), tab('t2', 'c1', 's1'), tab('t3', 'c1', 's1'), tab('t4', 'c1', 's2'), tab('t5', 'c1', 's2')];
+    /** What chord-data keeps of a state: its chords, nodes, windows and settings. */
+    const save = (state: ReturnType<typeof restoreState>): PersistedState => ({
+      chords: Object.values(state.chords),
+      nodes: nodeList(state).map((node) => ({ ...node })),
+      windows: Object.values(state.windows),
+      settings: { ...state.settings },
+    });
+    let state = restoreState({ chords: [chord('c1', 'a1')], nodes, windows: [win('w1', 'c1', { c1: 't2' })], settings: {} }, seed);
+    const ids = nodeIds(state).sort();
+    const order = tabsInOrder(state, 'c1').map((t) => t.id);
+    expect(order.sort()).toEqual(['t1', 't2', 't3', 't4', 't5']);
+    const firstOrder = tabsInOrder(state, 'c1').map((t) => t.id);
+    for (let round = 0; round < 3; round++) {
+      state = restoreState(save(state), seed);
+      expect(nodeIds(state).sort(), `round ${round}: nodes`).toEqual(ids);
+      expect(tabsInOrder(state, 'c1').map((t) => t.id), `round ${round}: order`).toEqual(firstOrder);
+    }
   });
 
   it('repairs dangling references instead of trusting them', () => {

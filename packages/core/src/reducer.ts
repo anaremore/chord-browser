@@ -943,13 +943,15 @@ function putBack(draft: Draft<State>, undo: Draft<MergeUndo>, ctx: Context, effe
     if (node && node.kind === before.kind && node.chordId !== before.chordId && draft.chords[before.chordId]) moves.set(id, node.chordId);
   }
   const land = moving(draft, moves, ctx, effects);
+  const putIds: NodeId[] = [];
   for (const [id, before] of Object.entries(undo.nodes)) {
     const node = nodeOf(draft, id);
     if (!node || node.kind !== before.kind || !draft.chords[before.chordId]) continue;
     const back = copy(before);
-    if (back.parentId !== null && nodeOf(draft, back.parentId)?.chordId !== back.chordId) back.parentId = null;
     setNode(draft, node.kind === 'tab' && back.kind === 'tab' ? { ...back, favicon: node.favicon ?? back.favicon, lastActiveAt: node.lastActiveAt } : back);
+    putIds.push(id);
   }
+  keepParents(draft, putIds);
   land();
   for (const [id, before] of Object.entries(undo.favorites)) if (draft.favorites[id]) draft.favorites[id] = copy(before);
   for (const [id, before] of Object.entries(undo.themes)) {
@@ -1069,6 +1071,19 @@ function dropChord(draft: Draft<State>, chordId: ChordId, ctx: Context, effects:
 }
 
 /**
+ * Nodes an Undo put back where they were: one whose parent is gone, of another chord, or now inside it (moved in since,
+ * so putting it back would make each the other's parent) goes to its section's root instead (#27, #473 r1). Checked
+ * once all are back, so two put back into each other are caught too: the first one cut breaks the cycle.
+ */
+function keepParents(draft: Draft<State>, ids: readonly NodeId[]): void {
+  for (const id of ids) {
+    const node = nodeOf(draft, id);
+    if (!node || node.parentId === null) continue;
+    if (nodeOf(draft, node.parentId)?.chordId !== node.chordId || isWithin(draft as State, node.parentId, node.id)) node.parentId = null;
+  }
+}
+
+/**
  * `sync.unreplace`: chords that made way (for the synced setup, or deleted on
  * another computer) come back as they were, and what moved out of them goes
  * back where it was, if it's still where it went. A chord sync brought back
@@ -1091,24 +1106,23 @@ function unreplace(draft: Draft<State>, windowId: WindowId, chordIds: readonly C
       setNode(draft, copy(node));
       restored.push(node.id);
     }
-    for (const id of restored) {
-      const node = nodeOf(draft, id)!;
-      if (node.parentId !== null && nodeOf(draft, node.parentId)?.chordId !== node.chordId) node.parentId = null;
-    }
+    keepParents(draft, restored);
     const moves = new Map<NodeId, ChordId>();
     for (const was of deleted!.moved ?? []) {
       const node = nodeOf(draft, was.id);
       if (node && node.kind === was.kind && node.chordId !== was.chordId && draft.chords[was.chordId]) moves.set(was.id, node.chordId);
     }
     const land = moving(draft, moves, ctx, effects);
+    const putIds: NodeId[] = [];
     for (const was of deleted!.moved ?? []) {
       const node = nodeOf(draft, was.id);
       if (!node || node.kind !== was.kind || !draft.chords[was.chordId]) continue;
       const put = copy(was);
-      if (put.parentId !== null && nodeOf(draft, put.parentId)?.chordId !== put.chordId) put.parentId = null;
       // A tab keeps where it's got to since (its page, title and icon); it goes back to its place, and its pinned home.
       setNode(draft, node.kind === 'tab' && put.kind === 'tab' ? { ...put, url: node.url, title: node.title, favicon: node.favicon, lastActiveAt: node.lastActiveAt } : put);
+      putIds.push(was.id);
     }
+    keepParents(draft, putIds);
     land();
   }
   if (back[0]) switchChord(draft, windowId, back[0], ctx, effects);

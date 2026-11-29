@@ -25,6 +25,7 @@ import {
   type Download,
   type InstalledExtension,
   type LinkRoute,
+  type NodeId,
   type MotionSettings,
   type Settings,
   type SidebarNode,
@@ -288,11 +289,50 @@ export function restoreChord(chord: Chord): Chord {
 }
 
 /**
+ * Parents in a cycle (a node its own parent, two splits each in the other) go to their section's root, so no walk up
+ * or down ever loops (#27). They come from damaged or adversarial saved state, or from an undo putting a folder back
+ * into what was moved into it. One member of each cycle moves, the one with the smallest id, so which one doesn't
+ * depend on the nodes' order; what hangs below a cycle stays where it is. One walk: a node known to reach a root is
+ * never walked again (#473 r1). Returns the nodes it moved, to be written.
+ */
+export function breakCycles(state: State): NodeId[] {
+  const cut: NodeId[] = [];
+  // Which walk met each node; a node met by an earlier walk reaches a root (that walk ended at one, or cut its cycle).
+  const met = new Map<NodeId, number>();
+  let walk = 0;
+  for (const start of nodeList(state)) {
+    // At a root, in a node at one (most nodes: a tab in a top-level folder), or met already: nothing to walk.
+    if (start.parentId === null || nodeOf(state, start.parentId)?.parentId === null || met.has(start.id)) continue;
+    walk++;
+    for (let node: SidebarNode | undefined = start; node; ) {
+      met.set(node.id, walk);
+      const up: NodeId | null = node.parentId;
+      if (up === null) break;
+      const seen = met.get(up);
+      if (seen === undefined) {
+        node = nodeOf(state, up);
+        continue;
+      }
+      if (seen === walk) {
+        // A cycle, from `up` round to `node`: its smallest id goes to the root.
+        let pick = up;
+        for (let id = nodeOf(state, up)!.parentId!; id !== up; id = nodeOf(state, id)!.parentId!) if (id < pick) pick = id;
+        nodeOf(state, pick)!.parentId = null;
+        cut.push(pick);
+      }
+      break;
+    }
+  }
+  return cut;
+}
+
+/**
  * The state to start with: the saved one, repaired, or a fresh seed when
  * nothing usable was saved. `seed` supplies ids, time, the home page and the
- * first chord's theme for that case.
+ * first chord's theme for that case. `repaired` gets the nodes whose saved
+ * row the repair changed and that main writes back (a cycle's cut, #473 r1).
  */
-export function restoreState(saved: PersistedState | null, seed: SeedOptions): State {
+export function restoreState(saved: PersistedState | null, seed: SeedOptions, repaired?: NodeId[]): State {
   if (!saved || !saved.chords.some((c) => !c.private)) {
     const fresh = seedState(seed);
     if (saved) {
@@ -326,6 +366,9 @@ export function restoreState(saved: PersistedState | null, seed: SeedOptions): S
   for (const node of nodeList(state)) {
     if (node.parentId && !nodeOf(state, node.parentId)) node.parentId = null;
   }
+  // What it cut is written back (`repaired`): otherwise a later write of one member alone brings the old shape back.
+  const cut = breakCycles(state);
+  if (repaired) repaired.push(...cut);
   // Splits come back whole: two to four panes, sizes that match (split.ts).
   for (const node of nodeList(state)) {
     if (node.kind === 'split') node.sizes = Array.isArray(node.sizes) ? node.sizes.filter((s) => typeof s === 'number') : [];
