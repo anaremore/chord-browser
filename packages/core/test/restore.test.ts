@@ -114,6 +114,27 @@ describe('restoreState', () => {
     expect(tabsInOrder(state, 'c1').map((t) => t.id).sort()).toEqual(tabs);
   });
 
+  it('parents in a cycle, saved again and restored again, three rounds: the same nodes, the same tabs in the same order, nothing new (#27)', () => {
+    const nodes = [folder('f1', 'f3'), folder('f2', 'f1'), folder('f3', 'f2'), pinned('t1', 'f2'), split('s1', 's2'), split('s2', 's1'), tab('t2', 'c1', 's1'), tab('t3', 'c1', 's1'), tab('t4', 'c1', 's2'), tab('t5', 'c1', 's2')];
+    /** What chord-data keeps of a state: its chords, nodes, windows and settings. */
+    const save = (state: ReturnType<typeof restoreState>): PersistedState => ({
+      chords: Object.values(state.chords),
+      nodes: nodeList(state).map((node) => ({ ...node })),
+      windows: Object.values(state.windows),
+      settings: { ...state.settings },
+    });
+    let state = restoreState({ chords: [chord('c1', 'a1')], nodes, windows: [win('w1', 'c1', { c1: 't2' })], settings: {} }, seed);
+    const ids = nodeIds(state).sort();
+    const order = tabsInOrder(state, 'c1').map((t) => t.id);
+    expect(order.sort()).toEqual(['t1', 't2', 't3', 't4', 't5']);
+    const firstOrder = tabsInOrder(state, 'c1').map((t) => t.id);
+    for (let round = 0; round < 3; round++) {
+      state = restoreState(save(state), seed);
+      expect(nodeIds(state).sort(), `round ${round}: nodes`).toEqual(ids);
+      expect(tabsInOrder(state, 'c1').map((t) => t.id), `round ${round}: order`).toEqual(firstOrder);
+    }
+  });
+
   it('repairs dangling references instead of trusting them', () => {
     const saved: PersistedState = {
       chords: [chord('c1', 'a1'), chord('c0', 'a0')],
