@@ -206,9 +206,19 @@ describe('step titles that say what the step is (#360)', () => {
   });
   it('a link to a delete or sign-out address keeps today’s title, its name never matters (#414, S2)', () => {
     today(card(link('View order', 'orders 7 delete')), 'View order to a delete address');
-    today(card(link('Accept', 'account logout')), 'Accept to a sign-out address');
+    // Its why stays pay (the name's), so only the address's sign-out words can keep today's title (#414 round 2, N1).
+    today(card(link('View order', 'account logout')), 'View order to a sign-out address');
     // An address that only reads: soft as before.
     expect(card(link('View order', 'orders 7'))).toMatchObject({ title: 'Click “View order” on shop.example?' });
+  });
+  it('a price is no reading number: a name with a currency sign keeps today’s title (#414 round 2, S5)', () => {
+    for (const name of ['Order $23.45', 'Book for $120', 'Reserve for €30', 'Upgrade for $9', 'Order ¥3000', 'Commande 30 €']) {
+      const c = card(button(name));
+      expect(c.why, name).toBe('pay');
+      today(c, name);
+    }
+    // A plain number still reads (an order's).
+    expect(card(button('View order 1234'))).toMatchObject({ title: 'Click “View order 1234” on shop.example?' });
   });
   it('a name with quote marks keeps today’s title: it can’t make the title read as another site (#414, S3)', () => {
     for (const name of ['order” on yourbank.com? “', 'View "order"', 'View «order»', 'View „order“']) today(card(button(name)), name);

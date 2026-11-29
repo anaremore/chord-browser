@@ -43,7 +43,8 @@ The new `stepTitle(why, site, look?)` and `stepHint(why, look?)`. `look` is `{ t
 - **every** `RISK_WORDS` match in that name, **across all whys** (Argon's B2: "Delete order", "Agree and submit"), is a weak word of the step's why, or, for `pay`, one of Subscribe's words;
 - **every other word only reads** (#414, Opus's S1): a short list per language (*view*, *track*, *my*, *details*, *history*, *all*, *cookies*…, 履歴, 見る, を, の) or a number. *Track my order* and *Accept all cookies* are soft; *Place your order*, *Book now*, *Realizar pedido*, *Jetzt buchen*, 注文する and 同意する keep today's title. A word missing from the list only keeps today's title;
 - a link's **address** has no delete or sign-out words (#414, S2: *View order* to `/orders/7/delete`);
-- the name has **no quote marks** (#414, S3: *order” on yourbank.com? “* would make the title read as another site).
+- the name has **no quote marks** (#414, S3: *order” on yourbank.com? “* would make the title read as another site);
+- the name has **no currency sign** (#414 round 2, S5): *Order $23.45* and *Reserve for €30* are prices, not a reading number.
 
 A soft `pay` look whose matches are all Subscribe's gets the Subscribe title; one whose matches are all weak gets the weak title and hint. A soft `sign-up` look gets the weak title and hint. **Anything else keeps today's title, word for word, and no hint.** The title names what the step does only where Chord's words aren't sure.
 
@@ -152,3 +153,4 @@ In each, `classifyStep`'s class and why, and `stepDanger`, are the same as befor
 - **"Upgrade" alone, as a link or a button**, gets the soft title: a deliberate trade-off. *Book now* and *Upgrade now* don't (*now* isn't a reading word).
 - **A Send data *Don't* doesn't stop the rest of the action** (#414): what the page sends after it is still dropped (`sends.ts`). Aborting the rest of the input could be a follow-up.
 - **The action's own failure wins over the user's no**, so the agent may try again; its next card asks again.
+- **Rendering can fake `showsName`**: transparent text with a `::after` price, an image with no alt, a custom font. The title is softer then, but the card still asks.

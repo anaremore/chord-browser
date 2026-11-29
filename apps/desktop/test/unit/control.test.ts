@@ -1312,7 +1312,7 @@ describe('snapshot, review 1 of #104', () => {
 describe('acting through the gate (S18 M2c)', () => {
   /** The page's elements, by key: what the snapshot says, and how each act step answers. */
   type Field = { type: string; autocomplete?: string; name?: string; id?: string; label?: string; placeholder?: string };
-  type Risk = { tag: string; type: string; href: string; text?: string; multiline: boolean; submits: boolean; form: { method: string; search: boolean; action: string; url?: string; fields: (Field & { text: boolean })[] } | null };
+  type Risk = { tag: string; type: string; href: string; text?: string; showsName?: boolean; multiline: boolean; submits: boolean; form: { method: string; search: boolean; action: string; url?: string; fields: (Field & { text: boolean })[] } | null };
   type El = { role: string; name: string; editable?: boolean; select?: boolean; disabled?: boolean; options?: string[]; cover?: { role: string; name: string }; field?: Field; risk?: Partial<Risk> };
   /** What the page says the step is (S18 M2d): a link's address, a field's form; nothing risky unless a row says so. */
   const riskOf = (el: El): Risk => ({ tag: el.role === 'link' ? 'a' : el.editable ? 'input' : 'div', type: '', href: el.role === 'link' ? '/home' : '', text: '', multiline: false, submits: false, form: null, ...el.risk });
@@ -2437,6 +2437,17 @@ describe('acting through the gate (S18 M2c)', () => {
       await u.call('click', { tab_id: u.tab, ref });
       expect(u.cards.filter((c) => c.kind === 'step')).toHaveLength(2);
       expect(u.at.input.filter((e) => (e as { type: string }).type === 'mouseDown')).toHaveLength(2);
+    } finally {
+      ELEMENTS.pop();
+    }
+  });
+
+  it('a link’s step card carries what the page said of it: whether it shows its name, and its address’s words (#414 round 2, N2)', async () => {
+    ELEMENTS.push({ role: 'link', name: 'View order', risk: { href: 'orders 7', showsName: true } });
+    try {
+      const t = await acting({ answer: 'deny', act: { siteAllowed: () => true } });
+      await t.call('click', { tab_id: t.tab, ref: `e${ELEMENTS.length}` });
+      expect(t.cards.find((c) => c.kind === 'step')!.step?.look).toEqual({ tool: 'click', name: 'View order', showsName: true, href: 'orders 7', submits: false });
     } finally {
       ELEMENTS.pop();
     }

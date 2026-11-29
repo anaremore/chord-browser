@@ -360,7 +360,8 @@ function softness(why: RiskWhy, look: StepLook | undefined): 'weak' | 'subscribe
   // A click that shows its name (never an icon or a picture of words: #414, B1) and doesn't submit.
   if (!look || look.tool !== 'click' || look.submits || look.showsName !== true) return null;
   const name = cleanName(look.name);
-  if (!name || name.length > 60 || QUOTES.test(name)) return null;
+  // A price is no reading number (*Order $23.45*: #414 round 2, S5): a currency sign keeps today's title.
+  if (!name || name.length > 60 || QUOTES.test(name) || /\p{Sc}/u.test(name)) return null;
   if (look.shows !== undefined && look.shows !== '' && cleanName(look.shows).toLowerCase() !== name.toLowerCase()) return null;
   // A link to a delete or sign-out address is never named softly (#414, S2), whatever its why.
   if (look.href && riskWordsWhy(look.href, ['delete', 'sign-out'], NOT_IN_ADDRESSES)) return null;
