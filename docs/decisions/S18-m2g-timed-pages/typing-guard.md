@@ -136,6 +136,7 @@ Install is idempotent: present and live means nothing is done (Argon's SF2).
   - guardOps: one call when all live, put back, *cant* when the page listens, put back as it arms, a frame of another process that can't be armed, a frame one walk doesn't reach, drop;
   - pickers: the frames' sessions, gone with a detach.
   - Not unit-pinned: `values` (the growing-form E2E row pins it), and the drop registry's wiring in deep.ts.
+  - Not pinned at all: `values`' unreadable field (`readValue` null, counted as changed). It's defensive, unreachable from a page (#423).
 - **Perf:** the snapshot and act budgets (agents-snapshot) ×3 against main. The guard's ready check adds two session calls per text or key action (measured, in the PR).
 
 ## Limits
@@ -152,11 +153,11 @@ Install is idempotent: present and live means nothing is done (Argon's SF2).
 - **A frame of another process whose guard can't be armed** (its session gone, or it never answers): the action goes on, and the page's own documents' blocks still hold (#368, Opus). An agent's key never reaches such a frame anyway (above).
 - **A field that can take inserted text and mirrors the text** (an editable mirror, made meanwhile or already there): typing is refused, *typed elsewhere* (fail closed, as #112 does). A read-only or disabled mirror, or a checkbox's or select's `on`, doesn't count since #416.
 - **`values` matches a writable field by substring:** a new text field holding text that contains the typed text counts.
-- **A field the page makes meanwhile, takes the text in, then turns read-only, disabled or another type** before the check: not counted. Only fields there at `remember` are kept as writable (#417, S1).
+- **A field the page makes meanwhile, takes the text in, then turns read-only, disabled or another type, or is removed,** before the check: not counted. Only fields there at `remember` are kept as writable (#417, S1).
 - **A field read-only or disabled at `remember` that the page makes writable, lets the text into, then makes read-only or disabled again** before the check: not counted. It could take text at neither end (#417, Opus's SF2).
-- **A remembered field switched to `file`** before the check: the switch clears its value, so the text is gone and nothing changed to see. Like the script-copy case below, it's the event guard's.
-- **A framework re-render or block editor that replaces the focused field** with a new element holding the text: *typed elsewhere* (fail closed, #354's intent; the other side of #417's B2).
-- **A throw between `remember` and compare** leaves the remembered fields' references in the page's globals until the next `remember`. They never leave the page.
+- **A remembered field empty at `remember` and switched to `file`** before the check: the switch clears its value, so the text is gone and nothing changed to see. Like the script-copy case below, it's the event guard's. One that had a value still counts: it changed to `''`.
+- **A framework re-render or block editor that replaces the focused field:** the target itself gone is refused as *changed* (`why: 'replaced'`) before `values` runs. *Typed elsewhere* is only for another new writable element holding the text while the target stays connected (fail closed, #354's intent; the other side of #417's B2).
+- **A throw or early refusal between `remember` and compare** leaves the remembered fields' references in the page's globals until the next `remember`. They never leave the page.
 - **A page that copies the text out by script and then clears the field** before the check: the values check sees no change. The event guard (§5) is what catches the focus moving.
 - **An existing checkbox switched to a text field whose value stays the literal `on`** isn't counted: its value didn't change.
 - **Disarm's live check** runs when the guard comes down, not as each event lands: a document erased between its last event and the disarm says erased.
