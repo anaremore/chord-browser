@@ -1040,6 +1040,12 @@ test('#398: 30 different alerts on one click: 20 rows in the chat, then one row 
   try {
     const row = r.panel.locator('button[aria-expanded][title*="more notes from this page"]');
     await expect(row).toBeVisible();
+    // Closed: the tail on screen beside the clipped words, inside the button, never clipped with them (#412).
+    const tail = row.locator('span', { hasText: /10 more notes from this page$/ }).last();
+    await expect(tail).toBeVisible();
+    const [rowBox, tailBox] = [await row.boundingBox(), await tail.boundingBox()];
+    expect(tailBox!.x + tailBox!.width).toBeLessThanOrEqual(rowBox!.x + rowBox!.width + 0.5);
+    expect(await tail.evaluate((el) => el.scrollWidth <= el.clientWidth + 0.5)).toBe(true);
     await row.click();
     await expect(r.panel.getByRole('listitem').filter({ hasText: /^The page showed an alert/ })).toHaveCount(20);
     await expect(r.panel.getByRole('listitem').filter({ hasText: /^10 more notes from this page/ })).toHaveCount(1);

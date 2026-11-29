@@ -76,6 +76,8 @@ function messageOf(r: Row): AssistantMessage | null {
     }
     // A note's count (#395), kept only when it's sound.
     if (body.role === 'tool' && 'times' in body && !(typeof body.times === 'number' && Number.isSafeInteger(body.times) && body.times > 1)) delete body.times;
+    // A “more” row's count (#412), kept only when it's sound.
+    if (body.role === 'tool' && 'more' in body && !(typeof body.more === 'number' && Number.isSafeInteger(body.more) && body.more > 0)) delete body.more;
     return { id: str(r['id']), threadId: str(r['thread_id']), createdAt: num(r['created_at']), body };
   } catch {
     return null;

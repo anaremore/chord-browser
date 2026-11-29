@@ -78,6 +78,15 @@ describe('The activity row of a run of steps', () => {
     expect(toolRowParts([{ tool: 'act', summary: A, times: 25 }, { tool: 'act', summary: P }, { tool: 'click', summary: 'Clicked “Burst25”' }])).toEqual({ label: `${P} · Clicked “Burst25” · ${A}`, times: 25 });
     // Two repeated: the larger apart, the other counted in the label.
     expect(toolRowParts([{ tool: 'act', summary: A, times: 3 }, { tool: 'act', summary: P, times: 7 }])).toEqual({ label: `${A} (3 times) · ${P}`, times: 7 });
+    // #412: a run with a tab's “N more notes” row: that tail apart (unclipped), by its flag; every count with its own
+    // words in the label, never one lifted beside another note's.
+    const MORE = { tool: 'act', summary: '10 more notes from this page', more: 10 };
+    expect(toolRowParts([{ tool: 'act', summary: A }, { tool: 'act', summary: P }, MORE])).toEqual({ label: `${A} · ${P}`, tail: '10 more notes from this page' });
+    expect(toolRowParts([{ tool: 'act', summary: A, times: 2 }, { tool: 'act', summary: P }, MORE])).toEqual({ label: `${A} (2 times) · ${P}`, tail: '10 more notes from this page' });
+    // Two tabs' in one run: both, in order.
+    expect(toolRowParts([{ tool: 'act', summary: A }, MORE, { tool: 'act', summary: P }, { tool: 'act', summary: '3 more notes from this page', more: 3 }])).toEqual({ label: `${A} · ${P}`, tail: '10 more notes from this page · 3 more notes from this page' });
+    // A page note whose words read like one: no flag, no tail.
+    expect(toolRowParts([{ tool: 'act', summary: '10 more notes from this page' }])).toEqual({ label: '10 more notes from this page' });
     // None repeated, or tabs read: the label whole.
     expect(toolRowParts([{ tool: 'click', summary: 'Clicked “Save”' }, { tool: 'act', summary: A }])).toEqual({ label: `Clicked “Save” · ${A}` });
     expect(toolRowParts([{ tool: 'read_tab', summary: 'Read “A”' }, { tool: 'read_tab', summary: 'Read “B”' }, { tool: 'act', summary: A, times: 4 }])).toEqual({ label: 'Read 2 tabs · 1 more' });

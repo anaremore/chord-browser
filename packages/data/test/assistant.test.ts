@@ -74,6 +74,16 @@ describe('The assistant store (migration 9)', () => {
     for (const i of [0, 1, 2, 3]) expect(loaded.find((m) => m.id === `bad${i}`)?.body).not.toHaveProperty('times');
   });
 
+  it('a “more” row’s count is read back when it’s sound, dropped when it isn’t (#412)', () => {
+    db.assistant({ op: 'saveThread', thread: thread('a', 1) });
+    const more = (id: string, n: unknown): AssistantMessage => ({ ...message(id, 'a', 'x'), body: { role: 'tool', tool: 'act', summary: 'More', detail: '', ok: false, more: n } as never });
+    db.assistant({ op: 'saveMessage', message: more('good', 480) });
+    for (const [i, bad] of ([0, 1.5, 'x', -2] as unknown[]).entries()) db.assistant({ op: 'saveMessage', message: more(`bad${i}`, bad) });
+    const loaded = db.assistant({ op: 'thread', threadId: 'a' }).messages ?? [];
+    expect(loaded.find((m) => m.id === 'good')?.body).toMatchObject({ more: 480 });
+    for (const i of [0, 1, 2, 3]) expect(loaded.find((m) => m.id === `bad${i}`)?.body).not.toHaveProperty('more');
+  });
+
   it('finds messages by their words for @chats, and forgets them when the thread goes', () => {
     db.assistant({ op: 'saveThread', thread: thread('a', 1) });
     db.assistant({ op: 'saveMessage', message: message('m1', 'a', 'Compare these laptops') });

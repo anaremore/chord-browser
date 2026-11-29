@@ -975,6 +975,66 @@ describe('The service’s side of acting (S18 M2e-2a; the reviews of #147)', () 
     expect(heard[10]).toBe('490 more notes from the page weren’t kept');
   });
 
+  it('#412: Chord’s own notes after 20 of the page’s (a picker, a print, the clipboard): rows of their own, never folded into “N more” (Carbon’s SF1)', async () => {
+    const t = setup();
+    await chatOf(t);
+    for (let i = 0; i < 20; i++) alertN(i);
+    leases.deps!.note('file', 'a file picker');
+    leases.deps!.note('print', '');
+    leases.deps!.note('clipboard', 'not put back');
+    alertN(20);
+    await vi.waitFor(async () => {
+      const said = await rows(t);
+      expect(said.slice(20)).toEqual([PICKER, PRINT, 'The page copied something to your clipboard while the assistant acted, and Chord couldn’t put back what you had; check it before you paste', '1 more note from this page']);
+    });
+  });
+
+  it('#412: the “more” row carries its count as a flag (more), its words Chord’s', async () => {
+    const t = setup();
+    const { s } = await chatOf(t);
+    for (let i = 0; i < 23; i++) alertN(i);
+    await vi.waitFor(() => expect(s.messages.at(-1)!.body).toMatchObject({ summary: '3 more notes from this page', more: 3 }));
+  });
+
+  it('#412: a fill card between two alerts breaks the run, as the chat shows it (Carbon’s SF3)', async () => {
+    const t = setup();
+    const { s } = await chatOf(t);
+    leases.deps!.note('dialog', 'alert: “A”');
+    s.messages.push({ id: 'fill', body: { role: 'tool', tool: 'propose_fill', summary: 'Proposed 2 fields', detail: '', ok: true, fill: { formId: 'f', fields: [] } } } as never);
+    leases.deps!.note('dialog', 'alert: “A”');
+    await vi.waitFor(async () => expect(await rows(t)).toEqual(['The page showed an alert (alert: “A”); it was closed', 'The page showed an alert (alert: “A”); it was closed']));
+    // Past the cap too (the two A rows count: 18 more fill it, 2 go in its more row): a more row after the card, its own.
+    for (let i = 0; i < 20; i++) alertN(i);
+    s.messages.push({ id: 'fill2', body: { role: 'tool', tool: 'propose_fill', summary: 'Proposed 2 fields', detail: '', ok: true, fill: { formId: 'f', fields: [] } } } as never);
+    alertN(99);
+    await vi.waitFor(async () => expect((await rows(t)).filter((r) => r?.endsWith('from this page'))).toEqual(['2 more notes from this page', '1 more note from this page']));
+  });
+
+  it('#412: past the cap, the assistant’s words, then more: the first more row keeps its count, a new one after the words (Carbon’s SF4)', async () => {
+    const t = setup();
+    const { s } = await chatOf(t);
+    for (let i = 0; i < 25; i++) alertN(i);
+    const more = s.messages.at(-1)!;
+    s.streaming = { id: 'reply', body: { role: 'assistant', text: 'Many alerts.', blocks: [{ at: 0, after: more.id }] } };
+    alertN(25);
+    alertN(26);
+    await vi.waitFor(async () => expect((await rows(t)).filter((r) => r?.endsWith('from this page'))).toEqual(['5 more notes from this page', '2 more notes from this page']));
+  });
+
+  it('#412: two tabs past 20 in one turn: each its own “more” row and count; a closed tab’s is let go of (Carbon’s SF4)', async () => {
+    const t = setup();
+    const { s } = await chatOf(t);
+    const mine = leases.deps!;
+    await (t.service as unknown as { actingHost(s: unknown): { lease: { begin(node: unknown): Promise<string | null> } } }).actingHost(s).lease.begin({ id: t.other });
+    const other = leases.deps!;
+    for (let i = 0; i < 25; i++) alertN(i, mine);
+    for (let i = 0; i < 23; i++) alertN(i, other);
+    await vi.waitFor(async () => expect((await rows(t)).filter((r) => r?.endsWith('from this page'))).toEqual(['5 more notes from this page', '3 more notes from this page']));
+    t.store.dispatch({ t: 'tab.close', windowId: 'w1', nodeId: t.mine });
+    alertN(50, other);
+    expect((s as unknown as { moreRows: Map<string, unknown> }).moreRows.has(t.mine)).toBe(false);
+  });
+
   it('#398: one past the cap: “1 more note from this page”', async () => {
     const t = setup();
     await chatOf(t);
