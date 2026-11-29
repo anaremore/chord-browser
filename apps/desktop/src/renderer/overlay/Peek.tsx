@@ -47,9 +47,12 @@ export function PeekChrome({
   const [cursor, setCursor] = useState('');
   const [lifted, setLifted] = useState(false);
   const latest = useRef(initial);
-  latest.current = peek;
   const spring = useRef(enter);
-  spring.current = enter;
+  // The latest of each for the handlers and the card's glide, set as React commits, never while it renders.
+  useLayoutEffect(() => {
+    latest.current = peek;
+    spring.current = enter;
+  });
   const frameEl = useRef<HTMLDivElement>(null);
   const cardEl = useRef<HTMLDivElement>(null);
   /** What the last press took hold of: a double-click's target is the frame holding the pointer, not the header. */
@@ -88,6 +91,8 @@ export function PeekChrome({
     () =>
       api.peek.onState((state) => {
         setPeek(state);
+        // Growing: a drag the key cut short doesn't stay lifted either.
+        if (state.growing) setLifted(false);
         card.fromMain(state.card, state.growing === true);
       }),
     [card],

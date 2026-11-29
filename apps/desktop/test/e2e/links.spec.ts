@@ -435,6 +435,86 @@ test('Peek moves and resizes: dragged, resized, remembered for the next Peek, an
       c.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' });
     }, `${site.other}/other`);
     await expect(peek).toBeHidden();
+
+    /** Peek opened from the pinned tab's link, its page in, its entrance over. */
+    const openPeek = async () => {
+      await clickLink(app, `${site.origin}/pinned`, '#out');
+      await expect(peek).toBeVisible();
+      const page = await pageWhere(app, (url) => url === `${site.other}/other`);
+      await expect.poll(async () => (await viewBounds(app, `${site.other}/other`))?.width ?? 0).toBeGreaterThan(0);
+      await expect.poll(() => peek.evaluate((card) => getComputedStyle(card).transform)).toBe('none');
+      return page;
+    };
+    const tabsAt = async (url: string) => nodeList((await snapshot(shell)).state).filter((n) => n.kind === 'tab' && n.url === url).length;
+
+    // #80: the overlay's own keys, after the chrome has drawn again (a drag) and in a second Peek: Esc closes this one.
+    await openPeek();
+    await press(await centerOf(empty), { x: -40, y: -30 });
+    await overlay.keyboard.press('Escape');
+    await expect(peek).toBeHidden();
+    await expect.poll(() => contentsId(app, `${site.other}/other`)).toBeNull();
+    const second = await openPeek();
+    await second.locator('#next').click();
+    await expect(peek).toContainText('Other 2');
+    await overlay.keyboard.press('Escape');
+    await expect(peek).toBeHidden();
+    await expect.poll(() => contentsId(app, `${site.other}/other2`)).toBeNull();
+
+    // #80: Ctrl+Enter in Peek's page while the card glides home: main grows the page, and the card stops on its way.
+    await openPeek();
+    await press(await centerOf(empty), { x: -3000, y: -3000 });
+    await overlay.evaluate(() => {
+      const seen: { t: number; x: number; y: number }[] = [];
+      (window as unknown as { seen: typeof seen }).seen = seen;
+      const each = () => {
+        const card = document.querySelector('[role="dialog"][aria-label^="Peek"]');
+        if (card) {
+          const r = card.getBoundingClientRect();
+          seen.push({ t: performance.timeOrigin + performance.now(), x: Math.round(r.x), y: Math.round(r.y) });
+        }
+        requestAnimationFrame(each);
+      };
+      requestAnimationFrame(each);
+    });
+    const homeAt = await centerOf(empty);
+    await overlay.mouse.dblclick(homeAt.x, homeAt.y);
+    // On its way: the card has left the corner.
+    await overlay.waitForFunction(() => {
+      const seen = (window as unknown as { seen: { x: number; y: number }[] }).seen;
+      return seen.length > 1 && (seen.at(-1)!.x !== seen[0]!.x || seen.at(-1)!.y !== seen[0]!.y);
+    });
+    const keyAt = await app.evaluate(({ webContents }, u) => {
+      const c = webContents.getAllWebContents().find((w) => w.getURL() === u)!;
+      c.focus();
+      c.sendInputEvent({ type: 'keyDown', keyCode: 'Enter', modifiers: ['control'] });
+      c.sendInputEvent({ type: 'keyUp', keyCode: 'Enter', modifiers: ['control'] });
+      return Date.now();
+    }, `${site.other}/other`);
+    await expect(peek).toBeHidden();
+    expect(await tabsAt(`${site.other}/other`)).toBe(1);
+    const seen = await overlay.evaluate(() => (window as unknown as { seen: { t: number; x: number; y: number }[] }).seen);
+    const atKey = seen.filter((s) => s.t <= keyAt).at(-1)!;
+    // A glide (about 300 ms) can be over before a slow machine's key arrives: then there's nothing to stop.
+    test.skip(atKey.x === home.x && atKey.y === home.y, 'the glide was home before the key came');
+    const last = seen.at(-1)!;
+    expect({ x: last.x, y: last.y }, 'the card went on home as the page grew').not.toEqual({ x: home.x, y: home.y });
+    let still = seen.length - 1;
+    while (still > 0 && seen[still - 1]!.x === last.x && seen[still - 1]!.y === last.y) still--;
+    expect(seen[still]!.t - keyAt, 'the card stopped within a few frames of the key').toBeLessThan(100);
+
+    // #80: Ctrl+Enter in the overlay keeps the page as a tab, once. The pinned tab first: the kept page is the window's tab now.
+    const kept = await snapshot(shell);
+    await dispatch(shell, { t: 'tab.activate', windowId: kept.windowId, nodeId: tabWith(kept.state, `${site.origin}/pinned`)!.id });
+    await expect.poll(async () => (await viewBounds(app, `${site.origin}/pinned`))?.width ?? 0).toBeGreaterThan(0);
+    await clickLink(app, `${site.origin}/pinned`, '#out');
+    await expect(peek).toBeVisible();
+    await expect.poll(() => peek.evaluate((card) => getComputedStyle(card).transform)).toBe('none');
+    // One more tab of the page: the one kept above is a tab already, at the same address.
+    await overlay.keyboard.press('Control+Enter');
+    await expect(peek).toBeHidden();
+    await expect.poll(() => tabsAt(`${site.other}/other`)).toBe(2);
+    await shell.waitForTimeout(300);
+    expect(await tabsAt(`${site.other}/other`)).toBe(2);
   } finally {
     await app.close();
   }

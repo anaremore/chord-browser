@@ -109,14 +109,16 @@ describe('CardMotion', () => {
     const c = card();
     c.motion.goHome(home, area);
     c.glide.update(0.3);
-    const there = c.motion.box;
+    // Main's box: the one it last placed, a frame behind the glide's.
+    const mains = { ...c.motion.box, x: c.motion.box.x - 8 };
     const sentBefore = c.sent.length;
-    c.motion.fromMain(there, true);
+    c.motion.fromMain(mains, true);
     expect(c.glide.stopped).toBe(true);
     c.glide.update(0.9);
     c.glide.complete();
     await c.answer();
-    expect(c.motion.box).toEqual(there);
+    expect(c.motion.box).toEqual(mains);
+    expect(c.committed.at(-1)).toEqual(mains);
     expect(c.sent.length).toBe(sentBefore);
   });
 

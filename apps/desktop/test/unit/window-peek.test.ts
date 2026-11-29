@@ -252,7 +252,7 @@ describe('Peek moved and resized', () => {
     const last = toOverlay(s.overlay)
       .filter((m) => m.channel === 'peek:state' || m.channel === 'overlay:open')
       .at(-1)!;
-    return (last.channel === 'overlay:open' ? last.payload['peek'] : last.payload) as { card: Box; home: Box; area: Box };
+    return (last.channel === 'overlay:open' ? last.payload['peek'] : last.payload) as { card: Box; home: Box; area: Box; growing?: boolean };
   };
   const inside = (b: Box, a: Box) => b.x >= a.x && b.y >= a.y && b.x + b.width <= a.x + a.width && b.y + b.height <= a.y + a.height;
   const pageIn = (card: Box) => ({ x: card.x, y: card.y + 40, width: card.width, height: card.height - 40 });
@@ -379,9 +379,9 @@ describe('Peek moved and resized', () => {
   it('Open as tab tells the overlay the page is growing, so its card stops', () => {
     const s = newWindow();
     open(s);
-    expect((told(s) as { growing?: boolean }).growing).toBeFalsy();
+    expect(told(s).growing).toBeFalsy();
     s.w.growPeekToFrame(true, () => undefined);
-    expect((told(s) as { growing?: boolean }).growing).toBe(true);
+    expect(told(s).growing).toBe(true);
     vi.runAllTimers();
   });
 

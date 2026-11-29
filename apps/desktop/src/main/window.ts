@@ -151,7 +151,7 @@ const PEEK_SHARE = 0.88;
 const PEEK_MAX = { width: 1200, height: 900 } as const;
 
 /** What a Peek shows, apart from where its card is (main works that out from the window). */
-export type PeekInfo = Omit<PeekState, 'card' | 'home' | 'area'>;
+export type PeekInfo = Omit<PeekState, 'card' | 'home' | 'area' | 'growing'>;
 
 function uiUrl(surface: UiSurface): string {
   const dev = process.env['ELECTRON_RENDERER_URL'];
