@@ -48,6 +48,8 @@ test.beforeAll(async () => {
       '<title>Inner</title><script>window.print = function print() { parent.postMessage(`frame-printed`, `*`); }; addEventListener(`message`, (e) => { if (e.data !== `go`) return; window.print(); parent.postMessage(`frame-returned`, `*`); });</script><p>inner</p>',
     // #395: a page that shows the same alert again and again (a loop).
     '/alerter': '<title>Notes</title><button onclick="for (let i = 0; i < 5; i++) alert(`Saved`);">Save</button>',
+    // #398: a page that shows a different alert each time.
+    '/alerter-varied': '<title>Notes</title><button onclick="for (let i = 0; i < 30; i++) alert(`Saved ${i}`);">Many</button>',
     // Round 2 of #395: a click and the alert it sets off 25 times (Fable's and Carbon's Burst25).
     '/alerter-25': '<title>Notes</title><button onclick="for (let i = 0; i < 25; i++) alert(`Saved`);">Burst25</button>',
     // #395, Carbon's probe: two buttons, the same alert each; First's a moment later (after its click's own row, so its
@@ -1027,6 +1029,22 @@ test('#395, round 2: a click and the alert it set off 25 times: the closed row�
     expect(await count.evaluate((el) => el.scrollWidth <= el.clientWidth + 0.5)).toBe(true);
     // Its whole label, in the order things came (the alerts, then the click's own row), as its title.
     expect(await row.getAttribute('title')).toBe('The page showed an alert (alert: “Saved”); it was closed (25 times) · Clicked “Burst25”');
+  } finally {
+    await r.close();
+  }
+});
+
+test('#398: 30 different alerts on one click: 20 rows in the chat, then one row with how many more', async () => {
+  test.setTimeout(120_000);
+  const r = await actOn('/alerter-varied', [{ tool: 'snapshot' }, { tool: 'click', name: 'Many' }]);
+  try {
+    const row = r.panel.locator('button[aria-expanded][title*="more notes from this page"]');
+    await expect(row).toBeVisible();
+    await row.click();
+    await expect(r.panel.getByRole('listitem').filter({ hasText: /^The page showed an alert/ })).toHaveCount(20);
+    await expect(r.panel.getByRole('listitem').filter({ hasText: /^10 more notes from this page/ })).toHaveCount(1);
+    // The model hears them as #395 caps them (the unit test reads its whole result; the fixture keeps 600 characters).
+    expect(r.steps()[1]!.result).toContain('The page showed an alert (alert: “Saved 0”)');
   } finally {
     await r.close();
   }
