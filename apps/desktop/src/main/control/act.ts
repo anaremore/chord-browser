@@ -402,7 +402,19 @@ function actScript(owner: string, token: string, key: number, op: ActOp): string
     // made as the text went in). A form that grows as you type (a box checked, a select's first option) isn't the text
     // gone elsewhere (#368, Opus's B1).
     const typed = args.newFields !== false && typeof args.text === 'string' && args.text !== '' ? args.text : null;
-    for (const f of fields) if (f !== el && (takesKeys(f) || keysThen.has(f)) && (kept.has(f) ? kept.get(f) !== valueOf(f) : typed !== null && valueOf(f).includes(typed))) others++;
+    // A value that can't be read is null, so it counts as changed (fail closed; defensive, unreachable from a page:
+    // #423, Neon's nit).
+    const readValue = (f) => { try { return valueOf(f); } catch { return null; } };
+    for (const f of fields) {
+      if (f === el || !(takesKeys(f) || keysThen.has(f))) continue;
+      const now = readValue(f);
+      if (kept.has(f) ? kept.get(f) !== now : typed !== null && (now === null || now.includes(typed))) others++;
+    }
+    // A field that could take text then and is gone from the walk now (removed; switched to hidden or a button, or to
+    // file when it had a value, which the switch clears; its contenteditable or its frame's designMode off) still counts
+    // if its value changed: it still reads one (#420, Opus's SF1 on #417).
+    const walked = new Set(fields);
+    for (const f of keysThen) if (f !== el && !walked.has(f) && readValue(f) !== kept.get(f)) others++;
     const now = valueOf(el);
     return { ok: true, ...said, changed: kept.get(el) !== now, has: typeof args.text === 'string' && args.text !== '' && now.includes(args.text), others };
   }

@@ -696,6 +696,12 @@ export async function startAgentSite(): Promise<{ server: Server; origin: string
     '/guard-toggle':
       '<title>Toggle</title><label>Answer <input id=n></label><label>Other <input id=o></label>' +
       '<script>const how = new URLSearchParams(location.search).get("how"); document.getElementById("n").addEventListener("input", (e) => { const o = document.getElementById("o"); o.value = e.target.value; if (how === "readonly") o.readOnly = true; else if (how === "disabled") o.disabled = true; else o.type = "checkbox"; });</script>',
+    // #420: a field that takes the text, then is gone from the walk before the check: removed, switched to hidden or a
+    // button, its contenteditable or its frame's designMode turned off.
+    '/guard-gone':
+      '<title>Gone</title><label>Answer <input id=n></label><label>Other <input id=o></label>' +
+      '<div contenteditable id=e>x</div><iframe id=f srcdoc="<body>x</body>" onload="this.contentDocument.designMode = &quot;on&quot;"></iframe>' +
+      '<script>const how = new URLSearchParams(location.search).get("how"); const f = document.getElementById("f"); document.getElementById("n").addEventListener("input", (ev) => { const v = ev.target.value; const o = document.getElementById("o"); const e = document.getElementById("e"); if (how === "uneditable") { e.textContent = v; e.contentEditable = "false"; } else if (how === "designmode") { f.contentDocument.body.textContent = v; f.contentDocument.designMode = "off"; } else { if (!o) return; o.value = v; if (how === "remove") o.remove(); else o.type = how; } });</script>',
     '/guard-fieldset':
       '<title>Fieldset</title><label>Answer <input id=n></label><fieldset id=fs disabled contenteditable>x</fieldset>' +
       '<script>document.getElementById("n").addEventListener("input", (e) => { document.getElementById("fs").textContent = e.target.value; });</script>',
