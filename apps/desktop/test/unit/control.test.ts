@@ -250,6 +250,8 @@ function fakePage(url: string, read: Answer) {
     commands?: [string, unknown][];
     /** Where a load of an address lands instead (a server redirect). */
     redirects?: Record<string, string>;
+    /** The page's own title as Chromium has it (getTitle): its address when it has none, as Chromium gives it (#415). */
+    title?: string;
   } = { url, zoom: 1, input: [], text: [], loads: [], history: [{ url }], active: 0, deep: {}, debugging: [] };
   const debugEvents = new EventEmitter();
   let attached = false;
@@ -295,7 +297,7 @@ function fakePage(url: string, read: Answer) {
     },
     setIgnoreMenuShortcuts: () => undefined,
     insertText: async (text: string) => void at.text.push(text),
-    getTitle: () => 'Article',
+    getTitle: () => at.title ?? 'Article',
     loadURL: async (to: string) => {
       // A page that sends as it's left (deep.postsOnLoad): its request paused by the tab's send hold, and the load waits on it.
       if (!at.sent && at.deep.postsOnLoad) {
@@ -473,6 +475,8 @@ function setup(
   /** Each held card's answer, for a test to give late. */
   const holds: ((g: Grant) => void)[] = [];
   const activity: string[] = [];
+  /** Each row's detail, beside it (round 1 of #415, S3: an address row says the address read). */
+  const details: unknown[] = [];
   // An outside agent's (a deadline): the sends a call answered before, and what became of them (#143).
   const memory: ToolMemory = { pdfs: new Map(), form: null, nextField: 1, read: new Set(), ...(opts.callDeadlineMs ? { sendsWaiting: new Set<NodeId>(), later: [] } : {}) };
   const scope: ControlScope = {
@@ -493,12 +497,15 @@ function setup(
     ...(opts.callDeadlineMs ? { callDeadlineMs: opts.callDeadlineMs } : {}),
     ...(opts.waits === false ? {} : { waits: true }),
     ...(opts.sharedOn ? { siteOk: (_node: TabNode, url: string) => siteOfUrl(url) === opts.sharedOn, whyNot: () => NOT_SHARED } : {}),
-    activity: async (_tool, summary) => void activity.push(summary),
+    activity: async (_tool, summary, detail) => {
+      activity.push(summary);
+      details.push(detail);
+    },
   };
   const call = (name: string, args: Record<string, unknown> = {}) => runControlTool(scope, browser, name, args);
   /** A call the client can give up on (MCP's notifications/cancelled). */
   const callUntil = (name: string, args: Record<string, unknown>, cancelled: AbortSignal) => runControlTool(scope, browser, name, args, cancelled);
-  return { scope, agent, call, callUntil, close, cards, activity, pages, go, retitle, browser, holds };
+  return { scope, agent, call, callUntil, close, cards, activity, details, pages, go, retitle, browser, holds };
 }
 
 const refusal = (out: { text?: string }) => (JSON.parse(out.text!) as { data: { refused?: string; error?: string } }).data;
@@ -944,6 +951,160 @@ describe('A shared tab is read only on its site (S18 M1e, review 1 of #96)', () 
   });
 });
 
+/* ---------- A step's row and card name the page cleanly, and the page read (#409, round 1 of #415) ---------- */
+
+describe('every step’s row names the page as it was read, and every card and row cleans its title (#409, round 1 of #415)', () => {
+  type Where = { title: string; url: string };
+  /** The page as it answers, at `where`: a wait met, a snapshot, a form, a read (a PDF's, for the PDF row). */
+  const answering = (where: Where, pdf: boolean) => async (code: string) => {
+    if (code.includes('const want =')) return { met: true, cut: false };
+    if (code.includes('__chordSnapshots')) return { url: where.url, title: where.title, nodes: [{ depth: 0, role: 'generic', name: 'Call', key: 0 }], cut: {} };
+    if (code.includes('MAX_OPTIONS')) return { url: where.url, forms: [], controls: [], truncated: false };
+    return { title: where.title, url: where.url, contentType: pdf ? 'application/pdf' : 'text/html', text: 'x', selection: 'picked' };
+  };
+  /** [the row's tool for toolRowLabel, the call, its args, the row it says, the card it shows, a PDF] */
+  type Step = [string, string, Record<string, unknown>, (n: string) => string, (n: string) => string, boolean];
+  const steps: Step[] = [
+    ['read_tab', 'read_tab', {}, (n) => `Read “${n}”`, (n) => `Read “${n}”`, false],
+    ['read_selection', 'read_selection', {}, (n) => `Read your selection in “${n}”`, (n) => `Read “${n}”`, false],
+    ['tab_screenshot', 'tab_screenshot', {}, (n) => `Looked at “${n}”`, (n) => `Take a picture of “${n}”`, false],
+    ['wait_for', 'wait_for', { text: 'Done' }, (n) => `Watched “${n}” for a change`, (n) => `Watch “${n}” for a change`, false],
+    ['snapshot', 'snapshot', {}, (n) => `Looked over “${n}”`, (n) => `Look over “${n}”`, false],
+    ['read_tab', 'read_tab', {}, (n) => `Read “${n}”`, (n) => `Read “${n}”`, true],
+    ['page_diagnostics', 'page_diagnostics', {}, (n) => `Checked “${n}” for problems`, (n) => `Read the problems on “${n}”`, false],
+    ['read_form', 'read_form', {}, (n) => `Read the form on “${n}”`, (n) => `Read the form on “${n}”`, false],
+  ];
+  const label = (step: Step) => `${step[1]}${step[5] ? ' (a PDF)' : ''}`;
+  const run = (step: Step, where: Where, moves = false) => {
+    const t = setup({
+      read: answering(where, step[5]),
+      actions: true,
+      needsCard: true,
+      ...(moves
+        ? {
+            onCard: ({ go, retitle }: Meanwhile) => {
+              go('n1', 'https://other.test/b');
+              // Chord takes the committed entry's own title with its address (tabs.ts, did-navigate): none for an untitled page.
+              retitle('n1', '');
+              where.url = 'https://other.test/b';
+              where.title = '';
+              // An untitled page: Chromium's getTitle gives its address (NS1, round 2 of #415).
+              t.pages.get('n1')!.at.title = 'other.test/b';
+            },
+          }
+        : {}),
+    });
+    t.pages.get('n1')!.at.title = where.title;
+    return t;
+  };
+  if (pdfPages) pdfPages.pages = null;
+
+  it.each(steps.map((s) => [label(s), s] as const))('%s: the tab’s title lagging a titled page, the same look three times counts as one row (3 times)', async (_name, step) => {
+    if (step[5]) pdfPages.pages = ['page one'];
+    const t = run(step, { title: 'Orders', url: 'https://news.test/a' });
+    t.retitle('n1', '');
+    for (let i = 0; i < 3; i++) await t.call(step[1], { tab_id: t.scope.refs.refFor('n1'), ...step[2] });
+    expect(t.activity).toEqual([step[3]('Orders'), step[3]('Orders'), step[3]('Orders')]);
+    expect(toolRowLabel(t.activity.map((summary) => ({ tool: step[0], summary })))).toBe(`${step[3]('Orders')} (3 times)`);
+  });
+
+  it.each(steps.map((s) => [label(s), s] as const))('%s: titles that clean to nothing (zero-width, a direction mark, space) name the host, exactly', async (_name, step) => {
+    if (step[5]) pdfPages.pages = ['page one'];
+    const t = run(step, { title: '\u200b\u202e ', url: 'https://news.test/a' });
+    t.retitle('n1', '\u200b');
+    await t.call(step[1], { tab_id: t.scope.refs.refFor('n1'), ...step[2] });
+    expect(t.activity.at(-1)).toBe(step[3]('news.test'));
+    expect(t.cards.map((c) => c.description)).toEqual([step[4]('news.test')]);
+  });
+
+  it.each(steps.map((s) => [label(s), s] as const))('%s: the tab gone to an untitled page on another site during the card: that site, never the last page’s title', async (_name, step) => {
+    if (step[5]) pdfPages.pages = ['page one'];
+    const t = run(step, { title: 'Article', url: 'https://news.test/a' }, true);
+    await t.call(step[1], { tab_id: t.scope.refs.refFor('n1'), ...step[2] });
+    expect(t.activity.at(-1)).toBe(step[3]('other.test'));
+    // Where the row's detail is an address, it's the one read (S3), never the tab's from before the card.
+    if (['read_tab', 'read_selection', 'tab_screenshot'].includes(step[1]) && !step[5]) expect(t.details.at(-1)).toBe('https://other.test/b');
+  });
+
+  it('page_diagnostics that couldn’t read: its row names the page it tried, never the tab as it was before the card', async () => {
+    const step = steps.find((s) => s[1] === 'page_diagnostics')!;
+    const t = run(step, { title: 'Article', url: 'https://news.test/a' }, true);
+    // DevTools has the page's debugger: the read fails.
+    t.pages.get('n1')!.at.deep.unavailable = true;
+    await t.call('page_diagnostics', { tab_id: t.scope.refs.refFor('n1') });
+    expect(t.activity.at(-1)).toBe('Couldn’t check “other.test” for problems');
+  });
+
+  // Round 2 of #415 (Carbon's NB1, NS1): the page goes elsewhere during the read itself; the row's title is the read
+  // document's, taken before, never one from where the page went (a Never site's).
+  const toNever = (at: { url: string; title?: string }) => {
+    at.url = 'https://private.test/inbox';
+    at.title = 'Secret inbox';
+  };
+  it('page_diagnostics: the page gone to a Never site as it was read: its row never says that site’s title', async () => {
+    const step = steps.find((s) => s[1] === 'page_diagnostics')!;
+    const t = run(step, { title: 'Article', url: 'https://news.test/a' });
+    const at = t.pages.get('n1')!.at;
+    // The navigation lands as Chord attaches to read; DevTools has the debugger, so the read fails.
+    Object.defineProperty(at.deep, 'unavailable', { configurable: true, get: () => (toNever(at), true) });
+    await t.call('page_diagnostics', { tab_id: t.scope.refs.refFor('n1') });
+    expect(t.activity.join(' ')).not.toContain('Secret');
+    expect(t.activity.at(-1)).toBe('Couldn’t check “Article” for problems');
+  });
+
+  it.each([
+    ['read', ['page one'], 'Read “Article”'],
+    ['couldn’t read', null, 'Couldn’t read “Article”'],
+  ] as const)('a PDF, %s: the page gone to a Never site as its bytes were fetched: its row never says that site’s title', async (_what, pages, row) => {
+    const step = steps.find((s) => s[5])!;
+    pdfPages.pages = pages ? [...pages] : null;
+    // The viewer gives no title of its own: the page's, taken before the fetch.
+    const t = run(step, { title: '', url: 'https://news.test/a' });
+    const at = t.pages.get('n1')!.at;
+    at.title = 'Article';
+    Object.defineProperty(at, 'pdfLandsAt', { configurable: true, get: () => (toNever(at), undefined) });
+    await t.call('read_tab', { tab_id: t.scope.refs.refFor('n1') });
+    expect(t.activity.join(' ')).not.toContain('Secret');
+    expect(t.activity.at(-1)).toBe(row);
+  });
+
+  it('a PDF that couldn’t be read, the tab gone to an untitled page on another site during the card: that site (NS1)', async () => {
+    const step = steps.find((s) => s[5])!;
+    pdfPages.pages = null;
+    const t = run(step, { title: 'Article', url: 'https://news.test/a' }, true);
+    await t.call('read_tab', { tab_id: t.scope.refs.refFor('n1') });
+    expect(t.activity.at(-1)).toBe('Couldn’t read “other.test”');
+  });
+
+  it('read_form: the page gone to another page as its form was read: its row names the form’s page, never the new one', async () => {
+    // The fake page, once there is one: the read moves it as the form is read.
+    const fake: { at?: { url: string; title?: string } } = {};
+    const t = setup({
+      read: async (code: string) => {
+        if (code.includes('MAX_OPTIONS')) {
+          fake.at!.title = 'Another page';
+          return { url: 'https://news.test/a', forms: [], controls: [], truncated: false };
+        }
+        return { title: 'Article', url: 'https://news.test/a', contentType: 'text/html', text: 'x', selection: '' };
+      },
+      needsCard: true,
+    });
+    fake.at = t.pages.get('n1')!.at;
+    fake.at.title = 'Article';
+    await t.call('read_form', { tab_id: t.scope.refs.refFor('n1') });
+    expect(t.activity.join(' ')).not.toContain('Another page');
+    expect(t.activity.at(-1)).toBe('Read the form on “Article”');
+  });
+
+  it.each(steps.map((s) => [label(s), s] as const))('%s: its card names the tab cleaned (a direction mark and a line separator gone)', async (_name, step) => {
+    if (step[5]) pdfPages.pages = ['page one'];
+    const t = run(step, { title: 'Article', url: 'https://news.test/a' });
+    t.retitle('n1', '\u202eArticle\u2028Two');
+    await t.call(step[1], { tab_id: t.scope.refs.refFor('n1'), ...step[2] });
+    expect(t.cards.map((c) => c.description)).toEqual([step[4]('Article Two')]);
+  });
+});
+
 /* ---------- snapshot (S18 M2b) ---------- */
 
 describe('wait_for (S18 M2g-1)', () => {
@@ -1156,6 +1317,23 @@ describe('wait_for (S18 M2g-1)', () => {
     expect(both.data).toMatchObject({ met: false, navigated: true, note: 'The page is too big to look at all of it: it may be in the part not looked at. The page went to another address while you waited (the same document): refs from before are stale.' });
     // The bar says it waits (never what for: the agent's words), and stops saying so.
     expect(doings).toEqual([{ tool: 'wait_for' }, null]);
+  });
+
+  it('its row across a pushState: the same document, so the tab’s title still names it (round 1 of #415, S2)', async () => {
+    let moved = false;
+    const t = setup({
+      read: page([{ met: false, cut: false }, { met: true, cut: false }], (events) => {
+        if (moved) return;
+        moved = true;
+        // The page's own title isn't one (Chromium gives its address); the tab follows the pushState, keeping its title.
+        t.pages.get('n1')!.at.title = 'news.test/b';
+        t.go('n1', 'https://news.test/b');
+        events.emit('did-navigate-in-page', {}, 'https://news.test/b', true);
+      }),
+      actions: true,
+    });
+    await t.call('wait_for', { tab_id: t.scope.refs.refFor('n1'), text: 'Your turn', timeout_ms: 3000 });
+    expect(t.activity.at(-1)).toBe('Watched “Article” for a change');
   });
 });
 
@@ -4709,6 +4887,31 @@ describe('acting through the gate (S18 M2c)', () => {
       const range = JSON.parse((await t.call('read_tab', { tab_id: t.tab, ref: t.part, start: 9, length: 7 })).text!) as Part;
       expect(range.content).toBe('shipped');
       expect(range.range).toEqual({ start: 9, end: 16, total: 41 });
+    });
+
+    it('its row names the page as it is, cleaned, the tab’s title lagging: three reads count as one row (#409, round 1 of #415)', async () => {
+      const t = await withParts();
+      t.pages.get('n1')!.at.title = 'Orders\u2028\u202eof today';
+      t.retitle('n1', '');
+      for (let i = 0; i < 3; i++) await t.call('read_tab', { tab_id: t.tab, ref: t.part });
+      const rows = t.activity.filter((a) => a.startsWith('Read a part'));
+      expect(rows).toEqual(['Read a part of “Orders of today”', 'Read a part of “Orders of today”', 'Read a part of “Orders of today”']);
+      expect(toolRowLabel(rows.map((summary) => ({ tool: 'read_tab', summary })))).toBe('Read a part of “Orders of today” (3 times)');
+    });
+
+    it('its row’s detail is the address the part was read at, not the tab’s as Chord last had it (round 1 of #415, S3)', async () => {
+      const t = await withParts();
+      t.twist.part = () => ({ ok: true, url: 'https://news.test/a?view=all', role: 'region', name: 'Orders', text: 'Order 12 shipped.' });
+      await t.call('read_tab', { tab_id: t.tab, ref: t.part });
+      expect(t.details.at(-1)).toBe('https://news.test/a?view=all');
+    });
+
+    it('a title that cleans to nothing names the host, exactly (round 1 of #415)', async () => {
+      const t = await withParts();
+      t.pages.get('n1')!.at.title = '\u200b\u202e ';
+      t.retitle('n1', '\u200b');
+      await t.call('read_tab', { tab_id: t.tab, ref: t.part });
+      expect(t.activity.at(-1)).toBe('Read a part of “news.test”');
     });
 
     it('never given where the scope doesn’t read parts (the assistant): no c refs in its outline', async () => {

@@ -4,6 +4,7 @@
  * sleep: its page closes, and its back/forward history (scroll position
  * included) comes back when it's shown again.
  */
+import { committedTitle } from './page-title';
 import { countShows, isCrossSite, isInternalUrl, isNeverReadable, pageBadge, placeKey, usableDataIcon, nodeOf, type Command, type LiveTab, type NodeId, type State, type TabCount, type TabNode, type WindowId } from '@chord/core';
 import { isAgentInput } from './control/input';
 import { noteUserTab, userTabCatching, userTabCopied } from './control/user-watch';
@@ -1025,14 +1026,3 @@ export class TabManager {
   }
 }
 
-/**
- * A committed page's title as Chromium's entry shows it: its own, or (none set yet, or ever) its address, which is no
- * title: empty, so the host shows.
- */
-function committedTitle(shown: string, url: string): string {
-  const title = shown.trim();
-  const bare = (s: string) => s.replace(/^[a-z][a-z0-9+.-]*:\/\//i, '').replace(/\/$/, '');
-  // Its address as Chromium shows it: whole, or cut (it may elide a long one), never a word that only appears in it.
-  if (!title || bare(url) === bare(title) || (/[./]/.test(title) && bare(url).startsWith(bare(title)))) return '';
-  return title;
-}
