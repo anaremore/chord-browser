@@ -379,3 +379,18 @@ describe('splits and the rest of the sidebar', () => {
     expect(restored.windows['w2']!.activeTab['c1']).toBeNull();
   });
 });
+
+// #27: settleSplits itself, on parents in a cycle (restore breaks those first; this is what it does if one gets through).
+describe('settleSplits with two splits each in the other (#27)', () => {
+  it('never makes a node its own parent', () => {
+    const state = emptyState();
+    const theme = { stops: [{ l: 0.72, c: 0.12, h: 270 }], grain: 0.2, appearance: 'auto' as const };
+    state.chords['c1'] = { id: 'c1', profileId: 'default', name: 'Personal', icon: '✦', theme, rank: 'a0', createdAt: 0 };
+    const split = (id: string, parentId: string): SplitNode => ({ kind: 'split', id, chordId: 'c1', section: 'today', parentId, rank: 'a0', direction: 'row', sizes: [0.5, 0.5], createdAt: 0 });
+    const tab = (id: string, parentId: string): TabNode => ({ kind: 'tab', id, chordId: 'c1', section: 'today', parentId, rank: 'a0', url: `https://${id}.test/`, title: id, pinnedUrl: null, customTitle: null, favicon: null, lastActiveAt: 0, createdAt: 0 });
+    for (const node of [split('s1', 's2'), split('s2', 's1'), tab('t1', 's1'), tab('t2', 's1'), tab('t3', 's2'), tab('t4', 's2')]) setNode(state, node);
+    settleSplits(state);
+    for (const node of nodeList(state)) expect(node.parentId, `${node.id} is its own parent`).not.toBe(node.id);
+  });
+});
+

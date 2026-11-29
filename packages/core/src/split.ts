@@ -147,7 +147,8 @@ export function settleSplits(state: State): Set<NodeId> {
     }
     if (members.length === 1) {
       const only = members[0]!;
-      only.parentId = split.parentId;
+      // Never its own parent (#27: a split whose parent chain loops back to its tab).
+      only.parentId = split.parentId === only.id ? null : split.parentId;
       only.rank = split.rank;
       deleteNode(state, split.id);
       changed.add(only.id);
@@ -177,7 +178,8 @@ function stepOut(state: State, split: SplitNode, nodes: readonly SidebarNode[], 
   const next = siblings[siblings.findIndex((n) => n.id === split.id) + 1];
   const ranks = generateNKeysBetween(split.rank, next && next.rank > split.rank ? next.rank : null, nodes.length);
   nodes.forEach((node, i) => {
-    node.parentId = split.parentId;
+    // Never its own parent (#27: two splits each in the other, the stray stepping out into itself).
+    node.parentId = split.parentId === node.id ? null : split.parentId;
     node.rank = ranks[i]!;
     if (node.kind === 'tab' && node.section !== split.section) {
       node.section = split.section;

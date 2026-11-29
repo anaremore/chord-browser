@@ -326,6 +326,18 @@ export function restoreState(saved: PersistedState | null, seed: SeedOptions): S
   for (const node of nodeList(state)) {
     if (node.parentId && !nodeOf(state, node.parentId)) node.parentId = null;
   }
+  // Parents in a cycle (damaged or adversarial saved state: a node its own parent, two splits each in the other): the
+  // node that closes it goes to its section's root, as merge.ts does, so no walk up or down ever loops (#27).
+  for (const node of nodeList(state)) {
+    const seen = new Set<string>([node.id]);
+    for (let up = node.parentId; up !== null; up = nodeOf(state, up)?.parentId ?? null) {
+      if (seen.has(up)) {
+        node.parentId = null;
+        break;
+      }
+      seen.add(up);
+    }
+  }
   // Splits come back whole: two to four panes, sizes that match (split.ts).
   for (const node of nodeList(state)) {
     if (node.kind === 'split') node.sizes = Array.isArray(node.sizes) ? node.sizes.filter((s) => typeof s === 'number') : [];
