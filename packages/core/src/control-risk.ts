@@ -282,13 +282,13 @@ export function classifyStep(action: RiskAction, el: RiskElement): RiskClass {
  * Words that suggest a risk without saying it (#360): a click whose own name matches only these (of its why) gets a
  * title that names the button, not a guess. Each is one of its why's RISK_WORDS; whether the step asks never changes.
  */
-export const WEAK_RISK_WORDS: Readonly<Partial<Record<RiskWhy, readonly string[]>>> = {
+const WEAK_RISK_WORDS: Readonly<Partial<Record<RiskWhy, readonly string[]>>> = {
   pay: ['order', 'book', 'reserve', 'upgrade', 'commande', 'pedido', 'ordine', 'buchen', 'reservieren', 'réserver', 'reservar', 'prenota', '注文', '予約'],
   'sign-up': ['accept', 'agree', 'akzeptieren', 'zustimmen', 'accepter', 'aceptar', 'aceitar', 'accetta', '同意'],
 };
 
 /** A subscription's words (pay's): a title of their own, *Subscribe on shop.example?* (#360). */
-export const SUBSCRIBE_WORDS: readonly string[] = ['subscribe', 'abonnieren', 'abonner', 'suscribirse', 'suscribir', 'assinar', 'abbonati'];
+const SUBSCRIBE_WORDS: readonly string[] = ['subscribe', 'abonnieren', 'abonner', 'suscribirse', 'suscribir', 'assinar', 'abbonati'];
 
 /** What a step card shows of the step, for its title: its tool, the element's name, what it shows if that differs, whether it submits. */
 export interface StepLook {
