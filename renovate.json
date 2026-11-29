@@ -24,8 +24,8 @@
       "schedule": ["* * * * 0,6"]
     },
     {
-      "description": "Minor and patch updates in one weekly pull request, apart from the groups below (later rules win) and Electron.",
-      "matchPackageNames": ["*", "!electron"],
+      "description": "Minor and patch updates in one weekly pull request, apart from the groups below (later rules win) and Electron. Only a negated pattern: every package but Electron (Renovate refuses * beside other patterns, #170).",
+      "matchPackageNames": ["!electron"],
       "matchUpdateTypes": ["minor", "patch"],
       "groupName": "minor and patch updates"
     },
