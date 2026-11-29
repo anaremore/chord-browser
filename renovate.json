@@ -70,6 +70,13 @@
     {
       "groupName": "UI libraries",
       "matchPackageNames": ["react", "react-dom", "@types/react", "@types/react-dom", "motion", "lucide-react", "@dnd-kit/**"]
+    },
+    {
+      "description": "@types/chrome's 0.x minors rewrite the API types (0.0 → 0.3 broke chrome-extensions' typecheck in the weekly group, #500): each gets its own pull request, for a person to migrate. Its patches stay in the weekly group.",
+      "matchPackageNames": ["@types/chrome"],
+      "matchCurrentVersion": "<1.0.0",
+      "matchUpdateTypes": ["minor"],
+      "groupName": null
     }
   ]
 }
