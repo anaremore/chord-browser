@@ -501,6 +501,25 @@ describe('the per-chord lists, pruned at launch, with sync on', { timeout: 20_00
     await vi.waitFor(() => expect(state.chords['chord-a']).toBeDefined(), { timeout: 6_000 });
     await vi.waitFor(() => expect(offChords()).toContain('chord-a'), { timeout: 8_000 });
   });
+
+  // The planner's check on #507: that list, once applied, isn't pushed again launch after launch (SF1's loop).
+  it('an older Chord’s list naming a late chord, applied: relaunched twice, nothing pushed or written', async () => {
+    const first = await launch();
+    await read(first.worker, A, [{ type: 'settings', id: 'settings', at: at(A), set: { 'passwords.offChords': ['chord-a'] } }]);
+    await quiet(300);
+    await read(first.worker, A, [chordRecord('chord-a', 'Work')]);
+    await vi.waitFor(() => expect(offChords()).toContain('chord-a'), { timeout: 8_000 });
+    await quiet(600);
+    for (let i = 0; i < 2; i++) {
+      state = restoreState(db.load(), { ...SEED, newId: ctx.newId });
+      const before = writes;
+      const again = await launch();
+      await quiet(600);
+      expect(applies(again.pushes), `launch ${i + 1}: pushed`).toEqual([]);
+      expect(writes, `launch ${i + 1}: written`).toBe(before);
+      expect(offChords()).toContain('chord-a');
+    }
+  });
 });
 
 // #495: the per-chord switches (passwords on or off, the assistant off) merge chord by chord. A switch flipped on one
