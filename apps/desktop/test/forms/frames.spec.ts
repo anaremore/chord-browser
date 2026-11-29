@@ -798,17 +798,14 @@ test('#68: a frame sandboxed by a CSP header with allow-same-origin: never used'
   expect(await a.of('candidate')).toEqual([]);
 });
 
-test('#68: a clean sign-in frame inside a header-sandboxed parent (its flags inherited): never used', async ({ page }) => {
-  headers['/outer'] = { 'content-security-policy': 'sandbox allow-same-origin allow-scripts allow-forms' };
-  const a = await open(page, `<iframe id="outer" src="/outer" style="width:500px;height:300px"></iframe>`, {
-    '/outer': `<iframe id="fr" src="/login" style="width:400px;height:200px"></iframe>`,
-    '/login': SIGN_IN(),
-  });
+test('#68: a clean sign-in frame inside a header-sandboxed parent (its flags inherited), added once the parent is up: never used', async ({ page }) => {
+  headers['/l1'] = { 'content-security-policy': 'sandbox allow-same-origin allow-scripts allow-forms' };
+  const a = await open(page, `<iframe id="fr" src="/l1" style="width:440px;height:260px"></iframe>`, levels(2));
+  await addNested(page, 2);
   await a.clear();
-  const inner = page.frameLocator('#outer').frameLocator('#fr');
-  await inner.locator('#p').click();
-  await inner.locator('#p').fill('secret pass');
-  await inner.locator('#p').press('Enter');
+  await deepField(page, 2).click();
+  await deepField(page, 2).fill('secret pass');
+  await deepField(page, 2).press('Enter');
   await a.settle();
   expect(await a.of('focus')).toEqual([]);
   expect(await a.of('candidate')).toEqual([]);
