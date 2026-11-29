@@ -11,6 +11,7 @@
  * hidden elements): a setup that's big for sync to read.
  */
 import { createHash } from 'node:crypto';
+import { generateNKeysBetween } from 'fractional-indexing';
 import { addSleepingTabs, EFFECTS_LIMITS, nodeOf, setNode, nodeIds, type SavedEffects, type State, type TabNode } from '@chord/core';
 import type { HistoryEvent } from '@chord/data';
 
@@ -63,12 +64,15 @@ export function seedForPerformance(
     const seeded = nodeIds(state).filter((id) => !before.has(id));
     const last = seeded.reduce((r, id) => (nodeOf(state, id)!.rank > r ? nodeOf(state, id)!.rank : r), '');
     const count = Math.min(folders, Math.floor(seeded.length / 20));
+    // Ranks as the reducer makes them (fractional-indexing's keys), after every seeded one: a key it can't read (one
+    // ending in 0) made a move beside these folders throw, and drop as nothing (#508 r1).
+    const folderRanks = count > 0 ? generateNKeysBetween(last, null, count) : [];
+    const childRanks = generateNKeysBetween(null, null, 20);
     for (let f = 0; f < count; f++) {
       const folderId = newId();
-      // Ranks after every seeded one (a key followed by more characters sorts after it), in order.
-      setNode(state, { kind: 'folder', id: folderId, chordId, section: 'pinned', parentId: null, rank: `${last}V${String(f).padStart(5, '0')}`, title: `Folder ${f + 1}`, collapsed: f % 2 === 1, createdAt: at });
+      setNode(state, { kind: 'folder', id: folderId, chordId, section: 'pinned', parentId: null, rank: folderRanks[f]!, title: `Folder ${f + 1}`, collapsed: f % 2 === 1, createdAt: at });
       seeded.slice(seeded.length - (count - f) * 20, seeded.length - (count - f - 1) * 20).forEach((id, k) => {
-        setNode(state, { ...(nodeOf(state, id) as TabNode), parentId: folderId, rank: `a${String(k).padStart(3, '0')}` });
+        setNode(state, { ...(nodeOf(state, id) as TabNode), parentId: folderId, rank: childRanks[k]! });
       });
     }
   }

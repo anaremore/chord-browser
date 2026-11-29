@@ -201,6 +201,18 @@ export function SidebarDnd({
   };
 
   /** Where a row dragged within Pinned lands, from its live index and how far it moved sideways. */
+  /**
+   * Where the drag shows a Pinned row: its place in the order the drag left (reconciled with the rows as they are now),
+   * else `fallback` (its sortable index). The drop, and the indent drawn, both project from here (#503, #508 r1).
+   */
+  /** The pointer's x the Pinned projection last used: the drop uses it too, so it lands at the depth drawn (#508 r1). */
+  const projectedX = useRef<number | null>(null);
+  const shownAt = (sourceId: string, fallback: number): number => {
+    const { drag: d, chordId: c } = latest.current;
+    if (d.order?.chordId !== c || d.order.section !== 'pinned') return fallback;
+    const at = orderOf(d.order, 'pinned', c, pinnedRows().map((r) => r.id)).indexOf(sourceId);
+    return at >= 0 ? at : fallback;
+  };
   const projectWithin = (sourceId: string, index: number, dx: number): Drop | null => {
     const rows = pinnedRows();
     const from = rows.find((r) => r.id === sourceId);
@@ -233,7 +245,11 @@ export function SidebarDnd({
         onDragMove={(event) => {
           const { source, position } = event.operation;
           if (!isSortable(source) || source.group !== 'pinned') return;
-          const projected = projectWithin(String(source.id), source.index, position.current.x - position.initial.x);
+          // From where this move goes: dnd-kit tells of it before it moves the pointer's position, so position.current is
+          // one move behind, and the indent drawn would lag the drop's (#508 r1, Fable's B1). And from the shown place.
+          const x = event.to?.x ?? position.current.x + (event.by?.x ?? 0);
+          projectedX.current = x;
+          const projected = projectWithin(String(source.id), shownAt(String(source.id), source.index), x - position.initial.x);
           const before = latest.current.drag.projected;
           if (projected && (projected.depth !== before?.depth || projected.parentId !== before?.parentId || projected.index !== before?.index)) {
             setDrag((d) => ({ ...d, projected }));
@@ -256,12 +272,14 @@ export function SidebarDnd({
             const next = moveId(ids, String(source.id), String(target.id));
             if (next !== ids) {
               const order = { chordId: c, section, ids: next, moved: String(source.id), hiding: d.active?.type === 'folder' ? d.active.id : null };
+              // A second move before React draws the first builds on it.
+              latest.current = { ...latest.current, drag: { ...d, order } };
               // Pinned's projection from its new place too: onDragMove projected from the place before this move, and the
               // pointer may not move again before it's let go (#503).
               const { position } = event.operation;
-              const projected = section === 'pinned' ? (projectWithin(String(source.id), next.indexOf(String(source.id)), position.current.x - position.initial.x) ?? d.projected) : d.projected;
-              // A second move before React draws the first builds on it.
-              latest.current = { ...latest.current, drag: { ...d, order, projected } };
+              const x = projectedX.current ?? position.current.x;
+              const projected = section === 'pinned' ? (projectWithin(String(source.id), shownAt(String(source.id), source.index), x - position.initial.x) ?? d.projected) : d.projected;
+              latest.current = { ...latest.current, drag: { ...latest.current.drag, projected } };
               setDrag((dd) => ({ ...dd, order, projected }));
               // As dnd-kit does after its own moves: the dragged row is under the pointer now, until it moves on.
               manager.collisionObserver.disable();
@@ -276,6 +294,8 @@ export function SidebarDnd({
         }}
         onDragEnd={(event) => {
           const { projected, order } = latest.current.drag;
+          const lastX = projectedX.current;
+          projectedX.current = null;
           if (latest.current.drag.active?.type === 'tab') onLift(false);
           setDrag({ active: null, projected: null, order: null });
           clearSpring();
@@ -343,11 +363,11 @@ export function SidebarDnd({
           // Within Pinned: where the projection says, at the depth it showed. The rows stay in the order the drag
           // left them until main has the move (the move puts it there), so nothing jumps back.
           if (isSortable(source) && from === 'pinned' && (to === 'pinned' || to === null)) {
-            // From the place the drag shows the row in (the order it left), never a projection from a move before the
-            // last one: a move that gave the row its place, let go right after, landed it one row above (#503).
+            // Where the drag shows it, at the depth its indent shows: the projection drawn. It's kept current by every
+            // move (onDragMove, from where the move goes and the shown place) and every reorder (onDragOver), so a move
+            // that gave the row its place, let go right after, lands there (#503), at the depth drawn (#508 r1).
             const held = order?.chordId === c && order.section === 'pinned' ? order : null;
-            const shown = held ? held.ids.indexOf(nodeId) : -1;
-            const drop = projectWithin(nodeId, shown >= 0 ? shown : source.index, position.current.x - position.initial.x) ?? projected;
+            const drop = projected ?? projectWithin(nodeId, shownAt(nodeId, source.index), (lastX ?? position.current.x) - position.initial.x);
             if (!drop) return;
             if (held) setDrag((d) => ({ ...d, order: held }));
             void api.state

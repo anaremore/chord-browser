@@ -216,6 +216,9 @@ async function carry(shell: Page, from: Locator, to: { x: number; y: number }) {
   await shell.mouse.move(to.x, to.y, { steps: 12 });
 }
 
+/** Two animation frames in the shell: what a move set has been drawn. */
+const frames = (shell: Page) => shell.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+
 // #503: a drop lands where the drag showed the row, even when the pointer's last move before letting go is the one that
 // moved it (its place changed with no move after it). Carried down a pixel at a time until its place changes, then let
 // go at once: before, the drop used the place from the move before (one row short).
@@ -240,6 +243,7 @@ test('let go right after the move that gave the row its place: it lands there, n
     for (let i = 0; i < 6 * ROW && shown - start < 3; i++) {
       y += 1;
       await shell.mouse.move(x, y);
+      await frames(shell);
       shown = await place();
     }
     expect(shown - start).toBeGreaterThanOrEqual(3);
@@ -247,6 +251,82 @@ test('let go right after the move that gave the row its place: it lands there, n
     await shell.mouse.up();
     await expect.poll(async () => (await pinnedOrder(shell)).indexOf(id)).toBe(shown - 1);
     await expect(row).toHaveAttribute('aria-posinset', String(shown));
+  } finally {
+    await app.close();
+  }
+});
+
+// #508 r1 (Fable's B1, SF2): at the depth the drag shows, too. A folder's last tab carried left a pixel at a time, let go
+// at each offset in turn: the parent it lands in is the one its indent showed when it was let go (an indent step is
+// crossed within these offsets).
+test('let go at any point of a sideways drag: it lands at the depth its indent showed (#508)', async () => {
+  const { app, shell } = await longPinned();
+  try {
+    const pinned = pinnedTree(shell);
+    const order = await pinnedOrder(shell);
+    // The first folder (open) is after the 200 loose tabs; its last tab is the 20th after it.
+    const folder = order[200]!;
+    const id = order[220]!;
+    const parentNow = async () => nodeOf((await snapshot(shell)).state, id)!.parentId;
+    expect(await parentNow()).toBe(folder);
+    const depths = new Set<string>();
+    for (let k = 1; k <= 12; k++) {
+      // Pinned draws only the rows near what shows: scrolled to the folder's end first.
+      await pinned.evaluate((ul, top) => ul.scrollTo({ top }), 216 * ROW);
+      const row = pinned.locator(`[data-row][data-id="${id}"]`).first();
+      await expect(row).toBeVisible();
+      const b = (await row.boundingBox())!;
+      const y = b.y + b.height / 2;
+      let x = b.x + b.width / 2;
+      // On the row, and still a moment: after the scroll above, Chromium sends a mousemove of its own from where it
+      // last saw the pointer, which mustn't land mid-drag.
+      await shell.mouse.move(x, y);
+      await shell.waitForTimeout(250);
+      await frames(shell);
+      await shell.mouse.down();
+      // Past the 4 px that start a drag, then a pixel at a time.
+      for (let i = 0; i < 4 + k; i++) {
+        x -= 1;
+        await shell.mouse.move(x, y);
+        await frames(shell);
+      }
+      // The indent as drawn for the last move: dnd-kit takes a move at the next frame and React draws it at the one
+      // after, so read until it holds across two more frames.
+      const depthNow = () => row.evaluate((el) => (el as HTMLElement).style.getPropertyValue('--depth'));
+      let shown = await depthNow();
+      for (let settle = 0; settle < 10; settle++) {
+        await frames(shell);
+        const again = await depthNow();
+        if (again === shown) break;
+        shown = again;
+      }
+      depths.add(shown);
+      await shell.mouse.up();
+      await expect.poll(async () => ((await parentNow()) === null ? '0' : '1'), { message: `let go ${k} px past the start, its indent showed depth ${shown}` }).toBe(shown);
+      // Back in its folder, last, for the next offset.
+      await dispatch(shell, { t: 'node.move', nodeId: id, section: 'pinned', index: 19, parentId: folder });
+      await expect.poll(parentNow).toBe(folder);
+    }
+    // The offsets crossed the step: both depths were shown.
+    expect([...depths].sort()).toEqual(['0', '1']);
+  } finally {
+    await app.close();
+  }
+});
+
+// #508 r1 (Fable's SF2): held at a long Pinned's bottom edge while it scrolls, then let go there without a move: it
+// lands where it shows (on main, never: a projection from before the scroll's last move).
+test('held at the edge while Pinned scrolls, then let go without a move: it lands where it shows (#508)', async () => {
+  const { app, shell } = await longPinned();
+  try {
+    const pinned = pinnedTree(shell);
+    const id = (await pinnedOrder(shell))[1]!;
+    const box = (await pinned.boundingBox())!;
+    await carry(shell, pinned.locator(`[data-row][data-id="${id}"]`), { x: box.x + box.width / 2, y: box.y + box.height - 4 });
+    await expect.poll(() => pinned.evaluate((ul) => ul.scrollTop), { timeout: 15_000 }).toBeGreaterThan(60 * ROW);
+    const shown = Number(await pinned.locator(`[data-row][data-id="${id}"]`).first().getAttribute('aria-posinset'));
+    await shell.mouse.up();
+    await expect.poll(async () => (await pinnedOrder(shell)).indexOf(id)).toBe(shown - 1);
   } finally {
     await app.close();
   }
