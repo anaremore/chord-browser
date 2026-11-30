@@ -42,7 +42,8 @@ type Frame = { origin: string; url: string; osProcessId: number };
 
 /**
  * The frames that asked: the tab's frames of the asking origin. An opaque one (a sandboxed frame: "null") by its address
- * instead, among the opaque ones. None found: every frame of the tab, as the last resort (never leaving an asker
+ * instead, among the opaque ones: defence in depth, as Chromium refuses a desktop source to an opaque origin before it
+ * asks. None found: every frame of the tab, as the last resort (never leaving an asker
  * running), which can stop another site's tabs that share a process with one of its frames. The asking origin's own
  * frames can share a process with that site's other tabs too: the same site, so the asker's own pages.
  */

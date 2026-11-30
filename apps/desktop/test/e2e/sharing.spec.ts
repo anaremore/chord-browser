@@ -54,9 +54,9 @@ test.beforeAll(async () => {
     '/slides': slides,
     '/other': '<title>Other</title><p>Nothing to see.</p>',
     '/notes': '<title>Release notes</title><p>What changed.</p>',
+    '/victim': '<title>Victim</title><p>victim</p>',
     // A page asking for the screen another way than getDisplayMedia: getUserMedia with a desktop source, no picker.
     // The moment it gets a track it tells the server, before anything else.
-    '/victim': '<title>Victim</title><p>victim</p>',
     '/desktop-inner':
       '<title>Inner</title><script>navigator.mediaDevices.getUserMedia({ audio: false, video: { mandatory: { chromeMediaSource: "desktop" } } }).then((s) => fetch("/got?frame-" + encodeURIComponent(s.getVideoTracks()[0].label)), () => {});</script>',
     '/desktop-source':
@@ -65,8 +65,6 @@ test.beforeAll(async () => {
   const server = createServer((req, res) => {
     if ((req.url ?? '').startsWith('/got')) reached.push(req.url!);
     const path = (req.url ?? '/').split('?')[0]!;
-    // A page of 127.0.0.1 with a frame of another site (localhost: a process of its own) that may capture a display,
-    // which asks for the desktop source as it loads.
     // Another site's page (localhost), framed by a page of 127.0.0.1 that then asks for the desktop source itself; the
     // framed page once plainly, once refusing to be framed (it lands in its site's process before it's refused).
     if (path === '/victim-xfo') {
@@ -83,6 +81,8 @@ test.beforeAll(async () => {
       );
       return;
     }
+    // A page of 127.0.0.1 with a frame of another site (localhost: a process of its own) that may capture a display,
+    // which asks for the desktop source as it loads.
     if (path === '/desktop-frame') {
       const { port: at } = server.address() as AddressInfo;
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
