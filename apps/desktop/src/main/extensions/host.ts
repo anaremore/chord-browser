@@ -114,6 +114,8 @@ export async function deliver(send: () => Promise<boolean>, start?: () => Promis
   }
 }
 
+const probed = new WeakSet<object>();
+
 export class ExtensionHost {
   private readonly lib: ElectronChromeExtensions;
 
@@ -173,7 +175,23 @@ export class ExtensionHost {
   private readonly workers = new Map<string, Promise<boolean>>();
 
   private startWorkerOf(id: string): Promise<unknown> {
-    return this.session.serviceWorkers.startWorkerForScope(`chrome-extension://${id}/`);
+    // PROBE #528 (not for merge): each start's outcome, and the session's service-worker events for the scope.
+    const t0 = Date.now();
+    const scope = `chrome-extension://${id}/`;
+    if (!probed.has(this.session)) {
+      probed.add(this.session);
+      const sw = this.session.serviceWorkers as unknown as NodeJS.EventEmitter & { getAllRunning(): Record<number, { scope: string }> };
+      sw.on('registration-completed', (_e: unknown, d: { scope: string }) => console.error(`[probe528] registration-completed ${d.scope} at ${Date.now() % 100000}`));
+      sw.on('running-status-changed', (d: { versionId: number; runningStatus: string }) => console.error(`[probe528] running-status ${d.versionId} ${d.runningStatus} at ${Date.now() % 100000}`));
+    }
+    return this.session.serviceWorkers.startWorkerForScope(scope).then(
+      (v) => (console.error(`[probe528] start ok ${scope} in ${Date.now() - t0} ms at ${Date.now() % 100000}`), v),
+      (e: unknown) => {
+        const running = Object.values((this.session.serviceWorkers as unknown as { getAllRunning(): Record<number, { scope: string }> }).getAllRunning()).map((w) => w.scope);
+        console.error(`[probe528] start failed ${scope} in ${Date.now() - t0} ms at ${Date.now() % 100000}: ${String(e)}; running: ${JSON.stringify(running)}`);
+        throw e;
+      },
+    );
   }
 
   /** Whether an extension's worker has started since its load: one that ran and didn't hear `onInstalled` doesn't listen for it. */

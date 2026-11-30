@@ -219,6 +219,11 @@ test('the Web Store: a verified package installs, a tampered one is refused, and
     CHORD_WEBSTORE_UPDATE_URL: `${origin}/update`,
     CHORD_WEBSTORE_PUBLISHER_KEY_HASH: sha256Hex(spki(publisher.publicKey)),
   });
+  // PROBE #528 (not for merge): main's worker-start lines, into this test's output.
+  app.process().stderr?.on('data', (chunk: Buffer) => {
+    for (const line of chunk.toString().split('
+')) if (line.includes('[probe528]')) console.log(line);
+  });
   try {
     const shell = await pageWhere(app, isShell);
     // No extensions: no shelf.
