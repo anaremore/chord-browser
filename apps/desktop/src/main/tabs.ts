@@ -28,7 +28,8 @@ const faviconSites = (): Promise<typeof PasswordSites | null> =>
     throw error;
   })).catch(() => null);
 import { pageOf } from './view-page';
-import { hearSandboxReports, refuseMenuIntent, sameUrl, takeMenuIntent, topIsClean } from './menu-open';
+import { hearSandboxReports, isMenuIntent, refuseMenuIntent, sameUrl, takeMenuIntent, topIsClean } from './menu-open';
+import { mayOpenPopup, watchGestures } from './popup-cap';
 import { hearLinkClicks, takeLinkClick } from './link-intent';
 import { defaultHost, remakeGuest } from './sandbox-remake';
 import { iconOn, TabIconIndex } from './site-icons';
@@ -240,7 +241,7 @@ const MAX_CRASH_RELOADS = 2;
 /** A navigation this soon after a click (or Enter) in the page counts as you following a link, not the page redirecting itself. */
 const LINK_GESTURE_MS = 1500;
 
-export type PopupRefusal = 'chord' | 'signins' | 'nowhere';
+export type PopupRefusal = 'chord' | 'signins' | 'nowhere' | 'flood';
 
 export interface TabManagerDeps {
   state(): State;
@@ -286,7 +287,8 @@ export interface TabManagerDeps {
   createRemakeHost?(session: Session): WebContentsView;
   /**
    * A link that wanted a new tab, refused before any page was made (#598, #606), said where the person is: `chord`, a
-   * chord the window can't show; `signins`, its page's sign-ins aren't that chord's; `nowhere`, no window to put it in.
+   * chord the window can't show; `signins`, its page's sign-ins aren't that chord's; `nowhere`, no window to put it in;
+   * `flood`, the page opened too many on its own (#621, said once a burst).
    */
   onPopupRefused?(windowId: WindowId | undefined, url: string, why?: PopupRefusal): void;
   /**
@@ -1163,7 +1165,10 @@ export class TabManager {
     // The page menu's open from a frame (#606, route 6) reads what its page said of itself.
     hearSandboxReports(contents);
     hearLinkClicks(contents);
-    contents.setWindowOpenHandler((details) => scriptsOffFor(contents, cleanTopFor(contents, details.url, this.marked(nodeId), this.openFrom(nodeId, details, agentPage, contents))));
+    watchGestures(contents);
+    contents.setWindowOpenHandler((details) =>
+      this.capped(nodeId, contents, details, agentPage, () => scriptsOffFor(contents, cleanTopFor(contents, details.url, this.marked(nodeId), this.openFrom(nodeId, details, agentPage, contents)))),
+    );
     contents.on('did-create-window', (popup) => this.wirePopup(popup, nodeId, contents));
     guardRelatedNavigations(contents);
     const tabView = this.views.get(nodeId);
@@ -1414,6 +1419,17 @@ export class TabManager {
     return nodeId;
   }
 
+  /**
+   * A page's popup, under the cap (#621, popup-cap.ts): one right after your click or key, or the page menu's, always
+   * goes on to `open`; others while the page is under the cap. Past it, refused before any page is made, and said where
+   * the page is, once a burst. An agent's page opens nothing anyway, and the agent hears of each (openFrom).
+   */
+  private capped(nodeId: NodeId, contents: WebContents, details: HandlerDetails, agentPage: boolean, open: () => WindowOpenHandlerResponse): WindowOpenHandlerResponse {
+    if (agentPage || isMenuIntent(contents, details)) return open();
+    const said = () => this.deps.onPopupRefused?.(this.deps.windowFor(nodeId) ?? this.deps.floatingHome?.(nodeId)?.windowId, details.url, 'flood');
+    return mayOpenPopup(contents, said) ? open() : { action: 'deny' };
+  }
+
   /** Whether this tab's page, or its floating page, is a sandboxed popup's (pending or marked), as the page menu asks (#606). */
   private marked(nodeId: NodeId): boolean {
     const node = nodeOf(this.deps.state(), nodeId);
@@ -1650,7 +1666,8 @@ export class TabManager {
     guardRelatedNavigations(contents);
     // Popups follow the same rules as their opener, so a sign-in window can't spawn unchecked windows.
     hearSandboxReports(contents);
-    contents.setWindowOpenHandler((details) => scriptsOffFor(contents, this.openFrom(openerNodeId, details, undefined, contents)));
+    watchGestures(contents);
+    contents.setWindowOpenHandler((details) => this.capped(openerNodeId, contents, details, false, () => scriptsOffFor(contents, this.openFrom(openerNodeId, details, undefined, contents))));
     // Who opened it, kept whatever the page does to `window.opener` (#605 r2, SF1).
     openedBy.set(contents, opener);
     contents.on('did-create-window', (child) => this.wirePopup(child, openerNodeId, contents));
