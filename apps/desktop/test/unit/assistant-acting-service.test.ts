@@ -65,9 +65,11 @@ interface Inner {
   scopeOf(s: unknown): { outlineOnGo?: boolean };
 }
 
-function setup(acting = true) {
+/** `more`: other chords (a private one: `private: true`). */
+function setup(acting = true, more: Record<string, { private?: boolean }> = {}) {
   const state: State = emptyState();
   state.chords['c1'] = { id: 'c1', profileId: 'default', name: 'Personal', icon: '✦', theme, rank: 'a0', createdAt: 0 };
+  for (const [id, chord] of Object.entries(more)) state.chords[id] = { id, profileId: 'default', name: id, icon: '✦', theme, rank: `b${id}`, createdAt: 0, ...chord } as State['chords'][string];
   state.windows['w1'] = { id: 'w1', activeChordId: 'c1', activeTab: { c1: null }, sidebar: 'docked', sidebarWidth: 248, bounds: null };
   state.settings = { ...state.settings, assistant: { ...state.settings.assistant, enabled: true, acting } };
   const store = new Store(state);
@@ -711,6 +713,34 @@ describe('The service’s side of acting (S18 M2e-2a; the reviews of #147)', () 
         'This tab tried to go to https://code.example/y, the site of a window it can reach, which Chord can’t watch while the assistant acts here; Chord stopped it. Ask the user to do this step',
       ]),
     );
+  });
+
+  it('#607: a window in a private or off chord that opened one, and the tab’s own move into a site kept private: said, naming nothing (#610 r2)', async () => {
+    const t = setup(true, { secret: { private: true }, quiet: {} });
+    const { host } = await hostOf(t);
+    t.store.dispatch({ t: 'settings.set', settings: { assistant: { neverSites: ['private.test'], offChords: ['quiet'] } } });
+    const SECRET = 'https://code.example/x?secret=4242';
+    // A private window's chord (its tabs open only there).
+    t.store.dispatch({ t: 'window.create', windowId: 'w2', privateChordId: 'secret' });
+    for (const [chordId, windowId] of [['secret', 'w2'], ['quiet', 'w1']] as const) {
+      t.store.dispatch({ t: 'tab.open', windowId, url: 'https://code.example/', background: true, chordId });
+      const id = Object.values(t.store.state.nodes).flatMap((b) => Object.values(b)).find((n) => n.kind === 'tab' && n.chordId === chordId)!.id;
+      // Its page, as tabs.nodeFor finds it, on a public site.
+      const asker = t.page(id) as unknown as { getURL: () => string };
+      asker.getURL = () => 'https://code.example/';
+      leases.deps!.note('reachOpen', SECRET, 'https://code.example/', asker as unknown as WebContents);
+    }
+    // The tab's own frame going into a site kept private.
+    leases.deps!.note('reachSelf', 'https://private.test/in?secret=4242');
+    const said = host.caught({ id: t.mine }, Infinity);
+    const all = [...said.earlier, ...said.caught];
+    expect(all.join('\n')).not.toContain('4242');
+    expect(all.join('\n')).not.toContain('private.test');
+    expect(all.join('\n')).not.toContain('code.example');
+    expect(all).toEqual([
+      'A window this tab can reach tried to open a page Chord doesn’t name while the assistant acted; it wasn’t opened (2 times)',
+      'This tab tried to go to a site the user keeps private, the site of a window it can reach, which Chord can’t watch while the assistant acts here; Chord stopped it. Ask the user to do this step',
+    ]);
   });
 
   it('#348: a page Chord never reads for what it is (gone to a blob:) is still the page that did it: its notes said (only the user’s own settings drop them)', async () => {

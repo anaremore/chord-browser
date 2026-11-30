@@ -258,6 +258,8 @@ test('a tab that can reach another window of a site it has: never acted in; whil
     // The acted tab's own frame (a pay button, another site) opened that site's window; that site is one the user keeps
     // private, so nothing of it is named.
     await open(`${A}/shop?n=5`);
+    // Its frame's button there first (the frame loads after the page).
+    await expect.poll(() => js(`${A}/shop?n=5`, `Boolean(document.querySelector('button'))`, true).catch(() => false)).toBe(true);
     await js(`${A}/shop?n=5`, `document.querySelector('button').click(); 1`, true);
     await expect.poll(urls).toContain(`${C}/paypop?n=5`);
     await showTab('Shop 5');
@@ -360,11 +362,11 @@ test('a tab that can reach another window of a site it has: never acted in; whil
     const ten = await click('Own fetch');
     expect(ten.said).toContain('Clicked');
     expect(reached).toEqual(['POST /move?notesown']);
-    // So is one opened with 'noopener', and one by your Ctrl-click (Fable's B5 on #610).
+    // So is one opened with 'noopener', and one by your Ctrl-click (Cmd on macOS: Fable's B5 on #610; its nit, r2).
     await js(`${A}/links?n=10`, `void window.open('/notes?n=102', '_blank', 'noopener'); 1`);
     await expect.poll(urls).toContain(`${A}/notes?n=102`);
     await showTab('Links 10');
-    await yourClick(`${A}/links?n=10`, 'plain', ['control']);
+    await yourClick(`${A}/links?n=10`, 'plain', [process.platform === 'darwin' ? 'meta' : 'control']);
     await expect.poll(urls).toContain(`${A}/notes?n=103`);
     for (const title of ['Notes 102', 'Notes 103']) {
       await showTab(title);

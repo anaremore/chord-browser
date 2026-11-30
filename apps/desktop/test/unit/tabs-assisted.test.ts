@@ -28,15 +28,15 @@ vi.mock('../../src/main/window', async () => {
 });
 vi.mock('../../src/main/app-icon', () => ({ windowIcon: () => undefined }));
 vi.mock('../../src/main/platform', () => ({ platform: 'linux', applyMaterial: vi.fn(), onUiScale: () => () => undefined, systemInfo: () => ({}), titleBarOverlay: () => ({}), trafficLightPosition: () => ({ x: 0, y: 0 }), windowChromeOptions: () => ({}) }));
-const assisted = vi.hoisted(() => ({ on: false, notes: [] as string[], only: null as Set<object> | null }));
+const assisted = vi.hoisted(() => ({ on: false, notes: [] as string[], only: null as Set<object> | null, reach: { navigation: new Set<string>(), member: new Set<string>(), asked: [] as string[] } }));
 vi.mock('../../src/main/control/user-watch', () => ({
   userTabCatching: (contents: object) => assisted.on && (!assisted.only || assisted.only.has(contents)),
   anyUserLease: () => assisted.on,
   noteUserTab: (_c: unknown, what: string, detail: string) => void assisted.notes.push(`${what}: ${detail}`),
-  // #607: no window of a group being acted in here.
+  // #607: no window of a group being acted in here, unless a row says which addresses its gates refuse.
   userTabReachOpen: () => false,
-  userTabReachMember: () => false,
-  userTabReachNavigation: () => false,
+  userTabReachMember: (_c: unknown, url: string) => (assisted.reach.asked.push(`member ${url}`), assisted.reach.member.has(url)),
+  userTabReachNavigation: (_c: unknown, url: string) => (assisted.reach.asked.push(`navigation ${url}`), assisted.reach.navigation.has(url)),
 }));
 
 const agentInput = vi.hoisted(() => ({ on: false }));
@@ -196,6 +196,37 @@ describe('What the assistant’s click opens from a tab of yours (S18 M2e-2b)', 
     assisted.on = false;
     assisted.only = null;
     allPages.clear();
+  });
+
+  it('#607: a frame’s navigation, and each redirect, asked of the group’s gates while a lease is on: refused when either says so (#610 r2)', () => {
+    const t = setup();
+    assisted.on = true;
+    try {
+      for (const [gate, url] of [['navigation', 'https://code.example/in'], ['member', 'https://game.example/in']] as const) {
+        assisted.reach[gate].add(url);
+        const nav = { isMainFrame: false, url, initiator: null, preventDefault: vi.fn() };
+        t.page.emit('will-frame-navigate', nav);
+        expect(nav.preventDefault, `will-frame-navigate, ${gate}`).toHaveBeenCalled();
+        const redirect = { preventDefault: vi.fn() };
+        t.page.emit('will-redirect', redirect, url);
+        expect(redirect.preventDefault, `will-redirect, ${gate}`).toHaveBeenCalled();
+        assisted.reach[gate].clear();
+      }
+      // Neither: a redirect goes, and both gates were asked of it.
+      assisted.reach.asked.length = 0;
+      const redirect = { preventDefault: vi.fn() };
+      t.page.emit('will-redirect', redirect, 'https://elsewhere.example/');
+      expect(redirect.preventDefault).not.toHaveBeenCalled();
+      expect(assisted.reach.asked).toEqual(['navigation https://elsewhere.example/', 'member https://elsewhere.example/']);
+      // No lease on anywhere: not asked.
+      assisted.on = false;
+      assisted.reach.asked.length = 0;
+      t.page.emit('will-redirect', { preventDefault: vi.fn() }, 'https://code.example/in');
+      expect(assisted.reach.asked).toEqual([]);
+    } finally {
+      assisted.on = false;
+      assisted.reach.asked.length = 0;
+    }
   });
 
   it('no lease on anywhere: a navigation looks no further, never through every page (#605 r2’s nit)', async () => {

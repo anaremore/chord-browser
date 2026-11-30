@@ -8,7 +8,7 @@ import { committedTitle } from './page-title';
 import { uuidv7, chordsFor, countShows, isCrossSite, isInternalUrl, isNeverReadable, pageBadge, placeKey, usableDataIcon, nodeOf, type Command, type LiveTab, type NodeId, type State, type TabCount, type TabNode, type WindowId } from '@chord/core';
 import { isAgentInput } from './control/input';
 import { anyUserLease, noteUserTab, userTabCatching, userTabCopied, userTabReachMember, userTabReachNavigation, userTabReachOpen } from './control/user-watch';
-import { reachPending, reachSettled, setReachGroup } from './control/reach';
+import { reachAddress, reachPending, reachSettled, setReachGroup } from './control/reach';
 import type { NavState } from '@chord/data';
 import { frameRadius } from '@chord/tokens';
 import { WebContentsView, webContents as electronContents, type BrowserWindow, type HandlerDetails, type Session, type WebContents, type WebFrameMain, type WindowOpenHandlerResponse } from 'electron';
@@ -170,8 +170,9 @@ export function guardRelatedNavigations(contents: WebContents): void {
   });
   contents.on('did-start-navigation', (details) => {
     if (details.isSameDocument) return;
-    // #607: where each frame is going counts among the page's sites till it stops loading (#610 r1, Fable's B4).
-    reachPending(contents, frameKey(details.frame), details.url);
+    // #607: where each frame is going counts among the page's sites till it stops loading (#610 r1, Fable's B4); an
+    // about:blank or blob: by the origin it will have (#610 r2, Fable's S1).
+    reachPending(contents, frameKey(details.frame), reachAddress(details.url, details.initiator));
     if (!details.isMainFrame) return;
     if (details.initiator) yourLoad.delete(contents);
     else yourLoad.add(contents);

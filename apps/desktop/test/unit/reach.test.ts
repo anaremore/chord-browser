@@ -7,7 +7,7 @@ import { describe, expect, it, vi } from 'vitest';
 /** Each fake page's group, as tabs.ts' relatedGroup would give it (that's #605's record: tested in tabs-related-group.test). */
 const groups = new Map<object, object[]>();
 vi.mock('electron', () => ({}));
-const { reachConflict, reachPending, reachReady, reachSettled, setReachGroup } = await import('../../src/main/control/reach');
+const { reachAddress, reachConflict, reachPending, reachReady, reachSettled, reachSites, setReachGroup } = await import('../../src/main/control/reach');
 await reachReady();
 setReachGroup((contents) => (groups.get(contents) ?? []) as WebContents[]);
 
@@ -84,6 +84,37 @@ describe('Where pages are going (Fable’s B2 and B4 on #610)', () => {
     reachPending(as(acted), 3, 'https://www.id.test/');
     expect(reachConflict(as(acted))?.member?.id).toBe(member.id);
     reachSettled(as(acted));
+  });
+
+  it('a member’s about:blank or blob: under way counts by the origin it will have; one whose origin can’t be read, as any (Fable’s S1 on #610 r2)', () => {
+    // The acted page (shop.test) sends the window it opened (id.test) to about:blank before the lease: shop.test's origin.
+    const acted = page([['https://shop.test', 70]]);
+    const member = page([['https://id.test', 71]], acted);
+    reachPending(as(member), 0, reachAddress('about:blank', { origin: 'https://shop.test' }));
+    expect(reachConflict(as(acted))).toMatchObject({ site: 'shop.test', bySite: true });
+    reachSettled(as(member));
+    // A blob: of the acted site's.
+    reachPending(as(member), 0, reachAddress('blob:https://shop.test/5d1c', null));
+    expect(reachConflict(as(acted))).toMatchObject({ site: 'shop.test', bySite: true });
+    reachSettled(as(member));
+    // Started by a frame of the member's own site, or an opaque one, or a data: address: no conflict.
+    for (const [url, initiator] of [['about:blank', { origin: 'https://id.test' }], ['about:srcdoc', { origin: 'null' }], ['data:text/html,x', null], ['blob:null/5d1c', null]] as const) {
+      reachPending(as(member), 0, reachAddress(url, initiator));
+      expect(reachConflict(as(acted)), url).toBeNull();
+      reachSettled(as(member));
+    }
+    // No initiator (it went first), or one that throws as it's read: unknown, a conflict, on either side.
+    const gone = { get origin(): string { throw new Error('gone'); } };
+    for (const initiator of [null, gone]) {
+      reachPending(as(member), 0, reachAddress('about:blank', initiator));
+      expect(reachConflict(as(acted))).toMatchObject({ bySite: false });
+      expect(reachSites(as(member))).toBeNull();
+      reachSettled(as(member));
+      reachPending(as(acted), 0, reachAddress('about:blank#x', initiator));
+      expect(reachConflict(as(acted))?.member?.id).toBe(member.id);
+      reachSettled(as(acted));
+    }
+    expect(reachConflict(as(acted))).toBeNull();
   });
 
   it('where the step goes (back, navigate) counts as the tab’s own site', () => {

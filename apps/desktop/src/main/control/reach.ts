@@ -87,6 +87,28 @@ export function reachPending(contents: WebContents, frame: number, url: string):
   if (!mine) pending.set(contents, (mine = new Map()));
   mine.set(frame, url);
 }
+
+/** A navigation under way whose document's site can't be known (#610 r2, Fable's S1): it counts as any (fail closed). */
+const UNKNOWN = 'chord-reach:unknown';
+
+/**
+ * The address a navigation's document will have its origin by (#610 r2, Fable's S1): a `blob:` its inner address (its
+ * creator's); `about:blank` and `about:srcdoc` the origin of the frame that started it, or, if that can't be read (none
+ * given: it may have gone first), unknown, which counts as any site. Anything else as it is (`data:` is opaque: no site).
+ */
+export function reachAddress(url: string, initiator?: { readonly origin: string } | null): string {
+  if (/^blob:/i.test(url)) return url.slice(5);
+  if (!/^about:(blank|srcdoc)([?#]|$)/i.test(url)) return url;
+  try {
+    const origin = initiator?.origin;
+    return origin && origin !== 'null' ? origin : origin === 'null' ? 'about:blank' : UNKNOWN;
+  } catch {
+    return UNKNOWN;
+  }
+}
+
+/** Whether a page has a navigation under way whose site can't be known (fail closed). */
+const unknownPending = (contents: WebContents): boolean => [...(pending.get(contents)?.values() ?? [])].includes(UNKNOWN);
 export function reachSettled(contents: WebContents): void {
   pending.delete(contents);
 }
@@ -94,7 +116,7 @@ export function reachSettled(contents: WebContents): void {
 /** The sites of the contents' frames and of its navigations under way, or null if they can't be read (fail closed). */
 export function reachSites(contents: WebContents): Set<string> | null {
   const frames = readFrames(contents);
-  if (!frames) return null;
+  if (!frames || unknownPending(contents)) return null;
   const sites = new Set<string>();
   for (const f of frames) if (f.site) sites.add(f.site);
   for (const url of pending.get(contents)?.values() ?? []) {
@@ -148,6 +170,7 @@ export function reachConflict(contents: WebContents, going?: string): ReachConfl
       if (processes.has(f.processId)) return { member, url: f.url || urlOf(member), inFrame: !f.main, site: f.site, bySite: false };
     }
     for (const url of pending.get(member)?.values() ?? []) {
+      if (url === UNKNOWN) return { member, url: urlOf(member), inFrame: false, site: null, bySite: false };
       const site = reachSiteOf(url);
       if (site && sites.has(site)) return { member, url, inFrame: false, site, bySite: true };
     }

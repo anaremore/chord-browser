@@ -21,7 +21,9 @@ vi.mock('../../src/main/window', async () => {
   return { createUiView: () => new View() };
 });
 vi.mock('../../src/main/app-icon', () => ({ windowIcon: () => undefined }));
-const { openedBy, relatedGroup, relatedPages } = await import('../../src/main/tabs');
+const { guardRelatedNavigations, openedBy, relatedGroup, relatedPages } = await import('../../src/main/tabs');
+const { reachReady } = await import('../../src/main/control/reach');
+const { beginUserAction } = await import('../../src/main/control/user-watch');
 
 type Page = { name: string; opener: null; isDestroyed(): boolean; close(): void };
 /** A page, live until closed; opened by `from`, as tabs.ts records it. */
@@ -77,5 +79,54 @@ describe('A page’s whole group (#607)', () => {
     for (const p of [root, middle1, middle2]) p.close();
     expect(names(relatedGroup(w(leaf)))).toEqual(['child']);
     expect(names(relatedGroup(w(child)))).toEqual(['leaf']);
+  });
+});
+
+describe('Navigations under way, as tabs.ts hears them (#610 r2: the wiring, which reach.test calls past)', () => {
+  /** A page as Electron gives it: events, one frame of `origin` in its own process, and a debugger nobody can attach. */
+  function webPage(name: string, origin: string, processId: number, from?: object) {
+    const frame = { origin, processId, url: `${origin}/`, frameTreeNodeId: processId };
+    const p = Object.assign(new EventEmitter(), {
+      name,
+      opener: null,
+      mainFrame: Object.assign(frame, { framesInSubtree: [frame] }),
+      isDestroyed: () => false,
+      getURL: () => frame.url,
+      debugger: Object.assign(new EventEmitter(), {
+        isAttached: () => false,
+        attach: () => {
+          throw new Error('no');
+        },
+      }),
+    });
+    live.push(p);
+    if (from) openedBy.set(p as unknown as WebContents, from as unknown as WebContents);
+    guardRelatedNavigations(p as unknown as WebContents);
+    return p;
+  }
+  const deps = { siteOf: (u: string) => new URL(u).origin, ask: async () => 'deny' as const, note: () => undefined, askDownload: async () => false, siteOfPage: (u: string) => new URL(u).hostname };
+  const begin = async (p: object) => (await beginUserAction(p as WebContents, 'chat:1', deps)).begun;
+
+  it('a member’s navigation started (did-start-navigation) or redirected (did-redirect-navigation) into the acted tab’s site refuses the begin, till it stops loading', async () => {
+    await reachReady();
+    const acted = webPage('acted', 'https://shop.test', 801);
+    const member = webPage('member', 'https://id.test', 802, acted);
+    // Nothing under way: past the group's check (the debugger then can't be had: 'no').
+    expect(await begin(acted)).toBe('no');
+    member.emit('did-start-navigation', { url: 'https://shop.test/callback', isSameDocument: false, isMainFrame: true, frame: member.mainFrame, initiator: member.mainFrame });
+    expect(await begin(acted)).toBe('reach');
+    member.emit('did-stop-loading');
+    expect(await begin(acted)).toBe('no');
+    // Started on its own site, redirected into the acted tab's.
+    member.emit('did-start-navigation', { url: 'https://id.test/next', isSameDocument: false, isMainFrame: true, frame: member.mainFrame, initiator: member.mainFrame });
+    expect(await begin(acted)).toBe('no');
+    member.emit('did-redirect-navigation', { url: 'https://www.shop.test/landing', isSameDocument: false, isMainFrame: true, frame: member.mainFrame });
+    expect(await begin(acted)).toBe('reach');
+    member.emit('did-stop-loading');
+    // Fable's S1: sent to about:blank by the acted page (its origin is shop.test's then).
+    member.emit('did-start-navigation', { url: 'about:blank', isSameDocument: false, isMainFrame: true, frame: member.mainFrame, initiator: acted.mainFrame });
+    expect(await begin(acted)).toBe('reach');
+    member.emit('did-stop-loading');
+    expect(await begin(acted)).toBe('no');
   });
 });
