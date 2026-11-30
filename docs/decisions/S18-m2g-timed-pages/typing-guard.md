@@ -78,7 +78,8 @@ Install is idempotent: present and live means nothing is done (Argon's SF2).
   - Same document: nothing is typed anywhere (Argon's probe).
   - Into another frame: the top's window loses the focus inside the insertion, so it's cancelled too. Nothing is typed in either field (the test), and the move is said.
 - **A document made while the guard is up** (SF1) climbs `parent` in the guard world as it installs. An armed ancestor makes it start blocking at once, before any of its scripts.
-  - **One of another origin** can't climb to it. Since #444, `guard` first adds a script for new documents in the guard's world, in the page's session and each frame session's, before the frames are read (#524 round 1, B1): every document made from then on, whatever its origin, starts blocking right after the guard installs. It ends itself at the guard's own limit (30 s from arming, read in the guard's world), so one left behind does nothing. The page's own session must take it, or nothing is armed (fail closed).
+  - **One of another origin** can't climb to it. Since #444, `guard` first adds a script for new documents in the guard's world, in the page's session and each frame session's, before the frames are read (#524 round 1, B1): every document made from then on, whatever its origin, starts blocking right after the guard installs. It ends itself at the guard's own limit, 30 s stamped as it's made, just before the frames are read (read in the guard's world), so one left behind does nothing. The page's own session must take it, or nothing is armed (fail closed).
+  - **The walk's count** says every document of a root was armed only when every frame of it is of the top's origin, an origin not given counting as another (#524 rounds 1 and 2): otherwise each document is armed on its own.
   - **A frame of another process attached while it's up** gets the same script through `pickers.ts`' hold, before it runs (`armedBorn`, by tab); one added after the guard came down is taken off at once.
   - **It's taken off** once `unguard`'s wait is over, before the frames are read again, and by `drop` and a failed `guard`. A document born blocking comes down with the rest. If the top's loader changed since arming (a submit's Enter navigated, and the next page, born blocking, would answer for it with `{ moved: false }`), `unguard` says *gone*, as before #444: done if the page committed another document (`tools-act.ts`).
 - **What a block stops** is also counted on the outermost same-origin ancestor's guard, so a frame removed before `unguard` can't take its *moved* with it (SF1).
@@ -177,6 +178,10 @@ Install is idempotent: present and live means nothing is done (Argon's SF2).
   - prerendered pages, pages restored from the back-forward cache, and popups: none is a new document of this tab's sessions;
   - an identifier gone stale after a session re-attaches: its removal fails, and the script's own end time stops it.
 - **Its cost:** one `Page.addScriptToEvaluateOnNewDocument` per session at `guard`, and one removal per session at `unguard`, through the debugger.
+- **Its end comes before the guards':** it's stamped before the frames are read, so it ends earlier than the documents' own guards by the setup's time. It fails open only if the setup and the action together reach 30 s.
+- **A script added after an answer that timed out** can still arm a document up to its end, and that document's guard then lasts its own 30 s: blocking up to 60 s from `guard`.
+- **`unguard`'s count for the page's own frames** (`reached` against the frames read) isn't gated by origin, as `armRoot`'s now is (from before #444).
+- **about:blank and srcdoc frames** take the per-document path (the tree gives them no origin, or not the top's): two calls per frame at `guard`.
 
 ## #391's items
 

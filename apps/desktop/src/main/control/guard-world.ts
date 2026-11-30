@@ -485,8 +485,9 @@ export function guardOps(send: GuardSend, sessions: () => string[], group: strin
     const walked = await inFrame(root.sessionId, root.top, `(() => { const s = ${OF}; return s ? s.walk('armAll', ${args}) : null; })()`);
     // The walk reaches the documents of the top's origin only, so its count says all were armed only when every frame is
     // of that origin (#524 round 1, S4: a page that adds a blank frame between the read and the walk would make up for
-    // a frame of another origin it never reached).
-    const oneOrigin = root.local.every((f) => !f.securityOrigin || !root.top.securityOrigin || f.securityOrigin === root.top.securityOrigin);
+    // a frame of another origin it never reached). An origin not given counts as another (round 2: fail closed).
+    const origin = root.top.securityOrigin;
+    const oneOrigin = origin !== undefined && root.local.every((f) => f.securityOrigin === origin);
     if (oneOrigin && Array.isArray(walked) && walked.length === root.local.length && walked.every((x) => x === true)) return true;
     // Each document on its own.
     const one = () => `(() => { const s = ${OF}; return Boolean(s && s.arm(${JSON.stringify(role)}, ${JSON.stringify(until)}, ${JSON.stringify(mark)})); })()`;
