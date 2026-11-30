@@ -597,18 +597,39 @@ const COMPONENT_ROOTS_MAX = 2;
 const COMPONENT_DEPTH_MAX = 6;
 /** Elements and non-empty texts a button's words are read from, at most; past it, none (an svg or a style is one). */
 const COMPONENT_WORD_NODES_MAX = 64;
-/** Hosts and buttons looked at for a nearer submit in the scope, at most. */
+/** Hosts and buttons looked at for a nearer submit in the scope, at most: past it, none (round 1 of #516, B5). */
 const COMPONENT_SCOPE_BUTTONS_MAX = 64;
+/** Elements the walk for a nearer submit goes through, at most (a select's options, an svg's, skipped whole): past it, none. */
+const COMPONENT_SCOPE_NODES_MAX = 1024;
 
 /** Another way in, read on the component path only (stricter than main's NOT_SUBMIT, which stays as it is there). */
-const COMPONENT_NOT_SUBMIT =
-  /\banother way\b|\busing\b|\bwith\b|\binstead\b|\bmagic link\b|\bone[- ]time\b|\ba code\b|\b(as|without|guest|skip|later|shopping)\b/i;
+const COMPONENT_NOT_SUBMIT = new RegExp(
+  `(?<!\\p{L})(?:another way|using|with|instead|magic link|one[- ]time|a code|as|without|guest|skip|later|shopping|gast|als|invité|invitée|invitado|invitada|ospite|como|comme|en tant que?)(?!\\p{L})`,
+  'iu',
+);
 /** A provider's name, in any language: a label holding one is never this form's submit. */
 const PROVIDERS = /\b(google|apple|facebook|microsoft|github|amazon|twitter|linkedin|okta|saml|sso|passkeys?|x)\b/i;
 /** After a sign-in phrase: "with", "via", "without" in the languages the accept words have. */
 const AFTER_SIGN_IN = /\b(mit|avec|con|par|via|met|ohne|sans|sin|senza)\b/i;
 /** A next-word, as the whole label. */
-const NEXT_ALONE = /^\s*(next|continue|weiter|suivant|siguiente|continuar|volgende|avanti)\s*$/i;
+const NEXT_ALONE = /^[^\p{L}\p{N}]*(next|continue|weiter|suivant|siguiente|continuar|volgende|avanti)[^\p{L}\p{N}]*$/iu;
+const firstElementOf = getter(DocumentFragment.prototype, 'firstElementChild');
+const assignedSlotOf = getter(Element.prototype, 'assignedSlot');
+const assignedNodesOf = HTMLSlotElement.prototype.assignedNodes;
+const inputValueOf = getter(HTMLInputElement.prototype, 'value');
+const fragmentById = DocumentFragment.prototype.getElementById;
+const documentById = documentProto.getElementById;
+const walkerNext = TreeWalker.prototype.nextNode;
+const walkerNextSibling = TreeWalker.prototype.nextSibling;
+const walkerParent = TreeWalker.prototype.parentNode;
+const ownerDocumentOf = getter(Node.prototype, 'ownerDocument');
+
+/** A host's root's first element, when it's a `<button>`: the host's own button (round 1 of #516, B1). */
+function rootButton(host: Element): Element | null {
+  const inner = shadowOf(host);
+  const top = inner ? (firstElementOf.call(inner) as Element | null) : null;
+  return top && tagOf(top) === 'BUTTON' ? top : null;
+}
 
 /** The roots above `n`, innermost first: its own (a shadow root, or the document), then its host's, … at most `max`. */
 function rootChain(n: Node, max: number): Node[] {
@@ -645,14 +666,16 @@ function buttonChain(button: Element, to: Element): Element[] {
 }
 
 /**
- * A button's text as people see it, read from each element of `chain` (its text content, slotted text included: a
- * host's), at most COMPONENT_WORD_NODES_MAX elements and non-empty texts, an svg or a style one node each. Null past it.
+ * A button's text as people see it (round 1 of #516): the real button's own text and the nodes slotted inside it (a
+ * host's words only where they're slotted into its button), or an input button's value. At most
+ * COMPONENT_WORD_NODES_MAX elements and non-empty texts, an svg or a style one node each. Null past it.
  */
-function chainText(chain: readonly Element[]): string | null {
+function componentText(button: Element): string | null {
+  if (tagOf(button) === 'INPUT') return clip(String(inputValueOf.call(button) ?? ''), 120);
   let nodes = 0;
   const parts: string[] = [];
-  const walk = (n: Node): boolean => {
-    for (const c of childrenOf(n)) {
+  const walk = (list: Iterable<Node>): boolean => {
+    for (const c of list) {
       const type = nodeTypeOf(c);
       if (type === Node.TEXT_NODE) {
         const t = (c.nodeValue ?? '').trim();
@@ -663,13 +686,16 @@ function chainText(chain: readonly Element[]): string | null {
         if (++nodes > COMPONENT_WORD_NODES_MAX) return false;
         const tag = tagOf(c as Element).toUpperCase();
         if (tag === 'SVG' || tag === 'STYLE' || tag === 'SCRIPT' || tag === 'TEMPLATE') continue;
-        if (!walk(c)) return false;
+        if (tag === 'SLOT') {
+          if (!walk(assignedNodesOf.call(c as HTMLSlotElement, { flatten: true }))) return false;
+          continue;
+        }
+        if (!walk(childrenOf(c))) return false;
       }
     }
     return true;
   };
-  for (const el of chain) if (!walk(el)) return null;
-  return clip(parts.join(' '), 120);
+  return walk(childrenOf(button)) ? clip(parts.join(' '), 120) : null;
 }
 
 /** The words a provider's name may hide in: `img[alt]`, an svg's `<title>`, and `aria-labelledby`'s text (S1). */
@@ -679,8 +705,9 @@ function hiddenNames(chain: readonly Element[]): string {
     for (const img of allIn(el, 'img[alt]')) out.push(attrOf(img, 'alt') ?? '');
     for (const t of allIn(el, 'svg title')) out.push(textOf(t));
     for (const id of (attrOf(el, 'aria-labelledby') ?? '').split(/\s+/).filter(Boolean).slice(0, 4)) {
-      const root = rootOf(el) as Document | ShadowRoot;
-      const named = (root as Document).getElementById ? (root as Document).getElementById(id) : null;
+      const root = rootOf(el);
+      // Through the prototypes: a page's `<form name=getElementById>` shadows the document's own (round 1 of #516).
+      const named = (isShadowRootNode(root) ? fragmentById.call(root as ShadowRoot, id) : documentById.call(root as Document, id)) as Element | null;
       if (named) out.push(textOf(named));
     }
   }
@@ -689,7 +716,7 @@ function hiddenNames(chain: readonly Element[]): string {
 
 /** Whether `chain` (a real button and its hosts) reads as this form's submit, by words alone (rule 3, 4). */
 function componentWordsSubmit(chain: readonly Element[], kind: string | null): boolean {
-  const text = chainText(chain);
+  const text = componentText(chain[0]!);
   if (text === null) return false;
   const label = chain.map((el) => attrOf(el, 'aria-label') ?? '').filter(Boolean).join(' ');
   const title = chain.map((el) => attrOf(el, 'title') ?? '').filter(Boolean).join(' ');
@@ -699,7 +726,7 @@ function componentWordsSubmit(chain: readonly Element[], kind: string | null): b
   // Refused on all of it together.
   const all = `${text} ${label} ${title} ${hiddenNames(chain)}`;
   if (notSubmit(all) || COMPONENT_NOT_SUBMIT.test(all) || PROVIDERS.test(all)) return false;
-  if (chain.some((el) => el.hasAttribute('aria-pressed'))) return false;
+  if (chain.some((el) => attrOf(el, 'aria-pressed') !== null)) return false;
   const says = submitWords(accept);
   if (says === 'next') return NEXT_ALONE.test(accept);
   if (says === 'sign-in') return kind !== 'sign-up' && !AFTER_SIGN_IN.test(accept);
@@ -707,15 +734,21 @@ function componentWordsSubmit(chain: readonly Element[], kind: string | null): b
   return false;
 }
 
-/** A button on the way up from the click: one with a button's role, or a host whose root's top element is a `<button>`. */
+/**
+ * The real button a click landed on (round 1 of #516, B1 and B2): the nearest with a button's role on the way up the
+ * flat tree (a slotted node goes up through its slot, so a host's own `<button>` is found through it), or, where the
+ * click's target is a host itself, its root's first element when that's a `<button>`. A host reached any other way
+ * counts only by its own role: a split button's menu item isn't its host's `<button>`.
+ */
 function realButtonFrom(target: Element): Element | null {
-  const own = target.closest(ANY_BUTTON);
+  const own = elementProto.closest.call(target, ANY_BUTTON);
   if (own) return own;
-  for (let at: Element | null = target, n = 0; at && n <= COMPONENT_DEPTH_MAX; at = composedParentOf(at), n++) {
+  const top = rootButton(target);
+  if (top) return top;
+  for (let at: Element | null = target, n = 0; at && n <= COMPONENT_DEPTH_MAX * 2; n++) {
     if (elementProto.matches.call(at, ANY_BUTTON)) return at;
-    const inner = shadowOf(at);
-    const top = inner ? (DocumentFragment.prototype.querySelector.call(inner, ':scope > *') as Element | null) : null;
-    if (top && tagOf(top) === 'BUTTON') return at;
+    // Up the flat tree: a slotted node through its slot; at a root's top, its host (one that is a button itself).
+    at = (assignedSlotOf.call(at) as Element | null) ?? composedParentOf(at);
   }
   return null;
 }
@@ -738,6 +771,9 @@ function realButtonFrom(target: Element): Element | null {
 export function componentSubmit(target: Element, anchor: Element, kind: string | null, formOf: HTMLFormElement | null): boolean {
   const button = realButtonFrom(target);
   if (!button) return false;
+  // Never inside one shared tree: main reads that one (round 1 of #516, B3).
+  const fieldRoot = rootOf(anchor);
+  if (rootOf(target) === fieldRoot && rootOf(button) === fieldRoot) return false;
   const bChain = rootChain(button, 32);
   const fChain = rootChain(anchor, 32);
   const common = bChain.findIndex((r) => fChain.includes(r));
@@ -753,9 +789,10 @@ export function componentSubmit(target: Element, anchor: Element, kind: string |
   if (!componentWordsSubmit(chain, kind)) return false;
   // safeSubmit's checks on the pair: holding the field, naming it.
   if (contains(b, f) || chain.some((el) => contains(el, anchor))) return false;
-  const controls = chain.flatMap((el) => (attrOf(el, 'aria-controls') ?? '').split(/\s+/));
-  if (anchor.id && controls.includes(anchor.id)) return false;
-  const fieldRoot = rootOf(anchor);
+  const controls = chain.flatMap((el) => (attrOf(el, 'aria-controls') ?? '').split(/\s+/)).filter(Boolean);
+  // The field, or its stand-in (a field component's host), named (round 1 of #516).
+  const named = [attrOf(anchor, 'id'), attrOf(f, 'id')].filter((id): id is string => !!id);
+  if (named.some((id) => controls.includes(id))) return false;
   // M1, the field's own wrapper. At a root's top, its host: a button that host holds (a slotted eye) is refused. Else
   // its parent, as safeSubmit has it: a password's wrapper, not a form, holding no other field (a box with it and its eye).
   const host = isShadowRootNode(fieldRoot) ? (hostGetter.call(fieldRoot) as Element) : null;
@@ -771,7 +808,9 @@ export function componentSubmit(target: Element, anchor: Element, kind: string |
     const owner = composedClosestWithin(button, 'form', COMPONENT_ROOTS_MAX);
     return owner === formOf;
   }
-  // Outside one: the six levels in the common tree, by its own parents, ending at its top (M3).
+  // Outside one: never another form's button (a cart's, a promo code's: round 1 of #516, B4).
+  if (composedClosestWithin(button, 'form', COMPONENT_ROOTS_MAX)) return false;
+  // The six levels in the common tree, by its own parents, ending at its top (M3).
   for (let level = parentOf(f), n = 0; level && n < 6 && tagOf(level) !== 'BODY'; level = parentOf(level), n++) {
     if (!contains(level, b)) {
       // A nearer level holding a submit this path accepts that isn't this one: the scope is that one's.
@@ -832,17 +871,38 @@ function composedClosestWithin(el: Element, selector: string, roots: number): El
   return null;
 }
 
-/** Whether `level` holds a submit this path would accept, other than `clicked`: its buttons and its hosts' (bounded). */
+/** Subtrees the walk for a nearer submit skips whole: no button is in them. */
+const NEARER_SKIP = new Set(['SELECT', 'DATALIST', 'SVG', 'svg', 'STYLE', 'SCRIPT', 'TEMPLATE', 'TEXTAREA', 'IFRAME', 'OBJECT', 'VIDEO', 'AUDIO', 'CANVAS']);
+
+/**
+ * Whether `level` holds a submit this path would accept, other than `clicked`: its buttons, and its hosts' own buttons
+ * (read as `[button, host]`). Walked lazily, in its own tree; past COMPONENT_SCOPE_NODES_MAX elements or
+ * COMPONENT_SCOPE_BUTTONS_MAX buttons and hosts, it can't say, and that means none (round 1 of #516, B5).
+ */
 function nearerSubmit(level: Element, clicked: Element, anchor: Element, kind: string | null): boolean {
-  let seen = 0;
-  for (const el of allIn(level, `${ANY_BUTTON}, *`)) {
-    if (++seen > COMPONENT_SCOPE_BUTTONS_MAX * 8) return false;
-    if (el === clicked || contains(el, anchor)) continue;
-    const isButton = elementProto.matches.call(el, ANY_BUTTON);
-    const inner = shadowOf(el);
-    const top = inner ? (DocumentFragment.prototype.querySelector.call(inner, ':scope > *') as Element | null) : null;
-    if (!isButton && !(top && tagOf(top) === 'BUTTON')) continue;
-    if (componentWordsSubmit(top && !isButton ? [top, el] : [el], kind)) return true;
+  const doc = ownerDocumentOf.call(level) as Document;
+  const walker = createWalker.call(doc, level, NodeFilter.SHOW_ELEMENT) as TreeWalker;
+  let nodes = 0;
+  let buttons = 0;
+  let el = walkerNext.call(walker) as Element | null;
+  while (el) {
+    if (++nodes > COMPONENT_SCOPE_NODES_MAX) return true;
+    const skip = NEARER_SKIP.has(tagOf(el)) || el === clicked;
+    if (!skip && !contains(el, anchor)) {
+      const isButton = elementProto.matches.call(el, ANY_BUTTON);
+      const top = isButton ? null : rootButton(el);
+      if (isButton || top) {
+        if (++buttons > COMPONENT_SCOPE_BUTTONS_MAX) return true;
+        if (componentWordsSubmit(top ? [top, el] : [el], kind)) return true;
+      }
+    }
+    // Into its children, unless skipped whole (or a button: its words were read); else on past it.
+    let next = skip || elementProto.matches.call(el, ANY_BUTTON) ? null : (walkerNext.call(walker) as Element | null);
+    if (skip || elementProto.matches.call(el, ANY_BUTTON)) {
+      next = walkerNextSibling.call(walker) as Element | null;
+      while (!next && walkerParent.call(walker)) next = walkerNextSibling.call(walker) as Element | null;
+    }
+    el = next;
   }
   return false;
 }

@@ -1889,6 +1889,13 @@ const COMPONENTS_66 = `<script>
   def66('x-widget', () => '<div class="widget"><input type="search" aria-label="Search"><a href="#">Help</a>' + deep(6, '<button id="b" type="button">Continue</button>') + '</div>');
   def66('x-card', () => '<slot></slot><button id="b" type="button">Sign in</button>');
   def66('x-form', () => '<x-tf id="em" data-type="email"></x-tf><x-tf id="pw" data-type="password"></x-tf><x-button id="go">Sign in</x-button>');
+  // Round 1 of #516.
+  def66('x-pressed', () => '<button id="b" type="button" aria-pressed="false"><slot></slot></button>');
+  def66('x-titled', () => '<button id="b" type="button" title="Show password"><slot></slot></button>');
+  def66('x-split', () => '<button id="b" type="button"><slot></slot></button><div role="menu"><div id="m" tabindex="0">Sign in with SSO</div></div>');
+  def66('x-bar', () => '<slot></slot><button id="b" type="button"><svg width="12" height="12"></svg></button>');
+  def66('x-inb', () => '<input id="b" type="button" value="Sign in">');
+  def66('x-banner1', () => '<div class="banner"><p>We use cookies.</p><a href="#">Policy</a><button id="b" type="button">Continue</button></div>');
 </script>`;
 const BOX_FIELD = '<div class="box"><input id="p" name="password" type="password" aria-label="Password"></div>';
 const SIGN_UP_FIELDS =
@@ -1917,8 +1924,8 @@ const ROWS_66: Row66[] = [
   { name: 'a field 3 roots below the common tree (x-outer2 › x-outer › x-tf › input), a light Sign in: none', body: '<div><x-outer2 id="o"></x-outer2><button id="go" type="button">Sign in</button></div>', fill: [['#o >> #o2 >> #pw >> #i', 'secret pass']], click: '#go', want: 'none' },
   { name: 'a Sign in 3 roots below the common tree (x-bo2 › x-bo › x-button › button): none', body: `<div>${XTF}<x-bo2 id="bo"></x-bo2></div>`, fill: PW_TYPED, click: '#bo >> #gb2 >> #gb >> #b', want: 'none' },
   { name: 'a Continue component 7 levels below its host (M2): none', body: `<div>${XTF}<x-deep7 id="go">Continue</x-deep7></div>`, fill: PW_TYPED, click: '#go >> #b', want: 'none' },
-  { name: 'a banner’s Continue (text, a link and the button, 7 levels down) beside a light field: none', body: `<div>${BOX_FIELD}<x-banner id="go"></x-banner></div>`, fill: BOX_TYPED, click: '#go >> #b', want: 'none' },
-  { name: 'a widget root’s Continue (a search box, a link and the button, 7 levels down) beside a light field: none', body: `<div>${BOX_FIELD}<x-widget id="go"></x-widget></div>`, fill: BOX_TYPED, click: '#go >> #b', want: 'none' },
+  { name: 'M2 depth: a banner’s Continue 7 levels down (text and a link beside it) beside a light field: none', body: `<div>${BOX_FIELD}<x-banner id="go"></x-banner></div>`, fill: BOX_TYPED, click: '#go >> #b', want: 'none' },
+  { name: 'M2 depth: a widget root’s Continue 7 levels down (a search box and a link beside it) beside a light field: none', body: `<div>${BOX_FIELD}<x-widget id="go"></x-widget></div>`, fill: BOX_TYPED, click: '#go >> #b', want: 'none' },
   { name: 'a component “Show password” beside a component field (main’s toggle words): none', body: `<div>${XTF}<x-button id="go">Show password</x-button></div>`, fill: PW_TYPED, click: '#go >> #b', want: 'none' },
   { name: 'a pressed Sign in component (aria-pressed on its host): none', body: `<div>${XTF}<x-button id="go" aria-pressed="false">Sign in</x-button></div>`, fill: PW_TYPED, click: '#go >> #b', want: 'none' },
   { name: 'a Sign in component naming the field in aria-controls: none', body: `<div>${BOX_FIELD}<x-button id="go" aria-controls="p">Sign in</x-button></div>`, fill: BOX_TYPED, click: '#go >> #b', want: 'none' },
@@ -1951,6 +1958,35 @@ const ROWS_66: Row66[] = [
   { name: 'a sign-up form’s “Sign up” component: a submit', body: `<div>${SIGN_UP_FIELDS}<x-button id="go">Sign up</x-button></div>`, fill: [['#u', 'ada@example.com'], ['#p', 'secret pass'], ['#p2', 'secret pass']], click: '#go >> #b', want: 'submit' },
   { name: 'the newsletter case: a Subscribe component by its own email box, a sign-in elsewhere on the page: none', body: `<div>${XTF}<x-button>Sign in</x-button></div><footer><div class="news"><input type="email" aria-label="Your email" name="newsletter"><x-button id="go">Subscribe</x-button></div></footer>`, fill: PW_TYPED, click: '#go >> #b', want: 'none' },
   { name: 'a component email first step with no username typed: none (the gate)', body: '<h1>Sign in</h1><div><x-tf id="em" data-type="email"></x-tf><x-button id="go">Next</x-button></div>', fill: [], click: '#go >> #b', want: 'none' },
+  // Round 1 of #516 (Opus and Fable). B1: a host whose root's top is its <button>, clicked through slotted text.
+  { name: 'r1 B1: a click on the slotted span of a Sign in component: a submit', body: `<div>${XTF}<x-button id="go"><span id="s">Sign in</span></x-button></div>`, fill: PW_TYPED, click: '#go #s', want: 'submit' },
+  { name: 'r1 B1: a nearer Sign in component and a farther Continue: the Continue is none', body: `<div><div>${XTF}<x-button>Sign in</x-button></div><x-button id="go">Continue</x-button></div>`, fill: PW_TYPED, click: '#go >> #b', want: 'none' },
+  { name: 'r1 B1: the slotted span of a component whose own button is pressed: none', body: `<div>${XTF}<x-pressed id="go"><span id="s">Sign in</span></x-pressed></div>`, fill: PW_TYPED, click: '#go #s', want: 'none' },
+  { name: 'r1 B1: the slotted span of a component whose own button is titled “Show password”: none', body: `<div>${XTF}<x-titled id="go"><span id="s">Sign in</span></x-titled></div>`, fill: PW_TYPED, click: '#go #s', want: 'none' },
+  // B2: inside a button host, only the host itself or its own <button> is the button.
+  { name: 'r1 B2: a split button’s menu item “Sign in with SSO” (its host’s button says Sign in): none', body: `<div>${XTF}<x-split id="go">Sign in</x-split></div>`, fill: PW_TYPED, click: '#go >> #m', want: 'none' },
+  // B3: never inside one shared tree: where the light page gives none, the shell gives none.
+  { name: 'r1 B3: a field’s box with its eye, Sign in one level out, the light page’s none', body: `<div><div class="box"><input id="p" name="password" type="password" aria-label="Password">${ICON('eye')}</div><button id="go" type="button">Sign in</button></div>`, fill: BOX_TYPED, click: '#go', want: 'none' },
+  { name: 'r1 B3: a field’s box with Forgot password?, Sign in one level out, the light page’s none', body: `<div><div class="box"><input id="p" name="password" type="password" aria-label="Password"><button type="button">Forgot password?</button></div><button id="go" type="button">Sign in</button></div>`, fill: BOX_TYPED, click: '#go', want: 'none' },
+  // B4: another form's button.
+  { name: 'r1 B4: a button-only form (action=/cart) with its Continue, beside a component field: none', body: `<div>${XTF}<form action="/cart" onsubmit="return false"><button id="go" type="button">Continue</button></form></div>`, fill: PW_TYPED, click: '#go', want: 'none' },
+  { name: 'r1 B4: a promo-code form’s Continue component, beside a component field: none', body: `<div>${XTF}<form onsubmit="return false"><input name="promo" aria-label="Promo code"><x-button id="go">Continue</x-button></form></div>`, fill: PW_TYPED, click: '#go >> #b', want: 'none' },
+  // B5: the nearer-submit walk's cap means none.
+  { name: 'r1 B5: a 600-option select before Sign in, Continue one level up: none', body: `<div><div>${XTF}<select aria-label="Country">${'<option>x</option>'.repeat(600)}</select><button type="button">Sign in</button></div><x-button id="go">Continue</x-button></div>`, fill: PW_TYPED, click: '#go >> #b', want: 'none' },
+  // Should-fixes.
+  { name: 'r1: a wordless button in a bar whose host says “Log in for faster checkout”: none', body: `<div>${XTF}<x-bar id="go">Log in for faster checkout</x-bar></div>`, fill: PW_TYPED, click: '#go >> #b', want: 'none' },
+  { name: 'r1: an input button component with value “Sign in”: a submit', body: `<div>${XTF}<x-inb id="go"></x-inb></div>`, fill: PW_TYPED, click: '#go >> #b', want: 'submit' },
+  ...(['Als Gast anmelden', 'Iniciar sesión como invitado', 'Continuer en tant qu’invité', 'Anmelden ohne Passwort'] as const).map(
+    (label): Row66 => ({ name: `r1: a “${label}” component beside a component field: none`, body: `<div>${XTF}<x-button id="go">${label}</x-button></div>`, fill: PW_TYPED, click: '#go >> #b', want: 'none' }),
+  ),
+  { name: 'r1: a Sign in component holding a Google logo (img alt): none', body: `<div>${XTF}<x-button id="go"><img alt="Google" width="1" height="1">Sign in</x-button></div>`, fill: PW_TYPED, click: '#go >> #b', want: 'none' },
+  { name: 'r1: a Sign in component holding an svg titled Google: none', body: `<div>${XTF}<x-button id="go"><svg width="12" height="12"><title>Google</title></svg>Sign in</x-button></div>`, fill: PW_TYPED, click: '#go >> #b', want: 'none' },
+  { name: 'r1: a Sign in component labelled by “Google” (aria-labelledby): none', body: `<div><span id="lbl">Google</span>${XTF}<x-button id="go" aria-labelledby="lbl">Sign in</x-button></div>`, fill: PW_TYPED, click: '#go >> #b', want: 'none' },
+  { name: 'r1: a page with <form name=getElementById>, a Sign in component labelled by its own words: a submit', body: `<form name="getElementById"></form><div><span id="lbl">Sign in</span>${XTF}<x-button id="go" aria-labelledby="lbl">Sign in</x-button></div>`, fill: PW_TYPED, click: '#go >> #b', want: 'submit' },
+  { name: 'r1: a “Next →” component beside a component field: a submit', body: `<div>${XTF}<x-button id="go">Next →</x-button></div>`, fill: PW_TYPED, click: '#go >> #b', want: 'submit' },
+  { name: 'r1: a Sign in component naming the field component’s host in aria-controls: none', body: `<div>${XTF}<x-button id="go" aria-controls="pw">Sign in</x-button></div>`, fill: PW_TYPED, click: '#go >> #b', want: 'none' },
+  { name: 'r1: a sign-up form’s “Create account” component: a submit', body: `<div>${SIGN_UP_FIELDS}<x-button id="go">Create account</x-button></div>`, fill: [['#u', 'ada@example.com'], ['#p', 'secret pass'], ['#p2', 'secret pass']], click: '#go >> #b', want: 'submit' },
+  { name: 'r1: a shallow banner’s Continue (its button at the root’s top level) beside a light field: a submit, as main', body: `<div>${BOX_FIELD}<x-banner1 id="go"></x-banner1></div>`, fill: BOX_TYPED, click: '#go >> #b', want: 'submit' },
   // Known misses, kept as rows.
   { name: 'a component first step’s “Continue with email”: none (a known miss: “with” refuses it on this path)', body: '<h1>Sign in</h1><div><x-tf id="em" data-type="email"></x-tf><x-button id="go">Continue with email</x-button></div>', fill: [['#em >> #i', 'ada@example.com']], click: '#go >> #b', want: 'none' },
   { name: 'the flat x-form › x-tf, x-tf, x-button: none (a known miss: the walk ends at the top of the common tree, M3)', body: '<x-form id="f"></x-form>', fill: [['#f >> #em >> #i', 'ada@example.com'], ['#f >> #pw >> #i', 'secret pass']], click: '#f >> #go >> #b', want: 'none' },

@@ -178,14 +178,17 @@ function wrap(el: Element): void {
 }
 
 /**
- * The corpus twin (#66, M4): the page chordSubmitSignals just measured, with each credential field and each button
- * moved into an open root, measured again on the same elements by the same click rule. Run after chordSubmitSignals.
+ * The corpus twin (#66, M4): the page chordSubmitSignals just measured, with each credential field (`field`), or each
+ * one's parent box (`box`, round 1 of #516: the formless branch's shape, a field component holding its label and
+ * box), and each button moved into an open root, measured again on the same elements by the same click rule. Run
+ * after chordSubmitSignals.
  */
-function twinSignals(): TwinSignals {
+function twinSignals(shape: 'field' | 'box' = 'field'): TwinSignals {
   const light = measuredHere.chordMeasured;
   if (!light?.elements.length) return { found: 0, falseSignals: 0, beyondLight: [] };
   const fields = formsOf().flatMap((f) => (f.classified ? f.scanned.elements : []));
-  for (const el of [...fields, ...document.body.querySelectorAll(BUTTONS)]) if (el.isConnected && el.getRootNode() === document) wrap(el);
+  const boxes = shape === 'field' ? fields : [...new Set(fields.map((el) => (el.parentElement && !el.parentElement.matches('body, html, form') ? el.parentElement : el)))];
+  for (const el of [...boxes, ...document.body.querySelectorAll(BUTTONS)]) if (el.isConnected && el.getRootNode() === document) wrap(el);
   const forms = formsOf();
   const found = new Set<Element>();
   let falseSignals = 0;
