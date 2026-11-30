@@ -473,6 +473,20 @@ test('killed mid-session, Chord brings back every window, chord and split', asyn
     await expect.poll(() => app.windows().filter((p) => isShell(p.url())).length).toBe(2);
     // Both windows list both chords. Making Work switched the windows to it; back on the first chord, the split is there.
     const shell = app.windows().find((p) => isShell(p.url()))!;
+    // As the split's panes load again, each keeps its saved title until its page names itself (#529): read every 10 ms
+    // for 4 s from the moment the window is back, alongside the steps below, no pane of a split is ever unnamed.
+    const unnamed = shell.evaluate(async () => {
+      const seen: string[][] = [];
+      for (const end = Date.now() + 4000; Date.now() < end; await new Promise((done) => setTimeout(done, 10))) {
+        const { state } = await (window as unknown as Chord).chord.state.snapshot();
+        const nodes = Object.values(state.nodes).flatMap((b) => Object.values(b));
+        for (const split of nodes.filter((n) => n.kind === 'split')) {
+          const panes = nodes.filter((n) => n.parentId === split.id && n.kind === 'tab');
+          if (panes.some((n) => !n.title)) seen.push(panes.map((n) => n.title ?? ''));
+        }
+      }
+      return seen;
+    });
     await expect(shell.getByRole('tablist', { name: 'Chords' }).getByRole('tab')).toHaveCount(2);
     const { windowId, first } = await shell.evaluate(async () => {
       const { windowId, state } = await (window as unknown as Chord).chord.state.snapshot();
@@ -480,8 +494,9 @@ test('killed mid-session, Chord brings back every window, chord and split', asyn
     });
     await dispatch(shell, { t: 'chord.activate', windowId, chordId: first });
     await expect(shell.getByRole('tree', { name: 'Unpinned tabs' }).getByRole('treeitem', { name: 'Split: Second page + First page' })).toBeVisible();
-    // The panes reload as the split comes back: each pane's title is empty from its page's commit until its <title>
-    // arrives (tabs.ts' did-navigate), though the row above was named from the restored state. Waited for, not read once (#526).
+    expect(await unnamed, 'a pane read with no title as the split came back').toEqual([]);
+    // The panes reload as the split comes back: each keeps its saved title until its <title> arrives (#529), and the
+    // split's state is waited for, not read once (#526).
     await expect
       .poll(async () => {
         const { panes, direction } = await splitState(shell);

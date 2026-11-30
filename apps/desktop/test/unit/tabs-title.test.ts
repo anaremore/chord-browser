@@ -80,3 +80,45 @@ describe('A tab’s title on each new page (the owner’s test of the 0.15 previ
     expect(t.title()).toBe('Your cart');
   });
 });
+
+describe('A restored tab keeps its saved title until its page names itself (#529)', () => {
+  const SAVED = 'https://www.google.com/search?q=forms';
+  it('its first commit, of its saved address, keeps the saved title; the page’s own replaces it when it comes', () => {
+    const t = setup();
+    t.navigate(SAVED, 'www.google.com/search?q=forms');
+    expect(t.title()).toBe('forms - Google Search');
+    t.page.emit('page-title-updated', {}, 'forms - Google Search (new)', true);
+    expect(t.title()).toBe('forms - Google Search (new)');
+  });
+
+  it('a restored page with no <title>: once it finishes loading, none (its host shows), not the saved one for good', () => {
+    const t = setup();
+    t.navigate(SAVED, 'www.google.com/search?q=forms');
+    expect(t.title()).toBe('forms - Google Search');
+    t.page.emit('did-stop-loading');
+    expect(t.title()).toBe('');
+  });
+
+  it('redirected elsewhere at its first load: none at the commit, as the rule says', () => {
+    const t = setup();
+    t.navigate('https://accounts.google.com/signin', 'accounts.google.com/signin');
+    expect(t.title()).toBe('');
+  });
+
+  it('only the first commit: a later navigation to the same address with no title yet gets none', () => {
+    const t = setup();
+    t.navigate(SAVED, 'www.google.com/search?q=forms');
+    t.page.emit('page-title-updated', {}, 'forms - Google Search', true);
+    t.navigate('https://shop.example/cart', 'shop.example/cart');
+    t.navigate(SAVED, 'www.google.com/search?q=forms');
+    expect(t.title()).toBe('');
+  });
+
+  it('once the page named itself, its stop-loading changes nothing', () => {
+    const t = setup();
+    t.navigate(SAVED, 'www.google.com/search?q=forms');
+    t.page.emit('page-title-updated', {}, 'Named', true);
+    t.page.emit('did-stop-loading');
+    expect(t.title()).toBe('Named');
+  });
+});
