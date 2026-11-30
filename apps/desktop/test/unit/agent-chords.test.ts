@@ -64,7 +64,8 @@ describe('What an agent sees', () => {
   it('only its own tabs, readable unless they’re never readable, and inspected only if they’re its own', () => {
     const t = setup();
     const scope = agentScope(t.agent, { state: () => t.store.state, chordId: () => t.chordId, neverSites: () => ['bank.test'] });
-    expect(scope.tabs().map(({ node }) => node.id)).toEqual(['a1', 'a2']);
+    // Oldest first, but two opened in the same millisecond tie (#622): which, not the order.
+    expect(scope.tabs().map(({ node }) => node.id).sort()).toEqual(['a1', 'a2']);
     const tab = (id: string) => nodeOf(t.store.state, id) as TabNode;
     t.open('a3', 'https://www.bank.test/statements');
     // [tab, readable, what forms and diagnostics say]
