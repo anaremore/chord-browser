@@ -60,7 +60,7 @@ describe('Sharing a tab', () => {
     expect(shareable(priv, t.mine, [])).toBe(false);
   });
 
-  it('ends when you stop it, the tab closes, leaves its site, goes somewhere you keep private, or the agent goes', () => {
+  it('ends when you stop it, the tab closes, leaves its site, goes somewhere you keep private, moves to other sign-ins, or the agent goes', () => {
     // [what happens, still shared after]
     const table: [string, (t: ReturnType<typeof setup>) => void, boolean][] = [
       ['another page on the same site', (t) => t.store.dispatch({ t: 'tab.updated', nodeId: t.mine, url: 'https://www.example.com/b' }), true],
