@@ -6,6 +6,8 @@ import {
   ARCHIVE_URL,
   type ImageSearchEngine,
   activeTab,
+  duplicateTab,
+  markedCopy,
   activeTabId,
   blockingOffSites,
   blockingSite,
@@ -564,7 +566,10 @@ export class Browser {
             // A mini window's links open in mini windows of their own.
             if (this.minis.has(nodeId)) return this.minis.show(url);
             const windowId = this.windowShowing(nodeId);
-            if (windowId) this.store.dispatch({ t: 'tab.open', windowId, url, background });
+            // View page source of a sandboxed popup's tab carries its mark (#609 r1, SF-1); its links are #606's.
+            const tab = nodeOf(this.store.state, nodeId);
+            const mark = tab?.kind === 'tab' && url.startsWith('view-source:') ? markedCopy(tab) : {};
+            if (windowId) this.store.dispatch({ t: 'tab.open', windowId, url, background, ...mark });
           },
           // Any tab can open a link in Peek this way, a private window's too (it has no pinned tabs);
           // Peek's own page and mini windows can't, until they're tabs.
@@ -1280,6 +1285,12 @@ export class Browser {
         case 'view.ensure':
           this.tabs.ensure(effect.nodeId);
           break;
+        case 'split.refused':
+          this.windows.get(effect.windowId)?.toast({
+            id: `split-refused:${Date.now()}`,
+            message: effect.pending ? 'This tab can’t go in a split until its page has loaded.' : 'This tab can’t go in a split: the site that opened it limited what it can do.',
+          });
+          break;
         case 'view.show': {
           const w = this.windows.get(effect.windowId);
           if (!w) break;
@@ -1449,10 +1460,10 @@ export class Browser {
     const pages = (list: WebContents[]) => list.map((contents) => this.readers.pageOf(contents) ?? contents);
     const before = pages(w.paneContents);
     const active = activeTabId(state, w.id);
-    const shown = shownTabs(state, w.id).flatMap((nodeId) => {
-      const view = this.tabs.ensure(nodeId);
-      return view ? [{ nodeId, view }] : [];
-    });
+    // Every pane, each in its place: one with no page (a sandboxed popup's tab, Chord's frame instead) keeps it empty
+    // (#609 r1, B2).
+    const slots = shownTabs(state, w.id).map((nodeId) => ({ nodeId, view: this.tabs.ensure(nodeId) ?? null }));
+    const shown = slots.flatMap((p) => (p.view ? [{ nodeId: p.nodeId, view: p.view }] : []));
     const split = active ? splitOf(state, active) : null;
     // Hover previews: picture the pages going off screen while their views are still attached.
     const showing = shown.map((p) => p.view.webContents);
@@ -1463,12 +1474,12 @@ export class Browser {
     // A shared tab leaving the screen stays where it is, out of sight, rather than being taken off the window.
     this.syncParking();
     w.showTabs(
-      shown.map((p) => this.readers.viewFor(p.nodeId) ?? p.view),
-      Math.max(0, shown.findIndex((p) => p.nodeId === active)),
+      slots.map((p) => (p.view ? (this.readers.viewFor(p.nodeId) ?? p.view) : null)),
+      Math.max(0, slots.findIndex((p) => p.nodeId === active)),
       split ? { direction: split.direction, sizes: split.sizes } : null,
       // Each pane's docked developer tools, beside its page (or its reader view: they're the page's).
-      shown.map((p) => {
-        const view = this.devtools.dockedView(p.nodeId);
+      slots.map((p) => {
+        const view = p.view ? this.devtools.dockedView(p.nodeId) : null;
         return view ? { view, tab: p.nodeId } : null;
       }),
     );
@@ -2406,7 +2417,8 @@ export class Browser {
     const shownSplit = shown ? splitOf(state, shown.id) : null;
     const inShownSplit = shownSplit !== null && tab.parentId === shownSplit.id;
     const room = !shownSplit || splitMembers(state, shownSplit.id).length < SPLIT.maxPanes;
-    const canSplit = shown !== null && shown.id !== tab.id && shown.chordId === tab.chordId && !inShownSplit && room;
+    // Never a sandboxed popup's tab, either side (#609 r1, SF-3: it never sits in a split).
+    const canSplit = shown !== null && shown.id !== tab.id && shown.chordId === tab.chordId && !inShownSplit && room && !tab.sandbox && !shown.sandbox;
     const ownSplit = splitOf(state, tab.id);
     w.popupMenu(
       buildTabMenu({
@@ -2421,7 +2433,8 @@ export class Browser {
           const page = pageOf(this.tabs.get(nodeId));
           if (page) this.reloadPage(page);
         },
-        duplicate: () => this.store.dispatch({ t: 'tab.open', windowId: w.id, url: tab.url }),
+        // A sandboxed popup's tab's copy is one too (#601): never a fresh page of its own.
+        duplicate: () => this.store.dispatch(duplicateTab(tab, w.id)),
         muted: Boolean(tab.muted),
         toggleMute: () => this.store.dispatch({ t: 'tab.mute', nodeId, muted: !tab.muted }),
         count: this.countMenu(tab),
@@ -2429,6 +2442,7 @@ export class Browser {
         addFavorite: this.canFavorite(tab) ? () => this.store.dispatch({ t: 'favorite.add', favoriteId: uuidv7(), nodeId }) : null,
         newFolder: () => this.createFolder(w, tab.chordId, nodeId),
         openInSplit: canSplit && shown ? () => this.store.dispatch({ t: 'split.add', windowId: w.id, withId: shown.id, nodeId }) : null,
+        splitHidden: Boolean(tab.sandbox),
         removeFromSplit: ownSplit ? () => this.store.dispatch({ t: 'split.remove', nodeId }) : null,
         moveTargets: (isPrivateChord(state, tab.chordId) ? [] : chordsFor(state, w.id))
           .filter((c) => c.id !== tab.chordId)
@@ -3045,7 +3059,8 @@ export class Browser {
         activeContents?.print();
         return true;
       case 'page.viewSource':
-        if (tab && /^https?:/i.test(tab.url)) this.store.dispatch({ t: 'tab.open', windowId: w.id, url: `view-source:${tab.url}` });
+        // A sandboxed popup's tab's source is one too (#609 r1, SF-1): never a fresh page of its own.
+        if (tab && /^https?:/i.test(tab.url)) this.store.dispatch({ t: 'tab.open', windowId: w.id, url: `view-source:${tab.url}`, ...markedCopy(tab) });
         return true;
       case 'address.copy':
         if (peek) clipboard.writeText(peek.getURL());

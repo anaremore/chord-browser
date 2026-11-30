@@ -47,7 +47,7 @@ import type { ArchiveEntry, ArchivePage, HistoryEvent, NavState, SearchResult, W
 import { runAssistant, threadOf, type AssistantOp, type AssistantResult } from './assistant';
 import { exportCounts } from './export';
 import { MIGRATIONS } from './migrations';
-import { chordOf, favoriteOf, iconOf, nodeOf, nodeSelect, num, parseJson, siteEffectsOf, str, strOrNull, type Row } from './rows';
+import { chordOf, favoriteOf, iconOf, nodeOf, nodeSelect, num, parseJson, sandboxOf, siteEffectsOf, str, strOrNull, type Row } from './rows';
 import { PasswordStore } from './passwords';
 import { SyncStore } from './sync';
 
@@ -92,8 +92,10 @@ function archivedTab(r: Row): ArchivedTab {
     favicon: iconOf(r),
     reason: reason === 'closed' || reason === 'cleared' ? reason : 'auto',
     archivedAt: num(r['archived_at']),
+    ...sandboxOf(r),
   };
 }
+
 
 /** SQLite's primary result codes that can pass: BUSY, LOCKED, READONLY, IOERR (any of its extended codes) and FULL. */
 const PASSING_CODES = new Set([5, 6, 8, 10, 13]);
@@ -597,9 +599,9 @@ export class ChordDatabase {
       const { tab, nav } = event;
       const icon = tab.favicon ? this.storeFavicon(tab.favicon, tab.archivedAt) : null;
       this.sql(
-        `INSERT INTO archive_item (id, profile_id, chord_id, url, title, favicon_key, nav_state, reason, archived_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`,
-      ).run(tab.id, DEFAULT_PROFILE, tab.chordId, tab.url, tab.title, icon, nav ? JSON.stringify(nav) : null, tab.reason, tab.archivedAt);
+        `INSERT INTO archive_item (id, profile_id, chord_id, url, title, favicon_key, nav_state, reason, archived_at, sandbox)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`,
+      ).run(tab.id, DEFAULT_PROFILE, tab.chordId, tab.url, tab.title, icon, nav ? JSON.stringify(nav) : null, tab.reason, tab.archivedAt, tab.sandbox ? JSON.stringify(tab.sandbox) : null);
       return;
     }
     if (event.k === 'unarchive') {
@@ -1134,10 +1136,11 @@ export class ChordDatabase {
     this.sql('DELETE FROM split WHERE node_id = ?').run(id);
     const iconKey = node.favicon ? this.storeFavicon(node.favicon, now) : null;
     this.sql(
-      `INSERT INTO tab (node_id, pinned_url, custom_title, url, title, favicon_key, last_active_at, muted) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      `INSERT INTO tab (node_id, pinned_url, custom_title, url, title, favicon_key, last_active_at, muted, sandbox) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(node_id) DO UPDATE SET pinned_url = excluded.pinned_url, custom_title = excluded.custom_title, url = excluded.url,
-         title = excluded.title, favicon_key = excluded.favicon_key, last_active_at = excluded.last_active_at, muted = excluded.muted`,
-    ).run(id, node.pinnedUrl, node.customTitle, node.url, node.title, iconKey, node.lastActiveAt, node.muted ? 1 : 0);
+         title = excluded.title, favicon_key = excluded.favicon_key, last_active_at = excluded.last_active_at, muted = excluded.muted,
+         sandbox = excluded.sandbox`,
+    ).run(id, node.pinnedUrl, node.customTitle, node.url, node.title, iconKey, node.lastActiveAt, node.muted ? 1 : 0, node.sandbox ? JSON.stringify(node.sandbox) : null);
   }
 
   private writeLinkRoute(host: string, route: LinkRoute | null, now: number): void {

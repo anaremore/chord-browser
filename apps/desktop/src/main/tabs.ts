@@ -152,17 +152,20 @@ function closeLater(guest: WebContents): WebContents {
 }
 /** #598's look at an adopted popup's page: #68's probe (frames.ts), in a world of its own. */
 const SANDBOX_WORLD = 4450;
-/**
- * And whether the document is the page's own, an http(s) one, as it says itself (#609 r2, Fable's BL-1): Chromium's
- * error page for a load that failed (`chrome-error:`) isn't sandboxed, though the address it shows is the failed one.
- */
-const SANDBOX_PROBE = `(() => {
-  let domain;
-  try { document.domain = ''; domain = 'no throw'; } catch (e) { domain = String(e && e.message); }
-  return { domain, web: location.protocol === 'http:' || location.protocol === 'https:' };
-})()`;
 /** What a look that got no answer in time gives: pending still while the page loads, a mark once it's stopped. */
 const NO_ANSWER = Symbol('no answer');
+/**
+ * #601: what's known of a page's sandbox, from that world: #68's probe (Chromium's message) and whether its origin is
+ * opaque (no `allow-same-origin`), and whether the document is the page's own, an http(s) one, as it says itself (#609
+ * r2, Fable's BL-1: Chromium's error page for a load that failed isn't sandboxed, though the address it shows is the
+ * failed one). Nothing in the page changes, and nothing runs in it (#609 r1, B1: an inserted script
+ * reached strict-CSP sites' reports, and a page could see it). Whether its scripts run is PR 2's to read.
+ */
+const SANDBOX_LOOK = `(() => {
+  let domain;
+  try { document.domain = ''; domain = 'no throw'; } catch (e) { domain = String(e && e.message); }
+  return { domain, opaque: self.origin === 'null', web: location.protocol === 'http:' || location.protocol === 'https:' };
+})()`;
 const CLEAN_DOMAIN_ANSWER = "Failed to set the 'domain' property on 'Document': '' is an empty domain.";
 const MAX_CRASH_RELOADS = 2;
 /** A navigation this soon after a click (or Enter) in the page counts as you following a link, not the page redirecting itself. */
@@ -545,13 +548,6 @@ export class TabManager {
 
   /** Popups on their way to being tabs (#598), each until tab.open's view.ensure makes its view (openAdopted). */
   private readonly adopting = new Map<NodeId, WebContents>();
-  /**
-   * Adopted tabs' sandbox, as watchSandbox found it: `pending` from adoption till its page first answers clean (none has
-   * committed yet, a 204, an error page, a download: #605 r1, SF3), `sandboxed` for good once it answers otherwise or
-   * not at all, `clean` on its first clean answer, for good: it's asked no more, so a later page that sandboxes itself (a
-   * CSP `sandbox` header, as raw files have) never marks it (#601's review, B2). Pending and sandboxed tabs never sleep.
-   */
-  private readonly sandboxStates = new Map<NodeId, 'pending' | 'sandboxed' | 'clean'>();
 
   ensure(nodeId: NodeId): WebContentsView | undefined {
     const existing = this.views.get(nodeId);
@@ -571,6 +567,20 @@ export class TabManager {
       // Muted stays muted, as a fresh page's (#601's review, B4).
       if (node.muted) guest.setAudioMuted(true);
       return view;
+    }
+    // A sandboxed popup's tab (#601): never a fresh page of its own, which would drop the limits its site opened it
+    // with. Its page only ever came adopted (above); with it gone (asleep, a relaunch, archived, reopened, another
+    // chord's sign-ins, a duplicate), Chord's frame says why instead. The one gate: nothing makes such a tab's page but
+    // this (#601's review, B4).
+    // Chord's own pages (its session, never the site's) aren't a fresh page of the site: a marked tab may show them
+    // (#609 r1, N2). The way back to the web stays here.
+    if (node.sandbox && isInternalUrl(node.url) && this.deps.state().live[nodeId]?.sandboxBlocked) {
+      // Chord's page now, not the frame.
+      queueMicrotask(() => this.deps.dispatch({ t: 'tab.live', nodeId, live: { sandboxBlocked: false } }));
+    }
+    if (node.sandbox && !isInternalUrl(node.url)) {
+      if (!this.deps.state().live[nodeId]?.sandboxBlocked) queueMicrotask(() => this.deps.dispatch({ t: 'tab.live', nodeId, live: { sandboxBlocked: true, loading: false } }));
+      return undefined;
     }
 
     const internal = isInternalUrl(node.url);
@@ -848,11 +858,9 @@ export class TabManager {
   /** Close the tab's page, keeping its history to load when it's shown again. */
   sleep(nodeId: NodeId): void {
     const nav = this.history(nodeId);
-    // Asleep isn't closed: a popup's tab marked sandboxed stays marked (#605 r1, Fable's N3), though its next page is a
-    // fresh one (holdTabs: #601), so it fails closed till then.
-    const sandbox = this.sandboxStates.get(nodeId);
+    // Asleep isn't closed: a sandboxed popup's tab keeps its node's mark (#601), so its next page is Chord's frame, never
+    // a fresh one.
     this.destroy(nodeId);
-    if (sandbox) this.sandboxStates.set(nodeId, sandbox);
     this.restoreHistoryOnLoad(nodeId, nav);
   }
 
@@ -871,8 +879,6 @@ export class TabManager {
     this.pendingHistory.delete(nodeId);
     this.restoring.delete(nodeId);
     this.internal.delete(nodeId);
-    // Closed: its sandbox state goes with it (#605 r1, N4).
-    this.sandboxStates.delete(nodeId);
     // removeChildView alone keeps the renderer alive; close() frees it (ARCHITECTURE.md §5).
     contents?.close();
   }
@@ -1173,7 +1179,8 @@ export class TabManager {
     // Its address till its first page commits: what its page is. One its opener can still reach (`window.opener`) could
     // be written into at the address asked for (open, stop, document.write), so that one shows about:blank, as Chrome.
     const shown = guest.opener ? 'about:blank' : url;
-    this.deps.dispatch({ t: 'tab.open', windowId, url: shown, background, id: nodeId, chordId: opener.chordId });
+    // Born pending (#601): counted as sandboxed, kept so in chord.db, till its page first answers.
+    this.deps.dispatch({ t: 'tab.open', windowId, url: shown, background, id: nodeId, chordId: opener.chordId, sandbox: { state: 'pending' } });
     // tab.open's view.ensure took it; still here, no tab was made.
     if (this.adopting.delete(nodeId)) {
       this.deps.onPopupRefused?.(windowId, url);
@@ -1187,8 +1194,10 @@ export class TabManager {
    * clean yet: it never sleeps (a fresh page would drop its sandbox).
    */
   sandboxed(nodeId: NodeId): boolean {
-    const state = this.sandboxStates.get(nodeId);
-    return state === 'pending' || state === 'sandboxed';
+    const node = nodeOf(this.deps.state(), nodeId);
+    // Only while its page is here: one with none (Chord's frame) has nothing a sleep would lose, and is archived as any
+    // tab is (#609 r1, S1).
+    return node?.kind === 'tab' && Boolean(node.sandbox) && this.views.has(nodeId);
   }
 
   /**
@@ -1198,27 +1207,45 @@ export class TabManager {
    * left it sleepable). Any answer but the clean one marks it, and so does no answer (fail closed).
    */
   private watchSandbox(nodeId: NodeId, guest: WebContents): void {
-    this.sandboxStates.set(nodeId, 'pending');
-    // Each look's number: only the newest one's lack of an answer may mark it (#605 r3, Fable's Limit 1: a page that
-    // stopped loading quickly, then ran a long task, timed the first look out past the second's clean answer).
+    const mark = () => {
+      const node = nodeOf(this.deps.state(), nodeId);
+      return node?.kind === 'tab' ? node.sandbox : undefined;
+    };
+    /**
+     * An answer for this page's document: clean, from the page's own document, clears a pending mark, for good; clean
+     * from another (Chromium's error page: #609 r2, Fable's BL-1) changes nothing, asked again at its next commit;
+     * anything else marks it.
+     */
+    const answered = (answer: { domain?: unknown; opaque?: unknown; web?: unknown } | null) => {
+      const now = mark();
+      if (!now || guest.isDestroyed()) return;
+      if (answer?.domain === CLEAN_DOMAIN_ANSWER && answer.web !== true) return;
+      if (now.state === 'pending' && answer?.domain === CLEAN_DOMAIN_ANSWER) return this.deps.dispatch({ t: 'tab.sandbox', nodeId, sandbox: null });
+      // Sandboxed, or no answer (fail closed: opaque is the strictest). The original's loosest, page after page: opaque
+      // only if every one was (#601's review, B2).
+      const opaque = answer?.opaque !== false;
+      this.deps.dispatch({ t: 'tab.sandbox', nodeId, sandbox: { state: 'marked', opaque: now.state === 'marked' ? now.opaque && opaque : opaque } });
+    };
+    // At its document's start (#609 r1, SF-4): Chord's page preload reports the probe, from its own world, before the
+    // page's scripts and whatever its load waits on. Only the tab's top frame's; a document that answered clean is final.
+    guest.ipc.on('page:sandbox', (event, raw: unknown) => {
+      if (event.senderFrame !== guest.mainFrame || typeof raw !== 'object' || raw === null) return;
+      const answer = raw as { domain?: unknown; opaque?: unknown; web?: unknown };
+      answered({ domain: typeof answer.domain === 'string' ? answer.domain : undefined, opaque: answer.opaque === true ? true : answer.opaque === false ? false : undefined, web: answer.web === true });
+    });
+    // The backstop, should no report come (a page the preload doesn't run in): asked at each commit and when it stops
+    // loading. Each look's number: only the newest one's lack of an answer may mark it (#605 r3, Fable's Limit 1).
     let looks = 0;
     const look = () => {
-      // Asked only while pending: a sandboxed answer and a clean one are both final.
-      if (guest.isDestroyed() || this.sandboxStates.get(nodeId) !== 'pending') return;
+      // Its node gone, or no longer marked (it answered clean): nothing to do.
+      if (guest.isDestroyed() || !mark()) return;
       const mine = ++looks;
-      void pageCall(guest.executeJavaScriptInIsolatedWorld(SANDBOX_WORLD, [{ code: SANDBOX_PROBE }]), NO_ANSWER).then((answer) => {
-        // Closed meanwhile (its state gone), or answered by an earlier look: as it is.
-        if (this.sandboxStates.get(nodeId) !== 'pending' || guest.isDestroyed()) return;
-        // No answer while its page still loads (Electron answers once a page's load is over: a slow image, a slow
-        // script): still pending, asked again when it stops loading (#605 r2, Fable's B1). Only no answer once it's
-        // stopped marks it, as any answer but the clean one does.
+      void pageCall(guest.executeJavaScriptInIsolatedWorld(SANDBOX_WORLD, [{ code: SANDBOX_LOOK }]), NO_ANSWER).then((answer) => {
+        if (!mark() || guest.isDestroyed()) return;
+        // No answer while its page still loads (Electron answers once a page's load is over): as it was, asked again
+        // when it stops loading (#605 r2, Fable's B1). Only the newest look's no answer, once it's stopped, marks it.
         if (answer === NO_ANSWER && (guest.isLoading() || mine !== looks)) return;
-        const look = answer === NO_ANSWER ? null : (answer as { domain?: unknown; web?: unknown } | null);
-        // Clean only from the page's own document: an error page (a load that failed) is clean but not its page, and
-        // leaves it pending, asked again at its next commit (#609 r2, Fable's BL-1: a dead address, then the opener's
-        // `w.location`, would otherwise lose the sandbox for good).
-        if (look?.domain === CLEAN_DOMAIN_ANSWER && look.web !== true) return;
-        this.sandboxStates.set(nodeId, look?.domain === CLEAN_DOMAIN_ANSWER ? 'clean' : 'sandboxed');
+        answered(answer === NO_ANSWER ? null : (answer as { domain?: unknown; opaque?: unknown; web?: unknown } | null));
       });
     };
     guest.on('did-navigate', look);

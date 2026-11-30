@@ -139,6 +139,21 @@ const isTop = (() => {
   }
 })();
 const { protocol } = (globalThis as unknown as { location: { protocol: string } }).location;
+// #601 (#609 r1, SF-4): the page's sandbox, read from this world at its document's start, before the page's scripts and
+// whatever its load waits on: #68's probe (Chromium's message; '' is refused either way, so nothing changes) and whether
+// its origin is opaque. Main hears it only for a popup's tab it watches (tabs.ts' watchSandbox), the top frame's only.
+if ((protocol === 'https:' || protocol === 'http:') && isTop) {
+  const page = globalThis as unknown as { document: { domain: string }; origin: string };
+  let domain: string;
+  try {
+    page.document.domain = '';
+    domain = 'no throw';
+  } catch (error) {
+    domain = String((error as { message?: unknown } | null)?.message);
+  }
+  // Only an http(s) page runs this: its own document (#609 r2, BL-1), never Chromium's error page.
+  ipcRenderer.send('page:sandbox', { domain, opaque: page.origin === 'null', web: true });
+}
 // Web pages only: not an extension's pages, which share the session, nor a blank frame's.
 if ((protocol === 'https:' || protocol === 'http:') && isTop) {
   // The page calls this through the bridge: only the value crosses, and main takes only the top frame's.

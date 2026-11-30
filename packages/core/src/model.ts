@@ -138,6 +138,28 @@ export interface TabNode {
   createdAt: number;
   /** You muted it: its page stays silent through sleep and restarts until you unmute it. */
   muted?: boolean;
+  /**
+   * A popup's tab whose page a site opened with limits (a sandboxed frame or page, #598, #601): a fresh page here would
+   * drop them. Absent on every other tab, and on one whose page answered clean. It never syncs and isn't exported.
+   */
+  sandbox?: TabSandbox;
+}
+
+/**
+ * #601: what's known of a sandboxed popup's tab. `pending` from its making till its page first answers (so it never
+ * sleeps meanwhile); `marked` once it answered sandboxed, or not at all, for good: `opaque` if every page of the
+ * original was (no `allow-same-origin`), the loosest seen, for its page to be made again with (#601 PR 2; whether its
+ * scripts run is PR 2's to read, script-free: #609 r1, B1). A tab with one never gets a fresh page of its own (main's
+ * `ensure`): Chord's frame says why.
+ */
+export type TabSandbox = { state: 'pending' } | { state: 'marked'; opaque: boolean };
+
+/** A stored `sandbox` read back (chord.db, an archive), or undefined for none. Anything unreadable is the strictest mark. */
+export function tabSandboxOf(v: unknown): TabSandbox | undefined {
+  if (v === null || v === undefined) return undefined;
+  const o = typeof v === 'object' ? (v as Record<string, unknown>) : {};
+  if (o['state'] === 'pending') return { state: 'pending' };
+  return { state: 'marked', opaque: o['opaque'] !== false };
 }
 
 export interface FolderNode {
@@ -293,6 +315,8 @@ export interface LiveTab {
   effects: 'wet' | 'dry' | null;
   /** The tab's developer tools are open: docked beside its page, or in a window of their own (DESIGN.md §7.16). */
   devtools: DevtoolsPlace | null;
+  /** #601: a sandboxed popup's tab Chord won't make a fresh page for: the frame says why instead. */
+  sandboxBlocked?: boolean;
 }
 
 type DownloadState = 'progressing' | 'paused' | 'completed' | 'cancelled' | 'interrupted';
@@ -380,6 +404,8 @@ export interface ArchivedTab {
   favicon: string | null;
   reason: ArchiveReason;
   archivedAt: number;
+  /** #601: a sandboxed popup's tab, archived: restored, it's still one. */
+  sandbox?: TabSandbox;
 }
 
 /** Settings → General → "Archive tabs after": how long a Today tab may sit unused. */

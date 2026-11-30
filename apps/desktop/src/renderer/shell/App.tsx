@@ -145,6 +145,23 @@ function PlayerState({ tab }: { tab: TabNode }) {
 /** What the frame shows instead of a page that crashed, didn't load, may be unsafe, or plays in Chord Player (nothing while the page is fine). */
 function PageState({ tab, live, windowId }: { tab: TabNode; live: LiveTab | undefined; windowId: string }) {
   if (live?.threat) return <SafeBrowsingWarning threat={live.threat} nodeId={tab.id} windowId={windowId} />;
+  // A sandboxed popup's tab Chord won't make a fresh page for (#601): the planner's words, and a way out.
+  if (tab.sandbox && live?.sandboxBlocked) {
+    return (
+      <div className={styles.empty} role="alert" data-page-state data-sandbox-blocked>
+        <p className={styles.emptyTitle}>Chord can’t reopen this page safely.</p>
+        {tab.sandbox.state === 'pending' ? (
+          // Its page never got as far as saying (#609 r1, SF-4): Chord closed while it was still on its way.
+          <p className={styles.emptyBody}>It was still loading when Chord closed, before Chord could check how the site that opened it limited it.</p>
+        ) : (
+          <p className={styles.emptyBody}>The site that opened it limited what it could do, and Chord couldn’t put those limits back, so it didn’t load it.</p>
+        )}
+        <button type="button" className={styles.emptyButton} onClick={() => void api.state.dispatch({ t: 'tab.close', windowId, nodeId: tab.id })}>
+          Close tab
+        </button>
+      </div>
+    );
+  }
   if (live?.player) return <PlayerState tab={tab} />;
   if (live?.crashed) {
     return (
