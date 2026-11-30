@@ -671,11 +671,14 @@ export class Extensions {
   }
 
   private async installFromStore(profileId: string, id: string): Promise<InstalledExtension> {
+    ((globalThis as unknown as { __p528?: string[] }).__p528 ??= []).push(`${(performance.now() / 1000).toFixed(2)}s install: check`);
     const [info] = await this.deps.webStore.check([{ id }]);
+    ((globalThis as unknown as { __p528?: string[] }).__p528 ??= []).push(`${(performance.now() / 1000).toFixed(2)}s install: checked, downloading`);
     if (!info || info.status !== 'ok' || !info.version || !info.codebase) {
       throw new Error(info?.status === 'noupdate' || info?.status?.includes('unknown') ? 'The Chrome Web Store doesn’t have it.' : `The Chrome Web Store said “${info?.status ?? 'nothing'}”.`);
     }
     const path = await this.unpackFromStore(profileId, id, info.version, await this.deps.webStore.download(info), info.sha256);
+    ((globalThis as unknown as { __p528?: string[] }).__p528 ??= []).push(`${(performance.now() / 1000).toFixed(2)}s install: unpacked, loading`);
     const host = this.host(profileId, true)!;
     let ext: Electron.Extension;
     try {
@@ -691,8 +694,10 @@ export class Extensions {
     }
     const now = Date.now();
     const record: InstalledExtension = { id, profileId, name: ext.name, version: ext.version, source: 'store', path, notifiedVersion: null, pinned: true, installedAt: now, updatedAt: now };
+    ((globalThis as unknown as { __p528?: string[] }).__p528 ??= []).push(`${(performance.now() / 1000).toFixed(2)}s install: loaded, finishing`);
     this.deps.dispatch({ t: 'extension.record', extension: record });
     await this.finishInstall(record);
+    ((globalThis as unknown as { __p528?: string[] }).__p528 ??= []).push(`${(performance.now() / 1000).toFixed(2)}s install: done`);
     return record;
   }
 
@@ -743,12 +748,16 @@ export class Extensions {
     const worker = Boolean(manifest.background?.service_worker);
     if (worker) {
       // Workers start on demand; this one needs to be listening. (Already starting is fine.)
-      await host.session.serviceWorkers.startWorkerForScope(`chrome-extension://${record.id}/`).catch(() => undefined);
+      ((globalThis as unknown as { __p528?: string[] }).__p528 ??= []).push(`${(performance.now() / 1000).toFixed(2)}s finish: starting worker`);
+      await host.session.serviceWorkers.startWorkerForScope(`chrome-extension://${record.id}/`).catch((e: unknown) => { ((globalThis as unknown as { __p528?: string[] }).__p528 ??= []).push(`startWorkerForScope failed: ${String(e)}`); });
+      ((globalThis as unknown as { __p528?: string[] }).__p528 ??= []).push(`${(performance.now() / 1000).toFixed(2)}s finish: worker started`);
       if (record.notifiedVersion === null) {
         const enabled = (manifest.declarative_net_request?.rule_resources ?? []).filter((r) => r.enabled).map((r) => r.id);
-        await host.enableStaticRulesets(record.id, enabled);
+        const r = await host.enableStaticRulesets(record.id, enabled);
+        ((globalThis as unknown as { __p528?: string[] }).__p528 ??= []).push(`${(performance.now() / 1000).toFixed(2)}s finish: rulesets delivered=${r}`);
       }
-      await host.notifyInstalled(record.id, record.notifiedVersion === null ? { reason: 'install' } : { reason: 'update', previousVersion: record.notifiedVersion });
+      const n = await host.notifyInstalled(record.id, record.notifiedVersion === null ? { reason: 'install' } : { reason: 'update', previousVersion: record.notifiedVersion });
+      ((globalThis as unknown as { __p528?: string[] }).__p528 ??= []).push(`${(performance.now() / 1000).toFixed(2)}s finish: onInstalled delivered=${n}`);
     }
     // Recorded whether or not the extension was listening: one try per version, not one per launch.
     const current = this.deps.state().extensions[extensionKey(record.profileId, record.id)];

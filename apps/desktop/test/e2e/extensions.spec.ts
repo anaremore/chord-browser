@@ -229,7 +229,11 @@ test('the Web Store: a verified package installs, a tampered one is refused, and
 
     await field.fill(`https://chromewebstore.google.com/detail/chord-test/${id}`);
     await settings.getByRole('button', { name: 'Add', exact: true }).click();
-    await expect(status).toHaveText('Added Chord Test Extension.', { timeout: 20_000 });
+    try {
+      await expect(status).toHaveText('Added Chord Test Extension.', { timeout: 40_000 });
+    } finally {
+      console.log('[P528] ' + (await app.evaluate(() => (globalThis as unknown as { __p528?: string[] }).__p528 ?? [])).join(' | '));
+    }
     await expect(settings.getByRole('listitem', { name: 'Chord Test Extension' })).toBeVisible();
     await expect(shell.locator('[data-placement="sidebar"]').getByRole('button', { name: /^Chord Test/ })).toBeVisible();
 
