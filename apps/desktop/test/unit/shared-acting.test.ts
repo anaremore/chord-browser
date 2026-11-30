@@ -87,6 +87,14 @@ describe('A shared tab’s right to act and its pause (#578)', () => {
     expect(t.calls).toEqual([`paused ${t.mine} agent:1`]);
   });
 
+  it('a read-only share has nothing to pause: false, and Allow until done left alone (round 2, Fable)', () => {
+    const t = setup();
+    t.shares.share(t.mine, CODEX);
+    expect(t.shares.pauseActing(t.mine)).toBe(false);
+    expect(t.shares.acting(t.mine)).toBe('read');
+    expect(t.calls).toEqual([]);
+  });
+
   it('Read only, or the share ending, ends acting in the same change: its lease drains and Allow until done ends', () => {
     const t = setup();
     t.shares.share(t.mine, CODEX);
