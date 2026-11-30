@@ -118,7 +118,8 @@ const INPUT_LISTENERS: Record<string, (typeof CHECKS | Exempt | Gap)[]> = {
   'passwords/assist.ts': [CHECKS],
   'peek.ts': ["Peek's page: never an agent's (Peek opens from pinned tabs; agent tabs are never pinned); recheck in M2e"],
   // Peek's link gesture in a pinned tab: closed in M2e-2b, an assistant's click in your pinned tab never opens Peek.
-  'tabs.ts': [CHECKS],
+  // And guardRelatedNavigations' "yours" (#605 r2, SF2; the first in the file): never the assistant's input.
+  'tabs.ts': [CHECKS, CHECKS],
   'window.ts': ["the popover's card (Chord's UI): never an agent's page"],
 };
 
