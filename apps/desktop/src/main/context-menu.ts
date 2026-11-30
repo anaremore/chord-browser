@@ -7,6 +7,7 @@ import { searchEngine, searchUrl, type ActionId, type Platform, type SearchEngin
 import { clipboard, Menu, type BaseWindow, type ContextMenuParams, type MenuItem, type MenuItemConstructorOptions, type WebContents } from 'electron';
 import { acceleratorFor } from './menu';
 import { platform } from './platform';
+import { openFromFrame, topIsClean, type MenuRefusal } from './menu-open';
 import { proxies } from './proxy';
 
 export type ContextMenuDeps = MenuDeps & (WebMenuDeps | { surface: 'ui' | 'reader' });
@@ -21,6 +22,10 @@ interface WebMenuDeps {
   reload(): void;
   /** Its Back and Forward (tabs.go: a load waiting for its session is dropped first, #292). */
   go(way: 'back' | 'forward'): void;
+  /** Whether its page is a sandboxed popup's (#601's mark on its tab, or its floating page's: #606), pending included. */
+  marked(): boolean;
+  /** A link the menu couldn't open (#606, route 6): said where the page is. */
+  refused(why: MenuRefusal): void;
 }
 
 interface MenuDeps {
@@ -78,6 +83,13 @@ function buildContextMenu(contents: WebContents, params: ContextMenuParams, deps
   const history = contents.navigationHistory;
   const web = deps.surface === 'web';
   const isWebLink = deps.surface !== 'ui' && /^https?:/i.test(params.linkURL);
+  // A page's link opens as a fresh tab only from a top frame whose page said it isn't sandboxed, in a tab that isn't a
+  // sandboxed popup's (#606, route 6). Otherwise from its frame, as its own popup, keeping the limits its site set.
+  const fresh = !web || (Boolean(params.frame) && params.frame?.parent === null && !deps.marked() && topIsClean(contents, params.pageURL));
+  const openLink = (url: string, background: boolean) => {
+    if (fresh || deps.surface !== 'web') return deps.openTab(url, background);
+    void openFromFrame(contents, params.frame, params.frameURL || params.pageURL, url, background, deps.refused);
+  };
 
   // Spelling first, where the user is looking.
   if (params.misspelledWord) {
@@ -89,16 +101,18 @@ function buildContextMenu(contents: WebContents, params: ContextMenuParams, deps
 
   if (isWebLink) {
     section(
-      { label: 'Open link in new tab', click: () => deps.openTab(params.linkURL, false) },
-      { label: 'Open link in background tab', click: () => deps.openTab(params.linkURL, true) },
-      ...(deps.peek?.available() ? [{ label: 'Open link in Peek', click: () => deps.peek!.open(params.linkURL, { x: params.x, y: params.y }) }] : []),
+      { label: 'Open link in new tab', click: () => openLink(params.linkURL, false) },
+      { label: 'Open link in background tab', click: () => openLink(params.linkURL, true) },
+      // Peek's page is a fresh one: never for a link it couldn't open so (#606, B2).
+      ...(fresh && deps.peek?.available() ? [{ label: 'Open link in Peek', click: () => deps.peek!.open(params.linkURL, { x: params.x, y: params.y }) }] : []),
       { label: 'Copy link address', click: () => clipboard.writeText(params.linkURL) },
     );
   }
 
   if (web && params.mediaType === 'image' && params.srcURL) {
     section(
-      { label: 'Open image in new tab', click: () => deps.openTab(params.srcURL, false) },
+      // As a link (#606, SF10): from its frame when a fresh tab would drop its limits.
+      { label: 'Open image in new tab', click: () => openLink(params.srcURL, false) },
       { label: 'Copy image', click: () => contents.copyImageAt(params.x, params.y) },
       { label: 'Copy image address', click: () => clipboard.writeText(params.srcURL) },
       // A download started from main bypasses the session's requests (#331): never while its proxy is failing.

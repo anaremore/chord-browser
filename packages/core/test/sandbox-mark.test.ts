@@ -88,6 +88,16 @@ describe('a sandboxed popup’s tab (#601)', () => {
     expect(t.tab(reopened.id)?.sandbox).toEqual(MARKED);
   });
 
+  it('Peek’s page made a tab (tab.adopt, #606): its floating mark, pending included, is the tab’s; none, none', () => {
+    const t = setup();
+    t.run({ t: 'tab.adopt', windowId: 'w1', nodeId: 'pk', url: 'https://pop.test/', title: 'Pop', sandbox: { state: 'pending' } });
+    expect(t.tab('pk')!.sandbox).toEqual({ state: 'pending' });
+    t.run({ t: 'tab.adopt', windowId: 'w1', nodeId: 'mk', url: 'https://pop.test/', title: 'Pop', sandbox: MARKED });
+    expect(t.tab('mk')!.sandbox).toEqual(MARKED);
+    t.run({ t: 'tab.adopt', windowId: 'w1', nodeId: 'pl', url: 'https://plain.test/', title: 'Plain' });
+    expect(t.tab('pl')!.sandbox).toBeUndefined();
+  });
+
   it('Duplicate: a sandboxed popup’s tab’s copy is one too; a plain tab’s isn’t', () => {
     const t = setup();
     t.run({ t: 'tab.open', windowId: 'w1', url: 'https://pop.test/', id: 'q', sandbox: MARKED });

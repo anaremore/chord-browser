@@ -34,6 +34,7 @@ function browser(
     sleep: vi.fn((id: string) => void live.delete(id)),
     closeFloatingIn: vi.fn(),
     floatingAddress: (id: string) => (id === 'peek-w1' ? 'https://peeked.test/' : undefined),
+    floatingSandbox: () => undefined,
   };
   const dispatch = vi.fn((command: { t: string; nodeId?: string }) => {
     if (command.t === 'tab.sleep' && command.nodeId && pages[command.nodeId]?.reducerSleeps) live.delete(command.nodeId);
@@ -187,6 +188,7 @@ describe('holdPages with Peeks as they are (#461, #469)', () => {
       get: () => undefined,
       sleep: vi.fn(),
       floatingAddress: (id: string) => (floating.has(id) ? `https://${id}.test/` : undefined),
+      floatingSandbox: () => undefined,
       getFloating: (id: string) => floating.get(id),
       adopt: vi.fn((id: string) => {
         const view = floating.get(id);

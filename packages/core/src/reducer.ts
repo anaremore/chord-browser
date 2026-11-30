@@ -86,7 +86,8 @@ export type Command =
    * It lands at the top of `chordId`'s Today (the window's chord by default),
    * and the window goes there.
    */
-  | { t: 'tab.adopt'; windowId: WindowId; nodeId: NodeId; chordId?: ChordId; url: string; title: string; favicon?: string | null; live?: Partial<LiveTab> }
+  /** `sandbox` (#606, main's only): a floating page's mark, a popup's (pending included), carried to its tab. */
+  | { t: 'tab.adopt'; windowId: WindowId; nodeId: NodeId; chordId?: ChordId; url: string; title: string; favicon?: string | null; live?: Partial<LiveTab>; sandbox?: TabSandbox }
   /** Send a site's links to a chord (from Crest); a site has at most one route. */
   | { t: 'linkRoute.set'; host: string; chordId: ChordId }
   | { t: 'linkRoute.delete'; host: string }
@@ -1572,6 +1573,7 @@ function run(draft: Draft<State>, cmd: Command, ctx: Context, effects: Effect[])
         favicon: cmd.favicon ?? null,
         lastActiveAt: ctx.now,
         createdAt: ctx.now,
+        ...(cmd.sandbox ? { sandbox: { ...cmd.sandbox } } : {}),
       });
       draft.live[cmd.nodeId] = { ...IDLE_LIVE, ...cmd.live };
       leave(draft, win, ctx);

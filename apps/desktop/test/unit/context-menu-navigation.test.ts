@@ -17,7 +17,7 @@ function open() {
     navigationHistory: { canGoBack: () => true, canGoForward: () => true, goBack: vi.fn(), goForward: vi.fn() },
     reload: vi.fn(),
   });
-  const deps = { surface: 'web' as const, inspect: false, searchEngine: () => 'google' as const, openTab: vi.fn(), placement: () => undefined, navigates: vi.fn(), go: vi.fn(), reload: vi.fn() };
+  const deps = { surface: 'web' as const, inspect: false, searchEngine: () => 'google' as const, openTab: vi.fn(), placement: () => undefined, navigates: vi.fn(), go: vi.fn(), reload: vi.fn(), marked: () => false, refused: vi.fn() };
   attachContextMenu(page as unknown as WebContents, deps);
   let items: { label: string; choose(): void }[] = [];
   observeContextMenusForTests((_contents, seen) => (items = seen));
