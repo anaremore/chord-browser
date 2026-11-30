@@ -2308,10 +2308,15 @@ export class Browser {
     const node = nodeOf(this.store.state, nodeId);
     const peekWindow = this.peeks.windowOf(nodeId);
     const windowId = peekWindow ?? this.windowShowing(nodeId);
+    // An agent's tab opens nothing, and its chord would drop the tab without a word (#613 r2): said as the agent's.
+    if (!peekWindow && this.isAgentNode(nodeId)) return this.menuRefused(this.windowOfId(windowId), 'agent');
     const chordId = peekWindow ? this.peeks.chordOf(nodeId) : node?.chordId;
     if (!windowId || !chordId) return this.menuRefused(this.lastNormalWindow(), 'changed');
-    if (peekWindow) this.peeks.close(this.windows.get(peekWindow)!);
-    this.store.dispatch({ t: 'tab.open', windowId, url, background, chordId, sandbox: { state: 'marked', opaque: true } });
+    const id = uuidv7();
+    // In front: Peek gives way to it. Behind: Peek stays, and it's said with Show, as Peek's other links (#613 r2, N5).
+    if (peekWindow && !background) this.peeks.close(this.windows.get(peekWindow)!);
+    this.store.dispatch({ t: 'tab.open', windowId, url, background, chordId, id, sandbox: { state: 'marked', opaque: true } });
+    if (peekWindow && background) this.windows.get(windowId)?.toast({ id: `opened-behind:${id}`, message: 'Opened in a new tab', action: { label: 'Show', command: { t: 'tab.activate', windowId, nodeId: id } } });
   }
 
   /**
@@ -2564,13 +2569,7 @@ export class Browser {
       surface: 'reader',
       inspect: !app.isPackaged,
       searchEngine: () => this.store.state.settings.searchEngine,
-      openTab: (url, background) => {
-        const windowId = this.windowShowing(nodeId);
-        // A sandboxed popup's tab's reader view (#613 r1, S2): no fresh page of its links; said.
-        const node = nodeOf(this.store.state, nodeId);
-        if (node?.kind === 'tab' && node.sandbox) return this.menuRefused(this.windowOfId(windowId), 'reader');
-        if (windowId) this.store.dispatch({ t: 'tab.open', windowId, url, background });
-      },
+      openTab: (url, background) => this.readerOpenTab(nodeId, url, background),
       placement: () => {
         const owner = this.windowFor(contents)?.window;
         const bounds = this.readers.viewFor(nodeId)?.getBounds();
@@ -2584,6 +2583,14 @@ export class Browser {
     // Ctrl + wheel (and pinching) changes the text size, as the zoom keys do.
     contents.on('zoom-changed', (_event, direction) => this.stepReaderSize(direction === 'in' ? 1 : -1));
     contents.once('destroyed', () => this.readerSent.delete(contents.id));
+  }
+
+  /** Reader view's menu's new tab: beside its tab; a sandboxed popup's tab's reader opens no fresh page (#613 r1, S2), and says so. */
+  private readerOpenTab(nodeId: NodeId, url: string, background: boolean): void {
+    const windowId = this.windowShowing(nodeId);
+    const node = nodeOf(this.store.state, nodeId);
+    if (node?.kind === 'tab' && node.sandbox) return this.menuRefused(this.windowOfId(windowId), 'reader');
+    if (windowId) this.store.dispatch({ t: 'tab.open', windowId, url, background });
   }
 
   /** Reader view's text, a size bigger or smaller (every reader view follows: it's one setting). */

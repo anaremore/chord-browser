@@ -24,10 +24,16 @@ export function hearSandboxReports(contents: WebContents): void {
     const r = raw as { domain?: unknown; opaque?: unknown; web?: unknown; url?: unknown };
     reports.set(contents, { url: typeof r.url === 'string' ? r.url : '', clean: r.domain === CLEAN && r.web === true && r.opaque === false });
   });
-  // The same document at another address (pushState, replaceState, a fragment): its report moves with it (#613 r1, S1).
+  // The same document at another address (pushState, replaceState, a fragment): its report moves with it (#613 r1, S1),
+  // only when it's the document that reported, at the address it was at (#613 r2, Fable's N2: a blob: or about:blank
+  // top that never reports never takes the last document's clean report).
+  let at = '';
+  contents.on('did-navigate', (_event, url) => void (at = url));
   contents.on('did-navigate-in-page', (_event, url, isMainFrame) => {
+    if (!isMainFrame) return;
     const report = reports.get(contents);
-    if (isMainFrame && report) reports.set(contents, { ...report, url });
+    if (report && bare(report.url) === bare(at || report.url)) reports.set(contents, { ...report, url });
+    at = url;
   });
 }
 
@@ -41,8 +47,12 @@ export function topIsClean(contents: WebContents, pageURL: string): boolean {
 
 interface Intent {
   url: string;
-  /** The name its window.open gives (#613 r1, N1): only that open is the menu's, never another to the same address. */
-  name: string;
+  /**
+   * Its window.open's features: `noopener` and a nonce of its own (#613 r1, N1; r2), exactly. Only that open is the
+   * menu's, never another to the same address. A feature Chromium doesn't know is ignored, never the page's to see (as
+   * a window name would be: #613 r2, Fable's N3).
+   */
+  features: string;
   background: boolean;
   expires: number;
   spent: boolean;
@@ -83,13 +93,14 @@ export function refuseMenuIntent(contents: WebContents, details: Pick<HandlerDet
 }
 
 /**
- * The menu's intent this popup is, if any: its address, its name (a nonce: N1), and `noopener`, which a frame that
- * replaced window.open could drop to keep a handle on the tab you chose (N2); before its time is up.
+ * The menu's intent this popup is, if any: its address and its features exactly as the menu wrote them (the nonce: N1;
+ * `noopener`, which a frame that replaced window.open could drop or undo to keep a handle on the tab you chose: N2,
+ * and Chromium takes a feature's last value, so `noopener,noopener=0` would: #613 r2), before its time is up.
  */
-function matching(contents: WebContents, { url, frameName, features }: Pick<HandlerDetails, 'url' | 'frameName' | 'features'>): Intent | undefined {
+function matching(contents: WebContents, { url, features }: Pick<HandlerDetails, 'url' | 'frameName' | 'features'>): Intent | undefined {
   const intent = intents.get(contents);
   if (!intent || intent.spent || Date.now() > intent.expires) return undefined;
-  if (!sameUrl(intent.url, url) || frameName !== intent.name || !/(^|,)\s*noopener\s*(=\s*(1|yes|true))?\s*(,|$)/i.test(features)) return undefined;
+  if (!sameUrl(intent.url, url) || features !== intent.features) return undefined;
   return intent;
 }
 
@@ -118,10 +129,10 @@ export async function openFromFrame(
 ): Promise<void> {
   if (!/^https?:/i.test(url)) return refused('address');
   if (contents.isDestroyed() || !frame || frame.isDestroyed() || frame.detached || frame.url !== frameURL) return refused('changed');
-  const name = `chord-menu-${randomUUID()}`;
-  const intent: Intent = { url, name, background, expires: Date.now() + INTENT_MS, spent: false };
+  const features = `noopener,chord-menu-${randomUUID()}`;
+  const intent: Intent = { url, features, background, expires: Date.now() + INTENT_MS, spent: false };
   intents.set(contents, intent);
-  const code = `void window.open(${JSON.stringify(url)}, ${JSON.stringify(name)}, 'noopener')`;
+  const code = `void window.open(${JSON.stringify(url)}, '_blank', ${JSON.stringify(features)})`;
   // A top frame: in a world of Chord's (SF7), with your gesture. A frame: in its own (Electron has no other for it).
   const top = frame.parent === null && frame === contents.mainFrame;
   const run = top ? contents.executeJavaScriptInIsolatedWorld(MENU_WORLD, [{ code }], true) : frame.executeJavaScript(code, true);

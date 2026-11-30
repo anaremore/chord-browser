@@ -28,7 +28,7 @@ vi.mock('../../src/main/app-icon', () => ({ windowIcon: () => undefined }));
 // An agent's tab's holds (its file pickers, its service workers) need a debugger: here, held at once, nothing to hold.
 vi.mock('../../src/main/agents/pickers', () => ({ holdFilePickers: async () => undefined, bypassServiceWorkers: async () => true, firstLoadPending: () => false, holdFailed: () => undefined, setFirstLoadPending: () => undefined }));
 vi.mock('../../src/main/platform', () => ({ platform: 'linux', applyMaterial: vi.fn(), onUiScale: () => () => undefined, systemInfo: () => ({}), titleBarOverlay: () => ({}), trafficLightPosition: () => ({ x: 0, y: 0 }), windowChromeOptions: () => ({}) }));
-const { TabManager } = await import('../../src/main/tabs');
+const { TabManager, openedBy } = await import('../../src/main/tabs');
 const { openFromFrame } = await import('../../src/main/menu-open');
 
 const NODE = 'n1' as NodeId;
@@ -268,6 +268,8 @@ describe('a mini window’s new-tab link: a mini window of its own (#613 r1, the
     expect(response).toMatchObject({ action: 'allow', outlivesOpener: true });
     expect(returned).toBe(guest);
     expect(t.miniGuests).toEqual([[FLOAT, 'https://news.example/a', guest]]);
+    // Who opened it, for #605's related-navigation guard (#613 r2, Fable's S1).
+    expect(openedBy.get(guest as never)).toBe(page);
     expect(opened).toEqual([]);
     expect(t.refused).toEqual([]);
     expect(page.loadURL).not.toHaveBeenCalled();
@@ -325,8 +327,8 @@ describe('a floating popup’s mark (#606, SF1)', () => {
 describe('the page menu’s open from a frame (#606, route 6, SF4)', () => {
   /** What the menu's window.open asks of main's handler: its address, its nonce name, noopener (menu-open.ts). */
   const heard = (code: string) => {
-    const m = /^void window\.open\(("[^"]+"), "([^"]+)", 'noopener'\)$/.exec(code)!;
-    return { url: JSON.parse(m[1]!) as string, frameName: m[2]!, features: 'noopener' };
+    const m = /^void window\.open\(("[^"]+"), '_blank', "([^"]+)"\)$/.exec(code)!;
+    return { url: JSON.parse(m[1]!) as string, frameName: '', features: m[2]! };
   };
   /** The menu's open: the top frame's window.open, run in Chord's world, reaches the page's handler as Chromium sends it. */
   const viaMenu = async (t: ReturnType<typeof setup>, page: FakeContents, background: boolean, url = 'https://news.example/a', asked?: (d: ReturnType<typeof heard>) => Partial<HandlerDetails>) => {
@@ -375,8 +377,8 @@ describe('the page menu’s open from a frame (#606, route 6, SF4)', () => {
     expect(t.peekGuests).toHaveLength(1);
   });
 
-  it('another address, another name, or no noopener than the menu’s: not the menu’s (Peek as any), and the menu says it didn’t open', async () => {
-    for (const change of [{ url: 'https://elsewhere.example/' }, { frameName: '' }, { features: '' }]) {
+  it('another address, or other features than the menu’s: not the menu’s (Peek as any), and the menu says it didn’t open', async () => {
+    for (const change of [{ url: 'https://elsewhere.example/' }, { features: 'noopener' }, { features: '' }]) {
       const t = setup();
       const { opened, refused } = await viaMenu(t, t.view.page, true, 'https://news.example/a', () => change);
       expect(opened, JSON.stringify(change)).toEqual([]);

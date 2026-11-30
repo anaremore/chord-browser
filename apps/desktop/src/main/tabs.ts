@@ -1192,7 +1192,11 @@ export class TabManager {
           overrideBrowserWindowOptions: { webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false } },
           createWindow: (options) => {
             const guest = (options as { webContents: WebContents }).webContents;
-            if (page.isDestroyed() || guest.session !== page.session || !this.deps.onMiniGuest?.(openerNodeId, url, guest)) return closeLater(guest);
+            if (page.isDestroyed() || guest.session !== page.session) return closeLater(guest);
+            // Who opened it (#605 r2, SF1): the frame's page, or the mini window's; #605's related-navigation guard
+            // reads it (#613 r2, Fable's S1).
+            openedBy.set(guest, (guest.opener ? electronContents.fromFrame(guest.opener) : undefined) ?? page);
+            if (!this.deps.onMiniGuest?.(openerNodeId, url, guest)) return closeLater(guest);
             return guest;
           },
         };

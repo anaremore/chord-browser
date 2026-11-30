@@ -16,10 +16,11 @@ const { attachContextMenu, observeContextMenusForTests } = await import('../../s
 const { hearSandboxReports, refuseMenuIntent, takeMenuIntent, topIsClean } = await import('../../src/main/menu-open');
 
 /** The window.open the menu ran, and what main's handler hears of it: its address, its name (the nonce), its features. */
-const OPEN = /^void window\.open\(("[^"]+"), "(chord-menu-[0-9a-f-]{36})", 'noopener'\)$/;
-const heard = (code: string, features = 'noopener') => {
+/** The menu's window.open: its address, '_blank', and its features (noopener and its nonce, #613 r2). */
+const OPEN = /^void window\.open\(("[^"]+"), '_blank', "(noopener,chord-menu-[0-9a-f-]{36})"\)$/;
+const heard = (code: string) => {
   const m = OPEN.exec(code)!;
-  return { url: JSON.parse(m[1]!) as string, frameName: m[2]!, features };
+  return { url: JSON.parse(m[1]!) as string, frameName: '', features: m[2]! };
 };
 
 const CLEAN = "Failed to set the 'domain' property on 'Document': '' is an empty domain.";
@@ -139,22 +140,35 @@ describe('the page menu’s new-tab links (#606, route 6)', () => {
     }
   });
 
-  it('the open, spent by main’s handler: nothing said; the intent is one-shot, for its address, its name and noopener only, its background kept (N1, N2)', async () => {
+  it('the open, spent by main’s handler: nothing said; the intent is one-shot, for its address and its features exactly, its background kept (N1, N2; #613 r2)', async () => {
     const t = page();
+    // What main's handler gave for each way the page could ask (asserted outside: a throw in here would be swallowed).
+    const seen: [string, unknown][] = [];
     t.inner.executeJavaScript.mockImplementationOnce(async (code: string) => {
       const d = heard(code);
       const contents = t.contents as unknown as WebContents;
-      expect(takeMenuIntent(contents, { ...d, url: 'https://elsewhere.test/' })).toBeUndefined();
-      // Another open to the same address (another name: a page's own), or the menu's without noopener: not the menu's.
-      expect(takeMenuIntent(contents, { ...d, frameName: '' })).toBeUndefined();
-      expect(takeMenuIntent(contents, { ...d, frameName: 'chord-menu-00000000-0000-0000-0000-000000000000' })).toBeUndefined();
-      expect(takeMenuIntent(contents, { ...d, features: '' })).toBeUndefined();
-      expect(takeMenuIntent(contents, { ...d, features: 'noopener=0' })).toBeUndefined();
-      expect(takeMenuIntent(contents, d)).toEqual({ background: true });
-      expect(takeMenuIntent(contents, d)).toBeUndefined();
+      const ask = (what: string, details: typeof d) => seen.push([what, takeMenuIntent(contents, details)]);
+      ask('another address', { ...d, url: 'https://elsewhere.test/' });
+      ask('no features', { ...d, features: '' });
+      ask('noopener alone (another open)', { ...d, features: 'noopener' });
+      ask('noopener undone after', { ...d, features: `${d.features},noopener=0` });
+      ask('noopener undone before', { ...d, features: d.features.replace('noopener', 'noopener=0') });
+      ask('another nonce', { ...d, features: 'noopener,chord-menu-00000000-0000-0000-0000-000000000000' });
+      ask('the menu’s', d);
+      ask('the menu’s again', d);
     });
     t.choose(t.menu(t.inner), 'Open link in background tab');
     await settle();
+    expect(seen).toEqual([
+      ['another address', undefined],
+      ['no features', undefined],
+      ['noopener alone (another open)', undefined],
+      ['noopener undone after', undefined],
+      ['noopener undone before', undefined],
+      ['another nonce', undefined],
+      ['the menu’s', { background: true }],
+      ['the menu’s again', undefined],
+    ]);
     expect(t.deps.refused).not.toHaveBeenCalled();
     expect(t.deps.scriptless).not.toHaveBeenCalled();
   });
@@ -186,16 +200,28 @@ describe('the page menu’s new-tab links (#606, route 6)', () => {
     await settle();
     expect(u.deps.scriptless).not.toHaveBeenCalled();
     expect(u.deps.refused).toHaveBeenCalledWith('limited');
+    // A frame that moved on (another document) by the time its open erred: not taken as scriptless (#613 r2).
+    const v = page();
+    v.inner.executeJavaScript.mockImplementationOnce(async () => {
+      v.inner.url = 'https://site.test/elsewhere';
+      throw new Error('Script not run');
+    });
+    v.choose(v.menu(v.inner), 'Open link in new tab');
+    await settle();
+    expect(v.deps.scriptless).not.toHaveBeenCalled();
+    expect(v.deps.refused).toHaveBeenCalledWith('limited');
   });
 
   it('refused by main as it came (an agent’s tab): said as such, never as limited (S4)', async () => {
     const t = page();
+    const seen: unknown[] = [];
     t.inner.executeJavaScript.mockImplementationOnce(async (code: string) => {
-      expect(refuseMenuIntent(t.contents as unknown as WebContents, heard(code), 'agent')).toBe(true);
-      expect(takeMenuIntent(t.contents as unknown as WebContents, heard(code))).toBeUndefined();
+      seen.push(refuseMenuIntent(t.contents as unknown as WebContents, heard(code), 'agent'));
+      seen.push(takeMenuIntent(t.contents as unknown as WebContents, heard(code)));
     });
     t.choose(t.menu(t.inner), 'Open link in new tab');
     await settle();
+    expect(seen).toEqual([true, undefined]);
     expect(t.deps.refused).toHaveBeenCalledWith('agent');
     expect(refuseMenuIntent(t.contents as unknown as WebContents, { url: LINK, frameName: '', features: 'noopener' }, 'agent')).toBe(false);
   });
@@ -210,16 +236,19 @@ describe('the page menu’s new-tab links (#606, route 6)', () => {
     });
     t.choose(t.menu(t.inner), 'Open link in new tab');
     await settle();
+    const seen: unknown[] = [];
     t.inner.executeJavaScript.mockImplementationOnce(async (code: string) => {
       const second = heard(code);
-      expect(second.frameName).not.toBe(first!.frameName);
-      expect(takeMenuIntent(t.contents as unknown as WebContents, first!)).toBeUndefined();
-      expect(takeMenuIntent(t.contents as unknown as WebContents, second)).toEqual({ background: true });
+      seen.push(second.features !== first!.features);
+      seen.push(takeMenuIntent(t.contents as unknown as WebContents, first!));
+      seen.push(takeMenuIntent(t.contents as unknown as WebContents, second));
     });
     t.choose(t.menu(t.inner), 'Open link in background tab');
     await settle();
     release();
     await settle();
+    // A fresh nonce; the first's no longer the menu's; the second's is.
+    expect(seen).toEqual([true, undefined, { background: true }]);
     // The first's open never came as the menu's: said.
     expect(t.deps.refused).toHaveBeenCalledWith('limited');
     expect(t.deps.refused).toHaveBeenCalledTimes(1);
@@ -228,12 +257,14 @@ describe('the page menu’s new-tab links (#606, route 6)', () => {
   it('its time up (3 s): not the menu’s any more', async () => {
     vi.useFakeTimers();
     const t = page();
+    const seen: unknown[] = [];
     t.inner.executeJavaScript.mockImplementationOnce(async (code: string) => {
       vi.setSystemTime(Date.now() + 3001);
-      expect(takeMenuIntent(t.contents as unknown as WebContents, heard(code))).toBeUndefined();
+      seen.push(takeMenuIntent(t.contents as unknown as WebContents, heard(code)));
     });
     t.choose(t.menu(t.inner), 'Open link in new tab');
     await vi.advanceTimersByTimeAsync(10);
+    expect(seen).toEqual([undefined]);
     expect(t.deps.refused).toHaveBeenCalledWith('limited');
   });
 
@@ -283,6 +314,15 @@ describe('the page menu’s new-tab links (#606, route 6)', () => {
     const u = page({ report: { domain: SANDBOXED, opaque: true, web: true, url: PAGE } });
     u.contents.emit('did-navigate-in-page', {}, 'https://site.test/route/2', true);
     expect(topIsClean(u.contents as unknown as WebContents, 'https://site.test/route/2')).toBe(false);
+  });
+
+  it('a document that never reported (blob:, about:blank) never takes the last one’s clean report by moving (#613 r2, Fable’s N2)', () => {
+    const t = page();
+    t.contents.emit('did-navigate', {}, PAGE);
+    // A new top document, which sends no report: the clean one is still the last document's.
+    t.contents.emit('did-navigate', {}, 'blob:https://site.test/1');
+    t.contents.emit('did-navigate-in-page', {}, 'https://site.test/route/3', true);
+    expect(topIsClean(t.contents as unknown as WebContents, 'https://site.test/route/3')).toBe(false);
   });
 
   it.each([
