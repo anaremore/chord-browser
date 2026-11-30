@@ -332,6 +332,7 @@ describe('a remade page’s answers (#601 PR 2; #617 r1)', () => {
     ['another refusal than the sandbox’s', { domain: "Failed to set the 'domain' property on 'Document': Assignment is forbidden for the 'data:' scheme.", opaque: true, scripts: true, web: true }, { state: 'marked', opaque: true, scripts: true }],
     ['its origin where the policy has none', { domain: SANDBOXED_MESSAGE, opaque: false, scripts: true, web: true }, { state: 'marked', opaque: true, scripts: true }],
     ['scripts where the policy has none', { domain: SANDBOXED_MESSAGE, opaque: true, scripts: true, web: true }, { state: 'marked', opaque: true, scripts: false }],
+    ['its origin unknown where the policy has none', { domain: SANDBOXED_MESSAGE, scripts: true, web: true }, { state: 'marked', opaque: true, scripts: true }],
   ] as const)('the tripwire: a page of the site answering %s is closed; the frame, and no remake loop', async (_what, answer, sandbox) => {
     const t = await remade(sandbox as TabSandbox);
     say(t.guest, answer);
@@ -501,7 +502,91 @@ describe('the remake’s other gates (#617 r1: each fails its row when removed)'
     expect(guest.navigationHistory.restore).toHaveBeenCalledWith({ entries: [{ url: 'https://typed.example/', title: '' }], index: 0 });
   });
 
-  it('scripts read by the look go into an original’s mark, the loosest seen (pending, then no scripts, then scripts)', async () => {
+  it('scripts read by the look go into an original’s mark: pending, then scripts; a later no-scripts page keeps the loosest seen', async () => {
+    const t = setup();
+    const page = new FakeContents();
+    const look = vi.fn();
+    Object.assign(page, { session: t.session, opener: null, executeJavaScriptInIsolatedWorld: look, mainFrame: undefined, isLoading: () => false });
+    t.manager.createFloating('f1' as NodeId, { session: t.session, url: 'https://x.example/', private: false, guest: page as never });
+    look.mockResolvedValueOnce({ domain: SANDBOXED_MESSAGE, opaque: true, scripts: true, web: true });
+    page.emit('did-navigate', {}, 'https://x.example/', 200);
+    await settle();
+    expect(t.manager.floatingSandbox('f1' as NodeId)).toEqual({ state: 'marked', opaque: true, scripts: true });
+    look.mockResolvedValueOnce({ domain: SANDBOXED_MESSAGE, opaque: true, scripts: false, web: true });
+    page.emit('did-navigate', {}, 'https://x.example/', 200);
+    await settle();
+    expect(t.manager.floatingSandbox('f1' as NodeId)).toEqual({ state: 'marked', opaque: true, scripts: true });
+  });
+
+});
+
+describe('a JavaScript-off page stays so (#617 r2, Fable’s B1)', () => {
+  async function remadeOff() {
+    const t = setup({ sandbox: { state: 'marked', opaque: true, scripts: false } });
+    t.manager.ensure(KEPT);
+    const { guest } = t.popup(blank(false));
+    await settle();
+    return { ...t, guest };
+  }
+  const prefs = (v: unknown) => (v as FakeView).options?.webPreferences;
+  const ask = (page: FakeContents) => {
+    const handler = page.setWindowOpenHandler.mock.calls[0]![0] as (d: Partial<HandlerDetails>) => WindowOpenHandlerResponse;
+    const response = handler({ url: 'https://child.example/', disposition: 'foreground-tab', features: '', frameName: '' });
+    const child = new FakeContents();
+    Object.assign(child, { session: (page as unknown as { session: object }).session, opener: null, executeJavaScriptInIsolatedWorld: vi.fn(async () => null), mainFrame: undefined });
+    if (response.action === 'allow') response.createWindow!({ webContents: child } as never);
+    return { response, child };
+  };
+  const js = (r: WindowOpenHandlerResponse) => (r as { overrideBrowserWindowOptions?: { webPreferences?: { javascript?: boolean } } }).overrideBrowserWindowOptions?.webPreferences?.javascript;
+
+  it('every view around such a page is made with its preferences whole, JavaScript off: the remade page’s, and its popup’s tab', async () => {
+    const t = await remadeOff();
+    expect(prefs(t.manager.get(KEPT))).toEqual({ sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false, javascript: false });
+    const { child } = ask(t.guest);
+    const childTab = t.made.find((n) => n.url === 'https://child.example/')!;
+    expect((t.manager.get(childTab.id) as unknown as FakeView).page).toBe(child);
+    expect(prefs(t.manager.get(childTab.id))).toMatchObject({ sandbox: true, javascript: false });
+    // A scripted page's popup's view: its preferences whole, scripts as made.
+    const on = setup();
+    on.manager.ensure(KEPT);
+    const scripted = on.popup(blank(true));
+    await settle();
+    ask(scripted.guest);
+    const tab = on.made.find((n) => n.url === 'https://child.example/')!;
+    expect(prefs(on.manager.get(tab.id))).toEqual({ sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false });
+  });
+
+  it('a popup window it opens (window features) is JavaScript off too, and what that opens (wirePopup)', async () => {
+    const t = await remadeOff();
+    const window = new FakeContents();
+    Object.assign(window, { session: t.session });
+    t.guest.emit('did-create-window', { removeMenu: vi.fn(), webContents: window });
+    expect(js(ask(window).response)).toBe(false);
+    // A scripted page's popup window: untouched.
+    const on = setup();
+    on.manager.ensure(KEPT);
+    const scripted = on.popup(blank(true));
+    await settle();
+    const plain = new FakeContents();
+    Object.assign(plain, { session: on.session });
+    scripted.guest.emit('did-create-window', { removeMenu: vi.fn(), webContents: plain });
+    expect(js(ask(plain).response)).not.toBe(false);
+  });
+
+  it('its popup’s tab running scripts anyway (its preferences slipped): closed, and the frame; its mark never says scripts', async () => {
+    const t = await remadeOff();
+    const { child } = ask(t.guest);
+    const childTab = t.made.find((n) => n.url === 'https://child.example/')!;
+    child.ipc.emit('page:sandbox', { senderFrame: undefined }, { domain: SANDBOXED_MESSAGE, opaque: true, web: true });
+    (child as unknown as { executeJavaScriptInIsolatedWorld: ReturnType<typeof vi.fn> }).executeJavaScriptInIsolatedWorld.mockResolvedValue({ domain: SANDBOXED_MESSAGE, opaque: true, scripts: true, web: true });
+    child.emit('did-navigate', {}, 'https://child.example/', 200);
+    await settle();
+    expect(t.manager.get(childTab.id)).toBeUndefined();
+    expect(child.close).toHaveBeenCalled();
+    expect(t.commands.filter((c) => c.t === 'tab.sandbox' && c.nodeId === childTab.id && (c.sandbox as { scripts?: boolean } | null)?.scripts === true)).toEqual([]);
+  });
+
+  it('a mark that says no scripts never turns to scripts by a page’s report (a popup that isn’t JavaScript off)', async () => {
     const t = setup();
     const page = new FakeContents();
     const look = vi.fn();
@@ -510,10 +595,23 @@ describe('the remake’s other gates (#617 r1: each fails its row when removed)'
     look.mockResolvedValueOnce({ domain: SANDBOXED_MESSAGE, opaque: true, scripts: false, web: true });
     page.emit('did-navigate', {}, 'https://x.example/', 200);
     await settle();
-    expect(t.manager.floatingSandbox('f1' as NodeId)).toEqual({ state: 'marked', opaque: true, scripts: false });
-    look.mockResolvedValueOnce({ domain: SANDBOXED_MESSAGE, opaque: true, scripts: true, web: true });
+    look.mockResolvedValueOnce({ domain: SANDBOXED_MESSAGE, opaque: false, scripts: true, web: true });
     page.emit('did-navigate', {}, 'https://x.example/', 200);
     await settle();
-    expect(t.manager.floatingSandbox('f1' as NodeId)).toEqual({ state: 'marked', opaque: true, scripts: true });
+    // Its origin may loosen (the original's loosest); its scripts never.
+    expect(t.manager.floatingSandbox('f1' as NodeId)).toEqual({ state: 'marked', opaque: false, scripts: false });
+  });
+
+  it('a remade page whose restore fails is never loaded fresh: tripped (Opus’s N-1)', async () => {
+    const t = setup();
+    t.manager.ensure(KEPT);
+    const host = t.hosts[0]!;
+    void host;
+    const { guest } = t.popup(blank(true));
+    Object.assign(guest.navigationHistory, { restore: vi.fn(async () => Promise.reject(new Error('refused'))), length: () => 0 });
+    await settle();
+    expect(guest.loadURL).not.toHaveBeenCalled();
+    expect(t.manager.get(KEPT)).toBeUndefined();
+    expect(t.live()?.sandboxBlocked).toBe(true);
   });
 });

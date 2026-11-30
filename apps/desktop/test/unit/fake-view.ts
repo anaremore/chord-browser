@@ -53,7 +53,10 @@ export class FakeContents extends EventEmitter {
 export class FakeView {
   readonly page: FakeContents;
   /** A view around a page made already (a popup adopted as a tab, #598), or a new page. */
-  constructor(options?: { webContents?: FakeContents }) {
+  /** What it was made with (#617 r2: a guest's view keeps its preferences). */
+  readonly options: { webContents?: FakeContents; webPreferences?: Record<string, unknown> } | undefined;
+  constructor(options?: { webContents?: FakeContents; webPreferences?: Record<string, unknown> }) {
+    this.options = options;
     this.page = options?.webContents ?? new FakeContents();
   }
   get webContents(): FakeContents | undefined {

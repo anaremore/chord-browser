@@ -177,6 +177,18 @@ function scriptsOffFor(opener: WebContents, response: WindowOpenHandlerResponse)
 }
 /** Pages made with JavaScript off (#617 r1): a remade no-scripts page, and what each opens. Electron can't be asked. */
 const scriptsOff = new WeakSet<WebContents>();
+/**
+ * The view for a page Chromium made (an adopted popup, Peek's or a mini window's, a remade one), with its preferences
+ * whole: a view made around a page with none drops what it was made with, and the first recompute (a load, a colour
+ * scheme, a user agent) turned scripts back on in a JavaScript-off page (#617 r2, Fable's B1, measured in the
+ * container). Every wrap of a guest goes through here, so none can forget.
+ */
+function guestView(guest: WebContents): WebContentsView {
+  return new WebContentsView({
+    webContents: guest,
+    webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false, ...(scriptsOff.has(guest) ? { javascript: false } : {}) },
+  });
+}
 /** #598's look at an adopted popup's page: #68's probe (frames.ts), in a world of its own. */
 export const SANDBOX_WORLD = 4450;
 /** What a look that got no answer in time gives: pending still while the page loads, a mark once it's stopped. */
@@ -196,7 +208,7 @@ export const SANDBOX_LOOK = `(() => {
   let domain, opaque, scripts, web;
   try { document.domain = ''; domain = 'no throw'; } catch (e) { try { domain = String(e && e.message); } catch {} }
   try { opaque = self.origin === 'null'; } catch {}
-  try { scripts = !matchMedia('(scripting: none)').matches; } catch {}
+  try { scripts = matchMedia('(scripting: enabled)').matches ? true : matchMedia('(scripting: none)').matches ? false : undefined; } catch {}
   try { web = location.protocol === 'http:' || location.protocol === 'https:'; } catch {}
   return { domain, opaque, scripts, web };
 })()`;
@@ -625,7 +637,7 @@ export class TabManager {
     if (guest) {
       // A popup made into this tab (openFrom): its view, around the page Chromium made, which loads itself.
       this.adopting.delete(nodeId);
-      const view = new WebContentsView({ webContents: guest });
+      const view = guestView(guest);
       view.setBorderRadius(frameRadius[platform]);
       this.views.set(nodeId, view);
       this.wire(nodeId, guest, false);
@@ -783,6 +795,11 @@ export class TabManager {
       // Its address instead, once the session is ready (Neon's NN2, round 1 of #323); never over a load asked for
       // since, waiting or already loading (round 2).
       if (contents.isDestroyed() || contents.navigationHistory.length() > 0 || this.loadTurns.get(contents) !== turn) return;
+      // A remade page is never loaded fresh (#617 r2, Opus's N-1): the tripwire closes it, and the frame shows.
+      if (this.remade.has(contents)) {
+        const nodeId = this.nodeFor(contents);
+        return nodeId ? this.tripped(nodeId, contents) : undefined;
+      }
       this.whenProxied(contents, () => void contents.loadURL(url).catch(() => {}));
     });
   }
@@ -796,7 +813,7 @@ export class TabManager {
   createFloating(nodeId: NodeId, { session, url, private: isPrivate, guest }: { session: Session; url: string; private: boolean; guest?: WebContents }): WebContentsView {
     // A popup Chromium made (#606: Peek's, from a pinned tab's link): its view is made around it, and it loads itself.
     const view = guest
-      ? new WebContentsView({ webContents: guest })
+      ? guestView(guest)
       : new WebContentsView({
           webPreferences: { session, sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false },
         });
@@ -1437,19 +1454,19 @@ export class TabManager {
 
   /** The remade guest as the tab's page: wired as any, its history restored (or its address loaded) once its session's ready. */
   private adoptRemade(nodeId: NodeId, node: TabNode, guest: WebContents): void {
-    const view = new WebContentsView({ webContents: guest });
+    // Made with JavaScript off (a no-scripts policy): its view keeps it so, and what it opens is too (#617 r1, r2).
+    if (!sandboxPolicy(node.sandbox!).scripts) scriptsOff.add(guest);
+    const view = guestView(guest);
     view.setBorderRadius(frameRadius[platform]);
     this.views.set(nodeId, view);
     this.remade.add(guest);
-    // Made with JavaScript off (a no-scripts policy): what it opens is too (#617 r1, Fable's B1).
-    if (!sandboxPolicy(node.sandbox!).scripts) scriptsOff.add(guest);
     this.wire(nodeId, guest, false);
     this.deps.onContentsCreated(guest, nodeId);
     this.watchSandbox(nodeId, guest);
     // The fresh page's tail (#601's review): muted stays muted, its history restored, through the gate.
     if (node.muted) guest.setAudioMuted(true);
-    // Always a history restored, never a load: one with none gets its address as its one entry (#617 r1). A load into
-    // the guest ran scripts with JavaScript off (measured in the container: the tripwire caught it); a restore doesn't.
+    // Always a history restored: one with none gets its address as its one entry (#617 r1). (The load that ran scripts
+    // with JavaScript off was the view dropping its preferences: guestView, r2.)
     const nav = this.pendingHistory.get(nodeId) ?? { entries: [{ url: node.url, title: node.title ?? '' }], index: 0 };
     this.pendingHistory.delete(nodeId);
     this.restoring.set(nodeId, { contents: guest, nav });
@@ -1465,6 +1482,13 @@ export class TabManager {
       true,
     );
     this.deps.onSandboxedPage?.(nodeId);
+  }
+
+  /** A JavaScript-off page that ran scripts (#617 r2): a tab's, tripped; a floating page's, closed (Peek or its mini window goes with it). */
+  private scriptsSlipped(nodeId: NodeId, guest: WebContents): void {
+    if (this.views.get(nodeId)?.webContents === guest) return this.tripped(nodeId, guest);
+    if (this.floating.get(nodeId)?.view.webContents === guest) this.closeFloating(nodeId);
+    else if (!guest.isDestroyed()) guest.close();
   }
 
   /** A remade page that answered unsandboxed (the tripwire, #601 plan v2): closed, its history kept, and the frame shows. */
@@ -1526,11 +1550,16 @@ export class TabManager {
         if (answer.domain !== SANDBOXED_DOMAIN_ANSWER || (policy.opaque && answer.opaque !== true) || (!policy.scripts && answer.scripts === true)) this.tripped(nodeId, guest);
         return;
       }
+      // A page made with JavaScript off that runs scripts (an inherited popup, #617 r2): its preferences slipped. Closed
+      // (fail closed), and its mark never loosened by it.
+      if (scriptsOff.has(guest) && answer?.scripts === true) return this.scriptsSlipped(nodeId, guest);
       if (now.state === 'pending' && answer?.domain === CLEAN_DOMAIN_ANSWER) return set(null);
       // Sandboxed, or no answer (fail closed: opaque is the strictest, scripts unknown). The original's loosest, page
-      // after page: opaque only if every one was, scripts if any ran them (#601's review, B2).
+      // after page: opaque only if every one was, scripts if any ran them (#601's review, B2); but a mark that says no
+      // scripts only ever gets stricter (#617 r2): a page's report never turns it to scripts.
       const seen: TabSandbox = { state: 'marked', opaque: answer?.opaque !== false, ...(typeof answer?.scripts === 'boolean' ? { scripts: answer.scripts } : {}) };
-      set(looserMark(now, seen));
+      const next = looserMark(now, seen);
+      set(now.state === 'marked' && now.scripts === false && next.state === 'marked' ? { ...next, scripts: false } : next);
     };
     // At its document's start (#609 r1, SF-4): Chord's page preload reports the probe, from its own world, before the
     // page's scripts and whatever its load waits on. Only the tab's top frame's; a document that answered clean is final.

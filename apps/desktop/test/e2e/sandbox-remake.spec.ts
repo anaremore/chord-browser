@@ -37,7 +37,7 @@ test.beforeAll(async () => {
     if (u === '/opener') body = `<!doctype html><title>Opener</title>${Object.entries(FRAMES).map(([name, flags]) => `<iframe name="${name}" sandbox="${flags}" src="/inner/${name}"></iframe>`).join('')}`;
     else if (u.startsWith('/inner/')) body = `<!doctype html><a id="go" href="/landed?${u.slice('/inner/'.length)}" target="_blank" style="display:block;width:200px;height:40px">Go</a>`;
     else if (u.startsWith('/landed')) body = LANDED;
-    else if (u === '/child') body = '<!doctype html><title>Child</title><script>document.title = "child scripts ran"</script>';
+    else if (u.startsWith('/child')) body = '<!doctype html><title>Child</title><script>document.title = "child scripts ran"</script>';
     else if (u === '/csp-report') {
       res.writeHead(204);
       return void res.end();
@@ -213,6 +213,18 @@ test('#617 r1, B1: a remade no-scripts page’s own popup runs no scripts either
     // Your click on its link: its popup is made with JavaScript off too.
     await (await pageWhere(app, (u) => u === url)).locator('#child').click();
     await expect.poll(() => look(app, `${origin}/child`), { timeout: 15_000 }).toMatchObject({ domain: SANDBOXED, title: 'Child' });
+    // #617 r2 (Fable's B1): an address typed in that popup's tab runs nothing there either, and its mark stays no scripts.
+    const childId = (await nodes(app)).find((n) => n.url === `${origin}/child`)!.id;
+    const shell = await pageWhere(app, isShell);
+    await shell.evaluate(async ([id, u]) => (window as unknown as Api).chord.state.dispatch({ t: 'tab.navigate', nodeId: id, url: u }), [childId, `${origin}/child?typed`] as const);
+    await expect.poll(() => look(app, `${origin}/child?typed`), { timeout: 15_000 }).toMatchObject({ domain: SANDBOXED, title: 'Child' });
+    expect((await nodes(app)).find((n) => n.id === childId)?.sandbox).toEqual({ state: 'marked', opaque: true, scripts: false });
+    // A colour-scheme change (a preference recompute), then a reload of the remade page: still nothing runs.
+    await app.evaluate(({ nativeTheme }) => void (nativeTheme.themeSource = 'dark'));
+    await show(app, url);
+    await app.evaluate(({ webContents }, u) => webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL() === u)!.reload(), url);
+    await new Promise((done) => setTimeout(done, 1000));
+    await expect.poll(() => look(app, url), { timeout: 15_000 }).toEqual({ domain: SANDBOXED, origin: 'null', title: 'Landed', opener: false });
   } finally {
     await app.close();
     rmSync(profile, { recursive: true, force: true, maxRetries: 3 });
