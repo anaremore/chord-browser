@@ -335,7 +335,7 @@ test('held at the edge while Pinned scrolls, then let go without a move: it land
 // #555: let go after Pinned scrolled far down, it stays where it was, the dropped row in view. On main, a frame drew the old
 // order (the drop's let go of before the state with the move was drawn): the row back near the top, and Pinned's scroll
 // anchoring followed it there (to 0 from rows down, in about 1 drop of 4 under --slow).
-test('held at the edge while Pinned scrolls, then let go: Pinned keeps its scroll, and the dropped row stays in view (#555)', async () => {
+test('held at the edge while Pinned scrolls, then let go: Pinned keeps its scroll, and the row is drawn where the state has it (#555)', async () => {
   const { app, shell } = await longPinned();
   try {
     const pinned = pinnedTree(shell);
@@ -370,11 +370,76 @@ test('held at the edge while Pinned scrolls, then let go: Pinned keeps its scrol
     expect(atRelease, 'scrolled down as it was let go').toBeGreaterThan(60 * ROW);
     // Settling may move it a row or two (the row's own landing); never back up the list.
     expect(lowest, `Pinned's lowest scroll after the drop (it was ${atRelease})`).toBeGreaterThan(atRelease - 3 * ROW);
-    // The dropped row shows in Pinned (at least in part: let go at its very edge, it can land a few px past it).
+    // Drawn where the state has it (round 1 of #570, SF2: a reorder dnd-kit reported after the drop left it drawn rows
+    // from there, for good).
     const row = pinned.locator(`[data-row][data-id="${id}"]`).first();
-    const [list, landed] = [(await pinned.boundingBox())!, (await row.boundingBox())!];
-    expect(landed.y + landed.height, 'the dropped row in view').toBeGreaterThan(list.y);
-    expect(landed.y, 'the dropped row in view').toBeLessThan(list.y + list.height);
+    expect(Number(await row.getAttribute('aria-posinset')), 'drawn where the state has it').toBe((await pinnedOrder(shell)).indexOf(id) + 1);
+  } finally {
+    await app.close();
+  }
+});
+
+// Round 1 of #570 (Fable's SF1): an open folder dragged up a place and back, then let go where it was: main makes no change
+// for that, so no state comes to draw; the drag's order (which drew it closed) is let go of at once, never a second on.
+test('an open folder dropped back where it was opens again at once (#570)', async () => {
+  const { app, shell } = await longPinned();
+  try {
+    const pinned = pinnedTree(shell);
+    const order = await pinnedOrder(shell);
+    const folder = order[200]!;
+    const child = order[201]!;
+    await pinned.evaluate((ul, top) => ul.scrollTo({ top }), 192 * ROW);
+    const row = pinned.locator(`[data-row][data-id="${folder}"]`).first();
+    await expect(row).toBeVisible();
+    await expect(pinned.locator(`[data-row][data-id="${child}"]`).first()).toBeVisible();
+    const b = (await row.boundingBox())!;
+    const x = b.x + b.width / 2;
+    let y = b.y + b.height / 2;
+    await shell.mouse.move(x, y);
+    await shell.waitForTimeout(250);
+    await frames(shell);
+    await shell.mouse.down();
+    await shell.mouse.move(x, y - 6, { steps: 4 });
+    y -= 6;
+    const place = async () => Number(await row.getAttribute('aria-posinset'));
+    const start = await place();
+    let shown = start;
+    for (let i = 0; i < 3 * ROW && shown === start; i++) {
+      y -= 1;
+      await shell.mouse.move(x, y);
+      await frames(shell);
+      shown = await place();
+    }
+    expect(shown, 'moved up one').toBe(start - 1);
+    for (let i = 0; i < 4 * ROW && shown !== start; i++) {
+      y += 1;
+      await shell.mouse.move(x, y);
+      await frames(shell);
+      shown = await place();
+    }
+    expect(shown, 'back at its place').toBe(start);
+    await frames(shell);
+    await pinned.evaluate((ul, c) => {
+      const at = window as unknown as { opened570: number | null };
+      at.opened570 = null;
+      window.addEventListener(
+        'pointerup',
+        () => {
+          const t0 = performance.now();
+          const sample = () => {
+            if (ul.querySelector(`[data-row][data-id="${c}"]`)) at.opened570 = Math.round(performance.now() - t0);
+            else if (performance.now() < t0 + 3_000) requestAnimationFrame(sample);
+          };
+          requestAnimationFrame(sample);
+        },
+        { capture: true, once: true },
+      );
+    }, child);
+    await shell.mouse.up();
+    await expect.poll(() => shell.evaluate(() => (window as unknown as { opened570: number | null }).opened570), { timeout: 4_000 }).not.toBeNull();
+    const opened = await shell.evaluate(() => (window as unknown as { opened570: number | null }).opened570);
+    expect(opened, 'ms from the drop until its first child is drawn again').toBeLessThan(200);
+    expect((await pinnedOrder(shell)).indexOf(folder)).toBe(200);
   } finally {
     await app.close();
   }
