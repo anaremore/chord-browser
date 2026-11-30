@@ -455,6 +455,91 @@ describe('The lease on a tab of yours (S18 M2e-2a, C1)', () => {
     expect(u.bypass()).toEqual({ bypass: false });
   });
 
+  describe('S20 (#578): a revoke drains the lease, never opens its tail (plan.md’s *Revoking*: B1, SF-A, SF-B)', () => {
+    it('revoked in the tail: what the page sends fails until TAIL_MS after the last input, then is yours; the catch goes on to AFTER_MS, then the lease ends', async () => {
+      vi.useFakeTimers();
+      const t = yourTab();
+      await beginUserAction(t.contents, 'agent:1', t.deps());
+      endUserAction(t.contents);
+      await vi.advanceTimersByTimeAsync(500);
+      watch.revokeUserLease(t.contents, 'agent:1');
+      t.post('r1');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(t.how('r1')).toBe('Fetch.failRequest');
+      // Past TAIL_MS after the action's end: yours.
+      await vi.advanceTimersByTimeAsync(TAIL_MS - 500 + 10);
+      t.post('r2');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(t.how('r2')).toBe('Fetch.continueRequest');
+      expect(userTabCatching(t.contents)).toBe(true);
+      await vi.advanceTimersByTimeAsync(AFTER_MS - TAIL_MS);
+      expect(userTabCatching(t.contents)).toBe(false);
+    });
+
+    it('revoked mid-step: it fails until TAIL_MS after the revoke (SF-A), and the step ending never extends it', async () => {
+      vi.useFakeTimers();
+      const t = yourTab();
+      await beginUserAction(t.contents, 'agent:1', t.deps());
+      await vi.advanceTimersByTimeAsync(3000);
+      watch.revokeUserLease(t.contents, 'agent:1');
+      await vi.advanceTimersByTimeAsync(TAIL_MS - 100);
+      t.post('r1');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(t.how('r1')).toBe('Fetch.failRequest');
+      await vi.advanceTimersByTimeAsync(200);
+      t.post('r2');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(t.how('r2')).toBe('Fetch.continueRequest');
+      // The step ends 4 s after the revoke: the catch still ends AFTER_MS after the revoke, not after the step.
+      await vi.advanceTimersByTimeAsync(4000 - TAIL_MS - 100);
+      endUserAction(t.contents);
+      await vi.advanceTimersByTimeAsync(AFTER_MS - 4000 + 10);
+      expect(userTabCatching(t.contents)).toBe(false);
+    });
+
+    it('revoked with a send held on its card: it fails now, and the drain runs TAIL_MS from the revoke (SF-A)', async () => {
+      vi.useFakeTimers();
+      const t = yourTab();
+      await beginUserAction(t.contents, 'agent:1', t.deps(() => new Promise(() => undefined)));
+      endUserAction(t.contents);
+      t.post('r1');
+      await vi.advanceTimersByTimeAsync(TAIL_MS + 500);
+      expect(t.how('r1')).toBe('held');
+      watch.revokeUserLease(t.contents, 'agent:1');
+      expect(t.how('r1')).toBe('Fetch.failRequest');
+      t.post('r2');
+      await vi.advanceTimersByTimeAsync(TAIL_MS - 100);
+      expect(t.how('r2')).toBe('Fetch.failRequest');
+      t.post('r3');
+      await vi.advanceTimersByTimeAsync(200);
+      expect(t.how('r3')).toBe('Fetch.failRequest');
+      t.post('r4');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(t.how('r4')).toBe('Fetch.continueRequest');
+    });
+
+    it('your own input ends the drain at once; another owner’s revoke leaves the lease as it is', async () => {
+      vi.useFakeTimers();
+      const t = yourTab();
+      await beginUserAction(t.contents, 'agent:1', t.deps());
+      endUserAction(t.contents);
+      // Another owner: nothing changes (what the page sends in the tail is still the agent's: asked).
+      watch.revokeUserLease(t.contents, 'agent:2');
+      t.post('r0');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(t.how('r0')).not.toBe('Fetch.failRequest');
+      watch.revokeUserLease(t.contents, 'agent:1');
+      t.post('r1');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(t.how('r1')).toBe('Fetch.failRequest');
+      endUserLease(t.contents);
+      t.post('r2');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(t.how('r2')).toBe('Fetch.continueRequest');
+      expect(userTabCatching(t.contents)).toBe(false);
+    });
+  });
+
   it('your input ends it at once: what was held for the assistant fails, and what the page sends while it lets go is yours (Neon’s B4 on #147)', async () => {
     const t = yourTab();
     expect(await beginUserAction(t.contents, 'chat:1', deps(() => new Promise(() => undefined)))).toBe('on');
