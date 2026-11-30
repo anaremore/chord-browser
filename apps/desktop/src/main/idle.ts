@@ -94,6 +94,8 @@ export class IdleKeeper {
       // Picture-in-picture means asking the page, so only for tabs that would otherwise go.
       const settings = state().settings;
       const afterMs = this.timing.archiveAfterMs(settings.archiveAfter);
+      // Busy tabs are never archived either: an adopted popup's tab whose sandbox a fresh page would drop (#598) among
+      // them (tabs.sandboxed, #605 r1, N3).
       // Asking takes a moment, in which you might have opened one of them, or a page started playing or sharing
       // it: check again, busy as things are then, before acting.
       const toArchive = () => archiveCandidates(state(), now, afterMs, busyNow());

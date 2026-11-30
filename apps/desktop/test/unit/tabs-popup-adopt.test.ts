@@ -162,4 +162,30 @@ describe('A popup that becomes a tab is the page Chromium made (#598)', () => {
     // A tab never adopted is never asked, nor marked.
     expect(setup().manager.sandboxed(NODE)).toBe(false);
   });
+
+  it('counts as sandboxed from adoption till its page answers clean (#605 r1, SF3): before any commit, while the answer is on its way; closed, its state goes', async () => {
+    const t = setup();
+    const { guest, opened } = t.open({});
+    const id = opened[0]!.id!;
+    // Nothing committed yet (a 204, an error page, a download): pending, so it never sleeps.
+    expect(t.manager.sandboxed(id)).toBe(true);
+    // A commit, its answer not back yet (a commit just before an idle look): still pending.
+    const ask = (guest as unknown as { executeJavaScriptInIsolatedWorld: ReturnType<typeof vi.fn> }).executeJavaScriptInIsolatedWorld;
+    let answer: (v: unknown) => void = () => undefined;
+    ask.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+    guest.emit('did-navigate', {}, 'https://news.example/a', 200);
+    await settle();
+    expect(t.manager.sandboxed(id)).toBe(true);
+    answer(CLEAN);
+    await settle();
+    expect(t.manager.sandboxed(id)).toBe(false);
+    // Closed: nothing kept of it.
+    t.manager.destroy(id);
+    expect(t.manager.sandboxed(id)).toBe(false);
+    expect((t.manager as unknown as { sandboxStates: Map<string, unknown> }).sandboxStates.has(id)).toBe(false);
+  });
+
+  it('its preferences are set, never the opener’s copy or the page’s own features (#605 r1, N1)', () => {
+    expect(setup().open({ features: 'noopener,nodeIntegration=yes' }).response).toMatchObject({ overrideBrowserWindowOptions: { webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false } } });
+  });
 });

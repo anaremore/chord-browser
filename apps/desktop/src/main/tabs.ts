@@ -46,7 +46,11 @@ function siteOf(url: string): string | null {
     return null;
   }
 }
-/** A popup Electron made that won't be a tab (#598): handed back, as Electron wants, and closed once it has it. */
+/**
+ * A popup Electron made that won't be a tab (#598): handed back, as Electron wants, and closed once it has it. Its first
+ * request may have gone out by then, in its opener's session (with its opener's proxy and rules): a request the opener's
+ * page could have made itself (#605 r1, N2).
+ */
 function closeLater(guest: WebContents): WebContents {
   setImmediate(() => {
     if (!guest.isDestroyed()) guest.close();
@@ -438,8 +442,12 @@ export class TabManager {
 
   /** Popups on their way to being tabs (#598), each until tab.open's view.ensure makes its view (openAdopted). */
   private readonly adopting = new Map<NodeId, WebContents>();
-  /** Adopted tabs whose page was found sandboxed (watchSandbox), for good. */
-  private readonly sandboxedTabs = new Set<NodeId>();
+  /**
+   * Adopted tabs' sandbox, as watchSandbox found it: `pending` from adoption till its page first answers clean (none has
+   * committed yet, a 204, an error page, a download: #605 r1, SF3), `sandboxed` for good once it answers otherwise or
+   * not at all, `clean` only on a clean answer while not sandboxed. Pending and sandboxed tabs never sleep.
+   */
+  private readonly sandboxStates = new Map<NodeId, 'pending' | 'sandboxed' | 'clean'>();
 
   ensure(nodeId: NodeId): WebContentsView | undefined {
     const existing = this.views.get(nodeId);
@@ -750,6 +758,8 @@ export class TabManager {
     this.pendingHistory.delete(nodeId);
     this.restoring.delete(nodeId);
     this.internal.delete(nodeId);
+    // Closed: its sandbox state goes with it (#605 r1, N4).
+    this.sandboxStates.delete(nodeId);
     // removeChildView alone keeps the renderer alive; close() frees it (ARCHITECTURE.md §5).
     contents?.close();
   }
@@ -1003,7 +1013,14 @@ export class TabManager {
     // opened it set on it. A sandboxed frame's or page's flags above all (unless it allowed
     // `allow-popups-to-escape-sandbox`), and a form's POST, and `window.opener` for a `window.open` without `noopener`,
     // as in Chrome. It outlives its opener, as a tab does.
-    return { action: 'allow', outlivesOpener: true, createWindow: (options) => this.openAdopted(openerNodeId, windowId, url, (options as { webContents: WebContents }).webContents, disposition === 'background-tab') };
+    return {
+      action: 'allow',
+      outlivesOpener: true,
+      // Its page's preferences, set here, never left to Electron's copy of the opener's and the page's own `features`
+      // (`noopener,nodeIntegration=yes` comes this way: #605 r1, N1).
+      overrideBrowserWindowOptions: { webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false } },
+      createWindow: (options) => this.openAdopted(openerNodeId, windowId, url, (options as { webContents: WebContents }).webContents, disposition === 'background-tab'),
+    };
   }
 
   /**
@@ -1031,21 +1048,30 @@ export class TabManager {
     return guest;
   }
 
-  /** Whether this tab's page was found sandboxed (#598: an adopted popup's), or couldn't be asked: it never sleeps. */
+  /**
+   * Whether this tab is an adopted popup (#598) whose page was found sandboxed, couldn't be asked, or hasn't answered
+   * clean yet: it never sleeps (a fresh page would drop its sandbox).
+   */
   sandboxed(nodeId: NodeId): boolean {
-    return this.sandboxedTabs.has(nodeId);
+    const state = this.sandboxStates.get(nodeId);
+    return state === 'pending' || state === 'sandboxed';
   }
 
   /**
    * An adopted popup's page (#598), asked at each top-level commit till it's found sandboxed (#68's probe, in a world of
-   * Chord's): its flags would be lost to a fresh page, so it's marked for good. Any answer but the clean one marks it,
-   * and so does no answer (fail closed).
+   * Chord's): its flags would be lost to a fresh page, so it's marked for good. It counts as sandboxed from adoption on
+   * (pending) till a clean answer (#605 r1, SF3: a first load that never commits, or a commit just before an idle look,
+   * left it sleepable). Any answer but the clean one marks it, and so does no answer (fail closed).
    */
   private watchSandbox(nodeId: NodeId, guest: WebContents): void {
+    this.sandboxStates.set(nodeId, 'pending');
     const look = () => {
-      if (guest.isDestroyed() || this.sandboxedTabs.has(nodeId)) return;
+      if (guest.isDestroyed() || this.sandboxStates.get(nodeId) === 'sandboxed') return;
       void pageCall(guest.executeJavaScriptInIsolatedWorld(SANDBOX_WORLD, [{ code: SANDBOX_PROBE }]), 'no answer').then((answer) => {
-        if (answer !== CLEAN_DOMAIN_ANSWER) this.sandboxedTabs.add(nodeId);
+        // Closed meanwhile (its state gone), or marked by an earlier answer: as it is.
+        const now = this.sandboxStates.get(nodeId);
+        if (now === undefined || now === 'sandboxed') return;
+        this.sandboxStates.set(nodeId, answer === CLEAN_DOMAIN_ANSWER ? 'clean' : 'sandboxed');
       });
     };
     guest.on('did-navigate', look);

@@ -29,6 +29,7 @@ const LANDED =
   '<!doctype html><title>Landed</title><style>body{margin:0}</style><form><input id="u" autocomplete="username" style="width:300px;height:40px"><input id="p" type="password" style="width:300px;height:40px"></form>';
 
 let server: Server;
+let flakyServed = false;
 let origin = '';
 const hits: string[] = [];
 test.beforeAll(async () => {
@@ -46,6 +47,18 @@ test.beforeAll(async () => {
       body = `<!doctype html><title>Sandboxed page</title>${opens('csp-top', 'link')}`;
     } else if (u === '/posts') {
       body = '<!doctype html><title>Posts</title><form id="f" method="post" action="/landed?posted" target="_blank"><input name="q" value="1"></form>';
+    } else if (u === '/flaky-opener') {
+      body = '<!doctype html><title>Flaky</title><iframe sandbox="allow-scripts allow-popups" src="/inner-flaky"></iframe>';
+    } else if (u === '/inner-flaky') {
+      body = '<!doctype html><a id="go" href="/flaky" target="_blank">Go</a>';
+    } else if (u === '/flaky') {
+      // #605 r1, Opus's SF3: nothing the first time (its popup never commits), a page with a script after.
+      if (!flakyServed) {
+        flakyServed = true;
+        res.writeHead(204);
+        return void res.end();
+      }
+      body = '<!doctype html><title>Flaky page</title><script>document.title = "scripts ran"</script>';
     } else if (u === '/plain-opener') {
       body = '<!doctype html><title>Plain</title><a id="file" href="/file.bin" target="_blank">File</a>';
     } else if (u === '/file.bin') {
@@ -229,6 +242,42 @@ test('a sandboxed tab’s own window.open, a crash’s reload, and idle: still s
     // Awake and sandboxed (their openers may have slept and woken as new pages, which ends `window.opener`).
     expect((await probe(app, `${origin}/landed?opaque-open`))?.domain).toBe(SANDBOXED);
     expect((await probe(app, `${origin}/landed?second`))?.domain).toBe(SANDBOXED);
+  } finally {
+    await app.close();
+    rmSync(profile, { recursive: true, force: true, maxRetries: 3 });
+  }
+});
+
+test('a sandboxed frame’s tab whose first answer never commits (a 204) never sleeps, so it never wakes unsandboxed (#605 r1, SF3)', async () => {
+  test.setTimeout(60_000);
+  flakyServed = false;
+  const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
+  const app = await launch({ CHORD_HOME_URL: `${origin}/flaky-opener`, CHORD_IDLE_CHECK_MS: '500', CHORD_SLEEP_AFTER_MS: '2000' }, { profile });
+  try {
+    const shell = await pageWhere(app, isShell);
+    const opener = `${origin}/flaky-opener`;
+    await pageWhere(app, (u) => u === opener);
+    await clickIn(app, opener, '/inner-flaky', `document.getElementById('go').click()`);
+    await expect.poll(() => flakyServed).toBe(true);
+    // Its tab, behind the opener now, past the sleep time: still awake.
+    const node = async () => (await tabNodes(app)).find((n) => n.url === `${origin}/flaky`)?.id;
+    await expect.poll(node).toBeDefined();
+    const id = (await node())!;
+    await shell.evaluate(async (u) => {
+      const { windowId, state } = await (window as unknown as Api).chord.state.snapshot();
+      const opened = Object.values(state.nodes).flatMap((b) => Object.values(b)).find((n) => n.kind === 'tab' && n.url === u)!.id;
+      await (window as unknown as Api).chord.state.dispatch({ t: 'tab.activate', windowId, nodeId: opened });
+    }, opener);
+    await new Promise((done) => setTimeout(done, 5000));
+    const awake = () => shell.evaluate(async (nodeId) => Boolean(((await (window as unknown as Api).chord.state.snapshot()).state as unknown as { live: Record<string, unknown> }).live[nodeId]), id);
+    expect(await awake()).toBe(true);
+    // On screen again: nothing unsandboxed loads there.
+    await shell.evaluate(async (nodeId) => {
+      const { windowId } = await (window as unknown as Api).chord.state.snapshot();
+      await (window as unknown as Api).chord.state.dispatch({ t: 'tab.activate', windowId, nodeId });
+    }, id);
+    await new Promise((done) => setTimeout(done, 1500));
+    expect((await probe(app, `${origin}/flaky`))?.domain).not.toBe(CLEAN);
   } finally {
     await app.close();
     rmSync(profile, { recursive: true, force: true, maxRetries: 3 });
