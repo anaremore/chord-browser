@@ -55,7 +55,8 @@ export function watchYourHands(contents: WebContents, yours: (why: string) => vo
 const ALT_GRAPH = 1 << 15;
 
 /**
- * A key as core's shortcuts read it, with AltGr's state (#563): Electron gives it only in the raw `_modifiers`, not
+ * A key as core's shortcuts read it, with AltGr's state (#563; core's `matches` guards an input that has it with
+ * Ctrl+Alt too): Electron gives it only in the raw `_modifiers`, not
  * in `modifiers` (shell/common/gin_converters/blink_converter.cc has no entry for it).
  */
 export function keyInputOf<T extends { _modifiers?: number }>(input: T): T & { altGraph: boolean } {

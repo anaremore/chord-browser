@@ -15,9 +15,11 @@ describe('split view keys', () => {
     expect(findShortcut(press({ key: 'ś', code: 'KeyS', control: true, alt: true }), 'win32', 'reserved')).toBeUndefined();
   });
 
-  // #563: on Windows, AltGr comes as Ctrl+Alt with the AltGraph state set (Electron's `_modifiers`, blink's kAltGrKey).
-  // Where AltGr types on the bracket keys (Spanish, Swiss, Belgian [ ], German ~), it's typing, never Ctrl+Alt+[ / ].
+  // #563: AltGr typing on the bracket keys (Spanish, Swiss, Belgian [ ], German ~) is never Ctrl+Alt+[ / ]. Chromium on
+  // Windows reports it as AltGraph alone (no Ctrl, no Alt), which never matched; an input with Ctrl+Alt and AltGraph
+  // too (remote desktop, injected input) is guarded.
   it('AltGr on the bracket keys types (Spanish [ ], German ~): never the panes’ Ctrl+Alt+[ / ] (#563)', () => {
+    for (const key of ['[', ']', '~']) expect(findShortcut(press({ key, code: key === '[' ? 'BracketLeft' : 'BracketRight', altGraph: true }), 'win32', 'reserved'), `${key}, Chromium's shape`).toBeUndefined();
     const altGr = { control: true, alt: true, altGraph: true };
     expect(findShortcut(press({ key: '[', code: 'BracketLeft', ...altGr }), 'win32', 'reserved')).toBeUndefined();
     expect(findShortcut(press({ key: ']', code: 'BracketRight', ...altGr }), 'win32', 'reserved')).toBeUndefined();
