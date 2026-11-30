@@ -175,6 +175,9 @@ export function SidebarDnd({
   // Handlers read the latest state, not the one from when the drag began.
   const latest = useRef({ state, chordId, drag, windowId });
   latest.current = { state, chordId, drag, windowId };
+  /** The drag as last drawn: what the rows show (onDragOver writes `latest` a move ahead of the drawing). */
+  const drawn = useRef(drag);
+  drawn.current = drag;
 
   const clearSpring = () => {
     if (springTimer.current) clearTimeout(springTimer.current.timer);
@@ -202,6 +205,14 @@ export function SidebarDnd({
 
   /** The pointer's x the Pinned projection last used: the drop uses it too, so it lands at the depth drawn (#508 r1). */
   const projectedX = useRef<number | null>(null);
+  /**
+   * The drag as it showed when the pointer went up (#547). dnd-kit ends a drag a little after the release (its drop
+   * settles first), and until then a list held at its edge went on scrolling, and its reorders went on, so the drop read
+   * rows that showed only after you let go. From the release on, nothing moves the order or the projection, and the drop
+   * reads this.
+   */
+  const released = useRef<{ drag: DragState; x: number | null } | null>(null);
+  const stopWatchingRelease = useRef<() => void>(() => {});
   /**
    * Where the drag shows a Pinned row: its place in the order the drag left (reconciled with the rows as they are now),
    * else `fallback` (its sortable index). The drop, and the indent drawn, both project from here (#503, #508 r1).
@@ -239,12 +250,24 @@ export function SidebarDnd({
           if (!source) return;
           const type = source.type === 'folder' || source.type === 'favorite' || source.type === 'split' ? source.type : 'tab';
           setDrag({ active: { id: String(source.id), type, member: type === 'tab' && !isSortable(source) }, projected: null, order: null });
+          // The release, caught before dnd-kit hears of it (capture, on the window): what shows then is what the drop is.
+          released.current = null;
+          stopWatchingRelease.current();
+          const release = () => {
+            released.current = { drag: drawn.current, x: projectedX.current };
+            stopWatchingRelease.current();
+          };
+          window.addEventListener('pointerup', release, { capture: true });
+          stopWatchingRelease.current = () => {
+            window.removeEventListener('pointerup', release, { capture: true });
+            stopWatchingRelease.current = () => {};
+          };
           // A tab can be dropped on the page, so the shell goes over it to show where.
           if (type === 'tab') onLift(true);
         }}
         onDragMove={(event) => {
           const { source, position } = event.operation;
-          if (!isSortable(source) || source.group !== 'pinned') return;
+          if (released.current || !isSortable(source) || source.group !== 'pinned') return;
           // From where this move goes: dnd-kit tells of it before it moves the pointer's position, so position.current is
           // one move behind, and the indent drawn would lag the drop's (#508 r1, Fable's B1). And from the shown place.
           const x = event.to?.x ?? position.current.x + (event.by?.x ?? 0);
@@ -263,6 +286,11 @@ export function SidebarDnd({
           // Live reordering stays within a list (see the note at the top).
           const { source, target } = event.operation;
           if (isSortable(source) && isSortable(target) && source.group !== target.group) event.preventDefault();
+          // Let go: the order stays as it showed then (#547), whatever still scrolls under the row as the drop settles.
+          if (released.current) {
+            if (isSortable(source) && isSortable(target)) event.preventDefault();
+            return;
+          }
           // Within a list, React makes room: the dragged row moves to where the row under it is.
           if (isSortable(source) && isSortable(target) && source.group === target.group && (source.group === 'today' || source.group === 'pinned')) {
             event.preventDefault();
@@ -293,8 +321,14 @@ export function SidebarDnd({
           if (isSortable(source) && source.group !== 'pinned') springLoad(node?.kind === 'folder' && node.collapsed ? node.id : null);
         }}
         onDragEnd={(event) => {
+          // As it showed at the release (#547), or as it is now if the release wasn't seen (a cancel).
+          const atRelease = released.current;
+          released.current = null;
+          stopWatchingRelease.current();
+          // The drop projects from there too (shownAt reads `latest`).
+          if (atRelease) latest.current = { ...latest.current, drag: atRelease.drag };
           const { projected, order } = latest.current.drag;
-          const lastX = projectedX.current;
+          const lastX = atRelease ? atRelease.x : projectedX.current;
           projectedX.current = null;
           if (latest.current.drag.active?.type === 'tab') onLift(false);
           setDrag({ active: null, projected: null, order: null });
