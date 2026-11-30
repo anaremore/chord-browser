@@ -56,12 +56,23 @@ test.beforeAll(async () => {
     '/notes': '<title>Release notes</title><p>What changed.</p>',
     // A page asking for the screen another way than getDisplayMedia: getUserMedia with a desktop source, no picker.
     // The moment it gets a track it tells the server, before anything else.
+    '/desktop-inner':
+      '<title>Inner</title><script>navigator.mediaDevices.getUserMedia({ audio: false, video: { mandatory: { chromeMediaSource: "desktop" } } }).then((s) => fetch("/got?frame-" + encodeURIComponent(s.getVideoTracks()[0].label)), () => {});</script>',
     '/desktop-source':
       '<title>Desktop</title><button id="go">Go</button><script>document.getElementById("go").onclick = () => navigator.mediaDevices.getUserMedia({ audio: false, video: { mandatory: { chromeMediaSource: "desktop" } } }).then((s) => { fetch("/got?" + encodeURIComponent(s.getVideoTracks()[0].label)); document.documentElement.dataset.share = "got " + s.getVideoTracks()[0].readyState; }, (e) => { document.documentElement.dataset.share = "refused: " + e.name; });</script>',
   };
   const server = createServer((req, res) => {
     if ((req.url ?? '').startsWith('/got')) reached.push(req.url!);
-    const body = pages[(req.url ?? '/').split('?')[0]!];
+    const path = (req.url ?? '/').split('?')[0]!;
+    // A page of 127.0.0.1 with a frame of another site (localhost: a process of its own) that may capture a display,
+    // which asks for the desktop source as it loads.
+    if (path === '/desktop-frame') {
+      const { port: at } = server.address() as AddressInfo;
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      res.end(`<title>Framed desktop</title><iframe allow="display-capture" src="http://localhost:${at}/desktop-inner"></iframe>`);
+      return;
+    }
+    const body = pages[path];
     res.writeHead(body ? 200 : 404, { 'content-type': 'text/html; charset=utf-8' });
     res.end(body ?? 'not found');
   });
@@ -206,9 +217,21 @@ test('a tab shared from Chord’s picker: the page gets its frames and its sound
   }
 });
 
+/** Each renderer gone (its tab's address and why), from launch: a page stopped for asking the screen another way. */
+const goneLog = (app: ElectronApplication) =>
+  app.evaluate(({ app: electronApp }) => {
+    const g = globalThis as unknown as { goneLog?: { url: string; reason: string }[] };
+    if (!g.goneLog) {
+      g.goneLog = [];
+      electronApp.on('render-process-gone', (_event, contents, details) => g.goneLog!.push({ url: contents.getURL(), reason: details.reason }));
+    }
+    return g.goneLog;
+  });
+
 test('a page can’t capture the screen without Chord’s picker: a desktop source through getUserMedia never gets a track', async () => {
   const app = await launch({ CHORD_HOME_URL: `${site.origin}/desktop-source` });
   try {
+    await goneLog(app);
     const shell = await pageWhere(app, isShell);
     const page = await pageWhere(app, (url) => url === `${site.origin}/desktop-source`);
     await expect(row(shell, 'Desktop')).toBeVisible();
@@ -224,6 +247,30 @@ test('a page can’t capture the screen without Chord’s picker: a desktop sour
     expect(String(state)).not.toMatch(/^got/);
     // Nothing shared: no picker asked, no sharing row.
     expect((await liveOf(shell, 'Desktop'))?.['sharing'] ?? false).toBe(false);
+    // And it was Chord that stopped it: the page's renderer killed (never a machine where capture fails anyway).
+    expect((await goneLog(app)).filter((g) => g.url.includes('/desktop-source') && (g.reason === 'killed' || g.reason === 'crashed')).length).toBeGreaterThan(0);
+  } finally {
+    await app.close();
+  }
+});
+
+test('a frame of another site in a page can’t capture the screen without Chord’s picker either: its process is stopped with the page’s', async () => {
+  test.setTimeout(120_000);
+  const app = await launch({ CHORD_HOME_URL: `${site.origin}/other` });
+  try {
+    await goneLog(app);
+    const shell = await pageWhere(app, isShell);
+    await expect(row(shell, 'Other')).toBeVisible();
+    reached.length = 0;
+    for (let i = 0; i < 5; i++) {
+      await open(shell, `/desktop-frame?${i}`, false);
+      // It asks as it loads: stopped (its tab killed), and never a track, try after try.
+      await expect
+        .poll(async () => (await goneLog(app)).filter((g) => g.url.includes(`/desktop-frame?${i}`) && (g.reason === 'killed' || g.reason === 'crashed')).length, { timeout: 15_000 })
+        .toBeGreaterThan(0);
+      await new Promise((r) => setTimeout(r, 1500));
+      expect(reached, `try ${i}`).toEqual([]);
+    }
   } finally {
     await app.close();
   }
