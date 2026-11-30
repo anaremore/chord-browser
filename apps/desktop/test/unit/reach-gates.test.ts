@@ -108,6 +108,17 @@ describe('The group’s gates fail closed (#607; #610 r2)', () => {
     { missing: 'initiator', gate: 'navigation', url: 'about:blank' },
     { missing: 'initiator', gate: 'member', url: 'about:blank#x' },
   ];
+  // A blob: address by the site inside it (#610 r4, Opus's N2 = Fable's S1): the member into the acted tab's site, the
+  // acted tab's frame into the member's, each refused; a third site's blob: goes (nothing missing: the plain gate).
+  it.each([
+    ['member', 'blob:https://www.game.example/5d1c', true],
+    ['member', 'blob:https://elsewhere.example/5d1c', false],
+    ['navigation', 'blob:https://code.example/5d1c', true],
+    ['navigation', 'blob:https://elsewhere.example/5d1c', false],
+  ] as const)('the %s gate asked of %s: refused %s', async (gate, url, refused) => {
+    expect(await ask({ missing: 'sites', gate, url }, false)).toBe(refused);
+  });
+
   it.each(cases)('$gate with no $missing (a stranger asking: $stranger): refused; with it, let through', async (c) => {
     expect(await ask(c, false), 'the control').toBe(false);
     expect(await ask(c, true), `no ${c.missing}`).toBe(true);

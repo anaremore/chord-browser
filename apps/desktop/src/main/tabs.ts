@@ -128,7 +128,6 @@ export function relatedCatching(contents: WebContents): WebContents | null {
   return relatedGroup(contents).find((page) => userTabCatching(page)) ?? null;
 }
 
-/** A frame's key among a page's navigations under way (#607): its tree node, or one for any that can't be read. */
 /** A frame's parent, if it has one and it can be read (null otherwise). */
 function parentOf(frame: WebFrameMain | null | undefined): WebFrameMain | null {
   try {
@@ -138,6 +137,7 @@ function parentOf(frame: WebFrameMain | null | undefined): WebFrameMain | null {
   }
 }
 
+/** A frame's key among a page's navigations under way (#607): its tree node, or one for any that can't be read. */
 function frameKey(frame: WebFrameMain | null | undefined): number {
   try {
     return frame?.frameTreeNodeId ?? -1;
@@ -206,7 +206,8 @@ export function guardRelatedNavigations(contents: WebContents): void {
     if (!anyUserLease()) return;
     // #607: the acted tab's own frame going to a site a page of its group has (said there); a page of its group going to
     // a site the acted tab has, whoever started it, yours too (#610 r1, Opus's S2: said in the acted tab).
-    // By the origin its document will have: an about: or blob: address of the initiator's or creator's site (#610 r3, (e)).
+    // By the origin its document will have: a blob: address its creator's site (#610 r3, (e)). (An about: navigation never
+    // comes here: Electron emits no will-frame-navigate for one; reach.ts' record of navigations under way counts it.)
     const as = reachAddress(event.url, event.initiator ?? (event.isMainFrame ? null : parentOf(event.frame)));
     if (userTabReachNavigation(contents, event.url, as) || userTabReachMember(contents, event.url, as)) return void event.preventDefault();
     const by = event.initiator ? electronContents.fromFrame(event.initiator) : undefined;

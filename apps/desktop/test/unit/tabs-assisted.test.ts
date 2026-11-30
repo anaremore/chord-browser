@@ -223,11 +223,15 @@ describe('What the assistant’s click opens from a tab of yours (S18 M2e-2b)', 
       assisted.reach.asked.length = 0;
       t.page.emit('will-frame-navigate', { isMainFrame: true, url: 'about:blank', initiator: { origin: 'https://game.example' }, preventDefault: vi.fn() });
       t.page.emit('will-frame-navigate', { isMainFrame: false, url: 'about:srcdoc', initiator: null, frame: { parent: { origin: 'https://code.example' } }, preventDefault: vi.fn() });
+      // A blob: by the address inside it.
+      t.page.emit('will-frame-navigate', { isMainFrame: false, url: 'blob:https://game.example/5d1c', initiator: null, frame: { parent: { origin: 'https://code.example' } }, preventDefault: vi.fn() });
       expect(assisted.reach.asked).toEqual([
         'navigation about:blank as https://game.example',
         'member about:blank as https://game.example',
         'navigation about:srcdoc as https://code.example',
         'member about:srcdoc as https://code.example',
+        'navigation blob:https://game.example/5d1c as https://game.example/5d1c',
+        'member blob:https://game.example/5d1c as https://game.example/5d1c',
       ]);
       // No lease on anywhere: not asked.
       assisted.on = false;
