@@ -749,6 +749,25 @@ test('you share a tab: the agent reads it and your selection, can’t close it, 
     await expect(bar).toBeVisible();
     await bar.getByRole('button', { name: 'Stop sharing' }).click();
     await expect(bar).toHaveCount(0);
+
+    // #546: shared once more, then moved to a chord with sign-ins of its own: the share ends with the move, its toast
+    // says so, and the agent is told so.
+    await choose('Share this tab with an agent');
+    await expect(bar).toBeVisible();
+    const [ref] = (JSON.parse((await mcp.call('list_tabs')).text) as { data: { tabs: { tab_id: string }[] } }).data.tabs.map((t) => t.tab_id);
+    expect(JSON.parse((await mcp.call('read_tab', { tab_id: ref })).text).content).toContain('Electron 46 brings a faster start.');
+    const tabId = (await where(shell)).tabId!;
+    const home = (await where(shell)).chordId;
+    await dispatch(shell, { t: 'chord.create', windowId, name: 'Work', icon: 'W', theme: { stops: [{ l: 0.72, c: 0.12, h: 30 }], grain: 0.2, appearance: 'auto' } });
+    await expect.poll(async () => (await where(shell)).chordId).not.toBe(home);
+    const work = (await where(shell)).chordId;
+    await runAction(shell, 'chord.separateSignIns');
+    await dispatch(shell, { t: 'chord.activate', windowId, chordId: home });
+    await expect(bar).toBeVisible();
+    await shell.evaluate(([nodeId, to]) => (window as unknown as { chord: { sidebar: { moveToChord(n: string, c: string): Promise<void> } } }).chord.sidebar.moveToChord(nodeId!, to!), [tabId, work]);
+    await expect(shell.getByRole('region', { name: 'Notifications' })).toContainText('sign-ins differ, so it reloaded and is no longer shared');
+    await expect(bar).toHaveCount(0);
+    expect(await mcp.call('read_tab', { tab_id: ref })).toMatchObject({ isError: true, text: expect.stringContaining('isn’t sharing that tab') });
     mcp.child.stdin!.end();
     await mcp.exited;
   } finally {

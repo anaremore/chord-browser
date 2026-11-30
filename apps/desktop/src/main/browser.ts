@@ -2596,13 +2596,16 @@ export class Browser {
     const place = { section: tab.section, parentId: tab.parentId, rank: tab.rank };
     const reloads = state.chords[from]?.profileId !== to.profileId;
     // A shared tab's page closes with other sign-ins, and its share ends: the move's own toast says so (replacing shareLost's).
-    const unshared = reloads && this.options.screenShare.isShared(nodeId);
+    const presenting = reloads && this.options.screenShare.isShared(nodeId);
+    // So does a tab shared with an agent: it was shared with these sign-ins only (#546).
+    const agentMenu = reloads ? this.agentShareMenu?.(nodeId) : null;
+    const unshared = presenting || (agentMenu != null && 'sharedWith' in agentMenu);
     this.store.dispatch({ t: 'node.moveToChord', nodeId, chordId });
     const offer = this.routeOffer(tab.url, chordId, w);
     w.toast({
       id: unshared ? `share-ended:${nodeId}` : `tab-moved:${nodeId}`,
       message: unshared ? `Moved to ${to.name} (sign-ins differ, so it reloaded and is no longer shared)` : reloads ? `Moved to ${to.name} (sign-ins differ, so it reloaded)` : `Moved to ${to.name}`,
-      ...(unshared ? { whilePresenting: true } : {}),
+      ...(presenting ? { whilePresenting: true } : {}),
       action: { label: 'Undo', command: { t: 'node.moveToChord', nodeId, chordId: from, place } },
       // The second move of a site's page to this chord: offer a route on the same toast.
       ...(offer ? { also: { message: `Always open ${offer} here?`, action: { label: 'Always', command: { t: 'linkRoute.set', host: offer, chordId } } } } : {}),

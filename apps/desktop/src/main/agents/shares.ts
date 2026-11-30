@@ -8,7 +8,8 @@
  * Sharing ends when you stop it (the bar's Stop sharing, the tab menu, the
  * key), when the tab closes, when it leaves the site it was shared on (or goes
  * to one you keep private), when it stops being a tab of yours (moved to a
- * private window's chord), or when the agent goes.
+ * private window's chord), when it moves to other sign-ins (another chord's
+ * profile, or its chord's own changing: #546), or when the agent goes.
  *
  * Each shared tab's bar says so (LiveTab.agent, state `shared`); a tab whose
  * page was made again (it slept) gets it back.
@@ -35,6 +36,8 @@ export interface SharedWith {
 interface Share extends SharedWith {
   /** The site it was shared on: leaving it ends the share. */
   site: string;
+  /** The sign-ins it was shared with (its chord's profile): other sign-ins end the share (#546). */
+  profileId: string;
 }
 
 /**
@@ -74,7 +77,7 @@ export class AgentShares {
     const before = this.shares.get(nodeId);
     if (before && before.agentId !== agent.agentId) this.end(nodeId);
     const node = nodeOf(state, nodeId) as TabNode;
-    this.shares.set(nodeId, { ...agent, site: siteOfUrl(node.url)! });
+    this.shares.set(nodeId, { ...agent, site: siteOfUrl(node.url)!, profileId: state.chords[node.chordId]!.profileId });
     this.showBar(nodeId);
     return true;
   }
@@ -123,12 +126,16 @@ export class AgentShares {
     for (const id of [...this.shares.keys()]) this.end(id);
   }
 
-  /** After a change: shares whose tab closed, left its site or stopped being yours end; a bar lost with its page comes back. */
+  /** After a change: shares whose tab closed, left its site or its sign-ins, or stopped being yours end; a bar lost with its page comes back. */
   private settle(): void {
     const state = this.deps.store.state;
     for (const [id, share] of [...this.shares]) {
       const node = nodeOf(state, id);
-      const stays = node?.kind === 'tab' && shareable(state, id, this.deps.neverSites()) && siteOfUrl(node.url) === share.site;
+      const stays =
+        node?.kind === 'tab' &&
+        shareable(state, id, this.deps.neverSites()) &&
+        siteOfUrl(node.url) === share.site &&
+        state.chords[node.chordId]?.profileId === share.profileId;
       if (!stays) this.end(id);
       // Only a bar lost with its page comes back: another's on the tab (the assistant acting there) stays until it clears it.
       else if (state.live[id] && !state.live[id]!.agent) this.showBar(id);

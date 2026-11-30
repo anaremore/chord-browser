@@ -33,6 +33,15 @@ function setup() {
 
 const bar = (store: Store, nodeId: string) => store.state.live[nodeId]?.agent ?? null;
 
+/** Another chord (Work) with these sign-ins, and the shared tab moved to it. */
+function moveTo(t: ReturnType<typeof setup>, profileId: string): void {
+  t.store.dispatch({ t: 'chord.create', windowId: 'w1', name: 'Work', icon: '✦', theme });
+  const work = Object.values(t.store.state.chords).find((c) => c.name === 'Work')!;
+  if (work.profileId !== profileId) t.store.dispatch({ t: 'chord.profile', chordId: work.id, profileId });
+  t.store.dispatch({ t: 'node.moveToChord', nodeId: t.mine, chordId: work.id });
+  expect(nodeOf(t.store.state, t.mine)?.chordId).toBe(work.id);
+}
+
 describe('Sharing a tab', () => {
   it('shares a web page of yours, with its bar; never a private window’s, an agent’s, a Chord page or a site you keep private', () => {
     const t = setup();
@@ -70,6 +79,10 @@ describe('Sharing a tab', () => {
         false,
       ],
       ['the agent goes', (t) => t.shares.agentGone('agent:1'), false],
+      // #546: a share is made with its chord's sign-ins; other sign-ins end it.
+      ['it moves to a chord with the same sign-ins', (t) => moveTo(t, 'default'), true],
+      ['it moves to a chord with its own sign-ins', (t) => moveTo(t, 'p2'), false],
+      ['its chord gets sign-ins of its own', (t) => t.store.dispatch({ t: 'chord.profile', chordId: 'c1', profileId: 'p2' }), false],
     ];
     for (const [what, act, stays] of table) {
       const t = setup();
