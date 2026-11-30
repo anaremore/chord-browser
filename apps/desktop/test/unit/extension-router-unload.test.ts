@@ -264,4 +264,23 @@ describe('an unloaded extension’s events waiting for a listener are dropped (#
     expect(world.installs).toEqual([{ reason: 'install' }]);
     expect(record()?.notifiedVersion).toBe('1.1');
   });
+
+  it('H3 (#541 r3, Fable’s N1): removed inside its install’s wait (5 s in), added again as a version that listens, same session: its steps run once for it, install heard once, recorded', async () => {
+    const world: World = { installs: [], rulesetSends: 0, rulesetOn: false };
+    // 1.0's worker would listen, but only after its wait is over: its install is still waiting when it's removed.
+    const s1 = makeSession(world, { version: '1.0', listens: true, listenAfterMs: 30_000 });
+    const e1 = launch(s1);
+    await add(e1, '1.0');
+    await vi.advanceTimersByTimeAsync(5_000);
+    (e1 as unknown as Priv).remove('default', ID);
+    await vi.advanceTimersByTimeAsync(1_000);
+    s1.setBehaviour({ version: '1.1', listens: true });
+    const sends = world.rulesetSends;
+    await add(e1, '1.1');
+    await vi.advanceTimersByTimeAsync(60_000);
+    // Without the router's drop: 1.0's unheard install reaches 1.1 too ([install, install]).
+    expect(world.installs).toEqual([{ reason: 'install' }]);
+    expect(world.rulesetSends - sends).toBe(1);
+    expect(record()?.notifiedVersion).toBe('1.1');
+  });
 });
