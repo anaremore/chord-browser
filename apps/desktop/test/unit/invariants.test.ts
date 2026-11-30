@@ -92,11 +92,9 @@ type Gap = { gap: string };
  * M2e's assistant acts in your own tabs too, so entries that say "your tab" are rechecked then.
  */
 const INPUT_LISTENERS: Record<string, (typeof CHECKS | Exempt | Gap)[]> = {
-  'agents/chords.ts': [CHECKS, CHECKS],
   'browser.ts': [
-    // Your key or click in a tab of yours, before its page sees it (S18 M2e-2a, F1): the assistant's own input isn't yours.
-    CHECKS,
-    CHECKS,
+    // A click Chord sends for an agent doesn't move your focus to its pane. (Your key or click in a tab of yours, the
+    // assistant's and an agent tab's both, is keyboard.ts' watchYourHands now: #549.)
     CHECKS,
     'DevTools front end of a tab (wire): Chord never sends an agent input there',
     "the passwords menu's own view (Chord's UI): never an agent's page",
@@ -112,7 +110,8 @@ const INPUT_LISTENERS: Record<string, (typeof CHECKS | Exempt | Gap)[]> = {
     "the E2E hook's list of the three events (CHORD_E2E only), subscribed on the next line",
     CHECKS,
   ],
-  'keyboard.ts': [CHECKS],
+  // watchYourHands (your key, your click: never an agent's input, never a key Chord takes, #549), then the reserved keys.
+  'keyboard.ts': [CHECKS, CHECKS, CHECKS],
   'mini-window.ts': ["a mini window's page and bar: never an agent's (agent tabs open no windows: tabs.ts openFrom); recheck in M2e"],
   // S18 A4 (Neon's M2e blocker B2), closed in M2e-2a: the menu's key guard ignores the input Chord sends.
   'passwords/assist.ts': [CHECKS],

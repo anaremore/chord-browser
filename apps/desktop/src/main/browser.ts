@@ -72,7 +72,7 @@ import { AutoPip } from './auto-pip';
 import { placeOnDisplays } from './bounds';
 import { buildActs } from './assistant/preview';
 import { attachContextMenu } from './context-menu';
-import { clicksTheTab, inputWhy, isAgentInput, usesTheTab } from './control/input';
+import { isAgentInput } from './control/input';
 import { DevTools } from './devtools';
 import { DrmNotices, drmServiceFor, findBrowsers, launchEnv } from './drm';
 import { Effects } from './effects/service';
@@ -84,7 +84,7 @@ import { Extensions } from './extensions';
 import type { WebStore } from './extensions/webstore';
 import { FindInPage } from './find';
 import { send } from './ipc';
-import { attachShortcuts, type KeyboardHandlers } from './keyboard';
+import { attachShortcuts, watchYourHands, type KeyboardHandlers } from './keyboard';
 import { setShortcutOverrides, shortcutOverrides } from './shortcut-overrides';
 import { IdleKeeper, type IdleTiming } from './idle';
 import { MiniWindows } from './mini-window';
@@ -526,16 +526,9 @@ export class Browser {
         contents.on('focus', () => {
           if (!isAgentInput(contents)) this.paneFocused(nodeId);
         });
-        // Your key or click in a tab of yours: the assistant stops acting there for this message (S18 M2e-2a, F1). As the
-        // page sees it (before it), never input Chord sends (control/input.ts).
-        contents.on('before-input-event', (_event, input) => {
-          // A modifier alone (Alt+Tab's Alt) isn't using the tab (the owner's test of the 0.15 preview).
-          if (usesTheTab(input) && !isAgentInput(contents)) this.userInput?.(nodeId, inputWhy(input));
-        });
-        contents.on('before-mouse-event', (_event, mouse) => {
-          // A button pressed, never the pointer moving over the page (the owner's test of 9d1ad40).
-          if (clicksTheTab(mouse) && !isAgentInput(contents)) this.userInput?.(nodeId, inputWhy(mouse));
-        });
+        // Your key or click in a tab of yours: the assistant stops acting there for this message (S18 M2e-2a, F1). Never
+        // input Chord sends, and never a key Chord takes for itself (Stop's: #549).
+        watchYourHands(contents, (why) => this.userInput?.(nodeId, why));
         contents.on('input-event', (_event, input) => {
           // A click Chord sends for an agent (control/input.ts) doesn't move your focus to its pane.
           if (input.type === 'mouseDown' && !isAgentInput(contents)) this.paneFocused(nodeId);
