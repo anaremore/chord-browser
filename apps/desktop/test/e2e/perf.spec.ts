@@ -33,7 +33,7 @@ const ENFORCE = process.env['CHORD_PERF_ENFORCE'] === '1';
 /** Also sample the shell's CPU during each interaction and report where its time goes (slows it a little; for finding costs). */
 const PROFILE = process.env['CHORD_PERF_PROFILE'] === '1';
 /** ARCHITECTURE.md §1. */
-const BUDGET = { launchMs: 1500, commandBarOpenMs: 50, historyKeystrokeMs: 16, frameMs: 16, fastFrameMs: 8 } as const;
+const BUDGET = { launchMs: 1500, launchWindowMs: 400, commandBarOpenMs: 50, historyKeystrokeMs: 16, frameMs: 16, fastFrameMs: 8 } as const;
 /**
  * The passwords sentinel (S17 §8; M0 §6 measured nothing: 0.1 ms, memory within ±0.3 MB): its built size, and what it adds
  * to a page without a sign-in field, with it registered against without, alternated in one launch.
@@ -419,6 +419,21 @@ test('launch: from main entry to a usable window', async () => {
       checks: [check('worst run', max(painted), BUDGET.launchMs, { display: true, locked })],
       detail: { runs: painted.map(round), median: round(median(painted)) },
     });
+    // #581: the window is made once the blocker extension has loaded, never waiting for its rules to be applied (a fresh
+    // profile's apply took about 200 ms more in 0.16.0: 466 ms here against 0.15.1's 252-271 in the Linux container).
+    // Its pages wait for the rules themselves. Held to 0.15.1's plus a margin.
+    if (scenario.startsWith('fresh profile')) {
+      const created = since('windowCreated');
+      record({
+        group: 'launch',
+        name: 'Launch to window created, fresh profile (median)',
+        scenario,
+        motion: null,
+        locked,
+        checks: [check('median', median(created), BUDGET.launchWindowMs, { locked })],
+        detail: { runs: created.map(round), median: round(median(created)) },
+      });
+    }
     if (!bareProfile) return;
     // From the process starting, so what runs before main's first line counts too. Times vary from machine to
     // machine, and between CI's runners of one kind; Chord's launch against Electron's own on the same machine varies far less.

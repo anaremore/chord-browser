@@ -5,7 +5,7 @@
  * the real EasyList and EasyPrivacy bundled with the build, so the ad host here
  * is a real one they list.
  */
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -83,11 +83,11 @@ test.afterAll(() => site.server.close());
 const newsUrl = () => `http://news.test:${site.port}/news.html`;
 const adHits = () => site.hits.filter((h) => h === 'securepubads.g.doubleclick.net/tag/js/gpt.js').length;
 
-async function launch(env: Record<string, string> = {}, profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'))): Promise<ElectronApplication> {
+async function launch(env: Record<string, string> = {}, profile = mkdtempSync(join(tmpdir(), 'chord-e2e-')), { waitForFirstPages = true } = {}): Promise<ElectronApplication> {
   const childEnv: Record<string, string> = { ...(process.env as Record<string, string>), CHORD_USER_DATA: profile, CHORD_HOME_URL: newsUrl(), CHORD_E2E_HOOKS: '1', ...env };
   delete childEnv['ELECTRON_RUN_AS_NODE'];
   const rules = HOSTS.map((h) => `MAP ${h} 127.0.0.1`).join(', ');
-  return watchForMainErrors(await electron.launch({ chromiumSandbox: true, args: [appDir, `--host-resolver-rules=${rules}`], env: childEnv, cwd: appDir }));
+  return watchForMainErrors(await electron.launch({ chromiumSandbox: true, args: [appDir, `--host-resolver-rules=${rules}`], env: childEnv, cwd: appDir }), { waitForFirstPages });
 }
 
 async function pageWhere(app: ElectronApplication, match: (url: string) => boolean): Promise<Page> {
@@ -175,6 +175,95 @@ test('Chromium slow to add the extension (#189): a fresh profile’s first page 
     expect(adHits() - before).toBe(0);
   } finally {
     await app.close();
+  }
+});
+
+// #581: launch opens its window once the blocker extension has loaded, not once its rules are applied (0.16.0 waited
+// for that: about 200 ms on a first launch). Every page waits for its own session's rules (the per-page gate, #189), so a
+// page in that gap never loads unblocked. The apply is held 3 s here (development builds only), so the gap is wide.
+const APPLY_GAP = { CHORD_E2E_AD_BLOCKING_APPLY_DELAY_MS: '3000' };
+const results = (tab: Page) => tab.evaluate(() => (window as unknown as { results: Promise<{ ad: string; own: string }> }).results);
+
+test('a fresh profile (#581): the window shows before the rules are on, and its first page still waits for them, blocked', async () => {
+  const before = adHits();
+  // Not waiting for the harness's first-pages gate (#321): it opens once the rules settle, after the gap this is about.
+  const app = await launch(APPLY_GAP, undefined, { waitForFirstPages: false });
+  try {
+    await pageWhere(app, isShell);
+    // The window is up, its shell painted (main's launch mark), while the rules aren't on yet.
+    await expect.poll(() => app.evaluate(() => (globalThis as unknown as { chordTestHooks: { launch(): Record<string, number> } }).chordTestHooks.launch()['shellPainted'] ?? null), { timeout: 10_000 }).not.toBeNull();
+    expect((await inspect(app)).profiles['default']?.applied).toBe(false);
+    const tab = await pageWhere(app, (url) => url.startsWith(newsUrl()));
+    expect(await results(tab)).toEqual({ ad: 'blocked', own: 'loaded' });
+    expect(adHits() - before).toBe(0);
+  } finally {
+    await app.close();
+  }
+});
+
+test('a page opened while the rules are being applied (#581): it waits, and its first request to a listed host never leaves', async () => {
+  const before = adHits();
+  // Not waiting for the harness's first-pages gate (#321): it opens once the rules settle, after the gap this is about.
+  const app = await launch(APPLY_GAP, undefined, { waitForFirstPages: false });
+  try {
+    const shell = await pageWhere(app, isShell);
+    expect((await inspect(app)).profiles['default']?.applied).toBe(false);
+    const { windowId } = await shell.evaluate(() => (window as unknown as { chord: { state: { snapshot(): Promise<{ windowId: string }> } } }).chord.state.snapshot());
+    const gapUrl = `${newsUrl()}?opened-in-the-gap`;
+    await shell.evaluate(([w, url]) => (window as unknown as { chord: { state: { dispatch(c: unknown): Promise<void> } } }).chord.state.dispatch({ t: 'tab.open', windowId: w, url }), [windowId, gapUrl] as const);
+    expect((await inspect(app)).profiles['default']?.applied).toBe(false);
+    const tab = await pageWhere(app, (url) => url === gapUrl);
+    expect(await results(tab)).toEqual({ ad: 'blocked', own: 'loaded' });
+    expect(adHits() - before).toBe(0);
+  } finally {
+    await app.close();
+  }
+});
+
+test('a restored session with several tabs, its rules to apply again at launch (#581): each tab shown in the gap waits, and all are blocked', async () => {
+  const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
+  const urls = [1, 2, 3].map((n) => `${newsUrl()}?restored-${n}`);
+  type Api = { chord: { state: { snapshot(): Promise<{ windowId: string; state: { windows: Record<string, { activeChordId: string; activeTab: Record<string, string | null> }> } }>; dispatch(c: unknown): Promise<void> } } };
+  // First launch: three tabs open, then quit with them saved.
+  let app = await launch({}, profile);
+  try {
+    const shell = await pageWhere(app, isShell);
+    await rulesReady(app);
+    for (const url of urls) {
+      await shell.evaluate(async (u) => {
+        const chord = (window as unknown as Api).chord;
+        const { windowId } = await chord.state.snapshot();
+        await chord.state.dispatch({ t: 'tab.open', windowId, url: u });
+      }, url);
+      await pageWhere(app, (u) => u === url);
+    }
+  } finally {
+    await app.close();
+  }
+  // The profile's blocker rules gone from disk (as after a new list version): launch writes and applies them again.
+  const extensions = join(profile, 'Ad Blocking', 'Extension');
+  for (const folder of readdirSync(extensions)) rmSync(join(extensions, folder, 'manifest.json'), { force: true });
+  const before = adHits();
+  app = await launch(APPLY_GAP, profile, { waitForFirstPages: false });
+  try {
+    const shell = await pageWhere(app, isShell);
+    expect((await inspect(app)).profiles['default']?.applied).toBe(false);
+    // Each restored tab shown in turn while the rules aren't on: each one's page is made and waits.
+    const ids = await shell.evaluate(async (wanted) => {
+      const chord = (window as unknown as Api).chord;
+      const { windowId, state } = await chord.state.snapshot();
+      const nodes = (state as unknown as { nodes: Record<string, Record<string, { id: string; url: string; kind: string }>> }).nodes;
+      const all = Object.values(nodes).flatMap((b) => Object.values(b));
+      return { windowId, ids: wanted.map((u) => all.find((n) => n.kind === 'tab' && n.url === u)?.id ?? null) };
+    }, urls);
+    expect(ids.ids.every(Boolean)).toBe(true);
+    for (const id of ids.ids) await shell.evaluate(([w, n]) => (window as unknown as Api).chord.state.dispatch({ t: 'tab.activate', windowId: w, nodeId: n }), [ids.windowId, id!] as const);
+    expect((await inspect(app)).profiles['default']?.applied).toBe(false);
+    for (const url of urls) expect(await results(await pageWhere(app, (u) => u === url)), url).toEqual({ ad: 'blocked', own: 'loaded' });
+    expect(adHits() - before).toBe(0);
+  } finally {
+    await app.close();
+    rmSync(profile, { recursive: true, force: true });
   }
 });
 

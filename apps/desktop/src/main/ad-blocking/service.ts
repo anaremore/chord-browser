@@ -103,6 +103,12 @@ interface Profile {
    * the session gone, or RULES_WAIT_MS passed): launch (loaded) and each page's first load (pending) wait for it.
    */
   rulesOn: Promise<void>;
+  /**
+   * Resolves once its extension has loaded, or its rules' wait ended any other way (#581): what launch waits for before
+   * its windows open, as 0.15.1 did. Its pages still wait for `rulesOn` (pending).
+   */
+  extensionIn: Promise<void>;
+  extensionLoaded: () => void;
   /** Ends that wait (once; later calls do nothing), marking how. */
   release: (status: RulesStatus) => void;
   released: boolean;
@@ -228,9 +234,14 @@ export class AdBlocking {
     const blocker = isPrivate ? null : new BlockerExtension(session, join(this.config.root, 'Extension', folderName(profileId)));
     let resolve = () => {};
     const rulesOn = new Promise<void>((done) => (resolve = done));
+    let extensionLoaded = () => {};
+    const extensionIn = new Promise<void>((done) => (extensionLoaded = done));
     // A private window's session has no extension: its handler is in place before its first page, nothing to wait for.
-    const profile: Profile = { session, blocker, removeHandler: null, chain: Promise.resolve(), loadedOnce: false, ready: false, verified: false, rulesOn, release: () => {}, released: !blocker, notOn: null, applyFailed: false, syncSeq: 0 };
-    if (!blocker) resolve();
+    const profile: Profile = { session, blocker, removeHandler: null, chain: Promise.resolve(), loadedOnce: false, ready: false, verified: false, rulesOn, extensionIn, extensionLoaded, release: () => {}, released: !blocker, notOn: null, applyFailed: false, syncSeq: 0 };
+    if (!blocker) {
+      resolve();
+      extensionLoaded();
+    }
     else {
       const cap = setTimeout(() => {
         // Its pages stop waiting without blocking: Settings says so until its rules come on.
@@ -242,6 +253,8 @@ export class AdBlocking {
         if (profile.released) return;
         profile.released = true;
         profile.releasedAs = status;
+        // Its wait over however it ended (failed, off, gone, the cap): launch doesn't wait for a load that may not come.
+        profile.extensionLoaded();
         clearTimeout(cap);
         mark(status === 'in' ? `ad blocking rules on (${profileId})` : `ad blocking rules not on: ${status} (${profileId})`);
         resolve();
@@ -252,12 +265,14 @@ export class AdBlocking {
   }
 
   /**
-   * Once every attached chord's rules are on (or there's nothing to wait for), for at most `capMs`. Launch waits for
-   * this before its windows open, as it does for other extensions; past the cap each page waits for its own session's
-   * (pending).
+   * Once every attached chord's blocker extension has loaded (or there's nothing to wait for), for at most `capMs`.
+   * Launch waits for this before its windows open, as it does for other extensions. Not for their rules being *applied*
+   * (#581): on a first launch that took about 200 ms more, and each page waits for its own session's rules anyway
+   * (pending, tabs.ts' gate), so nothing loads unblocked meanwhile.
    */
   async loaded(capMs = 3000): Promise<void> {
-    await Promise.race([this.rulesSettled(), new Promise<void>((resolve) => setTimeout(resolve, capMs).unref?.())]);
+    const loads = [...this.profiles.values()].map((p) => p.extensionIn);
+    await Promise.race([Promise.all(loads), new Promise<void>((resolve) => setTimeout(resolve, capMs).unref?.())]);
   }
 
   /**
@@ -391,6 +406,8 @@ export class AdBlocking {
         // At launch the rules just load; turned back on, applying again says when they're in.
         const reloaded = (await blocker.load()) && profile.loadedOnce;
         mark(`ad blocking extension loaded (${profileId})`);
+        // Launch's windows may open now (#581); its pages wait on for the rules being on (rulesOn).
+        profile.extensionLoaded();
         profile.loadedOnce = true;
         if (gone()) return;
         if (stale || reloaded || profile.applyFailed || !sameSites(applied.offSites, offSites)) {

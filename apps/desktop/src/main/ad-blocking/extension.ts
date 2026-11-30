@@ -50,6 +50,8 @@ const LOAD_DELAY_MS = !app.isPackaged ? Number(process.env['CHORD_E2E_AD_BLOCKIN
  * Development only (#284's E2E): Chromium failing to add it. `once`: the first try a launch fails; `always`: every one.
  */
 const LOAD_FAILS = !app.isPackaged ? process.env['CHORD_E2E_AD_BLOCKING_FAIL'] : undefined;
+/** Development only: the rules' apply held this long, after the extension loads (#581's gap, widened for its rows). */
+const APPLY_DELAY_MS = !app.isPackaged ? Number(process.env['CHORD_E2E_AD_BLOCKING_APPLY_DELAY_MS']) || 0 : 0;
 let failedLoads = 0;
 
 function within<T>(promise: Promise<T>, ms: number): Promise<T> {
@@ -108,6 +110,7 @@ export class BlockerExtension {
    * extension's rules are in, so when this resolves they apply.
    */
   async apply(offSites: readonly string[]): Promise<void> {
+    if (APPLY_DELAY_MS) await new Promise((resolve) => setTimeout(resolve, APPLY_DELAY_MS));
     const sites = offSites.length ? [siteOffRule(SITES_RULE_ID, offSites)] : [];
     await this.control(
       `await chrome.declarativeNetRequest.updateEnabledRulesets({ enableRulesetIds: ${JSON.stringify(RULESETS)} });
