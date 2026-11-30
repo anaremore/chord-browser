@@ -463,7 +463,8 @@ export class TabManager {
   /**
    * Adopted tabs' sandbox, as watchSandbox found it: `pending` from adoption till its page first answers clean (none has
    * committed yet, a 204, an error page, a download: #605 r1, SF3), `sandboxed` for good once it answers otherwise or
-   * not at all, `clean` only on a clean answer while not sandboxed. Pending and sandboxed tabs never sleep.
+   * not at all, `clean` on its first clean answer, for good: it's asked no more, so a later page that sandboxes itself (a
+   * CSP `sandbox` header, as raw files have) never marks it (#601's review, B2). Pending and sandboxed tabs never sleep.
    */
   private readonly sandboxStates = new Map<NodeId, 'pending' | 'sandboxed' | 'clean'>();
 
@@ -482,6 +483,8 @@ export class TabManager {
       this.wire(nodeId, guest, false);
       this.deps.onContentsCreated(guest, nodeId);
       this.watchSandbox(nodeId, guest);
+      // Muted stays muted, as a fresh page's (#601's review, B4).
+      if (node.muted) guest.setAudioMuted(true);
       return view;
     }
 
@@ -1099,11 +1102,11 @@ export class TabManager {
   private watchSandbox(nodeId: NodeId, guest: WebContents): void {
     this.sandboxStates.set(nodeId, 'pending');
     const look = () => {
-      if (guest.isDestroyed() || this.sandboxStates.get(nodeId) === 'sandboxed') return;
+      // Asked only while pending: a sandboxed answer and a clean one are both final.
+      if (guest.isDestroyed() || this.sandboxStates.get(nodeId) !== 'pending') return;
       void pageCall(guest.executeJavaScriptInIsolatedWorld(SANDBOX_WORLD, [{ code: SANDBOX_PROBE }]), 'no answer').then((answer) => {
-        // Closed meanwhile (its state gone), or marked by an earlier answer: as it is.
-        const now = this.sandboxStates.get(nodeId);
-        if (now === undefined || now === 'sandboxed') return;
+        // Closed meanwhile (its state gone), or answered by an earlier look: as it is.
+        if (this.sandboxStates.get(nodeId) !== 'pending') return;
         this.sandboxStates.set(nodeId, answer === CLEAN_DOMAIN_ANSWER ? 'clean' : 'sandboxed');
       });
     };

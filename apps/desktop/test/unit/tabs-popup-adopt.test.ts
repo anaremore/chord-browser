@@ -33,7 +33,7 @@ const CLEAN = "Failed to set the 'domain' property on 'Document': '' is an empty
  * `chord`: the opener's chord. `shows`: the chords the window can show (tab.open's rule for a chord asked for).
  * `agent`: the opener's chord is an agent's.
  */
-function setup({ chord = 'c1', shows = ['c1', 'c2'] } = {}) {
+function setup({ chord = 'c1', shows = ['c1', 'c2'], muted = false } = {}) {
   const agent = { on: false };
   const session = { name: 'shared' } as unknown as Session;
   const opener: SidebarNode = { kind: 'tab', id: NODE, url: 'https://shop.example/', section: 'today', chordId: chord } as SidebarNode;
@@ -47,7 +47,7 @@ function setup({ chord = 'c1', shows = ['c1', 'c2'] } = {}) {
       commands.push(c);
       // As the store does: tab.open makes the node (in a chord the window can show), and its view.ensure runs at once.
       if (c.t === 'tab.open' && c.id && (c.chordId === undefined || shows.includes(c.chordId))) {
-        (state as { nodes: State['nodes'] }).nodes = nodesFrom([opener, { kind: 'tab', id: c.id, url: c.url, section: 'today', chordId: c.chordId ?? 'c1' } as SidebarNode]);
+        (state as { nodes: State['nodes'] }).nodes = nodesFrom([opener, { kind: 'tab', id: c.id, url: c.url, section: 'today', chordId: c.chordId ?? 'c1', muted } as SidebarNode]);
         manager.ensure(c.id);
       }
     },
@@ -152,7 +152,8 @@ describe('A popup that becomes a tab is the page Chromium made (#598)', () => {
       ['clean', [async () => CLEAN], false],
       ['another message', [async () => 'Something else'], true],
       ['an error', [async () => Promise.reject(new Error('gone'))], true],
-      ['clean, then sandboxed', [async () => CLEAN, async () => SANDBOXED], true],
+      // The first clean answer is final: a later page that sandboxes itself (a CSP header) never marks it (#601's B2).
+      ['clean, then a page sandboxed by its own header', [async () => CLEAN, async () => SANDBOXED], false],
       ['sandboxed, then clean: still marked', [async () => SANDBOXED, async () => CLEAN], true],
     ];
     for (const [what, answers, marked] of rows) {
@@ -228,6 +229,11 @@ describe('A popup that becomes a tab is the page Chromium made (#598)', () => {
     own.emit('close');
     own.destroy();
     expect(t.commands.filter((c) => c.t === 'tab.close')).toEqual([{ t: 'tab.close', windowId: 'w1', nodeId: NODE }]);
+  });
+
+  it('a muted tab’s adopted page is muted, as a fresh page is (#601’s review, B4)', () => {
+    expect(setup({ muted: true }).open({}).guest.setAudioMuted).toHaveBeenCalledWith(true);
+    expect(setup().open({}).guest.setAudioMuted).not.toHaveBeenCalled();
   });
 
   it('its preferences are set, never the opener’s copy or the page’s own features (#605 r1, N1)', () => {
