@@ -33,7 +33,7 @@ const ENFORCE = process.env['CHORD_PERF_ENFORCE'] === '1';
 /** Also sample the shell's CPU during each interaction and report where its time goes (slows it a little; for finding costs). */
 const PROFILE = process.env['CHORD_PERF_PROFILE'] === '1';
 /** ARCHITECTURE.md §1. */
-const BUDGET = { launchMs: 1500, commandBarOpenMs: 50, historyKeystrokeMs: 16, frameMs: 16, fastFrameMs: 8 } as const;
+const BUDGET = { launchMs: 1500, launchWindowMs: 550, launchFirstPageMs: 750, commandBarOpenMs: 50, historyKeystrokeMs: 16, frameMs: 16, fastFrameMs: 8 } as const;
 /**
  * The passwords sentinel (S17 §8; M0 §6 measured nothing: 0.1 ms, memory within ±0.3 MB): its built size, and what it adds
  * to a page without a sign-in field, with it registered against without, alternated in one launch.
@@ -324,6 +324,25 @@ async function launchTimings(app: ElectronApplication): Promise<LaunchTimings> {
   return (await read())!;
 }
 
+/** When the home page (the test site's) first painted, ms since the epoch: its `performance.timeOrigin` plus its FCP. */
+async function homePaintedAt(app: ElectronApplication): Promise<number> {
+  const home = await pageWhere(app, (url) => url.startsWith(`${site.origin}/`));
+  let at = 0;
+  await expect
+    .poll(
+      async () =>
+        (at = await home
+          .evaluate(() => {
+            const fcp = performance.getEntriesByType('paint').find((e) => e.name === 'first-contentful-paint');
+            return fcp ? performance.timeOrigin + fcp.startTime : 0;
+          })
+          .catch(() => 0)),
+      { timeout: 30_000 },
+    )
+    .toBeGreaterThan(0);
+  return at;
+}
+
 /** On screen, focused, and never throttled as a background page: frames are measured as they'd be in use. */
 async function bringToFront(app: ElectronApplication, shell: Page): Promise<void> {
   await app.evaluate(({ BaseWindow, webContents }) => {
@@ -379,6 +398,8 @@ test('launch: from main entry to a usable window', async () => {
   /** With `bareProfile`, bare Electron launches before each of Chord's, and the median of Chord's is held to its baseline against them. */
   const runs = async (scenario: string, profile: (() => string) | null, count: number, bareProfile?: string, env: Record<string, string> = {}, inspect?: (app: ElectronApplication, profile: string | null) => Promise<void>) => {
     const all: LaunchTimings[] = [];
+    /** The home page's first contentful paint, from main's entry (the launch marks' clock is the epoch's, as the page's). */
+    const firstPage: number[] = [];
     const bare: number[] = [];
     let locked: boolean | null = null;
     for (let i = 0; i < count; i++) {
@@ -388,7 +409,9 @@ test('launch: from main entry to a usable window', async () => {
       const dir = profile ? profile() : mkdtempSync(join(tmpdir(), 'chord-perf-'));
       const app = await launch(env, dir);
       try {
-        all.push(await launchTimings(app));
+        const timings = await launchTimings(app);
+        all.push(timings);
+        if (!profile) firstPage.push((await homePaintedAt(app)) - timings.mainEntry!);
         await inspect?.(app, dir);
       } finally {
         await app.close();
@@ -419,6 +442,30 @@ test('launch: from main entry to a usable window', async () => {
       checks: [check('worst run', max(painted), BUDGET.launchMs, { display: true, locked })],
       detail: { runs: painted.map(round), median: round(median(painted)) },
     });
+    // A fresh profile's launch (#583): its window, and its first page, which waits for its chord's ad-blocking rules to
+    // be applied (#189; about 200 ms of the window's time on a first launch, accepted on #581). Main measured 440 ms and
+    // about 630 ms in the Linux container; the budgets hold those with a margin, so a regression on this path shows.
+    if (!profile) {
+      const created = since('windowCreated');
+      record({
+        group: 'launch',
+        name: 'Launch to window created, fresh profile (median)',
+        scenario,
+        motion: null,
+        locked,
+        checks: [check('median', median(created), BUDGET.launchWindowMs, { locked })],
+        detail: { runs: created.map(round), median: round(median(created)) },
+      });
+      record({
+        group: 'launch',
+        name: 'Launch to first page painted, fresh profile (median)',
+        scenario,
+        motion: null,
+        locked,
+        checks: [check('median', median(firstPage), BUDGET.launchFirstPageMs, { locked })],
+        detail: { runs: firstPage.map(round), median: round(median(firstPage)) },
+      });
+    }
     if (!bareProfile) return;
     // From the process starting, so what runs before main's first line counts too. Times vary from machine to
     // machine, and between CI's runners of one kind; Chord's launch against Electron's own on the same machine varies far less.
