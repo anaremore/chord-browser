@@ -144,6 +144,7 @@ export function agentConnection(hello: Omit<AgentHello, 'token'>, send: Send, de
     neverSites,
     shared: () => deps.shares?.()?.tabsOf(agent.id) ?? [],
     sharedSite: (id) => deps.shares?.()?.siteOf(id) ?? null,
+    sharedActing: (id) => deps.shares?.()?.acting(id) ?? 'read',
     act: {
       siteAllowed: (site) => deps.sites?.allowed(site) ?? false,
       keepSite: (site) => deps.sites?.keep(site),

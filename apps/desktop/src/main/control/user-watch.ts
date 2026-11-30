@@ -134,6 +134,11 @@ interface Lease {
   mine: boolean;
   actions: number;
   ended: boolean;
+  /**
+   * S20 (#578): revoked (revokeUserLease), draining: what the page sends fails until `drainUntil`, then is yours; the
+   * catch goes on until the lease ends.
+   */
+  revoked?: { drainUntil: number };
   timer: ReturnType<typeof setTimeout> | null;
   /** Frames in other processes, auto-attached while the lease is on: their sessions, to turn Fetch off in. */
   sessions: Set<string>;
@@ -568,7 +573,17 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
     ...deps,
     // A new request: the assistant's only in an action or its tail. No request (a card being settled, sends.ts): still
     // the assistant's while the lease lives, so an Allow after the tail sends what it held (Neon's B4 on #150).
-    whose: (request) => (lease.ended || !handedOut ? 'user' : !request || lease.actions > 0 || Date.now() < lease.sendsUntil ? 'agent' : 'user'),
+    whose: (request) =>
+      lease.ended || !handedOut
+        ? 'user'
+        : lease.revoked
+          ? // Revoked: no one's to ask, so it fails, through the drain (#578); yours after it.
+            Date.now() < lease.revoked.drainUntil
+            ? 'none'
+            : 'user'
+          : !request || lease.actions > 0 || Date.now() < lease.sendsUntil
+            ? 'agent'
+            : 'user',
     leaving: (url) =>
       !lease.ended &&
       lease.going !== null &&
@@ -745,6 +760,38 @@ function endAction(contents: WebContents, lease: Lease): void {
     void release(contents, lease, true);
   };
   lease.timer = setTimeout(later, AFTER_MS);
+  lease.timer.unref?.();
+}
+
+/**
+ * S20 (#578; plan.md's *Revoking*, B1, SF-A, SF-B): the owner's right to act in the tab ended (*Stop sharing*, *Read
+ * only*, Stop), never by your own input in the page (that's endUserLease without an owner, which ends a drain at once;
+ * Chord's reserved keys are never your input: #557). The lease **drains** instead of ending, so the tail never opens:
+ * - what was held fails now, and its cards come down;
+ * - what the page sends fails (`whose()` answers 'none') until TAIL_MS after the agent's last input; or, with a step
+ *   under way or anything held at the revoke, until TAIL_MS after the revoke (SF-A); then it's yours;
+ * - the catch (pickers, passkeys, popups, downloads, the clipboard) goes on until AFTER_MS after the agent's last input
+ *   (SF-B), and the lease ends then, its clipboard put back.
+ * Only the owner's lease, and its begins under way; another's is left alone.
+ */
+export function revokeUserLease(contents: WebContents, owner: string): void {
+  for (const begin of starting.get(contents) ?? []) if (begin.owner === owner) begin.cancelled = true;
+  const lease = leases.get(contents);
+  if (!lease || lease.ended || lease.owner !== owner || lease.revoked) return;
+  const now = Date.now();
+  const underWay = lease.actions > 0 || holding(contents);
+  // The agent's last input: now if a step is under way, else its last action's end (sendsUntil is that and TAIL_MS).
+  const lastInput = lease.actions > 0 ? now : lease.sendsUntil - TAIL_MS;
+  lease.revoked = { drainUntil: underWay ? now + TAIL_MS : Math.max(now, lease.sendsUntil) };
+  failHeld(contents);
+  if (lease.timer) clearTimeout(lease.timer);
+  lease.timer = setTimeout(
+    () => {
+      lease.timer = null;
+      void release(contents, lease, true);
+    },
+    Math.max(0, lastInput + AFTER_MS - now, lease.revoked.drainUntil - now),
+  );
   lease.timer.unref?.();
 }
 
