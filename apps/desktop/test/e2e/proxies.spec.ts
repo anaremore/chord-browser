@@ -285,13 +285,12 @@ test('the proxy for every chord and a chord’s own, set in Settings: pages, pri
     await address.blur();
     await expect(address).toHaveValue('127.0.0.1');
     await expect(settings.getByLabel('Proxy for every chord: port', { exact: true })).toHaveValue(String(proxyA.port));
+    clearSeen();
     await settings.getByRole('button', { name: 'Use this proxy' }).click();
     await expect(forAll.getByRole('radio', { name: /^A proxy server/ }).getByLabel('In use')).toBeVisible();
 
-    // Connections opened direct are closed at once, and the next load goes through A.
+    // Connections opened direct are closed at once, and the page loads again, through A (#467).
     await expect.poll(() => direct.open()).toBe(0);
-    clearSeen();
-    await home.reload();
     await expect.poll(() => home.title()).toBe('Via A /home');
     expect(proxyA.seen).toContain(at('/home'));
     expect(direct.seen).toEqual([]);
@@ -357,11 +356,11 @@ test('the proxy for every chord and a chord’s own, set in Settings: pages, pri
     // No proxy for every chord: A's connections close, Personal goes direct, and Work keeps B (its connections too).
     await shell.getByRole('tablist', { name: 'Chords' }).getByRole('tab', { name: 'Personal' }).click();
     await forAll.getByRole('radio', { name: /^No proxy/ }).click();
+    clearSeen();
     await settings.getByRole('button', { name: 'Connect directly' }).click();
     await expect.poll(() => proxyA.open()).toBe(0);
     expect(proxyB.open()).toBeGreaterThan(0);
-    clearSeen();
-    await home.reload();
+    // The page loads again, direct (#467).
     await expect.poll(() => home.title()).toBe('Direct /home');
     expect(proxyA.seen).toEqual([]);
     await gathersUdp(home);
