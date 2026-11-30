@@ -102,6 +102,8 @@ function setup({ chord = 'c1', shows = ['c1', 'c2'], muted = false } = {}) {
 }
 
 const settle = () => new Promise<void>((done) => setImmediate(done));
+/** A node as the store has it now. */
+const nodeOfTest = (t: { state: State }, id: NodeId) => Object.values(t.state.nodes).flatMap((b) => Object.values(b as object)).find((n) => (n as { id: string }).id === id);
 
 describe('A popup that becomes a tab is the page Chromium made (#598)', () => {
   it('a link or window.open that wants a tab, in front or behind: allowed, outliving its opener, the new tab’s one page, in its opener’s chord', () => {
@@ -435,17 +437,17 @@ describe('A popup that becomes a tab is the page Chromium made (#598)', () => {
 describe('#625: a popup whose flags come from a clean top gets no mark', () => {
   const CLEAN_TOP = { domain: CLEAN_MESSAGE, opaque: false, web: true, url: 'http://127.0.0.1/broken' };
   /** The opener page (its top frame an object of its own), its top's report given; then a popup asked for. */
-  function from({ report = CLEAN_TOP as Record<string, unknown> | null, opener = false } = {}) {
+  function from({ report = CLEAN_TOP as Record<string, unknown> | null, opener = false, top = {} as object | undefined, before }: { report?: Record<string, unknown> | null; opener?: boolean; top?: object | undefined; before?: (t: ReturnType<typeof setup>, page: FakeContents) => void } = {}) {
     const t = setup();
     const page = (t.manager.get(NODE) as unknown as FakeView).page;
-    const top = {};
     Object.assign(page, { mainFrame: top });
     if (report) page.ipc.emit('page:sandbox', { senderFrame: top }, report);
+    before?.(t, page);
     const { guest, opened } = t.open({}, { opener });
     const id = opened[0]!.id!;
     const navigate = (event: Partial<{ isMainFrame: boolean; url: string; initiator: unknown }>) => guest.emit('did-start-navigation', { isMainFrame: true, url: 'https://news.example/a', initiator: top, ...event });
     const mark = () => t.made.find((n) => n.id === id)!.sandbox;
-    return { t, guest, top, navigate, mark };
+    return { t, guest, top, page, navigate, mark };
   }
 
   it('its first navigation, the one asked for, started by that top: no mark', () => {
@@ -496,5 +498,39 @@ describe('#625: a popup whose flags come from a clean top gets no mark', () => {
     Object.assign(g.guest, { opener: g.top });
     g.navigate({});
     expect(g.mark()).toBeUndefined();
+  });
+
+  it('a popup already marked (its page said it’s sandboxed first) stays marked: only a pending one is let go', () => {
+    const f = from();
+    f.guest.ipc.emit('page:sandbox', { senderFrame: undefined }, { domain: SANDBOXED_MESSAGE, opaque: true, web: true });
+    expect(f.mark()).toEqual({ state: 'marked', opaque: true });
+    f.navigate({});
+    expect(f.mark()).toEqual({ state: 'marked', opaque: true });
+  });
+
+  it('its opener gone by its first navigation: pending', () => {
+    const f = from();
+    f.page.destroy();
+    f.navigate({});
+    expect(f.mark()).toEqual({ state: 'pending' });
+  });
+
+  it('an opener with no top frame to name (none named either): pending, never null === null', () => {
+    const f = from({ top: null as unknown as object, report: null, before: (_t, page) => page.ipc.emit('page:sandbox', { senderFrame: null }, CLEAN_TOP) });
+    f.navigate({ initiator: null });
+    expect(f.mark()).toEqual({ state: 'pending' });
+  });
+
+  it('its opener gone at the handler: no clean top read, pending', () => {
+    const f = from({ before: (_t, page) => Object.assign(page, { isDestroyed: () => true }) });
+    Object.assign(f.page, { isDestroyed: () => false });
+    f.navigate({});
+    expect(f.mark()).toEqual({ state: 'pending' });
+  });
+
+  it('a sandboxed popup’s page as the opener (its tab marked), whatever its top said: pending (as the page menu’s rule)', () => {
+    const f = from({ before: (t) => Object.assign(t.state.nodes, nodesFrom([{ ...(nodeOfTest(t, NODE) as object), sandbox: { state: 'marked', opaque: false } } as SidebarNode, ...t.made])) });
+    f.navigate({});
+    expect(f.mark()).toEqual({ state: 'pending' });
   });
 });

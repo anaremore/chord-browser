@@ -316,6 +316,20 @@ describe('the page menu’s new-tab links (#606, route 6)', () => {
     expect(topIsClean(u.contents as unknown as WebContents, 'https://site.test/route/2')).toBe(false);
   });
 
+  it('a new top document on its way lets the last one’s report go: never taken for the new one’s, at the same address too (#626 r1)', () => {
+    const t = page();
+    expect(topIsClean(t.contents as unknown as WebContents, PAGE)).toBe(true);
+    // A frame's navigation, or the same document's: the report stays.
+    t.contents.emit('did-start-navigation', { isMainFrame: false, isSameDocument: false });
+    t.contents.emit('did-start-navigation', { isMainFrame: true, isSameDocument: true });
+    expect(topIsClean(t.contents as unknown as WebContents, PAGE)).toBe(true);
+    t.contents.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false });
+    expect(topIsClean(t.contents as unknown as WebContents, PAGE)).toBe(false);
+    // The new document's own report counts.
+    t.contents.ipc.emit('page:sandbox', { senderFrame: t.top }, { domain: CLEAN, opaque: false, web: true, url: PAGE });
+    expect(topIsClean(t.contents as unknown as WebContents, PAGE)).toBe(true);
+  });
+
   it('a document that never reported (blob:, about:blank) never takes the last one’s clean report by moving (#613 r2, Fable’s N2)', () => {
     const t = page();
     t.contents.emit('did-navigate', {}, PAGE);

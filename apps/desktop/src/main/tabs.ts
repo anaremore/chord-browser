@@ -28,7 +28,7 @@ const faviconSites = (): Promise<typeof PasswordSites | null> =>
     throw error;
   })).catch(() => null);
 import { pageOf } from './view-page';
-import { hearSandboxReports, refuseMenuIntent, takeMenuIntent, topIsClean } from './menu-open';
+import { hearSandboxReports, refuseMenuIntent, sameUrl, takeMenuIntent, topIsClean } from './menu-open';
 import { defaultHost, remakeGuest } from './sandbox-remake';
 import { iconOn, TabIconIndex } from './site-icons';
 import { holdFilePickers, bypassServiceWorkers, firstLoadPending, holdFailed, setFirstLoadPending } from './agents/pickers';
@@ -182,9 +182,10 @@ function scriptsOffFor(opener: WebContents, response: WindowOpenHandlerResponse)
  */
 const cleanTopOf = new WeakMap<WebContents, { from: WebContents; url: string }>();
 /** What a clean top asks for (#625): its popups are remembered with it, the opener's report read now, at the handler. */
-function cleanTopFor(opener: WebContents, url: string, response: WindowOpenHandlerResponse): WindowOpenHandlerResponse {
+function cleanTopFor(opener: WebContents, url: string, marked: boolean, response: WindowOpenHandlerResponse): WindowOpenHandlerResponse {
   const make = response.createWindow;
-  if (response.action !== 'allow' || !make || opener.isDestroyed() || !topIsClean(opener, opener.getURL())) return response;
+  // As the page menu's rule (#626 r1, Fable's N5): never from a sandboxed popup's page, whatever its top said.
+  if (response.action !== 'allow' || !make || marked || opener.isDestroyed() || !topIsClean(opener, opener.getURL())) return response;
   return {
     ...response,
     createWindow: (o: BrowserWindowConstructorOptions) => {
@@ -193,13 +194,6 @@ function cleanTopFor(opener: WebContents, url: string, response: WindowOpenHandl
     },
   };
 }
-const sameHref = (a: string, b: string) => {
-  try {
-    return new URL(a).href === new URL(b).href;
-  } catch {
-    return a === b;
-  }
-};
 
 /** Pages made with JavaScript off (#617 r1): a remade no-scripts page, and what each opens. Electron can't be asked. */
 const scriptsOff = new WeakSet<WebContents>();
@@ -1167,7 +1161,7 @@ export class TabManager {
 
     // The page menu's open from a frame (#606, route 6) reads what its page said of itself.
     hearSandboxReports(contents);
-    contents.setWindowOpenHandler((details) => scriptsOffFor(contents, cleanTopFor(contents, details.url, this.openFrom(nodeId, details, agentPage, contents))));
+    contents.setWindowOpenHandler((details) => scriptsOffFor(contents, cleanTopFor(contents, details.url, this.marked(nodeId), this.openFrom(nodeId, details, agentPage, contents))));
     contents.on('did-create-window', (popup) => this.wirePopup(popup, nodeId, contents));
     guardRelatedNavigations(contents);
     const tabView = this.views.get(nodeId);
@@ -1412,6 +1406,12 @@ export class TabManager {
     return nodeId;
   }
 
+  /** Whether this tab's page, or its floating page, is a sandboxed popup's (pending or marked), as the page menu asks (#606). */
+  private marked(nodeId: NodeId): boolean {
+    const node = nodeOf(this.deps.state(), nodeId);
+    return (node?.kind === 'tab' && Boolean(node.sandbox)) || this.floatingMarks.has(nodeId);
+  }
+
   /** Chord's frame for a sandboxed popup's tab with no page (#601): it says why, with Try again and Close tab. */
   private blockSandboxed(nodeId: NodeId): void {
     if (!this.deps.state().live[nodeId]?.sandboxBlocked) queueMicrotask(() => this.deps.dispatch({ t: 'tab.live', nodeId, live: { sandboxBlocked: true, loading: false } }));
@@ -1599,7 +1599,7 @@ export class TabManager {
         guest.off('did-start-navigation', first as never);
         const top = clean.from.isDestroyed() ? undefined : clean.from.mainFrame;
         const opener = guest.opener;
-        if (top && event.initiator === top && (opener === null || opener === undefined || opener === top) && sameHref(event.url, clean.url) && mark()?.state === 'pending') set(null);
+        if (top && event.initiator === top && (opener === null || opener === undefined || opener === top) && sameUrl(event.url, clean.url) && mark()?.state === 'pending') set(null);
       };
       guest.on('did-start-navigation', first as never);
     }
