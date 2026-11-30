@@ -111,7 +111,7 @@ interface Lease {
   pageCopy: unknown;
   /** The page's copy being taken now (putBackClipboard waits for it). */
   copying?: Promise<void>;
-  /** A copy is being taken: another report meanwhile puts the taking off a moment, once (#560 rounds 1 and 2). */
+  /** A copy is being taken: each report meanwhile puts the taking off a moment, up to COPY_SETTLE_MAX_MS (#560 rounds 1 and 2). */
   copyPending?: boolean;
   /** Another copy report came while one was being taken (#560 round 2, SF1). */
   copyAgain?: boolean;
@@ -760,7 +760,11 @@ async function putBackOnce(contents: WebContents, lease: Lease): Promise<void> {
     if (lease.unheard || copyUnheard.has(contents)) {
       if ((await clipboard.same(start)) || lease.userEnded) return;
       const restored = await clipboard.restore(start);
-      if (!restored) lease.changeSaid = true;
+      // Not put back (files): said once a lease (#560 round 3), never at each put-back after.
+      if (!restored) {
+        if (lease.changeSaid) return;
+        lease.changeSaid = true;
+      }
       lease.deps.note('clipboard', restored ? 'put back' : 'not put back');
       return;
     }
