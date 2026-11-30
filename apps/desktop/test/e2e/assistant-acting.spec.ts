@@ -86,6 +86,18 @@ test.beforeAll(async () => {
       // #607's review: a form posted into a named feature popup it opened; a link to a frame of the other tab, by name.
       '<form id=pf method=post action=/popup-post target=oauth><input name=a value=1></form><button onclick="pf.submit()">Post to popup</button> <a href="/moved-sub" target="inner">Sub link</a>',
     '/oauth': '<title>Sign in elsewhere</title><p>popup</p>',
+    // #605 r2: an opener, and a popup that nulls its opener before it moves it (SF1); yours, and the assistant's (SF2).
+    '/rel2':
+      '<title>Rel2</title><a id=self href="/moved-userlink" style="display:block;font-size:40px">Your link</a> <a href="/moved-agentlink">Agent link</a><form id=f method=post action=/rel2-post><input name=a value=1></form>',
+    '/rel2-typed': '<title>Typed</title><iframe src="/inner-page"></iframe>',
+    '/pop2':
+      '<title>Pop2</title>' +
+      '<button onclick="window.o = window.o || opener; window.opener = null; o.document.getElementById(\'f\').submit()">Nulled submit</button>' +
+      '<button onclick="window.o = window.o || opener; window.opener = null; o.eval(&quot;location = \'/moved-nulled\'&quot;)">Nulled eval</button>' +
+      '<button onclick="void 0">Noop</button>',
+    '/moved-userlink': '<title>Moved</title>',
+    '/moved-agentlink': '<title>Moved</title>',
+    '/moved-nulled': '<title>Moved</title>',
     '/inner-page': '<title>Inner</title><p>inner</p>',
     '/moved-sub': '<title>Moved</title>',
     '/named':
@@ -605,6 +617,98 @@ test('#598’s B3: the assistant’s click in your tab never moves another tab i
     await expect(panel.getByText(`The page tried to open ${site.origin}/moved-named in a new tab or window; it wasn’t opened`, { exact: false })).toBeVisible();
     expect(await urls()).toContain(`${site.origin}/named`);
     expect((await urls()).filter((u) => u.includes('/moved-'))).toEqual([]);
+  } finally {
+    await app.close();
+  }
+});
+
+test('#605 r2: a popup that drops its opener first still can’t move it (SF1); your own click and typed address there are yours, and the assistant’s own click there says why (SF2)', async () => {
+  test.setTimeout(150_000);
+  const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
+  const config = mkdtempSync(join(tmpdir(), 'chord-claude-'));
+  const app = await launch(profile, config);
+  try {
+    const shell = await shellOf(app);
+    const panel = await openAssistant(shell);
+    const { windowId } = await where(shell);
+    const o = site.origin;
+    const urls = () => app.evaluate(({ webContents }) => webContents.getAllWebContents().map((w) => w.getURL()));
+    const frames = () => app.evaluate(({ webContents }) => webContents.getAllWebContents().flatMap((w) => (w.isDestroyed() ? [] : w.mainFrame.framesInSubtree.map((f) => f.url))));
+    const nodeOfUrl = (match: (u: string) => boolean) =>
+      shell.evaluate(async (src) => {
+        const test = new Function('u', `return (${src})(u)`) as (u: string) => boolean;
+        const { state } = await (window as unknown as { chord: { state: { snapshot(): Promise<{ state: { nodes: Record<string, Record<string, { id: string; kind: string; url?: string }>> } }> } } }).chord.state.snapshot();
+        return Object.values(state.nodes).flatMap((b) => Object.values(b)).find((n) => n.kind === 'tab' && n.url !== undefined && test(n.url))!.id;
+      }, match.toString());
+    const activate = async (match: (u: string) => boolean) => dispatch(shell, { t: 'tab.activate', windowId, nodeId: await nodeOfUrl(match) });
+    /** The assistant's turn: `steps` after a snapshot; the site card allowed the first time. */
+    let turns = 0;
+    let asked = 0;
+    const turn = async (steps: object[], sends = 0) => {
+      await send(panel, act([{ tool: 'snapshot' }, ...steps]));
+      if (turns === 0) {
+        const card = panel.getByRole('group', { name: /^Let the assistant click and type on / });
+        await expect(card).toBeVisible({ timeout: 20_000 });
+        await shell.waitForTimeout(700);
+        await card.getByRole('button', { name: 'Allow for this chat' }).click();
+      }
+      // A click that submits asks first (a risky step): allowed, so the click happens.
+      for (let i = 0; i < sends; i++) {
+        const card = panel.getByRole('group', { name: /^Send this on / }).nth(asked++);
+        await expect(card).toBeVisible({ timeout: 20_000 });
+        await shell.waitForTimeout(700);
+        await card.getByRole('button', { name: 'Allow', exact: true }).click();
+      }
+      turns++;
+      await expect.poll(() => actingTurns(config), { timeout: 30_000 }).toBe(turns);
+      return lastActing(config).filter((step) => step.tool === 'click').map((step) => (JSON.parse(step.result) as { data?: { caught?: string[] } }).data?.caught ?? []);
+    };
+
+    await dispatch(shell, { t: 'tab.open', windowId, url: `${o}/rel2` });
+    await expect.poll(urls).toContain(`${o}/rel2`);
+    await app.evaluate(({ webContents }, u) => webContents.getAllWebContents().find((w) => w.getURL() === u)!.mainFrame.executeJavaScript(`void window.open('/pop2')`, true), `${o}/rel2`);
+    await expect.poll(urls).toContain(`${o}/pop2`);
+
+    // SF1: the popup nulls window.opener, then submits the opener's form and evals the opener's address: both refused.
+    expect(await turn([{ tool: 'click', name: 'Nulled submit' }, { tool: 'click', name: 'Nulled eval' }], 1)).toEqual([
+      [`The page tried to open ${o}/rel2-post in a new tab or window; it wasn’t opened`],
+      [`The page tried to open ${o}/moved-nulled in a new tab or window; it wasn’t opened`],
+    ]);
+    expect(reached.filter((r) => r.includes('/rel2-post'))).toEqual([]);
+    expect(await urls()).toContain(`${o}/rel2`);
+    expect((await urls()).filter((u) => u.includes('/moved-nulled'))).toEqual([]);
+
+    // SF2 (a): the assistant has just clicked in the popup (its lease catches for a few seconds); you click a link in
+    // the opener with your own hand: it moves.
+    await shell.waitForTimeout(7000);
+    await turn([{ tool: 'click', name: 'Noop' }]);
+    await activate((u) => u.endsWith('/rel2'));
+    await app.evaluate(async ({ webContents }, u) => {
+      const page = webContents.getAllWebContents().find((w) => w.getURL() === u)!;
+      page.focus();
+      const [x, y] = (await page.executeJavaScriptInIsolatedWorld(996, [{ code: `(() => { const r = document.getElementById('self').getBoundingClientRect(); return [Math.round(r.x + 10), Math.round(r.y + 10)]; })()` }])) as [number, number];
+      page.sendInputEvent({ type: 'mouseDown', x, y, button: 'left', clickCount: 1 });
+      page.sendInputEvent({ type: 'mouseUp', x, y, button: 'left', clickCount: 1 });
+    }, `${o}/rel2`);
+    await expect.poll(urls).toContain(`${o}/moved-userlink`);
+
+    // An address you type there, during another lease: its frames load.
+    await shell.waitForTimeout(7000);
+    await activate((u) => u.endsWith('/pop2'));
+    await turn([{ tool: 'click', name: 'Noop' }]);
+    await dispatch(shell, { t: 'tab.navigate', nodeId: await nodeOfUrl((u) => u.endsWith('/moved-userlink')), url: `${o}/rel2-typed` });
+    await expect.poll(frames).toContain(`${o}/inner-page`);
+
+    // SF2 (b): the assistant's own click in the opener, while its click in the popup still catches: refused, and said
+    // in the opener's own words.
+    await shell.waitForTimeout(7000);
+    await dispatch(shell, { t: 'tab.navigate', nodeId: await nodeOfUrl((u) => u.endsWith('/rel2-typed')), url: `${o}/rel2` });
+    await expect.poll(urls).toContain(`${o}/rel2`);
+    await activate((u) => u.endsWith('/pop2'));
+    await turn([{ tool: 'click', name: 'Noop' }]);
+    await activate((u) => u.endsWith('/rel2'));
+    expect(await turn([{ tool: 'click', name: 'Agent link' }])).toEqual([[`The page wasn’t moved to ${o}/moved-agentlink: a tab related to it was still under the assistant’s last action`]]);
+    expect((await urls()).filter((u) => u.includes('/moved-agentlink'))).toEqual([]);
   } finally {
     await app.close();
   }

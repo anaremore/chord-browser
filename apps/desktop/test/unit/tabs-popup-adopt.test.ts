@@ -11,7 +11,7 @@ import { FakeContents, FakeView } from './fake-view';
 
 vi.mock('electron', async () => ({
   WebContentsView: (await import('./fake-view')).FakeView,
-  webContents: { fromFrame: () => undefined },
+  webContents: { fromFrame: () => undefined, getAllWebContents: () => [] },
   BaseWindow: class extends EventEmitter {},
   nativeTheme: { on: vi.fn(), off: vi.fn(), shouldUseDarkColors: false },
   screen: {},
@@ -229,6 +229,43 @@ describe('A popup that becomes a tab is the page Chromium made (#598)', () => {
     own.emit('close');
     own.destroy();
     expect(t.commands.filter((c) => c.t === 'tab.close')).toEqual([{ t: 'tab.close', windowId: 'w1', nodeId: NODE }]);
+  });
+
+  it('no answer while its page still loads leaves it pending, asked again once it stops; no answer once it’s stopped marks it (#605 r2, Fable’s B1)', async () => {
+    // [what, the answers and whether the page was still loading as each came, marked after]
+    const rows: [string, [() => Promise<unknown>, boolean][], boolean][] = [
+      ['slow and clean', [[async () => Promise.reject(new Error('no answer yet')), true], [async () => CLEAN, false]], false],
+      ['slow and sandboxed', [[async () => Promise.reject(new Error('no answer yet')), true], [async () => SANDBOXED, false]], true],
+      ['no answer, loaded', [[async () => Promise.reject(new Error('no answer')), false]], true],
+    ];
+    for (const [what, answers, marked] of rows) {
+      const t = setup();
+      const { guest, opened } = t.open({});
+      const ask = (guest as unknown as { executeJavaScriptInIsolatedWorld: ReturnType<typeof vi.fn> }).executeJavaScriptInIsolatedWorld;
+      let first = true;
+      for (const [answer, loading] of answers) {
+        ask.mockImplementationOnce(answer);
+        (guest as unknown as { isLoading: () => boolean }).isLoading = () => loading;
+        if (first) guest.emit('did-navigate', {}, 'https://news.example/a', 200);
+        else guest.emit('did-stop-loading');
+        first = false;
+        await settle();
+        // While it loads, it counts as sandboxed (it never sleeps meanwhile).
+        if (loading) expect(t.manager.sandboxed(opened[0]!.id!), `${what}: while it loads`).toBe(true);
+      }
+      expect(t.manager.sandboxed(opened[0]!.id!), what).toBe(marked);
+    }
+  });
+
+  it('who opened whom is recorded as the tab is made, and holds when the page nulls its opener (#605 r2, SF1)', async () => {
+    const { openedBy, relatedPages } = await import('../../src/main/tabs');
+    const t = setup();
+    const opener = (t.manager.ensure(NODE) as unknown as FakeView).page;
+    const { guest } = t.open({});
+    expect(openedBy.get(guest as never)).toBe(opener);
+    // `window.opener = null` in the page: Electron's live `opener` goes; the record doesn't.
+    Object.assign(guest, { opener: null });
+    expect(relatedPages(guest as never)).toContain(opener);
   });
 
   it('a muted tab’s adopted page is muted, as a fresh page is (#601’s review, B4)', () => {

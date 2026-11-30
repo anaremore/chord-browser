@@ -47,6 +47,23 @@ test.beforeAll(async () => {
       body = `<!doctype html><title>Sandboxed page</title>${opens('csp-top', 'link')}`;
     } else if (u === '/posts') {
       body = '<!doctype html><title>Posts</title><form id="f" method="post" action="/landed?posted" target="_blank"><input name="q" value="1"></form>';
+    } else if (u.startsWith('/delay?')) {
+      // #605 r2's B1: an image that holds the page's load event this long after its commit.
+      const ms = Number(u.slice('/delay?'.length));
+      setTimeout(() => {
+        res.writeHead(200, { 'content-type': 'image/gif', 'cache-control': 'no-store' });
+        res.end(Buffer.from('R0lGODlhAQABAAAAACw=', 'base64'));
+      }, ms);
+      return;
+    } else if (u.startsWith('/slow?')) {
+      body = `<!doctype html><title>Slow</title><p>slow</p><img src="/delay?${u.slice('/slow?'.length)}">`;
+    } else if (u === '/slow-opener') {
+      body =
+        '<!doctype html><title>Slow opener</title>' +
+        '<iframe name="plain" src="/inner-slow"></iframe>' +
+        '<iframe name="boxed" sandbox="allow-scripts allow-popups" src="/inner-slow"></iframe>';
+    } else if (u === '/inner-slow') {
+      body = '<!doctype html><button id="three" onclick="window.open(\'/slow?3000\')">3</button><button id="ten" onclick="window.open(\'/slow?10000\')">10</button><button id="boxed" onclick="window.open(\'/slow?3001\')">boxed</button>';
     } else if (u === '/flaky-opener') {
       body = '<!doctype html><title>Flaky</title><iframe sandbox="allow-scripts allow-popups" src="/inner-flaky"></iframe>';
     } else if (u === '/inner-flaky') {
@@ -322,11 +339,62 @@ test('a tab whose page is closed by script (its opener’s w.close(), its own wi
     }, `${origin}/landed?typed`);
     await expect.poll(() => probe(app, `${origin}/landed?typed`)).not.toBeNull();
     await clickIn(app, `${origin}/landed?typed`, null, `window.close()`);
-    await new Promise((done) => setTimeout(done, 1000));
-    const pageGone = await app.evaluate(({ webContents }, u) => !webContents.getAllWebContents().some((w) => !w.isDestroyed() && w.getURL() === u), `${origin}/landed?typed`);
-    // Either Chromium kept the page (no dead tab) or the tab went with it.
-    expect(pageGone ? !(await urls()).includes(`${origin}/landed?typed`) : true).toBe(true);
+    // Electron lets a tab's page close itself (Fable's probe G): its page goes, and the tab with it.
+    await expect.poll(() => app.evaluate(({ webContents }, u) => !webContents.getAllWebContents().some((w) => !w.isDestroyed() && w.getURL() === u), `${origin}/landed?typed`)).toBe(true);
+    await expect.poll(urls).not.toContain(`${origin}/landed?typed`);
     expect(await urls()).toContain(top);
+  } finally {
+    await app.close();
+    rmSync(profile, { recursive: true, force: true, maxRetries: 3 });
+  }
+});
+
+test('a slow page (its load 3 s or 10 s after its commit) from an unsandboxed frame ends clean and sleeps; a slow one from a sandboxed frame ends marked and never does (#605 r2, Fable’s B1)', async () => {
+  test.setTimeout(90_000);
+  const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
+  const app = await launch({ CHORD_HOME_URL: `${origin}/slow-opener`, CHORD_IDLE_CHECK_MS: '500', CHORD_SLEEP_AFTER_MS: '2000' }, { profile });
+  try {
+    const opener = `${origin}/slow-opener`;
+    const shell = await pageWhere(app, isShell);
+    await pageWhere(app, (u) => u === opener);
+    const show = (url: string) =>
+      shell.evaluate(async (u) => {
+        const { windowId, state } = await (window as unknown as Api).chord.state.snapshot();
+        const id = Object.values(state.nodes).flatMap((b) => Object.values(b)).find((n) => n.kind === 'tab' && n.url === u)!.id;
+        await (window as unknown as Api).chord.state.dispatch({ t: 'tab.activate', windowId, nodeId: id });
+      }, url);
+    // The frames are by name: the unsandboxed one opens two slow pages, the sandboxed one a third.
+    const inFrame = (name: string, code: string) =>
+      expect(async () => {
+        const done = await app.evaluate(
+          async ({ webContents }, [u, n, c]) => {
+            const page = webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL() === u && !w.isLoading());
+            const frame = page?.mainFrame.frames.find((f) => f.name === n);
+            if (!frame) return false;
+            await frame.executeJavaScript(c, true);
+            return true;
+          },
+          [opener, name, code] as const,
+        );
+        expect(done).toBe(true);
+      }).toPass({ timeout: 15_000 });
+    for (const [frame, button] of [['plain', 'three'], ['plain', 'ten'], ['boxed', 'boxed']] as const) {
+      await show(opener);
+      await inFrame(frame, `document.getElementById('${button}').click()`);
+    }
+    // All three are tabs, their pages there (still loading).
+    const slow = [`${origin}/slow?3000`, `${origin}/slow?10000`, `${origin}/slow?3001`];
+    const page = (url: string) => app.evaluate(({ webContents }, u) => webContents.getAllWebContents().some((w) => !w.isDestroyed() && w.getURL() === u), url);
+    await expect.poll(async () => (await tabNodes(app)).filter((n) => slow.includes(n.url ?? '')).length).toBe(3);
+    for (const url of slow) await expect.poll(() => page(url)).toBe(true);
+    await show(opener);
+    // Past the slow loads, the probe's look, and the sleep time: the two clean ones sleep (their tab stays, their page
+    // goes); the sandboxed one never does.
+    const asleep = async (url: string) => (await tabNodes(app)).some((n) => n.url === url) && !(await page(url));
+    await expect.poll(() => asleep(`${origin}/slow?3000`), { timeout: 30_000 }).toBe(true);
+    await expect.poll(() => asleep(`${origin}/slow?10000`), { timeout: 40_000 }).toBe(true);
+    expect(await page(`${origin}/slow?3001`)).toBe(true);
+    expect((await probe(app, `${origin}/slow?3001`))?.domain).toBe(SANDBOXED);
   } finally {
     await app.close();
     rmSync(profile, { recursive: true, force: true, maxRetries: 3 });

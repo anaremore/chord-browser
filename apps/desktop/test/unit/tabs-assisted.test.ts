@@ -15,7 +15,7 @@ const pagesOfFrames = vi.hoisted(() => new Map<object, unknown>());
 const allPages = vi.hoisted(() => new Set<unknown>());
 vi.mock('electron', async () => ({
   WebContentsView: (await import('./fake-view')).FakeView,
-  webContents: { fromFrame: (frame: object) => pagesOfFrames.get(frame), getAllWebContents: () => [...allPages] },
+  webContents: { fromFrame: (frame: object) => pagesOfFrames.get(frame), getAllWebContents: vi.fn(() => [...allPages]) },
   BaseWindow: class extends EventEmitter {},
   nativeTheme: { on: vi.fn(), off: vi.fn(), shouldUseDarkColors: false },
   screen: {},
@@ -31,6 +31,7 @@ vi.mock('../../src/main/platform', () => ({ platform: 'linux', applyMaterial: vi
 const assisted = vi.hoisted(() => ({ on: false, notes: [] as string[], only: null as Set<object> | null }));
 vi.mock('../../src/main/control/user-watch', () => ({
   userTabCatching: (contents: object) => assisted.on && (!assisted.only || assisted.only.has(contents)),
+  anyUserLease: () => assisted.on,
   noteUserTab: (_c: unknown, what: string, detail: string) => void assisted.notes.push(`${what}: ${detail}`),
 }));
 
@@ -191,5 +192,16 @@ describe('What the assistant’s click opens from a tab of yours (S18 M2e-2b)', 
     assisted.on = false;
     assisted.only = null;
     allPages.clear();
+  });
+
+  it('no lease on anywhere: a navigation looks no further, never through every page (#605 r2’s nit)', async () => {
+    const { webContents } = await import('electron');
+    const all = (webContents as unknown as { getAllWebContents: ReturnType<typeof vi.fn> }).getAllWebContents;
+    assisted.on = false;
+    const t = setup();
+    all.mockClear();
+    const event = t.navigatedBy(null);
+    expect(event.preventDefault).not.toHaveBeenCalled();
+    expect(all).not.toHaveBeenCalled();
   });
 });

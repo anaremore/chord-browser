@@ -7,7 +7,7 @@
 import { committedTitle } from './page-title';
 import { uuidv7, chordsFor, countShows, isCrossSite, isInternalUrl, isNeverReadable, pageBadge, placeKey, usableDataIcon, nodeOf, type Command, type LiveTab, type NodeId, type State, type TabCount, type TabNode, type WindowId } from '@chord/core';
 import { isAgentInput } from './control/input';
-import { noteUserTab, userTabCatching, userTabCopied } from './control/user-watch';
+import { anyUserLease, noteUserTab, userTabCatching, userTabCopied } from './control/user-watch';
 import type { NavState } from '@chord/data';
 import { frameRadius } from '@chord/tokens';
 import { WebContentsView, webContents as electronContents, type BrowserWindow, type HandlerDetails, type Session, type WebContents, type WindowOpenHandlerResponse } from 'electron';
@@ -53,32 +53,81 @@ function openerOf(contents: WebContents): WebContents | undefined {
   return page && !page.isDestroyed() ? page : undefined;
 }
 
-/** A page related to `contents` (its opener, or one it opened) that the assistant's click is setting things off in. */
-export function relatedCatching(contents: WebContents): WebContents | null {
-  const up = openerOf(contents);
-  if (up && up !== contents && userTabCatching(up)) return up;
-  for (const other of electronContents.getAllWebContents()) {
-    if (other === contents || other.isDestroyed() || !userTabCatching(other)) continue;
-    if (openerOf(other) === contents) return other;
-  }
-  return null;
+/**
+ * Who opened whom (#605 r2, Fable's SF1; #607's graph): each page Chord made from another's popup (a tab it adopted, a
+ * popup window), recorded in main as it's made. A page can't undo it: nulling `window.opener` or closing a window in
+ * between leaves it. M2's group rules (#607) build on this: `openedBy`, and `relatedPages`.
+ */
+export const openedBy = new WeakMap<WebContents, WebContents>();
+
+/** Each page `contents` came from, nearest first: its opener, its opener's, …, through closed ones too. */
+function openersOf(contents: WebContents): WebContents[] {
+  const out: WebContents[] = [];
+  for (let at = openedBy.get(contents); at && !out.includes(at) && at !== contents; at = openedBy.get(at)) out.push(at);
+  return out;
 }
 
 /**
+ * The pages related to `contents` (#598 made them related): every page it came from (openedBy, and its live `opener`),
+ * and every page that came from it, at any depth, live ones only. Not `contents` itself.
+ */
+export function relatedPages(contents: WebContents): WebContents[] {
+  const out = new Set<WebContents>();
+  const live = (c: WebContents | undefined): c is WebContents => Boolean(c && c !== contents && !c.isDestroyed());
+  for (const up of [...openersOf(contents), openerOf(contents)]) if (live(up)) out.add(up);
+  for (const other of electronContents.getAllWebContents()) {
+    if (!live(other)) continue;
+    if (openersOf(other).includes(contents) || openerOf(other) === contents) out.add(other);
+  }
+  return [...out];
+}
+
+/** A page related to `contents` that the assistant's click is setting things off in; none at all with no lease on (cheap). */
+export function relatedCatching(contents: WebContents): WebContents | null {
+  if (!anyUserLease()) return null;
+  return relatedPages(contents).find((page) => userTabCatching(page)) ?? null;
+}
+
+/** How long after your own click or key in a page its navigations are yours (#605 r2, SF2). */
+const YOURS_MS = 1000;
+/** Pages' last real input of yours (never one Chord sends for the assistant). */
+const yourInput = new WeakMap<WebContents, number>();
+/** Pages loading a navigation no page started (you typed an address, Back, Reload): their frames' loads are theirs. */
+const yourLoad = new WeakSet<WebContents>();
+
+/**
  * Any frame of `contents` navigated (#605 r1, Fable's S3; #607's review) while the assistant's click is setting things
- * off in the page that started it, or in a page related to it (#598 made them related: its opener, or a page it opened,
- * a feature popup too): refused, as a popup of that page is (A6), and said in the chat. Whoever started it:
- * `opener.location`, a form of the opener's submitted, `opener.eval`, a name targeted, a form posted into a named
- * popup, a related page's frame. Its own page's navigations, started by itself, are A6's business elsewhere. One
- * listener per page: tabs (wire) and feature popups (wirePopup). M2's group rules build on this (#607).
+ * off in the page that started it, or in a page related to it (`relatedPages`): refused, as a popup of that page is
+ * (A6), and said in the chat. Whoever started it: `opener.location`, a form of the opener's submitted, `opener.eval`, a
+ * name targeted, a form posted into a named popup, a related page's frame. Yours stays yours (#605 r2, SF2): what the
+ * page itself starts within a second of your click or key there, and its frames' loads while it loads a navigation you
+ * made. Refused in a page the assistant is acting in itself, it's said there, in its own words. One listener per page:
+ * tabs (wire) and feature popups (wirePopup). M2's group rules build on this (#607).
  */
 export function guardRelatedNavigations(contents: WebContents): void {
+  contents.on('input-event', (_event, input) => {
+    if (isAgentInput(contents)) return;
+    if (input.type === 'mouseDown' || input.type === 'keyDown' || input.type === 'rawKeyDown') yourInput.set(contents, Date.now());
+  });
+  contents.on('did-start-navigation', (details) => {
+    if (!details.isMainFrame || details.isSameDocument) return;
+    if (details.initiator) yourLoad.delete(contents);
+    else yourLoad.add(contents);
+  });
+  contents.on('did-stop-loading', () => yourLoad.delete(contents));
   contents.on('will-frame-navigate', (event) => {
+    if (!anyUserLease()) return;
     const by = event.initiator ? electronContents.fromFrame(event.initiator) : undefined;
     const catcher = by && by !== contents && !by.isDestroyed() && userTabCatching(by) ? by : relatedCatching(contents);
     if (!catcher) return;
+    // The page's own, on your input there, or a frame of a page loading what you asked for: yours.
+    const own = !by || by === contents;
+    if (own && (Date.now() - (yourInput.get(contents) ?? 0) < YOURS_MS || (!event.isMainFrame && yourLoad.has(contents)))) return;
     event.preventDefault();
-    noteUserTab(catcher, 'popup', event.url.slice(0, 4096));
+    const url = event.url.slice(0, 4096);
+    // Its own move, in a page the assistant is acting in itself: said there. Set off from the catching page: said there.
+    if (own && userTabCatching(contents)) noteUserTab(contents, 'related', url);
+    else noteUserTab(catcher, 'popup', url);
   });
 }
 
@@ -96,6 +145,8 @@ function closeLater(guest: WebContents): WebContents {
 /** #598's look at an adopted popup's page: #68's probe (frames.ts), in a world of its own. */
 const SANDBOX_WORLD = 4450;
 const SANDBOX_PROBE = `(() => { try { document.domain = ''; return 'no throw'; } catch (e) { return String(e && e.message); } })()`;
+/** What a look that got no answer in time gives: pending still while the page loads, a mark once it's stopped. */
+const NO_ANSWER = Symbol('no answer');
 const CLEAN_DOMAIN_ANSWER = "Failed to set the 'domain' property on 'Document': '' is an empty domain.";
 const MAX_CRASH_RELOADS = 2;
 /** A navigation this soon after a click (or Enter) in the page counts as you following a link, not the page redirecting itself. */
@@ -692,6 +743,9 @@ export class TabManager {
     this.floating.delete(nodeId);
     this.views.set(nodeId, page.view);
     page.view.setBorderRadius(frameRadius[platform]);
+    // A tab now: closing itself closes it, as any tab's page (#605 r2's nit).
+    const contents = pageOf(page.view);
+    if (contents) this.closeTabWithPage(nodeId, page.view, contents);
     return page.view;
   }
 
@@ -955,21 +1009,10 @@ export class TabManager {
     });
 
     contents.setWindowOpenHandler((details) => this.openFrom(nodeId, details, agentPage));
-    contents.on('did-create-window', (popup) => this.wirePopup(popup, nodeId));
+    contents.on('did-create-window', (popup) => this.wirePopup(popup, nodeId, contents));
     guardRelatedNavigations(contents);
-    // A page that closed itself (`window.close()`, or its opener's `w.close()`): the tab goes too, never left on a page
-    // that's gone, which nothing reloads (#605 r1, Fable's S4). Electron's `close` (undocumented: its CloseContents,
-    // before the page is destroyed) says the page asked; a page destroyed otherwise (quitting, its window going) never
-    // does. Chord's own closes (a close, sleeping, a move) take the page off the tab first, so they never land here.
     const tabView = this.views.get(nodeId);
-    if (tabView && pageOf(tabView) === contents) {
-      (contents as unknown as NodeJS.EventEmitter).once('close', () => {
-        // Still this tab's view as its page asked: nothing of Chord's took it off first.
-        if (this.views.get(nodeId) !== tabView) return;
-        const windowId = this.deps.windowFor(nodeId) ?? Object.keys(this.deps.state().windows)[0];
-        if (windowId) this.deps.dispatch({ t: 'tab.close', windowId, nodeId });
-      });
-    }
+    if (tabView && pageOf(tabView) === contents) this.closeTabWithPage(nodeId, tabView, contents);
 
     // Peek (DESIGN.md §8.5): following a link in a pinned tab to another site opens it in Peek, so
     // the pinned page stays put. Only links you follow: a page redirecting itself (sign-in flows)
@@ -993,6 +1036,24 @@ export class TabManager {
       if (Date.now() - gestureAt > LINK_GESTURE_MS) return;
       event.preventDefault();
       this.deps.onPeek(nodeId, event.url, gesturePoint);
+    });
+  }
+
+  /**
+   * A page that closes itself (`window.close()`, or its opener's `w.close()`): its tab goes too, never left on a page
+   * that's gone, which nothing reloads (#605 r1, Fable's S4). Electron's `close` (undocumented: its CloseContents, before
+   * the page is destroyed) says the page asked; a page destroyed otherwise (quitting, its window going) never does.
+   * Chord's own closes (a close, sleeping, a move) take the page off the tab first, so they never land here.
+   */
+  private closeTabWithPage(nodeId: NodeId, tabView: WebContentsView, contents: WebContents): void {
+    (contents as unknown as NodeJS.EventEmitter).once('close', () => {
+      // Still this tab's view as its page asked: nothing of Chord's took it off first.
+      if (this.views.get(nodeId) !== tabView) return;
+      // The window that shows the tab, or one that can show its chord (#605 r2): tab.close lands that window elsewhere.
+      const state = this.deps.state();
+      const node = nodeOf(state, nodeId);
+      const windowId = this.deps.windowFor(nodeId) ?? (node ? Object.keys(state.windows).find((id) => chordsFor(state, id).some((c) => c.id === node.chordId)) : undefined);
+      if (windowId) this.deps.dispatch({ t: 'tab.close', windowId, nodeId });
     });
   }
 
@@ -1090,6 +1151,9 @@ export class TabManager {
     if (opener?.kind !== 'tab' || this.deps.agentTab?.(openerNodeId) || this.deps.sessionFor(opener) !== guest.session) return closeLater(guest);
     const nodeId = uuidv7();
     this.adopting.set(nodeId, guest);
+    // Who opened it (#605 r2, SF1): the page whose frame asked, or the opener tab's page; kept whatever its page does.
+    const by = (guest.opener ? electronContents.fromFrame(guest.opener) : undefined) ?? pageOf(this.views.get(openerNodeId));
+    if (by) openedBy.set(guest, by);
     // Its address till its first page commits: what its page is. One its opener can still reach (`window.opener`) could
     // be written into at the address asked for (open, stop, document.write), so that one shows about:blank, as Chrome.
     const shown = guest.opener ? 'about:blank' : url;
@@ -1122,16 +1186,21 @@ export class TabManager {
     const look = () => {
       // Asked only while pending: a sandboxed answer and a clean one are both final.
       if (guest.isDestroyed() || this.sandboxStates.get(nodeId) !== 'pending') return;
-      void pageCall(guest.executeJavaScriptInIsolatedWorld(SANDBOX_WORLD, [{ code: SANDBOX_PROBE }]), 'no answer').then((answer) => {
+      void pageCall(guest.executeJavaScriptInIsolatedWorld(SANDBOX_WORLD, [{ code: SANDBOX_PROBE }]), NO_ANSWER).then((answer) => {
         // Closed meanwhile (its state gone), or answered by an earlier look: as it is.
-        if (this.sandboxStates.get(nodeId) !== 'pending') return;
+        if (this.sandboxStates.get(nodeId) !== 'pending' || guest.isDestroyed()) return;
+        // No answer while its page still loads (Electron answers once a page's load is over: a slow image, a slow
+        // script): still pending, asked again when it stops loading (#605 r2, Fable's B1). Only no answer once it's
+        // stopped marks it, as any answer but the clean one does.
+        if (answer === NO_ANSWER && guest.isLoading()) return;
         this.sandboxStates.set(nodeId, answer === CLEAN_DOMAIN_ANSWER ? 'clean' : 'sandboxed');
       });
     };
     guest.on('did-navigate', look);
+    guest.on('did-stop-loading', look);
   }
 
-  private wirePopup(popup: BrowserWindow, openerNodeId: NodeId): void {
+  private wirePopup(popup: BrowserWindow, openerNodeId: NodeId, opener: WebContents): void {
     // Not the app menu: Alt would otherwise reveal it on Windows and Linux.
     popup.removeMenu();
     const contents = popup.webContents;
@@ -1139,7 +1208,9 @@ export class TabManager {
     guardRelatedNavigations(contents);
     // Popups follow the same rules as their opener, so a sign-in window can't spawn unchecked windows.
     contents.setWindowOpenHandler((details) => this.openFrom(openerNodeId, details));
-    contents.on('did-create-window', (child) => this.wirePopup(child, openerNodeId));
+    // Who opened it, kept whatever the page does to `window.opener` (#605 r2, SF1).
+    openedBy.set(contents, opener);
+    contents.on('did-create-window', (child) => this.wirePopup(child, openerNodeId, contents));
     this.deps.onPopupCreated(contents, openerNodeId);
   }
 
