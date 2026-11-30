@@ -1555,11 +1555,13 @@ export class TabManager {
       if (scriptsOff.has(guest) && answer?.scripts === true) return this.scriptsSlipped(nodeId, guest);
       if (now.state === 'pending' && answer?.domain === CLEAN_DOMAIN_ANSWER) return set(null);
       // Sandboxed, or no answer (fail closed: opaque is the strictest, scripts unknown). The original's loosest, page
-      // after page: opaque only if every one was, scripts if any ran them (#601's review, B2); but a mark that says no
-      // scripts only ever gets stricter (#617 r2): a page's report never turns it to scripts.
+      // after page: opaque only if every one was, scripts if any ran them (#601's review, B2). A page Chord made with
+      // JavaScript off never turns its mark to scripts (#617 r2); one that runs them was closed just above, so this is
+      // the backstop. Any other page's report may (#617 r3, Fable's N1: a first page that sandboxed itself without
+      // scripts, then one with them, was remade with JavaScript off, and broken, for no safety).
       const seen: TabSandbox = { state: 'marked', opaque: answer?.opaque !== false, ...(typeof answer?.scripts === 'boolean' ? { scripts: answer.scripts } : {}) };
       const next = looserMark(now, seen);
-      set(now.state === 'marked' && now.scripts === false && next.state === 'marked' ? { ...next, scripts: false } : next);
+      set(scriptsOff.has(guest) && now.state === 'marked' && now.scripts === false && next.state === 'marked' ? { ...next, scripts: false } : next);
     };
     // At its document's start (#609 r1, SF-4): Chord's page preload reports the probe, from its own world, before the
     // page's scripts and whatever its load waits on. Only the tab's top frame's; a document that answered clean is final.

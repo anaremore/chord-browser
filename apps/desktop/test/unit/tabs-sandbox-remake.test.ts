@@ -586,7 +586,7 @@ describe('a JavaScript-off page stays so (#617 r2, Fable’s B1)', () => {
     expect(t.commands.filter((c) => c.t === 'tab.sandbox' && c.nodeId === childTab.id && (c.sandbox as { scripts?: boolean } | null)?.scripts === true)).toEqual([]);
   });
 
-  it('a mark that says no scripts never turns to scripts by a page’s report (a popup that isn’t JavaScript off)', async () => {
+  it('a popup that isn’t JavaScript off: a first page that sandboxed itself without scripts, then one with them, marks scripts (Fable’s N1: never remade broken)', async () => {
     const t = setup();
     const page = new FakeContents();
     const look = vi.fn();
@@ -595,12 +595,30 @@ describe('a JavaScript-off page stays so (#617 r2, Fable’s B1)', () => {
     look.mockResolvedValueOnce({ domain: SANDBOXED_MESSAGE, opaque: true, scripts: false, web: true });
     page.emit('did-navigate', {}, 'https://x.example/', 200);
     await settle();
+    expect(t.manager.floatingSandbox('f1' as NodeId)).toEqual({ state: 'marked', opaque: true, scripts: false });
     look.mockResolvedValueOnce({ domain: SANDBOXED_MESSAGE, opaque: false, scripts: true, web: true });
     page.emit('did-navigate', {}, 'https://x.example/', 200);
     await settle();
-    // Its origin may loosen (the original's loosest); its scripts never.
-    expect(t.manager.floatingSandbox('f1' as NodeId)).toEqual({ state: 'marked', opaque: false, scripts: false });
+    expect(t.manager.floatingSandbox('f1' as NodeId)).toEqual({ state: 'marked', opaque: false, scripts: true });
+    expect(page.close).not.toHaveBeenCalled();
   });
+
+  it('a JavaScript-off page as a floating page (createFloating): its view keeps JavaScript off, and running scripts anyway closes it', async () => {
+    const t = await remadeOff();
+    // A popup window of the remade page: JavaScript off (wirePopup), shown as a floating page.
+    const window = new FakeContents();
+    const look = vi.fn();
+    Object.assign(window, { session: t.session, opener: null, executeJavaScriptInIsolatedWorld: look, mainFrame: undefined, isLoading: () => false });
+    t.guest.emit('did-create-window', { removeMenu: vi.fn(), webContents: window });
+    const view = t.manager.createFloating('f1' as NodeId, { session: t.session, url: 'https://x.example/', private: false, guest: window as never });
+    expect(prefs(view)).toMatchObject({ sandbox: true, javascript: false });
+    look.mockResolvedValueOnce({ domain: SANDBOXED_MESSAGE, opaque: true, scripts: true, web: true });
+    window.emit('did-navigate', {}, 'https://x.example/', 200);
+    await settle();
+    expect(t.manager.getFloating('f1' as NodeId)).toBeUndefined();
+    expect(window.close).toHaveBeenCalled();
+  });
+
 
   it('a remade page whose restore fails is never loaded fresh: tripped (Opus’s N-1)', async () => {
     const t = setup();
