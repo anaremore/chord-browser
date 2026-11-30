@@ -324,8 +324,37 @@ test('held at the edge while Pinned scrolls, then let go without a move: it land
     const box = (await pinned.boundingBox())!;
     await carry(shell, pinned.locator(`[data-row][data-id="${id}"]`), { x: box.x + box.width / 2, y: box.y + box.height - 4 });
     await expect.poll(() => pinned.evaluate((ul) => ul.scrollTop), { timeout: 15_000 }).toBeGreaterThan(60 * ROW);
-    const shown = Number(await pinned.locator(`[data-row][data-id="${id}"]`).first().getAttribute('aria-posinset'));
+    // Where it shows at the release itself, read in the page as the pointer goes up: the list goes on scrolling while
+    // the row is held at its edge, so a read before mouse.up() could be rows behind (#547: macOS landed 2 past it).
+    await pinned.evaluate(
+      (ul, [rowId, row]) => {
+        const at = ul as HTMLElement & { shownAtRelease?: number; geometry547?: unknown };
+        window.addEventListener(
+          'pointerup',
+          () => {
+            const top = ul.getBoundingClientRect().top;
+            const line = (el: Element) => (el.getBoundingClientRect().top - top + ul.scrollTop) / row;
+            const dragged = ul.querySelector(`[data-row][data-id="${rowId}"]`);
+            const gap = ul.querySelector('[data-dnd-placeholder]');
+            at.shownAtRelease = Number(dragged?.getAttribute('aria-posinset'));
+            const others = [...ul.querySelectorAll('[data-row]')].filter((r) => r !== dragged && !r.hasAttribute('data-dnd-placeholder'));
+            const of = (el: Element | null) => (el ? { line: Number(line(el).toFixed(2)), pos: Number(el.getAttribute('aria-posinset')) } : null);
+            const at0 = gap ? line(gap) : dragged ? line(dragged) : Number.NaN;
+            const above = others.filter((r) => line(r) < at0 - 0.5).sort((a, b) => line(b) - line(a))[0] ?? null;
+            const below = others.filter((r) => line(r) > at0 + 0.5).sort((a, b) => line(a) - line(b))[0] ?? null;
+            at.geometry547 = { aria: at.shownAtRelease, scrollTop: Math.round(ul.scrollTop), gap: of(gap), dragged: of(dragged), above: of(above), below: of(below) };
+          },
+          { capture: true, once: true },
+        );
+      },
+      [id, ROW] as const,
+    );
     await shell.mouse.up();
+    const shown = await pinned.evaluate((ul) => (ul as HTMLElement & { shownAtRelease?: number }).shownAtRelease ?? Number.NaN);
+    const geometry = await pinned.evaluate((ul) => (ul as HTMLElement & { geometry547?: unknown }).geometry547);
+    await shell.waitForTimeout(1500);
+    console.log(`[P547] ${JSON.stringify(geometry)} landed=${(await pinnedOrder(shell)).indexOf(id) + 1}`);
+    expect(shown, 'where the row showed as it was let go').toBeGreaterThan(60);
     await expect.poll(async () => (await pinnedOrder(shell)).indexOf(id)).toBe(shown - 1);
   } finally {
     await app.close();
