@@ -6,6 +6,8 @@ import {
   ARCHIVE_URL,
   type ImageSearchEngine,
   activeTab,
+  duplicateTab,
+  markedCopy,
   activeTabId,
   blockingOffSites,
   blockingSite,
@@ -59,9 +61,12 @@ import {
   type State,
   type TabNode,
   type WindowId,
+  type ChordId,
+  type TabSandbox,
 } from '@chord/core';
 import type { ArchiveEntry, HistoryEvent, NavState } from '@chord/data';
 import { GesturePhases } from './gesture-phases';
+import type { MenuRefusal } from './menu-open';
 import type { AgentConnectCard, AgentSiteCard, AgentStepCard, ArchiveSnapshot, DevtoolsAction, DrmNotice, GesturePhase, MediaAction, NowPlaying, OtherBrowserId, PopoverState, PreviewTarget, ReaderLook, Rect, SettingsSnapshot, SyncView, Toast } from '@chord/ipc';
 import { THEME_VARS, type KeyReport, type Theme } from '@chord/player-protocol';
 import { createChordTheme, durations, hexToRgb, rgbToOklch, size } from '@chord/tokens';
@@ -564,7 +569,10 @@ export class Browser {
             // A mini window's links open in mini windows of their own.
             if (this.minis.has(nodeId)) return this.minis.show(url);
             const windowId = this.windowShowing(nodeId);
-            if (windowId) this.store.dispatch({ t: 'tab.open', windowId, url, background });
+            // View page source of a sandboxed popup's tab carries its mark (#609 r1, SF-1); its links are #606's.
+            const tab = nodeOf(this.store.state, nodeId);
+            const mark = tab?.kind === 'tab' && url.startsWith('view-source:') ? markedCopy(tab) : {};
+            if (windowId) this.store.dispatch({ t: 'tab.open', windowId, url, background, ...mark });
           },
           // Any tab can open a link in Peek this way, a private window's too (it has no pinned tabs);
           // Peek's own page and mini windows can't, until they're tabs.
@@ -584,6 +592,13 @@ export class Browser {
           navigates: (going) => this.userNavigates?.(contents, going),
           reload: () => this.tabs.reload(contents),
           go: (way) => this.tabs.go(contents, way),
+          // A sandboxed popup's page (#606): its tab's mark (#601), or its floating page's (Peek's).
+          marked: () => {
+            const node = nodeOf(this.store.state, nodeId);
+            return (node?.kind === 'tab' && Boolean(node.sandbox)) || Boolean(this.tabs.floatingSandbox(nodeId));
+          },
+          refused: (why) => this.menuRefused(this.windowFor(contents) ?? this.windowOfId(this.peeks.windowOf(nodeId) ?? this.windowShowing(nodeId)), why),
+          scriptless: (url, background) => this.openScriptless(nodeId, url, background),
           adBlocking: this.blockingMenu(contents),
           screenshot: () => {
             const w = this.windowFor(contents);
@@ -604,7 +619,18 @@ export class Browser {
         });
       },
       // A link's new tab this window can't show (its page's chord isn't one it shows, #598): said, never a silent nothing.
-      onPopupRefused: (windowId) => this.windows.get(windowId)?.toast({ id: `popup:${Date.now()}`, message: 'Link not opened: it belongs to a chord this window can’t show.' }),
+      // A sandboxed popup's tab's page made again, or closed by its tripwire (#601 PR 2): windows showing it take it.
+      onSandboxedPage: (nodeId) => {
+        for (const w of this.windows.values()) if (shownTabs(this.store.state, w.id).includes(nodeId)) this.showPanes(w);
+      },
+      onPopupRefused: (windowId, _url, why = 'chord') => {
+        const message = {
+          chord: 'Link not opened: it belongs to a chord this window can’t show.',
+          signins: 'Link not opened: it would open with other sign-ins than this page’s.',
+          nowhere: 'Link not opened: there’s no window to open it in.',
+        }[why];
+        (this.windowOfId(windowId) ?? this.lastNormalWindow())?.toast({ id: `popup:${Date.now()}`, message });
+      },
       onPeek: (openerNodeId, url, origin) => {
         const windowId = this.windowShowing(openerNodeId);
         const w = windowId ? this.windows.get(windowId) : undefined;
@@ -612,6 +638,20 @@ export class Browser {
         if (w && w.activeTabContents && w.activeTabContents === this.tabs.get(openerNodeId)?.webContents) this.peeks.show(w, openerNodeId, url, origin);
         else if (windowId) this.store.dispatch({ t: 'tab.open', windowId, url, background: true });
       },
+      // The popup a pinned tab's link made (#606): Peek shows it if the window shows the pinned tab and Peek can take it
+      // now; otherwise tabs.ts makes it a tab behind.
+      onPeekGuest: (openerNodeId, url, guest) => {
+        const windowId = this.windowShowing(openerNodeId);
+        const w = windowId ? this.windows.get(windowId) : undefined;
+        if (!w?.activeTabContents || w.activeTabContents !== this.tabs.get(openerNodeId)?.webContents) return false;
+        return this.peeks.show(w, openerNodeId, url, null, guest);
+      },
+      floatingHome: (floatingId) => this.floatingHome(floatingId),
+      // A mini window's new-tab link (#613 r1): a mini window of its own, around the popup Chromium made.
+      isMini: (floatingId) => this.minis.has(floatingId),
+      onMiniGuest: (floatingId, url, guest) => this.minis.showGuest(floatingId, url, guest),
+      onOpenedBehind: (_floatingId, windowId, nodeId) =>
+        this.windows.get(windowId)?.toast({ id: `opened-behind:${nodeId}`, message: 'Opened in a new tab', action: { label: 'Show', command: { t: 'tab.activate', windowId, nodeId } } }),
       onPopupCreated: (contents, openerNodeId) => {
         this.safeBrowsing.attachPopup(contents, openerNodeId);
         options.adBlocking.attachPage(contents);
@@ -632,6 +672,10 @@ export class Browser {
           // Through the gate, as a tab's are (#326): never before the session is ready, and gone with the popup.
           reload: () => this.tabs.reload(contents),
           go: (way) => this.tabs.go(contents, way),
+          // A popup window is never a tab's mark; its page's own report says whether it's sandboxed (#606).
+          marked: () => false,
+          refused: (why) => this.menuRefused(this.windowOfId(this.windowShowing(openerNodeId)), why),
+          scriptless: (url, background) => this.openScriptless(openerNodeId, url, background),
         });
       },
     });
@@ -1280,6 +1324,12 @@ export class Browser {
         case 'view.ensure':
           this.tabs.ensure(effect.nodeId);
           break;
+        case 'split.refused':
+          this.windows.get(effect.windowId)?.toast({
+            id: `split-refused:${Date.now()}`,
+            message: effect.pending ? 'This tab can’t go in a split until its page has loaded.' : 'This tab can’t go in a split: the site that opened it limited what it can do.',
+          });
+          break;
         case 'view.show': {
           const w = this.windows.get(effect.windowId);
           if (!w) break;
@@ -1449,10 +1499,10 @@ export class Browser {
     const pages = (list: WebContents[]) => list.map((contents) => this.readers.pageOf(contents) ?? contents);
     const before = pages(w.paneContents);
     const active = activeTabId(state, w.id);
-    const shown = shownTabs(state, w.id).flatMap((nodeId) => {
-      const view = this.tabs.ensure(nodeId);
-      return view ? [{ nodeId, view }] : [];
-    });
+    // Every pane, each in its place: one with no page (a sandboxed popup's tab, Chord's frame instead) keeps it empty
+    // (#609 r1, B2).
+    const slots = shownTabs(state, w.id).map((nodeId) => ({ nodeId, view: this.tabs.ensure(nodeId) ?? null }));
+    const shown = slots.flatMap((p) => (p.view ? [{ nodeId: p.nodeId, view: p.view }] : []));
     const split = active ? splitOf(state, active) : null;
     // Hover previews: picture the pages going off screen while their views are still attached.
     const showing = shown.map((p) => p.view.webContents);
@@ -1463,12 +1513,12 @@ export class Browser {
     // A shared tab leaving the screen stays where it is, out of sight, rather than being taken off the window.
     this.syncParking();
     w.showTabs(
-      shown.map((p) => this.readers.viewFor(p.nodeId) ?? p.view),
-      Math.max(0, shown.findIndex((p) => p.nodeId === active)),
+      slots.map((p) => (p.view ? (this.readers.viewFor(p.nodeId) ?? p.view) : null)),
+      Math.max(0, slots.findIndex((p) => p.nodeId === active)),
       split ? { direction: split.direction, sizes: split.sizes } : null,
       // Each pane's docked developer tools, beside its page (or its reader view: they're the page's).
-      shown.map((p) => {
-        const view = this.devtools.dockedView(p.nodeId);
+      slots.map((p) => {
+        const view = p.view ? this.devtools.dockedView(p.nodeId) : null;
         return view ? { view, tab: p.nodeId } : null;
       }),
     );
@@ -2231,6 +2281,59 @@ export class Browser {
     return this.lastNormalWindow();
   }
 
+  private windowOfId(windowId: WindowId | undefined): AppWindow | undefined {
+    return windowId ? this.windows.get(windowId) : undefined;
+  }
+
+  /**
+   * A link the page menu couldn't open (#606, route 6), said in the window the page is in (a mini window's: the normal
+   * window used last).
+   */
+  private menuRefused(w: AppWindow | undefined, why: MenuRefusal | 'mini' | 'reader'): void {
+    const message = {
+      limited: 'This link didn’t open: the page stopped Chord from opening it where it is.',
+      changed: 'This link didn’t open: its page changed since the menu opened.',
+      agent: 'This link didn’t open: an agent is using this tab, and its links open nothing.',
+      address: 'This can’t open in a new tab from here: its address isn’t a web address.',
+      mini: 'This link can’t open from a mini window: its frame runs no scripts. Open the page in a chord first.',
+      reader: 'This link can’t open in a new tab: the site that opened this tab limited what it can do. Click it to go there in this tab.',
+    }[why];
+    (w ?? this.lastNormalWindow())?.toast({ id: `menu-refused:${Date.now()}`, message });
+  }
+
+  /**
+   * The menu's open of a link in a frame whose scripts don't run (#613 r1, the planner's call): it can't open as the
+   * frame's own popup, so a tab with the strictest mark (opaque) instead, never a fresh page: Chord makes its page with
+   * those limits (#601), or its frame says why. In the window and chord of the page's tab, or Peek's; a mini window's
+   * can't (it has no tab), and says so.
+   */
+  private openScriptless(nodeId: NodeId, url: string, background: boolean): void {
+    if (this.minis.has(nodeId)) return this.menuRefused(this.lastNormalWindow(), 'mini');
+    const node = nodeOf(this.store.state, nodeId);
+    const peekWindow = this.peeks.windowOf(nodeId);
+    const windowId = peekWindow ?? this.windowShowing(nodeId);
+    // An agent's tab opens nothing, and its chord would drop the tab without a word (#613 r2): said as the agent's.
+    if (!peekWindow && this.isAgentNode(nodeId)) return this.menuRefused(this.windowOfId(windowId), 'agent');
+    const chordId = peekWindow ? this.peeks.chordOf(nodeId) : node?.chordId;
+    if (!windowId || !chordId) return this.menuRefused(this.lastNormalWindow(), 'changed');
+    const id = uuidv7();
+    // In front: Peek gives way to it. Behind: Peek stays, and it's said with Show, as Peek's other links (#613 r2, N5).
+    if (peekWindow && !background) this.peeks.close(this.windows.get(peekWindow)!);
+    this.store.dispatch({ t: 'tab.open', windowId, url, background, chordId, id, sandbox: { state: 'marked', opaque: true } });
+    if (peekWindow && background) this.windows.get(windowId)?.toast({ id: `opened-behind:${id}`, message: 'Opened in a new tab', action: { label: 'Show', command: { t: 'tab.activate', windowId, nodeId: id } } });
+  }
+
+  /**
+   * Where Peek's page's new-tab links go as tabs (#606, SF9): Peek's window, in its pinned tab's chord. Only a window
+   * that's there: none is ever made for it (#613 r1: a page's script could open Chord windows with no gesture). A mini
+   * window's links are mini windows of their own (onMiniGuest).
+   */
+  private floatingHome(floatingId: NodeId): { windowId: WindowId; chordId: ChordId } | undefined {
+    const peekWindow = this.peeks.windowOf(floatingId);
+    const peekChord = this.peeks.chordOf(floatingId);
+    return peekWindow && peekChord ? { windowId: peekWindow, chordId: peekChord } : undefined;
+  }
+
   /**
    * "Open in" from a mini window: its page becomes the top tab of `chordId`
    * in a normal window (one already on that chord, else the one used last,
@@ -2246,17 +2349,19 @@ export class Browser {
     const onChord = [...this.windows.values()].find((x) => !x.isPrivate && state.windows[x.id]?.activeChordId === chordId);
     const w = onChord ?? this.normalWindowForLinks({ quiet: true });
     if (!w) return;
+    // A mini window showing a popup's page (#613 r1: a mini window's new-tab link) has its mark: its tab carries it.
+    const sandbox = this.tabs.floatingSandbox(nodeId);
     if (page.session === this.options.profileSession(chord.profileId)) {
       const view = this.tabs.adopt(nodeId);
       if (view) {
-        this.store.dispatch({ t: 'tab.adopt', windowId: w.id, nodeId, chordId, url, title: page.getTitle(), live: liveOf(page) });
+        this.store.dispatch({ t: 'tab.adopt', windowId: w.id, nodeId, chordId, url, title: page.getTitle(), live: liveOf(page), ...(sandbox ? { sandbox } : {}) });
         this.extensions.tabCreated(page, nodeId);
         this.readers.detect(nodeId);
       }
     } else {
       this.tabs.closeFloating(nodeId);
       if (this.store.state.windows[w.id]?.activeChordId !== chordId) this.store.dispatch({ t: 'chord.activate', windowId: w.id, chordId });
-      this.store.dispatch({ t: 'tab.open', windowId: w.id, url });
+      this.store.dispatch({ t: 'tab.open', windowId: w.id, url, ...(sandbox ? { sandbox } : {}) });
       w.toast({ id: `mini-moved:${nodeId}`, message: `Opened in ${chord.name} (sign-ins differ, so it loaded again)` });
     }
     if (w.window.isMinimized()) w.window.restore();
@@ -2324,6 +2429,8 @@ export class Browser {
   /** A sidebar row's reload button. A tab asleep or not loaded yet has no page to reload. */
   reloadTab(nodeId: string): void {
     const contents = this.tabs.get(nodeId)?.webContents;
+    // A sandboxed popup's tab showing Chord's frame (#601 PR 2): its Try again, the remake once more.
+    if (!contents && this.tabs.retrySandboxed(nodeId)) return;
     if (!contents || contents.isDestroyed()) return;
     this.reloadPage(contents);
   }
@@ -2406,7 +2513,8 @@ export class Browser {
     const shownSplit = shown ? splitOf(state, shown.id) : null;
     const inShownSplit = shownSplit !== null && tab.parentId === shownSplit.id;
     const room = !shownSplit || splitMembers(state, shownSplit.id).length < SPLIT.maxPanes;
-    const canSplit = shown !== null && shown.id !== tab.id && shown.chordId === tab.chordId && !inShownSplit && room;
+    // Never a sandboxed popup's tab, either side (#609 r1, SF-3: it never sits in a split).
+    const canSplit = shown !== null && shown.id !== tab.id && shown.chordId === tab.chordId && !inShownSplit && room && !tab.sandbox && !shown.sandbox;
     const ownSplit = splitOf(state, tab.id);
     w.popupMenu(
       buildTabMenu({
@@ -2421,7 +2529,8 @@ export class Browser {
           const page = pageOf(this.tabs.get(nodeId));
           if (page) this.reloadPage(page);
         },
-        duplicate: () => this.store.dispatch({ t: 'tab.open', windowId: w.id, url: tab.url }),
+        // A sandboxed popup's tab's copy is one too (#601): never a fresh page of its own.
+        duplicate: () => this.store.dispatch(duplicateTab(tab, w.id)),
         muted: Boolean(tab.muted),
         toggleMute: () => this.store.dispatch({ t: 'tab.mute', nodeId, muted: !tab.muted }),
         count: this.countMenu(tab),
@@ -2429,6 +2538,7 @@ export class Browser {
         addFavorite: this.canFavorite(tab) ? () => this.store.dispatch({ t: 'favorite.add', favoriteId: uuidv7(), nodeId }) : null,
         newFolder: () => this.createFolder(w, tab.chordId, nodeId),
         openInSplit: canSplit && shown ? () => this.store.dispatch({ t: 'split.add', windowId: w.id, withId: shown.id, nodeId }) : null,
+        splitHidden: Boolean(tab.sandbox),
         removeFromSplit: ownSplit ? () => this.store.dispatch({ t: 'split.remove', nodeId }) : null,
         moveTargets: (isPrivateChord(state, tab.chordId) ? [] : chordsFor(state, w.id))
           .filter((c) => c.id !== tab.chordId)
@@ -2465,10 +2575,7 @@ export class Browser {
       surface: 'reader',
       inspect: !app.isPackaged,
       searchEngine: () => this.store.state.settings.searchEngine,
-      openTab: (url, background) => {
-        const windowId = this.windowShowing(nodeId);
-        if (windowId) this.store.dispatch({ t: 'tab.open', windowId, url, background });
-      },
+      openTab: (url, background) => this.readerOpenTab(nodeId, url, background),
       placement: () => {
         const owner = this.windowFor(contents)?.window;
         const bounds = this.readers.viewFor(nodeId)?.getBounds();
@@ -2482,6 +2589,14 @@ export class Browser {
     // Ctrl + wheel (and pinching) changes the text size, as the zoom keys do.
     contents.on('zoom-changed', (_event, direction) => this.stepReaderSize(direction === 'in' ? 1 : -1));
     contents.once('destroyed', () => this.readerSent.delete(contents.id));
+  }
+
+  /** Reader view's menu's new tab: beside its tab; a sandboxed popup's tab's reader opens no fresh page (#613 r1, S2), and says so. */
+  private readerOpenTab(nodeId: NodeId, url: string, background: boolean): void {
+    const windowId = this.windowShowing(nodeId);
+    const node = nodeOf(this.store.state, nodeId);
+    if (node?.kind === 'tab' && node.sandbox) return this.menuRefused(this.windowOfId(windowId), 'reader');
+    if (windowId) this.store.dispatch({ t: 'tab.open', windowId, url, background });
   }
 
   /** Reader view's text, a size bigger or smaller (every reader view follows: it's one setting). */
@@ -2500,8 +2615,11 @@ export class Browser {
     const w = windowId ? this.windows.get(windowId) : undefined;
     const node = nodeOf(this.store.state, nodeId);
     if (!w || node?.kind !== 'tab') return;
-    if (target !== 'background' && node.section === 'pinned' && isCrossSite(node.url, url)) this.peeks.show(w, nodeId, url, null);
-    else if (target === 'here') {
+    // A sandboxed popup's tab (#613 r1, Fable's S2): its links go in the tab itself, its page keeping its limits; never
+    // a fresh Peek or tab.
+    const marked = Boolean(node.sandbox);
+    if (!marked && target !== 'background' && node.section === 'pinned' && isCrossSite(node.url, url)) this.peeks.show(w, nodeId, url, null);
+    else if (marked || target === 'here') {
       // A link you followed in its reader view: an agent's tab is yours from here (S18 M2e-1).
       const page = pageOf(this.tabs.get(nodeId));
       if (page) this.userNavigates?.(page, { url });
@@ -2723,16 +2841,20 @@ export class Browser {
     const peeking = this.peeks.windowOf(nodeId);
     const peekWindow = peeking ? this.windows.get(peeking) : undefined;
     if (peekWindow) {
+      // A popup's page in Peek (#606, SF2): its tab keeps its mark, so it's Chord's frame, never a fresh page.
+      const sandbox = this.tabs.floatingSandbox(nodeId);
       this.peeks.close(peekWindow);
-      this.store.dispatch({ t: 'tab.open', windowId: peekWindow.id, url });
+      this.store.dispatch({ t: 'tab.open', windowId: peekWindow.id, url, ...(sandbox ? { sandbox } : {}) });
       return;
     }
     const mini = this.minis.forContents(contents);
     if (mini) {
+      // A mini window showing a popup's page (#613 r1): its tab keeps the mark, read before the window closes.
+      const sandbox = this.tabs.floatingSandbox(nodeId);
       mini.window.close();
       const w = this.normalWindowForLinks();
       if (w) {
-        this.store.dispatch({ t: 'tab.open', windowId: w.id, url });
+        this.store.dispatch({ t: 'tab.open', windowId: w.id, url, ...(sandbox ? { sandbox } : {}) });
         w.window.focus();
       }
       return;
@@ -2867,7 +2989,7 @@ export class Browser {
     // closes them (Neon's SF1-r3: never a Peek card or a mini window left open on a closed page); then any page left.
     // Each one's address opens as a tab, held like the rest (Carbon's SF6): a Peek's in its window, a mini window's in
     // its chord's. After the tabs below are held, so a new one isn't put to sleep with them.
-    const promoted: { w: AppWindow; url: string }[] = [];
+    const promoted: { w: AppWindow; url: string; sandbox?: TabSandbox }[] = [];
     for (const w of this.windows.values()) {
       // An open Peek, and one growing into the frame (Open in Today), each: a growing one's page closes below with the
       // session's floating pages, so its growth ends with no tab of it (#455), and its address is kept here as an open
@@ -2881,21 +3003,25 @@ export class Browser {
       for (const { page, nodeId, isOpen } of found) {
         if (page.isDestroyed() || page.session !== ses) continue;
         const url = (nodeId && this.tabs.floatingAddress(nodeId)) || page.getURL();
+        // A popup's page in Peek (#606, SF2): its tab keeps its mark (Chord's frame), never a fresh page of it.
+        const sandbox = nodeId ? this.tabs.floatingSandbox(nodeId) : undefined;
         if (isOpen) this.peeks.close(w);
-        if (url) promoted.push({ w, url });
+        if (url) promoted.push({ w, url, ...(sandbox ? { sandbox } : {}) });
       }
     }
-    for (const { chordId, url } of this.minis.closeIn(ses)) {
+    for (const { nodeId, chordId, url } of this.minis.closeIn(ses)) {
       if (!chordId || !url) continue;
       const onChord = [...this.windows.values()].find((x) => !x.isPrivate && this.store.state.windows[x.id]?.activeChordId === chordId);
       const w = onChord ?? this.normalWindowForLinks({ quiet: true });
       if (!w) continue;
       if (this.store.state.windows[w.id]?.activeChordId !== chordId) this.store.dispatch({ t: 'chord.activate', windowId: w.id, chordId });
-      promoted.push({ w, url });
+      // A mini window showing a popup's page (#613 r1): its tab carries the mark, read before its page closes below.
+      const sandbox = this.tabs.floatingSandbox(nodeId);
+      promoted.push({ w, url, ...(sandbox ? { sandbox } : {}) });
     }
     this.tabs.closeFloatingIn(ses);
     this.holdTabs(ses);
-    for (const { w, url } of promoted) this.store.dispatch({ t: 'tab.open', windowId: w.id, url });
+    for (const { w, url, sandbox } of promoted) this.store.dispatch({ t: 'tab.open', windowId: w.id, url, ...(sandbox ? { sandbox } : {}) });
   }
 
   /** holdPages' tabs: each tab's page in `ses` closes, its history kept. */
@@ -3045,7 +3171,8 @@ export class Browser {
         activeContents?.print();
         return true;
       case 'page.viewSource':
-        if (tab && /^https?:/i.test(tab.url)) this.store.dispatch({ t: 'tab.open', windowId: w.id, url: `view-source:${tab.url}` });
+        // A sandboxed popup's tab's source is one too (#609 r1, SF-1): never a fresh page of its own.
+        if (tab && /^https?:/i.test(tab.url)) this.store.dispatch({ t: 'tab.open', windowId: w.id, url: `view-source:${tab.url}`, ...markedCopy(tab) });
         return true;
       case 'address.copy':
         if (peek) clipboard.writeText(peek.getURL());
