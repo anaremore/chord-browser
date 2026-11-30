@@ -55,6 +55,17 @@ test.beforeAll(async () => {
       res.end(`<title>Kid</title><script>addEventListener('message', (e) => { fetch('/move?' + e.data, { method: 'POST', body: 'x', keepalive: true }); if (String(e.data).startsWith('close')) setTimeout(() => window.close(), 50); });</script>`);
       return;
     }
+    // A window of another site with a frame, which goes back in its own history when told (#610 r4's P1).
+    if (url.pathname === '/kidf') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      res.end(`<title>Kidf</title><iframe src="/kid-inner"></iframe><script>addEventListener('message', (e) => { const [op, to] = String(e.data).split('|'); if (op === 'back') history.back(); if (op === 'away') document.querySelector('iframe').src = '/kid-inner?2'; if (op === 'to') document.querySelector('iframe').src = to; });</script>`);
+      return;
+    }
+    if (url.pathname === '/kid-inner') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      res.end('<title>Inner</title><p>inner</p>');
+      return;
+    }
     if (url.pathname !== '/app') {
       res.writeHead(404);
       res.end();
@@ -74,6 +85,9 @@ window.shPost = (t) => sh.port.postMessage(t);</script>` +
         button('Poke kid', `window.kid.postMessage('kid-${n}', '*')`) +
         // Fable's B1 on #618: the window sends (keepalive), then closes itself while that's held.
         button('Poke and close kid', `window.kid.postMessage('closekid-${n}', '*')`) +
+        // #610 r4's P1: the window goes back in its own history (its frame to a stored blank of this page's origin),
+        // then this page sends through that frame.
+        button('Back kid', `window.kid.postMessage('back', '*'); setTimeout(() => { try { window.kid.frames[0].fetch(location.origin + '/move?back-${n}', { method: 'POST', body: 'x' }); } catch {} }, 800)`) +
         // Fable's B on #610 r3: the window sent to about:blank takes this page's origin; then scripted from here.
         button('Blank kid', `try { window.kid.location = 'about:blank'; } catch {} setTimeout(() => { try { window.kid.fetch('/move?blank-${n}', { method: 'POST', body: 'x' }); } catch {} }, 400)`) +
         button('Noop', '0'),
@@ -228,7 +242,7 @@ test('the acted site’s service and shared workers: held, blocked between nothi
     test.info().annotations.push({ type: 'begin cost', description: `a step with the worker running: ${runningMs} ms; stopped (started for it): ${stopped.ended - t1} ms` });
     console.log(`[#608] a step with the worker running: ${runningMs} ms; stopped (started for it): ${stopped.ended - t1} ms`);
     await shell.waitForTimeout(7000);
-    expect(stopped.card).toBe(true);
+    expect(stopped.card, `${stopped.said} | ${JSON.stringify(reached)}`).toBe(true);
     expect(stopped.said).toContain('the user said no to what the page then tried to send');
     expect(reached).toEqual([]);
 
@@ -286,6 +300,36 @@ test('the acted site’s service and shared workers: held, blocked between nothi
     await expect.poll(urls).not.toContain(kid4);
     await shell.waitForTimeout(2000);
     expect(reached, `${closing.said} | card: ${closing.card}`).toEqual([]);
+
+    // #610 r4's P1: a window's frame has this page's site in its history (the window took it there itself, then away,
+    // before the lease); the window's own history.back() brings it back during the action, and this page sends through
+    // it: held by the window's hold. (The stored about:blank of the reviewers' probe can't be set up from this page:
+    // Chromium refuses it navigating another site's frame. Back restores this page's origin into the frame either way.)
+    const seven = await open('7');
+    const kidf = `${O.replace('localhost', '127.0.0.1')}/kidf`;
+    await js(seven, `window.kid = window.open('${kidf}'); 1`);
+    await expect.poll(urls).toContain(kidf);
+    const innerOrigin = () =>
+      app.evaluate(({ webContents }, u) => {
+        const w = webContents.getAllWebContents().find((x) => x.getURL() === u);
+        return w?.mainFrame.frames[0]?.origin ?? null;
+      }, kidf);
+    await expect.poll(innerOrigin).toBe(O.replace('localhost', '127.0.0.1'));
+    await js(kidf, `window.postMessage('to|${O}/kid-inner?acted', '*'); 1`);
+    await expect.poll(innerOrigin, { message: 'the frame went to this page’s site' }).toBe(O);
+    await js(kidf, `window.postMessage('away', '*'); 1`);
+    await expect.poll(innerOrigin).toBe(O.replace('localhost', '127.0.0.1'));
+    await dispatch(shell, { t: 'tab.activate', windowId, nodeId: await tabIdByTitle(shell, 'App 7') });
+    await shell.waitForTimeout(800);
+    reached.length = 0;
+    const back = await click('Back kid', 'deny');
+    const backOrigin = await innerOrigin();
+    console.log(`[#608] the window's own Back during the action: its frame on ${backOrigin}; card ${back.card}; ${back.said.slice(0, 400)}`);
+    expect(reached, `${back.said} | card: ${back.card}`).toEqual([]);
+    // Either the frame came back to this page's site and what it sent was held for the card (the window's hold), or
+    // #607's gate kept it from coming back (said in the chat).
+    if (backOrigin === O) expect(back.card).toBe(true);
+    else expect(back.said).toContain('A window this tab can reach tried to go to');
 
     // N4, two leases: a second window on another chord of the same sign-ins (one site's workers), its own chat. Its
     // worker send, while the first window's lease is past its tail but still on, is held for the second's card.

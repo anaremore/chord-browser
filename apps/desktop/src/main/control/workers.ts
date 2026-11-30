@@ -164,6 +164,8 @@ export class WorkerHold {
   private serviceWorkers = false;
   private readonly registrations = new Map<string, string>();
   private readonly versions = new Map<string, Version>();
+  /** Versions seen stopped since a stop this hold asked for (a wake right after, by anyone's request, is held anyway). */
+  private readonly stoppedSeen = new Set<string>();
   private listed: (() => void) | null = null;
   private hasRegistrations = false;
   private hasVersions = false;
@@ -289,7 +291,10 @@ export class WorkerHold {
     }
     if (method === 'ServiceWorker.workerVersionUpdated') {
       // By its own id (#618 r1, Fable's S3): two versions of one script are two.
-      for (const v of p.versions ?? []) this.versions.set(v.versionId, v);
+      for (const v of p.versions ?? []) {
+        this.versions.set(v.versionId, v);
+        if (v.runningStatus === 'stopped') this.stoppedSeen.add(v.versionId);
+      }
       this.hasVersions = true;
       if (this.hasRegistrations) this.listed?.();
       return true;
@@ -509,6 +514,7 @@ export class WorkerHold {
       const target = await this.findStarted(version);
       if (!target) throw new Error('not started');
       if (!(await this.take(target, 'started'))) throw new Error('not held');
+      this.stoppedSeen.delete(version.versionId);
       await this.deps.send('ServiceWorker.stopWorker', { versionId: version.versionId });
       if (!(await this.stoppedAgain(version.versionId))) throw new Error('not stopped');
     }
@@ -526,10 +532,14 @@ export class WorkerHold {
     return null;
   }
 
-  /** Whether a version started for the action is stopped again (its own word, through ServiceWorker's updates). */
+  /**
+   * Whether a version started for the action has stopped since (ServiceWorker's updates say so): the instance that lets
+   * its first request through is gone. A request may wake it again at once (the tab's own loads, through it): that one
+   * starts under the session kept, held from its first request.
+   */
   private async stoppedAgain(versionId: string): Promise<boolean> {
     for (let waited = 0; waited < START_MS && !this.deps.ended(); waited += POLL_MS) {
-      if (this.versions.get(versionId)?.runningStatus === 'stopped') return true;
+      if (this.stoppedSeen.has(versionId)) return true;
       await sleep(POLL_MS);
     }
     return this.deps.ended();
