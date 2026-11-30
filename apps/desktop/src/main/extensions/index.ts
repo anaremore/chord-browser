@@ -752,6 +752,8 @@ export class Extensions {
     const deadline = Date.now() + WORKER_WAIT_MS;
     const first = record.notifiedVersion === null;
     let rulesetsWaiting = first;
+    /** When onInstalled's wait ends (its `quiet`): the deadline, or later if the rulesets took most of it. */
+    let toldBy = deadline;
     const steps = (async () => {
       // Its worker is started by its load's loop (host.load). The library's send waits for a listener, which may never come.
       const enabled = (manifest.declarative_net_request?.rule_resources ?? []).filter((r) => r.enabled).map((r) => r.id);
@@ -759,7 +761,7 @@ export class Extensions {
       rulesetsWaiting = false;
       // Rulesets that came late: its own wait for onInstalled from then, not one already over.
       const details = first ? { reason: 'install' as const } : { reason: 'update' as const, previousVersion: record.notifiedVersion! };
-      const toldBy = Math.max(deadline, Date.now() + 1_000);
+      toldBy = Math.max(deadline, Date.now() + 1_000);
       const sent = host.notifyInstalled(record.id, details, toldBy);
       // At the end of that wait, a worker that ran and hasn't heard it doesn't listen for onInstalled (some don't): done,
       // not told. The send stays pending, so a listener that comes later still hears it, once (round 2 of #541, B1).
@@ -786,7 +788,13 @@ export class Extensions {
         console.warn(`Extension ${record.id} ${record.version}: install step failed; tried again at the next launch:`, error);
       },
     );
-    if ((await within(settled.then(() => true), Math.max(0, deadline - Date.now()))) === undefined) {
+    // A moment past onInstalled's own wait (round 3 of #541): a worker that ran and doesn't listen is recorded then (its
+    // `quiet`), and isn't said to be still waiting. Its wait is the deadline, or a little later when the rulesets went in
+    // near it: then the Add waits that little longer too.
+    const over = settled.then(() => true);
+    let done = await within(over, Math.max(0, deadline - Date.now()) + 100);
+    if (done === undefined && toldBy > deadline) done = await within(over, Math.max(0, toldBy - Date.now()) + 100);
+    if (done === undefined) {
       // SF3: said, never silent. Its steps go on; done later in this session, the version is recorded then.
       const waiting = [...(rulesetsWaiting ? ['its rulesets'] : []), 'onInstalled'];
       console.warn(`Extension ${record.id} ${record.version}: still waiting for its worker (${waiting.join(', ')}) after ${WORKER_WAIT_MS / 1000} s; recorded if it answers before Chord quits`);

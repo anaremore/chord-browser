@@ -71,8 +71,14 @@ export function within<T>(promise: Promise<T>, ms: number): Promise<T | undefine
   return Promise.race([promise, new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), ms).unref?.())]);
 }
 
-/** A backoff's wait: never past `deadline` (round 1 of #541, N5), and never keeping the process up. */
-const sleepUntil = (ms: number, deadline: number) => new Promise<void>((resolve) => setTimeout(resolve, Math.max(0, Math.min(ms, deadline - Date.now()))).unref?.());
+/**
+ * The wait before try `attempt + 1`: 250 ms, doubling, at most 2 s (round 2 of #541, SF-A: so a worker startable late in
+ * the wait is still reached), never past `deadline` (round 1, N5), and never keeping the process up. Both loops below.
+ */
+export function backoff(attempt: number, deadline: number): Promise<void> {
+  const ms = Math.max(0, Math.min(250 * 2 ** attempt, 2000, deadline - Date.now()));
+  return new Promise<void>((resolve) => setTimeout(resolve, ms).unref?.());
+}
 
 /**
  * An extension's worker started (`start`, its scope's `startWorkerForScope`), tried again with backoff until it starts,
@@ -94,8 +100,7 @@ export async function startWorker(start: () => Promise<unknown>, deadline = Date
     );
     if (started) return true;
     if (started === undefined) return false;
-    // At most 2 s apart, so a scope startable late in the wait is still started (round 2 of #541, SF-A).
-    await sleepUntil(Math.min(250 * 2 ** attempt, 2000), deadline);
+    await backoff(attempt, deadline);
   }
 }
 
@@ -109,7 +114,7 @@ export async function deliver(send: () => Promise<boolean>, deadline = Date.now(
   for (let attempt = 0; ; attempt++) {
     if (deadline - Date.now() <= 0) return false;
     if (await send()) return true;
-    await sleepUntil(Math.min(250 * 2 ** attempt, 2000), deadline);
+    await backoff(attempt, deadline);
   }
 }
 

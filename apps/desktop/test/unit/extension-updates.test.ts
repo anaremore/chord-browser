@@ -195,13 +195,22 @@ describe('updating extensions with the unpacking in a worker', () => {
 
   it('#541 r2, B1: its worker ran but never listens, so the send never settles (the real router): recorded at the wait, and its rulesets aren’t sent again at the next launch', async () => {
     engine.worker = true;
-    engine.waitMs = 300;
+    // Long enough that onInstalled's wait ends at the deadline itself, as in Chord (15 s): the Add's wait runs a moment
+    // past it (round 3 of #541).
+    engine.waitMs = 1_200;
     engine.told = new Promise<boolean>(() => {});
     engine.ran = true;
     state = { ...state, extensions: { [`default:${id}`]: { ...record()!, notifiedVersion: null } } } as unknown as State;
     const extensions = setup();
-    await extensions.checkForUpdates();
-    await vi.waitFor(() => expect(record()).toMatchObject({ version: '2.0', notifiedVersion: '2.0' }), { timeout: 3_000 });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      await extensions.checkForUpdates();
+      // Recorded by the time the Add stops waiting, and not said to be still waiting (round 3 of #541).
+      expect(record()).toMatchObject({ version: '2.0', notifiedVersion: '2.0' });
+      expect(warn.mock.calls.flat().map(String).join(' ')).not.toContain('still waiting');
+    } finally {
+      warn.mockRestore();
+    }
     // The next launch's finish: done, nothing sent again (on 7a61a8d3 its rulesets went in again every launch).
     const sent = engine.deadlines.length;
     await finish(extensions);
@@ -284,10 +293,14 @@ describe('updating extensions with the unpacking in a worker', () => {
     engine.told = new Promise<boolean>((resolve) => (hear = resolve));
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     try {
+      const t0 = Date.now();
       expect(await setup().checkForUpdates()).toBe(1);
       expect(record()).toMatchObject({ version: '2.0', notifiedVersion: '1.0' });
       // SF3: said, with what it's waiting for.
       expect(warn.mock.calls.flat().join(' ')).toContain('still waiting for its worker (onInstalled)');
+      // Heard at 1.1 s, past onInstalled's own wait: a worker that never ran is still waited for then (round 3 of #541).
+      await new Promise((resolve) => setTimeout(resolve, Math.max(0, 1_100 - (Date.now() - t0))));
+      expect(record()).toMatchObject({ version: '2.0', notifiedVersion: '1.0' });
       hear(true);
       await vi.waitFor(() => expect(record()).toMatchObject({ version: '2.0', notifiedVersion: '2.0' }));
     } finally {
@@ -316,6 +329,23 @@ describe('updating extensions with the unpacking in a worker', () => {
     expect(engine.deadlines.map(([step]) => step)).toEqual(['rulesets', 'told']);
     expect(engine.deadlines[0]![1]).toBeGreaterThan(0);
     expect(engine.deadlines[1]![1]).toBe(engine.deadlines[0]![1]);
+  });
+
+  it('#541 r3: rulesets that went in near the deadline, and a worker that ran but never listens: the Add waits out onInstalled’s own wait, and it’s recorded, never said to be still waiting', async () => {
+    engine.worker = true;
+    engine.waitMs = 300;
+    engine.rulesetsMs = 350;
+    engine.told = new Promise<boolean>(() => {});
+    engine.ran = true;
+    state = { ...state, extensions: { [`default:${id}`]: { ...record()!, notifiedVersion: null } } } as unknown as State;
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      await setup().checkForUpdates();
+      expect(record()).toMatchObject({ version: '2.0', notifiedVersion: '2.0' });
+      expect(warn.mock.calls.flat().map(String).join(' ')).not.toContain('still waiting');
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it('#541 r2: one finish per version at a time: asked again while it waits, nothing is sent twice', async () => {
@@ -389,6 +419,11 @@ describe('updating extensions with the unpacking in a worker', () => {
       await extensions.checkForUpdates();
       expect(warn.mock.calls.flat().map(String).join(' ')).toContain('install step failed');
       expect(record()).toMatchObject({ version: '2.0', notifiedVersion: '1.0' });
+      // Not recorded, and not held as under way: the next finish (the next launch's) tries it again, and records it.
+      engine.told = true;
+      await finish(extensions);
+      expect(engine.deadlines.filter(([step]) => step === 'told').length).toBe(2);
+      expect(record()).toMatchObject({ version: '2.0', notifiedVersion: '2.0' });
     } finally {
       warn.mockRestore();
     }

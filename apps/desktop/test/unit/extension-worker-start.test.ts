@@ -95,6 +95,18 @@ describe('an extension’s worker that doesn’t start at the first try (#528)',
     expect(await h.workerRan('abc')).toBe(false);
   });
 
+  it('a delivery’s tries stay at most 2 s apart too: a listener there 9 s in is reached (round 3 of #541)', async () => {
+    const at: number[] = [];
+    const t0 = Date.now();
+    const delivered = deliver(async () => {
+      at.push(Date.now() - t0);
+      return Date.now() - t0 >= 9_000;
+    });
+    await vi.advanceTimersByTimeAsync(WORKER_WAIT_MS);
+    expect(await delivered).toBe(true);
+    for (let i = 1; i < at.length; i++) expect(at[i]! - at[i - 1]!).toBeLessThanOrEqual(2_000);
+  });
+
   it('tries stay at most 2 s apart, so a scope startable 9 s in is started (round 2 of #541, SF-A)', async () => {
     const at: number[] = [];
     const t0 = Date.now();
