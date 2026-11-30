@@ -197,14 +197,14 @@ function yourTab() {
       sent.push([method, params?.requestId ?? '', sessionId, params]);
       // #338: each print script's own name, for its removal; the page's own target, and the lease's session on it.
       if (method === 'Page.addScriptToEvaluateOnNewDocument') return { identifier: `script-${++scripts}` };
-      if (method === 'Target.getTargetInfo') return { targetInfo: { targetId: 'the-page', type: 'page' } };
+      if (method === 'Target.getTargetInfo') return { targetInfo: { targetId: 'the-page', type: 'page', browserContextId: 'ctx' } };
       if (method === 'Target.attachToTarget') return { sessionId: `print-${++printSessions}` };
       // #608: no service workers: their lists come right after the answer, as Chromium sends them.
       if (method === 'ServiceWorker.enable') queueMicrotask(() => void (debug.emit('message', {}, 'ServiceWorker.workerRegistrationUpdated', { registrations: [] }), debug.emit('message', {}, 'ServiceWorker.workerVersionUpdated', { versions: [] })));
       return undefined;
     },
   });
-  const contents = Object.assign(new EventEmitter(), { isDestroyed: () => false, getURL: () => 'https://game.example/table', debugger: debug }) as unknown as WebContents;
+  const contents = Object.assign(new EventEmitter(), { isDestroyed: () => false, getURL: () => 'https://game.example/table', debugger: debug, mainFrame: (() => { const f = { origin: 'https://game.example', processId: 1, url: 'https://game.example/table' }; return Object.assign(f, { framesInSubtree: [f] }); })() }) as unknown as WebContents;
   const post = (requestId: string) => debug.emit('message', {}, 'Fetch.requestPaused', { requestId, request: { method: 'POST', url: 'https://game.example/move' }, resourceType: 'XHR' });
   const how = (requestId: string) => sent.find(([m, id]) => id === requestId && m.startsWith('Fetch.'))?.[0] ?? 'held';
   const notes: string[] = [];
@@ -580,8 +580,9 @@ describe('The lease on a tab of yours (S18 M2e-2a, C1)', () => {
     const t = yourTab();
     const sendCommand = (t.debug as unknown as { sendCommand: (m: string, p: unknown, s?: string) => Promise<void> }).sendCommand;
     (t.debug as unknown as { sendCommand: typeof sendCommand }).sendCommand = async (m, p, s) => {
-      await sendCommand(m, p, s);
+      const answer = await sendCommand(m, p, s);
       if (m === 'Fetch.enable' && !s) t.post('early');
+      return answer;
     };
     expect(await beginUserAction(t.contents, 'chat:1', deps())).toBe('on');
     expect(t.how('early')).toBe('Fetch.continueRequest');
@@ -592,8 +593,9 @@ describe('The lease on a tab of yours (S18 M2e-2a, C1)', () => {
     const t = yourTab();
     const sendCommand = (t.debug as unknown as { sendCommand: (m: string, p: unknown, s?: string) => Promise<void> }).sendCommand;
     (t.debug as unknown as { sendCommand: typeof sendCommand }).sendCommand = async (m, p, s) => {
-      await sendCommand(m, p, s);
+      const answer = await sendCommand(m, p, s);
       if (m === 'Target.setAutoAttach' && !s) (t.contents.debugger as unknown as { detach(): void }).detach();
+      return answer;
     };
     expect(await beginUserAction(t.contents, 'chat:1', deps())).toBe('no');
     expect(userTabActing(t.contents)).toBe(false);
@@ -631,17 +633,19 @@ describe('The lease on a tab of yours (S18 M2e-2a, C1)', () => {
     const sendCommand = (t.debug as unknown as { sendCommand: (m: string, p: unknown, s?: string) => Promise<void> }).sendCommand;
     (t.debug as unknown as { sendCommand: typeof sendCommand }).sendCommand = async (m, p, s) => {
       if (s === 'bad' && m === 'Fetch.enable') throw new Error('target closed');
-      await sendCommand(m, p, s);
+      const answer = await sendCommand(m, p, s);
       if (m === 'Target.setAutoAttach' && !s) t.debug.emit('message', {}, 'Target.attachedToTarget', { sessionId: 'bad', waitingForDebugger: true, targetInfo: { type: 'iframe' } });
+      return answer;
     };
     expect(await beginUserAction(t.contents, 'chat:1', deps())).toBe('no');
     const u = yourTab();
     const send = (u.debug as unknown as { sendCommand: (m: string, p: unknown, s?: string) => Promise<void> }).sendCommand;
     (u.debug as unknown as { sendCommand: typeof send }).sendCommand = async (m, p, s) => {
-      await send(m, p, s);
+      const answer = await send(m, p, s);
       // The outer frame's own frame comes as the outer one turns on auto-attach.
       if (m === 'Target.setAutoAttach' && !s) u.debug.emit('message', {}, 'Target.attachedToTarget', { sessionId: 'outer', waitingForDebugger: true, targetInfo: { type: 'iframe' } });
       if (m === 'Target.setAutoAttach' && s === 'outer') u.debug.emit('message', {}, 'Target.attachedToTarget', { sessionId: 'inner', waitingForDebugger: true, targetInfo: { type: 'iframe' } });
+      return answer;
     };
     expect(await beginUserAction(u.contents, 'chat:1', deps())).toBe('on');
     expect(u.sent.filter(([m]) => m === 'Runtime.runIfWaitingForDebugger').map(([, , s]) => s)).toEqual(['outer', 'inner']);
@@ -1036,6 +1040,27 @@ describe('The lease on a tab of yours (S18 M2e-2a, C1)', () => {
     expect(t.attached()).toBe(false);
   });
 
+  it('#608: a lease superseded on someone else’s attachment lets go of its workers’ share: once the next ends too, discovery and ServiceWorker are off (Fable’s S2 on #618)', async () => {
+    const t = yourTab();
+    (t.debug as unknown as { attach(): void }).attach();
+    let first = true;
+    const off = onUserLease((contents) => {
+      if (contents !== t.contents || !first) return;
+      first = false;
+      endUserLease(t.contents, 'chat:1');
+    });
+    const [one, two] = await Promise.all([beginUserAction(t.contents, 'chat:1', deps()), beginUserAction(t.contents, 'chat:2', deps(() => new Promise(() => undefined)))]);
+    off();
+    for (let i = 0; i < 6; i++) await tick();
+    expect([one, two]).toEqual(['on', 'on']);
+    // The first's end left the second's on.
+    expect(t.sent.some(([m, , , p]) => m === 'Target.setDiscoverTargets' && (p as { discover: boolean }).discover === false)).toBe(false);
+    endUserLease(t.contents);
+    for (let i = 0; i < 12; i++) await tick();
+    expect(t.sent.filter(([m, , , p]) => m === 'Target.setDiscoverTargets' && (p as { discover: boolean }).discover === false)).toHaveLength(1);
+    expect(t.sent.filter(([m]) => m === 'ServiceWorker.disable')).toHaveLength(1);
+  });
+
   it('a catch that can’t be turned on fails closed: on the page, no lease; on a frame there as it begins, no lease, the frame left paused (Neon’s B3 on #150)', async () => {
     for (const method of ['Page.enable', 'Page.setInterceptFileChooserDialog', 'WebAuthn.enable', 'Network.enable', 'Network.setBypassServiceWorker', 'Page.addScriptToEvaluateOnNewDocument']) {
       const t = yourTab();
@@ -1065,8 +1090,13 @@ describe('The lease on a tab of yours (S18 M2e-2a, C1)', () => {
     async (method) => {
       const t = yourTab();
       const send = (t.debug as unknown as { sendCommand: (m: string, p: unknown, s?: string) => Promise<unknown> }).sendCommand;
+      // The print session's own (its first getTargetInfo; the workers' read of the context, #608, answers).
+      let first = true;
       (t.debug as unknown as { sendCommand: typeof send }).sendCommand = async (m, p, s) => {
-        if (m === method && (s === undefined || s.startsWith('print-'))) throw new Error('not allowed');
+        if (m === method && (s === undefined || s.startsWith('print-')) && (m !== 'Target.getTargetInfo' || first)) {
+          first = false;
+          throw new Error('not allowed');
+        }
         return send(m, p, s);
       };
       expect(await beginUserAction(t.contents, 'chat:1', t.deps())).toBe('on');
@@ -1748,11 +1778,15 @@ describe('The acting cards in the chat (S18 M2e-2a)', () => {
       showable: true,
     });
     // #608: the site's background worker sending, in the action and after it: said as the worker's.
-    expect(actCard({ ...base, kind: 'step', subject: 's', description: 'Clicked “Sync”', step: { why: 'send', site: 'https://game.example', fields: [], more: 0, sends: ['https://game.example'], background: true } })?.note).toBe(
+    expect(actCard({ ...base, kind: 'step', subject: 's', description: 'Clicked “Sync”', step: { why: 'send', site: 'https://game.example', fields: [], more: 0, sends: ['https://game.example'], by: 'worker' } })?.note).toBe(
       'The assistant clicked “Sync”, and the page’s background worker is sending something to its site.',
     );
-    expect(actCard({ ...base, kind: 'step', subject: 's', description: 'After the assistant’s last step here', step: { why: 'send', site: 'https://game.example', fields: [], more: 0, sends: ['https://game.example'], idle: true, background: true } })?.note).toBe(
+    expect(actCard({ ...base, kind: 'step', subject: 's', description: 'After the assistant’s last step here', step: { why: 'send', site: 'https://game.example', fields: [], more: 0, sends: ['https://game.example'], idle: true, by: 'worker' } })?.note).toBe(
       'After the assistant’s last step, the page’s background worker is sending something to its site.',
+    );
+    // A window the tab can reach (its group's), its own words (#618 r1, Opus's N1).
+    expect(actCard({ ...base, kind: 'step', subject: 's', description: 'Clicked “Sync”', step: { why: 'send', site: 'https://game.example', fields: [], more: 0, sends: ['https://code.example'], by: 'window' } })?.note).toBe(
+      'The assistant clicked “Sync”, and a window this tab can reach is sending something to another site.',
     );
     // A risky step the page took after the last action (a tail card): said as the page's, never as the assistant's next step (round 2 of #147).
     expect(actCard({ ...base, kind: 'step', subject: 's', description: 'After the assistant’s last step here', step: { why: 'sign-out', site: 'game.example', fields: [], more: 0, idle: true, going: 'game.example/logout' } })?.note).toBe(

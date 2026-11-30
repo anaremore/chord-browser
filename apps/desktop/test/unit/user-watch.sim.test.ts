@@ -123,6 +123,8 @@ class FakeDebugger extends EventEmitter {
             }
             // #608: no service workers: their lists come right after the answer, as Chromium sends them.
             if (method === 'ServiceWorker.enable' && !sessionId) queueMicrotask(() => void (this.emit('message', {}, 'ServiceWorker.workerRegistrationUpdated', { registrations: [] }), this.emit('message', {}, 'ServiceWorker.workerVersionUpdated', { versions: [] })));
+            // #608: the tab's own context, as Chromium says it.
+            if (method === 'Target.getTargetInfo' && !sessionId) return resolve({ targetInfo: { targetId: 'page', type: 'page', browserContextId: 'ctx' } });
             resolve({});
           }, rng.latency(2 * COMMAND_MS));
         }),
@@ -135,6 +137,11 @@ class FakeDebugger extends EventEmitter {
 class FakeTab extends EventEmitter {
   destroyed = false;
   readonly debugger: FakeDebugger;
+  /** Its one frame (#608: its own sites, whose stopped workers a lease starts). */
+  readonly mainFrame = (() => {
+    const f = { origin: 'https://game.example', processId: 1, url: 'https://game.example/table' };
+    return Object.assign(f, { framesInSubtree: [f] });
+  })();
   constructor(sim: Sim) {
     super();
     this.debugger = new FakeDebugger(sim);

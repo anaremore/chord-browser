@@ -44,7 +44,7 @@ function random(seed: number): () => number {
 /** A tab of yours whose debugger answers at once, keeping what it was asked, and whether Fetch is on. */
 function tab() {
   const debug = new EventEmitter();
-  const contents = Object.assign(new EventEmitter(), { isDestroyed: () => false, getURL: () => 'https://game.example/table', debugger: debug }) as unknown as WebContents;
+  const contents = Object.assign(new EventEmitter(), { isDestroyed: () => false, getURL: () => 'https://game.example/table', debugger: debug, mainFrame: (() => { const f = { origin: 'https://game.example', processId: 1, url: 'https://game.example/table' }; return Object.assign(f, { framesInSubtree: [f] }); })() }) as unknown as WebContents;
   const state = { attached: false, fetch: false, bypass: false, answered: new Map<string, string>(), paused: new Set<string>(), failNext: false };
   Object.assign(debug, {
     isAttached: () => state.attached,
@@ -71,6 +71,7 @@ function tab() {
       if (sessionId) return;
       // #608: no service workers: their lists come right after the answer, as Chromium sends them.
       if (method === 'ServiceWorker.enable') queueMicrotask(() => void (debug.emit('message', {}, 'ServiceWorker.workerRegistrationUpdated', { registrations: [] }), debug.emit('message', {}, 'ServiceWorker.workerVersionUpdated', { versions: [] })));
+      if (method === 'Target.getTargetInfo') return { targetInfo: { targetId: 'page', type: 'page', browserContextId: 'ctx' } };
       if (method === 'Fetch.enable') state.fetch = true;
       if (method === 'Fetch.disable') state.fetch = false;
       if (method === 'Network.setBypassServiceWorker') state.bypass = Boolean(params.bypass);

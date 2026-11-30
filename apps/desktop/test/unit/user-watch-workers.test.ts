@@ -1,8 +1,8 @@
 /**
  * #608: while the assistant acts in a tab of yours, its sites' background workers are held too (control/workers.ts):
  * service workers held through the tab's own Fetch hold, shared workers blocked during an action and its tail, both
- * found at the begin and as they start, and let go of in order. A fake debugger with targets of its own; what the
- * containers' probes found (Electron 45.5) is the E2E's (assistant-workers.spec.ts).
+ * found at the begin and as they start, its group's windows held as it is, and all let go of in order. A fake debugger
+ * with targets of its own; what the containers' probes found (Electron 45.5) is the E2E's (assistant-workers.spec.ts).
  */
 import { EventEmitter } from 'node:events';
 import type { WebContents } from 'electron';
@@ -16,7 +16,7 @@ const { reachReady, setReachGroup } = await import('../../src/main/control/reach
 await reachReady();
 setReachGroup(() => []);
 const { TAIL_MS, endUserLease } = watch;
-const { WORKER_LIST_MS } = await import('../../src/main/control/workers');
+const { WORKER_LIST_MS, MAX_STARTS, WorkerHold } = await import('../../src/main/control/workers');
 
 afterEach(() => {
   vi.useRealTimers();
@@ -25,19 +25,37 @@ afterEach(() => {
 });
 
 type Target = { targetId: string; type: string; url: string; browserContextId: string };
-type Version = { registrationId: string; scriptURL: string; runningStatus: string; status: string };
+type Version = { versionId: string; registrationId: string; scriptURL: string; runningStatus: string; status: string; targetId?: string };
+
+interface TabOptions {
+  targets?: Target[];
+  /** Stopped service workers (their versions), and their registrations' scopes. */
+  stopped?: Version[];
+  scopes?: Record<string, string>;
+  /** Commands that fail: by method, or `method@target` for an attach. */
+  fail?: Set<string>;
+  noLists?: boolean;
+  /** A stopped worker started for the action that never says it stopped again. */
+  neverStops?: boolean;
+  /** The tab's context as its debugger says it (none: unreadable). */
+  context?: string | null;
+}
 
 /**
  * A tab of yours on game.example (context `ctx`), with the targets given: its debugger attaches them (a session each),
- * starts a stopped service worker's target, and keeps every command it's sent, in order.
+ * starts and stops service workers as Chromium says (their versions' updates), and keeps every command it's sent.
  */
-function yourTab({ targets = [] as Target[], stopped = [] as Version[], scopes = {} as Record<string, string>, failAttach = new Set<string>(), noLists = false } = {}) {
+function yourTab({ targets = [], stopped = [], scopes = {}, fail = new Set(), noLists = false, neverStops = false, context = 'ctx' }: TabOptions = {}) {
   const debug = new EventEmitter();
   let attached = false;
   let n = 0;
   const sent: { method: string; params: Record<string, unknown>; session?: string }[] = [];
   const sessions = new Map<string, string>();
   const live = [...targets];
+  /** Block commands waiting on the test (slow ones): each resolves when the test says. */
+  const slow: { urls: unknown; session?: string; answer(ok: boolean): void }[] = [];
+  let slowBlocks = false;
+  const versions = (v: Version[]) => debug.emit('message', {}, 'ServiceWorker.workerVersionUpdated', { versions: v });
   Object.assign(debug, {
     isAttached: () => attached,
     attach: () => void (attached = true),
@@ -47,12 +65,13 @@ function yourTab({ targets = [] as Target[], stopped = [] as Version[], scopes =
     },
     sendCommand: async (method: string, params: Record<string, unknown> = {}, session?: string) => {
       sent.push({ method, params, session });
+      if (fail.has(method) || fail.has(`${method}@${String(params['targetId'] ?? session ?? '')}`)) throw new Error(`${method} failed`);
+      if (method === 'Network.setBlockedURLs' && slowBlocks) return new Promise<void>((done, refuse) => slow.push({ urls: params['urls'], session, answer: (ok) => (ok ? done() : refuse(new Error('timed out'))) }));
       if (method === 'Page.addScriptToEvaluateOnNewDocument') return { identifier: `s${++n}` };
-      if (method === 'Target.getTargetInfo' && !session) return { targetInfo: { targetId: 'the-page', type: 'page', browserContextId: 'ctx' } };
+      if (method === 'Target.getTargetInfo' && !session) return { targetInfo: { targetId: 'the-page', type: 'page', ...(context ? { browserContextId: context } : {}) } };
       if (method === 'Target.getTargets') return { targetInfos: live.filter((t) => (params['filter'] as { type: string }[]).some((f) => f.type === t.type)) };
       if (method === 'Target.attachToTarget') {
         const id = String(params['targetId']);
-        if (failAttach.has(id)) throw new Error('no such target');
         const sessionId = `w${++n}`;
         sessions.set(sessionId, id);
         const info = live.find((t) => t.targetId === id) ?? { targetId: id, type: 'page' };
@@ -61,48 +80,68 @@ function yourTab({ targets = [] as Target[], stopped = [] as Version[], scopes =
       }
       if (method === 'ServiceWorker.startWorker') {
         const v = stopped.find((s) => scopes[s.registrationId] === params['scopeURL'])!;
-        live.push({ targetId: `started-${v.registrationId}`, type: 'service_worker', url: v.scriptURL, browserContextId: 'ctx' });
+        const targetId = `started-${v.versionId}`;
+        live.push({ targetId, type: 'service_worker', url: v.scriptURL, browserContextId: 'ctx' });
+        queueMicrotask(() => versions([{ ...v, runningStatus: 'running', targetId }]));
+      }
+      if (method === 'ServiceWorker.stopWorker' && !neverStops) {
+        const v = stopped.find((s) => s.versionId === params['versionId'])!;
+        queueMicrotask(() => versions([{ ...v, runningStatus: 'stopped' }]));
       }
       if (method === 'ServiceWorker.enable' && !noLists)
         queueMicrotask(() => {
           debug.emit('message', {}, 'ServiceWorker.workerRegistrationUpdated', { registrations: Object.entries(scopes).map(([registrationId, scopeURL]) => ({ registrationId, scopeURL, isDeleted: false })) });
-          debug.emit('message', {}, 'ServiceWorker.workerVersionUpdated', { versions: stopped });
+          versions(stopped);
         });
       return {};
     },
   });
   const frame = { origin: 'https://game.example', processId: 1, url: 'https://game.example/table' };
-  const contents = Object.assign(new EventEmitter(), { isDestroyed: () => false, getURL: () => frame.url, debugger: debug, mainFrame: Object.assign(frame, { framesInSubtree: [frame] }) }) as unknown as WebContents;
+  const contents = Object.assign(new EventEmitter(), { isDestroyed: () => false, getURL: () => frame.url, debugger: debug, mainFrame: Object.assign(frame, { framesInSubtree: [frame] as object[] }) }) as unknown as WebContents;
   const notes: string[] = [];
-  const deps = { siteOf: (u: string) => new URL(u).origin, ask: async () => 'deny' as const, note: (what: string) => void notes.push(what), askDownload: async () => false, siteOfPage: (u: string) => new URL(u).hostname };
+  const deps = { siteOf: (u: string) => new URL(u).origin, ask: () => new Promise<'deny'>(() => undefined), note: (what: string) => void notes.push(what), askDownload: async () => false, siteOfPage: (u: string) => new URL(u).hostname };
   /** The session a target was attached in. */
   const sessionOf = (targetId: string) => [...sessions].find(([, t]) => t === targetId)?.[0];
   const on = (session: string | undefined) => sent.filter((c) => c.session === session && session !== undefined).map((c) => `${c.method}${c.method === 'Network.setBlockedURLs' ? ` ${JSON.stringify(c.params['urls'])}` : ''}`);
   /** A request paused in a session (Fetch.requestPaused, as Chromium sends it). */
-  const paused = (session: string, requestId: string, method = 'POST') => debug.emit('message', {}, 'Fetch.requestPaused', { requestId, request: { method, url: 'https://game.example/sync' }, resourceType: 'Fetch' }, session);
+  const paused = (session: string | undefined, requestId: string, method = 'POST') => debug.emit('message', {}, 'Fetch.requestPaused', { requestId, request: { method, url: 'https://game.example/sync' }, resourceType: 'Fetch' }, session);
   const answer = (requestId: string) => sent.find((c) => c.params['requestId'] === requestId && c.method.startsWith('Fetch.'))?.method ?? 'held';
-  return { contents, debug, sent, deps, notes, sessionOf, on, paused, answer, live };
+  const detachOf = (session: string) => sent.findIndex((c) => c.method === 'Target.detachFromTarget' && c.params['sessionId'] === session);
+  return { contents, debug, sent, deps, notes, sessionOf, on, paused, answer, live, detachOf, slow, slowly: (on = true) => void (slowBlocks = on) };
 }
 
 const worker = (targetId: string, type: 'service_worker' | 'shared_worker', url: string, browserContextId = 'ctx'): Target => ({ targetId, type, url, browserContextId });
+const version = (versionId: string, registrationId: string, scriptURL: string): Version => ({ versionId, registrationId, scriptURL, runningStatus: 'stopped', status: 'activated' });
+const begin = async (t: ReturnType<typeof yourTab>, deps: object = t.deps) => (await watch.beginUserAction(t.contents, 'chat:1', deps as never)).begun;
+/** A member of the group (another site's window), with its page target. */
+function member(t: ReturnType<typeof yourTab>, id = 'member-page') {
+  const frame = { origin: 'https://code.example', processId: 2, url: 'https://code.example/' };
+  const page = Object.assign(new EventEmitter(), { isDestroyed: () => false, getURL: () => frame.url, mainFrame: Object.assign(frame, { framesInSubtree: [frame] }) });
+  devtoolsPages.set(id, page);
+  t.live.push({ targetId: id, type: 'page', url: frame.url, browserContextId: 'ctx' });
+  setReachGroup((c) => (c === t.contents ? [page] : c === (page as unknown) ? [t.contents] : []) as WebContents[]);
+  return page;
+}
 
 describe('The acted tab’s sites’ background workers (#608)', () => {
-  it('which are taken: its sites’ service and shared workers in its context, a blob: one by its creator’s site, one with no site as its; never another site’s, another context’s, or Chord’s own', async () => {
+  it('which are taken: its sites’ web workers in its context, a blob: one by its creator’s site; never another site’s (a blob: of it too), another context’s, an extension’s, a data: one, or Chord’s own', async () => {
     const t = yourTab({
       targets: [
         worker('sw', 'service_worker', 'https://game.example/sw.js'),
         worker('sub', 'shared_worker', 'https://www.game.example/sync.js'),
         worker('blob', 'shared_worker', 'blob:https://game.example/5d1c'),
+        worker('blob-other', 'shared_worker', 'blob:https://elsewhere.example/5d1c'),
         worker('data', 'shared_worker', 'data:text/javascript,0'),
         worker('other', 'service_worker', 'https://elsewhere.example/sw.js'),
         worker('ctx2', 'service_worker', 'https://game.example/sw.js', 'ctx2'),
+        worker('ext', 'service_worker', 'chrome-extension://abcdefghijklmnop/background.js'),
         worker('ours', 'shared_worker', 'chord://shell/worker.js'),
       ],
     });
-    expect((await watch.beginUserAction(t.contents, 'chat:1', t.deps)).begun).toBe('on');
+    expect(await begin(t)).toBe('on');
     try {
-      for (const id of ['sw', 'sub', 'blob', 'data']) expect(t.sessionOf(id), id).toBeDefined();
-      for (const id of ['other', 'ctx2', 'ours']) expect(t.sessionOf(id), id).toBeUndefined();
+      for (const id of ['sw', 'sub', 'blob']) expect(t.sessionOf(id), id).toBeDefined();
+      for (const id of ['blob-other', 'data', 'other', 'ctx2', 'ext', 'ours']) expect(t.sessionOf(id), id).toBeUndefined();
       // A service worker: Fetch on, never stopped, never a frame's catches (S5).
       expect(t.on(t.sessionOf('sw'))).toEqual(['Fetch.enable']);
       // A shared worker: Network on and blocked for the action.
@@ -116,17 +155,16 @@ describe('The acted tab’s sites’ background workers (#608)', () => {
   it('a service worker’s send is held and asked about as the tab’s during the action and its tail; after, it goes', async () => {
     vi.useFakeTimers();
     const asked: string[][] = [];
-    let answer: (a: 'deny') => void = () => undefined;
+    let answered: (a: 'deny') => void = () => undefined;
     const t = yourTab({ targets: [worker('sw', 'service_worker', 'https://game.example/sw.js')] });
-    const action = await watch.beginUserAction(t.contents, 'chat:1', { ...t.deps, ask: (sites: string[]) => (asked.push(sites), new Promise<'deny'>((done) => (answer = done))) });
+    const action = await watch.beginUserAction(t.contents, 'chat:1', { ...t.deps, ask: (sites: string[]) => (asked.push(sites), new Promise<'deny'>((done) => (answered = done))) });
     const sw = t.sessionOf('sw')!;
     t.paused(sw, 'r1');
     await vi.advanceTimersByTimeAsync(0);
-    // Held, on a card naming the site.
     expect(t.answer('r1')).toBe('held');
     expect(asked).toEqual([['https://game.example']]);
     action.end();
-    answer('deny');
+    answered('deny');
     await vi.advanceTimersByTimeAsync(0);
     expect(t.answer('r1')).toBe('Fetch.failRequest');
     await vi.advanceTimersByTimeAsync(TAIL_MS + 10);
@@ -157,33 +195,157 @@ describe('The acted tab’s sites’ background workers (#608)', () => {
     const second = await watch.beginUserAction(t.contents, 'chat:1', t.deps);
     expect(second.begun).toBe('on');
     expect(t.on(sh).at(-1)).toBe('Network.setBlockedURLs ["*"]');
+    // A join within the tail, ended at once: the first tail's off never cuts the second's short (its timer cleared).
     second.end();
+    await vi.advanceTimersByTimeAsync(TAIL_MS / 2);
+    const third = await watch.beginUserAction(t.contents, 'chat:1', t.deps);
+    third.end();
+    await vi.advanceTimersByTimeAsync(TAIL_MS / 2 + 10);
+    expect(t.on(sh).at(-1)).toBe('Network.setBlockedURLs ["*"]');
+    await vi.advanceTimersByTimeAsync(TAIL_MS);
+    expect(t.on(sh).at(-1)).toBe('Network.setBlockedURLs []');
     endUserLease(t.contents);
   });
 
-  it('a stopped service worker of its sites is started, held, then primed (its leak taken), before the action; another site’s stopped one is left', async () => {
-    const t = yourTab({
-      scopes: { '1': 'https://game.example/', '2': 'https://elsewhere.example/' },
-      stopped: [
-        { registrationId: '1', scriptURL: 'https://game.example/sw.js', runningStatus: 'stopped', status: 'activated' },
-        { registrationId: '2', scriptURL: 'https://elsewhere.example/sw.js', runningStatus: 'stopped', status: 'activated' },
-      ],
+  it('B1 (#618 r1): an action joining while the tail’s off is still going waits for it, then blocks again before any input; an off that fails or runs out leaves it unknown, so the next action blocks again', async () => {
+    vi.useFakeTimers();
+    const t = yourTab({ targets: [worker('sh', 'shared_worker', 'https://game.example/sync.js')] });
+    const first = await watch.beginUserAction(t.contents, 'chat:1', t.deps);
+    const sh = t.sessionOf('sh')!;
+    t.slowly();
+    first.end();
+    await vi.advanceTimersByTimeAsync(TAIL_MS + 10);
+    // The off is on its way; an action joins meanwhile.
+    expect(t.slow.map((s) => s.urls)).toEqual([[]]);
+    let joined: string | null = null;
+    void watch.beginUserAction(t.contents, 'chat:1', t.deps).then((a) => {
+      joined = a.begun;
+      a.end();
     });
+    await vi.advanceTimersByTimeAsync(0);
+    // Not before the off answered and the block is on again.
+    expect(joined).toBeNull();
+    t.slow.shift()!.answer(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(t.slow.map((s) => s.urls)).toEqual([['*']]);
+    expect(joined).toBeNull();
+    t.slow.shift()!.answer(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(joined).toBe('on');
+    // The next off runs out: unknown; the next action sends the block again.
+    await vi.advanceTimersByTimeAsync(TAIL_MS + 10);
+    t.slow.shift()!.answer(false);
+    await vi.advanceTimersByTimeAsync(0);
+    t.slowly(false);
     expect((await watch.beginUserAction(t.contents, 'chat:1', t.deps)).begun).toBe('on');
+    expect(t.on(sh).slice(-2)).toEqual(['Network.setBlockedURLs []', 'Network.setBlockedURLs ["*"]']);
+    endUserLease(t.contents);
+  });
+
+  it('B1 (#618 r1): a worker’s block still answering as the tail’s off is wanted: the off goes after it, so what’s confirmed is what was sent last, and the next action blocks again', async () => {
+    vi.useFakeTimers();
+    const t = yourTab();
+    const first = await watch.beginUserAction(t.contents, 'chat:1', t.deps);
+    t.slowly();
+    // A shared worker starts during the action: its block goes on, slowly.
+    const late = worker('late', 'shared_worker', 'https://game.example/late.js');
+    t.live.push(late);
+    t.debug.emit('message', {}, 'Target.targetCreated', { targetInfo: late });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(t.slow.map((s) => s.urls)).toEqual([['*']]);
+    first.end();
+    await vi.advanceTimersByTimeAsync(TAIL_MS + 10);
+    // The off is wanted now; it's sent only once the block has answered, never beside it.
+    expect(t.slow.map((s) => s.urls)).toEqual([['*']]);
+    t.slow.shift()!.answer(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(t.slow.map((s) => s.urls)).toEqual([[]]);
+    t.slow.shift()!.answer(true);
+    await vi.advanceTimersByTimeAsync(0);
+    t.slowly(false);
+    expect((await watch.beginUserAction(t.contents, 'chat:1', t.deps)).begun).toBe('on');
+    expect(t.on(t.sessionOf('late')).at(-1)).toBe('Network.setBlockedURLs ["*"]');
+    endUserLease(t.contents);
+  });
+
+  it('a block that can’t be turned on: no action (the begin’s, and a joined one’s)', async () => {
+    const atBegin = yourTab({ targets: [worker('sh', 'shared_worker', 'https://game.example/sync.js')], fail: new Set(['Network.setBlockedURLs']) });
+    expect(await begin(atBegin)).toBe('workers');
+    vi.useFakeTimers();
+    const later = yourTab({ targets: [worker('sh', 'shared_worker', 'https://game.example/sync.js')] });
+    const first = await watch.beginUserAction(later.contents, 'chat:1', later.deps);
+    first.end();
+    await vi.advanceTimersByTimeAsync(TAIL_MS + 10);
+    later.slowly();
+    const joining = watch.beginUserAction(later.contents, 'chat:1', later.deps);
+    await vi.advanceTimersByTimeAsync(0);
+    later.slow.shift()!.answer(false);
+    expect((await joining).begun).toBe('workers');
+    // And refused from then on (the lease failed closed), before anything is asked of the worker or closed for it.
+    const sent = later.sent.length;
+    let closed = 0;
+    const off = watch.onUserLease(() => void closed++);
+    expect((await watch.beginUserAction(later.contents, 'chat:1', later.deps)).begun).toBe('workers');
+    off();
+    expect(closed).toBe(0);
+    expect(later.sent.slice(sent).some((c) => c.method === 'Network.setBlockedURLs')).toBe(false);
+    endUserLease(later.contents);
+  });
+
+  it('a stopped service worker of its own sites: started, held (Fetch), and stopped again, so the page’s wake is held from its first request (B2: no prime); another site’s or an extension’s stopped one is left', async () => {
+    const t = yourTab({
+      scopes: { '1': 'https://game.example/', '2': 'https://elsewhere.example/', '3': 'chrome-extension://abcdefghijklmnop/' },
+      stopped: [version('v1', '1', 'https://game.example/sw.js'), version('v2', '2', 'https://elsewhere.example/sw.js'), version('v3', '3', 'chrome-extension://abcdefghijklmnop/bg.js')],
+    });
+    expect(await begin(t)).toBe('on');
     try {
-      const starts = t.sent.filter((c) => c.method === 'ServiceWorker.startWorker').map((c) => c.params['scopeURL']);
-      expect(starts).toEqual(['https://game.example/']);
-      const sw = t.sessionOf('started-1')!;
-      expect(t.on(sw)).toEqual(['Fetch.enable', 'Runtime.evaluate']);
-      expect(String(t.sent.find((c) => c.method === 'Runtime.evaluate')!.params['expression'])).toContain('chord-prime.invalid');
+      expect(t.sent.filter((c) => c.method === 'ServiceWorker.startWorker').map((c) => c.params['scopeURL'])).toEqual(['https://game.example/']);
+      const sw = t.sessionOf('started-v1')!;
+      expect(t.on(sw)).toEqual(['Fetch.enable']);
+      // Stopped again only once it's held there, never a prime.
+      const at = (m: string) => t.sent.findIndex((c) => c.method === m);
+      expect(at('ServiceWorker.stopWorker')).toBeGreaterThan(t.sent.findIndex((c) => c.method === 'Fetch.enable' && c.session === sw));
+      expect(t.sent.find((c) => c.method === 'ServiceWorker.stopWorker')?.params).toEqual({ versionId: 'v1' });
+      expect(t.sent.some((c) => c.method === 'Runtime.evaluate')).toBe(false);
     } finally {
       endUserLease(t.contents);
     }
   });
 
+  it('fails closed, refusing the action: ServiceWorker can’t be turned on; its lists aren’t in time; a stopped one not found once started, or not stopped again; too many to start; an attach that fails; its context unreadable', async () => {
+    const own = { scopes: { '1': 'https://game.example/' }, stopped: [version('v1', '1', 'https://game.example/sw.js')] };
+    const cases: [string, TabOptions][] = [
+      ['ServiceWorker.enable fails', { fail: new Set(['ServiceWorker.enable']) }],
+      ['a started worker not found', { ...own, fail: new Set(['ServiceWorker.startWorker']) }],
+      ['not stopped again', { ...own, neverStops: true }],
+      ['an attach that fails', { targets: [worker('sw', 'service_worker', 'https://game.example/sw.js')], fail: new Set(['Target.attachToTarget@sw']) }],
+      ['its context unreadable', { context: null }],
+      [
+        'too many to start',
+        {
+          scopes: Object.fromEntries(Array.from({ length: MAX_STARTS + 1 }, (_, i) => [`${i}`, `https://game.example/s${i}/`])),
+          stopped: Array.from({ length: MAX_STARTS + 1 }, (_, i) => version(`v${i}`, `${i}`, `https://game.example/s${i}/sw.js`)),
+        },
+      ],
+    ];
+    for (const [what, options] of cases) {
+      const t = yourTab(options);
+      expect(await begin(t), what).toBe('workers');
+      expect(watch.userTabCatching(t.contents), what).toBe(false);
+    }
+    // The lists not in WORKER_LIST_MS: it waits that long, then refuses (#618 r1).
+    vi.useFakeTimers();
+    const slow = yourTab({ noLists: true });
+    const begun = begin(slow);
+    await vi.advanceTimersByTimeAsync(WORKER_LIST_MS + 10);
+    expect(await begun).toBe('workers');
+    const { USER_TAB_REFUSALS } = await import('../../src/main/assistant/scope');
+    expect(USER_TAB_REFUSALS.workers).toMatch(/a window or a background worker that Chord can’t watch.*Ask the user to do this step/);
+  });
+
   it('one started during the lease: taken as found (never stopped), and the chat told what it sent before wasn’t asked about (S1)', async () => {
     const t = yourTab();
-    expect((await watch.beginUserAction(t.contents, 'chat:1', t.deps)).begun).toBe('on');
+    expect(await begin(t)).toBe('on');
     try {
       expect(t.sent.find((c) => c.method === 'Target.setDiscoverTargets')?.params).toMatchObject({ discover: true });
       const late = worker('late', 'shared_worker', 'https://game.example/late.js');
@@ -198,29 +360,41 @@ describe('The acted tab’s sites’ background workers (#608)', () => {
     }
   });
 
-  it('a worker of its sites that can’t be held, or a stopped one that can’t be known (no list in time): no action (fail closed); said in its own words', async () => {
-    const refused = yourTab({ targets: [worker('sw', 'service_worker', 'https://game.example/sw.js')], failAttach: new Set(['sw']) });
-    expect((await watch.beginUserAction(refused.contents, 'chat:1', refused.deps)).begun).toBe('workers');
-    expect(watch.userTabCatching(refused.contents)).toBe(false);
-    const { USER_TAB_REFUSALS } = await import('../../src/main/assistant/scope');
-    expect(USER_TAB_REFUSALS.workers).toMatch(/a window or a background worker that Chord can’t watch.*Ask the user to do this step/);
-    // No list in WORKER_LIST_MS: it waits that long, then goes on with what it knows (the lists come within ms).
-    vi.useFakeTimers();
-    const slow = yourTab({ noLists: true });
-    const begun = watch.beginUserAction(slow.contents, 'chat:1', slow.deps);
-    await vi.advanceTimersByTimeAsync(WORKER_LIST_MS + 10);
-    expect((await begun).begun).toBe('on');
-    endUserLease(slow.contents);
+  it('the begin waits for workers still being taken before any input (settled): one discovery finds as it turns on', async () => {
+    const t = yourTab();
+    let release: () => void = () => undefined;
+    const send = (t.debug as unknown as { sendCommand: (m: string, p?: object, s?: string) => Promise<unknown> }).sendCommand;
+    const sw = worker('sw', 'service_worker', 'https://game.example/sw.js');
+    Object.assign(t.debug, {
+      sendCommand: async (m: string, p?: object, s?: string) => {
+        // Started between the list and discovery: discovery's cascade finds it, as the begin's.
+        if (m === 'Target.setDiscoverTargets' && (p as { discover?: boolean }).discover) {
+          t.live.push(sw);
+          t.debug.emit('message', {}, 'Target.targetCreated', { targetInfo: sw });
+        }
+        if (m === 'Fetch.enable' && s) await new Promise<void>((done) => (release = done));
+        return send(m, p, s);
+      },
+    });
+    let begun: string | null = null;
+    void begin(t).then((b) => (begun = b));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(begun).toBeNull();
+    release();
+    await vi.waitFor(() => expect(begun).toBe('on'));
+    endUserLease(t.contents);
   });
 
-  it('let go of in order: what’s held fails first, then the blocks cleared, Fetch off, detached; discovery off (S9); the page closing itself fails what’s held first (N1)', async () => {
+  it('let go of in order: what’s held fails first, then the blocks cleared, Fetch off, detached; discovery and ServiceWorker off (S9); the page closing itself fails what’s held first (N1); a worker gone is forgotten', async () => {
     vi.useFakeTimers();
-    const t = yourTab({ targets: [worker('sw', 'service_worker', 'https://game.example/sw.js'), worker('sh', 'shared_worker', 'https://game.example/sync.js')] });
+    const t = yourTab({ targets: [worker('sw', 'service_worker', 'https://game.example/sw.js'), worker('sh', 'shared_worker', 'https://game.example/sync.js'), worker('gone', 'service_worker', 'https://game.example/gone.js')] });
     // Someone else's attachment (DevTools'), so the lease lets go of each session itself.
     (t.debug as unknown as { attach(): void }).attach();
-    await watch.beginUserAction(t.contents, 'chat:1', { ...t.deps, ask: () => new Promise<'deny'>(() => undefined) });
+    await begin(t);
     const sw = t.sessionOf('sw')!;
     const sh = t.sessionOf('sh')!;
+    const gone = t.sessionOf('gone')!;
+    t.debug.emit('message', {}, 'Target.detachedFromTarget', { sessionId: gone });
     t.paused(sw, 'held');
     await vi.advanceTimersByTimeAsync(0);
     expect(t.answer('held')).toBe('held');
@@ -231,40 +405,54 @@ describe('The acted tab’s sites’ background workers (#608)', () => {
     await vi.advanceTimersByTimeAsync(10);
     expect(t.on(sh).slice(-2)).toEqual(['Network.setBlockedURLs []', 'Network.disable']);
     expect(t.on(sw).slice(-1)).toEqual(['Fetch.disable']);
-    // Each detached (on the page's session, by its id) only after its own are off.
-    const at = (method: string, session: string) => t.sent.findIndex((c) => c.method === method && c.session === session);
-    const detachAt = (session: string) => t.sent.findIndex((c) => c.method === 'Target.detachFromTarget' && c.params['sessionId'] === session);
-    expect(at('Fetch.disable', sw)).toBeGreaterThan(-1);
-    expect(at('Fetch.disable', sw)).toBeLessThan(detachAt(sw));
-    expect(t.sent.findLastIndex((c) => c.method === 'Network.setBlockedURLs' && c.session === sh)).toBeLessThan(detachAt(sh));
+    expect(t.sent.findIndex((c) => c.method === 'Fetch.disable' && c.session === sw)).toBeLessThan(t.detachOf(sw));
+    expect(t.sent.findLastIndex((c) => c.method === 'Network.setBlockedURLs' && c.session === sh)).toBeLessThan(t.detachOf(sh));
+    expect(t.on(gone)).toEqual(['Fetch.enable']);
+    expect(t.detachOf(gone)).toBe(-1);
     expect(t.sent.filter((c) => c.method === 'Target.setDiscoverTargets').at(-1)?.params).toEqual({ discover: false });
+    expect(t.sent.some((c) => c.method === 'ServiceWorker.disable')).toBe(true);
     // Never the frames' path: no auto-attach, no catches in a worker's session.
     for (const s of [sw, sh]) expect(t.on(s).some((m) => /setAutoAttach|Page\.|WebAuthn|setBypassServiceWorker/.test(m))).toBe(false);
   });
 
-  it('S6: each window of its group (another site’s) attached and held as the tab is: its sends held during the action, its frames and dedicated workers held as they start, its site’s workers taken; let go of at the end', async () => {
+  it('what two holds on one tab’s debugger share (discovery, ServiceWorker) goes off only with the last (S2, #618 r1: a superseded lease’s end)', async () => {
+    const t = yourTab();
+    const send = (method: string, params?: object, sessionId?: string) => (t.debug as unknown as { sendCommand: (m: string, p?: object, s?: string) => Promise<unknown> }).sendCommand(method, params, sessionId);
+    const hold = () =>
+      new WorkerHold({ key: t.contents, send, sites: () => new Set(['game.example']), ownSites: () => new Set(['game.example']), members: () => [], pageOf: () => undefined, acting: () => false, ended: () => false, note: () => undefined, failFrom: () => undefined });
+    (t.debug as unknown as { attach(): void }).attach();
+    const [a, b] = [hold(), hold()];
+    t.debug.on('message', (_e: unknown, m: string, p: unknown, s?: string) => (a.onMessage(m, p, s), b.onMessage(m, p, s)));
+    a.start();
+    b.start();
+    expect(await a.begin()).toBe(true);
+    expect(await b.begin()).toBe(true);
+    await a.end();
+    expect(t.sent.some((c) => c.method === 'ServiceWorker.disable' || (c.method === 'Target.setDiscoverTargets' && c.params['discover'] === false))).toBe(false);
+    await b.end();
+    expect(t.sent.filter((c) => c.method === 'ServiceWorker.disable')).toHaveLength(1);
+    expect(t.sent.filter((c) => c.method === 'Target.setDiscoverTargets' && c.params['discover'] === false)).toHaveLength(1);
+  });
+
+  it('S6: each window of its group (another site’s) attached and held as the tab is: its sends held during the action and said as that window’s, its frames and dedicated workers held as they start, its site’s workers taken; let go of at the end', async () => {
     vi.useFakeTimers();
-    const t = yourTab({ targets: [worker('memsw', 'service_worker', 'https://code.example/sw.js'), { targetId: 'member-page', type: 'page', url: 'https://code.example/', browserContextId: 'ctx' }] });
-    const frame = { origin: 'https://code.example', processId: 2, url: 'https://code.example/' };
-    const member = { isDestroyed: () => false, getURL: () => frame.url, mainFrame: Object.assign(frame, { framesInSubtree: [frame] }) };
-    devtoolsPages.set('member-page', member);
-    setReachGroup((c) => (c === t.contents ? [member] : c === (member as unknown) ? [t.contents] : []) as WebContents[]);
+    const asked: (string | undefined)[] = [];
+    const t = yourTab({ targets: [worker('memsw', 'service_worker', 'https://code.example/sw.js')] });
+    member(t);
     let answered: (a: 'deny') => void = () => undefined;
-    const action = await watch.beginUserAction(t.contents, 'chat:1', { ...t.deps, ask: () => new Promise<'deny'>((done) => (answered = done)) });
+    const action = await watch.beginUserAction(t.contents, 'chat:1', { ...t.deps, ask: (_s: string[], _w: unknown, _sig: AbortSignal, _g?: string, by?: string) => (asked.push(by), new Promise<'deny'>((done) => (answered = done))) });
     expect(action.begun).toBe('on');
     const page = t.sessionOf('member-page')!;
     expect(t.on(page)).toEqual(['Fetch.enable', 'Target.setAutoAttach']);
-    // Its site's service worker: taken too (the first hop).
     expect(t.on(t.sessionOf('memsw'))).toEqual(['Fetch.enable']);
-    // What its listener sends on during the action: held, carded.
     t.paused(page, 'kid');
     await vi.advanceTimersByTimeAsync(0);
     expect(t.answer('kid')).toBe('held');
+    expect(asked).toEqual(['window']);
     action.end();
     answered('deny');
     await vi.advanceTimersByTimeAsync(0);
     expect(t.answer('kid')).toBe('Fetch.failRequest');
-    // A frame of the member's in another process, paused at its start: held, then run; never the tab's catches.
     t.debug.emit('message', {}, 'Target.attachedToTarget', { sessionId: 'mf', targetInfo: { targetId: 'mf-t', type: 'iframe', url: 'https://ads.example/' }, waitingForDebugger: true }, page);
     await vi.advanceTimersByTimeAsync(0);
     expect(t.on('mf')).toEqual(['Fetch.enable', 'Target.setAutoAttach', 'Runtime.runIfWaitingForDebugger']);
@@ -275,56 +463,88 @@ describe('The acted tab’s sites’ background workers (#608)', () => {
     await vi.advanceTimersByTimeAsync(10);
     expect(t.on(page).slice(-2)).toEqual(['Fetch.disable', 'Target.setAutoAttach']);
     expect(t.on('mf').at(-1)).toBe('Fetch.disable');
-    expect(t.sent.some((c) => c.method === 'Target.detachFromTarget' && c.params['sessionId'] === page)).toBe(true);
+    expect(t.detachOf(page)).toBeGreaterThan(-1);
   });
 
-  it('S6: a window of its group that can’t be found or held: no action (fail closed)', async () => {
-    const t = yourTab();
+  it('S6, B2 (#618 r1): a window of the group going (its own close, or Chord’s) fails what’s held from it first, its frames’ too; the tab’s own held stays', async () => {
+    vi.useFakeTimers();
+    for (const how of ['its close', 'Chord’s close'] as const) {
+      const t = yourTab();
+      const page = member(t);
+      await begin(t);
+      const session = t.sessionOf('member-page')!;
+      t.debug.emit('message', {}, 'Target.attachedToTarget', { sessionId: 'mf', targetInfo: { targetId: 'mf-t', type: 'iframe', url: 'https://ads.example/' }, waitingForDebugger: false }, session);
+      await vi.advanceTimersByTimeAsync(0);
+      t.paused(session, 'kid');
+      t.paused('mf', 'kidframe');
+      t.paused(undefined, 'own');
+      await vi.advanceTimersByTimeAsync(0);
+      if (how === 'its close') page.emit('close');
+      else watch.userTabMemberGoing(page as unknown as WebContents);
+      expect([t.answer('kid'), t.answer('kidframe'), t.answer('own')], how).toEqual(['Fetch.failRequest', 'Fetch.failRequest', 'held']);
+      endUserLease(t.contents);
+    }
+  });
+
+  it('S6: a window of its group that can’t be found, or held, or a frame of it that can’t be: no action (fail closed)', async () => {
+    const unfound = yourTab();
     const frame = { origin: 'https://code.example', processId: 2, url: 'https://code.example/' };
-    const member = { isDestroyed: () => false, getURL: () => frame.url, mainFrame: Object.assign(frame, { framesInSubtree: [frame] }) };
-    setReachGroup((c) => (c === t.contents ? [member] : []) as WebContents[]);
+    setReachGroup((c) => (c === unfound.contents ? [{ isDestroyed: () => false, getURL: () => frame.url, mainFrame: Object.assign(frame, { framesInSubtree: [frame] }) }] : []) as WebContents[]);
+    expect(await begin(unfound)).toBe('workers');
+    const unheld = yourTab({ fail: new Set(['Target.attachToTarget@member-page']) });
+    member(unheld);
+    expect(await begin(unheld)).toBe('workers');
+    vi.useFakeTimers();
+    const t = yourTab({ fail: new Set(['Fetch.enable@mf']) });
+    member(t);
+    const first = await watch.beginUserAction(t.contents, 'chat:1', t.deps);
+    t.debug.emit('message', {}, 'Target.attachedToTarget', { sessionId: 'mf', targetInfo: { targetId: 'mf-t', type: 'iframe', url: 'https://ads.example/' }, waitingForDebugger: true }, t.sessionOf('member-page'));
+    await vi.advanceTimersByTimeAsync(0);
+    // Left paused at its start, and the next action refused.
+    expect(t.on('mf')).toEqual(['Fetch.enable']);
+    first.end();
     expect((await watch.beginUserAction(t.contents, 'chat:1', t.deps)).begun).toBe('workers');
+    endUserLease(t.contents);
   });
 
   it('a card about a worker’s send says so (the tail’s card and the action’s step); the page’s own doesn’t', async () => {
     vi.useFakeTimers();
     const { heldStep } = await import('../../src/main/control/tool-call');
     const { watchSends } = await import('../../src/main/control/sends');
-    const asked: (boolean | undefined)[] = [];
+    const asked: (string | undefined)[] = [];
     const t = yourTab({ targets: [worker('sw', 'service_worker', 'https://game.example/sw.js')] });
-    const action = await watch.beginUserAction(t.contents, 'chat:1', { ...t.deps, ask: (_s: string[], _w: unknown, _sig: AbortSignal, _g?: string, background?: boolean) => (asked.push(background), new Promise<'deny'>(() => undefined)) });
-    // In the action: its watch says which were the worker's, and the step's card says so.
+    const action = await watch.beginUserAction(t.contents, 'chat:1', { ...t.deps, ask: (_s: string[], _w: unknown, _sig: AbortSignal, _g?: string, by?: string) => (asked.push(by), new Promise<'deny'>(() => undefined)) });
     const w = watchSends(t.contents, null)!;
     t.paused(t.sessionOf('sw')!, 'bg');
     await vi.advanceTimersByTimeAsync(0);
-    expect(w.held()).toEqual([{ url: 'https://game.example/sync', why: null, background: true }]);
-    expect(heldStep(w.held(), ['https://game.example'], null, 'https://game.example/table').background).toBe(true);
-    // The page's own: not.
-    t.debug.emit('message', {}, 'Fetch.requestPaused', { requestId: 'own', request: { method: 'POST', url: 'https://game.example/move' }, resourceType: 'XHR' });
-    expect(heldStep(w.held(), ['https://game.example'], null, 'https://game.example/table').background).toBeUndefined();
+    expect(w.held()).toEqual([{ url: 'https://game.example/sync', why: null, by: 'worker' }]);
+    expect(heldStep(w.held(), ['https://game.example'], null, 'https://game.example/table').by).toBe('worker');
+    t.paused(undefined, 'own');
+    expect(heldStep(w.held(), ['https://game.example'], null, 'https://game.example/table').by).toBeUndefined();
     w.deny();
     w.end();
-    // After the action: the tail's card is told.
     action.end();
     t.paused(t.sessionOf('sw')!, 'tail');
     await vi.advanceTimersByTimeAsync(0);
-    expect(asked).toEqual([true]);
+    expect(asked).toEqual(['worker']);
     endUserLease(t.contents);
   });
 
-  it('a frame of the tab gone to another site during the lease: that site’s workers taken too (S7)', async () => {
-    const t = yourTab();
-    expect((await watch.beginUserAction(t.contents, 'chat:1', t.deps)).begun).toBe('on');
+  it('a frame of the tab gone to another site during the lease: that site’s workers taken, a stopped one started and held too (S7, S4)', async () => {
+    const t = yourTab({ scopes: { '9': 'https://shop.example/' }, stopped: [version('v9', '9', 'https://shop.example/sw.js')] });
+    expect(await begin(t)).toBe('on');
     try {
-      t.live.push(worker('newsw', 'service_worker', 'https://shop.example/sw.js'));
+      t.live.push(worker('newsw', 'service_worker', 'https://shop.example/running.js'));
       // Not the tab's site yet: left.
       t.contents.emit('did-frame-navigate');
       await new Promise((r) => setTimeout(r, 0));
       expect(t.sessionOf('newsw')).toBeUndefined();
-      const main = (t.contents as unknown as { mainFrame: { framesInSubtree: object[] } }).mainFrame;
-      main.framesInSubtree.push({ origin: 'https://shop.example', processId: 3, url: 'https://shop.example/pay' });
+      expect(t.sent.some((c) => c.method === 'ServiceWorker.startWorker')).toBe(false);
+      (t.contents as unknown as { mainFrame: { framesInSubtree: object[] } }).mainFrame.framesInSubtree.push({ origin: 'https://shop.example', processId: 3, url: 'https://shop.example/pay' });
       t.contents.emit('did-frame-navigate');
       await vi.waitFor(() => expect(t.on(t.sessionOf('newsw'))).toEqual(['Fetch.enable']));
+      await vi.waitFor(() => expect(t.sent.find((c) => c.method === 'ServiceWorker.stopWorker')?.params).toEqual({ versionId: 'v9' }));
+      expect(t.on(t.sessionOf('started-v9'))).toEqual(['Fetch.enable']);
     } finally {
       endUserLease(t.contents);
     }

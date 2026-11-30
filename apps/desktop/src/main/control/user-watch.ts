@@ -30,7 +30,7 @@ import { PRINT_HOLD_WORLD, printAsks, printBinding, printHold, printUntil } from
 import { webContents as electronContents, type WebContents } from 'electron';
 import { withDebugger } from '../debugger-queue';
 import { reachConflict, reachMembers, reachReady, reachSiteKnown, reachSiteOf, reachSites, reachUnknown, type ReachConflict } from './reach';
-import { failHeld, holdSends, holding, sendHoldDeps, unholdSends, type SendHoldDeps } from './sends';
+import { failHeld, failHeldFrom, holdSends, holding, sendHoldDeps, unholdSends, type SendHoldDeps } from './sends';
 import { WorkerHold } from './workers';
 
 /** How long after the assistant's last action in the tab what the page sends is still asked about. */
@@ -484,6 +484,9 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
   let handedOut = false;
   // #608: its sites' background workers, on this debugger, apart from its frames.
   lease.workers = new WorkerHold({
+    key: contents,
+    failFrom: (sessions) => failHeldFrom(contents, sessions),
+    ownSites: () => reachSites(contents),
     send: (method, params, sessionId) => command(debug, method, params ?? {}, sessionId),
     // Its own sites and its group's (S6: a member's workers are taken too).
     sites: () => {
@@ -675,8 +678,8 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
     // A new request: the assistant's only in an action or its tail. No request (a card being settled, sends.ts): still
     // the assistant's while the lease lives, so an Allow after the tail sends what it held (Neon's B4 on #150).
     whose: (request) => (lease.ended || !handedOut ? 'user' : !request || lease.actions > 0 || Date.now() < lease.sendsUntil ? 'agent' : 'user'),
-    // #608: the card says when the site's background worker sends, not the page.
-    background: (sessionId) => lease.workers.has(sessionId),
+    // #608: the card says when the site's background worker, or a window of the group, sends: not the page.
+    by: (sessionId) => lease.workers.by(sessionId),
     leaving: (url) =>
       !lease.ended &&
       lease.going !== null &&
@@ -711,8 +714,9 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
   }
   // #608: its sites' workers held (and its shared workers blocked for this action), before any input; one that can't
   // be: no action here.
-  if (!(await lease.workers.begin()) && !lease.ended && !me.cancelled) return giveUp('workers');
   // Gone or ended while it was set up: never handed out with nothing on (Neon's B1 and B2, round 2).
+  if (lease.ended || lease.frameFailed || me.cancelled || contents.isDestroyed() || !debug.isAttached()) return giveUp();
+  if (!(await lease.workers.begin()) && !lease.ended && !me.cancelled) return giveUp('workers');
   if (lease.ended || lease.frameFailed || me.cancelled || contents.isDestroyed() || !debug.isAttached()) return giveUp();
   handedOut = true;
   lost.delete(contents);
@@ -873,6 +877,17 @@ const leasedNow = (contents: WebContents): boolean => {
   const lease = leases.get(contents);
   return Boolean(lease && !lease.ended);
 };
+
+/**
+ * #608 (#618 r1, B2): a page of a lease's group is going (Chord closes it: tabs.ts' destroy): what's held from it fails
+ * first, while the debugger that holds it is still on (its detach would send it). Its own close is the lease's to hear.
+ */
+export function userTabMemberGoing(page: WebContents): void {
+  for (const contents of leased) {
+    const lease = leases.get(contents);
+    if (lease && !lease.ended && contents !== page) lease.workers.memberGoing(page);
+  }
+}
 
 /**
  * #607, Opus's B3: a window opened by any page of a group while one of them is being acted in is never opened: the acted
