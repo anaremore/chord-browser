@@ -35,6 +35,7 @@ vi.mock('../../src/main/control/user-watch', () => ({
   noteUserTab: (_c: unknown, what: string, detail: string) => void assisted.notes.push(`${what}: ${detail}`),
   // #607: no window of a group being acted in here.
   userTabReachOpen: () => false,
+  userTabReachMember: () => false,
   userTabReachNavigation: () => false,
 }));
 

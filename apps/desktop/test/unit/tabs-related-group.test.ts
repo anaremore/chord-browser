@@ -57,4 +57,25 @@ describe('A page’s whole group (#607)', () => {
     expect(names(relatedGroup(w(last)))).toEqual(['first']);
     expect(names(relatedGroup(w(first)))).toEqual(['last']);
   });
+
+  it('siblings whose opener closed: still one group (Opus’s B1 on #610)', () => {
+    const opener = page('opener');
+    const acted = page('acted', opener);
+    const sibling = page('sibling', opener);
+    const nephew = page('nephew', sibling);
+    opener.close();
+    expect(names(relatedGroup(w(acted)))).toEqual(['nephew', 'sibling']);
+    expect(names(relatedGroup(w(nephew)))).toEqual(['acted', 'sibling']);
+  });
+
+  it('three hops, the root and both middles closed: the leaf and the root’s other child are still one group (Fable’s B3 on #610)', () => {
+    const root = page('root');
+    const child = page('child', root);
+    const middle1 = page('middle1', root);
+    const middle2 = page('middle2', middle1);
+    const leaf = page('leaf', middle2);
+    for (const p of [root, middle1, middle2]) p.close();
+    expect(names(relatedGroup(w(leaf)))).toEqual(['child']);
+    expect(names(relatedGroup(w(child)))).toEqual(['leaf']);
+  });
 });

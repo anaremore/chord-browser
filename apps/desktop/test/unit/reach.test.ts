@@ -7,7 +7,7 @@ import { describe, expect, it, vi } from 'vitest';
 /** Each fake page's group, as tabs.ts' relatedGroup would give it (that's #605's record: tested in tabs-related-group.test). */
 const groups = new Map<object, object[]>();
 vi.mock('electron', () => ({}));
-const { reachConflict, reachReady, setReachGroup } = await import('../../src/main/control/reach');
+const { reachConflict, reachPending, reachReady, reachSettled, setReachGroup } = await import('../../src/main/control/reach');
 await reachReady();
 setReachGroup((contents) => (groups.get(contents) ?? []) as WebContents[]);
 
@@ -48,7 +48,7 @@ describe('A member the acted tab conflicts with (#607, Opus’s B2)', () => {
       const found = reachConflict(as(acted));
       expect(found !== null, what).toBe(conflict);
       if (found) {
-        expect(found.member.id).toBe(member.id);
+        expect(found.member?.id).toBe(member.id);
         expect(found.inFrame).toBe(inFrame);
       }
       // And the other way round: the member acted in sees the same.
@@ -62,11 +62,80 @@ describe('A member the acted tab conflicts with (#607, Opus’s B2)', () => {
     const acted = page([['https://shop.test', 21]]);
     const member = page([['https://other.test', 22]], acted);
     Object.defineProperty(member.mainFrame, 'framesInSubtree', { get: () => { throw new Error('gone'); } });
-    expect(reachConflict(as(acted))?.member.id).toBe(member.id);
+    expect(reachConflict(as(acted))?.member?.id).toBe(member.id);
     // The acted tab's own frames can't be read, with any company: a conflict too.
     const blind = page([['https://shop.test', 23]]);
     const company = page([['https://other.test', 24]], blind);
     Object.defineProperty(blind.mainFrame, 'framesInSubtree', { get: () => { throw new Error('gone'); } });
-    expect(reachConflict(as(blind))?.member.id).toBe(company.id);
+    expect(reachConflict(as(blind))?.member?.id).toBe(company.id);
+  });
+});
+
+describe('Where pages are going (Fable’s B2 and B4 on #610)', () => {
+  it('a member’s navigation under way into the acted tab’s site counts, till it stops loading; the acted tab’s own too', () => {
+    const acted = page([['https://shop.test', 60]]);
+    const member = page([['https://id.test', 61]], acted);
+    expect(reachConflict(as(acted))).toBeNull();
+    reachPending(as(member), 7, 'https://shop.test/callback');
+    expect(reachConflict(as(acted))).toMatchObject({ url: 'https://shop.test/callback', site: 'shop.test', bySite: true });
+    reachSettled(as(member));
+    expect(reachConflict(as(acted))).toBeNull();
+    // The acted tab's own, the other way round.
+    reachPending(as(acted), 3, 'https://www.id.test/');
+    expect(reachConflict(as(acted))?.member?.id).toBe(member.id);
+    reachSettled(as(acted));
+  });
+
+  it('where the step goes (back, navigate) counts as the tab’s own site', () => {
+    const acted = page([['https://id.test', 62]]);
+    const member = page([['https://shop.test', 63]], acted);
+    expect(reachConflict(as(acted))).toBeNull();
+    expect(reachConflict(as(acted), 'https://shop.test/callback')?.member?.id).toBe(member.id);
+    expect(reachConflict(as(acted), 'https://elsewhere.test/')).toBeNull();
+  });
+
+  it('a match by renderer process only is told apart from one by site', () => {
+    const acted = page([['https://shop.test', 64]]);
+    page([['https://elsewhere.test', 64]], acted);
+    expect(reachConflict(as(acted))).toMatchObject({ bySite: false });
+  });
+});
+
+describe('Failing closed (Opus’s N3, N4 and S4 on #610)', () => {
+  it('a frame that throws as it’s read (gone meanwhile), the member’s or its own: a conflict', () => {
+    const acted = page([['https://shop.test', 30]]);
+    const member = page([['https://other.test', 31], ['https://ads.test', 32]], acted);
+    Object.defineProperty(member.mainFrame.framesInSubtree[1]!, 'origin', { get: () => { throw new Error('gone'); } });
+    expect(reachConflict(as(acted))?.member?.id).toBe(member.id);
+    const blind = page([['https://shop.test', 33], ['https://ads.test', 34]]);
+    const company = page([['https://other.test', 35]], blind);
+    Object.defineProperty(blind.mainFrame.framesInSubtree[1]!, 'processId', { get: () => { throw new Error('gone'); } });
+    expect(reachConflict(as(blind))?.member?.id).toBe(company.id);
+  });
+
+  it('no group handed in (tabs.ts not loaded): every tab counts as reaching one, unnamed', async () => {
+    vi.resetModules();
+    const fresh = await import('../../src/main/control/reach');
+    await fresh.reachReady();
+    expect(fresh.reachMembers(as(page([['https://shop.test', 40]])))).toBeNull();
+    expect(fresh.reachConflict(as(page([['https://shop.test', 41]])))).toEqual({ member: null, url: '', inFrame: false, site: null, bySite: false });
+  });
+
+  it('no site list (it didn’t load): any company counts, and no web address’s site is known', async () => {
+    vi.resetModules();
+    vi.doMock('@chord/core/password-sites', () => Promise.reject(new Error('not loaded')));
+    try {
+      const fresh = await import('../../src/main/control/reach');
+      await fresh.reachReady();
+      fresh.setReachGroup((contents) => (groups.get(contents) ?? []) as WebContents[]);
+      const acted = page([['https://shop.test', 50]]);
+      const member = page([['https://other.test', 51]], acted);
+      expect(fresh.reachConflict(as(acted))?.member?.id).toBe(member.id);
+      expect(fresh.reachSiteOf('https://other.test/')).toBeNull();
+      expect(fresh.reachSiteKnown('https://other.test/')).toBe(false);
+      expect(fresh.reachSiteKnown('about:blank')).toBe(true);
+    } finally {
+      vi.doUnmock('@chord/core/password-sites');
+    }
   });
 });

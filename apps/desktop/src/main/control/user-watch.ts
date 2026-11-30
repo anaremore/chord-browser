@@ -29,7 +29,7 @@ import { randomBytes } from 'node:crypto';
 import { PRINT_HOLD_WORLD, printAsks, printBinding, printHold, printUntil } from '../agents/agent-scripts';
 import type { WebContents } from 'electron';
 import { withDebugger } from '../debugger-queue';
-import { reachConflict, reachMembers, reachReady, reachSiteOf, reachSites, type ReachConflict } from './reach';
+import { reachConflict, reachMembers, reachReady, reachSiteKnown, reachSiteOf, reachSites, type ReachConflict } from './reach';
 import { failHeld, holdSends, holding, sendHoldDeps, unholdSends, type SendHoldDeps } from './sends';
 
 /** How long after the assistant's last action in the tab what the page sends is still asked about. */
@@ -63,7 +63,7 @@ const AUTO_ATTACH = {
 const NETWORK_BUFFERS = { maxTotalBufferSize: 64 * 1024, maxResourceBufferSize: 16 * 1024, maxPostDataSize: 0 };
 
 /** What the lease caught, for the chat (a muted row each). */
-export type UserTabNote = 'file' | 'dialog' | 'popup' | 'clipboard' | 'unload' | 'external' | 'print' | 'related' | 'reach';
+export type UserTabNote = 'file' | 'dialog' | 'popup' | 'clipboard' | 'unload' | 'external' | 'print' | 'related' | 'reach' | 'reachOpen' | 'reachSelf';
 
 /** A download the assistant's click started: its name (made safe) and where it comes from (its redirects' end). */
 export interface UserTabDownload {
@@ -74,7 +74,8 @@ export interface UserTabDownload {
 export interface UserTabDeps extends Omit<SendHoldDeps, 'whose'> {
   /** Something the assistant's action set off was caught (said in the chat). */
   /** `from`: the address of the frame it came from (a dialog's), when that isn't the tab's page. */
-  note(what: UserTabNote, detail: string, from?: string): void;
+  /** `from`: the address of the page that did it, when it's another than the tab's own; `fromPage`, that page (#607). */
+  note(what: UserTabNote, detail: string, from?: string, fromPage?: WebContents): void;
   /** A download its click started: the chat's card (*Save invoice.pdf from shop.example?*). */
   askDownload(download: UserTabDownload, signal: AbortSignal): Promise<boolean>;
   /** The site an address is on (registrable domain, as the site card's), for what leaves it (M2e-2c). */
@@ -292,9 +293,17 @@ async function dropPrintSession(debug: Electron.Debugger, lease: Lease, onTimeou
 }
 
 /** Something caught outside the lease (a popup, the clipboard: tabs.ts, permissions.ts), said in the chat. */
-export function noteUserTab(contents: object, what: UserTabNote, detail: string): void {
+export function noteUserTab(contents: object, what: UserTabNote, detail: string, fromPage?: WebContents): void {
   const lease = leases.get(contents as WebContents);
-  if (lease && !lease.ended) lease.deps.note(what, detail);
+  if (!lease || lease.ended) return;
+  let from: string | undefined;
+  try {
+    from = fromPage && !fromPage.isDestroyed() ? fromPage.getURL() : undefined;
+  } catch {
+    from = undefined;
+  }
+  // A page whose address can't be read: `fromPage` with no `from` (the note names nothing of it: #610 r1, Fable's S2).
+  lease.deps.note(what, detail, from, fromPage);
 }
 
 /** A download the page started in the window: asked in the chat first (null when no lease: it isn't the assistant's). */
@@ -353,14 +362,15 @@ function command(debug: Electron.Debugger, method: string, params: object = {}, 
  * tab's debugger can't be had (someone's DevTools), Fetch can't be turned on, a frame can't be held, the debugger went
  * meanwhile, or the lease was ended meanwhile: nothing is pressed or typed then.
  */
-export async function beginUserAction(contents: WebContents, owner: string, deps: UserTabDeps): Promise<UserAction> {
+export async function beginUserAction(contents: WebContents, owner: string, deps: UserTabDeps, going?: string): Promise<UserAction> {
   if (contents.isDestroyed()) return NOT_ON('no');
   // #607: a tab that can reach another window sharing a site with it acts nowhere: what its script would send through
   // that window goes out there, with no card. Asked at every action (a joined one too, the list loaded by its lease's
   // begin); the gates (userTabReachOpen, the reach gate) keep it so for the lease's whole life: no window joins, nothing
-  // goes into the other's site.
+  // goes into the other's site. Where the step is going (back, navigate) counts as the tab's own (#610 r1, Fable's B2:
+  // a history or typed load is no navigation a gate sees).
   const reached = (): UserAction | null => {
-    const reach = reachConflict(contents);
+    const reach = reachConflict(contents, going);
     return reach ? { begun: 'reach', end: () => undefined, reach } : null;
   };
   const join = (lease: Lease): UserAction => {
@@ -393,7 +403,13 @@ export async function beginUserAction(contents: WebContents, owner: string, deps
     if (contents.isDestroyed() || me.cancelled) return NOT_ON('no');
     const refused = reached();
     if (refused) return refused;
-    return await withDebugger(contents, () => setUp(contents, owner, deps, me, join));
+    const action = await withDebugger(contents, () => setUp(contents, owner, deps, me, join));
+    // Asked again once the lease is on (#610 r1, Opus's B2): a window that joined the group while it was set up came
+    // before any gate held (userTabReachOpen, the navigation gates see a lease only from here). Refused, and let go of.
+    const late = action.begun === 'on' ? reached() : null;
+    if (!late) return action;
+    endUserLease(contents, owner);
+    return late;
   } finally {
     mine.delete(me);
   }
@@ -794,11 +810,17 @@ const leasedNow = (contents: WebContents): boolean => {
  * tab could reach it by its name. Its own popups are caught as ever (tabs.ts); this is the rest of its group's. True if
  * it's refused (said in the acted tab's chat).
  */
-export function userTabReachOpen(contents: WebContents, url: string): boolean {
+export function userTabReachOpen(contents: WebContents, url: string, yours = false): boolean {
   if (!anyUserLease()) return false;
-  for (const member of reachMembers(contents)) {
+  // Your own click or key in that page just now (#610 r1, Fable's B6, as #605 r2's SF2): yours opens, unless it's to a
+  // site an acted tab has, or no web address (nothing to tell it by).
+  const site = yours ? reachSiteOf(url) : null;
+  // No group can be known (#610 r1, Opus's N4): any lease on counts as this group's.
+  for (const member of reachMembers(contents) ?? [...leased]) {
     if (!leasedNow(member)) continue;
-    noteUserTab(member, 'popup', url.slice(0, 4096));
+    if (site && reachSites(member)?.has(site) === false) continue;
+    // In #607's words, not a popup's (#610 r1, Opus's N2): it's a window the acted tab could reach.
+    noteUserTab(member, 'reachOpen', url.slice(0, 4096), contents);
     return true;
   }
   return false;
@@ -811,10 +833,36 @@ export function userTabReachOpen(contents: WebContents, url: string): boolean {
  */
 export function userTabReachNavigation(contents: WebContents, url: string): boolean {
   if (!leasedNow(contents)) return false;
+  const members = reachMembers(contents);
+  if (members && !members.length) return false;
+  // Fail closed (#610 r1, Opus's N3, N4): no group known, no site for a web address (the list didn't load), or a
+  // member's frames that can't be read.
   const site = reachSiteOf(url);
-  if (!site || !reachMembers(contents).some((m) => reachSites(m).has(site))) return false;
-  noteUserTab(contents, 'reach', url.slice(0, 4096));
+  if (members && reachSiteKnown(url) && (!site || !members.some((m) => reachSites(m)?.has(site) ?? true))) return false;
+  // Its own move, said as its own (#610 r1, Fable's S1).
+  noteUserTab(contents, 'reachSelf', url.slice(0, 4096));
   return true;
+}
+
+/**
+ * #607, Opus's S2 on #610: while the assistant acts in a tab, no page of its group goes to a site the acted tab has,
+ * whoever starts it (your click there too: #605's exemptions for yours are for its own site's moves, not this). True if
+ * it's refused (said in the acted tab's chat). Fails closed: no group known, no site for a web address, the acted tab's
+ * frames unreadable.
+ */
+export function userTabReachMember(contents: WebContents, url: string): boolean {
+  if (!anyUserLease()) return false;
+  const known = reachSiteKnown(url);
+  const site = reachSiteOf(url);
+  if (known && !site) return false;
+  for (const acted of reachMembers(contents) ?? [...leased]) {
+    if (!leasedNow(acted)) continue;
+    const sites = reachSites(acted);
+    if (known && sites && !sites.has(site!)) continue;
+    noteUserTab(acted, 'reach', url.slice(0, 4096), contents);
+    return true;
+  }
+  return false;
 }
 
 /**

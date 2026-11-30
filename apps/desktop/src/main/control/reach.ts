@@ -12,7 +12,7 @@
  * its popup), or shares a renderer process with one of them (`document.domain` under `Origin-Agent-Cluster: ?0`, and
  * anything told apart only by that: fail closed). Opus's B2 on #607.
  */
-import type { WebContents, WebFrameMain } from 'electron';
+import type { WebContents } from 'electron';
 import type * as PasswordSites from '@chord/core/password-sites';
 
 /**
@@ -28,14 +28,18 @@ export function reachReady(): Promise<void> {
   ));
 }
 
-/** The pages a page can reach (tabs.ts' relatedGroup), itself left out; none until tabs.ts hands it in. */
-let groupOf: (contents: WebContents) => WebContents[] = () => [];
+/**
+ * The pages a page can reach (tabs.ts' relatedGroup), itself left out. Unset till tabs.ts hands it in: no group is known
+ * then, and every page counts as reaching one (fail closed, #610 r1, Opus's N4).
+ */
+let groupOf: ((contents: WebContents) => WebContents[]) | null = null;
 export function setReachGroup(group: (contents: WebContents) => WebContents[]): void {
   groupOf = group;
 }
 
-/** The live pages this one can reach (or could, through a page since closed), itself left out. */
-export function reachMembers(contents: WebContents): WebContents[] {
+/** The live pages this one can reach (or could, through a page since closed), itself left out; null if none can be known. */
+export function reachMembers(contents: WebContents): WebContents[] | null {
+  if (!groupOf) return null;
   return groupOf(contents).filter((c) => c !== contents && !c.isDestroyed());
 }
 
@@ -44,51 +48,108 @@ export function reachSiteOf(url: string): string | null {
   return sitesModule && /^https?:/i.test(url) ? sitesModule.loginSite(url) : null;
 }
 
-/** Every frame of the contents, or null if they can't be read (fail closed). */
-function framesOf(contents: WebContents): WebFrameMain[] | null {
+/** Whether a site can be known for this address: an http or https one with no site list (it didn't load) can't. */
+export function reachSiteKnown(url: string): boolean {
+  return Boolean(sitesModule) || !/^https?:/i.test(url);
+}
+
+/** A frame as read: its site (by its own origin: an about:blank frame has its parent's), process and address. */
+interface FrameRead {
+  site: string | null;
+  processId: number;
+  url: string;
+  main: boolean;
+}
+
+/**
+ * Every frame of the contents, read at once, or null if any of it can't be read (fail closed, #610 r1, Opus's N3: a
+ * frame gone while it's read throws).
+ */
+function readFrames(contents: WebContents): FrameRead[] | null {
   try {
-    return contents.isDestroyed() ? null : contents.mainFrame.framesInSubtree;
+    if (contents.isDestroyed()) return null;
+    const main = contents.mainFrame;
+    return main.framesInSubtree.map((f) => ({ site: f.origin && f.origin !== 'null' ? reachSiteOf(f.origin) : null, processId: f.processId, url: f.url, main: f === main }));
   } catch {
     return null;
   }
 }
 
-const siteOfFrame = (f: WebFrameMain): string | null => (f.origin && f.origin !== 'null' ? reachSiteOf(f.origin) : null);
+/**
+ * Each page's navigations under way (#610 r1, Fable's B4): their addresses, per frame, from their start (and each
+ * redirect) till the page stops loading. A page's site is its frames' and these: a member's navigation into the acted
+ * tab's site that started before the lease commits during it, never asked again (tabs.ts keeps this:
+ * guardRelatedNavigations).
+ */
+const pending = new WeakMap<WebContents, Map<number, string>>();
+export function reachPending(contents: WebContents, frame: number, url: string): void {
+  let mine = pending.get(contents);
+  if (!mine) pending.set(contents, (mine = new Map()));
+  mine.set(frame, url);
+}
+export function reachSettled(contents: WebContents): void {
+  pending.delete(contents);
+}
 
-/** The sites of the contents' frames, by each frame's own origin (an about:blank frame has its parent's). */
-export function reachSites(contents: WebContents): Set<string> {
+/** The sites of the contents' frames and of its navigations under way, or null if they can't be read (fail closed). */
+export function reachSites(contents: WebContents): Set<string> | null {
+  const frames = readFrames(contents);
+  if (!frames) return null;
   const sites = new Set<string>();
-  for (const f of framesOf(contents) ?? []) {
-    const site = siteOfFrame(f);
+  for (const f of frames) if (f.site) sites.add(f.site);
+  for (const url of pending.get(contents)?.values() ?? []) {
+    const site = reachSiteOf(url);
     if (site) sites.add(site);
   }
   return sites;
 }
 
-/** A member the acted tab conflicts with: the member, the address of its frame that matched, and that frame's site. */
+/** The page's address, or none if it can't be read. */
+function urlOf(contents: WebContents): string {
+  try {
+    return contents.getURL();
+  } catch {
+    return '';
+  }
+}
+
+/** A member the acted tab conflicts with: the member (none if no group can be known), the address of its frame that matched, and that frame's site. */
 export interface ReachConflict {
-  member: WebContents;
+  member: WebContents | null;
   /** The member's frame that matched: its address, and whether it's a frame inside the member's page. */
   url: string;
   inFrame: boolean;
   site: string | null;
+  /** Whether it matched by site; else by a shared renderer process only, or it couldn't be told (fail closed). */
+  bySite: boolean;
 }
 
-/** The first member of the tab's group that shares a site, or a renderer process, with any of the tab's frames. */
-export function reachConflict(contents: WebContents): ReachConflict | null {
+/**
+ * The first member of the tab's group that shares a site, or a renderer process, with any of the tab's frames, or with
+ * where the step is `going` (#610 r1, Fable's B2: the assistant's own back or navigate). Navigations under way count, on
+ * both sides (Fable's B4).
+ */
+export function reachConflict(contents: WebContents, going?: string): ReachConflict | null {
   const members = reachMembers(contents);
+  if (!members) return { member: null, url: '', inFrame: false, site: null, bySite: false };
   if (!members.length) return null;
-  const mine = framesOf(contents);
-  // The tab's own frames can't be read, or no site can be known (the list didn't load): any company counts (fail closed).
-  if (!mine || !sitesModule) return { member: members[0]!, url: members[0]!.getURL(), inFrame: false, site: null };
+  const mine = readFrames(contents);
   const sites = reachSites(contents);
+  // The tab's own frames can't be read, or no site can be known (the list didn't load): any company counts (fail closed).
+  if (!mine || !sites || !sitesModule) return { member: members[0]!, url: urlOf(members[0]!), inFrame: false, site: null, bySite: false };
+  const goingSite = going ? reachSiteOf(going) : null;
+  if (goingSite) sites.add(goingSite);
   const processes = new Set(mine.map((f) => f.processId));
   for (const member of members) {
-    const theirs = framesOf(member);
-    if (!theirs) return { member, url: member.getURL(), inFrame: false, site: null };
+    const theirs = readFrames(member);
+    if (!theirs) return { member, url: urlOf(member), inFrame: false, site: null, bySite: false };
     for (const f of theirs) {
-      const site = siteOfFrame(f);
-      if ((site && sites.has(site)) || processes.has(f.processId)) return { member, url: f.url || member.getURL(), inFrame: f !== member.mainFrame, site };
+      if (f.site && sites.has(f.site)) return { member, url: f.url || urlOf(member), inFrame: !f.main, site: f.site, bySite: true };
+      if (processes.has(f.processId)) return { member, url: f.url || urlOf(member), inFrame: !f.main, site: f.site, bySite: false };
+    }
+    for (const url of pending.get(member)?.values() ?? []) {
+      const site = reachSiteOf(url);
+      if (site && sites.has(site)) return { member, url, inFrame: false, site, bySite: true };
     }
   }
   return null;

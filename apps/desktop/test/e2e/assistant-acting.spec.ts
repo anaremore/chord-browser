@@ -580,8 +580,9 @@ test('#598’s B3: the assistant’s click in your tab never moves another tab i
     await siteCard.getByRole('button', { name: 'Allow for this chat' }).click();
     await expect.poll(() => actingTurns(config), { timeout: 30_000 }).toBe(1);
     const firstCaught = lastActing(config).filter((step) => step.tool === 'click').map((step) => (JSON.parse(step.result) as { data: { caught?: string[] } }).data.caught);
-    expect(firstCaught).toEqual([[`The page tried to open ${site.other}/moved-opener in a new tab or window; it wasn’t opened`]]);
-    await expect(panel.getByText(/The page tried to open .*moved-opener.* in a new tab or window; it wasn’t opened/)).toBeVisible();
+    // Its opener sent to the acted tab's own site: #607's gate (#610 r1, Opus's S2) refuses it before #605's, in its words.
+    expect(firstCaught).toEqual([[`A window this tab can reach tried to go to ${site.other}/moved-opener while the assistant acted; Chord stopped it`]]);
+    await expect(panel.getByText(/A window this tab can reach tried to go to .*moved-opener.* while the assistant acted; Chord stopped it/)).toBeVisible();
     expect(await urls()).toContain(`${site.origin}/related`);
     expect((await urls()).filter((u) => u.includes('/moved-'))).toEqual([]);
 
@@ -607,7 +608,8 @@ test('#598’s B3: the assistant’s click in your tab never moves another tab i
     // The tabs it targets by name are of other sites here: Chromium doesn't move them by a name from this page (nothing
     // moves, and nothing is set off to say). What it does set off, a post into its own popup, is refused and said. (Of its
     // own site, #607 refuses the tab before any click: the row's end.)
-    expect(caught[2]).toEqual([`The page tried to open ${site.origin}/popup-post in a new tab or window; it wasn’t opened`]);
+    // Into the acted tab's own site: #607's gate's words (#610 r1, Opus's S2).
+    expect(caught[2]).toEqual([`A window this tab can reach tried to go to ${site.origin}/popup-post while the assistant acted; Chord stopped it`]);
     // Nothing posted into the popup, and the other tab's frame stayed.
     expect(reached.filter((r) => r.includes('/popup-post'))).toEqual([]);
     expect(await frames()).toContain(`${site.other}/inner-page`);

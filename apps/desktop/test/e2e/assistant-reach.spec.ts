@@ -25,7 +25,7 @@ let C = '';
 const button = (name: string, js: string) => `<button onclick="${js.replaceAll('"', '&quot;')}">${name}</button>`;
 const post = (tag: string) => `fetch('/move?${tag}', { method: 'POST', body: 'x' })`;
 // A window that does what it's told by postMessage: open a window, or go somewhere.
-const OBEYS = `<script>addEventListener('message', (e) => { const [op, url] = String(e.data).split('|'); if (op === 'open') window.open(url); if (op === 'go') location = url; if (op === 'gosib') window.sib.location = url; });</script>`;
+const OBEYS = `<script>addEventListener('message', (e) => { const [op, url] = String(e.data).split('|'); if (op === 'open') window.open(url); if (op === 'go') location = url; if (op === 'gosib') window.sib.location = url; if (op === 'kidopen') window.kid.postMessage('open|' + url, '*'); });</script>`;
 
 test.beforeAll(async () => {
   server = createServer((req, res) => {
@@ -38,19 +38,26 @@ test.beforeAll(async () => {
     }
     const url = new URL(req.url ?? '/', 'http://x');
     const n = url.searchParams.get('n') ?? '';
+    if (url.pathname === '/r') {
+      res.writeHead(302, { location: url.searchParams.get('to') ?? '/' });
+      res.end();
+      return;
+    }
     const pages: Record<string, () => string> = {
       '/table': () => '<title>Table 7</title><h1>Hand 12</h1>',
       '/opener': () => `<title>Opener ${n}</title><p>opener</p>${url.searchParams.get('frame') ? `<iframe src="${url.searchParams.get('frame')}"></iframe>` : ''}${OBEYS}`,
       '/pop': () =>
         `<title>Pop ${n}</title>` +
         (url.searchParams.has('disown') ? '<script>window.kept = opener; opener = null;</script>' : '') +
+        (url.searchParams.has('sib') ? '<script>window.sibh = opener.sib;</script>' : '') +
         button('Opener fetch', `opener.${post('openerfetch')}`) +
         button('Opener XHR', `const x = new opener.XMLHttpRequest(); x.open('POST', '/move?openerxhr'); x.send('x')`) +
         button('Opener beacon', `opener.navigator.sendBeacon('/move?openerbeacon', 'x')`) +
         button('Kept fetch', `window.kept.${post('kept')}`) +
-        button('Frame fetch', `opener.frames[0].${post('framefetch')}`),
+        button('Frame fetch', `opener.frames[0].${post('framefetch')}`) +
+        button('Sibling fetch', `window.sibh.${post('sibling')}`),
       '/mid': () => `<title>Mid ${n}</title><p>mid</p>`,
-      '/leaf': () => `<title>Leaf ${n}</title>` + button('Named fetch', `open('', 'rel${n}').${post('named')}`) + button('Handle fetch', `window.relh.${post('handle')}`),
+      '/leaf': () => `<title>Leaf ${n}</title><script>window.relh = opener && opener.opener;</script>` + button('Handle fetch', `window.relh.${post('handle')}`),
       '/frame': () => '<title>Frame</title><p>frame</p>',
       // A page of yours with a frame of another site whose button opens that site's window (a pay button and its popup).
       '/shop': () => `<title>Shop ${n}</title>${button('Own fetch', post('own'))}<iframe title="Pay" src="${C}/paybtn?n=${n}"></iframe>`,
@@ -63,10 +70,17 @@ test.beforeAll(async () => {
         button('Poke open', `window.kid.postMessage('open|${A}/x?n=${n}', '*')`) +
         button('Poke go', `window.kid.postMessage('go|${A}/x?n=${n}', '*')`) +
         button('Frame go', `document.querySelector('iframe').src = '${B}/x?frame=${n}'`) +
+        button('Frame redirect', `document.querySelector('iframe').src = '/r?to=${encodeURIComponent(`${B}/x?redirected=${n}`)}'`) +
         button('Poke opener', `opener.postMessage('gosib|${A}/x?sib=${n}', '*')`) +
+        button('Poke popup', `opener.postMessage('kidopen|${A}/x?pop=${n}', '*')`) +
+        button('Poke secret', `window.kid.postMessage('open|${B}/x?secret=4242', '*')`) +
+        button('Go redirect', `location = '/r?to=${encodeURIComponent(`${B}/x?mainredirect=${n}`)}'`) +
+        button('Noop', '0') +
         `<iframe title="Inner" src="/frame"></iframe>`,
-      '/code': () => `<title>Code ${n}</title><p>code</p>${OBEYS}`,
-      '/idp': () => `<title>Sign in ${n}</title><p>idp</p>`,
+      '/code': () => `<title>Code ${n}</title><p>code</p><a id="toshop" href="${A}/x?you=${n}">To the shop</a> <a id="newtab" href="/x?yours=${n}" target="_blank">New tab</a>${OBEYS}`,
+      '/idp': () => `<title>Sign in ${n}</title><p>idp</p>${OBEYS}`,
+      // A link that opens a tab of its own site (target=_blank: noopener).
+      '/links': () => `<title>Links ${n}</title><a id="same" href="/notes?n=${n}1" target="_blank">Same site</a> <a id="plain" href="/notes?n=${n}3">Plain</a>`,
       '/x': () => `<title>X</title><p>x</p>`,
     };
     const page = pages[url.pathname];
@@ -140,6 +154,18 @@ test('a tab that can reach another window of a site it has: never acted in; whil
         },
         [url, code, frame] as const,
       );
+    /** Your own click on the element `id` of the page at `url` (real input, never the assistant's), with modifier keys. */
+    const yourClick = (url: string, id: string, modifiers: ('control' | 'meta')[] = []) =>
+      app.evaluate(
+        async ({ webContents }, [u, el, mods]) => {
+          const page = webContents.getAllWebContents().find((w) => w.getURL() === u)!;
+          page.focus();
+          const [x, y] = (await page.executeJavaScriptInIsolatedWorld(996, [{ code: `(() => { const r = document.getElementById('${el}').getBoundingClientRect(); return [Math.round(r.x + 5), Math.round(r.y + 5)]; })()` }])) as [number, number];
+          page.sendInputEvent({ type: 'mouseDown', x, y, button: 'left', clickCount: 1, modifiers: [...mods] });
+          page.sendInputEvent({ type: 'mouseUp', x, y, button: 'left', clickCount: 1, modifiers: [...mods] });
+        },
+        [url, id, modifiers] as const,
+      );
     const showTab = async (title: string) => {
       await dispatch(shell, { t: 'tab.activate', windowId, nodeId: await tabIdByTitle(shell, title) });
       await shell.waitForTimeout(800);
@@ -148,7 +174,8 @@ test('a tab that can reach another window of a site it has: never acted in; whil
     /** The assistant clicks `name` in the tab on screen: what the click answered, and whether a Send data card came. */
     const click = async (name: string) => {
       const input = panel.getByRole('textbox', { name: 'Message' });
-      await input.fill(`Act: ${JSON.stringify([{ tool: 'snapshot' }, { tool: 'click', name }])}`);
+      // The snapshot asked for that name, so a long page's outline never hides it.
+      await input.fill(`Act: ${JSON.stringify([{ tool: 'snapshot', args: { find: name } }, { tool: 'click', name }])}`);
       await input.press('Enter');
       let card = false;
       const until = Date.now() + 30_000;
@@ -166,7 +193,10 @@ test('a tab that can reach another window of a site it has: never acted in; whil
       turns = actingTurns(config);
       // Past the lease's catch (AFTER_MS), so the next case starts clean.
       await shell.waitForTimeout(7000);
-      return { said: lastActing(config).find((s) => s.tool === 'click')?.result ?? '', card };
+      const said = lastActing(config).find((s) => s.tool === 'click')?.result ?? '';
+      // A click that found nothing proves nothing (a folded snapshot hid its button).
+      expect(said, name).not.toContain('There’s no element');
+      return { said, card };
     };
     const refused = async (title: string, names: string[], must: RegExp) => {
       await showTab(title);
@@ -178,7 +208,7 @@ test('a tab that can reach another window of a site it has: never acted in; whil
         expect(reached, `${title}: ${name}`).toEqual([]);
       }
     };
-    const REACH = /This tab can reach .*Do this step yourself, or close that window and ask again/;
+    const REACH = /This tab can reach .*Ask the user to do this step, or to close that window and ask again/;
 
     // R1: a popup tab whose opener is the same site: fetch, XHR and sendBeacon through it.
     await open(`${A}/opener?n=1`);
@@ -200,7 +230,24 @@ test('a tab that can reach another window of a site it has: never acted in; whil
     await expect.poll(urls).toContain(`${A}/leaf?n=3`);
     await app.evaluate(({ webContents }, u) => webContents.getAllWebContents().find((x) => x.getURL() === u)!.close(), `${A}/mid?n=3`);
     await expect.poll(urls).not.toContain(`${A}/mid?n=3`);
-    await refused('Leaf 3', ['Named fetch', 'Handle fetch'], REACH);
+    // The route works, run as you would (Fable's nit on #610): only then is its refusal worth asserting. (A name,
+    // open('', 'rel3'), never finds the adopted tab from here in Chromium, so it's no route: Fable's run.)
+    reached.length = 0;
+    await js(`${A}/leaf?n=3`, `window.relh.${post('reach3')}; 1`);
+    await expect.poll(() => reached).toContain('POST /move?reach3');
+    await refused('Leaf 3', ['Handle fetch'], REACH);
+
+    // Two siblings whose opener closed (Opus's B1 on #610): one reaches the other by its name all the same.
+    await open(`${A}/opener?n=9`);
+    await js(`${A}/opener?n=9`, `window.sib = window.open('/mid?n=9'); void window.open('/pop?n=9&sib'); 1`);
+    await expect.poll(urls).toContain(`${A}/pop?n=9&sib`);
+    await expect.poll(urls).toContain(`${A}/mid?n=9`);
+    await app.evaluate(({ webContents }, u) => webContents.getAllWebContents().find((x) => x.getURL() === u)!.close(), `${A}/opener?n=9`);
+    await expect.poll(urls).not.toContain(`${A}/opener?n=9`);
+    reached.length = 0;
+    await js(`${A}/pop?n=9&sib`, `window.sibh.${post('reach9')}; 1`);
+    await expect.poll(() => reached).toContain('POST /move?reach9');
+    await refused('Pop 9', ['Sibling fetch'], /This tab can reach “Mid 9” \(shop\.test\)/);
 
     // opener.frames[0]: an opener of another site with a frame of the popup's.
     await open(`${B}/opener?n=4&frame=${encodeURIComponent(`${A}/frame`)}`);
@@ -236,9 +283,41 @@ test('a tab that can reach another window of a site it has: never acted in; whil
     expect(await urls()).not.toContain(`${A}/x?n=6`);
     expect(await urls()).toContain(`${B}/code?n=6`);
     // The acted tab's own frame sent to the member's site (B4): stopped.
-    await click('Frame go');
+    const frameGo = await click('Frame go');
     const frameUrl = await app.evaluate(({ webContents }, u) => webContents.getAllWebContents().find((x) => x.getURL() === u)!.mainFrame.frames[0]!.url, `${A}/notes?n=6`);
     expect(frameUrl).toBe(`${A}/frame`);
+    // Said as this tab's own move (Fable's S1 on #610).
+    expect(frameGo.said).toMatch(/This tab tried to go to .*code\.test.*Ask the user to do this step/);
+    // … and sent to its own site, redirected into the member's (Opus's B3 on #610): stopped at the redirect.
+    reached.length = 0;
+    await click('Frame redirect');
+    const redirected = await app.evaluate(({ webContents }, u) => webContents.getAllWebContents().find((x) => x.getURL() === u)!.mainFrame.frames[0]!.url, `${A}/notes?n=6`);
+    expect(redirected).toBe(`${A}/frame`);
+    expect(await urls()).not.toContain(`${B}/x?redirected=6`);
+    // The tab itself sent to its own site, redirected into the member's (Fable's B1 on #610: a sign-in's callback).
+    expect((await click('Go redirect')).said).toContain('Clicked');
+    expect(await urls()).toContain(`${A}/notes?n=6`);
+    expect(await urls()).not.toContain(`${B}/x?mainredirect=6`);
+    // Your own click in the member, to the acted site, while the assistant's click catches (Opus's S2 on #610): #605's
+    // "yours" is for the member's own moves, not into the acted tab's site.
+    await showTab('Notes 6');
+    const before = actingTurns(config);
+    const input = panel.getByRole('textbox', { name: 'Message' });
+    await input.fill(`Act: ${JSON.stringify([{ tool: 'snapshot', args: { find: 'Noop' } }, { tool: 'click', name: 'Noop' }])}`);
+    await input.press('Enter');
+    await expect.poll(() => actingTurns(config), { timeout: 30_000 }).toBeGreaterThan(before);
+    turns = actingTurns(config);
+    expect(lastActing(config).find((s) => s.tool === 'click')?.result).toContain('Clicked');
+    await showTab('Code 6');
+    // Your click to the acted tab's site: not.
+    await yourClick(`${B}/code?n=6`, 'toshop');
+    await shell.waitForTimeout(1000);
+    expect(await urls()).not.toContain(`${A}/x?you=6`);
+    expect(await urls()).toContain(`${B}/code?n=6`);
+    // Your own new-tab click there, to its own site, still in the lease (Fable's B6 on #610): yours, it opens.
+    await yourClick(`${B}/code?n=6`, 'newtab');
+    await expect.poll(urls, { timeout: 3000 }).toContain(`${B}/x?yours=6`);
+    await shell.waitForTimeout(7000);
 
     // Two hops: a page of another site opened the acted tab and a sibling (a third site); the acted tab gets their opener
     // to move the sibling. Not the acted tab's own move, nor a page it came from or opened: its group's, all the same.
@@ -260,6 +339,82 @@ test('a tab that can reach another window of a site it has: never acted in; whil
     const seven = await click('Own fetch');
     expect(seven.said).toContain('Clicked');
     expect(reached).toEqual(['POST /move?notesown']);
+
+    // A popup window (wirePopup's handler) of a group being acted in opens a window (Opus's S4 on #610): a page of
+    // another site opened the acted tab and a sign-in popup; the acted tab gets their opener to have the popup open one.
+    await open(`${C}/opener?n=12`);
+    await js(`${C}/opener?n=12`, `window.open('${A}/notes?n=12'); window.kid = window.open('${B}/idp?n=12', 'signin12', 'width=400,height=400'); 1`);
+    await expect.poll(urls).toContain(`${A}/notes?n=12`);
+    await expect.poll(urls).toContain(`${B}/idp?n=12`);
+    await showTab('Notes 12');
+    await click('Poke popup');
+    expect(await urls()).not.toContain(`${A}/x?pop=12`);
+
+    // The control (Opus's S1 on #610): a link with target=_blank opens a tab of the same site with no opener, which no
+    // page of its opener's can reach: acted in.
+    await open(`${A}/links?n=10`);
+    await js(`${A}/links?n=10`, `document.getElementById('same').click(); 1`);
+    await expect.poll(urls).toContain(`${A}/notes?n=101`);
+    await showTab('Notes 101');
+    reached.length = 0;
+    const ten = await click('Own fetch');
+    expect(ten.said).toContain('Clicked');
+    expect(reached).toEqual(['POST /move?notesown']);
+    // So is one opened with 'noopener', and one by your Ctrl-click (Fable's B5 on #610).
+    await js(`${A}/links?n=10`, `void window.open('/notes?n=102', '_blank', 'noopener'); 1`);
+    await expect.poll(urls).toContain(`${A}/notes?n=102`);
+    await showTab('Links 10');
+    await yourClick(`${A}/links?n=10`, 'plain', ['control']);
+    await expect.poll(urls).toContain(`${A}/notes?n=103`);
+    for (const title of ['Notes 102', 'Notes 103']) {
+      await showTab(title);
+      reached.length = 0;
+      const said = await click('Own fetch');
+      expect(said.said, title).toContain('Clicked');
+      expect(reached, title).toEqual(['POST /move?notesown']);
+    }
+
+    // A window of a site the user keeps private, in the group, opens one with a secret in its address (Fable's S2 on
+    // #610): refused, and said naming nothing of it.
+    await open(`${A}/notes?n=14`);
+    await js(`${A}/notes?n=14`, `window.kid = window.open('${C}/code?n=14'); 1`);
+    await expect.poll(urls).toContain(`${C}/code?n=14`);
+    await showTab('Notes 14');
+    const secret = await click('Poke secret');
+    expect(secret.said).toContain('A window this tab can reach tried to open a page Chord doesn’t name');
+    expect(await urls()).not.toContain(`${B}/x?secret=4242`);
+    expect(JSON.stringify(lastActing(config))).not.toContain('4242');
+    expect(await panel.innerText()).not.toContain('4242');
+
+    // The assistant's own back, or navigate, into a site of a window the tab can reach (Fable's B2 on #610): a sign-in tab
+    // of another site, whose back entry is on its opener's site. Refused before it goes, nothing loaded.
+    await open(`${A}/notes?n=13`);
+    await js(`${A}/notes?n=13`, `void window.open('/x?n=13a'); 1`);
+    await expect.poll(urls).toContain(`${A}/x?n=13a`);
+    await js(`${A}/x?n=13a`, `location = '${B}/idp?n=13b'; 1`);
+    await expect.poll(urls).toContain(`${B}/idp?n=13b`);
+    await showTab('Sign in 13b');
+    for (const step of [{ tool: 'back' }, { tool: 'navigate', args: { url: `${A}/x?n=13c` } }]) {
+      const input = panel.getByRole('textbox', { name: 'Message' });
+      await input.fill(`Act: ${JSON.stringify([{ tool: 'snapshot' }, step])}`);
+      await input.press('Enter');
+      const until = Date.now() + 30_000;
+      while (Date.now() < until && actingTurns(config) <= turns) {
+        const allow = panel.getByRole('button', { name: /^Allow( once| for this chat)?$/ }).last();
+        if ((await allow.isVisible().catch(() => false)) && (await allow.getAttribute('aria-disabled').catch(() => 'true')) !== 'true') {
+          await shell.waitForTimeout(700);
+          await allow.click().catch(() => undefined);
+        }
+        await shell.waitForTimeout(250);
+      }
+      turns = actingTurns(config);
+      const said = lastActing(config).find((s) => s.tool === step.tool)?.result ?? '';
+      expect(said, step.tool).toMatch(REACH);
+      expect(await urls(), step.tool).toContain(`${B}/idp?n=13b`);
+      expect(await urls(), step.tool).not.toContain(`${A}/x?n=13a`);
+      expect(await urls(), step.tool).not.toContain(`${A}/x?n=13c`);
+      await shell.waitForTimeout(7000);
+    }
   } finally {
     await app.close();
     rmSync(profile, { recursive: true, force: true });

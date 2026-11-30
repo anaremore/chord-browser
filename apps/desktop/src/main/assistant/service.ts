@@ -753,17 +753,30 @@ export class AssistantService {
    * it came from (a dialog's), is on a site the user keeps private; an address there it would name (a popup's, an
    * external one's; a blob: by the address inside it) is said as such.
    */
-  private userTabNote(nodeId: NodeId, contents: Electron.WebContents, what: UserTabNote, detail: string, from?: string): string | null {
+  private userTabNote(nodeId: NodeId, contents: Electron.WebContents, what: UserTabNote, detail: string, from?: string, fromPage?: Electron.WebContents): string | null {
     const node = nodeOf(this.browser.store.state, nodeId);
     // The user's own settings only: a page Chord never reads for what it is (a blob:, by its own address) is still the
     // page that printed, and said so (#346's Neon's B2).
     if (this.settings.readsNothing || node?.kind !== 'tab' || this.isPrivateChord(node.chordId) || this.settings.offChords.includes(node.chordId)) return null;
     if (this.privateAddress(node.url) || (!contents.isDestroyed() && this.privateAddress(contents.getURL()))) return null;
+    // #607: what a window this tab can reach did is said whatever that window is (the model must hear its step was
+    // stopped), but its address is named only when neither it nor the window asking is private (#610 r1, Fable's S2): a
+    // site kept private, a page in a private or off chord, one whose address can't be read.
+    if (what === 'reach' || what === 'reachOpen') {
+      const asker = fromPage && !fromPage.isDestroyed() ? this.browser.tabs.nodeFor(fromPage) : undefined;
+      const askerNode = asker ? nodeOf(this.browser.store.state, asker) : undefined;
+      const hidden =
+        (fromPage !== undefined && from === undefined) ||
+        (from !== undefined && this.privateAddress(from)) ||
+        (askerNode?.kind === 'tab' && (this.isPrivateChord(askerNode.chordId) || this.settings.offChords.includes(askerNode.chordId))) ||
+        this.privateAddress(detail);
+      return USER_TAB_NOTES[what](hidden ? 'a page Chord doesn’t name' : plainNote(detail));
+    }
     if (from !== undefined && this.privateAddress(from)) return null;
     // A popup's or another program's address: a site the user keeps private never named, and Chord's or the browser's
     // pages said as such, in words the model can say on (never "private": Opus's N-B, Neon's N1 on #374); another
     // program's (mailto:, an app's link) named, as ever.
-    if (what === 'popup' || what === 'external' || what === 'reach') {
+    if (what === 'popup' || what === 'external' || what === 'reachSelf') {
       const kind = this.addressKind(detail);
       if (kind === 'never') return USER_TAB_NOTES[what]('a site the user keeps private');
       if (kind === 'browser' && what === 'popup') return USER_TAB_NOTES[what]('a page Chord doesn’t name');
@@ -777,16 +790,17 @@ export class AssistantService {
    * nothing of it is named), and offers the step to the user.
    */
   private reachRefusal(reach: ReachConflict | undefined): string {
-    const tail = 'which Chord can’t watch while I act in this tab. Do this step yourself, or close that window and ask again.';
+    const tail = 'which Chord can’t watch while the assistant acts here. Ask the user to do this step, or to close that window and ask again.';
     const unnamed = `This tab can reach another window of the same site, ${tail}`;
-    if (!reach || reach.member.isDestroyed()) return unnamed;
+    if (!reach?.member || reach.member.isDestroyed()) return unnamed;
     const memberUrl = reach.member.getURL();
     const id = this.browser.tabs.nodeFor(reach.member);
     const node = id ? nodeOf(this.browser.store.state, id) : undefined;
     if (this.privateAddress(memberUrl) || this.privateAddress(reach.url) || (node?.kind === 'tab' && (this.isPrivateChord(node.chordId) || this.settings.offChords.includes(node.chordId)))) return unnamed;
     const title = plainNote((node?.kind === 'tab' ? node.title : '') || reach.member.getTitle() || reachSiteOf(memberUrl) || 'another window');
     const where = reach.inFrame ? `a part of “${title}”${reach.site ? ` from ${reach.site}` : ''}` : `“${title}”${reach.site ? ` (${reach.site})` : ''}`;
-    return `This tab can reach ${where}, a window of the same site, ${tail}`;
+    // Matched by a shared renderer process only, or not told apart (#610 r1, Fable's nit): not said to be the same site.
+    return `This tab can reach ${where}, ${reach.bySite ? 'a window of the same site' : 'a window Chord can’t tell apart from this tab'}, ${tail}`;
   }
 
   /**
@@ -1727,7 +1741,7 @@ export class AssistantService {
         if (contents && !contents.isDestroyed()) await userTabPutBack(contents);
       },
       lease: {
-        begin: async (node) => {
+        begin: async (node, going) => {
           const contents = this.browser.tabs.get(node.id)?.webContents;
           if (!contents || contents.isDestroyed()) return 'That tab could not be loaded.';
           // A tab of yours whose page crashed (Chord reloads it): said so, never its developer tools (#336, Neon's NSF2).
@@ -1737,13 +1751,13 @@ export class AssistantService {
             ask: this.tailCard(s, node.id, contents),
             kept: this.sendGrantsFor(s, node.id),
             // What its click set off, caught in the moment after (M2e-2b, A6): a muted row each.
-            note: (what, detail, from) => {
+            note: (what, detail, from, fromPage) => {
               // Closed tabs' notes never stay behind (#348, Argon's N2), nor their rows' (#395).
               for (const id of s.caught.keys()) if (nodeOf(this.browser.store.state, id)?.kind !== 'tab') s.caught.delete(id);
               for (const id of s.noteRows.keys()) if (nodeOf(this.browser.store.state, id)?.kind !== 'tab') s.noteRows.delete(id);
               for (const id of s.moreRows.keys()) if (nodeOf(this.browser.store.state, id)?.kind !== 'tab') s.moreRows.delete(id);
               for (const id of s.leaseStarts.keys()) if (nodeOf(this.browser.store.state, id)?.kind !== 'tab') s.leaseStarts.delete(id);
-              const said = this.userTabNote(node.id, contents, what, detail, from);
+              const said = this.userTabNote(node.id, contents, what, detail, from, fromPage);
               if (said === null) return;
               // In the chat, and in the next result there, so the model never says done when the page said no. When it
               // came, so that result tells its own from earlier ones (#348); the same words grouped as it's taken (#371).
@@ -1774,7 +1788,7 @@ export class AssistantService {
             },
             clipboard: electronClipboard,
             siteOfPage: siteOfUrl,
-          });
+          }, going);
           const begun = action.begun;
           if (begun === 'busy') return 'Another chat is acting in this tab. Wait for it to finish, or ask the user.';
           // #607: the tab can reach another window of a site it has, which nothing would hold.
@@ -2482,8 +2496,12 @@ export const USER_TAB_NOTES: Record<UserTabNote, (detail: string) => string> = {
   // #605 r2 (SF2): this page's own move, kept from happening while a tab related to it (its opener, or one it opened) was
   // under the assistant's click too.
   related: (detail) => `The page wasn’t moved to ${detail}: a tab related to it was still under the assistant’s last action`,
-  // #607: a window the acted tab can reach, or one of its own frames, going to the other's site.
-  reach: (detail) => `A window this tab can reach, or a part of it, tried to go to ${detail} while the assistant acted; Chord stopped it`,
+  // #607: a window the acted tab can reach going to a site of the acted tab's; opening a window; the acted tab's own move
+  // into a site of a window it can reach (#610 r1, Fable's S1: who did it, in its own words).
+  reach: (detail) => `A window this tab can reach tried to go to ${detail} while the assistant acted; Chord stopped it`,
+  reachOpen: (detail) => `A window this tab can reach tried to open ${detail} while the assistant acted; it wasn’t opened`,
+  reachSelf: (detail) =>
+    `This tab tried to go to ${detail}, the site of a window it can reach, which Chord can’t watch while the assistant acts here; Chord stopped it. Ask the user to do this step`,
 };
 
 export function actCard(card: ControlCard): AssistantActCard | null {
@@ -2590,7 +2608,7 @@ interface CaughtNote {
 }
 
 /** #395: the notes worded by the page (its dialog's text, an address), which the kinds' cap counts. */
-const PAGE_WORDED = new Set<UserTabNote>(['dialog', 'popup', 'external', 'reach']);
+const PAGE_WORDED = new Set<UserTabNote>(['dialog', 'popup', 'external', 'reach', 'reachOpen', 'reachSelf']);
 /** #395: in place of the page's notes past the cap: how many more weren't kept, said once. */
 const NOT_KEPT = '\u0000not kept';
 

@@ -7,11 +7,12 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ACT_REFUSALS, CONTROL_REFUSALS, emptyState, nodeOf, splitOf, type State } from '@chord/core';
+import type { WebContents } from 'electron';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('electron', () => ({ app: { getPath: () => '', isPackaged: false }, shell: {}, clipboard: {}, BrowserWindow: class {}, WebContentsView: class {}, net: {}, nativeImage: {}, ClipboardItem: class {} }));
 /** The lease module, as the service sees it: whose lease is on where, and what was ended (by whom). */
-const leases = vi.hoisted(() => ({ going: [] as [unknown, string][], ended: [] as unknown[], owners: new Map<unknown, string>(), begin: async (): Promise<string> => 'on', deps: null as null | { note(what: string, detail: string, from?: string): void }, putBack: [] as unknown[] }));
+const leases = vi.hoisted(() => ({ going: [] as [unknown, string][], ended: [] as unknown[], owners: new Map<unknown, string>(), begin: async (): Promise<string> => 'on', deps: null as null | { note(what: string, detail: string, from?: string, fromPage?: unknown): void }, putBack: [] as unknown[] }));
 vi.mock('../../src/main/control/user-watch', () => ({
   beginUserAction: async (contents: unknown, owner: string, deps: { note(what: string, detail: string): void }) => {
     leases.deps = deps;
@@ -680,6 +681,36 @@ describe('The service’s side of acting (S18 M2e-2a; the reviews of #147)', () 
     leases.deps!.note('file', 'a file picker');
     t.store.dispatch({ t: 'settings.set', settings: { assistant: { readsNothing: true } } });
     expect(host.caught({ id: t.mine }, Infinity)).toEqual({ caught: [], earlier: [] });
+  });
+
+  it('#607: what a window this tab can reach did is said in its own words, its address named only when neither it nor that window is private (Fable’s S1 and S2 on #610)', async () => {
+    const t = setup();
+    const { host } = await hostOf(t);
+    t.store.dispatch({ t: 'settings.set', settings: { assistant: { neverSites: ['private.test'] } } });
+    const page = (url?: string) => ({ isDestroyed: () => false, getURL: () => url ?? '' }) as unknown as WebContents;
+    const SECRET = 'https://code.example/x?secret=4242';
+    // A window of a site kept private opened one: said, naming nothing.
+    leases.deps!.note('reachOpen', SECRET, 'https://private.test/page', page('https://private.test/page'));
+    // A window whose address can't be read: the same.
+    leases.deps!.note('reachOpen', SECRET, undefined, page());
+    // A window of a public site, going to a private one: that one unnamed.
+    leases.deps!.note('reach', 'https://private.test/in', 'https://code.example/', page('https://code.example/'));
+    // A public one, to a public one: named.
+    leases.deps!.note('reachOpen', 'https://code.example/w', 'https://code.example/', page('https://code.example/'));
+    // The tab's own move, in its own words.
+    leases.deps!.note('reachSelf', 'https://code.example/y');
+    const said = host.caught({ id: t.mine }, Infinity);
+    const all = [...said.earlier, ...said.caught];
+    expect(all.join('\n')).not.toContain('4242');
+    expect(all.join('\n')).not.toContain('private.test');
+    expect(all).toEqual(
+      expect.arrayContaining([
+        'A window this tab can reach tried to open a page Chord doesn’t name while the assistant acted; it wasn’t opened (2 times)',
+        'A window this tab can reach tried to go to a page Chord doesn’t name while the assistant acted; Chord stopped it',
+        'A window this tab can reach tried to open https://code.example/w while the assistant acted; it wasn’t opened',
+        'This tab tried to go to https://code.example/y, the site of a window it can reach, which Chord can’t watch while the assistant acts here; Chord stopped it. Ask the user to do this step',
+      ]),
+    );
   });
 
   it('#348: a page Chord never reads for what it is (gone to a blob:) is still the page that did it: its notes said (only the user’s own settings drop them)', async () => {

@@ -14,6 +14,8 @@ const { AGENT_TAB_REFUSALS, duetScope, USER_TAB_REFUSALS } = await import('../..
 const { ControlAgent } = await import('../../src/main/control/gate');
 const { Store } = await import('../../src/main/store');
 const watch = await import('../../src/main/control/user-watch');
+const { setReachGroup } = await import('../../src/main/control/reach');
+setReachGroup(() => []);
 const { AFTER_MS, askUserTabDownload, COMMAND_MS, endUserLease, onUserLease, onUserLeaseEnd, printTokenOf, PRINT_HOLD_MS, userLeaseLost, userTabActing, userTabCatching, userTabGoing, userTabPutBack, TAIL_MS } = watch;
 const { PRINT_HOLD_WORLD, printAsks, printBinding, printHold, printUntil } = await import('../../src/main/agents/agent-scripts');
 /** Each action's own end, by tab, as its begin handed it (round 3 of #147: an end belongs to its own lease). */
@@ -671,6 +673,104 @@ describe('The lease on a tab of yours (S18 M2e-2a, C1)', () => {
     endUserAction(t.contents);
     await vi.advanceTimersByTimeAsync(TAIL_MS + 100);
     expect(userTabActing(t.contents)).toBe(false);
+  });
+
+  /** #607: the tab given frames (one, of its own site), and a member of the same site its group gains when `join()` is called. */
+  function reaching(t: ReturnType<typeof yourTab>, memberOrigin = 'https://www.game.example') {
+    const frame = (origin: string, processId: number) => {
+      const f = { origin, processId, url: `${origin}/` };
+      return Object.assign(f, { framesInSubtree: [f] });
+    };
+    Object.assign(t.contents, { mainFrame: frame('https://game.example', 1) });
+    const member = { isDestroyed: () => false, getURL: () => `${memberOrigin}/`, mainFrame: frame(memberOrigin, 2) };
+    let members: object[] = [];
+    setReachGroup((c) => (c === t.contents ? members : []) as WebContents[]);
+    return { member, join: () => void (members = [member]) };
+  }
+
+  it('#607: a window of the same site joining the group while the lease is set up (nothing holds it then): refused once the lease is on, which is let go of (Opus’s B2 on #610)', async () => {
+    const t = yourTab();
+    const { member, join } = reaching(t);
+    try {
+      // It opens as Fetch is being turned on: after the begin's own check, before any gate holds.
+      const send = (t.debug as unknown as { sendCommand: (m: string, ...rest: unknown[]) => Promise<unknown> }).sendCommand;
+      Object.assign(t.debug, { sendCommand: (m: string, ...rest: unknown[]) => (m === 'Fetch.enable' && join(), send(m, ...rest)) });
+      const action = await watch.beginUserAction(t.contents, 'chat:1', deps());
+      expect(action.begun).toBe('reach');
+      expect(action.reach?.member).toBe(member);
+      expect(userTabActing(t.contents)).toBe(false);
+      expect(userTabCatching(t.contents)).toBe(false);
+      await tick();
+      expect(t.attached()).toBe(false);
+    } finally {
+      setReachGroup(() => []);
+    }
+  });
+
+  it('#607: while it acts, with a member of another site: its frames don’t go into the member’s site, the member doesn’t go into its, nor opens a window; said as #607’s; frames that can’t be read fail closed (Opus’s S2, N2, N3 on #610)', async () => {
+    const t = yourTab();
+    const { member, join } = reaching(t, 'https://code.example');
+    join();
+    const notes: string[] = [];
+    const m = member as unknown as WebContents;
+    try {
+      expect(await beginUserAction(t.contents, 'chat:1', { ...t.deps(), note: (what: string, detail: string) => void notes.push(`${what}: ${detail}`) })).toBe('on');
+      expect(watch.userTabReachNavigation(t.contents, 'https://game.example/next')).toBe(false);
+      expect(watch.userTabReachNavigation(t.contents, 'https://code.example/x')).toBe(true);
+      // The member: within its own site, as it likes (#605's gate decides that); into the acted tab's, never (S2).
+      setReachGroup((c) => (c === t.contents ? [member] : c === member ? [t.contents] : []) as WebContents[]);
+      expect(watch.userTabReachMember(m, 'https://code.example/y')).toBe(false);
+      expect(watch.userTabReachMember(m, 'https://www.game.example/z')).toBe(true);
+      // A window it opens: in #607's words (N2).
+      expect(watch.userTabReachOpen(m, 'https://elsewhere.example/w')).toBe(true);
+      // One after your own click there opens (Fable's B6), but never to the acted tab's site.
+      expect(watch.userTabReachOpen(m, 'https://elsewhere.example/yours', true)).toBe(false);
+      expect(watch.userTabReachOpen(m, 'https://www.game.example/yours', true)).toBe(true);
+      expect(watch.userTabReachOpen(m, 'data:text/html,yours', true)).toBe(true);
+      // Each said by who did it (Fable's S1).
+      expect(notes).toEqual([
+        'reachSelf: https://code.example/x',
+        'reach: https://www.game.example/z',
+        'reachOpen: https://elsewhere.example/w',
+        'reachOpen: https://www.game.example/yours',
+        'reachOpen: data:text/html,yours',
+      ]);
+      // The member's frames can't be read: any web address of the acted tab's frames is refused (N3).
+      Object.defineProperty(member.mainFrame, 'framesInSubtree', { get: () => { throw new Error('gone'); } });
+      expect(watch.userTabReachNavigation(t.contents, 'https://anywhere.example/')).toBe(true);
+    } finally {
+      setReachGroup(() => []);
+      endUserLease(t.contents);
+    }
+  });
+
+  it('#607: where back or navigate goes counts as the tab’s own site: a member of that site refuses it (Fable’s B2 on #610)', async () => {
+    const t = yourTab();
+    const { join } = reaching(t, 'https://code.example');
+    join();
+    try {
+      expect((await watch.beginUserAction(t.contents, 'chat:1', deps(), 'https://code.example/callback')).begun).toBe('reach');
+      expect(userTabCatching(t.contents)).toBe(false);
+      expect((await watch.beginUserAction(t.contents, 'chat:1', deps(), 'https://game.example/next')).begun).toBe('on');
+      // Joined: asked with its own destination too.
+      expect((await watch.beginUserAction(t.contents, 'chat:1', deps(), 'https://code.example/callback')).begun).toBe('reach');
+    } finally {
+      setReachGroup(() => []);
+      endUserLease(t.contents);
+    }
+  });
+
+  it('#607: asked at every action, a joined one too: a window of the same site there by the second action refuses it (Opus’s S4 on #610)', async () => {
+    const t = yourTab();
+    const { join } = reaching(t);
+    try {
+      expect(await beginUserAction(t.contents, 'chat:1', deps())).toBe('on');
+      join();
+      expect(await beginUserAction(t.contents, 'chat:1', deps())).toBe('reach');
+    } finally {
+      setReachGroup(() => []);
+      endUserLease(t.contents);
+    }
   });
 
   it('Allow for this chat outlives the lease: the next action’s sends to that origin go without a card; your taking the tab ends it (Claude’s S1 and Neon’s S5 on #147)', async () => {
