@@ -181,7 +181,11 @@ export function SidebarDnd({
    * reorders; the drop reads this, not `latest`, so it lands where the row showed.
    */
   const rendered = useRef(drag);
-  rendered.current = drag;
+  // Once it's drawn, never during a render: a render React paused (a transition) would let pointerup read a drag the
+  // rows don't show yet (#551 r1, Opus's S1).
+  useLayoutEffect(() => {
+    rendered.current = drag;
+  });
 
   const clearSpring = () => {
     if (springTimer.current) clearTimeout(springTimer.current.timer);
