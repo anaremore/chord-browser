@@ -17,9 +17,10 @@
  *   own requests wait for it. A network service that never answers fails
  *   closed, as a failed setProxy does. Idle and pooled connections close; a
  *   response still streaming or a WebSocket would stay on the route it opened
- *   on, so once a changed route has taken, the session's open pages load again
- *   (`rerouted`, through the gate) and its extensions' workers start again
- *   (#467). A session's first route, as it's made, is no change.
+ *   on, so once a changed route has taken, the session's pages close and come
+ *   back from their history (`rerouted`, through the gate: off-screen tabs
+ *   sleep, Peeks and mini windows become tabs) and its extensions' workers start
+ *   again (#467, #525). A session's first route, as it's made, is no change.
  * - **No work without one.** A session that should use the system's proxy,
  *   as Electron's do already, is never touched: no setProxy, nothing pending.
  * - **WebRTC** sends nothing past a proxy: its pages get `disable_non_proxied_udp`.
@@ -64,7 +65,8 @@ export interface ProxiesDeps {
   /**
    * The session's route just changed (a config in use replaced by another that took): what its pages opened before
    * (a response still streaming, a WebSocket) stays on the old route, as closeAllConnections closes only idle and
-   * pooled connections (#467, measured). Its pages load again, so they open them anew on the new route.
+   * pooled connections (#467, measured). Its pages close and come back from their history (off-screen tabs sleep, Peeks
+   * and mini windows become tabs: `Browser.reroutePages`), so they open them anew on the new route.
    */
   rerouted?(ses: Session): void;
 }

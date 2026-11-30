@@ -288,7 +288,7 @@ test('the proxy for every chord and a chord’s own, set in Settings: pages, pri
     await expect(address).toHaveValue('127.0.0.1');
     await expect(settings.getByLabel('Proxy for every chord: port', { exact: true })).toHaveValue(String(proxyA.port));
     // Said before it's used: open tabs reload, as a chord's own proxy says (#467).
-    await expect(settings.getByText('Every chord without a proxy of its own, and private windows: their tabs will reload. Downloads under way finish as they started.')).toBeVisible();
+    await expect(settings.getByText('Every chord without a proxy of its own, and private windows: their tabs will reload, and an open Peek or mini window becomes a tab. Downloads under way finish as they started.')).toBeVisible();
     clearSeen();
     await settings.getByRole('button', { name: 'Use this proxy' }).click();
     await expect(forAll.getByRole('radio', { name: /^A proxy server/ }).getByLabel('In use')).toBeVisible();
@@ -1083,16 +1083,16 @@ async function startLive(): Promise<{
   /** The streams and sockets open now, each by the port it came from. */
   open: () => number[];
   posts: () => number;
-  requests: { url: string; from: number }[];
+  requests: { url: string; from: number; method: string }[];
 }> {
   const streams = new Map<ServerResponse, number>();
   const sockets = new Map<Socket, number>();
   let posts = 0;
   /** Each request, and the port it came from: a tunnel's upstream port, or the browser's own (direct). */
-  const requests: { url: string; from: number }[] = [];
+  const requests: { url: string; from: number; method: string }[] = [];
   const server = createServer((req, res) => {
     const from = req.socket.remotePort ?? 0;
-    requests.push({ url: req.url ?? '', from });
+    requests.push({ url: req.url ?? '', from, method: req.method ?? '' });
     if (req.method === 'POST') posts++;
     if (req.url === '/stream') {
       res.writeHead(200, { 'content-type': 'text/plain', 'cache-control': 'no-store' });
@@ -1120,7 +1120,7 @@ async function startLive(): Promise<{
     </script>`);
   });
   server.on('upgrade', (req: IncomingMessage, socket: Socket) => {
-    requests.push({ url: `upgrade ${req.url ?? ''}`, from: socket.remotePort ?? 0 });
+    requests.push({ url: `upgrade ${req.url ?? ''}`, from: socket.remotePort ?? 0, method: req.method ?? '' });
     const accept = createHash('sha1').update(`${req.headers['sec-websocket-key']}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest('base64');
     socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
     sockets.set(socket, socket.remotePort ?? 0);
@@ -1214,7 +1214,8 @@ test('a page’s open stream and WebSocket don’t carry on around a proxy set a
  * #525 round 1 (Opus, Fable): pages a reload leaves alone, or leaves open until the new page commits. A page with a
  * beforeunload handler (a click gives it the activation to ask), a page a form POST answered, and a proxy that accepts and
  * never answers: whatever, nothing opened before the change stays open around it, nothing reaches the site direct after
- * it, and a POST is never sent again.
+ * it, and a POST is never sent again: the form's answer loads its address again as a GET, through the proxy (round 2,
+ * SF1).
  */
 for (const [name, path, hang] of [
   ['a page with a beforeunload handler, clicked', '/bu', false],
@@ -1253,6 +1254,7 @@ for (const [name, path, hang] of [
       expect(live.open().filter((from) => !tunnel.upstream.has(from)), 'a stream or socket open direct, 2 s on').toEqual([]);
       expect(direct(), 'requests that reached the site direct after the proxy was set').toEqual([]);
       expect(live.posts(), 'the form sent again').toBe(posted);
+      if (path === '/form') expect(live.requests.slice(before).filter((r) => r.url === '/page').map((r) => [r.method, tunnel.upstream.has(r.from)]), 'the answer loaded again').toEqual([['GET', true]]);
     } finally {
       await app.close();
       live.server.close();

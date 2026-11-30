@@ -26,12 +26,17 @@ function browser(
   minisHeld: { nodeId: string; chordId: string | null; url: string }[] = [],
   /** Windows whose Peek is growing into the frame (Open in Today), and its page's session: out of Peeks' open ones. */
   growing: Record<string, object> = {},
+  /** reroutePages (#525) in place of holdPages, and the tabs whose page has a load waiting at the gate. */
+  { reroute = false, waiting = [] as string[] } = {},
 ) {
   const live = new Set(Object.keys(pages));
   const tabs = {
     *entries() {
-      for (const [id, page] of Object.entries(pages)) if (live.has(id)) yield [id, { isDestroyed: () => false, session: page.session }];
+      for (const [id, page] of Object.entries(pages)) if (live.has(id)) yield [id, { id, isDestroyed: () => false, session: page.session }];
     },
+    loadWaiting: (contents: { id: string }) => waiting.includes(contents.id),
+    isPlaying: () => false,
+    ensure: vi.fn((id: string) => void live.add(id)),
     get: (id: string) => (live.has(id) ? { webContents: {} } : undefined),
     sleep: vi.fn((id: string) => void live.delete(id)),
     closeFloatingIn: vi.fn(),
@@ -61,7 +66,8 @@ function browser(
     showPanes: vi.fn(),
     normalWindowForLinks: () => ({ id: 'w9' }),
   });
-  (Browser.prototype as unknown as { holdPages(s: object): void }).holdPages.call(self, failing);
+  const methods = Browser.prototype as unknown as { holdPages(s: object): void; reroutePages(s: object): void };
+  (reroute ? methods.reroutePages : methods.holdPages).call(self, failing);
   return { live, tabs, dispatch, peeks, minis };
 }
 
@@ -151,6 +157,56 @@ describe('holdPages (#331)', () => {
   it('another session’s tabs are left alone', () => {
     const { live } = browser({ n1: { session: failing, reducerSleeps: true }, n2: { session: other, reducerSleeps: true } });
     expect([...live]).toEqual(['n2']);
+  });
+});
+
+describe('reroutePages (#525 r2)', () => {
+  const reroute = { reroute: true };
+
+  it('N3: a tab whose page has a load waiting at the gate keeps it: that load goes on the new route; the others close', () => {
+    const { live, dispatch } = browser({ n1: { session: failing, reducerSleeps: true }, n2: { session: failing, reducerSleeps: true } }, undefined, {}, [], {}, { reroute: true, waiting: ['n1'] });
+    expect([...live]).toEqual(['n1']);
+    expect(dispatch).not.toHaveBeenCalledWith({ t: 'tab.sleep', nodeId: 'n1' });
+    expect(dispatch).toHaveBeenCalledWith({ t: 'tab.sleep', nodeId: 'n2' });
+  });
+
+  it('SF2: a Peek on that session becomes a tab behind the one showing; nothing takes the focus', () => {
+    const { dispatch } = browser({}, undefined, { w1: failing }, [], {}, reroute);
+    expect(dispatch.mock.calls.map(([c]) => c)).toEqual([{ t: 'tab.open', windowId: 'w1', url: 'https://peeked.test/', background: true }]);
+  });
+
+  it('SF2: a mini window whose chord no window shows: a tab in its own chord, in the background; no window switches its chord', () => {
+    const state = { windows: { w9: { id: 'w9', activeChordId: 'c2', activeTab: {} } }, nodes: {}, chords: { c1: { id: 'c1' } }, live: {} };
+    const { dispatch } = browser({}, state, {}, [{ nodeId: 'm1', chordId: 'c1', url: 'https://mini.test/' }], {}, reroute);
+    expect(dispatch.mock.calls.map(([c]) => c)).toEqual([{ t: 'tab.open', windowId: 'w9', url: 'https://mini.test/', background: true, chordId: 'c1' }]);
+  });
+});
+
+describe('a tab kept awake on purpose, off screen (#525 r2, nit 3)', () => {
+  // [what keeps it awake, its live entry]
+  const table: [string, object][] = [
+    ['playing sound', { audible: true }],
+    ['an agent working there', { agent: { name: 'Codex', chordId: '', state: 'working' } }],
+    ['picture in picture', { pip: true }],
+    ['sharing its screen', { sharing: true }],
+    ['shared', { shared: true }],
+  ];
+  for (const reroute of [false, true])
+    for (const [what, entry] of table)
+      it(`${reroute ? 'reroutePages' : 'holdPages'}: ${what}: its page is made again at once, never put to sleep`, () => {
+        const state = { windows: {}, nodes: {}, chords: {}, live: { n1: entry } };
+        const { live, dispatch, tabs } = browser({ n1: { session: failing, reducerSleeps: true } }, state, {}, [], {}, { reroute });
+        expect(dispatch).not.toHaveBeenCalledWith({ t: 'tab.sleep', nodeId: 'n1' });
+        expect(tabs.sleep).toHaveBeenCalledWith('n1');
+        expect(tabs.ensure).toHaveBeenCalledWith('n1');
+        expect(live.has('n1')).toBe(true);
+      });
+
+  it('a tab with nothing keeping it awake still sleeps', () => {
+    const state = { windows: {}, nodes: {}, chords: {}, live: { n1: { audible: false } } };
+    const { dispatch, tabs } = browser({ n1: { session: failing, reducerSleeps: true } }, state);
+    expect(dispatch).toHaveBeenCalledWith({ t: 'tab.sleep', nodeId: 'n1' });
+    expect(tabs.ensure).not.toHaveBeenCalled();
   });
 });
 
