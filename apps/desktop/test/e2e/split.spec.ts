@@ -492,3 +492,78 @@ test('killed mid-session, Chord brings back every window, chord and split', asyn
     await app.close();
   }
 });
+
+/**
+ * #594: a split's own row dragged in the sidebar: within Today, and into a Pinned folder. Its tabs stay together, in their
+ * order, and in it; a drag let go of with Esc puts it back where it was. (A sidebar drag has no Undo toast: Esc is how a
+ * drag is taken back.)
+ */
+test('a split’s row dragged within Today and into a Pinned folder keeps its tabs together and in order; Esc puts it back (#594)', async () => {
+  const app = await launch({ CHORD_HOME_URL: `${site.origin}/` });
+  try {
+    const { shell, today } = await setUp(app, ['/second', '/third', '/long']);
+    const pinned = shell.getByRole('tree', { name: 'Pinned', exact: true });
+    type Node = { id: string; kind: string; title?: string; section: string; parentId: string | null; rank: string; chordId: string };
+    const nodes = () =>
+      shell.evaluate(async () => {
+        const { windowId, state } = await (window as unknown as Chord).chord.state.snapshot();
+        return { windowId, chordId: state.windows[windowId]!.activeChordId, all: Object.values(state.nodes).flatMap((b) => Object.values(b)) as unknown as Node[] };
+      });
+    const byRank = (a: Node, b: Node) => (a.rank < b.rank ? -1 : a.rank > b.rank ? 1 : a.id < b.id ? -1 : 1);
+    const { windowId, chordId, all } = await nodes();
+    const id = (title: string) => all.find((n) => n.kind === 'tab' && n.title === title)!.id;
+    const [first, second, third, long] = ['First page', 'Second page', 'Third page', LONG_TITLE].map(id) as [string, string, string, string];
+
+    // Third in a folder in Pinned; Second and First a split in Today, beside Long.
+    // "New folder with this tab": the folder is made around it, in Pinned.
+    await dispatch(shell, { t: 'tab.activate', windowId, nodeId: third });
+    await runAction(shell, 'folder.new');
+    await expect(pinned.locator(`[data-row][data-id="${third}"]`)).toBeVisible();
+    await shell.keyboard.press('Escape');
+    await dispatch(shell, { t: 'tab.activate', windowId, nodeId: second });
+    await dispatch(shell, { t: 'split.add', windowId, withId: second, nodeId: first, direction: 'column' });
+    await expect.poll(async () => (await splitState(shell)).panes).toEqual(['Second page', 'First page']);
+    const splitId = (await nodes()).all.find((n) => n.kind === 'split')!.id;
+    const members = async () => (await nodes()).all.filter((n) => n.parentId === splitId).sort(byRank).map((n) => n.id);
+    const place = async () => {
+      const split = (await nodes()).all.find((n) => n.id === splitId)!;
+      return { section: split.section, parentId: split.parentId };
+    };
+    const todayOrder = async () => (await nodes()).all.filter((n) => n.chordId === chordId && n.section === 'today' && n.parentId === null).sort(byRank).map((n) => n.id);
+    const row = (list: typeof today, nodeId: string) => list.locator(`[data-row][data-id="${nodeId}"]`);
+    await expect(row(today, splitId)).toBeVisible();
+    expect(await todayOrder()).toEqual([long, splitId]);
+
+    // Within Today: above Long.
+    const l = (await row(today, long).boundingBox())!;
+    // Its upper part, clear of Today's top edge (the divider and Pinned's drop zone are just above).
+    await drag(shell, row(today, splitId), { x: l.x + l.width / 2, y: l.y + l.height * 0.3 });
+    await expect.poll(todayOrder).toEqual([splitId, long]);
+    expect(await members()).toEqual([second, first]);
+
+    // Esc mid-drag: back where it was.
+    const before = await todayOrder();
+    const a = (await row(today, splitId).boundingBox())!;
+    const b = (await row(today, long).boundingBox())!;
+    await shell.mouse.move(a.x + a.width / 2, a.y + a.height / 2);
+    await shell.mouse.down();
+    await shell.mouse.move(a.x + a.width / 2, a.y + a.height / 2 + 6, { steps: 4 });
+    await shell.mouse.move(b.x + b.width / 2, b.y + b.height - 4, { steps: 12 });
+    await shell.keyboard.press('Escape');
+    await shell.mouse.up();
+    await shell.waitForTimeout(600);
+    expect(await todayOrder()).toEqual(before);
+    expect(await members()).toEqual([second, first]);
+
+    // Into the Pinned folder: dropped on its tab's upper half, it joins the folder, its tabs still in it, in order.
+    const folderId = (await nodes()).all.find((n) => n.kind === 'folder')!.id;
+    const t = (await row(pinned, third).boundingBox())!;
+    await drag(shell, row(today, splitId), { x: t.x + t.width / 2, y: t.y + 4 });
+    await expect.poll(place).toEqual({ section: 'pinned', parentId: folderId });
+    expect(await members()).toEqual([second, first]);
+    expect((await nodes()).all.filter((n) => n.kind === 'split')).toHaveLength(1);
+    await expect.poll(async () => (await splitState(shell)).splits).toBe(1);
+  } finally {
+    await app.close();
+  }
+});
