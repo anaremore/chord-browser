@@ -6,7 +6,7 @@
  */
 import { produce } from 'immer';
 import { describe, expect, it } from 'vitest';
-import { apply, duplicateTab, emptyApply, emptyState, markedCopy, localNodeFields, nodeOf, tabSandboxOf, type Chord, type Command, type Context, type State, type TabNode, type TabSandbox } from '../src';
+import { apply, duplicateTab, emptyApply, emptyState, looserMark, markedCopy, localNodeFields, nodeOf, tabSandboxOf, type Chord, type Command, type Context, type State, type TabNode, type TabSandbox } from '../src';
 
 const chord = (id: string, name: string): Chord => ({ id, profileId: 'default', name, icon: '✦', theme: { stops: [{ l: 0.72, c: 0.12, h: 270 }], grain: 0.2, appearance: 'auto' }, rank: id, createdAt: 0 });
 const MARKED: TabSandbox = { state: 'marked', opaque: true };
@@ -86,6 +86,16 @@ describe('a sandboxed popup’s tab (#601)', () => {
     t.run({ t: 'chord.delete', chordId: 'c2' });
     t.run({ t: 'chord.restore', windowId: 'w1', chordId: 'c2' });
     expect(t.tab(reopened.id)?.sandbox).toEqual(MARKED);
+  });
+
+  it('Peek’s page made a tab (tab.adopt, #606): its floating mark, pending included, is the tab’s; none, none', () => {
+    const t = setup();
+    t.run({ t: 'tab.adopt', windowId: 'w1', nodeId: 'pk', url: 'https://pop.test/', title: 'Pop', sandbox: { state: 'pending' } });
+    expect(t.tab('pk')!.sandbox).toEqual({ state: 'pending' });
+    t.run({ t: 'tab.adopt', windowId: 'w1', nodeId: 'mk', url: 'https://pop.test/', title: 'Pop', sandbox: MARKED });
+    expect(t.tab('mk')!.sandbox).toEqual(MARKED);
+    t.run({ t: 'tab.adopt', windowId: 'w1', nodeId: 'pl', url: 'https://plain.test/', title: 'Plain' });
+    expect(t.tab('pl')!.sandbox).toBeUndefined();
   });
 
   it('Duplicate: a sandboxed popup’s tab’s copy is one too; a plain tab’s isn’t', () => {
@@ -194,7 +204,26 @@ describe('a sandboxed popup’s tab (#601)', () => {
       [{ state: 'marked' }, { state: 'marked', opaque: true }],
       ['junk', { state: 'marked', opaque: true }],
       [{ state: 'something else', opaque: false }, { state: 'marked', opaque: false }],
+      // Scripts (#601 PR 2): kept only as a yes or no; anything else is unknown (the policy's strictest that works).
+      [{ state: 'marked', opaque: false, scripts: false }, { state: 'marked', opaque: false, scripts: false }],
+      [{ state: 'marked', opaque: true, scripts: true }, { state: 'marked', opaque: true, scripts: true }],
+      [{ state: 'marked', opaque: true, scripts: 'yes' }, { state: 'marked', opaque: true }],
     ];
     for (const [v, want] of rows) expect(tabSandboxOf(v), JSON.stringify(v)).toEqual(want);
+  });
+
+  it('the original’s pages together: the loosest each part was seen (B2); no answer adds nothing; pending gives way', () => {
+    const m = (opaque: boolean, scripts?: boolean): TabSandbox => ({ state: 'marked', opaque, ...(scripts === undefined ? {} : { scripts }) });
+    const rows: [TabSandbox, TabSandbox, TabSandbox][] = [
+      [{ state: 'pending' }, m(true, false), m(true, false)],
+      [m(true, false), { state: 'pending' }, m(true, false)],
+      [m(true, false), m(false, false), m(false, false)],
+      [m(true, false), m(true, true), m(true, true)],
+      [m(true, true), m(true, false), m(true, true)],
+      [m(true), m(true, false), m(true, false)],
+      [m(true, false), m(true), m(true, false)],
+      [m(true), m(true), m(true)],
+    ];
+    for (const [a, b, want] of rows) expect(looserMark(a, b), `${JSON.stringify(a)} + ${JSON.stringify(b)}`).toEqual(want);
   });
 });

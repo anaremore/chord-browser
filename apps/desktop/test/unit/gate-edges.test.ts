@@ -143,7 +143,7 @@ describe('Peek’s Open in Today when its page is gone by the end (#455)', () =>
   it('no tab is made; its floating page is let go, and the window hears of it', () => {
     const dispatch = vi.fn();
     const changed = vi.fn();
-    const tabs = { adopt: vi.fn(() => undefined), floatingAddress: vi.fn(() => null), closeFloating: vi.fn() };
+    const tabs = { adopt: vi.fn(() => undefined), floatingAddress: vi.fn(() => null), floatingSandbox: vi.fn(), closeFloating: vi.fn() };
     const peeks = new Peeks({ state: vi.fn(), dispatch, tabs, sessionFor: vi.fn(), animates: () => false, adopted: vi.fn(), changed } as never);
     (peeks as unknown as { open: Map<string, object> }).open.set('w1', { nodeId: 'p1', chordId: 'c1' });
     const closePeek = vi.fn();
@@ -157,7 +157,7 @@ describe('Peek’s Open in Today when its page is gone by the end (#455)', () =>
 
 describe('Peek’s Open in Today when its window closes while the page grows (#456, Fable’s should-fix)', () => {
   it('its floating page is let go with the window, never left running', () => {
-    const tabs = { adopt: vi.fn(), floatingAddress: vi.fn(), closeFloating: vi.fn() };
+    const tabs = { adopt: vi.fn(), floatingAddress: vi.fn(), floatingSandbox: vi.fn(), closeFloating: vi.fn() };
     const peeks = new Peeks({ state: vi.fn(), dispatch: vi.fn(), tabs, sessionFor: vi.fn(), animates: () => true, adopted: vi.fn(), changed: vi.fn() } as never);
     (peeks as unknown as { open: Map<string, object> }).open.set('w1', { nodeId: 'p1', chordId: 'c1' });
     // The growth never ends: the window went first.
@@ -171,7 +171,7 @@ describe('Peek’s Open in Today when its window closes while the page grows (#4
   });
 
   it('a growth that ends leaves nothing for the window to close', () => {
-    const tabs = { adopt: vi.fn(() => undefined), floatingAddress: vi.fn(), closeFloating: vi.fn() };
+    const tabs = { adopt: vi.fn(() => undefined), floatingAddress: vi.fn(), floatingSandbox: vi.fn(), closeFloating: vi.fn() };
     const peeks = new Peeks({ state: vi.fn(), dispatch: vi.fn(), tabs, sessionFor: vi.fn(), animates: () => true, adopted: vi.fn(), changed: vi.fn() } as never);
     (peeks as unknown as { open: Map<string, object> }).open.set('w1', { nodeId: 'p1', chordId: 'c1' });
     peeks.expand({ id: 'w1', growPeekToFrame: (_a: boolean, done: () => void) => done(), closePeek: vi.fn() } as never);
@@ -184,7 +184,7 @@ describe('Peek’s page while Open in Today grows it (#461)', () => {
   it('growingOf answers its id and page until the growth ends, for holdPages; contents() and nodeOf() don’t (it isn’t open)', () => {
     const page = { id: 'page', isDestroyed: () => false };
     // The tab manager's floating page (its view), as long as it keeps it.
-    const tabs = { adopt: vi.fn(() => undefined), floatingAddress: vi.fn(), closeFloating: vi.fn(), getFloating: vi.fn(() => ({ webContents: page })) };
+    const tabs = { adopt: vi.fn(() => undefined), floatingAddress: vi.fn(), floatingSandbox: vi.fn(), closeFloating: vi.fn(), getFloating: vi.fn(() => ({ webContents: page })) };
     const peeks = new Peeks({ state: vi.fn(), dispatch: vi.fn(), tabs, sessionFor: vi.fn(), animates: () => true, adopted: vi.fn(), changed: vi.fn() } as never);
     (peeks as unknown as { open: Map<string, object> }).open.set('w1', { nodeId: 'p1', chordId: 'c1' });
     let done: () => void = () => undefined;
@@ -210,7 +210,7 @@ describe('a link opened in Peek while Open in Today grows the last one (#460)', 
     const page = () => ({ webContents: contents(), getBounds: () => ({ x: 0, y: 0, width: 800, height: 600 }) });
     // The pinned tab's page: the window's front tab until a page is kept in its place.
     const pinned = page();
-    const tabs = { adopt: vi.fn((): unknown => undefined), floatingAddress: vi.fn(), closeFloating: vi.fn(), createFloating: vi.fn(page), get: vi.fn((id: string) => (id === 'pin' ? pinned : undefined)) };
+    const tabs = { adopt: vi.fn((): unknown => undefined), floatingAddress: vi.fn(), floatingSandbox: vi.fn(), closeFloating: vi.fn(), createFloating: vi.fn(page), get: vi.fn((id: string) => (id === 'pin' ? pinned : undefined)) };
     const dispatch = vi.fn((c: { t: string; url?: string; background?: boolean }) => shown.push(c.t === 'tab.open' ? `tab ${c.url}${c.background ? ' behind' : ''}` : c.t));
     const peeks = new Peeks({ state: () => state, dispatch, tabs, sessionFor: vi.fn(), animates: () => true, adopted: vi.fn(), changed: vi.fn() } as never);
     const w = {
@@ -306,7 +306,7 @@ describe('Peek’s Open in Today while its page waits for the session (Neon’s 
     const contents = { isDestroyed: () => false, isLoading: () => false, getURL: () => '', getTitle: () => '', navigationHistory: { canGoBack: () => false, canGoForward: () => false } };
     setFirstLoadPending(contents as never, true);
     const dispatch = vi.fn();
-    const tabs = { adopt: vi.fn(() => ({ webContents: contents })), floatingAddress: vi.fn(() => 'https://peeked.test/') };
+    const tabs = { adopt: vi.fn(() => ({ webContents: contents })), floatingAddress: vi.fn(() => 'https://peeked.test/'), floatingSandbox: vi.fn() };
     const peeks = new Peeks({ state: vi.fn(), dispatch, tabs, sessionFor: vi.fn(), animates: () => false, adopted: vi.fn(), changed: vi.fn() } as never);
     (peeks as unknown as { open: Map<string, object> }).open.set('w1', { nodeId: 'p1', chordId: 'c1' });
     peeks.expand({ id: 'w1', growPeekToFrame: (_a: boolean, done: () => void) => done(), closePeek: vi.fn() } as never);
