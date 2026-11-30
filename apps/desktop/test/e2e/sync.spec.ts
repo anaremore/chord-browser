@@ -300,7 +300,22 @@ test('a passphrase changed on one computer pauses the other until it has it; wit
     // go on through both, and the next look finds it where it was.
     if (process.platform !== 'win32') {
       /** Every byte in a folder and the folders in it. */
-      const bytesIn = (dir: string): number => readdirSync(dir, { withFileTypes: true }).reduce((n, e) => n + (e.isDirectory() ? bytesIn(join(dir, e.name)) : statSync(join(dir, e.name)).size), 0);
+      // What the folder holds, in bytes. A file renamed into place between the listing and its stat (a temp file of the
+      // write under way) counts as nothing that moment, never an ENOENT that fails the poll (round 2 of #539, Fable's N1).
+      const sizeOf = (path: string): number => {
+        try {
+          return statSync(path).size;
+        } catch {
+          return 0;
+        }
+      };
+      const bytesIn = (dir: string): number => {
+        try {
+          return readdirSync(dir, { withFileTypes: true }).reduce((n, e) => n + (e.isDirectory() ? bytesIn(join(dir, e.name)) : sizeOf(join(dir, e.name))), 0);
+        } catch {
+          return 0;
+        }
+      };
       const bytesBefore = bytesIn(moved);
       renameSync(moved, folder);
       await hooks(again.app, 'syncRead');

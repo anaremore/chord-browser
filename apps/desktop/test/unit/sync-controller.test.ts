@@ -133,6 +133,24 @@ describe('writing, when it goes wrong', () => {
     expect(controller!.status().problem).toBeNull();
   });
 
+  it('round 2 of #539 (Fable’s S1): a snapshot owed with nothing in the outbox (a log with no segment yet), the folder gone: it waits as missing; a pass that finds the folder back writes it', async () => {
+    process.env['CHORD_FAKE_SYNC'] = JSON.stringify({ snapshot: ['missing', 'ok'] });
+    db.write(opsForState(seedState({ now: 1000, newId: ctx.newId, theme: THEME, homeUrl: 'https://home.test/' })));
+    // Sync on, no segment of its own yet (a snapshot owed), and nothing of this computer's waiting in the outbox.
+    db.sync.setMeta({ on: true, folder: dir, generation: 1, name: 'Desk', own: null });
+    controller = new SyncController(() => db, () => undefined, worker);
+    await controller.handle({ type: 'sync.start', key: new Uint8Array(32), info: INFO });
+    await controller.handle({ type: 'sync.flush' });
+    await settle();
+    expect(controller.status()).toMatchObject({ problem: 'missing' });
+    expect(db.sync.meta.own).toBeNull();
+    expect(db.sync.outboxSize()).toBe(0);
+    // A pass finds the folder back: the snapshot it owes goes, though nothing waits in the outbox.
+    await controller.handle({ type: 'sync.check' });
+    await vi.waitFor(() => expect(db.sync.meta.own).not.toBeNull());
+    expect(controller.status().problem).toBeNull();
+  });
+
   it('after a relaunch, writing goes on where it was: nothing was cleared', async () => {
     const { state } = on({ write: ['gone'], snapshot: ['io'] });
     await controller!.handle({ type: 'sync.start', key: new Uint8Array(32), info: INFO });
