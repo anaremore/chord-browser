@@ -9,7 +9,7 @@
  * Sharing a tab needs no screen and no system picker, so all of this runs on
  * every OS and display server (web.spec.ts shares a screen, where there is one).
  */
-import { createServer, type Server } from 'node:http';
+import { createServer, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { expect, test, type ElectronApplication, type Page } from '@playwright/test';
 import { mediaPage } from '../fixtures/media';
@@ -18,6 +18,10 @@ import { failOnMainErrors } from './main-errors';
 
 failOnMainErrors();
 
+/** #517: a page whose capture is the clone it kept (`window.keep`), read by readyState's own getter. */
+const KEPT =
+  "<script>{ const rr = Object.getOwnPropertyDescriptor(MediaStreamTrack.prototype, 'readyState').get; window.capturing = () => !!window.keep && rr.call(window.keep) === 'live'; }</script>";
+
 /**
  * A page that shares what Chord's picker gives it, plays it in a `<video>`, and listens to its sound. How
  * it went is in `data-share` (not the title, which names its tab).
@@ -25,6 +29,10 @@ failOnMainErrors();
 const capturer = (title: string) =>
   `<title>${title}</title><button id="share">Share</button><video id="v" autoplay muted width="320" height="200"></video><script>{` +
   `let stream = null, analyser = null;` +
+  // Whether it still captures, by readyState's own getter saved before anything patches it (#510's pages do).
+  `const realReady = Object.getOwnPropertyDescriptor(MediaStreamTrack.prototype, 'readyState').get;` +
+  `window.capturing = () => !!stream && stream.getTracks().some((t) => realReady.call(t) === 'live');` +
+  `window.firstTrack = () => stream && stream.getVideoTracks()[0];` +
   `document.getElementById('share').onclick = () => navigator.mediaDevices.getDisplayMedia({ video: true, audio: true }).then((s) => {` +
   `stream = s; document.getElementById('v').srcObject = s;` +
   `if (s.getAudioTracks().length) { const ctx = new AudioContext(); analyser = ctx.createAnalyser(); ctx.createMediaStreamSource(s).connect(analyser); }` +
@@ -47,6 +55,8 @@ const slides = `<style>html, body { margin: 0; height: 100%; background: rgb(255
 let site: { server: Server; origin: string; host: string };
 /** What pages told the server (a desktop source that reached the page says so at once). */
 const reached: string[] = [];
+/** #517 round 4, B7: the documents whose response the server keeps open, to cut once they share. */
+const truncated: ServerResponse[] = [];
 test.beforeAll(async () => {
   const pages: Record<string, string> = {
     '/meet': capturer('Meet'),
@@ -61,6 +71,59 @@ test.beforeAll(async () => {
       '<title>Inner</title><script>navigator.mediaDevices.getUserMedia({ audio: false, video: { mandatory: { chromeMediaSource: "desktop" } } }).then((s) => fetch("/got?frame-" + encodeURIComponent(s.getVideoTracks()[0].label)), () => {});</script>',
     '/desktop-source':
       '<title>Desktop</title><button id="go">Go</button><script>document.getElementById("go").onclick = () => navigator.mediaDevices.getUserMedia({ audio: false, video: { mandatory: { chromeMediaSource: "desktop" } } }).then((s) => { fetch("/got?" + encodeURIComponent(s.getVideoTracks()[0].label)); document.documentElement.dataset.share = "got " + s.getVideoTracks()[0].readyState; }, (e) => { document.documentElement.dataset.share = "refused: " + e.name; });</script>',
+    // #510: pages that try to make Chord say sharing ended while they still capture. Each patches its own world before
+    // it shares: Set.prototype.add (Chord's hook kept its tracks in a Set there), MediaStreamTrack's readyState, or the
+    // names Chord's hook answered to, read in an earlier document and claimed before the hook comes.
+    '/cheat-set': capturer('Cheat set') + '<script>Set.prototype.add = function () { return this; };</script>',
+    '/cheat-ready': capturer('Cheat ready') + "<script>Object.defineProperty(MediaStreamTrack.prototype, 'readyState', { get() { return 'ended'; } });</script>",
+    // Every event the page's world dispatches dropped (Chord's hook reports what it sees by an event: #510's design).
+    '/cheat-dispatch': capturer('Cheat dispatch') + '<script>EventTarget.prototype.dispatchEvent = function () { return true; };</script>',
+    '/cheat-key':
+      capturer('Cheat key') +
+      "<script>for (const n of JSON.parse(sessionStorage.getItem('names') || '[]')) Object.defineProperty(window, n, { value: () => 0 });" +
+      "window.saveNames = () => sessionStorage.setItem('names', JSON.stringify(Object.getOwnPropertyNames(window).filter((n) => n.startsWith('__chord'))));</script>",
+    // #517 round 1: pages that keep a clone of their track and stop the original, so Chord would say the share ended
+    // while the clone captures. `capturing` is then whether the clone still does (readyState's own getter).
+    // B1: a getter on Promise.prototype.constructor puts the page's own reaction to getDisplayMedia's promise first.
+    '/cheat-species':
+      capturer('Cheat species') +
+      KEPT +
+      "<script>{ let busy = false; Object.defineProperty(Promise.prototype, 'constructor', { configurable: true, get() { if (!busy && !window.armed) { window.armed = true; busy = true; Promise.prototype.then.call(this, (s) => { const t = s.getVideoTracks()[0]; window.keep = t.clone(); t.stop(); }); busy = false; } return Promise; } }); }</script>",
+    // B2: once shared, a getter on Object.prototype that throws for an event's options; then the clone.
+    '/cheat-dict':
+      capturer('Cheat dict') +
+      KEPT +
+      "<script>window.cheat = () => { Object.defineProperty(Object.prototype, 'bubbles', { configurable: true, get() { throw new Error('no'); } }); const t = window.firstTrack(); window.keep = t.clone(); delete Object.prototype.bubbles; t.stop(); };</script>",
+    // B3: once shared, the page rewrites itself (document.open() takes its window's listeners away); then the clone.
+    '/cheat-open':
+      capturer('Cheat open') +
+      KEPT +
+      "<script>window.cheat = () => { const t = window.firstTrack(); document.open(); document.write('<title>Cheat open</title><p>Rewritten</p>'); document.close(); window.keep = t.clone(); t.stop(); };</script>",
+    // #517 round 2, B5: once shared, a clone made with a fresh frame's MediaStreamTrack.prototype.clone (Chord's hook isn't
+    // in that realm), and the original stopped.
+    '/cheat-realm-clone':
+      capturer('Cheat realm clone') +
+      KEPT +
+      "<script>window.cheat = () => { const f = document.createElement('iframe'); document.body.append(f); const t = window.firstTrack(); window.keep = f.contentWindow.MediaStreamTrack.prototype.clone.call(t); t.stop(); };</script>",
+    // B5: a share got through a fresh frame's getDisplayMedia (never told of), then a clone of it made (told of) and
+    // stopped.
+    '/cheat-realm-gdm':
+      '<title>Cheat realm gdm</title><button id="share">Share</button><script>{ const rr = Object.getOwnPropertyDescriptor(MediaStreamTrack.prototype, "readyState").get; let got = null;' +
+      ' document.getElementById("share").onclick = () => { const f = document.createElement("iframe"); document.body.append(f);' +
+      ' f.contentWindow.MediaDevices.prototype.getDisplayMedia.call(navigator.mediaDevices, { video: true, audio: true }).then((s) => { got = s; document.documentElement.dataset.share = "sharing"; }, (e) => { document.documentElement.dataset.share = "refused: " + e.name; }); };' +
+      ' window.cheat = () => got.getVideoTracks()[0].clone().stop();' +
+      ' window.capturing = () => !!got && got.getVideoTracks().some((t) => rr.call(t) === "live"); }</script>',
+    // #517 round 3, B6: a page opens a named popup, and the tab goes to another page of the site, which shares, finds the
+    // popup by its name (no new window), clones its track with the popup's prototype, and stops the original.
+    '/cheat-popup-open':
+      '<title>Cheat popup open</title><button id="pop">Pop</button><script>document.getElementById("pop").onclick = () => { window.open("", "pp", "width=200,height=200"); };</script>',
+    '/cheat-popup':
+      capturer('Cheat popup') +
+      KEPT +
+      "<script>window.cheat = () => { const p = window.open('', 'pp'); const t = window.firstTrack(); window.keep = p.MediaStreamTrack.prototype.clone.call(t); t.stop(); }; window.unpop = () => window.open('', 'pp').close();</script>",
+    // B4: once shared, a navigation that never commits (a 204): the page, and its capture, stay.
+    '/cheat-204': capturer('Cheat 204'),
+    '/204': '',
   };
   const server = createServer((req, res) => {
     if ((req.url ?? '').startsWith('/got')) reached.push(req.url!);
@@ -87,6 +150,20 @@ test.beforeAll(async () => {
       const { port: at } = server.address() as AddressInfo;
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
       res.end(`<title>Framed desktop</title><iframe allow="display-capture" src="http://localhost:${at}/desktop-inner"></iframe>`);
+      return;
+    }
+    // B7: the whole page sent, its response left open (chunked, or a Content-Length it never reaches) to be cut later:
+    // the document has committed, and its body then fails.
+    if (path === '/cheat-trunc-chunked' || path === '/cheat-trunc-length') {
+      const body = capturer('Cheat trunc') + `<p>${'x'.repeat(8192)}</p>`;
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', ...(path.endsWith('length') ? { 'content-length': String(Buffer.byteLength(body) + 100_000) } : {}) });
+      res.write(body);
+      truncated.push(res);
+      return;
+    }
+    if (path === '/204') {
+      res.writeHead(204);
+      res.end();
       return;
     }
     const body = pages[path];
@@ -314,6 +391,123 @@ test('a frame of another site in a page can’t capture the screen without Chord
       await new Promise((r) => setTimeout(r, 1500));
       expect(reached, `try ${i}`).toEqual([]);
     }
+  } finally {
+    await app.close();
+  }
+});
+
+test('a page that patches its own world, or claims the hook’s names from an earlier document, is still shown sharing while it captures (#510)', async () => {
+  // Each case past three of Chord's checks: about 7 s each.
+  test.setTimeout(180_000);
+  const app = await launch({ CHORD_HOME_URL: `${site.origin}/slides` });
+  try {
+    const shell = await pageWhere(app, isShell);
+    const popover = await pageWhere(app, isPopover);
+    const slides = await pageWhere(app, (url) => url === `${site.origin}/slides`);
+    await slides.waitForLoadState('load');
+    const broken: string[] = [];
+    // Whether the page still captures, by the track's own state (a getter saved before the page patched anything).
+    const captured = (page: Page) => page.evaluate(() => (window as unknown as { capturing(): boolean }).capturing());
+    // Past Chord's checks (every 2 s): the page still captures, and its row still says so. Each case is said, never stops the rest.
+    const stillSharing = async (page: Page, title: string) => {
+      await page.waitForTimeout(6_500);
+      const shown = await row(shell, title).locator('[aria-label="Stop sharing"]').count();
+      if (!(await captured(page))) broken.push(`${title}: the page stopped capturing`);
+      else if (shown === 0) broken.push(`${title}: shown as ended while it captures`);
+      return shown > 0;
+    };
+    // [path, title, what the page does once it shares, whether Chord can still stop it all]
+    const cases: [string, string, string?, boolean?][] = [
+      ['/cheat-set', 'Cheat set'],
+      ['/cheat-ready', 'Cheat ready'],
+      ['/cheat-dispatch', 'Cheat dispatch'],
+      // #517 round 1: B1 (its getter works as it shares), B2, B3 (each after the share), B4.
+      ['/cheat-species', 'Cheat species'],
+      ['/cheat-dict', 'Cheat dict', 'window.cheat()'],
+      ['/cheat-open', 'Cheat open', 'window.cheat()'],
+      ['/cheat-204', 'Cheat 204', 'location.href = "/204"'],
+      // #517 round 2, B5: another realm's prototypes (a frame of its own): a clone made there, a share got there. Shown
+      // sharing; Stop ends what Chord heard of, and says it can't be sure of the rest.
+      ['/cheat-realm-clone', 'Cheat realm clone', 'window.cheat()', false],
+      ['/cheat-realm-gdm', 'Cheat realm gdm', 'window.cheat()', false],
+    ];
+    for (const [path, title, after, stoppable = true] of cases) {
+      await open(shell, path, false);
+      const page = await pageWhere(app, (url) => url === `${site.origin}${path}`);
+      await expect(row(shell, title)).toBeVisible();
+      await shareTab(page, popover, /Slides/, false);
+      if (after) await page.evaluate(after);
+      if (await stillSharing(page, title)) {
+        await row(shell, title).locator('[aria-label="Stop sharing"]').click();
+        // Stop still ends it: the page no longer captures.
+        if (stoppable) await expect.poll(() => captured(page), title).toBe(false);
+        else {
+          // Not sure it can: said so, and the share stays shown.
+          await expect(shell.getByText("Chord can't stop this share.", { exact: false }), title).toBeVisible();
+          await expect(row(shell, title).locator('[aria-label="Stop sharing"]'), title).toBeVisible();
+        }
+      }
+      // The capturing page goes elsewhere: a share shown as ended on main is still going, and ends with its document.
+      await page.goto(`${site.origin}/other`);
+    }
+    // #517 round 4, B7: a committed page whose body then fails (the server cuts it: chunked, or short of its
+    // Content-Length) is still the page, capturing: still shown sharing, and Stop ends it.
+    for (const how of ['chunked', 'length']) {
+      const path = `/cheat-trunc-${how}`;
+      await open(shell, path, false);
+      const page = await pageWhere(app, (url) => url === `${site.origin}${path}`);
+      await expect(row(shell, 'Cheat trunc')).toBeVisible();
+      await shareTab(page, popover, /Slides/, false);
+      truncated.splice(0).forEach((res) => res.socket?.destroy());
+      if (await stillSharing(page, 'Cheat trunc')) {
+        await row(shell, 'Cheat trunc').locator('[aria-label="Stop sharing"]').click();
+        await expect.poll(() => captured(page), `Cheat trunc (${how})`).toBe(false);
+      }
+      await page.goto(`${site.origin}/other`);
+    }
+    // A committed error page ends a share (#517 round 1, B4): the page is gone, and its capture with it.
+    await open(shell, '/cheat-204', false);
+    const failing = await pageWhere(app, (url) => url === `${site.origin}/cheat-204`);
+    await shareTab(failing, popover, /Slides/, false);
+    const failingId = await tabIdByTitle(shell, 'Cheat 204');
+    const sharingOf = (id: string) =>
+      shell.evaluate(async (nodeId) => {
+        const { state } = await (window as unknown as { chord: { state: { snapshot(): Promise<{ state: { live: Record<string, { sharing?: boolean }> } }> } } }).chord.state.snapshot();
+        return state.live[nodeId]?.sharing ?? false;
+      }, id);
+    expect(await sharingOf(failingId)).toBe(true);
+    await failing.evaluate(() => (location.href = 'http://127.0.0.1:1/'));
+    await expect.poll(() => sharingOf(failingId), { timeout: 15_000 }).toBe(false);
+    // The names the hook answered to in one document, claimed by the next before it shares again.
+    await open(shell, '/cheat-key', false);
+    const key = await pageWhere(app, (url) => url === `${site.origin}/cheat-key`);
+    await expect(row(shell, 'Cheat key')).toBeVisible();
+    await shareTab(key, popover, /Slides/, false);
+    await key.evaluate(() => (window as unknown as { saveNames(): void }).saveNames());
+    await key.reload();
+    await expect(row(shell, 'Cheat key').locator('[aria-label="Stop sharing"]')).toHaveCount(0);
+    await shareTab(key, popover, /Slides/, false);
+    await stillSharing(key, 'Cheat key');
+    // #517 round 3, B6: a popup of the tab's outlives the page that opened it: the next page reaches it by its name.
+    await open(shell, '/cheat-popup-open', false);
+    const opener = await pageWhere(app, (url) => url === `${site.origin}/cheat-popup-open`);
+    const windows = app.windows().length;
+    await opener.click('#pop');
+    await expect.poll(() => app.windows().length).toBe(windows + 1);
+    await opener.goto(`${site.origin}/cheat-popup`);
+    await expect(row(shell, 'Cheat popup')).toBeVisible();
+    await shareTab(opener, popover, /Slides/, false);
+    await opener.evaluate(() => (window as unknown as { cheat(): void }).cheat());
+    if (await stillSharing(opener, 'Cheat popup')) {
+      await row(shell, 'Cheat popup').locator('[aria-label="Stop sharing"]').click();
+      await expect(shell.getByText("Chord can't stop this share.", { exact: false }), 'Cheat popup').toBeVisible();
+      // The popup closed: the clone made with its prototype outlives it, and the share is still shown.
+      await opener.evaluate(() => (window as unknown as { unpop(): void }).unpop());
+      await expect.poll(() => app.windows().length).toBe(windows);
+      await stillSharing(opener, 'Cheat popup');
+    }
+    await opener.goto(`${site.origin}/other`);
+    expect(broken).toEqual([]);
   } finally {
     await app.close();
   }
