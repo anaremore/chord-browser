@@ -21,24 +21,29 @@ export interface KeyboardHandlers {
   paused?(contents: WebContents): boolean;
 }
 
-/**
- * The reserved shortcut this key is, with your changes from Settings → Keyboard shortcuts: Chord takes it before the
- * page sees it (attachShortcuts). The one list for both what Chord runs and what isn't your using a page (#549).
- */
+/** The reserved shortcut this key is, with your changes from Settings → Keyboard shortcuts. */
 export function reservedShortcut(input: Parameters<typeof findShortcut>[0]): Shortcut | undefined {
   return findShortcut(input, platform, 'reserved', shortcutOverrides());
 }
 
 /**
+ * The key events Chord took for itself: a reserved shortcut whose action ran, so the page never saw it (#549, round 1
+ * of #557). Recorded by attachShortcuts, read by watchYourHands on the same event, which comes after it: a contents'
+ * router is attached before its hands (invariants.test.ts pins the order). A reserved key with no action that runs
+ * (tab.moveDown, say) isn't taken: the page gets it, and it's your input there.
+ */
+const taken = new WeakSet<object>();
+
+/**
  * Your hands in a page, as it sees them (before it): a key you press there or a button pressed, never input Chord sends
  * for an agent (control/input.ts). Not a modifier alone (Alt+Tab's Alt: the owner's test of the 0.15 preview), not the
- * pointer moving (the owner's test of 9d1ad40), and **not a key Chord takes for itself** (#549): Stop's Ctrl+. / ⌘.
- * above all, which must stop the assistant as Stop does, never end its lease as your own input would (that left the
- * clipboard it changed unrestored, and said you used the tab). The page never sees those keys.
+ * pointer moving (the owner's test of 9d1ad40), and **not a key Chord takes for itself** (#549): one whose action ran,
+ * so the page never sees it (`taken`). Stop's Ctrl+. / ⌘. above all, which must stop the assistant as Stop does, never end
+ * its lease as your own input would (that left the clipboard it changed unrestored, and said you used the tab).
  */
 export function watchYourHands(contents: WebContents, yours: (why: string) => void): void {
-  contents.on('before-input-event', (_event, input) => {
-    if (usesTheTab(input) && !isAgentInput(contents) && !reservedShortcut(input)) yours(inputWhy(input));
+  contents.on('before-input-event', (event, input) => {
+    if (usesTheTab(input) && !isAgentInput(contents) && !taken.has(event)) yours(inputWhy(input));
   });
   contents.on('before-mouse-event', (_event, mouse) => {
     if (clicksTheTab(mouse) && !isAgentInput(contents)) yours(inputWhy(mouse));
@@ -64,6 +69,10 @@ export function attachShortcuts(contents: WebContents, handlers: KeyboardHandler
     }
     // Your changes from Settings → Keyboard shortcuts apply here, live.
     const shortcut = reservedShortcut(input);
-    if (shortcut && handlers.run(shortcut.id, contents)) event.preventDefault();
+    if (shortcut && handlers.run(shortcut.id, contents)) {
+      event.preventDefault();
+      // Chord's, not the page's: never your input there (watchYourHands, on this same event).
+      taken.add(event);
+    }
   });
 }

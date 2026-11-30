@@ -12,7 +12,8 @@
  *   AGENT_UNTHROTTLED_IDLE_MS, its tabs are unthrottled and Browser keeps them
  *   parked (off screen, painting). Then throttled again, as every hidden page
  *   is. A tab that stops being the agent's (Keep) leaves the set at once.
- * - **Your hands first**: a key you press in an agent's tab pauses the agent
+ * - **Your hands first**: a key you press in an agent's tab (not one Chord
+ *   takes for itself: keyboard.ts' watchYourHands, #549) pauses the agent
  *   there until you leave the tab or let it continue.
  * - **Held, for the agent**: dialogs, file pickers, popups and downloads its
  *   tabs tried go into its next result, never one from a tab now on a site the

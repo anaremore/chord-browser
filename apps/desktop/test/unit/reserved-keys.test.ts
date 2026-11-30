@@ -26,14 +26,14 @@ afterEach(() => {
 
 const mac = process.platform === 'darwin';
 /** A key as Electron's before-input-event gives it, with Mod as this platform's. */
-const key = (k: string, code: string, mods: { mod?: boolean; shift?: boolean } = {}) => ({
+const key = (k: string, code: string, mods: { mod?: boolean; shift?: boolean; alt?: boolean } = {}) => ({
   type: 'keyDown',
   key: k,
   code,
   control: !mac && !!mods.mod,
   meta: mac && !!mods.mod,
   shift: !!mods.shift,
-  alt: false,
+  alt: !!mods.alt,
 });
 const STOP = key('.', 'Period', { mod: true });
 const NEW_TAB = key('t', 'KeyT', { mod: true });
@@ -74,11 +74,13 @@ async function acting() {
   const hands: string[] = [];
   // Order as browser.ts attaches them: the shortcuts first, then your hands.
   attachShortcuts(contents, {
+    // As browser.ts' runAction: true only for an action it has (round 1 of #557, Fable's N3: a stub that always said true
+    // hid B1). tab.moveDown has keys and no action, so its key goes on to the page.
     run: (action) => {
       ran.push(action);
       // The assistant's Stop: its own lease ends, with its owner (endActing).
       if (action === 'agents.stopAll') watch.endUserLease(contents, 'chat:1');
-      return true;
+      return action !== 'tab.moveDown';
     },
     onControlUp: () => undefined,
   });
@@ -117,6 +119,14 @@ describe('A key Chord takes for itself is never your input in a page (#549)', ()
     expect(t.hands).toEqual([]);
     expect(watch.userLeaseOwner(t.contents)).toBe('chat:1');
     t.end();
+  });
+
+  it('a reserved key Chord doesn’t take (no action runs it, so the page gets it: tab.moveDown) is your input (round 1 of #557, B1)', async () => {
+    const t = await acting();
+    await t.press(mac ? key('ArrowDown', 'ArrowDown', { mod: true, shift: true, alt: true }) : key('PageDown', 'PageDown', { mod: true, shift: true }));
+    expect(t.ran).toEqual(['tab.moveDown']);
+    expect(t.hands.length).toBe(1);
+    expect(watch.userLeaseOwner(t.contents)).toBeNull();
   });
 
   it('a key of yours (a letter) is still your input: the lease ends as yours, and what’s on the clipboard stays yours', async () => {

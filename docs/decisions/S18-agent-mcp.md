@@ -452,7 +452,7 @@ Each item says where its answer comes from: **carries over** (M2c or M2d, unchan
 
 **F. Focus, keyboard, and you**
 
-- **F1. You use the tab while it acts.** Your key or click in the tab, your reload, back, forward or typed address: acting ends **for this message**; the action in flight sends nothing more, held sends fail, cards come down, the chat says *Stopped: you used the tab*. Your next message acts again (the owner's answer 5). *New in M2e.*
+- **F1. You use the tab while it acts.** Your key (not one Chord takes for itself, such as Stop's Ctrl+. / ⌘., which stops it as Stop does: #549) or click in the tab, your reload, back, forward or typed address: acting ends **for this message**; the action in flight sends nothing more, held sends fail, cards come down, the chat says *Stopped: you used the tab*. Your next message acts again (the owner's answer 5). *New in M2e.*
 - **F2. You use the tab right after it acted** (Neon's B3). Your own input ends the after-window and the tail **at once**: your click, picker, passkey, download or clipboard right after the assistant's is never caught. What was already held for the assistant fails; nothing of yours is held. No chat row after a finished turn. *New in M2e.*
 - **F3. You type in the chat while it acts.** The assistant's input goes to the page's WebContents only. *Carries over*, with an E2E row.
 - **F4. Keys or text in the wrong place.** The typing guard, dormant in Chord's page preload (top frame), armed only during an action. Frames: E5. *New in M2e.*
