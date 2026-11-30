@@ -16,6 +16,10 @@
  * - its origin is the top's, exactly (`location.origin` as the address gives it), and not opaque;
  * - every frame above it holds the same.
  *
+ * **The top document** (#512): one sandboxed by its CSP `sandbox` header gets no agent at all, so no frame either
+ * (`startAgents`, `sandboxedTop`). Only the probe's sandboxed answer refuses it; an answer it can't read keeps the agent
+ * (fails open, #68's N4), and the refusal is silent, as for a frame. A tab it opens isn't covered here (#598).
+ *
  * A frame's agent is released when its frame goes (removed, navigated, sandboxed, another origin): its listeners, its
  * forms, its fill and its slot. Its window's `pagehide` starts a look at the frames, as a frame's `load` does.
  *
@@ -92,6 +96,25 @@ export function sandboxedDocument(doc: Document, setter: ((this: Document, v: st
   }
   sandboxedDocs.set(doc, sandboxed);
   return sandboxed;
+}
+
+/** What Chromium throws setting `''` on a sandboxed document (a frame's, or a top one's with a CSP `sandbox` header). */
+export const SANDBOXED_DOMAIN_MESSAGE = "Failed to set the 'domain' property on 'Document': Assignment is forbidden for sandboxed iframes.";
+
+/**
+ * Whether the top document says it's sandboxed (#512): only on that positive answer, the setter throwing exactly
+ * SANDBOXED_DOMAIN_MESSAGE. Unlike a frame's (sandboxedDocument, which fails closed), an answer the probe can't read
+ * (no setter, no throw, another message: a Chromium that changes `document.domain`) keeps the top document's agent
+ * running, as #68's N4 decided: failing closed there would turn passwords off on every page.
+ */
+export function sandboxedTop(doc: Document, setter: ((this: Document, v: string) => void) | null = domainSetter): boolean {
+  if (!setter) return false;
+  try {
+    setter.call(doc, '');
+  } catch (e) {
+    return messageOf(e) === SANDBOXED_DOMAIN_MESSAGE;
+  }
+  return false;
 }
 
 /**
@@ -246,6 +269,10 @@ export type AgentsStop = (() => void) & { stats(): { agents: number; forms: numb
 export function startAgents(bridge: PasswordsBridge, options: Pick<AgentOptions, 'document' | 'window'> = {}): AgentsStop {
   const doc = options.document ?? document;
   const win = options.window ?? window;
+  // #512: a top document with sandbox flags (a CSP `sandbox` header, which anyone can serve, so the frame gate's refusal
+  // could otherwise be walked around by linking to it) gets no agent, as a sandboxed frame's document gets none: nothing
+  // focused, reported, filled or saved. Chrome fills such a page; Chord doesn't.
+  if (sandboxedTop(doc)) return Object.assign(() => {}, { stats: () => ({ agents: 0, forms: 0, fills: 0, owners: 0 }), documents: () => [] as Document[] });
   const origin = new URL(String(urlOf.call(doc))).origin;
   const ids = { value: 1 };
   /** Each agent's last forms, in the order they started (the top's first). */

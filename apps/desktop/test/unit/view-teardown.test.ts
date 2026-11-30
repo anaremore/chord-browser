@@ -64,6 +64,7 @@ function tabs() {
     onTitle: vi.fn(),
     onPopupCreated: vi.fn(),
     onPeek: vi.fn(),
+    onPeekGuest: vi.fn(() => false),
   });
 }
 

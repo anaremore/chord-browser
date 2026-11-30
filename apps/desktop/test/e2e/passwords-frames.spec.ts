@@ -18,7 +18,7 @@
  */
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { expect, test, type ElectronApplication } from '@playwright/test';
@@ -283,5 +283,37 @@ test('passwords: a frame sign-in’s own answer: a 401 or its form again takes i
     await expect(save.getByLabel('Username')).toHaveValue(USER);
   } finally {
     await app.close();
+  }
+});
+
+test('passwords: a top-level sign-in page served with a CSP sandbox header gets no save card; the same page without it does (#512)', async () => {
+  test.setTimeout(120_000);
+  const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-passwords-top-sandbox-'));
+  const app = await launch({ CHORD_HOME_URL: `${site.origin}/frame-form/csp`, CHORD_E2E_HOOKS: '1', CHORD_APPEARANCE: 'light', CHORD_E2E_NO_KEYRING: '1' }, { profile });
+  try {
+    const page = await pageWhere(app, (u) => u.startsWith(`${site.origin}/frame-form/csp`));
+    const popover = await pageWhere(app, isCards);
+    const save = popover.getByRole('dialog', { name: `Save this password for ${site.host}?` });
+    const signIn = async () => {
+      await app.evaluate(() => (globalThis as unknown as { chordTestHooks: Hooks }).chordTestHooks.clearPasswordEvents());
+      await page.locator('#email').click();
+      await page.waitForTimeout(300);
+      await page.locator('#email').fill(USER);
+      await page.locator('#password').fill(PASSWORD);
+      await page.locator('#go').click();
+    };
+    // Sandboxed by its header (allow-same-origin): no agent, so nothing is reported, and no card. A fixed wait, then nothing.
+    await signIn();
+    await page.waitForTimeout(3_000);
+    expect(await types(app)).toEqual([]);
+    await expect(save).toHaveCount(0);
+    // The canary: the same page without the header is offered for saving.
+    await page.goto(`${site.origin}/frame-form/ok`);
+    await expect.poll(() => inAgentWorld(app, `${site.origin}/frame-form/ok`, 'typeof chordPasswords'), { timeout: 10_000 }).toBe('object');
+    await signIn();
+    await expect(save).toBeVisible({ timeout: 15_000 });
+  } finally {
+    await app.close();
+    rmSync(profile, { recursive: true, force: true });
   }
 });
