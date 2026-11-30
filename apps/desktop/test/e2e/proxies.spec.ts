@@ -8,7 +8,7 @@
  */
 import { createHash, randomUUID } from 'node:crypto';
 import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import { createServer, request as httpRequest, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { createServer as createTcpServer, connect, type AddressInfo, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -1072,12 +1072,13 @@ test('a chord’s own proxy carries its Peek, its mini window and its download, 
  * and opens the socket again half a second after it closes, as an app does. Everything that reaches it came direct (a
  * proxy here serves its own pages, and can't tunnel a socket): it counts what's open, and every request.
  */
-async function startLive(): Promise<{ server: Server; port: number; streams: () => number; sockets: () => number; requests: string[] }> {
+async function startLive(): Promise<{ server: Server; port: number; streams: () => number; sockets: () => number; requests: { url: string; from: number }[] }> {
   const streams = new Set<ServerResponse>();
   const sockets = new Set<Socket>();
-  const requests: string[] = [];
+  /** Each request, and the port it came from: a tunnel's upstream port, or the browser's own (direct). */
+  const requests: { url: string; from: number }[] = [];
   const server = createServer((req, res) => {
-    requests.push(req.url ?? '');
+    requests.push({ url: req.url ?? '', from: req.socket.remotePort ?? 0 });
     if (req.url === '/stream') {
       res.writeHead(200, { 'content-type': 'text/plain', 'cache-control': 'no-store' });
       streams.add(res);
@@ -1096,7 +1097,7 @@ async function startLive(): Promise<{ server: Server; port: number; streams: () 
     </script>`);
   });
   server.on('upgrade', (req: IncomingMessage, socket: Socket) => {
-    requests.push(`upgrade ${req.url ?? ''}`);
+    requests.push({ url: `upgrade ${req.url ?? ''}`, from: socket.remotePort ?? 0 });
     const accept = createHash('sha1').update(`${req.headers['sec-websocket-key']}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest('base64');
     socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
     sockets.add(socket);
@@ -1111,8 +1112,42 @@ async function startLive(): Promise<{ server: Server; port: number; streams: () 
   return { server, port, streams: () => streams.size, sockets: () => sockets.size, requests };
 }
 
-test('a page’s open stream and WebSocket don’t carry on around a proxy set after they opened (#467)', async () => {
+/**
+ * A forward proxy that reaches the live site for real: a page's requests (absolute URIs) forwarded, and a CONNECT (a
+ * WebSocket through a proxy) tunnelled. Its upstream connections' ports tell the site's requests that came through it.
+ */
+async function startTunnel(livePort: number): Promise<{ server: Server; port: number; upstream: Set<number> }> {
+  const upstream = new Set<number>();
+  const server = createServer((req, res) => {
+    const target = new URL(req.url ?? '');
+    const out = httpRequest({ host: '127.0.0.1', port: livePort, method: req.method, path: `${target.pathname}${target.search}`, headers: req.headers, agent: false }, (answer) => {
+      res.writeHead(answer.statusCode ?? 502, answer.headers);
+      answer.pipe(res);
+    });
+    out.on('socket', (s) => s.on('connect', () => upstream.add(s.localPort ?? 0)));
+    out.on('error', () => res.destroy());
+    res.on('close', () => out.destroy());
+    req.pipe(out);
+  });
+  server.on('connect', (_req: IncomingMessage, client: Socket, head: Buffer) => {
+    const up = connect(livePort, '127.0.0.1', () => {
+      upstream.add(up.localPort ?? 0);
+      client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+      if (head.length) up.write(head);
+      up.pipe(client);
+      client.pipe(up);
+    });
+    up.on('error', () => client.destroy());
+    client.on('error', () => up.destroy());
+    client.on('close', () => up.destroy());
+  });
+  const { port } = await listen(server);
+  return { server, port, upstream };
+}
+
+test('a page’s open stream and WebSocket don’t carry on around a proxy set after they opened, and open again through it (#467)', async () => {
   const live = await startLive();
+  const tunnel = await startTunnel(live.port);
   const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
   const app = await launch(profile, { CHORD_HOME_URL: 'about:blank' });
   try {
@@ -1129,15 +1164,19 @@ test('a page’s open stream and WebSocket don’t carry on around a proxy set a
         (window as unknown as { chord: { settings: { set(s: unknown): Promise<void> } } }).chord.settings.set({
           proxy: { mode: 'server', server: { scheme: 'http', host: '127.0.0.1', port, bypass: [] }, pac: null },
         }),
-      proxyA.port,
+      tunnel.port,
     );
-    // What was open ends, and nothing reaches the site direct again (the page's socket would open again at once).
-    await expect.poll(() => [live.streams(), live.sockets()], { timeout: 10_000, message: 'the stream and the socket opened before the proxy still open, direct' }).toEqual([0, 0]);
+    // What was open ends; the page loads again through the proxy, and opens its stream and socket again through it.
+    const direct = () => live.requests.slice(before).filter((r) => !tunnel.upstream.has(r.from));
+    await expect.poll(() => live.requests.slice(before).map((r) => r.url), { timeout: 15_000 }).toEqual(expect.arrayContaining(['/page', '/stream', 'upgrade /ws']));
+    await expect.poll(() => [live.streams(), live.sockets()], { timeout: 10_000, message: 'the stream and the socket open, once each' }).toEqual([1, 1]);
+    expect(direct(), 'requests that reached the site direct after the proxy was set').toEqual([]);
     await new Promise((resolve) => setTimeout(resolve, 2_000));
-    expect(live.requests.slice(before), 'requests that reached the site direct after the proxy was set').toEqual([]);
+    expect(direct(), 'requests that reached the site direct after the proxy was set, 2 s on').toEqual([]);
   } finally {
     await app.close();
     live.server.close();
+    tunnel.server.close();
   }
   rmSync(profile, { recursive: true, force: true, maxRetries: 3 });
 });
