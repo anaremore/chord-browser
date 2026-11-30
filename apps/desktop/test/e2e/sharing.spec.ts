@@ -513,6 +513,40 @@ test('a page that patches its own world, or claims the hook’s names from an ea
   }
 });
 
+test('no MediaStreamTrack or MediaStream subtype has a clone of its own, so the share hook’s wrappers see every clone (#616: fails on the Electron upgrade that adds one)', async () => {
+  const app = await launch({ CHORD_HOME_URL: `${site.origin}/slides` });
+  try {
+    const slides = await pageWhere(app, (url) => url === `${site.origin}/slides`);
+    await slides.waitForLoadState('load');
+    const { subtypes, own } = await slides.evaluate(() => {
+      const found: string[] = [];
+      const seen: string[] = [];
+      for (const name of Object.getOwnPropertyNames(window)) {
+        let value: unknown;
+        try {
+          value = (window as unknown as Record<string, unknown>)[name];
+        } catch {
+          continue;
+        }
+        if (typeof value !== 'function' || !value.prototype) continue;
+        for (const base of [MediaStreamTrack, MediaStream]) {
+          if (value === base || !(value.prototype instanceof base)) continue;
+          seen.push(name);
+          if (Object.prototype.hasOwnProperty.call(value.prototype, 'clone')) found.push(name);
+        }
+      }
+      return { subtypes: seen, own: found };
+    });
+    // The check sees subtypes at all (Chromium 156 has CanvasCaptureMediaStreamTrack among them): never vacuous.
+    expect(subtypes.length, JSON.stringify(subtypes)).toBeGreaterThan(0);
+    // A subtype's own clone would go round preload/share-hook.ts' wrappers (MediaStreamTrack.prototype.clone,
+    // MediaStream.prototype.clone): wrap it there too, then add it here.
+    expect(own).toEqual([]);
+  } finally {
+    await app.close();
+  }
+});
+
 test('a shared tab never sleeps or goes to the archive, and keeps painting off screen while another tab is shown', async () => {
   const app = await launch({ CHORD_HOME_URL: `${site.origin}/meet`, CHORD_IDLE_CHECK_MS: '300', CHORD_SLEEP_AFTER_MS: '5000', CHORD_ARCHIVE_AFTER_MS: '5000' });
   try {
