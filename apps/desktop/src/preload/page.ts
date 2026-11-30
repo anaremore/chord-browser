@@ -154,13 +154,14 @@ if (!agentTab && isTop && (protocol === 'https:' || protocol === 'http:')) {
   installCopyReport(globalThis as unknown as Parameters<typeof installCopyReport>[0], () => ipcRenderer.send('page:copied'));
 }
 // Sharing's watch (#510, share-hook.ts): the page's shared tracks, followed from this world, so main can tell when its
-// share is over and stop it from the sidebar. The hook goes into the page's world now, before any of its scripts, with
-// an event type made for this document; an agent's tab never shares.
+// share is over and stop it from the sidebar. The hook goes into the page's world now, before any of its scripts; an
+// agent's tab never shares.
 if (!agentTab && isTop && (protocol === 'https:' || protocol === 'http:')) {
-  const bytes = (globalThis as unknown as { crypto: { getRandomValues(a: Uint8Array): Uint8Array } }).crypto.getRandomValues(new Uint8Array(16));
-  const type = `chord-share-${[...bytes].map((b) => b.toString(16).padStart(2, '0')).join('')}`;
-  contextBridge.executeInMainWorld({ func: shareHook, args: [type] });
-  const shares = watchShares(globalThis as unknown as Parameters<typeof watchShares>[0], type);
+  // An element in no document, made here and handed to the hook alone: the page never holds it, and document.open()
+  // can't take its listener away (#517 round 1, B3).
+  const reports = (globalThis as unknown as { document: { createElement(tag: string): Parameters<typeof watchShares>[0] } }).document.createElement('chord-share');
+  contextBridge.executeInMainWorld({ func: shareHook, args: [reports] });
+  const shares = watchShares(reports, (globalThis as unknown as { Event: Parameters<typeof watchShares>[1] }).Event);
   ipcRenderer.on('chord:share', (_event, ask: { id: number; op: string }) =>
     ipcRenderer.send('page:share', { id: ask.id, value: ask.op === 'stop' ? shares.stop() : shares.count() }),
   );

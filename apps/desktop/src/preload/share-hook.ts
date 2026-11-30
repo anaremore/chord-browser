@@ -5,14 +5,16 @@
  *
  * Two halves, so the page can't make Chord say sharing ended while it captures:
  * - `shareHook`, in the page's own world as its document starts, before any of its scripts: it wraps
- *   `getDisplayMedia` and the two ways to clone a track, and reports each track the page gets (and each clone of one)
- *   with a `MediaStreamTrackEvent` of a type made for this document. Everything it calls was taken as it started
- *   (`Reflect.apply`, `dispatchEvent`, the event's constructor, the originals it wraps), so a page that patches its
- *   world later changes nothing of it. A page that learns the type can only report more tracks, which keeps sharing
- *   shown longer: never shorter.
+ *   `getDisplayMedia` and the two ways to clone a track, and reports each track the page gets, and each clone of a
+ *   reported or display-captured track, to Chord's world: as a `MediaStreamTrackEvent` dispatched on an element the
+ *   preload made (`watchShares`), which the page never holds. What it calls on its way was taken as it started
+ *   (`Reflect`, `dispatchEvent`, the event's constructor, `then`, `getTracks`, `getSettings`, the originals it
+ *   wraps), and it reads nothing through a prototype the page owns: the promise it waits on gets its own
+ *   `constructor` (undefined: the built-in `then` then makes its promise without asking the page), and the event's
+ *   options have no prototype. A page that patches its world later doesn't run code inside the report.
  * - `watchShares`, in Chord's own world (the preload's): it hears those events, keeps the tracks (each by this world's
- *   own wrapper of the same track), and answers main's questions with this world's own `readyState` and `stop()`,
- *   which the page can't patch. Until it has heard of a track it says -1: main keeps showing the share.
+ *   own wrapper of the same track), and answers main with this world's own `readyState` and `stop()`, which the page
+ *   can't patch. Until it has heard of a track, main keeps showing the share.
  */
 
 /** The page's globals the hook touches (the preload's project has no DOM types; this runs in the page's own world). */
@@ -20,7 +22,7 @@ interface HookGlobals {
   MediaDevices?: { prototype: Record<string, unknown> };
   MediaStream?: { prototype: Record<string, unknown> };
   MediaStreamTrack?: { prototype: Record<string, unknown> };
-  MediaStreamTrackEvent?: new (type: string, init: { track: unknown }) => unknown;
+  MediaStreamTrackEvent?: new (type: string, init: object) => unknown;
   EventTarget: { prototype: { dispatchEvent: (event: unknown) => boolean } };
   WeakSet: WeakSetConstructor;
   Proxy: ProxyConstructor;
@@ -28,21 +30,28 @@ interface HookGlobals {
   Reflect: typeof Reflect;
 }
 
+/** The event the hook reports a track with, on the preload's element. */
+export const SHARE_EVENT = 'chord-share';
+
 /**
- * Runs in the page's world (`contextBridge.executeInMainWorld`): self-contained, as it's sent as source. `type` is the
- * event type it reports with, made for this document.
+ * Runs in the page's world (`contextBridge.executeInMainWorld`): self-contained, as it's sent as source. `to`: the
+ * element the preload made (in no document), which the hook reports on; only the hook and the preload hold it.
  */
-export function shareHook(type: string): void {
+export function shareHook(to: unknown): void {
+  'use strict';
   const g = globalThis as unknown as HookGlobals;
-  const apply = g.Reflect.apply;
+  const R = g.Reflect;
+  const apply = R.apply;
+  const define = R.defineProperty;
   const dispatch = g.EventTarget.prototype.dispatchEvent;
   const TrackEvent = g.MediaStreamTrackEvent;
   const mediaDevices = g.MediaDevices?.prototype;
   const streams = g.MediaStream?.prototype;
   const tracks = g.MediaStreamTrack?.prototype;
-  if (!TrackEvent || !mediaDevices || !streams || !tracks) return;
+  if (!TrackEvent || !mediaDevices || !streams || !tracks || !to) return;
   const getDisplayMedia = mediaDevices['getDisplayMedia'];
   const getTracks = streams['getTracks'] as (this: unknown) => unknown[];
+  const getSettings = tracks['getSettings'] as (this: unknown) => Record<string, unknown>;
   const cloneTrack = tracks['clone'];
   const cloneStream = streams['clone'];
   const then = g.Promise.prototype.then;
@@ -55,9 +64,11 @@ export function shareHook(type: string): void {
   const report = (track: unknown) => {
     try {
       apply(add, seen, [track as object]);
-      apply(dispatch, globalThis, [new TrackEvent(type, { track })]);
+      // Options with no prototype: their dictionary is read without a getter the page put on Object.prototype.
+      // The event's name written out: the hook is sent as source, so it reads nothing of this module (SHARE_EVENT).
+      apply(dispatch, to, [new TrackEvent('chord-share', { __proto__: null, track })]);
     } catch {
-      // The page broke this one; it goes unreported, which keeps the share shown.
+      // Nothing the page can reach throws here; a failure goes unreported, which keeps the share shown.
     }
   };
   // Indexes only: a for…of would call the page's Array iterator.
@@ -68,6 +79,16 @@ export function shareHook(type: string): void {
       return [];
     }
   };
+  // A track Chord reported, or one that captures a display (its own settings say so, read by the getter taken first).
+  const shared = (track: unknown) => {
+    try {
+      if (apply(has, seen, [track as object])) return true;
+      const settings = typeof getSettings === 'function' ? apply(getSettings, track, []) : null;
+      return Boolean(settings && R.getOwnPropertyDescriptor(settings, 'displaySurface'));
+    } catch {
+      return false;
+    }
+  };
   const reportAll = (stream: unknown) => {
     const list = listOf(stream);
     for (let i = 0; i < list.length; i++) report(list[i]);
@@ -75,18 +96,21 @@ export function shareHook(type: string): void {
   };
   // Each wrapper is a Proxy of the original, so it still reads as built-in.
   mediaDevices['getDisplayMedia'] = new ProxyOf(getDisplayMedia as (...args: unknown[]) => unknown, {
-    apply: (target, self, args) => apply(then, apply(target, self, args), [reportAll]),
+    apply: (target, self, args) => {
+      const asked = apply(target, self, args) as object;
+      // Its own constructor, undefined: `then` makes its promise with the built-in Promise, never a constructor (or a
+      // getter for one) the page put on Promise.prototype, so nothing of the page's runs before the tracks are reported.
+      // A promise that won't take it isn't the built-in's: the page gets it as it is (unreported: the share stays shown).
+      if (!define(asked, 'constructor', { __proto__: null, value: undefined } as PropertyDescriptor)) return asked;
+      return apply(then, asked, [reportAll]);
+    },
   });
-  // A clone captures as its original does: reported when its original was.
+  // A clone captures as its original does: reported when its original was, or captures a display.
   if (typeof cloneTrack === 'function')
     tracks['clone'] = new ProxyOf(cloneTrack as (...args: unknown[]) => unknown, {
       apply: (target, self, args) => {
         const copy = apply(target, self, args);
-        try {
-          if (apply(has, seen, [self as object])) report(copy);
-        } catch {
-          // The page broke this one; it goes unreported, which keeps the share shown.
-        }
+        if (shared(self)) report(copy);
         return copy;
       },
     });
@@ -95,14 +119,8 @@ export function shareHook(type: string): void {
       apply: (target, self, args) => {
         const copy = apply(target, self, args);
         const from = listOf(self);
-        const to = listOf(copy);
-        for (let i = 0; i < from.length && i < to.length; i++) {
-          try {
-            if (apply(has, seen, [from[i] as object])) report(to[i]);
-          } catch {
-            // The page broke this one; it goes unreported, which keeps the share shown.
-          }
-        }
+        const toList = listOf(copy);
+        for (let i = 0; i < from.length && i < toList.length; i++) if (shared(from[i])) report(toList[i]);
         return copy;
       },
     });
@@ -115,47 +133,48 @@ interface Track {
   dispatchEvent(event: unknown): boolean;
 }
 
-/** Chord's own world's window, for the events. */
-interface WatchWindow {
-  addEventListener(type: string, listener: (event: { track?: unknown }) => void, capture: boolean): void;
-  Event: new (type: string) => unknown;
+/** The element the hook reports on, in Chord's own world. */
+interface Reports {
+  addEventListener(type: string, listener: (event: { track?: unknown }) => void): void;
 }
 
 /**
- * In the preload's world: hears the hook's reports and answers main. `count`: how many of the page's shared tracks
- * still capture, or -1 before the hook has reported one. `stop`: ends each that does, as the OS would (its "ended"
- * event), and says how many; -1 before the hook has reported one (Chord can't reach that share).
+ * In the preload's world: hears the hook's reports on `on` (an element in no document, which `document.open()` can't
+ * take away) and answers main. `count`: how many of the page's shared tracks still capture, and how many it has been
+ * told of in this document in all (main compares that with what it read as a share began). `stop`: ends each that
+ * still captures, as the OS would (its "ended" event), and says how many; -1 before it has heard of one (Chord can't
+ * reach that share).
  */
-export function watchShares(win: WatchWindow, type: string): { count(): number; stop(): number } {
+export function watchShares(on: Reports, Event: new (type: string) => unknown): { count(): { live: number; heard: number }; stop(): number } {
   const tracks = new Set<Track>();
-  let heard = false;
-  // Capture, on the window, registered before any of the page's scripts run: the first to hear it.
-  win.addEventListener(
-    type,
-    (event) => {
-      const track = event.track as Track | undefined;
-      if (!track || typeof track.readyState !== 'string') return;
-      tracks.add(track);
-      heard = true;
-    },
-    true,
-  );
-  const live = () => [...tracks].filter((t) => t.readyState === 'live');
+  let heard = 0;
+  // Those that ended are let go, so the page can drop them.
+  const prune = () => {
+    for (const t of tracks) if (t.readyState !== 'live') tracks.delete(t);
+  };
+  on.addEventListener(SHARE_EVENT, (event) => {
+    const track = event.track as Track | undefined;
+    if (!track || typeof track.readyState !== 'string') return;
+    prune();
+    tracks.add(track);
+    heard++;
+  });
   return {
     count: () => {
-      if (!heard) return -1;
-      for (const t of tracks) if (t.readyState !== 'live') tracks.delete(t);
-      return tracks.size;
+      prune();
+      return { live: tracks.size, heard };
     },
     stop: () => {
-      if (!heard) return -1;
+      if (heard === 0) return -1;
+      prune();
       let stopped = 0;
-      for (const t of live()) {
+      for (const t of [...tracks]) {
         t.stop();
         // stop() doesn't fire "ended"; pages listen for it to say sharing stopped, as when the OS ends it.
-        t.dispatchEvent(new win.Event('ended'));
+        t.dispatchEvent(new Event('ended'));
         stopped++;
       }
+      prune();
       return stopped;
     },
   };

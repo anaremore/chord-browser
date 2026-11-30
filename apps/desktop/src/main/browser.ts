@@ -508,13 +508,20 @@ export class Browser {
         options.adBlocking.attachPage(contents);
         this.effects.attachPage(contents);
         contents.on('did-stop-loading', () => this.previews.loaded(nodeId));
-        // Whatever a page asked for is denied once it's gone or replaced by another page; a share ends.
+        // Whatever a page asked for is denied once it's gone or replaced by another page.
         contents.on('did-start-navigation', (details) => {
           if (!details.isMainFrame || details.isSameDocument) return;
           options.permissions.forgetTab(nodeId);
-          options.screenShare.forgetTab(nodeId);
           options.httpAuth.forgetTab(nodeId);
           options.passkeys.forgetTab(nodeId);
+        });
+        // A share ends once another page has replaced it, never when a navigation only starts: one that never commits (a
+        // 204, a download) leaves the page, and its capture, where they were (#517 round 1, B4). Electron says nothing on
+        // did-navigate for an error page, which replaces it too: a failed load of the main frame commits one, unless it
+        // was aborted (-3: a download, a navigation called off).
+        contents.on('did-navigate', () => options.screenShare.forgetTab(nodeId));
+        contents.on('did-fail-load', (_event, errorCode, _description, _url, isMainFrame) => {
+          if (isMainFrame && errorCode !== -3) options.screenShare.forgetTab(nodeId);
         });
         contents.once('destroyed', () => {
           options.permissions.forgetTab(nodeId);

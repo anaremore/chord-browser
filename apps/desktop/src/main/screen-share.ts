@@ -130,21 +130,32 @@ function desktopSource(source: DesktopCapturerSource): ShareSource {
 const ASK_MS = 1000;
 let asked = 0;
 
+/** How a page's share goes, as its preload says: tracks still capturing, and how many it was told of in this document in all. */
+type ShareCount = { live: number; heard: number };
+
+const count = (n: unknown): n is number => Number.isInteger(n) && (n as number) >= 0;
+
 /**
- * Asks the frame's preload (preload/share-hook.ts, Chord's own world there) how many of its shared tracks still
- * capture (`count`), or to end them (`stop`). -1 when it hasn't heard of one, has no preload (a frame of yours: only a
- * tab's top frame has one), or doesn't answer in time: Chord keeps showing the share. Only that frame's preload can
- * answer: the page has no way to send on it.
+ * Asks the frame's preload (preload/share-hook.ts, Chord's own world there) how its shared tracks go (`count`), or to
+ * end them (`stop`: how many it ended, -1 when it hasn't heard of one). Null for `count`, and -1 for `stop`, when it
+ * has no preload (a frame of yours: only a tab's top frame has one) or doesn't answer in time: Chord keeps showing the
+ * share. Only that frame's preload can answer: the page has no way to send on it.
  */
-function askFrame(frame: WebFrameMain, op: 'count' | 'stop'): Promise<number> {
+function askFrame(frame: WebFrameMain, op: 'count'): Promise<ShareCount | null>;
+function askFrame(frame: WebFrameMain, op: 'stop'): Promise<number>;
+function askFrame(frame: WebFrameMain, op: 'count' | 'stop'): Promise<ShareCount | number | null> {
+  const none = op === 'count' ? null : -1;
   return new Promise((resolve) => {
     const id = ++asked;
     let timer: ReturnType<typeof setTimeout> | null = null;
     const listener = (_event: unknown, answer: unknown) => {
       const a = answer as { id?: unknown; value?: unknown } | null;
-      if (a?.id === id) done(Number.isInteger(a.value) && (a.value as number) >= -1 ? (a.value as number) : -1);
+      if (a?.id !== id) return;
+      const v = a.value as { live?: unknown; heard?: unknown } | number | null | undefined;
+      if (op === 'stop') done(Number.isInteger(v) && (v as number) >= -1 ? (v as number) : -1);
+      else done(v && typeof v === 'object' && count(v.live) && count(v.heard) ? { live: v.live, heard: v.heard } : null);
     };
-    const done = (value: number) => {
+    const done = (value: ShareCount | number | null) => {
       if (timer) clearTimeout(timer);
       try {
         frame.ipc.off('page:share', listener);
@@ -157,9 +168,9 @@ function askFrame(frame: WebFrameMain, op: 'count' | 'stop'): Promise<number> {
       frame.ipc.on('page:share', listener);
       frame.send('chord:share', { id, op });
     } catch {
-      return done(-1);
+      return done(none);
     }
-    timer = setTimeout(() => done(-1), ASK_MS);
+    timer = setTimeout(() => done(none), ASK_MS);
   });
 }
 
@@ -168,7 +179,8 @@ export class ScreenShareBroker {
   private readonly pending: Pending[] = [];
   private nextId = 1;
   /** Tabs sharing now: the frame that's sharing, what it shares, and the check that notices when it ends. */
-  private readonly sharing = new Map<NodeId, { frame: WebFrameMain; host: string; source: SharedSource; timer: ReturnType<typeof setInterval>; checking: boolean }>();
+  /** `heardBefore`: how many tracks the page's preload had been told of as this share began (#517, S1). */
+  private readonly sharing = new Map<NodeId, { frame: WebFrameMain; host: string; source: SharedSource; timer: ReturnType<typeof setInterval>; checking: boolean; heardBefore: number }>();
   /** Tabs being shared: their page, the tabs sharing each, and what ends those shares when the page goes. */
   private readonly shared = new Map<NodeId, { contents: WebContents; by: Set<NodeId>; gone(): void }>();
 
@@ -281,8 +293,14 @@ export class ScreenShareBroker {
     if (!chosen || pending.frame.isDestroyed()) return pending.answer(null);
     // The tab picked may have closed meanwhile.
     if (chosen.source.kind === 'tab' && chosen.source.contents.isDestroyed()) return pending.answer(null);
+    // What the page's preload had been told of before this share (#517 round 1, S1): the share is over only once a track
+    // of its own was told of and none captures, never because an earlier share's did (the system's picker can take
+    // longer than a check).
+    // (Only a tab's top frame has a preload to ask: a frame's share is never seen ended before it goes.)
+    const before = pending.frame.parent ? null : await askFrame(pending.frame, 'count');
+    if (pending.frame.isDestroyed()) return pending.answer(null);
     pending.answer(chosen.streams);
-    this.started(pending.nodeId, pending.frame, pending.host, chosen.source);
+    this.started(pending.nodeId, pending.frame, pending.host, chosen.source, before?.heard ?? 0);
     if (chosen.source.kind === 'tab') this.repaintSoon(chosen.source.nodeId);
   }
 
@@ -345,6 +363,7 @@ export class ScreenShareBroker {
       return;
     }
     const stopped = share.frame.isDestroyed() ? 0 : await askFrame(share.frame, 'stop');
+    // -1: Chord heard of no track of the page's, so it can't reach the share; otherwise it ended all it heard of.
     if (stopped < 0) this.deps?.cantStop(nodeId, share.host);
     else this.ended(nodeId);
   }
@@ -385,11 +404,11 @@ export class ScreenShareBroker {
     return [...this.shared].map(([nodeId, tab]) => ({ nodeId, by: [...tab.by] }));
   }
 
-  private started(nodeId: NodeId, frame: WebFrameMain, host: string, source: SharedSource): void {
+  private started(nodeId: NodeId, frame: WebFrameMain, host: string, source: SharedSource, heardBefore: number): void {
     // A page sharing again replaces its share, without presenting mode blinking off between the two.
     this.ended(nodeId, true);
     const timer = setInterval(() => void this.check(nodeId), CHECK_MS);
-    this.sharing.set(nodeId, { frame, host, source, timer, checking: false });
+    this.sharing.set(nodeId, { frame, host, source, timer, checking: false, heardBefore });
     this.deps?.dispatch({ t: 'tab.live', nodeId, live: { sharing: true } });
     if (source.kind === 'tab') this.share(source.nodeId, source.contents, nodeId);
     this.deps?.sharingChanged();
@@ -435,10 +454,10 @@ export class ScreenShareBroker {
     if (!share || share.checking) return;
     if (share.frame.isDestroyed()) return this.ended(nodeId);
     share.checking = true;
-    // -1: the page hasn't used its share where Chord can see yet, the hook is gone, or the page didn't answer: keep showing it.
-    const live = await askFrame(share.frame, 'count');
+    // No answer (no preload, a hung page), or no track of this share told of yet: keep showing it.
+    const now = await askFrame(share.frame, 'count');
     share.checking = false;
-    if (live === 0) this.ended(nodeId);
+    if (now && now.live === 0 && now.heard > share.heardBefore) this.ended(nodeId);
   }
 
   /** `quiet`: another share takes its place at once, so nothing else needs to hear of it. */
