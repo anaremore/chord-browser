@@ -68,6 +68,13 @@ test.beforeAll(async () => {
       '<title>Rewrite copy</title><p id=copyme>page-clipboard-text</p><button onclick="document.open(); document.write(`<title>Rewrite copy</title><p id=copyme>page-clipboard-text</p>`); document.close(); getSelection().selectAllChildren(document.getElementById(`copyme`)); document.execCommand(`copy`)">Copy</button>',
     '/rewritten':
       '<title>Rewritten</title><p>loading</p><script>setTimeout(() => { document.open(); document.write("<title>Rewritten</title><p id=copyme>page-clipboard-text</p><button>Copy</button>"); document.close(); document.querySelector("button").onclick = () => { getSelection().selectAllChildren(document.getElementById("copyme")); document.execCommand("copy"); }; }, 100);</script>',
+    // #560 round 1, B1 (Fable): the page rewrites itself and, in the same task, puts its own capture listener first, which
+    // stops the copy event before Chord's (put back after the rewrite) hears it: as it loads, the copy on the click; or on
+    // the click, the copy 90 ms later.
+    '/rewrite-stop':
+      '<title>Rewrite stop</title><p>loading</p><script>setTimeout(() => { document.open(); document.write("<title>Rewrite stop</title><p id=copyme>page-clipboard-text</p><button>Copy</button>"); document.close(); addEventListener("copy", (e) => e.stopImmediatePropagation(), true); document.querySelector("button").onclick = () => { getSelection().selectAllChildren(document.getElementById("copyme")); document.execCommand("copy"); }; }, 100);</script>',
+    '/rewrite-stop-later':
+      '<title>Rewrite stop later</title><p id=copyme>page-clipboard-text</p><button onclick="document.open(); document.write(`<title>Rewrite stop later</title><p id=copyme>page-clipboard-text</p>`); document.close(); addEventListener(`copy`, (e) => e.stopImmediatePropagation(), true); setTimeout(() => { getSelection().selectAllChildren(document.getElementById(`copyme`)); document.execCommand(`copy`); }, 90)">Copy</button>',
     '/form': '<title>Sign up</title><form><label>Full name <input name=name></label> <label>Email <input name=email></label> <button type=button onclick="this.form.reset()">Reset</button></form>',
     // M2e-2b: what a click can set off. Each button's outcome goes in the page's log (and the passkey's time, for the
     // pending-request check: one asked with a 20 s timeout while Chord holds WebAuthn).
@@ -452,7 +459,7 @@ test('a page that rewrites itself (document.open()), then copies on the assistan
     const shell = await shellOf(app);
     const panel = await openAssistant(shell);
     let turns = 0;
-    for (const path of ['/rewrite-copy', '/rewritten']) {
+    for (const path of ['/rewrite-copy', '/rewritten', '/rewrite-stop', '/rewrite-stop-later']) {
       await dispatch(shell, { t: 'tab.open', windowId: (await where(shell)).windowId, url: `${site.origin}${path}` });
       await expect.poll(() => app.windows().some((p) => p.url().startsWith(`${site.origin}${path}`))).toBe(true);
       await shell.waitForTimeout(600);
@@ -467,6 +474,10 @@ test('a page that rewrites itself (document.open()), then copies on the assistan
       await expect.poll(() => actingTurns(config), { timeout: 30_000 }).toBe(++turns);
       // The page's copy happened (its text is what the page copied), and it's put back once the click can set nothing off.
       await expect.poll(() => app.evaluate(({ clipboard }) => clipboard.readText()), { timeout: 15_000, message: path }).toBe('yours');
+      // Said: the page copied, and what you had is back (#560 round 1, S3: never passes without the copy). The copy 90 ms
+      // after the click comes after its result: said as the lease ends, in the chat.
+      if (path === '/rewrite-stop-later') await expect(panel.getByText(/Chord put back what you had/).last(), path).toBeVisible({ timeout: 15_000 });
+      else expect(JSON.stringify(lastActing(config)[1]), path).toContain('Chord put back what you had');
     }
   } finally {
     await app.close();

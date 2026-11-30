@@ -364,6 +364,10 @@ export async function startAgentSite(): Promise<{ server: Server; origin: string
     // Neon's review of #110: closed shadow roots, a page's own capture listeners, file inputs.
     // #531: a page that rewrites itself as it loads (document.open() takes the window's listeners away), then opens a
     // file input from its button.
+    // #560 round 1, S1: the same, with the page's own capture listener put first in the rewrite's task, stopping the
+    // click before the preload's (put back after it) hears it.
+    '/rewrite-file-stop':
+      '<title>Rewrite file stop</title><p>loading</p><script>setTimeout(() => { document.open(); document.write("<title>Rewrite file stop</title><input type=file id=f hidden><button>Attach</button>"); document.close(); addEventListener("click", (e) => { if (e.target.type === "file") e.stopImmediatePropagation(); }, true); document.querySelector("button").onclick = () => document.getElementById("f").click(); }, 100);</script>',
     '/rewrite-file':
       '<title>Rewrite file</title><p>loading</p><script>setTimeout(() => { document.open(); document.write("<title>Rewrite file</title><input type=file id=f hidden><button>Attach</button>"); document.close(); document.querySelector("button").onclick = () => document.getElementById("f").click(); }, 100);</script>',
     '/neon':
@@ -689,7 +693,9 @@ export async function startAgentSite(): Promise<{ server: Server; origin: string
       ' "silence-parent": () => { const f = frame(); f.contentWindow.parent = 5; f.contentWindow.print(); },' +
       ' "silence-proto": () => { Object.defineProperty(Object.prototype, "bubbles", { get() { throw new Error("no"); }, configurable: true }); try { window.print(); } finally { delete Object.prototype.bubbles; } },' +
       // #336 (Neon's NSF1): a blank frame that cancels the note on its own window, or removes itself as print begins.
-      ' "silence-cancel": () => { const f = frame(); f.contentWindow.addEventListener("chord:print-held", (e) => e.preventDefault(), true); f.contentWindow.print(); },' +
+      // #560 round 1 (S2): the note is a function the preload put on the top's window; a page that puts its own on the
+      // blank frame, and tries to replace the top's, silences nothing.
+      ' "silence-cancel": () => { const f = frame(); const k = Symbol.for("chord.printHeld"); try { Object.defineProperty(window, k, { value: () => undefined }); } catch {} Object.defineProperty(f.contentWindow, k, { value: () => undefined }); f.contentWindow.print(); },' +
       ' "silence-remove": () => { const f = frame(); f.contentWindow.addEventListener("beforeprint", () => f.remove()); f.contentWindow.print(); },' +
       // #531: a page that rewrites itself (document.open() takes the window's listeners away), then prints, in one task.
       ' "rewrite-print": () => { document.open(); document.write("<title>Print</title><main><p id=log></p></main>"); document.close(); window.print(); },' +

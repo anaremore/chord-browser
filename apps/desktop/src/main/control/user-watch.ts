@@ -111,6 +111,8 @@ interface Lease {
   pageCopy: unknown;
   /** The page's copy being taken now (putBackClipboard waits for it). */
   copying?: Promise<void>;
+  /** A copy is being taken: another report meanwhile adds nothing (#560 round 1). */
+  copyPending?: boolean;
   /** A change the page's top frame didn't make was said (once a lease). */
   changeSaid?: boolean;
   /**
@@ -649,16 +651,38 @@ function onUnload(this: WebContents): void {
 export function userTabCopied(contents: object): void {
   const lease = leases.get(contents as WebContents);
   if (!lease || lease.ended) return;
+  // One taking at a time (#560 round 1, Opus): a page that copies in a loop takes no timer and snapshot per copy; the
+  // one under way takes what's there once it's written.
+  if (lease.copyPending) return;
+  lease.copyPending = true;
   // Taken a moment later (once it's written); a put-back meanwhile waits for it.
   lease.copying = new Promise<void>((done) => {
     const timer = setTimeout(done, COPY_SETTLE_MS);
     timer.unref?.();
   }).then(async () => {
+    lease.copyPending = false;
     // Your own input ended the lease meanwhile: what's there is yours (#374, Neon's B2a).
     if (lease.userEnded) return;
     const copy = await takeClipboard(lease.deps);
     if (!lease.userEnded) lease.pageCopy = copy;
   });
+}
+
+/**
+ * #560 round 1, B1: the tab's top document rewrote itself (`document.open()`), so its copy report, put back after, may
+ * no longer be first: the page can stop a copy event before it. Until the top frame has another document, any change
+ * of the clipboard during a lease there is taken as the page's and put back (a copy of yours in another app meanwhile
+ * too, said as put back).
+ */
+const copyUnheard = new WeakSet<object>();
+
+export function userTabCopyUnheard(contents: object): void {
+  copyUnheard.add(contents);
+}
+
+/** The tab's top frame has another document: its copy report is heard again. */
+export function userTabNewDocument(contents: object): void {
+  copyUnheard.delete(contents);
 }
 
 /** How long after the page's copy event its copy is on the clipboard. */
@@ -680,7 +704,7 @@ async function takeClipboard(deps: UserTabDeps): Promise<unknown> {
  */
 function putBackClipboard(contents: WebContents, lease: Lease): Promise<void> {
   // One at a time (#374, Neon's B2b): a step's and the lease's end at once never both put back, or both say so.
-  const next = (lease.putting ?? Promise.resolve()).then(() => putBackOnce(lease));
+  const next = (lease.putting ?? Promise.resolve()).then(() => putBackOnce(contents, lease));
   lease.putting = next;
   // Known while it runs, even once the lease is gone (Stop, its tail): your own input then still reaches it, and what
   // you copy is yours (#374, Neon's SF-1, round 2).
@@ -697,7 +721,7 @@ function putBackClipboard(contents: WebContents, lease: Lease): Promise<void> {
 /** #374: the leases whose put-back is under way, per tab (their lease may have ended already). */
 const puttingBack = new WeakMap<WebContents, Set<Lease>>();
 
-async function putBackOnce(lease: Lease): Promise<void> {
+async function putBackOnce(contents: WebContents, lease: Lease): Promise<void> {
   await lease.copying;
   const clipboard = lease.deps.clipboard;
   const start = await lease.clipboard;
@@ -707,6 +731,15 @@ async function putBackOnce(lease: Lease): Promise<void> {
   const page = lease.pageCopy;
   lease.pageCopy = undefined;
   try {
+    // A page whose copy report can't be trusted (#560 round 1, B1): a clipboard changed since the lease began is the
+    // page's, and put back.
+    if (page === undefined && copyUnheard.has(contents)) {
+      if ((await clipboard.same(start)) || lease.userEnded) return;
+      const restored = await clipboard.restore(start);
+      if (!restored) lease.changeSaid = true;
+      lease.deps.note('clipboard', restored ? 'put back' : 'not put back');
+      return;
+    }
     if (page === undefined) {
       // Changed with no copy the page's top frame saw (a frame's copy, or yours elsewhere): never put back, but said once,
       // to check before pasting (the final check of #150).

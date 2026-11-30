@@ -177,6 +177,38 @@ test('a page that rewrote itself (document.open()) opens a file input: held by t
   }
 });
 
+test('a page that rewrote itself and stops a file input’s click before the preload’s listener: main’s interception holds the picker (#560 round 1, S1)', async () => {
+  test.setTimeout(120_000);
+  const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
+  const app = await launch(profile, { CHORD_AGENTS: '1' });
+  try {
+    await expect.poll(async () => (await agents(app)).serving).toBeTruthy();
+    const mcp = relay(profile);
+    await mcp.request('initialize', CODEX);
+    const opening = mcp.call('open_tab', { url: `${site.origin}/rewrite-file-stop` });
+    await answer(app, 'Codex', 'Allow once');
+    await opening;
+    await new Promise((r) => setTimeout(r, 600));
+    const outline = (JSON.parse((await mcp.call('snapshot', { tab_id: 'a1' })).text) as { content: string }).content;
+    const attaching = mcp.call('click', { tab_id: 'a1', ref: refOf(outline, 'button "Attach"') });
+    const popover = await pageWhere(app, isPopover);
+    const card = siteCardOf(popover, 'Codex');
+    await expect(card).toBeVisible({ timeout: 15_000 });
+    await popover.waitForTimeout(600);
+    await card.getByRole('button', { name: 'Allow for now', exact: true }).click();
+    const attach = await attaching;
+    // The preload's listener never hears it (no longer first after the rewrite): the picker opens, and main's
+    // interception holds it, said as a file picker.
+    const heard: string[] = [attach.text, ...attach.held];
+    await expect.poll(async () => [...heard, ...(await mcp.call('list_tabs')).held].join(' | '), { timeout: 10_000 }).toMatch(/a file picker/);
+    mcp.child.stdin!.end();
+    await mcp.exited;
+  } finally {
+    await app.close();
+    rmSync(profile, { recursive: true, force: true });
+  }
+});
+
 test('acting: what a page hides from scripts, its own capture listeners, file inputs, and your click (Neon’s review of #110)', async () => {
   test.setTimeout(120_000);
   const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));

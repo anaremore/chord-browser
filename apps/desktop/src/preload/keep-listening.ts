@@ -3,8 +3,9 @@
  * listener on the window and the document, the preload world's too; the document itself stays, and so does a
  * MutationObserver this world put on it, which sees the rewrite (the document's children replaced). Then a probe of an
  * event type made here, which no page knows, says whether this world's listeners still hear: if not, they're put back,
- * and `erased` says so (a copy made in the same task as the rewrite was missed: the copy report says the page may have
- * copied).
+ * and `erased` says so. Put back, they're no longer the window's first: a listener the page added in the rewrite's own
+ * task runs before them and can stop the event (#560 round 1), so what they report can't be trusted from then on (the
+ * copy report says so once, and main takes any change of the clipboard there as the page's).
  */
 
 /** The preload world's window, for its listeners and the probe. */

@@ -384,6 +384,55 @@ describe('The lease on a tab of yours (S18 M2e-2a, C1)', () => {
     expect(u.clip.get()).toBe('copied by you');
   });
 
+  it('a page that rewrote itself (its copy report may be stopped): a changed clipboard is the page’s and put back, until the tab has another document (#560 round 1, B1)', async () => {
+    vi.useFakeTimers();
+    const t = yourTab();
+    watch.userTabCopyUnheard(t.contents);
+    await beginUserAction(t.contents, 'chat:1', t.deps());
+    // The page copies, and stops its copy event before Chord's listener hears it: no report.
+    t.clip.set('the page’s, unheard');
+    endUserAction(t.contents);
+    await vi.advanceTimersByTimeAsync(AFTER_MS + 10);
+    expect(t.clip.get()).toBe('yours');
+    expect(t.notes.filter((n) => n.startsWith('clipboard:'))).toEqual(['clipboard: put back']);
+    // Unchanged: nothing said.
+    const u = yourTab();
+    watch.userTabCopyUnheard(u.contents);
+    await beginUserAction(u.contents, 'chat:1', u.deps());
+    endUserAction(u.contents);
+    await vi.advanceTimersByTimeAsync(AFTER_MS + 10);
+    expect(u.notes.filter((n) => n.startsWith('clipboard:'))).toEqual([]);
+    // Another document at the top: heard again, so a change with no report is only said.
+    watch.userTabNewDocument(t.contents);
+    t.clip.set('yours');
+    await beginUserAction(t.contents, 'chat:1', t.deps());
+    t.clip.set('copied by you elsewhere');
+    endUserAction(t.contents);
+    await vi.advanceTimersByTimeAsync(AFTER_MS + 10);
+    expect(t.clip.get()).toBe('copied by you elsewhere');
+  });
+
+  it('a page that copies in a loop: one clipboard snapshot under way at a time (#560 round 1, Opus)', async () => {
+    vi.useFakeTimers();
+    const t = yourTab();
+    const d = t.deps();
+    let snapshots = 0;
+    const snapshot = d.clipboard.snapshot;
+    d.clipboard.snapshot = async () => (snapshots++, snapshot());
+    await beginUserAction(t.contents, 'chat:1', d);
+    const before = snapshots;
+    for (let i = 0; i < 20; i++) t.pageCopies('the page’s');
+    await vi.advanceTimersByTimeAsync(100);
+    expect(snapshots - before).toBe(1);
+    // Once taken, the next copy is taken again.
+    t.pageCopies('the page’s again');
+    await vi.advanceTimersByTimeAsync(100);
+    expect(snapshots - before).toBe(2);
+    endUserAction(t.contents);
+    await vi.advanceTimersByTimeAsync(AFTER_MS + 10);
+    expect(t.clip.get()).toBe('yours');
+  });
+
   it('the clipboard is put back only when the page copied, only if it’s still what the page put there, and never cleared when it can’t be (Claude’s B2, round 2 of #150)', async () => {
     vi.useFakeTimers();
     // Changed with no copy from the page (you, in the chat or another app): yours, left alone.
