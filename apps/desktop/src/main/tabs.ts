@@ -28,7 +28,7 @@ const faviconSites = (): Promise<typeof PasswordSites | null> =>
     throw error;
   })).catch(() => null);
 import { pageOf } from './view-page';
-import { hearSandboxReports, refuseMenuIntent, takeMenuIntent } from './menu-open';
+import { hearSandboxReports, refuseMenuIntent, sameUrl, takeMenuIntent, topIsClean } from './menu-open';
 import { defaultHost, remakeGuest } from './sandbox-remake';
 import { iconOn, TabIconIndex } from './site-icons';
 import { holdFilePickers, bypassServiceWorkers, firstLoadPending, holdFailed, setFirstLoadPending } from './agents/pickers';
@@ -175,6 +175,26 @@ function scriptsOffFor(opener: WebContents, response: WindowOpenHandlerResponse)
       : {}),
   };
 }
+/**
+ * #625: popups asked for while their opener's top document had said, from Chord's world, that it isn't sandboxed: the
+ * opener, and the address asked for. Its first navigation tells whose flags it got (its initiator frame, which a page
+ * can't forge); from that top, it gets no mark at all (watchSandbox).
+ */
+const cleanTopOf = new WeakMap<WebContents, { from: WebContents; url: string }>();
+/** What a clean top asks for (#625): its popups are remembered with it, the opener's report read now, at the handler. */
+function cleanTopFor(opener: WebContents, url: string, marked: boolean, response: WindowOpenHandlerResponse): WindowOpenHandlerResponse {
+  const make = response.createWindow;
+  // As the page menu's rule (#626 r1, Fable's N5): never from a sandboxed popup's page, whatever its top said.
+  if (response.action !== 'allow' || !make || marked || opener.isDestroyed() || !topIsClean(opener, opener.getURL())) return response;
+  return {
+    ...response,
+    createWindow: (o: BrowserWindowConstructorOptions) => {
+      cleanTopOf.set((o as { webContents: WebContents }).webContents, { from: opener, url });
+      return make(o);
+    },
+  };
+}
+
 /** Pages made with JavaScript off (#617 r1): a remade no-scripts page, and what each opens. Electron can't be asked. */
 const scriptsOff = new WeakSet<WebContents>();
 /**
@@ -1141,7 +1161,7 @@ export class TabManager {
 
     // The page menu's open from a frame (#606, route 6) reads what its page said of itself.
     hearSandboxReports(contents);
-    contents.setWindowOpenHandler((details) => scriptsOffFor(contents, this.openFrom(nodeId, details, agentPage, contents)));
+    contents.setWindowOpenHandler((details) => scriptsOffFor(contents, cleanTopFor(contents, details.url, this.marked(nodeId), this.openFrom(nodeId, details, agentPage, contents))));
     contents.on('did-create-window', (popup) => this.wirePopup(popup, nodeId, contents));
     guardRelatedNavigations(contents);
     const tabView = this.views.get(nodeId);
@@ -1386,6 +1406,12 @@ export class TabManager {
     return nodeId;
   }
 
+  /** Whether this tab's page, or its floating page, is a sandboxed popup's (pending or marked), as the page menu asks (#606). */
+  private marked(nodeId: NodeId): boolean {
+    const node = nodeOf(this.deps.state(), nodeId);
+    return (node?.kind === 'tab' && Boolean(node.sandbox)) || this.floatingMarks.has(nodeId);
+  }
+
   /** Chord's frame for a sandboxed popup's tab with no page (#601): it says why, with Try again and Close tab. */
   private blockSandboxed(nodeId: NodeId): void {
     if (!this.deps.state().live[nodeId]?.sandboxBlocked) queueMicrotask(() => this.deps.dispatch({ t: 'tab.live', nodeId, live: { sandboxBlocked: true, loading: false } }));
@@ -1563,6 +1589,20 @@ export class TabManager {
       const next = looserMark(now, seen);
       set(scriptsOff.has(guest) && now.state === 'marked' && now.scripts === false && next.state === 'marked' ? { ...next, scripts: false } : next);
     };
+    // From a clean top (#625): its first navigation is the one asked for, started by that top frame (and the opener it
+    // keeps, if any, is that frame): its flags are the top's, so it gets no mark. Anything else (a frame's, none named,
+    // another first navigation) stays pending, as ever: a page that never says is then strictest.
+    const clean = cleanTopOf.get(guest);
+    if (clean) {
+      const first = (event: { isMainFrame: boolean; url: string; initiator?: unknown }) => {
+        if (!event.isMainFrame) return;
+        guest.off('did-start-navigation', first as never);
+        const top = clean.from.isDestroyed() ? undefined : clean.from.mainFrame;
+        const opener = guest.opener;
+        if (top && event.initiator === top && (opener === null || opener === undefined || opener === top) && sameUrl(event.url, clean.url) && mark()?.state === 'pending') set(null);
+      };
+      guest.on('did-start-navigation', first as never);
+    }
     // At its document's start (#609 r1, SF-4): Chord's page preload reports the probe, from its own world, before the
     // page's scripts and whatever its load waits on. Only the tab's top frame's; a document that answered clean is final.
     guest.ipc.on('page:sandbox', (event, raw: unknown) => {

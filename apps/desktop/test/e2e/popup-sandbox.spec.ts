@@ -74,6 +74,23 @@ test.beforeAll(async () => {
     } else if (u === '/dead-opener') {
       // #609 r2, BL-1: a sandboxed frame's link to an address nothing answers (Chromium's error page comes instead).
       body = '<!doctype html><title>Dead</title><iframe sandbox="allow-scripts allow-popups" src="/inner-dead"></iframe>';
+    } else if (u === '/via-top') {
+      // #626 r1 (Opus's S): a sandboxed allow-same-origin frame opening through the top's window and through a function of
+      // the top's. Pinned: the popup gets the top's flags (clean), and its first navigation names the top.
+      body =
+        '<!doctype html><title>Via top</title><script>window.openIt = (u) => window.open(u)</script>' +
+        '<iframe name="so" sandbox="allow-scripts allow-popups allow-same-origin" src="/via-top-inner"></iframe>';
+    } else if (u === '/via-top-inner') {
+      body = '<!doctype html><p>inner</p>';
+    } else if (u === '/opens-csp') {
+      // #626 r1 (Fable's S): a clean top's link to a page that sandboxes itself (its own CSP header).
+      body = '<!doctype html><title>Opens CSP</title><a id="go" href="/csp-self" target="_blank">CSP</a>';
+    } else if (u === '/csp-self') {
+      headers['content-security-policy'] = 'sandbox allow-scripts';
+      body = '<!doctype html><title>Self-sandboxed</title><p>self</p>';
+    } else if (u === '/plain-dead') {
+      // #625: a clean top's own link to an address nothing answers (Chromium's error page comes instead).
+      body = '<!doctype html><title>Plain dead</title><a id="go" href="http://127.0.0.1:1/dead" target="_blank">Dead</a>';
     } else if (u === '/inner-dead') {
       body = '<!doctype html><a id="go" href="http://127.0.0.1:1/dead" target="_blank">Dead</a>';
     } else if (u === '/csp-opener') {
@@ -711,7 +728,8 @@ test('#609 r1, #601 PR 2: a sandboxed popup’s tab: its Duplicate and its View 
     }, [plainId, markedId] as const);
     await expect(shell.getByText('This tab can’t go in a split: the site that opened it limited what it can do.')).toBeVisible();
     // One still pending (its page hasn't come): said so, as it may yet be a plain tab (#609 r3). Then closed.
-    await clickIn(app, opener, null, `void window.open('/hang', '_blank', 'noopener')`);
+    // From the sandboxed frame (#625: a clean top's own popup gets no mark at its first navigation).
+    await clickIn(app, opener, '/inner/opaque', `void window.open('/hang', '_blank', 'noopener')`);
     await expect.poll(async () => (await nodes()).find((n) => n.url === `${origin}/hang`)?.sandbox?.state).toBe('pending');
     const hangId = (await nodes()).find((n) => n.url === `${origin}/hang`)!.id;
     await shell.evaluate(async ([w, a]) => {
@@ -853,6 +871,108 @@ test('a form posted to a new tab sends its POST once, never a GET in its place (
     await shell.evaluate(() => (window as unknown as { chord: { action: { run(a: string): Promise<void> } } }).chord.action.run('nav.reload'));
     await new Promise((done) => setTimeout(done, 1500));
     expect(hits.filter((h) => h.startsWith('POST'))).toEqual(['POST /landed?posted']);
+  } finally {
+    await app.close();
+    rmSync(profile, { recursive: true, force: true, maxRetries: 3 });
+  }
+});
+
+test('#625: a clean top’s own popup to an address nothing answers gets no mark (its first navigation is the top’s); relaunched, an ordinary tab, never the frame', async () => {
+  test.setTimeout(90_000);
+  const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
+  const opener = `${origin}/plain-dead`;
+  const dead = 'http://127.0.0.1:1/dead';
+  let app = await launch({ CHORD_HOME_URL: opener }, { profile });
+  try {
+    await pageWhere(app, (u) => u === opener);
+    // clickIn waits for the page to have loaded: its top said it's clean at its document's start, before that.
+    await clickIn(app, opener, null, `document.getElementById('go').click()`);
+    const markOf = () =>
+      pageWhere(app, isShell).then((shell) =>
+        shell.evaluate(async (u) => {
+          const { state } = await (window as unknown as Api).chord.state.snapshot();
+          const node = Object.values(state.nodes).flatMap((b) => Object.values(b) as { url?: string; sandbox?: { state: string } }[]).find((n) => n.url === u);
+          return node ? (node.sandbox?.state ?? 'none') : 'gone';
+        }, dead),
+      );
+    await expect.poll(markOf, { timeout: 15_000 }).toBe('none');
+    const shell = await pageWhere(app, isShell);
+    await shell.evaluate(async (u) => {
+      const { windowId, state } = await (window as unknown as Api).chord.state.snapshot();
+      const id = Object.values(state.nodes).flatMap((b) => Object.values(b)).find((n) => n.kind === 'tab' && n.url === u)!.id;
+      await (window as unknown as Api).chord.state.dispatch({ t: 'tab.activate', windowId, nodeId: id });
+    }, dead);
+  } finally {
+    await app.close();
+  }
+  app = await launch({ CHORD_HOME_URL: opener }, { profile });
+  try {
+    const shell = await pageWhere(app, isShell);
+    // Its page, a fresh one as any tab's (Chromium's error page for an address nothing answers), never Chord's frame.
+    await expect.poll(() => app.evaluate(({ webContents }) => webContents.getAllWebContents().some((w) => !w.isDestroyed() && /chrome-error|127\.0\.0\.1:1/.test(w.getURL()))), { timeout: 15_000 }).toBe(true);
+    await expect(shell.locator('[data-sandbox-blocked]')).toHaveCount(0);
+  } finally {
+    await app.close();
+    rmSync(profile, { recursive: true, force: true, maxRetries: 3 });
+  }
+});
+
+/** The mark of the tab at `url` in the store: its state, 'none', or 'gone'. */
+const markAt = (app: ElectronApplication, url: string) =>
+  pageWhere(app, isShell).then((shell) =>
+    shell.evaluate(async (u) => {
+      const { state } = await (window as unknown as Api).chord.state.snapshot();
+      const node = Object.values(state.nodes).flatMap((b) => Object.values(b) as { url?: string; sandbox?: { state: string } }[]).find((n) => n.url === u);
+      return node ? (node.sandbox?.state ?? 'none') : 'gone';
+    }, url),
+  );
+
+test('#626 r1 (pins Chromium): a sandboxed allow-same-origin frame opening through the top (top.open, or a function of the top’s) gives the top’s flags: no mark, and the popup answers clean', async () => {
+  test.setTimeout(60_000);
+  const opener = `${origin}/via-top`;
+  const app = await launch({ CHORD_HOME_URL: opener });
+  try {
+    await pageWhere(app, (u) => u === opener);
+    await expect.poll(() => framesOf(app, opener)).toBe(2);
+    for (const [how, code] of [
+      ['top.open', `top.open('/landed?via-top-open')`],
+      ['a function of the top’s', `top.openIt('/landed?via-top-fn')`],
+    ] as const) {
+      const url = `${origin}/landed?${how === 'top.open' ? 'via-top-open' : 'via-top-fn'}`;
+      await clickIn(app, opener, '/via-top-inner', code);
+      await expect.poll(() => probe(app, url), { timeout: 15_000, message: how }).toMatchObject({ domain: CLEAN });
+      await expect.poll(() => markAt(app, url), { timeout: 15_000, message: how }).toBe('none');
+    }
+  } finally {
+    await app.close();
+  }
+});
+
+test('#626 r1: a clean top’s popup to a page that sandboxes itself (its own CSP header): no mark, it answers sandboxed, and relaunched it sandboxes itself again', async () => {
+  test.setTimeout(90_000);
+  const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
+  const opener = `${origin}/opens-csp`;
+  const url = `${origin}/csp-self`;
+  let app = await launch({ CHORD_HOME_URL: opener }, { profile });
+  try {
+    await pageWhere(app, (u) => u === opener);
+    await clickIn(app, opener, null, `document.getElementById('go').click()`);
+    await expect.poll(() => probe(app, url), { timeout: 15_000 }).toMatchObject({ domain: SANDBOXED });
+    await expect.poll(() => markAt(app, url), { timeout: 15_000 }).toBe('none');
+    const shell = await pageWhere(app, isShell);
+    await shell.evaluate(async (u) => {
+      const { windowId, state } = await (window as unknown as Api).chord.state.snapshot();
+      const id = Object.values(state.nodes).flatMap((b) => Object.values(b)).find((n) => n.kind === 'tab' && n.url === u)!.id;
+      await (window as unknown as Api).chord.state.dispatch({ t: 'tab.activate', windowId, nodeId: id });
+    }, url);
+  } finally {
+    await app.close();
+  }
+  app = await launch({ CHORD_HOME_URL: opener }, { profile });
+  try {
+    // A fresh page, as any tab's: its own header sandboxes it again.
+    await expect.poll(() => probe(app, url), { timeout: 15_000 }).toMatchObject({ domain: SANDBOXED });
+    await expect((await pageWhere(app, isShell)).locator('[data-sandbox-blocked]')).toHaveCount(0);
   } finally {
     await app.close();
     rmSync(profile, { recursive: true, force: true, maxRetries: 3 });

@@ -159,6 +159,19 @@ describe('a pinned tab’s link to another site: Peek shows the popup Chromium m
     }
   });
 
+  it('#626: Peek’s popup from a clean top loses its pending mark at its first navigation; one already marked keeps it', () => {
+    for (const marked of [false, true]) {
+      const t = setup();
+      const top = {};
+      Object.assign(t.view.page, { mainFrame: top });
+      t.view.page.ipc.emit('page:sandbox', { senderFrame: top }, { domain: CLEAN.domain, opaque: false, web: true, url: 'http://127.0.0.1/broken' });
+      const { guest } = t.ask(t.view.page);
+      if (marked) guest.ipc.emit('page:sandbox', { senderFrame: (guest as unknown as { mainFrame: unknown }).mainFrame }, SANDBOXED);
+      guest.emit('did-start-navigation', { isMainFrame: true, url: 'https://news.example/a', initiator: top });
+      expect(t.manager.floatingSandbox(FLOAT), String(marked)).toEqual(marked ? { state: 'marked', opaque: true } : undefined);
+    }
+  });
+
   it('a guest its opener can still reach: Peek’s address is about:blank till its first page commits (T16)', () => {
     const t = setup();
     const response = t.handlerOf(t.view.page)({ url: 'https://news.example/a', disposition: 'foreground-tab', features: '', frameName: '' } as HandlerDetails);

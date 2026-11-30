@@ -29,6 +29,12 @@ export function hearSandboxReports(contents: WebContents): void {
   // top that never reports never takes the last document's clean report).
   let at = '';
   contents.on('did-navigate', (_event, url) => void (at = url));
+  // A new top document on its way: the last one's report is let go, so it's never taken for the new one's (#626 r1,
+  // Opus's N2, Fable's N1). At the start, before the new document can report; one that never comes leaves the page
+  // with no report (not clean: fail closed).
+  contents.on('did-start-navigation', (details) => {
+    if (details.isMainFrame && !details.isSameDocument) reports.delete(contents);
+  });
   contents.on('did-navigate-in-page', (_event, url, isMainFrame) => {
     if (!isMainFrame) return;
     const report = reports.get(contents);
@@ -62,7 +68,8 @@ interface Intent {
 /** The menu's open on its way (#606, SF4): one per page, spent by the popup it opens. */
 const intents = new WeakMap<WebContents, Intent>();
 
-const sameUrl = (a: string, b: string) => {
+/** Two addresses the same, as URLs (or as strings, if either isn't one). */
+export const sameUrl = (a: string, b: string) => {
   try {
     return new URL(a).href === new URL(b).href;
   } catch {
