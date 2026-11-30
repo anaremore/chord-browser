@@ -952,8 +952,10 @@ test('#521 r2 nested: in a frame in use, a sandboxed frame moved out of a shadow
 
 /*
  * #512: a top-level document served with a CSP `sandbox` header has its sandbox flags as a sandboxed frame's document
- * does, and #68's probe reads them there too. It gets no agent: nothing focused, reported, filled or offered for saving
- * (fails closed, as for a sandboxed frame). Chrome fills it; Chord refuses (the planner's call on #512).
+ * does, and #68's probe reads them there too. On that sandboxed answer it gets no agent: nothing focused, reported, filled
+ * or offered for saving, as for a sandboxed frame. Unlike a frame, an answer the probe can't read keeps the agent (fails
+ * open, #68's N4: the last row). Chrome fills it; Chord refuses (the planner's call on #512).
+ * The no-`allow-same-origin` variant never got an agent in the real app (main refuses an opaque sender); only this fake did.
  */
 for (const [what, policy] of [
   ['allow-same-origin', 'sandbox allow-same-origin allow-scripts allow-forms'],
@@ -969,7 +971,8 @@ for (const [what, policy] of [
     await page.locator('#p').click();
     await page.locator('#p').fill('pw-typed');
     await a.settle();
-    await a.fill('f-1');
+    // f1: the id the agent gives a document's first form (the canary below checks it), so a fill would bite.
+    await a.fill('f1');
     await page.locator('#go').click();
     await a.settle();
     expect(await page.evaluate(() => (globalThis as unknown as { chordAgentTest: AgentTest }).chordAgentTest.messages())).toEqual([]);
@@ -983,7 +986,7 @@ test('#512: the same page without the header (the canary): its form is reported 
   await page.locator('#p').click();
   await a.settle();
   expect((await a.of('focus')).length).toBeGreaterThan(0);
-  expect(await formIds(a)).not.toEqual([]);
+  expect(await formIds(a)).toEqual(['f1']);
 });
 
 test('#512: the top document is refused only on the sandboxed answer; one the probe can’t read keeps its agent (as #68’s N4)', async ({ page }) => {

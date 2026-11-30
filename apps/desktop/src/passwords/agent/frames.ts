@@ -16,6 +16,10 @@
  * - its origin is the top's, exactly (`location.origin` as the address gives it), and not opaque;
  * - every frame above it holds the same.
  *
+ * **The top document** (#512): one sandboxed by its CSP `sandbox` header gets no agent at all, so no frame either
+ * (`startAgents`, `sandboxedTop`). Only the probe's sandboxed answer refuses it; an answer it can't read keeps the agent
+ * (fails open, #68's N4), and the refusal is silent, as for a frame. A tab it opens isn't covered here (#598).
+ *
  * A frame's agent is released when its frame goes (removed, navigated, sandboxed, another origin): its listeners, its
  * forms, its fill and its slot. Its window's `pagehide` starts a look at the frames, as a frame's `load` does.
  *
