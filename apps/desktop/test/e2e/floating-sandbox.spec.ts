@@ -48,7 +48,10 @@ test.beforeAll(async () => {
     } else if (u === '/sixth') {
       // #613 r1, N6: the sandboxed frame's popup's own top link, for the menu from a marked top (Chord's world).
       body = `<!doctype html><title>Sixth</title><style>a{display:block;padding:20px}</style><a id="top" href="${origin}/ninth">Ninth</a>`;
-    } else if (u === '/opens-boxed') body = `<!doctype html><title>Opens</title><a id="go" href="/csp-pinned" target="_blank">Go</a>`;
+    } else if (u === '/opens-boxed') {
+      // From a sandboxed frame, so its tab is marked (#625: a clean top's own popup gets none; a CSP page sandboxes itself again).
+      body = `<!doctype html><title>Opens</title><iframe sandbox="allow-scripts allow-popups" src="/opens-boxed-inner"></iframe>`;
+    } else if (u === '/opens-boxed-inner') body = `<!doctype html><a id="go" href="/csp-pinned" target="_blank">Go</a>`;
     res.writeHead(200, headers);
     res.end(body);
   });
@@ -207,7 +210,7 @@ test('#606 B1: a sandboxed popup’s tab, pinned, follows its link to another si
     const shell = await pageWhere(app, isShell);
     const overlay = await pageWhere(app, isOverlay);
     await pageWhere(app, (u) => u === `${origin}/opens-boxed`);
-    await clickIn(app, `${origin}/opens-boxed`, null, `document.getElementById('go').click()`);
+    await clickIn(app, `${origin}/opens-boxed`, '/opens-boxed-inner', `document.getElementById('go').click()`);
     await pageWhere(app, (u) => u === `${origin}/csp-pinned`);
     const boxed = () => nodes(shell).then(({ all }) => all.find((n) => n.kind === 'tab' && n.url?.startsWith(`${origin}/csp-pinned`)));
     await expect.poll(async () => (await boxed())?.sandbox?.state).toBe('marked');

@@ -431,3 +431,70 @@ describe('A popup that becomes a tab is the page Chromium made (#598)', () => {
     expect((t.manager.ensure(opened[0]!.id!) as unknown as FakeView).page).toBe(guest);
   });
 });
+
+describe('#625: a popup whose flags come from a clean top gets no mark', () => {
+  const CLEAN_TOP = { domain: CLEAN_MESSAGE, opaque: false, web: true, url: 'http://127.0.0.1/broken' };
+  /** The opener page (its top frame an object of its own), its top's report given; then a popup asked for. */
+  function from({ report = CLEAN_TOP as Record<string, unknown> | null, opener = false } = {}) {
+    const t = setup();
+    const page = (t.manager.get(NODE) as unknown as FakeView).page;
+    const top = {};
+    Object.assign(page, { mainFrame: top });
+    if (report) page.ipc.emit('page:sandbox', { senderFrame: top }, report);
+    const { guest, opened } = t.open({}, { opener });
+    const id = opened[0]!.id!;
+    const navigate = (event: Partial<{ isMainFrame: boolean; url: string; initiator: unknown }>) => guest.emit('did-start-navigation', { isMainFrame: true, url: 'https://news.example/a', initiator: top, ...event });
+    const mark = () => t.made.find((n) => n.id === id)!.sandbox;
+    return { t, guest, top, navigate, mark };
+  }
+
+  it('its first navigation, the one asked for, started by that top: no mark', () => {
+    const f = from();
+    expect(f.mark()).toEqual({ state: 'pending' });
+    f.navigate({});
+    expect(f.mark()).toBeUndefined();
+  });
+
+  it.each([
+    ['started by a frame, not the top', { initiator: {} }],
+    ['no initiator named', { initiator: undefined }],
+    ['initiator null', { initiator: null }],
+    ['another first address (about:blank, then moved)', { url: 'about:blank' }],
+  ])('%s: pending, as ever', (_what, event) => {
+    const f = from();
+    f.navigate(event);
+    expect(f.mark()).toEqual({ state: 'pending' });
+    // Only the first main-frame navigation counts: a later one from the top changes nothing.
+    f.navigate({});
+    expect(f.mark()).toEqual({ state: 'pending' });
+  });
+
+  it('a frame’s navigation first (not the main frame’s) is no answer; the main frame’s first then counts', () => {
+    const f = from();
+    f.navigate({ isMainFrame: false, initiator: {} });
+    f.navigate({});
+    expect(f.mark()).toBeUndefined();
+  });
+
+  it.each([
+    ['its top said it’s sandboxed', { domain: SANDBOXED_MESSAGE, opaque: true, web: true, url: 'http://127.0.0.1/broken' }],
+    ['its top’s report is another document’s', { ...{ domain: CLEAN_MESSAGE, opaque: false, web: true }, url: 'http://127.0.0.1/before' }],
+    ['its top hasn’t said', null],
+  ])('%s at the handler: pending, whatever its first navigation', (_what, report) => {
+    const f = from({ report });
+    f.navigate({});
+    expect(f.mark()).toEqual({ state: 'pending' });
+  });
+
+  it('an opener it keeps that isn’t that top (a frame’s window.open): pending', () => {
+    const f = from({ opener: true });
+    Object.assign(f.guest, { opener: {} });
+    f.navigate({});
+    expect(f.mark()).toEqual({ state: 'pending' });
+    // Its opener the top itself: no mark.
+    const g = from({ opener: true });
+    Object.assign(g.guest, { opener: g.top });
+    g.navigate({});
+    expect(g.mark()).toBeUndefined();
+  });
+});

@@ -74,6 +74,9 @@ test.beforeAll(async () => {
     } else if (u === '/dead-opener') {
       // #609 r2, BL-1: a sandboxed frame's link to an address nothing answers (Chromium's error page comes instead).
       body = '<!doctype html><title>Dead</title><iframe sandbox="allow-scripts allow-popups" src="/inner-dead"></iframe>';
+    } else if (u === '/plain-dead') {
+      // #625: a clean top's own link to an address nothing answers (Chromium's error page comes instead).
+      body = '<!doctype html><title>Plain dead</title><a id="go" href="http://127.0.0.1:1/dead" target="_blank">Dead</a>';
     } else if (u === '/inner-dead') {
       body = '<!doctype html><a id="go" href="http://127.0.0.1:1/dead" target="_blank">Dead</a>';
     } else if (u === '/csp-opener') {
@@ -711,7 +714,8 @@ test('#609 r1, #601 PR 2: a sandboxed popup’s tab: its Duplicate and its View 
     }, [plainId, markedId] as const);
     await expect(shell.getByText('This tab can’t go in a split: the site that opened it limited what it can do.')).toBeVisible();
     // One still pending (its page hasn't come): said so, as it may yet be a plain tab (#609 r3). Then closed.
-    await clickIn(app, opener, null, `void window.open('/hang', '_blank', 'noopener')`);
+    // From the sandboxed frame (#625: a clean top's own popup gets no mark at its first navigation).
+    await clickIn(app, opener, '/inner/opaque', `void window.open('/hang', '_blank', 'noopener')`);
     await expect.poll(async () => (await nodes()).find((n) => n.url === `${origin}/hang`)?.sandbox?.state).toBe('pending');
     const hangId = (await nodes()).find((n) => n.url === `${origin}/hang`)!.id;
     await shell.evaluate(async ([w, a]) => {
@@ -853,6 +857,47 @@ test('a form posted to a new tab sends its POST once, never a GET in its place (
     await shell.evaluate(() => (window as unknown as { chord: { action: { run(a: string): Promise<void> } } }).chord.action.run('nav.reload'));
     await new Promise((done) => setTimeout(done, 1500));
     expect(hits.filter((h) => h.startsWith('POST'))).toEqual(['POST /landed?posted']);
+  } finally {
+    await app.close();
+    rmSync(profile, { recursive: true, force: true, maxRetries: 3 });
+  }
+});
+
+test('#625: a clean top’s own popup to an address nothing answers gets no mark (its first navigation is the top’s); relaunched, an ordinary tab, never the frame', async () => {
+  test.setTimeout(90_000);
+  const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
+  const opener = `${origin}/plain-dead`;
+  const dead = 'http://127.0.0.1:1/dead';
+  let app = await launch({ CHORD_HOME_URL: opener }, { profile });
+  try {
+    await pageWhere(app, (u) => u === opener);
+    // Once its top has said it's clean (the preload's report).
+    await new Promise((done) => setTimeout(done, 500));
+    await clickIn(app, opener, null, `document.getElementById('go').click()`);
+    const markOf = () =>
+      pageWhere(app, isShell).then((shell) =>
+        shell.evaluate(async (u) => {
+          const { state } = await (window as unknown as Api).chord.state.snapshot();
+          const node = Object.values(state.nodes).flatMap((b) => Object.values(b) as { url?: string; sandbox?: { state: string } }[]).find((n) => n.url === u);
+          return node ? (node.sandbox?.state ?? 'none') : 'gone';
+        }, dead),
+      );
+    await expect.poll(markOf, { timeout: 15_000 }).toBe('none');
+    const shell = await pageWhere(app, isShell);
+    await shell.evaluate(async (u) => {
+      const { windowId, state } = await (window as unknown as Api).chord.state.snapshot();
+      const id = Object.values(state.nodes).flatMap((b) => Object.values(b)).find((n) => n.kind === 'tab' && n.url === u)!.id;
+      await (window as unknown as Api).chord.state.dispatch({ t: 'tab.activate', windowId, nodeId: id });
+    }, dead);
+  } finally {
+    await app.close();
+  }
+  app = await launch({ CHORD_HOME_URL: opener }, { profile });
+  try {
+    const shell = await pageWhere(app, isShell);
+    // Its page, a fresh one as any tab's (Chromium's error page for an address nothing answers), never Chord's frame.
+    await expect.poll(() => app.evaluate(({ webContents }) => webContents.getAllWebContents().some((w) => !w.isDestroyed() && /chrome-error|127\.0\.0\.1:1/.test(w.getURL()))), { timeout: 15_000 }).toBe(true);
+    await expect(shell.locator('[data-sandbox-blocked]')).toHaveCount(0);
   } finally {
     await app.close();
     rmSync(profile, { recursive: true, force: true, maxRetries: 3 });
