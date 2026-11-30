@@ -15,12 +15,26 @@ class FakePage extends EventEmitter {
   destroyed = false;
   throttled = true;
   readonly mainFrame: WebFrameMain;
+  /** Its preload's share watch (preload/share-hook.ts), as main asks it (#510, #517): tracks told of, still live. */
+  readonly preload = {
+    live: 0,
+    heard: 0,
+    report: () => {
+      this.preload.live++;
+      this.preload.heard++;
+    },
+    end: () => {
+      this.preload.live = 0;
+    },
+  };
   constructor(origin: string) {
     super();
-    // Its preload's share watch (preload/share-hook.ts), as main asks it (#510): one track, stopped on Stop.
     const ipc = new EventEmitter();
     const send = vi.fn((channel: string, ask: { id: number; op: string }) => {
-      if (channel === 'chord:share') queueMicrotask(() => ipc.emit('page:share', {}, { id: ask.id, value: 1 }));
+      if (channel !== 'chord:share') return;
+      const w = this.preload;
+      const value = ask.op === 'stop' ? (w.heard === 0 ? -1 : ((w.live = 0), 1)) : { live: w.live, heard: w.heard };
+      queueMicrotask(() => ipc.emit('page:share', {}, { id: ask.id, value }));
     });
     this.mainFrame = { origin, isDestroyed: () => this.destroyed, ipc, send } as unknown as WebFrameMain;
   }
@@ -203,11 +217,36 @@ describe('the share picker', () => {
     expect(t.changes.sharing).toBe(2);
   });
 
+  it('a second share in the same document stays shown until its own track is told of, and ended once that ends (#517 round 1, S1)', async () => {
+    vi.useFakeTimers();
+    electron.getSources.mockResolvedValue([]);
+    const t = setup();
+    void t.ask();
+    await t.broker.respond(t.broker.promptFor('meet')!.id, 'tab:slides', true);
+    t.meet.preload.report();
+    // The page ends it: over at the next check.
+    t.meet.preload.end();
+    await vi.advanceTimersByTimeAsync(2100);
+    expect(t.broker.isSharing('meet')).toBe(false);
+    // It shares again; its track isn't told of yet (the system's picker can take longer than a check): still shown.
+    void t.ask();
+    await t.broker.respond(t.broker.promptFor('meet')!.id, 'tab:slides', true);
+    await vi.advanceTimersByTimeAsync(4100);
+    expect(t.broker.isSharing('meet')).toBe(true);
+    t.meet.preload.report();
+    await vi.advanceTimersByTimeAsync(2100);
+    expect(t.broker.isSharing('meet')).toBe(true);
+    t.meet.preload.end();
+    await vi.advanceTimersByTimeAsync(2100);
+    expect(t.broker.isSharing('meet')).toBe(false);
+  });
+
   it('Stop on the shared tab’s row stops the page sharing it', async () => {
     electron.getSources.mockResolvedValue([]);
     const t = setup();
     void t.ask();
     await t.broker.respond(t.broker.promptFor('meet')!.id, 'tab:slides', true);
+    t.meet.preload.report();
     await t.broker.stop('slides');
     expect(t.broker.isSharing('meet')).toBe(false);
     expect(t.broker.isShared('slides')).toBe(false);
