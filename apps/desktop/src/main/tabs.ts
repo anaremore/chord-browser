@@ -5,7 +5,7 @@
  * included) comes back when it's shown again.
  */
 import { committedTitle } from './page-title';
-import { uuidv7, countShows, isCrossSite, isInternalUrl, isNeverReadable, pageBadge, placeKey, usableDataIcon, nodeOf, type Command, type LiveTab, type NodeId, type State, type TabCount, type TabNode, type WindowId } from '@chord/core';
+import { uuidv7, chordsFor, countShows, isCrossSite, isInternalUrl, isNeverReadable, pageBadge, placeKey, usableDataIcon, nodeOf, type Command, type LiveTab, type NodeId, type State, type TabCount, type TabNode, type WindowId } from '@chord/core';
 import { isAgentInput } from './control/input';
 import { noteUserTab, userTabCatching, userTabCopied } from './control/user-watch';
 import type { NavState } from '@chord/data';
@@ -46,6 +46,24 @@ function siteOf(url: string): string | null {
     return null;
   }
 }
+/** The page that opened `contents`, if it's still there. */
+function openerOf(contents: WebContents): WebContents | undefined {
+  const frame = contents.opener;
+  const page = frame ? electronContents.fromFrame(frame) : undefined;
+  return page && !page.isDestroyed() ? page : undefined;
+}
+
+/** A page related to `contents` (its opener, or one it opened) that the assistant's click is setting things off in. */
+function relatedCatching(contents: WebContents): WebContents | null {
+  const up = openerOf(contents);
+  if (up && up !== contents && userTabCatching(up)) return up;
+  for (const other of electronContents.getAllWebContents()) {
+    if (other === contents || other.isDestroyed() || !userTabCatching(other)) continue;
+    if (openerOf(other) === contents) return other;
+  }
+  return null;
+}
+
 /**
  * A popup Electron made that won't be a tab (#598): handed back, as Electron wants, and closed once it has it. Its first
  * request may have gone out by then, in its opener's session (with its opener's proxy and rules): a request the opener's
@@ -739,7 +757,11 @@ export class TabManager {
   /** Close the tab's page, keeping its history to load when it's shown again. */
   sleep(nodeId: NodeId): void {
     const nav = this.history(nodeId);
+    // Asleep isn't closed: a popup's tab marked sandboxed stays marked (#605 r1, Fable's N3), though its next page is a
+    // fresh one (holdTabs: #601), so it fails closed till then.
+    const sandbox = this.sandboxStates.get(nodeId);
     this.destroy(nodeId);
+    if (sandbox) this.sandboxStates.set(nodeId, sandbox);
     this.restoreHistoryOnLoad(nodeId, nav);
   }
 
@@ -913,15 +935,19 @@ export class TabManager {
 
     contents.setWindowOpenHandler((details) => this.openFrom(nodeId, details, agentPage));
     contents.on('did-create-window', (popup) => this.wirePopup(popup, nodeId));
-    // Another tab's page navigating this one (its opener, or one it named: #598 made them related) while the assistant's
-    // click is setting things off there: refused, as a popup of it is (A6), and said in the chat.
-    contents.on('will-frame-navigate', (event) => {
-      if (!event.isMainFrame || !event.initiator) return;
-      const by = electronContents.fromFrame(event.initiator);
-      if (!by || by === contents || by.isDestroyed() || !userTabCatching(by)) return;
-      event.preventDefault();
-      noteUserTab(by, 'popup', event.url.slice(0, 4096));
-    });
+    this.guardRelated(contents);
+    // A page that closed itself (`window.close()`, or its opener's `w.close()`): the tab goes too, never left on a page
+    // that's gone, which nothing reloads (#605 r1, Fable's S4). Chord's own closes (a close, sleeping, a move) take the
+    // page off the tab first, so they never land here.
+    const tabView = this.views.get(nodeId);
+    if (tabView && pageOf(tabView) === contents) {
+      contents.once('destroyed', () => {
+        // Still this tab's view as its page went: nothing of Chord's took it off first.
+        if (this.views.get(nodeId) !== tabView) return;
+        const windowId = this.deps.windowFor(nodeId) ?? Object.keys(this.deps.state().windows)[0];
+        if (windowId) this.deps.dispatch({ t: 'tab.close', windowId, nodeId });
+      });
+    }
 
     // Peek (DESIGN.md §8.5): following a link in a pinned tab to another site opens it in Peek, so
     // the pinned page stays put. Only links you follow: a page redirecting itself (sign-in flows)
@@ -1004,15 +1030,20 @@ export class TabManager {
     }
     const windowId = this.deps.windowFor(openerNodeId);
     if (!windowId) return { action: 'deny' };
-    // Anything else Chromium asks for (Alt-click's save to disk): a fresh tab loading the address, as before.
-    if (disposition === 'other') {
-      this.deps.dispatch({ t: 'tab.open', windowId, url, background: false });
+    // What can be known before any page is made, refused before one is (#605 r1, Fable's N1): no request of a link or
+    // a form that won't be a tab ever leaves. Not a tab's; or its chord one the window can't show (said there).
+    const state = this.deps.state();
+    const openerNode = nodeOf(state, openerNodeId);
+    if (openerNode?.kind !== 'tab') return { action: 'deny' };
+    if (!chordsFor(state, windowId).some((c) => c.id === openerNode.chordId)) {
+      this.deps.onPopupRefused?.(windowId, url);
       return { action: 'deny' };
     }
     // The tab is the popup Chromium makes (#598), not a fresh page loading its address: so it keeps what the page that
     // opened it set on it. A sandboxed frame's or page's flags above all (unless it allowed
     // `allow-popups-to-escape-sandbox`), and a form's POST, and `window.opener` for a `window.open` without `noopener`,
-    // as in Chrome. It outlives its opener, as a tab does.
+    // as in Chrome. It outlives its opener, as a tab does. Every disposition that wants a tab (Alt-click's
+    // `save-to-disk` too, #605 r1, Fable's N2: a fresh page there would be unsandboxed, its download allowed).
     return {
       action: 'allow',
       outlivesOpener: true,
@@ -1032,7 +1063,8 @@ export class TabManager {
    */
   private openAdopted(openerNodeId: NodeId, windowId: WindowId, url: string, guest: WebContents, background: boolean): WebContents {
     const opener = nodeOf(this.deps.state(), openerNodeId);
-    // Fail closed: not a tab's, an agent's chord (an agent's tab opens nothing: openFrom), or not its opener's sign-ins.
+    // Checked again, now there's a page (openFrom checked what it could): fail closed. Not a tab's, an agent's chord
+    // (an agent's tab opens nothing: openFrom), or not its opener's sign-ins.
     if (opener?.kind !== 'tab' || this.deps.agentTab?.(openerNodeId) || this.deps.sessionFor(opener) !== guest.session) return closeLater(guest);
     const nodeId = uuidv7();
     this.adopting.set(nodeId, guest);
@@ -1077,10 +1109,29 @@ export class TabManager {
     guest.on('did-navigate', look);
   }
 
+  /**
+   * A page navigated while the assistant's click is setting things off in a page related to it (#598 made them
+   * related: its opener, or a page it opened, a popup window too) or in the page that started it: refused, as a popup
+   * of that page is (A6), and said in the chat. Whoever started it (#605 r1, Fable's S3): `opener.location`, a form of
+   * the opener's submitted, `opener.eval`, a name targeted. Its own page's navigations are A6's business elsewhere.
+   */
+  private guardRelated(contents: WebContents): void {
+    contents.on('will-frame-navigate', (event) => {
+      if (!event.isMainFrame) return;
+      const by = event.initiator ? electronContents.fromFrame(event.initiator) : undefined;
+      const catcher = by && by !== contents && !by.isDestroyed() && userTabCatching(by) ? by : relatedCatching(contents);
+      if (!catcher) return;
+      event.preventDefault();
+      noteUserTab(catcher, 'popup', event.url.slice(0, 4096));
+    });
+  }
+
   private wirePopup(popup: BrowserWindow, openerNodeId: NodeId): void {
     // Not the app menu: Alt would otherwise reveal it on Windows and Linux.
     popup.removeMenu();
     const contents = popup.webContents;
+    // Its navigations too: a caught tab moving a popup window it opened (#605 r1, Fable's limit).
+    this.guardRelated(contents);
     // Popups follow the same rules as their opener, so a sign-in window can't spawn unchecked windows.
     contents.setWindowOpenHandler((details) => this.openFrom(openerNodeId, details));
     contents.on('did-create-window', (child) => this.wirePopup(child, openerNodeId));

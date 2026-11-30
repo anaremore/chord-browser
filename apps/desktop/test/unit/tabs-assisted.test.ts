@@ -11,9 +11,11 @@ import { FakeView } from './fake-view';
 
 /** A frame's page, as Electron's `webContents.fromFrame` finds it (#598's B3). */
 const pagesOfFrames = vi.hoisted(() => new Map<object, unknown>());
+/** Every page Electron knows of (#605 r1, Fable's S3: who opened whom). */
+const allPages = vi.hoisted(() => new Set<unknown>());
 vi.mock('electron', async () => ({
   WebContentsView: (await import('./fake-view')).FakeView,
-  webContents: { fromFrame: (frame: object) => pagesOfFrames.get(frame) },
+  webContents: { fromFrame: (frame: object) => pagesOfFrames.get(frame), getAllWebContents: () => [...allPages] },
   BaseWindow: class extends EventEmitter {},
   nativeTheme: { on: vi.fn(), off: vi.fn(), shouldUseDarkColors: false },
   screen: {},
@@ -26,9 +28,9 @@ vi.mock('../../src/main/window', async () => {
 });
 vi.mock('../../src/main/app-icon', () => ({ windowIcon: () => undefined }));
 vi.mock('../../src/main/platform', () => ({ platform: 'linux', applyMaterial: vi.fn(), onUiScale: () => () => undefined, systemInfo: () => ({}), titleBarOverlay: () => ({}), trafficLightPosition: () => ({ x: 0, y: 0 }), windowChromeOptions: () => ({}) }));
-const assisted = vi.hoisted(() => ({ on: false, notes: [] as string[] }));
+const assisted = vi.hoisted(() => ({ on: false, notes: [] as string[], only: null as Set<object> | null }));
 vi.mock('../../src/main/control/user-watch', () => ({
-  userTabCatching: () => assisted.on,
+  userTabCatching: (contents: object) => assisted.on && (!assisted.only || assisted.only.has(contents)),
   noteUserTab: (_c: unknown, what: string, detail: string) => void assisted.notes.push(`${what}: ${detail}`),
 }));
 
@@ -72,7 +74,7 @@ function setup(pinned = false) {
     view.page.emit('will-frame-navigate', event);
     return event;
   };
-  return { open, commands, peeks, clickThenNavigate, navigatedBy };
+  return { open, commands, peeks, clickThenNavigate, navigatedBy, page: view.page };
 }
 
 describe('What the assistant’s click opens from a tab of yours (S18 M2e-2b)', () => {
@@ -141,5 +143,52 @@ describe('What the assistant’s click opens from a tab of yours (S18 M2e-2b)', 
       expect(assisted.notes, what).toEqual(refused ? ['popup: https://shop.example/logout'] : []);
     }
     assisted.on = false;
+  });
+
+  it('a page related to one the assistant acts in (its opener, or a page it opened), navigated by anyone: refused, and said (#605 r1, Fable’s S3)', () => {
+    /** A page whose `opener` is `of`'s top frame, as Electron gives it. */
+    const openedBy = (of: object) => {
+      const page = new FakeView().page as unknown as { opener: object | null };
+      const frame = {};
+      pagesOfFrames.set(frame, of);
+      page.opener = frame;
+      return page;
+    };
+    // [what, the pages the assistant acts in, refused]
+    const rows: [string, (t: ReturnType<typeof setup>) => { catching: object[] }, boolean][] = [
+      ['this tab was opened by the page the assistant acts in', (t) => {
+        const actingIn = new FakeView().page;
+        allPages.add(actingIn);
+        const frame = {};
+        pagesOfFrames.set(frame, actingIn);
+        (t.page as unknown as { opener: object }).opener = frame;
+        return { catching: [actingIn] };
+      }, true],
+      ['this tab opened the page the assistant acts in', (t) => {
+        const popup = openedBy(t.page);
+        allPages.add(popup);
+        return { catching: [popup] };
+      }, true],
+      ['an unrelated page the assistant acts in', () => {
+        const other = new FakeView().page;
+        allPages.add(other);
+        return { catching: [other] };
+      }, false],
+    ];
+    for (const [what, arrange, refused] of rows) {
+      assisted.on = true;
+      assisted.notes.length = 0;
+      allPages.clear();
+      const t = setup();
+      allPages.add(t.page);
+      assisted.only = new Set(arrange(t).catching);
+      // Nobody known started it (a form of the opener's submitted, `opener.eval`): no initiator.
+      const event = t.navigatedBy(null);
+      expect(event.preventDefault.mock.calls.length > 0, what).toBe(refused);
+      expect(assisted.notes.length, what).toBe(refused ? 1 : 0);
+    }
+    assisted.on = false;
+    assisted.only = null;
+    allPages.clear();
   });
 });

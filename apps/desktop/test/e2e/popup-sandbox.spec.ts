@@ -50,7 +50,7 @@ test.beforeAll(async () => {
     } else if (u === '/flaky-opener') {
       body = '<!doctype html><title>Flaky</title><iframe sandbox="allow-scripts allow-popups" src="/inner-flaky"></iframe>';
     } else if (u === '/inner-flaky') {
-      body = '<!doctype html><a id="go" href="/flaky" target="_blank">Go</a>';
+      body = '<!doctype html><a id="go" href="/flaky" target="_blank">Go</a> <a id="dl" href="/file.bin" target="_blank">File</a>';
     } else if (u === '/flaky') {
       // #605 r1, Opus's SF3: nothing the first time (its popup never commits), a page with a script after.
       if (!flakyServed) {
@@ -248,19 +248,25 @@ test('a sandboxed tab’s own window.open, a crash’s reload, and idle: still s
   }
 });
 
-test('a sandboxed frame’s tab whose first answer never commits (a 204) never sleeps, so it never wakes unsandboxed (#605 r1, SF3)', async () => {
+for (const [what, link, path] of [
+  ['a 204', 'go', '/flaky'],
+  // Fable's S1: a download the sandbox blocks (no allow-downloads) never commits either.
+  ['a download its sandbox blocks', 'dl', '/file.bin'],
+] as const) {
+test(`a sandboxed frame’s tab whose first answer never commits (${what}) never sleeps, so it never wakes unsandboxed (#605 r1, SF3)`, async () => {
   test.setTimeout(60_000);
   flakyServed = false;
+  hits.length = 0;
   const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
   const app = await launch({ CHORD_HOME_URL: `${origin}/flaky-opener`, CHORD_IDLE_CHECK_MS: '500', CHORD_SLEEP_AFTER_MS: '2000' }, { profile });
   try {
     const shell = await pageWhere(app, isShell);
     const opener = `${origin}/flaky-opener`;
     await pageWhere(app, (u) => u === opener);
-    await clickIn(app, opener, '/inner-flaky', `document.getElementById('go').click()`);
-    await expect.poll(() => flakyServed).toBe(true);
+    await clickIn(app, opener, '/inner-flaky', `document.getElementById('${link}').click()`);
+    await expect.poll(() => hits.some((h) => h.endsWith(path))).toBe(true);
     // Its tab, behind the opener now, past the sleep time: still awake.
-    const node = async () => (await tabNodes(app)).find((n) => n.url === `${origin}/flaky`)?.id;
+    const node = async () => (await tabNodes(app)).find((n) => n.url === `${origin}${path}`)?.id;
     await expect.poll(node).toBeDefined();
     const id = (await node())!;
     await shell.evaluate(async (u) => {
@@ -277,14 +283,57 @@ test('a sandboxed frame’s tab whose first answer never commits (a 204) never s
       await (window as unknown as Api).chord.state.dispatch({ t: 'tab.activate', windowId, nodeId });
     }, id);
     await new Promise((done) => setTimeout(done, 1500));
-    expect((await probe(app, `${origin}/flaky`))?.domain).not.toBe(CLEAN);
+    expect((await probe(app, `${origin}${path}`))?.domain).not.toBe(CLEAN);
+  } finally {
+    await app.close();
+    rmSync(profile, { recursive: true, force: true, maxRetries: 3 });
+  }
+});
+}
+
+test('a tab whose page is closed by script (its opener’s w.close(), its own window.close()), popup or typed: the tab closes, never left on a page that’s gone (#605 r1, Fable’s S4)', async () => {
+  const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
+  const app = await launch({ CHORD_HOME_URL: `${origin}/plain-opener` }, { profile });
+  try {
+    const shell = await pageWhere(app, isShell);
+    const top = `${origin}/plain-opener`;
+    await pageWhere(app, (u) => u === top);
+    const urls = async () => (await tabNodes(app)).map((n) => n.url);
+    // Its opener closes it.
+    await clickIn(app, top, null, `window.w = window.open('/landed?closed-by-opener')`);
+    await expect.poll(urls).toContain(`${origin}/landed?closed-by-opener`);
+    await expect.poll(() => probe(app, `${origin}/landed?closed-by-opener`)).not.toBeNull();
+    await shell.evaluate(async (u) => {
+      const { windowId, state } = await (window as unknown as Api).chord.state.snapshot();
+      const id = Object.values(state.nodes).flatMap((b) => Object.values(b)).find((n) => n.kind === 'tab' && n.url === u)!.id;
+      await (window as unknown as Api).chord.state.dispatch({ t: 'tab.activate', windowId, nodeId: id });
+    }, top);
+    await clickIn(app, top, null, `window.w.close()`);
+    await expect.poll(urls).not.toContain(`${origin}/landed?closed-by-opener`);
+    // It closes itself.
+    await clickIn(app, top, null, `void window.open('/landed?closes-itself')`);
+    await expect.poll(() => probe(app, `${origin}/landed?closes-itself`)).not.toBeNull();
+    await clickIn(app, `${origin}/landed?closes-itself`, null, `window.close()`);
+    await expect.poll(urls).not.toContain(`${origin}/landed?closes-itself`);
+    // A tab you opened yourself whose page calls window.close(): Chromium closes the page; the tab goes with it.
+    await shell.evaluate(async (url) => {
+      const { windowId } = await (window as unknown as Api).chord.state.snapshot();
+      await (window as unknown as Api).chord.state.dispatch({ t: 'tab.open', windowId, url });
+    }, `${origin}/landed?typed`);
+    await expect.poll(() => probe(app, `${origin}/landed?typed`)).not.toBeNull();
+    await clickIn(app, `${origin}/landed?typed`, null, `window.close()`);
+    await new Promise((done) => setTimeout(done, 1000));
+    const pageGone = await app.evaluate(({ webContents }, u) => !webContents.getAllWebContents().some((w) => !w.isDestroyed() && w.getURL() === u), `${origin}/landed?typed`);
+    // Either Chromium kept the page (no dead tab) or the tab went with it.
+    expect(pageGone ? !(await urls()).includes(`${origin}/landed?typed`) : true).toBe(true);
+    expect(await urls()).toContain(top);
   } finally {
     await app.close();
     rmSync(profile, { recursive: true, force: true, maxRetries: 3 });
   }
 });
 
-test('a link to a download in a new tab (#598): the download, and a tab at its address beside the page, as before adoption', async () => {
+test('behaviour only, the same either way (#605 r1, Fable’s N4): a link to a download in a new tab gives the download, and a tab at its address beside the page', async () => {
   const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
   const downloads = mkdtempSync(join(tmpdir(), 'chord-downloads-'));
   const app = await launch({ CHORD_HOME_URL: `${origin}/plain-opener`, CHORD_DOWNLOADS_DIR: downloads }, { profile });

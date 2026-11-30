@@ -37,7 +37,8 @@ function setup({ chord = 'c1', shows = ['c1', 'c2'] } = {}) {
   const agent = { on: false };
   const session = { name: 'shared' } as unknown as Session;
   const opener: SidebarNode = { kind: 'tab', id: NODE, url: 'https://shop.example/', section: 'today', chordId: chord } as SidebarNode;
-  const state = { nodes: nodesFrom([opener]), live: {}, windows: { w1: { id: 'w1', activeChordId: 'c1' } }, chords: {}, settings: { tabCounts: {} } } as unknown as State;
+  const chordNamed = (id: string) => ({ id, profileId: 'default', name: id, icon: '✦', theme: {}, rank: id, createdAt: 0 });
+  const state = { nodes: nodesFrom([opener]), live: {}, windows: { w1: { id: 'w1', activeChordId: 'c1' } }, chords: Object.fromEntries(shows.map((id) => [id, chordNamed(id)])), settings: { tabCounts: {} } } as unknown as State;
   const commands: Command[] = [];
   const refused: string[] = [];
   const manager = new TabManager({
@@ -102,20 +103,22 @@ describe('A popup that becomes a tab is the page Chromium made (#598)', () => {
     expect(setup().open({}, { opener: false }).opened[0]!.url).toBe('https://news.example/a');
   });
 
-  it('one that can’t be a tab is closed, and no fresh tab opens in its place; a window that can’t show its chord says so', async () => {
-    const rows: [string, Parameters<typeof setup>[0], { otherSignIns?: boolean }, boolean][] = [
-      ['the guest isn’t in its opener’s sign-ins', {}, { otherSignIns: true }, false],
-      ['the window can’t show the opener’s chord', { chord: 'c9' }, {}, true],
-    ];
-    for (const [what, options, guestOptions, told] of rows) {
-      const t = setup(options);
-      const { guest, returned, opened } = t.open({}, guestOptions);
-      expect(returned, what).toBe(guest);
-      await settle();
-      expect(guest.close, what).toHaveBeenCalled();
-      expect(opened.map((c) => c.id && t.manager.ensure(c.id)).filter(Boolean), what).toEqual([]);
-      expect(t.refused, what).toEqual(told ? ['https://news.example/a'] : []);
-    }
+  it('one that can’t be a tab once its page is made is closed, and no fresh tab opens in its place: not in its opener’s sign-ins', async () => {
+    const t = setup();
+    const { guest, returned, opened } = t.open({}, { otherSignIns: true });
+    expect(returned).toBe(guest);
+    await settle();
+    expect(guest.close).toHaveBeenCalled();
+    expect(opened).toEqual([]);
+    expect(t.refused).toEqual([]);
+  });
+
+  it('a window that can’t show its opener’s chord: refused before any page is made, so no request leaves; said there (#605 r1, Fable’s N1)', () => {
+    const t = setup({ chord: 'c9' });
+    const { response, opened } = t.open({});
+    expect(response).toEqual({ action: 'deny' });
+    expect(opened).toEqual([]);
+    expect(t.refused).toEqual(['https://news.example/a']);
   });
 
   it('its opener’s chord an agent’s by the time the guest comes: closed, no tab (a second wall behind openFrom’s)', async () => {
@@ -128,11 +131,15 @@ describe('A popup that becomes a tab is the page Chromium made (#598)', () => {
     expect(guest.close).toHaveBeenCalled();
   });
 
-  it('Alt-click’s save to disk (other): a fresh tab loading the address, as before; a popup with features stays a window; another scheme, nothing', () => {
+  it('Alt-click’s save to disk (Electron says `save-to-disk`), and `other`: the popup Chromium made too, never a fresh unsandboxed page (#605 r1, Fable’s N2); a popup with features stays a window; another scheme, nothing', () => {
+    for (const disposition of ['save-to-disk', 'other']) {
+      const t = setup();
+      const { response, guest, opened } = t.open({ disposition: disposition as HandlerDetails['disposition'] });
+      expect(response, disposition).toMatchObject({ action: 'allow', outlivesOpener: true });
+      expect((t.manager.ensure(opened[0]!.id!) as unknown as FakeView).page, disposition).toBe(guest);
+      expect(guest.loadURL, disposition).not.toHaveBeenCalled();
+    }
     const t = setup();
-    expect(t.open({ disposition: 'other' }).response).toEqual({ action: 'deny' });
-    expect(t.commands).toEqual([{ t: 'tab.open', windowId: 'w1', url: 'https://news.example/a', background: false }]);
-    t.commands.length = 0;
     expect(t.open({ disposition: 'new-window', features: 'width=300' }).response).toMatchObject({ action: 'allow', overrideBrowserWindowOptions: { webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false } } });
     expect(t.open({ url: 'mailto:ada@example.com' }).response).toEqual({ action: 'deny' });
     expect(t.commands).toEqual([]);
@@ -183,6 +190,39 @@ describe('A popup that becomes a tab is the page Chromium made (#598)', () => {
     t.manager.destroy(id);
     expect(t.manager.sandboxed(id)).toBe(false);
     expect((t.manager as unknown as { sandboxStates: Map<string, unknown> }).sandboxStates.has(id)).toBe(false);
+  });
+
+  it('asleep, it stays marked (its next page is a fresh one: #601); closed, it doesn’t (#605 r1, Fable’s N3)', async () => {
+    const t = setup();
+    const { opened } = t.open({});
+    const id = opened[0]!.id!;
+    t.manager.sleep(id);
+    expect(t.manager.sandboxed(id)).toBe(true);
+    t.manager.destroy(id);
+    expect(t.manager.sandboxed(id)).toBe(false);
+  });
+
+  it('a tab whose page closes itself (window.close(), or its opener’s w.close()) closes; Chord’s own closes and sleeps don’t close it again (#605 r1, Fable’s S4)', () => {
+    // [what, how the page goes, a tab.close dispatched]
+    const rows: [string, (t: ReturnType<typeof setup>, id: NodeId, page: FakeContents) => void, boolean][] = [
+      ['the page closes itself', (_t, _id, page) => page.destroy(), true],
+      ['Chord closes the tab', (t, id) => t.manager.destroy(id), false],
+      ['Chord puts it to sleep', (t, id) => t.manager.sleep(id), false],
+    ];
+    for (const [what, go, closes] of rows) {
+      const t = setup();
+      const { guest, opened } = t.open({});
+      const id = opened[0]!.id!;
+      t.commands.length = 0;
+      go(t, id, guest);
+      expect(t.commands.filter((c) => c.t === 'tab.close'), what).toEqual(closes ? [{ t: 'tab.close', windowId: 'w1', nodeId: id }] : []);
+    }
+    // A tab never adopted (typed, a link of yours) too.
+    const t = setup();
+    t.commands.length = 0;
+    const own = (t.manager.ensure(NODE) as unknown as FakeView).page;
+    own.destroy();
+    expect(t.commands.filter((c) => c.t === 'tab.close')).toEqual([{ t: 'tab.close', windowId: 'w1', nodeId: NODE }]);
   });
 
   it('its preferences are set, never the opener’s copy or the page’s own features (#605 r1, N1)', () => {

@@ -81,8 +81,13 @@ test.beforeAll(async () => {
       // FedCM: an identity provider on this origin (the spike's). Electron has no FedCM UI: the request fails by itself.
       '<button onclick="navigator.credentials.get({ identity: { providers: [{ configURL: location.origin + \'/fedcm.json\', clientId: \'x\' }] } }).then(() => (log.textContent += \'signin-ok \'), (e) => (log.textContent += \'signin-\' + e.name + \' \'))">Identity</button>',
     // #598's B3: a page that opened a named tab, and the named tab, which can reach its opener.
-    '/related': '<title>Related</title><a href="/moved-named" target="other">Named link</a> <button onclick="window.open(\'/moved-open\', \'other\')">Retarget</button>',
-    '/named': '<title>Named</title><button onclick="opener.location = \'/moved-opener\'">Via opener</button>',
+    '/related': '<title>Related</title><a href="/moved-named" target="other">Named link</a> <button onclick="window.open(\'/moved-open\', \'other\')">Retarget</button><form id=f method=post action=/related-post><input name=a value=1></form>',
+    '/named':
+      '<title>Named</title><button onclick="opener.location = \'/moved-opener\'">Via opener</button>' +
+      // #605 r1, Fable's S3: other ways to move the opener, which no initiator names.
+      '<button onclick="opener.document.getElementById(\'f\').submit()">Via form</button>' +
+      '<button onclick="opener.eval(&quot;location = \'/moved-eval\'&quot;)">Opener eval</button>',
+    '/moved-eval': '<title>Moved</title>',
     '/moved-named': '<title>Moved</title>',
     '/moved-open': '<title>Moved</title>',
     '/moved-opener': '<title>Moved</title>',
@@ -540,8 +545,9 @@ test('#598’s B3: the assistant’s click in your tab never moves another tab i
     await app.evaluate(({ webContents }, u) => webContents.getAllWebContents().find((w) => w.getURL() === u)!.mainFrame.executeJavaScript(`void window.open('/named', 'other')`, true), `${site.origin}/related`);
     await expect.poll(urls).toContain(`${site.origin}/named`);
 
-    // The assistant acts in the named tab (on screen): its click sets its opener's address.
-    await send(panel, act([{ tool: 'snapshot' }, { tool: 'click', name: 'Via opener' }]));
+    // The assistant acts in the named tab (on screen): its clicks set its opener's address, submit its opener's form, and
+    // have its opener set its own address (#605 r1, Fable's S3).
+    await send(panel, act([{ tool: 'snapshot' }, { tool: 'click', name: 'Via opener' }, { tool: 'click', name: 'Via form' }, { tool: 'click', name: 'Opener eval' }]));
     const siteCard = panel.getByRole('group', { name: /^Let the assistant click and type on / });
     await expect(siteCard).toBeVisible({ timeout: 20_000 });
     await shell.waitForTimeout(700);
@@ -550,6 +556,14 @@ test('#598’s B3: the assistant’s click in your tab never moves another tab i
     await expect(panel.getByText(/^The page tried to open .*moved-opener.* in a new tab or window; it wasn’t opened/)).toBeVisible();
     expect(await urls()).toContain(`${site.origin}/related`);
     expect(await urls()).not.toContain(`${site.origin}/moved-opener`);
+    expect((await urls()).filter((u) => u.includes('/moved-') || u.includes('/related-post'))).toEqual([]);
+    expect(reached.filter((r) => r.includes('/related-post'))).toEqual([]);
+    const firstCaught = lastActing(config).filter((step) => step.tool === 'click').map((step) => (JSON.parse(step.result) as { data: { caught?: string[] } }).data.caught);
+    expect(firstCaught).toEqual([
+      [`The page tried to open ${site.origin}/moved-opener in a new tab or window; it wasn’t opened`],
+      [`The page tried to open ${site.origin}/related-post in a new tab or window; it wasn’t opened`],
+      [`The page tried to open ${site.origin}/moved-eval in a new tab or window; it wasn’t opened`],
+    ]);
 
     // Back on the first tab: the assistant clicks its link named for the other tab, and a window.open naming it.
     const nodeId = await shell.evaluate(async (u) => {
