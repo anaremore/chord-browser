@@ -232,24 +232,24 @@ test('passwords: a frame sign-in’s own answer: a 401 or its form again takes i
       await frame.locator('#email').fill(USER);
       await frame.locator('#password').fill(PASSWORD);
       await frame.locator('#go').click();
-      await page.waitForTimeout(3000);
     };
+    const sees = (type: string) => expect.poll(() => types(app), { timeout: 15_000 }).toContain(type);
 
     // A 401 in the frame: taken back (or never offered), no card left.
     await signIn('401');
+    await sees('failed');
     expect(await types(app)).toContain('submitted');
-    expect(await types(app)).toContain('failed');
     await expect(save).toHaveCount(0);
 
     // A 200 with the same form drawn again: taken back.
     page = await pageWhere(app, (u) => u.startsWith(`${site.origin}/`));
     await signIn('again');
-    expect(await types(app)).toContain('failed');
+    await sees('failed');
     await expect(save).toHaveCount(0);
 
     // The same, the answer page's load held 2.5 s by an image (#521 r1): its form is still read, and taken back.
     await signIn('slow');
-    expect(await types(app)).toContain('failed');
+    await sees('failed');
     await expect(save).toHaveCount(0);
 
     // The canary, in Electron (the agent's world): a clean frame's message is Chromium's exact full string (#521 r1).
@@ -266,11 +266,15 @@ test('passwords: a frame sign-in’s own answer: a 401 or its form again takes i
 
     // A frame sandboxed by a CSP header, allow-same-origin: never used.
     await signIn('csp');
+    // Nothing must come here: a fixed wait, then nothing.
+    await page.waitForTimeout(3000);
     expect(await types(app)).not.toContain('submitted');
 
     // A 302, then a 200: signed in, nothing taken back.
     await signIn('redirect');
-    expect(await types(app)).toContain('signedIn');
+    await sees('signedIn');
+    // Nothing taken back after it, either.
+    await page.waitForTimeout(2000);
     expect(await types(app)).not.toContain('failed');
 
     // A 200 to another page: saved as before.

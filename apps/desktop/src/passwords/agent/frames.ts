@@ -136,7 +136,9 @@ export function frameDocumentOf(el: Element, origin: string, record: SandboxReco
 }
 /**
  * `frameDocumentOf`, saying why not: `unnavigated` is a document of the top's origin with no navigation timing entry
- * yet (just loaded: the entry can come after its `load`), which a later look may find; `null` is a no for good.
+ * yet (just loaded: the entry can come after its `load`), which a later look may find; `null` is a no for now. It's a
+ * no for good (the document refused) only for a `sandbox` attribute and the probe's sandboxed answer; a record that
+ * can't vouch yet is asked again at the next use (#521 r1).
  */
 function frameCheck(el: Element, origin: string, record: SandboxRecord): Document | 'unnavigated' | null {
   try {

@@ -904,3 +904,48 @@ for (const ms of [150, 600]) {
     expect((await a.of('focus')).at(-1)).toMatchObject({ role: 'current-password' });
   });
 }
+
+// #521 r2 (Fable's item 1): the probe as the only guard. A frame loaded sandboxed in a shadow root, its attribute
+// removed, moved into the page's tree with moveBefore, then rewriting itself (document.open/write/close, a real load
+// that the record hears): the record vouches for it then, and only the probe still refuses it.
+const SELF_REWRITE = (signIn: string) => `(f) => f.contentWindow.setTimeout(${JSON.stringify(`document.open(); document.write(${JSON.stringify(signIn)}); document.close();`)})`;
+const buildAndRewrite = (sandbox: string, move: string, rewrite: string) => `new Promise((done) => {
+  const host = document.createElement('x-shell');
+  document.body.append(host);
+  const root = host.attachShadow({ mode: 'open' });
+  root.innerHTML = '<iframe id="fr" src="/login" sandbox="${sandbox}" style="width:400px;height:200px"></iframe>';
+  const f = root.getElementById('fr');
+  f.addEventListener('load', () => {
+    f.removeAttribute('sandbox');
+    if (!(${move})(f, document.getElementById('dst'))) return done(false);
+    f.addEventListener('load', () => done(true), { once: true });
+    (${rewrite})(f);
+  }, { once: true });
+})`;
+for (const awake of [true, false]) {
+  test(`#521 r2: a sandboxed frame moved out of a shadow root, its attribute gone, then rewriting itself (a real load), the agent ${awake ? 'awake' : 'asleep'} meanwhile: never used (the probe)`, async ({ page }) => {
+    const build = buildAndRewrite(SANDBOX, MOVE, SELF_REWRITE(SIGN_IN()));
+    const a = awake
+      ? await open(page, '<h1>Top</h1><div id="dst"></div>', { '/login': SIGN_IN() })
+      : await open(page, `<h1>Top</h1><div id="dst"></div><script>window.built = ${build};</script>`, { '/login': SIGN_IN() });
+    const moved = awake ? await page.evaluate(build) : await page.evaluate(() => (window as unknown as { built: Promise<boolean> }).built);
+    test.skip(!moved, 'this Chromium has no moveBefore');
+    // The premise: in the page's tree, no attribute, rewritten (its own sign-in drawn again).
+    expect(await page.evaluate(() => !!document.querySelector('#dst > #fr') && !document.getElementById('fr')!.hasAttribute('sandbox'))).toBe(true);
+    await page.waitForTimeout(300);
+    await notUsed(page, a);
+  });
+}
+
+test('#521 r2 nested: in a frame in use, a sandboxed frame moved out of a shadow root, its attribute gone, then rewriting itself: never used (the probe)', async ({ page }) => {
+  const a = await open(page, `<iframe id="l1" src="/l1" style="width:440px;height:260px"></iframe>`, { '/l1': '<div id="dst"></div>', '/login': SIGN_IN() });
+  await page.waitForTimeout(200);
+  const outer = page.frames().find((f) => f.url().endsWith('/l1'))!;
+  const moved = await outer.evaluate(buildAndRewrite(SANDBOX, MOVE, SELF_REWRITE(SIGN_IN())));
+  test.skip(!moved, 'this Chromium has no moveBefore');
+  await page.waitForTimeout(300);
+  await a.clear();
+  await page.frameLocator('#l1').frameLocator('#fr').locator('#p').click();
+  await a.settle();
+  expect(await a.of('focus')).toEqual([]);
+});

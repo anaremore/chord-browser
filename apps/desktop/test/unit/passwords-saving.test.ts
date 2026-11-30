@@ -523,7 +523,8 @@ describe('a frame’s sign-in: its frames’ status and its form drawn again (#6
     ['the form drawn again before gone: failed', [before, ['submit'], ['commit', 7, 200], ['forms', [signInForm, frameForm('f4')]], ['gone']], ['submitted', 'failed:reappeared']],
     ['a first step drawn in the frame after (its fields the same): not the form again', [before, ['submit'], ['gone'], ['commit', 7, 200], ['forms', [signInForm, { ...frameForm('f4'), kind: 'username-only' }]]], ['submitted', 'signedIn:-']],
     ['a top navigation clears the last report: the old page’s form ids never hide the next page’s forms', [before, ['top-nav'], ['submit'], ['commit', 7, 200], ['forms', [signInForm, frameForm('f2')]], ['gone']], ['submitted', 'failed:reappeared']],
-    ['a reset clears the last report too', [before, ['reset'], ['submit'], ['commit', 7, 200], ['forms', [signInForm]], ['gone']], ['submitted', 'failed:reappeared']],
+    ['a top navigation while a sign-in is held (no forget) clears the last report too: recycled form ids on the next page still count', [before, ['submit'], ['top-nav'], ['submit', [7], 'f3'], ['commit', 7, 200], ['forms', [signInForm, frameForm('f2')]], ['gone', 'f3']], ['submitted', 'submitted', 'failed:reappeared']],
+    ['a reset clears the last report too; until the next report, the top’s own form with the same field reads as the frame’s: a take-back, failing closed (a Limit)', [before, ['reset'], ['submit'], ['commit', 7, 200], ['forms', [signInForm]], ['gone']], ['submitted', 'failed:reappeared']],
   ])('%s', (_name, steps, want) => {
     expect(runF(steps).out).toEqual(want);
   });

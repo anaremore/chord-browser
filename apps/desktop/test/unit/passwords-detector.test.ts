@@ -494,10 +494,13 @@ describe('a frame sign-in’s address (#68)', () => {
 });
 
 describe('a frame sign-in’s commits, through the detector (#68)', () => {
-  const make = (frames = [{ id: 7, url: 'https://example.com/login' }]) => {
+  const make = (frames: { id: number; url: string }[] | 'throws' = [{ id: 7, url: 'https://example.com/login' }]) => {
     const session = fakeSession();
     const frameOf = vi.fn((_p: number, routingId: number) => (routingId === 70 ? 7 : routingId === 90 ? 9 : undefined));
-    const detector = createPasswordDetector({ preloadPath: '/p.cjs', agentPath: '/a.js', readAgent: async () => '', now: () => 0, frameOf, framesOf: () => frames });
+    const detector = createPasswordDetector({ preloadPath: '/p.cjs', agentPath: '/a.js', readAgent: async () => '', now: () => 0, frameOf, framesOf: () => {
+        if (frames === 'throws') throw new Error('Render frame was disposed before WebFrameMain could be accessed');
+        return frames;
+      } });
     detector.attachSession('p1', session as unknown as Session, false);
     detector.setEnabled(true);
     const page = fakeContents(session);
@@ -529,6 +532,14 @@ describe('a frame sign-in’s commits, through the detector (#68)', () => {
 
   it('no frame at the address: judged as before', () => {
     const { page, seen, commit } = make([{ id: 3, url: 'https://example.com/other' }]);
+    page.send('passwords:candidate', { ...CANDIDATE, values, frameUrl: 'https://example.com/login' });
+    page.send('passwords:gone', { formId: 'f1' });
+    commit(70, 401);
+    expect(seen).toEqual(['submitted', 'signedIn']);
+  });
+
+  it('the frames can’t be read (one going as they are): the candidate goes on, judged as before', () => {
+    const { page, seen, commit } = make('throws');
     page.send('passwords:candidate', { ...CANDIDATE, values, frameUrl: 'https://example.com/login' });
     page.send('passwords:gone', { formId: 'f1' });
     commit(70, 401);
