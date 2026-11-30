@@ -312,7 +312,13 @@ describe('A popup that becomes a tab is the page Chromium made (#598)', () => {
     // A frame in the page says it's clean: nothing.
     guest.ipc.emit('page:sandbox', { senderFrame: {} }, { domain: CLEAN_MESSAGE, opaque: false, web: true });
     expect(t.made.find((n) => n.id === id)?.sandbox).toEqual({ state: 'pending' });
-    // The top frame says so: clean.
+    // The top frame's clean answer from a document that isn't the web's (Chromium's error page, data:): nothing, whether
+    // it says so or leaves `web` out (#609 r3: never taken as the web's).
+    guest.ipc.emit('page:sandbox', { senderFrame: top }, { domain: CLEAN_MESSAGE, opaque: false, web: false });
+    expect(t.made.find((n) => n.id === id)?.sandbox).toEqual({ state: 'pending' });
+    guest.ipc.emit('page:sandbox', { senderFrame: top }, { domain: CLEAN_MESSAGE, opaque: false });
+    expect(t.made.find((n) => n.id === id)?.sandbox).toEqual({ state: 'pending' });
+    // The top frame says so, from the web: clean.
     guest.ipc.emit('page:sandbox', { senderFrame: top }, { domain: CLEAN_MESSAGE, opaque: false, web: true });
     expect(t.made.find((n) => n.id === id)?.sandbox).toBeUndefined();
   });

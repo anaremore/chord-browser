@@ -161,6 +161,9 @@ describe('a sandboxed popup’s tab (#601)', () => {
     t.run({ t: 'tab.open', windowId: 'w1', url: 'https://marked.test/', id: 'mk', sandbox: { state: 'pending' } });
     t.run({ t: 'tab.sandbox', nodeId: 'mk', sandbox: MARKED });
     expect(t.run({ t: 'split.add', windowId: 'w1', withId: 'a', nodeId: 'mk' }).effects).toEqual([{ e: 'split.refused', windowId: 'w1', pending: false }]);
+    // One pending beside one marked: the marked one's reason, which no load changes (#609 r3).
+    expect(t.run({ t: 'split.add', windowId: 'w1', withId: 'pop', nodeId: 'mk' }).effects).toEqual([{ e: 'split.refused', windowId: 'w1', pending: false }]);
+    expect(t.run({ t: 'split.add', windowId: 'w1', withId: 'mk', nodeId: 'pop' }).effects).toEqual([{ e: 'split.refused', windowId: 'w1', pending: false }]);
     expect(Object.values(t.state.nodes).flatMap((b) => Object.values(b)).some((n) => n.kind === 'split')).toBe(false);
     expect(t.tab('pop')!.parentId).toBeNull();
     // Clean: it may.

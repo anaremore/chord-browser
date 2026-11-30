@@ -57,6 +57,13 @@ test.beforeAll(async () => {
       return;
     } else if (u.startsWith('/slow?')) {
       body = `<!doctype html><title>Slow</title><p>slow</p><img src="/delay?${u.slice('/slow?'.length)}">`;
+    } else if (u === '/hang') {
+      // #609 r3: a page that hasn't come yet (its tab pending), till the test is long done.
+      setTimeout(() => {
+        res.writeHead(204);
+        res.end();
+      }, 30_000);
+      return;
     } else if (u === '/slow-opener') {
       body =
         '<!doctype html><title>Slow opener</title>' +
@@ -692,6 +699,20 @@ test('#609 r1: a sandboxed popup’s tab: its Duplicate and its View source are 
       await (window as unknown as Api).chord.state.dispatch({ t: 'split.add', windowId, withId: w, nodeId: a });
     }, [plainId, markedId] as const);
     await expect(shell.getByText('This tab can’t go in a split: the site that opened it limited what it can do.')).toBeVisible();
+    // One still pending (its page hasn't come): said so, as it may yet be a plain tab (#609 r3). Then closed.
+    await clickIn(app, opener, null, `void window.open('/hang', '_blank', 'noopener')`);
+    await expect.poll(async () => (await nodes()).find((n) => n.url === `${origin}/hang`)?.sandbox?.state).toBe('pending');
+    const hangId = (await nodes()).find((n) => n.url === `${origin}/hang`)!.id;
+    await shell.evaluate(async ([w, a]) => {
+      const { windowId } = await (window as unknown as Api).chord.state.snapshot();
+      await (window as unknown as Api).chord.state.dispatch({ t: 'split.add', windowId, withId: w, nodeId: a });
+    }, [plainId, hangId] as const);
+    await expect(shell.getByText('This tab can’t go in a split until its page has loaded.')).toBeVisible();
+    await shell.evaluate(async (id) => {
+      const { windowId } = await (window as unknown as Api).chord.state.snapshot();
+      await (window as unknown as Api).chord.state.dispatch({ t: 'tab.close', windowId, nodeId: id });
+    }, hangId);
+    await expect.poll(async () => (await nodes()).some((n) => n.url === `${origin}/hang`)).toBe(false);
     const splits = () => shell.evaluate(async () => Object.values((await (window as unknown as Api).chord.state.snapshot()).state.nodes).flatMap((b) => Object.values(b)).filter((n) => n.kind === 'split').length);
     expect(await splits()).toBe(0);
     const copy = (await nodes()).find((n) => n.url === landed && n.id !== markedId)!;
