@@ -24,11 +24,15 @@ export interface AgentSharesDeps {
   ended?(nodeId: NodeId, agentId: string): void;
   /**
    * S20 (#578): the agent's right to act in the tab ended (Read only, Stop, the share ending): its lease there drains
-   * (control/user-watch.ts' revokeUserLease) and *Allow until done* ends (gate 7).
+   * (control/user-watch.ts' revokeUserLease), whose failHeld ends *Allow until done* there (gate 7).
    */
   actEnded?(nodeId: NodeId, agentId: string): void;
-  /** S20 (#578): acting in the tab paused (your hand there): *Allow until done* ends (gate 7). */
-  actPaused?(nodeId: NodeId): void;
+  /**
+   * S20 (#578): acting in the tab paused (your hand there): *Allow until done* ends (gate 7), only while the agent's own
+   * lease is on there (never another's, the assistant chat's). With no lease on, #218's own grant set for the share
+   * must be cleared in actOff and pauseActing.
+   */
+  actPaused?(nodeId: NodeId, agentId: string): void;
 }
 
 /** S20 (#578): what an agent may do in a tab shared with it: read only, act, or act once you let it continue. */
@@ -91,9 +95,10 @@ export class AgentShares {
     const before = this.shares.get(nodeId);
     if (before && before.agentId !== agent.agentId) this.end(nodeId);
     const node = nodeOf(state, nodeId) as TabNode;
-    // Shared again with the same agent: its right to act, and its pause, stay as they were.
-    const kept = before && before.agentId === agent.agentId ? before : null;
-    this.shares.set(nodeId, { ...agent, site: siteOfUrl(node.url)!, act: kept?.act ?? false, paused: kept?.paused ?? false });
+    // Shared again with the same agent on the same site: its right to act, and its pause, stay as they were.
+    const site = siteOfUrl(node.url)!;
+    const kept = before && before.agentId === agent.agentId && before.site === site ? before : null;
+    this.shares.set(nodeId, { ...agent, site, act: kept?.act ?? false, paused: kept?.paused ?? false });
     this.showBar(nodeId);
     return true;
   }
@@ -133,6 +138,8 @@ export class AgentShares {
     const share = this.shares.get(nodeId);
     if (!SHARED_ACTING_RELEASED || !share) return false;
     if (on) {
+      // Already let in: a pause stays (only continueActing lifts it).
+      if (share.act) return true;
       share.act = true;
       share.paused = false;
       return true;
@@ -146,7 +153,7 @@ export class AgentShares {
     const share = this.shares.get(nodeId);
     if (!SHARED_ACTING_RELEASED || !share?.act || share.paused) return false;
     share.paused = true;
-    this.deps.actPaused?.(nodeId);
+    this.deps.actPaused?.(nodeId, share.agentId);
     return true;
   }
 

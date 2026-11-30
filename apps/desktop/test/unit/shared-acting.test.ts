@@ -10,7 +10,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('@chord/core', async (original) => ({ ...(await original<typeof Core>()), SHARED_ACTING_RELEASED: true }));
 
-const { agentScope } = await import('../../src/main/agents/scope');
+const { agentScope, NOT_YOURS } = await import('../../src/main/agents/scope');
 const { AgentShares } = await import('../../src/main/agents/shares');
 const { ControlAgent } = await import('../../src/main/control/gate');
 const { Store } = await import('../../src/main/store');
@@ -30,7 +30,7 @@ function setup() {
     store,
     neverSites: () => [],
     actEnded: (nodeId, agentId) => void calls.push(`ended ${nodeId} ${agentId}`),
-    actPaused: (nodeId) => void calls.push(`paused ${nodeId}`),
+    actPaused: (nodeId, agentId) => void calls.push(`paused ${nodeId} ${agentId}`),
   });
   const scope = agentScope(new ControlAgent('agent:1', async () => 'once'), {
     actions: true,
@@ -41,8 +41,19 @@ function setup() {
     sharedActing: (id) => shares.acting(id),
     act: { siteAllowed: () => false, keepSite: () => undefined, doing: () => undefined },
   });
-  const mayAct = () => scope.act!.mayAct(nodeOf(store.state, mine) as Parameters<NonNullable<typeof scope.act>['mayAct']>[0]);
-  return { store, shares, mine, calls, mayAct };
+  const node = () => nodeOf(store.state, mine) as Parameters<NonNullable<typeof scope.act>['mayAct']>[0];
+  const mayAct = () => scope.act!.mayAct(node());
+  // Another agent, the tab not shared with it.
+  const other = agentScope(new ControlAgent('agent:2', async () => 'once'), {
+    actions: true,
+    state: () => store.state,
+    chordId: () => 'other-chord',
+    neverSites: () => [],
+    shared: () => shares.tabsOf('agent:2'),
+    sharedActing: (id) => shares.acting(id),
+    act: { siteAllowed: () => false, keepSite: () => undefined, doing: () => undefined },
+  });
+  return { store, shares, mine, calls, mayAct, readable: () => scope.readable(node()), otherMayAct: () => other.act!.mayAct(node()) };
 }
 
 describe('A shared tab’s right to act and its pause (#578)', () => {
@@ -58,6 +69,12 @@ describe('A shared tab’s right to act and its pause (#578)', () => {
     expect(t.shares.pauseActing(t.mine)).toBe(true);
     expect(t.shares.acting(t.mine)).toBe('paused');
     expect(t.mayAct()).toBe(ACT_REFUSALS.sharedPaused);
+    // Reads go on; another agent, the tab not shared with it, hears it isn't its (round 1, S6).
+    expect(t.readable()).toBe(true);
+    expect(t.otherMayAct()).toBe(NOT_YOURS);
+    // Let in again while paused: still paused (round 1, nit).
+    expect(t.shares.letAct(t.mine, true)).toBe(true);
+    expect(t.shares.acting(t.mine)).toBe('paused');
     // Paused twice: said once.
     expect(t.shares.pauseActing(t.mine)).toBe(false);
     // Shared again with the same agent (the share renewed): still paused.
@@ -66,8 +83,8 @@ describe('A shared tab’s right to act and its pause (#578)', () => {
     expect(t.shares.continueActing(t.mine)).toBe(true);
     expect(t.shares.acting(t.mine)).toBe('act');
     expect(t.shares.continueActing(t.mine)).toBe(false);
-    // Allow until done ended as it paused (gate 7).
-    expect(t.calls).toEqual([`paused ${t.mine}`]);
+    // Allow until done ended as it paused (gate 7), the agent's own.
+    expect(t.calls).toEqual([`paused ${t.mine} agent:1`]);
   });
 
   it('Read only, or the share ending, ends acting in the same change: its lease drains and Allow until done ends', () => {
@@ -77,14 +94,14 @@ describe('A shared tab’s right to act and its pause (#578)', () => {
     t.shares.pauseActing(t.mine);
     t.shares.letAct(t.mine, false);
     expect(t.shares.acting(t.mine)).toBe('read');
-    expect(t.calls).toEqual([`paused ${t.mine}`, `ended ${t.mine} agent:1`]);
+    expect(t.calls).toEqual([`paused ${t.mine} agent:1`, `ended ${t.mine} agent:1`]);
     // Read only again: nothing more.
     t.shares.letAct(t.mine, false);
     expect(t.calls).toHaveLength(2);
     // Let in again, then the share ends.
     t.shares.letAct(t.mine, true);
     t.shares.unshare(t.mine);
-    expect(t.calls).toEqual([`paused ${t.mine}`, `ended ${t.mine} agent:1`, `ended ${t.mine} agent:1`]);
+    expect(t.calls).toEqual([`paused ${t.mine} agent:1`, `ended ${t.mine} agent:1`, `ended ${t.mine} agent:1`]);
     expect(t.shares.acting(t.mine)).toBe('read');
     // A share made anew starts read only.
     t.shares.share(t.mine, CODEX);
