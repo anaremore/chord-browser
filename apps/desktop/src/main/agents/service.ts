@@ -386,8 +386,25 @@ export class AgentService {
     const store = this.deps.chords?.store;
     if (!store) return 'no';
     if (!this.shares) {
-      const { AgentShares } = await import('./shares');
-      this.shares ??= new AgentShares({ store, neverSites: () => this.deps.neverSites?.() ?? [] });
+      const [{ AgentShares }, { endUntil }, { revokeUserLease, userLeaseOwner }] = await Promise.all([import('./shares'), import('../control/sends'), import('../control/user-watch')]);
+      const page = (nodeId: NodeId) => {
+        const contents = this.deps.chords?.page(nodeId);
+        return contents && !contents.isDestroyed() ? contents : null;
+      };
+      this.shares ??= new AgentShares({
+        store,
+        neverSites: () => this.deps.neverSites?.() ?? [],
+        // S20 (#578): acting there ended or paused. The lease's owner is the agent's id (#218 acts under it). Only the
+        // agent's own lease's grants end: never the assistant chat's on the same tab (round 1, S5).
+        actEnded: (nodeId, agentId) => {
+          const contents = page(nodeId);
+          if (contents) revokeUserLease(contents, agentId);
+        },
+        actPaused: (nodeId, agentId) => {
+          const contents = page(nodeId);
+          if (contents && userLeaseOwner(contents) === agentId) endUntil(contents);
+        },
+      });
     }
     const held = [...this.connections].find((h) => h.connection.agent.id === agent.id);
     if (!held) return 'none';

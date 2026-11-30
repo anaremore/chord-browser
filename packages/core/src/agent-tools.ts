@@ -59,6 +59,14 @@ export const AGENTS_RELEASED = true as boolean;
 export const AGENT_ACTIONS_RELEASED = true as boolean;
 
 /**
+ * S20 (#215; docs/decisions/S20-share-and-act/plan.md): an agent acting in a tab you share with it. Off until #219
+ * (revoking) merges: while off, a shared tab stays read-only for every agent, as today, and nothing of S20 shows.
+ * Slice 0 (#578) puts the control layer's pieces behind it: the share's right to act and its pause, the revoke's drain.
+ * Never on before #557 merges: until then Stop's own key in the page counts as your input, and would end a drain.
+ */
+export const SHARED_ACTING_RELEASED = false as boolean;
+
+/**
  * The assistant clicking and typing in a tab of yours (S18 M2e): on in packaged builds from M2e-2c (#151), which lands
  * the last of the plan (the leaving card, the open-redirect hold, the tainted chat) after M2e-2a and 2b, a full Claude
  * and Neon security pass on all three, and the owner's OK.

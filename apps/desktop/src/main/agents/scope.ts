@@ -24,6 +24,8 @@ export interface AgentScopeDeps {
   shared?(): readonly NodeId[];
   /** The site a shared tab was shared on: it's never read anywhere else. */
   sharedSite?(nodeId: NodeId): string | null;
+  /** S20 (#578): what it may do in a shared tab (AgentShares.acting): `read` unless SHARED_ACTING_RELEASED. */
+  sharedActing?(nodeId: NodeId): 'read' | 'act' | 'paused';
   /** Acting on pages (M2c): the sites it may act on for good, keeping one, and the bar's wording. Absent, no acting. */
   act?: { siteAllowed(site: string): boolean; keepSite(site: string): void; doing(nodeId: NodeId, doing: BarDoing | null): void };
 }
@@ -58,7 +60,16 @@ export function agentScope(agent: ControlAgent, deps: AgentScopeDeps): ControlSc
     ...(deps.actions && deps.act
       ? {
           act: {
-            mayAct: (node: TabNode) => (own(node) ? null : sharedNow(node.id) || everShared.has(node.id) ? ACT_REFUSALS.sharedReadOnly : NOT_YOURS),
+            // S20 (#578): a shared tab it may act in, paused by your hand: refused at once (reads go on). Acting there
+            // otherwise is #218's; until then it stays read-only.
+            mayAct: (node: TabNode) =>
+              own(node)
+                ? null
+                : sharedNow(node.id) && deps.sharedActing?.(node.id) === 'paused'
+                  ? ACT_REFUSALS.sharedPaused
+                  : sharedNow(node.id) || everShared.has(node.id)
+                    ? ACT_REFUSALS.sharedReadOnly
+                    : NOT_YOURS,
             siteOf: siteOfUrl,
             siteAllowed: deps.act.siteAllowed,
             keepSite: deps.act.keepSite,
