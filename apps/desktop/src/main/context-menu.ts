@@ -26,6 +26,8 @@ interface WebMenuDeps {
   marked(): boolean;
   /** A link the menu couldn't open (#606, route 6): said where the page is. */
   refused(why: MenuRefusal): void;
+  /** A link in a frame whose scripts don't run (#613 r1): a tab with the strictest mark, never a fresh page. */
+  scriptless(url: string, background: boolean): void;
 }
 
 interface MenuDeps {
@@ -88,7 +90,7 @@ function buildContextMenu(contents: WebContents, params: ContextMenuParams, deps
   const fresh = !web || (Boolean(params.frame) && params.frame?.parent === null && !deps.marked() && topIsClean(contents, params.pageURL));
   const openLink = (url: string, background: boolean) => {
     if (fresh || deps.surface !== 'web') return deps.openTab(url, background);
-    void openFromFrame(contents, params.frame, params.frameURL || params.pageURL, url, background, deps.refused);
+    void openFromFrame(contents, params.frame, params.frameURL || params.pageURL, url, background, deps.refused, deps.scriptless);
   };
 
   // Spelling first, where the user is looking.

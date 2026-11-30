@@ -45,6 +45,9 @@ test.beforeAll(async () => {
         '<iframe name="plain" src="/menu-inner?eighth"></iframe>';
     } else if (u.startsWith('/menu-inner?')) {
       body = `<!doctype html><style>a{display:block;padding:20px}</style><a id="go" href="${origin}/${u.slice('/menu-inner?'.length)}">Go</a>`;
+    } else if (u === '/sixth') {
+      // #613 r1, N6: the sandboxed frame's popup's own top link, for the menu from a marked top (Chord's world).
+      body = `<!doctype html><title>Sixth</title><style>a{display:block;padding:20px}</style><a id="top" href="${origin}/ninth">Ninth</a>`;
     } else if (u === '/opens-boxed') body = `<!doctype html><title>Opens</title><a id="go" href="/csp-pinned" target="_blank">Go</a>`;
     res.writeHead(200, headers);
     res.end(body);
@@ -173,7 +176,7 @@ test('#606 route 3: a sandboxed frame’s new-tab link inside Peek is a tab behi
   }
 });
 
-test('#606 route 4: a sandboxed frame’s new-tab link in a mini window is a sandboxed tab; the mini window’s page stays', async () => {
+test('#606 route 4 (#613 r1): a sandboxed frame’s new-tab link in a mini window is a mini window of its own, sandboxed; no tab, and the first mini window’s page stays', async () => {
   test.setTimeout(60_000);
   const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
   const app = await launch({ CHORD_HOME_URL: `${origin}/host`, CHORD_E2E_HOOKS: '1' }, { profile, args: ['--single-argument', `${other}/framed`] });
@@ -185,10 +188,11 @@ test('#606 route 4: a sandboxed frame’s new-tab link in a mini window is a san
     await pageWhere(app, (u) => u === `${origin}/third`);
     expect(await probe(app, `${origin}/third`)).toBe(SANDBOXED);
     expect(hits.filter((h) => h === 'GET /third')).toHaveLength(1);
-    // The mini window's page is where it was.
+    // The mini window's page is where it was, and the link's page is in a mini window of its own, where you're looking.
     expect(await contentsId(app, `${other}/framed`)).not.toBeNull();
-    const shell = await pageWhere(app, isShell);
-    await expect.poll(async () => (await nodes(shell)).all.find((n) => n.kind === 'tab' && n.url === `${origin}/third`)?.sandbox).toEqual({ state: 'marked', opaque: true });
+    await expect.poll(() => app.windows().filter((p) => !p.isClosed() && isMini(p.url())).length).toBe(2);
+    // Not a tab: no normal window made for it (Opus's S1: a page's script could open Chord windows with no gesture).
+    expect(app.windows().some((p) => !p.isClosed() && isShell(p.url()))).toBe(false);
   } finally {
     await app.close();
     rmSync(profile, { recursive: true, force: true, maxRetries: 3 });
@@ -234,7 +238,7 @@ test('#606 B1: a sandboxed popup’s tab, pinned, follows its link to another si
 
 type Hooks = { chordTestHooks: { contextMenu(id: number): string[] | null; chooseContextMenuItem(id: number, label: string): void } };
 
-test('#606 route 6: the page menu’s Open link in new tab from a sandboxed frame keeps its limits; one with no scripts opens nothing and says so', async () => {
+test('#606 route 6: the page menu’s Open link in new tab from a sandboxed frame keeps its limits; one with no scripts is a marked tab (#613 r1); from a marked top, Chord’s world (N6)', async () => {
   test.setTimeout(90_000);
   const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
   const app = await launch({ CHORD_HOME_URL: `${origin}/menu`, CHORD_E2E_HOOKS: '1' }, { profile });
@@ -262,15 +266,28 @@ test('#606 route 6: the page menu’s Open link in new tab from a sandboxed fram
     await expect.poll(() => activeTab(shell)).toBe((await node(`${origin}/sixth`))!.id);
     expect(hits.filter((h) => h === 'GET /sixth')).toHaveLength(1);
 
-    // Back on the page: a frame with no scripts can't open it as its own: nothing opens, and it's said.
+    // From the sandboxed popup's own top (a marked tab): the menu opens from Chord's world there; its popup keeps the
+    // top's limits, marked; no Peek offered (N6).
+    const sixth = await pageWhere(app, (u) => u === `${origin}/sixth`);
+    const sixthId = (await contentsId(app, `${origin}/sixth`))!;
+    await sixth.locator('#top').click({ button: 'right' });
+    await expect.poll(() => app.evaluate((_e, i) => (globalThis as unknown as Hooks).chordTestHooks.contextMenu(i), sixthId)).toContain('Open link in new tab');
+    expect(await app.evaluate((_e, i) => (globalThis as unknown as Hooks).chordTestHooks.contextMenu(i), sixthId)).not.toContain('Open link in Peek');
+    await app.evaluate((_e, i) => (globalThis as unknown as Hooks).chordTestHooks.chooseContextMenuItem(i, 'Open link in background tab'), sixthId);
+    await pageWhere(app, (u) => u === `${origin}/ninth`);
+    expect(await probe(app, `${origin}/ninth`)).toBe(SANDBOXED);
+    await expect.poll(async () => (await node(`${origin}/ninth`))?.sandbox).toEqual({ state: 'marked', opaque: true });
+
+    // Back on the page: a frame with no scripts can't open it as its own: a tab with the strictest mark instead, never a
+    // fresh page (#613 r1). On this branch, Chord's frame says why (no request); #601's PR 2 makes its page.
     const { windowId } = await nodes(shell);
     const menuTab = (await node(`${origin}/menu`))!.id;
     await shell.evaluate(async ([w, n]) => (window as unknown as ChordGlobal).chord.state.dispatch({ t: 'tab.activate', windowId: w, nodeId: n }), [windowId, menuTab] as const);
     await menuFor(() => tab.frameLocator('iframe[name="noscript"]').locator('#go').click({ button: 'right' }));
     await choose('Open link in background tab');
-    await expect(shell.getByText('This link can’t open in a new tab: the site that opened it limited what it can do.')).toBeVisible();
+    await expect.poll(async () => (await node(`${origin}/seventh`))?.sandbox).toEqual({ state: 'marked', opaque: true });
+    expect(await activeTab(shell)).toBe(menuTab);
     expect(hits.filter((h) => h === 'GET /seventh')).toHaveLength(0);
-    expect(await node(`${origin}/seventh`)).toBeUndefined();
 
     // A plain frame's: its popup too, behind, and clean once its page says so.
     await menuFor(() => tab.frameLocator('iframe[name="plain"]').locator('#go').click({ button: 'right' }));

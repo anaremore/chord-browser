@@ -14,6 +14,8 @@ const { Browser } = await import('../../src/main/browser');
 const { Peeks } = await import('../../src/main/peek');
 
 const failing = { id: 'failing' };
+/** The sandbox mark of the page Peek shows in w1 (#606, SF1), when a row gives it one. */
+let peekMark: object | undefined;
 const other = { id: 'other' };
 
 /** A Browser with these tabs' pages, the store's `tab.sleep` doing what the reducer does for each (`asleep` or not). */
@@ -34,7 +36,7 @@ function browser(
     sleep: vi.fn((id: string) => void live.delete(id)),
     closeFloatingIn: vi.fn(),
     floatingAddress: (id: string) => (id === 'peek-w1' ? 'https://peeked.test/' : undefined),
-    floatingSandbox: () => undefined,
+    floatingSandbox: (id: string) => (id === 'peek-w1' || id === 'm1' ? peekMark : undefined),
   };
   const dispatch = vi.fn((command: { t: string; nodeId?: string }) => {
     if (command.t === 'tab.sleep' && command.nodeId && pages[command.nodeId]?.reducerSleeps) live.delete(command.nodeId);
@@ -95,6 +97,29 @@ describe('holdPages (#331)', () => {
     expect(peeks.close).toHaveBeenCalledWith({ id: 'w1' });
     expect(dispatch).toHaveBeenCalledWith({ t: 'tab.open', windowId: 'w1', url: 'https://peeked.test/' });
     expect(dispatch).toHaveBeenCalledTimes(1);
+  });
+
+  it('a popup’s page in Peek: its tab carries its mark, pending or marked, so it’s never a fresh page (#606, SF1; #613 r1)', () => {
+    for (const mark of [{ state: 'pending' }, { state: 'marked', opaque: true }]) {
+      peekMark = mark;
+      try {
+        const { dispatch } = browser({}, undefined, { w1: failing });
+        expect(dispatch, JSON.stringify(mark)).toHaveBeenCalledWith({ t: 'tab.open', windowId: 'w1', url: 'https://peeked.test/', sandbox: mark });
+      } finally {
+        peekMark = undefined;
+      }
+    }
+  });
+
+  it('a mini window showing a popup’s page: its tab carries the mark too (#613 r1)', () => {
+    peekMark = { state: 'marked', opaque: true };
+    try {
+      const state = { windows: { w2: { id: 'w2', activeChordId: 'c1', activeTab: {} } }, nodes: {}, chords: { c1: { id: 'c1' } }, live: {} };
+      const { dispatch } = browser({}, state, {}, [{ nodeId: 'm1', chordId: 'c1', url: 'https://mini.test/' }]);
+      expect(dispatch).toHaveBeenLastCalledWith(expect.objectContaining({ t: 'tab.open', url: 'https://mini.test/', sandbox: { state: 'marked', opaque: true } }));
+    } finally {
+      peekMark = undefined;
+    }
   });
 
   it('a Peek growing into the frame (Open in Today) on that session: its address is held as a tab too, never lost (#461)', () => {
@@ -268,3 +293,57 @@ describe('holdPages with Peeks as they are (#461, #469)', () => {
   });
 });
 
+
+describe('Safe Browsing flags a popup’s page in Peek or a mini window (#606, SF2; #613 r1)', () => {
+  /** openFlaggedAsTab on a Browser with one Peek (w1) or one mini window showing the flagged page, marked `mark`. */
+  function flag(where: 'peek' | 'mini', mark: object | undefined) {
+    const dispatch = vi.fn();
+    const page = { id: 'page' };
+    const mini = { window: { close: vi.fn() } };
+    const self = Object.assign(Object.create(Browser.prototype) as object, {
+      tabs: { floatingSandbox: (id: string) => (id === 'f1' ? mark : undefined), get: () => undefined },
+      peeks: { windowOf: (id: string) => (where === 'peek' && id === 'f1' ? 'w1' : undefined), close: vi.fn() },
+      minis: { forContents: (c: object) => (where === 'mini' && c === page ? mini : undefined) },
+      windows: new Map([['w1', { id: 'w1', window: { focus: vi.fn() } }]]),
+      store: { state: { windows: {}, nodes: {} }, dispatch },
+      normalWindowForLinks: () => ({ id: 'w1', window: { focus: vi.fn() } }),
+    });
+    (Browser.prototype as unknown as { openFlaggedAsTab(c: object, n: string, u: string): void }).openFlaggedAsTab.call(self, page, 'f1', 'https://flagged.test/');
+    return dispatch.mock.calls.map(([c]) => c);
+  }
+
+  it.each(['peek', 'mini'] as const)('%s: its tab keeps the mark, pending or marked; none, none', (where) => {
+    for (const mark of [{ state: 'pending' }, { state: 'marked', opaque: true }, undefined]) {
+      expect(flag(where, mark), JSON.stringify(mark)).toEqual([{ t: 'tab.open', windowId: 'w1', url: 'https://flagged.test/', ...(mark ? { sandbox: mark } : {}) }]);
+    }
+  });
+});
+
+describe('reader view’s links in a sandboxed popup’s tab (#613 r1, Fable’s S2)', () => {
+  /** followFromReader on a pinned tab (marked or not) whose reader view's link to another site is followed so. */
+  async function follow(sandbox: object | undefined, target: 'here' | 'tab' | 'background') {
+    const { emptyState, setNode } = await import('@chord/core');
+    const state = emptyState();
+    setNode(state, { kind: 'tab', id: 'pin', chordId: 'c1', section: 'pinned', parentId: null, rank: 'a0', url: 'https://a.test/', title: '', pinnedUrl: null, customTitle: null, favicon: null, lastActiveAt: 0, createdAt: 0, ...(sandbox ? { sandbox } : {}) } as never);
+    const dispatch = vi.fn();
+    const peeks = { show: vi.fn() };
+    const self = Object.assign(Object.create(Browser.prototype) as object, {
+      store: { state, dispatch },
+      windows: new Map([['w1', { id: 'w1' }]]),
+      windowShowing: () => 'w1',
+      peeks,
+      tabs: { get: () => undefined },
+    });
+    (Browser.prototype as unknown as { followFromReader(n: string, u: string, t: string): void }).followFromReader.call(self, 'pin', 'https://other.test/', target);
+    return { commands: dispatch.mock.calls.map(([c]) => c), peeked: peeks.show.mock.calls.length };
+  }
+
+  it.each(['here', 'tab', 'background'] as const)('followed %s: in the tab itself, never a fresh Peek or tab', async (target) => {
+    expect(await follow({ state: 'marked', opaque: true }, target)).toEqual({ commands: [{ t: 'tab.navigate', nodeId: 'pin', url: 'https://other.test/' }], peeked: 0 });
+  });
+
+  it('a tab with no mark: as before (Peek for a pinned tab’s link to another site; a tab behind when asked)', async () => {
+    expect((await follow(undefined, 'here')).peeked).toBe(1);
+    expect((await follow(undefined, 'background')).commands).toEqual([{ t: 'tab.open', windowId: 'w1', url: 'https://other.test/', background: true }]);
+  });
+});

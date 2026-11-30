@@ -28,7 +28,7 @@ const faviconSites = (): Promise<typeof PasswordSites | null> =>
     throw error;
   })).catch(() => null);
 import { pageOf } from './view-page';
-import { hearSandboxReports, takeMenuIntent } from './menu-open';
+import { hearSandboxReports, refuseMenuIntent, takeMenuIntent } from './menu-open';
 import { iconOn, TabIconIndex } from './site-icons';
 import { holdFilePickers, bypassServiceWorkers, firstLoadPending, holdFailed, setFirstLoadPending } from './agents/pickers';
 import { agentGuardUp } from './control/page';
@@ -172,6 +172,8 @@ const MAX_CRASH_RELOADS = 2;
 /** A navigation this soon after a click (or Enter) in the page counts as you following a link, not the page redirecting itself. */
 const LINK_GESTURE_MS = 1500;
 
+export type PopupRefusal = 'chord' | 'signins' | 'nowhere';
+
 export interface TabManagerDeps {
   state(): State;
   dispatch(command: Command): void;
@@ -198,16 +200,23 @@ export interface TabManagerDeps {
    * The popup a pinned tab's link to another site made (#606): Peek shows that page, not a fresh one (it keeps what the
    * page that opened it set on it, a sandboxed frame's flags above all). Whether Peek took it, now: never queued (B4).
    */
-  onPeekGuest?(openerNodeId: NodeId, url: string, guest: WebContents): boolean;
+  onPeekGuest(openerNodeId: NodeId, url: string, guest: WebContents): boolean;
   /**
-   * Where a floating page's (Peek's, a mini window's) new-tab links go as tabs (#606): the window and chord it belongs
-   * to (Peek's window and its pinned tab's chord; a mini window's Open in chord, in the window Browser picks).
+   * Where Peek's page's new-tab links go as tabs (#606): Peek's window and its pinned tab's chord. Never a window made
+   * for it (#613 r1: a page's script could open Chord windows with no gesture).
    */
   floatingHome?(floatingId: NodeId): { windowId: WindowId; chordId: ChordId } | undefined;
-  /** A floating page's new-tab link opened as a tab behind (#606): said there, with Show. */
+  /** Whether this floating page is a mini window's: its new-tab links open as mini windows of their own (#613 r1). */
+  isMini?(floatingId: NodeId): boolean;
+  /** A mini window's new-tab link: the popup Chromium made, in a mini window of its own, its chord as the first's. Shown? */
+  onMiniGuest?(floatingId: NodeId, url: string, guest: WebContents): boolean;
+  /** A link opened as a tab behind, from a floating page or Peek's fallback (#606): said there, with Show. */
   onOpenedBehind?(floatingId: NodeId, windowId: WindowId, nodeId: NodeId): void;
-  /** A link that wanted a new tab, which this window can't show (its page's chord): said there (#598). */
-  onPopupRefused?(windowId: WindowId, url: string): void;
+  /**
+   * A link that wanted a new tab, refused before any page was made (#598, #606), said where the person is: `chord`, a
+   * chord the window can't show; `signins`, its page's sign-ins aren't that chord's; `nowhere`, no window to put it in.
+   */
+  onPopupRefused?(windowId: WindowId | undefined, url: string, why?: PopupRefusal): void;
   /**
    * An outside agent's tab (S18): its page gets no dialogs (Electron's `disableDialogs`, so none is ever a native
    * modal and no read hangs on one), its preload knows it (AGENT_TAB_ARG: it holds them, and file pickers), and it
@@ -1131,16 +1140,18 @@ export class TabManager {
    * keeping window.opener so they can report back. Everything else becomes a
    * tab in the opener's Chord window.
    */
-  private openFrom(openerNodeId: NodeId, { url, disposition, features }: HandlerDetails, agentPage = Boolean(this.deps.agentTab?.(openerNodeId)), from?: WebContents): WindowOpenHandlerResponse {
-    // The page menu's open from a frame (#606, SF4): yours, its background as asked, never Peek. One-shot.
-    const intent = from ? takeMenuIntent(from, url) : undefined;
-    if (intent) disposition = intent.background ? 'background-tab' : 'foreground-tab';
-    // An agent's tab (S18) opens nothing: no window, no tab of yours. The agent hears of it, unless it was your menu's
-    // (its open goes unspent, and the menu says so).
+  private openFrom(openerNodeId: NodeId, details: HandlerDetails, agentPage = Boolean(this.deps.agentTab?.(openerNodeId)), from?: WebContents): WindowOpenHandlerResponse {
+    const { url, features } = details;
+    let { disposition } = details;
+    // An agent's tab (S18) opens nothing: no window, no tab of yours. Your menu's open there is refused as such, and the
+    // menu says so (#613 r1, Fable's S4); anything else, the agent hears of.
     if (agentPage) {
-      if (!intent) this.deps.onAgentRefused?.(openerNodeId, 'popup', url);
+      if (!(from && refuseMenuIntent(from, details, 'agent'))) this.deps.onAgentRefused?.(openerNodeId, 'popup', url);
       return { action: 'deny' };
     }
+    // The page menu's open from a frame (#606, SF4): yours, its background as asked, never Peek. One-shot.
+    const intent = from ? takeMenuIntent(from, details) : undefined;
+    if (intent) disposition = intent.background ? 'background-tab' : 'foreground-tab';
     // What the assistant's click set off in a tab of yours (S18 M2e-2b, A6; Neon's B5 and B1 on #150): nothing opens. A
     // window would be unwatched; a new tab, in front or behind, would load with no lease of its own (a download saved
     // unasked, a redirect to an address that deletes or signs out). Said in the chat; the assistant can go there itself,
@@ -1164,17 +1175,41 @@ export class TabManager {
       };
     }
     if (!/^https?:/i.test(url)) return { action: 'deny' };
-    // A floating page's (Peek's, a mini window's) link that wants a new tab (#606, route 3): the popup Chromium makes
-    // becomes a tab behind, in the window and chord the page belongs to, and that's said with Show. Never its address
+    // A floating page's (Peek's, a mini window's) link that wants a new tab (#606, routes 3 and 4). Never its address
     // loaded in the floating page's own top: a fresh page there drops a sandboxed frame's flags, and moves a top the
-    // frame wasn't allowed to. Main can't tell a sandboxed frame's link from any other here, so every one goes so.
+    // frame wasn't allowed to. Main can't tell a sandboxed frame's link from any other here, so every one goes so: the
+    // popup Chromium makes, keeping what its frame set on it.
     const floating = this.floating.get(openerNodeId);
     if (floating) {
       const page = pageOf(floating.view);
-      const home = page ? this.deps.floatingHome?.(openerNodeId) : undefined;
-      if (!page || !home) return { action: 'deny' };
+      if (!page) return { action: 'deny' };
+      const background = intent ? intent.background : true;
+      // A mini window's: a mini window of its own, where you're looking (#613 r1, the planner's call), in its sign-ins.
+      if (this.deps.isMini?.(openerNodeId)) {
+        return {
+          action: 'allow',
+          outlivesOpener: true,
+          overrideBrowserWindowOptions: { webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false } },
+          createWindow: (options) => {
+            const guest = (options as { webContents: WebContents }).webContents;
+            if (page.isDestroyed() || guest.session !== page.session || !this.deps.onMiniGuest?.(openerNodeId, url, guest)) return closeLater(guest);
+            return guest;
+          },
+        };
+      }
+      // Peek's: a tab behind (in front, if your menu asked) in Peek's window and its pinned tab's chord, said with Show.
+      // What can be known before any page is made is refused before one is, and said (#613 r1, S5).
+      const home = this.deps.floatingHome?.(openerNodeId);
+      if (!home) {
+        this.deps.onPopupRefused?.(undefined, url, 'nowhere');
+        return { action: 'deny' };
+      }
       if (!chordsFor(this.deps.state(), home.windowId).some((c) => c.id === home.chordId)) {
-        this.deps.onPopupRefused?.(home.windowId, url);
+        this.deps.onPopupRefused?.(home.windowId, url, 'chord');
+        return { action: 'deny' };
+      }
+      if (this.deps.sessionFor({ chordId: home.chordId }) !== page.session) {
+        this.deps.onPopupRefused?.(home.windowId, url, 'signins');
         return { action: 'deny' };
       }
       return {
@@ -1183,12 +1218,12 @@ export class TabManager {
         overrideBrowserWindowOptions: { webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false } },
         createWindow: (options) => {
           const guest = (options as { webContents: WebContents }).webContents;
-          // Its sign-ins are the floating page's: a tab in another chord's would mix them (fail closed, #606, SF9).
+          // Checked again, now there's a page (fail closed, #606, SF9): its sign-ins are the floating page's and the chord's.
           if (page.isDestroyed() || guest.session !== page.session || this.deps.sessionFor({ chordId: home.chordId }) !== guest.session) return closeLater(guest);
           const by = (guest.opener ? electronContents.fromFrame(guest.opener) : undefined) ?? page;
-          const nodeId = this.adoptAsTab(home.windowId, home.chordId, by, url, guest, true);
+          const nodeId = this.adoptAsTab(home.windowId, home.chordId, by, url, guest, background);
           if (!nodeId) return closeLater(guest);
-          this.deps.onOpenedBehind?.(openerNodeId, home.windowId, nodeId);
+          if (background) this.deps.onOpenedBehind?.(openerNodeId, home.windowId, nodeId);
           return guest;
         },
       };
@@ -1198,8 +1233,9 @@ export class TabManager {
     // growing into a tab, or its window isn't showing the pinned tab) is a tab behind, never held for later (B4).
     if (!intent && disposition !== 'background-tab' && opener && this.leadsToPeek(openerNodeId, opener, url)) {
       const peekWindow = this.deps.windowFor(openerNodeId);
-      if (!this.deps.onPeekGuest) {
-        this.deps.onPeek(openerNodeId, url, null);
+      // No window for it: refused before any page, as the general path does (#613 r1, S5), and said.
+      if (!peekWindow) {
+        this.deps.onPopupRefused?.(undefined, url, 'nowhere');
         return { action: 'deny' };
       }
       return {
@@ -1212,8 +1248,12 @@ export class TabManager {
           if (node?.kind !== 'tab' || this.deps.agentTab?.(openerNodeId) || this.deps.sessionFor(node) !== guest.session) return closeLater(guest);
           const by = (guest.opener ? electronContents.fromFrame(guest.opener) : undefined) ?? pageOf(this.views.get(openerNodeId));
           if (by) openedBy.set(guest, by);
-          if (this.deps.onPeekGuest?.(openerNodeId, url, guest)) return guest;
-          return peekWindow ? this.openAdopted(openerNodeId, peekWindow, url, guest, true) : closeLater(guest);
+          if (this.deps.onPeekGuest(openerNodeId, url, guest)) return guest;
+          // Peek can't take it now (growing, about 300 ms; or its window isn't showing the pinned tab): a tab behind, said.
+          const nodeId = this.adoptAsTab(peekWindow, node.chordId, by, url, guest, true);
+          if (!nodeId) return closeLater(guest);
+          this.deps.onOpenedBehind?.(openerNodeId, peekWindow, nodeId);
+          return guest;
         },
       };
     }
@@ -1225,7 +1265,7 @@ export class TabManager {
     const openerNode = nodeOf(state, openerNodeId);
     if (openerNode?.kind !== 'tab') return { action: 'deny' };
     if (!chordsFor(state, windowId).some((c) => c.id === openerNode.chordId)) {
-      this.deps.onPopupRefused?.(windowId, url);
+      this.deps.onPopupRefused?.(windowId, url, 'chord');
       return { action: 'deny' };
     }
     // The tab is the popup Chromium makes (#598), not a fresh page loading its address: so it keeps what the page that
@@ -1272,7 +1312,7 @@ export class TabManager {
     this.deps.dispatch({ t: 'tab.open', windowId, url: shown, background, id: nodeId, chordId, sandbox: { state: 'pending' } });
     // tab.open's view.ensure took it; still here, no tab was made.
     if (this.adopting.delete(nodeId)) {
-      this.deps.onPopupRefused?.(windowId, url);
+      this.deps.onPopupRefused?.(windowId, url, 'chord');
       return null;
     }
     return nodeId;

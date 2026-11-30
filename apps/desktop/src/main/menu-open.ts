@@ -4,7 +4,8 @@
  * opened from where it is, as that frame's own popup (`window.open`), which Chord adopts as a tab keeping them (#605).
  * A fresh tab only for a top frame whose page said, at its document's start, that it isn't sandboxed.
  */
-import type { WebContents, WebFrameMain } from 'electron';
+import { randomUUID } from 'node:crypto';
+import type { HandlerDetails, WebContents, WebFrameMain } from 'electron';
 
 /** #68's probe's answer for a page that isn't sandboxed (tabs.ts has the same). */
 const CLEAN = "Failed to set the 'domain' property on 'Document': '' is an empty domain.";
@@ -23,6 +24,11 @@ export function hearSandboxReports(contents: WebContents): void {
     const r = raw as { domain?: unknown; opaque?: unknown; web?: unknown; url?: unknown };
     reports.set(contents, { url: typeof r.url === 'string' ? r.url : '', clean: r.domain === CLEAN && r.web === true && r.opaque === false });
   });
+  // The same document at another address (pushState, replaceState, a fragment): its report moves with it (#613 r1, S1).
+  contents.on('did-navigate-in-page', (_event, url, isMainFrame) => {
+    const report = reports.get(contents);
+    if (isMainFrame && report) reports.set(contents, { ...report, url });
+  });
 }
 
 const bare = (url: string) => url.split('#')[0] ?? url;
@@ -35,11 +41,15 @@ export function topIsClean(contents: WebContents, pageURL: string): boolean {
 
 interface Intent {
   url: string;
+  /** The name its window.open gives (#613 r1, N1): only that open is the menu's, never another to the same address. */
+  name: string;
   background: boolean;
   expires: number;
   spent: boolean;
+  /** Refused by main as it came (an agent's tab), said so rather than as an open that never came. */
+  refusedAs?: MenuRefusal;
 }
-/** The menu's open on its way (#606, SF4): one per page, spent by the first popup to its address. */
+/** The menu's open on its way (#606, SF4): one per page, spent by the popup it opens. */
 const intents = new WeakMap<WebContents, Intent>();
 
 const sameUrl = (a: string, b: string) => {
@@ -54,20 +64,48 @@ const sameUrl = (a: string, b: string) => {
  * The menu's open, if this popup is it: spent at once (one-shot). It's yours (a right-click and a choice), it keeps the
  * background asked for, and never goes to Peek.
  */
-export function takeMenuIntent(contents: WebContents, url: string): { background: boolean } | undefined {
-  const intent = intents.get(contents);
-  if (!intent || intent.spent || Date.now() > intent.expires || !sameUrl(intent.url, url)) return undefined;
+export function takeMenuIntent(contents: WebContents, details: Pick<HandlerDetails, 'url' | 'frameName' | 'features'>): { background: boolean } | undefined {
+  const intent = matching(contents, details);
+  if (!intent) return undefined;
   intent.spent = true;
   intents.delete(contents);
   return { background: intent.background };
 }
 
-export type MenuRefusal = 'limited' | 'changed';
+/** The menu's open refused as it came (an agent's tab: #613 r1, S4), said as `why`. Whether it was the menu's. */
+export function refuseMenuIntent(contents: WebContents, details: Pick<HandlerDetails, 'url' | 'frameName' | 'features'>, why: MenuRefusal): boolean {
+  const intent = matching(contents, details);
+  if (!intent) return false;
+  intent.spent = true;
+  intent.refusedAs = why;
+  intents.delete(contents);
+  return true;
+}
 
 /**
- * Opens `url` from `frame` of `contents`, as its own popup (#606, route 6). Nothing opens, and `refused` says why, when
- * the frame is gone or on another document since the menu opened (B3), or its open never came (a frame whose scripts
- * don't run, a page that replaced `window.open`: SF5).
+ * The menu's intent this popup is, if any: its address, its name (a nonce: N1), and `noopener`, which a frame that
+ * replaced window.open could drop to keep a handle on the tab you chose (N2); before its time is up.
+ */
+function matching(contents: WebContents, { url, frameName, features }: Pick<HandlerDetails, 'url' | 'frameName' | 'features'>): Intent | undefined {
+  const intent = intents.get(contents);
+  if (!intent || intent.spent || Date.now() > intent.expires) return undefined;
+  if (!sameUrl(intent.url, url) || frameName !== intent.name || !/(^|,)\s*noopener\s*(=\s*(1|yes|true))?\s*(,|$)/i.test(features)) return undefined;
+  return intent;
+}
+
+/**
+ * Why the menu's open didn't happen, each said in its own words: `limited`, the page's frame never opened it (it
+ * replaced window.open); `changed`, its frame moved on since the menu opened; `agent`, an agent's tab opens nothing;
+ * `address`, not a web address (a data: or blob: image).
+ */
+export type MenuRefusal = 'limited' | 'changed' | 'agent' | 'address';
+
+/**
+ * Opens `url` from `frame` of `contents`, as its own popup (#606, route 6). A frame whose scripts don't run can't open
+ * it (Chromium runs nothing there: "Script not run"): `scriptless` makes it a tab with the strictest mark instead,
+ * never a fresh page (#613 r1, the planner's call; webmail shows mail in such frames). Otherwise nothing opens, and
+ * `refused` says why: not a web address, the frame gone or on another document since the menu opened (B3), main
+ * refused it (an agent's tab), or its open never came (a page that replaced `window.open`: SF5).
  */
 export async function openFromFrame(
   contents: WebContents,
@@ -76,14 +114,22 @@ export async function openFromFrame(
   url: string,
   background: boolean,
   refused: (why: MenuRefusal) => void,
+  scriptless: (url: string, background: boolean) => void,
 ): Promise<void> {
+  if (!/^https?:/i.test(url)) return refused('address');
   if (contents.isDestroyed() || !frame || frame.isDestroyed() || frame.detached || frame.url !== frameURL) return refused('changed');
-  const intent: Intent = { url, background, expires: Date.now() + INTENT_MS, spent: false };
+  const name = `chord-menu-${randomUUID()}`;
+  const intent: Intent = { url, name, background, expires: Date.now() + INTENT_MS, spent: false };
   intents.set(contents, intent);
-  const code = `void window.open(${JSON.stringify(url)}, '_blank', 'noopener')`;
+  const code = `void window.open(${JSON.stringify(url)}, ${JSON.stringify(name)}, 'noopener')`;
   // A top frame: in a world of Chord's (SF7), with your gesture. A frame: in its own (Electron has no other for it).
-  const run = frame.parent === null && frame === contents.mainFrame ? contents.executeJavaScriptInIsolatedWorld(MENU_WORLD, [{ code }], true) : frame.executeJavaScript(code, true);
-  await Promise.race([run.catch(() => undefined), new Promise((done) => setTimeout(done, INTENT_MS))]);
+  const top = frame.parent === null && frame === contents.mainFrame;
+  const run = top ? contents.executeJavaScriptInIsolatedWorld(MENU_WORLD, [{ code }], true) : frame.executeJavaScript(code, true);
+  const ran = await Promise.race([run.then(() => 'ran' as const, () => 'not run' as const), new Promise<'late'>((done) => setTimeout(() => done('late'), INTENT_MS))]);
   if (intents.get(contents) === intent) intents.delete(contents);
-  if (!intent.spent) refused('limited');
+  if (intent.refusedAs) return refused(intent.refusedAs);
+  if (intent.spent) return;
+  // A frame, still there on the same document, that ran nothing: its scripts don't run.
+  if (!top && ran === 'not run' && !frame.isDestroyed() && !frame.detached && frame.url === frameURL) return scriptless(url, background);
+  refused('limited');
 }
