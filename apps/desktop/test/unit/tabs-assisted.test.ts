@@ -87,8 +87,8 @@ describe('What the assistant’s click opens from a tab of yours (S18 M2e-2b)', 
     }
     assisted.on = false;
     const yours = setup();
-    yours.open({ disposition: 'foreground-tab' });
-    expect(yours.commands.filter((c) => c.t === 'tab.open')).toHaveLength(1);
+    // Allowed: the popup Chromium makes becomes the tab (#598, tabs-popup-adopt.test).
+    expect(yours.open({ disposition: 'foreground-tab' })).toMatchObject({ action: 'allow', outlivesOpener: true });
   });
 
   it('a pinned tab’s link to another site: Peek for your click, nothing for the assistant’s', () => {

@@ -5,7 +5,7 @@
  * included) comes back when it's shown again.
  */
 import { committedTitle } from './page-title';
-import { countShows, isCrossSite, isInternalUrl, isNeverReadable, pageBadge, placeKey, usableDataIcon, nodeOf, type Command, type LiveTab, type NodeId, type State, type TabCount, type TabNode, type WindowId } from '@chord/core';
+import { uuidv7, countShows, isCrossSite, isInternalUrl, isNeverReadable, pageBadge, placeKey, usableDataIcon, nodeOf, type Command, type LiveTab, type NodeId, type State, type TabCount, type TabNode, type WindowId } from '@chord/core';
 import { isAgentInput } from './control/input';
 import { noteUserTab, userTabCatching, userTabCopied } from './control/user-watch';
 import type { NavState } from '@chord/data';
@@ -45,6 +45,13 @@ function siteOf(url: string): string | null {
   } catch {
     return null;
   }
+}
+/** A popup Electron made that won't be a tab (#598): handed back, as Electron wants, and closed once it has it. */
+function closeLater(guest: WebContents): WebContents {
+  setImmediate(() => {
+    if (!guest.isDestroyed()) guest.close();
+  });
+  return guest;
 }
 const MAX_CRASH_RELOADS = 2;
 /** A navigation this soon after a click (or Enter) in the page counts as you following a link, not the page redirecting itself. */
@@ -423,11 +430,25 @@ export class TabManager {
     if (nav) this.pendingHistory.set(nodeId, nav);
   }
 
+  /** Popups on their way to being tabs (#598), each until tab.open's view.ensure makes its view (openAdopted). */
+  private readonly adopting = new Map<NodeId, WebContents>();
+
   ensure(nodeId: NodeId): WebContentsView | undefined {
     const existing = this.views.get(nodeId);
     if (existing) return existing;
     const node = nodeOf(this.deps.state(), nodeId);
     if (node?.kind !== 'tab') return undefined;
+    const guest = this.adopting.get(nodeId);
+    if (guest) {
+      // A popup made into this tab (openFrom): its view, around the page Chromium made, which loads itself.
+      this.adopting.delete(nodeId);
+      const view = new WebContentsView({ webContents: guest });
+      view.setBorderRadius(frameRadius[platform]);
+      this.views.set(nodeId, view);
+      this.wire(nodeId, guest, false);
+      this.deps.onContentsCreated(guest, nodeId);
+      return view;
+    }
 
     const internal = isInternalUrl(node.url);
     const view = internal
@@ -954,8 +975,31 @@ export class TabManager {
       return { action: 'deny' };
     }
     const windowId = this.deps.windowFor(openerNodeId);
-    if (windowId) this.deps.dispatch({ t: 'tab.open', windowId, url, background: disposition === 'background-tab' });
-    return { action: 'deny' };
+    if (!windowId) return { action: 'deny' };
+    // The tab is the popup Chromium makes (#598), not a fresh page loading its address: so it keeps what the page that
+    // opened it set on it. A sandboxed frame's or page's flags above all (unless it allowed
+    // `allow-popups-to-escape-sandbox`), and a form's POST, and `window.opener` for a `window.open` without `noopener`,
+    // as in Chrome. It outlives its opener, as a tab does.
+    return { action: 'allow', outlivesOpener: true, createWindow: (options) => this.openAdopted(openerNodeId, windowId, url, (options as { webContents: WebContents }).webContents, disposition === 'background-tab') };
+  }
+
+  /**
+   * The popup `guest` becomes a new tab in `windowId`, its view made at once (a background tab's too), so every path
+   * that walks the tabs (a proxy's hold, a close) sees it from its first load on. Electron wants `guest` back whatever
+   * happens: one that can't be a tab here is closed instead (no tab of a fresh page in its place, which would drop its
+   * sandbox): the window gone, or a tab there whose sign-ins aren't the opener's (the popup lives in its opener's).
+   */
+  private openAdopted(openerNodeId: NodeId, windowId: WindowId, url: string, guest: WebContents, background: boolean): WebContents {
+    const state = this.deps.state();
+    const opener = nodeOf(state, openerNodeId);
+    const chordId = state.windows[windowId]?.activeChordId;
+    if (opener?.kind !== 'tab' || !chordId || this.deps.sessionFor({ ...opener, chordId }) !== guest.session) return closeLater(guest);
+    const nodeId = uuidv7();
+    this.adopting.set(nodeId, guest);
+    this.deps.dispatch({ t: 'tab.open', windowId, url, background, id: nodeId });
+    // tab.open's view.ensure took it; still here, no tab was made.
+    if (this.adopting.delete(nodeId)) return closeLater(guest);
+    return guest;
   }
 
   private wirePopup(popup: BrowserWindow, openerNodeId: NodeId): void {
