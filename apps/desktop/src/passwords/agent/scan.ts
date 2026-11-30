@@ -604,7 +604,7 @@ const COMPONENT_SCOPE_NODES_MAX = 1024;
 
 /** Another way in, read on the component path only (stricter than main's NOT_SUBMIT, which stays as it is there). */
 const COMPONENT_NOT_SUBMIT = new RegExp(
-  `(?<!\\p{L})(?:another way|using|with|instead|magic link|one[- ]time|a code|as|without|guest|skip|later|shopping|gast|als|invité|invitée|invitado|invitada|ospite|como|comme|en tant que?)(?!\\p{L})`,
+  `(?<!\\p{L})(?:another way|using|with|instead|magic link|one[- ]time|a code|as|without|guest|skip|later|shopping|gast|als|invité|invitée|invitado|invitada|ospite|como|comme|en tant que?|med|utan|som|gäst|com|sem|zonder|tramite|convidado|convidada)(?!\\p{L})`,
   'iu',
 );
 /** A provider's name, in any language: a label holding one is never this form's submit. */
@@ -612,7 +612,7 @@ const PROVIDERS = /\b(google|apple|facebook|microsoft|github|amazon|twitter|link
 /** After a sign-in phrase: "with", "via", "without" in the languages the accept words have. */
 const AFTER_SIGN_IN = /\b(mit|avec|con|par|via|met|ohne|sans|sin|senza)\b/i;
 /** A next-word, as the whole label. */
-const NEXT_ALONE = /^[^\p{L}\p{N}]*(next|continue|weiter|suivant|siguiente|continuar|volgende|avanti)[^\p{L}\p{N}]*$/iu;
+const NEXT_ALONE = /^[\s\p{P}\p{Sm}]*(next|continue|weiter|suivant|siguiente|continuar|volgende|avanti)[\s\p{P}\p{Sm}]*$/iu;
 const firstElementOf = getter(DocumentFragment.prototype, 'firstElementChild');
 const assignedSlotOf = getter(Element.prototype, 'assignedSlot');
 const assignedNodesOf = HTMLSlotElement.prototype.assignedNodes;
@@ -623,6 +623,13 @@ const walkerNext = TreeWalker.prototype.nextNode;
 const walkerNextSibling = TreeWalker.prototype.nextSibling;
 const walkerParent = TreeWalker.prototype.parentNode;
 const ownerDocumentOf = getter(Node.prototype, 'ownerDocument');
+const buttonFormOf = getter(HTMLButtonElement.prototype, 'form');
+const inputFormOf = getter(HTMLInputElement.prototype, 'form');
+/** The form a button belongs to, its `form` attribute's included (round 2 of #516, N2), or null. */
+const formOfButton = (button: Element): HTMLFormElement | null => {
+  const tag = tagOf(button);
+  return ((tag === 'BUTTON' ? buttonFormOf : tag === 'INPUT' ? inputFormOf : null)?.call(button) as HTMLFormElement | null) ?? null;
+};
 
 /** A host's root's first element, when it's a `<button>`: the host's own button (round 1 of #516, B1). */
 function rootButton(host: Element): Element | null {
@@ -671,7 +678,10 @@ function buttonChain(button: Element, to: Element): Element[] {
  * COMPONENT_WORD_NODES_MAX elements and non-empty texts, an svg or a style one node each. Null past it.
  */
 function componentText(button: Element): string | null {
-  if (tagOf(button) === 'INPUT') return clip(String(inputValueOf.call(button) ?? ''), 120);
+  if (tagOf(button) === 'INPUT') {
+    const value = String(inputValueOf.call(button) ?? '').trim();
+    return value.length > 120 ? null : value;
+  }
   let nodes = 0;
   const parts: string[] = [];
   const walk = (list: Iterable<Node>): boolean => {
@@ -695,7 +705,10 @@ function componentText(button: Element): string | null {
     }
     return true;
   };
-  return walk(childrenOf(button)) ? clip(parts.join(' '), 120) : null;
+  if (!walk(childrenOf(button))) return null;
+  // Past 120 characters it can't be read whole: none (round 2 of #516).
+  const text = parts.join(' ').replace(/\s+/g, ' ').trim();
+  return text.length > 120 ? null : text;
 }
 
 /** The words a provider's name may hide in: `img[alt]`, an svg's `<title>`, and `aria-labelledby`'s text (S1). */
@@ -771,9 +784,13 @@ function realButtonFrom(target: Element): Element | null {
 export function componentSubmit(target: Element, anchor: Element, kind: string | null, formOf: HTMLFormElement | null): boolean {
   const button = realButtonFrom(target);
   if (!button) return false;
-  // Never inside one shared tree: main reads that one (round 1 of #516, B3).
+  // A button in the field's own tree is main's to read: its answer on the pair, whatever was clicked inside it (an
+  // icon component's root: round 2 of #516, N1; B3 of round 1).
   const fieldRoot = rootOf(anchor);
-  if (rootOf(target) === fieldRoot && rootOf(button) === fieldRoot) return false;
+  if (rootOf(button) === fieldRoot) return submitButtonWhy(button, anchor, formOf, kind).button !== null;
+  // Another form's button, by its `form` attribute too (N2).
+  const own = formOfButton(button);
+  if (own && own !== formOf) return false;
   const bChain = rootChain(button, 32);
   const fChain = rootChain(anchor, 32);
   const common = bChain.findIndex((r) => fChain.includes(r));
@@ -814,7 +831,7 @@ export function componentSubmit(target: Element, anchor: Element, kind: string |
   for (let level = parentOf(f), n = 0; level && n < 6 && tagOf(level) !== 'BODY'; level = parentOf(level), n++) {
     if (!contains(level, b)) {
       // A nearer level holding a submit this path accepts that isn't this one: the scope is that one's.
-      if (nearerSubmit(level, b, anchor, kind)) return false;
+      if (nearerSubmit(level, anchor, kind)) return false;
       continue;
     }
     return true;
@@ -834,6 +851,9 @@ export function componentForm<T extends { readonly scanned: ScannedForm; readonl
   typed: (el: Element) => boolean,
   hasValue: (el: Element) => boolean,
 ): T | null {
+  // The gate reads the real button's root, never the click target's (round 2 of #516, S3).
+  const button = realButtonFrom(target);
+  if (!button) return null;
   let best: { k: T; anchor: Element; depth: number } | null = null;
   for (const k of forms) {
     if (!k.classified) continue;
@@ -852,7 +872,7 @@ export function componentForm<T extends { readonly scanned: ScannedForm; readonl
       const el = k.scanned.elements[k.scanned.record.fields.findIndex((x) => x.key === user.key)];
       if (el && hasValue(el)) [anchor, depth] = [el, sharedDepth(el, target)];
     }
-    if (!anchor || !(isShadowRootNode(rootOf(target)) || isShadowRootNode(rootOf(anchor)))) continue;
+    if (!anchor || !(isShadowRootNode(rootOf(button)) || isShadowRootNode(rootOf(anchor)))) continue;
     if (!best || depth > best.depth) best = { k, anchor, depth };
   }
   if (!best) return null;
@@ -875,36 +895,44 @@ function composedClosestWithin(el: Element, selector: string, roots: number): El
 const NEARER_SKIP = new Set(['SELECT', 'DATALIST', 'SVG', 'svg', 'STYLE', 'SCRIPT', 'TEMPLATE', 'TEXTAREA', 'IFRAME', 'OBJECT', 'VIDEO', 'AUDIO', 'CANVAS']);
 
 /**
- * Whether `level` holds a submit this path would accept, other than `clicked`: its buttons, and its hosts' own buttons
- * (read as `[button, host]`). Walked lazily, in its own tree; past COMPONENT_SCOPE_NODES_MAX elements or
- * COMPONENT_SCOPE_BUTTONS_MAX buttons and hosts, it can't say, and that means none (round 1 of #516, B5).
+ * Whether `level` holds a submit this path would accept: its buttons, and the buttons in its hosts' roots (at most two
+ * roots down, six composed levels below the host, each read as `buttonChain(button, host)`: round 2 of #516, S1).
+ * Walked lazily; a button is seen before the skip list (an `<svg role=button>`). Past COMPONENT_SCOPE_NODES_MAX
+ * elements or COMPONENT_SCOPE_BUTTONS_MAX buttons, it can't say, and that means none (round 1 of #516, B5).
  */
-function nearerSubmit(level: Element, clicked: Element, anchor: Element, kind: string | null): boolean {
-  const doc = ownerDocumentOf.call(level) as Document;
-  const walker = createWalker.call(doc, level, NodeFilter.SHOW_ELEMENT) as TreeWalker;
-  let nodes = 0;
-  let buttons = 0;
-  let el = walkerNext.call(walker) as Element | null;
-  while (el) {
-    if (++nodes > COMPONENT_SCOPE_NODES_MAX) return true;
-    const skip = NEARER_SKIP.has(tagOf(el)) || el === clicked;
-    if (!skip && !contains(el, anchor)) {
+function nearerSubmit(level: Element, anchor: Element, kind: string | null): boolean {
+  const caps = { nodes: 0, buttons: 0 };
+  /** 'yes': a submit is there; 'cap': past a cap (none); 'no'. */
+  const walk = (root: Element | ShadowRoot, host: Element | null, rootsLeft: number): 'yes' | 'cap' | 'no' => {
+    const doc = ownerDocumentOf.call(root) as Document;
+    const walker = createWalker.call(doc, root, NodeFilter.SHOW_ELEMENT) as TreeWalker;
+    let el = walkerNext.call(walker) as Element | null;
+    while (el) {
+      if (++caps.nodes > COMPONENT_SCOPE_NODES_MAX) return 'cap';
       const isButton = elementProto.matches.call(el, ANY_BUTTON);
-      const top = isButton ? null : rootButton(el);
-      if (isButton || top) {
-        if (++buttons > COMPONENT_SCOPE_BUTTONS_MAX) return true;
-        if (componentWordsSubmit(top ? [top, el] : [el], kind)) return true;
+      let descend = !isButton && !NEARER_SKIP.has(tagOf(el));
+      if (isButton && !contains(el, anchor)) {
+        if (++caps.buttons > COMPONENT_SCOPE_BUTTONS_MAX) return 'cap';
+        const chain = host ? buttonChain(el, host) : [el];
+        if ((!host || composedLevels(el, host) <= COMPONENT_DEPTH_MAX) && componentWordsSubmit(chain, kind)) return 'yes';
       }
+      // A host: its root's buttons too, while roots are left.
+      const inner = shadowOf(el);
+      if (inner && rootsLeft > 0 && !contains(el, anchor)) {
+        const found = walk(inner, host ?? el, rootsLeft - 1);
+        if (found !== 'no') return found;
+      }
+      if (contains(el, anchor)) descend = true;
+      let next: Element | null = descend ? (walkerNext.call(walker) as Element | null) : null;
+      if (!descend) {
+        next = walkerNextSibling.call(walker) as Element | null;
+        while (!next && walkerParent.call(walker)) next = walkerNextSibling.call(walker) as Element | null;
+      }
+      el = next;
     }
-    // Into its children, unless skipped whole (or a button: its words were read); else on past it.
-    let next = skip || elementProto.matches.call(el, ANY_BUTTON) ? null : (walkerNext.call(walker) as Element | null);
-    if (skip || elementProto.matches.call(el, ANY_BUTTON)) {
-      next = walkerNextSibling.call(walker) as Element | null;
-      while (!next && walkerParent.call(walker)) next = walkerNextSibling.call(walker) as Element | null;
-    }
-    el = next;
-  }
-  return false;
+    return 'no';
+  };
+  return walk(level, null, COMPONENT_ROOTS_MAX) !== 'no';
 }
 
 const NO_WORDS_AT_ALL: FormWords = { buttons: [], submits: [], headings: [], attrs: '', title: '' };

@@ -165,11 +165,16 @@ export interface TwinSignals {
   readonly beyondLight: string[];
 }
 
-/** Moves `el` into an open root of a host put in its place. A button's words go to the host, slotted (as x-button). */
-function wrap(el: Element): void {
+/**
+ * Moves `el` into an open root of a host put in its place. A button's words go to the host, slotted (as x-button).
+ * With `styled`, a `<style>` comes first in the root, as many real components have it (round 2 of #516): its button
+ * isn't the root's first element then.
+ */
+function wrap(el: Element, styled = false): void {
   const host = document.createElement('chord-twin');
   el.replaceWith(host);
   const root = host.attachShadow({ mode: 'open' });
+  if (styled) root.append(Object.assign(document.createElement('style'), { textContent: ':host { display: inline-block; }' }));
   if (el.matches('button, [role=button]') && el.childNodes.length) {
     host.append(...el.childNodes);
     el.append(document.createElement('slot'));
@@ -188,7 +193,9 @@ function twinSignals(shape: 'field' | 'box' = 'field'): TwinSignals {
   if (!light?.elements.length) return { found: 0, falseSignals: 0, beyondLight: [] };
   const fields = formsOf().flatMap((f) => (f.classified ? f.scanned.elements : []));
   const boxes = shape === 'field' ? fields : [...new Set(fields.map((el) => (el.parentElement && !el.parentElement.matches('body, html, form') ? el.parentElement : el)))];
-  for (const el of [...boxes, ...document.body.querySelectorAll(BUTTONS)]) if (el.isConnected && el.getRootNode() === document) wrap(el);
+  // Every other button's root starts with a <style> (round 2 of #516).
+  let n = 0;
+  for (const el of [...boxes, ...document.body.querySelectorAll(BUTTONS)]) if (el.isConnected && el.getRootNode() === document) wrap(el, el.matches(BUTTONS) && n++ % 2 === 1);
   const forms = formsOf();
   const found = new Set<Element>();
   let falseSignals = 0;
@@ -199,7 +206,9 @@ function twinSignals(shape: 'field' | 'box' = 'field'): TwinSignals {
     const label = light.labels[i];
     if (label) return void found.add(label);
     falseSignals++;
-    if (!light.falseAt.has(i)) beyondLight.push(`${i} ${el.tagName.toLowerCase()} "${(el.textContent ?? '').replace(/\s+/g, ' ').trim().slice(0, 40)}"`);
+    // An input button is named by its value (round 2 of #516).
+    const words = el instanceof HTMLInputElement ? el.value : (el.textContent ?? '');
+    if (!light.falseAt.has(i)) beyondLight.push(`${i} ${el.tagName.toLowerCase()} "${words.replace(/\s+/g, ' ').trim().slice(0, 40)}"`);
   });
   return { found: found.size, falseSignals, beyondLight };
 }
