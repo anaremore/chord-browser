@@ -394,7 +394,6 @@ const LOADS: Record<string, [string, string, string][]> = {
     ['loadURL', 'contents', 'a restored history that failed: its address, through the gate, in the same turn only'],
     ['loadURL', 'contents', 'a Peek’s or a mini window’s first load: started by the gate (whenProxied in createFloating)'],
     ['reload', 'this', 'a crashed page’s reload: this.reload, the gate, and not over a load you asked for that’s waiting'],
-    ['loadURL', 'guest', 'a sandboxed popup’s tab’s page made again with no history (#601 PR 2): its address, started by the gate (whenProxied in adoptRemade)'],
   ],
   'main/sandbox-remake.ts': [['loadURL', 'hostContents', "the remake's hidden host (#601 PR 2): a data: page of Chord's, no request; the tab's page is loaded by tabs.ts, through the gate"]],
   'chrome-extensions/browser/popup.ts': [['loadURL', 'win.webContents', "upstream's own popup window: Chord shows popups itself (openActionPopup), so it never opens"]],

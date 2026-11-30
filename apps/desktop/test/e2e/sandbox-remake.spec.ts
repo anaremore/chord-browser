@@ -21,7 +21,9 @@ const FRAMES: Record<string, string> = {
   noscript: 'allow-popups',
 };
 /** The page each popup lands on: its script, if it runs, says so in the title. */
-const LANDED = '<!doctype html><title>Landed</title><script>document.title = "scripts ran"</script><p>landed</p>';
+const LANDED = '<!doctype html><title>Landed</title><script>document.title = "scripts ran"</script><p>landed</p><a id="child" href="/child" target="_blank" style="display:block;width:200px;height:40px">Child</a>';
+/** A page under Trusted Types (#617 r1, B): its title says whether Chord's preload finished there (its bridge's chrome.app). */
+const TT = "require-trusted-types-for 'script'; report-uri /csp-report";
 
 let server: Server;
 let origin = '';
@@ -35,6 +37,17 @@ test.beforeAll(async () => {
     if (u === '/opener') body = `<!doctype html><title>Opener</title>${Object.entries(FRAMES).map(([name, flags]) => `<iframe name="${name}" sandbox="${flags}" src="/inner/${name}"></iframe>`).join('')}`;
     else if (u.startsWith('/inner/')) body = `<!doctype html><a id="go" href="/landed?${u.slice('/inner/'.length)}" target="_blank" style="display:block;width:200px;height:40px">Go</a>`;
     else if (u.startsWith('/landed')) body = LANDED;
+    else if (u === '/child') body = '<!doctype html><title>Child</title><script>document.title = "child scripts ran"</script>';
+    else if (u === '/csp-report') {
+      res.writeHead(204);
+      return void res.end();
+    } else if (u === '/tt-opener') {
+      body = '<!doctype html><title>TT opener</title><a id="go" href="/tt-page?plain" target="_blank">Plain</a><iframe name="ns" sandbox="allow-popups" src="/tt-inner"></iframe>';
+    } else if (u === '/tt-inner') body = '<!doctype html><a id="go" href="/tt-page?noscript" target="_blank" style="display:block;width:200px;height:40px">Go</a>';
+    else if (u.startsWith('/tt-page')) {
+      headers['content-security-policy'] = TT;
+      body = '<!doctype html><title>TT</title><script>document.title = "preload " + typeof (window.chrome && window.chrome.app)</script>';
+    }
     res.writeHead(body === null ? 404 : 200, headers);
     res.end(body ?? 'not found');
   });
@@ -158,6 +171,12 @@ test('#601 PR 2, B1: a host whose frame isn’t sandboxed makes nothing: the fra
     await expect(blocked).toContainText('Chord can’t reopen this page safely.', { timeout: 15_000 });
     await shell.waitForTimeout(1000);
     expect(hits.filter((h) => h.includes('/landed?'))).toEqual([]);
+    // An address typed while it shows the frame (#609 r1, N1; Fable's N3): a new tab, the frame's tab as it was.
+    const markedId = (await nodes(app)).find((n) => n.url === url)!.id;
+    await shell.evaluate(async ([id, u]) => (window as unknown as Api).chord.state.dispatch({ t: 'tab.navigate', nodeId: id, url: u }), [markedId, `${origin}/typed`] as const);
+    await expect.poll(async () => (await nodes(app)).some((n) => n.url === `${origin}/typed`)).toBe(true);
+    expect((await nodes(app)).find((n) => n.id === markedId)!.url).toBe(url);
+    await show(app, url);
     // Put right: Try again makes it, sandboxed.
     await app.evaluate(({ webContents }) => {
       const proto = Object.getPrototypeOf(webContents.getAllWebContents()[0]!) as { loadURL: unknown };
@@ -166,6 +185,61 @@ test('#601 PR 2, B1: a host whose frame isn’t sandboxed makes nothing: the fra
     await blocked.getByRole('button', { name: 'Try again' }).click();
     await expect.poll(() => look(app, url), { timeout: 15_000 }).toEqual({ domain: SANDBOXED, origin: 'null', title: 'scripts ran', opener: false });
     await expect(blocked).toHaveCount(0);
+  } finally {
+    await app.close();
+    rmSync(profile, { recursive: true, force: true, maxRetries: 3 });
+  }
+});
+
+test('#617 r1, B1: a remade no-scripts page’s own popup runs no scripts either', async () => {
+  test.setTimeout(120_000);
+  const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
+  const opener = `${origin}/opener`;
+  const url = `${origin}/landed?noscript`;
+  let app = await launch({ CHORD_HOME_URL: opener }, { profile });
+  try {
+    const page = await pageWhere(app, (u) => u === opener);
+    await page.frameLocator('iframe[name="noscript"]').locator('#go').click();
+    await expect.poll(async () => (await nodes(app)).find((n) => n.url === url)?.sandbox, { timeout: 15_000 }).toEqual({ state: 'marked', opaque: true, scripts: false });
+    await show(app, opener);
+  } finally {
+    await app.close();
+  }
+  app = await launch({ CHORD_HOME_URL: opener }, { profile });
+  try {
+    await pageWhere(app, isShell);
+    await show(app, url);
+    await expect.poll(() => look(app, url), { timeout: 15_000 }).toEqual({ domain: SANDBOXED, origin: 'null', title: 'Landed', opener: false });
+    // Your click on its link: its popup is made with JavaScript off too.
+    await (await pageWhere(app, (u) => u === url)).locator('#child').click();
+    await expect.poll(() => look(app, `${origin}/child`), { timeout: 15_000 }).toMatchObject({ domain: SANDBOXED, title: 'Child' });
+  } finally {
+    await app.close();
+    rmSync(profile, { recursive: true, force: true, maxRetries: 3 });
+  }
+});
+
+test('#617 r1, B: under Trusted Types, Chord’s look writes nothing: no report, its preload finishes, a clean popup’s mark clears, and a no-scripts one reads scripts: false', async () => {
+  test.setTimeout(90_000);
+  const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
+  const opener = `${origin}/tt-opener`;
+  const app = await launch({ CHORD_HOME_URL: opener }, { profile });
+  try {
+    const page = await pageWhere(app, (u) => u === opener);
+    hits.length = 0;
+    await page.locator('#go').click();
+    // Its popup came in front: the opener in front again for the frame's link.
+    await expect.poll(async () => (await nodes(app)).some((n) => n.url === `${origin}/tt-page?plain`)).toBe(true);
+    await show(app, opener);
+    await page.frameLocator('iframe[name="ns"]').locator('#go').click();
+    const mark = async (u: string) => (await nodes(app)).find((n) => n.url === u)?.sandbox ?? 'none';
+    // The plain one: clean, its mark gone, and Chord's preload finished there (its bridge is in the page).
+    await expect.poll(() => mark(`${origin}/tt-page?plain`), { timeout: 15_000 }).toBe('none');
+    await expect.poll(async () => (await look(app, `${origin}/tt-page?plain`))?.title).toBe('preload object');
+    // The no-scripts frame's: marked, its scripts read as off.
+    await expect.poll(() => mark(`${origin}/tt-page?noscript`), { timeout: 15_000 }).toEqual({ state: 'marked', opaque: true, scripts: false });
+    await page.waitForTimeout(1000);
+    expect(hits.filter((h) => h.includes('/csp-report'))).toEqual([]);
   } finally {
     await app.close();
     rmSync(profile, { recursive: true, force: true, maxRetries: 3 });

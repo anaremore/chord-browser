@@ -66,7 +66,12 @@ export async function remakeGuest(session: Session, policy: SandboxPolicy, deps:
     guest = null;
   };
   try {
-    const made = new Promise<WebContents | null>((resolve) => {
+    let settled = false;
+    const made = new Promise<WebContents | null>((done) => {
+      const resolve = (value: WebContents | null) => {
+        settled = true;
+        done(value);
+      };
       const timer = setTimeout(() => resolve(null), timeoutMs);
       let opened = false;
       hostContents.setWindowOpenHandler(({ url }) => {
@@ -79,6 +84,11 @@ export async function remakeGuest(session: Session, policy: SandboxPolicy, deps:
           overrideBrowserWindowOptions: { show: false, webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false, javascript: policy.scripts } },
           createWindow: (options) => {
             const contents = (options as { webContents: WebContents }).webContents;
+            // Too late (the wait is over, null given): never left open (#617 r1, Opus's N3).
+            if (settled) {
+              contents.close();
+              return contents;
+            }
             clearTimeout(timer);
             // Only in the tab's session: a page in another's would mix sign-ins (fail closed).
             if (contents.session !== session) {

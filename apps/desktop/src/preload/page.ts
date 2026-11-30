@@ -153,11 +153,9 @@ if ((protocol === 'https:' || protocol === 'http:') && isTop) {
   }
   // Only an http(s) page runs this: its own document (#609 r2, BL-1), never Chromium's error page.
   // Its address too: the page menu takes a report only for the document it's on (#606, SF3).
-  // Whether it runs scripts (#601 PR 2), script-free: a <noscript> parsed off the page keeps its markup as text only in a
-  // document that runs them (this preload runs only in one that does; main's look answers for the others).
-  const probe = (page as unknown as { document: { createElement(t: string): { innerHTML: string; firstElementChild: unknown } } }).document.createElement('noscript');
-  probe.innerHTML = '<p></p>';
-  ipcRenderer.send('page:sandbox', { domain, opaque: page.origin === 'null', scripts: probe.firstElementChild === null, web: true, url: page.location.href });
+  // Whether its scripts run isn't read here: this world can't tell (it said they ran with JavaScript off), and a
+  // <noscript> parse is a Trusted Types sink (#617 r1, B). Main's look reads it (tabs.ts' SANDBOX_LOOK).
+  ipcRenderer.send('page:sandbox', { domain, opaque: page.origin === 'null', web: true, url: page.location.href });
 }
 // Web pages only: not an extension's pages, which share the session, nor a blank frame's.
 if ((protocol === 'https:' || protocol === 'http:') && isTop) {

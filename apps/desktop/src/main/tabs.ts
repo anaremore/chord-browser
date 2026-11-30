@@ -10,7 +10,7 @@ import { isAgentInput } from './control/input';
 import { anyUserLease, noteUserTab, userTabCatching, userTabCopied } from './control/user-watch';
 import type { NavState } from '@chord/data';
 import { frameRadius } from '@chord/tokens';
-import { WebContentsView, webContents as electronContents, type BrowserWindow, type HandlerDetails, type Session, type WebContents, type WindowOpenHandlerResponse } from 'electron';
+import { WebContentsView, webContents as electronContents, type BrowserWindow, type BrowserWindowConstructorOptions, type HandlerDetails, type Session, type WebContents, type WindowOpenHandlerResponse } from 'electron';
 import { windowIcon } from './app-icon';
 import { trimNavState } from './nav';
 import { platform } from './platform';
@@ -152,6 +152,31 @@ function closeLater(guest: WebContents): WebContents {
   });
   return guest;
 }
+/**
+ * A page made with JavaScript off (#601 PR 2, a no-scripts original): what it opens is made so too (#617 r1, Fable's
+ * B1). A popup keeps its frame's sandbox flags, and the remake's frame has allow-scripts (it opens the page), so only
+ * this keeps a remade page's popups from running scripts, with its site's origin if the original had it.
+ */
+function scriptsOffFor(opener: WebContents, response: WindowOpenHandlerResponse): WindowOpenHandlerResponse {
+  if (response.action !== 'allow' || !scriptsOff.has(opener)) return response;
+  const options = response.overrideBrowserWindowOptions ?? {};
+  const make = response.createWindow;
+  return {
+    ...response,
+    overrideBrowserWindowOptions: { ...options, webPreferences: { ...options.webPreferences, javascript: false } },
+    // Its popup is one too, and so on down (a popup window's are, in wirePopup).
+    ...(make
+      ? {
+          createWindow: (o: BrowserWindowConstructorOptions) => {
+            scriptsOff.add((o as { webContents: WebContents }).webContents);
+            return make(o);
+          },
+        }
+      : {}),
+  };
+}
+/** Pages made with JavaScript off (#617 r1): a remade no-scripts page, and what each opens. Electron can't be asked. */
+const scriptsOff = new WeakSet<WebContents>();
 /** #598's look at an adopted popup's page: #68's probe (frames.ts), in a world of its own. */
 export const SANDBOX_WORLD = 4450;
 /** What a look that got no answer in time gives: pending still while the page loads, a mark once it's stopped. */
@@ -161,16 +186,19 @@ const NO_ANSWER = Symbol('no answer');
  * opaque (no `allow-same-origin`), and whether the document is the page's own, an http(s) one, as it says itself (#609
  * r2, Fable's BL-1: Chromium's error page for a load that failed isn't sandboxed, though the address it shows is the
  * failed one). Nothing in the page changes, and nothing runs in it (#609 r1, B1: an inserted script
- * reached strict-CSP sites' reports, and a page could see it). Whether its scripts run (#601 PR 2): a `<noscript>`
- * parsed off the page, never put in it, keeps its markup as text only when the document runs scripts (the HTML
- * parser's scripting flag; measured in the container on every CSP sandbox and `javascript: false`).
+ * reached strict-CSP sites' reports, and a page could see it). Whether its scripts run (#601 PR 2): the `scripting`
+ * media feature, read from this world, which writes nothing (#617 r1, B: a `<noscript>` parse is a Trusted Types sink,
+ * so it threw and sent the site a report). Measured in the container: it matched the page's own script on every CSP
+ * sandbox, `javascript: false`, and Trusted Types, from this world (the preload's world can't tell: it said scripts
+ * ran with JavaScript off). Each part its own try: one that throws is unknown, never the others.
  */
 export const SANDBOX_LOOK = `(() => {
-  let domain;
-  try { document.domain = ''; domain = 'no throw'; } catch (e) { domain = String(e && e.message); }
-  const n = document.createElement('noscript');
-  n.innerHTML = '<p></p>';
-  return { domain, opaque: self.origin === 'null', scripts: n.firstElementChild === null, web: location.protocol === 'http:' || location.protocol === 'https:' };
+  let domain, opaque, scripts, web;
+  try { document.domain = ''; domain = 'no throw'; } catch (e) { try { domain = String(e && e.message); } catch {} }
+  try { opaque = self.origin === 'null'; } catch {}
+  try { scripts = !matchMedia('(scripting: none)').matches; } catch {}
+  try { web = location.protocol === 'http:' || location.protocol === 'https:'; } catch {}
+  return { domain, opaque, scripts, web };
 })()`;
 export const CLEAN_DOMAIN_ANSWER = "Failed to set the 'domain' property on 'Document': '' is an empty domain.";
 /** Chromium's answer for a sandboxed page (#601 PR 2: a remade page must give this one, word for word). */
@@ -1096,7 +1124,7 @@ export class TabManager {
 
     // The page menu's open from a frame (#606, route 6) reads what its page said of itself.
     hearSandboxReports(contents);
-    contents.setWindowOpenHandler((details) => this.openFrom(nodeId, details, agentPage, contents));
+    contents.setWindowOpenHandler((details) => scriptsOffFor(contents, this.openFrom(nodeId, details, agentPage, contents)));
     contents.on('did-create-window', (popup) => this.wirePopup(popup, nodeId, contents));
     guardRelatedNavigations(contents);
     const tabView = this.views.get(nodeId);
@@ -1390,6 +1418,7 @@ export class TabManager {
       sandboxed: SANDBOXED_DOMAIN_ANSWER,
     };
     const gone = () => job.cancelled || this.remaking.get(nodeId) !== job;
+    const startUrl = node.url;
     void remakeGuest(session, sandboxPolicy(mark), deps, gone).then((guest) => {
       const mine = !gone();
       if (mine) this.remaking.delete(nodeId);
@@ -1400,6 +1429,8 @@ export class TabManager {
         if (still) this.blockSandboxed(nodeId);
         return;
       }
+      // An address typed meanwhile (#617 r1, Fable's N2): the page goes there, never back to its old history.
+      if ((now as TabNode).url !== startUrl) this.pendingHistory.delete(nodeId);
       this.adoptRemade(nodeId, now as TabNode, guest);
     });
   }
@@ -1410,28 +1441,28 @@ export class TabManager {
     view.setBorderRadius(frameRadius[platform]);
     this.views.set(nodeId, view);
     this.remade.add(guest);
+    // Made with JavaScript off (a no-scripts policy): what it opens is too (#617 r1, Fable's B1).
+    if (!sandboxPolicy(node.sandbox!).scripts) scriptsOff.add(guest);
     this.wire(nodeId, guest, false);
     this.deps.onContentsCreated(guest, nodeId);
     this.watchSandbox(nodeId, guest);
     // The fresh page's tail (#601's review): muted stays muted, its history restored, through the gate.
     if (node.muted) guest.setAudioMuted(true);
-    const nav = this.pendingHistory.get(nodeId);
+    // Always a history restored, never a load: one with none gets its address as its one entry (#617 r1). A load into
+    // the guest ran scripts with JavaScript off (measured in the container: the tripwire caught it); a restore doesn't.
+    const nav = this.pendingHistory.get(nodeId) ?? { entries: [{ url: node.url, title: node.title ?? '' }], index: 0 };
     this.pendingHistory.delete(nodeId);
-    if (nav) {
-      this.restoring.set(nodeId, { contents: guest, nav });
-      guest.once('did-navigate', () => {
-        if (this.restoring.get(nodeId)?.contents === guest) this.restoring.delete(nodeId);
-      });
-    }
+    this.restoring.set(nodeId, { contents: guest, nav });
+    guest.once('did-navigate', () => {
+      if (this.restoring.get(nodeId)?.contents === guest) this.restoring.delete(nodeId);
+    });
     this.whenProxied(
       guest,
       () => {
-        if (guest.isDestroyed()) return;
-        if (nav) this.restoreInto(guest, nav, node.url);
-        else void guest.loadURL(node.url).catch(() => {});
+        if (!guest.isDestroyed()) this.restoreInto(guest, nav, node.url);
       },
       undefined,
-      Boolean(nav),
+      true,
     );
     this.deps.onSandboxedPage?.(nodeId);
   }
@@ -1485,10 +1516,14 @@ export class TabManager {
       if (!now || guest.isDestroyed()) return;
       if (answer?.domain === CLEAN_DOMAIN_ANSWER && answer.web !== true) return;
       if (this.remade.has(guest)) {
-        // A page made again (#601 PR 2): its mark is frozen. The tripwire: a page of the site that isn't sandboxed, or
-        // has its origin where the policy has none, is closed, and the frame shows (fail closed).
+        // A page made again (#601 PR 2): its mark is frozen. The tripwire (fail closed: closed, and the frame shows): a
+        // page of the site that doesn't say it's sandboxed, word for word; or has its origin where the policy has none;
+        // or runs scripts where it has none (#617 r1, Opus's S1, Fable's S3). Only main's look reads scripts: the
+        // preload's report says nothing of them (its world can't tell), and that's no trip.
+        // (Chromium's error page answers clean, not from the web, and is let go above: #609 r2, BL-1.)
         const policy = sandboxPolicy(now);
-        if (answer && answer.web === true && (answer.domain === CLEAN_DOMAIN_ANSWER || (policy.opaque && answer.opaque === false))) this.tripped(nodeId, guest);
+        if (!answer) return;
+        if (answer.domain !== SANDBOXED_DOMAIN_ANSWER || (policy.opaque && answer.opaque !== true) || (!policy.scripts && answer.scripts === true)) this.tripped(nodeId, guest);
         return;
       }
       if (now.state === 'pending' && answer?.domain === CLEAN_DOMAIN_ANSWER) return set(null);
@@ -1517,6 +1552,8 @@ export class TabManager {
         // No answer while its page still loads (Electron answers once a page's load is over): as it was, asked again
         // when it stops loading (#605 r2, Fable's B1). Only the newest look's no answer, once it's stopped, marks it.
         if (answer === NO_ANSWER && (guest.isLoading() || mine !== looks)) return;
+        // A remade page that can't be asked once it's stopped loading: tripped (#617 r1), never trusted.
+        if (answer === NO_ANSWER && this.remade.has(guest)) return this.tripped(nodeId, guest);
         answered(answer === NO_ANSWER ? null : (answer as { domain?: unknown; opaque?: unknown; scripts?: unknown; web?: unknown } | null));
       });
     };
@@ -1528,11 +1565,13 @@ export class TabManager {
     // Not the app menu: Alt would otherwise reveal it on Windows and Linux.
     popup.removeMenu();
     const contents = popup.webContents;
+    // Opened by a page with JavaScript off: made so (scriptsOffFor), and what it opens is too (#617 r1).
+    if (scriptsOff.has(opener)) scriptsOff.add(contents);
     // Its navigations too: a caught tab moving a popup window it opened (#605 r1, Fable's limit).
     guardRelatedNavigations(contents);
     // Popups follow the same rules as their opener, so a sign-in window can't spawn unchecked windows.
     hearSandboxReports(contents);
-    contents.setWindowOpenHandler((details) => this.openFrom(openerNodeId, details, undefined, contents));
+    contents.setWindowOpenHandler((details) => scriptsOffFor(contents, this.openFrom(openerNodeId, details, undefined, contents)));
     // Who opened it, kept whatever the page does to `window.opener` (#605 r2, SF1).
     openedBy.set(contents, opener);
     contents.on('did-create-window', (child) => this.wirePopup(child, openerNodeId, contents));

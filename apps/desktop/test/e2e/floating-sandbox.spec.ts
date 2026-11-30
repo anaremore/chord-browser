@@ -276,10 +276,10 @@ test('#606 route 6: the page menu’s Open link in new tab from a sandboxed fram
     await app.evaluate((_e, i) => (globalThis as unknown as Hooks).chordTestHooks.chooseContextMenuItem(i, 'Open link in background tab'), sixthId);
     await pageWhere(app, (u) => u === `${origin}/ninth`);
     expect(await probe(app, `${origin}/ninth`)).toBe(SANDBOXED);
-    await expect.poll(async () => (await node(`${origin}/ninth`))?.sandbox).toEqual({ state: 'marked', opaque: true });
+    await expect.poll(async () => (await node(`${origin}/ninth`))?.sandbox).toEqual({ state: 'marked', opaque: true, scripts: true });
 
     // Back on the page: a frame with no scripts can't open it as its own: a tab with the strictest mark instead, never a
-    // fresh page (#613 r1). On this branch, Chord's frame says why (no request); #601's PR 2 makes its page.
+    // fresh page (#613 r1): made again (#601 PR 2) sandboxed, opaque, with JavaScript off.
     const { windowId } = await nodes(shell);
     const menuTab = (await node(`${origin}/menu`))!.id;
     await shell.evaluate(async ([w, n]) => (window as unknown as ChordGlobal).chord.state.dispatch({ t: 'tab.activate', windowId: w, nodeId: n }), [windowId, menuTab] as const);
@@ -287,7 +287,9 @@ test('#606 route 6: the page menu’s Open link in new tab from a sandboxed fram
     await choose('Open link in background tab');
     await expect.poll(async () => (await node(`${origin}/seventh`))?.sandbox).toEqual({ state: 'marked', opaque: true });
     expect(await activeTab(shell)).toBe(menuTab);
-    expect(hits.filter((h) => h === 'GET /seventh')).toHaveLength(0);
+    await pageWhere(app, (u) => u === `${origin}/seventh`);
+    expect(await probe(app, `${origin}/seventh`)).toBe(SANDBOXED);
+    expect(hits.filter((h) => h === 'GET /seventh')).toHaveLength(1);
 
     // A plain frame's: its popup too, behind, and clean once its page says so.
     await menuFor(() => tab.frameLocator('iframe[name="plain"]').locator('#go').click({ button: 'right' }));

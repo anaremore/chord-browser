@@ -150,7 +150,7 @@ export interface TabNode {
  * sleeps meanwhile); `marked` once it answered sandboxed, or not at all, for good. The loosest seen on the original's
  * pages, for its page to be made again with (#601 PR 2, `sandboxPolicy`): `opaque` if every page was (no
  * `allow-same-origin`); `scripts` if any page ran them, read script-free (#609 r1, B1), and absent while no page has
- * said (no answer). A tab with one never gets a fresh page of its own (main's `ensure`): it's made again sandboxed, or
+ * said (no answer: made with scripts off). A tab with one never gets a fresh page of its own (main's `ensure`): it's made again sandboxed, or
  * Chord's frame says why.
  */
 export type TabSandbox = { state: 'pending' } | { state: 'marked'; opaque: boolean; scripts?: boolean };
@@ -174,14 +174,14 @@ export interface SandboxPolicy {
 }
 
 /**
- * A mark's policy. What the original showed, if it said: its origin, its scripts, and forms only with scripts. A tab
- * still pending (Chord closed before its page said) or marked with no answer: the strictest a page can be made with
- * and still work as a page (#601 plan v2), opaque, scripts on, no forms. A no-answer mark keeps `opaque: true`: nothing
- * showed the original had its origin, so its page never gets its site's storage or cookies as its own.
+ * A mark's policy. What the original showed, if it said: its origin, its scripts, and forms only with scripts (a known
+ * widening: a scripted original without `allow-forms` is made with it). Whatever wasn't seen is the strictest, as
+ * opaque is (#617 r1, the planner's call): a tab still pending (Chord closed before its page said), or marked with no
+ * answer about its scripts, is made opaque, with scripts off and no forms. So unknown is never same-origin, and never
+ * scripts on, whatever the mark says of its origin: a property of the policy itself (Fable's S1).
  */
 export function sandboxPolicy(mark: TabSandbox): SandboxPolicy {
-  if (mark.state === 'pending') return { opaque: true, scripts: true, forms: false };
-  if (mark.scripts === undefined) return { opaque: mark.opaque, scripts: true, forms: false };
+  if (mark.state === 'pending' || mark.scripts === undefined) return { opaque: true, scripts: false, forms: false };
   return { opaque: mark.opaque, scripts: mark.scripts, forms: mark.scripts };
 }
 
