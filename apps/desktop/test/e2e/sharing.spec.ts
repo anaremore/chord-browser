@@ -56,6 +56,7 @@ test.beforeAll(async () => {
     '/notes': '<title>Release notes</title><p>What changed.</p>',
     // A page asking for the screen another way than getDisplayMedia: getUserMedia with a desktop source, no picker.
     // The moment it gets a track it tells the server, before anything else.
+    '/victim': '<title>Victim</title><p>victim</p>',
     '/desktop-inner':
       '<title>Inner</title><script>navigator.mediaDevices.getUserMedia({ audio: false, video: { mandatory: { chromeMediaSource: "desktop" } } }).then((s) => fetch("/got?frame-" + encodeURIComponent(s.getVideoTracks()[0].label)), () => {});</script>',
     '/desktop-source':
@@ -66,6 +67,22 @@ test.beforeAll(async () => {
     const path = (req.url ?? '/').split('?')[0]!;
     // A page of 127.0.0.1 with a frame of another site (localhost: a process of its own) that may capture a display,
     // which asks for the desktop source as it loads.
+    // Another site's page (localhost), framed by a page of 127.0.0.1 that then asks for the desktop source itself; the
+    // framed page once plainly, once refusing to be framed (it lands in its site's process before it's refused).
+    if (path === '/victim-xfo') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'x-frame-options': 'DENY', 'content-security-policy': "frame-ancestors 'none'" });
+      res.end('<title>Victim</title><p>victim</p>');
+      return;
+    }
+    if (path === '/attack') {
+      const { port: at } = server.address() as AddressInfo;
+      const framed = (req.url ?? '').includes('xfo') ? 'victim-xfo' : 'victim';
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      res.end(
+        `<title>Attack</title><iframe src="http://localhost:${at}/${framed}"></iframe><script>setTimeout(() => navigator.mediaDevices.getUserMedia({ audio: false, video: { mandatory: { chromeMediaSource: "desktop" } } }).then((s) => fetch("/got?attack-" + encodeURIComponent(s.getVideoTracks()[0].label)), () => {}), 500);</script>`,
+      );
+      return;
+    }
     if (path === '/desktop-frame') {
       const { port: at } = server.address() as AddressInfo;
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
@@ -249,6 +266,32 @@ test('a page can’t capture the screen without Chord’s picker: a desktop sour
     expect((await liveOf(shell, 'Desktop'))?.['sharing'] ?? false).toBe(false);
     // And it was Chord that stopped it: the page's renderer killed (never a machine where capture fails anyway).
     expect((await goneLog(app)).filter((g) => g.url.includes('/desktop-source') && (g.reason === 'killed' || g.reason === 'crashed')).length).toBeGreaterThan(0);
+  } finally {
+    await app.close();
+  }
+});
+
+test('a page that asks for the desktop source is stopped alone: another site’s tab it frames lives on', async () => {
+  test.setTimeout(120_000);
+  const app = await launch({ CHORD_HOME_URL: `${site.origin.replace('127.0.0.1', 'localhost')}/victim` });
+  try {
+    await goneLog(app);
+    const shell = await pageWhere(app, isShell);
+    const victim = await pageWhere(app, (url) => url.endsWith('/victim') && url.includes('localhost'));
+    await expect(row(shell, 'Victim')).toBeVisible();
+    reached.length = 0;
+    for (const how of ['plain', 'xfo']) {
+      await open(shell, `/attack?${how}`, false);
+      // The asking page stopped (its tab killed), and never a track.
+      await expect
+        .poll(async () => (await goneLog(app)).filter((g) => g.url.includes(`/attack?${how}`) && (g.reason === 'killed' || g.reason === 'crashed')).length, { timeout: 15_000, message: how })
+        .toBeGreaterThan(0);
+      await new Promise((r) => setTimeout(r, 2000));
+      expect(reached, how).toEqual([]);
+      // The other site's tab lives on: never gone, and it still answers.
+      expect((await goneLog(app)).filter((g) => g.url.includes('localhost') && g.url.includes('/victim') && !g.url.includes('/attack')), how).toEqual([]);
+      expect(await victim.evaluate(() => document.title), how).toBe('Victim');
+    }
   } finally {
     await app.close();
   }

@@ -121,7 +121,7 @@ export class PermissionBroker {
       }
       if (HARMLESS.has(permission)) return callback(true);
       if (this.isAgent(contents)) return callback(false);
-      if (ASKED_ELSEWHERE.has(permission)) return grantThroughPicker(contents, callback);
+      if (ASKED_ELSEWHERE.has(permission)) return grantThroughPicker(contents, callback, details as { isMainFrame?: boolean; requestingUrl?: string; securityOrigin?: string });
       const mediaTypes = 'mediaTypes' in details ? (details.mediaTypes ?? []) : [];
       const wanted = sitePermissionsFor(permission, mediaTypes);
       const origin = originOf('requestingUrl' in details ? details.requestingUrl : undefined);
