@@ -14,11 +14,15 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test, type ElectronApplication, type Page } from '@playwright/test';
 import { ARTWORK_PNG, mediaPage, talkPage, twitchPage } from '../fixtures/media';
-import { dispatch, isOverlay, isSettings, isShell, launch, leavePlaying, newPage, pageWhere, runAction, where } from './a11y-kit';
+import { dispatch, isOverlay, isSettings, isShell, launch as kitLaunch, leavePlaying, newPage, pageWhere, runAction, where } from './a11y-kit';
 import { failOnMainErrors } from './main-errors';
 
-// #514: a timer fired in main with no callback here once (Windows). Main says which, if it happens again.
-process.env['CHORD_E2E_TIMER_DIAG'] ??= '1';
+/**
+ * #514: a timer fired in main with no callback here once (Windows). Main says which, if it happens again. In this
+ * spec's own launches only: set on the runner's process.env at load, it reached every spec's worker (Playwright loads
+ * every spec file before it filters or shards), and its stack per timer slowed #508's drag on macOS (#536).
+ */
+const launch: typeof kitLaunch = (env, options) => kitLaunch({ CHORD_E2E_TIMER_DIAG: '1', ...env }, options);
 
 failOnMainErrors();
 
