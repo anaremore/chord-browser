@@ -45,7 +45,8 @@ describe.skipIf(process.platform === 'darwin')('AltGr on the bracket keys is typ
   it('reads AltGr from Electron’s raw modifiers', () => {
     expect(keyInputOf(press('[', 'BracketLeft', true)).altGraph).toBe(true);
     expect(keyInputOf(press('[', 'BracketLeft', false)).altGraph).toBe(false);
-    expect(keyInputOf({ type: 'keyDown' }).altGraph).toBe(false);
+    const noRaw: { type: string; _modifiers?: number } = { type: 'keyDown' };
+    expect(keyInputOf(noRaw).altGraph).toBe(false);
   });
 
   it('AltGr+[ (Spanish [), AltGr+] (Spanish ]), AltGr on BracketRight (German ~): the page gets them', () => {

@@ -26,6 +26,8 @@ describe('split view keys', () => {
     // A real Ctrl+Alt (a layout with no AltGr there, US): still the panes' keys.
     expect(findShortcut(press({ key: '[', code: 'BracketLeft', control: true, alt: true, altGraph: false }), 'win32', 'reserved')?.id).toBe('split.focusPrevious');
     expect(findShortcut(press({ key: ']', code: 'BracketRight', control: true, alt: true }), 'win32', 'reserved')?.id).toBe('split.focusNext');
+    // A key that types nothing stays a shortcut with AltGr's state on (a real Ctrl+Alt can be reported so): Ctrl+Alt+→.
+    expect(findShortcut(press({ key: 'ArrowRight', code: 'ArrowRight', ...altGr }), 'win32', 'reserved')?.id).toBe('chord.next');
   });
 
   it('⌘⌥[ / ⌘⌥] (Ctrl+Alt+[ / ]) move focus between panes', () => {
