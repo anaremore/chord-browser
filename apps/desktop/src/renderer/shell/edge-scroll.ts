@@ -128,11 +128,6 @@ export class EdgeScroller extends Plugin<DragDropManager> {
       }),
       manager.monitor.addEventListener('dragend', stop),
     ];
-    // Let go, the list stops at once (#547): dnd-kit's dragend comes only once the drop has settled, and a list still
-    // scrolling under the row until then showed rows past where it was let go.
-    const released = () => stop();
-    window.addEventListener('pointerup', released, { capture: true });
-    off.push(() => window.removeEventListener('pointerup', released, { capture: true }));
     this.destroy = () => {
       stop();
       for (const unsubscribe of off) unsubscribe();
