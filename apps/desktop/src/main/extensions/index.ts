@@ -753,13 +753,19 @@ export class Extensions {
     const first = record.notifiedVersion === null;
     let rulesetsWaiting = first;
     const steps = (async () => {
-      // Its worker is started by its load (host.load); the library waits for its listener, starting it on each try.
+      // Its worker is started by its load's loop (host.load). The library's send waits for a listener, which may never come.
       const enabled = (manifest.declarative_net_request?.rule_resources ?? []).filter((r) => r.enabled).map((r) => r.id);
       const rulesets = first ? await host.enableStaticRulesets(record.id, enabled, deadline) : true;
       rulesetsWaiting = false;
       // Rulesets that came late: its own wait for onInstalled from then, not one already over.
       const details = first ? { reason: 'install' as const } : { reason: 'update' as const, previousVersion: record.notifiedVersion! };
-      const told = await host.notifyInstalled(record.id, details, Math.max(deadline, Date.now() + 1_000));
+      const toldBy = Math.max(deadline, Date.now() + 1_000);
+      const sent = host.notifyInstalled(record.id, details, toldBy);
+      // At the end of that wait, a worker that ran and hasn't heard it doesn't listen for onInstalled (some don't): done,
+      // not told. The send stays pending, so a listener that comes later still hears it, once (round 2 of #541, B1).
+      // A worker that never ran: kept waiting, and recorded if it hears it before Chord quits.
+      const quiet = new Promise<boolean>((resolve) => setTimeout(() => void host.workerRan(record.id).then(resolve, () => resolve(false)), Math.max(0, toldBy - Date.now())).unref?.());
+      const told = await Promise.race([sent, quiet.then((ran) => (ran ? false : sent))]);
       return { rulesets, told, ran: told || (await host.workerRan(record.id)) };
     })();
     this.finishing.set(key, steps);
@@ -775,7 +781,10 @@ export class Extensions {
         // Recorded once done, or once its worker ran and doesn't listen for onInstalled (some don't): one try per version then.
         this.recordFinished(record);
       },
-      () => void this.finishing.delete(key),
+      (error: unknown) => {
+        this.finishing.delete(key);
+        console.warn(`Extension ${record.id} ${record.version}: install step failed; tried again at the next launch:`, error);
+      },
     );
     if ((await within(settled.then(() => true), Math.max(0, deadline - Date.now()))) === undefined) {
       // SF3: said, never silent. Its steps go on; done later in this session, the version is recorded then.

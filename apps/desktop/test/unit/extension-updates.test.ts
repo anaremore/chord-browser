@@ -23,6 +23,9 @@ const engine = vi.hoisted(() => ({
   /** The install step's whole wait, and each step's deadline as it was called (round 1 of #541). */
   waitMs: 15_000,
   deadlines: [] as [string, number | undefined][],
+  /** The rulesets' answer (held, if a promise), and how long they take to go in (round 2 of #541). */
+  rulesets: true as boolean | Promise<boolean>,
+  rulesetsMs: 0,
 }));
 
 vi.mock('electron', () => ({ BaseWindow: class {}, BrowserWindow: class {}, Menu: {}, nativeImage: {}, WebContentsView: class {} }));
@@ -62,7 +65,8 @@ vi.mock('../../src/main/extensions/host', () => ({
     }
     async enableStaticRulesets(_id: string, _ids: string[], deadline?: number) {
       engine.deadlines.push(['rulesets', deadline]);
-      return true;
+      if (engine.rulesetsMs) await new Promise((resolve) => setTimeout(resolve, engine.rulesetsMs));
+      return await engine.rulesets;
     }
   },
 }));
@@ -135,6 +139,8 @@ function setup({ updateDeadlineMs = 30_000 } = {}) {
 }
 
 const record = () => state.extensions[`default:${id}`];
+/** The install step's finish for the record as it is now, as a launch runs it (private: finishInstall). */
+const finish = (extensions: ReturnType<typeof setup>) => (extensions as unknown as { finishInstall(r: InstalledExtension): Promise<void> }).finishInstall(record()!);
 const folder = (version: string) => join(root, 'default', id, `${version}_0`);
 
 beforeEach(async () => {
@@ -150,6 +156,8 @@ beforeEach(async () => {
   engine.ran = true;
   engine.waitMs = 15_000;
   engine.deadlines = [];
+  engine.rulesets = true;
+  engine.rulesetsMs = 0;
   // Version 1.0, installed and loaded, as the installer leaves it.
   const { unpackInWorker } = await import('../../src/main/extensions/unpack');
   await unpackInWorker(workerPath, { crx: Buffer.from(v1), id, version: '1.0', dest: folder('1.0'), publisherKeyHash });
@@ -183,6 +191,21 @@ describe('updating extensions with the unpacking in a worker', () => {
     engine.ran = true;
     await setup().checkForUpdates();
     expect(record()).toMatchObject({ version: '2.0', notifiedVersion: '2.0' });
+  });
+
+  it('#541 r2, B1: its worker ran but never listens, so the send never settles (the real router): recorded at the wait, and its rulesets aren’t sent again at the next launch', async () => {
+    engine.worker = true;
+    engine.waitMs = 300;
+    engine.told = new Promise<boolean>(() => {});
+    engine.ran = true;
+    state = { ...state, extensions: { [`default:${id}`]: { ...record()!, notifiedVersion: null } } } as unknown as State;
+    const extensions = setup();
+    await extensions.checkForUpdates();
+    await vi.waitFor(() => expect(record()).toMatchObject({ version: '2.0', notifiedVersion: '2.0' }), { timeout: 3_000 });
+    // The next launch's finish: done, nothing sent again (on 7a61a8d3 its rulesets went in again every launch).
+    const sent = engine.deadlines.length;
+    await finish(extensions);
+    expect(engine.deadlines.length).toBe(sent);
   });
 
   it('runs one check at a time: a second check while one runs gets the same one', async () => {
@@ -255,6 +278,8 @@ describe('updating extensions with the unpacking in a worker', () => {
   it('#541 r1, SF2: onInstalled heard after the wait: the update finishes at the wait, and the version is recorded once it’s heard, in the same session', async () => {
     engine.worker = true;
     engine.waitMs = 300;
+    // Its worker not known to have run: kept waiting (round 2: one that ran is recorded at the wait).
+    engine.ran = false;
     let hear: (v: boolean) => void = () => undefined;
     engine.told = new Promise<boolean>((resolve) => (hear = resolve));
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
@@ -283,13 +308,90 @@ describe('updating extensions with the unpacking in a worker', () => {
     }
   });
 
-  it('#541 r1, N1: a first install’s two steps share one deadline', async () => {
+  it('#541 r1, N1: a first install’s two steps share one deadline, though the first took a while (round 2: a fresh one would differ)', async () => {
     engine.worker = true;
+    engine.rulesetsMs = 60;
     state = { ...state, extensions: { [`default:${id}`]: { ...record()!, notifiedVersion: null } } } as unknown as State;
     await setup().checkForUpdates();
     expect(engine.deadlines.map(([step]) => step)).toEqual(['rulesets', 'told']);
     expect(engine.deadlines[0]![1]).toBeGreaterThan(0);
     expect(engine.deadlines[1]![1]).toBe(engine.deadlines[0]![1]);
+  });
+
+  it('#541 r2: one finish per version at a time: asked again while it waits, nothing is sent twice', async () => {
+    engine.worker = true;
+    engine.waitMs = 300;
+    engine.told = new Promise<boolean>(() => {});
+    engine.ran = false;
+    const extensions = setup();
+    await extensions.checkForUpdates();
+    await finish(extensions);
+    expect(engine.deadlines.filter(([step]) => step === 'told').length).toBe(1);
+  });
+
+  it('#541 r2: a finish over is forgotten: asked again after one not done, it’s tried again', async () => {
+    engine.worker = true;
+    engine.told = false;
+    engine.ran = false;
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const extensions = setup();
+      await extensions.checkForUpdates();
+      await finish(extensions);
+      expect(engine.deadlines.filter(([step]) => step === 'told').length).toBe(2);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('#541 r2: heard late, after the extension moved to another version meanwhile: that version isn’t marked as told', async () => {
+    engine.worker = true;
+    engine.waitMs = 300;
+    engine.ran = false;
+    let hear: (v: boolean) => void = () => undefined;
+    engine.told = new Promise<boolean>((resolve) => (hear = resolve));
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      await setup().checkForUpdates();
+      state = { ...state, extensions: { [`default:${id}`]: { ...record()!, version: '3.0' } } } as unknown as State;
+      hear(true);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(record()).toMatchObject({ version: '3.0', notifiedVersion: '1.0' });
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('#541 r2: rulesets that went in after the wait: onInstalled gets a wait of its own from then, not the one already over', async () => {
+    engine.worker = true;
+    engine.waitMs = 300;
+    engine.rulesetsMs = 500;
+    engine.told = new Promise<boolean>(() => {});
+    engine.ran = false;
+    state = { ...state, extensions: { [`default:${id}`]: { ...record()!, notifiedVersion: null } } } as unknown as State;
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      await setup().checkForUpdates();
+      await vi.waitFor(() => expect(engine.deadlines.map(([step]) => step)).toEqual(['rulesets', 'told']), { timeout: 3_000 });
+      expect(engine.deadlines[1]![1]! - engine.deadlines[0]![1]!).toBeGreaterThan(500);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('#541 r2: a step that fails outright says so, and is tried again', async () => {
+    engine.worker = true;
+    engine.told = Promise.reject(new Error('the router broke'));
+    engine.told.catch(() => undefined);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const extensions = setup();
+      await extensions.checkForUpdates();
+      expect(warn.mock.calls.flat().map(String).join(' ')).toContain('install step failed');
+      expect(record()).toMatchObject({ version: '2.0', notifiedVersion: '1.0' });
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it('a step that never settles fails that extension’s update at its deadline, and the check still finishes', async () => {

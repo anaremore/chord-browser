@@ -94,21 +94,22 @@ export async function startWorker(start: () => Promise<unknown>, deadline = Date
     );
     if (started) return true;
     if (started === undefined) return false;
-    await sleepUntil(250 * 2 ** attempt, deadline);
+    // At most 2 s apart, so a scope startable late in the wait is still started (round 2 of #541, SF-A).
+    await sleepUntil(Math.min(250 * 2 ** attempt, 2000), deadline);
   }
 }
 
 /**
- * Send something to an extension's worker until it's delivered: an answer of false is tried again with backoff until
- * `deadline`. A send still waiting (the library waits for a listener, its worker started on each try: its router's
- * `queueAndSendEvent`) is waited for as long as it takes: the caller bounds its own wait, and a late delivery still
- * counts (round 1 of #541, SF2). True once delivered.
+ * Send something to an extension's worker until it's delivered: an answer of false is tried again, at most 2 s apart,
+ * until `deadline`. A send still waiting (the library's router waits for a listener, `queueAndSendEvent`, and may wait
+ * for ever: a worker that never listens) is waited for as long as it takes. The caller bounds its own wait, and a late
+ * delivery still counts (round 1 of #541, SF2). True once delivered.
  */
 export async function deliver(send: () => Promise<boolean>, deadline = Date.now() + WORKER_WAIT_MS): Promise<boolean> {
   for (let attempt = 0; ; attempt++) {
     if (deadline - Date.now() <= 0) return false;
     if (await send()) return true;
-    await sleepUntil(250 * 2 ** attempt, deadline);
+    await sleepUntil(Math.min(250 * 2 ** attempt, 2000), deadline);
   }
 }
 

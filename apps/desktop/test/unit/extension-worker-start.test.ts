@@ -86,6 +86,27 @@ describe('an extension’s worker that doesn’t start at the first try (#528)',
     expect(await h.workerRan('abc')).toBe(false);
   });
 
+  it('unloaded after its worker started: what the loop said goes with it (round 2 of #541)', async () => {
+    const { h } = host(true, 0);
+    await h.load('/ext');
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(await h.workerRan('abc')).toBe(true);
+    h.unload('abc');
+    expect(await h.workerRan('abc')).toBe(false);
+  });
+
+  it('tries stay at most 2 s apart, so a scope startable 9 s in is started (round 2 of #541, SF-A)', async () => {
+    const at: number[] = [];
+    const t0 = Date.now();
+    const started = startWorker(async () => {
+      at.push(Date.now() - t0);
+      if (Date.now() - t0 < 9_000) throw new Error('Failed to start service worker.');
+    });
+    await vi.advanceTimersByTimeAsync(WORKER_WAIT_MS);
+    expect(await started).toBe(true);
+    for (let i = 1; i < at.length; i++) expect(at[i]! - at[i - 1]!).toBeLessThanOrEqual(2_000);
+  });
+
   it('a start that throws at once is a failed try, never an unhandled rejection (N4)', async () => {
     const { h, startWorkerForScope } = host(true, 0);
     startWorkerForScope.mockImplementationOnce(() => {
