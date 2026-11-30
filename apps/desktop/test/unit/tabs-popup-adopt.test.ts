@@ -205,9 +205,13 @@ describe('A popup that becomes a tab is the page Chromium made (#598)', () => {
   it('a tab whose page closes itself (window.close(), or its opener’s w.close()) closes; Chord’s own closes and sleeps don’t close it again (#605 r1, Fable’s S4)', () => {
     // [what, how the page goes, a tab.close dispatched]
     const rows: [string, (t: ReturnType<typeof setup>, id: NodeId, page: FakeContents) => void, boolean][] = [
-      ['the page closes itself', (_t, _id, page) => page.destroy(), true],
-      ['Chord closes the tab', (t, id) => t.manager.destroy(id), false],
-      ['Chord puts it to sleep', (t, id) => t.manager.sleep(id), false],
+      // Electron's `close`, then the page goes.
+      ['the page closes itself', (_t, _id, page) => (page.emit('close'), page.destroy()), true],
+      // Chord's own close says `close` too (webContents.close()), once the page is off the tab.
+      ['Chord closes the tab', (t, id, page) => (t.manager.destroy(id), page.emit('close')), false],
+      ['Chord puts it to sleep', (t, id, page) => (t.manager.sleep(id), page.emit('close')), false],
+      // Destroyed with no `close` (quitting, its window going): never a close of the tab.
+      ['the page destroyed under it (quitting)', (_t, _id, page) => page.destroy(), false],
     ];
     for (const [what, go, closes] of rows) {
       const t = setup();
@@ -221,6 +225,7 @@ describe('A popup that becomes a tab is the page Chromium made (#598)', () => {
     const t = setup();
     t.commands.length = 0;
     const own = (t.manager.ensure(NODE) as unknown as FakeView).page;
+    own.emit('close');
     own.destroy();
     expect(t.commands.filter((c) => c.t === 'tab.close')).toEqual([{ t: 'tab.close', windowId: 'w1', nodeId: NODE }]);
   });

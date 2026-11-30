@@ -937,12 +937,13 @@ export class TabManager {
     contents.on('did-create-window', (popup) => this.wirePopup(popup, nodeId));
     this.guardRelated(contents);
     // A page that closed itself (`window.close()`, or its opener's `w.close()`): the tab goes too, never left on a page
-    // that's gone, which nothing reloads (#605 r1, Fable's S4). Chord's own closes (a close, sleeping, a move) take the
-    // page off the tab first, so they never land here.
+    // that's gone, which nothing reloads (#605 r1, Fable's S4). Electron's `close` (undocumented: its CloseContents,
+    // before the page is destroyed) says the page asked; a page destroyed otherwise (quitting, its window going) never
+    // does. Chord's own closes (a close, sleeping, a move) take the page off the tab first, so they never land here.
     const tabView = this.views.get(nodeId);
     if (tabView && pageOf(tabView) === contents) {
-      contents.once('destroyed', () => {
-        // Still this tab's view as its page went: nothing of Chord's took it off first.
+      (contents as unknown as NodeJS.EventEmitter).once('close', () => {
+        // Still this tab's view as its page asked: nothing of Chord's took it off first.
         if (this.views.get(nodeId) !== tabView) return;
         const windowId = this.deps.windowFor(nodeId) ?? Object.keys(this.deps.state().windows)[0];
         if (windowId) this.deps.dispatch({ t: 'tab.close', windowId, nodeId });
