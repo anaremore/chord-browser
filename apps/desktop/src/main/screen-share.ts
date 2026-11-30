@@ -24,6 +24,7 @@ import { SYSTEM_SHARE_SOURCE, type SharePrompt, type ShareSource } from '@chord/
 import { randomUUID } from 'node:crypto';
 import { desktopCapturer, webContents, type DesktopCapturerSource, type Session, type Streams, type WebContents, type WebFrameMain } from 'electron';
 import { pageCall } from './page-call';
+import { pickerAsked } from './display-capture';
 import { nodeOf } from '@chord/core';
 
 export interface ScreenShareDeps {
@@ -215,6 +216,8 @@ export class ScreenShareBroker {
     // Chord's picker comes first everywhere, macOS 15+ too (no `useSystemPicker`): it hands screens and windows to
     // the system's picker itself (respond), so tabs can be offered there as well.
     ses.setDisplayMediaRequestHandler((request, callback) => {
+      // First: the grant that let this request through is the picker's (display-capture.ts).
+      pickerAsked();
       // Electron's callback throws once the asking frame is gone; by then there's no one to answer.
       const answer = (streams: Streams | null) => {
         try {
