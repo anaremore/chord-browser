@@ -92,12 +92,13 @@ export class AgentShares {
   share(nodeId: NodeId, agent: SharedWith): boolean {
     const state = this.deps.store.state;
     if (!shareable(state, nodeId, this.deps.neverSites())) return false;
-    const before = this.shares.get(nodeId);
-    if (before && before.agentId !== agent.agentId) this.end(nodeId);
     const node = nodeOf(state, nodeId) as TabNode;
-    // Shared again with the same agent on the same site: its right to act, and its pause, stay as they were.
     const site = siteOfUrl(node.url)!;
-    const kept = before && before.agentId === agent.agentId && before.site === site ? before : null;
+    // Another agent, or another site (#580 round 2): the share before it ends, its right to act with it.
+    const before = this.shares.get(nodeId);
+    if (before && (before.agentId !== agent.agentId || before.site !== site)) this.end(nodeId);
+    // Shared again with the same agent on the same site: its right to act, and its pause, stay as they were.
+    const kept = this.shares.get(nodeId) ?? null;
     this.shares.set(nodeId, { ...agent, site, act: kept?.act ?? false, paused: kept?.paused ?? false });
     this.showBar(nodeId);
     return true;

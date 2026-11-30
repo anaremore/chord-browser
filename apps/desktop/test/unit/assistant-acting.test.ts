@@ -561,6 +561,37 @@ describe('The lease on a tab of yours (S18 M2e-2a, C1)', () => {
       expect(t.how('r2')).toBe('Fetch.continueRequest');
     });
 
+    it('a card held past AFTER_MS, then the revoke: it fails for TAIL_MS after the revoke, and the lease ends then (round 2, Fable)', async () => {
+      vi.useFakeTimers();
+      const t = yourTab();
+      await beginUserAction(t.contents, 'agent:1', t.deps(() => new Promise(() => undefined)));
+      endUserAction(t.contents);
+      t.post('held');
+      await vi.advanceTimersByTimeAsync(AFTER_MS + 2000);
+      expect(userTabCatching(t.contents)).toBe(true);
+      watch.revokeUserLease(t.contents, 'agent:1');
+      await vi.advanceTimersByTimeAsync(300);
+      t.post('r1');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(t.how('r1')).toBe('Fetch.failRequest');
+      await vi.advanceTimersByTimeAsync(TAIL_MS - 400);
+      t.post('r2');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(t.how('r2')).toBe('Fetch.failRequest');
+      expect(userTabCatching(t.contents)).toBe(true);
+      await vi.advanceTimersByTimeAsync(200);
+      expect(userTabCatching(t.contents)).toBe(false);
+    });
+
+    it('another owner’s begin under way survives the revoke (round 2, Fable)', async () => {
+      vi.useFakeTimers();
+      const t = yourTab();
+      const begun = beginUserAction(t.contents, 'chat:9', t.deps());
+      watch.revokeUserLease(t.contents, 'agent:1');
+      expect(await begun).toBe('on');
+      expect(userTabCatching(t.contents)).toBe(true);
+    });
+
     it('a second revoke mid-step never moves the drain’s end (round 1, S6)', async () => {
       vi.useFakeTimers();
       const t = yourTab();
