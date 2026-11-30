@@ -16,6 +16,10 @@
  *   its tail (`Network.setBlockedURLs`): a send fails, and the chat says so. Between actions it sends as ever.
  * - **One started during the lease** is found by discovery and taken as one there at the begin, never stopped (that
  *   would kill its install). What it sent before Chord saw it wasn't asked about, and the chat says so.
+ * - **The tab's group** (#607's `relatedGroup`: windows it can reach; those of its own site refuse the action there):
+ *   each member, whatever its site, is attached and held as the tab is (Fetch on, and its frames in other processes and
+ *   its dedicated workers attached as they come), so a message the acted page posts it (`kid.postMessage`) that a
+ *   listener there sends on is held too; and its sites' workers are taken as the tab's are (S6).
  * - **Two leases** (two tabs of one site): each holds its own session on the worker. Chromium pauses a request in each
  *   session in turn, and any one block blocks, so each lease's own action and tail decide, never the other's.
  * - **Ends** in order: the blocks cleared, Fetch off, then detached (what's held failed first, by the lease).
@@ -23,6 +27,7 @@
  * Not held (#608's limits): another tab of the site woken by `BroadcastChannel`, a `storage` event or a polled cookie;
  * a page that waits out the tail; the first sends of a worker made during the action; WebSocket, WebRTC, WebTransport.
  */
+import type { WebContents } from 'electron';
 import { reachAddress, reachSiteOf } from './reach';
 
 /** What the chat hears from here. */
@@ -33,8 +38,12 @@ export type WorkerSend = (method: string, params?: object, sessionId?: string) =
 
 export interface WorkerHoldDeps {
   send: WorkerSend;
-  /** The sites the tab has now (its frames' and where they're going), or null if they can't be read (every site, then). */
+  /** The sites the tab and its group have now (their frames' and where they're going), or null if they can't be read (every site, then). */
   sites(): Set<string> | null;
+  /** The pages of the tab's group (#607), held as the tab is (S6). */
+  members(): WebContents[];
+  /** The page a page target is (Electron's webContents.fromDevToolsTargetId), if it's one. */
+  pageOf(targetId: string): WebContents | undefined;
   /** Whether what the page sends is the assistant's now: an action, or its tail. */
   acting(): boolean;
   /** Whether the lease is over (nothing more turned on). */
@@ -46,6 +55,16 @@ const TYPES = new Set(['service_worker', 'shared_worker']);
 const FILTER = [...TYPES].map((type) => ({ type }));
 /** Requests only, as the tab's own hold (user-watch.ts' PATTERNS). */
 const PATTERNS = [{ urlPattern: '*', requestStage: 'Request' }];
+/** A member's frames in other processes and its dedicated workers, paused at their start till they're held (as the tab's). */
+const MEMBER_AUTO_ATTACH = {
+  autoAttach: true,
+  waitForDebuggerOnStart: true,
+  flatten: true,
+  filter: [
+    { type: 'iframe', exclude: false },
+    { type: 'worker', exclude: false },
+  ],
+};
 /** Network on a shared worker only to block it and hear what was blocked: small buffers, no bodies. */
 const NETWORK_BUFFERS = { maxTotalBufferSize: 64 * 1024, maxResourceBufferSize: 16 * 1024, maxPostDataSize: 0 };
 /** Methods that send nothing (a blocked one isn't said). */
@@ -93,6 +112,8 @@ export class WorkerHold {
   private readonly held = new Map<string, Held>();
   /** Targets being attached now, or held. */
   private readonly targets = new Set<string>();
+  /** S6: the group's pages' sessions, and their frames' (each: whether it's a member's page, whose auto-attach goes off). */
+  private readonly members = new Map<string, boolean>();
   /** The tab's browser context, once known (null: it couldn't be read, and every context's workers count). */
   private context: string | null = null;
   private discovering = false;
@@ -136,6 +157,7 @@ export class WorkerHold {
       const self = (await this.deps.send('Target.getTargetInfo').catch(() => undefined)) as { targetInfo?: { browserContextId?: unknown } } | undefined;
       const context = self?.targetInfo?.browserContextId;
       this.context = typeof context === 'string' ? context : null;
+      await this.holdMembers();
       const listed = (await this.deps.send('Target.getTargets', { filter: FILTER })) as { targetInfos?: unknown[] } | undefined;
       const there = (listed?.targetInfos ?? []).filter(isTarget);
       await Promise.all(there.filter((t) => this.ours(t)).map((t) => this.take(t, 'begin')));
@@ -207,8 +229,15 @@ export class WorkerHold {
       if (this.hasRegistrations) this.listed?.();
       return true;
     }
-    // A worker attached (this one's own attach): never a frame of the tab's.
-    if (method === 'Target.attachedToTarget') return isTarget(p.targetInfo) && TYPES.has(p.targetInfo.type);
+    // A member's frame or dedicated worker, announced by its auto-attach (S6): held as it starts.
+    if (method === 'Target.attachedToTarget' && sessionId !== undefined && this.members.has(sessionId) && p.sessionId) {
+      this.track(this.holdMemberChild(p.sessionId, isTarget(p.targetInfo) ? p.targetInfo.type : '', Boolean((params as { waitingForDebugger?: boolean }).waitingForDebugger)));
+      return true;
+    }
+    // A worker or a member's page attached (this one's own attach): never a frame of the tab's.
+    if (method === 'Target.attachedToTarget') return isTarget(p.targetInfo) && (TYPES.has(p.targetInfo.type) || this.targets.has(p.targetInfo.targetId));
+    if (method === 'Target.detachedFromTarget' && p.sessionId && this.members.delete(p.sessionId)) return true;
+    if (sessionId !== undefined && this.members.has(sessionId)) return true;
     if (method === 'Target.detachedFromTarget') {
       const gone = p.sessionId ? this.held.get(p.sessionId) : undefined;
       if (!gone) return false;
@@ -239,20 +268,73 @@ export class WorkerHold {
   async end(): Promise<void> {
     this.discovering = false;
     const sessions = [...this.held.entries()];
+    const members = [...this.members.entries()];
     this.held.clear();
+    this.members.clear();
     this.targets.clear();
     // The page's own session's: never waited for (a hung page costs the lease's end nothing more: #370).
     void this.deps.send('Target.setDiscoverTargets', { discover: false }).catch(() => undefined);
     if (this.serviceWorkers) void this.deps.send('ServiceWorker.disable').catch(() => undefined);
-    await Promise.all(
-      sessions.map(async ([sessionId, held]) => {
+    await Promise.all([
+      ...sessions.map(async ([sessionId, held]) => {
         if (held.type === 'shared_worker') {
           await this.deps.send('Network.setBlockedURLs', { urls: [] }, sessionId).catch(() => undefined);
           await this.deps.send('Network.disable', {}, sessionId).catch(() => undefined);
         } else await this.deps.send('Fetch.disable', {}, sessionId).catch(() => undefined);
         await this.deps.send('Target.detachFromTarget', { sessionId }).catch(() => undefined);
       }),
+      // S6: each member's Fetch off (its frames' too), its auto-attach off, then its page let go of (its frames with it).
+      ...members.map(async ([sessionId]) => this.deps.send('Fetch.disable', {}, sessionId).catch(() => undefined)),
+    ]);
+    await Promise.all(
+      members
+        .filter(([, page]) => page)
+        .map(async ([sessionId]) => {
+          await this.deps.send('Target.setAutoAttach', { autoAttach: false, waitForDebuggerOnStart: false, flatten: true }, sessionId).catch(() => undefined);
+          await this.deps.send('Target.detachFromTarget', { sessionId }).catch(() => undefined);
+        }),
     );
+  }
+
+  /**
+   * S6: each page of the tab's group attached and held as the tab is: Fetch on, and its frames and dedicated workers
+   * attached as they come. One that can't be found or held: no action (fail closed).
+   */
+  private async holdMembers(): Promise<void> {
+    const members = this.deps.members();
+    if (!members.length) return;
+    const listed = (await this.deps.send('Target.getTargets', { filter: [{ type: 'page' }] })) as { targetInfos?: unknown[] } | undefined;
+    const pages = (listed?.targetInfos ?? []).filter(isTarget);
+    await Promise.all(
+      members.map(async (member) => {
+        const target = pages.find((t) => this.deps.pageOf(t.targetId) === member);
+        if (!target) throw new Error('a member that can’t be found');
+        this.targets.add(target.targetId);
+        const attached = (await this.deps.send('Target.attachToTarget', { targetId: target.targetId, flatten: true })) as { sessionId?: unknown } | undefined;
+        if (typeof attached?.sessionId !== 'string') throw new Error('a member that can’t be held');
+        this.members.set(attached.sessionId, true);
+        await this.deps.send('Fetch.enable', { patterns: PATTERNS }, attached.sessionId);
+        await this.deps.send('Target.setAutoAttach', MEMBER_AUTO_ATTACH, attached.sessionId);
+      }),
+    );
+  }
+
+  /**
+   * S6: a member's frame in another process (its requests held, its own frames attached) or dedicated worker (held by
+   * its page's Fetch), let run once it's held; one that can't be held stays paused at its start (as the tab's).
+   */
+  private async holdMemberChild(sessionId: string, type: string, waiting: boolean): Promise<void> {
+    this.members.set(sessionId, false);
+    try {
+      if (type !== 'worker') {
+        await this.deps.send('Fetch.enable', { patterns: PATTERNS }, sessionId);
+        await this.deps.send('Target.setAutoAttach', MEMBER_AUTO_ATTACH, sessionId);
+      }
+    } catch {
+      if (!this.deps.ended() && this.members.has(sessionId)) this.failed = true;
+      return;
+    }
+    if (waiting) await this.deps.send('Runtime.runIfWaitingForDebugger', {}, sessionId).catch(() => undefined);
   }
 
   /** Whether a worker is the tab's sites', in its context, and never Chord's own. */

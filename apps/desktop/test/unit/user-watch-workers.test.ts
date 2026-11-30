@@ -8,7 +8,9 @@ import { EventEmitter } from 'node:events';
 import type { WebContents } from 'electron';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('electron', () => ({}));
+/** S6: pages by their DevTools target id (Electron's webContents.fromDevToolsTargetId). */
+const devtoolsPages = vi.hoisted(() => new Map<string, object>());
+vi.mock('electron', () => ({ webContents: { fromDevToolsTargetId: (id: string) => devtoolsPages.get(id) } }));
 const watch = await import('../../src/main/control/user-watch');
 const { reachReady, setReachGroup } = await import('../../src/main/control/reach');
 await reachReady();
@@ -16,7 +18,11 @@ setReachGroup(() => []);
 const { TAIL_MS, endUserLease } = watch;
 const { WORKER_LIST_MS } = await import('../../src/main/control/workers');
 
-afterEach(() => vi.useRealTimers());
+afterEach(() => {
+  vi.useRealTimers();
+  setReachGroup(() => []);
+  devtoolsPages.clear();
+});
 
 type Target = { targetId: string; type: string; url: string; browserContextId: string };
 type Version = { registrationId: string; scriptURL: string; runningStatus: string; status: string };
@@ -197,7 +203,7 @@ describe('The acted tab’s sites’ background workers (#608)', () => {
     expect((await watch.beginUserAction(refused.contents, 'chat:1', refused.deps)).begun).toBe('workers');
     expect(watch.userTabCatching(refused.contents)).toBe(false);
     const { USER_TAB_REFUSALS } = await import('../../src/main/assistant/scope');
-    expect(USER_TAB_REFUSALS.workers).toMatch(/background worker Chord can’t watch.*Ask the user to do this step/);
+    expect(USER_TAB_REFUSALS.workers).toMatch(/a window or a background worker that Chord can’t watch.*Ask the user to do this step/);
     // No list in WORKER_LIST_MS: it waits that long, then goes on with what it knows (the lists come within ms).
     vi.useFakeTimers();
     const slow = yourTab({ noLists: true });
@@ -234,5 +240,93 @@ describe('The acted tab’s sites’ background workers (#608)', () => {
     expect(t.sent.filter((c) => c.method === 'Target.setDiscoverTargets').at(-1)?.params).toEqual({ discover: false });
     // Never the frames' path: no auto-attach, no catches in a worker's session.
     for (const s of [sw, sh]) expect(t.on(s).some((m) => /setAutoAttach|Page\.|WebAuthn|setBypassServiceWorker/.test(m))).toBe(false);
+  });
+
+  it('S6: each window of its group (another site’s) attached and held as the tab is: its sends held during the action, its frames and dedicated workers held as they start, its site’s workers taken; let go of at the end', async () => {
+    vi.useFakeTimers();
+    const t = yourTab({ targets: [worker('memsw', 'service_worker', 'https://code.example/sw.js'), { targetId: 'member-page', type: 'page', url: 'https://code.example/', browserContextId: 'ctx' }] });
+    const frame = { origin: 'https://code.example', processId: 2, url: 'https://code.example/' };
+    const member = { isDestroyed: () => false, getURL: () => frame.url, mainFrame: Object.assign(frame, { framesInSubtree: [frame] }) };
+    devtoolsPages.set('member-page', member);
+    setReachGroup((c) => (c === t.contents ? [member] : c === (member as unknown) ? [t.contents] : []) as WebContents[]);
+    let answered: (a: 'deny') => void = () => undefined;
+    const action = await watch.beginUserAction(t.contents, 'chat:1', { ...t.deps, ask: () => new Promise<'deny'>((done) => (answered = done)) });
+    expect(action.begun).toBe('on');
+    const page = t.sessionOf('member-page')!;
+    expect(t.on(page)).toEqual(['Fetch.enable', 'Target.setAutoAttach']);
+    // Its site's service worker: taken too (the first hop).
+    expect(t.on(t.sessionOf('memsw'))).toEqual(['Fetch.enable']);
+    // What its listener sends on during the action: held, carded.
+    t.paused(page, 'kid');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(t.answer('kid')).toBe('held');
+    action.end();
+    answered('deny');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(t.answer('kid')).toBe('Fetch.failRequest');
+    // A frame of the member's in another process, paused at its start: held, then run; never the tab's catches.
+    t.debug.emit('message', {}, 'Target.attachedToTarget', { sessionId: 'mf', targetInfo: { targetId: 'mf-t', type: 'iframe', url: 'https://ads.example/' }, waitingForDebugger: true }, page);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(t.on('mf')).toEqual(['Fetch.enable', 'Target.setAutoAttach', 'Runtime.runIfWaitingForDebugger']);
+    t.debug.emit('message', {}, 'Target.attachedToTarget', { sessionId: 'mw', targetInfo: { targetId: 'mw-t', type: 'worker', url: 'https://code.example/w.js' }, waitingForDebugger: true }, page);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(t.on('mw')).toEqual(['Runtime.runIfWaitingForDebugger']);
+    endUserLease(t.contents);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(t.on(page).slice(-2)).toEqual(['Fetch.disable', 'Target.setAutoAttach']);
+    expect(t.on('mf').at(-1)).toBe('Fetch.disable');
+    expect(t.sent.some((c) => c.method === 'Target.detachFromTarget' && c.params['sessionId'] === page)).toBe(true);
+  });
+
+  it('S6: a window of its group that can’t be found or held: no action (fail closed)', async () => {
+    const t = yourTab();
+    const frame = { origin: 'https://code.example', processId: 2, url: 'https://code.example/' };
+    const member = { isDestroyed: () => false, getURL: () => frame.url, mainFrame: Object.assign(frame, { framesInSubtree: [frame] }) };
+    setReachGroup((c) => (c === t.contents ? [member] : []) as WebContents[]);
+    expect((await watch.beginUserAction(t.contents, 'chat:1', t.deps)).begun).toBe('workers');
+  });
+
+  it('a card about a worker’s send says so (the tail’s card and the action’s step); the page’s own doesn’t', async () => {
+    vi.useFakeTimers();
+    const { heldStep } = await import('../../src/main/control/tool-call');
+    const { watchSends } = await import('../../src/main/control/sends');
+    const asked: (boolean | undefined)[] = [];
+    const t = yourTab({ targets: [worker('sw', 'service_worker', 'https://game.example/sw.js')] });
+    const action = await watch.beginUserAction(t.contents, 'chat:1', { ...t.deps, ask: (_s: string[], _w: unknown, _sig: AbortSignal, _g?: string, background?: boolean) => (asked.push(background), new Promise<'deny'>(() => undefined)) });
+    // In the action: its watch says which were the worker's, and the step's card says so.
+    const w = watchSends(t.contents, null)!;
+    t.paused(t.sessionOf('sw')!, 'bg');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(w.held()).toEqual([{ url: 'https://game.example/sync', why: null, background: true }]);
+    expect(heldStep(w.held(), ['https://game.example'], null, 'https://game.example/table').background).toBe(true);
+    // The page's own: not.
+    t.debug.emit('message', {}, 'Fetch.requestPaused', { requestId: 'own', request: { method: 'POST', url: 'https://game.example/move' }, resourceType: 'XHR' });
+    expect(heldStep(w.held(), ['https://game.example'], null, 'https://game.example/table').background).toBeUndefined();
+    w.deny();
+    w.end();
+    // After the action: the tail's card is told.
+    action.end();
+    t.paused(t.sessionOf('sw')!, 'tail');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(asked).toEqual([true]);
+    endUserLease(t.contents);
+  });
+
+  it('a frame of the tab gone to another site during the lease: that site’s workers taken too (S7)', async () => {
+    const t = yourTab();
+    expect((await watch.beginUserAction(t.contents, 'chat:1', t.deps)).begun).toBe('on');
+    try {
+      t.live.push(worker('newsw', 'service_worker', 'https://shop.example/sw.js'));
+      // Not the tab's site yet: left.
+      t.contents.emit('did-frame-navigate');
+      await new Promise((r) => setTimeout(r, 0));
+      expect(t.sessionOf('newsw')).toBeUndefined();
+      const main = (t.contents as unknown as { mainFrame: { framesInSubtree: object[] } }).mainFrame;
+      main.framesInSubtree.push({ origin: 'https://shop.example', processId: 3, url: 'https://shop.example/pay' });
+      t.contents.emit('did-frame-navigate');
+      await vi.waitFor(() => expect(t.on(t.sessionOf('newsw'))).toEqual(['Fetch.enable']));
+    } finally {
+      endUserLease(t.contents);
+    }
   });
 });

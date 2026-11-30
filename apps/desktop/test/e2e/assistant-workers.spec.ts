@@ -47,6 +47,12 @@ test.beforeAll(async () => {
       res.end(scripts[url.pathname]);
       return;
     }
+    // A window of another site (127.0.0.1) whose listener sends on what it's told (S6).
+    if (url.pathname === '/kid') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      res.end(`<title>Kid</title><script>addEventListener('message', (e) => fetch('/move?' + e.data, { method: 'POST', body: 'x' }));</script>`);
+      return;
+    }
     if (url.pathname !== '/app') {
       res.writeHead(404);
       res.end();
@@ -63,6 +69,7 @@ window.shPost = (t) => sh.port.postMessage(t);</script>` +
         button('Ping shared', `shPost('sh-${n}')`) +
         button('Start late', `window.late = new SharedWorker('/late.js'); late.port.start()`) +
         button('Ping late', `late.port.postMessage('late-${n}')`) +
+        button('Poke kid', `window.kid.postMessage('kid-${n}', '*')`) +
         button('Noop', '0'),
     );
   });
@@ -134,6 +141,7 @@ test('the acted site’s service and shared workers: held, blocked between nothi
       await input.fill(`Act: ${JSON.stringify([{ tool: 'snapshot', args: { find: name } }, { tool: 'click', name }])}`);
       await input.press('Enter');
       let card = false;
+      let cardText = '';
       const until = Date.now() + 30_000;
       while (Date.now() < until && actingTurns(config) <= turns) {
         const site = panel.getByRole('group', { name: /^Let the assistant click and type on / }).last().getByRole('button', { name: 'Allow for this chat' });
@@ -144,25 +152,23 @@ test('the acted site’s service and shared workers: held, blocked between nothi
         const sendCard = panel.getByRole('group', { name: /^Send data to / }).last();
         if (!card && (await sendCard.isVisible().catch(() => false))) {
           card = true;
+          cardText = await sendCard.innerText().catch(() => '');
           if (whileUp) await whileUp();
-          if (send !== 'leave') {
-            await shell.waitForTimeout(700);
-            await sendCard.getByRole('button', { name: send === 'allow' ? 'Allow' : 'Don’t', exact: true }).last().click().catch(() => undefined);
-          }
+          if (send === 'leave') break;
+          await shell.waitForTimeout(700);
+          await sendCard.getByRole('button', { name: send === 'allow' ? 'Allow' : 'Don’t', exact: true }).last().click().catch(() => undefined);
         }
-        if (send === 'leave' && card) break;
         await shell.waitForTimeout(250);
       }
-      // A turn that never ended: what the panel showed, to say why.
-      if (send !== 'leave' && actingTurns(config) <= turns) throw new Error(`no turn for ${name}: ${(await panel.innerText().catch(() => '')).slice(-1500)}`);
-      if (send !== 'leave') {
-        turns = actingTurns(config);
-        // Past the lease's catch (AFTER_MS), so the next case starts clean.
-        await shell.waitForTimeout(7000);
-      }
-      const said = send === 'leave' ? '' : (lastActing(config).find((s) => s.tool === 'click')?.result ?? '');
+      // A turn that never ended: what the panel showed, to say why. (One whose card was left up ends as its tab closes.)
+      if (send === 'leave') await expect.poll(() => actingTurns(config), { timeout: 30_000 }).toBeGreaterThan(turns);
+      if (actingTurns(config) <= turns) throw new Error(`no turn for ${name}: ${(await panel.innerText().catch(() => '')).slice(-1500)}`);
+      turns = actingTurns(config);
+      // Past the lease's catch (AFTER_MS), so the next case starts clean.
+      await shell.waitForTimeout(7000);
+      const said = lastActing(config).find((s) => s.tool === 'click')?.result ?? '';
       if (send !== 'leave') expect(said, name).not.toContain('There’s no element');
-      return { said, card };
+      return { said, card, cardText };
     };
 
     // A running service worker: its send held, carded, and never received with Don't; Allow sends it.
@@ -170,6 +176,7 @@ test('the acted site’s service and shared workers: held, blocked between nothi
     reached.length = 0;
     const held = await click('Ping worker', 'deny');
     expect(held.card).toBe(true);
+    expect(held.cardText).toContain('the page’s background worker is sending something to its site');
     expect(held.said).toContain('the user said no to what the page then tried to send');
     expect(reached).toEqual([]);
     reached.length = 0;
@@ -225,6 +232,21 @@ test('the acted site’s service and shared workers: held, blocked between nothi
     await expect.poll(urls).not.toContain(one);
     await shell.waitForTimeout(3000);
     expect(reached).toEqual([]);
+
+    // S6: a window of another site the acted page opened, whose listener sends on what it's posted: held, and with
+    // Don't never received. Between actions, it sends.
+    const three = await open('3');
+    const kidUrl = `${O.replace('localhost', '127.0.0.1')}/kid`;
+    await js(three, `window.kid = window.open('${kidUrl}'); 1`);
+    await expect.poll(urls).toContain(kidUrl);
+    await dispatch(shell, { t: 'tab.activate', windowId, nodeId: await tabIdByTitle(shell, 'App 3') });
+    await shell.waitForTimeout(800);
+    reached.length = 0;
+    const poked = await click('Poke kid', 'deny');
+    expect(poked.card, `${poked.said} | ${JSON.stringify(reached)}`).toBe(true);
+    expect(reached).toEqual([]);
+    await js(three, `window.kid.postMessage('kid-yours', '*'); 1`);
+    await expect.poll(() => reached).toEqual(['POST /move?kid-yours']);
 
     // Background Sync is off in this Electron (a version that turns it on needs its own hold).
     const two = await open('2');

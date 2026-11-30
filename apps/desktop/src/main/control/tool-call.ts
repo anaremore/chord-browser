@@ -175,8 +175,9 @@ export function markRead(memory: ToolMemory, nodeId: NodeId, url: string): void 
  * the whole address, and what sent the tab on (`from`: the address navigate went to; else a page on the site), never the
  * bar's short one (Neon's B1 and N5 on #151). Another step (a delete or sign-out address): the short one.
  */
-export function heldStep(held: { url: string; why: RiskWhy | null }[], sites: string[], why: RiskWhy | null, pageUrl: string, from?: string): NonNullable<ControlCard['step']> {
-  if (!why) return { why: 'send', site: shownOrigin(originOf(pageUrl), pageUrl), fields: [], more: 0, sends: sites.map((o) => shownOrigin(o, pageUrl)) };
+export function heldStep(held: { url: string; why: RiskWhy | null; background?: boolean }[], sites: string[], why: RiskWhy | null, pageUrl: string, from?: string): NonNullable<ControlCard['step']> {
+  // #608: all of it from the site's background worker: the card says so.
+  if (!why) return { why: 'send', site: shownOrigin(originOf(pageUrl), pageUrl), fields: [], more: 0, sends: sites.map((o) => shownOrigin(o, pageUrl)), ...(held.length && held.every((h) => h.background) ? { background: true } : {}) };
   const url = held.find((h) => h.why)?.url ?? '';
   const site = shownOrigin(sites[0] ?? '', pageUrl);
   if (why === 'leave') return { why, site, fields: [], more: 0, going: wholeAddress(url), from: from ?? `A page on ${shownOrigin(originOf(pageUrl), pageUrl)}` };

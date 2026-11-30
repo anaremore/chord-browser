@@ -9,7 +9,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { DuetChat, DuetHost } from '../../src/main/assistant/scope';
 import type { SendHoldDeps } from '../../src/main/control/sends';
 
-vi.mock('electron', () => ({ app: { getPath: () => '', isPackaged: false }, shell: {}, clipboard: {}, BrowserWindow: class {}, WebContentsView: class {}, net: {}, nativeImage: {}, ClipboardItem: class {} }));
+/** #608 (S6): pages by their DevTools target id, as Electron's webContents.fromDevToolsTargetId finds them. */
+const devtoolsPages = vi.hoisted(() => new Map<string, object>());
+vi.mock('electron', () => ({ app: { getPath: () => '', isPackaged: false }, shell: {}, clipboard: {}, BrowserWindow: class {}, WebContentsView: class {}, net: {}, nativeImage: {}, ClipboardItem: class {}, webContents: { fromDevToolsTargetId: (id: string) => devtoolsPages.get(id) } }));
 const { AGENT_TAB_REFUSALS, duetScope, USER_TAB_REFUSALS } = await import('../../src/main/assistant/scope');
 const { ControlAgent } = await import('../../src/main/control/gate');
 const { Store } = await import('../../src/main/store');
@@ -685,6 +687,13 @@ describe('The lease on a tab of yours (S18 M2e-2a, C1)', () => {
     };
     Object.assign(t.contents, { mainFrame: frame('https://game.example', 1) });
     const member = { isDestroyed: () => false, getURL: () => `${memberOrigin}/`, mainFrame: frame(memberOrigin, 2) };
+    // #608 (S6): the member's page target, which the lease attaches and holds as the tab's.
+    devtoolsPages.set('member-page', member);
+    const send = (t.debug as unknown as { sendCommand: (m: string, p?: { filter?: { type: string }[] }, ...rest: unknown[]) => Promise<unknown> }).sendCommand;
+    Object.assign(t.debug, {
+      sendCommand: (m: string, p?: { filter?: { type: string }[] }, ...rest: unknown[]) =>
+        m === 'Target.getTargets' && p?.filter?.some((f) => f.type === 'page') ? Promise.resolve({ targetInfos: [{ targetId: 'member-page', type: 'page', url: `${memberOrigin}/` }] }) : send(m, p, ...rest),
+    });
     let members: object[] = [];
     setReachGroup((c) => (c === t.contents ? members : []) as WebContents[]);
     return { member, join: () => void (members = [member]) };
@@ -1738,6 +1747,13 @@ describe('The acting cards in the chat (S18 M2e-2a)', () => {
       // Show me only where the card has something to point at (never a tail card's, nor a load's: the reviews of #147).
       showable: true,
     });
+    // #608: the site's background worker sending, in the action and after it: said as the worker's.
+    expect(actCard({ ...base, kind: 'step', subject: 's', description: 'Clicked “Sync”', step: { why: 'send', site: 'https://game.example', fields: [], more: 0, sends: ['https://game.example'], background: true } })?.note).toBe(
+      'The assistant clicked “Sync”, and the page’s background worker is sending something to its site.',
+    );
+    expect(actCard({ ...base, kind: 'step', subject: 's', description: 'After the assistant’s last step here', step: { why: 'send', site: 'https://game.example', fields: [], more: 0, sends: ['https://game.example'], idle: true, background: true } })?.note).toBe(
+      'After the assistant’s last step, the page’s background worker is sending something to its site.',
+    );
     // A risky step the page took after the last action (a tail card): said as the page's, never as the assistant's next step (round 2 of #147).
     expect(actCard({ ...base, kind: 'step', subject: 's', description: 'After the assistant’s last step here', step: { why: 'sign-out', site: 'game.example', fields: [], more: 0, idle: true, going: 'game.example/logout' } })?.note).toBe(
       'After the assistant’s last step, the page is going to game.example/logout.',

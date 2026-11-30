@@ -615,7 +615,7 @@ export class AssistantService {
    * card down when nobody answers in time (what it held fails).
    */
   private tailCard(s: ThreadState, nodeId: NodeId, contents: WebContents): SendHoldDeps['ask'] {
-    return async (sites, why, signal, going) => {
+    return async (sites, why, signal, going, background) => {
       if (contents.isDestroyed()) return 'deny';
       const takeDown = new AbortController();
       signal.addEventListener('abort', () => takeDown.abort(), { once: true });
@@ -631,7 +631,7 @@ export class AssistantService {
           tab: nodeId,
           subject: `${nodeId}|tail|${randomBytes(4).toString('hex')}`,
           // Leaving: the whole address (Neon's B1 on #151); another step's, the bar's short one.
-          step: why ? { why, site: hosts[0] ?? site, fields: [], more: 0, idle: true, ...(going ? { going: why === 'leave' ? wholeAddress(going) : barAddress(going) } : {}) } : { why: 'send', site, fields: [], more: 0, sends: hosts, idle: true },
+          step: why ? { why, site: hosts[0] ?? site, fields: [], more: 0, idle: true, ...(going ? { going: why === 'leave' ? wholeAddress(going) : barAddress(going) } : {}) } : { why: 'send', site, fields: [], more: 0, sends: hosts, idle: true, ...(background ? { background: true } : {}) },
           takeDown: takeDown.signal,
         },
         signal,
@@ -2529,7 +2529,8 @@ export function actCard(card: ControlCard): AssistantActCard | null {
     return {
       kind: 'send',
       title: sendTitle(step.sends),
-      note: step.idle ? `After the assistant’s last step, the page is sending something to ${where}.` : `The assistant ${did}, and the page is sending something to ${where}.`,
+      // #608: the site's background worker, when it's that and not the page.
+      note: step.idle ? `After the assistant’s last step, ${step.background ? 'the page’s background worker' : 'the page'} is sending something to ${where}.` : `The assistant ${did}, and ${step.background ? 'the page’s background worker' : 'the page'} is sending something to ${where}.`,
       lines: [`Goes to: ${step.sends.join(', ')}`],
       danger: other,
       showable: Boolean(card.show),

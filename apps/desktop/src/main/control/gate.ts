@@ -63,6 +63,8 @@ export interface ControlCard {
     sends?: string[];
     /** Sent between actions (the tab's, not an action's: sends.ts). */
     idle?: boolean;
+    /** #608: sent by the site's background worker (a service worker held for the action), not the page itself. */
+    background?: boolean;
     /** Where the page itself is going (a script sending it to an address that deletes or signs out), or, leaving, the whole address. */
     going?: string;
     /** Leaving by a redirect (S18 M2e-2c; Neon's N5 on #151): what sent the tab on (*shop.example/out*, *A page on shop.example*). */

@@ -27,7 +27,7 @@
  */
 import { randomBytes } from 'node:crypto';
 import { PRINT_HOLD_WORLD, printAsks, printBinding, printHold, printUntil } from '../agents/agent-scripts';
-import type { WebContents } from 'electron';
+import { webContents as electronContents, type WebContents } from 'electron';
 import { withDebugger } from '../debugger-queue';
 import { reachConflict, reachMembers, reachReady, reachSiteKnown, reachSiteOf, reachSites, reachUnknown, type ReachConflict } from './reach';
 import { failHeld, holdSends, holding, sendHoldDeps, unholdSends, type SendHoldDeps } from './sends';
@@ -485,7 +485,24 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
   // #608: its sites' background workers, on this debugger, apart from its frames.
   lease.workers = new WorkerHold({
     send: (method, params, sessionId) => command(debug, method, params ?? {}, sessionId),
-    sites: () => reachSites(contents),
+    // Its own sites and its group's (S6: a member's workers are taken too).
+    sites: () => {
+      const sites = reachSites(contents);
+      for (const member of reachMembers(contents) ?? []) {
+        const theirs = reachSites(member);
+        if (!sites || !theirs) return null;
+        for (const site of theirs) sites.add(site);
+      }
+      return sites;
+    },
+    members: () => reachMembers(contents) ?? [],
+    pageOf: (targetId) => {
+      try {
+        return electronContents?.fromDevToolsTargetId?.(targetId);
+      } catch {
+        return undefined;
+      }
+    },
     acting: () => !lease.ended && (lease.actions > 0 || Date.now() < lease.sendsUntil),
     ended: () => lease.ended,
     note: (what) => {
@@ -658,6 +675,8 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
     // A new request: the assistant's only in an action or its tail. No request (a card being settled, sends.ts): still
     // the assistant's while the lease lives, so an Allow after the tail sends what it held (Neon's B4 on #150).
     whose: (request) => (lease.ended || !handedOut ? 'user' : !request || lease.actions > 0 || Date.now() < lease.sendsUntil ? 'agent' : 'user'),
+    // #608: the card says when the site's background worker sends, not the page.
+    background: (sessionId) => lease.workers.has(sessionId),
     leaving: (url) =>
       !lease.ended &&
       lease.going !== null &&
