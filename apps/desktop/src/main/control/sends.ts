@@ -392,6 +392,31 @@ export function failHeld(contents: object): void {
 }
 
 /**
+ * What's held from some of the tab's sessions fails now (a frame of the tab going, whose detach would send it: #620);
+ * the rest stays held. A card left with nothing comes down.
+ */
+export function failHeldFrom(contents: object, from: ReadonlySet<string>): void {
+  const hold = holds.get(contents);
+  if (!hold) return;
+  const mine = (p: Paused) => p.sessionId !== undefined && from.has(p.sessionId);
+  const failed = [...hold.idle.filter(mine), ...(hold.card?.held.filter(mine) ?? []), ...(hold.action?.held.filter(mine) ?? [])];
+  if (!failed.length) return;
+  hold.idle = hold.idle.filter((p) => !mine(p));
+  if (hold.action) hold.action.held = hold.action.held.filter((p) => !mine(p));
+  if (hold.card) {
+    hold.card.held = hold.card.held.filter((p) => !mine(p));
+    if (!hold.card.held.length) {
+      const card = hold.card;
+      hold.card = null;
+      card.cancel.abort();
+    }
+  }
+  for (const p of failed) hold.drop(p);
+  countDropped(contents, failed.length);
+  askNext(hold);
+}
+
+/**
  * Starts watching what `contents` sends for one action. `allowed`: what a step the user already allowed lets go (its
  * card named it); nothing for an action no card asked about. What a card covers is a request's origin (the chord's
  * deps' siteOf). Null

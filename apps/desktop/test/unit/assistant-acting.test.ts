@@ -642,6 +642,27 @@ describe('The lease on a tab of yours (S18 M2e-2a, C1)', () => {
     endUserLease(u.contents);
   });
 
+  it('#620: a frame in another process removed while its POST is held: what’s held from it, and from its own frames, fails as it’s detached (its detach would send it); the page’s own stays held', async () => {
+    const t = yourTab();
+    expect(await beginUserAction(t.contents, 'chat:1', t.deps(() => new Promise(() => undefined)))).toBe('on');
+    t.debug.emit('message', {}, 'Target.attachedToTarget', { sessionId: 'f1', waitingForDebugger: false, targetInfo: { type: 'iframe', targetId: 'F1' } });
+    t.debug.emit('message', {}, 'Target.attachedToTarget', { sessionId: 'f2', waitingForDebugger: false, targetInfo: { type: 'iframe', targetId: 'F2' } }, 'f1');
+    t.debug.emit('message', {}, 'Target.attachedToTarget', { sessionId: 'f3', waitingForDebugger: false, targetInfo: { type: 'iframe', targetId: 'F3' } });
+    await tick();
+    const paused = (requestId: string, session?: string) => t.debug.emit('message', {}, 'Fetch.requestPaused', { requestId, request: { method: 'POST', url: 'https://ads.example/beacon' }, resourceType: 'Fetch' }, session);
+    paused('in-f1', 'f1');
+    paused('in-f2', 'f2');
+    paused('in-f3', 'f3');
+    t.post('own');
+    await tick();
+    t.debug.emit('message', {}, 'Page.frameDetached', { frameId: 'F1', reason: 'remove' });
+    expect([t.how('in-f1'), t.how('in-f2'), t.how('in-f3'), t.how('own')]).toEqual(['Fetch.failRequest', 'Fetch.failRequest', 'held', 'held']);
+    // A frame that moves to another process (a swap): its old session detaches too, so what it held fails the same.
+    t.debug.emit('message', {}, 'Page.frameDetached', { frameId: 'F3', reason: 'swap' });
+    expect(t.how('in-f3')).toBe('Fetch.failRequest');
+    endUserLease(t.contents);
+  });
+
   it('a frame that can’t be held stays paused at its start, never run unheld (Claude’s S3 on #147)', async () => {
     const t = yourTab();
     const sendCommand = (t.debug as unknown as { sendCommand: (m: string, p: unknown, s?: string) => Promise<void> }).sendCommand;
