@@ -1,15 +1,17 @@
 /**
- * #528: an extension's worker that doesn't come up by itself. On macOS every first `startWorkerForScope` right after
- * `loadExtension` failed ("Failed to start service worker."), and nothing tried again: the install step waited 15 s
- * for a listener twice, then was recorded as done, its rulesets never on. A start is tried again until it takes, and
- * a delivery asks the worker to start between its tries.
+ * #528: an extension's worker that doesn't come up by itself. On macOS the first `startWorkerForScope` right after
+ * `loadExtension` failed ("Failed to start service worker.") until the scope's registration completed (1 to 7 tries in
+ * the probe runs), and nothing tried again: the install step waited 15 s for a listener twice, then was recorded as
+ * done, its rulesets never on. Its load starts the worker, tried again until it takes (ExtensionHost.load). A delivery
+ * waits for its send however long it takes (the library waits for a listener and starts the worker on each try), and
+ * retries only an answer of false, until its deadline (round 1 of #541).
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('electron', () => ({}));
-vi.mock('@chord/chrome-extensions', () => ({ ElectronChromeExtensions: class {} }));
+vi.mock('@chord/chrome-extensions', () => ({ ElectronChromeExtensions: class { on() {} } }));
 vi.mock('../../src/main/proxy', () => ({ proxies: { takenOrHeld: () => null } }));
-const { deliver, startWorker, WORKER_WAIT_MS } = await import('../../src/main/extensions/host');
+const { deliver, ExtensionHost, startWorker, WORKER_WAIT_MS } = await import('../../src/main/extensions/host');
 
 beforeEach(() => void vi.useFakeTimers());
 afterEach(() => void vi.useRealTimers());
@@ -17,18 +19,29 @@ afterEach(() => void vi.useRealTimers());
 /** A worker whose scope can be started only from the `after`th try on (its registration not there before). */
 const worker = (after: number) => {
   let tries = 0;
-  let running = false;
   return {
     start: async () => {
       tries++;
       if (tries < after) throw new Error('Failed to start service worker.');
-      running = true;
     },
-    /** A message to its listener: only a running worker listens. */
-    send: async () => running,
     tries: () => tries,
   };
 };
+
+/** A host on a stand-in session: its extension (with a worker or not), and its scope's start, failing `fails` times. */
+function host(withWorker: boolean, fails: number) {
+  let loaded = true;
+  const ext = { id: 'abc', manifest: withWorker ? { background: { service_worker: 'sw.js' } } : {} };
+  const startWorkerForScope = vi.fn(async (_scope: string) => {
+    if (startWorkerForScope.mock.calls.length <= fails) throw new Error('Failed to start service worker.');
+  });
+  const session = {
+    extensions: { loadExtension: async () => ext, getExtension: () => (loaded ? ext : null), removeExtension: () => void (loaded = false) },
+    serviceWorkers: { startWorkerForScope },
+  };
+  const h = new ExtensionHost('default', session as never, '', {} as never);
+  return { h, startWorkerForScope };
+}
 
 describe('an extension’s worker that doesn’t start at the first try (#528)', () => {
   it('startWorker tries again until it starts', async () => {
@@ -46,36 +59,73 @@ describe('an extension’s worker that doesn’t start at the first try (#528)',
     expect(await started).toBe(false);
   });
 
-  it('a delivery asks the worker to start between its tries: its rulesets go in, though its first start failed', async () => {
-    const w = worker(2);
-    // The install's own first start, which fails (as on macOS).
-    await w.start().catch(() => undefined);
-    const delivered = deliver(w.send, w.start);
+  it('ExtensionHost.load starts its worker, again until it takes: a start that fails twice is tried three times (round 1 of #541, SF1)', async () => {
+    const { h, startWorkerForScope } = host(true, 2);
+    await h.load('/ext');
     await vi.advanceTimersByTimeAsync(5_000);
+    expect(startWorkerForScope.mock.calls).toEqual([['chrome-extension://abc/'], ['chrome-extension://abc/'], ['chrome-extension://abc/']]);
+    expect(await h.workerRan('abc')).toBe(true);
+  });
+
+  it('ExtensionHost.load: an extension with no worker gets no start', async () => {
+    const { h, startWorkerForScope } = host(false, 0);
+    await h.load('/ext');
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(startWorkerForScope).not.toHaveBeenCalled();
+    expect(await h.workerRan('abc')).toBe(false);
+  });
+
+  it('ExtensionHost.load: removed while its worker won’t start, the loop stops, and what it said goes with it (N3)', async () => {
+    const { h, startWorkerForScope } = host(true, Infinity);
+    await h.load('/ext');
+    await vi.advanceTimersByTimeAsync(300);
+    h.unload('abc');
+    const calls = startWorkerForScope.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(WORKER_WAIT_MS);
+    expect(startWorkerForScope.mock.calls.length).toBeLessThanOrEqual(calls + 1);
+    expect(await h.workerRan('abc')).toBe(false);
+  });
+
+  it('a start that throws at once is a failed try, never an unhandled rejection (N4)', async () => {
+    const { h, startWorkerForScope } = host(true, 0);
+    startWorkerForScope.mockImplementationOnce(() => {
+      throw new Error('thrown at once');
+    });
+    await h.load('/ext');
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(startWorkerForScope).toHaveBeenCalledTimes(2);
+    expect(await h.workerRan('abc')).toBe(true);
+  });
+
+  it('a delivery waits for a send that’s waiting for its listener, past its deadline: delivered late still counts (SF2)', async () => {
+    let answer: (v: boolean) => void = () => undefined;
+    const delivered = deliver(() => new Promise<boolean>((resolve) => (answer = resolve)));
+    await vi.advanceTimersByTimeAsync(WORKER_WAIT_MS + 5_000);
+    answer(true);
     expect(await delivered).toBe(true);
   });
 
-  it('without the start between tries, the same worker never hears it (as before #528)', async () => {
-    const w = worker(2);
-    await w.start().catch(() => undefined);
-    const delivered = deliver(w.send);
-    await vi.advanceTimersByTimeAsync(WORKER_WAIT_MS + 1_000);
-    expect(await delivered).toBe(false);
+  it('an answer of false is tried again with backoff, until its deadline', async () => {
+    let sends = 0;
+    const delivered = deliver(async () => ++sends >= 3);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(await delivered).toBe(true);
+    expect(sends).toBe(3);
   });
 
-  it('two deliveries share one deadline: an install waits WORKER_WAIT_MS at most, not twice that', async () => {
-    const w = worker(Infinity);
+  it('two deliveries share one deadline: an install waits WORKER_WAIT_MS at most, not twice that, and no backoff sleeps past it (N5)', async () => {
+    const never = async () => false;
     const deadline = Date.now() + WORKER_WAIT_MS;
-    const both = (async () => [await deliver(w.send, w.start, deadline), await deliver(w.send, w.start, deadline)])();
+    const both = (async () => [await deliver(never, deadline), await deliver(never, deadline)])();
     // On the fake clock: how far it had to be moved before both gave up.
     let advanced = 0;
     let done: boolean[] | null = null;
     void both.then((r) => (done = r));
     while (!done && advanced < 3 * WORKER_WAIT_MS) {
-      await vi.advanceTimersByTimeAsync(250);
-      advanced += 250;
+      await vi.advanceTimersByTimeAsync(50);
+      advanced += 50;
     }
     expect(done).toEqual([false, false]);
-    expect(advanced).toBeLessThanOrEqual(WORKER_WAIT_MS + 2_500);
+    expect(advanced).toBeLessThanOrEqual(WORKER_WAIT_MS + 100);
   });
 });

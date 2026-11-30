@@ -18,15 +18,20 @@ const engine = vi.hoisted(() => ({
   beforeLoad: null as null | ((path: string) => Promise<void>),
   /** #528: the extension has a service worker; it heard onInstalled; its worker started at all. */
   worker: false,
-  told: true,
+  told: true as boolean | Promise<boolean>,
   ran: true,
+  /** The install step's whole wait, and each step's deadline as it was called (round 1 of #541). */
+  waitMs: 15_000,
+  deadlines: [] as [string, number | undefined][],
 }));
 
 vi.mock('electron', () => ({ BaseWindow: class {}, BrowserWindow: class {}, Menu: {}, nativeImage: {}, WebContentsView: class {} }));
 vi.mock('../../src/main/ipc', () => ({ send: () => {} }));
 vi.mock('../../src/main/extensions/popup', () => ({ ExtensionPopup: class {} }));
 vi.mock('../../src/main/extensions/host', () => ({
-  WORKER_WAIT_MS: 15_000,
+  get WORKER_WAIT_MS() {
+    return engine.waitMs;
+  },
   within: <T>(promise: Promise<T>, ms: number) => Promise.race([promise, new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), ms))]),
   ExtensionHost: class {
     readonly session = { serviceWorkers: { startWorkerForScope: async () => {} } };
@@ -48,13 +53,15 @@ vi.mock('../../src/main/extensions/host', () => ({
       const path = engine.loaded.get(id);
       return path ? { id, manifest: engine.worker ? { background: { service_worker: 'sw.js' } } : {} } : null;
     }
-    async notifyInstalled() {
-      return engine.told;
+    async notifyInstalled(_id: string, _details: unknown, deadline?: number) {
+      engine.deadlines.push(['told', deadline]);
+      return await engine.told;
     }
     async workerRan() {
       return engine.ran;
     }
-    async enableStaticRulesets() {
+    async enableStaticRulesets(_id: string, _ids: string[], deadline?: number) {
+      engine.deadlines.push(['rulesets', deadline]);
       return true;
     }
   },
@@ -141,6 +148,8 @@ beforeEach(async () => {
   engine.worker = false;
   engine.told = true;
   engine.ran = true;
+  engine.waitMs = 15_000;
+  engine.deadlines = [];
   // Version 1.0, installed and loaded, as the installer leaves it.
   const { unpackInWorker } = await import('../../src/main/extensions/unpack');
   await unpackInWorker(workerPath, { crx: Buffer.from(v1), id, version: '1.0', dest: folder('1.0'), publisherKeyHash });
@@ -241,6 +250,46 @@ describe('updating extensions with the unpacking in a worker', () => {
     expect(record()).toMatchObject({ version: '2.0', path: folder('2.0'), notifiedVersion: '2.0' });
     expect(engine.loaded.get(id)).toBe(folder('2.0'));
     expect(existsSync(folder('1.0'))).toBe(false);
+  });
+
+  it('#541 r1, SF2: onInstalled heard after the wait: the update finishes at the wait, and the version is recorded once it’s heard, in the same session', async () => {
+    engine.worker = true;
+    engine.waitMs = 300;
+    let hear: (v: boolean) => void = () => undefined;
+    engine.told = new Promise<boolean>((resolve) => (hear = resolve));
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      expect(await setup().checkForUpdates()).toBe(1);
+      expect(record()).toMatchObject({ version: '2.0', notifiedVersion: '1.0' });
+      // SF3: said, with what it's waiting for.
+      expect(warn.mock.calls.flat().join(' ')).toContain('still waiting for its worker (onInstalled)');
+      hear(true);
+      await vi.waitFor(() => expect(record()).toMatchObject({ version: '2.0', notifiedVersion: '2.0' }));
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('#541 r1, SF3: a step not done says what wasn’t', async () => {
+    engine.worker = true;
+    engine.told = false;
+    engine.ran = false;
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      await setup().checkForUpdates();
+      expect(warn.mock.calls.flat().join(' ')).toContain('install step not done: onInstalled (its worker never ran)');
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('#541 r1, N1: a first install’s two steps share one deadline', async () => {
+    engine.worker = true;
+    state = { ...state, extensions: { [`default:${id}`]: { ...record()!, notifiedVersion: null } } } as unknown as State;
+    await setup().checkForUpdates();
+    expect(engine.deadlines.map(([step]) => step)).toEqual(['rulesets', 'told']);
+    expect(engine.deadlines[0]![1]).toBeGreaterThan(0);
+    expect(engine.deadlines[1]![1]).toBe(engine.deadlines[0]![1]);
   });
 
   it('a step that never settles fails that extension’s update at its deadline, and the check still finishes', async () => {

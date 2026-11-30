@@ -731,11 +731,13 @@ export class Extensions {
   /**
    * The install step Electron skips: turn on the rulesets the manifest
    * enables (first install only; afterwards they're the extension's own
-   * choice), and tell the extension it was installed or updated. Remembered,
+   * choice), then tell the extension it was installed or updated. Remembered,
    * so it happens once per version even across a crash; but only once it's
    * done (#528): rulesets that didn't go in, or an `onInstalled` its worker
    * never got because it never started, are tried again at the next launch.
-   * Both share one wait (WORKER_WAIT_MS), so an Add waits that long at most.
+   * An Add waits WORKER_WAIT_MS at most; steps still waiting then are kept,
+   * and if they finish later in this session the version is recorded then, so
+   * a late delivery isn't sent again at the next launch (round 1 of #541, SF2).
    */
   private async finishInstall(record: InstalledExtension): Promise<void> {
     if (record.notifiedVersion === record.version) return;
@@ -743,23 +745,55 @@ export class Extensions {
     const ext = host?.get(record.id);
     if (!host || !ext) return;
     const manifest = ext.manifest as ManifestShape;
-    const worker = Boolean(manifest.background?.service_worker);
-    if (worker) {
-      // Its worker is started by its load (host.load), and again between tries here: it needs to be listening.
-      const deadline = Date.now() + WORKER_WAIT_MS;
-      let rulesets = true;
-      if (record.notifiedVersion === null) {
-        const enabled = (manifest.declarative_net_request?.rule_resources ?? []).filter((r) => r.enabled).map((r) => r.id);
-        rulesets = await host.enableStaticRulesets(record.id, enabled, deadline);
-      }
-      const told = await host.notifyInstalled(record.id, record.notifiedVersion === null ? { reason: 'install' } : { reason: 'update', previousVersion: record.notifiedVersion }, deadline);
-      // Not done: its rulesets didn't go in, or its worker never started to hear of it. Tried again at the next launch.
-      if (!rulesets || (!told && !(await host.workerRan(record.id)))) return;
+    if (!manifest.background?.service_worker) return this.recordFinished(record);
+    // One finish per version at a time: one still waiting from earlier in this session is the one (SF2).
+    const key = `${extensionKey(record.profileId, record.id)}@${record.version}`;
+    if (this.finishing.has(key)) return;
+    const deadline = Date.now() + WORKER_WAIT_MS;
+    const first = record.notifiedVersion === null;
+    let rulesetsWaiting = first;
+    const steps = (async () => {
+      // Its worker is started by its load (host.load); the library waits for its listener, starting it on each try.
+      const enabled = (manifest.declarative_net_request?.rule_resources ?? []).filter((r) => r.enabled).map((r) => r.id);
+      const rulesets = first ? await host.enableStaticRulesets(record.id, enabled, deadline) : true;
+      rulesetsWaiting = false;
+      // Rulesets that came late: its own wait for onInstalled from then, not one already over.
+      const details = first ? { reason: 'install' as const } : { reason: 'update' as const, previousVersion: record.notifiedVersion! };
+      const told = await host.notifyInstalled(record.id, details, Math.max(deadline, Date.now() + 1_000));
+      return { rulesets, told, ran: told || (await host.workerRan(record.id)) };
+    })();
+    this.finishing.set(key, steps);
+    const settled = steps.then(
+      (done) => {
+        this.finishing.delete(key);
+        // Not done: its rulesets didn't go in, or its worker never started to hear of it. Tried again at the next launch.
+        if (!done.rulesets || !done.ran) {
+          const missing = [...(done.rulesets ? [] : ['its rulesets']), ...(done.ran ? [] : ['onInstalled (its worker never ran)'])];
+          console.warn(`Extension ${record.id} ${record.version}: install step not done: ${missing.join(', ')}; tried again at the next launch`);
+          return;
+        }
+        // Recorded once done, or once its worker ran and doesn't listen for onInstalled (some don't): one try per version then.
+        this.recordFinished(record);
+      },
+      () => void this.finishing.delete(key),
+    );
+    if ((await within(settled.then(() => true), Math.max(0, deadline - Date.now()))) === undefined) {
+      // SF3: said, never silent. Its steps go on; done later in this session, the version is recorded then.
+      const waiting = [...(rulesetsWaiting ? ['its rulesets'] : []), 'onInstalled'];
+      console.warn(`Extension ${record.id} ${record.version}: still waiting for its worker (${waiting.join(', ')}) after ${WORKER_WAIT_MS / 1000} s; recorded if it answers before Chord quits`);
     }
-    // Recorded once done, or once its worker ran and doesn't listen for onInstalled (some don't): one try per version then.
-    const current = this.deps.state().extensions[extensionKey(record.profileId, record.id)];
-    if (current && current.version === record.version) this.deps.dispatch({ t: 'extension.record', extension: { ...current, notifiedVersion: record.version } });
   }
+
+  /** The version's install step done: remembered, unless it changed or went meanwhile. */
+  private recordFinished(record: InstalledExtension): void {
+    const current = this.deps.state().extensions[extensionKey(record.profileId, record.id)];
+    if (current && current.version === record.version && current.notifiedVersion !== record.version) {
+      this.deps.dispatch({ t: 'extension.record', extension: { ...current, notifiedVersion: record.version } });
+    }
+  }
+
+  /** Install steps still waiting, by extension and version (SF2): their late answer is recorded, and none starts twice. */
+  private readonly finishing = new Map<string, Promise<unknown>>();
 
   /**
    * Ask the Web Store about every store extension and update the ones that are behind. Resolves with how many were updated.
