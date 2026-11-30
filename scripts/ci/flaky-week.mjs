@@ -84,6 +84,26 @@ export function aggregate(hits) {
     .sort((a, b) => b.count - a.count || (a.where < b.where ? -1 : 1));
 }
 
+/** A pull request's number from its merge commit's subject (`Merge pull request #12 from …`) or a squash's (`… (#12)`). */
+export const prOf = (subject) => {
+  const n = /^Merge pull request #(\d+)/.exec(subject)?.[1] ?? /\(#(\d+)\)\s*$/.exec(subject)?.[1];
+  return n ? Number(n) : null;
+};
+
+/**
+ * Each row with `changedSince` (#540): the newest commit to its test's file on the branch after the row's last hit,
+ * `{ sha, pr }` (a short sha; its PR, or null), or null when nothing changed it since. `newest(file, since)` answers
+ * `{ sha, subject }`, null, or undefined when it can't tell (then `changedSince` is left out of that row).
+ */
+export function withChangedSince(rows, newest) {
+  return rows.map((row) => {
+    const file = row.where.split(':')[0];
+    const commit = newest(file, row.last);
+    if (commit === undefined) return row;
+    return { ...row, changedSince: commit ? { sha: commit.sha, pr: prOf(commit.subject) } : null };
+  });
+}
+
 /**
  * Markdown: a table of the week's flaky tests, or a line saying there were none. `unread`: check runs (and commits)
  * whose annotations couldn't be read; `stopped`: why the look ended early. Either is said under the heading: the table
@@ -100,11 +120,13 @@ export function report(rows, { days, branch, runs, unread = { commits: 0, checkR
   const top = [heading, '', ...gaps.flatMap((g) => [g, ''])];
   if (rows.length === 0) return [...top, 'None: every test passed on its first try, or failed both.', ''].join('\n');
   const cell = (s) => String(s).replaceAll('|', '\\|');
+  // The newest commit to its file since its last hit (#540): a fix may have landed already. "?" when it couldn't be told.
+  const changed = (c) => (c === undefined ? '?' : c === null ? '—' : `${c.sha}${c.pr ? ` (#${c.pr})` : ''}`);
   return [
     ...top,
-    '| Times | Where | Test | Platforms | Last |',
-    '| --- | --- | --- | --- | --- |',
-    ...rows.map((r) => `| ${r.count} | \`${cell(r.where)}\` | ${cell(r.title.length > 90 ? `${r.title.slice(0, 89)}…` : r.title)} | ${r.platforms.join(', ')} | ${r.last.slice(0, 10)} |`),
+    '| Times | Where | Test | Platforms | Last | Changed since |',
+    '| --- | --- | --- | --- | --- | --- |',
+    ...rows.map((r) => `| ${r.count} | \`${cell(r.where)}\` | ${cell(r.title.length > 90 ? `${r.title.slice(0, 89)}…` : r.title)} | ${r.platforms.join(', ')} | ${r.last.slice(0, 10)} | ${changed(r.changedSince)} |`),
     '',
   ].join('\n');
 }
@@ -347,9 +369,36 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     process.exit(2);
   }
   const since = new Date(Date.now() - days * 86_400_000).toISOString().slice(0, 19);
+  /**
+   * The newest commit to a test's file on the branch since `since` (#540): through `git log` in a checkout (the file
+   * found among the repo's files by its name), else one REST call (the file under apps/desktop/test/e2e/). Undefined
+   * when it can't tell.
+   */
+  const inCheckout = spawnSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8' }).status === 0;
+  const newest = (file, after) => {
+    if (inCheckout) {
+      const found = spawnSync('git', ['ls-files', '--full-name', '--', `*/${file}`], { encoding: 'utf8' });
+      const path = found.status === 0 ? found.stdout.split('\n').find(Boolean) : undefined;
+      if (!path) return undefined;
+      // First-parent: on main, the merge commit, which names its PR.
+      const log = spawnSync('git', ['log', '-1', '--first-parent', '--format=%h%x09%s', `--since=${after}`, `origin/${branch}`, '--', path], { encoding: 'utf8' });
+      if (log.status !== 0) return undefined;
+      const [sha, ...subject] = log.stdout.trim().split('\t');
+      return sha ? { sha, subject: subject.join('\t') } : null;
+    }
+    try {
+      const out = gh(['api', `repos/{owner}/{repo}/commits?sha=${encodeURIComponent(branch)}&path=${encodeURIComponent(`apps/desktop/test/e2e/${file}`)}&since=${encodeURIComponent(after)}&per_page=1`, '--jq', '.[0] | select(.) | "\\(.sha[0:8])\\t\\(.commit.message | split("\\n")[0])"'], { waitMs }).trim();
+      if (!out) return null;
+      const [sha, ...subject] = out.split('\t');
+      return { sha, subject: subject.join('\t') };
+    } catch {
+      return undefined;
+    }
+  };
   const print = (result, runCount, via) => {
-    if (json) console.log(JSON.stringify({ days, branch, runs: runCount, via, ...result }, null, 2));
-    else console.log(report(aggregate(result.hits), { days, branch, runs: runCount, unread: result.unread, stopped: result.stopped, via }));
+    const rows = withChangedSince(aggregate(result.hits), newest);
+    if (json) console.log(JSON.stringify({ days, branch, runs: runCount, via, ...result, rows }, null, 2));
+    else console.log(report(rows, { days, branch, runs: runCount, unread: result.unread, stopped: result.stopped, via }));
   };
   const empty = (stopped) => ({ hits: [], unread: { commits: 0, checkRuns: 0 }, stopped });
   // The runs: one REST call either way.

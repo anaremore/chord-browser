@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { aggregate, answerOf, collect, collectGraphql, GQL, isRateLimit, parseFlaky, platformOf, queryOf, RateLimited, report } from '../ci/flaky-week.mjs';
+import { aggregate, answerOf, collect, collectGraphql, GQL, isRateLimit, parseFlaky, platformOf, prOf, queryOf, RateLimited, report, withChangedSince } from '../ci/flaky-week.mjs';
 
 describe('parseFlaky', () => {
   it('reads flaky-summary’s annotation: its job, where the test is, and its title without the error', () => {
@@ -46,7 +46,7 @@ describe('aggregate and report', () => {
     const text = report(aggregate(hits), { days: 7, branch: 'main', runs: 12 });
     expect(text).toContain('### Flaky E2E tests on main, the last 7 days (12 runs)');
     expect(text.indexOf('`a.spec.ts:5`')).toBeLessThan(text.indexOf('`b.spec.ts:9`'));
-    expect(text).toContain('| 3 | `a.spec.ts:5` | a | macos-26, windows-latest | 2026-11-29 |');
+    expect(text).toContain('| 3 | `a.spec.ts:5` | a | macos-26, windows-latest | 2026-11-29 | ? |');
     expect(report([], { days: 7, branch: 'main', runs: 0 })).toContain('None: every test passed on its first try, or failed both.');
   });
 });
@@ -291,5 +291,39 @@ describe('#538: GraphQL by default, REST as the fallback, the same hits either w
   it('the report says which way it read', () => {
     expect(report([], { days: 7, branch: 'main', runs: 3, via: 'GraphQL' })).toContain('(3 runs, read through GraphQL)');
     expect(report([], { days: 7, branch: 'main', runs: 3, via: 'REST (asked for (--rest))' })).toContain('read through REST (asked for (--rest))');
+  });
+});
+
+describe('#540: what changed a test’s file since its last hit', () => {
+  const rows = aggregate([
+    { run: 1, at: '2026-11-27T10:00:00Z', job: 'windows-latest-1of3', where: 'a.spec.ts:5', title: 'a' },
+    { run: 2, at: '2026-11-29T10:00:00Z', job: 'macos-26-1of2', where: 'a.spec.ts:5', title: 'a' },
+    { run: 3, at: '2026-11-28T10:00:00Z', job: 'macos-26-1of2', where: 'b.spec.ts:9', title: 'b' },
+    { run: 4, at: '2026-11-28T11:00:00Z', job: 'macos-26-1of2', where: 'c.spec.ts:1', title: 'c' },
+  ]);
+
+  it('reads a merge’s PR and a squash’s from the subject, and none otherwise', () => {
+    expect(prOf('Merge pull request #508 from anaremore/fix/503-pinned-drop')).toBe(508);
+    expect(prOf('fix(tabs): a title kept (#537)')).toBe(537);
+    expect(prOf('chore(site): downloads point to v0.15.1')).toBeNull();
+  });
+
+  it('each row asks for its file since its own last hit; the newest commit, none, or unknown', () => {
+    const asked: [string, string][] = [];
+    const out = withChangedSince(rows, (file, since) => {
+      asked.push([file, since]);
+      return file === 'a.spec.ts' ? { sha: 'abc1234', subject: 'Merge pull request #508 from x/y' } : file === 'b.spec.ts' ? null : undefined;
+    });
+    // Its file, and the latest of its hits (not the first).
+    expect(asked).toContainEqual(['a.spec.ts', '2026-11-29T10:00:00Z']);
+    expect(out.find((r) => r.where.startsWith('a.spec'))?.changedSince).toEqual({ sha: 'abc1234', pr: 508 });
+    expect(out.find((r) => r.where.startsWith('b.spec'))?.changedSince).toBeNull();
+    expect('changedSince' in out.find((r) => r.where.startsWith('c.spec'))!).toBe(false);
+    // In the table: the commit and its PR, a dash for nothing since, a question mark when it couldn't tell.
+    const text = report(out, { days: 7, branch: 'main', runs: 4 });
+    expect(text).toContain('| Times | Where | Test | Platforms | Last | Changed since |');
+    expect(text).toContain('| 2 | `a.spec.ts:5` | a | macos-26, windows-latest | 2026-11-29 | abc1234 (#508) |');
+    expect(text).toContain('| 1 | `b.spec.ts:9` | b | macos-26 | 2026-11-28 | — |');
+    expect(text).toContain('| 1 | `c.spec.ts:1` | c | macos-26 | 2026-11-28 | ? |');
   });
 });
