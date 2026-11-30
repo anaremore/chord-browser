@@ -35,6 +35,7 @@ function yourTab() {
       if (method === 'Page.addScriptToEvaluateOnNewDocument') return { identifier: `s${++n}` };
       if (method === 'Target.getTargetInfo') return { targetInfo: { targetId: 'the-page', type: 'page' } };
       if (method === 'Target.attachToTarget') return { sessionId: `p${++n}` };
+      if (method === 'ServiceWorker.enable') queueMicrotask(() => void (debug.emit('message', {}, 'ServiceWorker.workerRegistrationUpdated', { registrations: [] }), debug.emit('message', {}, 'ServiceWorker.workerVersionUpdated', { versions: [] })));
       return {};
     },
   });

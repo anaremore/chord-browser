@@ -197,6 +197,8 @@ function yourTab() {
       if (method === 'Page.addScriptToEvaluateOnNewDocument') return { identifier: `script-${++scripts}` };
       if (method === 'Target.getTargetInfo') return { targetInfo: { targetId: 'the-page', type: 'page' } };
       if (method === 'Target.attachToTarget') return { sessionId: `print-${++printSessions}` };
+      // #608: no service workers: their lists come right after the answer, as Chromium sends them.
+      if (method === 'ServiceWorker.enable') queueMicrotask(() => void (debug.emit('message', {}, 'ServiceWorker.workerRegistrationUpdated', { registrations: [] }), debug.emit('message', {}, 'ServiceWorker.workerVersionUpdated', { versions: [] })));
       return undefined;
     },
   });

@@ -93,6 +93,8 @@ export const USER_TAB_REFUSALS = {
   split: 'Acting works on a tab shown alone, not in a split. Ask the user to show the tab on its own.',
   tookOver: 'The user took over the tab. Stop, and tell them what you did and what’s left.',
   left: 'The user left this chat or closed the assistant, so acting stopped. Stop, and tell them what you did and what’s left.',
+  /** #608: a service or shared worker of the tab's site that Chord couldn't hold. */
+  workers: 'This site has a background worker Chord can’t watch right now, so it could send data without asking. Ask the user to do this step.',
 } as const;
 
 export function duetScope(chat: DuetChat, host: DuetHost, actions = false, goOutline = false, flatFind = false): ControlScope {

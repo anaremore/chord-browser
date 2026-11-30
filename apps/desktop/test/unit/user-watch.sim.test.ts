@@ -121,6 +121,8 @@ class FakeDebugger extends EventEmitter {
               // Frames already there are attached before auto-attach answers (Chromium sends their attachedToTarget first).
               if (this.autoAttach) for (let i = rng.int(3); i > 0; i--) this.frameArrives(true);
             }
+            // #608: no service workers: their lists come right after the answer, as Chromium sends them.
+            if (method === 'ServiceWorker.enable' && !sessionId) queueMicrotask(() => void (this.emit('message', {}, 'ServiceWorker.workerRegistrationUpdated', { registrations: [] }), this.emit('message', {}, 'ServiceWorker.workerVersionUpdated', { versions: [] })));
             resolve({});
           }, rng.latency(2 * COMMAND_MS));
         }),
@@ -142,7 +144,7 @@ class FakeTab extends EventEmitter {
   }
 }
 
-type Action = { owner: string; begun: 'on' | 'busy' | 'no' | 'reach'; end(): void; ended: boolean };
+type Action = { owner: string; begun: 'on' | 'busy' | 'no' | 'reach' | 'workers'; end(): void; ended: boolean };
 
 const OPS = ['begin A', 'begin A', 'begin B', 'end', 'end', 'stop A', 'stop B', 'your hands', 'DevTools', 'renderer gone', 'frame', 'wait', 'wait', 'wait'] as const;
 

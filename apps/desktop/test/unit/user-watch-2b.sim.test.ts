@@ -69,6 +69,8 @@ function tab() {
         throw new Error('not supported');
       }
       if (sessionId) return;
+      // #608: no service workers: their lists come right after the answer, as Chromium sends them.
+      if (method === 'ServiceWorker.enable') queueMicrotask(() => void (debug.emit('message', {}, 'ServiceWorker.workerRegistrationUpdated', { registrations: [] }), debug.emit('message', {}, 'ServiceWorker.workerVersionUpdated', { versions: [] })));
       if (method === 'Fetch.enable') state.fetch = true;
       if (method === 'Fetch.disable') state.fetch = false;
       if (method === 'Network.setBypassServiceWorker') state.bypass = Boolean(params.bypass);

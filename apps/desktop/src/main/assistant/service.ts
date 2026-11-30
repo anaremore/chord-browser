@@ -1793,6 +1793,8 @@ export class AssistantService {
           if (begun === 'busy') return 'Another chat is acting in this tab. Wait for it to finish, or ask the user.';
           // #607: the tab can reach another window of a site it has, which nothing would hold.
           if (begun === 'reach') return this.reachRefusal(action.reach);
+          // #608: a background worker of the tab's site that Chord couldn't hold, which would send unasked.
+          if (begun === 'workers') return USER_TAB_REFUSALS.workers;
           // Acting ended, or Stop, while the lease was being had: let go of at once, never tracked (Neon's B2, round 2).
           if (begun === 'on' && (s.actEnded || s.control.isStopped)) {
             endUserLease(contents, s.control.id);
@@ -2502,6 +2504,9 @@ export const USER_TAB_NOTES: Record<UserTabNote, (detail: string) => string> = {
   reachOpen: (detail) => `A window this tab can reach tried to open ${detail} while the assistant acted; it wasn’t opened`,
   reachSelf: (detail) =>
     `This tab tried to go to ${detail}, the site of a window it can reach, which Chord can’t watch while the assistant acts here; Chord stopped it. Ask the user to do this step`,
+  // #608: fixed words, nothing of the page's.
+  workerStopped: () => 'The page’s background worker tried to send data while the assistant acted; Chord stopped it',
+  workerLate: () => 'A background worker of this site started during this step; what it sent before Chord saw it wasn’t asked about',
 };
 
 export function actCard(card: ControlCard): AssistantActCard | null {

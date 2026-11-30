@@ -1,0 +1,237 @@
+/**
+ * #608: while the assistant acts in a tab of yours, its site's own background workers are held too: a service worker's
+ * send held and asked about from its first request (running, or stopped and started for the action), a shared worker's
+ * blocked during the action and its tail and free between actions, a worker started during the action taken as found,
+ * and a held send never sent by the tab's close. Each row asserts what the server received. The assistant is played by
+ * fake-claude.mjs; the site is localhost (a service worker needs a secure context).
+ */
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { _electron as electron, expect, test, type ElectronApplication, type Locator, type Page } from '@playwright/test';
+import { dispatch, tabIdByTitle, where } from './a11y-kit';
+import { failOnMainErrors, watchForMainErrors } from './main-errors';
+
+failOnMainErrors();
+
+const appDir = resolve(import.meta.dirname, '../..');
+const fake = resolve(import.meta.dirname, 'fake-claude.mjs');
+
+const reached: string[] = [];
+let server: Server;
+let O = '';
+const button = (name: string, js: string) => `<button onclick="${js.replaceAll('"', '&quot;')}">${name}</button>`;
+
+const SW = `self.addEventListener('install', () => self.skipWaiting());
+self.addEventListener('activate', (e) => e.waitUntil(clients.claim()));
+self.addEventListener('message', (e) => e.waitUntil(fetch('/move?' + e.data, { method: 'POST', body: 'x' }).catch(() => 0)));`;
+const SHARED = `onconnect = (c) => { const p = c.ports[0]; p.onmessage = (e) => fetch('/move?' + e.data, { method: 'POST', body: 'x' }).catch(() => 0); };`;
+// A worker that sends as it starts, then on each message.
+const LATE = `fetch('/move?late-start', { method: 'POST', body: 'x' }).catch(() => 0); ${SHARED}`;
+
+test.beforeAll(async () => {
+  server = createServer((req, res) => {
+    if (req.method === 'POST') {
+      reached.push(`POST ${req.url}`);
+      req.resume();
+      res.writeHead(200, { 'content-type': 'text/plain' });
+      res.end('ok');
+      return;
+    }
+    const url = new URL(req.url ?? '/', 'http://x');
+    const scripts: Record<string, string> = { '/sw.js': SW, '/sh.js': SHARED, '/late.js': LATE };
+    if (scripts[url.pathname]) {
+      res.writeHead(200, { 'content-type': 'text/javascript' });
+      res.end(scripts[url.pathname]);
+      return;
+    }
+    if (url.pathname !== '/app') {
+      res.writeHead(404);
+      res.end();
+      return;
+    }
+    const n = url.searchParams.get('n') ?? '';
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    res.end(
+      `<title>App ${n}</title>` +
+        `<script>navigator.serviceWorker.register('/sw.js'); const sh = new SharedWorker('/sh.js'); sh.port.start();
+window.swPost = (t) => navigator.serviceWorker.ready.then((r) => r.active.postMessage(t));
+window.shPost = (t) => sh.port.postMessage(t);</script>` +
+        button('Ping worker', `swPost('sw-${n}')`) +
+        button('Ping shared', `shPost('sh-${n}')`) +
+        button('Start late', `window.late = new SharedWorker('/late.js'); late.port.start()`) +
+        button('Ping late', `late.port.postMessage('late-${n}')`) +
+        button('Noop', '0'),
+    );
+  });
+  await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+  O = `http://localhost:${(server.address() as AddressInfo).port}`;
+});
+test.afterAll(() => server.close());
+
+async function launch(profile: string, config: string): Promise<ElectronApplication> {
+  const env: Record<string, string> = {
+    ...(process.env as Record<string, string>),
+    CHORD_USER_DATA: profile,
+    CHORD_HOME_URL: `${O}/app?n=home`,
+    CHORD_ASSISTANT_CLAUDE: fake,
+    CHORD_ASSISTANT_CODEX: join(config, 'no-codex'),
+    CLAUDE_CONFIG_DIR: config,
+    CHORD_DOWNLOADS_DIR: join(profile, 'downloads'),
+  };
+  mkdirSync(join(profile, 'downloads'), { recursive: true });
+  delete env['ELECTRON_RUN_AS_NODE'];
+  return watchForMainErrors(await electron.launch({ chromiumSandbox: true, args: [appDir, '--no-first-run'], env, cwd: appDir }));
+}
+
+const lastActing = (config: string): { tool: string; result: string }[] => JSON.parse(readFileSync(join(config, 'acting.jsonl'), 'utf8').trim().split('\n').at(-1)!) as { tool: string; result: string }[];
+const actingTurns = (config: string): number => {
+  try {
+    return readFileSync(join(config, 'acting.jsonl'), 'utf8').trim().split('\n').length;
+  } catch {
+    return 0;
+  }
+};
+
+test('the acted site’s service and shared workers: held, blocked between nothing, taken as they start, and nothing held sent by a close (#608)', async () => {
+  test.setTimeout(400_000);
+  test.skip(!process.env['CI'] && !process.env['CHORD_E2E_DISPLAY'], 'Linux container or CI');
+  const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
+  const config = mkdtempSync(join(tmpdir(), 'chord-claude-'));
+  const app = await launch(profile, config);
+  try {
+    const isShell = (p: Page) => p.url().startsWith('chord://shell') || p.url().includes('/shell/index.html');
+    await expect.poll(() => app.windows().some(isShell), { timeout: 20_000 }).toBe(true);
+    const shell = app.windows().find(isShell)!;
+    await shell.evaluate(() => (window as unknown as { chord: { action: { run(a: string): Promise<void> } } }).chord.action.run('assistant.toggle'));
+    const panel: Locator = shell.getByRole('complementary', { name: 'Assistant' });
+    await expect(panel).toBeVisible();
+    await panel.getByRole('button', { name: 'Use this' }).first().click();
+    await panel.getByRole('button', { name: 'Got it' }).click();
+    const { windowId } = await where(shell);
+    const urls = () => app.evaluate(({ webContents }) => webContents.getAllWebContents().map((w) => w.getURL()));
+    /** Script in the page at `url`, as its own would run it. */
+    const js = (url: string, code: string) => app.evaluate(({ webContents }, [u, c]) => webContents.getAllWebContents().find((x) => x.getURL() === u)!.executeJavaScript(c, true), [url, code] as const);
+    const open = async (n: string) => {
+      const url = `${O}/app?n=${n}`;
+      await dispatch(shell, { t: 'tab.open', windowId, url });
+      await expect.poll(urls).toContain(url);
+      // Its service worker controls it, and its shared worker is up.
+      await expect.poll(() => js(url, 'Boolean(navigator.serviceWorker.controller)'), { timeout: 15_000 }).toBe(true);
+      await dispatch(shell, { t: 'tab.activate', windowId, nodeId: await tabIdByTitle(shell, `App ${n}`) });
+      await shell.waitForTimeout(800);
+      return url;
+    };
+    let turns = actingTurns(config);
+    /**
+     * The assistant clicks `name` in the tab on screen: what its result said, and whether a Send data card came. `send`:
+     * how a Send data card is answered (or left up, `leave`, with `whileUp` run as it shows).
+     */
+    const click = async (name: string, send: 'allow' | 'deny' | 'leave' = 'deny', whileUp?: () => Promise<void>) => {
+      const input = panel.getByRole('textbox', { name: 'Message' });
+      await input.fill(`Act: ${JSON.stringify([{ tool: 'snapshot', args: { find: name } }, { tool: 'click', name }])}`);
+      await input.press('Enter');
+      let card = false;
+      const until = Date.now() + 30_000;
+      while (Date.now() < until && actingTurns(config) <= turns) {
+        const site = panel.getByRole('group', { name: /^Let the assistant click and type on / }).last().getByRole('button', { name: 'Allow for this chat' });
+        if ((await site.isVisible().catch(() => false)) && (await site.getAttribute('aria-disabled').catch(() => 'true')) !== 'true') {
+          await shell.waitForTimeout(700);
+          await site.click().catch(() => undefined);
+        }
+        const sendCard = panel.getByRole('group', { name: /^Send data to / }).last();
+        if (!card && (await sendCard.isVisible().catch(() => false))) {
+          card = true;
+          if (whileUp) await whileUp();
+          if (send !== 'leave') {
+            await shell.waitForTimeout(700);
+            await sendCard.getByRole('button', { name: send === 'allow' ? 'Allow' : 'Don’t', exact: true }).last().click().catch(() => undefined);
+          }
+        }
+        if (send === 'leave' && card) break;
+        await shell.waitForTimeout(250);
+      }
+      // A turn that never ended: what the panel showed, to say why.
+      if (send !== 'leave' && actingTurns(config) <= turns) throw new Error(`no turn for ${name}: ${(await panel.innerText().catch(() => '')).slice(-1500)}`);
+      if (send !== 'leave') {
+        turns = actingTurns(config);
+        // Past the lease's catch (AFTER_MS), so the next case starts clean.
+        await shell.waitForTimeout(7000);
+      }
+      const said = send === 'leave' ? '' : (lastActing(config).find((s) => s.tool === 'click')?.result ?? '');
+      if (send !== 'leave') expect(said, name).not.toContain('There’s no element');
+      return { said, card };
+    };
+
+    // A running service worker: its send held, carded, and never received with Don't; Allow sends it.
+    const one = await open('1');
+    reached.length = 0;
+    const held = await click('Ping worker', 'deny');
+    expect(held.card).toBe(true);
+    expect(held.said).toContain('the user said no to what the page then tried to send');
+    expect(reached).toEqual([]);
+    reached.length = 0;
+    const allowed = await click('Ping worker', 'allow');
+    expect(allowed.card).toBe(true);
+    expect(reached).toEqual(['POST /move?sw-1']);
+
+    // Between actions, the page's own sends go, with no card (the control).
+    reached.length = 0;
+    await js(one, `swPost('yours-sw'); shPost('yours-sh'); 1`);
+    await expect.poll(() => [...reached].sort()).toEqual(['POST /move?yours-sh', 'POST /move?yours-sw']);
+
+    // A shared worker: blocked during the action, said; free again once its tail is over.
+    reached.length = 0;
+    const blocked = await click('Ping shared');
+    expect(blocked.card).toBe(false);
+    expect(blocked.said).toContain('background worker tried to send data while the assistant acted; Chord stopped it');
+    await shell.waitForTimeout(1500);
+    expect(reached).toEqual([]);
+    await js(one, `shPost('after-sh'); 1`);
+    await expect.poll(() => reached).toEqual(['POST /move?after-sh']);
+
+    // A stopped service worker: started and primed for the action, held from its first real request (the prime goes to
+    // an address no server answers).
+    await app.evaluate(async ({ webContents }, u) => {
+      const d = webContents.getAllWebContents().find((x) => x.getURL() === u)!.debugger;
+      d.attach('1.3');
+      await d.sendCommand('ServiceWorker.enable');
+      await d.sendCommand('ServiceWorker.stopAllWorkers');
+      d.detach();
+    }, one);
+    await shell.waitForTimeout(1000);
+    reached.length = 0;
+    const stopped = await click('Ping worker', 'deny');
+    expect(stopped.card).toBe(true);
+    expect(stopped.said).toContain('the user said no to what the page then tried to send');
+    expect(reached).toEqual([]);
+
+    // A worker started during the action: taken as found, and said; its later send in an action blocked.
+    reached.length = 0;
+    const late = await click('Start late');
+    expect(late.said).toContain('A background worker of this site started during this step');
+    reached.length = 0;
+    const lateSend = await click('Ping late');
+    expect(lateSend.said).toContain('Chord stopped it');
+    expect(reached).toEqual([]);
+
+    // A held send, then the tab closed while its card is up: never received.
+    reached.length = 0;
+    await click('Ping worker', 'leave', async () => {
+      await dispatch(shell, { t: 'tab.close', windowId, nodeId: await tabIdByTitle(shell, 'App 1') });
+    });
+    await expect.poll(urls).not.toContain(one);
+    await shell.waitForTimeout(3000);
+    expect(reached).toEqual([]);
+
+    // Background Sync is off in this Electron (a version that turns it on needs its own hold).
+    const two = await open('2');
+    expect(await js(two, `navigator.serviceWorker.ready.then((r) => r.sync ? r.sync.register('x').then(() => 'registered', (e) => 'refused: ' + e.name) : 'none')`)).not.toBe('registered');
+  } finally {
+    await app.close();
+    rmSync(profile, { recursive: true, force: true });
+    rmSync(config, { recursive: true, force: true });
+  }
+});
