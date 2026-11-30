@@ -273,8 +273,11 @@ test('passwords: a frame sign-in’s own answer: a 401 or its form again takes i
     // A 302, then a 200: signed in, nothing taken back.
     await signIn('redirect');
     await sees('signedIn');
-    // Nothing taken back after it, either.
-    await page.waitForTimeout(2000);
+    // Nothing taken back after it, either: once the frame's new page is in, its forms are checked `SETTLE_MS` (1.5 s,
+    // passwords/saving.ts) after it stops loading, and a reappeared form would take it back; 3 s from there covers that
+    // check with room (#521's nit: 2 s from the click, before the page was in).
+    await expect(page.frameLocator('#fr').getByText('Signed in.')).toBeVisible();
+    await page.waitForTimeout(3_000);
     expect(await types(app)).not.toContain('failed');
 
     // A 200 to another page: saved as before.
