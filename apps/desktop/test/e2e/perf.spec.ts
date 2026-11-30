@@ -634,12 +634,16 @@ test("memory: Chord's own processes, idle with one window and one page", async (
  */
 /**
  * An agent's snapshot of a heavy page (#502), as a multiple of a plain walk of the same page in the same world (the
- * hook's baseline: checkVisibility and computed style per element, 8 times over), alternated so load falls on both:
- * held on every runner, as a ratio holds where milliseconds don't. The walk made once per document is what keeps it
- * here: 0.44× in the Linux container (17.9 ms against 40.7 ms); compiled anew for each snapshot, as before #502, it was
- * 0.61× (23.7 ms against 38.9 ms). The limit is between, with a quarter's headroom over the first.
+ * hook's baseline: checkVisibility and computed style per element, 8 times over), alternated so load falls on both,
+ * past the first 20 (#599 round 1: the walk's functions are still being optimized then, about 0.50×). Held on every
+ * runner as a ratio, loosely: in the Linux container 0.41–0.45× on 4 CPUs and up to 0.52× on 1 (Fable's), against
+ * 0.585–0.65× compiled anew for each snapshot, as before #502 (CI's main runs, every platform). What carries "made once"
+ * is the check beside it, which doesn't depend on the machine: the walk is in the document, a function, the same one
+ * from one snapshot to the next.
  */
-const SNAPSHOT_HEAVY_RATIO = 0.55;
+const SNAPSHOT_HEAVY_RATIO = 0.7;
+/** Snapshots taken, and how many of the first are left out (warm-up). */
+const SNAPSHOT_HEAVY_RUNS = { runs: 40, skip: 20 } as const;
 
 test('snapshot: an agent’s outline of a heavy page, against a plain walk of it', async () => {
   test.setTimeout(180_000);
@@ -652,19 +656,33 @@ test('snapshot: an agent’s outline of a heavy page, against a plain walk of it
     await page.goto(url);
     const timed = (await app.evaluate(
       (_electron, [u, runs]) => (globalThis as unknown as { chordTestHooks: { agentSnapshotTimes(u: string, r: number): Promise<unknown> } }).chordTestHooks.agentSnapshotTimes(u, runs),
-      [url, 21] as const,
+      [url, SNAPSHOT_HEAVY_RUNS.runs] as const,
     )) as { times: number[]; walk: number[]; nodes: number; cut: Record<string, boolean> | null } | null;
     expect(timed, 'the page’s snapshot').not.toBeNull();
-    // The first of each is the warm-up (the walk made in that document).
-    const snapshotMs = median(timed!.times.slice(1));
-    const walkMs = median(timed!.walk.slice(1));
+    const snapshotMs = median(timed!.times.slice(SNAPSHOT_HEAVY_RUNS.skip));
+    const walkMs = median(timed!.walk.slice(SNAPSHOT_HEAVY_RUNS.skip));
+    // Made once (#599 round 1, S1): the walk kept in the document (Chord's world, 4400), a function, and the same one
+    // after another snapshot.
+    const walkKept = () =>
+      app.evaluate(
+        ({ webContents }, u) =>
+          webContents
+            .getAllWebContents()
+            .find((c) => c.getURL() === u)!
+            .executeJavaScriptInIsolatedWorld(4400, [{ code: `(() => { const f = globalThis[Symbol.for('__chordSnapshotWalkBoxes')]; const was = globalThis.__perfWalkSeen; globalThis.__perfWalkSeen = f; return { fn: typeof f === 'function', same: was === undefined ? null : was === f }; })()` }]) as Promise<{ fn: boolean; same: boolean | null }>,
+        url,
+      );
+    expect(await walkKept(), 'the walk, kept in the document').toEqual({ fn: true, same: null });
+    await app.evaluate((_electron, u) => (globalThis as unknown as { chordTestHooks: { agentSnapshotTimes(u: string, r: number): Promise<unknown> } }).chordTestHooks.agentSnapshotTimes(u, 1), url);
+    expect(await walkKept(), 'the same walk after another snapshot').toEqual({ fn: true, same: true });
     record({
       group: 'snapshot',
       name: 'Snapshot of a heavy page',
       scenario: `/svg-icons: 400 icon buttons, 2,800 SVG elements, 400 fields (${timed!.nodes} nodes)`,
       motion: null,
       locked: null,
-      checks: [check('against a plain walk', snapshotMs / walkMs, SNAPSHOT_HEAVY_RATIO, { locked: null, unit: '×' })],
+      // Two decimals: a ratio near 0.5 reads nothing at one (#599 round 1).
+      checks: [{ ...check('against a plain walk', snapshotMs / walkMs, SNAPSHOT_HEAVY_RATIO, { locked: null, unit: '×' }), value: Math.round((snapshotMs / walkMs) * 100) / 100 }],
       detail: { snapshotMs: round(snapshotMs), walkMs: round(walkMs), cut: timed!.cut },
     });
   } finally {
