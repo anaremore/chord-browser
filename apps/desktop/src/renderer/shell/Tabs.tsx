@@ -112,6 +112,9 @@ type Section = 'pinned' | 'today';
 
 /* ---------- Drag state, shared by every list in the sidebar ---------- */
 
+/** How long a drop's order is kept when no new state comes to draw (a move main refused): #555. */
+const LET_GO_MS = 1000;
+
 interface DragState {
   /**
    * What's being dragged: a tab, a folder, a split, or a favorite. `member`:
@@ -191,6 +194,30 @@ export function SidebarDnd({
     if (springTimer.current) clearTimeout(springTimer.current.timer);
     springTimer.current = null;
   };
+
+  /**
+   * A drop's order, let go of once the state with its move is drawn (#555). Main sends that state before its
+   * `node.move` resolves, but the shell draws a new state once a frame (shared/mirror.ts' notify): let go of at the
+   * resolve, a frame could draw the old state with no order, the row back where the drag began, and Pinned's scroll
+   * anchoring followed it up (to the top, from rows down). So it's let go of after the next state is drawn; or, if no
+   * state comes (a move main refused), a moment later.
+   */
+  const letting = useRef<ListOrder | null>(null);
+  const release = (held: ListOrder) => {
+    if (letting.current === held) letting.current = null;
+    setDrag((d) => (d.order === held ? { ...d, order: null } : d));
+  };
+  const letGo = (held: ListOrder) => {
+    letting.current = held;
+    setTimeout(() => {
+      if (letting.current === held) release(held);
+    }, LET_GO_MS);
+  };
+  useEffect(() => {
+    const held = letting.current;
+    if (held) release(held);
+    // Only a new state drawn lets go.
+  }, [state]);
   /** A closed folder right above the dragged row opens after a moment. */
   const springLoad = (folderId: string | null) => {
     if (springTimer.current?.id === folderId) return;
@@ -385,7 +412,9 @@ export function SidebarDnd({
             if (held) setDrag((d) => ({ ...d, order: held }));
             void api.state
               .dispatch({ t: 'node.move', nodeId, section: 'pinned', index: drop.index, parentId: drop.parentId })
-              .finally(() => setDrag((d) => (held && d.order === held ? { ...d, order: null } : d)));
+              .finally(() => {
+                if (held) letGo(held);
+              });
             return;
           }
           // Within Today: where it made room. The rows stay in that order until main has the move, so nothing jumps back.
@@ -394,7 +423,9 @@ export function SidebarDnd({
             if (order && at >= 0) setDrag((d) => ({ ...d, order }));
             void api.state
               .dispatch({ t: 'node.move', nodeId, section: 'today', index: at >= 0 ? at : source.index })
-              .finally(() => setDrag((d) => (d.order === order ? { ...d, order: null } : d)));
+              .finally(() => {
+                if (order && at >= 0) letGo(order);
+              });
             return;
           }
           // Across: above the row it was dropped on, or below if past its middle. The row's place
