@@ -153,6 +153,8 @@ if ((protocol === 'https:' || protocol === 'http:') && isTop) {
   }
   // Only an http(s) page runs this: its own document (#609 r2, BL-1), never Chromium's error page.
   // Its address too: the page menu takes a report only for the document it's on (#606, SF3).
+  // Whether its scripts run isn't read here: this world can't tell (it said they ran with JavaScript off), and a
+  // <noscript> parse is a Trusted Types sink (#617 r1, B). Main's look reads it (tabs.ts' SANDBOX_LOOK).
   ipcRenderer.send('page:sandbox', { domain, opaque: page.origin === 'null', web: true, url: page.location.href });
 }
 // Web pages only: not an extension's pages, which share the session, nor a blank frame's.

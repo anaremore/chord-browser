@@ -48,7 +48,10 @@ test.beforeAll(async () => {
     } else if (u === '/sixth') {
       // #613 r1, N6: the sandboxed frame's popup's own top link, for the menu from a marked top (Chord's world).
       body = `<!doctype html><title>Sixth</title><style>a{display:block;padding:20px}</style><a id="top" href="${origin}/ninth">Ninth</a>`;
-    } else if (u === '/opens-boxed') body = `<!doctype html><title>Opens</title><a id="go" href="/csp-pinned" target="_blank">Go</a>`;
+    } else if (u === '/opens-boxed') {
+      // From a sandboxed frame, so its tab is marked (#625: a clean top's own popup gets none; a CSP page sandboxes itself again).
+      body = `<!doctype html><title>Opens</title><iframe sandbox="allow-scripts allow-popups" src="/opens-boxed-inner"></iframe>`;
+    } else if (u === '/opens-boxed-inner') body = `<!doctype html><a id="go" href="/csp-pinned" target="_blank">Go</a>`;
     res.writeHead(200, headers);
     res.end(body);
   });
@@ -132,7 +135,7 @@ test('#606 route 1: a pinned tab’s sandboxed frame’s link to another site op
         const tab = all.find((n) => n.kind === 'tab' && n.url === `${other}/landed`);
         return tab?.sandbox;
       })
-      .toEqual({ state: 'marked', opaque: true });
+      .toEqual({ state: 'marked', opaque: true, scripts: true });
     expect(hits.filter((h) => h === 'GET /landed')).toHaveLength(1);
   } finally {
     await app.close();
@@ -161,7 +164,7 @@ test('#606 route 3: a sandboxed frame’s new-tab link inside Peek is a tab behi
     await pageWhere(app, (u) => u === `${origin}/third`);
     expect(await probe(app, `${origin}/third`)).toBe(SANDBOXED);
     expect(hits.filter((h) => h === 'GET /third')).toHaveLength(1);
-    await expect.poll(async () => (await nodes(shell)).all.find((n) => n.kind === 'tab' && n.url === `${origin}/third`)?.sandbox).toEqual({ state: 'marked', opaque: true });
+    await expect.poll(async () => (await nodes(shell)).all.find((n) => n.kind === 'tab' && n.url === `${origin}/third`)?.sandbox).toEqual({ state: 'marked', opaque: true, scripts: true });
     // Peek's page didn't move (never its own top loaded at the link), and Peek stays open over it.
     expect(await contentsId(app, `${other}/framed`)).not.toBeNull();
     await expect(peek).toBeVisible();
@@ -207,7 +210,7 @@ test('#606 B1: a sandboxed popup’s tab, pinned, follows its link to another si
     const shell = await pageWhere(app, isShell);
     const overlay = await pageWhere(app, isOverlay);
     await pageWhere(app, (u) => u === `${origin}/opens-boxed`);
-    await clickIn(app, `${origin}/opens-boxed`, null, `document.getElementById('go').click()`);
+    await clickIn(app, `${origin}/opens-boxed`, '/opens-boxed-inner', `document.getElementById('go').click()`);
     await pageWhere(app, (u) => u === `${origin}/csp-pinned`);
     const boxed = () => nodes(shell).then(({ all }) => all.find((n) => n.kind === 'tab' && n.url?.startsWith(`${origin}/csp-pinned`)));
     await expect.poll(async () => (await boxed())?.sandbox?.state).toBe('marked');
@@ -262,7 +265,7 @@ test('#606 route 6: the page menu’s Open link in new tab from a sandboxed fram
     await choose('Open link in new tab');
     await pageWhere(app, (u) => u === `${origin}/sixth`);
     expect(await probe(app, `${origin}/sixth`)).toBe(SANDBOXED);
-    await expect.poll(async () => (await node(`${origin}/sixth`))?.sandbox).toEqual({ state: 'marked', opaque: true });
+    await expect.poll(async () => (await node(`${origin}/sixth`))?.sandbox).toEqual({ state: 'marked', opaque: true, scripts: true });
     await expect.poll(() => activeTab(shell)).toBe((await node(`${origin}/sixth`))!.id);
     expect(hits.filter((h) => h === 'GET /sixth')).toHaveLength(1);
 
@@ -276,10 +279,10 @@ test('#606 route 6: the page menu’s Open link in new tab from a sandboxed fram
     await app.evaluate((_e, i) => (globalThis as unknown as Hooks).chordTestHooks.chooseContextMenuItem(i, 'Open link in background tab'), sixthId);
     await pageWhere(app, (u) => u === `${origin}/ninth`);
     expect(await probe(app, `${origin}/ninth`)).toBe(SANDBOXED);
-    await expect.poll(async () => (await node(`${origin}/ninth`))?.sandbox).toEqual({ state: 'marked', opaque: true });
+    await expect.poll(async () => (await node(`${origin}/ninth`))?.sandbox).toEqual({ state: 'marked', opaque: true, scripts: true });
 
     // Back on the page: a frame with no scripts can't open it as its own: a tab with the strictest mark instead, never a
-    // fresh page (#613 r1). On this branch, Chord's frame says why (no request); #601's PR 2 makes its page.
+    // fresh page (#613 r1): made again (#601 PR 2) sandboxed, opaque, with JavaScript off.
     const { windowId } = await nodes(shell);
     const menuTab = (await node(`${origin}/menu`))!.id;
     await shell.evaluate(async ([w, n]) => (window as unknown as ChordGlobal).chord.state.dispatch({ t: 'tab.activate', windowId: w, nodeId: n }), [windowId, menuTab] as const);
@@ -287,7 +290,9 @@ test('#606 route 6: the page menu’s Open link in new tab from a sandboxed fram
     await choose('Open link in background tab');
     await expect.poll(async () => (await node(`${origin}/seventh`))?.sandbox).toEqual({ state: 'marked', opaque: true });
     expect(await activeTab(shell)).toBe(menuTab);
-    expect(hits.filter((h) => h === 'GET /seventh')).toHaveLength(0);
+    await pageWhere(app, (u) => u === `${origin}/seventh`);
+    expect(await probe(app, `${origin}/seventh`)).toBe(SANDBOXED);
+    expect(hits.filter((h) => h === 'GET /seventh')).toHaveLength(1);
 
     // A plain frame's: its popup too, behind, and clean once its page says so.
     await menuFor(() => tab.frameLocator('iframe[name="plain"]').locator('#go').click({ button: 'right' }));

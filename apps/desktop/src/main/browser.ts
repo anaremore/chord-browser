@@ -619,6 +619,10 @@ export class Browser {
         });
       },
       // A link's new tab this window can't show (its page's chord isn't one it shows, #598): said, never a silent nothing.
+      // A sandboxed popup's tab's page made again, or closed by its tripwire (#601 PR 2): windows showing it take it.
+      onSandboxedPage: (nodeId) => {
+        for (const w of this.windows.values()) if (shownTabs(this.store.state, w.id).includes(nodeId)) this.showPanes(w);
+      },
       onPopupRefused: (windowId, _url, why = 'chord') => {
         const message = {
           chord: 'Link not opened: it belongs to a chord this window can’t show.',
@@ -2425,6 +2429,8 @@ export class Browser {
   /** A sidebar row's reload button. A tab asleep or not loaded yet has no page to reload. */
   reloadTab(nodeId: string): void {
     const contents = this.tabs.get(nodeId)?.webContents;
+    // A sandboxed popup's tab showing Chord's frame (#601 PR 2): its Try again, the remake once more.
+    if (!contents && this.tabs.retrySandboxed(nodeId)) return;
     if (!contents || contents.isDestroyed()) return;
     this.reloadPage(contents);
   }
