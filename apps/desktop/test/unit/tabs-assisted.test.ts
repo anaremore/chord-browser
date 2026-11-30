@@ -204,4 +204,30 @@ describe('What the assistant’s click opens from a tab of yours (S18 M2e-2b)', 
     expect(event.preventDefault).not.toHaveBeenCalled();
     expect(all).not.toHaveBeenCalled();
   });
+
+  it('your one click, key or touch in a page lets one of its own navigations through, not every try for a second (#605 r3, Limit 2 and the touch)', () => {
+    for (const type of ['mouseDown', 'keyDown', 'touchStart']) {
+      assisted.on = true;
+      assisted.notes.length = 0;
+      allPages.clear();
+      const t = setup();
+      allPages.add(t.page);
+      // A page the assistant acts in, which opened this one.
+      const actingIn = new FakeView().page;
+      allPages.add(actingIn);
+      const frame = {};
+      pagesOfFrames.set(frame, actingIn);
+      (t.page as unknown as { opener: object }).opener = frame;
+      assisted.only = new Set([actingIn]);
+      // Your input in this page, then its own navigations (a page polling its submit).
+      t.page.emit('input-event', {}, { type });
+      const first = t.navigatedBy('itself');
+      const second = t.navigatedBy('itself');
+      expect(first.preventDefault, type).not.toHaveBeenCalled();
+      expect(second.preventDefault, type).toHaveBeenCalled();
+    }
+    assisted.on = false;
+    assisted.only = null;
+    allPages.clear();
+  });
 });

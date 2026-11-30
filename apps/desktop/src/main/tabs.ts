@@ -100,14 +100,16 @@ const yourLoad = new WeakSet<WebContents>();
  * off in the page that started it, or in a page related to it (`relatedPages`): refused, as a popup of that page is
  * (A6), and said in the chat. Whoever started it: `opener.location`, a form of the opener's submitted, `opener.eval`, a
  * name targeted, a form posted into a named popup, a related page's frame. Yours stays yours (#605 r2, SF2): what the
- * page itself starts within a second of your click or key there, and its frames' loads while it loads a navigation you
+ * page itself starts within a second of your click, key or touch there (once: the first such navigation spends it), and
+ * its frames' loads while it loads a navigation you
  * made. Refused in a page the assistant is acting in itself, it's said there, in its own words. One listener per page:
  * tabs (wire) and feature popups (wirePopup). M2's group rules build on this (#607).
  */
 export function guardRelatedNavigations(contents: WebContents): void {
   contents.on('input-event', (_event, input) => {
     if (isAgentInput(contents)) return;
-    if (input.type === 'mouseDown' || input.type === 'keyDown' || input.type === 'rawKeyDown') yourInput.set(contents, Date.now());
+    // A click, a key, or a touch (#605 r3): yours.
+    if (input.type === 'mouseDown' || input.type === 'keyDown' || input.type === 'rawKeyDown' || input.type === 'touchStart') yourInput.set(contents, Date.now());
   });
   contents.on('did-start-navigation', (details) => {
     if (!details.isMainFrame || details.isSameDocument) return;
@@ -122,7 +124,13 @@ export function guardRelatedNavigations(contents: WebContents): void {
     if (!catcher) return;
     // The page's own, on your input there, or a frame of a page loading what you asked for: yours.
     const own = !by || by === contents;
-    if (own && (Date.now() - (yourInput.get(contents) ?? 0) < YOURS_MS || (!event.isMainFrame && yourLoad.has(contents)))) return;
+    if (own && !event.isMainFrame && yourLoad.has(contents)) return;
+    // Spent by the first navigation it lets through (#605 r3, Limit 2): a page that keeps trying after your one click
+    // gets one through, not every try for a second.
+    if (own && Date.now() - (yourInput.get(contents) ?? 0) < YOURS_MS) {
+      yourInput.delete(contents);
+      return;
+    }
     event.preventDefault();
     const url = event.url.slice(0, 4096);
     // Its own move, in a page the assistant is acting in itself: said there. Set off from the catching page: said there.
@@ -1183,16 +1191,20 @@ export class TabManager {
    */
   private watchSandbox(nodeId: NodeId, guest: WebContents): void {
     this.sandboxStates.set(nodeId, 'pending');
+    // Each look's number: only the newest one's lack of an answer may mark it (#605 r3, Fable's Limit 1: a page that
+    // stopped loading quickly, then ran a long task, timed the first look out past the second's clean answer).
+    let looks = 0;
     const look = () => {
       // Asked only while pending: a sandboxed answer and a clean one are both final.
       if (guest.isDestroyed() || this.sandboxStates.get(nodeId) !== 'pending') return;
+      const mine = ++looks;
       void pageCall(guest.executeJavaScriptInIsolatedWorld(SANDBOX_WORLD, [{ code: SANDBOX_PROBE }]), NO_ANSWER).then((answer) => {
         // Closed meanwhile (its state gone), or answered by an earlier look: as it is.
         if (this.sandboxStates.get(nodeId) !== 'pending' || guest.isDestroyed()) return;
         // No answer while its page still loads (Electron answers once a page's load is over: a slow image, a slow
         // script): still pending, asked again when it stops loading (#605 r2, Fable's B1). Only no answer once it's
         // stopped marks it, as any answer but the clean one does.
-        if (answer === NO_ANSWER && guest.isLoading()) return;
+        if (answer === NO_ANSWER && (guest.isLoading() || mine !== looks)) return;
         this.sandboxStates.set(nodeId, answer === CLEAN_DOMAIN_ANSWER ? 'clean' : 'sandboxed');
       });
     };

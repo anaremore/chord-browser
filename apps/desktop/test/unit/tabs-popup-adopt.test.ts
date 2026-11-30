@@ -257,6 +257,50 @@ describe('A popup that becomes a tab is the page Chromium made (#598)', () => {
     }
   });
 
+  it('only the newest look’s lack of an answer marks it: a first look timed out after a second answered clean leaves it clean (#605 r3, Limit 1)', async () => {
+    const t = setup();
+    const { guest, opened } = t.open({});
+    const ask = (guest as unknown as { executeJavaScriptInIsolatedWorld: ReturnType<typeof vi.fn> }).executeJavaScriptInIsolatedWorld;
+    (guest as unknown as { isLoading: () => boolean }).isLoading = () => false;
+    let first: (e: Error) => void = () => undefined;
+    let second: (v: unknown) => void = () => undefined;
+    ask.mockImplementationOnce(() => new Promise((_resolve, reject) => (first = reject)));
+    ask.mockImplementationOnce(() => new Promise((resolve) => (second = resolve)));
+    // Committed, then stopped loading at once: two looks out.
+    guest.emit('did-navigate', {}, 'https://news.example/a', 200);
+    guest.emit('did-stop-loading');
+    await settle();
+    // The first times out (no answer, loading stopped), then the second answers clean.
+    first(new Error('no answer'));
+    await settle();
+    second(CLEAN);
+    await settle();
+    expect(t.manager.sandboxed(opened[0]!.id!)).toBe(false);
+  });
+
+  it('no answer once its page stopped loading marks it, for good: a later clean answer doesn’t clear it (#605 r3)', async () => {
+    const t = setup();
+    const { guest, opened } = t.open({});
+    const ask = (guest as unknown as { executeJavaScriptInIsolatedWorld: ReturnType<typeof vi.fn> }).executeJavaScriptInIsolatedWorld;
+    (guest as unknown as { isLoading: () => boolean }).isLoading = () => false;
+    ask.mockImplementationOnce(async () => Promise.reject(new Error('no answer')));
+    guest.emit('did-navigate', {}, 'https://news.example/a', 200);
+    await settle();
+    ask.mockImplementationOnce(async () => CLEAN);
+    guest.emit('did-navigate', {}, 'https://news.example/b', 200);
+    await settle();
+    expect(t.manager.sandboxed(opened[0]!.id!)).toBe(true);
+  });
+
+  it('Peek’s Open as tab, then its page closes itself: the tab goes too (#605 r3; r2’s nit, in adopt())', () => {
+    const t = setup();
+    const view = t.manager.createFloating('peeked' as NodeId, { session: {} as Session, url: 'https://news.example/a', private: false }) as unknown as FakeView;
+    expect(t.manager.adopt('peeked' as NodeId)).toBe(view as unknown as WebContentsView);
+    t.commands.length = 0;
+    view.page.emit('close');
+    expect(t.commands.filter((c) => c.t === 'tab.close')).toEqual([{ t: 'tab.close', windowId: 'w1', nodeId: 'peeked' }]);
+  });
+
   it('who opened whom is recorded as the tab is made, and holds when the page nulls its opener (#605 r2, SF1)', async () => {
     const { openedBy, relatedPages } = await import('../../src/main/tabs');
     const t = setup();
