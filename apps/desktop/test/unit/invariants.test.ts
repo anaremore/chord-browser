@@ -118,7 +118,8 @@ const INPUT_LISTENERS: Record<string, (typeof CHECKS | Exempt | Gap)[]> = {
   'passwords/assist.ts': [CHECKS],
   'peek.ts': ["Peek's page: never an agent's (Peek opens from pinned tabs; agent tabs are never pinned); recheck in M2e"],
   // Peek's link gesture in a pinned tab: closed in M2e-2b, an assistant's click in your pinned tab never opens Peek.
-  'tabs.ts': [CHECKS],
+  // And guardRelatedNavigations' "yours" (#605 r2, SF2; the first in the file): never the assistant's input.
+  'tabs.ts': [CHECKS, CHECKS],
   'window.ts': ["the popover's card (Chord's UI): never an agent's page"],
 };
 
@@ -237,6 +238,7 @@ const AUDITED: Record<string, [Site['kind'], string, string][]> = {
     ['fetch', 'reader.session', "reader view's images, which you opened; reader view isn't an agent's tool"],
   ],
   'safe-browsing/service.ts': [['fetch', '(await this.session())', "Safe Browsing's lookups, through its own session"]],
+  'sandbox-remake.ts': [['window-open', 'hostContents', "the remake's hidden host (#601 PR 2, never a tab): one blank popup in the tab's session, nothing else"]],
   'screenshots/service.ts': [['debugger', 'debug', 'your screenshot of a whole page, through the debugger queue; detached unless another client had it']],
   'security.ts': [['window-open', 'contents', "Chord's own UI views: denied"]],
   'suggestions.ts': [['fetch', 'ses', "the search engine's suggestions, through their own session, no credentials"]],
@@ -393,6 +395,7 @@ const LOADS: Record<string, [string, string, string][]> = {
     ['loadURL', 'contents', 'a Peek’s or a mini window’s first load: started by the gate (whenProxied in createFloating)'],
     ['reload', 'this', 'a crashed page’s reload: this.reload, the gate, and not over a load you asked for that’s waiting'],
   ],
+  'main/sandbox-remake.ts': [['loadURL', 'hostContents', "the remake's hidden host (#601 PR 2): a data: page of Chord's, no request; the tab's page is loaded by tabs.ts, through the gate"]],
   'chrome-extensions/browser/popup.ts': [['loadURL', 'win.webContents', "upstream's own popup window: Chord shows popups itself (openActionPopup), so it never opens"]],
   'chrome-extensions/browser/api/tabs.ts': [
     ['reload', 'this', "the API's own handlers (this.reload.bind(this)) as it registers them: no page"],

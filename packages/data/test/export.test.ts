@@ -76,6 +76,9 @@ function seeded(): { db: ChordDatabase; state: State } {
   setNode(state, tab('mail', { parentId: 'folder', favicon: ICON, customTitle: 'Mail' }));
   setNode(state, tab('docs', { rank: 'a5' }));
   setNode(state, tab('secret', { chordId: 'private', section: 'today', pinnedUrl: null }));
+  // #601: sandboxed popups' tabs, pinned and in Today: never exported.
+  setNode(state, tab('popped', { rank: 'a7', sandbox: { state: 'marked', opaque: true } }));
+  setNode(state, tab('popped-today', { section: 'today', pinnedUrl: null, sandbox: { state: 'pending' } }));
   state.favorites['fav'] = { id: 'fav', url: 'https://calendar.test/', title: 'Calendar', favicon: ICON, rank: 'a0', createdAt: 1600 };
   state.linkRoutes['github.com'] = { host: 'github.com', chordId: 'work', createdAt: 1700 };
   state.siteZoom['docs.test'] = 1.25;
@@ -222,6 +225,16 @@ describe('an export', () => {
     ]) {
       expect(text).not.toContain(never);
     }
+  });
+
+  it('never holds a sandboxed popup’s tab, pinned or in Today, pending or marked (#601: an older Chord would open it unsandboxed)', () => {
+    const { db } = seeded();
+    db.close();
+    const ids = exported().map((i) => i.record.id);
+    expect(ids).not.toContain('popped');
+    expect(ids).not.toContain('popped-today');
+    // The others are there as ever.
+    expect(ids).toContain('mail');
   });
 
   it('never holds a password, sealed or not, nor where you have one (S17 §10: a plain export leaves them out)', async () => {

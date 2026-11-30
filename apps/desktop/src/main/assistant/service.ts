@@ -2458,6 +2458,9 @@ export const USER_TAB_NOTES: Record<UserTabNote, (detail: string) => string> = {
           : 'The page asked to use your clipboard; Chord said no',
   unload: () => 'The page has unsaved changes, so it stayed',
   external: (detail) => `The page tried to open ${detail} in another program; it wasn’t opened`,
+  // #605 r2 (SF2): this page's own move, kept from happening while a tab related to it (its opener, or one it opened) was
+  // under the assistant's click too.
+  related: (detail) => `The page wasn’t moved to ${detail}: a tab related to it was still under the assistant’s last action`,
 };
 
 export function actCard(card: ControlCard): AssistantActCard | null {

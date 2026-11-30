@@ -138,6 +138,59 @@ export interface TabNode {
   createdAt: number;
   /** You muted it: its page stays silent through sleep and restarts until you unmute it. */
   muted?: boolean;
+  /**
+   * A popup's tab whose page a site opened with limits (a sandboxed frame or page, #598, #601): a fresh page here would
+   * drop them. Absent on every other tab, and on one whose page answered clean. It never syncs and isn't exported.
+   */
+  sandbox?: TabSandbox;
+}
+
+/**
+ * #601: what's known of a sandboxed popup's tab. `pending` from its making till its page first answers (so it never
+ * sleeps meanwhile); `marked` once it answered sandboxed, or not at all, for good. The loosest seen on the original's
+ * pages, for its page to be made again with (#601 PR 2, `sandboxPolicy`): `opaque` if every page was (no
+ * `allow-same-origin`); `scripts` if any page ran them, read script-free (#609 r1, B1), and absent while no page has
+ * said (no answer: made with scripts off). A tab with one never gets a fresh page of its own (main's `ensure`): it's made again sandboxed, or
+ * Chord's frame says why.
+ */
+export type TabSandbox = { state: 'pending' } | { state: 'marked'; opaque: boolean; scripts?: boolean };
+
+/** A stored `sandbox` read back (chord.db, an archive), or undefined for none. Anything unreadable is the strictest mark. */
+export function tabSandboxOf(v: unknown): TabSandbox | undefined {
+  if (v === null || v === undefined) return undefined;
+  const o = typeof v === 'object' ? (v as Record<string, unknown>) : {};
+  if (o['state'] === 'pending') return { state: 'pending' };
+  return { state: 'marked', opaque: o['opaque'] !== false, ...(typeof o['scripts'] === 'boolean' ? { scripts: o['scripts'] } : {}) };
+}
+
+/** The limits a marked tab's page is made again with (#601 PR 2): the frame's `sandbox` flags, and whether scripts run. */
+export interface SandboxPolicy {
+  /** No `allow-same-origin`: the page's origin is opaque. */
+  opaque: boolean;
+  /** Scripts run (`allow-scripts`); with none, the page is made with JavaScript off. */
+  scripts: boolean;
+  /** `allow-forms`: only with scripts as the original showed them (#601 plan v2's nit). */
+  forms: boolean;
+}
+
+/**
+ * A mark's policy. What the original showed, if it said: its origin, its scripts, and forms only with scripts (a known
+ * widening: a scripted original without `allow-forms` is made with it). Whatever wasn't seen is the strictest, as
+ * opaque is (#617 r1, the planner's call): a tab still pending (Chord closed before its page said), or marked with no
+ * answer about its scripts, is made opaque, with scripts off and no forms. So unknown is never same-origin, and never
+ * scripts on, whatever the mark says of its origin: a property of the policy itself (Fable's S1).
+ */
+export function sandboxPolicy(mark: TabSandbox): SandboxPolicy {
+  if (mark.state === 'pending' || mark.scripts === undefined) return { opaque: true, scripts: false, forms: false };
+  return { opaque: mark.opaque, scripts: mark.scripts, forms: mark.scripts };
+}
+
+/** Two marks of one original together: the loosest each part was seen (#601's review, B2). */
+export function looserMark(a: TabSandbox, b: TabSandbox): TabSandbox {
+  if (a.state === 'pending') return b;
+  if (b.state === 'pending') return a;
+  const scripts = a.scripts === true || b.scripts === true ? true : a.scripts === false || b.scripts === false ? false : undefined;
+  return { state: 'marked', opaque: a.opaque && b.opaque, ...(scripts === undefined ? {} : { scripts }) };
 }
 
 export interface FolderNode {
@@ -293,6 +346,8 @@ export interface LiveTab {
   effects: 'wet' | 'dry' | null;
   /** The tab's developer tools are open: docked beside its page, or in a window of their own (DESIGN.md §7.16). */
   devtools: DevtoolsPlace | null;
+  /** #601: a sandboxed popup's tab Chord won't make a fresh page for: the frame says why instead. */
+  sandboxBlocked?: boolean;
 }
 
 type DownloadState = 'progressing' | 'paused' | 'completed' | 'cancelled' | 'interrupted';
@@ -380,6 +435,8 @@ export interface ArchivedTab {
   favicon: string | null;
   reason: ArchiveReason;
   archivedAt: number;
+  /** #601: a sandboxed popup's tab, archived: restored, it's still one. */
+  sandbox?: TabSandbox;
 }
 
 /** Settings → General → "Archive tabs after": how long a Today tab may sit unused. */
