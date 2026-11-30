@@ -1160,7 +1160,8 @@ export class SyncController {
       stuck: [...this.stuck.values()],
       blocked: [...this.blocked].map((device) => devices.find((d) => d.id === device)?.name ?? 'Another computer'),
       choosing: meta.joining ? { here: db.sync.chordsHere(), synced: db.sync.syncedChords().length } : null,
-      proxiedElsewhere: proxiedElsewhere(devices, self, db.sync.syncedChords()),
+      // Only when another computer in sync has a list at all (#604 r2, N3): no read of sync's chords for every status.
+      proxiedElsewhere: devices.some((d) => d.removed === null && d.id !== self && d.ownProxies.length > 0) ? proxiedElsewhere(devices, self, db.sync.syncedChords()) : [],
     };
   }
 
@@ -1698,7 +1699,8 @@ export function proxiedElsewhere(devices: readonly SyncDevice[], self: string, s
     for (const chordId of device.ownProxies) {
       if (!ours.has(chordId)) continue;
       const names = on.get(chordId) ?? new Set<string>();
-      names.add(device.name);
+      // A computer with no name is said as "another computer" (#604 r2, Fable's N2): never an empty name in the list.
+      if (device.name.trim()) names.add(device.name);
       on.set(chordId, names);
     }
   }

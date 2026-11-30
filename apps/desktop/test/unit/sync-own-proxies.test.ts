@@ -1,14 +1,15 @@
 /**
  * #592: a chord's own proxy never syncs (it's this computer's network), but which chords have one does, by id, on each
  * computer's own device record (`ownProxies`). Another computer then says, in Settings → Privacy → Proxy, of a chord
- * with none there: *Work has its own proxy on another computer, not on this one.* chord-data's controller over a real
+ * with none there: *Work has its own proxy on Desk, not on this one.* (*on another computer* when that one has no name).
+ * chord-data's controller over a real
  * chord.db; what main tells it, and what it says of the others.
  */
 import { EventEmitter } from 'node:events';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { deviceOf, ownProxiesOf, ownProxyChords, seedState, type DataRecord, type State } from '@chord/core';
 import { ChordDatabase } from '@chord/data/db';
 import { opsForState } from '@chord/data';
@@ -91,6 +92,24 @@ describe('which chords have their own proxy, on each computer’s device record 
     expect(controller.status().proxiedElsewhere).toEqual([]);
     // An older Chord's record has no list: none.
     expect(db.sync.devices().find((d) => d.id === OLD)!.ownProxies).toEqual([]);
+  });
+
+  it('a computer with no name: the chord is still said, with no name (Settings says "another computer": #604 r2, N2)', async () => {
+    const [chord] = db.sync.syncedChords();
+    device(LAPTOP, { name: '  ', os: 'macOS', app: '0.17.0', removed: false, ownProxies: [chord] });
+    expect(controller.status().proxiedElsewhere).toEqual([{ chordId: chord, on: [] }]);
+  });
+
+  it('no other computer in sync with a list: sync’s chords aren’t read for the status (#604 r2, N3)', async () => {
+    device(OLD, { name: 'Old', os: 'Windows', app: '0.15.1', removed: false });
+    const synced = vi.spyOn(db.sync, 'syncedChords');
+    expect(controller.status().proxiedElsewhere).toEqual([]);
+    expect(synced).not.toHaveBeenCalled();
+    const [chord] = db.sync.syncedChords();
+    synced.mockClear();
+    device(LAPTOP, { name: 'Laptop', os: 'macOS', app: '0.17.0', removed: false, ownProxies: [chord] });
+    expect(controller.status().proxiedElsewhere).toEqual([{ chordId: chord, on: ['Laptop'] }]);
+    expect(synced).toHaveBeenCalled();
   });
 
   it('this computer with no device record yet (a new id, before setting up or joining makes one): told, it makes none (#604 r1, N5)', async () => {

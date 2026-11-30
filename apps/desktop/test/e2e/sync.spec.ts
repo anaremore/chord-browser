@@ -152,18 +152,6 @@ test('two Chords sync through one folder: set up, join, edit on both, a wrong pa
     await expect(elsewhere).toBeVisible({ timeout: 20_000 });
     // Its button says so too, after the row's own words (#604 r1, N3).
     await expect(laptopSettings.getByRole('button', { name: 'Its own…, proxy for Studio' })).toHaveAccessibleDescription(`Same as all chords Studio has its own proxy on ${deskName}, not on this one.`);
-    // How it looks, light and dark, in its card (#604 r1, S1).
-    const block = laptopSettings.locator(`[data-proxy-block="${deskChord}"]`);
-    for (const scheme of ['light', 'dark'] as const) {
-      await laptop.app.evaluate(({ nativeTheme }, s) => {
-        nativeTheme.themeSource = s;
-      }, scheme);
-      await laptopSettings.waitForTimeout(500);
-      await block.locator('..').screenshot({ path: test.info().outputPath(`proxy-elsewhere-${scheme}.png`) });
-    }
-    await laptop.app.evaluate(({ nativeTheme }) => {
-      nativeTheme.themeSource = 'system';
-    });
     // Its own proxy on the laptop too: nothing to say.
     const laptopChord = Object.keys((await snapshot(laptop.shell)).state.chords).find((id) => id === deskChord)!;
     await dispatch(laptop.shell, { t: 'chord.proxy', chordId: laptopChord, proxy: own, profileId: crypto.randomUUID() });
