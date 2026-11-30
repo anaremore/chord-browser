@@ -97,6 +97,8 @@ describe('Where the assistant may act (S18 M2e-2a, A1)', () => {
       ['the window minimized, or Peek over it: over for the message, saying which', (t) => void (t.looks.alone = false), (t) => t.mine, () => USER_TAB_REFUSALS.switched('its window was minimized')],
       ['you switched to another tab', (t) => t.store.dispatch({ t: 'tab.activate', windowId: 'w1', nodeId: t.other }), (t) => t.mine, () => USER_TAB_REFUSALS.switched('another tab is on screen in its window')],
       ['you used the tab', (t) => void (t.chat.actEnded = USER_TAB_REFUSALS.tookOver), (t) => t.mine, () => USER_TAB_REFUSALS.tookOver],
+      // The M2 coverage audit: shown in a split, never acted in (said, not latched: you may close the split).
+      ['the message’s tab in a split', (t) => t.store.dispatch({ t: 'split.add', windowId: 'w1', withId: t.mine, nodeId: t.other }), (t) => t.mine, () => USER_TAB_REFUSALS.split],
     ];
     for (const [what, arrange, which, expected] of rows) {
       const t = setup();
