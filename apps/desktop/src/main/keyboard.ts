@@ -22,8 +22,9 @@ export interface KeyboardHandlers {
 }
 
 /** The reserved shortcut this key is, with your changes from Settings → Keyboard shortcuts. */
-export function reservedShortcut(input: Parameters<typeof findShortcut>[0]): Shortcut | undefined {
-  return findShortcut(input, platform, 'reserved', shortcutOverrides());
+export function reservedShortcut(input: Parameters<typeof findShortcut>[0] & { _modifiers?: number }): Shortcut | undefined {
+  // With AltGr's state (#563): Ctrl+Alt with AltGr that types a character is typing, never a Ctrl+Alt shortcut.
+  return findShortcut(keyInputOf(input), platform, 'reserved', shortcutOverrides());
 }
 
 /**
@@ -50,6 +51,17 @@ export function watchYourHands(contents: WebContents, yours: (why: string) => vo
   });
 }
 
+/** blink's kAltGrKey (third_party/blink/public/common/input/web_input_event.h: `1 << 15`), in Electron's `_modifiers`. */
+const ALT_GRAPH = 1 << 15;
+
+/**
+ * A key as core's shortcuts read it, with AltGr's state (#563): Electron gives it only in the raw `_modifiers`, not
+ * in `modifiers` (shell/common/gin_converters/blink_converter.cc has no entry for it).
+ */
+export function keyInputOf<T extends { _modifiers?: number }>(input: T): T & { altGraph: boolean } {
+  return { ...input, altGraph: ((input._modifiers ?? 0) & ALT_GRAPH) !== 0 };
+}
+
 export function attachShortcuts(contents: WebContents, handlers: KeyboardHandlers): void {
   contents.on('before-input-event', (event, input) => {
     // Keys Chord sends a page for an agent (control/input.ts) are never Chord's shortcuts. One of press_key's goes to the
@@ -68,7 +80,7 @@ export function attachShortcuts(contents: WebContents, handlers: KeyboardHandler
       return;
     }
     // Your changes from Settings → Keyboard shortcuts apply here, live.
-    const shortcut = reservedShortcut(input);
+    const shortcut = reservedShortcut(input as typeof input & { _modifiers?: number });
     if (shortcut && handlers.run(shortcut.id, contents)) {
       event.preventDefault();
       // Chord's, not the page's: never your input there (watchYourHands, on this same event).

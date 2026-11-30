@@ -15,6 +15,19 @@ describe('split view keys', () => {
     expect(findShortcut(press({ key: 'ś', code: 'KeyS', control: true, alt: true }), 'win32', 'reserved')).toBeUndefined();
   });
 
+  // #563: on Windows, AltGr comes as Ctrl+Alt with the AltGraph state set (Electron's `_modifiers`, blink's kAltGrKey).
+  // Where AltGr types on the bracket keys (Spanish, Swiss, Belgian [ ], German ~), it's typing, never Ctrl+Alt+[ / ].
+  it('AltGr on the bracket keys types (Spanish [ ], German ~): never the panes’ Ctrl+Alt+[ / ] (#563)', () => {
+    const altGr = { control: true, alt: true, altGraph: true };
+    expect(findShortcut(press({ key: '[', code: 'BracketLeft', ...altGr }), 'win32', 'reserved')).toBeUndefined();
+    expect(findShortcut(press({ key: ']', code: 'BracketRight', ...altGr }), 'win32', 'reserved')).toBeUndefined();
+    expect(findShortcut(press({ key: '~', code: 'BracketRight', ...altGr }), 'win32', 'reserved')).toBeUndefined();
+    expect(findShortcut(press({ key: '[', code: 'BracketLeft', ...altGr }), 'linux', 'reserved')).toBeUndefined();
+    // A real Ctrl+Alt (a layout with no AltGr there, US): still the panes' keys.
+    expect(findShortcut(press({ key: '[', code: 'BracketLeft', control: true, alt: true, altGraph: false }), 'win32', 'reserved')?.id).toBe('split.focusPrevious');
+    expect(findShortcut(press({ key: ']', code: 'BracketRight', control: true, alt: true }), 'win32', 'reserved')?.id).toBe('split.focusNext');
+  });
+
   it('⌘⌥[ / ⌘⌥] (Ctrl+Alt+[ / ]) move focus between panes', () => {
     expect(findShortcut(press({ key: '[', code: 'BracketLeft', control: true, alt: true }), 'win32', 'reserved')?.id).toBe('split.focusPrevious');
     expect(findShortcut(press({ key: '‘', code: 'BracketRight', meta: true, alt: true }), 'darwin', 'reserved')?.id).toBe('split.focusNext');

@@ -229,6 +229,11 @@ export interface KeyInput {
   meta: boolean;
   alt: boolean;
   shift: boolean;
+  /**
+   * AltGr was down (the AltGraph state). On Windows it comes as Ctrl+Alt too, and types a character on the layouts
+   * that have it (Spanish [ ], German ~…): never a Ctrl+Alt shortcut (#563). Main reads it from Electron's `_modifiers`.
+   */
+  altGraph?: boolean;
 }
 
 interface Combo {
@@ -299,6 +304,8 @@ export function sameCombo(a: string, b: string, platform: Platform): boolean {
 
 export function matches(input: KeyInput, text: string, platform: Platform): boolean {
   const combo = parseCombo(text, platform);
+  // AltGr typing a character, though Windows says Ctrl+Alt: never a Ctrl+Alt shortcut (#563).
+  if (input.altGraph && combo.ctrl && combo.alt) return false;
   return (
     keyOf(input) === combo.key &&
     input.control === combo.ctrl &&
