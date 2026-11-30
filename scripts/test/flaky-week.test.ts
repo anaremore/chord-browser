@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { aggregate, collect, isRateLimit, parseFlaky, platformOf, RateLimited, report } from '../ci/flaky-week.mjs';
+import { aggregate, answerOf, collect, collectGraphql, GQL, isRateLimit, parseFlaky, platformOf, queryOf, RateLimited, report } from '../ci/flaky-week.mjs';
 
 describe('parseFlaky', () => {
   it('reads flaky-summary’s annotation: its job, where the test is, and its title without the error', () => {
@@ -152,4 +152,144 @@ describe('#515: line moves, partial results, rate limits, --json', () => {
     ['HTTP 403: Resource not accessible by integration', false],
     ['HTTP 502: Bad Gateway', false],
   ])('%s is a rate limit: %s', (stderr, limited) => expect(isRateLimit(stderr)).toBe(limited));
+});
+
+describe('#538: GraphQL by default, REST as the fallback, the same hits either way', () => {
+  // One fixture: two commits; the first with more check runs than a page holds (GQL.runs), one of them with more
+  // annotations than a page (GQL.annotations); the second with two suites.
+  const flakyAnnotation = (where: string, job = 'windows-latest-1of3') => ({ title: `Flaky (${job}): ${where}`, message: `${where} title — Error: x` });
+  const other = (i: number) => ({ title: `perf.spec.ts took ${i}m`, message: 'x' });
+  type Run = { databaseId: number; annotations: { title: string; message: string }[] };
+  const fixture: Record<string, { suites: { runs: Run[] }[] }> = {
+    aaaa: {
+      suites: [
+        {
+          runs: Array.from({ length: GQL.runs + 3 }, (_, i) => ({
+            databaseId: 100 + i,
+            annotations:
+              i === 0
+                ? [other(1), other(2), other(3), other(4), other(5), flakyAnnotation('a.spec.ts:5'), flakyAnnotation('b.spec.ts:9')]
+                : i === GQL.runs + 2
+                  ? [flakyAnnotation('c.spec.ts:1', 'macos-26-1of2')]
+                  : [],
+          })),
+        },
+      ],
+    },
+    bbbb: { suites: [{ runs: [{ databaseId: 300, annotations: [flakyAnnotation('a.spec.ts:5', 'ubuntu-24.04-x11-1of4')] }] }, { runs: [{ databaseId: 301, annotations: [other(9)] }] }] },
+  };
+  const sha = (k: string) => k.repeat(10);
+  const runs = [
+    { databaseId: 1, headSha: sha('aaaa'), createdAt: '2026-11-28T10:00:00Z' },
+    { databaseId: 2, headSha: sha('aaaa'), createdAt: '2026-11-28T11:00:00Z' },
+    { databaseId: 3, headSha: sha('bbbb'), createdAt: '2026-11-29T10:00:00Z' },
+  ];
+  const commitOf = (oid: string) => fixture[oid.slice(0, 4)]!;
+  type Request = { kind: string; oids?: string[]; id?: string; after?: string | null };
+
+  /** A paged fake of GraphQL's answers, by node ids that name their place in the fixture; it lists what it was asked. */
+  const graphql = () => {
+    const asked: string[] = [];
+    const page = <T>(all: readonly T[], size: number, after: string | null | undefined) => {
+      const from = after ? Number(after) : 0;
+      return { from, nodes: all.slice(from, from + size), hasNextPage: from + size < all.length, endCursor: String(from + size) };
+    };
+    const strip = <T>({ from: _from, ...rest }: { from: number } & T) => rest;
+    const run = (oid: string, s: number, r: number) => {
+      const it = commitOf(oid).suites[s]!.runs[r]!;
+      return { id: `${oid}/${s}/${r}`, databaseId: it.databaseId, annotations: strip(page(it.annotations, GQL.annotations, null)) };
+    };
+    const runsPage = (oid: string, s: number, after: string | null | undefined) => {
+      const p = page(commitOf(oid).suites[s]!.runs, GQL.runs, after);
+      return { ...strip(p), nodes: p.nodes.map((_, i) => run(oid, s, p.from + i)) };
+    };
+    const suitesPage = (oid: string, after: string | null | undefined) => {
+      const p = page(commitOf(oid).suites, GQL.suites, after);
+      return { ...strip(p), nodes: p.nodes.map((_, i) => ({ id: `${oid}/${p.from + i}`, runs: runsPage(oid, p.from + i, null) })) };
+    };
+    const fetch = (request: Request): unknown => {
+      asked.push(request.kind);
+      if (request.kind === 'commits') return Object.fromEntries(request.oids!.map((oid) => [oid, { id: oid, suites: suitesPage(oid, null) }]));
+      const [oid, s, r] = request.id!.split('/') as [string, string?, string?];
+      if (request.kind === 'suites') return suitesPage(oid, request.after);
+      if (request.kind === 'runs') return runsPage(oid, Number(s), request.after);
+      return strip(page(commitOf(oid).suites[Number(s)]!.runs[Number(r)]!.annotations, GQL.annotations, request.after));
+    };
+    return { fetch, asked };
+  };
+  /** The REST way's calls over the same fixture: check runs with annotations, then each one's, whole. */
+  const rest = {
+    checkRunsOf: (oid: string) => commitOf(oid).suites.flatMap((s) => s.runs.filter((r) => r.annotations.length > 0).map((r) => String(r.databaseId))),
+    annotationsOf: (id: string) => Object.values(fixture).flatMap((c) => c.suites.flatMap((s) => s.runs)).find((r) => String(r.databaseId) === id)!.annotations,
+  };
+  const throwing = (error: Error) => {
+    throw error;
+  };
+
+  it('reads every page (check runs past the first page, annotations past theirs) and finds what the REST way finds', () => {
+    const { fetch, asked } = graphql();
+    const viaGraphql = collectGraphql({ runs, fetch });
+    const viaRest = collect({ runs, ...rest });
+    expect(viaGraphql.hits).toHaveLength(4);
+    expect(viaGraphql.hits).toEqual(viaRest.hits);
+    expect(viaGraphql.unread).toEqual({ commits: 0, checkRuns: 0 });
+    // Both commits in one batch, then the next page of the first commit's check runs, and of its first run's annotations.
+    expect(asked).toEqual(['commits', 'runs', 'annotations']);
+    const same = { days: 7, branch: 'main', runs: 3 };
+    expect(report(aggregate(viaGraphql.hits), same)).toBe(report(aggregate(viaRest.hits), same));
+  });
+
+  it('a page that fails is counted and skipped; a rate limit stops it with what it read', () => {
+    const { fetch } = graphql();
+    const failing = collectGraphql({ runs, fetch: (r: Request) => (r.kind === 'annotations' ? throwing(new Error('HTTP 502')) : fetch(r)) });
+    expect(failing.unread).toEqual({ commits: 0, checkRuns: 1 });
+    expect(failing.hits.map((h) => h.where)).toEqual(['c.spec.ts:1', 'a.spec.ts:5']);
+    // One commit a query: the limit reached at the second commit's query keeps every hit of the first.
+    const batch = GQL.commits;
+    GQL.commits = 1;
+    try {
+      let queries = 0;
+      const limited = collectGraphql({ runs, fetch: (r: Request) => (r.kind === 'commits' && ++queries === 2 ? throwing(new RateLimited('the GraphQL rate limit was reached')) : fetch(r)) });
+      expect(limited.stopped).toBe('the GraphQL rate limit was reached');
+      expect(limited.hits.map((h) => h.where)).toEqual(['a.spec.ts:5', 'b.spec.ts:9', 'c.spec.ts:1']);
+    } finally {
+      GQL.commits = batch;
+    }
+  });
+
+  it('its queries: commits by id only (checked as hex), each list paged from its cursor, the rate limit asked each time', () => {
+    const q = queryOf({ kind: 'commits', oids: ['a'.repeat(40)] }, 'anaremore/chord-browser');
+    expect(q).toContain(`c0: object(oid: "${'a'.repeat(40)}")`);
+    expect(q).toContain(`checkSuites(first: ${GQL.suites})`);
+    expect(q).toContain(`checkRuns(first: ${GQL.runs})`);
+    expect(q).toContain(`annotations(first: ${GQL.annotations})`);
+    expect(q).toContain('rateLimit { cost remaining resetAt }');
+    expect(() => queryOf({ kind: 'commits', oids: ['") { evil }'] }, 'a/b')).toThrow(/not a commit id/);
+    expect(queryOf({ kind: 'runs', id: 'CS_1', after: 'Y3Vy' }, 'a/b')).toContain(`... on CheckSuite { checkRuns(first: ${GQL.runs}, after: "Y3Vy")`);
+    expect(queryOf({ kind: 'annotations', id: 'CR_1', after: 'Y3Vy' }, 'a/b')).toContain(`... on CheckRun { annotations(first: ${GQL.annotations}, after: "Y3Vy")`);
+  });
+
+  it('reads GraphQL’s answer into pages', () => {
+    const data = {
+      repository: {
+        c0: {
+          id: 'C_1',
+          checkSuites: {
+            pageInfo: { hasNextPage: false, endCursor: 'x' },
+            nodes: [{ id: 'CS_1', checkRuns: { pageInfo: { hasNextPage: true, endCursor: 'r1' }, nodes: [{ id: 'CR_1', databaseId: 7, annotations: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [{ title: 'Flaky: a.spec.ts:1', message: 'a' }] } }] } }],
+          },
+        },
+        c1: null,
+      },
+    };
+    const commits = answerOf({ kind: 'commits', oids: ['a'.repeat(40), 'b'.repeat(40)] }, data) as Record<string, { suites: { nodes: { runs: { hasNextPage: boolean; endCursor: string; nodes: { databaseId: number }[] } }[] } } | null>;
+    expect(commits['b'.repeat(40)]).toBeNull();
+    const first = commits['a'.repeat(40)]!.suites.nodes[0]!.runs;
+    expect([first.hasNextPage, first.endCursor, first.nodes[0]!.databaseId]).toEqual([true, 'r1', 7]);
+  });
+
+  it('the report says which way it read', () => {
+    expect(report([], { days: 7, branch: 'main', runs: 3, via: 'GraphQL' })).toContain('(3 runs, read through GraphQL)');
+    expect(report([], { days: 7, branch: 'main', runs: 3, via: 'REST (asked for (--rest))' })).toContain('read through REST (asked for (--rest))');
+  });
 });

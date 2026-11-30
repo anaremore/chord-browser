@@ -2,9 +2,14 @@
 // the warning annotations flaky-summary.mjs leaves on each job (`Flaky (<job>): <file>:<line>`), added up by test.
 // For the weekly look at CI (Renovate's Monday check, the flaky issues): which tests, how often, on which platforms.
 //
-//   node scripts/ci/flaky-week.mjs [--days 7] [--branch main] [--rate 4] [--wait 15] [--json]
+//   node scripts/ci/flaky-week.mjs [--days 7] [--branch main] [--rate 4] [--wait 15] [--json] [--rest]
 //
 // Each run's head commit is read once (a commit's runs share their checks). Needs gh, signed in. It only reads.
+//
+// It reads through GraphQL by default (#538): commits a few at a time, each one's check suites, check runs and their
+// annotations in one query, every list paged to its end. GraphQL has a rate limit of its own, so a week's look leaves
+// the REST budget every thread shares alone (the REST way was about 1,700 calls a week). `--rest` reads the REST way,
+// and so does a look whose GraphQL fails or runs out; the report says which.
 //
 // A week is a couple of thousand API calls on a token every thread shares (#515), so it's careful with them:
 // - it checks the rate limit first, says how many calls it expects, and stops before starting if fewer are left;
@@ -84,8 +89,8 @@ export function aggregate(hits) {
  * whose annotations couldn't be read; `stopped`: why the look ended early. Either is said under the heading: the table
  * is what was read.
  */
-export function report(rows, { days, branch, runs, unread = { commits: 0, checkRuns: 0 }, stopped = null }) {
-  const heading = `### Flaky E2E tests on ${branch}, the last ${days} days (${runs} runs)`;
+export function report(rows, { days, branch, runs, unread = { commits: 0, checkRuns: 0 }, stopped = null, via = null }) {
+  const heading = `### Flaky E2E tests on ${branch}, the last ${days} days (${runs} runs${via ? `, read through ${via}` : ''})`;
   const gaps = [];
   if (stopped) gaps.push(`**Stopped early:** ${stopped}. The table is what was read before it.`);
   if (unread.checkRuns || unread.commits) {
@@ -161,12 +166,140 @@ export function collect({ runs, checkRunsOf, annotationsOf, pause = () => {}, bu
   return { hits, unread, stopped };
 }
 
+/** Commits per GraphQL query, and each list's page: kept small, as a query's cost grows with their product. */
+export const GQL = { commits: 8, suites: 5, runs: 40, annotations: 5 };
+
+/**
+ * The look through GraphQL (#538), its pages given (for tests): `fetch(request)` answers one page, as
+ * `{ kind: 'commits', oids }` → `{ [oid]: { id, suites } | null }`, or `{ kind: 'suites' | 'runs' | 'annotations', id,
+ * after }` → a connection, `{ nodes, hasNextPage, endCursor }`. A suite is `{ id, runs }`, a run `{ id, databaseId,
+ * annotations }`, an annotation `{ title, message }`; each list paged to its end. A page that fails is counted
+ * (`unread`: a batch's commits, or a run's check run) and skipped; a RateLimited one ends the look, keeping what it read.
+ * The same hits as `collect` (the REST way) for the same check runs.
+ */
+export function collectGraphql({ runs, fetch, pause = () => {} }) {
+  const hits = [];
+  const unread = { commits: 0, checkRuns: 0 };
+  let stopped = null;
+  const first = new Map();
+  for (const run of runs) if (!first.has(run.headSha)) first.set(run.headSha, run);
+  const oids = [...first.keys()];
+  /** Every node of a connection, its later pages fetched from `request`. */
+  const all = (connection, request) => {
+    const nodes = [...connection.nodes];
+    for (let page = connection; page.hasNextPage; ) {
+      pause();
+      page = fetch({ ...request, after: page.endCursor });
+      nodes.push(...page.nodes);
+    }
+    return nodes;
+  };
+  try {
+    for (let i = 0; i < oids.length; i += GQL.commits) {
+      const batch = oids.slice(i, i + GQL.commits);
+      pause();
+      let commits;
+      try {
+        commits = fetch({ kind: 'commits', oids: batch });
+      } catch (error) {
+        if (error instanceof RateLimited) throw error;
+        unread.commits += batch.length;
+        continue;
+      }
+      for (const oid of batch) {
+        const commit = commits[oid];
+        if (!commit) continue;
+        const run = first.get(oid);
+        let suites;
+        try {
+          suites = all(commit.suites, { kind: 'suites', id: commit.id });
+        } catch (error) {
+          if (error instanceof RateLimited) throw error;
+          unread.commits += 1;
+          continue;
+        }
+        for (const suite of suites) {
+          let checkRuns;
+          try {
+            checkRuns = all(suite.runs, { kind: 'runs', id: suite.id });
+          } catch (error) {
+            if (error instanceof RateLimited) throw error;
+            unread.commits += 1;
+            continue;
+          }
+          for (const checkRun of checkRuns) {
+            let annotations;
+            try {
+              annotations = all(checkRun.annotations, { kind: 'annotations', id: checkRun.id });
+            } catch (error) {
+              if (error instanceof RateLimited) throw error;
+              unread.checkRuns += 1;
+              continue;
+            }
+            for (const annotation of annotations) {
+              const flaky = parseFlaky(annotation);
+              if (flaky) hits.push({ ...flaky, run: run.databaseId, at: run.createdAt });
+            }
+          }
+        }
+      }
+    }
+  } catch (error) {
+    if (!(error instanceof RateLimited)) throw error;
+    stopped = error.message;
+  }
+  return { hits, unread, stopped };
+}
+
+/** A connection's page fields, and each kind's selection. */
+const PAGE = 'pageInfo { hasNextPage endCursor }';
+const ANNOTATIONS = (after) => `annotations(first: ${GQL.annotations}${after ? `, after: ${JSON.stringify(after)}` : ''}) { ${PAGE} nodes { title message } }`;
+const RUNS = (after) => `checkRuns(first: ${GQL.runs}${after ? `, after: ${JSON.stringify(after)}` : ''}) { ${PAGE} nodes { id databaseId ${ANNOTATIONS()} } }`;
+const SUITES = (after) => `checkSuites(first: ${GQL.suites}${after ? `, after: ${JSON.stringify(after)}` : ''}) { ${PAGE} nodes { id ${RUNS()} } }`;
+const RATE = 'rateLimit { cost remaining resetAt }';
+
+/** The GraphQL query for a page request (`collectGraphql`'s), in `owner/name`. Commit ids are checked as hex first. */
+export function queryOf(request, repo) {
+  const id = (s) => JSON.stringify(String(s));
+  if (request.kind === 'commits') {
+    const [owner, name] = repo.split('/');
+    const objects = request.oids.map((oid, i) => {
+      if (!/^[0-9a-f]{40}$/.test(oid)) throw new Error(`not a commit id: ${oid}`);
+      return `c${i}: object(oid: "${oid}") { ... on Commit { id ${SUITES()} } }`;
+    });
+    return `query { repository(owner: ${id(owner)}, name: ${id(name)}) { ${objects.join(' ')} } ${RATE} }`;
+  }
+  const on = { suites: ['Commit', SUITES], runs: ['CheckSuite', RUNS], annotations: ['CheckRun', ANNOTATIONS] }[request.kind];
+  return `query { node(id: ${id(request.id)}) { ... on ${on[0]} { ${on[1](request.after)} } } ${RATE} }`;
+}
+
+/** A GraphQL connection as `collectGraphql` takes it. */
+const connectionOf = (c, node) => ({ nodes: (c?.nodes ?? []).map(node), hasNextPage: Boolean(c?.pageInfo?.hasNextPage), endCursor: c?.pageInfo?.endCursor ?? null });
+const runOf = (r) => ({ id: r.id, databaseId: r.databaseId, annotations: connectionOf(r.annotations, (a) => a) });
+const suiteOf = (s) => ({ id: s.id, runs: connectionOf(s.checkRuns, runOf) });
+
+/** GraphQL's answer to `queryOf(request)`, as `collectGraphql` takes it. */
+export function answerOf(request, data) {
+  if (request.kind === 'commits') {
+    const out = {};
+    request.oids.forEach((oid, i) => {
+      const commit = data?.repository?.[`c${i}`];
+      out[oid] = commit ? { id: commit.id, suites: connectionOf(commit.checkSuites, suiteOf) } : null;
+    });
+    return out;
+  }
+  const node = data?.node ?? {};
+  if (request.kind === 'suites') return connectionOf(node.checkSuites, suiteOf);
+  if (request.kind === 'runs') return connectionOf(node.checkRuns, runOf);
+  return connectionOf(node.annotations, (a) => a);
+}
+
 /** Sleeps `ms` here (the script is synchronous). */
 const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.max(0, ms));
 
-/** The core rate limit now: `{ remaining, reset }` (reset in epoch seconds), or null if it can't be read. */
-function rateLimit() {
-  const result = spawnSync('gh', ['api', 'rate_limit', '--jq', '.resources.core | "\\(.remaining) \\(.reset)"'], { encoding: 'utf8' });
+/** A rate limit now (`core`, REST's; or `graphql`): `{ remaining, reset }` (reset in epoch seconds), or null if it can't be read. */
+function rateLimit(resource = 'core') {
+  const result = spawnSync('gh', ['api', 'rate_limit', '--jq', `.resources.${resource} | "\\(.remaining) \\(.reset)"`], { encoding: 'utf8' });
   if (result.status !== 0) return null;
   const [remaining, reset] = result.stdout.trim().split(' ').map(Number);
   return Number.isFinite(remaining) && Number.isFinite(reset) ? { remaining, reset } : null;
@@ -208,17 +341,18 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const rate = Number(arg('--rate', '4'));
   const waitMs = Number(arg('--wait', '15')) * 60_000;
   const json = process.argv.includes('--json');
+  const restOnly = process.argv.includes('--rest');
   if (!Number.isInteger(days) || days < 1 || !(rate > 0) || !(waitMs >= 0)) {
-    console.error('Usage: node scripts/ci/flaky-week.mjs [--days 7] [--branch main] [--rate 4] [--wait 15] [--json]');
+    console.error('Usage: node scripts/ci/flaky-week.mjs [--days 7] [--branch main] [--rate 4] [--wait 15] [--json] [--rest]');
     process.exit(2);
   }
   const since = new Date(Date.now() - days * 86_400_000).toISOString().slice(0, 19);
-  const print = (result, runCount) => {
-    if (json) console.log(JSON.stringify({ days, branch, runs: runCount, ...result }, null, 2));
-    else console.log(report(aggregate(result.hits), { days, branch, runs: runCount, unread: result.unread, stopped: result.stopped }));
+  const print = (result, runCount, via) => {
+    if (json) console.log(JSON.stringify({ days, branch, runs: runCount, via, ...result }, null, 2));
+    else console.log(report(aggregate(result.hits), { days, branch, runs: runCount, unread: result.unread, stopped: result.stopped, via }));
   };
-  // Before anything: is there room for the look? At least the run list and a call per commit; the annotations are
-  // counted once the check runs are known (budget, below).
+  const empty = (stopped) => ({ hits: [], unread: { commits: 0, checkRuns: 0 }, stopped });
+  // The runs: one REST call either way.
   const limit = rateLimit();
   let runs;
   try {
@@ -226,25 +360,63 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     runs = JSON.parse(gh(['run', 'list', '--workflow', 'ci.yml', '--branch', branch, '--created', `>=${since}`, '--limit', '1000', '--json', 'databaseId,headSha,createdAt'], { waitMs }));
   } catch (error) {
     if (!(error instanceof RateLimited)) throw error;
-    print({ hits: [], unread: { commits: 0, checkRuns: 0 }, stopped: error.message }, 0);
+    print(empty(error.message), 0, 'REST');
     process.exit(0);
   }
   const commits = new Set(runs.map((r) => r.headSha)).size;
-  process.stderr.write(`flaky-week: ${runs.length} runs, ${commits} commits: about ${commits} calls for their check runs, then one per check run with annotations` + (limit ? `; ${limit.remaining} calls left\n` : '\n'));
-  if (limit && limit.remaining - 1 < commits) {
-    print({ hits: [], unread: { commits: 0, checkRuns: 0 }, stopped: `${commits} calls are needed for the commits' check runs alone, and ${limit.remaining - 1} are left` }, runs.length);
-    process.exit(0);
+
+  /** Through GraphQL: its result, or why it couldn't (then the REST way reads instead). */
+  const throughGraphql = () => {
+    const points = rateLimit('graphql');
+    // A batch's query costs about a hundred points: room for the week's, with some to spare.
+    const needed = Math.ceil(commits / GQL.commits) * 100;
+    if (points && points.remaining < needed) return { why: `GraphQL has ${points.remaining} points left, and about ${needed} are needed` };
+    process.stderr.write(`flaky-week: ${runs.length} runs, ${commits} commits, through GraphQL: about ${needed} points` + (points ? `; ${points.remaining} left\n` : '\n'));
+    let repo;
+    try {
+      repo = gh(['repo', 'view', '--json', 'nameWithOwner', '--jq', '.nameWithOwner'], { waitMs }).trim();
+    } catch (error) {
+      return { why: `GraphQL failed: ${String(error.message).split('\n')[0]}` };
+    }
+    let last = null;
+    const fetch = (request) => {
+      // The last answer's own count: never a query it can't pay for.
+      if (last && last.remaining < last.cost) throw new RateLimited(`the GraphQL rate limit was reached (${last.remaining} points left)`);
+      const body = JSON.parse(gh(['api', 'graphql', '-f', `query=${queryOf(request, repo)}`], { waitMs }));
+      last = body.data?.rateLimit ?? last;
+      return answerOf(request, body.data);
+    };
+    try {
+      const result = collectGraphql({ runs, fetch, pause: () => sleep(1000 / rate) });
+      // Its limit reached: the REST way reads the week instead, whole (never half of each).
+      return result.stopped ? { why: `GraphQL stopped: ${result.stopped}` } : { result };
+    } catch (error) {
+      return { why: `GraphQL failed: ${String(error.message).split('\n')[0]}` };
+    }
+  };
+
+  /** The REST way (#532's): its own budget checks first. */
+  const throughRest = () => {
+    process.stderr.write(`flaky-week: ${runs.length} runs, ${commits} commits, through REST: about ${commits} calls for their check runs, then one per check run with annotations` + (limit ? `; ${limit.remaining} calls left\n` : '\n'));
+    if (limit && limit.remaining - 1 < commits) return empty(`${commits} calls are needed for the commits' check runs alone, and ${limit.remaining - 1} are left`);
+    return collect({
+      runs,
+      checkRunsOf: (sha) => gh(['api', '--paginate', `repos/{owner}/{repo}/commits/${sha}/check-runs?per_page=100`, '--jq', '.check_runs[] | select(.output.annotations_count > 0) | .id'], { waitMs }).split('\n').filter(Boolean),
+      // Every page of a run's annotations (more than the first 30), as the GraphQL way reads them.
+      annotationsOf: (id) => JSON.parse(gh(['api', '--paginate', '--slurp', `repos/{owner}/{repo}/check-runs/${id}/annotations?per_page=100`], { waitMs })).flat(),
+      pause: () => sleep(1000 / rate),
+      budget: (needed) => {
+        const now = rateLimit();
+        process.stderr.write(`flaky-week: ${needed} check runs to read` + (now ? `; ${now.remaining} calls left\n` : '\n'));
+        if (now && now.remaining < needed) throw new RateLimited(`${needed} calls are needed for the annotations, and ${now.remaining} are left`, now.reset);
+      },
+    });
+  };
+
+  const graphql = restOnly ? { why: 'asked for (--rest)' } : throughGraphql();
+  if (graphql.result) print(graphql.result, runs.length, 'GraphQL');
+  else {
+    process.stderr.write(`flaky-week: through REST: ${graphql.why}\n`);
+    print(throughRest(), runs.length, `REST (${graphql.why})`);
   }
-  const result = collect({
-    runs,
-    checkRunsOf: (sha) => gh(['api', '--paginate', `repos/{owner}/{repo}/commits/${sha}/check-runs?per_page=100`, '--jq', '.check_runs[] | select(.output.annotations_count > 0) | .id'], { waitMs }).split('\n').filter(Boolean),
-    annotationsOf: (id) => JSON.parse(gh(['api', `repos/{owner}/{repo}/check-runs/${id}/annotations`], { waitMs })),
-    pause: () => sleep(1000 / rate),
-    budget: (needed) => {
-      const now = rateLimit();
-      process.stderr.write(`flaky-week: ${needed} check runs to read` + (now ? `; ${now.remaining} calls left\n` : '\n'));
-      if (now && now.remaining < needed) throw new RateLimited(`${needed} calls are needed for the annotations, and ${now.remaining} are left`, now.reset);
-    },
-  });
-  print(result, runs.length);
 }
