@@ -97,6 +97,12 @@ describe('Where pages are going (Fable’s B2 and B4 on #610)', () => {
     reachPending(as(member), 0, reachAddress('blob:https://shop.test/5d1c', null));
     expect(reachConflict(as(acted))).toMatchObject({ site: 'shop.test', bySite: true });
     reachSettled(as(member));
+    // Any about: address takes the initiator's origin: a trailing slash, a fragment, srcdoc (#610 r3, Opus's (a); (d)).
+    for (const url of ['about:blank/', 'about:blank/#x', 'about:srcdoc', 'ABOUT:BLANK?x']) {
+      reachPending(as(member), 0, reachAddress(url, { origin: 'https://shop.test' }));
+      expect(reachConflict(as(acted)), url).toMatchObject({ site: 'shop.test', bySite: true });
+      reachSettled(as(member));
+    }
     // Started by a frame of the member's own site, or an opaque one, or a data: address: no conflict.
     for (const [url, initiator] of [['about:blank', { origin: 'https://id.test' }], ['about:srcdoc', { origin: 'null' }], ['data:text/html,x', null], ['blob:null/5d1c', null]] as const) {
       reachPending(as(member), 0, reachAddress(url, initiator));

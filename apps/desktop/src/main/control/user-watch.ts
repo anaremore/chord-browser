@@ -29,7 +29,7 @@ import { randomBytes } from 'node:crypto';
 import { PRINT_HOLD_WORLD, printAsks, printBinding, printHold, printUntil } from '../agents/agent-scripts';
 import type { WebContents } from 'electron';
 import { withDebugger } from '../debugger-queue';
-import { reachConflict, reachMembers, reachReady, reachSiteKnown, reachSiteOf, reachSites, type ReachConflict } from './reach';
+import { reachConflict, reachMembers, reachReady, reachSiteKnown, reachSiteOf, reachSites, reachUnknown, type ReachConflict } from './reach';
 import { failHeld, holdSends, holding, sendHoldDeps, unholdSends, type SendHoldDeps } from './sends';
 
 /** How long after the assistant's last action in the tab what the page sends is still asked about. */
@@ -831,14 +831,14 @@ export function userTabReachOpen(contents: WebContents, url: string, yours = fal
  * page's own moves, and its group's, are #605's gate: tabs.ts' guardRelatedNavigations, which asks this too). True if
  * it's refused (said in its chat).
  */
-export function userTabReachNavigation(contents: WebContents, url: string): boolean {
+export function userTabReachNavigation(contents: WebContents, url: string, as = url): boolean {
   if (!leasedNow(contents)) return false;
   const members = reachMembers(contents);
   if (members && !members.length) return false;
-  // Fail closed (#610 r1, Opus's N3, N4): no group known, no site for a web address (the list didn't load), or a
-  // member's frames that can't be read.
-  const site = reachSiteOf(url);
-  if (members && reachSiteKnown(url) && (!site || !members.some((m) => reachSites(m)?.has(site) ?? true))) return false;
+  // Fail closed (#610 r1, Opus's N3, N4): no group known, no site for a web address (the list didn't load), a member's
+  // frames that can't be read, or an about: address whose initiator can't be read (`as`, by the origin it will have: r3).
+  const site = reachSiteOf(as);
+  if (members && reachSiteKnown(as) && !reachUnknown(as) && (!site || !members.some((m) => reachSites(m)?.has(site) ?? true))) return false;
   // Its own move, said as its own (#610 r1, Fable's S1).
   noteUserTab(contents, 'reachSelf', url.slice(0, 4096));
   return true;
@@ -850,10 +850,12 @@ export function userTabReachNavigation(contents: WebContents, url: string): bool
  * it's refused (said in the acted tab's chat). Fails closed: no group known, no site for a web address, the acted tab's
  * frames unreadable.
  */
-export function userTabReachMember(contents: WebContents, url: string): boolean {
+export function userTabReachMember(contents: WebContents, url: string, as = url): boolean {
   if (!anyUserLease()) return false;
-  const known = reachSiteKnown(url);
-  const site = reachSiteOf(url);
+  // By the origin its document will have (`as`: an about: address the initiator's, #610 r3); one that can't be known,
+  // as any site's.
+  const known = reachSiteKnown(as) && !reachUnknown(as);
+  const site = reachSiteOf(as);
   if (known && !site) return false;
   for (const acted of reachMembers(contents) ?? [...leased]) {
     if (!leasedNow(acted)) continue;

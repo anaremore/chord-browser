@@ -43,7 +43,7 @@ function yourTab() {
 
 type Case = {
   /** What's missing: the site list, the group, or a page's frames. */
-  missing: 'sites' | 'group' | 'acted frames' | 'member frames';
+  missing: 'sites' | 'group' | 'acted frames' | 'member frames' | 'initiator';
   gate: 'open' | 'open (yours)' | 'navigation' | 'member';
   /** The address the gate is asked about: never a site the other side has, so only the missing piece refuses it. */
   url: string;
@@ -74,10 +74,12 @@ async function ask({ missing, gate, url, stranger }: Case, take: boolean): Promi
     else reach.setReachGroup(null as never);
     if (take && missing === 'acted frames') unreadable(acted);
     if (take && missing === 'member frames') unreadable(member);
+    // An about: address by the origin it will have (#610 r3, (e)): a third site's initiator's, or none to be read.
+    const as = reach.reachAddress(url, take && missing === 'initiator' ? null : { origin: 'https://elsewhere.example' });
     if (gate === 'open') return watch.userTabReachOpen(from, url);
     if (gate === 'open (yours)') return watch.userTabReachOpen(from, url, true);
-    if (gate === 'navigation') return watch.userTabReachNavigation(a, url);
-    return watch.userTabReachMember(from, url);
+    if (gate === 'navigation') return watch.userTabReachNavigation(a, url, as);
+    return watch.userTabReachMember(from, url, as);
   } finally {
     watch.endUserLease(a);
   }
@@ -102,6 +104,9 @@ describe('The group’s gates fail closed (#607; #610 r2)', () => {
     // into the acted tab's site, is refused; with a group known, it's no business of the lease's.
     { missing: 'group', gate: 'open', url: 'https://elsewhere.example/w', stranger: true },
     { missing: 'group', gate: 'member', url: 'https://www.game.example/m', stranger: true },
+    // An about: address whose initiator can't be read (it went first): its origin unknown, as any site's (#610 r3).
+    { missing: 'initiator', gate: 'navigation', url: 'about:blank' },
+    { missing: 'initiator', gate: 'member', url: 'about:blank#x' },
   ];
   it.each(cases)('$gate with no $missing (a stranger asking: $stranger): refused; with it, let through', async (c) => {
     expect(await ask(c, false), 'the control').toBe(false);

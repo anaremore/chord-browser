@@ -93,18 +93,24 @@ const UNKNOWN = 'chord-reach:unknown';
 
 /**
  * The address a navigation's document will have its origin by (#610 r2, Fable's S1): a `blob:` its inner address (its
- * creator's); `about:blank` and `about:srcdoc` the origin of the frame that started it, or, if that can't be read (none
- * given: it may have gone first), unknown, which counts as any site. Anything else as it is (`data:` is opaque: no site).
+ * creator's); any `about:` address (`about:blank`, `about:srcdoc`, `about:blank/` and the like: #610 r3, Opus's (a)) the
+ * origin of the frame that started it, or, if that can't be read (none given: it may have gone first), unknown, which
+ * counts as any site. Anything else as it is (`data:` is opaque: no site).
  */
 export function reachAddress(url: string, initiator?: { readonly origin: string } | null): string {
   if (/^blob:/i.test(url)) return url.slice(5);
-  if (!/^about:(blank|srcdoc)([?#]|$)/i.test(url)) return url;
+  if (!/^about:/i.test(url)) return url;
   try {
     const origin = initiator?.origin;
     return origin && origin !== 'null' ? origin : origin === 'null' ? 'about:blank' : UNKNOWN;
   } catch {
     return UNKNOWN;
   }
+}
+
+/** Whether an address (reachAddress') is one whose site can't be known: the gates refuse it (fail closed, #610 r3). */
+export function reachUnknown(url: string): boolean {
+  return url === UNKNOWN;
 }
 
 /** Whether a page has a navigation under way whose site can't be known (fail closed). */

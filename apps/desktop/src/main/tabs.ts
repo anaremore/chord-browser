@@ -129,6 +129,15 @@ export function relatedCatching(contents: WebContents): WebContents | null {
 }
 
 /** A frame's key among a page's navigations under way (#607): its tree node, or one for any that can't be read. */
+/** A frame's parent, if it has one and it can be read (null otherwise). */
+function parentOf(frame: WebFrameMain | null | undefined): WebFrameMain | null {
+  try {
+    return frame?.parent ?? null;
+  } catch {
+    return null;
+  }
+}
+
 function frameKey(frame: WebFrameMain | null | undefined): number {
   try {
     return frame?.frameTreeNodeId ?? -1;
@@ -171,8 +180,9 @@ export function guardRelatedNavigations(contents: WebContents): void {
   contents.on('did-start-navigation', (details) => {
     if (details.isSameDocument) return;
     // #607: where each frame is going counts among the page's sites till it stops loading (#610 r1, Fable's B4); an
-    // about:blank or blob: by the origin it will have (#610 r2, Fable's S1).
-    reachPending(contents, frameKey(details.frame), reachAddress(details.url, details.initiator));
+    // about: or blob: address by the origin it will have (#610 r2, Fable's S1). A frame's with no initiator (an empty
+    // iframe's first page) by its parent's, whose origin it takes (#610 r3, Fable's A); a main frame's stays unknown.
+    reachPending(contents, frameKey(details.frame), reachAddress(details.url, details.initiator ?? (details.isMainFrame ? null : parentOf(details.frame))));
     if (!details.isMainFrame) return;
     if (details.initiator) yourLoad.delete(contents);
     else yourLoad.add(contents);
@@ -187,13 +197,18 @@ export function guardRelatedNavigations(contents: WebContents): void {
   // #607: a redirect is asked as its start was (#610 r1, Opus's B3: a frame sent to its own site, redirected into the
   // other's).
   contents.on('will-redirect', (event, url) => {
-    if (anyUserLease() && (userTabReachNavigation(contents, url) || userTabReachMember(contents, url))) event.preventDefault();
+    if (!anyUserLease()) return;
+    // By the origin its document will have (#610 r3, (e)).
+    const as = reachAddress(url, event.initiator);
+    if (userTabReachNavigation(contents, url, as) || userTabReachMember(contents, url, as)) event.preventDefault();
   });
   contents.on('will-frame-navigate', (event) => {
     if (!anyUserLease()) return;
     // #607: the acted tab's own frame going to a site a page of its group has (said there); a page of its group going to
     // a site the acted tab has, whoever started it, yours too (#610 r1, Opus's S2: said in the acted tab).
-    if (userTabReachNavigation(contents, event.url) || userTabReachMember(contents, event.url)) return void event.preventDefault();
+    // By the origin its document will have: an about: or blob: address of the initiator's or creator's site (#610 r3, (e)).
+    const as = reachAddress(event.url, event.initiator ?? (event.isMainFrame ? null : parentOf(event.frame)));
+    if (userTabReachNavigation(contents, event.url, as) || userTabReachMember(contents, event.url, as)) return void event.preventDefault();
     const by = event.initiator ? electronContents.fromFrame(event.initiator) : undefined;
     const catcher = by && by !== contents && !by.isDestroyed() && userTabCatching(by) ? by : relatedCatching(contents);
     if (!catcher) return;

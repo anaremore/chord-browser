@@ -35,8 +35,8 @@ vi.mock('../../src/main/control/user-watch', () => ({
   noteUserTab: (_c: unknown, what: string, detail: string) => void assisted.notes.push(`${what}: ${detail}`),
   // #607: no window of a group being acted in here, unless a row says which addresses its gates refuse.
   userTabReachOpen: () => false,
-  userTabReachMember: (_c: unknown, url: string) => (assisted.reach.asked.push(`member ${url}`), assisted.reach.member.has(url)),
-  userTabReachNavigation: (_c: unknown, url: string) => (assisted.reach.asked.push(`navigation ${url}`), assisted.reach.navigation.has(url)),
+  userTabReachMember: (_c: unknown, url: string, as?: string) => (assisted.reach.asked.push(`member ${url}${as && as !== url ? ` as ${as}` : ''}`), assisted.reach.member.has(url)),
+  userTabReachNavigation: (_c: unknown, url: string, as?: string) => (assisted.reach.asked.push(`navigation ${url}${as && as !== url ? ` as ${as}` : ''}`), assisted.reach.navigation.has(url)),
 }));
 
 const agentInput = vi.hoisted(() => ({ on: false }));
@@ -218,6 +218,17 @@ describe('What the assistant’s click opens from a tab of yours (S18 M2e-2b)', 
       t.page.emit('will-redirect', redirect, 'https://elsewhere.example/');
       expect(redirect.preventDefault).not.toHaveBeenCalled();
       expect(assisted.reach.asked).toEqual(['navigation https://elsewhere.example/', 'member https://elsewhere.example/']);
+      // An about: address is asked by the origin its document will have: its initiator's, or, for a frame with none,
+      // its parent's (#610 r3, (e)).
+      assisted.reach.asked.length = 0;
+      t.page.emit('will-frame-navigate', { isMainFrame: true, url: 'about:blank', initiator: { origin: 'https://game.example' }, preventDefault: vi.fn() });
+      t.page.emit('will-frame-navigate', { isMainFrame: false, url: 'about:srcdoc', initiator: null, frame: { parent: { origin: 'https://code.example' } }, preventDefault: vi.fn() });
+      expect(assisted.reach.asked).toEqual([
+        'navigation about:blank as https://game.example',
+        'member about:blank as https://game.example',
+        'navigation about:srcdoc as https://code.example',
+        'member about:srcdoc as https://code.example',
+      ]);
       // No lease on anywhere: not asked.
       assisted.on = false;
       assisted.reach.asked.length = 0;

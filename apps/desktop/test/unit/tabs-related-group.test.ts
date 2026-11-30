@@ -123,6 +123,18 @@ describe('Navigations under way, as tabs.ts hears them (#610 r2: the wiring, whi
     member.emit('did-redirect-navigation', { url: 'https://www.shop.test/landing', isSameDocument: false, isMainFrame: true, frame: member.mainFrame });
     expect(await begin(acted)).toBe('reach');
     member.emit('did-stop-loading');
+    // #610 r3, Fable's A: an empty frame's first page, no initiator, takes its parent's origin: the member's own (no
+    // conflict), never unknown. A main frame's with none stays unknown (a conflict).
+    const memberFrame = { origin: 'about:blank', processId: 802, url: 'about:blank', frameTreeNodeId: 9, parent: member.mainFrame };
+    member.emit('did-start-navigation', { url: 'about:blank', isSameDocument: false, isMainFrame: false, frame: memberFrame, initiator: null });
+    expect(await begin(acted)).toBe('no');
+    acted.emit('did-start-navigation', { url: 'about:blank', isSameDocument: false, isMainFrame: false, frame: { ...memberFrame, parent: acted.mainFrame }, initiator: null });
+    expect(await begin(acted)).toBe('no');
+    member.emit('did-stop-loading');
+    acted.emit('did-stop-loading');
+    member.emit('did-start-navigation', { url: 'about:blank', isSameDocument: false, isMainFrame: true, frame: member.mainFrame, initiator: null });
+    expect(await begin(acted)).toBe('reach');
+    member.emit('did-stop-loading');
     // Fable's S1: sent to about:blank by the acted page (its origin is shop.test's then).
     member.emit('did-start-navigation', { url: 'about:blank', isSameDocument: false, isMainFrame: true, frame: member.mainFrame, initiator: acted.mainFrame });
     expect(await begin(acted)).toBe('reach');
