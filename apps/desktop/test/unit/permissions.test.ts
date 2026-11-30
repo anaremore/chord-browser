@@ -16,7 +16,7 @@ function setup() {
   // You allowed meet.test everything it asks for.
   state.sitePermissions = { 'https://meet.test': { camera: 'allow', microphone: 'allow', location: 'allow', notifications: 'allow', 'clipboard-read': 'allow' } };
   const broker = new PermissionBroker();
-  const pages = { mine: { id: 'mine' }, agent: { id: 'agent' } };
+  const pages = { mine: { id: 'mine', isDestroyed: () => false, forcefullyCrashRenderer: vi.fn() }, agent: { id: 'agent', isDestroyed: () => false, forcefullyCrashRenderer: vi.fn() } };
   const onChange = vi.fn();
   broker.connect({ state: () => state, dispatch: vi.fn(), nodeFor: (c) => (c as unknown as { id: string }).id as never, onChange, agentTab: (nodeId) => nodeId === 'agent' });
   let request!: RequestHandler;
@@ -28,10 +28,18 @@ function setup() {
     return granted;
   };
   const has = (page: keyof typeof pages, permission: string) => check(pages[page] as unknown as WebContents, permission, 'https://meet.test', {});
-  return { broker, ask, has, onChange };
+  return { broker, ask, has, onChange, pages };
 }
 
 describe('an outside agent’s tab asks for a permission', () => {
+  it('display-capture for your tab with no picker asked inside the grant (a desktop source another way): your page is stopped (display-capture.ts)', () => {
+    const t = setup();
+    expect(t.ask('mine', 'display-capture')).toBe(true);
+    expect(t.pages.mine.forcefullyCrashRenderer).toHaveBeenCalledTimes(1);
+    expect(t.ask('agent', 'display-capture')).toBe(false);
+    expect(t.pages.agent.forcefullyCrashRenderer).not.toHaveBeenCalled();
+  });
+
   // [permission, what the agent's tab gets, what yours gets (by your saved answer)]
   const table: [string, boolean, boolean][] = [
     ['media', false, true],

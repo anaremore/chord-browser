@@ -45,6 +45,8 @@ const capturer = (title: string) =>
 const slides = `<style>html, body { margin: 0; height: 100%; background: rgb(255, 0, 0); }</style><script>window.paint = (c) => { document.body.style.background = c; };</script>${mediaPage({ title: 'Slides', seconds: 6 })}`;
 
 let site: { server: Server; origin: string; host: string };
+/** What pages told the server (a desktop source that reached the page says so at once). */
+const reached: string[] = [];
 test.beforeAll(async () => {
   const pages: Record<string, string> = {
     '/meet': capturer('Meet'),
@@ -52,8 +54,13 @@ test.beforeAll(async () => {
     '/slides': slides,
     '/other': '<title>Other</title><p>Nothing to see.</p>',
     '/notes': '<title>Release notes</title><p>What changed.</p>',
+    // A page asking for the screen another way than getDisplayMedia: getUserMedia with a desktop source, no picker.
+    // The moment it gets a track it tells the server, before anything else.
+    '/desktop-source':
+      '<title>Desktop</title><button id="go">Go</button><script>document.getElementById("go").onclick = () => navigator.mediaDevices.getUserMedia({ audio: false, video: { mandatory: { chromeMediaSource: "desktop" } } }).then((s) => { fetch("/got?" + encodeURIComponent(s.getVideoTracks()[0].label)); document.documentElement.dataset.share = "got " + s.getVideoTracks()[0].readyState; }, (e) => { document.documentElement.dataset.share = "refused: " + e.name; });</script>',
   };
   const server = createServer((req, res) => {
+    if ((req.url ?? '').startsWith('/got')) reached.push(req.url!);
     const body = pages[(req.url ?? '/').split('?')[0]!];
     res.writeHead(body ? 200 : 404, { 'content-type': 'text/html; charset=utf-8' });
     res.end(body ?? 'not found');
@@ -194,6 +201,29 @@ test('a tab shared from Chord’s picker: the page gets its frames and its sound
     await expect.poll(() => shareState(meet)).toBe('ended');
     await expect(row(shell, 'Meet').locator('[aria-label="Stop sharing"]')).toHaveCount(0);
     await expect.poll(() => liveOf(shell, 'Slides')).toMatchObject({ shared: false });
+  } finally {
+    await app.close();
+  }
+});
+
+test('a page can’t capture the screen without Chord’s picker: a desktop source through getUserMedia never gets a track', async () => {
+  const app = await launch({ CHORD_HOME_URL: `${site.origin}/desktop-source` });
+  try {
+    const shell = await pageWhere(app, isShell);
+    const page = await pageWhere(app, (url) => url === `${site.origin}/desktop-source`);
+    await expect(row(shell, 'Desktop')).toBeVisible();
+    reached.length = 0;
+    // Chord stops the page as it asks, which can land while the click is still being answered.
+    await page.locator('#go').click().catch((error: unknown) => {
+      if (!String(error).includes('Target crashed')) throw error;
+    });
+    await new Promise((r) => setTimeout(r, 4000));
+    // Never a track: the server never heard of one, and the page (if it's still there) holds none.
+    expect(reached).toEqual([]);
+    const state = await page.evaluate(() => document.documentElement.dataset['share'] ?? null).catch(() => 'page stopped');
+    expect(String(state)).not.toMatch(/^got/);
+    // Nothing shared: no picker asked, no sharing row.
+    expect((await liveOf(shell, 'Desktop'))?.['sharing'] ?? false).toBe(false);
   } finally {
     await app.close();
   }
