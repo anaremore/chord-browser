@@ -141,10 +141,14 @@ export function frameDocumentOf(el: Element, origin: string, record: SandboxReco
 function frameCheck(el: Element, origin: string, record: SandboxRecord): Document | 'unnavigated' | null {
   try {
     const doc = contentDocumentOf(el);
-    if (Element.prototype.getAttribute.call(el, 'sandbox') !== null || record(el)) {
+    // A sandbox attribute: its document is refused for good (its flags last until the frame's next navigation).
+    if (Element.prototype.getAttribute.call(el, 'sandbox') !== null) {
       if (doc) refused.add(doc);
       return null;
     }
+    // The record can't vouch for it yet (its load not heard: a slow answer page, #521 r1): not now, asked again at
+    // every use, and the frame's load starts another look. Never refused for good on that alone.
+    if (record(el)) return null;
     if (!doc || refused.has(doc)) return null;
     const url = String(urlOf.call(doc));
     if (!/^https?:/i.test(url)) return null;

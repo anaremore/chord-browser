@@ -138,13 +138,13 @@ export interface PasswordDetectorOptions {
 }
 
 /**
- * A frame sign-in's `frameUrl` as main accepts it (#68): http(s), of the sender's origin (3C's frames are the top's
+ * A frame sign-in's `frameUrl` as main accepts it (#68): of the sender's origin (http(s); 3C's frames are the top's
  * origin), its fragment already stripped. Null when it's malformed or isn't: the candidate is refused then.
  */
 export function acceptedFrameUrl(frameUrl: string, origin: string): string | null {
   try {
+    // The sender's origin is http(s) (pageOrigin), so this is the scheme's check too.
     const url = new URL(frameUrl);
-    if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
     if (url.origin !== origin || url.hash !== '' || frameUrl.includes('#')) return null;
     return frameUrl;
   } catch {
@@ -297,7 +297,12 @@ export function createPasswordDetector(options: PasswordDetectorOptions): Passwo
       if (m.frameUrl !== undefined) {
         const url = acceptedFrameUrl(m.frameUrl, origin);
         if (!url) return;
-        frames = options.framesOf ? framesAt(options.framesOf(contents), url) : [];
+        try {
+          frames = options.framesOf ? framesAt(options.framesOf(contents), url) : [];
+        } catch {
+          // A frame going as it's read: none found, judged as before.
+          frames = [];
+        }
       }
       // A private window never saves: what was typed there isn't even held.
       if ((entryOf()?.isPrivate ?? true) && m.values) {

@@ -12,7 +12,8 @@
  * 4. **A frame loaded sandboxed, its attribute removed at its load** (P3a, the real sentinel's record): the agent is
  *    awake on the page's own field, and the frame's sign-in gets no menu and sends nothing.
  * 5. **A frame sign-in's own answer** (#68): a form in the frame posts within the frame. A 401, or a 200 with the form
- *    drawn again, takes the sign-in back (no save card left); a frame sandboxed by a CSP header (allow-same-origin)
+ *    drawn again (also once its page's load is held by a slow image), takes the sign-in back (no save card left); the
+ *    probe's clean message, read in the agent's world, is Chromium's exact string; a frame sandboxed by a CSP header (allow-same-origin)
  *    sends nothing; a 302 then a 200 is signed in; a 200 to another page is saved as before.
  */
 import { createServer, type Server } from 'node:http';
@@ -62,22 +63,28 @@ function startSite(): Promise<Site> {
       req.on('end', () => {
         if (mode === '401') res.writeHead(401, { 'content-type': 'text/html; charset=utf-8' }).end('<!doctype html><p>Wrong password.</p>');
         else if (mode === 'redirect') res.writeHead(302, { location: '/frame-done' }).end();
+        else if (mode === 'slow') res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(`${FRAME_FORM('slow')}<img src="/slow.png" alt="">`);
         else if (mode === 'again') res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(FRAME_FORM('again'));
         else res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end('<!doctype html><p>Signed in.</p>');
       });
+      return;
+    }
+    // An image that holds the answer page's load (#521 r1: its load not heard when the old window goes).
+    if (req.url === '/slow.png') {
+      setTimeout(() => res.writeHead(404).end(), 2_500);
       return;
     }
     if (req.url === '/frame-done') {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end('<!doctype html><p>Signed in.</p>');
       return;
     }
-    const framed = req.url?.match(/^\/frame-form\/(401|again|ok|csp|redirect)$/);
+    const framed = req.url?.match(/^\/frame-form\/(401|again|ok|csp|redirect|slow)$/);
     if (framed) {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', ...(framed[1] === 'csp' ? { 'content-security-policy': 'sandbox allow-same-origin allow-scripts allow-forms' } : {}) });
       res.end(FRAME_FORM(framed[1]!));
       return;
     }
-    const outer = req.url?.match(/^\/frame-login\/(401|again|ok|csp|redirect)$/);
+    const outer = req.url?.match(/^\/frame-login\/(401|again|ok|csp|redirect|slow)$/);
     if (outer) {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
       res.end(`<!doctype html><title>Sign in</title><h1>Sign in</h1><iframe id="fr" src="/frame-form/${outer[1]}" style="width:420px;height:260px;border:0"></iframe>`);
@@ -239,6 +246,23 @@ test('passwords: a frame sign-in’s own answer: a 401 or its form again takes i
     await signIn('again');
     expect(await types(app)).toContain('failed');
     await expect(save).toHaveCount(0);
+
+    // The same, the answer page's load held 2.5 s by an image (#521 r1): its form is still read, and taken back.
+    await signIn('slow');
+    expect(await types(app)).toContain('failed');
+    await expect(save).toHaveCount(0);
+
+    // The canary, in Electron (the agent's world): a clean frame's message is Chromium's exact full string (#521 r1).
+    await page.goto(`${site.origin}/frame-login/ok`);
+    await expect
+      .poll(() =>
+        inAgentWorld(
+          app,
+          `${site.origin}/frame-login/ok`,
+          `(() => { const f = document.getElementById('fr'); try { Object.getOwnPropertyDescriptor(Document.prototype, 'domain').set.call(f.contentDocument, ''); return 'no throw'; } catch (e) { return String(e.message); } })()`,
+        ),
+      )
+      .toBe("Failed to set the 'domain' property on 'Document': '' is an empty domain.");
 
     // A frame sandboxed by a CSP header, allow-same-origin: never used.
     await signIn('csp');

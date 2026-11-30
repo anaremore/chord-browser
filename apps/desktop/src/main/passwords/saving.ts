@@ -437,8 +437,9 @@ export class SubmissionTracker {
     // your own forgets it. Either way a late error from the next document isn't this sign-in's: it numbers its forms afresh.
     // A second navigation before the first was judged goes on being judged, for the same sign-in (review round 2 of #62).
     const judgingBefore = this.liveLateNav();
-    // A main-frame navigation: the frames followed for a frame's sign-in go (#68).
+    // A main-frame navigation: the frames followed for a frame's sign-in go (#68), and the last report is the old page's.
     this.framed = null;
+    this.lastReport = new Set();
     // Open before `until`, closed at it: the assist's held writes come due at `until` (review round 3 of #62).
     const late = this.lately && this.now() < this.lately.until ? this.lately : (judgingBefore?.late ?? null);
     this.lately = null;
@@ -599,6 +600,7 @@ export class SubmissionTracker {
   private forget(): void {
     this.dropValues();
     this.framed = null;
+    this.lastReport = new Set();
     this.held = null;
     this.lately = null;
     this.phase = { t: 'idle' };

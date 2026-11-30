@@ -25,6 +25,8 @@ let recorder = '';
 let pages: Record<string, string> = {};
 /** Response headers by path (a CSP `sandbox`). */
 let headers: Record<string, Record<string, string>> = {};
+/** How long each path's answer waits, in ms (a slow answer page, #521 r1). */
+let delays: Record<string, number> = {};
 test.beforeAll(async () => {
   script = await bundleAgent({ entry: join(import.meta.dirname, 'agent-entry.ts'), minify: false });
   recorder = await bundleAgent({ entry: join(import.meta.dirname, 'sandbox-recorder.ts'), minify: true });
@@ -32,11 +34,13 @@ test.beforeAll(async () => {
 test.beforeEach(async ({ context }) => {
   pages = {};
   headers = {};
+  delays = {};
   // The sentinel's sandbox record, from each document's start, as the preload keeps it.
   await context.addInitScript({ content: recorder });
-  await context.route('**/*', (route) => {
+  await context.route('**/*', async (route) => {
     const url = new URL(route.request().url());
     if (url.origin !== ORIGIN && url.origin !== OTHER) return route.abort();
+    if (delays[url.pathname]) await new Promise((done) => setTimeout(done, delays[url.pathname]));
     const body = pages[url.pathname];
     return body === undefined
       ? route.fulfill({ status: 404, body: '' })
@@ -814,8 +818,8 @@ test('#68: a clean sign-in frame inside a header-sandboxed parent (its flags inh
 
 test('#68: no document.domain setter at the agent’s start: every frame refused, and the top’s own sign-in still works', async ({ page }) => {
   await page.addInitScript(() => {
-    const d = Object.getOwnPropertyDescriptor(Document.prototype, 'domain')!;
-    Object.defineProperty(Document.prototype, 'domain', { get: d.get, set: undefined, configurable: true });
+    // No property at all (r1: a descriptor with no setter didn't tell `?.set ?? null` from `!.set!`).
+    delete (Document.prototype as unknown as { domain?: unknown }).domain;
   });
   const a = await open(page, `${SIGN_IN('top')}${frame('/login')}`, { '/login': SIGN_IN() });
   await notUsed(page, a);
@@ -830,6 +834,7 @@ for (const [name, outcome, sandboxed] of [
   ['another message', 'other', true],
   ['no throw', 'none', true],
   ['no setter', 'no-setter', true],
+  ['the clean tail after another prefix (r1)', 'tail', true],
 ] as const) {
   test(`#68 unit: the probe, ${name}: ${sandboxed ? 'sandboxed (refused)' : 'clean'}`, async ({ page }) => {
     await open(page, '<p>Top</p>');
@@ -843,12 +848,15 @@ test('#68: a frame’s submit carries its address (no fragment), its blur and th
   await fr.locator('#p').fill('typed pass');
   await page.locator('#top #u').click();
   await a.settle();
+  // Its blur (leaving the frame's field), before anything is cleared: sent, and with no address (r1).
+  const blurs = (await a.of('candidate')).filter((c) => c['signal'] === 'blur');
+  expect(blurs.length).toBeGreaterThan(0);
+  expect(blurs.filter((c) => 'frameUrl' in c)).toEqual([]);
   await a.clear();
   await fr.locator('#p').press('Enter');
   await a.settle();
   const frameSubmit = (await a.of('candidate')).find((c) => c['signal'] !== 'blur');
   expect(frameSubmit?.['frameUrl']).toBe(`${ORIGIN}/login`);
-  expect((await a.of('candidate')).filter((c) => c['signal'] === 'blur' && 'frameUrl' in c)).toEqual([]);
   await page.waitForTimeout(1100);
   await a.clear();
   await page.locator('#top #p').fill('top pass');
@@ -870,3 +878,29 @@ test('#68: a frame whose address is over 2,048 characters: its submit carries no
   expect(c).toBeDefined();
   expect('frameUrl' in c!).toBe(false);
 });
+
+// #521 r1 (Fable's B-1): a frame's answer page that loads slowly, an image holding its load (not heard at the old
+// window's pagehide look).
+const POSTING = '<form method="post" action="/answer"><input id="u" name="email" type="email" aria-label="Email"><input id="p" name="password" type="password" aria-label="Password"><button id="go">Sign in</button></form>';
+for (const ms of [150, 600]) {
+  test(`#521 r1: a frame sign-in answered with its form again, its load ${ms} ms late: the redrawn form is reported, and its field gets the menu`, async ({ page }) => {
+    delays['/slow.png'] = ms;
+    const a = await open(page, frame('/login'), { '/login': POSTING, '/answer': `${POSTING}<img src="/slow.png" alt="">` });
+    const fr = page.frameLocator('#fr');
+    await fr.locator('#u').fill('ada@example.com');
+    await fr.locator('#p').fill('wrong pass');
+    const before = await formIds(a);
+    await fr.locator('#p').press('Enter');
+    await page.waitForURL(/./);
+    await expect.poll(() => page.frames().find((f) => f.url().endsWith('/answer'))?.url() ?? '', { timeout: 5_000 }).toContain('/answer');
+    await page.waitForTimeout(ms + 500);
+    await a.settle();
+    // The answer page's form, reported (a form id the page didn't have before).
+    expect((await formIds(a)).filter((id) => !before.includes(id))).toHaveLength(1);
+    // The frame's second page is used: its field gets the menu.
+    await a.clear();
+    await fr.locator('#p').click();
+    await a.settle();
+    expect((await a.of('focus')).at(-1)).toMatchObject({ role: 'current-password' });
+  });
+}
