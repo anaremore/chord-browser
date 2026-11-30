@@ -88,6 +88,8 @@ window.shPost = (t) => sh.port.postMessage(t);</script>` +
         button('Back kid', `window.kid.postMessage('back', '*'); setTimeout(() => { try { window.kid.frames[0].fetch(location.origin + '/move?back-${n}', { method: 'POST', body: 'x' }); } catch {} }, 800)`) +
         // Fable's B on #610 r3: the window sent to about:blank takes this page's origin; then scripted from here.
         button('Blank kid', `try { window.kid.location = 'about:blank'; } catch {} setTimeout(() => { try { window.kid.fetch('/move?blank-${n}', { method: 'POST', body: 'x' }); } catch {} }, 400)`) +
+        // #618 r3 (Fable's N4): two navigations in the action (a frame loading, then going on), then the worker.
+        button('Frames then ping', `const f = document.createElement('iframe'); f.src = '/kid-inner?f1'; document.body.append(f); setTimeout(() => { f.src = '/kid-inner?f2'; setTimeout(() => swPost('nav-${n}'), 300); }, 300)`) +
         button('Noop', '0'),
     );
   });
@@ -224,8 +226,7 @@ test('the acted site’s service and shared workers: held, blocked between nothi
     await js(one, `shPost('after-sh'); 1`);
     await expect.poll(() => reached, { timeout: 15_000 }).toEqual(['POST /move?after-sh']);
 
-    // A stopped service worker: started and primed for the action, held from its first real request (the prime goes to
-    // an address no server answers).
+    // A stopped service worker: started, held and stopped again for the action, held from its first real request.
     await app.evaluate(async ({ webContents }, u) => {
       const d = webContents.getAllWebContents().find((x) => x.getURL() === u)!.debugger;
       d.attach('1.3');
@@ -244,6 +245,33 @@ test('the acted site’s service and shared workers: held, blocked between nothi
     expect(stopped.card, `${stopped.said} | ${JSON.stringify(reached)}`).toBe(true);
     // The step's card, or the tail's if the worker's send came just after the step settled: either way, Don't.
     expect(reached).toEqual([]);
+
+    // #618 r3 (Fable's N4): stopped again, then one action with two frame navigations before the worker's send: the
+    // worker the begin started isn't started again (never refused), and the send is held for the card.
+    await app.evaluate(async ({ webContents }, u) => {
+      const d = webContents.getAllWebContents().find((x) => x.getURL() === u)!.debugger;
+      d.attach('1.3');
+      await d.sendCommand('ServiceWorker.enable');
+      await d.sendCommand('ServiceWorker.stopAllWorkers');
+      d.detach();
+    }, one);
+    await shell.waitForTimeout(1000);
+    reached.length = 0;
+    const sendCards = mainPanel.getByRole('group', { name: /^Send data to / });
+    const cardsBefore = await sendCards.count();
+    const navs = await click('Frames then ping', 'deny', undefined, { settle: 0 });
+    expect(navs.said, navs.said).not.toContain('background worker that Chord can’t watch');
+    // The send comes after the two loads: the step's card, or the tail's once the step is done.
+    if (!navs.card) {
+      await expect.poll(() => sendCards.count(), { timeout: 10_000, message: `${navs.said} | ${JSON.stringify(reached)}` }).toBeGreaterThan(cardsBefore);
+      await shell.waitForTimeout(700);
+      await sendCards.last().getByRole('button', { name: 'Don’t', exact: true }).click();
+    }
+    await shell.waitForTimeout(7000);
+    expect(reached).toEqual([]);
+    // And the next action is allowed.
+    const after = await click('Noop');
+    expect(after.said).not.toContain('background worker that Chord can’t watch');
 
     // A worker started during the action: taken as found, and said; its later send in an action blocked.
     reached.length = 0;
@@ -308,7 +336,7 @@ test('the acted site’s service and shared workers: held, blocked between nothi
     reached.length = 0;
     const back = await click('Back kid', 'deny');
     const backOrigin = await innerOrigin();
-    console.log(`[#608] the window's own Back during the action: its frame on ${backOrigin}; card ${back.card}; ${back.said.slice(0, 400)}`);
+    console.log(`[#608] the window's own Back during the action: its frame on ${backOrigin}; card ${back.card} (${back.cardText.replace(/\s+/g, ' ').slice(0, 300)}); ${back.said.slice(0, 400)}`);
     expect(reached, `${back.said} | card: ${back.card}`).toEqual([]);
     // #607's member gate keeps the frame from coming back (Electron emits will-frame-navigate for a frame's Back to an
     // http page), said in the chat. (A stored about:blank's Back has no such event: #618's Limits.)

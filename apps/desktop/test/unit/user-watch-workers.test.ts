@@ -37,6 +37,8 @@ interface TabOptions {
   noLists?: boolean;
   /** A stopped worker started for the action that never says it stopped again. */
   neverStops?: boolean;
+  /** As one is started, another worker of the same script is listed first, held by no one (#618 r3, Opus's N2). */
+  decoyOnStart?: boolean;
   /** The tab's context as its debugger says it (none: unreadable). */
   context?: string | null;
 }
@@ -45,7 +47,7 @@ interface TabOptions {
  * A tab of yours on game.example (context `ctx`), with the targets given: its debugger attaches them (a session each),
  * starts and stops service workers as Chromium says (their versions' updates), and keeps every command it's sent.
  */
-function yourTab({ targets = [], stopped = [], scopes = {}, fail = new Set(), noLists = false, neverStops = false, context = 'ctx' }: TabOptions = {}) {
+function yourTab({ targets = [], stopped = [], scopes = {}, fail = new Set(), noLists = false, neverStops = false, decoyOnStart = false, context = 'ctx' }: TabOptions = {}) {
   const debug = new EventEmitter();
   let attached = false;
   let n = 0;
@@ -85,6 +87,7 @@ function yourTab({ targets = [], stopped = [], scopes = {}, fail = new Set(), no
       if (method === 'ServiceWorker.startWorker') {
         const v = stopped.find((s) => scopes[s.registrationId] === params['scopeURL'])!;
         const targetId = `started-${v.versionId}`;
+        if (decoyOnStart) live.push({ targetId: `decoy-${v.versionId}`, type: 'service_worker', url: v.scriptURL, browserContextId: 'ctx' });
         live.push({ targetId, type: 'service_worker', url: v.scriptURL, browserContextId: 'ctx' });
         queueMicrotask(() => versions([{ ...v, runningStatus: 'running', targetId }]));
       }
@@ -123,7 +126,7 @@ function yourTab({ targets = [], stopped = [], scopes = {}, fail = new Set(), no
     if (!live.some((t) => t.targetId === targetId)) live.push({ targetId, type: 'service_worker', url: v.scriptURL, browserContextId: 'ctx' });
     versions([{ ...v, runningStatus: 'running', targetId }]);
   };
-  return { contents, debug, sent, deps, notes, sessionOf, on, paused, answer, live, detachOf, slow, slowly: (on = true) => void (slowBlocks = on), wake };
+  return { contents, debug, sent, deps, notes, sessionOf, on, paused, answer, live, detachOf, slow, slowly: (on = true) => void (slowBlocks = on), wake, stopped };
 }
 
 const worker = (targetId: string, type: 'service_worker' | 'shared_worker', url: string, browserContextId = 'ctx'): Target => ({ targetId, type, url, browserContextId });
@@ -624,6 +627,25 @@ describe('The acted tab’s sites’ background workers (#608)', () => {
   });
 });
 
+describe('A lease lost lets go of its workers’ share (#618 r3: user-watch’s forget() calls)', () => {
+  it.each(['its debugger let go (DevTools)', 'its page gone'] as const)('%s: the tab’s next lease starts from the lists afresh, never one a lost lease kept', async (how) => {
+    const t = yourTab({ scopes: { '1': 'https://game.example/' }, stopped: [version('v1', '1', 'https://game.example/sw.js')] });
+    expect(await begin(t)).toBe('on');
+    let destroyed = false;
+    Object.assign(t.contents, { isDestroyed: () => destroyed });
+    if (how === 'its page gone') destroyed = true;
+    (t.debug as unknown as { detach(): void }).detach();
+    await new Promise((r) => setTimeout(r, 20));
+    destroyed = false;
+    // The registration goes meanwhile: lists kept from the lost lease would still have it (and start it).
+    t.stopped.splice(0);
+    const sent = t.sent.length;
+    expect(await begin(t), how).toBe('on');
+    expect(t.sent.slice(sent).some((c) => c.method === 'ServiceWorker.startWorker'), how).toBe(false);
+    endUserLease(t.contents);
+  });
+});
+
 describe('A WorkerHold by itself (#618 r2: the gates no lease row reaches)', () => {
   type Send = (m: string, p?: object, s?: string) => Promise<unknown>;
   const holdOn = (t: ReturnType<typeof yourTab>, over: Partial<ConstructorParameters<typeof WorkerHold>[0]> = {}) => {
@@ -734,5 +756,124 @@ describe('A WorkerHold by itself (#618 r2: the gates no lease row reaches)', () 
     while (t.slow.length) t.slow.shift()!.answer(true);
     await vi.advanceTimersByTimeAsync(0);
     expect(hold.failed).toBe(false);
+  });
+
+  it('the started worker is found by its own target, never another listed with its script and held by no one (#618 r3, Opus’s N2)', async () => {
+    const t = yourTab({ scopes: { '1': 'https://game.example/' }, stopped: [version('v1', '1', 'https://game.example/sw.js')], decoyOnStart: true });
+    (t.debug as unknown as { attach(): void }).attach();
+    const hold = holdOn(t);
+    hold.start();
+    expect(await hold.begin()).toBe(true);
+    expect(t.sessionOf('started-v1')).toBeDefined();
+    expect(t.sessionOf('decoy-v1')).toBeUndefined();
+  });
+
+  it('ServiceWorker off with the tab’s last lease, at its end or lost: its lists forgotten, so the next lease starts from the tab’s lists afresh (#618 r3)', async () => {
+    for (const how of ['end', 'forget'] as const) {
+      const t = yourTab({ scopes: { '1': 'https://game.example/' }, stopped: [version('v1', '1', 'https://game.example/sw.js')] });
+      (t.debug as unknown as { attach(): void }).attach();
+      const first = holdOn(t);
+      first.start();
+      expect(await first.begin(), how).toBe(true);
+      if (how === 'end') await first.end();
+      else {
+        first.forget();
+        (t.debug as unknown as { detach(): void }).detach();
+        (t.debug as unknown as { attach(): void }).attach();
+      }
+      // The registration goes while ServiceWorker is off: the next enable's lists don't have it.
+      t.stopped.splice(0);
+      const sent = t.sent.length;
+      const next = holdOn(t);
+      next.start();
+      expect(await next.begin(), how).toBe(true);
+      expect(t.sent.slice(sent).some((c) => c.method === 'ServiceWorker.startWorker'), how).toBe(false);
+    }
+  });
+});
+
+describe('Never started again, per lease (Opus’s repro on #618 r3)', () => {
+  type Target = { targetId: string; type: string; url: string; browserContextId: string };
+  /** A debugger with Chromium's semantics for one registration's v1: a held session keeps its host (same target id). */
+  function tab() {
+    const debug = new EventEmitter();
+    let n = 0;
+    let swOn = false;
+    const live: Target[] = [];
+    const held = new Set<string>();
+    const v1 = { versionId: 'v1', registrationId: '1', scriptURL: 'https://game.example/sw.js', status: 'activated' };
+    let running = true;
+    const T1 = 'T1';
+    live.push({ targetId: T1, type: 'service_worker', url: v1.scriptURL, browserContextId: 'ctx' });
+    const versions = (v: object[]) => debug.emit('message', {}, 'ServiceWorker.workerVersionUpdated', { versions: v });
+    const send = async (method: string, given: object = {}, session?: string): Promise<unknown> => {
+      const params = given as Record<string, unknown>;
+      if (method === 'ServiceWorker.disable') swOn = false;
+      if (method === 'ServiceWorker.enable') {
+        const first = !swOn;
+        swOn = true;
+        if (first)
+          queueMicrotask(() => {
+            debug.emit('message', {}, 'ServiceWorker.workerRegistrationUpdated', { registrations: [{ registrationId: '1', scopeURL: 'https://game.example/' }] });
+            versions([{ ...v1, runningStatus: running ? 'running' : 'stopped', ...(running ? { targetId: T1 } : {}) }]);
+          });
+      }
+      if (method === 'Target.getTargetInfo' && !session) return { targetInfo: { targetId: 'page', type: 'page', browserContextId: 'ctx' } };
+      if (method === 'Target.getTargets') return { targetInfos: running ? live : [] };
+      if (method === 'Target.attachToTarget') {
+        const sessionId = `s${++n}`;
+        held.add(sessionId);
+        debug.emit('message', {}, 'Target.attachedToTarget', { sessionId, targetInfo: live.find((t) => t.targetId === params['targetId']), waitingForDebugger: false });
+        return { sessionId };
+      }
+      if (method === 'Target.detachFromTarget') held.delete(String(params['sessionId']));
+      if (method === 'ServiceWorker.startWorker') {
+        running = true;
+        // Restarted under the host a held session kept: the same target id.
+        queueMicrotask(() => versions([{ ...v1, runningStatus: 'running', targetId: held.size ? T1 : 'T-new' }]));
+      }
+      if (method === 'ServiceWorker.stopWorker') {
+        running = false;
+        queueMicrotask(() => versions([{ ...v1, runningStatus: 'stopped' }]));
+      }
+      return {};
+    };
+    const idleStop = () => {
+      running = false;
+      versions([{ ...v1, runningStatus: 'stopped' }]);
+    };
+    return { debug, send, idleStop, key: {} };
+  }
+  const holdOn = (t: ReturnType<typeof tab>) => {
+    const hold = new WorkerHold({ key: t.key, send: t.send, sites: () => new Set(['game.example']), ownSites: () => new Set(['game.example']), members: () => [], pageOf: () => undefined, acting: () => false, ended: () => false, note: () => undefined, failFrom: () => undefined });
+    t.debug.on('message', (_e: unknown, m: string, p: unknown, sid?: string) => hold.onMessage(m, p, sid));
+    return hold;
+  };
+  const flush = () => new Promise((r) => setTimeout(r, 1800));
+
+  it('one lease: the running worker it took, stopped by idle, a navigation: not refused', async () => {
+    const t = tab();
+    const a = holdOn(t);
+    a.start();
+    expect(await a.begin()).toBe(true);
+    t.idleStop();
+    a.refresh();
+    await flush();
+    expect(a.failed).toBe(false);
+  });
+
+  it('a superseding lease: the running worker it took, stopped by idle, a navigation: not refused', async () => {
+    const t = tab();
+    const a = holdOn(t);
+    a.start();
+    expect(await a.begin()).toBe(true);
+    const b = holdOn(t);
+    b.start();
+    expect(await b.begin()).toBe(true);
+    await a.end();
+    t.idleStop();
+    b.refresh();
+    await flush();
+    expect(b.failed).toBe(false);
   });
 });

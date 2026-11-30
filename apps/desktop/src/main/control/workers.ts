@@ -27,7 +27,8 @@
  *   each member, whatever its site, is attached and held as the tab is (Fetch on, and its frames in other processes and
  *   its dedicated workers attached as they come), so a message the acted page posts it (`kid.postMessage`) that a
  *   listener there sends on is held too, and said as that window's; its sites' workers are taken as the tab's are (S6).
- *   A member going (its close, or Chord's) fails what's held from it first: a detach would send it (#618 r1, B2).
+ *   A member going (its close, or Chord's) fails what's held from it, best effort: a closing page can send as it goes
+ *   before that lands (#624).
  * - **Two leases** (two tabs of one site): each holds its own session on the worker. Chromium pauses a request in each
  *   session in turn, and any one block blocks, so each lease's own action and tail decide, never the other's. What the
  *   leases on one tab's debugger share (discovery, ServiceWorker) is counted, so one lease's end never turns the next's
@@ -36,8 +37,9 @@
  *   that doesn't answer gets the rest at once (#370).
  *
  * Not held (#608's limits): another tab of the site woken by `BroadcastChannel`, a `storage` event or a polled cookie;
- * a page that waits out the tail; the first sends of a worker made during the action; an extension's worker; WebSocket,
- * WebRTC, WebTransport.
+ * a page that waits out the tail; the first sends of a worker made during the action; an extension's worker; what a
+ * page, or a window of its group, sends as it closes itself during the action (Electron destroys it before Chord can hold
+ * it: #624); WebSocket, WebRTC, WebTransport.
  */
 import type { WebContents } from 'electron';
 import { reachAddress, reachSiteOf } from './reach';
@@ -138,13 +140,15 @@ interface Shared {
   serviceWorkers: number;
   registrations: Map<string, string>;
   versions: Map<string, Version>;
+  /** Each version's target, as its updates said it (a stopped one's isn't said, but a session kept on it still holds it). */
+  versionTargets: Map<string, string>;
   hasRegistrations: boolean;
   hasVersions: boolean;
 }
 const shared = new WeakMap<object, Shared>();
 const counts = (key: object): Shared => {
   let c = shared.get(key);
-  if (!c) shared.set(key, (c = { discover: 0, serviceWorkers: 0, registrations: new Map(), versions: new Map(), hasRegistrations: false, hasVersions: false }));
+  if (!c) shared.set(key, (c = { discover: 0, serviceWorkers: 0, registrations: new Map(), versions: new Map(), versionTargets: new Map(), hasRegistrations: false, hasVersions: false }));
   return c;
 };
 
@@ -152,6 +156,7 @@ const counts = (key: object): Shared => {
 function forgetLists(c: Shared): void {
   c.registrations.clear();
   c.versions.clear();
+  c.versionTargets.clear();
   c.hasRegistrations = c.hasVersions = false;
 }
 
@@ -194,8 +199,10 @@ export class WorkerHold {
   private get hasVersions(): boolean {
     return counts(this.deps.key).hasVersions;
   }
-  /** Each version's target, as its updates said it (a stopped one's isn't said, but its kept session still holds it). */
-  private readonly versionTargets = new Map<string, string>();
+  /** Each version's target, the tab's (shared: a lease that began after it ran still knows it: #618 r3). */
+  private get versionTargets(): Map<string, string> {
+    return counts(this.deps.key).versionTargets;
+  }
   /** Versions seen stopped since a stop this hold asked for (a wake right after, by anyone's request, is held anyway). */
   private readonly stoppedSeen = new Set<string>();
   private listed: (() => void) | null = null;
@@ -290,12 +297,7 @@ export class WorkerHold {
     void this.block(false);
   }
 
-  /** S6: whether a page is a window of this lease's group, held here. */
-  isMember(page: WebContents): boolean {
-    return this.memberPages.has(page);
-  }
-
-  /** S6: a member of the group is going (Chord's close: tabs.ts): what's held from it fails first. */
+  /** S6: a member of the group is going (its close, or Chord's: tabs.ts): what's held from it fails, best effort (#624). */
   memberGoing(page: WebContents): void {
     const member = this.memberPages.get(page);
     if (!member) return;
@@ -426,6 +428,7 @@ export class WorkerHold {
    */
   forget(): void {
     this.discovering = false;
+    for (const [page, { onClose }] of this.memberPages) (page as unknown as Partial<NodeJS.EventEmitter>).off?.('close', onClose);
     this.held.clear();
     this.members.clear();
     this.memberPages.clear();
@@ -473,9 +476,8 @@ export class WorkerHold {
         if (typeof attached?.sessionId !== 'string') throw new Error('a member that can’t be held');
         const session = attached.sessionId;
         this.members.set(session, session);
-        // Its own close (window.close(), its opener's w.close()): what it sends held fails before it goes (B2).
-        // What's held from it fails as it closes, best effort: what it sends as it goes can leave first (#618 r2: Electron
-        // destroys the closing page before Chord can hold it; a stated limit).
+        // Its own close (window.close(), its opener's kid.close()): what's held from it fails then, best effort: what it
+        // sends as it goes can leave first (Electron destroys the closing page before Chord can hold it: #624).
         const onClose = () => this.memberGoing(member);
         this.memberPages.set(member, { session, onClose });
         (member as unknown as Partial<NodeJS.EventEmitter>).on?.('close', onClose);

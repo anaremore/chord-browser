@@ -180,7 +180,7 @@ interface Lease {
   onMessage: (event: unknown, method: string, params: unknown, sessionId?: string) => void;
   onDetach: () => void;
   onGone: () => void;
-  /** #608, N1: the page closing itself: what's held fails first (a worker's held send would go as the debugger lets go). */
+  /** #608, N1: the page closing itself: what's held fails, best effort (what it sends as it goes can leave first: #624). */
   onClose: () => void;
   /** #608, S7: a frame went somewhere: its sites' workers taken. */
   onNavigate: () => void;
@@ -665,7 +665,7 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
   lease.onNavigate = () => lease.workers.refresh();
   debug.on('detach', lease.onDetach);
   contents.on('render-process-gone', lease.onGone);
-  // #608, N1: the page closing itself (Chord's own closes fail what's held first: tabs.ts' destroy).
+  // #608, N1: the page closing itself: what's held fails, best effort (#624); Chord's own closes fail it first (tabs.ts' destroy).
   contents.on('close' as 'destroyed', lease.onClose);
   contents.on('did-frame-navigate', lease.onNavigate);
   // The hold listens before Fetch is on: nothing paused in between is left without an answer (Neon's B1, round 2).
