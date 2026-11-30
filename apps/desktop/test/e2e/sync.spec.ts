@@ -139,6 +139,25 @@ test('two Chords sync through one folder: set up, join, edit on both, a wrong pa
     await expect.poll(() => synced(desk.shell), { timeout: 20_000 }).toEqual(expected);
     await expect.poll(() => synced(laptop.shell), { timeout: 20_000 }).toEqual(expected);
 
+    // #592: Studio gets a proxy of its own on the desk. The proxy never syncs; the laptop is told Studio has one there.
+    const own = { mode: 'none', server: null, pac: null };
+    await dispatch(desk.shell, { t: 'chord.proxy', chordId: deskChord, proxy: own, profileId: crypto.randomUUID() });
+    await carry(desk.app, laptop.app);
+    await laptopSettings.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: 'Privacy' }).click();
+    const elsewhere = laptopSettings.getByText('Studio has its own proxy on another computer, not on this one.');
+    await expect(elsewhere).toBeVisible({ timeout: 20_000 });
+    // Its own proxy on the laptop too: nothing to say.
+    const laptopChord = Object.keys((await snapshot(laptop.shell)).state.chords).find((id) => id === deskChord)!;
+    await dispatch(laptop.shell, { t: 'chord.proxy', chordId: laptopChord, proxy: own, profileId: crypto.randomUUID() });
+    await expect(elsewhere).toBeHidden();
+    // The desk's own proxy goes: now it's the desk that's told, of the laptop's.
+    await dispatch(desk.shell, { t: 'chord.proxy', chordId: deskChord, proxy: null });
+    await carry(desk.app, laptop.app);
+    await carry(laptop.app, desk.app);
+    await deskSettings.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: 'Privacy' }).click();
+    await expect(deskSettings.getByText('Studio has its own proxy on another computer, not on this one.')).toBeVisible({ timeout: 20_000 });
+    await deskSettings.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: 'Your data' }).click();
+
     // A third Chord with the wrong passphrase: the folder's key check says so, and nothing comes in.
     const third = await chordApp(mkdtempSync(join(tmpdir(), 'chord-e2e-third-')));
     try {

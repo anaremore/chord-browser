@@ -32,6 +32,7 @@ import {
   localChanges,
   localChordFields,
   localDeviceFields,
+  ownProxiesOf,
   localEffectsFields,
   localFavoriteFields,
   localNodeFields,
@@ -1451,7 +1452,7 @@ export class SyncStore {
   }
 
   /** This computer's `device` record, stamped now: on joining (live again, if it had been removed), and when renamed. */
-  stampDevice(fields: { name?: string; os?: string; app?: string; removed?: boolean; rekeyed?: number }, id = this.device(), now = Date.now()): void {
+  stampDevice(fields: { name?: string; os?: string; app?: string; removed?: boolean; rekeyed?: number; ownProxies?: readonly string[] }, id = this.device(), now = Date.now()): void {
     const set: SyncValues = {};
     if (fields.name !== undefined || fields.os !== undefined || fields.app !== undefined) Object.assign(set, localDeviceFields({ name: fields.name ?? '', os: fields.os ?? '', app: fields.app ?? '' }));
     if (fields.name === undefined) delete set['name'];
@@ -1460,6 +1461,8 @@ export class SyncStore {
     if (fields.removed !== undefined) set['removed'] = fields.removed;
     // Said under the old passphrase before this computer moves to a new one: the others name it (S15 §13).
     if (fields.rekeyed !== undefined) set['rekeyed'] = fields.rekeyed;
+    // Its chords with a proxy of their own (#592): ids only.
+    if (fields.ownProxies !== undefined) set['ownProxies'] = ownProxiesOf(fields.ownProxies);
     if (Object.keys(set).length > 0) this.record('device', id, set, now, undefined);
     this.saveClock();
   }

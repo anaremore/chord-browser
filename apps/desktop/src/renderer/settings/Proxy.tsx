@@ -27,7 +27,7 @@ import {
   type ProxyScheme,
   type ProxySettings,
 } from '@chord/core';
-import type { ProxyStatus, SettingsSnapshot } from '@chord/ipc';
+import type { ProxyStatus, SettingsSnapshot, SyncView } from '@chord/ipc';
 import { Check } from 'lucide-react';
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { api } from './api';
@@ -320,8 +320,20 @@ function useProxyStatus(): { status: ProxyStatus | null; refresh: () => Promise<
 
 
 
+/** #592: chords with a proxy of their own on another computer (sync says so), as sync's status comes. */
+function useProxiedElsewhere(): ReadonlySet<string> {
+  const [ids, setIds] = useState<ReadonlySet<string>>(new Set());
+  useEffect(() => {
+    const take = (view: SyncView) => setIds(new Set(view.proxiedElsewhere));
+    void api.sync.status().then(take);
+    return api.sync.onStatus(take);
+  }, []);
+  return ids;
+}
+
 export function ProxySection({ snapshot, focus }: { snapshot: SettingsSnapshot; focus: ProxyFocus | null }) {
   const { settings, chords } = snapshot;
+  const elsewhere = useProxiedElsewhere();
   const [open, setOpen] = useState<string | null>(focus?.chordId || null);
   const { status, refresh } = useProxyStatus();
   const failing = proxyFailingRows(status, chords);
@@ -428,6 +440,12 @@ export function ProxySection({ snapshot, focus }: { snapshot: SettingsSnapshot; 
                   </button>
                 }
               />
+              {/* Its own proxy on another computer, none here (#592): it browses here as every chord does. */}
+              {!chord.proxy && elsewhere.has(chord.id) && (
+                <p className={local.notice} data-proxy-elsewhere={chord.id}>
+                  {chord.name} has its own proxy on another computer, not on this one.
+                </p>
+              )}
               {failing.own.has(chord.id) && (
                 <FailingRow row={failing.own.get(chord.id)!} whose={chord.name} trying={trying.has(chord.id)} onTry={() => tryAgain(failing.own.get(chord.id)!)} onGone={focusAfter(chord.id)} />
               )}

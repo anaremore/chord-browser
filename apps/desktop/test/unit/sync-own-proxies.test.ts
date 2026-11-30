@@ -1,0 +1,112 @@
+/**
+ * #592: a chord's own proxy never syncs (it's this computer's network), but which chords have one does, by id, on each
+ * computer's own device record (`ownProxies`). Another computer then says, in Settings → Privacy → Proxy, of a chord
+ * with none there: *Work has its own proxy on another computer, not on this one.* chord-data's controller over a real
+ * chord.db; what main tells it, and what it says of the others.
+ */
+import { EventEmitter } from 'node:events';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { deviceOf, ownProxiesOf, ownProxyChords, seedState, type DataRecord, type State } from '@chord/core';
+import { ChordDatabase } from '@chord/data/db';
+import { opsForState } from '@chord/data';
+import { SyncController, type WorkerLike } from '../../src/data/sync';
+
+class QuietWorker extends EventEmitter {
+  postMessage(): void {}
+  unref(): this {
+    return this;
+  }
+  terminate(): Promise<number> {
+    return Promise.resolve(0);
+  }
+}
+const THEME = { stops: [{ l: 0.72, c: 0.12, h: 270 }], grain: 0.2, appearance: 'auto' as const };
+const LAPTOP = '00000000000000ee';
+const OLD = '00000000000000dd';
+let n = 0;
+const ctx = { now: 5000, newId: () => `id-${++n}` };
+
+let dir: string;
+let db: ChordDatabase;
+let controller: SyncController;
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), 'chord-own-proxies-'));
+  db = new ChordDatabase(join(dir, 'chord.db'), 'linux');
+  const state = seedState({ now: 1000, newId: ctx.newId, theme: THEME, homeUrl: 'https://home.test/' });
+  db.write(opsForState(state));
+  db.sync.setMeta({ on: true, folder: dir, generation: 1, name: 'Desk', own: { generation: 1, device: db.device(), segment: 1, size: 100, frames: 1 } });
+  db.atomically(() => db.sync.addLocal('all'));
+  db.sync.stampDevice({ name: 'Desk', os: 'Linux', app: '0.17.0', removed: false });
+  controller = new SyncController(() => db, () => undefined, () => new QuietWorker() as unknown as WorkerLike);
+});
+afterEach(() => {
+  controller.close();
+  db.close();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+/** Another computer's device record, as its log says. */
+const device = (id: string, set: DataRecord['set'], at = Date.now()) => db.atomically(() => db.sync.merge([{ type: 'device', id, at: [at, 0, id], set }], Date.now()));
+const mine = () => db.sync.devices().find((d) => d.id === db.device())!;
+
+describe('which chords have their own proxy, on each computer’s device record (#592)', () => {
+  it('this computer’s: stamped as main says it, again only when it changes; a chord’s own proxy turned off leaves the list', async () => {
+    const before = db.sync.outboxSize();
+    await controller.handle({ type: 'sync.ownProxies', chords: ['work', 'bank'] });
+    expect(mine().ownProxies).toEqual(['bank', 'work']);
+    const stamped = db.sync.outboxSize();
+    expect(stamped).toBeGreaterThan(before);
+    // The same again (another chord change): nothing new to send.
+    await controller.handle({ type: 'sync.ownProxies', chords: ['work', 'bank'] });
+    expect(db.sync.outboxSize()).toBe(stamped);
+    // Work's own proxy turned off.
+    await controller.handle({ type: 'sync.ownProxies', chords: ['bank'] });
+    expect(mine().ownProxies).toEqual(['bank']);
+    await controller.handle({ type: 'sync.ownProxies', chords: [] });
+    expect(mine().ownProxies).toEqual([]);
+  });
+
+  it('with sync off: kept, not stamped (setting up or joining stamps it)', async () => {
+    db.sync.setMeta({ on: false });
+    await controller.handle({ type: 'sync.ownProxies', chords: ['work'] });
+    expect(mine().ownProxies).toEqual([]);
+  });
+
+  it('the others’: a chord on another computer’s list is said; never a removed computer’s, this one’s own, or an older Chord’s (no list)', async () => {
+    device(LAPTOP, { name: 'Laptop', os: 'macOS', app: '0.17.0', removed: false, ownProxies: ['work', 'news'] });
+    device(OLD, { name: 'Old', os: 'Windows', app: '0.15.1', removed: false });
+    await controller.handle({ type: 'sync.ownProxies', chords: ['bank'] });
+    expect(controller.status().proxiedElsewhere).toEqual(['news', 'work']);
+    // The laptop removed from sync: what it said is no longer about now.
+    device(LAPTOP, { removed: true }, Date.now() + 1000);
+    expect(controller.status().proxiedElsewhere).toEqual([]);
+    // An older Chord's record has no list: none.
+    expect(db.sync.devices().find((d) => d.id === OLD)!.ownProxies).toEqual([]);
+  });
+});
+
+describe('the list as sync reads it', () => {
+  it('ids only, each once, in order, capped; anything else, none', () => {
+    const rows: [unknown, string[]][] = [
+      [undefined, []],
+      ['work', []],
+      [{ work: true }, []],
+      [['work', 'bank', 'work'], ['bank', 'work']],
+      [['work', 7, null, 'not an id!', 'x'.repeat(65)], ['work']],
+      [Array.from({ length: 600 }, (_, i) => `c${String(i).padStart(3, '0')}`), Array.from({ length: 500 }, (_, i) => `c${String(i).padStart(3, '0')}`)],
+    ];
+    for (const [v, want] of rows) expect(ownProxiesOf(v), JSON.stringify(v)?.slice(0, 40)).toEqual(want);
+    expect(deviceOf({ type: 'device', id: LAPTOP, fields: { name: { v: 'Laptop', at: [1, 0, LAPTOP] } } })!.ownProxies).toEqual([]);
+  });
+
+  it('the chords main tells it: those with a proxy of their own, never a private window’s or an agent’s', () => {
+    let state: State = seedState({ now: 1000, newId: ctx.newId, theme: THEME, homeUrl: 'https://home.test/' });
+    const proxy = { mode: 'server' as const, server: { scheme: 'http' as const, host: '127.0.0.1', port: 8080, bypass: [] }, pac: null };
+    const first = Object.keys(state.chords)[0]!;
+    state = { ...state, chords: { ...state.chords, [first]: { ...state.chords[first]!, proxy }, priv: { ...state.chords[first]!, id: 'priv', private: true, proxy }, agent: { ...state.chords[first]!, id: 'agent', agent: { name: 'Codex' }, proxy }, plain: { ...state.chords[first]!, id: 'plain', proxy: undefined } } };
+    expect(ownProxyChords(state)).toEqual([first]);
+  });
+});

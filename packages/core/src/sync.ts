@@ -285,11 +285,19 @@ export interface SyncDevice {
   app: string;
   /** When it was removed (the stamp's time), or null. */
   removed: number | null;
+  /** #592: its chords with a proxy of their own there (ids only: no address, no setting). An older Chord's: none. */
+  ownProxies: string[];
   /** The generation it moved to by changing the passphrase, as it said in its log under the old one before it went. */
   rekeyed: number | null;
 }
 
 export const localDeviceFields = (d: { name: string; os: string; app: string }): SyncValues => ({ name: d.name.slice(0, 100), os: d.os.slice(0, 40), app: d.app.slice(0, 40) });
+
+/** A device's `ownProxies` (#592) as sync keeps it: chord ids, each once, in order, no more than sync keeps chords; anything else, none. */
+export function ownProxiesOf(v: unknown): string[] {
+  if (!Array.isArray(v)) return [];
+  return [...new Set(v.filter((x): x is string => typeof x === 'string' && isId(x)))].sort().slice(0, SYNC_LIMITS.byType.chord);
+}
 
 export function deviceOf(thing: SyncThing): SyncDevice | null {
   if (thing.type !== 'device' || !isDeviceId(thing.id)) return null;
@@ -301,6 +309,7 @@ export function deviceOf(thing: SyncThing): SyncDevice | null {
     os: text(thing.fields['os']?.v, 40),
     app: text(thing.fields['app']?.v, 40),
     removed: removed?.v === true ? removed.at[0] : null,
+    ownProxies: ownProxiesOf(thing.fields['ownProxies']?.v),
     rekeyed: Number.isSafeInteger(thing.fields['rekeyed']?.v) ? (thing.fields['rekeyed']!.v as number) : null,
   };
 }
@@ -400,9 +409,11 @@ export interface SyncStatus {
   blocked: string[];
   /** While choosing: this computer's chords, and the synced setup's. */
   choosing: { here: number; synced: number } | null;
+  /** #592: chords with a proxy of their own on another computer (not removed); Settings says so of one with none here. */
+  proxiedElsewhere: string[];
 }
 
-export const SYNC_OFF: SyncStatus = { state: 'off', problem: null, folder: null, computers: [], lastChange: null, pending: 0, ahead: [], changedBy: null, removedAt: null, capped: 0, refused: 0, tooMany: false, cluttered: false, stuck: [], blocked: [], choosing: null };
+export const SYNC_OFF: SyncStatus = { state: 'off', problem: null, folder: null, computers: [], lastChange: null, pending: 0, ahead: [], changedBy: null, removedAt: null, capped: 0, refused: 0, tooMany: false, cluttered: false, stuck: [], blocked: [], choosing: null, proxiedElsewhere: [] };
 
 /** A clock more than this far ahead of this computer's is named in Settings (S15 §4). */
 export const CLOCK_AHEAD_MS = 5 * 60_000;

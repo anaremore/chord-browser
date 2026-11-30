@@ -277,6 +277,8 @@ export type SyncRequest =
   | { type: 'sync.off'; keep?: boolean; quitting?: boolean }
   | { type: 'sync.remove'; device: string }
   | { type: 'sync.rename'; name: string }
+  /** #592: this computer's chords with a proxy of their own, for its device record. */
+  | { type: 'sync.ownProxies'; chords: string[] }
   | { type: 'sync.pause'; paused: boolean }
   /** Chord came to the front: look at the folder now. */
   | { type: 'sync.check' }
