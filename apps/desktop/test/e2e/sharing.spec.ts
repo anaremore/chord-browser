@@ -97,6 +97,20 @@ test.beforeAll(async () => {
       capturer('Cheat open') +
       KEPT +
       "<script>window.cheat = () => { const t = window.firstTrack(); document.open(); document.write('<title>Cheat open</title><p>Rewritten</p>'); document.close(); window.keep = t.clone(); t.stop(); };</script>",
+    // #517 round 2, B5: once shared, a clone made with a fresh frame's MediaStreamTrack.prototype.clone (Chord's hook isn't
+    // in that realm), and the original stopped.
+    '/cheat-realm-clone':
+      capturer('Cheat realm clone') +
+      KEPT +
+      "<script>window.cheat = () => { const f = document.createElement('iframe'); document.body.append(f); const t = window.firstTrack(); window.keep = f.contentWindow.MediaStreamTrack.prototype.clone.call(t); t.stop(); };</script>",
+    // B5: a share got through a fresh frame's getDisplayMedia (never told of), then a clone of it made (told of) and
+    // stopped.
+    '/cheat-realm-gdm':
+      '<title>Cheat realm gdm</title><button id="share">Share</button><script>{ const rr = Object.getOwnPropertyDescriptor(MediaStreamTrack.prototype, "readyState").get; let got = null;' +
+      ' document.getElementById("share").onclick = () => { const f = document.createElement("iframe"); document.body.append(f);' +
+      ' f.contentWindow.MediaDevices.prototype.getDisplayMedia.call(navigator.mediaDevices, { video: true, audio: true }).then((s) => { got = s; document.documentElement.dataset.share = "sharing"; }, (e) => { document.documentElement.dataset.share = "refused: " + e.name; }); };' +
+      ' window.cheat = () => got.getVideoTracks()[0].clone().stop();' +
+      ' window.capturing = () => !!got && got.getVideoTracks().some((t) => rr.call(t) === "live"); }</script>',
     // B4: once shared, a navigation that never commits (a 204): the page, and its capture, stay.
     '/cheat-204': capturer('Cheat 204'),
     '/204': '',
@@ -383,7 +397,8 @@ test('a page that patches its own world, or claims the hook’s names from an ea
       else if (shown === 0) broken.push(`${title}: shown as ended while it captures`);
       return shown > 0;
     };
-    const cases: [string, string, string?][] = [
+    // [path, title, what the page does once it shares, whether Chord can still stop it all]
+    const cases: [string, string, string?, boolean?][] = [
       ['/cheat-set', 'Cheat set'],
       ['/cheat-ready', 'Cheat ready'],
       ['/cheat-dispatch', 'Cheat dispatch'],
@@ -392,17 +407,26 @@ test('a page that patches its own world, or claims the hook’s names from an ea
       ['/cheat-dict', 'Cheat dict', 'window.cheat()'],
       ['/cheat-open', 'Cheat open', 'window.cheat()'],
       ['/cheat-204', 'Cheat 204', 'location.href = "/204"'],
+      // #517 round 2, B5: another realm's prototypes (a frame of its own): a clone made there, a share got there. Shown
+      // sharing; Stop ends what Chord heard of, and says it can't be sure of the rest.
+      ['/cheat-realm-clone', 'Cheat realm clone', 'window.cheat()', false],
+      ['/cheat-realm-gdm', 'Cheat realm gdm', 'window.cheat()', false],
     ];
-    for (const [path, title, after] of cases) {
+    for (const [path, title, after, stoppable = true] of cases) {
       await open(shell, path, false);
       const page = await pageWhere(app, (url) => url === `${site.origin}${path}`);
       await expect(row(shell, title)).toBeVisible();
       await shareTab(page, popover, /Slides/, false);
       if (after) await page.evaluate(after);
       if (await stillSharing(page, title)) {
-        // Stop still ends it: the page no longer captures.
         await row(shell, title).locator('[aria-label="Stop sharing"]').click();
-        await expect.poll(() => captured(page), title).toBe(false);
+        // Stop still ends it: the page no longer captures.
+        if (stoppable) await expect.poll(() => captured(page), title).toBe(false);
+        else {
+          // Not sure it can: said so, and the share stays shown.
+          await expect(shell.getByText("Chord can't stop this share.", { exact: false }), title).toBeVisible();
+          await expect(row(shell, title).locator('[aria-label="Stop sharing"]'), title).toBeVisible();
+        }
       }
       // The capturing page goes elsewhere: a share shown as ended on main is still going, and ends with its document.
       await page.goto(`${site.origin}/other`);

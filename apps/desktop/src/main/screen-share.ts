@@ -300,7 +300,9 @@ export class ScreenShareBroker {
     const before = pending.frame.parent ? null : await askFrame(pending.frame, 'count');
     if (pending.frame.isDestroyed()) return pending.answer(null);
     pending.answer(chosen.streams);
-    this.started(pending.nodeId, pending.frame, pending.host, chosen.source, before?.heard ?? 0);
+    // Unanswered (a hung page): not known, so the share is never ended on a check (round 2's should-fix), never as if
+    // the page had been told of none.
+    this.started(pending.nodeId, pending.frame, pending.host, chosen.source, before ? before.heard : Infinity);
     if (chosen.source.kind === 'tab') this.repaintSoon(chosen.source.nodeId);
   }
 
@@ -364,12 +366,15 @@ export class ScreenShareBroker {
     }
     const stopped = share.frame.isDestroyed() ? 0 : await askFrame(share.frame, 'stop');
     // -1: Chord heard of no track of the page's, so it can't reach the share; otherwise it ended all it heard of.
-    if (stopped < 0) this.deps?.cantStop(nodeId, share.host);
+    // A page with another realm (B5): what Chord heard of is stopped, but a track it wasn't told of may go on: said so.
+    if (stopped < 0 || this.realms.has(nodeId)) this.deps?.cantStop(nodeId, share.host);
     else this.ended(nodeId);
   }
 
   /** A tab navigated away or closed: whatever it asked for is refused, and its share is over. */
   forgetTab(nodeId: NodeId): void {
+    // Another page: its realms are its own (#517 round 2, B5).
+    this.realms.delete(nodeId);
     let changed = false;
     for (let i = this.pending.length - 1; i >= 0; i--) {
       if (this.pending[i]!.nodeId !== nodeId) continue;
@@ -379,6 +384,19 @@ export class ScreenShareBroker {
     if (this.sharing.has(nodeId)) this.ended(nodeId);
     if (changed) this.deps?.onChange();
   }
+
+  /**
+   * #517 round 2, B5: the tab's page made a frame or opened a window. Its realm's media prototypes are the page's to use
+   * (a frame starts as a blank page of its own origin, before any address it loads; a popup's too), and Chord's hook
+   * isn't in them: a track cloned there, or a share got there, is never told of. So from then on, until another page
+   * replaces it, its share is never shown ended on a check (only when it goes, or by Stop, which then says it can't be
+   * sure): shown too long, never ended while it may capture.
+   */
+  otherRealm(nodeId: NodeId): void {
+    this.realms.add(nodeId);
+  }
+
+  private readonly realms = new Set<NodeId>();
 
   isSharing(nodeId: NodeId): boolean {
     return this.sharing.has(nodeId);
@@ -457,6 +475,7 @@ export class ScreenShareBroker {
     // No answer (no preload, a hung page), or no track of this share told of yet: keep showing it.
     const now = await askFrame(share.frame, 'count');
     share.checking = false;
+    if (this.realms.has(nodeId)) return;
     if (now && now.live === 0 && now.heard > share.heardBefore) this.ended(nodeId);
   }
 

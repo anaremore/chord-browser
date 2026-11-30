@@ -17,6 +17,8 @@ class FakePage extends EventEmitter {
   readonly mainFrame: WebFrameMain;
   /** Its preload's share watch (preload/share-hook.ts), as main asks it (#510, #517): tracks told of, still live. */
   readonly preload = {
+    /** A hung page: never answers. */
+    silent: false,
     live: 0,
     heard: 0,
     report: () => {
@@ -31,7 +33,7 @@ class FakePage extends EventEmitter {
     super();
     const ipc = new EventEmitter();
     const send = vi.fn((channel: string, ask: { id: number; op: string }) => {
-      if (channel !== 'chord:share') return;
+      if (channel !== 'chord:share' || this.preload.silent) return;
       const w = this.preload;
       const value = ask.op === 'stop' ? (w.heard === 0 ? -1 : ((w.live = 0), 1)) : { live: w.live, heard: w.heard };
       queueMicrotask(() => ipc.emit('page:share', {}, { id: ask.id, value }));
@@ -85,7 +87,7 @@ function setup(picker: 'mac' | 'portal' | null = null, agentTab?: (nodeId: strin
   setNode(state, tab('meet', 'https://meet.test/', 'Meeting'));
   setNode(state, tab('slides', 'https://slides.test/', 'Slides'));
   const dispatched: Command[] = [];
-  const changes = { popover: 0, sharing: 0, repaints: [] as string[] };
+  const changes = { popover: 0, sharing: 0, repaints: [] as string[], cantStop: 0 };
   const broker = new ScreenShareBroker(picker);
   broker.connect({
     state: () => state,
@@ -97,7 +99,7 @@ function setup(picker: 'mac' | 'portal' | null = null, agentTab?: (nodeId: strin
     onChange: () => changes.popover++,
     sharingChanged: () => changes.sharing++,
     repaint: (nodeId) => changes.repaints.push(nodeId),
-    cantStop: () => {},
+    cantStop: () => changes.cantStop++,
     ...(agentTab ? { agentTab } : {}),
   });
   let handler: ((request: { frame: WebFrameMain; audioRequested: boolean }, callback: (streams: Streams | null) => void) => void) | undefined;
@@ -239,6 +241,42 @@ describe('the share picker', () => {
     t.meet.preload.end();
     await vi.advanceTimersByTimeAsync(2100);
     expect(t.broker.isSharing('meet')).toBe(false);
+  });
+
+  it('a page that made a frame or opened a window: never shown ended on a check, and Stop says it can’t be sure (#517 round 2, B5)', async () => {
+    vi.useFakeTimers();
+    electron.getSources.mockResolvedValue([]);
+    const t = setup();
+    void t.ask();
+    await t.broker.respond(t.broker.promptFor('meet')!.id, 'tab:slides', true);
+    t.meet.preload.report();
+    t.broker.otherRealm('meet');
+    t.meet.preload.end();
+    await vi.advanceTimersByTimeAsync(4100);
+    expect(t.broker.isSharing('meet')).toBe(true);
+    await t.broker.stop('meet');
+    expect(t.changes.cantStop).toBe(1);
+    expect(t.broker.isSharing('meet')).toBe(true);
+    // Another page replaces it: over.
+    t.broker.forgetTab('meet');
+    expect(t.broker.isSharing('meet')).toBe(false);
+  });
+
+  it('a page whose preload doesn’t answer as the share begins: never shown ended on a check (round 2’s should-fix)', async () => {
+    vi.useFakeTimers();
+    electron.getSources.mockResolvedValue([]);
+    const t = setup();
+    t.meet.preload.silent = true;
+    void t.ask();
+    const responding = t.broker.respond(t.broker.promptFor('meet')!.id, 'tab:slides', true);
+    await vi.advanceTimersByTimeAsync(1100);
+    await responding;
+    // It answers from now on, told of a track that ended: still shown (what it had been told of before isn't known).
+    t.meet.preload.silent = false;
+    t.meet.preload.report();
+    t.meet.preload.end();
+    await vi.advanceTimersByTimeAsync(4100);
+    expect(t.broker.isSharing('meet')).toBe(true);
   });
 
   it('Stop on the shared tab’s row stops the page sharing it', async () => {
