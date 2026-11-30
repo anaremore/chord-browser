@@ -604,7 +604,8 @@ const COMPONENT_SCOPE_NODES_MAX = 1024;
 
 /** Another way in, read on the component path only (stricter than main's NOT_SUBMIT, which stays as it is there). */
 const COMPONENT_NOT_SUBMIT = new RegExp(
-  `(?<!\\p{L})(?:another way|using|with|instead|magic link|one[- ]time|a code|as|without|guest|skip|later|shopping|gast|als|invité|invitée|invitado|invitada|ospite|como|comme|en tant que?|med|utan|som|gäst|com|sem|zonder|tramite|convidado|convidada)(?!\\p{L})`,
+  // Not after a letter, nor after a dot: “example.com” isn't Portuguese's “com” (round 3 of #516).
+  `(?<![\\p{L}.])(?:another way|using|with|instead|magic link|one[- ]time|a code|as|without|guest|skip|later|shopping|gast|als|invité|invitée|invitado|invitada|ospite|como|comme|en tant que?|med|utan|som|gäst|com|sem|zonder|tramite|convidado|convidada)(?!\\p{L})`,
   'iu',
 );
 /** A provider's name, in any language: a label holding one is never this form's submit. */
@@ -787,7 +788,11 @@ export function componentSubmit(target: Element, anchor: Element, kind: string |
   // A button in the field's own tree is main's to read: its answer on the pair, whatever was clicked inside it (an
   // icon component's root: round 2 of #516, N1; B3 of round 1).
   const fieldRoot = rootOf(anchor);
-  if (rootOf(button) === fieldRoot) return submitButtonWhy(button, anchor, formOf, kind).button !== null;
+  if (rootOf(button) === fieldRoot) {
+    // Only this form's own button (round 3 of #516, B6): not a promo's, a newsletter's, or one tied to another by `form`.
+    const owner = formOfButton(button) ?? composedClosestWithin(button, 'form', COMPONENT_ROOTS_MAX);
+    return owner === formOf && submitButtonWhy(button, anchor, formOf, kind).button !== null;
+  }
   // Another form's button, by its `form` attribute too (N2).
   const own = formOfButton(button);
   if (own && own !== formOf) return false;

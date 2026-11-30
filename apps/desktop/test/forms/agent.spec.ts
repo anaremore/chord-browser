@@ -1899,6 +1899,8 @@ const COMPONENTS_66 = `<script>
   // Round 2 of #516: an icon component whose root is only its drawing.
   def66('x-styled', () => '<style>button { font: inherit; }</style><button id="b" type="button"><slot></slot></button>');
   def66('x-glyph', () => '<svg width="16" height="16" style="display:block"><rect width="16" height="16"></rect></svg>');
+  def66('x-glyph2', () => '<span style="display:block"><x-glyph></x-glyph></span>');
+  def66('x-sbtn', () => '<button id="b" type="button"><x-glyph id="ic"></x-glyph><slot></slot></button>');
 </script>`;
 const BOX_FIELD = '<div class="box"><input id="p" name="password" type="password" aria-label="Password"></div>';
 const SIGN_UP_FIELDS =
@@ -1910,6 +1912,8 @@ interface Row66 {
   readonly fill: readonly (readonly [string, string])[];
   readonly click: string;
   readonly want: Outcome;
+  /** With no shell, where it differs (a known miss on a fully light page). */
+  readonly light?: Outcome;
 }
 const PW_TYPED = [['#pw >> #i', 'secret pass']] as const;
 const BOX_TYPED = [['#p', 'secret pass']] as const;
@@ -2011,6 +2015,17 @@ const ROWS_66: Row66[] = [
   ),
   // Nit: past the words' clip, none.
   { name: 'r2 nit: a Sign in component whose words run past 120 characters: none', body: `<div>${XTF}<x-button id="go">Sign in ${'to see your orders '.repeat(8)}</x-button></div>`, fill: PW_TYPED, click: '#go >> #b', want: 'none' },
+  // RV3 (review round 3): B3 variations and the wrong-form hunt.
+  { name: 'RV3 V1: icon two levels deep in a light Sign in one level out from the eye box: none', body: `<div><div class="box"><input id="p" name="password" type="password" aria-label="Password">${ICON('eye')}</div><button id="go" type="button"><x-glyph2 id="ic"></x-glyph2>Sign in</button></div>`, fill: BOX_TYPED, click: '#go #ic', want: 'none' },
+  { name: 'RV3 V2: slotted icon (x-rb › x-glyph) in a light Sign in one level out from the eye box: none', body: `<div><div class="box"><input id="p" name="password" type="password" aria-label="Password">${ICON('eye')}</div><button id="go" type="button"><x-rb id="w"><x-glyph id="ic"></x-glyph></x-rb>Sign in</button></div>`, fill: BOX_TYPED, click: '#go #ic', want: 'none' },
+  { name: 'RV3 V3a: Sign in component (icon inside its button) one level out from the eye box, text clicked', body: `<div><div class="box"><input id="p" name="password" type="password" aria-label="Password">${ICON('eye')}</div><x-sbtn id="go">Sign in</x-sbtn></div>`, fill: BOX_TYPED, click: '#go >> #b', want: 'submit' },
+  { name: 'RV3 V3b: same, its icon clicked', body: `<div><div class="box"><input id="p" name="password" type="password" aria-label="Password">${ICON('eye')}</div><x-sbtn id="go">Sign in</x-sbtn></div>`, fill: BOX_TYPED, click: '#go #ic', want: 'submit' },
+  { name: 'RV3 V4: a login form, its Sign in holding an icon, the icon clicked: a submit in a shell; none on a fully light page (main’s known miss: it reads the click target, not the real button)', body: `<form id="f" onsubmit="return false">${BOX_FIELD}<button id="go" type="submit"><x-glyph id="ic"></x-glyph>Sign in</button></form>`, fill: BOX_TYPED, click: '#go #ic', want: 'submit', light: 'none' },
+  { name: 'RV3 nit: a “Sign in to example.com” component beside a component field: a submit (“.com” isn’t “com”)', body: `<div>${XTF}<x-button id="go">Sign in to example.com</x-button></div>`, fill: PW_TYPED, click: '#go >> #b', want: 'submit' },
+  { name: 'RV3 F1: formless field, a promo form’s Apply (icon inside) in the same tree, text clicked: none', body: `<div><div>${BOX_FIELD}</div><form id="promo" onsubmit="return false"><input name="code" aria-label="Promo code"><button id="go" type="submit"><x-glyph id="ic"></x-glyph>Apply</button></form></div>`, fill: BOX_TYPED, click: '#go', want: 'none' },
+  { name: 'RV3 F1: same, the icon clicked: none', body: `<div><div>${BOX_FIELD}</div><form id="promo" onsubmit="return false"><input name="code" aria-label="Promo code"><button id="go" type="submit"><x-glyph id="ic"></x-glyph>Apply</button></form></div>`, fill: BOX_TYPED, click: '#go #ic', want: 'none' },
+  { name: 'RV3 F2: a login form and a newsletter form, Subscribe (icon inside) clicked on its icon: none', body: `<form id="f" onsubmit="return false">${BOX_FIELD}<button type="submit">Sign in</button></form><form id="nl" onsubmit="return false"><input type="email" name="newsletter" aria-label="Email"><button id="go" type="submit"><x-glyph id="ic"></x-glyph>Subscribe</button></form>`, fill: BOX_TYPED, click: '#go #ic', want: 'none' },
+  { name: 'RV3 F3: formless field, a button with form="nl" (icon inside) beside it, icon clicked: none', body: `<div>${BOX_FIELD}<button id="go" type="submit" form="nl"><x-glyph id="ic"></x-glyph>Subscribe</button></div><form id="nl" onsubmit="return false"><input type="email" name="newsletter" aria-label="Email"></form>`, fill: BOX_TYPED, click: '#go #ic', want: 'none' },
   // Known misses, kept as rows.
   { name: 'a component first step’s “Continue with email”: none (a known miss: “with” refuses it on this path)', body: '<h1>Sign in</h1><div><x-tf id="em" data-type="email"></x-tf><x-button id="go">Continue with email</x-button></div>', fill: [['#em >> #i', 'ada@example.com']], click: '#go >> #b', want: 'none' },
   { name: 'the flat x-form › x-tf, x-tf, x-button: none (a known miss: the walk ends at the top of the common tree, M3)', body: '<x-form id="f"></x-form>', fill: [['#f >> #em >> #i', 'ada@example.com'], ['#f >> #pw >> #i', 'secret pass']], click: '#f >> #go >> #b', want: 'none' },
@@ -2032,7 +2047,7 @@ for (const shell of [false, true]) {
       const signals = (await a.of('candidate')).filter((c) => c['signal'] !== 'blur').map((c) => c['signal']);
       const steps = await a.of('step');
       const got: Outcome = signals.includes('button') ? 'submit' : steps.length ? 'step' : 'none';
-      expect(got).toBe(row.want);
+      expect(got).toBe(!shell && row.light ? row.light : row.want);
     });
   }
 }
