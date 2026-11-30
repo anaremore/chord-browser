@@ -569,6 +569,21 @@ describe('The lease on a tab of yours (S18 M2e-2a, C1)', () => {
     expect(t.notes.filter((n) => n.startsWith('clipboard:'))).toEqual(['clipboard: put back']);
   });
 
+  it('a copy whose page listener writes 150 ms after the event: the report after it is the one taken, and put back (#568)', async () => {
+    vi.useFakeTimers();
+    const t = yourTab();
+    await beginUserAction(t.contents, 'chat:1', t.deps());
+    // The event's report; the page's listener writes 150 ms later; the report from the task after the dispatch.
+    watch.userTabCopied(t.contents);
+    await vi.advanceTimersByTimeAsync(150);
+    t.clip.set('the page’s, written late');
+    watch.userTabCopied(t.contents);
+    endUserAction(t.contents);
+    await vi.advanceTimersByTimeAsync(AFTER_MS + 10);
+    expect(t.clip.get()).toBe('yours');
+    expect(t.notes.filter((n) => n.startsWith('clipboard:'))).toEqual(['clipboard: put back']);
+  });
+
   it('a page that copies in a loop: one clipboard snapshot under way at a time (#560 round 1, Opus)', async () => {
     vi.useFakeTimers();
     const t = yourTab();

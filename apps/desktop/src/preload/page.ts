@@ -215,7 +215,7 @@ if (!agentTab && isTop && (protocol === 'https:' || protocol === 'http:')) {
   keepListening(
     globalThis as unknown as Parameters<typeof keepListening>[0],
     (globalThis as unknown as { document: unknown }).document,
-    () => installCopyReport(globalThis as unknown as Parameters<typeof installCopyReport>[0], copied),
+    () => installCopyReport(globalThis as unknown as Parameters<typeof installCopyReport>[0], copied, (run) => void setTimeout(run, 0)),
     () => {
       if (unheardSaid) return;
       unheardSaid = true;
