@@ -98,6 +98,7 @@ const PRINT_INTRINSICS = String.raw`const apply = Reflect.apply;
     const here = self;
     const ownGet = Object.getOwnPropertyDescriptor;
     const protoOf = Object.getPrototypeOf;
+    const printKey = Symbol.for('chord.printHeld');
     const ignore = function () {};`;
 
 /**
@@ -162,6 +163,12 @@ export const PAGE_LACKS = String.raw`(() => {
         if (!next) break;
         at = next;
       }
+      // Through the function the preload there put on its window (#531: document.open() can't take it away, as it does
+      // an event's listener); an event only where there's none.
+      try {
+        const said = ownGet(at, printKey);
+        if (said && typeof said.value === 'function') return void apply(said.value, undefined, [how]);
+      } catch { /* the event, then */ }
       try { apply(dispatch, at, [new Told('chord:print-held', { __proto__: null, cancelable: true, detail: how })]); } catch { /* not told */ }
     };
     // As a real print does (#336, Fable's N4): beforeprint, then afterprint, so a page waiting on afterprint goes on.

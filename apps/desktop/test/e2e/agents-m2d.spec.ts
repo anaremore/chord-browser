@@ -166,7 +166,7 @@ test('an agent’s tab never prints: every way a page asks is refused, the page 
     const mcp = relay(profile);
     await mcp.request('initialize', CODEX);
     const allowed = await allowing(app, mcp);
-    const cases = ['print', 'deleted', 'frame-print', 'frame-print-on-top', 'srcdoc-print', 'exec', 'exec-upper', 'exec-deleted', 'exec-frame', 'exec-frame-on-top', 'exec-flip', 'assign-strict', 'assign-exec-strict', 'print-later', 'print-twice', 'nested-blank', 'silence-parent', 'silence-proto', 'afterprint', 'silence-cancel', 'silence-remove'];
+    const cases = ['rewrite-print', 'rewrite-exec', 'print', 'deleted', 'frame-print', 'frame-print-on-top', 'srcdoc-print', 'exec', 'exec-upper', 'exec-deleted', 'exec-frame', 'exec-frame-on-top', 'exec-flip', 'assign-strict', 'assign-exec-strict', 'print-later', 'print-twice', 'nested-blank', 'silence-parent', 'silence-proto', 'afterprint', 'silence-cancel', 'silence-remove'];
     for (const c of cases) {
       const opened = JSON.parse((await allowed('open_tab', { url: `${site.origin}/print-ways?c=${c}`, snapshot: true })).text) as { tab_id: string; content: string };
       const ref = /button "Try" \[ref=(e\d+)\]/.exec(opened.content)?.[1];
