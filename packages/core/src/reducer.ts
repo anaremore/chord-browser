@@ -1616,7 +1616,12 @@ function run(draft: Draft<State>, cmd: Command, ctx: Context, effects: Effect[])
       if (node.section === 'pinned') {
         // A pinned pane leaves its split as it closes, and waits just after it.
         if (split) leaveSplit(draft, node, split as Draft<SplitNode>);
-        if (node.pinnedUrl && node.url !== node.pinnedUrl) node.url = node.pinnedUrl;
+        // Home again: the page it had drifted to named it, never its home page (round 1 of #537, S1). The host shows
+        // until home names itself.
+        if (node.pinnedUrl && node.url !== node.pinnedUrl) {
+          node.url = node.pinnedUrl;
+          node.title = '';
+        }
         delete draft.live[cmd.nodeId];
         effects.push({ e: 'view.destroy', nodeId: cmd.nodeId });
         for (const win of Object.values(draft.windows)) {

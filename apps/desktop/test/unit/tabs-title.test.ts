@@ -122,3 +122,61 @@ describe('A restored tab keeps its saved title until its page names itself (#529
     expect(t.title()).toBe('Named');
   });
 });
+
+describe('#537 round 1 (Fable): only a restored tab keeps its title', () => {
+  /** A tab at `url` named `title`, its view not made yet; its address changeable, as the reducer's tab.navigate does. */
+  function at(url: string, saved: string) {
+    const base = { kind: 'tab', id: NODE, url, title: saved, section: 'today', chordId: 'c1' } as SidebarNode;
+    const state = { nodes: nodesFrom([base]), live: {}, windows: {}, chords: { c1: { id: 'c1' } }, settings: { tabCounts: {} } } as unknown as State & { nodes: unknown };
+    const commands: Command[] = [];
+    const manager = new TabManager({
+      state: () => state,
+      dispatch: (c: Command) => void commands.push(c),
+      sessionFor: () => ({}) as Session,
+      proxyReady: () => null,
+      createInternalView: () => new FakeView() as unknown as WebContentsView,
+      windowFor: () => 'w1',
+      onContentsCreated: vi.fn(),
+      onVisit: vi.fn(),
+      onTitle: vi.fn(),
+      onPopupCreated: vi.fn(),
+      onPeek: vi.fn(),
+    } as never);
+    const moveTo = (next: string) => void ((state as { nodes: unknown }).nodes = nodesFrom([{ ...base, url: next } as SidebarNode]));
+    /** The tab's page now commits `next`, Chromium's entry showing `shown`. */
+    const commit = (next: string, shown: string) => {
+      const page = (manager.ensure(NODE) as unknown as FakeView).page as unknown as EventEmitter & { getTitle: () => string; getURL: () => string };
+      page.getTitle = () => shown;
+      page.getURL = () => next;
+      page.emit('did-navigate', {}, next, 200, 'OK');
+    };
+    const last = () => [...commands].reverse().find((c): c is Extract<Command, { t: 'tab.updated' }> => c.t === 'tab.updated' && c.title !== undefined)?.title;
+    return { manager, moveTo, commit, title: last };
+  }
+
+  it('B1 (a): an address typed on Chord Settings (a new view, crossing to the web): its page has none at commit, never “Chord Settings”', () => {
+    const t = at('chord://settings', 'Chord Settings');
+    t.manager.ensure(NODE);
+    t.moveTo('https://example.com/a');
+    t.manager.navigate(NODE, 'https://example.com/a');
+    t.commit('https://example.com/a', 'example.com/a');
+    expect(t.title()).toBe('');
+  });
+
+  it('B1 (b): an asleep tab sent elsewhere (its view made, then the address loaded): none at commit, never the last article’s', () => {
+    const t = at('https://news.example/old', 'Old article');
+    t.moveTo('https://news.example/new');
+    // The reducer's tab.navigate: view.ensure, then view.navigate.
+    t.manager.ensure(NODE);
+    t.manager.navigate(NODE, 'https://news.example/new');
+    t.commit('https://news.example/new', 'news.example/new');
+    expect(t.title()).toBe('');
+  });
+
+  it('N1: a restored tab whose entry has a title of its own at its first commit: the entry’s wins over the saved one', () => {
+    const t = at('https://shop.example/cart', 'Cart (saved)');
+    t.manager.ensure(NODE);
+    t.commit('https://shop.example/cart', 'Your cart');
+    expect(t.title()).toBe('Your cart');
+  });
+});

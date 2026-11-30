@@ -474,19 +474,30 @@ test('killed mid-session, Chord brings back every window, chord and split', asyn
     // Both windows list both chords. Making Work switched the windows to it; back on the first chord, the split is there.
     const shell = app.windows().find((p) => isShell(p.url()))!;
     // As the split's panes load again, each keeps its saved title until its page names itself (#529): read every 10 ms
-    // for 4 s from the moment the window is back, alongside the steps below, no pane of a split is ever unnamed.
-    const unnamed = shell.evaluate(async () => {
+    // from the moment the window is back until the split is named again, alongside the steps below, no pane of a split
+    // is ever unnamed.
+    const sampled = shell.evaluate(async () => {
+      const w = window as unknown as Chord & { chordStopSampling?: boolean };
       const seen: string[][] = [];
-      for (const end = Date.now() + 4000; Date.now() < end; await new Promise((done) => setTimeout(done, 10))) {
-        const { state } = await (window as unknown as Chord).chord.state.snapshot();
+      let loading = false;
+      let reads = 0;
+      // Until the test says stop (once the split's panes are named again), never a fixed time (round 1 of #537, S2).
+      while (!w.chordStopSampling) {
+        const { state } = await w.chord.state.snapshot();
+        reads++;
         const nodes = Object.values(state.nodes).flatMap((b) => Object.values(b));
         for (const split of nodes.filter((n) => n.kind === 'split')) {
           const panes = nodes.filter((n) => n.parentId === split.id && n.kind === 'tab');
           if (panes.some((n) => !n.title)) seen.push(panes.map((n) => n.title ?? ''));
+          const live = (state as unknown as { live?: Record<string, { loading?: boolean } | undefined> }).live ?? {};
+          if (panes.some((n) => live[n.id]?.loading)) loading = true;
         }
+        await new Promise((done) => setTimeout(done, 10));
       }
-      return seen;
+      return { seen, loading, reads };
     });
+    // Never an unhandled rejection if a step below fails first (round 1 of #537, N2).
+    sampled.catch(() => undefined);
     await expect(shell.getByRole('tablist', { name: 'Chords' }).getByRole('tab')).toHaveCount(2);
     const { windowId, first } = await shell.evaluate(async () => {
       const { windowId, state } = await (window as unknown as Chord).chord.state.snapshot();
@@ -494,7 +505,6 @@ test('killed mid-session, Chord brings back every window, chord and split', asyn
     });
     await dispatch(shell, { t: 'chord.activate', windowId, chordId: first });
     await expect(shell.getByRole('tree', { name: 'Unpinned tabs' }).getByRole('treeitem', { name: 'Split: Second page + First page' })).toBeVisible();
-    expect(await unnamed, 'a pane read with no title as the split came back').toEqual([]);
     // The panes reload as the split comes back: each keeps its saved title until its <title> arrives (#529), and the
     // split's state is waited for, not read once (#526).
     await expect
@@ -503,6 +513,11 @@ test('killed mid-session, Chord brings back every window, chord and split', asyn
         return { panes, direction };
       })
       .toEqual({ panes: ['Second page', 'First page'], direction: 'row' });
+    // Then the sampling stops: it saw a pane loading (so it watched the reload), and never one unnamed.
+    await shell.evaluate(() => void ((window as unknown as { chordStopSampling?: boolean }).chordStopSampling = true));
+    const { seen, loading, reads } = await sampled;
+    expect(loading, `a pane seen loading in ${reads} reads`).toBe(true);
+    expect(seen, 'a pane read with no title as the split came back').toEqual([]);
   } finally {
     await app.close();
   }

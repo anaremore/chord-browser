@@ -115,8 +115,9 @@ export class TabManager {
    */
   private readonly restoring = new Map<NodeId, { contents: WebContents; nav: NavState }>();
   /**
-   * A restored tab's saved address and title, for its page's first commit only (#529): kept there until the page names
-   * itself, rather than wiped for a moment (its host showing, a split's panes unnamed).
+   * A view's tab's saved address and title, as `ensure` made it, for its page's first commit only (#529): kept there
+   * until the page names itself, rather than wiped for a moment (its host showing, a split's panes unnamed). Dropped
+   * when the tab is sent somewhere (`navigate`, round 1 of #537): only a page coming back where it was keeps it.
    */
   private readonly savedTitles = new WeakMap<WebContents, { url: string; title: string }>();
   /** Tabs showing one of Chord's own pages, on Chord's UI session. */
@@ -457,7 +458,8 @@ export class TabManager {
     view.setBorderRadius(frameRadius[platform]);
     this.views.set(nodeId, view);
     if (internal) this.internal.add(nodeId);
-    // Made for a tab with a saved title (a relaunch, a crash's restore, waking from sleep): its first page keeps it (#529).
+    // Made for a tab with a saved title (a relaunch, a crash's restore, waking from sleep): its first page keeps it (#529),
+    // unless the tab is being sent elsewhere (navigate drops it: a new view for a crossing, or an asleep tab's address).
     if (!internal && node.title) this.savedTitles.set(view.webContents, { url: node.url, title: node.title });
     this.wire(nodeId, view.webContents, internal);
     this.deps.onContentsCreated(view.webContents, nodeId);
@@ -649,11 +651,15 @@ export class TabManager {
     // Chord's pages and web pages live in different sessions: crossing over needs a new view.
     if (isInternalUrl(url) !== this.internal.has(nodeId)) {
       this.destroy(nodeId);
-      this.ensure(nodeId);
+      // A navigation, not a restore: its page never keeps the last page's title (round 1 of #537, B1).
+      const page = pageOf(this.ensure(nodeId));
+      if (page) this.savedTitles.delete(page);
       return;
     }
     const contents = pageOf(view);
     if (!contents || isInternalUrl(url)) return;
+    // An asleep tab sent elsewhere has its view made just before this (view.ensure, then view.navigate): never kept.
+    this.savedTitles.delete(contents);
     this.load(contents, url);
   }
 
