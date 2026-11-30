@@ -456,6 +456,61 @@ describe('updating extensions with the unpacking in a worker', () => {
     expect(engine.loaded.get(id)).toBe(folder('2.0'));
   });
 
+  // #556: an Add says Added once the extension is loaded and its rulesets are on, never waiting out onInstalled for an
+  // extension that doesn't listen (some don't: Adding… showed for 15 s). onInstalled goes on, and is recorded when heard.
+  /** Removed, then added again from the store, with these steps; how long the Add took. */
+  const addAgain = async () => {
+    const extensions = setup();
+    extensions.remove('default', id);
+    const started = Date.now();
+    const result = await extensions.install('default', id);
+    return { extensions, result, took: Date.now() - started };
+  };
+
+  it('#556: its worker never hears onInstalled: Added at once (not after the 15 s wait), and recorded once it’s heard', async () => {
+    engine.worker = true;
+    engine.ran = false;
+    let hear: (v: boolean) => void = () => undefined;
+    engine.told = new Promise<boolean>((resolve) => (hear = resolve));
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const { result, took } = await addAgain();
+      expect(result).toEqual({ ok: true, name: 'Fixture' });
+      expect(took).toBeLessThan(3_000);
+      expect(record()).toMatchObject({ version: '2.0', notifiedVersion: null });
+      hear(true);
+      await vi.waitFor(() => expect(record()).toMatchObject({ version: '2.0', notifiedVersion: '2.0' }));
+      expect(engine.deadlines.filter(([step]) => step === 'told').length).toBe(1);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('#556: the Add waits for its rulesets: Added only once they’re on', async () => {
+    engine.worker = true;
+    engine.told = true;
+    let turnOn: (v: boolean) => void = () => undefined;
+    engine.rulesets = new Promise<boolean>((resolve) => (turnOn = resolve));
+    const extensions = setup();
+    extensions.remove('default', id);
+    let added = false;
+    const install = extensions.install('default', id).then((r) => ((added = true), r));
+    await vi.waitFor(() => expect(engine.deadlines.map(([step]) => step)).toContain('rulesets'));
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(added).toBe(false);
+    turnOn(true);
+    expect(await install).toEqual({ ok: true, name: 'Fixture' });
+  });
+
+  it('#556: one that listens hears onInstalled once, as an install, and it’s recorded', async () => {
+    engine.worker = true;
+    engine.told = true;
+    const { result } = await addAgain();
+    expect(result).toEqual({ ok: true, name: 'Fixture' });
+    await vi.waitFor(() => expect(record()).toMatchObject({ version: '2.0', notifiedVersion: '2.0' }));
+    expect(engine.deadlines.map(([step]) => step)).toEqual(['rulesets', 'told']);
+  });
+
   it('#334 (Neon’s SF2 (1)): twins sharing the old version’s folder: the first update leaves it (the twin still runs from it); once the twin updates too, it goes', async () => {
     // A twin (its profile's id in another case) installed the same version before #319: one folder for both.
     const twin: InstalledExtension = { ...record()!, profileId: 'DEFAULT' };

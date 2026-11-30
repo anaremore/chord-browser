@@ -692,7 +692,8 @@ export class Extensions {
     const now = Date.now();
     const record: InstalledExtension = { id, profileId, name: ext.name, version: ext.version, source: 'store', path, notifiedVersion: null, pinned: true, installedAt: now, updatedAt: now };
     this.deps.dispatch({ t: 'extension.record', extension: record });
-    await this.finishInstall(record);
+    // Added once it's loaded and its rulesets are on: onInstalled, which some extensions never listen for, goes on (#556).
+    await this.finishInstall(record, { untilRulesets: true });
     return record;
   }
 
@@ -735,11 +736,14 @@ export class Extensions {
    * so it happens once per version even across a crash; but only once it's
    * done (#528): rulesets that didn't go in, or an `onInstalled` its worker
    * never got because it never started, are tried again at the next launch.
-   * An Add waits WORKER_WAIT_MS at most; steps still waiting then are kept,
+   * It waits WORKER_WAIT_MS at most; steps still waiting then are kept,
    * and if they finish later in this session the version is recorded then, so
    * a late delivery isn't sent again at the next launch (round 1 of #541, SF2).
+   * `untilRulesets` (an Add, #556): resolves once its rulesets are on (or the
+   * wait is over), never waiting out onInstalled for an extension that may not
+   * listen; that goes on, recorded and said as above.
    */
-  private async finishInstall(record: InstalledExtension): Promise<void> {
+  private async finishInstall(record: InstalledExtension, { untilRulesets = false }: { untilRulesets?: boolean } = {}): Promise<void> {
     if (record.notifiedVersion === record.version) return;
     const host = this.host(record.profileId, false);
     const ext = host?.get(record.id);
@@ -754,11 +758,14 @@ export class Extensions {
     let rulesetsWaiting = first;
     /** When onInstalled's wait ends (its `quiet`): the deadline, or later if the rulesets took most of it. */
     let toldBy = deadline;
+    let rulesetsSettled: () => void = () => undefined;
+    const rulesetsIn = new Promise<void>((resolve) => (rulesetsSettled = resolve));
     const steps = (async () => {
       // Its worker is started by its load's loop (host.load). The library's send waits for a listener, which may never come.
       const enabled = (manifest.declarative_net_request?.rule_resources ?? []).filter((r) => r.enabled).map((r) => r.id);
       const rulesets = first ? await host.enableStaticRulesets(record.id, enabled, deadline) : true;
       rulesetsWaiting = false;
+      rulesetsSettled();
       // Rulesets that came late: its own wait for onInstalled from then, not one already over.
       const details = first ? { reason: 'install' as const } : { reason: 'update' as const, previousVersion: record.notifiedVersion! };
       toldBy = Math.max(deadline, Date.now() + 1_000);
@@ -792,13 +799,17 @@ export class Extensions {
     // `quiet`), and isn't said to be still waiting. Its wait is the deadline, or a little later when the rulesets went in
     // near it: then the Add waits that little longer too.
     const over = settled.then(() => true);
-    let done = await within(over, Math.max(0, deadline - Date.now()) + 100);
-    if (done === undefined && toldBy > deadline) done = await within(over, Math.max(0, toldBy - Date.now()) + 100);
-    if (done === undefined) {
-      // SF3: said, never silent. Its steps go on; done later in this session, the version is recorded then.
-      const waiting = [...(rulesetsWaiting ? ['its rulesets'] : []), 'onInstalled'];
-      console.warn(`Extension ${record.id} ${record.version}: still waiting for its worker (${waiting.join(', ')}) after ${WORKER_WAIT_MS / 1000} s; recorded if it answers before Chord quits`);
-    }
+    const waited = (async () => {
+      let done = await within(over, Math.max(0, deadline - Date.now()) + 100);
+      if (done === undefined && toldBy > deadline) done = await within(over, Math.max(0, toldBy - Date.now()) + 100);
+      if (done === undefined) {
+        // SF3: said, never silent. Its steps go on; done later in this session, the version is recorded then.
+        const waiting = [...(rulesetsWaiting ? ['its rulesets'] : []), 'onInstalled'];
+        console.warn(`Extension ${record.id} ${record.version}: still waiting for its worker (${waiting.join(', ')}) after ${WORKER_WAIT_MS / 1000} s; recorded if it answers before Chord quits`);
+      }
+    })();
+    // An Add (#556): Added once its rulesets are on, or the wait is over. The rest goes on as above.
+    await (untilRulesets ? Promise.race([rulesetsIn, waited]) : waited);
   }
 
   /** The version's install step done: remembered, unless it changed or went meanwhile. */
