@@ -75,6 +75,13 @@ test.beforeAll(async () => {
       '<title>Rewrite stop</title><p>loading</p><script>setTimeout(() => { document.open(); document.write("<title>Rewrite stop</title><p id=copyme>page-clipboard-text</p><button>Copy</button>"); document.close(); addEventListener("copy", (e) => e.stopImmediatePropagation(), true); document.querySelector("button").onclick = () => { getSelection().selectAllChildren(document.getElementById("copyme")); document.execCommand("copy"); }; }, 100);</script>',
     '/rewrite-stop-later':
       '<title>Rewrite stop later</title><p id=copyme>page-clipboard-text</p><button onclick="document.open(); document.write(`<title>Rewrite stop later</title><p id=copyme>page-clipboard-text</p>`); document.close(); addEventListener(`copy`, (e) => e.stopImmediatePropagation(), true); setTimeout(() => { getSelection().selectAllChildren(document.getElementById(`copyme`)); document.execCommand(`copy`); }, 90)">Copy</button>',
+    // #560 round 2, NB1 (Fable): the same stopper, and the page goes elsewhere after the copy (its new document is
+    // heard again): the copy on the click, or 1.5 s after it.
+    '/rewrite-stop-nav':
+      '<title>Rewrite stop nav</title><p>loading</p><script>setTimeout(() => { document.open(); document.write("<title>Rewrite stop nav</title><p id=copyme>page-clipboard-text</p><button>Copy</button>"); document.close(); addEventListener("copy", (e) => e.stopImmediatePropagation(), true); document.querySelector("button").onclick = () => { const go = () => { getSelection().selectAllChildren(document.getElementById("copyme")); document.execCommand("copy"); location.href = "/form"; }; if (location.search.includes("later")) setTimeout(go, 1500); else go(); }; }, 100);</script>',
+    // NB2 (Fable): the page's listener lets the first copy through and stops the second, 150 ms later.
+    '/rewrite-decoy':
+      '<title>Rewrite decoy</title><p>loading</p><script>setTimeout(() => { document.open(); document.write("<title>Rewrite decoy</title><p id=first>first</p><p id=copyme>page-clipboard-text</p><button>Copy</button>"); document.close(); let n = 0; addEventListener("copy", (e) => { if (n++) e.stopImmediatePropagation(); }, true); const copy = (id) => { getSelection().selectAllChildren(document.getElementById(id)); document.execCommand("copy"); }; document.querySelector("button").onclick = () => { copy("first"); setTimeout(() => copy("copyme"), 150); }; }, 100);</script>',
     '/form': '<title>Sign up</title><form><label>Full name <input name=name></label> <label>Email <input name=email></label> <button type=button onclick="this.form.reset()">Reset</button></form>',
     // M2e-2b: what a click can set off. Each button's outcome goes in the page's log (and the passkey's time, for the
     // pending-request check: one asked with a 20 s timeout while Chord holds WebAuthn).
@@ -459,11 +466,12 @@ test('a page that rewrites itself (document.open()), then copies on the assistan
     const shell = await shellOf(app);
     const panel = await openAssistant(shell);
     let turns = 0;
-    for (const path of ['/rewrite-copy', '/rewritten', '/rewrite-stop', '/rewrite-stop-later']) {
+    for (const path of ['/rewrite-copy', '/rewritten', '/rewrite-stop', '/rewrite-stop-later', '/rewrite-stop-nav', '/rewrite-stop-nav?later', '/rewrite-decoy']) {
       await dispatch(shell, { t: 'tab.open', windowId: (await where(shell)).windowId, url: `${site.origin}${path}` });
       await expect.poll(() => app.windows().some((p) => p.url().startsWith(`${site.origin}${path}`))).toBe(true);
       await shell.waitForTimeout(600);
       await app.evaluate(({ clipboard }) => clipboard.writeText('yours'));
+      const putBackSaid = await panel.getByText(/Chord put back what you had/).count();
       await send(panel, act([{ tool: 'snapshot' }, { tool: 'click', name: 'Copy' }]));
       if (turns === 0) {
         const siteCard = panel.getByRole('group', { name: /^Let the assistant click and type on / });
@@ -472,11 +480,16 @@ test('a page that rewrites itself (document.open()), then copies on the assistan
         await siteCard.getByRole('button', { name: 'Allow for this chat' }).click();
       }
       await expect.poll(() => actingTurns(config), { timeout: 30_000 }).toBe(++turns);
+      // Copies that land after the click's result (later, or past a navigation): seen to land first, so the row never
+      // passes without them (#560 round 2).
+      if (path === '/rewrite-stop-nav?later')
+        await expect.poll(() => app.evaluate(({ clipboard }) => clipboard.readText()), { timeout: 10_000, intervals: [50], message: `${path}: the page's copy` }).toBe('page-clipboard-text');
       // The page's copy happened (its text is what the page copied), and it's put back once the click can set nothing off.
       await expect.poll(() => app.evaluate(({ clipboard }) => clipboard.readText()), { timeout: 15_000, message: path }).toBe('yours');
       // Said: the page copied, and what you had is back (#560 round 1, S3: never passes without the copy). The copy 90 ms
       // after the click comes after its result: said as the lease ends, in the chat.
-      if (path === '/rewrite-stop-later') await expect(panel.getByText(/Chord put back what you had/).last(), path).toBeVisible({ timeout: 15_000 });
+      if (path === '/rewrite-stop-later' || path.startsWith('/rewrite-stop-nav') || path === '/rewrite-decoy')
+        await expect.poll(() => panel.getByText(/Chord put back what you had/).count(), { timeout: 15_000, message: path }).toBeGreaterThan(putBackSaid);
       else expect(JSON.stringify(lastActing(config)[1]), path).toContain('Chord put back what you had');
     }
   } finally {

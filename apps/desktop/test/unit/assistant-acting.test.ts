@@ -412,6 +412,62 @@ describe('The lease on a tab of yours (S18 M2e-2a, C1)', () => {
     expect(t.clip.get()).toBe('copied by you elsewhere');
   });
 
+  it('a rewritten page that goes elsewhere during the lease: its clipboard still put back (#560 round 2, NB1)', async () => {
+    vi.useFakeTimers();
+    const t = yourTab();
+    watch.userTabCopyUnheard(t.contents);
+    await beginUserAction(t.contents, 'chat:1', t.deps());
+    t.clip.set('the page’s, unheard');
+    // It navigates: the tab's mark goes, the lease's stays.
+    watch.userTabNewDocument(t.contents);
+    endUserAction(t.contents);
+    await vi.advanceTimersByTimeAsync(AFTER_MS + 10);
+    expect(t.clip.get()).toBe('yours');
+    expect(t.notes.filter((n) => n.startsWith('clipboard:'))).toEqual(['clipboard: put back']);
+    // Marked while the lease is on (rewritten during it): the same.
+    const u = yourTab();
+    await beginUserAction(u.contents, 'chat:1', u.deps());
+    watch.userTabCopyUnheard(u.contents);
+    watch.userTabNewDocument(u.contents);
+    u.clip.set('the page’s, unheard');
+    endUserAction(u.contents);
+    await vi.advanceTimersByTimeAsync(AFTER_MS + 10);
+    expect(u.clip.get()).toBe('yours');
+  });
+
+  it('a rewritten page that lets one copy be heard, then stops the next: what it copied last is put back (#560 round 2, NB2)', async () => {
+    vi.useFakeTimers();
+    const t = yourTab();
+    watch.userTabCopyUnheard(t.contents);
+    await beginUserAction(t.contents, 'chat:1', t.deps());
+    t.pageCopies('first');
+    await vi.advanceTimersByTimeAsync(150);
+    t.clip.set('copyme, unheard');
+    // Put back as the action ends (its step's result says so), not only once the lease is over.
+    endUserAction(t.contents);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(t.clip.get()).toBe('yours');
+    expect(t.notes.filter((n) => n.startsWith('clipboard:'))).toEqual(['clipboard: put back']);
+    await vi.advanceTimersByTimeAsync(AFTER_MS + 10);
+    expect(t.notes.filter((n) => n.startsWith('clipboard:'))).toEqual(['clipboard: put back']);
+  });
+
+  it('two copies 30 ms apart, the second written late: the last one is taken, and put back (#560 round 2, SF1)', async () => {
+    vi.useFakeTimers();
+    const t = yourTab();
+    await beginUserAction(t.contents, 'chat:1', t.deps());
+    t.pageCopies('first');
+    await vi.advanceTimersByTimeAsync(30);
+    // The second's report comes while the first is being taken; its text is written 30 ms later.
+    watch.userTabCopied(t.contents);
+    await vi.advanceTimersByTimeAsync(30);
+    t.clip.set('second');
+    endUserAction(t.contents);
+    await vi.advanceTimersByTimeAsync(AFTER_MS + 10);
+    expect(t.clip.get()).toBe('yours');
+    expect(t.notes.filter((n) => n.startsWith('clipboard:'))).toEqual(['clipboard: put back']);
+  });
+
   it('a page that copies in a loop: one clipboard snapshot under way at a time (#560 round 1, Opus)', async () => {
     vi.useFakeTimers();
     const t = yourTab();
