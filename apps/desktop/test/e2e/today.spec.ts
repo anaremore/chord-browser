@@ -363,3 +363,50 @@ test('Clear Today with "Animate tab moves" off: nothing animates at all', async 
     await app.close();
   }
 });
+
+// #555 (round 1 of #570, N1): Today's drop lets go of its order as Pinned's does. Held at its bottom edge while it
+// scrolls, then let go: its scroll stays (never back up the list), and the row is drawn where the state has it.
+test('held at the edge while Today scrolls, then let go: Today keeps its scroll, and the row is drawn where the state has it (#555)', async () => {
+  const { app, shell } = await longToday();
+  try {
+    const list = today(shell);
+    const source = list.locator('[data-row][aria-posinset="2"]');
+    const id = (await source.getAttribute('data-id'))!;
+    const from = (await source.boundingBox())!;
+    const box = (await list.boundingBox())!;
+    const x = from.x + from.width / 2;
+    await shell.mouse.move(x, from.y + from.height / 2);
+    await shell.mouse.down();
+    await shell.mouse.move(x, from.y + from.height / 2 + 6, { steps: 4 });
+    await shell.mouse.move(x, box.y + box.height - 4, { steps: 12 });
+    await expect.poll(() => list.evaluate((ul) => ul.scrollTop), { timeout: 15_000 }).toBeGreaterThan(60 * ROW);
+    await list.evaluate((ul) => {
+      const at = ul as HTMLElement & { lowest555?: number; atRelease555?: number };
+      window.addEventListener(
+        'pointerup',
+        () => {
+          at.atRelease555 = ul.scrollTop;
+          at.lowest555 = ul.scrollTop;
+          const until = performance.now() + 3_000;
+          const sample = () => {
+            at.lowest555 = Math.min(at.lowest555!, ul.scrollTop);
+            if (performance.now() < until) requestAnimationFrame(sample);
+          };
+          requestAnimationFrame(sample);
+        },
+        { capture: true, once: true },
+      );
+    });
+    await shell.mouse.up();
+    await shell.waitForTimeout(3_300);
+    const { atRelease, lowest } = await list.evaluate((ul) => {
+      const at = ul as HTMLElement & { lowest555?: number; atRelease555?: number };
+      return { atRelease: at.atRelease555 ?? Number.NaN, lowest: at.lowest555 ?? Number.NaN };
+    });
+    expect(lowest, `Today's lowest scroll after the drop (it was ${atRelease})`).toBeGreaterThan(atRelease - 3 * ROW);
+    const row = list.locator(`[data-row][data-id="${id}"]`).first();
+    expect(Number(await row.getAttribute('aria-posinset')), 'drawn where the state has it').toBe((await todayOrder(shell)).indexOf(id) + 1);
+  } finally {
+    await app.close();
+  }
+});
