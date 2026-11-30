@@ -7,7 +7,7 @@
  * keeps what it has. The system's folder picker is answered in main, so no
  * window but Chord's opens.
  */
-import { existsSync, mkdtempSync, readdirSync, renameSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, renameSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test, type ElectronApplication, type Page } from '@playwright/test';
@@ -299,6 +299,9 @@ test('a passphrase changed on one computer pauses the other until it has it; wit
     // Where a watch doesn't hold the folder (macOS, Linux), it moves while Chord runs too, and comes back: the watch and the looks
     // go on through both, and the next look finds it where it was.
     if (process.platform !== 'win32') {
+      /** Every byte in a folder and the folders in it. */
+      const bytesIn = (dir: string): number => readdirSync(dir, { withFileTypes: true }).reduce((n, e) => n + (e.isDirectory() ? bytesIn(join(dir, e.name)) : statSync(join(dir, e.name)).size), 0);
+      const bytesBefore = bytesIn(moved);
       renameSync(moved, folder);
       await hooks(again.app, 'syncRead');
       await expect(again.settings.getByText('Chord can’t find the sync folder. Is your sync app running?')).toBeVisible({ timeout: 20_000 });
@@ -312,6 +315,9 @@ test('a passphrase changed on one computer pauses the other until it has it; wit
       await hooks(again.app, 'syncRead');
       await expect(again.settings.getByText('Chord can’t find the sync folder. Is your sync app running?')).toBeHidden({ timeout: 20_000 });
       await expect(again.settings.getByRole('button', { name: 'Pause' })).toBeVisible();
+      // What waited goes once it's back (round 1 of #539): the folder grows by it.
+      await hooks(again.app, 'syncWrite');
+      await expect.poll(() => bytesIn(moved), { timeout: 10_000 }).toBeGreaterThan(bytesBefore);
     }
   } finally {
     await desk.app.close().catch(() => undefined);

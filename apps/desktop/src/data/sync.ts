@@ -610,11 +610,11 @@ export class SyncController {
   }
 
   /** A snapshot of the copy as this computer's newest segment (compaction, or its first): true once it's there; `copied` when another computer writes under this id. */
-  private async snapshotNow(db: ChordDatabase): Promise<true | 'copied' | false> {
+  private async snapshotNow(db: ChordDatabase): Promise<true | 'copied' | 'missing' | false> {
     const { snapshot, mark, reads } = this.snapshotOf(db);
     const reply = await this.ask({ t: 'snapshot', snapshot }, ['snapshotted']);
     this.streams.delete(snapshot.stream);
-    if (reply.t !== 'snapshotted') return reply.t === 'failed' && reply.problem === 'copied' ? 'copied' : false;
+    if (reply.t !== 'snapshotted') return reply.t === 'failed' && (reply.problem === 'copied' || reply.problem === 'missing') ? reply.problem : false;
     db.atomically(() => db.sync.snapshotted(reply.own, Date.now(), mark, reads));
     return true;
   }
@@ -788,7 +788,10 @@ export class SyncController {
     }
     this.retire();
     // The folder is back (the sync app runs again): what waited in the outbox goes now.
-    if (was === 'missing' && this.problem === null && db.sync.outboxSize() > 0) this.scheduleWrite(0);
+    // A snapshot owed (a new id, a first segment, another's log gone back) too, though nothing waits in the outbox
+    // (round 1 of #539, S3).
+    const owed = db.sync.meta.rebind || !db.sync.meta.own || db.sync.meta.republish;
+    if (was === 'missing' && this.problem === null && (db.sync.outboxSize() > 0 || owed)) this.scheduleWrite(0);
     this.pushStatus();
   }
 
@@ -972,8 +975,11 @@ export class SyncController {
       // A copied profile, or a log with no segment yet: a snapshot first, under a new id if this may be a copy.
       if (meta.rebind || !meta.own) {
         const made = meta.rebind ? await this.newId() : await this.snapshotNow(db);
+        if (made === 'missing') return this.folderMissing();
         if (made === 'copied') {
-          if (!(await this.newId())) return this.writeFailed();
+          const id = await this.newId();
+          if (id === 'missing') return this.folderMissing();
+          if (!id) return this.writeFailed();
         } else if (!made) return this.writeFailed();
         continue;
       }
@@ -985,8 +991,11 @@ export class SyncController {
           if (db.sync.outboxSize() === 0) return;
         } else {
           const made = await this.snapshotNow(db);
+          if (made === 'missing') return this.folderMissing();
           if (made === 'copied') {
-            if (!(await this.newId())) return this.writeFailed();
+            const id = await this.newId();
+            if (id === 'missing') return this.folderMissing();
+            if (!id) return this.writeFailed();
           } else if (!made) return this.writeFailed();
           db.sync.setMeta({ republish: false });
           continue;
@@ -1011,7 +1020,9 @@ export class SyncController {
         // Another computer writes under this one's id (a copied profile), its log has gone (another copy may have
         // compacted it away: S15 §6's copied id), or its segments reached the top: a new id, and its snapshot there.
         // Nothing in the old folder is deleted; until the new snapshot is there, nothing changes here.
-        if (await this.newId(problem === 'full')) continue;
+        const id = await this.newId(problem === 'full');
+        if (id === 'missing') return this.folderMissing();
+        if (id) continue;
         return this.writeFailed();
       }
       if (problem === 'missing') {
@@ -1022,6 +1033,12 @@ export class SyncController {
       }
       return this.writeFailed();
     }
+  }
+
+  /** The folder isn't there (the sync app isn't running): what's owed waits, and goes once a look finds it. */
+  private folderMissing(): void {
+    this.problem = 'missing';
+    this.pushStatus();
   }
 
   /** Written: writing's problem, if it had one, is over. */
@@ -1048,7 +1065,7 @@ export class SyncController {
    * MAX_NEW_IDS a day, another computer keeps writing as this one: it stops
    * writing, and says so.
    */
-  private async newId(retireOld = false): Promise<boolean> {
+  private async newId(retireOld = false): Promise<boolean | 'missing'> {
     const db = this.db();
     if (!db) return false;
     const now = Date.now();
@@ -1063,7 +1080,8 @@ export class SyncController {
     const { snapshot, mark, reads } = this.snapshotOf(db, device);
     const reply = await this.ask({ t: 'snapshot', snapshot, as: fresh }, ['snapshotted']);
     this.streams.delete(snapshot.stream);
-    if (reply.t !== 'snapshotted') return false;
+    // The folder gone: it waits, as a write does (round 1 of #539, S3).
+    if (reply.t !== 'snapshotted') return reply.t === 'failed' && reply.problem === 'missing' ? 'missing' : false;
     const old = db.device();
     db.atomically(() => {
       db.adoptDevice(fresh);
@@ -1085,7 +1103,17 @@ export class SyncController {
     if (!force && !due) return true;
     const made = await this.snapshotNow(db);
     // Another computer writes under this id (one of its segments grew past what this one wrote): a new id, deleting nothing.
-    if (made === 'copied') return this.newId();
+    // The folder gone (round 1 of #539, S3): writing waits for a look to find it, as a write does.
+    if (made === 'missing') {
+      this.folderMissing();
+      return false;
+    }
+    if (made === 'copied') {
+      const id = await this.newId();
+      if (id !== 'missing') return id;
+      this.folderMissing();
+      return false;
+    }
     return true;
   }
 
@@ -1344,7 +1372,8 @@ export class SyncController {
     if (reply.t !== 'set-up') {
       db.atomically(() => db.sync.clear());
       this.stopWorker();
-      return { problem: reply.t === 'failed' && reply.problem === 'conflict' ? 'conflict' : 'io' };
+      // The folder gone as it's set up: the line for a missing folder, not a write that failed (round 1 of #539).
+      return { problem: reply.t === 'failed' && (reply.problem === 'conflict' || reply.problem === 'missing') ? reply.problem : 'io' };
     }
     db.atomically(() => db.sync.snapshotted(reply.own, Date.now(), mark));
     this.key = reply.key;

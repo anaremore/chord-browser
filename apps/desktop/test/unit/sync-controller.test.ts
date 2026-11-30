@@ -117,6 +117,22 @@ describe('writing, when it goes wrong', () => {
     expect(controller!.status().problem).toBeNull();
   });
 
+  it('round 1 of #539 (S3): a new id’s snapshot with the folder gone: it waits as a missing folder, never the couldn’t-write card, and lands once it’s back', async () => {
+    const { state } = on({ write: ['gone', 'gone'], snapshot: ['missing', 'ok'] });
+    await controller!.handle({ type: 'sync.start', key: new Uint8Array(32), info: INFO });
+    rename(state, 'Waiting');
+    const before = db.device();
+    await controller!.handle({ type: 'sync.flush' });
+    expect(controller!.status()).toMatchObject({ problem: 'missing' });
+    expect(db.device()).toBe(before);
+    expect(db.sync.outboxSize()).toBe(1);
+    // Back: the snapshot lands under the new id, and the change goes.
+    await controller!.handle({ type: 'sync.flush' });
+    expect(db.device()).not.toBe(before);
+    expect(db.sync.outboxSize()).toBe(0);
+    expect(controller!.status().problem).toBeNull();
+  });
+
   it('after a relaunch, writing goes on where it was: nothing was cleared', async () => {
     const { state } = on({ write: ['gone'], snapshot: ['io'] });
     await controller!.handle({ type: 'sync.start', key: new Uint8Array(32), info: INFO });

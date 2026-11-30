@@ -647,10 +647,13 @@ export async function ownIntact(fs: SyncFs, own: OwnSegment, c: DataCrypto): Pro
   const path = `${deviceFolder(own.generation, own.device)}/${segmentName(own.segment)}`;
   const stat = await fs.stat(path);
   if (!stat) return (await fs.stat(syncFileName(own.generation))) ? 'gone' : 'missing';
-  if (stat.size !== own.size) return 'other';
+  // Not as this computer left it. Unless the folder went meanwhile (between the stat above and the read below: round 1
+  // of #539, S2): then it's missing, never another writer, which would take a new id it didn't need.
+  const other = async () => ((await fs.stat(syncFileName(own.generation))) ? 'other' : 'missing');
+  if (stat.size !== own.size) return await other();
   if (own.tail && own.tail.at < own.size) {
     const bytes = await fs.read(path, own.tail.at, own.size - own.tail.at);
-    if (bytes.length !== own.size - own.tail.at || hex(c.sha256(bytes)) !== own.tail.hash) return 'other';
+    if (bytes.length !== own.size - own.tail.at || hex(c.sha256(bytes)) !== own.tail.hash) return await other();
   }
   return 'ok';
 }
@@ -832,7 +835,6 @@ function sealSegment(
   return { bytes, own: { ...where, size: bytes.length, frames: first.count + rest.count, closed: [], ...(tail ? { tail } : {}) } };
 }
 
-/** Another computer writes under this one's id: what a snapshot's check finds, and `copied` says. */
 /**
  * The folder you chose for sync isn't there (or its `Chord sync` isn't, inside it): a sync app stopped, a drive or a
  * share not mounted yet (#527). `SyncFs.mkdir` throws it rather than making either: sync never makes the folder you
@@ -845,6 +847,7 @@ export class FolderMissing extends Error {
   }
 }
 
+/** Another computer writes under this one's id: what a snapshot's check finds, and `copied` says. */
 export class AnotherWriter extends Error {
   constructor() {
     super('Another computer writes under this id');

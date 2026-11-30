@@ -173,7 +173,8 @@ export class NodeFolder implements SyncFs {
     live();
     if (!path) {
       // `Chord sync`, only inside the folder you chose: never that folder itself (#527). Not there: FolderMissing.
-      if (own) return;
+      if (own?.isDirectory()) return;
+      if (own) throw new Error('`Chord sync` in that folder isn’t a folder');
       if (!(await stat(dirname(this.root)).catch(() => null))?.isDirectory()) throw new FolderMissing();
       await mkdir(this.root).catch((error: NodeJS.ErrnoException) => {
         if (error.code === 'ENOENT') throw new FolderMissing();
@@ -182,8 +183,18 @@ export class NodeFolder implements SyncFs {
       return;
     }
     // Inside it, only once `Chord sync` is there: never `Chord sync`, nor the folder you chose, made again by a write.
+    // One level at a time, never recursive (round 1 of #539, S1): a folder gone between the check above and a level
+    // (ENOENT) is FolderMissing, and nothing above it is made again.
     if (!own?.isDirectory()) throw new FolderMissing();
-    await mkdir(this.full(path), { recursive: true });
+    let at = this.root;
+    for (const part of path.split('/')) {
+      at = join(at, part);
+      live();
+      await mkdir(at).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT') throw new FolderMissing();
+        if (error.code !== 'EEXIST') throw error;
+      });
+    }
     await this.writable(`${path}/.`);
   }
 

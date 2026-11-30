@@ -7,8 +7,22 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { appendRecords, setUp, SYNC_FOLDER, writeSegment, writeSnapshot, type DataRecord } from '@chord/core';
 import { nodeCrypto } from '@chord/data/crypto';
-import { describe, expect, it } from 'vitest';
+import type * as FsPromises from 'node:fs/promises';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { NodeFolder } from '../../src/data/sync-folder';
+
+/** A hook run just before each mkdir the folder makes (round 1 of #539, S1: the folder moved between its check and a level). */
+const hooks = vi.hoisted(() => ({ beforeMkdir: null as null | ((path: string) => void) }));
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof FsPromises>();
+  return {
+    ...actual,
+    mkdir: (async (path: Parameters<typeof actual.mkdir>[0], options?: Parameters<typeof actual.mkdir>[1]) => {
+      hooks.beforeMkdir?.(String(path));
+      return actual.mkdir(path, options);
+    }) as typeof actual.mkdir,
+  };
+});
 
 /*
  * #527: sync never makes the folder you chose. When it's gone for a while (the sync app stopped, a drive or a share not
@@ -19,10 +33,38 @@ import { NodeFolder } from '../../src/data/sync-folder';
 describe('the folder you chose, gone for a while (#527)', () => {
   const FAST = { N: 2 ** 10, r: 8, p: 1 };
   const A = '00000000000000aa';
+  const parents: string[] = [];
   const chosen = () => {
     const parent = mkdtempSync(join(process.env['CHORD_TEST_TEMP'] ?? tmpdir(), 'chord-sync-527-'));
+    parents.push(parent);
     return { parent, folder: join(parent, 'Dropbox', 'Chord things') };
   };
+  afterEach(() => {
+    hooks.beforeMkdir = null;
+    for (const parent of parents.splice(0)) rmSync(parent, { recursive: true, force: true, maxRetries: 3 });
+  });
+
+  it('round 1 of #539 (S1): the folder moved away between the check and a level it makes: nothing made again', async () => {
+    const { folder } = chosen();
+    mkdirSync(join(folder, SYNC_FOLDER), { recursive: true });
+    const fs = new NodeFolder(join(folder, SYNC_FOLDER));
+    // After `Chord sync` was found, before its first level is made: the folder goes.
+    hooks.beforeMkdir = (path) => {
+      if (!path.startsWith(join(folder, SYNC_FOLDER, '1'))) return;
+      hooks.beforeMkdir = null;
+      renameSync(folder, `${folder}-away`);
+    };
+    await expect(fs.mkdir('1/00000000000000aa')).rejects.toThrow(/isn’t there/);
+    expect(existsSync(folder)).toBe(false);
+  });
+
+  it('a file named `Chord sync` isn’t a folder: never taken as one', async () => {
+    const { folder } = chosen();
+    mkdirSync(folder, { recursive: true });
+    const { writeFileSync } = await import('node:fs');
+    writeFileSync(join(folder, SYNC_FOLDER), 'not a folder');
+    await expect(new NodeFolder(join(folder, SYNC_FOLDER)).mkdir('')).rejects.toThrow(/isn’t a folder/);
+  });
 
   it('is never made again: `Chord sync` only where it is, and folders inside only where `Chord sync` is', async () => {
     const { folder } = chosen();
