@@ -15,9 +15,11 @@
  *   wanted, waits until the answer is anything else, and only then closes the
  *   old connections; until then `ready` is pending, and TabManager and Chord's
  *   own requests wait for it. A network service that never answers fails
- *   closed, as a failed setProxy does. A page already open isn't stopped; its
- *   idle and pooled connections close, but a response still streaming or a
- *   WebSocket can stay on the route it opened on (#467).
+ *   closed, as a failed setProxy does. Idle and pooled connections close; a
+ *   response still streaming or a WebSocket would stay on the route it opened
+ *   on, so once a changed route has taken, the session's open pages load again
+ *   (`rerouted`, through the gate) and its extensions' workers start again
+ *   (#467). A session's first route, as it's made, is no change.
  * - **No work without one.** A session that should use the system's proxy,
  *   as Electron's do already, is never touched: no setProxy, nothing pending.
  * - **WebRTC** sends nothing past a proxy: its pages get `disable_non_proxied_udp`.
