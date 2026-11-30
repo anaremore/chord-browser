@@ -167,6 +167,27 @@ describe('agent input: every input listener in main is classified', () => {
   });
 });
 
+/*
+ * #549 (round 1 of #557): a key Chord took is recorded by attachShortcuts' listener and skipped by watchYourHands' on the
+ * same event, so on a tab's page the router must be attached first: Electron calls a contents' listeners in the order
+ * they were added. Reversed, Stop's key would be your input again.
+ */
+describe('a tab’s keys: the reserved-key router before your hands', () => {
+  it('browser.ts attaches the router before an agent tab’s listeners and before the assistant’s hands, in the page’s first wiring', () => {
+    const source = readFileSync(join(MAIN, 'browser.ts'), 'utf8');
+    const start = source.indexOf('onContentsCreated: (contents, nodeId) => {');
+    expect(start, 'browser.ts has no onContentsCreated for tabs: has it moved?').toBeGreaterThan(0);
+    const at = (needle: string) => {
+      const i = source.indexOf(needle, start);
+      expect(i, `browser.ts: ${needle} after onContentsCreated`).toBeGreaterThan(start);
+      return i;
+    };
+    const router = at('attachShortcuts(contents, this.keyboard);');
+    expect(router).toBeLessThan(at('this.agentContents?.(contents, nodeId)'));
+    expect(router).toBeLessThan(at('watchYourHands(contents,'));
+  });
+});
+
 /* ---------- Requests and windows from main ---------- */
 
 type Site = { kind: 'fetch' | 'window-open' | 'debugger'; receiver: string; line: number };
