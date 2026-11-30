@@ -232,6 +232,11 @@ test('the Web Store: a verified package installs, a tampered one is refused, and
     await expect(status).toHaveText('Added Chord Test Extension.', { timeout: 20_000 });
     await expect(settings.getByRole('listitem', { name: 'Chord Test Extension' })).toBeVisible();
     await expect(shell.locator('[data-placement="sidebar"]').getByRole('button', { name: /^Chord Test/ })).toBeVisible();
+    // The ruleset its manifest enables is on once it says Added (#528: a worker that didn't start left it off).
+    const tab = await pageWhere(app, (url) => url === `${origin}/`);
+    const fetchFrom = (path: string) => tab.evaluate((p) => fetch(p).then(() => 'loaded', () => 'blocked'), path);
+    expect(await fetchFrom('/blocked-by-extension')).toBe('blocked');
+    expect(await fetchFrom('/other')).toBe('loaded');
 
     await field.fill(otherId);
     await settings.getByRole('button', { name: 'Add', exact: true }).click();

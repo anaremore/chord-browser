@@ -27,7 +27,7 @@ import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { send } from '../ipc';
 import type { AppWindow } from '../window';
 import { extensionIdFrom } from './crx';
-import { ExtensionHost, within, type HostCallbacks } from './host';
+import { ExtensionHost, within, WORKER_WAIT_MS, type HostCallbacks } from './host';
 import { ExtensionPopup } from './popup';
 import { unpackInWorker } from './unpack';
 import { isNewerVersion, type WebStore } from './webstore';
@@ -732,7 +732,10 @@ export class Extensions {
    * The install step Electron skips: turn on the rulesets the manifest
    * enables (first install only; afterwards they're the extension's own
    * choice), and tell the extension it was installed or updated. Remembered,
-   * so it happens once per version even across a crash.
+   * so it happens once per version even across a crash; but only once it's
+   * done (#528): rulesets that didn't go in, or an `onInstalled` its worker
+   * never got because it never started, are tried again at the next launch.
+   * Both share one wait (WORKER_WAIT_MS), so an Add waits that long at most.
    */
   private async finishInstall(record: InstalledExtension): Promise<void> {
     if (record.notifiedVersion === record.version) return;
@@ -742,15 +745,18 @@ export class Extensions {
     const manifest = ext.manifest as ManifestShape;
     const worker = Boolean(manifest.background?.service_worker);
     if (worker) {
-      // Workers start on demand; this one needs to be listening. (Already starting is fine.)
-      await host.session.serviceWorkers.startWorkerForScope(`chrome-extension://${record.id}/`).catch(() => undefined);
+      // Its worker is started by its load (host.load), and again between tries here: it needs to be listening.
+      const deadline = Date.now() + WORKER_WAIT_MS;
+      let rulesets = true;
       if (record.notifiedVersion === null) {
         const enabled = (manifest.declarative_net_request?.rule_resources ?? []).filter((r) => r.enabled).map((r) => r.id);
-        await host.enableStaticRulesets(record.id, enabled);
+        rulesets = await host.enableStaticRulesets(record.id, enabled, deadline);
       }
-      await host.notifyInstalled(record.id, record.notifiedVersion === null ? { reason: 'install' } : { reason: 'update', previousVersion: record.notifiedVersion });
+      const told = await host.notifyInstalled(record.id, record.notifiedVersion === null ? { reason: 'install' } : { reason: 'update', previousVersion: record.notifiedVersion }, deadline);
+      // Not done: its rulesets didn't go in, or its worker never started to hear of it. Tried again at the next launch.
+      if (!rulesets || (!told && !(await host.workerRan(record.id)))) return;
     }
-    // Recorded whether or not the extension was listening: one try per version, not one per launch.
+    // Recorded once done, or once its worker ran and doesn't listen for onInstalled (some don't): one try per version then.
     const current = this.deps.state().extensions[extensionKey(record.profileId, record.id)];
     if (current && current.version === record.version) this.deps.dispatch({ t: 'extension.record', extension: { ...current, notifiedVersion: record.version } });
   }

@@ -63,8 +63,8 @@ const badgeColor = (color: string | number[] | undefined): string | null => {
   return null;
 };
 
-/** How long to wait for a worker to start listening before giving up on telling it something. */
-const WORKER_WAIT_MS = 15_000;
+/** How long to wait for a worker to start listening before giving up on telling it something (an install's whole wait). */
+export const WORKER_WAIT_MS = 15_000;
 
 /** `promise`, or undefined once `ms` pass first. */
 export function within<T>(promise: Promise<T>, ms: number): Promise<T | undefined> {
@@ -74,12 +74,35 @@ export function within<T>(promise: Promise<T>, ms: number): Promise<T | undefine
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 /**
- * Send something to an extension's worker until it's delivered. A worker that
- * is still starting can't be sent to, so failures retry with backoff; a worker
- * that never listens gives up at the deadline. True once delivered.
+ * An extension's worker started (`start`, its scope's `startWorkerForScope`), tried again with backoff until it starts or
+ * `deadline`: right after `loadExtension` its registration may not be there yet, and the start fails (#528: on macOS
+ * every first try failed, and a worker that didn't come up by itself stayed down). True once started.
  */
-async function deliver(send: () => Promise<boolean>): Promise<boolean> {
-  const deadline = Date.now() + WORKER_WAIT_MS;
+export async function startWorker(start: () => Promise<unknown>, deadline = Date.now() + WORKER_WAIT_MS): Promise<boolean> {
+  for (let attempt = 0; ; attempt++) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) return false;
+    const started = await within(
+      start().then(
+        () => true,
+        () => false,
+      ),
+      remaining,
+    );
+    if (started) return true;
+    if (started === undefined) return false;
+    await sleep(Math.min(250 * 2 ** attempt, 2000));
+  }
+}
+
+/**
+ * Send something to an extension's worker until it's delivered. A worker that
+ * is still starting can't be sent to, so failures retry with backoff, asking it
+ * to start (`start`) between tries: a worker that doesn't start by itself is
+ * never just waited for (#528). One that never listens gives up at the
+ * deadline. True once delivered.
+ */
+export async function deliver(send: () => Promise<boolean>, start?: () => Promise<unknown>, deadline = Date.now() + WORKER_WAIT_MS): Promise<boolean> {
   for (let attempt = 0; ; attempt++) {
     const remaining = deadline - Date.now();
     if (remaining <= 0) return false;
@@ -87,6 +110,7 @@ async function deliver(send: () => Promise<boolean>): Promise<boolean> {
     if (delivered === true) return true;
     if (delivered === undefined) return false;
     await sleep(Math.min(250 * 2 ** attempt, 2000));
+    if (start) await within(start().catch(() => undefined), Math.max(0, Math.min(2000, deadline - Date.now())));
   }
 }
 
@@ -138,7 +162,23 @@ export class ExtensionHost {
   async load(path: string): Promise<Electron.Extension> {
     const waiting = this.ready();
     if (waiting) await waiting;
-    return await this.session.extensions.loadExtension(path, { allowFileAccess: false });
+    const ext = await this.session.extensions.loadExtension(path, { allowFileAccess: false });
+    // Its worker started now, however it was loaded (the store's, unpacked, at launch): one that doesn't come up by
+    // itself would leave the extension without its listeners, its action's icon and its install step (#528, #413).
+    if ((ext.manifest as { background?: { service_worker?: string } } | undefined)?.background?.service_worker) this.workers.set(ext.id, startWorker(() => this.startWorkerOf(ext.id)));
+    return ext;
+  }
+
+  /** Each loaded extension's worker start: true once it started (its last load's). */
+  private readonly workers = new Map<string, Promise<boolean>>();
+
+  private startWorkerOf(id: string): Promise<unknown> {
+    return this.session.serviceWorkers.startWorkerForScope(`chrome-extension://${id}/`);
+  }
+
+  /** Whether an extension's worker has started since its load: one that ran and didn't hear `onInstalled` doesn't listen for it. */
+  async workerRan(id: string): Promise<boolean> {
+    return (await this.workers.get(id)) ?? false;
   }
 
   /** What a load waits for: the session's proxy taken, or the session held (#468); null when nothing's being set. */
@@ -216,13 +256,13 @@ export class ExtensionHost {
    * Resolves true once delivered; false if the extension never listened in
    * time (some don't listen at all).
    */
-  async notifyInstalled(id: string, details: { reason: 'install' | 'update'; previousVersion?: string }): Promise<boolean> {
-    return await deliver(() => this.lib.dispatchRuntimeInstalled(id, details as chrome.runtime.InstalledDetails));
+  async notifyInstalled(id: string, details: { reason: 'install' | 'update'; previousVersion?: string }, deadline?: number): Promise<boolean> {
+    return await deliver(() => this.lib.dispatchRuntimeInstalled(id, details as chrome.runtime.InstalledDetails), () => this.startWorkerOf(id), deadline);
   }
 
   /** Turn on the declarativeNetRequest rulesets the manifest enables, as Chrome does at install. */
-  async enableStaticRulesets(id: string, rulesetIds: string[]): Promise<boolean> {
+  async enableStaticRulesets(id: string, rulesetIds: string[], deadline?: number): Promise<boolean> {
     if (rulesetIds.length === 0) return true;
-    return await deliver(() => this.lib.enableStaticRulesets(id, rulesetIds));
+    return await deliver(() => this.lib.enableStaticRulesets(id, rulesetIds), () => this.startWorkerOf(id), deadline);
   }
 }

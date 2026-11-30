@@ -16,12 +16,17 @@ import { buildUnpackWorker } from '../fixtures/extension-worker';
 const engine = vi.hoisted(() => ({
   loaded: new Map<string, string>(),
   beforeLoad: null as null | ((path: string) => Promise<void>),
+  /** #528: the extension has a service worker; it heard onInstalled; its worker started at all. */
+  worker: false,
+  told: true,
+  ran: true,
 }));
 
 vi.mock('electron', () => ({ BaseWindow: class {}, BrowserWindow: class {}, Menu: {}, nativeImage: {}, WebContentsView: class {} }));
 vi.mock('../../src/main/ipc', () => ({ send: () => {} }));
 vi.mock('../../src/main/extensions/popup', () => ({ ExtensionPopup: class {} }));
 vi.mock('../../src/main/extensions/host', () => ({
+  WORKER_WAIT_MS: 15_000,
   within: <T>(promise: Promise<T>, ms: number) => Promise.race([promise, new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), ms))]),
   ExtensionHost: class {
     readonly session = { serviceWorkers: { startWorkerForScope: async () => {} } };
@@ -41,10 +46,13 @@ vi.mock('../../src/main/extensions/host', () => ({
     }
     get(id: string) {
       const path = engine.loaded.get(id);
-      return path ? { id, manifest: {} } : null;
+      return path ? { id, manifest: engine.worker ? { background: { service_worker: 'sw.js' } } : {} } : null;
     }
     async notifyInstalled() {
-      return true;
+      return engine.told;
+    }
+    async workerRan() {
+      return engine.ran;
     }
     async enableStaticRulesets() {
       return true;
@@ -130,6 +138,9 @@ beforeEach(async () => {
   announced = sha256Hex(v2);
   engine.loaded.clear();
   engine.beforeLoad = null;
+  engine.worker = false;
+  engine.told = true;
+  engine.ran = true;
   // Version 1.0, installed and loaded, as the installer leaves it.
   const { unpackInWorker } = await import('../../src/main/extensions/unpack');
   await unpackInWorker(workerPath, { crx: Buffer.from(v1), id, version: '1.0', dest: folder('1.0'), publisherKeyHash });
@@ -147,6 +158,22 @@ describe('updating extensions with the unpacking in a worker', () => {
     expect(record()).toMatchObject({ version: '2.0', path: folder('2.0'), notifiedVersion: '2.0' });
     expect(engine.loaded.get(id)).toBe(folder('2.0'));
     expect(existsSync(folder('1.0'))).toBe(false);
+  });
+
+  it('#528: an update its worker never heard of, the worker never having started: not recorded as done, so it’s tried again', async () => {
+    engine.worker = true;
+    engine.told = false;
+    engine.ran = false;
+    await setup().checkForUpdates();
+    expect(record()).toMatchObject({ version: '2.0', notifiedVersion: '1.0' });
+  });
+
+  it('#528: an update its worker ran for but doesn’t listen to (some don’t): recorded, one try per version', async () => {
+    engine.worker = true;
+    engine.told = false;
+    engine.ran = true;
+    await setup().checkForUpdates();
+    expect(record()).toMatchObject({ version: '2.0', notifiedVersion: '2.0' });
   });
 
   it('runs one check at a time: a second check while one runs gets the same one', async () => {
