@@ -807,6 +807,9 @@ export async function startAgentSite(): Promise<{ server: Server; origin: string
       'addEventListener("mousedown", () => { document.getElementById("log").textContent += " down"; }, true);' +
       '</script>',
     // Another site's (or a sandboxed) frame whose field takes the focus when its parent asks.
+    // #524 round 1: a frame that frames /guard-other of the origin asked (?o=), and passes messages both ways.
+    '/guard-nest':
+      '<title>Nest</title><script>const f = document.createElement("iframe"); f.title = "Inner"; f.src = new URLSearchParams(location.search).get("o") + "/guard-other"; addEventListener("message", (e) => { if (e.source === f.contentWindow) parent.postMessage(e.data, "*"); else { if (e.data === "focus") f.focus(); f.contentWindow.postMessage(e.data, "*"); } }); document.documentElement.append(f);</script>',
     '/guard-other': '<title>Other</title><label>Code <input id=t></label><script>addEventListener("message", (e) => { if (e.data === "focus") document.getElementById("t").focus(); if (e.data === "clear") document.getElementById("t").value = ""; if (e.data === "read") parent.postMessage("value:" + document.getElementById("t").value, "*"); });</script>',
     '/frame-form': '<title>Shop</title><main><h1>Shop</h1><iframe title="Order form" src="/frame-form-inner" style="width:420px;height:300px"></iframe></main>',
     '/frame-form-inner':
