@@ -33,6 +33,9 @@ vi.mock('../../src/main/control/user-watch', () => ({
   userTabCatching: (contents: object) => assisted.on && (!assisted.only || assisted.only.has(contents)),
   anyUserLease: () => assisted.on,
   noteUserTab: (_c: unknown, what: string, detail: string) => void assisted.notes.push(`${what}: ${detail}`),
+  // #607: no window of a group being acted in here.
+  userTabReachOpen: () => false,
+  userTabReachNavigation: () => false,
 }));
 
 const agentInput = vi.hoisted(() => ({ on: false }));

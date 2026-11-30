@@ -29,6 +29,7 @@ import { randomBytes } from 'node:crypto';
 import { PRINT_HOLD_WORLD, printAsks, printBinding, printHold, printUntil } from '../agents/agent-scripts';
 import type { WebContents } from 'electron';
 import { withDebugger } from '../debugger-queue';
+import { reachConflict, reachMembers, reachReady, reachSiteOf, reachSites, type ReachConflict } from './reach';
 import { failHeld, holdSends, holding, sendHoldDeps, unholdSends, type SendHoldDeps } from './sends';
 
 /** How long after the assistant's last action in the tab what the page sends is still asked about. */
@@ -62,7 +63,7 @@ const AUTO_ATTACH = {
 const NETWORK_BUFFERS = { maxTotalBufferSize: 64 * 1024, maxResourceBufferSize: 16 * 1024, maxPostDataSize: 0 };
 
 /** What the lease caught, for the chat (a muted row each). */
-export type UserTabNote = 'file' | 'dialog' | 'popup' | 'clipboard' | 'unload' | 'external' | 'print' | 'related';
+export type UserTabNote = 'file' | 'dialog' | 'popup' | 'clipboard' | 'unload' | 'external' | 'print' | 'related' | 'reach';
 
 /** A download the assistant's click started: its name (made safe) and where it comes from (its redirects' end). */
 export interface UserTabDownload {
@@ -86,8 +87,11 @@ export interface UserTabDeps extends Omit<SendHoldDeps, 'whose'> {
   clipboard?: { snapshot(): Promise<unknown>; same(snapshot: unknown): Promise<boolean>; restore(snapshot: unknown): Promise<boolean> };
 }
 
-/** Whether a lease could be had: on (or joined), another chat's (E8), or not (the debugger can't be had, Fetch failed). */
-type UserLeaseBegin = 'on' | 'busy' | 'no';
+/**
+ * Whether a lease could be had: on (or joined), another chat's (E8), or not (the debugger can't be had, Fetch failed);
+ * or `reach`: the tab can reach another window of a site it has (#607), which nothing would hold.
+ */
+type UserLeaseBegin = 'on' | 'busy' | 'no' | 'reach';
 
 /**
  * One action's hold on the lease: `end` once it's done (its tail starts after the last one). It belongs to the lease it
@@ -96,6 +100,8 @@ type UserLeaseBegin = 'on' | 'busy' | 'no';
 export interface UserAction {
   begun: UserLeaseBegin;
   end(): void;
+  /** `reach`: the window it can reach (#607). */
+  reach?: ReachConflict;
 }
 
 const NOT_ON = (begun: Exclude<UserLeaseBegin, 'on'>): UserAction => ({ begun, end: () => undefined });
@@ -349,6 +355,14 @@ function command(debug: Electron.Debugger, method: string, params: object = {}, 
  */
 export async function beginUserAction(contents: WebContents, owner: string, deps: UserTabDeps): Promise<UserAction> {
   if (contents.isDestroyed()) return NOT_ON('no');
+  // #607: a tab that can reach another window sharing a site with it acts nowhere: what its script would send through
+  // that window goes out there, with no card. Asked at every action (a joined one too, the list loaded by its lease's
+  // begin); the gates (userTabReachOpen, the reach gate) keep it so for the lease's whole life: no window joins, nothing
+  // goes into the other's site.
+  const reached = (): UserAction | null => {
+    const reach = reachConflict(contents);
+    return reach ? { begun: 'reach', end: () => undefined, reach } : null;
+  };
   const join = (lease: Lease): UserAction => {
     if (lease.owner !== owner) return NOT_ON('busy');
     // A lease whose debugger or hold is gone isn't joined: it's lost (Neon's B1).
@@ -368,12 +382,17 @@ export async function beginUserAction(contents: WebContents, owner: string, deps
     return { begun: 'on', end: actionEnd(contents, lease) };
   };
   const was = leases.get(contents);
-  if (was && !was.ended) return join(was);
+  if (was && !was.ended) return reached() ?? join(was);
   const me = { owner, cancelled: false };
   let mine = starting.get(contents);
   if (!mine) starting.set(contents, (mine = new Set()));
   mine.add(me);
   try {
+    // The sites' list first (never loaded at launch), this begin already known as under way: an end meanwhile ends it.
+    await reachReady();
+    if (contents.isDestroyed() || me.cancelled) return NOT_ON('no');
+    const refused = reached();
+    if (refused) return refused;
     return await withDebugger(contents, () => setUp(contents, owner, deps, me, join));
   } finally {
     mine.delete(me);
@@ -762,6 +781,40 @@ function endAction(contents: WebContents, lease: Lease): void {
   };
   lease.timer = setTimeout(later, AFTER_MS);
   lease.timer.unref?.();
+}
+
+/** A lease on in this contents (or its tail, or its catch). */
+const leasedNow = (contents: WebContents): boolean => {
+  const lease = leases.get(contents);
+  return Boolean(lease && !lease.ended);
+};
+
+/**
+ * #607, Opus's B3: a window opened by any page of a group while one of them is being acted in is never opened: the acted
+ * tab could reach it by its name. Its own popups are caught as ever (tabs.ts); this is the rest of its group's. True if
+ * it's refused (said in the acted tab's chat).
+ */
+export function userTabReachOpen(contents: WebContents, url: string): boolean {
+  if (!anyUserLease()) return false;
+  for (const member of reachMembers(contents)) {
+    if (!leasedNow(member)) continue;
+    noteUserTab(member, 'popup', url.slice(0, 4096));
+    return true;
+  }
+  return false;
+}
+
+/**
+ * #607, Opus's B4: while the assistant acts in a tab, none of its frames goes to a site a page of its group has (that
+ * page's own moves, and its group's, are #605's gate: tabs.ts' guardRelatedNavigations, which asks this too). True if
+ * it's refused (said in its chat).
+ */
+export function userTabReachNavigation(contents: WebContents, url: string): boolean {
+  if (!leasedNow(contents)) return false;
+  const site = reachSiteOf(url);
+  if (!site || !reachMembers(contents).some((m) => reachSites(m).has(site))) return false;
+  noteUserTab(contents, 'reach', url.slice(0, 4096));
+  return true;
 }
 
 /**

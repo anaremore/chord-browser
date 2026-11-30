@@ -99,6 +99,7 @@ import { siteOfUrl } from '../agents/shares';
 import { shownOrigin, type SendHoldDeps } from '../control/sends';
 import { buildActs } from './preview';
 import { dropAgentGuard } from '../control/page';
+import { reachSiteOf, type ReachConflict } from '../control/reach';
 import { beginUserAction, endUserLease, onUserLeaseEnd, userLeaseOwner, userTabActing, userTabGoing, userTabPutBack, type UserTabNote } from '../control/user-watch';
 import { onNeverSite } from '../agents/scope';
 import { stamp } from '../control/stamp';
@@ -762,12 +763,30 @@ export class AssistantService {
     // A popup's or another program's address: a site the user keeps private never named, and Chord's or the browser's
     // pages said as such, in words the model can say on (never "private": Opus's N-B, Neon's N1 on #374); another
     // program's (mailto:, an app's link) named, as ever.
-    if (what === 'popup' || what === 'external') {
+    if (what === 'popup' || what === 'external' || what === 'reach') {
       const kind = this.addressKind(detail);
       if (kind === 'never') return USER_TAB_NOTES[what]('a site the user keeps private');
       if (kind === 'browser' && what === 'popup') return USER_TAB_NOTES[what]('a page Chord doesn’t name');
     }
     return USER_TAB_NOTES[what](plainNote(detail));
+  }
+
+  /**
+   * #607: why the assistant won't act in a tab that can reach another window of a site it has (Opus's SF3). It names the
+   * window, or the part of a page that matched and its site, unless anything there is one the user keeps private (then
+   * nothing of it is named), and offers the step to the user.
+   */
+  private reachRefusal(reach: ReachConflict | undefined): string {
+    const tail = 'which Chord can’t watch while I act in this tab. Do this step yourself, or close that window and ask again.';
+    const unnamed = `This tab can reach another window of the same site, ${tail}`;
+    if (!reach || reach.member.isDestroyed()) return unnamed;
+    const memberUrl = reach.member.getURL();
+    const id = this.browser.tabs.nodeFor(reach.member);
+    const node = id ? nodeOf(this.browser.store.state, id) : undefined;
+    if (this.privateAddress(memberUrl) || this.privateAddress(reach.url) || (node?.kind === 'tab' && (this.isPrivateChord(node.chordId) || this.settings.offChords.includes(node.chordId)))) return unnamed;
+    const title = plainNote((node?.kind === 'tab' ? node.title : '') || reach.member.getTitle() || reachSiteOf(memberUrl) || 'another window');
+    const where = reach.inFrame ? `a part of “${title}”${reach.site ? ` from ${reach.site}` : ''}` : `“${title}”${reach.site ? ` (${reach.site})` : ''}`;
+    return `This tab can reach ${where}, a window of the same site, ${tail}`;
   }
 
   /**
@@ -1758,6 +1777,8 @@ export class AssistantService {
           });
           const begun = action.begun;
           if (begun === 'busy') return 'Another chat is acting in this tab. Wait for it to finish, or ask the user.';
+          // #607: the tab can reach another window of a site it has, which nothing would hold.
+          if (begun === 'reach') return this.reachRefusal(action.reach);
           // Acting ended, or Stop, while the lease was being had: let go of at once, never tracked (Neon's B2, round 2).
           if (begun === 'on' && (s.actEnded || s.control.isStopped)) {
             endUserLease(contents, s.control.id);
@@ -2461,6 +2482,8 @@ export const USER_TAB_NOTES: Record<UserTabNote, (detail: string) => string> = {
   // #605 r2 (SF2): this page's own move, kept from happening while a tab related to it (its opener, or one it opened) was
   // under the assistant's click too.
   related: (detail) => `The page wasn’t moved to ${detail}: a tab related to it was still under the assistant’s last action`,
+  // #607: a window the acted tab can reach, or one of its own frames, going to the other's site.
+  reach: (detail) => `A window this tab can reach, or a part of it, tried to go to ${detail} while the assistant acted; Chord stopped it`,
 };
 
 export function actCard(card: ControlCard): AssistantActCard | null {
@@ -2567,7 +2590,7 @@ interface CaughtNote {
 }
 
 /** #395: the notes worded by the page (its dialog's text, an address), which the kinds' cap counts. */
-const PAGE_WORDED = new Set<UserTabNote>(['dialog', 'popup', 'external']);
+const PAGE_WORDED = new Set<UserTabNote>(['dialog', 'popup', 'external', 'reach']);
 /** #395: in place of the page's notes past the cap: how many more weren't kept, said once. */
 const NOT_KEPT = '\u0000not kept';
 

@@ -7,7 +7,8 @@
 import { committedTitle } from './page-title';
 import { uuidv7, chordsFor, countShows, isCrossSite, isInternalUrl, isNeverReadable, pageBadge, placeKey, usableDataIcon, nodeOf, type Command, type LiveTab, type NodeId, type State, type TabCount, type TabNode, type WindowId } from '@chord/core';
 import { isAgentInput } from './control/input';
-import { anyUserLease, noteUserTab, userTabCatching, userTabCopied } from './control/user-watch';
+import { anyUserLease, noteUserTab, userTabCatching, userTabCopied, userTabReachNavigation, userTabReachOpen } from './control/user-watch';
+import { setReachGroup } from './control/reach';
 import type { NavState } from '@chord/data';
 import { frameRadius } from '@chord/tokens';
 import { WebContentsView, webContents as electronContents, type BrowserWindow, type HandlerDetails, type Session, type WebContents, type WindowOpenHandlerResponse } from 'electron';
@@ -82,10 +83,33 @@ export function relatedPages(contents: WebContents): WebContents[] {
   return [...out];
 }
 
-/** A page related to `contents` that the assistant's click is setting things off in; none at all with no lease on (cheap). */
+/**
+ * #607: `contents`' whole group: the pages related to it (relatedPages), theirs in turn, and so on, live ones only. A
+ * page reaches its sibling through their opener (`opener.eval("sibling.location = …")`), and the sibling's popups through
+ * it. Not `contents` itself.
+ */
+export function relatedGroup(contents: WebContents): WebContents[] {
+  const seen = new Set<WebContents>([contents]);
+  const queue = [contents];
+  for (let at = queue.shift(); at; at = queue.shift()) {
+    for (const page of relatedPages(at)) {
+      if (seen.has(page)) continue;
+      seen.add(page);
+      queue.push(page);
+    }
+  }
+  seen.delete(contents);
+  return [...seen].filter((page) => !page.isDestroyed());
+}
+setReachGroup(relatedGroup);
+
+/**
+ * A page of `contents`' group (relatedGroup: two hops too, #607) that the assistant's click is setting things off in;
+ * none at all with no lease on (cheap, before any walk). Never `contents` itself.
+ */
 export function relatedCatching(contents: WebContents): WebContents | null {
   if (!anyUserLease()) return null;
-  return relatedPages(contents).find((page) => userTabCatching(page)) ?? null;
+  return relatedGroup(contents).find((page) => userTabCatching(page)) ?? null;
 }
 
 /** How long after your own click or key in a page its navigations are yours (#605 r2, SF2). */
@@ -119,6 +143,8 @@ export function guardRelatedNavigations(contents: WebContents): void {
   contents.on('did-stop-loading', () => yourLoad.delete(contents));
   contents.on('will-frame-navigate', (event) => {
     if (!anyUserLease()) return;
+    // #607: the acted tab's own frame going to a site a page of its group has (said there).
+    if (userTabReachNavigation(contents, event.url)) return void event.preventDefault();
     const by = event.initiator ? electronContents.fromFrame(event.initiator) : undefined;
     const catcher = by && by !== contents && !by.isDestroyed() && userTabCatching(by) ? by : relatedCatching(contents);
     if (!catcher) return;
@@ -1024,7 +1050,8 @@ export class TabManager {
       if (this.badges.delete(nodeId)) live({ badge: null });
     });
 
-    contents.setWindowOpenHandler((details) => this.openFrom(nodeId, details, agentPage));
+    // #607: never while another window of its group is being acted in.
+    contents.setWindowOpenHandler((details) => (userTabReachOpen(contents, details.url) ? { action: 'deny' } : this.openFrom(nodeId, details, agentPage)));
     contents.on('did-create-window', (popup) => this.wirePopup(popup, nodeId, contents));
     guardRelatedNavigations(contents);
     const tabView = this.views.get(nodeId);
@@ -1232,7 +1259,7 @@ export class TabManager {
     // Its navigations too: a caught tab moving a popup window it opened (#605 r1, Fable's limit).
     guardRelatedNavigations(contents);
     // Popups follow the same rules as their opener, so a sign-in window can't spawn unchecked windows.
-    contents.setWindowOpenHandler((details) => this.openFrom(openerNodeId, details));
+    contents.setWindowOpenHandler((details) => (userTabReachOpen(contents, details.url) ? { action: 'deny' } : this.openFrom(openerNodeId, details)));
     // Who opened it, kept whatever the page does to `window.opener` (#605 r2, SF1).
     openedBy.set(contents, opener);
     contents.on('did-create-window', (child) => this.wirePopup(child, openerNodeId, contents));
