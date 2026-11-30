@@ -2,7 +2,7 @@
 import { MAX_FAVORITES, type Chord, type ChordId, type Download, type Favorite, type NodeId, type Section, type SidebarNode, type State, type TabNode, type WindowId } from './model';
 import { childrenIndex, hasNode, nodeOf, nodesOfChord } from './nodes';
 import { placeKey } from './rank';
-import { shownTabs } from './split';
+import { shownTabs, splitOf } from './split';
 
 /** Every tab of a chord in visual order: pinned (depth-first through folders and splits), then Today. To read (in a draft, see `nodeList`). */
 export function tabsInOrder(state: State, chordId: ChordId): TabNode[] {
@@ -178,4 +178,22 @@ export function windowsShowing(state: State, nodeId: NodeId): WindowId[] {
   return Object.values(state.windows)
     .filter((w) => shownTabs(state, w.id).includes(nodeId))
     .map((w) => w.id);
+}
+
+/**
+ * Move tab up / down (#562): the window's tab on screen, one place among its siblings in its list (its folder's, or
+ * its section's), as the sidebar's keyboard move does (Space, then ↑ ↓). A tab in a split moves with its split, the row
+ * it's listed as. Null when there's nothing to move, or it's already first or last.
+ */
+export function stepOf(state: State, windowId: WindowId, by: 1 | -1): { nodeId: NodeId; section: Section; index: number; parentId: NodeId | null } | null {
+  const win = state.windows[windowId];
+  const tabId = win ? win.activeTab[win.activeChordId] : null;
+  const tab = tabId ? nodeOf(state, tabId) : undefined;
+  if (!tab) return null;
+  const row = splitOf(state, tab.id) ?? tab;
+  const siblings = childrenIndex(state, row.chordId)(row.section, row.parentId);
+  const at = siblings.findIndex((s) => s.id === row.id);
+  const to = at + by;
+  if (at < 0 || to < 0 || to >= siblings.length) return null;
+  return { nodeId: row.id, section: row.section, index: to, parentId: row.parentId };
 }

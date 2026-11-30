@@ -16,6 +16,7 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { SHORTCUTS } from '@chord/core';
 import { code } from './source-code';
 
 const repo = resolve(import.meta.dirname, '../../../..');
@@ -186,6 +187,23 @@ describe('a tab’s keys: the reserved-key router before your hands', () => {
     const router = at('attachShortcuts(contents, this.keyboard);');
     expect(router).toBeLessThan(at('this.agentContents?.(contents, nodeId)'));
     expect(router).toBeLessThan(at('watchYourHands(contents,'));
+  });
+});
+
+/*
+ * #562: a reserved shortcut is Chord's key, kept from the page (keyboard.ts' attachShortcuts), but only when an action
+ * runs it: one with keys and no case in Browser.runAction went on to the page, though Settings lists it as Chord's
+ * (Move tab up / down did).
+ */
+describe('reserved shortcuts: each has an action', () => {
+  it('every reserved shortcut has a case in browser.ts’ runAction', () => {
+    const source = readFileSync(join(MAIN, 'browser.ts'), 'utf8');
+    const reserved = SHORTCUTS.filter((s) => s.kind === 'reserved').map((s) => s.id);
+    expect(reserved.length).toBeGreaterThan(10);
+    // Go to chord 1–9 share one branch, by their number (runAction's default: `chord.goto(\d)`).
+    const goto = /^chord\.goto\d$/;
+    expect(source).toContain('/^chord\\.goto(\\d)$/.exec(action)');
+    expect(reserved.filter((id) => !goto.test(id) && !source.includes(`case '${id}'`))).toEqual([]);
   });
 });
 

@@ -43,6 +43,7 @@ import {
   sortedChords,
   splitMembers,
   splitOf,
+  stepOf,
   SPLIT,
   findShortcut,
   tabsInOrder,
@@ -3123,6 +3124,13 @@ export class Browser {
       case 'tab.previous':
         this.store.dispatch({ t: 'tab.cycle', windowId: w.id, direction: action === 'tab.next' ? 1 : -1 });
         return true;
+      case 'tab.moveUp':
+      case 'tab.moveDown': {
+        // #562: they had keys and no action, so their key went to the page. One place, as the sidebar's keyboard move.
+        const step = stepOf(this.store.state, w.id, action === 'tab.moveUp' ? -1 : 1);
+        if (step) this.store.dispatch({ t: 'node.move', ...step });
+        return true;
+      }
       case 'nav.reload':
         if (pageContents) this.reloadPage(pageContents);
         return true;
