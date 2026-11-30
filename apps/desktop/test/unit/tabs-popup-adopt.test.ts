@@ -4,7 +4,7 @@
  * a fresh page. An adopted tab found sandboxed (or that can't be asked) is marked, for good, so it never sleeps.
  */
 import { EventEmitter } from 'node:events';
-import { nodesFrom, type Command, type NodeId, type SidebarNode, type State } from '@chord/core';
+import { nodesFrom, type Command, type NodeId, type SidebarNode, type State, type TabNode } from '@chord/core';
 import type { HandlerDetails, Session, WebContentsView, WindowOpenHandlerResponse } from 'electron';
 import { describe, expect, it, vi } from 'vitest';
 import { FakeContents, FakeView } from './fake-view';
@@ -28,9 +28,9 @@ const { TabManager } = await import('../../src/main/tabs');
 const NODE = 'n1' as NodeId;
 const SANDBOXED_MESSAGE = "Failed to set the 'domain' property on 'Document': Assignment is forbidden for sandboxed iframes.";
 const CLEAN_MESSAGE = "Failed to set the 'domain' property on 'Document': '' is an empty domain.";
-/** What the page answers the look: Chromium's message, and whether its document is the page's own (http or https). */
-const SANDBOXED = { domain: SANDBOXED_MESSAGE, web: true };
-const CLEAN = { domain: CLEAN_MESSAGE, web: true };
+/** What the page answers the look (#601): Chromium's message, its origin opaque or not, and whether its document is the page's own (http or https). */
+const SANDBOXED = { domain: SANDBOXED_MESSAGE, opaque: true, web: true };
+const CLEAN = { domain: CLEAN_MESSAGE, opaque: false, web: true };
 
 /**
  * `chord`: the opener's chord. `shows`: the chords the window can show (tab.open's rule for a chord asked for).
@@ -44,15 +44,29 @@ function setup({ chord = 'c1', shows = ['c1', 'c2'], muted = false } = {}) {
   const state = { nodes: nodesFrom([opener]), live: {}, windows: { w1: { id: 'w1', activeChordId: 'c1' } }, chords: Object.fromEntries(shows.map((id) => [id, chordNamed(id)])), settings: { tabCounts: {} } } as unknown as State;
   const commands: Command[] = [];
   const refused: string[] = [];
+  /** The tabs made since (each its node, as the store keeps it). */
+  const made: TabNode[] = [];
+  const rebuild = () => ((state as { nodes: State['nodes'] }).nodes = nodesFrom([opener, ...made]));
   const manager = new TabManager({
     state: () => state,
     dispatch: (c: Command) => {
       commands.push(c);
       // As the store does: tab.open makes the node (in a chord the window can show), and its view.ensure runs at once.
       if (c.t === 'tab.open' && c.id && (c.chordId === undefined || shows.includes(c.chordId))) {
-        (state as { nodes: State['nodes'] }).nodes = nodesFrom([opener, { kind: 'tab', id: c.id, url: c.url, section: 'today', chordId: c.chordId ?? 'c1', muted } as SidebarNode]);
+        made.push({ kind: 'tab', id: c.id, url: c.url, section: 'today', chordId: c.chordId ?? 'c1', muted, ...(c.sandbox ? { sandbox: c.sandbox } : {}) } as TabNode);
+        rebuild();
         manager.ensure(c.id);
       }
+      // tab.sandbox, as core's reducer has it: a clean answer clears only a pending one; a mark is for good.
+      if (c.t === 'tab.sandbox') {
+        const node = made.find((n) => n.id === c.nodeId);
+        if (!node?.sandbox) return;
+        if (c.sandbox === null) {
+          if (node.sandbox.state === 'pending') delete node.sandbox;
+        } else if (!(node.sandbox.state === 'marked' && c.sandbox.state === 'pending')) node.sandbox = c.sandbox;
+        rebuild();
+      }
+      if (c.t === 'tab.live') (state.live as Record<string, unknown>)[c.nodeId] = { ...(state.live as Record<string, object>)[c.nodeId], ...c.live };
     },
     sessionFor: () => session,
     proxyReady: () => null,
@@ -78,10 +92,18 @@ function setup({ chord = 'c1', shows = ['c1', 'c2'], muted = false } = {}) {
     const opened = commands.filter((c) => c.t === 'tab.open') as Extract<Command, { t: 'tab.open' }>[];
     return { response, guest, returned, opened };
   };
-  return { manager, open, commands, refused, agent };
+  /** The tab closed: its node gone, as the store's tab.close leaves it. */
+  const close = (id: NodeId) => {
+    made.splice(made.findIndex((n) => n.id === id), 1);
+    rebuild();
+    manager.destroy(id);
+  };
+  return { manager, open, commands, refused, agent, made, rebuild, close, state };
 }
 
 const settle = () => new Promise<void>((done) => setImmediate(done));
+/** A node as the store has it now. */
+const nodeOfTest = (t: { state: State }, id: NodeId) => Object.values(t.state.nodes).flatMap((b) => Object.values(b as object)).find((n) => (n as { id: string }).id === id);
 
 describe('A popup that becomes a tab is the page Chromium made (#598)', () => {
   it('a link or window.open that wants a tab, in front or behind: allowed, outliving its opener, the new tab’s one page, in its opener’s chord', () => {
@@ -92,7 +114,7 @@ describe('A popup that becomes a tab is the page Chromium made (#598)', () => {
         const { response, guest, returned, opened } = t.open({ disposition });
         expect(response, what).toMatchObject({ action: 'allow', outlivesOpener: true });
         expect(returned, what).toBe(guest);
-        expect(opened, what).toEqual([{ t: 'tab.open', windowId: 'w1', url: 'https://news.example/a', background: disposition === 'background-tab', id: expect.any(String), chordId: chord }]);
+        expect(opened, what).toEqual([{ t: 'tab.open', windowId: 'w1', url: 'https://news.example/a', background: disposition === 'background-tab', id: expect.any(String), chordId: chord, sandbox: { state: 'pending' } }]);
         // One page: the guest, nothing loaded over it.
         expect((t.manager.ensure(opened[0]!.id!) as unknown as FakeView).page, what).toBe(guest);
         expect(guest.loadURL, what).not.toHaveBeenCalled();
@@ -153,7 +175,7 @@ describe('A popup that becomes a tab is the page Chromium made (#598)', () => {
     const rows: [string, (() => Promise<unknown>)[], boolean][] = [
       ['sandboxed', [async () => SANDBOXED], true],
       ['clean', [async () => CLEAN], false],
-      ['another message', [async () => ({ domain: 'Something else', web: true })], true],
+      ['another message', [async () => ({ domain: 'Something else', opaque: false, web: true })], true],
       ['an error', [async () => Promise.reject(new Error('gone'))], true],
       // The first clean answer is final: a later page that sandboxes itself (a CSP header) never marks it (#601's B2).
       ['clean, then a page sandboxed by its own header', [async () => CLEAN, async () => SANDBOXED], false],
@@ -190,19 +212,21 @@ describe('A popup that becomes a tab is the page Chromium made (#598)', () => {
     answer(CLEAN);
     await settle();
     expect(t.manager.sandboxed(id)).toBe(false);
-    // Closed: nothing kept of it.
-    t.manager.destroy(id);
+    // Closed: its node gone, nothing kept of it.
+    t.close(id);
     expect(t.manager.sandboxed(id)).toBe(false);
-    expect((t.manager as unknown as { sandboxStates: Map<string, unknown> }).sandboxStates.has(id)).toBe(false);
   });
 
-  it('asleep, it stays marked (its next page is a fresh one: #601); closed, it doesn’t (#605 r1, Fable’s N3)', async () => {
+  it('asleep, its node stays marked (its next page is Chord’s frame: #601), though with no page it no longer counts as kept awake (#609 r1, S1); closed, nothing’s left', async () => {
     const t = setup();
     const { opened } = t.open({});
     const id = opened[0]!.id!;
-    t.manager.sleep(id);
     expect(t.manager.sandboxed(id)).toBe(true);
-    t.manager.destroy(id);
+    t.manager.sleep(id);
+    expect(t.made.find((n) => n.id === id)?.sandbox).toEqual({ state: 'pending' });
+    expect(t.manager.sandboxed(id)).toBe(false);
+    t.close(id);
+    expect(t.made.find((n) => n.id === id)).toBeUndefined();
     expect(t.manager.sandboxed(id)).toBe(false);
   });
 
@@ -281,6 +305,26 @@ describe('A popup that becomes a tab is the page Chromium made (#598)', () => {
     }
   });
 
+  it('the preload’s report counts from the tab’s top frame only; a frame’s is never its page’s answer (#609 r2)', () => {
+    const t = setup();
+    const { guest, opened } = t.open({});
+    const id = opened[0]!.id!;
+    const top = {};
+    Object.assign(guest, { mainFrame: top });
+    // A frame in the page says it's clean: nothing.
+    guest.ipc.emit('page:sandbox', { senderFrame: {} }, { domain: CLEAN_MESSAGE, opaque: false, web: true });
+    expect(t.made.find((n) => n.id === id)?.sandbox).toEqual({ state: 'pending' });
+    // The top frame's clean answer from a document that isn't the web's (Chromium's error page, data:): nothing, whether
+    // it says so or leaves `web` out (#609 r3: never taken as the web's).
+    guest.ipc.emit('page:sandbox', { senderFrame: top }, { domain: CLEAN_MESSAGE, opaque: false, web: false });
+    expect(t.made.find((n) => n.id === id)?.sandbox).toEqual({ state: 'pending' });
+    guest.ipc.emit('page:sandbox', { senderFrame: top }, { domain: CLEAN_MESSAGE, opaque: false });
+    expect(t.made.find((n) => n.id === id)?.sandbox).toEqual({ state: 'pending' });
+    // The top frame says so, from the web: clean.
+    guest.ipc.emit('page:sandbox', { senderFrame: top }, { domain: CLEAN_MESSAGE, opaque: false, web: true });
+    expect(t.made.find((n) => n.id === id)?.sandbox).toBeUndefined();
+  });
+
   it('only the newest look’s lack of an answer marks it: a first look timed out after a second answered clean leaves it clean (#605 r3, Limit 1)', async () => {
     const t = setup();
     const { guest, opened } = t.open({});
@@ -343,5 +387,150 @@ describe('A popup that becomes a tab is the page Chromium made (#598)', () => {
 
   it('its preferences are set, never the opener’s copy or the page’s own features (#605 r1, N1)', () => {
     expect(setup().open({ features: 'noopener,nodeIntegration=yes' }).response).toMatchObject({ overrideBrowserWindowOptions: { webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false } } });
+  });
+
+  it('#601: marked with the loosest the original showed: opaque only if every page was', async () => {
+    const t = setup();
+    const { guest, opened } = t.open({});
+    const id = opened[0]!.id!;
+    const ask = (guest as unknown as { executeJavaScriptInIsolatedWorld: ReturnType<typeof vi.fn> }).executeJavaScriptInIsolatedWorld;
+    for (const answer of [
+      { domain: SANDBOXED_MESSAGE, opaque: true },
+      { domain: SANDBOXED_MESSAGE, opaque: false },
+      { domain: SANDBOXED_MESSAGE, opaque: true },
+    ]) {
+      ask.mockImplementationOnce(async () => answer);
+      guest.emit('did-navigate', {}, 'https://news.example/a', 200);
+      await settle();
+    }
+    expect(t.made.find((n) => n.id === id)!.sandbox).toEqual({ state: 'marked', opaque: false });
+    // No answer at all, first: the strictest mark (opaque).
+    const u = setup();
+    const second = u.open({});
+    (second.guest as unknown as { executeJavaScriptInIsolatedWorld: ReturnType<typeof vi.fn> }).executeJavaScriptInIsolatedWorld.mockImplementationOnce(async () => Promise.reject(new Error('gone')));
+    second.guest.emit('did-navigate', {}, 'https://news.example/a', 200);
+    await settle();
+    expect(u.made.find((n) => n.id === second.opened[0]!.id)!.sandbox).toEqual({ state: 'marked', opaque: true });
+  });
+
+  it('#601: a tab with a mark never gets a fresh page of its own (asleep, relaunched, a duplicate, another chord’s sign-ins): no view now; it’s made again sandboxed, or the frame (tabs-sandbox-remake.test.ts)', async () => {
+    for (const sandbox of [{ state: 'pending' as const }, { state: 'marked' as const, opaque: true }]) {
+      const t = setup();
+      t.made.push({ kind: 'tab', id: 'kept' as NodeId, url: 'https://news.example/a', section: 'today', chordId: 'c1', sandbox } as TabNode);
+      t.rebuild();
+      expect(t.manager.ensure('kept' as NodeId), sandbox.state).toBeUndefined();
+      // No page of its own yet: nothing a sleep would lose, so it's archived as any tab is (#609 r1, S1).
+      expect(t.manager.sandboxed('kept' as NodeId), sandbox.state).toBe(false);
+      // Asked again while its remake is on its way: still none, and one remake.
+      expect(t.manager.ensure('kept' as NodeId)).toBeUndefined();
+      await settle();
+      expect(t.commands.filter((c) => c.t === 'tab.live' && c.live.loading === true)).toHaveLength(1);
+      t.manager.destroy('kept' as NodeId);
+    }
+    // An adopted popup's own page is its view, as ever: the gate is for fresh pages only.
+    const t = setup();
+    const { guest, opened } = t.open({});
+    expect((t.manager.ensure(opened[0]!.id!) as unknown as FakeView).page).toBe(guest);
+  });
+});
+
+describe('#625: a popup whose flags come from a clean top gets no mark', () => {
+  const CLEAN_TOP = { domain: CLEAN_MESSAGE, opaque: false, web: true, url: 'http://127.0.0.1/broken' };
+  /** The opener page (its top frame an object of its own), its top's report given; then a popup asked for. */
+  function from({ report = CLEAN_TOP as Record<string, unknown> | null, opener = false, top = {} as object | undefined, before }: { report?: Record<string, unknown> | null; opener?: boolean; top?: object | undefined; before?: (t: ReturnType<typeof setup>, page: FakeContents) => void } = {}) {
+    const t = setup();
+    const page = (t.manager.get(NODE) as unknown as FakeView).page;
+    Object.assign(page, { mainFrame: top });
+    if (report) page.ipc.emit('page:sandbox', { senderFrame: top }, report);
+    before?.(t, page);
+    const { guest, opened } = t.open({}, { opener });
+    const id = opened[0]!.id!;
+    const navigate = (event: Partial<{ isMainFrame: boolean; url: string; initiator: unknown }>) => guest.emit('did-start-navigation', { isMainFrame: true, url: 'https://news.example/a', initiator: top, ...event });
+    const mark = () => t.made.find((n) => n.id === id)!.sandbox;
+    return { t, guest, top, page, navigate, mark };
+  }
+
+  it('its first navigation, the one asked for, started by that top: no mark', () => {
+    const f = from();
+    expect(f.mark()).toEqual({ state: 'pending' });
+    f.navigate({});
+    expect(f.mark()).toBeUndefined();
+  });
+
+  it.each([
+    ['started by a frame, not the top', { initiator: {} }],
+    ['no initiator named', { initiator: undefined }],
+    ['initiator null', { initiator: null }],
+    ['another first address (about:blank, then moved)', { url: 'about:blank' }],
+  ])('%s: pending, as ever', (_what, event) => {
+    const f = from();
+    f.navigate(event);
+    expect(f.mark()).toEqual({ state: 'pending' });
+    // Only the first main-frame navigation counts: a later one from the top changes nothing.
+    f.navigate({});
+    expect(f.mark()).toEqual({ state: 'pending' });
+  });
+
+  it('a frame’s navigation first (not the main frame’s) is no answer; the main frame’s first then counts', () => {
+    const f = from();
+    f.navigate({ isMainFrame: false, initiator: {} });
+    f.navigate({});
+    expect(f.mark()).toBeUndefined();
+  });
+
+  it.each([
+    ['its top said it’s sandboxed', { domain: SANDBOXED_MESSAGE, opaque: true, web: true, url: 'http://127.0.0.1/broken' }],
+    ['its top’s report is another document’s', { ...{ domain: CLEAN_MESSAGE, opaque: false, web: true }, url: 'http://127.0.0.1/before' }],
+    ['its top hasn’t said', null],
+  ])('%s at the handler: pending, whatever its first navigation', (_what, report) => {
+    const f = from({ report });
+    f.navigate({});
+    expect(f.mark()).toEqual({ state: 'pending' });
+  });
+
+  it('an opener it keeps that isn’t that top (a frame’s window.open): pending', () => {
+    const f = from({ opener: true });
+    Object.assign(f.guest, { opener: {} });
+    f.navigate({});
+    expect(f.mark()).toEqual({ state: 'pending' });
+    // Its opener the top itself: no mark.
+    const g = from({ opener: true });
+    Object.assign(g.guest, { opener: g.top });
+    g.navigate({});
+    expect(g.mark()).toBeUndefined();
+  });
+
+  it('a popup already marked (its page said it’s sandboxed first) stays marked: only a pending one is let go', () => {
+    const f = from();
+    f.guest.ipc.emit('page:sandbox', { senderFrame: undefined }, { domain: SANDBOXED_MESSAGE, opaque: true, web: true });
+    expect(f.mark()).toEqual({ state: 'marked', opaque: true });
+    f.navigate({});
+    expect(f.mark()).toEqual({ state: 'marked', opaque: true });
+  });
+
+  it('its opener gone by its first navigation: pending', () => {
+    const f = from();
+    f.page.destroy();
+    f.navigate({});
+    expect(f.mark()).toEqual({ state: 'pending' });
+  });
+
+  it('an opener with no top frame to name (none named either): pending, never null === null', () => {
+    const f = from({ top: null as unknown as object, report: null, before: (_t, page) => page.ipc.emit('page:sandbox', { senderFrame: null }, CLEAN_TOP) });
+    f.navigate({ initiator: null });
+    expect(f.mark()).toEqual({ state: 'pending' });
+  });
+
+  it('its opener gone at the handler: no clean top read, pending', () => {
+    const f = from({ before: (_t, page) => Object.assign(page, { isDestroyed: () => true }) });
+    Object.assign(f.page, { isDestroyed: () => false });
+    f.navigate({});
+    expect(f.mark()).toEqual({ state: 'pending' });
+  });
+
+  it('a sandboxed popup’s page as the opener (its tab marked), whatever its top said: pending (as the page menu’s rule)', () => {
+    const f = from({ before: (t) => Object.assign(t.state.nodes, nodesFrom([{ ...(nodeOfTest(t, NODE) as object), sandbox: { state: 'marked', opaque: false } } as SidebarNode, ...t.made])) });
+    f.navigate({});
+    expect(f.mark()).toEqual({ state: 'pending' });
   });
 });

@@ -3,7 +3,7 @@
  * launch (db.ts) and what an export writes out (export.ts). Unchecked beyond
  * their types: restore, and a reader of an export, check the rest.
  */
-import { cleanSiteEffects, type Chord, type ChordThemeSpec, type Favorite, type FolderNode, type SidebarNode, type SiteEffects, type SplitNode, type TabNode } from '@chord/core';
+import { cleanSiteEffects, tabSandboxOf, type Chord, type TabSandbox, type ChordThemeSpec, type Favorite, type FolderNode, type SidebarNode, type SiteEffects, type SplitNode, type TabNode } from '@chord/core';
 
 export type Row = Record<string, unknown>;
 
@@ -41,9 +41,19 @@ export function chordOf(r: Row): Chord {
   };
 }
 
+/**
+ * #601: a row's `sandbox` (a tab's, an archived one's), read back. A NULL column is none; anything in it that isn't a
+ * mark (unreadable, or JSON `null`) is the strictest mark, never none (#609 r1).
+ */
+export function sandboxOf(r: Row): { sandbox?: TabSandbox } {
+  const raw = r['sandbox'];
+  if (raw === null || raw === undefined) return {};
+  return { sandbox: tabSandboxOf(parseJson<unknown>(raw, null)) ?? { state: 'marked', opaque: true } };
+}
+
 /** Sidebar nodes with their tab, folder or split row (and `extra` columns, such as the icon's), for `nodeOf`. */
 export const nodeSelect = (extra = '', joins = '') =>
-  `SELECT n.*, t.url, t.title AS tab_title, t.pinned_url, t.custom_title, t.last_active_at, t.muted, t.favicon_key,
+  `SELECT n.*, t.url, t.title AS tab_title, t.pinned_url, t.custom_title, t.last_active_at, t.muted, t.sandbox, t.favicon_key,
           f.title AS folder_title, f.collapsed, s.layout AS split_layout${extra}
      FROM node n
      LEFT JOIN tab t ON t.node_id = n.id
@@ -66,6 +76,9 @@ export function nodeOf(r: Row, favicon: string | null): SidebarNode | null {
       favicon,
       lastActiveAt: num(r['last_active_at']),
       ...(num(r['muted']) === 1 ? { muted: true } : {}),
+      // #601: a sandboxed popup's tab stays one across launches; unreadable is the strictest mark, never none.
+      // #601: a sandboxed popup's tab stays one across launches.
+      ...sandboxOf(r),
     };
     return tab;
   }
