@@ -386,7 +386,7 @@ export class AgentService {
     const store = this.deps.chords?.store;
     if (!store) return 'no';
     if (!this.shares) {
-      const [{ AgentShares }, { endUntil }, { revokeUserLease }] = await Promise.all([import('./shares'), import('../control/sends'), import('../control/user-watch')]);
+      const [{ AgentShares }, { endUntil }, { revokeUserLease, userLeaseOwner }] = await Promise.all([import('./shares'), import('../control/sends'), import('../control/user-watch')]);
       const page = (nodeId: NodeId) => {
         const contents = this.deps.chords?.page(nodeId);
         return contents && !contents.isDestroyed() ? contents : null;
@@ -394,16 +394,15 @@ export class AgentService {
       this.shares ??= new AgentShares({
         store,
         neverSites: () => this.deps.neverSites?.() ?? [],
-        // S20 (#578): acting there ended or paused. The lease's owner is the agent's id (#218 acts under it).
+        // S20 (#578): acting there ended or paused. The lease's owner is the agent's id (#218 acts under it). Only the
+        // agent's own lease's grants end: never the assistant chat's on the same tab (round 1, S5).
         actEnded: (nodeId, agentId) => {
           const contents = page(nodeId);
-          if (!contents) return;
-          endUntil(contents);
-          revokeUserLease(contents, agentId);
+          if (contents) revokeUserLease(contents, agentId);
         },
-        actPaused: (nodeId) => {
+        actPaused: (nodeId, agentId) => {
           const contents = page(nodeId);
-          if (contents) endUntil(contents);
+          if (contents && userLeaseOwner(contents) === agentId) endUntil(contents);
         },
       });
     }

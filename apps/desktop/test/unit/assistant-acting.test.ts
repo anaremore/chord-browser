@@ -476,25 +476,123 @@ describe('The lease on a tab of yours (S18 M2e-2a, C1)', () => {
       expect(userTabCatching(t.contents)).toBe(false);
     });
 
-    it('revoked mid-step: it fails until TAIL_MS after the revoke (SF-A), and the step ending never extends it', async () => {
+    it('revoked mid-step: the step hears it lost, and it fails until TAIL_MS after the revoke and while the step still settles (SF-A; round 1, B2)', async () => {
       vi.useFakeTimers();
       const t = yourTab();
       await beginUserAction(t.contents, 'agent:1', t.deps());
       await vi.advanceTimersByTimeAsync(3000);
       watch.revokeUserLease(t.contents, 'agent:1');
+      expect(userLeaseLost(t.contents)).toBe(true);
       await vi.advanceTimersByTimeAsync(TAIL_MS - 100);
       t.post('r1');
       await vi.advanceTimersByTimeAsync(0);
       expect(t.how('r1')).toBe('Fetch.failRequest');
+      // Past TAIL_MS after the revoke, the step still settling: still failed, never sent.
       await vi.advanceTimersByTimeAsync(200);
       t.post('r2');
       await vi.advanceTimersByTimeAsync(0);
-      expect(t.how('r2')).toBe('Fetch.continueRequest');
-      // The step ends 4 s after the revoke: the catch still ends AFTER_MS after the revoke, not after the step.
+      expect(t.how('r2')).toBe('Fetch.failRequest');
+      // The step ends 4 s after the revoke: yours from then; the catch still ends AFTER_MS after the revoke.
       await vi.advanceTimersByTimeAsync(4000 - TAIL_MS - 100);
       endUserAction(t.contents);
+      t.post('r3');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(t.how('r3')).toBe('Fetch.continueRequest');
       await vi.advanceTimersByTimeAsync(AFTER_MS - 4000 + 10);
       expect(userTabCatching(t.contents)).toBe(false);
+    });
+
+    it('a begin of the same owner’s during the drain is refused, and the drain’s end stands (round 1, B1)', async () => {
+      vi.useFakeTimers();
+      const t = yourTab();
+      await beginUserAction(t.contents, 'agent:1', t.deps());
+      endUserAction(t.contents);
+      watch.revokeUserLease(t.contents, 'agent:1');
+      expect(await beginUserAction(t.contents, 'agent:1', t.deps())).toBe('no');
+      // Past the drain: no action of the agent's on, nothing it presses.
+      await vi.advanceTimersByTimeAsync(TAIL_MS + 10);
+      expect(userTabActing(t.contents)).toBe(false);
+      await vi.advanceTimersByTimeAsync(AFTER_MS - TAIL_MS);
+      expect(userTabCatching(t.contents)).toBe(false);
+    });
+
+    it('a begin under way at the revoke is called off (round 1, S6)', async () => {
+      vi.useFakeTimers();
+      const t = yourTab();
+      const begun = beginUserAction(t.contents, 'agent:1', t.deps());
+      watch.revokeUserLease(t.contents, 'agent:1');
+      expect(await begun).toBe('no');
+      expect(userTabCatching(t.contents)).toBe(false);
+    });
+
+    it('a download asked during the drain is refused, and one asked before it has its card taken down (round 1, S3)', async () => {
+      vi.useFakeTimers();
+      const t = yourTab();
+      const d = t.deps();
+      let aborted = 0;
+      (d as { askDownload: (download: unknown, signal: AbortSignal) => Promise<boolean> }).askDownload = (_download, signal) => new Promise<boolean>((done) => signal.addEventListener('abort', () => (aborted++, done(false))));
+      await beginUserAction(t.contents, 'agent:1', d);
+      endUserAction(t.contents);
+      const before = watch.askUserTabDownload(t.contents, { filename: 'a.zip', url: 'https://game.example/a.zip' });
+      watch.revokeUserLease(t.contents, 'agent:1');
+      expect(await before).toBe(false);
+      expect(aborted).toBe(1);
+      expect(await watch.askUserTabDownload(t.contents, { filename: 'b.zip', url: 'https://game.example/b.zip' })).toBe(false);
+    });
+
+    it('the owner’s own end never cuts the drain short; a second revoke never moves its end (round 1, S4, S6)', async () => {
+      vi.useFakeTimers();
+      const t = yourTab();
+      await beginUserAction(t.contents, 'agent:1', t.deps());
+      endUserAction(t.contents);
+      await vi.advanceTimersByTimeAsync(500);
+      watch.revokeUserLease(t.contents, 'agent:1');
+      endUserLease(t.contents, 'agent:1');
+      t.post('r1');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(t.how('r1')).toBe('Fetch.failRequest');
+      expect(userTabCatching(t.contents)).toBe(true);
+      await vi.advanceTimersByTimeAsync(800);
+      watch.revokeUserLease(t.contents, 'agent:1');
+      // Past the first revoke's drain (TAIL_MS after the action's end): yours.
+      await vi.advanceTimersByTimeAsync(TAIL_MS - 1300 + 10);
+      t.post('r2');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(t.how('r2')).toBe('Fetch.continueRequest');
+    });
+
+    it('a second revoke mid-step never moves the drain’s end (round 1, S6)', async () => {
+      vi.useFakeTimers();
+      const t = yourTab();
+      await beginUserAction(t.contents, 'agent:1', t.deps());
+      watch.revokeUserLease(t.contents, 'agent:1');
+      await vi.advanceTimersByTimeAsync(1000);
+      watch.revokeUserLease(t.contents, 'agent:1');
+      endUserAction(t.contents);
+      // TAIL_MS after the first revoke, the step over: yours.
+      await vi.advanceTimersByTimeAsync(TAIL_MS - 1000 + 10);
+      t.post('r1');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(t.how('r1')).toBe('Fetch.continueRequest');
+      // And the catch ends AFTER_MS after the first.
+      await vi.advanceTimersByTimeAsync(AFTER_MS - TAIL_MS);
+      expect(userTabCatching(t.contents)).toBe(false);
+    });
+
+    it('the clipboard the page copied during the lease is put back as the drain ends (round 1, S6)', async () => {
+      vi.useFakeTimers();
+      const t = yourTab();
+      await beginUserAction(t.contents, 'agent:1', t.deps());
+      t.pageCopies('the page’s');
+      endUserAction(t.contents);
+      await vi.advanceTimersByTimeAsync(100);
+      // The action's own put-back ran: copied again in the tail.
+      t.pageCopies('the page’s again');
+      await vi.advanceTimersByTimeAsync(100);
+      watch.revokeUserLease(t.contents, 'agent:1');
+      expect(t.clip.get()).toBe('the page’s again');
+      await vi.advanceTimersByTimeAsync(AFTER_MS);
+      expect(t.clip.get()).toBe('yours');
     });
 
     it('revoked with a send held on its card: it fails now, and the drain runs TAIL_MS from the revoke (SF-A)', async () => {
