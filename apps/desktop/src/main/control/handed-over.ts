@@ -87,6 +87,7 @@ export function countAllows(w: SendWatch): { watch: SendWatch; allowed: () => nu
     sitesOf: (urls) => w.sitesOf(urls),
     nextHeld: () => w.nextHeld(),
     cancelled: w.cancelled,
+    gone: () => w.gone(),
     allow: (grant) => {
       const before = w.held().length;
       w.allow(grant);

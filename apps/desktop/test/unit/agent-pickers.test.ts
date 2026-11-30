@@ -53,6 +53,26 @@ describe('holdFilePickers', () => {
     expect(frameSessionsOf(contents)).toEqual([]);
   });
 
+  it('#620: a frame removed, or navigating itself, while its POST is held in the agent’s tab: that fails first (#627 r1, Fable’s S1)', async () => {
+    const { holdSends } = await import('../../src/main/control/sends');
+    const { contents, events, sent } = fake();
+    holdSends(contents);
+    holdFilePickers(contents, () => undefined);
+    await settle();
+    events.emit('message', {}, 'Target.attachedToTarget', { sessionId: 's1', targetInfo: { type: 'iframe', targetId: 'F1' } });
+    events.emit('message', {}, 'Target.attachedToTarget', { sessionId: 's2', targetInfo: { type: 'iframe', targetId: 'F2' } });
+    await settle();
+    const paused = (requestId: string, session: string) => events.emit('message', {}, 'Fetch.requestPaused', { requestId, request: { method: 'POST', url: 'https://ads.example/b' }, resourceType: 'Fetch' }, session);
+    const failed = (requestId: string) => sent.some(([m, p, sid]) => m === 'Fetch.failRequest' && (p as { requestId?: string }).requestId === requestId && sid !== undefined);
+    paused('r1', 's1');
+    paused('r2', 's2');
+    await settle();
+    expect([failed('r1'), failed('r2')]).toEqual([false, false]);
+    events.emit('message', {}, 'Page.frameDetached', { frameId: 'F1', reason: 'remove' });
+    events.emit('message', {}, 'Page.frameStartedNavigating', { frameId: 'F2' }, 's2');
+    expect([failed('r1'), failed('r2')]).toEqual([true, true]);
+  });
+
   it('a renderer gone takes its frames’ sessions with it (#368 round 2, N3)', async () => {
     const { contents, events, page } = fake();
     holdFilePickers(contents, () => undefined);

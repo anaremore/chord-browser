@@ -97,6 +97,8 @@ export interface SendHoldDeps {
    * for this hold, never empties them (the chat does, as it ends or you take the tab).
    */
   kept?: Set<string>;
+  /** #620: a frame went with what it was sending held: that's dropped, and said (never as the user's no). */
+  frameGone?(): void;
 }
 
 /** What one action sent, held, so far. */
@@ -109,6 +111,8 @@ export interface SendWatch {
   nextHeld(): Promise<'held'>;
   /** Cancelled: you took the tab over, or Stop (failHeld). The action's card comes down. */
   readonly cancelled: AbortSignal;
+  /** #620: aborted when a frame going (failHeldFrom) leaves nothing held: the card up now comes down, no one's no. */
+  gone(): AbortSignal;
   /**
    * Allow. A send card's: what's held for these origins goes, and what's sent to them from now on in this action
    * (`until`: and after it, until the agent's done). A step card's (a document going to an address that deletes or
@@ -141,6 +145,8 @@ interface Action {
   held: Paused[];
   waiting: (() => void)[];
   cancel: AbortController;
+  /** #620: a frame's going emptied what's held (a fresh one after each). */
+  gone: AbortController;
 }
 
 interface Hold {
@@ -402,7 +408,17 @@ export function failHeldFrom(contents: object, from: ReadonlySet<string>): void 
   const failed = [...hold.idle.filter(mine), ...(hold.card?.held.filter(mine) ?? []), ...(hold.action?.held.filter(mine) ?? [])];
   if (!failed.length) return;
   hold.idle = hold.idle.filter((p) => !mine(p));
-  if (hold.action) hold.action.held = hold.action.held.filter((p) => !mine(p));
+  const action = hold.action;
+  if (action) {
+    const had = action.held.length;
+    action.held = action.held.filter((p) => !mine(p));
+    // Its card's held nothing now: it comes down (its answer would let nothing go, or count as the user's no).
+    if (had && !action.held.length) {
+      const was = action.gone;
+      action.gone = new AbortController();
+      was.abort();
+    }
+  }
   if (hold.card) {
     hold.card.held = hold.card.held.filter((p) => !mine(p));
     if (!hold.card.held.length) {
@@ -413,6 +429,7 @@ export function failHeldFrom(contents: object, from: ReadonlySet<string>): void 
   }
   for (const p of failed) hold.drop(p);
   countDropped(contents, failed.length);
+  hold.deps?.frameGone?.();
   askNext(hold);
 }
 
@@ -425,13 +442,14 @@ export function failHeldFrom(contents: object, from: ReadonlySet<string>): void 
 export function watchSends(contents: WebContents, allowed: Allowed | null): SendWatch | null {
   const hold = holds.get(contents);
   if (!hold || hold.action || contents.isDestroyed() || !contents.debugger.isAttached()) return null;
-  const action: Action = { denied: false, sites: new Set(), urls: new Set(allowed?.urls ?? []), documents: new Set(allowed?.documents ?? []), held: [], waiting: [], cancel: new AbortController() };
+  const action: Action = { denied: false, sites: new Set(), urls: new Set(allowed?.urls ?? []), documents: new Set(allowed?.documents ?? []), held: [], waiting: [], cancel: new AbortController(), gone: new AbortController() };
   hold.action = action;
   return {
     held: () => action.held.map((p) => ({ url: p.url, why: p.why })),
     sitesOf: (urls) => [...new Set(urls.map((u) => siteBy(hold, u)))],
     nextHeld: () => (action.held.length || action.denied ? Promise.resolve('held' as const) : new Promise<'held'>((done) => action.waiting.push(() => done('held')))),
     cancelled: action.cancel.signal,
+    gone: () => action.gone.signal,
     allow: (grant) => {
       if (action.denied) return;
       // A step card's yes: what's held for that one address, nothing else (Claude's review 3 of #112), once.

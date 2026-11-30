@@ -657,9 +657,44 @@ describe('The lease on a tab of yours (S18 M2e-2a, C1)', () => {
     await tick();
     t.debug.emit('message', {}, 'Page.frameDetached', { frameId: 'F1', reason: 'remove' });
     expect([t.how('in-f1'), t.how('in-f2'), t.how('in-f3'), t.how('own')]).toEqual(['Fetch.failRequest', 'Fetch.failRequest', 'held', 'held']);
-    // A frame that moves to another process (a swap): its old session detaches too, so what it held fails the same.
+    // A swap names the frame id its new session already has: nothing of the old one's is failed by it (#627 r1, S5).
     t.debug.emit('message', {}, 'Page.frameDetached', { frameId: 'F3', reason: 'swap' });
+    expect(t.how('in-f3')).toBe('held');
+    // The frame starting to navigate, on its own session (it may move into the page's process: its session then goes
+    // with no frameDetached; #627 r1, B): what it holds fails. Said on another session (its parent's), it isn't.
+    t.debug.emit('message', {}, 'Page.frameStartedNavigating', { frameId: 'F3' });
+    expect(t.how('in-f3')).toBe('held');
+    t.debug.emit('message', {}, 'Page.frameStartedNavigating', { frameId: 'F3' }, 'f3');
     expect(t.how('in-f3')).toBe('Fetch.failRequest');
+    t.debug.emit('message', {}, 'Target.detachedFromTarget', { sessionId: 'f3' });
+    // Its frame id forgotten with it: a frameDetached for it later fails nothing more.
+    t.debug.emit('message', {}, 'Target.attachedToTarget', { sessionId: 'f4', waitingForDebugger: false, targetInfo: { type: 'iframe', targetId: 'F4' } });
+    await tick();
+    paused('in-f4', 'f4');
+    t.debug.emit('message', {}, 'Page.frameDetached', { frameId: 'F3', reason: 'remove' });
+    expect(t.how('in-f4')).toBe('held');
+    endUserLease(t.contents);
+  });
+
+  it('#620: a frame an earlier lease attached (left over on someone else’s attachment) is known to the next: removed while its POST is held, that fails (#627 r1, S2)', async () => {
+    vi.useFakeTimers();
+    const t = yourTab();
+    // Someone else's attachment, whose auto-attach Chord can't turn off: the frame stays attached for the next lease.
+    (t.debug as unknown as { attach(): void }).attach();
+    const send = (t.debug as unknown as { sendCommand: (m: string, p: unknown, s?: string) => Promise<unknown> }).sendCommand;
+    Object.assign(t.debug, { sendCommand: (m: string, p: { autoAttach?: boolean }, s?: string) => (m === 'Target.setAutoAttach' && !s && p?.autoAttach === false ? Promise.reject(new Error('not allowed')) : send(m, p, s)) });
+    expect(await beginUserAction(t.contents, 'chat:1', t.deps(() => new Promise(() => undefined)))).toBe('on');
+    t.debug.emit('message', {}, 'Target.attachedToTarget', { sessionId: 'old', waitingForDebugger: false, targetInfo: { type: 'iframe', targetId: 'OLD' } });
+    await vi.advanceTimersByTimeAsync(0);
+    endUserLease(t.contents);
+    await vi.advanceTimersByTimeAsync(10);
+    // The next lease takes it on from leftovers, never announced again.
+    expect(await beginUserAction(t.contents, 'chat:1', t.deps(() => new Promise(() => undefined)))).toBe('on');
+    t.debug.emit('message', {}, 'Fetch.requestPaused', { requestId: 'from-old', request: { method: 'POST', url: 'https://ads.example/b' }, resourceType: 'Fetch' }, 'old');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(t.how('from-old')).toBe('held');
+    t.debug.emit('message', {}, 'Page.frameDetached', { frameId: 'OLD', reason: 'remove' });
+    expect(t.how('from-old')).toBe('Fetch.failRequest');
     endUserLease(t.contents);
   });
 

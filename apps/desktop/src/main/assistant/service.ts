@@ -2458,6 +2458,8 @@ export const USER_TAB_NOTES: Record<UserTabNote, (detail: string) => string> = {
           : 'The page asked to use your clipboard; Chord said no',
   unload: () => 'The page has unsaved changes, so it stayed',
   external: (detail) => `The page tried to open ${detail} in another program; it wasn’t opened`,
+  // #620: fixed words.
+  frameGone: () => 'A frame of the page went away while what it was sending was held, so it wasn’t sent',
 };
 
 export function actCard(card: ControlCard): AssistantActCard | null {

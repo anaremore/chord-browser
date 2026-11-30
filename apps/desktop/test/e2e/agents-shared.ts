@@ -991,6 +991,12 @@ export async function startAgentSite(): Promise<{ server: Server; origin: string
     '/frame-blank-rows': '<title>Blank rows</title><main><iframe title="Blank" src="/p-rows" style="width:400px;height:200px"></iframe></main>',
     // #347 (Argon's SF4): a frame's button that posts by fetch to another site: held by the send hold's card.
     '/frame-fetch': '<title>Fetch host</title><main><iframe title="Fetcher" src="/frame-fetch-inner"></iframe></main>',
+    // #620: a frame of another site (localhost) that sends a keepalive POST when its page tells it to.
+    '/frame-keep':
+      '<title>Keep host</title><main><button id=p type=button>Ping the partner</button><iframe id=k title="Partner"></iframe></main>' +
+      '<script>const k = document.getElementById("k"); k.src = location.origin.replace("127.0.0.1", "localhost") + "/frame-keep-inner"; document.getElementById("p").onclick = () => k.contentWindow.postMessage("send", "*");</script>',
+    '/frame-keep-inner': '<title>Partner</title><script>addEventListener("message", () => fetch("/frame-keep-post", { method: "POST", body: "x", keepalive: true }));</script>',
+    '/frame-own': '<title>Own</title><p>the page’s own site</p>',
     '/frame-fetch-inner':
       '<title>Fetcher</title><button id=b type=button>Tell a partner</button><p id=log></p>' +
       '<script>document.getElementById("b").onclick = () => { fetch(location.origin.replace("127.0.0.1", "localhost") + "/frame-fetch-post", { method: "POST", body: "x" }).then(() => { document.getElementById("log").textContent += " sent"; }, () => { document.getElementById("log").textContent += " failed"; }); };</script>',

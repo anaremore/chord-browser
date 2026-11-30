@@ -606,6 +606,47 @@ test('a frame’s risky step asks as at the top: a form to another site says whe
   });
 });
 
+test('#620: a frame of another site removed, or sent into the page’s own site, while its POST is held on the agent’s card: nothing sent, and the card comes down (#627 r1, Fable’s S1)', async () => {
+  test.setTimeout(180_000);
+  await agentOn(async ({ app, mcp, open, inTab }) => {
+    const popover = await pageWhere(app, isPopover);
+    const cases: [string, string][] = [
+      ['removed', 'document.getElementById("k").remove()'],
+      ['into the page’s own site', 'document.getElementById("k").src = "/frame-own"'],
+    ];
+    for (const [i, [what, then]] of cases.entries()) {
+      const path = `/frame-keep?${i}`;
+      const look = await open(path);
+      const ping = refIn(look.content.split('\n').map((l) => l.trim()), 'button "Ping the partner"');
+      expect(ping, look.content).toBeDefined();
+      reached.length = 0;
+      const calling = mcp.call('click', { tab_id: look.tab_id, ref: ping! });
+      // The site card (allowed), then the frame's POST on its Send data card.
+      let sending = false;
+      for (let t = 0; t < 60 && !sending; t++) {
+        const card = popover.getByRole('alertdialog').first();
+        if (await card.isVisible().catch(() => false)) {
+          const text = (await card.textContent()) ?? '';
+          if (/Send data to /.test(text)) sending = true;
+          else {
+            await popover.waitForTimeout(600);
+            const label = (await card.getByRole('button', { name: 'Allow for now', exact: true }).count()) ? 'Allow for now' : 'Allow once';
+            await card.getByRole('button', { name: label, exact: true }).click();
+          }
+        }
+        await popover.waitForTimeout(250);
+      }
+      expect(sending, what).toBe(true);
+      await inTab(`${site.origin}${path}`, then);
+      await new Promise((r) => setTimeout(r, 3000));
+      expect(reached.filter((r) => r.includes('frame-keep-post')), what).toEqual([]);
+      // Nothing held any more: its card comes down by itself, no one's answer.
+      await expect(popover.getByRole('alertdialog').filter({ hasText: 'Send data to' }), what).toHaveCount(0, { timeout: 10_000 });
+      await calling;
+    }
+  });
+});
+
 test('nested frames are read three deep; a fourth is listed, never entered', async () => {
   test.setTimeout(90_000);
   await agentOn(async ({ open }) => {

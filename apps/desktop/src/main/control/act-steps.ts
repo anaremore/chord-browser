@@ -118,8 +118,11 @@ export async function askHeld(
     // Each card its own: one no one answers comes down (Neon's S11), never left at the head of the queue.
     const down = new AbortController();
     const opened = mark();
-    const answer = await ask(held, sites, step?.why ?? null, AbortSignal.any([w.cancelled, down.signal]));
+    // #620: a frame going with all of it held takes the card down: no one's answer, nothing to let go (said as the frame's).
+    const gone = w.gone();
+    const answer = await ask(held, sites, step?.why ?? null, AbortSignal.any([w.cancelled, down.signal, gone]));
     if (answer === 'waiting') down.abort();
+    if (gone.aborted && !w.held().length && !w.cancelled.aborted) continue;
     if (answer === 'once' || answer === 'always') {
       const halted = halt(opened);
       if (halted) {

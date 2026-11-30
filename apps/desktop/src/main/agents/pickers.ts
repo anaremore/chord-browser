@@ -18,7 +18,8 @@
  * find it attached and use it as it is, never detaching it.
  */
 import type { WebContents } from 'electron';
-import { holdSends, sendsOn } from '../control/sends';
+import { frameSessionsOf as framesOfTab } from '../control/frame-sends';
+import { failHeldFrom, holdSends, sendsOn } from '../control/sends';
 import { PAGE_LACKS, WORKER_READS_ONLY } from './agent-scripts';
 import { AGENT_GUARD_SCRIPT, AGENT_GUARD_WORLD } from '../control/guard-world';
 import { withDebugger } from '../debugger-queue';
@@ -283,17 +284,26 @@ export function holdFilePickers(contents: WebContents, held: (detail: string) =>
     timer.unref?.();
   };
   retries.set(contents, () => (lost.has(contents) ? arm() : Promise.resolve(true)));
-  debug.on('message', (_event, method: Message['method'], params: Message['params']) => {
+  /** #620: the tab's frames in other processes, by frame id (frame-sends.ts). */
+  const frames = framesOfTab(contents);
+  debug.on('message', (_event, method: Message['method'], params: Message['params'], sessionId?: string) => {
     if (method === 'Page.fileChooserOpened') held('a file picker');
-    else if (method === 'Target.detachedFromTarget') {
+    // #620: a frame removed, or starting to navigate (it may move into another process): what's held from it fails
+    // before its session detaches (which would send it).
+    else if (method === 'Page.frameDetached' || method === 'Page.frameStartedNavigating') {
+      const going = frames.going(method, params, sessionId);
+      if (going) failHeldFrom(contents, going);
+    } else if (method === 'Target.detachedFromTarget') {
       const gone = String((params as { sessionId?: string }).sessionId);
       sessions.get(contents)?.delete(gone);
       frameSessions.get(contents)?.delete(gone);
+      frames.detached(gone);
     }
     else if (method === 'Target.attachedToTarget') {
-      const attached = params as { sessionId?: string; targetInfo?: { type?: string } };
+      const attached = params as { sessionId?: string; targetInfo?: { type?: string; targetId?: string } };
       if (!attached.sessionId) return;
       const type = attached.targetInfo?.type ?? '';
+      if (type === 'iframe') frames.attached(attached.sessionId, attached.targetInfo?.targetId, sessionId);
       if (type === 'iframe' || WORKERS.has(type)) {
         let known = sessions.get(contents);
         if (!known) sessions.set(contents, (known = new Set()));

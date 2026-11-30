@@ -33,12 +33,26 @@ test.beforeAll(async () => {
     }
     const url = new URL(req.url ?? '/', 'http://x');
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    // The frame (another site): a POST when told (keepalive for `keep`), going where it's told, or, for `last`, a
+    // keepalive POST and then asking the page to remove it; with `?ph`, a beacon from its pagehide too.
     if (url.pathname === '/inner') {
-      res.end(`<title>Inner</title><script>addEventListener('message', (e) => fetch('/move?' + e.data, { method: 'POST', body: 'x', keepalive: e.data.startsWith('k') }));</script>`);
+      res.end(
+        `<title>Inner</title><script>addEventListener('message', (e) => { const [op, to] = String(e.data).split('|'); if (op === 'go') { location = to; return; } fetch('/move?' + op, { method: 'POST', body: 'x', keepalive: op !== 'plain' }); if (op === 'last') parent.postMessage('remove-me', '*'); });` +
+          (url.searchParams.has('ph') ? `addEventListener('pagehide', () => navigator.sendBeacon('/move?pagehide-beacon', 'x'));` : '') +
+          `</script>`,
+      );
       return;
     }
-    const other = O.replace('localhost', '127.0.0.1');
-    res.end(`<title>Host</title><iframe id="f" src="${other}/inner"></iframe>` + button('Frame keep', "document.getElementById('f').contentWindow.postMessage('keep', '*')") + button('Frame plain', "document.getElementById('f').contentWindow.postMessage('plain', '*')"));
+    if (url.pathname === '/own') {
+      res.end('<title>Own</title><p>the page’s own site</p>');
+      return;
+    }
+    res.end(
+      `<title>Host</title><script>addEventListener('message', (e) => { if (e.data === 'remove-me') document.getElementById('f')?.remove(); });</script>` +
+        button('Frame keep', "document.getElementById('f').contentWindow.postMessage('keep', '*')") +
+        button('Frame plain', "document.getElementById('f').contentWindow.postMessage('plain', '*')") +
+        button('Frame last', "document.getElementById('f').contentWindow.postMessage('last', '*')"),
+    );
   });
   await new Promise<void>((d) => server.listen(0, '127.0.0.1', d));
   O = `http://localhost:${(server.address() as AddressInfo).port}`;
@@ -46,7 +60,7 @@ test.beforeAll(async () => {
 test.afterAll(() => server.close());
 
 test('a frame of another site removed while its POST is held: nothing sent, a keepalive one either (#620)', async () => {
-  test.setTimeout(300_000);
+  test.setTimeout(480_000);
   test.skip(!process.env['CI'] && !process.env['CHORD_E2E_DISPLAY'], 'Linux container or CI');
   const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
   const config = mkdtempSync(join(tmpdir(), 'chord-claude-'));
@@ -66,8 +80,20 @@ test('a frame of another site removed while its POST is held: nothing sent, a ke
     const js = (u: string, c: string) => app.evaluate(({ webContents }, [u, c]) => webContents.getAllWebContents().find((x) => x.getURL() === u)!.executeJavaScript(c, true), [u, c] as const);
     await dispatch(shell, { t: 'tab.activate', windowId, nodeId: await tabIdByTitle(shell, 'Host') });
     const turns = () => { try { return readFileSync(join(config, 'acting.jsonl'), 'utf8').trim().split('\n').length; } catch { return 0; } };
-    for (const [name, i] of [['Frame keep', 1], ['Frame plain', 2], ['Frame keep', 3]] as const) {
-      await js(`${O}/host`, `if (!document.getElementById('f')) { const f = document.createElement('iframe'); f.id = 'f'; f.src = '${O.replace('localhost', '127.0.0.1')}/inner'; document.body.prepend(f); } 1`);
+    const other = O.replace('localhost', '127.0.0.1');
+    // [what, the frame's address query, the button, what the page or frame then does while its POST is held (null: the
+    // frame itself asks to be removed), whether nothing may be received]
+    const cases: [string, string, string, string | null, boolean][] = [
+      ['removed (keepalive)', '', 'Frame keep', `document.getElementById('f').remove()`, true],
+      ['removed (plain)', '', 'Frame plain', `document.getElementById('f').remove()`, true],
+      // #627 r1, both reviewers' B: moved into the page's own process, its session goes with no frameDetached.
+      ['src to the page’s own site', '', 'Frame keep', `document.getElementById('f').src = '${O}/own'`, true],
+      ['srcdoc', '', 'Frame keep', `document.getElementById('f').srcdoc = '<p>x</p>'`, true],
+      ['the frame goes to the page’s site itself', '', 'Frame keep', `document.getElementById('f').contentWindow.postMessage('go|${O}/own', '*')`, true],
+      // (Not held, measured: a keepalive just before the frame asks to be removed, a beacon from its pagehide: Limits.)
+    ];
+    for (const [what, query, name, then, nothing] of cases) {
+      await js(`${O}/host`, `{ document.getElementById('f')?.remove(); const f = document.createElement('iframe'); f.id = 'f'; f.src = '${other}/inner${query}'; document.body.prepend(f); } 1`);
       await shell.waitForTimeout(1500);
       reached.length = 0;
       const before = turns();
@@ -75,17 +101,20 @@ test('a frame of another site removed while its POST is held: nothing sent, a ke
       await input.fill(`Act: ${JSON.stringify([{ tool: 'snapshot', args: { find: name } }, { tool: 'click', name }])}`);
       await input.press('Enter');
       let carded = false;
-      for (let t = 0; t < 120 && !carded; t++) {
+      for (let t = 0; t < 120 && !carded && (then !== null || turns() <= before); t++) {
         const site = panel.getByRole('group', { name: /^Let the assistant click and type on / }).last().getByRole('button', { name: 'Allow for this chat' });
         if (await site.isVisible().catch(() => false)) { await shell.waitForTimeout(700); await site.click().catch(() => undefined); }
         if (await panel.getByRole('group', { name: /^Send data to / }).last().isVisible().catch(() => false)) carded = true;
         await shell.waitForTimeout(250);
       }
-      // The card's up: the page removes the frame.
-      await js(`${O}/host`, `document.getElementById('f').remove(); 1`);
+      // Its POST held on the card: the page (or the frame) does what the case says.
+      if (then) await js(`${O}/host`, `${then}; 1`);
       await shell.waitForTimeout(3000);
-      expect(carded, `${name} #${i}`).toBe(true);
-      expect(reached, `${name} #${i}`).toEqual([]);
+      console.log(`[#620] ${what}: carded ${carded}; received ${JSON.stringify(reached)}`);
+      if (nothing) {
+        expect(carded, what).toBe(true);
+        expect(reached, what).toEqual([]);
+      }
       await panel.getByRole('group', { name: /^Send data to / }).last().getByRole('button', { name: 'Don’t', exact: true }).click().catch(() => undefined);
       await expect.poll(turns, { timeout: 30000 }).toBeGreaterThan(before);
       await shell.waitForTimeout(7500);

@@ -29,6 +29,7 @@ import { randomBytes } from 'node:crypto';
 import { PRINT_HOLD_WORLD, printAsks, printBinding, printHold, printUntil } from '../agents/agent-scripts';
 import type { WebContents } from 'electron';
 import { withDebugger } from '../debugger-queue';
+import { frameSessionsOf } from './frame-sends';
 import { failHeld, failHeldFrom, holdSends, holding, sendHoldDeps, unholdSends, type SendHoldDeps } from './sends';
 
 /** How long after the assistant's last action in the tab what the page sends is still asked about. */
@@ -62,7 +63,7 @@ const AUTO_ATTACH = {
 const NETWORK_BUFFERS = { maxTotalBufferSize: 64 * 1024, maxResourceBufferSize: 16 * 1024, maxPostDataSize: 0 };
 
 /** What the lease caught, for the chat (a muted row each). */
-export type UserTabNote = 'file' | 'dialog' | 'popup' | 'clipboard' | 'unload' | 'external' | 'print';
+export type UserTabNote = 'file' | 'dialog' | 'popup' | 'clipboard' | 'unload' | 'external' | 'print' | 'frameGone';
 
 /** A download the assistant's click started: its name (made safe) and where it comes from (its redirects' end). */
 export interface UserTabDownload {
@@ -474,12 +475,8 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
       pageOn.then(() => holdPrints(sessionId)),
     ]);
   };
-  /**
-   * #620: each frame in another process's session, by its frame id (an out-of-process frame's target id is its frame's),
-   * and the session it was announced in (its parent's; the page's own: none).
-   */
-  const frameSessions = new Map<string, string>();
-  const parentOf = new Map<string, string | undefined>();
+  /** #620: the tab's frames in other processes (frame-sends.ts: kept for the tab, across leases). */
+  const frames = frameSessionsOf(contents);
   lease.onMessage = (_event, method, params, sessionId) => {
     const p = params as { sessionId?: string; waitingForDebugger?: boolean; message?: string; type?: string; url?: string };
     if (!lease.ended && handedOut) {
@@ -489,23 +486,15 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
       // Its frame's address, so a dialog from a site the user keeps private is never said (#348, Argon's SF3).
       if (method === 'Page.javascriptDialogOpening') return deps.note('dialog', `${p.type ?? 'alert'}: “${String(p.message ?? '').slice(0, 120)}”`, typeof p.url === 'string' ? p.url : undefined);
     }
-    // #620: a frame of the tab removed: what's held from its session fails now, before its session detaches (which
-    // would send it).
-    if (method === 'Page.frameDetached') {
-      const gone = frameSessions.get(String((params as { frameId?: unknown }).frameId));
-      if (!gone) return;
-      // It and its own frames in other processes (they go with it).
-      const sessions = new Set([gone]);
-      for (let grew = true; grew; ) {
-        grew = false;
-        for (const [child, parent] of parentOf) if (parent !== undefined && sessions.has(parent) && !sessions.has(child)) grew = Boolean(sessions.add(child));
-      }
-      failHeldFrom(contents, sessions);
+    // #620: a frame of the tab removed, or starting to navigate (it may move into the page's process): what's held from
+    // its session, and its own frames', fails now, before its session detaches (which would send it).
+    if (method === 'Page.frameDetached' || method === 'Page.frameStartedNavigating') {
+      const going = frames.going(method, params, sessionId);
+      if (going) failHeldFrom(contents, going);
       return;
     }
     if (method === 'Target.detachedFromTarget' && p.sessionId) {
-      for (const [frameId, session] of frameSessions) if (session === p.sessionId) frameSessions.delete(frameId);
-      parentOf.delete(p.sessionId);
+      frames.detached(p.sessionId);
       leftovers.get(contents)?.delete(p.sessionId);
       lease.paused.delete(p.sessionId);
       return void lease.sessions.delete(p.sessionId);
@@ -521,6 +510,8 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
       if (p.waitingForDebugger) void command(debug, 'Runtime.runIfWaitingForDebugger', {}, frame).catch(() => undefined);
       return;
     }
+    // #620: known for the tab, whichever lease holds it (an ended one's frames are the next lease's leftovers).
+    frames.attached(frame, (params as { targetInfo?: { targetId?: string } }).targetInfo?.targetId, sessionId);
     // Ended already (cancelled while it's set up): not held, but known, so its cleanup can hand it on if auto-attach
     // can't be turned off (leftovers).
     if (lease.ended) {
@@ -532,9 +523,6 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
       leaveFor(contents, frame, Boolean(p.waitingForDebugger));
       return;
     }
-    const frameId = (params as { targetInfo?: { targetId?: string } }).targetInfo?.targetId;
-    if (frameId) frameSessions.set(frameId, frame);
-    parentOf.set(frame, sessionId);
     holdFrame(frame, Boolean(p.waitingForDebugger));
   };
   /**
@@ -599,6 +587,10 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
       lease.going !== null &&
       (lease.actions > 0 || Date.now() < lease.sendsUntil) &&
       (deps.siteOfPage(url) !== lease.going.site || (lease.going.https && /^http:/i.test(url))),
+    // #620: a frame going with a send held: said.
+    frameGone: () => {
+      if (!lease.ended) deps.note('frameGone', '');
+    },
   });
   debug.on('message', lease.onMessage);
   const giveUp = async (): Promise<UserAction> => {

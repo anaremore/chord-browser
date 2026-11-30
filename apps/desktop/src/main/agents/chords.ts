@@ -545,6 +545,8 @@ export class AgentChords {
       },
       // Exactly an origin (the owner, 2026-11-23): another subdomain, port or scheme is another card.
       siteOf: (url) => originOf(url),
+      // #620: a frame going with a send held: said.
+      frameGone: () => this.note(nodeId, 'frame', 'a frame of the page went away while what it was sending was held; it wasn’t sent'),
     });
   }
 
