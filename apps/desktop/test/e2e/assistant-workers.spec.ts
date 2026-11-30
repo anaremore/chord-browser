@@ -70,6 +70,8 @@ window.shPost = (t) => sh.port.postMessage(t);</script>` +
         button('Start late', `window.late = new SharedWorker('/late.js'); late.port.start()`) +
         button('Ping late', `late.port.postMessage('late-${n}')`) +
         button('Poke kid', `window.kid.postMessage('kid-${n}', '*')`) +
+        // Fable's B on #610 r3: the window sent to about:blank takes this page's origin; then scripted from here.
+        button('Blank kid', `try { window.kid.location = 'about:blank'; } catch {} setTimeout(() => { try { window.kid.fetch('/move?blank-${n}', { method: 'POST', body: 'x' }); } catch {} }, 400)`) +
         button('Noop', '0'),
     );
   });
@@ -247,6 +249,12 @@ test('the acted site’s service and shared workers: held, blocked between nothi
     expect(reached).toEqual([]);
     await js(three, `window.kid.postMessage('kid-yours', '*'); 1`);
     await expect.poll(() => reached).toEqual(['POST /move?kid-yours']);
+    // The window sent to about:blank during the action (its document the acted page's origin then), then its fetch:
+    // never received with Don't (refused as it goes there, or held and carded there: #610 r3's (e), and S6).
+    reached.length = 0;
+    const blanked = await click('Blank kid', 'deny');
+    await shell.waitForTimeout(1500);
+    expect(reached, `${blanked.said} | card: ${blanked.card}`).toEqual([]);
 
     // Background Sync is off in this Electron (a version that turns it on needs its own hold).
     const two = await open('2');
