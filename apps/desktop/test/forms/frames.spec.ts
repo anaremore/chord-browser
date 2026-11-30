@@ -949,3 +949,46 @@ test('#521 r2 nested: in a frame in use, a sandboxed frame moved out of a shadow
   await a.settle();
   expect(await a.of('focus')).toEqual([]);
 });
+
+/*
+ * #512: a top-level document served with a CSP `sandbox` header has its sandbox flags as a sandboxed frame's document
+ * does, and #68's probe reads them there too. It gets no agent: nothing focused, reported, filled or offered for saving
+ * (fails closed, as for a sandboxed frame). Chrome fills it; Chord refuses (the planner's call on #512).
+ */
+for (const [what, policy] of [
+  ['allow-same-origin', 'sandbox allow-same-origin allow-scripts allow-forms'],
+  ['no allow-same-origin', 'sandbox allow-scripts allow-forms'],
+] as const) {
+  test(`#512: a top document sandboxed by its CSP header (${what}): no focus, no forms, no fill, no submit for a save card`, async ({ page }) => {
+    headers['/page'] = { 'content-security-policy': policy };
+    const a = await open(page, SIGN_IN());
+    // The premise: the probe reads the top document as sandboxed.
+    expect(await page.evaluate(() => (globalThis as unknown as { chordAgentTest: { sandboxed(): boolean } }).chordAgentTest.sandboxed())).toBe(true);
+    await page.locator('#u').click();
+    await page.locator('#u').fill('ada@example.com');
+    await page.locator('#p').click();
+    await page.locator('#p').fill('pw-typed');
+    await a.settle();
+    await a.fill('f-1');
+    await page.locator('#go').click();
+    await a.settle();
+    expect(await page.evaluate(() => (globalThis as unknown as { chordAgentTest: AgentTest }).chordAgentTest.messages())).toEqual([]);
+    expect(await page.locator('#p').inputValue()).toBe('pw-typed');
+  });
+}
+
+test('#512: the same page without the header (the canary): its form is reported and focused, as ever', async ({ page }) => {
+  const a = await open(page, SIGN_IN());
+  expect(await page.evaluate(() => (globalThis as unknown as { chordAgentTest: { sandboxed(): boolean } }).chordAgentTest.sandboxed())).toBe(false);
+  await page.locator('#p').click();
+  await a.settle();
+  expect((await a.of('focus')).length).toBeGreaterThan(0);
+  expect(await formIds(a)).not.toEqual([]);
+});
+
+test('#512: the top document is refused only on the sandboxed answer; one the probe can’t read keeps its agent (as #68’s N4)', async ({ page }) => {
+  await open(page, SIGN_IN());
+  const probeTop = (outcome: string) => page.evaluate((o) => (globalThis as unknown as { chordAgentTest: { probeTop(o: string): boolean } }).chordAgentTest.probeTop(o), outcome);
+  expect(await probeTop('sandboxed')).toBe(true);
+  for (const outcome of ['clean', 'other', 'none', 'no-setter', 'tail']) expect(await probeTop(outcome), outcome).toBe(false);
+});
