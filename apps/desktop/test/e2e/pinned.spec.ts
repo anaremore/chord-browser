@@ -332,6 +332,54 @@ test('held at the edge while Pinned scrolls, then let go without a move: it land
   }
 });
 
+// #555: let go after Pinned scrolled far down, it stays where it was, the dropped row in view. On main, a frame drew the old
+// order (the drop's let go of before the state with the move was drawn): the row back near the top, and Pinned's scroll
+// anchoring followed it there (to 0 from rows down, in about 1 drop of 4 under --slow).
+test('held at the edge while Pinned scrolls, then let go: Pinned keeps its scroll, and the dropped row stays in view (#555)', async () => {
+  const { app, shell } = await longPinned();
+  try {
+    const pinned = pinnedTree(shell);
+    const id = (await pinnedOrder(shell))[1]!;
+    const box = (await pinned.boundingBox())!;
+    await carry(shell, pinned.locator(`[data-row][data-id="${id}"]`), { x: box.x + box.width / 2, y: box.y + box.height - 4 });
+    await expect.poll(() => pinned.evaluate((ul) => ul.scrollTop), { timeout: 15_000 }).toBeGreaterThan(60 * ROW);
+    // From the release on, the lowest scroll each frame, for 3 s (a jump lasts: it's to 0 and stays there).
+    await pinned.evaluate((ul) => {
+      const at = ul as HTMLElement & { lowest555?: number; atRelease555?: number };
+      window.addEventListener(
+        'pointerup',
+        () => {
+          at.atRelease555 = ul.scrollTop;
+          at.lowest555 = ul.scrollTop;
+          const until = performance.now() + 3_000;
+          const sample = () => {
+            at.lowest555 = Math.min(at.lowest555!, ul.scrollTop);
+            if (performance.now() < until) requestAnimationFrame(sample);
+          };
+          requestAnimationFrame(sample);
+        },
+        { capture: true, once: true },
+      );
+    });
+    await shell.mouse.up();
+    await shell.waitForTimeout(3_300);
+    const { atRelease, lowest } = await pinned.evaluate((ul) => {
+      const at = ul as HTMLElement & { lowest555?: number; atRelease555?: number };
+      return { atRelease: at.atRelease555 ?? Number.NaN, lowest: at.lowest555 ?? Number.NaN };
+    });
+    expect(atRelease, 'scrolled down as it was let go').toBeGreaterThan(60 * ROW);
+    // Settling may move it a row or two (the row's own landing); never back up the list.
+    expect(lowest, `Pinned's lowest scroll after the drop (it was ${atRelease})`).toBeGreaterThan(atRelease - 3 * ROW);
+    // The dropped row shows in Pinned (at least in part: let go at its very edge, it can land a few px past it).
+    const row = pinned.locator(`[data-row][data-id="${id}"]`).first();
+    const [list, landed] = [(await pinned.boundingBox())!, (await row.boundingBox())!];
+    expect(landed.y + landed.height, 'the dropped row in view').toBeGreaterThan(list.y);
+    expect(landed.y, 'the dropped row in view').toBeLessThan(list.y + list.height);
+  } finally {
+    await app.close();
+  }
+});
+
 test('a drag past the edge of a long Pinned scrolls it, and the row lands among rows that weren’t mounted when it began', async () => {
   const { app, shell } = await longPinned();
   try {
