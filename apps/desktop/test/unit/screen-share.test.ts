@@ -324,6 +324,26 @@ describe('the share picker', () => {
     expect(t.broker.isSharing('meet')).toBe(true);
   });
 
+  it('a popup closed twice counts once: with another still open, the next page’s share is never shown ended on a check (#517 round 4, nit)', async () => {
+    vi.useFakeTimers();
+    electron.getSources.mockResolvedValue([]);
+    const t = setup();
+    const first = t.broker.popupOpened('meet');
+    const second = t.broker.popupOpened('meet');
+    first();
+    first();
+    t.broker.forgetTab('meet');
+    void t.ask();
+    await t.broker.respond(t.broker.promptFor('meet')!.id, 'tab:slides', true);
+    t.meet.preload.report();
+    t.meet.preload.end();
+    await vi.advanceTimersByTimeAsync(4100);
+    expect(t.broker.isSharing('meet')).toBe(true);
+    await t.broker.stop('meet');
+    expect(t.changes.cantStop).toBe(1);
+    second();
+  });
+
   it('a page whose preload doesn’t answer as the share begins: never shown ended on a check (round 2’s should-fix)', async () => {
     vi.useFakeTimers();
     electron.getSources.mockResolvedValue([]);
