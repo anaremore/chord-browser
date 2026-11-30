@@ -1207,8 +1207,9 @@ if (!app.requestSingleInstanceLock()) {
       if (change.patches.some((p) => p.path[0] === 'settings' && (p.path[1] === 'safeBrowsing' || p.path[1] === 'googleFree'))) safeBrowsing.sync();
       // Google-free mode closes Chord Player: its CDM comes from Google, and the component updater asks Google again within a minute.
       if (change.state.settings.googleFree && change.patches.some((p) => p.path[0] === 'settings' && p.path[1] === 'googleFree')) void browser!.player.close();
-      // Which chords have a proxy of their own here, for this computer's sync record (#592): told when chords change.
-      if (change.patches.some((p) => p.path[0] === 'chords')) syncService?.ownProxies();
+      // Which chords have a proxy of their own here, for this computer's sync record (#592): told when a chord comes or
+      // goes, or its proxy (or being private or an agent's) changes, never for a rename (#604 r1, N7).
+      if (change.patches.some((p) => p.path[0] === 'chords' && (p.path.length <= 2 || p.path[2] === 'proxy' || p.path[2] === 'private' || p.path[2] === 'agent'))) syncService?.ownProxies();
       // Counts on tabs follow their switch and the sites they're hidden for.
       if (change.patches.some((p) => p.path[0] === 'settings' && p.path[1] === 'tabCounts')) browser!.tabs.refreshCounts();
       // A failing proxy's toast, where it's due now (Carbon's SF3 on #331): presenting ends, a window shows another

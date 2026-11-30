@@ -75,16 +75,30 @@ describe('which chords have their own proxy, on each computer’s device record 
     expect(mine().ownProxies).toEqual([]);
   });
 
-  it('the others’: a chord on another computer’s list is said; never a removed computer’s, this one’s own, or an older Chord’s (no list)', async () => {
-    device(LAPTOP, { name: 'Laptop', os: 'macOS', app: '0.17.0', removed: false, ownProxies: ['work', 'news'] });
+  it('the others’: a synced chord on another computer’s list is said, with that computer’s name; never a removed computer’s, this one’s own, an older Chord’s (no list), or an id sync doesn’t have here (#604 r1, S3)', async () => {
+    const [chord] = db.sync.syncedChords();
+    expect(chord).toBeDefined();
+    device(LAPTOP, { name: 'Laptop', os: 'macOS', app: '0.17.0', removed: false, ownProxies: [chord, '0-not-here'] });
     device(OLD, { name: 'Old', os: 'Windows', app: '0.15.1', removed: false });
-    await controller.handle({ type: 'sync.ownProxies', chords: ['bank'] });
-    expect(controller.status().proxiedElsewhere).toEqual(['news', 'work']);
-    // The laptop removed from sync: what it said is no longer about now.
+    await controller.handle({ type: 'sync.ownProxies', chords: [chord!] });
+    expect(controller.status().proxiedElsewhere).toEqual([{ chordId: chord, on: ['Laptop'] }]);
+    // Another computer with it too: both named.
+    device('00000000000000cc', { name: 'Attic', os: 'Linux', app: '0.17.0', removed: false, ownProxies: [chord] });
+    expect(controller.status().proxiedElsewhere).toEqual([{ chordId: chord, on: ['Attic', 'Laptop'] }]);
+    // The laptop and the attic removed from sync: what they said is no longer about now.
     device(LAPTOP, { removed: true }, Date.now() + 1000);
+    device('00000000000000cc', { removed: true }, Date.now() + 1000);
     expect(controller.status().proxiedElsewhere).toEqual([]);
     // An older Chord's record has no list: none.
     expect(db.sync.devices().find((d) => d.id === OLD)!.ownProxies).toEqual([]);
+  });
+
+  it('this computer with no device record yet (a new id, before setting up or joining makes one): told, it makes none (#604 r1, N5)', async () => {
+    db.adoptDevice('00000000000000aa');
+    const before = db.sync.outboxSize();
+    await controller.handle({ type: 'sync.ownProxies', chords: ['work'] });
+    expect(db.sync.devices().some((d) => d.id === '00000000000000aa')).toBe(false);
+    expect(db.sync.outboxSize()).toBe(before);
   });
 });
 
@@ -97,6 +111,8 @@ describe('the list as sync reads it', () => {
       [['work', 'bank', 'work'], ['bank', 'work']],
       [['work', 7, null, 'not an id!', 'x'.repeat(65)], ['work']],
       [Array.from({ length: 600 }, (_, i) => `c${String(i).padStart(3, '0')}`), Array.from({ length: 500 }, (_, i) => `c${String(i).padStart(3, '0')}`)],
+      // Far past the cap (twice): junk, never filtered (#604 r1, N6).
+      [Array.from({ length: 1001 }, () => 'work'), []],
     ];
     for (const [v, want] of rows) expect(ownProxiesOf(v), JSON.stringify(v)?.slice(0, 40)).toEqual(want);
     expect(deviceOf({ type: 'device', id: LAPTOP, fields: { name: { v: 'Laptop', at: [1, 0, LAPTOP] } } })!.ownProxies).toEqual([]);

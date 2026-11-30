@@ -320,15 +320,32 @@ function useProxyStatus(): { status: ProxyStatus | null; refresh: () => Promise<
 
 
 
-/** #592: chords with a proxy of their own on another computer (sync says so), as sync's status comes. */
-function useProxiedElsewhere(): ReadonlySet<string> {
-  const [ids, setIds] = useState<ReadonlySet<string>>(new Set());
+/**
+ * #592: chords with a proxy of their own on another computer, and that computer's names (sync says so), as sync's
+ * status comes. The same map while nothing changes, so the section doesn't draw again for each status (#604 r1, N4).
+ */
+function useProxiedElsewhere(): ReadonlyMap<string, readonly string[]> {
+  const [on, setOn] = useState<ReadonlyMap<string, readonly string[]>>(new Map());
+  const said = useRef('[]');
   useEffect(() => {
-    const take = (view: SyncView) => setIds(new Set(view.proxiedElsewhere));
-    void api.sync.status().then(take);
+    const take = (view: SyncView) => {
+      const now = JSON.stringify(view.proxiedElsewhere);
+      if (now === said.current) return;
+      said.current = now;
+      setOn(new Map(view.proxiedElsewhere.map((e) => [e.chordId, e.on])));
+    };
+    // No status (chord-data restarting): nothing said till the next one.
+    api.sync.status().then(take, () => undefined);
     return api.sync.onStatus(take);
   }, []);
-  return ids;
+  return on;
+}
+
+/** Computers' names, as a sentence says them: "Desk", "Desk and Laptop", "Desk, Laptop and Mini". */
+export function computersText(names: readonly string[]): string {
+  if (names.length === 0) return 'another computer';
+  if (names.length === 1) return names[0]!;
+  return `${names.slice(0, -1).join(', ')} and ${names.at(-1)!}`;
 }
 
 export function ProxySection({ snapshot, focus }: { snapshot: SettingsSnapshot; focus: ProxyFocus | null }) {
@@ -427,11 +444,12 @@ export function ProxySection({ snapshot, focus }: { snapshot: SettingsSnapshot; 
                 label={`${chord.icon}  ${chord.name}`}
                 description={chord.proxy ? `Its own: ${proxyLabel(chord.proxy)}` : 'Same as all chords'}
                 control={
-                  // Its name starts with what it shows, then whose it is.
+                  // Its name starts with what it shows, then whose it is; the notice below, if any, describes it (N3).
                   <button
                     type="button"
                     className={styles.linkButton}
                     data-proxy-chord={chord.id}
+                    aria-describedby={!chord.proxy && elsewhere.has(chord.id) ? `proxy-elsewhere-${chord.id}` : undefined}
                     aria-expanded={expanded}
                     aria-label={`${action}, proxy for ${chord.name}`}
                     onClick={() => setOpen(expanded ? null : chord.id)}
@@ -442,8 +460,8 @@ export function ProxySection({ snapshot, focus }: { snapshot: SettingsSnapshot; 
               />
               {/* Its own proxy on another computer, none here (#592): it browses here as every chord does. */}
               {!chord.proxy && elsewhere.has(chord.id) && (
-                <p className={local.notice} data-proxy-elsewhere={chord.id}>
-                  {chord.name} has its own proxy on another computer, not on this one.
+                <p className={local.elsewhere} id={`proxy-elsewhere-${chord.id}`} data-proxy-elsewhere={chord.id}>
+                  {chord.name} has its own proxy on {computersText(elsewhere.get(chord.id)!)}, not on this one.
                 </p>
               )}
               {failing.own.has(chord.id) && (

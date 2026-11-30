@@ -293,10 +293,14 @@ export interface SyncDevice {
 
 export const localDeviceFields = (d: { name: string; os: string; app: string }): SyncValues => ({ name: d.name.slice(0, 100), os: d.os.slice(0, 40), app: d.app.slice(0, 40) });
 
-/** A device's `ownProxies` (#592) as sync keeps it: chord ids, each once, in order, no more than sync keeps chords; anything else, none. */
+/**
+ * A device's `ownProxies` (#592) as sync keeps it: chord ids, each once, in order, no more than sync keeps chords;
+ * anything else, none. A list far past that (twice) is junk, left whole, never filtered (#604 r1, N6).
+ */
 export function ownProxiesOf(v: unknown): string[] {
-  if (!Array.isArray(v)) return [];
-  return [...new Set(v.filter((x): x is string => typeof x === 'string' && isId(x)))].sort().slice(0, SYNC_LIMITS.byType.chord);
+  const cap = SYNC_LIMITS.byType.chord ?? 500;
+  if (!Array.isArray(v) || v.length > cap * 2) return [];
+  return [...new Set(v.filter((x): x is string => typeof x === 'string' && isId(x)))].sort().slice(0, cap);
 }
 
 export function deviceOf(thing: SyncThing): SyncDevice | null {
@@ -409,8 +413,11 @@ export interface SyncStatus {
   blocked: string[];
   /** While choosing: this computer's chords, and the synced setup's. */
   choosing: { here: number; synced: number } | null;
-  /** #592: chords with a proxy of their own on another computer (not removed); Settings says so of one with none here. */
-  proxiedElsewhere: string[];
+  /**
+   * #592: this computer's synced chords with a proxy of their own on another computer (not removed), with those
+   * computers' names; Settings says so of one with none here. By chord id; at most sync's chords.
+   */
+  proxiedElsewhere: { chordId: string; on: string[] }[];
 }
 
 export const SYNC_OFF: SyncStatus = { state: 'off', problem: null, folder: null, computers: [], lastChange: null, pending: 0, ahead: [], changedBy: null, removedAt: null, capped: 0, refused: 0, tooMany: false, cluttered: false, stuck: [], blocked: [], choosing: null, proxiedElsewhere: [] };
