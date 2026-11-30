@@ -154,6 +154,13 @@ const probe = (app: ElectronApplication, url: string) =>
     return { domain, opener };
   }, url);
 
+/** Chromium's answer from every page at `url` (each that's loaded), for a tab made again and its copies (#601 PR 2). */
+const answersAt = (app: ElectronApplication, url: string) =>
+  app.evaluate(async ({ webContents }, u) => {
+    const pages = webContents.getAllWebContents().filter((w) => !w.isDestroyed() && w.getURL() === u && !w.isLoading());
+    return Promise.all(pages.map((p) => p.executeJavaScriptInIsolatedWorld(998, [{ code: `(() => { try { document.domain = ''; return 'no throw'; } catch (e) { return String(e && e.message); } })()` }]).catch(() => null)));
+  }, url);
+
 const tabUrls = (app: ElectronApplication) =>
   pageWhere(app, isShell).then((shell) =>
     shell.evaluate(async () => {
@@ -243,7 +250,7 @@ test('a tab its opener can still reach shows about:blank till its page commits: 
   }
 });
 
-test('#601: relaunched, a sandboxed popup’s tab never gets a fresh page: Chord’s frame says why, and its address gets no request; a clean popup’s tab loads as ever', async () => {
+test('#601: relaunched, a sandboxed popup’s tab never gets a fresh page: it’s made again sandboxed (PR 2), never the frame; a clean popup’s tab loads as ever', async () => {
   test.setTimeout(90_000);
   const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
   const opener = `${origin}/opener`;
@@ -277,10 +284,9 @@ test('#601: relaunched, a sandboxed popup’s tab never gets a fresh page: Chord
   app = await launch({ CHORD_HOME_URL: opener }, { profile });
   try {
     const shell = await pageWhere(app, isShell);
-    // The sandboxed one, on screen as before: Chord's frame, never its page.
-    await expect(shell.locator('[data-sandbox-blocked]')).toContainText('Chord can’t reopen this page safely.');
-    await expect(shell.locator('[data-sandbox-blocked]')).toContainText('The site that opened it limited what it could do');
-    expect(await probe(app, `${origin}/landed?opaque`)).toBeNull();
+    // The sandboxed one, on screen as before: its page made again, sandboxed, with no opener (PR 2); never the frame.
+    await expect.poll(() => probe(app, `${origin}/landed?opaque`), { timeout: 15_000 }).toEqual({ domain: SANDBOXED, opener: false });
+    await expect(shell.locator('[data-sandbox-blocked]')).toHaveCount(0);
     // The clean one loads when shown.
     await shell.evaluate(async (u) => {
       const { windowId, state } = await (window as unknown as Api).chord.state.snapshot();
@@ -288,18 +294,15 @@ test('#601: relaunched, a sandboxed popup’s tab never gets a fresh page: Chord
       await (window as unknown as Api).chord.state.dispatch({ t: 'tab.activate', windowId, nodeId: id });
     }, `${origin}/landed?plain`);
     await expect.poll(() => probe(app, `${origin}/landed?plain`)).toEqual({ domain: CLEAN, opener: false });
-    // Back on the sandboxed one: still the frame; its address never asked for since the relaunch.
+    // Back on the sandboxed one: still its sandboxed page, asked for once since the relaunch.
     await shell.evaluate(async (u) => {
       const { windowId, state } = await (window as unknown as Api).chord.state.snapshot();
       const id = Object.values(state.nodes).flatMap((b) => Object.values(b)).find((n) => n.kind === 'tab' && n.url === u)!.id;
       await (window as unknown as Api).chord.state.dispatch({ t: 'tab.activate', windowId, nodeId: id });
     }, `${origin}/landed?opaque`);
-    await expect(shell.locator('[data-sandbox-blocked]')).toBeVisible();
-    expect(hits.filter((h) => h.includes('/landed?opaque'))).toEqual([]);
+    expect(await answersAt(app, `${origin}/landed?opaque`)).toEqual([SANDBOXED]);
+    expect(hits.filter((h) => h.includes('/landed?opaque'))).toEqual(['GET /landed?opaque']);
     expect(hits.filter((h) => h.includes('/landed?plain'))).toEqual(['GET /landed?plain']);
-    // Close tab: it goes.
-    await shell.locator('[data-sandbox-blocked]').getByRole('button', { name: 'Close tab' }).click();
-    await expect.poll(async () => (await tabNodes(app)).some((n) => n.url === `${origin}/landed?opaque`)).toBe(false);
   } finally {
     await app.close();
     rmSync(profile, { recursive: true, force: true, maxRetries: 3 });
@@ -512,7 +515,7 @@ test('a slow page (its load 3 s or 10 s after its commit) from an unsandboxed fr
   }
 });
 
-test('#609 r2, BL-1: a sandboxed frame’s popup to an address nothing answers, then moved by its opener to a real page: still sandboxed; relaunched, the frame, with no request to its address', async () => {
+test('#609 r2, BL-1: a sandboxed frame’s popup to an address nothing answers, then moved by its opener to a real page: still sandboxed; relaunched, made again sandboxed (#601 PR 2)', async () => {
   test.setTimeout(90_000);
   const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
   const opener = `${origin}/dead-opener`;
@@ -549,9 +552,8 @@ test('#609 r2, BL-1: a sandboxed frame’s popup to an address nothing answers, 
   app = await launch({ CHORD_HOME_URL: opener }, { profile });
   try {
     const shell = await pageWhere(app, isShell);
-    await expect(shell.locator('[data-sandbox-blocked]')).toBeVisible();
-    await new Promise((done) => setTimeout(done, 1000));
-    expect(hits.filter((h) => h.includes('/landed?revived'))).toEqual([]);
+    await expect.poll(() => probe(app, revived), { timeout: 15_000 }).toEqual({ domain: SANDBOXED, opener: false });
+    await expect(shell.locator('[data-sandbox-blocked]')).toHaveCount(0);
   } finally {
     await app.close();
     rmSync(profile, { recursive: true, force: true, maxRetries: 3 });
@@ -574,7 +576,7 @@ test('#609 r1, B1: a clean popup’s tab on a strict-CSP page: Chord’s look se
   }
 });
 
-test('#609 r1, SF-4: a popup’s tab still loading at quit: answered at its start, so it comes back as its page; one whose page never came is the frame, saying so', async () => {
+test('#609 r1, SF-4: a popup’s tab still loading at quit: answered at its start, so it comes back as its page; one whose page never came is made again with the strictest policy (#601 PR 2)', async () => {
   test.setTimeout(90_000);
   flakyServed = false;
   const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
@@ -630,16 +632,22 @@ test('#609 r1, SF-4: a popup’s tab still loading at quit: answered at its star
     await show(`${origin}/slow?20000`);
     await expect.poll(() => app.evaluate(({ webContents }, u) => webContents.getAllWebContents().some((w) => !w.isDestroyed() && w.getURL() === u), `${origin}/slow?20000`)).toBe(true);
     await expect(shell.locator('[data-sandbox-blocked]')).toHaveCount(0);
-    // The pending one: the frame, saying it was still loading.
+    // The pending one: made again with the strictest policy (opaque, scripts on, no forms), and marked so for good.
     await show(`${origin}/flaky`);
-    await expect(shell.locator('[data-sandbox-blocked]')).toContainText('It was still loading when Chord closed');
+    await expect.poll(() => probe(app, `${origin}/flaky`), { timeout: 15_000 }).toEqual({ domain: SANDBOXED, opener: false });
+    await expect(shell.locator('[data-sandbox-blocked]')).toHaveCount(0);
+    const flaky = await shell.evaluate(async (u) => {
+      const { state } = await (window as unknown as Api).chord.state.snapshot();
+      return (Object.values(state.nodes).flatMap((b) => Object.values(b)) as { url?: string; sandbox?: unknown }[]).find((n) => n.url === u)?.sandbox;
+    }, `${origin}/flaky`);
+    expect(flaky).toEqual({ state: 'marked', opaque: true });
   } finally {
     await app.close();
     rmSync(profile, { recursive: true, force: true, maxRetries: 3 });
   }
 });
 
-test('#609 r1: a sandboxed popup’s tab: its Duplicate and its View source are Chord’s frame too; its chord’s sign-ins separated, it’s the frame; Chord’s own page shows in it, and back on the web it’s the frame again', async () => {
+test('#609 r1, #601 PR 2: a sandboxed popup’s tab: its Duplicate and its View source are marked too, and made sandboxed; held for a proxy, its sign-ins separated, or back from Chord’s own page, it’s made again sandboxed, never a fresh page', async () => {
   test.setTimeout(120_000);
   const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
   const opener = `${origin}/opener`;
@@ -655,16 +663,19 @@ test('#609 r1: a sandboxed popup’s tab: its Duplicate and its View source are 
     const nodes = () => shell.evaluate(async () => Object.values((await (window as unknown as Api).chord.state.snapshot()).state.nodes).flatMap((b) => Object.values(b) as N[]).filter((n) => n.kind === 'tab'));
     await expect.poll(async () => (await nodes()).find((n) => n.url === landed)?.sandbox?.state).toBe('marked');
     const markedId = (await nodes()).find((n) => n.url === landed)!.id;
-    const requests = () => hits.filter((h) => h.includes('/landed?opaque')).length;
-    const before = requests();
     const blocked = shell.locator('[data-sandbox-blocked]');
+    /** Every page at the marked tab's address: sandboxed, `count` of them, and never the frame. */
+    const allSandboxed = async (count: number) => {
+      await expect.poll(() => answersAt(app, landed), { timeout: 15_000 }).toEqual(Array(count).fill(SANDBOXED));
+      await expect(blocked).toHaveCount(0);
+    };
     const show = (nodeId: string) =>
       shell.evaluate(async (id) => {
         const { windowId } = await (window as unknown as Api).chord.state.snapshot();
         await (window as unknown as Api).chord.state.dispatch({ t: 'tab.activate', windowId, nodeId: id });
       }, nodeId);
 
-    // Duplicate, from the tab's menu (main's wire, #609 r1): the copy is marked, and shows the frame.
+    // Duplicate, from the tab's menu (main's wire, #609 r1): the copy is marked, and made sandboxed.
     await app.evaluate(({ Menu }) => {
       Menu.prototype.popup = function (this: Electron.Menu) {
         (globalThis as unknown as { lastMenu: Electron.Menu }).lastMenu = this;
@@ -718,17 +729,22 @@ test('#609 r1: a sandboxed popup’s tab: its Duplicate and its View source are 
     const copy = (await nodes()).find((n) => n.url === landed && n.id !== markedId)!;
     expect(copy.sandbox?.state).toBe('marked');
     await show(copy.id);
-    await expect(blocked).toBeVisible();
+    await allSandboxed(2);
+    await shell.evaluate(async (id) => {
+      const { windowId } = await (window as unknown as Api).chord.state.snapshot();
+      await (window as unknown as Api).chord.state.dispatch({ t: 'tab.close', windowId, nodeId: id });
+    }, copy.id);
+    await allSandboxed(1);
 
-    // View source (SF-1): the source tab is marked too, and shows the frame.
+    // View source (SF-1): the source tab is marked too, and never a fresh page.
     await show(markedId);
     await runAction(shell, 'page.viewSource');
     await expect.poll(async () => (await nodes()).find((n) => n.url === `view-source:${landed}`)?.sandbox?.state).toBe('marked');
-    await expect(blocked).toBeVisible();
+    await expect.poll(() => answersAt(app, `view-source:${landed}`).then((a) => a.every((x) => x === SANDBOXED) || a.length === 0)).toBe(true);
 
     // A proxy for every chord that can't be set (Chromium refuses it): holdTabs closes the pages of the sessions it
-    // holds, the marked tab's live page among them, to wait. The frame, never a fresh page; and once it's set back, the
-    // same.
+    // holds, the marked tab's live page among them, to wait. Nothing at its address while held; once it's set back,
+    // made again sandboxed.
     await show(markedId);
     await app.evaluate(({ session }) => {
       const proto = Object.getPrototypeOf(session.defaultSession) as { setProxy(config: { proxyRules?: string }): Promise<void> };
@@ -745,32 +761,25 @@ test('#609 r1: a sandboxed popup’s tab: its Duplicate and its View source are 
     // Its page closed by the hold.
     await expect.poll(() => app.evaluate(({ webContents }, u) => webContents.getAllWebContents().some((w) => !w.isDestroyed() && w.getURL() === u), landed)).toBe(false);
     await show(markedId);
-    await expect(blocked).toBeVisible();
-    await settings.evaluate(() => (window as unknown as SettingsApi).chord.settings.set({ proxy: { mode: 'system', server: null, pac: null } }));
     await shell.waitForTimeout(1000);
-    await show(markedId);
-    await expect(blocked).toBeVisible();
     expect(await app.evaluate(({ webContents }, u) => webContents.getAllWebContents().some((w) => !w.isDestroyed() && w.getURL() === u), landed)).toBe(false);
+    await settings.evaluate(() => (window as unknown as SettingsApi).chord.settings.set({ proxy: { mode: 'system', server: null, pac: null } }));
+    await show(markedId);
+    await allSandboxed(1);
 
-    // Its chord's sign-ins separated (its pages made again in other sign-ins): the frame.
+    // Its chord's sign-ins separated (its pages made again in other sign-ins): made again there, sandboxed.
     await show(markedId);
     await runAction(shell, 'chord.separateSignIns');
     await expect(shell.getByRole('img', { name: 'Keeps its own sign-ins' })).toBeVisible();
-    await expect(blocked).toBeVisible();
+    await allSandboxed(1);
 
-    // Chord's own page shows in it (N2); back on the web, the frame again.
+    // Chord's own page shows in it (N2); back on the web, made again sandboxed.
     await shell.evaluate(async (id) => (window as unknown as Api).chord.state.dispatch({ t: 'tab.navigate', nodeId: id, url: 'chord://archive/' }), markedId);
     // Its page is Chord's archive, there in the tab.
     await expect.poll(() => app.evaluate(({ webContents }) => webContents.getAllWebContents().some((w) => !w.isDestroyed() && /archive/.test(w.getURL())))).toBe(true);
     await expect(blocked).toHaveCount(0);
     await shell.evaluate(async ([id, u]) => (window as unknown as Api).chord.state.dispatch({ t: 'tab.navigate', nodeId: id, url: u }), [markedId, landed] as const);
-    await expect(blocked).toBeVisible();
-    // An address typed there while it shows the frame (N1): a new tab, the frame's tab as it was.
-    await shell.evaluate(async ([id, u]) => (window as unknown as Api).chord.state.dispatch({ t: 'tab.navigate', nodeId: id, url: u }), [markedId, `${origin}/landed?typed`] as const);
-    await expect.poll(async () => (await nodes()).some((n) => n.url === `${origin}/landed?typed`)).toBe(true);
-    expect((await nodes()).find((n) => n.id === markedId)!.url).toBe(landed);
-    // Not one request to its address since its page was made.
-    expect(requests()).toBe(before);
+    await allSandboxed(1);
   } finally {
     await app.close();
     rmSync(profile, { recursive: true, force: true, maxRetries: 3 });

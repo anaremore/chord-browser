@@ -156,9 +156,15 @@ function PageState({ tab, live, windowId }: { tab: TabNode; live: LiveTab | unde
         ) : (
           <p className={styles.emptyBody}>The site that opened it limited what it could do, and Chord couldn’t put those limits back, so it didn’t load it.</p>
         )}
-        <button type="button" className={styles.emptyButton} onClick={() => void api.state.dispatch({ t: 'tab.close', windowId, nodeId: tab.id })}>
-          Close tab
-        </button>
+        <div className={styles.emptyActions}>
+          {/* The remake once more (#601 PR 2), never a reload or a fresh page. */}
+          <button type="button" className={styles.emptySecondary} onClick={() => void api.tab.reload(tab.id)}>
+            Try again
+          </button>
+          <button type="button" className={styles.emptyButton} onClick={() => void api.state.dispatch({ t: 'tab.close', windowId, nodeId: tab.id })}>
+            Close tab
+          </button>
+        </div>
       </div>
     );
   }

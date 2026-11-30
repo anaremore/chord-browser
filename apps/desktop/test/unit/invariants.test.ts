@@ -238,6 +238,7 @@ const AUDITED: Record<string, [Site['kind'], string, string][]> = {
     ['fetch', 'reader.session', "reader view's images, which you opened; reader view isn't an agent's tool"],
   ],
   'safe-browsing/service.ts': [['fetch', '(await this.session())', "Safe Browsing's lookups, through its own session"]],
+  'sandbox-remake.ts': [['window-open', 'hostContents', "the remake's hidden host (#601 PR 2, never a tab): one blank popup in the tab's session, nothing else"]],
   'screenshots/service.ts': [['debugger', 'debug', 'your screenshot of a whole page, through the debugger queue; detached unless another client had it']],
   'security.ts': [['window-open', 'contents', "Chord's own UI views: denied"]],
   'suggestions.ts': [['fetch', 'ses', "the search engine's suggestions, through their own session, no credentials"]],
@@ -393,7 +394,9 @@ const LOADS: Record<string, [string, string, string][]> = {
     ['loadURL', 'contents', 'a restored history that failed: its address, through the gate, in the same turn only'],
     ['loadURL', 'contents', 'a Peek’s or a mini window’s first load: started by the gate (whenProxied in createFloating)'],
     ['reload', 'this', 'a crashed page’s reload: this.reload, the gate, and not over a load you asked for that’s waiting'],
+    ['loadURL', 'guest', 'a sandboxed popup’s tab’s page made again with no history (#601 PR 2): its address, started by the gate (whenProxied in adoptRemade)'],
   ],
+  'main/sandbox-remake.ts': [['loadURL', 'hostContents', "the remake's hidden host (#601 PR 2): a data: page of Chord's, no request; the tab's page is loaded by tabs.ts, through the gate"]],
   'chrome-extensions/browser/popup.ts': [['loadURL', 'win.webContents', "upstream's own popup window: Chord shows popups itself (openActionPopup), so it never opens"]],
   'chrome-extensions/browser/api/tabs.ts': [
     ['reload', 'this', "the API's own handlers (this.reload.bind(this)) as it registers them: no page"],

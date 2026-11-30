@@ -132,7 +132,7 @@ test('#606 route 1: a pinned tab’s sandboxed frame’s link to another site op
         const tab = all.find((n) => n.kind === 'tab' && n.url === `${other}/landed`);
         return tab?.sandbox;
       })
-      .toEqual({ state: 'marked', opaque: true });
+      .toEqual({ state: 'marked', opaque: true, scripts: true });
     expect(hits.filter((h) => h === 'GET /landed')).toHaveLength(1);
   } finally {
     await app.close();
@@ -161,7 +161,7 @@ test('#606 route 3: a sandboxed frame’s new-tab link inside Peek is a tab behi
     await pageWhere(app, (u) => u === `${origin}/third`);
     expect(await probe(app, `${origin}/third`)).toBe(SANDBOXED);
     expect(hits.filter((h) => h === 'GET /third')).toHaveLength(1);
-    await expect.poll(async () => (await nodes(shell)).all.find((n) => n.kind === 'tab' && n.url === `${origin}/third`)?.sandbox).toEqual({ state: 'marked', opaque: true });
+    await expect.poll(async () => (await nodes(shell)).all.find((n) => n.kind === 'tab' && n.url === `${origin}/third`)?.sandbox).toEqual({ state: 'marked', opaque: true, scripts: true });
     // Peek's page didn't move (never its own top loaded at the link), and Peek stays open over it.
     expect(await contentsId(app, `${other}/framed`)).not.toBeNull();
     await expect(peek).toBeVisible();
@@ -262,7 +262,7 @@ test('#606 route 6: the page menu’s Open link in new tab from a sandboxed fram
     await choose('Open link in new tab');
     await pageWhere(app, (u) => u === `${origin}/sixth`);
     expect(await probe(app, `${origin}/sixth`)).toBe(SANDBOXED);
-    await expect.poll(async () => (await node(`${origin}/sixth`))?.sandbox).toEqual({ state: 'marked', opaque: true });
+    await expect.poll(async () => (await node(`${origin}/sixth`))?.sandbox).toEqual({ state: 'marked', opaque: true, scripts: true });
     await expect.poll(() => activeTab(shell)).toBe((await node(`${origin}/sixth`))!.id);
     expect(hits.filter((h) => h === 'GET /sixth')).toHaveLength(1);
 

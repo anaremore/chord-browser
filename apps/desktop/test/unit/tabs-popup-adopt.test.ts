@@ -411,20 +411,19 @@ describe('A popup that becomes a tab is the page Chromium made (#598)', () => {
     expect(u.made.find((n) => n.id === second.opened[0]!.id)!.sandbox).toEqual({ state: 'marked', opaque: true });
   });
 
-  it('#601: a tab with a mark never gets a fresh page of its own: no view, and Chord’s frame says why (asleep, relaunched, a duplicate, another chord’s sign-ins)', async () => {
+  it('#601: a tab with a mark never gets a fresh page of its own (asleep, relaunched, a duplicate, another chord’s sign-ins): no view now; it’s made again sandboxed, or the frame (tabs-sandbox-remake.test.ts)', async () => {
     for (const sandbox of [{ state: 'pending' as const }, { state: 'marked' as const, opaque: true }]) {
       const t = setup();
       t.made.push({ kind: 'tab', id: 'kept' as NodeId, url: 'https://news.example/a', section: 'today', chordId: 'c1', sandbox } as TabNode);
       t.rebuild();
       expect(t.manager.ensure('kept' as NodeId), sandbox.state).toBeUndefined();
-      // No page of its own (Chord's frame): nothing a sleep would lose, so it's archived as any tab is (#609 r1, S1).
+      // No page of its own yet: nothing a sleep would lose, so it's archived as any tab is (#609 r1, S1).
       expect(t.manager.sandboxed('kept' as NodeId), sandbox.state).toBe(false);
-      await settle();
-      expect((t.state.live as Record<string, { sandboxBlocked?: boolean }>)['kept']?.sandboxBlocked, sandbox.state).toBe(true);
-      // Asked again: still none, and said once.
+      // Asked again while its remake is on its way: still none, and one remake.
       expect(t.manager.ensure('kept' as NodeId)).toBeUndefined();
       await settle();
-      expect(t.commands.filter((c) => c.t === 'tab.live')).toHaveLength(1);
+      expect(t.commands.filter((c) => c.t === 'tab.live' && c.live.loading === true)).toHaveLength(1);
+      t.manager.destroy('kept' as NodeId);
     }
     // An adopted popup's own page is its view, as ever: the gate is for fresh pages only.
     const t = setup();

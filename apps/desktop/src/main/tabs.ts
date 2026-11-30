@@ -5,7 +5,7 @@
  * included) comes back when it's shown again.
  */
 import { committedTitle } from './page-title';
-import { uuidv7, chordsFor, countShows, isCrossSite, isInternalUrl, isNeverReadable, pageBadge, placeKey, usableDataIcon, nodeOf, type Command, type LiveTab, type NodeId, type State, type TabCount, type TabNode, type TabSandbox, type WindowId, type ChordId } from '@chord/core';
+import { uuidv7, chordsFor, countShows, isCrossSite, isInternalUrl, isNeverReadable, pageBadge, placeKey, usableDataIcon, nodeOf, type Command, type LiveTab, type NodeId, type State, type TabCount, type TabNode, type TabSandbox, type WindowId, type ChordId, looserMark, sandboxPolicy } from '@chord/core';
 import { isAgentInput } from './control/input';
 import { anyUserLease, noteUserTab, userTabCatching, userTabCopied } from './control/user-watch';
 import type { NavState } from '@chord/data';
@@ -29,6 +29,7 @@ const faviconSites = (): Promise<typeof PasswordSites | null> =>
   })).catch(() => null);
 import { pageOf } from './view-page';
 import { hearSandboxReports, refuseMenuIntent, takeMenuIntent } from './menu-open';
+import { defaultHost, remakeGuest } from './sandbox-remake';
 import { iconOn, TabIconIndex } from './site-icons';
 import { holdFilePickers, bypassServiceWorkers, firstLoadPending, holdFailed, setFirstLoadPending } from './agents/pickers';
 import { agentGuardUp } from './control/page';
@@ -152,7 +153,7 @@ function closeLater(guest: WebContents): WebContents {
   return guest;
 }
 /** #598's look at an adopted popup's page: #68's probe (frames.ts), in a world of its own. */
-const SANDBOX_WORLD = 4450;
+export const SANDBOX_WORLD = 4450;
 /** What a look that got no answer in time gives: pending still while the page loads, a mark once it's stopped. */
 const NO_ANSWER = Symbol('no answer');
 /**
@@ -160,14 +161,20 @@ const NO_ANSWER = Symbol('no answer');
  * opaque (no `allow-same-origin`), and whether the document is the page's own, an http(s) one, as it says itself (#609
  * r2, Fable's BL-1: Chromium's error page for a load that failed isn't sandboxed, though the address it shows is the
  * failed one). Nothing in the page changes, and nothing runs in it (#609 r1, B1: an inserted script
- * reached strict-CSP sites' reports, and a page could see it). Whether its scripts run is PR 2's to read.
+ * reached strict-CSP sites' reports, and a page could see it). Whether its scripts run (#601 PR 2): a `<noscript>`
+ * parsed off the page, never put in it, keeps its markup as text only when the document runs scripts (the HTML
+ * parser's scripting flag; measured in the container on every CSP sandbox and `javascript: false`).
  */
-const SANDBOX_LOOK = `(() => {
+export const SANDBOX_LOOK = `(() => {
   let domain;
   try { document.domain = ''; domain = 'no throw'; } catch (e) { domain = String(e && e.message); }
-  return { domain, opaque: self.origin === 'null', web: location.protocol === 'http:' || location.protocol === 'https:' };
+  const n = document.createElement('noscript');
+  n.innerHTML = '<p></p>';
+  return { domain, opaque: self.origin === 'null', scripts: n.firstElementChild === null, web: location.protocol === 'http:' || location.protocol === 'https:' };
 })()`;
-const CLEAN_DOMAIN_ANSWER = "Failed to set the 'domain' property on 'Document': '' is an empty domain.";
+export const CLEAN_DOMAIN_ANSWER = "Failed to set the 'domain' property on 'Document': '' is an empty domain.";
+/** Chromium's answer for a sandboxed page (#601 PR 2: a remade page must give this one, word for word). */
+export const SANDBOXED_DOMAIN_ANSWER = "Failed to set the 'domain' property on 'Document': Assignment is forbidden for sandboxed iframes.";
 const MAX_CRASH_RELOADS = 2;
 /** A navigation this soon after a click (or Enter) in the page counts as you following a link, not the page redirecting itself. */
 const LINK_GESTURE_MS = 1500;
@@ -212,6 +219,10 @@ export interface TabManagerDeps {
   onMiniGuest?(floatingId: NodeId, url: string, guest: WebContents): boolean;
   /** A link opened as a tab behind, from a floating page or Peek's fallback (#606): said there, with Show. */
   onOpenedBehind?(floatingId: NodeId, windowId: WindowId, nodeId: NodeId): void;
+  /** A sandboxed popup's tab's page, made again or closed by the tripwire (#601 PR 2): windows showing the tab take it, or the frame. */
+  onSandboxedPage?(nodeId: NodeId): void;
+  /** The remake's hidden host (#601 PR 2; a seam for tests). */
+  createRemakeHost?(session: Session): WebContentsView;
   /**
    * A link that wanted a new tab, refused before any page was made (#598, #606), said where the person is: `chord`, a
    * chord the window can't show; `signins`, its page's sign-ins aren't that chord's; `nowhere`, no window to put it in.
@@ -572,6 +583,10 @@ export class TabManager {
   private readonly adopting = new Map<NodeId, WebContents>();
   /** Floating pages' sandbox marks (#606, SF1), by the id each would have as a tab: a popup's, till it answers clean. */
   private readonly floatingMarks = new Map<NodeId, TabSandbox>();
+  /** Remakes in flight (#601 PR 2, B4), one per tab: sleep, destroy (a close, a move, holdTabs) cancel theirs. */
+  private readonly remaking = new Map<NodeId, { cancelled: boolean }>();
+  /** Pages made again (#601 PR 2): what they answer never moves a mark (it's frozen at the remake), and a clean one closes them. */
+  private readonly remade = new WeakSet<WebContents>();
 
   ensure(nodeId: NodeId): WebContentsView | undefined {
     const existing = this.views.get(nodeId);
@@ -602,8 +617,10 @@ export class TabManager {
       // Chord's page now, not the frame.
       queueMicrotask(() => this.deps.dispatch({ t: 'tab.live', nodeId, live: { sandboxBlocked: false } }));
     }
+    // PR 2: its page made again with its limits put back (remake), never a fresh one; Chord's frame if that can't be
+    // done, till Try again.
     if (node.sandbox && !isInternalUrl(node.url)) {
-      if (!this.deps.state().live[nodeId]?.sandboxBlocked) queueMicrotask(() => this.deps.dispatch({ t: 'tab.live', nodeId, live: { sandboxBlocked: true, loading: false } }));
+      if (!this.remaking.has(nodeId) && !this.deps.state().live[nodeId]?.sandboxBlocked) this.remake(nodeId, node);
       return undefined;
     }
 
@@ -910,6 +927,8 @@ export class TabManager {
   }
 
   destroy(nodeId: NodeId): void {
+    // A remake on its way is let go (#601 PR 2, B4): its guest is closed when it comes.
+    this.cancelRemake(nodeId);
     const view = this.views.get(nodeId);
     const contents = pageOf(view);
     // What its hold holds fails first, while the debugger that holds it is still on (#115, SF1: a held send never
@@ -1322,6 +1341,111 @@ export class TabManager {
     return nodeId;
   }
 
+  /** Chord's frame for a sandboxed popup's tab with no page (#601): it says why, with Try again and Close tab. */
+  private blockSandboxed(nodeId: NodeId): void {
+    if (!this.deps.state().live[nodeId]?.sandboxBlocked) queueMicrotask(() => this.deps.dispatch({ t: 'tab.live', nodeId, live: { sandboxBlocked: true, loading: false } }));
+  }
+
+  private cancelRemake(nodeId: NodeId): void {
+    const job = this.remaking.get(nodeId);
+    if (!job) return;
+    job.cancelled = true;
+    this.remaking.delete(nodeId);
+  }
+
+  /**
+   * Try again, from Chord's frame (#601 PR 2): the remake once more, never a reload or a fresh page. Whether there was
+   * one to try (a marked tab with no page, its frame showing).
+   */
+  retrySandboxed(nodeId: NodeId): boolean {
+    const node = nodeOf(this.deps.state(), nodeId);
+    if (node?.kind !== 'tab' || !node.sandbox || this.views.has(nodeId) || this.remaking.has(nodeId) || isInternalUrl(node.url)) return false;
+    this.remake(nodeId, node);
+    return true;
+  }
+
+  /**
+   * A sandboxed popup's tab's page, made again with its limits (#601 PR 2; sandbox-remake.ts): the policy its mark
+   * gives, in its own sign-ins. Async against the synchronous `ensure` (B4): one per tab, cancellable; on arrival the
+   * tab must still be there, marked, with no page, in the guest's session, or the guest is closed. Then it's the tab's
+   * page, and its history (kept for `history()` meanwhile) is restored through the session's gate.
+   */
+  private remake(nodeId: NodeId, node: TabNode): void {
+    const mark = node.sandbox!;
+    // An agent's tab is never a popup's (it opens none); if one were marked, nothing is made for it.
+    if (this.deps.agentTab?.(nodeId)) return this.blockSandboxed(nodeId);
+    const job = { cancelled: false };
+    this.remaking.set(nodeId, job);
+    // Frozen at the first remake (#601 plan v2): a tab still pending (Chord closed before its page said) is marked with
+    // the strictest policy it's made with, and a remade page's clean answer can never clear it.
+    const session = this.deps.sessionFor(node);
+    // Never from inside ensure itself (it runs in the store's effects).
+    queueMicrotask(() => {
+      if (mark.state === 'pending') this.deps.dispatch({ t: 'tab.sandbox', nodeId, sandbox: { state: 'marked', opaque: true } });
+      if (this.remaking.get(nodeId) === job) this.deps.dispatch({ t: 'tab.live', nodeId, live: { sandboxBlocked: false, loading: true } });
+    });
+    const deps = {
+      createHost: this.deps.createRemakeHost ?? defaultHost,
+      look: (guest: WebContents) => pageCall(guest.executeJavaScriptInIsolatedWorld(SANDBOX_WORLD, [{ code: SANDBOX_LOOK }]), undefined),
+      sandboxed: SANDBOXED_DOMAIN_ANSWER,
+    };
+    const gone = () => job.cancelled || this.remaking.get(nodeId) !== job;
+    void remakeGuest(session, sandboxPolicy(mark), deps, gone).then((guest) => {
+      const mine = !gone();
+      if (mine) this.remaking.delete(nodeId);
+      const now = nodeOf(this.deps.state(), nodeId);
+      const still = mine && now?.kind === 'tab' && Boolean(now.sandbox) && !this.views.has(nodeId) && !isInternalUrl(now.url);
+      if (!guest || guest.isDestroyed() || !still || this.deps.sessionFor(now as TabNode) !== guest.session) {
+        if (guest && !guest.isDestroyed()) guest.close();
+        if (still) this.blockSandboxed(nodeId);
+        return;
+      }
+      this.adoptRemade(nodeId, now as TabNode, guest);
+    });
+  }
+
+  /** The remade guest as the tab's page: wired as any, its history restored (or its address loaded) once its session's ready. */
+  private adoptRemade(nodeId: NodeId, node: TabNode, guest: WebContents): void {
+    const view = new WebContentsView({ webContents: guest });
+    view.setBorderRadius(frameRadius[platform]);
+    this.views.set(nodeId, view);
+    this.remade.add(guest);
+    this.wire(nodeId, guest, false);
+    this.deps.onContentsCreated(guest, nodeId);
+    this.watchSandbox(nodeId, guest);
+    // The fresh page's tail (#601's review): muted stays muted, its history restored, through the gate.
+    if (node.muted) guest.setAudioMuted(true);
+    const nav = this.pendingHistory.get(nodeId);
+    this.pendingHistory.delete(nodeId);
+    if (nav) {
+      this.restoring.set(nodeId, { contents: guest, nav });
+      guest.once('did-navigate', () => {
+        if (this.restoring.get(nodeId)?.contents === guest) this.restoring.delete(nodeId);
+      });
+    }
+    this.whenProxied(
+      guest,
+      () => {
+        if (guest.isDestroyed()) return;
+        if (nav) this.restoreInto(guest, nav, node.url);
+        else void guest.loadURL(node.url).catch(() => {});
+      },
+      undefined,
+      Boolean(nav),
+    );
+    this.deps.onSandboxedPage?.(nodeId);
+  }
+
+  /** A remade page that answered unsandboxed (the tripwire, #601 plan v2): closed, its history kept, and the frame shows. */
+  private tripped(nodeId: NodeId, guest: WebContents): void {
+    if (this.views.get(nodeId)?.webContents !== guest) return;
+    this.sleep(nodeId);
+    // At once (a page's answer, never inside the store's effects): the windows told next must find the frame, or their
+    // ensure would make it again, over and over.
+    this.deps.dispatch({ t: 'tab.live', nodeId, live: { sandboxBlocked: true, loading: false } });
+    this.deps.onSandboxedPage?.(nodeId);
+  }
+
   /**
    * Whether this tab is an adopted popup (#598) whose page was found sandboxed, couldn't be asked, or hasn't answered
    * clean yet: it never sleeps (a fresh page would drop its sandbox).
@@ -1356,22 +1480,30 @@ export class TabManager {
      * from another (Chromium's error page: #609 r2, Fable's BL-1) changes nothing, asked again at its next commit;
      * anything else marks it.
      */
-    const answered = (answer: { domain?: unknown; opaque?: unknown; web?: unknown } | null) => {
+    const answered = (answer: { domain?: unknown; opaque?: unknown; scripts?: unknown; web?: unknown } | null) => {
       const now = mark();
       if (!now || guest.isDestroyed()) return;
       if (answer?.domain === CLEAN_DOMAIN_ANSWER && answer.web !== true) return;
+      if (this.remade.has(guest)) {
+        // A page made again (#601 PR 2): its mark is frozen. The tripwire: a page of the site that isn't sandboxed, or
+        // has its origin where the policy has none, is closed, and the frame shows (fail closed).
+        const policy = sandboxPolicy(now);
+        if (answer && answer.web === true && (answer.domain === CLEAN_DOMAIN_ANSWER || (policy.opaque && answer.opaque === false))) this.tripped(nodeId, guest);
+        return;
+      }
       if (now.state === 'pending' && answer?.domain === CLEAN_DOMAIN_ANSWER) return set(null);
-      // Sandboxed, or no answer (fail closed: opaque is the strictest). The original's loosest, page after page: opaque
-      // only if every one was (#601's review, B2).
-      const opaque = answer?.opaque !== false;
-      set({ state: 'marked', opaque: now.state === 'marked' ? now.opaque && opaque : opaque });
+      // Sandboxed, or no answer (fail closed: opaque is the strictest, scripts unknown). The original's loosest, page
+      // after page: opaque only if every one was, scripts if any ran them (#601's review, B2).
+      const seen: TabSandbox = { state: 'marked', opaque: answer?.opaque !== false, ...(typeof answer?.scripts === 'boolean' ? { scripts: answer.scripts } : {}) };
+      set(looserMark(now, seen));
     };
     // At its document's start (#609 r1, SF-4): Chord's page preload reports the probe, from its own world, before the
     // page's scripts and whatever its load waits on. Only the tab's top frame's; a document that answered clean is final.
     guest.ipc.on('page:sandbox', (event, raw: unknown) => {
       if (event.senderFrame !== guest.mainFrame || typeof raw !== 'object' || raw === null) return;
-      const answer = raw as { domain?: unknown; opaque?: unknown; web?: unknown };
-      answered({ domain: typeof answer.domain === 'string' ? answer.domain : undefined, opaque: answer.opaque === true ? true : answer.opaque === false ? false : undefined, web: answer.web === true });
+      const answer = raw as { domain?: unknown; opaque?: unknown; scripts?: unknown; web?: unknown };
+      const bool = (v: unknown) => (v === true ? true : v === false ? false : undefined);
+      answered({ domain: typeof answer.domain === 'string' ? answer.domain : undefined, opaque: bool(answer.opaque), scripts: bool(answer.scripts), web: answer.web === true });
     });
     // The backstop, should no report come (a page the preload doesn't run in): asked at each commit and when it stops
     // loading. Each look's number: only the newest one's lack of an answer may mark it (#605 r3, Fable's Limit 1).
@@ -1385,7 +1517,7 @@ export class TabManager {
         // No answer while its page still loads (Electron answers once a page's load is over): as it was, asked again
         // when it stops loading (#605 r2, Fable's B1). Only the newest look's no answer, once it's stopped, marks it.
         if (answer === NO_ANSWER && (guest.isLoading() || mine !== looks)) return;
-        answered(answer === NO_ANSWER ? null : (answer as { domain?: unknown; opaque?: unknown; web?: unknown } | null));
+        answered(answer === NO_ANSWER ? null : (answer as { domain?: unknown; opaque?: unknown; scripts?: unknown; web?: unknown } | null));
       });
     };
     guest.on('did-navigate', look);
