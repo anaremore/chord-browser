@@ -248,7 +248,13 @@ function ProxyEditor({ value, all, chord }: { value: ProxySettings | null; all: 
               Your other chords stay signed in.
             </p>
           )}
-          {chord && choice === 'all' && chord.profileId !== DEFAULT_PROFILE && <p className={local.notice}>{chord.name} keeps its own sign-ins.</p>}
+          {/* A changed route loads open pages again (#467): said as a chord's own proxy says it. */}
+          {!chord && <p className={local.notice}>Every chord without a proxy of its own: its tabs will reload.</p>}
+          {chord && !separates && (
+            <p className={local.notice}>
+              {choice === 'all' && chord.profileId !== DEFAULT_PROFILE ? `${chord.name} keeps its own sign-ins, and its tabs will reload.` : `${chord.name}’s tabs will reload.`}
+            </p>
+          )}
           <button type="button" className={local.primary} disabled={!usable} onClick={apply}>
             {separates ? `Keep sign-ins separate and ${lowerFirst(applyLabel(choice))}` : applyLabel(choice)}
           </button>

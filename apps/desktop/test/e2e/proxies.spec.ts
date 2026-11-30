@@ -285,6 +285,8 @@ test('the proxy for every chord and a chord’s own, set in Settings: pages, pri
     await address.blur();
     await expect(address).toHaveValue('127.0.0.1');
     await expect(settings.getByLabel('Proxy for every chord: port', { exact: true })).toHaveValue(String(proxyA.port));
+    // Said before it's used: open tabs reload, as a chord's own proxy says (#467).
+    await expect(settings.getByText('Every chord without a proxy of its own: its tabs will reload.')).toBeVisible();
     clearSeen();
     await settings.getByRole('button', { name: 'Use this proxy' }).click();
     await expect(forAll.getByRole('radio', { name: /^A proxy server/ }).getByLabel('In use')).toBeVisible();
