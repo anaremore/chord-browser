@@ -230,11 +230,36 @@ describe('a route that changed (#467): its session’s pages load again', () => 
     expect(rerouted).toEqual([]);
     for (const next of [A, B, NONE]) {
       settings.all = next;
+      // None before the change has taken (round 1 of #525, N4: the count taken first).
+      const before = rerouted.length;
       proxies.sync();
-      expect(rerouted).toHaveLength(rerouted.length);
+      expect(rerouted).toHaveLength(before);
       await proxies.settled();
+      expect(rerouted).toHaveLength(before + 1);
     }
     expect(rerouted).toEqual(['persist:default', 'persist:default', 'persist:default']);
+  });
+
+  it('A, then B taking, then A again before B was settled: a reroute all the same (round 1 of #525, N1)', async () => {
+    const { proxies, settings, rerouted, s } = setupRerouted(A);
+    await proxies.settled();
+    // As B's try closes the old connections (B in place), A is wanted again: B's try ends unsettled, A's sets A.
+    const close = s.session.closeAllConnections.bind(s.session);
+    let swapped = false;
+    (s.session as unknown as { closeAllConnections: () => Promise<void> }).closeAllConnections = async () => {
+      await close();
+      if (swapped) return;
+      swapped = true;
+      settings.all = A;
+      proxies.sync();
+    };
+    settings.all = B;
+    proxies.sync();
+    await proxies.settled();
+    await proxies.settled();
+    expect(swapped).toBe(true);
+    // Pages may have opened something on B: their route changed, though it ends where it began.
+    expect(rerouted).toEqual(['persist:default']);
   });
 
   it('the same config again, and a change undone before it took: no reroute', async () => {

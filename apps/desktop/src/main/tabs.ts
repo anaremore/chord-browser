@@ -354,6 +354,11 @@ export class TabManager {
   /** Pages with a load waiting for their session now (whenProxied): what Stop drops (stopWaiting). */
   private readonly waiting = new WeakSet<WebContents>();
 
+  /** Whether a load asked of this page waits at the gate (its session's proxy not taken yet). */
+  loadWaiting(contents: WebContents): boolean {
+    return this.waiting.has(contents);
+  }
+
   constructor(private readonly deps: TabManagerDeps) {
     this.tabIcons = new TabIconIndex(() => deps.state());
   }

@@ -2996,6 +2996,23 @@ export class Browser {
    * before the failure could otherwise still send around the proxy. What was typed in it, and its scroll, may be lost.
    */
   holdPages(ses: Session): void {
+    this.closePagesIn(ses);
+  }
+
+  /**
+   * A session whose route changed (#467, round 1 of #525): its pages close and come back from their history, as for a
+   * failing proxy (holdPages), so nothing they opened on the old route carries on (a stream, a WebSocket), whatever the
+   * page: one with a beforeunload handler (close skips it), one a form POST answered (its history shows Chromium's
+   * resubmit page, never a second POST), and one whose new route never answers (the old page is gone at once, not when a
+   * new one commits). A tab off screen sleeps, and loads when it's shown. A page with a load already waiting at the gate
+   * (an address typed during the change) keeps it: that load goes on the new route.
+   */
+  reroutePages(ses: Session): void {
+    this.closePagesIn(ses, (contents) => this.tabs.loadWaiting(contents));
+  }
+
+  /** holdPages' and reroutePages' work: the session's Peeks, mini windows and tabs closed, but those `keep` names. */
+  private closePagesIn(ses: Session, keep: (contents: WebContents) => boolean = () => false): void {
     // A page that isn't a tab yet (Peek, a mini window) in that session closes with what shows it, as openFlaggedAsTab
     // closes them (Neon's SF1-r3: never a Peek card or a mini window left open on a closed page); then any page left.
     // Each one's address opens as a tab, held like the rest (Carbon's SF6): a Peek's in its window, a mini window's in
@@ -3031,13 +3048,13 @@ export class Browser {
       promoted.push({ w, url, ...(sandbox ? { sandbox } : {}) });
     }
     this.tabs.closeFloatingIn(ses);
-    this.holdTabs(ses);
+    this.holdTabs(ses, keep);
     for (const { w, url, sandbox } of promoted) this.store.dispatch({ t: 'tab.open', windowId: w.id, url, ...(sandbox ? { sandbox } : {}) });
   }
 
-  /** holdPages' tabs: each tab's page in `ses` closes, its history kept. */
-  private holdTabs(ses: Session): void {
-    const held = [...this.tabs.entries()].filter(([, contents]) => !contents.isDestroyed() && contents.session === ses).map(([nodeId]) => nodeId);
+  /** holdPages' tabs: each tab's page in `ses` closes, its history kept; but those `keep` names. */
+  private holdTabs(ses: Session, keep: (contents: WebContents) => boolean = () => false): void {
+    const held = [...this.tabs.entries()].filter(([, contents]) => !contents.isDestroyed() && contents.session === ses && !keep(contents)).map(([nodeId]) => nodeId);
     if (!held.length) return;
     const onScreen = (nodeId: NodeId) => [...this.windows.values()].some((w) => shownTabs(this.store.state, w.id).includes(nodeId));
     for (const nodeId of held) {

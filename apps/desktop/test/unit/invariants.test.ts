@@ -382,7 +382,6 @@ const LOADS: Record<string, [string, string, string][]> = {
   'main/context-menu.ts': [['reload', 'deps', "a page's menu's Reload: `deps.reload`, which a page's menu must have (WebMenuDeps): tabs.reload"]],
   'main/index.ts': [
     ['reload', 'browser.tabs', "the page's Reload key: tabs.reload, the gate (Browser's own tab manager, by another name here)"],
-    ['reload', 'browser.tabs', "a session's pages after its proxy route changed (#467): tabs.reload, the gate, so they load again on the new route"],
     ['loadURL', 'contents', "the E2E perf hook's timed reloads of a page already loaded (CHORD_E2E only)"],
   ],
   'main/window.ts': [

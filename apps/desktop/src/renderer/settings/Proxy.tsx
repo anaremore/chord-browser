@@ -249,10 +249,11 @@ function ProxyEditor({ value, all, chord }: { value: ProxySettings | null; all: 
             </p>
           )}
           {/* A changed route loads open pages again (#467): said as a chord's own proxy says it. */}
-          {!chord && <p className={local.notice}>Every chord without a proxy of its own: its tabs will reload.</p>}
+          {/* Private windows too, as they use the proxy for every chord; and a download under way isn't moved (round 1 of #525). */}
+          {!chord && <p className={local.notice}>Every chord without a proxy of its own, and private windows: their tabs will reload. Downloads under way finish as they started.</p>}
           {chord && !separates && (
             <p className={local.notice}>
-              {choice === 'all' && chord.profileId !== DEFAULT_PROFILE ? `${chord.name} keeps its own sign-ins, and its tabs will reload.` : `${chord.name}’s tabs will reload.`}
+              {choice === 'all' && chord.profileId !== DEFAULT_PROFILE ? `${chord.name} keeps its own sign-ins, and its tabs will reload.` : `${chord.name}’s tabs will reload.`} Downloads under way finish as they started.
             </p>
           )}
           <button type="button" className={local.primary} disabled={!usable} onClick={apply}>

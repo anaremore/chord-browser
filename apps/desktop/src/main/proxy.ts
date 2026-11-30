@@ -103,6 +103,11 @@ interface Tracked {
    * the session's has loaded yet.
    */
   route: string | null;
+  /**
+   * A config other than `route` took since it was last settled (A, then B taking, then A again before B's try was
+   * settled: round 1 of #525, N1): the session's pages may have opened something on it, so the next settle reroutes.
+   */
+  moved: boolean;
 }
 
 const SYSTEM = JSON.stringify(DEFAULT_PROXY_CONFIG);
@@ -192,6 +197,7 @@ export class Proxies {
       tries: 0,
       parked: false,
       route: null,
+      moved: false,
     });
     this.apply(ses);
     // Nothing to set (the system's, in place): that's its route from the start.
@@ -410,7 +416,10 @@ export class Proxies {
             // closed (Electron makes a PAC mandatory), never direct (#464 r2, Opus's nit).
             .then(() => answered(ses, current, (answer) => answer !== CHECK_ANSWER, 'The proxy'))
             .then(() => ses.closeAllConnections())
-            .then(() => void (tracked.applied = key));
+            .then(() => {
+              tracked.applied = key;
+              if (tracked.route !== null && tracked.route !== key) tracked.moved = true;
+            });
     const attempt: Promise<unknown> = (tracked.attempt ? tracked.attempt.then(set, set) : set()).then(
       () => {
         if (tracked.attempt === attempt) tracked.attempt = null;
@@ -421,8 +430,10 @@ export class Proxies {
         this.settle(ses, tracked, null);
         // On a new route now: what its pages opened on the old one ends with them, as they load again (#467).
         const before = tracked.route;
+        const moved = tracked.moved || (before !== null && before !== key);
         tracked.route = key;
-        if (before !== null && before !== key && !this.stopped) this.deps?.rerouted?.(ses);
+        tracked.moved = false;
+        if (before !== null && moved && !this.stopped) this.deps?.rerouted?.(ses);
       },
       (error: unknown) => {
         if (tracked.attempt === attempt) tracked.attempt = null;

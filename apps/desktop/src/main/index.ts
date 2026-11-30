@@ -1046,10 +1046,10 @@ if (!app.requestSingleInstanceLock()) {
       // A route that changed (#467): the session's pages load again, on it (a stream or a WebSocket they opened before
       // stays on the old route otherwise), and its extensions' running workers start again, as for a failing proxy.
       rerouted: (ses) => {
-        // Through the gate (tabs.reload), so the load waits on the session's new route as any other does.
-        for (const contents of webContents.getAllWebContents()) {
-          if (!contents.isDestroyed() && contents.session === ses && /^https?:/i.test(contents.getURL())) browser?.tabs.reload(contents);
-        }
+        // Its pages close and come back from their history on the new route (round 1 of #525: a reload left a page
+        // with a beforeunload handler, or a POST's answer, on the old one), and its extensions' running workers start
+        // again on it.
+        browser?.reroutePages(ses);
         void browser?.extensions.restartIn(ses);
       },
       failed: (ses) => {
