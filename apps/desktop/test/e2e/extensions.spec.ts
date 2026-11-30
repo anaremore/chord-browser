@@ -221,8 +221,7 @@ test('the Web Store: a verified package installs, a tampered one is refused, and
   });
   // PROBE #528 (not for merge): main's worker-start lines, into this test's output.
   app.process().stderr?.on('data', (chunk: Buffer) => {
-    for (const line of chunk.toString().split('
-')) if (line.includes('[probe528]')) console.log(line);
+    for (const line of chunk.toString().split('\n')) if (line.includes('[probe528]')) console.log(line);
   });
   try {
     const shell = await pageWhere(app, isShell);
