@@ -174,6 +174,52 @@ test('a frame of another origin made while the guard is up (another site’s, an
   });
 });
 
+test('a frame made while the guard is up, every way (#524 round 1): of data:, navigated to another origin, nested in another; one made after it came down takes the key', async () => {
+  test.setTimeout(150_000);
+  await agentOn(async ({ allowed, inTab, guard, send }) => {
+    const port = new URL(site.origin).port;
+    const top = `http://a.localhost:${port}`;
+    const other = `http://b.a.localhost:${port}`;
+    const url = `${top}/guard-born`;
+    await allowed('open_tab', { url });
+    await new Promise((r) => setTimeout(r, 900));
+    expect(await guard(url, 'ready')).toBe('ok');
+    const loaded = (src: string) => `new Promise((done) => { const f = document.createElement("iframe"); f.title = "Born"; f.src = ${src}; f.onload = () => done(f); document.body.append(f); })`;
+    const inner = '<label>Code <input id=t></label><script>addEventListener("message", (e) => { if (e.data === "focus") document.getElementById("t").focus(); if (e.data === "read") parent.postMessage("value:" + document.getElementById("t").value, "*"); });</script>';
+    const ways: [string, string][] = [
+      ['of data:', `await ${loaded(JSON.stringify(`data:text/html,${encodeURIComponent(inner)}`))}`],
+      // Born of the top's origin (it climbs to the armed guard), then sent to another origin: a new document.
+      ['navigated to another origin', `const born = await ${loaded(JSON.stringify(`${top}/guard-other`))}; await new Promise((done) => { born.onload = done; born.src = ${JSON.stringify(`${other}/guard-other`)}; })`],
+      // Another origin's frame inside a frame of the top's origin.
+      ['nested', `await ${loaded(JSON.stringify(`${top}/guard-nest?o=${other}`))}`],
+    ];
+    const make = (how: string) =>
+      inTab(url, `(async () => { try { document.querySelectorAll('iframe[title="Born"]').forEach((f) => f.remove()); document.getElementById("n").value = ""; ${how}; const f = document.querySelector('iframe[title="Born"]'); f.focus(); f.contentWindow.postMessage("focus", "*"); return 1; } catch (e) { return String(e && e.stack || e); } })()`);
+    const read = () =>
+      inTab(
+        url,
+        `new Promise((done) => { const t = setTimeout(() => done(null), 2000); addEventListener("message", (e) => { if (String(e.data).startsWith("value:")) { clearTimeout(t); done(String(e.data).slice(6)); } }); document.querySelector('iframe[title="Born"]').contentWindow.postMessage("read", "*"); })`,
+      );
+    for (const [label, how] of ways) {
+      expect(await guard(url, 'guard', 'keyup', MARK), label).toBe(true);
+      await inTab(url, `(() => { document.getElementById("n").focus(); document.getElementById("n").dispatchEvent(new CustomEvent("${MARK}", { bubbles: true, composed: true })); return 1; })()`);
+      expect(await make(how), label).toBe(1);
+      await new Promise((r) => setTimeout(r, 300));
+      await send(url, 'key');
+      expect(await guard(url, 'unguard', 0), label).toMatchObject({ moved: true });
+      expect(await read(), `${label}: nothing typed in the frame`).toBe('');
+      expect(await inTab(url, 'document.getElementById("n").value'), `${label}: nor at the top`).toBe('');
+    }
+    // After an action: a frame of another origin made now is the page's own, and takes the key.
+    expect(await guard(url, 'guard', 'keyup', MARK)).toBe(true);
+    expect(await guard(url, 'unguard', 0)).toMatchObject({ moved: false });
+    await make(`await ${loaded(JSON.stringify(`${other}/guard-other`))}`);
+    await new Promise((r) => setTimeout(r, 300));
+    await send(url, 'key');
+    expect(await read(), 'after the guard came down: typed in the frame').toBe('q');
+  });
+});
+
 test('the guard up for a frame’s field, the focus put at the top or in a sibling frame before the input comes: stopped, nothing typed there (#352: Argon’s test list, F5)', async () => {
   test.setTimeout(150_000);
   await agentOn(async ({ open, inTab, guard, send }) => {
