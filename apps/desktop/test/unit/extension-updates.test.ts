@@ -321,6 +321,24 @@ describe('updating extensions with the unpacking in a worker', () => {
     }
   });
 
+  it('#541 r3 (Fable’s S1): a first install whose rulesets didn’t go in, its worker run and told: not recorded, and the warning names its rulesets', async () => {
+    engine.worker = true;
+    engine.rulesets = false;
+    engine.told = true;
+    engine.ran = true;
+    state = { ...state, extensions: { [`default:${id}`]: { ...record()!, notifiedVersion: null } } } as unknown as State;
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      await setup().checkForUpdates();
+      expect(record()).toMatchObject({ version: '2.0', notifiedVersion: null });
+      const said = warn.mock.calls.flat().map(String).join(' ');
+      expect(said).toContain('install step not done: its rulesets');
+      expect(said).not.toContain('onInstalled (its worker never ran)');
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it('#541 r1, N1: a first install’s two steps share one deadline, though the first took a while (round 2: a fresh one would differ)', async () => {
     engine.worker = true;
     engine.rulesetsMs = 60;
