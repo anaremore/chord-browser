@@ -980,7 +980,8 @@ function lose(contents: WebContents, lease: Lease): void {
   failHeld(contents);
   ended(contents, lease);
   void putBackClipboard(contents, lease);
-  if (contents.isDestroyed()) return void debugOff(contents, lease);
+  // #618 r2: its debugger gone with the page: only its share of the workers' counts let go of.
+  if (contents.isDestroyed()) return void (lease.workers.forget(), debugOff(contents, lease));
   contents.off('will-prevent-unload', onUnload);
   // The renderer gone with the debugger still on: Fetch off (Chord's attachment let go of), or the reloaded tab's
   // requests would wait on a hold no one answers (Claude's S1, round 2). The listener stays until then.
@@ -1080,9 +1081,10 @@ async function supersededOff(contents: WebContents, lease: Lease): Promise<void>
 
 /** Everything the lease turned on, off: Chord's own attachment detached, someone else's left as it was. */
 async function turnOff(contents: WebContents, lease: Lease): Promise<void> {
-  if (contents.isDestroyed()) return;
+  // #618 r2: gone, or its debugger let go (DevTools, a detach): nothing to send; its share of the workers' counts let go.
+  if (contents.isDestroyed()) return lease.workers.forget();
   const debug = contents.debugger;
-  if (!debug.isAttached()) return;
+  if (!debug.isAttached()) return lease.workers.forget();
   // Someone else's attachment can let go while this runs (the lease's own listener is off by now): its frame sessions
   // go with it, so none is left for the next lease (Neon's round 2 on #366).
   let detached = false;
@@ -1209,7 +1211,8 @@ async function release(contents: WebContents, lease: Lease, putBack: boolean): P
   // Off before the clipboard's await (Neon's N3): an unload after the end isn't the assistant's.
   if (!contents.isDestroyed()) contents.off('will-prevent-unload', onUnload);
   if (putBack) await putBackClipboard(contents, lease);
-  if (contents.isDestroyed()) return void debugOff(contents, lease);
+  // #618 r2: its debugger gone with the page: only its share of the workers' counts let go of.
+  if (contents.isDestroyed()) return void (lease.workers.forget(), debugOff(contents, lease));
   await withDebugger(contents, async () => {
     if (superseded(contents, lease)) return supersededOff(contents, lease);
     try {

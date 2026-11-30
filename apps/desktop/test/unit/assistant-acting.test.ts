@@ -186,11 +186,13 @@ function yourTab() {
   const sent: [string, string, string | undefined, unknown][] = [];
   let scripts = 0;
   let printSessions = 0;
+  let serviceWorkerOn = false;
   Object.assign(debug, {
     isAttached: () => attached,
     attach: () => void (attached = true),
     detach: () => {
       attached = false;
+      serviceWorkerOn = false;
       debug.emit('detach', {}, 'target closed');
     },
     sendCommand: async (method: string, params: { requestId?: string }, sessionId?: string) => {
@@ -199,8 +201,10 @@ function yourTab() {
       if (method === 'Page.addScriptToEvaluateOnNewDocument') return { identifier: `script-${++scripts}` };
       if (method === 'Target.getTargetInfo') return { targetInfo: { targetId: 'the-page', type: 'page', browserContextId: 'ctx' } };
       if (method === 'Target.attachToTarget') return { sessionId: `print-${++printSessions}` };
-      // #608: no service workers: their lists come right after the answer, as Chromium sends them.
-      if (method === 'ServiceWorker.enable') queueMicrotask(() => void (debug.emit('message', {}, 'ServiceWorker.workerRegistrationUpdated', { registrations: [] }), debug.emit('message', {}, 'ServiceWorker.workerVersionUpdated', { versions: [] })));
+      // #608: no service workers: their lists come right after the answer, as Chromium sends them, and only as the
+      // domain turns on (a second enable while it's on gets none: #618 r2).
+      if (method === 'ServiceWorker.disable') serviceWorkerOn = false;
+      if (method === 'ServiceWorker.enable' && !serviceWorkerOn && (serviceWorkerOn = true)) queueMicrotask(() => void (debug.emit('message', {}, 'ServiceWorker.workerRegistrationUpdated', { registrations: [] }), debug.emit('message', {}, 'ServiceWorker.workerVersionUpdated', { versions: [] })));
       return undefined;
     },
   });

@@ -345,7 +345,7 @@ describe('A popup that becomes a tab is the page Chromium made (#598)', () => {
     const t = setup();
     const opener = (t.manager.ensure(NODE) as unknown as FakeView).page;
     /** Electron's window for a popup with features: its page, which has an opener unless it was opened noopener. */
-    const popupWindow = (hasOpener: boolean) => ({ removeMenu: vi.fn(), webContents: Object.assign(new FakeContents(), { opener: hasOpener ? {} : null }) });
+    const popupWindow = (hasOpener: boolean) => ({ removeMenu: vi.fn(), on: vi.fn(), webContents: Object.assign(new FakeContents(), { opener: hasOpener ? {} : null }) });
     const kept = popupWindow(true);
     opener.emit('did-create-window', kept, {});
     expect(openedBy.get(kept.webContents as never)).toBe(opener);

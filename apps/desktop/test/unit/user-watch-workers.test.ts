@@ -16,7 +16,7 @@ const { reachReady, setReachGroup } = await import('../../src/main/control/reach
 await reachReady();
 setReachGroup(() => []);
 const { TAIL_MS, endUserLease } = watch;
-const { WORKER_LIST_MS, MAX_STARTS, WorkerHold } = await import('../../src/main/control/workers');
+const { WORKER_LIST_MS, MAX_STARTS, SETTLE_MS, WorkerHold } = await import('../../src/main/control/workers');
 
 afterEach(() => {
   vi.useRealTimers();
@@ -55,16 +55,20 @@ function yourTab({ targets = [], stopped = [], scopes = {}, fail = new Set(), no
   /** Block commands waiting on the test (slow ones): each resolves when the test says. */
   const slow: { urls: unknown; session?: string; answer(ok: boolean): void }[] = [];
   let slowBlocks = false;
+  /** ServiceWorker on for this debugger: Chromium sends its lists only as it turns on (#618 r2). */
+  let serviceWorkerOn = false;
   const versions = (v: Version[]) => debug.emit('message', {}, 'ServiceWorker.workerVersionUpdated', { versions: v });
   Object.assign(debug, {
     isAttached: () => attached,
     attach: () => void (attached = true),
     detach: () => {
       attached = false;
+      serviceWorkerOn = false;
       debug.emit('detach', {}, 'target closed');
     },
     sendCommand: async (method: string, params: Record<string, unknown> = {}, session?: string) => {
       sent.push({ method, params, session });
+      if (method === 'ServiceWorker.disable') serviceWorkerOn = false;
       if (fail.has(method) || fail.has(`${method}@${String(params['targetId'] ?? session ?? '')}`)) throw new Error(`${method} failed`);
       if (method === 'Network.setBlockedURLs' && slowBlocks) return new Promise<void>((done, refuse) => slow.push({ urls: params['urls'], session, answer: (ok) => (ok ? done() : refuse(new Error('timed out'))) }));
       if (method === 'Page.addScriptToEvaluateOnNewDocument') return { identifier: `s${++n}` };
@@ -86,9 +90,14 @@ function yourTab({ targets = [], stopped = [], scopes = {}, fail = new Set(), no
       }
       if (method === 'ServiceWorker.stopWorker' && !neverStops) {
         const v = stopped.find((s) => s.versionId === params['versionId'])!;
+        // Stopped, its target isn't listed any more (Chromium's), though a session on it stays.
+        const at = live.findIndex((t) => t.targetId === `started-${v.versionId}`);
+        if (at >= 0) live.splice(at, 1);
         queueMicrotask(() => versions([{ ...v, runningStatus: 'stopped' }]));
       }
-      if (method === 'ServiceWorker.enable' && !noLists)
+      const firstEnable = method === 'ServiceWorker.enable' && !serviceWorkerOn;
+      if (method === 'ServiceWorker.enable') serviceWorkerOn = true;
+      if (firstEnable && !noLists)
         queueMicrotask(() => {
           debug.emit('message', {}, 'ServiceWorker.workerRegistrationUpdated', { registrations: Object.entries(scopes).map(([registrationId, scopeURL]) => ({ registrationId, scopeURL, isDeleted: false })) });
           versions(stopped);
@@ -107,7 +116,14 @@ function yourTab({ targets = [], stopped = [], scopes = {}, fail = new Set(), no
   const paused = (session: string | undefined, requestId: string, method = 'POST') => debug.emit('message', {}, 'Fetch.requestPaused', { requestId, request: { method, url: 'https://game.example/sync' }, resourceType: 'Fetch' }, session);
   const answer = (requestId: string) => sent.find((c) => c.params['requestId'] === requestId && c.method.startsWith('Fetch.'))?.method ?? 'held';
   const detachOf = (session: string) => sent.findIndex((c) => c.method === 'Target.detachFromTarget' && c.params['sessionId'] === session);
-  return { contents, debug, sent, deps, notes, sessionOf, on, paused, answer, live, detachOf, slow, slowly: (on = true) => void (slowBlocks = on) };
+  /** The page wakes a version this test's fake stopped: its target listed again, its session (if any) kept. */
+  const wake = (versionId: string) => {
+    const v = stopped.find((s) => s.versionId === versionId)!;
+    const targetId = `started-${versionId}`;
+    if (!live.some((t) => t.targetId === targetId)) live.push({ targetId, type: 'service_worker', url: v.scriptURL, browserContextId: 'ctx' });
+    versions([{ ...v, runningStatus: 'running', targetId }]);
+  };
+  return { contents, debug, sent, deps, notes, sessionOf, on, paused, answer, live, detachOf, slow, slowly: (on = true) => void (slowBlocks = on), wake };
 }
 
 const worker = (targetId: string, type: 'service_worker' | 'shared_worker', url: string, browserContextId = 'ctx'): Target => ({ targetId, type, url, browserContextId });
@@ -548,5 +564,175 @@ describe('The acted tab’s sites’ background workers (#608)', () => {
     } finally {
       endUserLease(t.contents);
     }
+  });
+
+  it('#618 r2 (B): two navigations in one lease (a same-site link, a frame loading): the worker the begin started and stopped isn’t started again; actions go on, and its send is still held for the card', async () => {
+    vi.useFakeTimers();
+    const asked: (string | undefined)[] = [];
+    const t = yourTab({ scopes: { '1': 'https://game.example/' }, stopped: [version('v1', '1', 'https://game.example/sw.js')] });
+    const deps = { ...t.deps, ask: (_s: string[], _w: unknown, _sig: AbortSignal, _g?: string, by?: string) => (asked.push(by), new Promise<'deny'>(() => undefined)) };
+    const first = await watch.beginUserAction(t.contents, 'chat:1', deps);
+    expect(first.begun).toBe('on');
+    const session = t.sessionOf('started-v1')!;
+    // Stopped again: not listed (Chromium's).
+    expect(t.live.some((x) => x.targetId === 'started-v1')).toBe(false);
+    // A same-site link, then a frame of the site loading.
+    t.contents.emit('did-frame-navigate');
+    await vi.advanceTimersByTimeAsync(10);
+    (t.contents as unknown as { mainFrame: { framesInSubtree: object[] } }).mainFrame.framesInSubtree.push({ origin: 'https://www.game.example', processId: 1, url: 'https://www.game.example/frame' });
+    t.contents.emit('did-frame-navigate');
+    await vi.advanceTimersByTimeAsync(10);
+    expect(t.sent.filter((c) => c.method === 'ServiceWorker.startWorker')).toHaveLength(1);
+    first.end();
+    const next = await watch.beginUserAction(t.contents, 'chat:1', deps);
+    expect(next.begun).toBe('on');
+    // The page wakes it: held in the session kept, and carded as the worker's.
+    t.wake('v1');
+    t.paused(session, 'woken');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(t.answer('woken')).toBe('held');
+    next.end();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(asked).toEqual(['worker']);
+    endUserLease(t.contents);
+  });
+
+  it('stopped by its own version (#618 r2, S3): a waiting version of the same script running doesn’t mask the stopped active one; the started one found by its own target, never another of that script', async () => {
+    const waiting = { versionId: 'v2', registrationId: '1', scriptURL: 'https://game.example/sw.js', runningStatus: 'running', status: 'installed', targetId: 'waiting-t' };
+    const t = yourTab({ targets: [worker('waiting-t', 'service_worker', 'https://game.example/sw.js')], scopes: { '1': 'https://game.example/' }, stopped: [version('v1', '1', 'https://game.example/sw.js'), waiting as Version] });
+    expect(await begin(t)).toBe('on');
+    try {
+      expect(t.sent.find((c) => c.method === 'ServiceWorker.stopWorker')?.params).toEqual({ versionId: 'v1' });
+      expect(t.on(t.sessionOf('started-v1'))).toEqual(['Fetch.enable']);
+    } finally {
+      endUserLease(t.contents);
+    }
+  });
+
+  it('a worker discovered in another context isn’t taken (the context check, not only the list’s)', async () => {
+    const t = yourTab();
+    expect(await begin(t)).toBe('on');
+    try {
+      const other = worker('ctx2-late', 'shared_worker', 'https://game.example/late.js', 'ctx2');
+      t.live.push(other);
+      t.debug.emit('message', {}, 'Target.targetCreated', { targetInfo: other });
+      await new Promise((r) => setTimeout(r, 10));
+      expect(t.sessionOf('ctx2-late')).toBeUndefined();
+    } finally {
+      endUserLease(t.contents);
+    }
+  });
+});
+
+describe('A WorkerHold by itself (#618 r2: the gates no lease row reaches)', () => {
+  type Send = (m: string, p?: object, s?: string) => Promise<unknown>;
+  const holdOn = (t: ReturnType<typeof yourTab>, over: Partial<ConstructorParameters<typeof WorkerHold>[0]> = {}) => {
+    const send: Send = (m, p, s) => (t.debug as unknown as { sendCommand: Send }).sendCommand(m, p, s);
+    const hold = new WorkerHold({ key: t.contents, send, sites: () => new Set(['game.example']), ownSites: () => new Set(['game.example']), members: () => [], pageOf: () => undefined, acting: () => false, ended: () => false, note: () => undefined, failFrom: () => undefined, ...over });
+    t.debug.on('message', (_e: unknown, m: string, p: unknown, sid?: string) => hold.onMessage(m, p, sid));
+    return hold;
+  };
+
+  it('a second lease while another’s has ServiceWorker on gets no lists from Chromium: it uses the tab’s (#618 r2, S)', async () => {
+    const t = yourTab({ scopes: { '1': 'https://game.example/' }, stopped: [] });
+    (t.debug as unknown as { attach(): void }).attach();
+    const a = holdOn(t);
+    a.start();
+    expect(await a.begin()).toBe(true);
+    const b = holdOn(t);
+    b.start();
+    expect(await b.begin()).toBe(true);
+    expect(t.sent.filter((c) => c.method === 'ServiceWorker.enable')).toHaveLength(2);
+    await a.end();
+    await b.end();
+  });
+
+  it('its sites unreadable: no stopped worker started, the begin refused', async () => {
+    const t = yourTab({ scopes: { '1': 'https://game.example/' }, stopped: [version('v1', '1', 'https://game.example/sw.js')] });
+    (t.debug as unknown as { attach(): void }).attach();
+    const hold = holdOn(t, { ownSites: () => null });
+    hold.start();
+    expect(await hold.begin()).toBe(false);
+    expect(t.sent.some((c) => c.method === 'ServiceWorker.startWorker')).toBe(false);
+  });
+
+  it('a worker being taken that never answers: the begin refused at SETTLE_MS', async () => {
+    vi.useFakeTimers();
+    const t = yourTab();
+    (t.debug as unknown as { attach(): void }).attach();
+    const late = worker('hangs', 'shared_worker', 'https://game.example/hang.js');
+    const send = (t.debug as unknown as { sendCommand: Send }).sendCommand;
+    Object.assign(t.debug, {
+      sendCommand: (m: string, p?: object, s?: string) => {
+        if (m === 'Target.setDiscoverTargets' && (p as { discover?: boolean }).discover) {
+          t.live.push(late);
+          t.debug.emit('message', {}, 'Target.targetCreated', { targetInfo: late });
+        }
+        if (m === 'Target.attachToTarget' && (p as { targetId?: string }).targetId === 'hangs') return new Promise(() => undefined);
+        return send(m, p, s);
+      },
+    });
+    const hold = holdOn(t);
+    hold.start();
+    let result: boolean | null = null;
+    void hold.begin().then((r) => (result = r));
+    await vi.advanceTimersByTimeAsync(SETTLE_MS - 100);
+    expect(result).toBeNull();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(result).toBe(false);
+  });
+
+  it('at the end, a session that doesn’t answer gets the rest of its commands at once (#370)', async () => {
+    const t = yourTab({ targets: [worker('sh', 'shared_worker', 'https://game.example/sync.js')], fail: new Set() });
+    (t.debug as unknown as { attach(): void }).attach();
+    const hold = holdOn(t);
+    hold.start();
+    expect(await hold.begin()).toBe(true);
+    const sh = t.sessionOf('sh')!;
+    const send = (t.debug as unknown as { sendCommand: Send }).sendCommand;
+    Object.assign(t.debug, { sendCommand: (m: string, p?: object, s?: string) => (m === 'Network.setBlockedURLs' && s === sh ? Promise.reject(new Error('timed out')) : send(m, p, s)) });
+    await hold.end();
+    expect(t.on(sh).slice(-1)).toEqual(['Network.disable']);
+    expect(t.detachOf(sh)).toBeGreaterThan(-1);
+  });
+
+  it('a lost lease lets go of its share without its debugger: the tab’s next lease turns ServiceWorker on afresh and off at its end (#618 r2, the note)', async () => {
+    const t = yourTab({ scopes: { '1': 'https://game.example/' } });
+    (t.debug as unknown as { attach(): void }).attach();
+    const lost = holdOn(t);
+    lost.start();
+    expect(await lost.begin()).toBe(true);
+    lost.forget();
+    // The debugger went with it: ServiceWorker is off there.
+    (t.debug as unknown as { detach(): void }).detach();
+    (t.debug as unknown as { attach(): void }).attach();
+    const next = holdOn(t);
+    next.start();
+    expect(await next.begin()).toBe(true);
+    await next.end();
+    expect(t.sent.filter((c) => c.method === 'ServiceWorker.disable')).toHaveLength(1);
+  });
+
+  it('a shared worker found as the tail ends: its block no longer wanted, never a failure (#618 r2, Opus’s N4)', async () => {
+    vi.useFakeTimers();
+    let acting = true;
+    const t = yourTab();
+    (t.debug as unknown as { attach(): void }).attach();
+    const hold = holdOn(t, { acting: () => acting });
+    hold.start();
+    expect(await hold.begin()).toBe(true);
+    t.slowly();
+    const late = worker('late', 'shared_worker', 'https://game.example/late.js');
+    t.live.push(late);
+    t.debug.emit('message', {}, 'Target.targetCreated', { targetInfo: late });
+    await vi.advanceTimersByTimeAsync(0);
+    // The tail ends while its block is on its way; then that block fails.
+    acting = false;
+    hold.actionOff();
+    t.slow.shift()!.answer(false);
+    await vi.advanceTimersByTimeAsync(0);
+    while (t.slow.length) t.slow.shift()!.answer(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hold.failed).toBe(false);
   });
 });
