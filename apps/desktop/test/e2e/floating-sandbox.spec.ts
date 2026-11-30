@@ -29,6 +29,12 @@ test.beforeAll(async () => {
     else if (u === '/inner') body = `<!doctype html><style>body{margin:0}a{display:block;width:100vw;height:100vh}</style><a id="go" href="${other}/landed" target="_blank">Go</a>`;
     // A plain pinned page, its link to another site (Peek, a fresh page as always), whose page has a sandboxed frame.
     else if (u === '/host') body = `<!doctype html><title>Host</title><a id="out" href="${other}/framed">Out</a>`;
+    else if (u === '/host-top') body = `<!doctype html><title>Host top</title><a id="out" href="${other}/top-links">Out</a>`;
+    // #619: a page whose own top-document links open a new window: one plain, one a script turns into another window.open.
+    else if (u === '/top-links')
+      body =
+        `<!doctype html><title>Top links</title><style>a{display:block;padding:20px}</style><a id="plain" href="${other}/fifth" target="_blank">Fifth</a>` +
+        `<a id="scripted" href="${other}/fifth" target="_blank" onclick="event.preventDefault(); window.open('${other}/sixth-scripted')">Scripted</a>`;
     else if (u === '/framed') body = '<!doctype html><title>Framed</title><iframe sandbox="allow-scripts allow-popups" src="/inner-third"></iframe>';
     else if (u === '/inner-third') body = `<!doctype html><a id="go" href="${origin}/third" target="_blank">Third</a>`;
     // A sandboxed popup's page with a plain link to another site (#606, B1).
@@ -308,6 +314,54 @@ test('#606 route 6: the page menu’s Open link in new tab from a sandboxed fram
     await choose('Open link in background tab');
     await expect.poll(async () => Boolean(await node(`${other}/top-link`))).toBe(true);
     expect((await node(`${other}/top-link`))?.sandbox).toBeUndefined();
+  } finally {
+    await app.close();
+    rmSync(profile, { recursive: true, force: true, maxRetries: 3 });
+  }
+});
+
+test('#619: a link you click in Peek’s or a mini window’s own clean top loads right there; a script’s open from that click is a tab behind', async () => {
+  test.setTimeout(90_000);
+  const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
+  const app = await launch({ CHORD_HOME_URL: `${origin}/host-top`, CHORD_E2E_HOOKS: '1' }, { profile });
+  try {
+    const shell = await pageWhere(app, isShell);
+    const overlay = await pageWhere(app, isOverlay);
+    await pageWhere(app, (u) => u === `${origin}/host-top`);
+    await runAction(shell, 'tab.pin');
+    await expect(shell.getByRole('tree', { name: 'Pinned', exact: true })).toContainText('Host top');
+    await clickLink(app, `${origin}/host-top`, '#out');
+    await expect(overlay.getByRole('dialog', { name: /^Peek/ })).toBeVisible();
+    const peekPage = await pageWhere(app, (u) => u === `${other}/top-links`);
+    const peekId = (await contentsId(app, `${other}/top-links`))!;
+    // Your click on its own link: Peek's page goes there; no tab.
+    await peekPage.locator('#plain').click();
+    await expect.poll(() => app.evaluate(({ webContents }, id) => webContents.fromId(id)?.getURL(), peekId)).toBe(`${other}/fifth`);
+    expect((await nodes(shell)).all.some((n) => n.kind === 'tab' && n.url === `${other}/fifth`)).toBe(false);
+    await expect(overlay.getByRole('dialog', { name: /^Peek/ })).toBeVisible();
+    // Back on its page: a script that turns your click into another window.open: not your link's address, a tab behind.
+    await app.evaluate(({ webContents }, id) => webContents.fromId(id)!.navigationHistory.goBack(), peekId);
+    await expect.poll(() => app.evaluate(({ webContents }, id) => webContents.fromId(id)?.getURL(), peekId)).toBe(`${other}/top-links`);
+    await (await pageWhere(app, (u) => u === `${other}/top-links`)).locator('#scripted').click();
+    await expect.poll(async () => (await nodes(shell)).all.some((n) => n.kind === 'tab' && n.url === `${other}/sixth-scripted`)).toBe(true);
+    expect(await app.evaluate(({ webContents }, id) => webContents.fromId(id)?.getURL(), peekId)).toBe(`${other}/top-links`);
+  } finally {
+    await app.close();
+    rmSync(profile, { recursive: true, force: true, maxRetries: 3 });
+  }
+});
+
+test('#619: in a mini window, your click on its own link loads right there; no second mini window', async () => {
+  test.setTimeout(60_000);
+  const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
+  const app = await launch({ CHORD_HOME_URL: `${origin}/host`, CHORD_E2E_HOOKS: '1' }, { profile, args: ['--single-argument', `${other}/top-links`] });
+  try {
+    await pageWhere(app, isMini);
+    const page = await pageWhere(app, (u) => u === `${other}/top-links`);
+    const id = (await contentsId(app, `${other}/top-links`))!;
+    await page.locator('#plain').click();
+    await expect.poll(() => app.evaluate(({ webContents }, i) => webContents.fromId(i)?.getURL(), id)).toBe(`${other}/fifth`);
+    expect(app.windows().filter((p) => !p.isClosed() && isMini(p.url())).length).toBe(1);
   } finally {
     await app.close();
     rmSync(profile, { recursive: true, force: true, maxRetries: 3 });

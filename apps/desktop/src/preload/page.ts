@@ -157,6 +157,27 @@ if ((protocol === 'https:' || protocol === 'http:') && isTop) {
   // <noscript> parse is a Trusted Types sink (#617 r1, B). Main's look reads it (tabs.ts' SANDBOX_LOOK).
   ipcRenderer.send('page:sandbox', { domain, opaque: page.origin === 'null', web: true, url: page.location.href });
 }
+// #619: a link you clicked in this top document that opens a new window (target=_blank): told to main, from this world
+// before the page's handlers, so Peek or a mini window can load it right there. A trusted, plain left click only (a
+// script's click isn't trusted; a modifier asks for a tab behind); a frame's links never reach here.
+if ((protocol === 'https:' || protocol === 'http:') && isTop) {
+  type Clicked = { isTrusted: boolean; button: number; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean; altKey: boolean; target: unknown };
+  type Anchor = { href?: unknown; target?: unknown };
+  (globalThis as unknown as { addEventListener(type: string, listener: (event: Clicked) => void, capture: boolean): void }).addEventListener(
+    'click',
+    (event) => {
+      try {
+        if (!event.isTrusted || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+        const a = (event.target as { closest?(s: string): Anchor | null } | null)?.closest?.('a[href]');
+        if (!a || String(a.target).toLowerCase() !== '_blank' || typeof a.href !== 'string') return;
+        ipcRenderer.send('page:linkClick', { href: a.href });
+      } catch {
+        // Nothing said: the link opens as any new-tab link from a floating page does.
+      }
+    },
+    true,
+  );
+}
 // Web pages only: not an extension's pages, which share the session, nor a blank frame's.
 if ((protocol === 'https:' || protocol === 'http:') && isTop) {
   // The page calls this through the bridge: only the value crosses, and main takes only the top frame's.
