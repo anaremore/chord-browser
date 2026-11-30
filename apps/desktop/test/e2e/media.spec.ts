@@ -17,6 +17,9 @@ import { ARTWORK_PNG, mediaPage, talkPage, twitchPage } from '../fixtures/media'
 import { dispatch, isOverlay, isSettings, isShell, launch, leavePlaying, newPage, pageWhere, runAction, where } from './a11y-kit';
 import { failOnMainErrors } from './main-errors';
 
+// #514: a timer fired in main with no callback here once (Windows). Main says which, if it happens again.
+process.env['CHORD_E2E_TIMER_DIAG'] ??= '1';
+
 failOnMainErrors();
 
 let site: { server: Server; origin: string };

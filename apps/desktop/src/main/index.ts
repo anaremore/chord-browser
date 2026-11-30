@@ -94,12 +94,19 @@ import { playerRoot } from './player/paths';
 import { UPDATE_PUBLIC_KEY } from './update-key';
 import { takeUpdateFailure } from './update-outcome';
 import { RELEASE_DOWNLOADS } from './update-signing';
+import { brokenTimers, isTimerCallbackError, startTimerDiagnostic, timerDiagnosticWanted } from './timer-diagnostic';
 
 // A bug in main must never put up Electron's "JavaScript error" box (a native dialog that
 // beeps on Windows). Log it and keep going, as Electron does after that box is closed.
 // The E2E suite fails any test whose run logs one of these lines.
-process.on('uncaughtException', (error) => console.error('[chord] Uncaught exception in main:', error));
+process.on('uncaughtException', (error) => {
+  console.error('[chord] Uncaught exception in main:', error);
+  // Which timer fired with no callback (#514): test-only, right after the error so the E2E watch carries it.
+  if (timerDiagnosticWanted() && isTimerCallbackError(error)) console.error(`[chord] timer diagnostic (#514):\n${brokenTimers()}`);
+});
 process.on('unhandledRejection', (reason) => console.error('[chord] Unhandled rejection in main:', reason));
+// Test-only (CHORD_E2E_TIMER_DIAG=1): where each timer was made, for that diagnostic.
+if (timerDiagnosticWanted()) startTimerDiagnostic();
 
 // Before `ready`: privileged schemes, identity (decides userData), sandbox for every renderer.
 registerSchemes();
