@@ -4,9 +4,12 @@ import { emptyState, IDLE_LIVE, nodeOf, setNode } from '@chord/core';
 import { SYSTEM_SHARE_SOURCE } from '@chord/ipc';
 import type { DesktopCapturerSource, Session, Streams, WebContents, WebFrameMain } from 'electron';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type * as DisplayCapture from '../../src/main/display-capture';
 
-const electron = vi.hoisted(() => ({ getSources: vi.fn(), fromFrame: vi.fn() }));
+const electron = vi.hoisted(() => ({ getSources: vi.fn(), fromFrame: vi.fn(), pickerAsked: vi.fn() }));
 vi.mock('electron', () => ({ desktopCapturer: { getSources: electron.getSources }, webContents: { fromFrame: electron.fromFrame } }));
+// The picker's own word to display-capture.ts that it was asked (a grant it never hears of stops the asker).
+vi.mock('../../src/main/display-capture', async (actual) => ({ ...(await actual<typeof DisplayCapture>()), pickerAsked: electron.pickerAsked }));
 
 const { ScreenShareBroker, systemPickerFor } = await import('../../src/main/screen-share');
 
@@ -126,6 +129,17 @@ const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 describe('the share picker', () => {
   beforeEach(() => electron.getSources.mockReset());
   afterEach(() => vi.useRealTimers());
+
+  it('tells display-capture.ts it was asked, first, for every request: the grant that let it through is the picker’s (#517 round 4)', async () => {
+    const t = setup();
+    electron.pickerAsked.mockClear();
+    electron.getSources.mockResolvedValue([]);
+    // As the handler is called, before it answers or awaits anything (display-capture.ts checks right after its grant).
+    void t.ask();
+    expect(electron.pickerAsked).toHaveBeenCalledTimes(1);
+    void t.ask();
+    expect(electron.pickerAsked).toHaveBeenCalledTimes(2);
+  });
 
   it('lists tabs at once, then screens and windows by name, then fills in their pictures', async () => {
     let picture: (sources: DesktopCapturerSource[]) => void = () => {};

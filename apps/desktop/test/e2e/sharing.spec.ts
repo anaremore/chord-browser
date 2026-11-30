@@ -9,7 +9,7 @@
  * Sharing a tab needs no screen and no system picker, so all of this runs on
  * every OS and display server (web.spec.ts shares a screen, where there is one).
  */
-import { createServer, type Server } from 'node:http';
+import { createServer, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { expect, test, type ElectronApplication, type Page } from '@playwright/test';
 import { mediaPage } from '../fixtures/media';
@@ -55,6 +55,8 @@ const slides = `<style>html, body { margin: 0; height: 100%; background: rgb(255
 let site: { server: Server; origin: string; host: string };
 /** What pages told the server (a desktop source that reached the page says so at once). */
 const reached: string[] = [];
+/** #517 round 4, B7: the documents whose response the server keeps open, to cut once they share. */
+const truncated: ServerResponse[] = [];
 test.beforeAll(async () => {
   const pages: Record<string, string> = {
     '/meet': capturer('Meet'),
@@ -148,6 +150,15 @@ test.beforeAll(async () => {
       const { port: at } = server.address() as AddressInfo;
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
       res.end(`<title>Framed desktop</title><iframe allow="display-capture" src="http://localhost:${at}/desktop-inner"></iframe>`);
+      return;
+    }
+    // B7: the whole page sent, its response left open (chunked, or a Content-Length it never reaches) to be cut later:
+    // the document has committed, and its body then fails.
+    if (path === '/cheat-trunc-chunked' || path === '/cheat-trunc-length') {
+      const body = capturer('Cheat trunc') + `<p>${'x'.repeat(8192)}</p>`;
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', ...(path.endsWith('length') ? { 'content-length': String(Buffer.byteLength(body) + 100_000) } : {}) });
+      res.write(body);
+      truncated.push(res);
       return;
     }
     if (path === '/204') {
@@ -437,6 +448,21 @@ test('a page that patches its own world, or claims the hook’s names from an ea
         }
       }
       // The capturing page goes elsewhere: a share shown as ended on main is still going, and ends with its document.
+      await page.goto(`${site.origin}/other`);
+    }
+    // #517 round 4, B7: a committed page whose body then fails (the server cuts it: chunked, or short of its
+    // Content-Length) is still the page, capturing: still shown sharing, and Stop ends it.
+    for (const how of ['chunked', 'length']) {
+      const path = `/cheat-trunc-${how}`;
+      await open(shell, path, false);
+      const page = await pageWhere(app, (url) => url === `${site.origin}${path}`);
+      await expect(row(shell, 'Cheat trunc')).toBeVisible();
+      await shareTab(page, popover, /Slides/, false);
+      truncated.splice(0).forEach((res) => res.socket?.destroy());
+      if (await stillSharing(page, 'Cheat trunc')) {
+        await row(shell, 'Cheat trunc').locator('[aria-label="Stop sharing"]').click();
+        await expect.poll(() => captured(page), `Cheat trunc (${how})`).toBe(false);
+      }
       await page.goto(`${site.origin}/other`);
     }
     // A committed error page ends a share (#517 round 1, B4): the page is gone, and its capture with it.
