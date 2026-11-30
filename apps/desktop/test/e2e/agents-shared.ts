@@ -76,6 +76,8 @@ export const cardOf = (popover: Page, name: string) => popover.getByRole('alertd
 /** Answer the card as you would: once it's shown (its buttons wait a moment before they take a click). */
 export async function answer(app: ElectronApplication, name: string, button: 'Deny' | 'Allow once' | 'Always allow' | 'Close'): Promise<void> {
   const popover = await pageWhere(app, isPopover);
+  // #327: what the card's buttons went through from here, for the diagnostic below (never changes the test).
+  await capped(popover.evaluate(watchCards));
   const card = cardOf(popover, name);
   await expect(card).toBeVisible({ timeout: 15_000 });
   await popover.waitForTimeout(600);
@@ -94,6 +96,38 @@ const PROBE_MS = 2000;
 
 const capped = <T>(probe: Promise<T>): Promise<T | string> =>
   Promise.race([probe.catch((e: unknown) => `failed: ${String(e).split('\n')[0]}`), new Promise<string>((r) => setTimeout(() => r('no answer'), PROBE_MS))]);
+
+/**
+ * #327: in the popover's page, a log of its cards' states as they change (`window.__chordCardLog`, 60 at most): when a
+ * card appears, when its buttons stop waiting (`aria-disabled`/`data-waiting`, cleared by AgentCard's timer after
+ * promptInputDelay) and when it goes, and the page's focus and visibility changes, each with performance.now(). Once
+ * per popover page.
+ */
+function watchCards(): void {
+  const w = window as unknown as { __chordCardLog?: unknown[] };
+  if (w.__chordCardLog) return;
+  const log: unknown[] = (w.__chordCardLog = []);
+  const add = (entry: Record<string, unknown>) => {
+    log.push({ t: Math.round(performance.now()), ...entry });
+    if (log.length > 60) log.shift();
+  };
+  let last = '';
+  const read = () => {
+    const cards = [...document.querySelectorAll('[role="alertdialog"]')].map((d) => ({
+      name: d.getAttribute('aria-label'),
+      waiting: d.querySelectorAll('button[data-waiting]').length,
+      ariaDisabled: d.querySelectorAll('button[aria-disabled="true"]').length,
+      disabled: [...d.querySelectorAll('button')].filter((b) => (b as HTMLButtonElement).disabled).length,
+    }));
+    const now = JSON.stringify(cards);
+    if (now === last) return;
+    last = now;
+    add({ cards });
+  };
+  new MutationObserver(read).observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ['aria-disabled', 'data-waiting', 'disabled', 'role'] });
+  for (const type of ['visibilitychange', 'focus', 'blur'] as const) window.addEventListener(type, () => add({ event: type, visibility: document.visibilityState, hasFocus: document.hasFocus() }), true);
+  read();
+}
 
 /**
  * #327: why Playwright found the card's button not "visible, enabled and stable", as `[diagnostic]` lines (CI's flaky
@@ -127,6 +161,12 @@ async function popoverDiagnostic(app: ElectronApplication, popover: Page, button
               boxes,
               style: style && { visibility: style.visibility, display: style.display, opacity: style.opacity, pointerEvents: style.pointerEvents },
               ariaDisabled: el?.getAttribute('aria-disabled') ?? null,
+              dataWaiting: el?.getAttribute('data-waiting') ?? null,
+              disabled: el ? (el as HTMLButtonElement).disabled : null,
+              active: document.activeElement ? `${document.activeElement.tagName} ${(document.activeElement.textContent ?? '').trim().slice(0, 30)}` : null,
+              // When its card appeared and its buttons stopped waiting, against now (watchCards' log).
+              now: Math.round(performance.now()),
+              cardLog: (window as unknown as { __chordCardLog?: unknown[] }).__chordCardLog ?? 'not watched',
               framesIn500ms: frames,
               visibility: document.visibilityState,
               hasFocus: document.hasFocus(),
