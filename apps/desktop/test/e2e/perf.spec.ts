@@ -64,7 +64,7 @@ interface Check {
 }
 
 interface Row {
-  group: 'launch' | 'command bar' | 'frames' | 'renders' | 'page view' | 'memory' | 'passwords' | 'export' | 'import' | 'sync';
+  group: 'launch' | 'command bar' | 'frames' | 'renders' | 'page view' | 'memory' | 'passwords' | 'export' | 'import' | 'sync' | 'snapshot';
   name: string;
   scenario: string;
   motion: 'on' | 'off' | null;
@@ -253,6 +253,13 @@ function startSite(): Promise<{ server: Server; origin: string }> {
     // Peek over a page that draws every frame, as a playing video does (the *peek:* test).
     if (req.url === '/peek-from') return void res.end('<title>Peek from</title><p><a id="playing" href="/playing">Playing</a></p>');
     if (req.url === '/playing') return void res.end(PLAYING);
+    // An agent's snapshot of a heavy page (#502): 400 icon buttons (2,800 SVG elements) and 400 labelled fields.
+    if (req.url === '/svg-icons')
+      return void res.end(
+        '<title>Icons</title><main>' +
+          Array.from({ length: 400 }, (_, i) => `<button aria-label="Icon ${i}"><svg width=16 height=16 viewBox="0 0 16 16"><g><path d="M0 0h16v16H0z"/><circle cx=8 cy=8 r=4 /><rect x=2 y=2 width=4 height=4 /><line x1=0 y1=0 x2=16 y2=16 /><polyline points="0,16 8,8 16,16" /></g></svg></button><label>Field ${i} <input name="f${i}"></label>`).join('') +
+          '</main>',
+      );
     res.end(n ? `<title>Page ${n}</title><h1>Page ${n}</h1><p>${'Words on a page. '.repeat(40)}</p>` : '<title>Home</title><p>Home</p>');
   });
   return new Promise((done) => server.listen(0, '127.0.0.1', () => done({ server, origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}` })));
@@ -625,6 +632,46 @@ test("memory: Chord's own processes, idle with one window and one page", async (
  * The page's load time is held only on reference hardware, as every time is. Waking the agent on a
  * sign-in page is reported: one script compile and a scan.
  */
+/**
+ * An agent's snapshot of a heavy page (#502), as a multiple of a plain walk of the same page in the same world (the
+ * hook's baseline: checkVisibility and computed style per element, 8 times over), alternated so load falls on both:
+ * held on every runner, as a ratio holds where milliseconds don't. The walk made once per document is what keeps it
+ * here: 0.44× in the Linux container (17.9 ms against 40.7 ms); compiled anew for each snapshot, as before #502, it was
+ * 0.61× (23.7 ms against 38.9 ms). The limit is between, with a quarter's headroom over the first.
+ */
+const SNAPSHOT_HEAVY_RATIO = 0.55;
+
+test('snapshot: an agent’s outline of a heavy page, against a plain walk of it', async () => {
+  test.setTimeout(180_000);
+  cpuBusy = await measureCpuBusy();
+  const app = await launch({});
+  try {
+    await launchTimings(app);
+    const page = await pageWhere(app, (u) => u.startsWith(site.origin));
+    const url = `${site.origin}/svg-icons`;
+    await page.goto(url);
+    const timed = (await app.evaluate(
+      (_electron, [u, runs]) => (globalThis as unknown as { chordTestHooks: { agentSnapshotTimes(u: string, r: number): Promise<unknown> } }).chordTestHooks.agentSnapshotTimes(u, runs),
+      [url, 21] as const,
+    )) as { times: number[]; walk: number[]; nodes: number; cut: Record<string, boolean> | null } | null;
+    expect(timed, 'the page’s snapshot').not.toBeNull();
+    // The first of each is the warm-up (the walk made in that document).
+    const snapshotMs = median(timed!.times.slice(1));
+    const walkMs = median(timed!.walk.slice(1));
+    record({
+      group: 'snapshot',
+      name: 'Snapshot of a heavy page',
+      scenario: `/svg-icons: 400 icon buttons, 2,800 SVG elements, 400 fields (${timed!.nodes} nodes)`,
+      motion: null,
+      locked: null,
+      checks: [check('against a plain walk', snapshotMs / walkMs, SNAPSHOT_HEAVY_RATIO, { locked: null, unit: '×' })],
+      detail: { snapshotMs: round(snapshotMs), walkMs: round(walkMs), cut: timed!.cut },
+    });
+  } finally {
+    await app.close();
+  }
+});
+
 test('passwords: the sentinel on a page without a sign-in field, and the agent woken on one', async () => {
   test.setTimeout(180_000);
   cpuBusy = await measureCpuBusy();

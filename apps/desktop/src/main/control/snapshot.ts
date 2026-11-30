@@ -546,7 +546,12 @@ export interface OthersRead {
 function snapshotScript(owner: string, token: string, pinned = true, boxes = false, probe: SnapshotProbe = {}, frameRefs = false, other: OtherFrameRead = {}): string {
   const args = { owner, token, pinned, boxes, probe, frameRefs, scan: SNAPSHOT_SCAN, ms: SNAPSHOT_SCAN_MS, maxRefs: SNAPSHOT_MAX_REFS, nameMax: SNAPSHOT_NAME_MAX, owners: SNAPSHOT_OWNERS, history: SNAPSHOT_HISTORY, mark: other.mark === true, expectOrigin: other.origin ?? null, depthBase: other.depth ?? 0, keepRead: other.keep !== false, allText: other.keep === false };
   if (other.nameMax !== undefined) args.nameMax = Math.max(1, Math.min(2000, other.nameMax));
-  return String.raw`((args) => {
+  // The walk is made once per document, in Chord's world, and called after (#502): a script compiled anew for each
+  // snapshot made its small functions (DOM_LIB's helpers, the role and name rules) new each time, so V8 never kept what
+  // it learned of them; kept, they're optimized, and a snapshot of a typical page takes about 30% less. Its source
+  // differs only by `boxes` (TEXT_LIB), which names it; every other value comes in `args`. No page reaches that world.
+  const walk = `globalThis[Symbol.for('__chordSnapshotWalk${boxes ? 'Boxes' : ''}')]`;
+  return String.raw`((args) => { const run = ${walk} || (${walk} = (args) => {
   ${SNAPSHOT_LIB}
   ${boxes ? TEXT_LIB : ''}
   // A frame of another origin, read in its own world (#275): its document's own origin (never its URL's: a sandboxed
@@ -890,7 +895,7 @@ function snapshotScript(owner: string, token: string, pinned = true, boxes = fal
     while (all.size > 8) all.delete(all.keys().next().value);
   }
   return { url: location.href, title: document.title, nodes, cut };
-})(${JSON.stringify(args)})`;
+}); return run(args); })(${JSON.stringify(args)})`;
 }
 
 /** What wait_for looks for (M2g-1): a text, or an element by its role and exact name; and whether it's to show or go. */
