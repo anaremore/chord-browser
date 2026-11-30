@@ -184,6 +184,8 @@ export class SyncApp {
   private version = 0;
   /** Off: nothing moves (a sync app not running). */
   paused = false;
+  /** Computers offline (#595): nothing goes up from their folder or comes down to it, until they're back. */
+  readonly offline = new Set<string>();
   conflicts = 0;
   restores = 0;
   /** A computer's version of a file lost its name to another's (it's kept beside it, as a conflicted copy). */
@@ -219,6 +221,7 @@ export class SyncApp {
   }
 
   private upload(computer: string, path: string): void {
+    if (this.offline.has(computer)) return this.schedule(1000, () => this.upload(computer, path));
     const dirty = this.dirty.get(computer)!;
     if (!dirty.has(path)) return;
     dirty.delete(path);
@@ -261,6 +264,7 @@ export class SyncApp {
     const partial = this.rng.chance(0.15);
     const cut = this.rng.next();
     this.schedule(delay, () => {
+      if (this.offline.has(computer)) return this.deliverTo(computer, path, 1000);
       const now = file();
       if (!now) return;
       // A change of its own to the file not up yet: the upload sorts it out.
@@ -313,6 +317,7 @@ export class SyncApp {
       for (const job of jobs) job.run();
       // Deliveries still in parts, and anything a job scheduled: done at once, whole.
       for (const [computer, folder] of this.folders) {
+        if (this.offline.has(computer)) continue;
         for (const path of this.dirty.get(computer)!) this.upload(computer, path);
         for (const [path, file] of this.cloud) {
           const mine = folder.files.get(path)?.bytes ?? null;
