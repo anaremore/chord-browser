@@ -111,6 +111,14 @@ test.beforeAll(async () => {
       ' f.contentWindow.MediaDevices.prototype.getDisplayMedia.call(navigator.mediaDevices, { video: true, audio: true }).then((s) => { got = s; document.documentElement.dataset.share = "sharing"; }, (e) => { document.documentElement.dataset.share = "refused: " + e.name; }); };' +
       ' window.cheat = () => got.getVideoTracks()[0].clone().stop();' +
       ' window.capturing = () => !!got && got.getVideoTracks().some((t) => rr.call(t) === "live"); }</script>',
+    // #517 round 3, B6: a page opens a named popup, and the tab goes to another page of the site, which shares, finds the
+    // popup by its name (no new window), clones its track with the popup's prototype, and stops the original.
+    '/cheat-popup-open':
+      '<title>Cheat popup open</title><button id="pop">Pop</button><script>document.getElementById("pop").onclick = () => { window.open("", "pp", "width=200,height=200"); };</script>',
+    '/cheat-popup':
+      capturer('Cheat popup') +
+      KEPT +
+      "<script>window.cheat = () => { const p = window.open('', 'pp'); const t = window.firstTrack(); window.keep = p.MediaStreamTrack.prototype.clone.call(t); t.stop(); }; window.unpop = () => window.open('', 'pp').close();</script>",
     // B4: once shared, a navigation that never commits (a 204): the page, and its capture, stay.
     '/cheat-204': capturer('Cheat 204'),
     '/204': '',
@@ -454,6 +462,25 @@ test('a page that patches its own world, or claims the hook’s names from an ea
     await expect(row(shell, 'Cheat key').locator('[aria-label="Stop sharing"]')).toHaveCount(0);
     await shareTab(key, popover, /Slides/, false);
     await stillSharing(key, 'Cheat key');
+    // #517 round 3, B6: a popup of the tab's outlives the page that opened it: the next page reaches it by its name.
+    await open(shell, '/cheat-popup-open', false);
+    const opener = await pageWhere(app, (url) => url === `${site.origin}/cheat-popup-open`);
+    const windows = app.windows().length;
+    await opener.click('#pop');
+    await expect.poll(() => app.windows().length).toBe(windows + 1);
+    await opener.goto(`${site.origin}/cheat-popup`);
+    await expect(row(shell, 'Cheat popup')).toBeVisible();
+    await shareTab(opener, popover, /Slides/, false);
+    await opener.evaluate(() => (window as unknown as { cheat(): void }).cheat());
+    if (await stillSharing(opener, 'Cheat popup')) {
+      await row(shell, 'Cheat popup').locator('[aria-label="Stop sharing"]').click();
+      await expect(shell.getByText("Chord can't stop this share.", { exact: false }), 'Cheat popup').toBeVisible();
+      // The popup closed: the clone made with its prototype outlives it, and the share is still shown.
+      await opener.evaluate(() => (window as unknown as { unpop(): void }).unpop());
+      await expect.poll(() => app.windows().length).toBe(windows);
+      await stillSharing(opener, 'Cheat popup');
+    }
+    await opener.goto(`${site.origin}/other`);
     expect(broken).toEqual([]);
   } finally {
     await app.close();

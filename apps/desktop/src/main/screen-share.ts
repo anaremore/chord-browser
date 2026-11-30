@@ -367,14 +367,15 @@ export class ScreenShareBroker {
     const stopped = share.frame.isDestroyed() ? 0 : await askFrame(share.frame, 'stop');
     // -1: Chord heard of no track of the page's, so it can't reach the share; otherwise it ended all it heard of.
     // A page with another realm (B5): what Chord heard of is stopped, but a track it wasn't told of may go on: said so.
-    if (stopped < 0 || this.realms.has(nodeId)) this.deps?.cantStop(nodeId, share.host);
+    if (stopped < 0 || this.tainted(nodeId)) this.deps?.cantStop(nodeId, share.host);
     else this.ended(nodeId);
   }
 
   /** A tab navigated away or closed: whatever it asked for is refused, and its share is over. */
   forgetTab(nodeId: NodeId): void {
-    // Another page: its realms are its own (#517 round 2, B5).
-    this.realms.delete(nodeId);
+    // Another page: the frames and windows its page made are its own (#517 round 2, B5), unless a popup of the tab's is
+    // still open: it and the next page reach each other (round 3, B6).
+    if (!this.popups.has(nodeId)) this.realms.delete(nodeId);
     let changed = false;
     for (let i = this.pending.length - 1; i >= 0; i--) {
       if (this.pending[i]!.nodeId !== nodeId) continue;
@@ -396,7 +397,33 @@ export class ScreenShareBroker {
     this.realms.add(nodeId);
   }
 
+  /**
+   * #517 round 3, B6: a popup the tab opened (or one of its popups did), open until the returned function is called. A
+   * popup outlives the page that opened it: the next page of the tab reaches it by its name (`window.open('', name)`, no
+   * new window) and it reaches the page through `opener`. So every page of the tab while one is open is one with another
+   * realm, as B5's: its share is never shown ended on a check until another page replaces it with none open (a clone made
+   * with the popup's prototypes outlives the popup).
+   */
+  popupOpened(nodeId: NodeId): () => void {
+    this.popups.set(nodeId, (this.popups.get(nodeId) ?? 0) + 1);
+    this.realms.add(nodeId);
+    let open = true;
+    return () => {
+      if (!open) return;
+      open = false;
+      const left = (this.popups.get(nodeId) ?? 1) - 1;
+      if (left > 0) this.popups.set(nodeId, left);
+      else this.popups.delete(nodeId);
+    };
+  }
+
+  /** Realms Chord's hook isn't in: the page's frames or windows, or a popup of the tab's open while it was the page. */
+  private tainted(nodeId: NodeId): boolean {
+    return this.realms.has(nodeId);
+  }
+
   private readonly realms = new Set<NodeId>();
+  private readonly popups = new Map<NodeId, number>();
 
   isSharing(nodeId: NodeId): boolean {
     return this.sharing.has(nodeId);
@@ -475,7 +502,7 @@ export class ScreenShareBroker {
     // No answer (no preload, a hung page), or no track of this share told of yet: keep showing it.
     const now = await askFrame(share.frame, 'count');
     share.checking = false;
-    if (this.realms.has(nodeId)) return;
+    if (this.tainted(nodeId)) return;
     if (now && now.live === 0 && now.heard > share.heardBefore) this.ended(nodeId);
   }
 
