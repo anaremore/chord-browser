@@ -522,7 +522,8 @@ export class Browser {
         contents.on('did-navigate', () => options.screenShare.forgetTab(nodeId));
         // A frame made, or a window opened, by the page: realms Chord's sharing hook isn't in (#517 round 2, B5).
         contents.on('frame-created', (_event, details) => {
-          if (details.frame?.parent) options.screenShare.otherRealm(nodeId);
+          // Not the main frame; one Electron can't name any more is taken as a frame (round 3: fail closed).
+          if (!details.frame || details.frame.parent) options.screenShare.otherRealm(nodeId);
         });
         contents.on('did-create-window', () => options.screenShare.otherRealm(nodeId));
         contents.on('did-fail-load', (_event, errorCode, _description, _url, isMainFrame) => {
@@ -623,6 +624,9 @@ export class Browser {
         else if (windowId) this.store.dispatch({ t: 'tab.open', windowId, url, background: true });
       },
       onPopupCreated: (contents, openerNodeId) => {
+        // Open until it closes: the tab's share is never shown ended on a check meanwhile, whatever page it's on (#517
+        // round 3, B6). A popup's own popups count for the tab too (openerNodeId is the tab's).
+        contents.once('destroyed', options.screenShare.popupOpened(openerNodeId));
         this.safeBrowsing.attachPopup(contents, openerNodeId);
         options.adBlocking.attachPage(contents);
         this.effects.attachPage(contents);
