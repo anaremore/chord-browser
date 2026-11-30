@@ -362,6 +362,10 @@ export async function startAgentSite(): Promise<{ server: Server; origin: string
       '<select id=sl aria-label="Size"><option selected>Small</option><option>option-label-x</option></select><button aria-labelledby=sl>Pick</button></main>' +
       '<script>host.attachShadow({ mode: "open" }).innerHTML = "<button>In the shadow</button>";</script>',
     // Neon's review of #110: closed shadow roots, a page's own capture listeners, file inputs.
+    // #531: a page that rewrites itself as it loads (document.open() takes the window's listeners away), then opens a
+    // file input from its button.
+    '/rewrite-file':
+      '<title>Rewrite file</title><p>loading</p><script>setTimeout(() => { document.open(); document.write("<title>Rewrite file</title><input type=file id=f hidden><button>Attach</button>"); document.close(); document.querySelector("button").onclick = () => document.getElementById("f").click(); }, 100);</script>',
     '/neon':
       '<title>Neon</title><style>body{margin:0;padding:20px}.row{display:block;margin:12px 0}</style><main>' +
       '<x-deal class=row role=button tabindex=0 aria-label="Closed deal" id=deal></x-deal>' +
@@ -687,6 +691,9 @@ export async function startAgentSite(): Promise<{ server: Server; origin: string
       // #336 (Neon's NSF1): a blank frame that cancels the note on its own window, or removes itself as print begins.
       ' "silence-cancel": () => { const f = frame(); f.contentWindow.addEventListener("chord:print-held", (e) => e.preventDefault(), true); f.contentWindow.print(); },' +
       ' "silence-remove": () => { const f = frame(); f.contentWindow.addEventListener("beforeprint", () => f.remove()); f.contentWindow.print(); },' +
+      // #531: a page that rewrites itself (document.open() takes the window's listeners away), then prints, in one task.
+      ' "rewrite-print": () => { document.open(); document.write("<title>Print</title><main><p id=log></p></main>"); document.close(); window.print(); },' +
+      ' "rewrite-exec": () => { document.open(); document.write("<title>Print</title><main><p id=log></p></main>"); document.close(); document.execCommand("print"); },' +
       // #336 (Fable's N4): a page waiting on afterprint goes on.
       ' "afterprint": () => { addEventListener("beforeprint", () => log("beforeprint")); addEventListener("afterprint", () => log("afterprint")); window.print(); },' +
       // #336 (Fable's S3): a second print, another way, 183 ms after the first: both said.

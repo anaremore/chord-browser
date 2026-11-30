@@ -62,6 +62,12 @@ test.beforeAll(async () => {
     // Neon's B2: the top goes to a blob: page that prints as it loads.
     '/printer-blob':
       '<title>Blob</title><script>function go() { const page = [`<title>Blob page</title><p id=log>before </p><scr`, `ipt>window.print(); log.textContent += String.fromCharCode(97, 102, 116, 101, 114);</scr`, `ipt>`].join(``); location.href = URL.createObjectURL(new Blob([page], { type: `text/html` })); }</script><button onclick="go()">Print</button>',
+    // #531: pages that rewrite themselves (document.open() takes the window's listeners away), then copy on the
+    // assistant's click: in the same task as the rewrite, or a rewrite as it loads and the copy later.
+    '/rewrite-copy':
+      '<title>Rewrite copy</title><p id=copyme>page-clipboard-text</p><button onclick="document.open(); document.write(`<title>Rewrite copy</title><p id=copyme>page-clipboard-text</p>`); document.close(); getSelection().selectAllChildren(document.getElementById(`copyme`)); document.execCommand(`copy`)">Copy</button>',
+    '/rewritten':
+      '<title>Rewritten</title><p>loading</p><script>setTimeout(() => { document.open(); document.write("<title>Rewritten</title><p id=copyme>page-clipboard-text</p><button>Copy</button>"); document.close(); document.querySelector("button").onclick = () => { getSelection().selectAllChildren(document.getElementById("copyme")); document.execCommand("copy"); }; }, 100);</script>',
     '/form': '<title>Sign up</title><form><label>Full name <input name=name></label> <label>Email <input name=email></label> <button type=button onclick="this.form.reset()">Reset</button></form>',
     // M2e-2b: what a click can set off. Each button's outcome goes in the page's log (and the passkey's time, for the
     // pending-request check: one asked with a 20 s timeout while Chord holds WebAuthn).
@@ -430,6 +436,39 @@ test('after a turn that only filled a form (its card answered), the next message
       }
     })();
     if (acted) console.log(`acting: ${acted}`);
+    await app.close();
+    rmSync(profile, { recursive: true, force: true });
+    rmSync(config, { recursive: true, force: true });
+  }
+});
+
+test('a page that rewrites itself (document.open()), then copies on the assistant’s click: the clipboard is put back (#531)', async () => {
+  test.setTimeout(150_000);
+  test.skip(!process.env['CI'] && !process.env['CHORD_E2E_DISPLAY'], 'uses the system clipboard: run it in the Linux container or CI');
+  const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
+  const config = mkdtempSync(join(tmpdir(), 'chord-claude-'));
+  const app = await launch(profile, config);
+  try {
+    const shell = await shellOf(app);
+    const panel = await openAssistant(shell);
+    let turns = 0;
+    for (const path of ['/rewrite-copy', '/rewritten']) {
+      await dispatch(shell, { t: 'tab.open', windowId: (await where(shell)).windowId, url: `${site.origin}${path}` });
+      await expect.poll(() => app.windows().some((p) => p.url().startsWith(`${site.origin}${path}`))).toBe(true);
+      await shell.waitForTimeout(600);
+      await app.evaluate(({ clipboard }) => clipboard.writeText('yours'));
+      await send(panel, act([{ tool: 'snapshot' }, { tool: 'click', name: 'Copy' }]));
+      if (turns === 0) {
+        const siteCard = panel.getByRole('group', { name: /^Let the assistant click and type on / });
+        await expect(siteCard).toBeVisible({ timeout: 20_000 });
+        await shell.waitForTimeout(700);
+        await siteCard.getByRole('button', { name: 'Allow for this chat' }).click();
+      }
+      await expect.poll(() => actingTurns(config), { timeout: 30_000 }).toBe(++turns);
+      // The page's copy happened (its text is what the page copied), and it's put back once the click can set nothing off.
+      await expect.poll(() => app.evaluate(({ clipboard }) => clipboard.readText()), { timeout: 15_000, message: path }).toBe('yours');
+    }
+  } finally {
     await app.close();
     rmSync(profile, { recursive: true, force: true });
     rmSync(config, { recursive: true, force: true });
