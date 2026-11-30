@@ -490,7 +490,7 @@ test('a page that rewrites itself (document.open()), then copies on the assistan
     const allow = panel.getByRole('group', { name: /^Let the assistant click and type on / }).getByRole('button', { name: 'Allow for this chat' });
     // Copies in the same task as the click: the click's own result says it (round 1, S3). Copies that land after the
     // click's result (in the lease's tail, or past a navigation): seen to land first, so the row never passes without them.
-    const inResult = ['/rewrite-copy', '/rewritten', '/rewrite-stop'];
+    const inResult = ['/rewrite-copy', '/rewritten', '/rewrite-stop', '/slow-copy'];
     const landsLate = ['/rewrite-stop-nav?later', '/r3-decoy-tail'];
     let turns = 0;
     for (const [i, path] of ['/rewrite-copy', '/rewritten', '/rewrite-stop', '/rewrite-stop-later', '/rewrite-stop-nav', '/rewrite-stop-nav?later', '/r3-decoy-tail', '/r3-two-copies', '/slow-copy'].entries()) {

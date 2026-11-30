@@ -6,7 +6,8 @@
  *
  * Said twice (#568): as the event starts (this listener is the window's first), and again from a task after it
  * (`later`), once every listener, the page's too, has run and written what it copies. Main takes the clipboard a moment
- * after the last report, so a page listener slow to write (over the moment main waits) is still taken as the page's.
+ * after the last report, so a page listener slow to write (over the moment main waits) is still taken as the page's,
+ * however slow: past COPY_SETTLE_MAX_MS, the second report starts a taking of its own, which that cap doesn't limit.
  */
 type CopyWindow = { addEventListener(type: string, listener: (event: { isTrusted: boolean }) => void, capture: boolean): void };
 
