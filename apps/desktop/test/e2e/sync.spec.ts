@@ -7,7 +7,7 @@
  * keeps what it has. The system's folder picker is answered in main, so no
  * window but Chord's opens.
  */
-import { mkdtempSync, readdirSync, renameSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, renameSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test, type ElectronApplication, type Page } from '@playwright/test';
@@ -302,6 +302,12 @@ test('a passphrase changed on one computer pauses the other until it has it; wit
       renameSync(moved, folder);
       await hooks(again.app, 'syncRead');
       await expect(again.settings.getByText('Chord can’t find the sync folder. Is your sync app running?')).toBeVisible({ timeout: 20_000 });
+      // A change written while it's gone waits: nothing is made at the folder's path meanwhile, so it can come back (#527:
+      // a folder made there again failed this rename with ENOTEMPTY).
+      const { windowId, state } = await snapshot(again.shell);
+      await dispatch(again.shell, { t: 'chord.update', chordId: state.windows[windowId]!.activeChordId, name: 'While it was gone' });
+      await hooks(again.app, 'syncWrite');
+      expect(existsSync(moved), 'the sync folder made again while it was gone').toBe(false);
       renameSync(folder, moved);
       await hooks(again.app, 'syncRead');
       await expect(again.settings.getByText('Chord can’t find the sync folder. Is your sync app running?')).toBeHidden({ timeout: 20_000 });

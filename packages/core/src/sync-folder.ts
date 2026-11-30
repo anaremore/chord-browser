@@ -55,6 +55,10 @@ export interface SyncFs {
   append(path: string, bytes: Uint8Array): Promise<void>;
   /** A file given another name, in place of any file that had it: how a segment written in pieces appears whole. */
   rename(from: string, to: string): Promise<void>;
+  /**
+   * A folder made, its parents inside the sync folder too. Never the sync folder's own parent (the folder you chose):
+   * with that gone, or (for a path inside it) the sync folder itself, it throws FolderMissing (#527).
+   */
   mkdir(path: string): Promise<void>;
   /** A file, or a folder and everything in it. */
   remove(path: string): Promise<void>;
@@ -829,6 +833,18 @@ function sealSegment(
 }
 
 /** Another computer writes under this one's id: what a snapshot's check finds, and `copied` says. */
+/**
+ * The folder you chose for sync isn't there (or its `Chord sync` isn't, inside it): a sync app stopped, a drive or a
+ * share not mounted yet (#527). `SyncFs.mkdir` throws it rather than making either: sync never makes the folder you
+ * chose, so the real one, back, never finds an empty one in its place. A write answers `missing`; the changes wait.
+ */
+export class FolderMissing extends Error {
+  constructor() {
+    super('The sync folder isn’t there');
+    this.name = 'FolderMissing';
+  }
+}
+
 export class AnotherWriter extends Error {
   constructor() {
     super('Another computer writes under this id');
@@ -967,7 +983,13 @@ export async function appendRecords(
       ...(own.covered ? { covered: own.covered } : {}),
     };
     await opts.onAppend?.({ expect, at: 0, length: segment.bytes.length, hash: hex(c.sha256(segment.bytes)), bytes: segment.bytes });
-    await fs.mkdir(folder);
+    // The folder gone since the check above (#527): it waits, as when the check finds it gone; nothing is made.
+    try {
+      await fs.mkdir(folder);
+    } catch (error) {
+      if (error instanceof FolderMissing) return { ok: false, problem: 'missing' };
+      throw error;
+    }
     await fs.create(`${folder}/${segmentName(n)}`, segment.bytes);
     return { ok: true, own: expect, frames: expect.frames, bytes: expect.size };
   }
