@@ -540,6 +540,41 @@ test('what the assistant’s click sets off in your tab is caught: a window, a f
   }
 });
 
+test('#549: Stop’s key (Ctrl+.) pressed in the page while the assistant acts is Stop, never your input: the clipboard the page changed is put back at once', async () => {
+  test.setTimeout(120_000);
+  // The system clipboard: only where it's the test's own (the Linux container, CI's runners).
+  test.skip(!process.env['CI'] && !process.env['CHORD_E2E_DISPLAY'], 'uses the system clipboard: run it in the Linux container or CI');
+  test.skip(process.platform === 'darwin', 'Ctrl+. here; ⌘. on a Mac is the same shortcut');
+  const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
+  const config = mkdtempSync(join(tmpdir(), 'chord-claude-'));
+  const app = await launch(profile, config);
+  try {
+    const shell = await shellOf(app);
+    const panel = await openAssistant(shell);
+    await dispatch(shell, { t: 'tab.open', windowId: (await where(shell)).windowId, url: `${site.other}/tricks` });
+    await expect.poll(() => app.windows().some((p) => p.url().startsWith(`${site.other}/tricks`))).toBe(true);
+    await app.evaluate(({ clipboard }) => clipboard.writeText('yours'));
+    await send(panel, act([{ tool: 'snapshot' }, { tool: 'click', name: 'Copy' }]));
+    const siteCard = panel.getByRole('group', { name: /^Let the assistant click and type on / });
+    await expect(siteCard).toBeVisible({ timeout: 20_000 });
+    await shell.waitForTimeout(700);
+    await siteCard.getByRole('button', { name: 'Allow for this chat' }).click();
+    // Its click made the page copy: the lease will put yours back once the click can set nothing off (AFTER_MS, 6 s).
+    await expect.poll(() => app.evaluate(({ clipboard }) => clipboard.readText()), { timeout: 20_000 }).toBe('page-clipboard-text');
+    // Stop's key, in the page: Stop puts it back now, not 6 s on. (On main it was also your input, which ended the lease
+    // as yours: the page's copy stayed, as if you'd copied it.)
+    await pressReal(app, `${site.other}/tricks`, '.', ['control']);
+    await expect.poll(() => app.evaluate(({ clipboard }) => clipboard.readText()), { timeout: 3_000, message: 'put back by Stop, before the lease’s own end' }).toBe('yours');
+    await shell.waitForTimeout(7_000);
+    expect(await app.evaluate(({ clipboard }) => clipboard.readText())).toBe('yours');
+    await expect(panel.getByText('Stopped: you used the tab')).toHaveCount(0);
+  } finally {
+    await app.close();
+    rmSync(profile, { recursive: true, force: true });
+    rmSync(config, { recursive: true, force: true });
+  }
+});
+
 test('a same-origin frame in your tab: the assistant reads it, with no ref inside, and never acts there (#210, F8)', async () => {
   test.setTimeout(120_000);
   const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));

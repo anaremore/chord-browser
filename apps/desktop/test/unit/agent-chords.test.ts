@@ -137,6 +137,20 @@ describe('The bar, throttling and your hands', () => {
     expect(agentLive(t.store, 'a1')).toBeNull();
   });
 
+  it('a key Chord takes for itself in its tab (Stop’s, a new tab) never pauses it: Stop stops it as Stop does (#549)', () => {
+    const t = setup();
+    const contents = t.page('a1');
+    t.chords.wire(contents, 'a1');
+    t.store.dispatch({ t: 'tab.activate', windowId: 'w1', nodeId: 'a1' });
+    const mac = process.platform === 'darwin';
+    for (const [key, code] of [['.', 'Period'], ['t', 'KeyT']] as const)
+      (contents as unknown as EventEmitter).emit('before-input-event', {}, { type: 'keyDown', key, code, control: !mac, meta: mac, shift: false, alt: false });
+    expect(agentLive(t.store, 'a1')).toBeNull();
+    // A key of yours still does.
+    (contents as unknown as EventEmitter).emit('before-input-event', {}, { type: 'keyDown', key: 'a' });
+    expect(agentLive(t.store, 'a1')?.state).toBe('paused');
+  });
+
   it('leaving its page never asks (beforeunload)', () => {
     const t = setup();
     const contents = t.page('a1');
