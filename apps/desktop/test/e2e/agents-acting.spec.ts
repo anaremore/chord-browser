@@ -51,10 +51,12 @@ test('acting: an agent types, clicks and chooses in its own tab; the first actio
     // The page changed: the front page's refs are stale.
     expect((await mcp.call('click', { tab_id: 'a1', ref: search })).text).toBe('That ref is from an earlier snapshot. Call snapshot again, then use its refs.');
     const results = await snap();
-    // On the same site, no card again; the bar says what it's doing.
+    // On the same site, no card again; the bar says what it's doing while it does it (#565: looked for from before the
+    // call, since the wording goes once the action ends, ACT_BAR_MIN_MS after it began at least).
+    const saying = expect(shell.getByRole('status').filter({ hasText: 'Codex is clicking “Start a return”' })).toBeVisible();
     const clicked = await mcp.call('click', { tab_id: 'a1', ref: refOf(results, 'button "Start a return"') });
     expect(JSON.parse(clicked.text)).toMatchObject({ data: { done: 'Clicked “Start a return”', navigated: false } });
-    await expect(shell.getByRole('status').filter({ hasText: 'Codex is clicking “Start a return”' })).toBeVisible();
+    await saying;
     await expect(siteCardOf(popover, 'Codex')).toHaveCount(0);
     expect((JSON.parse((await mcp.call('read_tab', { tab_id: 'a1' })).text) as { content: string }).content).toContain('return started');
     // Covered: nothing is sent, and the agent hears what covers it.
