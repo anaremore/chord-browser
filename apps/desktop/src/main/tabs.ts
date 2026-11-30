@@ -152,7 +152,15 @@ function closeLater(guest: WebContents): WebContents {
 }
 /** #598's look at an adopted popup's page: #68's probe (frames.ts), in a world of its own. */
 const SANDBOX_WORLD = 4450;
-const SANDBOX_PROBE = `(() => { try { document.domain = ''; return 'no throw'; } catch (e) { return String(e && e.message); } })()`;
+/**
+ * And whether the document is the page's own, an http(s) one, as it says itself (#609 r2, Fable's BL-1): Chromium's
+ * error page for a load that failed (`chrome-error:`) isn't sandboxed, though the address it shows is the failed one.
+ */
+const SANDBOX_PROBE = `(() => {
+  let domain;
+  try { document.domain = ''; domain = 'no throw'; } catch (e) { domain = String(e && e.message); }
+  return { domain, web: location.protocol === 'http:' || location.protocol === 'https:' };
+})()`;
 /** What a look that got no answer in time gives: pending still while the page loads, a mark once it's stopped. */
 const NO_ANSWER = Symbol('no answer');
 const CLEAN_DOMAIN_ANSWER = "Failed to set the 'domain' property on 'Document': '' is an empty domain.";
@@ -1205,7 +1213,12 @@ export class TabManager {
         // script): still pending, asked again when it stops loading (#605 r2, Fable's B1). Only no answer once it's
         // stopped marks it, as any answer but the clean one does.
         if (answer === NO_ANSWER && (guest.isLoading() || mine !== looks)) return;
-        this.sandboxStates.set(nodeId, answer === CLEAN_DOMAIN_ANSWER ? 'clean' : 'sandboxed');
+        const look = answer === NO_ANSWER ? null : (answer as { domain?: unknown; web?: unknown } | null);
+        // Clean only from the page's own document: an error page (a load that failed) is clean but not its page, and
+        // leaves it pending, asked again at its next commit (#609 r2, Fable's BL-1: a dead address, then the opener's
+        // `w.location`, would otherwise lose the sandbox for good).
+        if (look?.domain === CLEAN_DOMAIN_ANSWER && look.web !== true) return;
+        this.sandboxStates.set(nodeId, look?.domain === CLEAN_DOMAIN_ANSWER ? 'clean' : 'sandboxed');
       });
     };
     guest.on('did-navigate', look);

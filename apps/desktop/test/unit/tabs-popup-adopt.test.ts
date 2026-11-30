@@ -26,8 +26,11 @@ vi.mock('../../src/main/app-icon', () => ({ windowIcon: () => undefined }));
 vi.mock('../../src/main/platform', () => ({ platform: 'linux', applyMaterial: vi.fn(), onUiScale: () => () => undefined, systemInfo: () => ({}), titleBarOverlay: () => ({}), trafficLightPosition: () => ({ x: 0, y: 0 }), windowChromeOptions: () => ({}) }));
 const { TabManager } = await import('../../src/main/tabs');
 const NODE = 'n1' as NodeId;
-const SANDBOXED = "Failed to set the 'domain' property on 'Document': Assignment is forbidden for sandboxed iframes.";
-const CLEAN = "Failed to set the 'domain' property on 'Document': '' is an empty domain.";
+const SANDBOXED_MESSAGE = "Failed to set the 'domain' property on 'Document': Assignment is forbidden for sandboxed iframes.";
+const CLEAN_MESSAGE = "Failed to set the 'domain' property on 'Document': '' is an empty domain.";
+/** What the page answers the look: Chromium's message, and whether its document is the page's own (http or https). */
+const SANDBOXED = { domain: SANDBOXED_MESSAGE, web: true };
+const CLEAN = { domain: CLEAN_MESSAGE, web: true };
 
 /**
  * `chord`: the opener's chord. `shows`: the chords the window can show (tab.open's rule for a chord asked for).
@@ -150,7 +153,7 @@ describe('A popup that becomes a tab is the page Chromium made (#598)', () => {
     const rows: [string, (() => Promise<unknown>)[], boolean][] = [
       ['sandboxed', [async () => SANDBOXED], true],
       ['clean', [async () => CLEAN], false],
-      ['another message', [async () => 'Something else'], true],
+      ['another message', [async () => ({ domain: 'Something else', web: true })], true],
       ['an error', [async () => Promise.reject(new Error('gone'))], true],
       // The first clean answer is final: a later page that sandboxes itself (a CSP header) never marks it (#601's B2).
       ['clean, then a page sandboxed by its own header', [async () => CLEAN, async () => SANDBOXED], false],
@@ -253,6 +256,27 @@ describe('A popup that becomes a tab is the page Chromium made (#598)', () => {
         // While it loads, it counts as sandboxed (it never sleeps meanwhile).
         if (loading) expect(t.manager.sandboxed(opened[0]!.id!), `${what}: while it loads`).toBe(true);
       }
+      expect(t.manager.sandboxed(opened[0]!.id!), what).toBe(marked);
+    }
+  });
+
+  it('a load that failed (Chromium’s error page, clean but not its page) leaves it pending; its own page’s answer settles it (#609 r2, Fable’s BL-1)', async () => {
+    for (const [what, then, marked] of [
+      ['then its page, sandboxed', SANDBOXED, true],
+      ['then its page, clean', CLEAN, false],
+    ] as const) {
+      const t = setup();
+      const { guest, opened } = t.open({});
+      const ask = (guest as unknown as { executeJavaScriptInIsolatedWorld: ReturnType<typeof vi.fn> }).executeJavaScriptInIsolatedWorld;
+      (guest as unknown as { isLoading: () => boolean }).isLoading = () => false;
+      // The error page: clean, and not http(s).
+      ask.mockImplementationOnce(async () => ({ domain: CLEAN_MESSAGE, web: false }));
+      guest.emit('did-navigate', {}, 'http://127.0.0.1:1/', 0);
+      await settle();
+      expect(t.manager.sandboxed(opened[0]!.id!), `${what}: after the error page`).toBe(true);
+      ask.mockImplementationOnce(async () => then);
+      guest.emit('did-navigate', {}, 'https://news.example/a', 200);
+      await settle();
       expect(t.manager.sandboxed(opened[0]!.id!), what).toBe(marked);
     }
   });

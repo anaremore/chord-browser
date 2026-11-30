@@ -64,6 +64,11 @@ test.beforeAll(async () => {
         '<iframe name="boxed" sandbox="allow-scripts allow-popups" src="/inner-slow"></iframe>';
     } else if (u === '/inner-slow') {
       body = '<!doctype html><button id="three" onclick="window.open(\'/slow?3000\')">3</button><button id="ten" onclick="window.open(\'/slow?10000\')">10</button><button id="boxed" onclick="window.open(\'/slow?3001\')">boxed</button>';
+    } else if (u === '/dead-opener') {
+      // #609 r2, BL-1: a sandboxed frame's link to an address nothing answers (Chromium's error page comes instead).
+      body = '<!doctype html><title>Dead</title><iframe sandbox="allow-scripts allow-popups" src="/inner-dead"></iframe>';
+    } else if (u === '/inner-dead') {
+      body = '<!doctype html><a id="go" href="http://127.0.0.1:1/dead" target="_blank">Dead</a>';
     } else if (u === '/flaky-opener') {
       body = '<!doctype html><title>Flaky</title><iframe sandbox="allow-scripts allow-popups" src="/inner-flaky"></iframe>';
     } else if (u === '/inner-flaky') {
@@ -307,6 +312,33 @@ test(`a sandboxed frame’s tab whose first answer never commits (${what}) never
   }
 });
 }
+
+test('a sandboxed frame’s popup whose load fails (an address nothing answers): Chromium’s error page isn’t its page, so it stays pending and never sleeps (#609 r2, Fable’s BL-1)', async () => {
+  test.setTimeout(60_000);
+  const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
+  const app = await launch({ CHORD_HOME_URL: `${origin}/dead-opener`, CHORD_IDLE_CHECK_MS: '500', CHORD_SLEEP_AFTER_MS: '2000' }, { profile });
+  try {
+    const opener = `${origin}/dead-opener`;
+    const shell = await pageWhere(app, isShell);
+    await pageWhere(app, (u) => u === opener);
+    await clickIn(app, opener, '/inner-dead', `document.getElementById('go').click()`);
+    const dead = 'http://127.0.0.1:1/dead';
+    await expect.poll(async () => (await tabNodes(app)).some((n) => n.url === dead)).toBe(true);
+    const page = () => app.evaluate(({ webContents }, u) => webContents.getAllWebContents().some((w) => !w.isDestroyed() && w.getURL() === u), dead);
+    await expect.poll(page).toBe(true);
+    // Behind the opener, past the sleep time: still awake (pending), so never a fresh page.
+    await shell.evaluate(async (u) => {
+      const { windowId, state } = await (window as unknown as Api).chord.state.snapshot();
+      const id = Object.values(state.nodes).flatMap((b) => Object.values(b)).find((n) => n.kind === 'tab' && n.url === u)!.id;
+      await (window as unknown as Api).chord.state.dispatch({ t: 'tab.activate', windowId, nodeId: id });
+    }, opener);
+    await new Promise((done) => setTimeout(done, 6000));
+    expect(await page()).toBe(true);
+  } finally {
+    await app.close();
+    rmSync(profile, { recursive: true, force: true, maxRetries: 3 });
+  }
+});
 
 test('a tab whose page is closed by script (its opener’s w.close(), its own window.close()), popup or typed: the tab closes, never left on a page that’s gone (#605 r1, Fable’s S4)', async () => {
   const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
