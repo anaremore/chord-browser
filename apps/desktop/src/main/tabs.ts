@@ -7,7 +7,7 @@
 import { committedTitle } from './page-title';
 import { uuidv7, chordsFor, countShows, isCrossSite, isInternalUrl, isNeverReadable, pageBadge, placeKey, usableDataIcon, nodeOf, type Command, type LiveTab, type NodeId, type State, type TabCount, type TabNode, type WindowId } from '@chord/core';
 import { isAgentInput } from './control/input';
-import { anyUserLease, noteUserTab, userTabCatching, userTabCopied, userTabReachMember, userTabReachNavigation, userTabReachOpen } from './control/user-watch';
+import { anyUserLease, noteUserTab, userTabCatching, userTabCopied, userTabMemberGoing, userTabReachMember, userTabReachNavigation, userTabReachOpen } from './control/user-watch';
 import { reachAddress, reachPending, reachSettled, setReachGroup } from './control/reach';
 import type { NavState } from '@chord/data';
 import { frameRadius } from '@chord/tokens';
@@ -952,7 +952,11 @@ export class TabManager {
     const contents = pageOf(view);
     // What its hold holds fails first, while the debugger that holds it is still on (#115, SF1: a held send never
     // resumed by the close; the agent's letGo, later, finds no page).
-    if (contents && !contents.isDestroyed()) failHeld(contents);
+    if (contents && !contents.isDestroyed()) {
+      failHeld(contents);
+      // #608 (#618 r1, B2): what a lease of its group holds from it, too.
+      userTabMemberGoing(contents);
+    }
     // A page's close takes a moment: a load waiting for its session never starts in it (Neon's SF2, round 1 of #292).
     if (contents) this.stopWaiting(contents);
     this.views.delete(nodeId);

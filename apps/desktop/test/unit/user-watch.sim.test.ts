@@ -49,8 +49,11 @@ class FakeDebugger extends EventEmitter {
     if (this.sim.rng.chance(0.03)) throw new Error('No target');
     this.by = 'chord';
   }
+  /** ServiceWorker on: Chromium sends its lists only as it turns on (#618 r2). */
+  serviceWorkerOn = false;
   detach(): void {
     this.by = null;
+    this.serviceWorkerOn = false;
     this.fetch.clear();
     this.autoAttach = false;
     this.attached.clear();
@@ -58,6 +61,7 @@ class FakeDebugger extends EventEmitter {
   /** Taken away from outside (DevTools opened): Electron says so with 'detach'. */
   takenAway(): void {
     this.by = 'other';
+    this.serviceWorkerOn = false;
     this.fetch.clear();
     this.autoAttach = false;
     this.attached.clear();
@@ -121,6 +125,11 @@ class FakeDebugger extends EventEmitter {
               // Frames already there are attached before auto-attach answers (Chromium sends their attachedToTarget first).
               if (this.autoAttach) for (let i = rng.int(3); i > 0; i--) this.frameArrives(true);
             }
+            // #608: no service workers: their lists come right after the answer, as Chromium sends them.
+            if (method === 'ServiceWorker.disable' && !sessionId) this.serviceWorkerOn = false;
+            if (method === 'ServiceWorker.enable' && !sessionId && !this.serviceWorkerOn && (this.serviceWorkerOn = true)) queueMicrotask(() => void (this.emit('message', {}, 'ServiceWorker.workerRegistrationUpdated', { registrations: [] }), this.emit('message', {}, 'ServiceWorker.workerVersionUpdated', { versions: [] })));
+            // #608: the tab's own context, as Chromium says it.
+            if (method === 'Target.getTargetInfo' && !sessionId) return resolve({ targetInfo: { targetId: 'page', type: 'page', browserContextId: 'ctx' } });
             resolve({});
           }, rng.latency(2 * COMMAND_MS));
         }),
@@ -133,6 +142,11 @@ class FakeDebugger extends EventEmitter {
 class FakeTab extends EventEmitter {
   destroyed = false;
   readonly debugger: FakeDebugger;
+  /** Its one frame (#608: its own sites, whose stopped workers a lease starts). */
+  readonly mainFrame = (() => {
+    const f = { origin: 'https://game.example', processId: 1, url: 'https://game.example/table' };
+    return Object.assign(f, { framesInSubtree: [f] });
+  })();
   constructor(sim: Sim) {
     super();
     this.debugger = new FakeDebugger(sim);
@@ -142,7 +156,7 @@ class FakeTab extends EventEmitter {
   }
 }
 
-type Action = { owner: string; begun: 'on' | 'busy' | 'no' | 'reach'; end(): void; ended: boolean };
+type Action = { owner: string; begun: 'on' | 'busy' | 'no' | 'reach' | 'workers'; end(): void; ended: boolean };
 
 const OPS = ['begin A', 'begin A', 'begin B', 'end', 'end', 'stop A', 'stop B', 'your hands', 'DevTools', 'renderer gone', 'frame', 'wait', 'wait', 'wait'] as const;
 

@@ -27,10 +27,11 @@
  */
 import { randomBytes } from 'node:crypto';
 import { PRINT_HOLD_WORLD, printAsks, printBinding, printHold, printUntil } from '../agents/agent-scripts';
-import type { WebContents } from 'electron';
+import { webContents as electronContents, type WebContents } from 'electron';
 import { withDebugger } from '../debugger-queue';
 import { reachConflict, reachMembers, reachReady, reachSiteKnown, reachSiteOf, reachSites, reachUnknown, type ReachConflict } from './reach';
-import { failHeld, holdSends, holding, sendHoldDeps, unholdSends, type SendHoldDeps } from './sends';
+import { failHeld, failHeldFrom, holdSends, holding, sendHoldDeps, unholdSends, type SendHoldDeps } from './sends';
+import { WorkerHold } from './workers';
 
 /** How long after the assistant's last action in the tab what the page sends is still asked about. */
 export const TAIL_MS = 1500;
@@ -63,7 +64,7 @@ const AUTO_ATTACH = {
 const NETWORK_BUFFERS = { maxTotalBufferSize: 64 * 1024, maxResourceBufferSize: 16 * 1024, maxPostDataSize: 0 };
 
 /** What the lease caught, for the chat (a muted row each). */
-export type UserTabNote = 'file' | 'dialog' | 'popup' | 'clipboard' | 'unload' | 'external' | 'print' | 'related' | 'reach' | 'reachOpen' | 'reachSelf';
+export type UserTabNote = 'file' | 'dialog' | 'popup' | 'clipboard' | 'unload' | 'external' | 'print' | 'related' | 'reach' | 'reachOpen' | 'reachSelf' | 'workerStopped' | 'workerLate';
 
 /** A download the assistant's click started: its name (made safe) and where it comes from (its redirects' end). */
 export interface UserTabDownload {
@@ -90,9 +91,10 @@ export interface UserTabDeps extends Omit<SendHoldDeps, 'whose'> {
 
 /**
  * Whether a lease could be had: on (or joined), another chat's (E8), or not (the debugger can't be had, Fetch failed);
- * or `reach`: the tab can reach another window of a site it has (#607), which nothing would hold.
+ * or `reach`: the tab can reach another window of a site it has (#607), which nothing would hold; or `workers`: a
+ * background worker of its sites couldn't be held (#608).
  */
-type UserLeaseBegin = 'on' | 'busy' | 'no' | 'reach';
+type UserLeaseBegin = 'on' | 'busy' | 'no' | 'reach' | 'workers';
 
 /**
  * One action's hold on the lease: `end` once it's done (its tail starts after the last one). It belongs to the lease it
@@ -144,6 +146,10 @@ interface Lease {
   timer: ReturnType<typeof setTimeout> | null;
   /** Frames in other processes, auto-attached while the lease is on: their sessions, to turn Fetch off in. */
   sessions: Set<string>;
+  /** #608: its sites' service and shared workers, held apart from its frames (never in `sessions`). */
+  workers: WorkerHold;
+  /** #608: the shared workers' blocks off once the tail is over. */
+  tailTimer: ReturnType<typeof setTimeout> | null;
   /** #359: those of its frames still paused, waiting for the debugger (announced so, and not yet run). */
   paused: Set<string>;
   /** Frames attaching now: their requests held before the action's input goes (Claude's S3 on #147). */
@@ -174,6 +180,10 @@ interface Lease {
   onMessage: (event: unknown, method: string, params: unknown, sessionId?: string) => void;
   onDetach: () => void;
   onGone: () => void;
+  /** #608, N1: the page closing itself: what's held fails, best effort (what it sends as it goes can leave first: #624). */
+  onClose: () => void;
+  /** #608, S7: a frame went somewhere: its sites' workers taken. */
+  onNavigate: () => void;
 }
 
 const leases = new WeakMap<WebContents, Lease>();
@@ -373,14 +383,18 @@ export async function beginUserAction(contents: WebContents, owner: string, deps
     const reach = reachConflict(contents, going);
     return reach ? { begun: 'reach', end: () => undefined, reach } : null;
   };
-  const join = (lease: Lease): UserAction => {
+  const join = async (lease: Lease): Promise<UserAction> => {
     if (lease.owner !== owner) return NOT_ON('busy');
     // A lease whose debugger or hold is gone isn't joined: it's lost (Neon's B1).
     if (!contents.debugger.isAttached()) {
       lose(contents, lease);
       return NOT_ON('no');
     }
+    // #608: a worker of its sites that couldn't be held: no action here (fail closed).
+    if (lease.workers.failed) return NOT_ON('workers');
     lease.actions++;
+    if (lease.tailTimer) clearTimeout(lease.tailTimer);
+    lease.tailTimer = null;
     lease.going = null;
     // #338: each action hears its own print (Fable's SF1); a long run of actions keeps prints held.
     lease.printSaid = false;
@@ -389,7 +403,11 @@ export async function beginUserAction(contents: WebContents, owner: string, deps
     lease.timer = null;
     // Each action tells what must close for it (the vault's menu), not only the lease's first (Neon's S2 on #150).
     for (const listener of beginning) listener(contents);
-    return { begun: 'on', end: actionEnd(contents, lease) };
+    const end = actionEnd(contents, lease);
+    // #608, N3: its shared workers blocked again, before any input.
+    if (await lease.workers.actionOn()) return { begun: 'on', end };
+    end();
+    return NOT_ON('workers');
   };
   const was = leases.get(contents);
   if (was && !was.ended) return reached() ?? join(was);
@@ -415,7 +433,7 @@ export async function beginUserAction(contents: WebContents, owner: string, deps
   }
 }
 
-async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me: { cancelled: boolean }, join: (lease: Lease) => UserAction): Promise<UserAction> {
+async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me: { cancelled: boolean }, join: (lease: Lease) => Promise<UserAction>): Promise<UserAction> {
   if (contents.isDestroyed() || me.cancelled) return NOT_ON('no');
   // Asked again in the queue: another begin may have got there first (Neon's B3 on #147).
   const again = leases.get(contents);
@@ -444,6 +462,8 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
     ended: false,
     timer: null,
     sessions: new Set(),
+    workers: null as unknown as WorkerHold,
+    tailTimer: null,
     paused: new Set(),
     pending: new Set(),
     frameFailed: false,
@@ -458,8 +478,40 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
     onMessage: () => undefined,
     onDetach: () => undefined,
     onGone: () => undefined,
+    onClose: () => undefined,
+    onNavigate: () => undefined,
   };
   let handedOut = false;
+  // #608: its sites' background workers, on this debugger, apart from its frames.
+  lease.workers = new WorkerHold({
+    key: contents,
+    failFrom: (sessions) => failHeldFrom(contents, sessions),
+    ownSites: () => reachSites(contents),
+    send: (method, params, sessionId) => command(debug, method, params ?? {}, sessionId),
+    // Its own sites and its group's (S6: a member's workers are taken too).
+    sites: () => {
+      const sites = reachSites(contents);
+      for (const member of reachMembers(contents) ?? []) {
+        const theirs = reachSites(member);
+        if (!sites || !theirs) return null;
+        for (const site of theirs) sites.add(site);
+      }
+      return sites;
+    },
+    members: () => reachMembers(contents) ?? [],
+    pageOf: (targetId) => {
+      try {
+        return electronContents?.fromDevToolsTargetId?.(targetId);
+      } catch {
+        return undefined;
+      }
+    },
+    acting: () => !lease.ended && (lease.actions > 0 || Date.now() < lease.sendsUntil),
+    ended: () => lease.ended,
+    note: (what) => {
+      if (!lease.ended) deps.note(what, '');
+    },
+  });
   /** What the action's click sets off, in the page or a frame: caught for the chat (each command bounded). */
   // Every catch on, or none: one that fails (or times out) fails the lease closed, as Fetch does (Neon's B3 on #150).
   // FedCM isn't one: Electron has no FedCM UI, so a page's sign-in request fails by itself (NetworkError), and with the
@@ -524,7 +576,9 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
       pageOn.then(() => holdPrints(sessionId)),
     ]);
   };
-  lease.onMessage = (_event, method, params) => {
+  lease.onMessage = (_event, method, params, sessionId) => {
+    // #608: a worker's, never a frame's.
+    if (lease.workers.onMessage(method, params, sessionId)) return;
     const p = params as { sessionId?: string; waitingForDebugger?: boolean; message?: string; type?: string; url?: string };
     if (!lease.ended && handedOut) {
       if (method === 'Page.fileChooserOpened') return deps.note('file', 'a file picker');
@@ -607,8 +661,13 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
     else lease.ended = true;
   };
   lease.onGone = lease.onDetach;
+  lease.onClose = () => failHeld(contents);
+  lease.onNavigate = () => lease.workers.refresh();
   debug.on('detach', lease.onDetach);
   contents.on('render-process-gone', lease.onGone);
+  // #608, N1: the page closing itself: what's held fails, best effort (#624); Chord's own closes fail it first (tabs.ts' destroy).
+  contents.on('close' as 'destroyed', lease.onClose);
+  contents.on('did-frame-navigate', lease.onNavigate);
   // The hold listens before Fetch is on: nothing paused in between is left without an answer (Neon's B1, round 2).
   // Until it's handed out, what the page sends is its own (the action's input hasn't gone): it goes.
   holdSends(contents);
@@ -619,6 +678,8 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
     // A new request: the assistant's only in an action or its tail. No request (a card being settled, sends.ts): still
     // the assistant's while the lease lives, so an Allow after the tail sends what it held (Neon's B4 on #150).
     whose: (request) => (lease.ended || !handedOut ? 'user' : !request || lease.actions > 0 || Date.now() < lease.sendsUntil ? 'agent' : 'user'),
+    // #608: the card says when the site's background worker, or a window of the group, sends: not the page.
+    by: (sessionId) => lease.workers.by(sessionId),
     leaving: (url) =>
       !lease.ended &&
       lease.going !== null &&
@@ -626,14 +687,16 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
       (deps.siteOfPage(url) !== lease.going.site || (lease.going.https && /^http:/i.test(url))),
   });
   debug.on('message', lease.onMessage);
-  const giveUp = async (): Promise<UserAction> => {
+  // #608: the service workers' list asked for now, so it's in by the time the workers are taken.
+  lease.workers.start();
+  const giveUp = async (begun: 'no' | 'workers' = 'no'): Promise<UserAction> => {
     lease.ended = true;
     debugOff(contents, lease);
     // What's held fails before the detach (#322: Chromium resumes what a detaching client paused).
     failHeld(contents);
     await turnOff(contents, lease);
     unholdSends(contents);
-    return NOT_ON('no');
+    return NOT_ON(begun);
   };
   try {
     await command(debug, 'Fetch.enable', { patterns: PATTERNS });
@@ -649,7 +712,11 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
   } catch {
     return giveUp();
   }
+  // #608: its sites' workers held (and its shared workers blocked for this action), before any input; one that can't
+  // be: no action here.
   // Gone or ended while it was set up: never handed out with nothing on (Neon's B1 and B2, round 2).
+  if (lease.ended || lease.frameFailed || me.cancelled || contents.isDestroyed() || !debug.isAttached()) return giveUp();
+  if (!(await lease.workers.begin()) && !lease.ended && !me.cancelled) return giveUp('workers');
   if (lease.ended || lease.frameFailed || me.cancelled || contents.isDestroyed() || !debug.isAttached()) return giveUp();
   handedOut = true;
   lost.delete(contents);
@@ -785,6 +852,12 @@ function endAction(contents: WebContents, lease: Lease): void {
   // Where it went stays held through the tail (Neon's SF3 on #151): leaving() checks the time.
   const started = Date.now();
   lease.sendsUntil = started + TAIL_MS;
+  // #608, N3: the shared workers send as ever once the tail is over (not at the lease's end, up to CARD_WAIT_MS on).
+  lease.tailTimer = setTimeout(() => {
+    lease.tailTimer = null;
+    if (!lease.ended && lease.actions === 0) lease.workers.actionOff();
+  }, TAIL_MS);
+  lease.tailTimer.unref?.();
   const later = () => {
     lease.timer = null;
     if (lease.ended || lease.actions > 0) return;
@@ -804,6 +877,17 @@ const leasedNow = (contents: WebContents): boolean => {
   const lease = leases.get(contents);
   return Boolean(lease && !lease.ended);
 };
+
+/**
+ * #608 (#618 r1, B2): a page of a lease's group is going (Chord closes it: tabs.ts' destroy): what's held from it fails
+ * first, while the debugger that holds it is still on (its detach would send it). Its own close is the lease's to hear.
+ */
+export function userTabMemberGoing(page: WebContents): void {
+  for (const contents of leased) {
+    const lease = leases.get(contents);
+    if (lease && !lease.ended && contents !== page) lease.workers.memberGoing(page);
+  }
+}
 
 /**
  * #607, Opus's B3: a window opened by any page of a group while one of them is being acted in is never opened: the acted
@@ -896,7 +980,8 @@ function lose(contents: WebContents, lease: Lease): void {
   failHeld(contents);
   ended(contents, lease);
   void putBackClipboard(contents, lease);
-  if (contents.isDestroyed()) return void debugOff(contents, lease);
+  // #618 r2: its debugger gone with the page: only its share of the workers' counts let go of.
+  if (contents.isDestroyed()) return void (lease.workers.forget(), debugOff(contents, lease));
   contents.off('will-prevent-unload', onUnload);
   // The renderer gone with the debugger still on: Fetch off (Chord's attachment let go of), or the reloaded tab's
   // requests would wait on a hold no one answers (Claude's S1, round 2). The listener stays until then.
@@ -952,6 +1037,10 @@ function leaveFor(contents: WebContents, frame: string, waiting: boolean): void 
 
 function debugOff(contents: WebContents, lease: Lease): void {
   contents.off('render-process-gone', lease.onGone);
+  contents.off('close' as 'destroyed', lease.onClose);
+  contents.off('did-frame-navigate', lease.onNavigate);
+  if (lease.tailTimer) clearTimeout(lease.tailTimer);
+  lease.tailTimer = null;
   if (contents.isDestroyed()) return;
   contents.debugger.off('message', lease.onMessage);
   contents.debugger.off('detach', lease.onDetach);
@@ -984,15 +1073,18 @@ async function supersededOff(contents: WebContents, lease: Lease): Promise<void>
     const next = leases.get(contents);
     if (next && next !== lease && !next.ended) for (const frame of lease.sessions) next.adopt(frame, lease.paused.has(frame));
     await removePrintScripts(contents.debugger, lease);
+    // #608: its workers let go of (the lease now on holds its own).
+    await lease.workers.end();
   }
   debugOff(contents, lease);
 }
 
 /** Everything the lease turned on, off: Chord's own attachment detached, someone else's left as it was. */
 async function turnOff(contents: WebContents, lease: Lease): Promise<void> {
-  if (contents.isDestroyed()) return;
+  // #618 r2: gone, or its debugger let go (DevTools, a detach): nothing to send; its share of the workers' counts let go.
+  if (contents.isDestroyed()) return lease.workers.forget();
   const debug = contents.debugger;
-  if (!debug.isAttached()) return;
+  if (!debug.isAttached()) return lease.workers.forget();
   // Someone else's attachment can let go while this runs (the lease's own listener is off by now): its frame sessions
   // go with it, so none is left for the next lease (Neon's round 2 on #366).
   let detached = false;
@@ -1034,6 +1126,8 @@ async function turnOffAttached(contents: WebContents, lease: Lease, debug: Elect
       await send(method, params, sessionId);
     }
   };
+  // #608: its workers let go of first, in order (what they held failed already: S9), before the debugger may go.
+  await lease.workers.end();
   const everywhere = [undefined, ...lease.sessions];
   // The service worker always back first (C3), whatever ended the lease, before anything else goes; in every session
   // at once (#370).
@@ -1117,7 +1211,8 @@ async function release(contents: WebContents, lease: Lease, putBack: boolean): P
   // Off before the clipboard's await (Neon's N3): an unload after the end isn't the assistant's.
   if (!contents.isDestroyed()) contents.off('will-prevent-unload', onUnload);
   if (putBack) await putBackClipboard(contents, lease);
-  if (contents.isDestroyed()) return void debugOff(contents, lease);
+  // #618 r2: its debugger gone with the page: only its share of the workers' counts let go of.
+  if (contents.isDestroyed()) return void (lease.workers.forget(), debugOff(contents, lease));
   await withDebugger(contents, async () => {
     if (superseded(contents, lease)) return supersededOff(contents, lease);
     try {

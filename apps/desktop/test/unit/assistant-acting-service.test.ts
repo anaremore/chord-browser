@@ -60,7 +60,7 @@ interface Inner {
   barFor(nodeId: string, text: string | null): void;
   actingHost(s: unknown): { lease: { going(node: { id: string }, url: string): void } };
   importChanged(removed?: unknown[]): Promise<void>;
-  tailCard(s: unknown, nodeId: string, contents: unknown): (sites: string[], why: string | null, signal: AbortSignal, going?: string) => Promise<string>;
+  tailCard(s: unknown, nodeId: string, contents: unknown): (sites: string[], why: string | null, signal: AbortSignal, going?: string, by?: 'worker' | 'window') => Promise<string>;
   tools(): readonly { name: string; inputSchema: { properties: Record<string, unknown> } }[];
   scopeOf(s: unknown): { outlineOnGo?: boolean };
 }
@@ -190,9 +190,22 @@ describe('The service’s side of acting (S18 M2e-2a; the reviews of #147)', () 
     // Leaving: the whole address, never the bar's short one (Neon's B1 on #151).
     expect(cards[1]!.step).toMatchObject({ site: 'shop.example', going: 'https://shop.example/checkout?secret=W-104388#done' });
     expect(await ask(['https://shop.example'], null, new AbortController().signal)).toBe('until');
+    // #608: sent by the site's background worker, or a window the tab can reach: the card says so.
+    expect(await ask(['https://game.example'], null, new AbortController().signal, undefined, 'worker')).toBe('until');
+    expect(actCard(cards[3] as never)?.note).toBe('After the assistant’s last step, the page’s background worker is sending something to its site.');
+    expect(await ask(['https://code.example'], null, new AbortController().signal, undefined, 'window')).toBe('until');
+    expect(actCard(cards[4] as never)?.note).toBe('After the assistant’s last step, a window this tab can reach is sending something to another site.');
     gone = true;
     expect(await ask(['https://shop.example'], null, new AbortController().signal)).toBe('deny');
-    expect(cards).toHaveLength(3);
+    expect(cards).toHaveLength(5);
+  });
+
+  it('#608: a lease refused for a worker or window Chord can’t hold says so, in its own words', async () => {
+    const t = setup();
+    const s = await t.turn();
+    const host = (t.service as unknown as { actingHost(s: unknown): { lease: { begin(node: unknown): Promise<string | null> } } }).actingHost(s);
+    leases.begin = async () => 'workers';
+    expect(await host.lease.begin({ id: t.mine })).toBe(USER_TAB_REFUSALS.workers);
   });
 
   it('what it types is shown first in a chat with earlier turns (resumed, continued, imported) or an image attached (Neon’s B3 on #151)', async () => {

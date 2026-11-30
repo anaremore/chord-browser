@@ -28,13 +28,15 @@ vi.mock('../../src/main/window', async () => {
 });
 vi.mock('../../src/main/app-icon', () => ({ windowIcon: () => undefined }));
 vi.mock('../../src/main/platform', () => ({ platform: 'linux', applyMaterial: vi.fn(), onUiScale: () => () => undefined, systemInfo: () => ({}), titleBarOverlay: () => ({}), trafficLightPosition: () => ({ x: 0, y: 0 }), windowChromeOptions: () => ({}) }));
-const assisted = vi.hoisted(() => ({ on: false, notes: [] as string[], only: null as Set<object> | null, reach: { navigation: new Set<string>(), member: new Set<string>(), asked: [] as string[] } }));
+const assisted = vi.hoisted(() => ({ on: false, notes: [] as string[], only: null as Set<object> | null, reach: { navigation: new Set<string>(), member: new Set<string>(), asked: [] as string[] }, going: [] as unknown[] }));
 vi.mock('../../src/main/control/user-watch', () => ({
   userTabCatching: (contents: object) => assisted.on && (!assisted.only || assisted.only.has(contents)),
   anyUserLease: () => assisted.on,
   noteUserTab: (_c: unknown, what: string, detail: string) => void assisted.notes.push(`${what}: ${detail}`),
   // #607: no window of a group being acted in here, unless a row says which addresses its gates refuse.
   userTabReachOpen: () => false,
+  // #608 (#618 r1, B2): a page Chord closes, told to the leases of its group first.
+  userTabMemberGoing: (contents: unknown) => void assisted.going.push(contents),
   userTabReachMember: (_c: unknown, url: string, as?: string) => (assisted.reach.asked.push(`member ${url}${as && as !== url ? ` as ${as}` : ''}`), assisted.reach.member.has(url)),
   userTabReachNavigation: (_c: unknown, url: string, as?: string) => (assisted.reach.asked.push(`navigation ${url}${as && as !== url ? ` as ${as}` : ''}`), assisted.reach.navigation.has(url)),
 }));
@@ -79,7 +81,7 @@ function setup(pinned = false) {
     view.page.emit('will-frame-navigate', event);
     return event;
   };
-  return { open, commands, peeks, clickThenNavigate, navigatedBy, page: view.page };
+  return { open, commands, peeks, clickThenNavigate, navigatedBy, page: view.page, manager };
 }
 
 describe('What the assistant’s click opens from a tab of yours (S18 M2e-2b)', () => {
@@ -242,6 +244,13 @@ describe('What the assistant’s click opens from a tab of yours (S18 M2e-2b)', 
       assisted.on = false;
       assisted.reach.asked.length = 0;
     }
+  });
+
+  it('#608: a tab’s page Chord closes is told to the leases of its group first (what they hold from it fails before it goes: #618 r1, B2)', () => {
+    const t = setup();
+    assisted.going.length = 0;
+    t.manager.destroy(NODE);
+    expect(assisted.going).toEqual([t.page]);
   });
 
   it('no lease on anywhere: a navigation looks no further, never through every page (#605 r2’s nit)', async () => {

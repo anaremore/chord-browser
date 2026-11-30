@@ -615,7 +615,7 @@ export class AssistantService {
    * card down when nobody answers in time (what it held fails).
    */
   private tailCard(s: ThreadState, nodeId: NodeId, contents: WebContents): SendHoldDeps['ask'] {
-    return async (sites, why, signal, going) => {
+    return async (sites, why, signal, going, by) => {
       if (contents.isDestroyed()) return 'deny';
       const takeDown = new AbortController();
       signal.addEventListener('abort', () => takeDown.abort(), { once: true });
@@ -631,7 +631,7 @@ export class AssistantService {
           tab: nodeId,
           subject: `${nodeId}|tail|${randomBytes(4).toString('hex')}`,
           // Leaving: the whole address (Neon's B1 on #151); another step's, the bar's short one.
-          step: why ? { why, site: hosts[0] ?? site, fields: [], more: 0, idle: true, ...(going ? { going: why === 'leave' ? wholeAddress(going) : barAddress(going) } : {}) } : { why: 'send', site, fields: [], more: 0, sends: hosts, idle: true },
+          step: why ? { why, site: hosts[0] ?? site, fields: [], more: 0, idle: true, ...(going ? { going: why === 'leave' ? wholeAddress(going) : barAddress(going) } : {}) } : { why: 'send', site, fields: [], more: 0, sends: hosts, idle: true, ...(by ? { by } : {}) },
           takeDown: takeDown.signal,
         },
         signal,
@@ -1793,6 +1793,8 @@ export class AssistantService {
           if (begun === 'busy') return 'Another chat is acting in this tab. Wait for it to finish, or ask the user.';
           // #607: the tab can reach another window of a site it has, which nothing would hold.
           if (begun === 'reach') return this.reachRefusal(action.reach);
+          // #608: a background worker of the tab's site that Chord couldn't hold, which would send unasked.
+          if (begun === 'workers') return USER_TAB_REFUSALS.workers;
           // Acting ended, or Stop, while the lease was being had: let go of at once, never tracked (Neon's B2, round 2).
           if (begun === 'on' && (s.actEnded || s.control.isStopped)) {
             endUserLease(contents, s.control.id);
@@ -2502,7 +2504,14 @@ export const USER_TAB_NOTES: Record<UserTabNote, (detail: string) => string> = {
   reachOpen: (detail) => `A window this tab can reach tried to open ${detail} while the assistant acted; it wasn’t opened`,
   reachSelf: (detail) =>
     `This tab tried to go to ${detail}, the site of a window it can reach, which Chord can’t watch while the assistant acts here; Chord stopped it. Ask the user to do this step`,
+  // #608: fixed words, nothing of the page's.
+  workerStopped: () => 'The page’s background worker tried to send data while the assistant acted; Chord stopped it',
+  // Started while the assistant acted, by this page or another tab of the site's: Chord can't tell which (Fable's N4).
+  workerLate: () => 'A background worker of this site started while the assistant acted; what it sent before Chord saw it wasn’t asked about',
 };
+
+/** #608: who a Send data card says is sending. */
+const SENDER = { page: 'the page', worker: 'the page’s background worker', window: 'a window this tab can reach' } as const;
 
 export function actCard(card: ControlCard): AssistantActCard | null {
   if (card.kind === 'site') {
@@ -2524,7 +2533,8 @@ export function actCard(card: ControlCard): AssistantActCard | null {
     return {
       kind: 'send',
       title: sendTitle(step.sends),
-      note: step.idle ? `After the assistant’s last step, the page is sending something to ${where}.` : `The assistant ${did}, and the page is sending something to ${where}.`,
+      // #608: the site's background worker, or a window the tab can reach, when it's that and not the page.
+      note: step.idle ? `After the assistant’s last step, ${SENDER[step.by ?? 'page']} is sending something to ${where}.` : `The assistant ${did}, and ${SENDER[step.by ?? 'page']} is sending something to ${where}.`,
       lines: [`Goes to: ${step.sends.join(', ')}`],
       danger: other,
       showable: Boolean(card.show),
