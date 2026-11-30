@@ -163,6 +163,8 @@ async function launch(profile: string, config: string): Promise<ElectronApplicat
     CHORD_ASSISTANT_CODEX: join(config, 'no-codex'),
     CLAUDE_CONFIG_DIR: config,
     CHORD_DOWNLOADS_DIR: join(profile, 'downloads'),
+    // chordTestHooks.sendHold, for #349's diagnostic (#542).
+    CHORD_E2E_HOOKS: '1',
   };
   mkdirSync(join(profile, 'downloads'), { recursive: true });
   delete env['ELECTRON_RUN_AS_NODE'];
@@ -418,6 +420,15 @@ test('what the assistant’s click sets off in your tab is caught: a window, a f
     // On localhost: WebAuthn takes no IP address as a site (127.0.0.1 is a SecurityError before anything else).
     await expect.poll(() => app.windows().some((p) => p.url().startsWith(`${site.other}/tricks`))).toBe(true);
     const page = app.windows().find((p) => p.url().startsWith(`${site.other}/tricks`))!;
+    // #542: the tab's debugger detaching (with why) and its renderer going, from here on, for #349's diagnostic.
+    const tabId = await app.evaluate(({ webContents }, url) => {
+      const tab = webContents.getAllWebContents().find((c) => c.getURL().startsWith(url))!;
+      const events: string[] = [];
+      (globalThis as unknown as { tabEvents349?: string[] }).tabEvents349 = events;
+      tab.debugger.on('detach', (_event, reason) => events.push(`${new Date().toISOString()} debugger detach: ${reason}`));
+      tab.on('render-process-gone', (_event, details) => events.push(`${new Date().toISOString()} render-process-gone: ${details.reason}`));
+      return tab.id;
+    }, `${site.other}/tricks`);
     await app.evaluate(({ clipboard }) => clipboard.writeText('yours'));
     const windows = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length);
     await send(panel, act([{ tool: 'snapshot' }, { tool: 'click', name: 'Open window' }, { tool: 'click', name: 'Upload' }, { tool: 'click', name: 'Copy' }, { tool: 'click', name: 'Passkey' }]));
@@ -451,6 +462,14 @@ test('what the assistant’s click sets off in your tab is caught: a window, a f
         const cards = await capped(panel.getByRole('group').evaluateAll((groups) => groups.map((g) => g.getAttribute('aria-label') ?? g.textContent?.slice(0, 60))));
         const log = await capped(page.locator('#log').textContent());
         const steps = await capped(Promise.resolve().then(() => lastActing(config).map((s) => `${s.tool}: ${s.result.slice(0, 160)}`)));
+        const tabEvents = await capped(app.evaluate(() => (globalThis as unknown as { tabEvents349?: string[] }).tabEvents349 ?? []));
+        const hold = await capped(
+          app.evaluate((_electron, id) => {
+            const hooks = (globalThis as unknown as { chordTestHooks: { sendHold(id: number): { leaseLost: boolean | null; failHeld: { at: number; held: number }[] } } }).chordTestHooks;
+            const { leaseLost, failHeld } = hooks.sendHold(id);
+            return { leaseLost, failHeld: failHeld.map((f) => `${new Date(f.at).toISOString()} held=${f.held}`) };
+          }, tabId),
+        );
         throw new Error(
           [
             String(error),
@@ -458,6 +477,9 @@ test('what the assistant’s click sets off in your tab is caught: a window, a f
             `[diagnostic] #349 page log: ${JSON.stringify(log)}`,
             `[diagnostic] #349 reached: ${JSON.stringify(reached)}`,
             `[diagnostic] #349 acting turns: ${actingTurns(config)}; the last one's steps: ${JSON.stringify(steps)}`,
+            `[diagnostic] #349 the tab's debugger and renderer: ${JSON.stringify(tabEvents)}`,
+            `[diagnostic] #349 its lease lost, failHeld's calls there: ${JSON.stringify(hold)}`,
+            `[diagnostic] #349 now: ${new Date().toISOString()}`,
           ].join('\n'),
           { cause: error },
         );
