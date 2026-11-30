@@ -9,8 +9,11 @@ import type { HandlerDetails, Session, WebContentsView, WindowOpenHandlerRespons
 import { describe, expect, it, vi } from 'vitest';
 import { FakeView } from './fake-view';
 
+/** A frame's page, as Electron's `webContents.fromFrame` finds it (#598's B3). */
+const pagesOfFrames = vi.hoisted(() => new Map<object, unknown>());
 vi.mock('electron', async () => ({
   WebContentsView: (await import('./fake-view')).FakeView,
+  webContents: { fromFrame: (frame: object) => pagesOfFrames.get(frame) },
   BaseWindow: class extends EventEmitter {},
   nativeTheme: { on: vi.fn(), off: vi.fn(), shouldUseDarkColors: false },
   screen: {},
@@ -61,7 +64,15 @@ function setup(pinned = false) {
     view.page.emit('will-navigate', event);
     return event;
   };
-  return { open, commands, peeks, clickThenNavigate };
+  /** Another page (`from`, or none) navigating this tab's frame: `main` or a frame in it. */
+  const navigatedBy = (from: FakeView['page'] | 'itself' | null, main = true) => {
+    const frame = {};
+    if (from) pagesOfFrames.set(frame, from === 'itself' ? view.page : from);
+    const event = { isMainFrame: main, url: 'https://shop.example/logout', initiator: from ? frame : null, preventDefault: vi.fn() };
+    view.page.emit('will-frame-navigate', event);
+    return event;
+  };
+  return { open, commands, peeks, clickThenNavigate, navigatedBy };
 }
 
 describe('What the assistant’s click opens from a tab of yours (S18 M2e-2b)', () => {
@@ -109,5 +120,26 @@ describe('What the assistant’s click opens from a tab of yours (S18 M2e-2b)', 
     expect(its.clickThenNavigate('https://news.example/a').preventDefault).not.toHaveBeenCalled();
     expect(its.peeks).toEqual([]);
     agentInput.on = false;
+  });
+
+  it('another tab’s page navigating this one (its opener, or one it named, #598’s B3): refused while the assistant’s click sets things off there, and said; otherwise as ever', () => {
+    const other = new FakeView().page;
+    // [what, who navigates, main frame, the assistant's click under way, refused]
+    const rows: [string, FakeView['page'] | 'itself' | null, boolean, boolean, boolean][] = [
+      ['another tab, the assistant acting there', other, true, true, true],
+      ['another tab, you', other, true, false, false],
+      ['the page itself', 'itself', true, true, false],
+      ['no page known (typed, a bookmark)', null, true, true, false],
+      ['a frame in it', other, false, true, false],
+    ];
+    for (const [what, from, main, on, refused] of rows) {
+      assisted.on = on;
+      assisted.notes.length = 0;
+      const t = setup();
+      const event = t.navigatedBy(from, main);
+      expect(event.preventDefault.mock.calls.length > 0, what).toBe(refused);
+      expect(assisted.notes, what).toEqual(refused ? ['popup: https://shop.example/logout'] : []);
+    }
+    assisted.on = false;
   });
 });

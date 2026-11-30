@@ -10,7 +10,7 @@ import { isAgentInput } from './control/input';
 import { noteUserTab, userTabCatching, userTabCopied } from './control/user-watch';
 import type { NavState } from '@chord/data';
 import { frameRadius } from '@chord/tokens';
-import { WebContentsView, type BrowserWindow, type HandlerDetails, type Session, type WebContents, type WindowOpenHandlerResponse } from 'electron';
+import { WebContentsView, webContents as electronContents, type BrowserWindow, type HandlerDetails, type Session, type WebContents, type WindowOpenHandlerResponse } from 'electron';
 import { windowIcon } from './app-icon';
 import { trimNavState } from './nav';
 import { platform } from './platform';
@@ -53,6 +53,10 @@ function closeLater(guest: WebContents): WebContents {
   });
   return guest;
 }
+/** #598's look at an adopted popup's page: #68's probe (frames.ts), in a world of its own. */
+const SANDBOX_WORLD = 4450;
+const SANDBOX_PROBE = `(() => { try { document.domain = ''; return 'no throw'; } catch (e) { return String(e && e.message); } })()`;
+const CLEAN_DOMAIN_ANSWER = "Failed to set the 'domain' property on 'Document': '' is an empty domain.";
 const MAX_CRASH_RELOADS = 2;
 /** A navigation this soon after a click (or Enter) in the page counts as you following a link, not the page redirecting itself. */
 const LINK_GESTURE_MS = 1500;
@@ -79,6 +83,8 @@ export interface TabManagerDeps {
   onPopupCreated(contents: WebContents, openerNodeId: NodeId): void;
   /** A link in a pinned tab leads to another site: it opens in Peek (DESIGN.md §8.5), from `origin` (in the page) if known. */
   onPeek(openerNodeId: NodeId, url: string, origin: { x: number; y: number } | null): void;
+  /** A link that wanted a new tab, which this window can't show (its page's chord): said there (#598). */
+  onPopupRefused?(windowId: WindowId, url: string): void;
   /**
    * An outside agent's tab (S18): its page gets no dialogs (Electron's `disableDialogs`, so none is ever a native
    * modal and no read hangs on one), its preload knows it (AGENT_TAB_ARG: it holds them, and file pickers), and it
@@ -432,6 +438,8 @@ export class TabManager {
 
   /** Popups on their way to being tabs (#598), each until tab.open's view.ensure makes its view (openAdopted). */
   private readonly adopting = new Map<NodeId, WebContents>();
+  /** Adopted tabs whose page was found sandboxed (watchSandbox), for good. */
+  private readonly sandboxedTabs = new Set<NodeId>();
 
   ensure(nodeId: NodeId): WebContentsView | undefined {
     const existing = this.views.get(nodeId);
@@ -447,6 +455,7 @@ export class TabManager {
       this.views.set(nodeId, view);
       this.wire(nodeId, guest, false);
       this.deps.onContentsCreated(guest, nodeId);
+      this.watchSandbox(nodeId, guest);
       return view;
     }
 
@@ -894,6 +903,15 @@ export class TabManager {
 
     contents.setWindowOpenHandler((details) => this.openFrom(nodeId, details, agentPage));
     contents.on('did-create-window', (popup) => this.wirePopup(popup, nodeId));
+    // Another tab's page navigating this one (its opener, or one it named: #598 made them related) while the assistant's
+    // click is setting things off there: refused, as a popup of it is (A6), and said in the chat.
+    contents.on('will-frame-navigate', (event) => {
+      if (!event.isMainFrame || !event.initiator) return;
+      const by = electronContents.fromFrame(event.initiator);
+      if (!by || by === contents || by.isDestroyed() || !userTabCatching(by)) return;
+      event.preventDefault();
+      noteUserTab(by, 'popup', event.url.slice(0, 4096));
+    });
 
     // Peek (DESIGN.md §8.5): following a link in a pinned tab to another site opens it in Peek, so
     // the pinned page stays put. Only links you follow: a page redirecting itself (sign-in flows)
@@ -976,6 +994,11 @@ export class TabManager {
     }
     const windowId = this.deps.windowFor(openerNodeId);
     if (!windowId) return { action: 'deny' };
+    // Anything else Chromium asks for (Alt-click's save to disk): a fresh tab loading the address, as before.
+    if (disposition === 'other') {
+      this.deps.dispatch({ t: 'tab.open', windowId, url, background: false });
+      return { action: 'deny' };
+    }
     // The tab is the popup Chromium makes (#598), not a fresh page loading its address: so it keeps what the page that
     // opened it set on it. A sandboxed frame's or page's flags above all (unless it allowed
     // `allow-popups-to-escape-sandbox`), and a form's POST, and `window.opener` for a `window.open` without `noopener`,
@@ -986,20 +1009,46 @@ export class TabManager {
   /**
    * The popup `guest` becomes a new tab in `windowId`, its view made at once (a background tab's too), so every path
    * that walks the tabs (a proxy's hold, a close) sees it from its first load on. Electron wants `guest` back whatever
-   * happens: one that can't be a tab here is closed instead (no tab of a fresh page in its place, which would drop its
-   * sandbox): the window gone, or a tab there whose sign-ins aren't the opener's (the popup lives in its opener's).
+   * happens: one that can't be a tab here is closed instead, never a tab of a fresh page in its place (which would drop
+   * its sandbox). It goes in its opener's chord, whose sign-ins (session) it lives in; a window that can't show that
+   * chord makes no tab, and says so.
    */
   private openAdopted(openerNodeId: NodeId, windowId: WindowId, url: string, guest: WebContents, background: boolean): WebContents {
-    const state = this.deps.state();
-    const opener = nodeOf(state, openerNodeId);
-    const chordId = state.windows[windowId]?.activeChordId;
-    if (opener?.kind !== 'tab' || !chordId || this.deps.sessionFor({ ...opener, chordId }) !== guest.session) return closeLater(guest);
+    const opener = nodeOf(this.deps.state(), openerNodeId);
+    // Fail closed: not a tab's, an agent's chord (an agent's tab opens nothing: openFrom), or not its opener's sign-ins.
+    if (opener?.kind !== 'tab' || this.deps.agentTab?.(openerNodeId) || this.deps.sessionFor(opener) !== guest.session) return closeLater(guest);
     const nodeId = uuidv7();
     this.adopting.set(nodeId, guest);
-    this.deps.dispatch({ t: 'tab.open', windowId, url, background, id: nodeId });
+    // Its address till its first page commits: what its page is. One its opener can still reach (`window.opener`) could
+    // be written into at the address asked for (open, stop, document.write), so that one shows about:blank, as Chrome.
+    const shown = guest.opener ? 'about:blank' : url;
+    this.deps.dispatch({ t: 'tab.open', windowId, url: shown, background, id: nodeId, chordId: opener.chordId });
     // tab.open's view.ensure took it; still here, no tab was made.
-    if (this.adopting.delete(nodeId)) return closeLater(guest);
+    if (this.adopting.delete(nodeId)) {
+      this.deps.onPopupRefused?.(windowId, url);
+      return closeLater(guest);
+    }
     return guest;
+  }
+
+  /** Whether this tab's page was found sandboxed (#598: an adopted popup's), or couldn't be asked: it never sleeps. */
+  sandboxed(nodeId: NodeId): boolean {
+    return this.sandboxedTabs.has(nodeId);
+  }
+
+  /**
+   * An adopted popup's page (#598), asked at each top-level commit till it's found sandboxed (#68's probe, in a world of
+   * Chord's): its flags would be lost to a fresh page, so it's marked for good. Any answer but the clean one marks it,
+   * and so does no answer (fail closed).
+   */
+  private watchSandbox(nodeId: NodeId, guest: WebContents): void {
+    const look = () => {
+      if (guest.isDestroyed() || this.sandboxedTabs.has(nodeId)) return;
+      void pageCall(guest.executeJavaScriptInIsolatedWorld(SANDBOX_WORLD, [{ code: SANDBOX_PROBE }]), 'no answer').then((answer) => {
+        if (answer !== CLEAN_DOMAIN_ANSWER) this.sandboxedTabs.add(nodeId);
+      });
+    };
+    guest.on('did-navigate', look);
   }
 
   private wirePopup(popup: BrowserWindow, openerNodeId: NodeId): void {

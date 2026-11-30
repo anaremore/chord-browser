@@ -28,7 +28,8 @@ export interface IdleTiming {
 export interface IdleDeps {
   state(): State;
   dispatch(command: Command): void;
-  tabs: Pick<TabManager, 'loaded' | 'isPlaying' | 'inPictureInPicture'>;
+  /** `sandboxed`: a popup's tab whose sandbox a fresh page would lose (#598): it never sleeps. */
+  tabs: Pick<TabManager, 'loaded' | 'isPlaying' | 'inPictureInPicture'> & Partial<Pick<TabManager, 'sandboxed'>>;
   /** The tab's page was given the camera or microphone. */
   isCapturing(nodeId: NodeId): boolean;
   /** The computer is low on memory (memory.ts). */
@@ -86,7 +87,7 @@ export class IdleKeeper {
           // A tab showing a count (unread messages) stays awake, or its count would go stale; one with its
           // developer tools open too, as in Chrome (sleeping would close them).
           // An agent working on a tab, or held there (S18), keeps it awake too, and so does its session's full speed.
-          if (live?.agent || this.deps.agentFullSpeed?.(id) || live?.audible || live?.pip || live?.sharing || live?.shared || live?.badge != null || live?.devtools || tabs.isPlaying(id) || isCapturing(id)) out.add(id);
+          if (live?.agent || this.deps.agentFullSpeed?.(id) || live?.audible || live?.pip || live?.sharing || live?.shared || live?.badge != null || live?.devtools || tabs.isPlaying(id) || isCapturing(id) || tabs.sandboxed?.(id)) out.add(id);
         }
         return out;
       };

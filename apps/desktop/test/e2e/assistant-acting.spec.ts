@@ -80,6 +80,12 @@ test.beforeAll(async () => {
       '<button onclick="try { new PaymentRequest([{ supportedMethods: \'https://pay.example/\' }], { total: { label: \'x\', amount: { currency: \'USD\', value: \'1\' } } }).show().then(() => (log.textContent += \'pay-ok \'), (e) => (log.textContent += \'pay-\' + e.name + \' \')) } catch (e) { log.textContent += \'pay-\' + e.name + \' \' }">Open sheet</button>' +
       // FedCM: an identity provider on this origin (the spike's). Electron has no FedCM UI: the request fails by itself.
       '<button onclick="navigator.credentials.get({ identity: { providers: [{ configURL: location.origin + \'/fedcm.json\', clientId: \'x\' }] } }).then(() => (log.textContent += \'signin-ok \'), (e) => (log.textContent += \'signin-\' + e.name + \' \'))">Identity</button>',
+    // #598's B3: a page that opened a named tab, and the named tab, which can reach its opener.
+    '/related': '<title>Related</title><a href="/moved-named" target="other">Named link</a> <button onclick="window.open(\'/moved-open\', \'other\')">Retarget</button>',
+    '/named': '<title>Named</title><button onclick="opener.location = \'/moved-opener\'">Via opener</button>',
+    '/moved-named': '<title>Moved</title>',
+    '/moved-open': '<title>Moved</title>',
+    '/moved-opener': '<title>Moved</title>',
     // M2e-2c: a field to type into (a GET page: nothing it types is sent until you submit).
     '/order': '<title>Returns</title><label>Order number <input name=order></label>',
     // M2e-2b, C3: a page whose service worker sends its POSTs itself (the worker's own fetch, which no page hold sees).
@@ -515,6 +521,55 @@ test('what the assistant’s click sets off in your tab is caught: a window, a f
     await app.close();
     rmSync(profile, { recursive: true, force: true });
     rmSync(config, { recursive: true, force: true });
+  }
+});
+
+test('#598’s B3: the assistant’s click in your tab never moves another tab it’s related to (its opener, or a tab it named): refused, and said', async () => {
+  test.setTimeout(120_000);
+  const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
+  const config = mkdtempSync(join(tmpdir(), 'chord-claude-'));
+  const app = await launch(profile, config);
+  try {
+    const shell = await shellOf(app);
+    const panel = await openAssistant(shell);
+    const { windowId } = await where(shell);
+    await dispatch(shell, { t: 'tab.open', windowId, url: `${site.origin}/related` });
+    const urls = () => app.evaluate(({ webContents }) => webContents.getAllWebContents().map((w) => w.getURL()));
+    await expect.poll(urls).toContain(`${site.origin}/related`);
+    // You open a named tab from it: a tab whose page can reach its opener, and which its opener can name.
+    await app.evaluate(({ webContents }, u) => webContents.getAllWebContents().find((w) => w.getURL() === u)!.mainFrame.executeJavaScript(`void window.open('/named', 'other')`, true), `${site.origin}/related`);
+    await expect.poll(urls).toContain(`${site.origin}/named`);
+
+    // The assistant acts in the named tab (on screen): its click sets its opener's address.
+    await send(panel, act([{ tool: 'snapshot' }, { tool: 'click', name: 'Via opener' }]));
+    const siteCard = panel.getByRole('group', { name: /^Let the assistant click and type on / });
+    await expect(siteCard).toBeVisible({ timeout: 20_000 });
+    await shell.waitForTimeout(700);
+    await siteCard.getByRole('button', { name: 'Allow for this chat' }).click();
+    await expect.poll(() => actingTurns(config), { timeout: 30_000 }).toBe(1);
+    await expect(panel.getByText(/^The page tried to open .*moved-opener.* in a new tab or window; it wasn’t opened/)).toBeVisible();
+    expect(await urls()).toContain(`${site.origin}/related`);
+    expect(await urls()).not.toContain(`${site.origin}/moved-opener`);
+
+    // Back on the first tab: the assistant clicks its link named for the other tab, and a window.open naming it.
+    const nodeId = await shell.evaluate(async (u) => {
+      const { state } = await (window as unknown as { chord: { state: { snapshot(): Promise<{ state: { nodes: Record<string, Record<string, { id: string; kind: string; url?: string }>> } }> } } }).chord.state.snapshot();
+      return Object.values(state.nodes).flatMap((b) => Object.values(b)).find((n) => n.kind === 'tab' && n.url === u)!.id;
+    }, `${site.origin}/related`);
+    await dispatch(shell, { t: 'tab.activate', windowId, nodeId });
+    await send(panel, act([{ tool: 'snapshot' }, { tool: 'click', name: 'Named link' }, { tool: 'click', name: 'Retarget' }]));
+    await expect.poll(() => actingTurns(config), { timeout: 30_000 }).toBe(2);
+    // Each click's result says what it set off and was refused (the chat shows the same, in the step's row).
+    const caught = lastActing(config).filter((step) => step.tool === 'click').map((step) => (JSON.parse(step.result) as { data: { caught?: string[] } }).data.caught);
+    expect(caught).toEqual([
+      [`The page tried to open ${site.origin}/moved-named in a new tab or window; it wasn’t opened`],
+      [`The page tried to open ${site.origin}/moved-open in a new tab or window; it wasn’t opened`],
+    ]);
+    await expect(panel.getByText(`The page tried to open ${site.origin}/moved-named in a new tab or window; it wasn’t opened`, { exact: false })).toBeVisible();
+    expect(await urls()).toContain(`${site.origin}/named`);
+    expect((await urls()).filter((u) => u.includes('/moved-'))).toEqual([]);
+  } finally {
+    await app.close();
   }
 });
 

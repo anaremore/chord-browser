@@ -76,7 +76,7 @@ export type Command =
    * (from the command bar) puts it in that chord instead, and the window goes there.
    */
   /** `id`: the new tab's, made by the caller (uuidv7) so it knows which tab it opened without looking; nothing opens if a node has it already. */
-  | { t: 'tab.open'; windowId: WindowId; url: string; background?: boolean; pinned?: boolean; route?: boolean; id?: NodeId }
+  | { t: 'tab.open'; windowId: WindowId; url: string; background?: boolean; pinned?: boolean; route?: boolean; id?: NodeId; chordId?: ChordId }
   /**
    * A page that wasn't a tab yet (Peek, a mini window) becomes one as `nodeId`:
    * main has already given TabManager its live page, so it keeps its history.
@@ -1508,8 +1508,10 @@ function run(draft: Draft<State>, cmd: Command, ctx: Context, effects: Effect[])
       if (!win) return;
       if (cmd.id !== undefined && hasNode(draft, cmd.id)) return;
       // A route sends the site to its chord; a private window keeps everything to itself.
+      // A chord asked for (main's: a popup's tab goes in its opener's, #598) must be one the window can show, or no tab.
+      if (cmd.chordId !== undefined && !chordsFor(draft as State, cmd.windowId).some((c) => c.id === cmd.chordId)) return;
       const routed = cmd.route && !win.private ? routeFor(draft as State, cmd.url) : null;
-      const chordId = routed && chordsFor(draft as State, cmd.windowId).some((c) => c.id === routed) ? routed : win.activeChordId;
+      const chordId = cmd.chordId ?? (routed && chordsFor(draft as State, cmd.windowId).some((c) => c.id === routed) ? routed : win.activeChordId);
       const id = cmd.id ?? ctx.newId();
       const tab: TabNode = {
         kind: 'tab',

@@ -1,6 +1,7 @@
 /**
  * #598: a popup that becomes a tab is the page Chromium made for it (so a sandboxed frame's flags stay on it), never a
- * fresh page loading its address. One that can't be a tab here is closed, never replaced by a fresh page.
+ * fresh page loading its address. It goes in its opener's chord. One that can't be a tab is closed, never replaced by
+ * a fresh page. An adopted tab found sandboxed (or that can't be asked) is marked, for good, so it never sleeps.
  */
 import { EventEmitter } from 'node:events';
 import { nodesFrom, type Command, type NodeId, type SidebarNode, type State } from '@chord/core';
@@ -10,6 +11,7 @@ import { FakeContents, FakeView } from './fake-view';
 
 vi.mock('electron', async () => ({
   WebContentsView: (await import('./fake-view')).FakeView,
+  webContents: { fromFrame: () => undefined },
   BaseWindow: class extends EventEmitter {},
   nativeTheme: { on: vi.fn(), off: vi.fn(), shouldUseDarkColors: false },
   screen: {},
@@ -24,103 +26,140 @@ vi.mock('../../src/main/app-icon', () => ({ windowIcon: () => undefined }));
 vi.mock('../../src/main/platform', () => ({ platform: 'linux', applyMaterial: vi.fn(), onUiScale: () => () => undefined, systemInfo: () => ({}), titleBarOverlay: () => ({}), trafficLightPosition: () => ({ x: 0, y: 0 }), windowChromeOptions: () => ({}) }));
 const { TabManager } = await import('../../src/main/tabs');
 const NODE = 'n1' as NodeId;
-const OPENER: SidebarNode = { kind: 'tab', id: NODE, url: 'https://shop.example/', section: 'today', chordId: 'c1' } as SidebarNode;
+const SANDBOXED = "Failed to set the 'domain' property on 'Document': Assignment is forbidden for sandboxed iframes.";
+const CLEAN = "Failed to set the 'domain' property on 'Document': '' is an empty domain.";
 
-/** `chords`: each chord's sign-ins (a session per name). `window`: the window's chord, or no window at all. */
-function setup({ window = 'c1' as string | null, makesTab = true } = {}) {
-  const sessions = new Map<string, Session>();
-  const sessionOf = (name: string) => sessions.get(name) ?? (sessions.set(name, { name } as unknown as Session), sessions.get(name)!);
-  const signIns: Record<string, string> = { c1: 'shared', c2: 'shared', c3: 'own' };
-  const state = {
-    nodes: nodesFrom([OPENER]),
-    live: {},
-    windows: window ? { w1: { id: 'w1', activeChordId: window } } : {},
-    chords: { c1: { id: 'c1' }, c2: { id: 'c2' }, c3: { id: 'c3' } },
-    settings: { tabCounts: {} },
-  } as unknown as State;
+/**
+ * `chord`: the opener's chord. `shows`: the chords the window can show (tab.open's rule for a chord asked for).
+ * `agent`: the opener's chord is an agent's.
+ */
+function setup({ chord = 'c1', shows = ['c1', 'c2'] } = {}) {
+  const agent = { on: false };
+  const session = { name: 'shared' } as unknown as Session;
+  const opener: SidebarNode = { kind: 'tab', id: NODE, url: 'https://shop.example/', section: 'today', chordId: chord } as SidebarNode;
+  const state = { nodes: nodesFrom([opener]), live: {}, windows: { w1: { id: 'w1', activeChordId: 'c1' } }, chords: {}, settings: { tabCounts: {} } } as unknown as State;
   const commands: Command[] = [];
+  const refused: string[] = [];
   const manager = new TabManager({
     state: () => state,
     dispatch: (c: Command) => {
       commands.push(c);
-      // As the store does: tab.open makes the node, and its view.ensure runs at once.
-      if (c.t === 'tab.open' && makesTab && window) {
-        (state as { nodes: State['nodes'] }).nodes = nodesFrom([OPENER, { kind: 'tab', id: c.id!, url: c.url, section: 'today', chordId: window } as SidebarNode]);
-        manager.ensure(c.id!);
+      // As the store does: tab.open makes the node (in a chord the window can show), and its view.ensure runs at once.
+      if (c.t === 'tab.open' && c.id && (c.chordId === undefined || shows.includes(c.chordId))) {
+        (state as { nodes: State['nodes'] }).nodes = nodesFrom([opener, { kind: 'tab', id: c.id, url: c.url, section: 'today', chordId: c.chordId ?? 'c1' } as SidebarNode]);
+        manager.ensure(c.id);
       }
     },
-    sessionFor: (node: { chordId: string }) => sessionOf(signIns[node.chordId]!),
+    sessionFor: () => session,
     proxyReady: () => null,
     createInternalView: () => new FakeView() as unknown as WebContentsView,
     windowFor: () => 'w1',
+    agentTab: () => agent.on,
+    onAgentRefused: vi.fn(),
     onContentsCreated: vi.fn(),
     onVisit: vi.fn(),
     onTitle: vi.fn(),
     onPopupCreated: vi.fn(),
     onPeek: vi.fn(),
+    onPopupRefused: (_w: string, url: string) => void refused.push(url),
   } as never);
   const view = manager.ensure(NODE) as unknown as FakeView;
   const handler = view.page.setWindowOpenHandler.mock.calls[0]![0] as (d: HandlerDetails) => WindowOpenHandlerResponse;
-  /** Asks for a popup with `details`, and if it's allowed, Electron's guest for it in `signIn`'s session. */
-  const open = (details: Partial<HandlerDetails>, signIn = 'shared') => {
+  /** Asks for a popup with `details`; if it's allowed, Electron's guest for it (in `other` sign-ins, or with an opener). */
+  const open = (details: Partial<HandlerDetails>, { otherSignIns = false, opener: hasOpener = false } = {}) => {
     const response = handler({ url: 'https://news.example/a', disposition: 'foreground-tab', features: '', frameName: '', referrer: { url: '', policy: 'default' }, postBody: undefined, ...details } as HandlerDetails);
     const guest = new FakeContents();
-    (guest as unknown as { session: Session }).session = sessionOf(signIn);
+    Object.assign(guest, { session: otherSignIns ? ({ name: 'other' } as unknown as Session) : session, opener: hasOpener ? {} : null, executeJavaScriptInIsolatedWorld: vi.fn() });
     const returned = response.action === 'allow' && response.createWindow ? response.createWindow({ webContents: guest } as never) : null;
-    return { response, guest, returned };
+    const opened = commands.filter((c) => c.t === 'tab.open') as Extract<Command, { t: 'tab.open' }>[];
+    return { response, guest, returned, opened };
   };
-  return { manager, open, commands };
+  return { manager, open, commands, refused, agent };
 }
 
 const settle = () => new Promise<void>((done) => setImmediate(done));
 
 describe('A popup that becomes a tab is the page Chromium made (#598)', () => {
-  it('a link or window.open that wants a tab, in front or behind: the popup is allowed, outlives its opener, and becomes the new tab’s page', () => {
-    for (const disposition of ['foreground-tab', 'background-tab', 'default', 'other'] as const) {
-      const t = setup();
-      const { response, guest, returned } = t.open({ disposition });
-      expect(response, disposition).toMatchObject({ action: 'allow', outlivesOpener: true });
-      expect(returned, disposition).toBe(guest);
-      const opened = t.commands.filter((c) => c.t === 'tab.open');
-      expect(opened, disposition).toEqual([{ t: 'tab.open', windowId: 'w1', url: 'https://news.example/a', background: disposition === 'background-tab', id: expect.any(String) }]);
-      // Its view is the guest, nothing loaded over it.
-      const view = t.manager.ensure((opened[0] as { id: NodeId }).id) as unknown as FakeView;
-      expect(view.page, disposition).toBe(guest);
-      expect(guest.loadURL, disposition).not.toHaveBeenCalled();
-      expect(guest.close, disposition).not.toHaveBeenCalled();
+  it('a link or window.open that wants a tab, in front or behind: allowed, outliving its opener, the new tab’s one page, in its opener’s chord', () => {
+    for (const disposition of ['foreground-tab', 'background-tab', 'default'] as const) {
+      for (const chord of ['c1', 'c2']) {
+        const what = `${disposition}, opener in ${chord}`;
+        const t = setup({ chord });
+        const { response, guest, returned, opened } = t.open({ disposition });
+        expect(response, what).toMatchObject({ action: 'allow', outlivesOpener: true });
+        expect(returned, what).toBe(guest);
+        expect(opened, what).toEqual([{ t: 'tab.open', windowId: 'w1', url: 'https://news.example/a', background: disposition === 'background-tab', id: expect.any(String), chordId: chord }]);
+        // One page: the guest, nothing loaded over it.
+        expect((t.manager.ensure(opened[0]!.id!) as unknown as FakeView).page, what).toBe(guest);
+        expect(guest.loadURL, what).not.toHaveBeenCalled();
+        expect(guest.close, what).not.toHaveBeenCalled();
+      }
     }
   });
 
-  it('another chord with the same sign-ins: still adopted', () => {
-    const t = setup({ window: 'c2' });
-    const { guest } = t.open({});
-    expect(t.commands.filter((c) => c.t === 'tab.open')).toHaveLength(1);
-    expect(guest.close).not.toHaveBeenCalled();
+  it('its address till its first page: about:blank when its opener can still reach it, the address asked for when not', () => {
+    expect(setup().open({}, { opener: true }).opened[0]!.url).toBe('about:blank');
+    expect(setup().open({}, { opener: false }).opened[0]!.url).toBe('https://news.example/a');
   });
 
-  it('one that can’t be a tab here is closed, and no fresh tab opens in its place: the window’s chord has other sign-ins; no window; no tab made', async () => {
-    const rows: [string, Parameters<typeof setup>[0]][] = [
-      ['the window’s chord has its own sign-ins', { window: 'c3' }],
-      ['the window is gone', { window: null }],
-      ['tab.open made no tab', { makesTab: false }],
+  it('one that can’t be a tab is closed, and no fresh tab opens in its place; a window that can’t show its chord says so', async () => {
+    const rows: [string, Parameters<typeof setup>[0], { otherSignIns?: boolean }, boolean][] = [
+      ['the guest isn’t in its opener’s sign-ins', {}, { otherSignIns: true }, false],
+      ['the window can’t show the opener’s chord', { chord: 'c9' }, {}, true],
     ];
-    for (const [what, options] of rows) {
+    for (const [what, options, guestOptions, told] of rows) {
       const t = setup(options);
-      const { guest, returned } = t.open({});
-      // Handed back as Electron wants, then closed.
+      const { guest, returned, opened } = t.open({}, guestOptions);
       expect(returned, what).toBe(guest);
       await settle();
       expect(guest.close, what).toHaveBeenCalled();
-      // No tab of a fresh page loading its address.
-      const made = t.commands.filter((c) => c.t === 'tab.open').map((c) => t.manager.ensure((c as { id: NodeId }).id));
-      expect(made.filter(Boolean), what).toEqual([]);
+      expect(opened.map((c) => c.id && t.manager.ensure(c.id)).filter(Boolean), what).toEqual([]);
+      expect(t.refused, what).toEqual(told ? ['https://news.example/a'] : []);
     }
   });
 
-  it('a popup with features stays a window; another scheme opens nothing', () => {
+  it('its opener’s chord an agent’s by the time the guest comes: closed, no tab (a second wall behind openFrom’s)', async () => {
     const t = setup();
-    expect(t.open({ disposition: 'new-window', features: 'width=300' }).response).toMatchObject({ action: 'allow', overrideBrowserWindowOptions: expect.any(Object) });
+    // The tab was wired as yours; its chord is an agent's now.
+    t.agent.on = true;
+    const { guest, opened } = t.open({});
+    await settle();
+    expect(opened).toEqual([]);
+    expect(guest.close).toHaveBeenCalled();
+  });
+
+  it('Alt-click’s save to disk (other): a fresh tab loading the address, as before; a popup with features stays a window; another scheme, nothing', () => {
+    const t = setup();
+    expect(t.open({ disposition: 'other' }).response).toEqual({ action: 'deny' });
+    expect(t.commands).toEqual([{ t: 'tab.open', windowId: 'w1', url: 'https://news.example/a', background: false }]);
+    t.commands.length = 0;
+    expect(t.open({ disposition: 'new-window', features: 'width=300' }).response).toMatchObject({ action: 'allow', overrideBrowserWindowOptions: { webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false } } });
     expect(t.open({ url: 'mailto:ada@example.com' }).response).toEqual({ action: 'deny' });
-    expect(t.commands.filter((c) => c.t === 'tab.open')).toEqual([]);
+    expect(t.commands).toEqual([]);
+  });
+
+  it('marked never to sleep when its page answers sandboxed, or doesn’t answer; not when clean; for good once marked', async () => {
+    // [what its page answers at each commit, marked after]
+    const rows: [string, (() => Promise<unknown>)[], boolean][] = [
+      ['sandboxed', [async () => SANDBOXED], true],
+      ['clean', [async () => CLEAN], false],
+      ['another message', [async () => 'Something else'], true],
+      ['an error', [async () => Promise.reject(new Error('gone'))], true],
+      ['clean, then sandboxed', [async () => CLEAN, async () => SANDBOXED], true],
+      ['sandboxed, then clean: still marked', [async () => SANDBOXED, async () => CLEAN], true],
+    ];
+    for (const [what, answers, marked] of rows) {
+      const t = setup();
+      const { guest, opened } = t.open({});
+      const ask = (guest as unknown as { executeJavaScriptInIsolatedWorld: ReturnType<typeof vi.fn> }).executeJavaScriptInIsolatedWorld;
+      for (const answer of answers) {
+        ask.mockImplementationOnce(answer);
+        guest.emit('did-navigate', {}, 'https://news.example/a', 200);
+        await settle();
+      }
+      expect(t.manager.sandboxed(opened[0]!.id!), what).toBe(marked);
+    }
+    // A tab never adopted is never asked, nor marked.
+    expect(setup().manager.sandboxed(NODE)).toBe(false);
   });
 });

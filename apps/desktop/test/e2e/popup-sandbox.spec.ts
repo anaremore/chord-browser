@@ -46,6 +46,11 @@ test.beforeAll(async () => {
       body = `<!doctype html><title>Sandboxed page</title>${opens('csp-top', 'link')}`;
     } else if (u === '/posts') {
       body = '<!doctype html><title>Posts</title><form id="f" method="post" action="/landed?posted" target="_blank"><input name="q" value="1"></form>';
+    } else if (u === '/plain-opener') {
+      body = '<!doctype html><title>Plain</title><a id="file" href="/file.bin" target="_blank">File</a>';
+    } else if (u === '/file.bin') {
+      res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-disposition': 'attachment; filename="file.bin"', 'cache-control': 'no-store' });
+      return void res.end(Buffer.alloc(1024, 7));
     } else if (u.startsWith('/landed')) body = LANDED;
     res.writeHead(body === null ? 404 : 200, headers);
     res.end(body ?? 'not found');
@@ -59,23 +64,42 @@ type Api = { chord: { state: { snapshot(): Promise<{ windowId: string; state: { 
 
 /** In the page at `url` (its frame whose address ends with `frame`, or its top), runs `code` with a user gesture, as a click. */
 const clickIn = (app: ElectronApplication, url: string, frame: string | null, code: string) =>
-  app.evaluate(
-    async ({ webContents }, [u, f, c]) => {
-      const page = webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL() === u)!;
-      const target = f === null ? page.mainFrame : page.mainFrame.framesInSubtree.find((x) => x.url.endsWith(f))!;
-      await target.executeJavaScript(c, true);
-    },
-    [url, frame, code] as const,
-  );
+  // Once the page and its frame are there (a frame loads after its page; a page between documents has none).
+  expect(async () => {
+    const done = await app.evaluate(
+      async ({ webContents }, [u, f, c]) => {
+        const page = webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL() === u && !w.isLoading());
+        const target = !page ? undefined : f === null ? page.mainFrame : page.mainFrame.framesInSubtree.find((x) => x.url.endsWith(f));
+        if (!target) return false;
+        await target.executeJavaScript(c, true);
+        return true;
+      },
+      [url, frame, code] as const,
+    );
+    expect(done).toBe(true);
+  }).toPass({ timeout: 15_000 });
 
-/** The tab page at `url`: Chromium's answer to the probe, and whether it has an opener; null while there's none. */
+/** How many frames the page at `url` has (0 while there's none, or it's between documents). */
+const framesOf = (app: ElectronApplication, url: string) =>
+  app.evaluate(({ webContents }, u) => {
+    try {
+      return webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL() === u)?.mainFrame.framesInSubtree.length ?? 0;
+    } catch {
+      return 0;
+    }
+  }, url);
+
+/** The tab page at `url`: Chromium's answer to the probe, and whether it has an opener; null while there's none (or it's between documents). */
 const probe = (app: ElectronApplication, url: string) =>
   app.evaluate(async ({ webContents }, u) => {
     const page = webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL() === u && !w.isLoading());
     if (!page) return null;
-    const [domain, opener] = (await page.executeJavaScriptInIsolatedWorld(998, [
-      { code: `[(() => { try { document.domain = ''; return 'no throw'; } catch (e) { return String(e && e.message); } })(), window.opener !== null]` },
-    ])) as [string, boolean];
+    // A page between documents (its frame swapped as it navigates) answers nothing yet: asked again.
+    const answer = (await page
+      .executeJavaScriptInIsolatedWorld(998, [{ code: `[(() => { try { document.domain = ''; return 'no throw'; } catch (e) { return String(e && e.message); } })(), window.opener !== null]` }])
+      .catch(() => null)) as [string, boolean] | null;
+    if (!answer) return null;
+    const [domain, opener] = answer;
     return { domain, opener };
   }, url);
 
@@ -95,7 +119,7 @@ test('a tab opened from a sandboxed frame or page keeps its sandbox; one that ma
     const shell = await pageWhere(app, isShell);
     const opener = `${origin}/opener`;
     await pageWhere(app, (u) => u === opener);
-    await expect.poll(() => app.evaluate(({ webContents }, u) => webContents.getAllWebContents().find((w) => w.getURL() === u)?.mainFrame.framesInSubtree.length ?? 0, opener)).toBe(6);
+    await expect.poll(() => framesOf(app, opener)).toBe(6);
 
     // [frame, how it opens, sandboxed, window.opener]
     const rows: [string, string, boolean, boolean][] = [
@@ -141,13 +165,103 @@ test('a tab opened from a sandboxed frame or page keeps its sandbox; one that ma
   }
 });
 
+/** The tab nodes' addresses, by what they are now. */
+const tabNodes = (app: ElectronApplication) =>
+  pageWhere(app, isShell).then((shell) =>
+    shell.evaluate(async () => {
+      const { state } = await (window as unknown as Api).chord.state.snapshot();
+      return Object.values(state.nodes).flatMap((b) => Object.values(b)).filter((n) => n.kind === 'tab') as { id: string; url?: string }[];
+    }),
+  );
+
+test('a tab its opener can still reach shows about:blank till its page commits: open, stop, document.write never wears the address asked for (#598)', async () => {
+  const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
+  const app = await launch({ CHORD_HOME_URL: `${origin}/plain-opener` }, { profile });
+  try {
+    await pageWhere(app, (u) => u === `${origin}/plain-opener`);
+    hits.length = 0;
+    await clickIn(app, `${origin}/plain-opener`, null, `(() => { const w = window.open('/landed?bank'); w.stop(); w.document.write('<title>Your bank</title><p>Sign in</p>'); })()`);
+    await expect.poll(async () => (await tabNodes(app)).length).toBe(2);
+    await new Promise((done) => setTimeout(done, 1000));
+    const urls = (await tabNodes(app)).map((n) => n.url);
+    expect(urls).not.toContain(`${origin}/landed?bank`);
+    expect(urls).toContain('about:blank');
+  } finally {
+    await app.close();
+    rmSync(profile, { recursive: true, force: true, maxRetries: 3 });
+  }
+});
+
+test('a sandboxed tab’s own window.open, a crash’s reload, and idle: still sandboxed, and it never sleeps; an unsandboxed one does (#598)', async () => {
+  test.setTimeout(90_000);
+  const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
+  const app = await launch({ CHORD_HOME_URL: `${origin}/opener`, CHORD_IDLE_CHECK_MS: '500', CHORD_SLEEP_AFTER_MS: '4000' }, { profile });
+  try {
+    const opener = `${origin}/opener`;
+    const shell = await pageWhere(app, isShell);
+    /** The tab at `url` on screen (a sleeping one wakes). */
+    const show = (url: string) =>
+      shell.evaluate(async (u) => {
+        const { windowId, state } = await (window as unknown as Api).chord.state.snapshot();
+        const id = Object.values(state.nodes).flatMap((b) => Object.values(b)).find((n) => n.kind === 'tab' && n.url === u)!.id;
+        await (window as unknown as Api).chord.state.dispatch({ t: 'tab.activate', windowId, nodeId: id });
+      }, url);
+    await pageWhere(app, (u) => u === opener);
+    await expect.poll(() => framesOf(app, opener)).toBe(6);
+    await clickIn(app, opener, '/inner/opaque-open', `document.getElementById('go').click()`);
+    await expect.poll(() => probe(app, `${origin}/landed?opaque-open`)).toEqual({ domain: SANDBOXED, opener: true });
+    // An unsandboxed frame's tab, to sleep beside them.
+    await show(opener);
+    await clickIn(app, opener, '/inner/plain', `document.getElementById('go').click()`);
+    await expect.poll(() => probe(app, `${origin}/landed?plain`)).toEqual({ domain: CLEAN, opener: false });
+    // The sandboxed tab's own window.open: through openFrom again, and the new tab is sandboxed too.
+    await show(`${origin}/landed?opaque-open`);
+    await clickIn(app, `${origin}/landed?opaque-open`, null, `void window.open('/landed?second')`);
+    await expect.poll(() => probe(app, `${origin}/landed?second`)).toEqual({ domain: SANDBOXED, opener: true });
+    // A crash: reloaded by itself, still sandboxed.
+    await app.evaluate(({ webContents }, u) => webContents.getAllWebContents().find((w) => w.getURL() === u)!.forcefullyCrashRenderer(), `${origin}/landed?second`);
+    await expect.poll(() => probe(app, `${origin}/landed?second`), { timeout: 20_000 }).toEqual({ domain: SANDBOXED, opener: true });
+    // The opener on screen, the three others hidden: past the sleep time, the unsandboxed one sleeps; the sandboxed
+    // ones never do.
+    await show(opener);
+    await expect.poll(() => probe(app, `${origin}/landed?plain`), { timeout: 20_000 }).toBeNull();
+    await new Promise((done) => setTimeout(done, 2000));
+    // Awake and sandboxed (their openers may have slept and woken as new pages, which ends `window.opener`).
+    expect((await probe(app, `${origin}/landed?opaque-open`))?.domain).toBe(SANDBOXED);
+    expect((await probe(app, `${origin}/landed?second`))?.domain).toBe(SANDBOXED);
+  } finally {
+    await app.close();
+    rmSync(profile, { recursive: true, force: true, maxRetries: 3 });
+  }
+});
+
+test('a link to a download in a new tab (#598): the download, and a tab at its address beside the page, as before adoption', async () => {
+  const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
+  const downloads = mkdtempSync(join(tmpdir(), 'chord-downloads-'));
+  const app = await launch({ CHORD_HOME_URL: `${origin}/plain-opener`, CHORD_DOWNLOADS_DIR: downloads }, { profile });
+  try {
+    await pageWhere(app, (u) => u === `${origin}/plain-opener`);
+    hits.length = 0;
+    await clickIn(app, `${origin}/plain-opener`, null, `document.getElementById('file').click()`);
+    await expect.poll(() => hits.filter((h) => h.includes('/file.bin')).length).toBe(1);
+    await new Promise((done) => setTimeout(done, 2000));
+    // What the fresh tab of before left too (checked on the old path): its tab, at the file's address.
+    expect((await tabNodes(app)).map((n) => n.url).sort()).toEqual([`${origin}/file.bin`, `${origin}/plain-opener`]);
+    expect(hits.filter((h) => h.includes('/file.bin'))).toEqual(['GET /file.bin']);
+  } finally {
+    await app.close();
+    rmSync(profile, { recursive: true, force: true, maxRetries: 3 });
+    rmSync(downloads, { recursive: true, force: true, maxRetries: 3 });
+  }
+});
+
 test('a sandboxed frame’s tab with allow-same-origin gets no password agent; an unsandboxed frame’s does (#598, on #585)', async () => {
   const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
   const app = await launch({ CHORD_HOME_URL: `${origin}/opener`, CHORD_E2E_HOOKS: '1' }, { profile });
   try {
     const opener = `${origin}/opener`;
     await pageWhere(app, (u) => u === opener);
-    await expect.poll(() => app.evaluate(({ webContents }, u) => webContents.getAllWebContents().find((w) => w.getURL() === u)?.mainFrame.framesInSubtree.length ?? 0, opener)).toBe(6);
+    await expect.poll(() => framesOf(app, opener)).toBe(6);
     const focusIn = async (url: string) => {
       await app.evaluate(() => (globalThis as unknown as { chordTestHooks: { clearPasswordEvents(): void } }).chordTestHooks.clearPasswordEvents());
       await app.evaluate(async ({ webContents }, u) => {
@@ -183,6 +297,11 @@ test('a form posted to a new tab sends its POST once, never a GET in its place (
     await pageWhere(app, (u) => u === `${origin}/landed?posted`);
     await new Promise((done) => setTimeout(done, 500));
     expect(hits.filter((h) => h.includes('/landed?posted'))).toEqual(['POST /landed?posted']);
+    // Reloaded: what Chord's Reload does (the toolbar's), the POST isn't sent again.
+    const shell = await pageWhere(app, isShell);
+    await shell.evaluate(() => (window as unknown as { chord: { action: { run(a: string): Promise<void> } } }).chord.action.run('nav.reload'));
+    await new Promise((done) => setTimeout(done, 1500));
+    expect(hits.filter((h) => h.startsWith('POST'))).toEqual(['POST /landed?posted']);
   } finally {
     await app.close();
     rmSync(profile, { recursive: true, force: true, maxRetries: 3 });
