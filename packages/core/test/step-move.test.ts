@@ -47,6 +47,18 @@ describe('Move tab up / down (#562)', () => {
     expect(t.step(-1)).toBeNull();
   });
 
+  it('the window showing an agent’s tab over its chord: nothing moves, never your tab hidden behind it (#573 r1, Opus’s S1)', () => {
+    const t = setup();
+    t.run({ t: 'tab.activate', windowId: 'w1', nodeId: 'id-002' }); // b, yours
+    t.run({ t: 'agent.chord.add', chordId: 'ag', name: 'Codex', profileId: 'default' });
+    t.run({ t: 'agent.tab.add', chordId: 'ag', nodeId: 'a1', url: 'https://agent.test/1' });
+    t.run({ t: 'tab.activate', windowId: 'w1', nodeId: 'a1' });
+    expect(t.state.windows['w1']!.agentTab).toBe('a1');
+    expect(t.step(1)).toBeNull();
+    expect(t.step(-1)).toBeNull();
+    expect(t.today()).toEqual(['c', 'b', 'a']);
+  });
+
   it('a tab in a split moves with its split, the row it’s listed as', () => {
     const t = setup();
     t.run({ t: 'split.add', windowId: 'w1', withId: 'id-003', nodeId: 'id-002' }); // c and b in a split

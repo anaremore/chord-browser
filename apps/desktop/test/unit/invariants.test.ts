@@ -197,7 +197,20 @@ describe('a tab’s keys: the reserved-key router before your hands', () => {
  */
 describe('reserved shortcuts: each has an action', () => {
   it('every reserved shortcut has a case in browser.ts’ runAction', () => {
-    const source = readFileSync(join(MAIN, 'browser.ts'), 'utf8');
+    // runAction's own body (#573 r1, Opus's N2): a case for the same id elsewhere in browser.ts doesn't count.
+    const file = readFileSync(join(MAIN, 'browser.ts'), 'utf8');
+    const start = file.search(/\n {2}(?:private |public )?runAction\(/);
+    expect(start).toBeGreaterThan(0);
+    let depth = 0;
+    let end = file.indexOf('{', start);
+    for (let i = end; i < file.length; i++) {
+      if (file[i] === '{') depth++;
+      else if (file[i] === '}' && --depth === 0) {
+        end = i;
+        break;
+      }
+    }
+    const source = file.slice(start, end);
     const reserved = SHORTCUTS.filter((s) => s.kind === 'reserved').map((s) => s.id);
     expect(reserved.length).toBeGreaterThan(10);
     // Go to chord 1–9 share one branch, by their number (runAction's default: `chord.goto(\d)`).

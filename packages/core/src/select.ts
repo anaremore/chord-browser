@@ -186,10 +186,11 @@ export function windowsShowing(state: State, nodeId: NodeId): WindowId[] {
  * it's listed as. Null when there's nothing to move, or it's already first or last.
  */
 export function stepOf(state: State, windowId: WindowId, by: 1 | -1): { nodeId: NodeId; section: Section; index: number; parentId: NodeId | null } | null {
-  const win = state.windows[windowId];
-  const tabId = win ? win.activeTab[win.activeChordId] : null;
+  // The tab on screen: an agent's, when the window shows one over its chord (#573 r1, Opus's S1), never your tab hidden
+  // behind it. An agent's tab isn't yours to move: nothing.
+  const tabId = activeTabId(state, windowId);
   const tab = tabId ? nodeOf(state, tabId) : undefined;
-  if (!tab) return null;
+  if (!tab || isAgentChord(state, tab.chordId)) return null;
   const row = splitOf(state, tab.id) ?? tab;
   const siblings = childrenIndex(state, row.chordId)(row.section, row.parentId);
   const at = siblings.findIndex((s) => s.id === row.id);
