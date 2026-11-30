@@ -604,7 +604,7 @@ export class Browser {
         });
       },
       // A link's new tab this window can't show (its page's chord isn't one it shows, #598): said, never a silent nothing.
-      onPopupRefused: (windowId) => this.windows.get(windowId)?.toast({ id: `popup:${Date.now()}`, message: 'That link’s tab belongs to a chord this window can’t show, so it didn’t open.' }),
+      onPopupRefused: (windowId) => this.windows.get(windowId)?.toast({ id: `popup:${Date.now()}`, message: 'Link not opened: it belongs to a chord this window can’t show.' }),
       onPeek: (openerNodeId, url, origin) => {
         const windowId = this.windowShowing(openerNodeId);
         const w = windowId ? this.windows.get(windowId) : undefined;
