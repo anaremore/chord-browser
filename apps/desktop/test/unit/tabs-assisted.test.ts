@@ -132,7 +132,8 @@ describe('What the assistant’s click opens from a tab of yours (S18 M2e-2b)', 
       ['another tab, you', other, true, false, false],
       ['the page itself', 'itself', true, true, false],
       ['no page known (typed, a bookmark)', null, true, true, false],
-      ['a frame in it', other, false, true, false],
+      // Its frames too (#607's review): a related page's frame is a way in as much as its top.
+      ['a frame in it', other, false, true, true],
     ];
     for (const [what, from, main, on, refused] of rows) {
       assisted.on = on;

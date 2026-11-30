@@ -81,9 +81,15 @@ test.beforeAll(async () => {
       // FedCM: an identity provider on this origin (the spike's). Electron has no FedCM UI: the request fails by itself.
       '<button onclick="navigator.credentials.get({ identity: { providers: [{ configURL: location.origin + \'/fedcm.json\', clientId: \'x\' }] } }).then(() => (log.textContent += \'signin-ok \'), (e) => (log.textContent += \'signin-\' + e.name + \' \'))">Identity</button>',
     // #598's B3: a page that opened a named tab, and the named tab, which can reach its opener.
-    '/related': '<title>Related</title><a href="/moved-named" target="other">Named link</a> <button onclick="window.open(\'/moved-open\', \'other\')">Retarget</button><form id=f method=post action=/related-post><input name=a value=1></form>',
+    '/related':
+      '<title>Related</title><a href="/moved-named" target="other">Named link</a> <button onclick="window.open(\'/moved-open\', \'other\')">Retarget</button><form id=f method=post action=/related-post><input name=a value=1></form>' +
+      // #607's review: a form posted into a named feature popup it opened; a link to a frame of the other tab, by name.
+      '<form id=pf method=post action=/popup-post target=oauth><input name=a value=1></form><button onclick="pf.submit()">Post to popup</button> <a href="/moved-sub" target="inner">Sub link</a>',
+    '/oauth': '<title>Sign in elsewhere</title><p>popup</p>',
+    '/inner-page': '<title>Inner</title><p>inner</p>',
+    '/moved-sub': '<title>Moved</title>',
     '/named':
-      '<title>Named</title><button onclick="opener.location = \'/moved-opener\'">Via opener</button>' +
+      '<title>Named</title><iframe name="inner" src="/inner-page"></iframe><button onclick="opener.location = \'/moved-opener\'">Via opener</button>' +
       // #605 r1, Fable's S3: other ways to move the opener, which no initiator names.
       '<button onclick="opener.document.getElementById(\'f\').submit()">Via form</button>' +
       '<button onclick="opener.eval(&quot;location = \'/moved-eval\'&quot;)">Opener eval</button>',
@@ -544,6 +550,12 @@ test('#598’s B3: the assistant’s click in your tab never moves another tab i
     // You open a named tab from it: a tab whose page can reach its opener, and which its opener can name.
     await app.evaluate(({ webContents }, u) => webContents.getAllWebContents().find((w) => w.getURL() === u)!.mainFrame.executeJavaScript(`void window.open('/named', 'other')`, true), `${site.origin}/related`);
     await expect.poll(urls).toContain(`${site.origin}/named`);
+    // And a sign-in window of its own (a feature popup), named.
+    await app.evaluate(({ webContents }, u) => webContents.getAllWebContents().find((w) => w.getURL() === u)!.mainFrame.executeJavaScript(`void window.open('/oauth', 'oauth', 'width=320,height=240')`, true), `${site.origin}/related`);
+    await expect.poll(urls).toContain(`${site.origin}/oauth`);
+    // Every frame's address, of every page: what moved.
+    const frames = () => app.evaluate(({ webContents }) => webContents.getAllWebContents().flatMap((w) => (w.isDestroyed() ? [] : w.mainFrame.framesInSubtree.map((f) => f.url))));
+    await expect.poll(frames).toContain(`${site.origin}/inner-page`);
 
     // The assistant acts in the named tab (on screen): its clicks set its opener's address, submit its opener's form, and
     // have its opener set its own address (#605 r1, Fable's S3).
@@ -571,14 +583,25 @@ test('#598’s B3: the assistant’s click in your tab never moves another tab i
       return Object.values(state.nodes).flatMap((b) => Object.values(b)).find((n) => n.kind === 'tab' && n.url === u)!.id;
     }, `${site.origin}/related`);
     await dispatch(shell, { t: 'tab.activate', windowId, nodeId });
-    await send(panel, act([{ tool: 'snapshot' }, { tool: 'click', name: 'Named link' }, { tool: 'click', name: 'Retarget' }]));
+    await send(panel, act([{ tool: 'snapshot' }, { tool: 'click', name: 'Named link' }, { tool: 'click', name: 'Retarget' }, { tool: 'click', name: 'Post to popup' }, { tool: 'click', name: 'Sub link' }]));
+    // A click that submits asks first (a risky step): allowed, so the click happens, and what it sets off is refused.
+    const sendCard = panel.getByRole('group', { name: /^Send this on / }).last();
+    await expect(sendCard).toBeVisible({ timeout: 20_000 });
+    await shell.waitForTimeout(700);
+    await sendCard.getByRole('button', { name: 'Allow', exact: true }).click();
     await expect.poll(() => actingTurns(config), { timeout: 30_000 }).toBe(2);
     // Each click's result says what it set off and was refused (the chat shows the same, in the step's row).
     const caught = lastActing(config).filter((step) => step.tool === 'click').map((step) => (JSON.parse(step.result) as { data: { caught?: string[] } }).data.caught);
     expect(caught).toEqual([
       [`The page tried to open ${site.origin}/moved-named in a new tab or window; it wasn’t opened`],
       [`The page tried to open ${site.origin}/moved-open in a new tab or window; it wasn’t opened`],
+      [`The page tried to open ${site.origin}/popup-post in a new tab or window; it wasn’t opened`],
+      [`The page tried to open ${site.origin}/moved-sub in a new tab or window; it wasn’t opened`],
     ]);
+    // Nothing posted into the popup, and the other tab's frame stayed.
+    expect(reached.filter((r) => r.includes('/popup-post'))).toEqual([]);
+    expect(await frames()).toContain(`${site.origin}/inner-page`);
+    expect((await frames()).filter((u) => u.includes('/moved-sub') || u.includes('/popup-post'))).toEqual([]);
     await expect(panel.getByText(`The page tried to open ${site.origin}/moved-named in a new tab or window; it wasn’t opened`, { exact: false })).toBeVisible();
     expect(await urls()).toContain(`${site.origin}/named`);
     expect((await urls()).filter((u) => u.includes('/moved-'))).toEqual([]);

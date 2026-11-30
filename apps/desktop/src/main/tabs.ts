@@ -54,7 +54,7 @@ function openerOf(contents: WebContents): WebContents | undefined {
 }
 
 /** A page related to `contents` (its opener, or one it opened) that the assistant's click is setting things off in. */
-function relatedCatching(contents: WebContents): WebContents | null {
+export function relatedCatching(contents: WebContents): WebContents | null {
   const up = openerOf(contents);
   if (up && up !== contents && userTabCatching(up)) return up;
   for (const other of electronContents.getAllWebContents()) {
@@ -62,6 +62,24 @@ function relatedCatching(contents: WebContents): WebContents | null {
     if (openerOf(other) === contents) return other;
   }
   return null;
+}
+
+/**
+ * Any frame of `contents` navigated (#605 r1, Fable's S3; #607's review) while the assistant's click is setting things
+ * off in the page that started it, or in a page related to it (#598 made them related: its opener, or a page it opened,
+ * a feature popup too): refused, as a popup of that page is (A6), and said in the chat. Whoever started it:
+ * `opener.location`, a form of the opener's submitted, `opener.eval`, a name targeted, a form posted into a named
+ * popup, a related page's frame. Its own page's navigations, started by itself, are A6's business elsewhere. One
+ * listener per page: tabs (wire) and feature popups (wirePopup). M2's group rules build on this (#607).
+ */
+export function guardRelatedNavigations(contents: WebContents): void {
+  contents.on('will-frame-navigate', (event) => {
+    const by = event.initiator ? electronContents.fromFrame(event.initiator) : undefined;
+    const catcher = by && by !== contents && !by.isDestroyed() && userTabCatching(by) ? by : relatedCatching(contents);
+    if (!catcher) return;
+    event.preventDefault();
+    noteUserTab(catcher, 'popup', event.url.slice(0, 4096));
+  });
 }
 
 /**
@@ -938,7 +956,7 @@ export class TabManager {
 
     contents.setWindowOpenHandler((details) => this.openFrom(nodeId, details, agentPage));
     contents.on('did-create-window', (popup) => this.wirePopup(popup, nodeId));
-    this.guardRelated(contents);
+    guardRelatedNavigations(contents);
     // A page that closed itself (`window.close()`, or its opener's `w.close()`): the tab goes too, never left on a page
     // that's gone, which nothing reloads (#605 r1, Fable's S4). Electron's `close` (undocumented: its CloseContents,
     // before the page is destroyed) says the page asked; a page destroyed otherwise (quitting, its window going) never
@@ -1113,29 +1131,12 @@ export class TabManager {
     guest.on('did-navigate', look);
   }
 
-  /**
-   * A page navigated while the assistant's click is setting things off in a page related to it (#598 made them
-   * related: its opener, or a page it opened, a popup window too) or in the page that started it: refused, as a popup
-   * of that page is (A6), and said in the chat. Whoever started it (#605 r1, Fable's S3): `opener.location`, a form of
-   * the opener's submitted, `opener.eval`, a name targeted. Its own page's navigations are A6's business elsewhere.
-   */
-  private guardRelated(contents: WebContents): void {
-    contents.on('will-frame-navigate', (event) => {
-      if (!event.isMainFrame) return;
-      const by = event.initiator ? electronContents.fromFrame(event.initiator) : undefined;
-      const catcher = by && by !== contents && !by.isDestroyed() && userTabCatching(by) ? by : relatedCatching(contents);
-      if (!catcher) return;
-      event.preventDefault();
-      noteUserTab(catcher, 'popup', event.url.slice(0, 4096));
-    });
-  }
-
   private wirePopup(popup: BrowserWindow, openerNodeId: NodeId): void {
     // Not the app menu: Alt would otherwise reveal it on Windows and Linux.
     popup.removeMenu();
     const contents = popup.webContents;
     // Its navigations too: a caught tab moving a popup window it opened (#605 r1, Fable's limit).
-    this.guardRelated(contents);
+    guardRelatedNavigations(contents);
     // Popups follow the same rules as their opener, so a sign-in window can't spawn unchecked windows.
     contents.setWindowOpenHandler((details) => this.openFrom(openerNodeId, details));
     contents.on('did-create-window', (child) => this.wirePopup(child, openerNodeId));
