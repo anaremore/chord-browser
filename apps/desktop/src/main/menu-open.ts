@@ -104,6 +104,14 @@ export function refuseMenuIntent(contents: WebContents, details: Pick<HandlerDet
  * `noopener`, which a frame that replaced window.open could drop or undo to keep a handle on the tab you chose: N2,
  * and Chromium takes a feature's last value, so `noopener,noopener=0` would: #613 r2), before its time is up.
  */
+/**
+ * #652 (N2): whether this popup is the menu's own open (not spent: takeMenuIntent spends it after). It's `noopener`
+ * with its nonce, exactly (S-e measured: no opener, so no group), so #607's group rule never refuses it.
+ */
+export function isMenuIntent(contents: WebContents, details: Pick<HandlerDetails, 'url' | 'frameName' | 'features'>): boolean {
+  return matching(contents, details) !== undefined;
+}
+
 function matching(contents: WebContents, { url, features }: Pick<HandlerDetails, 'url' | 'frameName' | 'features'>): Intent | undefined {
   const intent = intents.get(contents);
   if (!intent || intent.spent || Date.now() > intent.expires) return undefined;

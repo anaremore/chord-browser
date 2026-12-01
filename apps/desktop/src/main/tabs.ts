@@ -29,7 +29,7 @@ const faviconSites = (): Promise<typeof PasswordSites | null> =>
     throw error;
   })).catch(() => null);
 import { pageOf } from './view-page';
-import { hearSandboxReports, refuseMenuIntent, sameUrl, takeMenuIntent, topIsClean } from './menu-open';
+import { hearSandboxReports, isMenuIntent, refuseMenuIntent, sameUrl, takeMenuIntent, topIsClean } from './menu-open';
 import { hearLinkClicks, takeLinkClick } from './link-intent';
 import { defaultHost, remakeGuest } from './sandbox-remake';
 import { iconOn, TabIconIndex } from './site-icons';
@@ -1302,7 +1302,7 @@ export class TabManager {
     hearSandboxReports(contents);
     hearLinkClicks(contents);
     // #607: never while another window of its group is being acted in; then #606's sandbox rules.
-    contents.setWindowOpenHandler((details) => (reachOpenRefused(contents, details.url) ? { action: 'deny' } : scriptsOffFor(contents, cleanTopFor(contents, details.url, this.marked(nodeId), this.openFrom(nodeId, details, agentPage, contents)))));
+    contents.setWindowOpenHandler((details) => (!isMenuIntent(contents, details) && reachOpenRefused(contents, details.url) ? { action: 'deny' } : scriptsOffFor(contents, cleanTopFor(contents, details.url, this.marked(nodeId), this.openFrom(nodeId, details, agentPage, contents)))));
     contents.on('did-create-window', (popup) => this.wirePopup(popup, nodeId, contents));
     guardRelatedNavigations(contents);
     const tabView = this.views.get(nodeId);
@@ -1794,7 +1794,7 @@ export class TabManager {
     // Popups follow the same rules as their opener, so a sign-in window can't spawn unchecked windows.
     hearSandboxReports(contents);
     // #607: never while another window of its group is being acted in; then #606's sandbox rules.
-    contents.setWindowOpenHandler((details) => (reachOpenRefused(contents, details.url) ? { action: 'deny' } : scriptsOffFor(contents, this.openFrom(openerNodeId, details, undefined, contents))));
+    contents.setWindowOpenHandler((details) => (!isMenuIntent(contents, details) && reachOpenRefused(contents, details.url) ? { action: 'deny' } : scriptsOffFor(contents, this.openFrom(openerNodeId, details, undefined, contents))));
     // Who opened it, kept whatever the page does to `window.opener` (#605 r2, SF1); a `noopener` one has none (#610 r1, S1).
     if (contents.opener) recordOpener(contents, opener);
     contents.on('did-create-window', (child) => this.wirePopup(child, openerNodeId, contents));

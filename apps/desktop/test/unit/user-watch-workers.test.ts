@@ -639,6 +639,51 @@ describe('The acted tab’s sites’ background workers (#608)', () => {
     endUserLease(t.contents);
   });
 
+  it('#652: a window joining the acted tab’s group mid-lease is held at once (Fetch, its close), before the next action; one that can’t be refuses the next action only (joined), not every later one', async () => {
+    vi.useFakeTimers();
+    const fail = new Set<string>();
+    const t = yourTab({ fail });
+    // No group as the lease begins.
+    setReachGroup(() => []);
+    const first = await watch.beginUserAction(t.contents, 'chat:1', t.deps);
+    expect(first.begun).toBe('on');
+    first.end();
+    // A window joins (recordOpener's hook): held at once.
+    const page = member(t);
+    watch.userTabGroupJoined(page as unknown as WebContents);
+    await vi.advanceTimersByTimeAsync(0);
+    const session = t.sessionOf('member-page')!;
+    expect(t.on(session).slice(0, 3)).toEqual(['Fetch.enable', 'Target.setAutoAttach', 'Runtime.enable']);
+    expect((await watch.beginUserAction(t.contents, 'chat:1', t.deps)).begun).toBe('on');
+    endUserLease(t.contents);
+    await vi.advanceTimersByTimeAsync(10);
+    // Another lease; a window joins that can't be held: the next action refused in its own words, then the backstop holds it.
+    const u = yourTab({ fail });
+    setReachGroup(() => []);
+    const one = await watch.beginUserAction(u.contents, 'chat:1', u.deps);
+    one.end();
+    const other = member(u, 'member-two');
+    setReachGroup((c) => (c === u.contents ? [other] : []) as WebContents[]);
+    fail.add('Target.attachToTarget@member-two');
+    watch.userTabGroupJoined(other as unknown as WebContents);
+    await vi.advanceTimersByTimeAsync(400);
+    expect((await watch.beginUserAction(u.contents, 'chat:1', u.deps)).begun).toBe('joined');
+    fail.clear();
+    const after = await watch.beginUserAction(u.contents, 'chat:1', u.deps);
+    expect(after.begun, 'never sticky: the backstop holds it now').toBe('on');
+    expect(u.sessionOf('member-two')).toBeDefined();
+    after.end();
+    endUserLease(u.contents);
+  });
+
+  it('#652 (N5): openedBy is written only by recordOpener, which hands a joined window to the leases', async () => {
+    const { readFileSync } = await import('node:fs');
+    const { join } = await import('node:path');
+    const source = readFileSync(join(import.meta.dirname, '../../src/main/tabs.ts'), 'utf8');
+    expect(source.match(/openedBy\.set\(/g)?.length).toBe(1);
+    expect(/function recordOpener\([^)]*\): void \{\n  openedBy\.set\(guest, by\);\n  userTabGroupJoined\(guest\);/.test(source)).toBe(true);
+  });
+
   it('S6, B2 (#618 r1): a window of the group going (its own close, or Chord’s) fails what’s held from it first, its frames’ too; the tab’s own held stays', async () => {
     vi.useFakeTimers();
     for (const how of ['its close', 'Chord’s close'] as const) {
