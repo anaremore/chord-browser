@@ -681,7 +681,7 @@ describe('The acted tab’s sites’ background workers (#608)', () => {
     const { join } = await import('node:path');
     const source = readFileSync(join(import.meta.dirname, '../../src/main/tabs.ts'), 'utf8');
     expect(source.match(/openedBy\.set\(/g)?.length).toBe(1);
-    expect(/function recordOpener\([^)]*\): void \{\n  openedBy\.set\(guest, by\);\n  userTabGroupJoined\(guest\);/.test(source)).toBe(true);
+    expect(/function recordOpener\([^)]*\): void \{\n {2}openedBy\.set\(guest, by\);\n {2}userTabGroupJoined\(guest\);/.test(source)).toBe(true);
   });
 
   it('S6, B2 (#618 r1): a window of the group going (its own close, or Chord’s) fails what’s held from it first, its frames’ too; the tab’s own held stays', async () => {
