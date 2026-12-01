@@ -663,7 +663,8 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
     closeHeld: (page) => noteMemberClose(lease, page),
     // A window joining now: held as the lease's own close is now (#665 r1, S6): far while an action runs, the tail's end
     // during it, none once idle (its close is its own then, and nothing would say it).
-    closeNow: () => (lease.actions > 0 ? Date.now() + AFTER_MS : lease.sendsUntil > Date.now() ? lease.sendsUntil : 0),
+    // None once the lease is over (#665 r2, Opus's N1: a join's late deadline would outlive the end's zero).
+    closeNow: () => (lease.ended ? 0 : lease.actions > 0 ? Date.now() + AFTER_MS : lease.sendsUntil > Date.now() ? lease.sendsUntil : 0),
   });
   /** What the action's click sets off, in the page or a frame: caught for the chat (each command bounded). */
   // Every catch on, or none: one that fails (or times out) fails the lease closed, as Fetch does (Neon's B3 on #150).
