@@ -168,7 +168,7 @@ describe('Undo while turning sync off waits for chord-data’s writes (#590)', (
       let release: () => void = () => undefined;
       h.whenFlushed(() => new Promise<void>((resolve) => (release = resolve)));
       h.service.hold('off');
-      const undo = h.toasts.find((t) => t.id === 'sync:pending')!.action!.command as { t: 'sync.undo'; token: string };
+      const undo = (h.toasts.find((t) => t.id === 'sync:pending')!.action as { command: { t: 'sync.undo'; token: string } }).command;
       // Its moment to undo passes: turning off begins, and waits for the writes.
       await vi.advanceTimersByTimeAsync(10_000);
       // Undo, before the writes are in.
