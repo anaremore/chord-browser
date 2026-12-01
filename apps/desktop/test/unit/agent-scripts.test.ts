@@ -299,7 +299,7 @@ describe('a page’s own close in a tab of yours, held while the assistant acts 
     const f = {
       said,
       install: () => runInContext(closeHold(TOKEN), world) as boolean,
-      until: (u: number) => runInContext(closeUntil(TOKEN, u), world),
+      until: (u: number, lease = 'aaaaaaaa') => runInContext(closeUntil(TOKEN, lease, u), world),
       /** The page's own script ends: its microtasks run. */
       scriptEnds: flush,
       navigate: (o2: { sameDocument?: boolean; download?: boolean; emptyStack?: boolean; untrusted?: boolean; after?: (e: { defaultPrevented: boolean }) => void } = {}) => {
@@ -334,6 +334,19 @@ describe('a page’s own close in a tab of yours, held while the assistant acts 
     g.until(0);
     expect(g.unload()).toBe(false);
     expect([...f.said, ...g.said]).toEqual([]);
+  });
+
+  it('#635, S2: two leases on one page (one’s tab, another’s window of its group): one ending never ends the other’s hold', () => {
+    const f = topFrame({ until: 'over' });
+    f.until(Date.now() + 60_000, 'aaaaaaaa');
+    f.until(Date.now() + 60_000, 'bbbbbbbb');
+    // Lease X ends (its entry to 0): Y still acts.
+    f.until(0, 'aaaaaaaa');
+    expect(f.unload()).toBe(true);
+    // Y ends too: it closes.
+    f.until(0, 'bbbbbbbb');
+    expect(f.unload()).toBe(false);
+    expect(f.said).toEqual(['close']);
   });
 
   it('dispatched from an empty stack (Chord’s load, back or reload; the page’s form submit, meta refresh, history.back()): goes, with no pass', () => {
@@ -405,6 +418,8 @@ describe('a page’s own close in a tab of yours, held while the assistant acts 
 
   it('refuses a token that isn’t one', () => {
     expect(() => closeHold('x')).toThrow();
-    expect(() => closeUntil('x', 1)).toThrow();
+    expect(() => closeUntil('x', 'aaaaaaaa', 1)).toThrow();
+    // Nor a lease key that isn't one (#635: it lands in the script).
+    expect(() => closeUntil(TOKEN, "x'];alert(1)//", 1)).toThrow();
   });
 });

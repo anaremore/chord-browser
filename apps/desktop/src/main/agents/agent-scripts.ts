@@ -287,8 +287,15 @@ export const printUntil = (token: string, until: number): string => {
 export const CLOSE_HOLD_WORLD = 'chord-close-hold';
 export const closeBinding = (token: string): string => `chordCloseHeld_${token}`;
 
-/** #624: the close hold's state, symbol-keyed by the tab's close token (its own: never the print hold's): installed, deadline. */
-const closeKeys = (token: string): string => `const HELD = Symbol.for('chord.closeHold.${token}'); const UNTIL = Symbol.for('chord.closeUntil.${token}');`;
+/**
+ * #624: the close hold's state, symbol-keyed by the page's close token (its own: never the print hold's): installed, and
+ * the deadlines, one per lease that holds it (#635, S2: a page can be one lease's tab and another's window of its
+ * group; one lease ending never ends another's hold). In the hold's own world: the page never sees or sets them.
+ */
+const closeKeys = (token: string): string =>
+  `const HELD = Symbol.for('chord.closeHold.${token}'); const UNTIL = Symbol.for('chord.closeUntil.${token}'); if (typeof self[UNTIL] !== 'object' || self[UNTIL] === null) self[UNTIL] = Object.create(null);`;
+/** #635: a lease's own key among a page's close deadlines. */
+const isLeaseKey = (key: string): boolean => /^[0-9a-f]{8,32}$/.test(key);
 
 /**
  * #624: the page's top frame only, in CLOSE_HOLD_WORLD (the script is added in every frame of the page's process: a
@@ -320,7 +327,8 @@ export const closeHold = (token: string): string => {
   // The top frame only (Sonnet's B on #634 r2): a same-process frame's beforeunload for its top's navigation isn't its own.
   try { if (self !== self.top) return true; } catch { return true; }
   if (self[HELD] === true) return true;
-  if (typeof self[UNTIL] !== 'number') self[UNTIL] = 0;
+  // Held while any lease's deadline is ahead (#635, S2).
+  const ahead = () => { const now = Date.now(); for (const key in self[UNTIL]) if (now < self[UNTIL][key]) return true; return false; };
   const add = EventTarget.prototype.addEventListener;
   const later = typeof queueMicrotask === 'function' ? queueMicrotask : (f) => Promise.resolve().then(f);
   let going = null;
@@ -349,7 +357,7 @@ export const closeHold = (token: string): string => {
     if (!event.isTrusted) return;
     const was = going;
     going = null;
-    if (!(Date.now() < self[UNTIL])) return;
+    if (!ahead()) return;
     // Dispatched from an empty stack: a navigation the browser runs (Chord's, or the page's form or refresh), never a close.
     if (emptied) return;
     let navigating = false;
@@ -367,8 +375,9 @@ export const closeHold = (token: string): string => {
 })()`;
 };
 
-/** #624: the close hold's deadline (ms; 0: over). */
-export const closeUntil = (token: string, until: number): string => {
+/** #624: a lease's close-hold deadline in the page (ms; 0: over), its own entry only (#635, S2: `lease`, its key). */
+export const closeUntil = (token: string, lease: string, until: number): string => {
   if (!isToken(token)) throw new Error('not a close token');
-  return `(() => { ${closeKeys(token)} self[UNTIL] = ${Math.max(0, Math.floor(until))}; return true; })()`;
+  if (!isLeaseKey(lease)) throw new Error('not a lease key');
+  return `(() => { ${closeKeys(token)} self[UNTIL]['${lease}'] = ${Math.max(0, Math.floor(until))}; return true; })()`;
 };

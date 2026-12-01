@@ -186,6 +186,8 @@ interface Lease {
   printToken: string;
   /** #624: the tab's close token (closeTokenOf): its own, never the print hold's (Fable's review). */
   closeToken: string;
+  /** #635, S2: this lease's own key among a page's close deadlines (its tab's, and its group's windows'). */
+  closeKey: string;
   /**
    * #346: a frame in another process taken on by this lease after it began (one a lease it superseded had: auto-attach
    * never announces it again), held as one announced is.
@@ -281,7 +283,7 @@ function noteClose(lease: Lease): void {
  */
 async function moveClose(debug: Electron.Debugger, lease: Lease, until: number, renew = false): Promise<void> {
   if (renew && lease.ended) return;
-  const added = await command(debug, 'Page.addScriptToEvaluateOnNewDocument', { source: closeUntil(lease.closeToken, until), worldName: CLOSE_HOLD_WORLD, runImmediately: true }).catch(() => null);
+  const added = await command(debug, 'Page.addScriptToEvaluateOnNewDocument', { source: closeUntil(lease.closeToken, lease.closeKey, until), worldName: CLOSE_HOLD_WORLD, runImmediately: true }).catch(() => null);
   const id = scriptId(added);
   if (!id) return;
   if (renew && lease.ended) return void (await command(debug, 'Page.removeScriptToEvaluateOnNewDocument', { identifier: id }).catch(() => undefined));
@@ -534,6 +536,7 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
     selfTarget: null,
     printToken: printTokenOf(contents),
     closeToken: closeTokenOf(contents),
+    closeKey: randomBytes(8).toString('hex'),
     adopt: () => undefined,
     onMessage: () => undefined,
     onDetach: () => undefined,
@@ -629,7 +632,7 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
     // #624: the page's own close, held in its top frame (a frame's close() of its top runs the top's beforeunload).
     if (sessionId === undefined) {
       await addPrintScript(undefined, { source: closeHold(lease.closeToken), worldName: CLOSE_HOLD_WORLD, runImmediately: true });
-      lease.closeUntilScript = await addPrintScript(undefined, { source: closeUntil(lease.closeToken, lease.printHoldUntil), worldName: CLOSE_HOLD_WORLD, runImmediately: true });
+      lease.closeUntilScript = await addPrintScript(undefined, { source: closeUntil(lease.closeToken, lease.closeKey, lease.printHoldUntil), worldName: CLOSE_HOLD_WORLD, runImmediately: true });
     }
   };
   const catching = async (sessionId?: string) => {
@@ -1194,7 +1197,7 @@ function letPrintsGo(contents: WebContents, lease: Lease): void {
       .catch(() => undefined);
   }
   // #624: the page's close let go of with them (its deadline over), ahead of the queue.
-  void command(debug, 'Page.addScriptToEvaluateOnNewDocument', { source: closeUntil(lease.closeToken, 0), worldName: CLOSE_HOLD_WORLD, runImmediately: true })
+  void command(debug, 'Page.addScriptToEvaluateOnNewDocument', { source: closeUntil(lease.closeToken, lease.closeKey, 0), worldName: CLOSE_HOLD_WORLD, runImmediately: true })
     .then((added) => {
       const identifier = scriptId(added);
       if (identifier) return command(debug, 'Page.removeScriptToEvaluateOnNewDocument', { identifier });
