@@ -310,6 +310,15 @@ export class Screenshots {
     // (the restore queues behind it in the same world, and does nothing when nothing was marked).
     let attr: string | null = null;
     const sheets: { still?: string; expand?: string } = {};
+    // A sheet whose insert outlasted its wait still lands, its key known only then: taken off as soon as it does (a
+    // slow runner's took more than half a second, and the page stayed drawn whole, #657 CI). Never left on the page.
+    const late: Promise<string>[] = [];
+    const insert = async (css: string): Promise<string | undefined> => {
+      const call = c.contents.insertCSS(css, { cssOrigin: 'user' });
+      const key = await pageCall(call.then((k): string | null => k), null, EXPAND_MS);
+      if (key === null) late.push(call);
+      return key ?? undefined;
+    };
     try {
       const send = <T>(method: string, params?: object) => pageCall(debug.sendCommand(method, params) as Promise<T>, null, CAPTURE_MS);
       let metrics = await send<Metrics>('Page.getLayoutMetrics');
@@ -322,8 +331,8 @@ export class Screenshots {
         if (marked && typeof marked.height === 'number') {
           // User origin: its !important beats the page's, inline ones too, and the page's style-src doesn't apply.
           // Each with a wait, as every call on the page here (#657 r2, S-1): a hung page never holds the debugger queue.
-          sheets.still = (await pageCall(c.contents.insertCSS(stillCss(attr), { cssOrigin: 'user' }), null, HIT_MS)) ?? undefined;
-          sheets.expand = (await pageCall(c.contents.insertCSS(expandCss(attr, marked.height), { cssOrigin: 'user' }), null, HIT_MS)) ?? undefined;
+          sheets.still = await insert(stillCss(attr));
+          sheets.expand = await insert(expandCss(attr, marked.height));
           await run(FRAMES_SCRIPT, null, HIT_MS);
           metrics = (await send<Metrics>('Page.getLayoutMetrics')) ?? metrics;
         }
@@ -350,9 +359,10 @@ export class Screenshots {
       if (attr && !c.contents.isDestroyed()) {
         // The scroller back to its size first, transitions still off; then every scroll put back where it was (a side nav
         // its row stretched lost its own, #657 r1 B2), the marks off, and last the transitions back on.
-        if (sheets.expand) await pageCall(c.contents.removeInsertedCSS(sheets.expand), null, HIT_MS);
+        if (sheets.expand) await pageCall(c.contents.removeInsertedCSS(sheets.expand), null, EXPAND_MS);
         await pageCall(c.contents.executeJavaScriptInIsolatedWorld(SHOT_WORLD, [{ code: RESTORE_SCRIPT }]), null, HIT_MS);
-        if (sheets.still) await pageCall(c.contents.removeInsertedCSS(sheets.still), null, HIT_MS);
+        if (sheets.still) await pageCall(c.contents.removeInsertedCSS(sheets.still), null, EXPAND_MS);
+        for (const call of late) void call.then((key) => (c.contents.isDestroyed() ? undefined : c.contents.removeInsertedCSS(key))).catch(() => undefined);
       }
       if (mine && debug.isAttached()) debug.detach();
     }

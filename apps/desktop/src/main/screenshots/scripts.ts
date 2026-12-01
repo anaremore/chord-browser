@@ -148,8 +148,9 @@ export function markScroller(win: ShotWindow, attr: string, cap: number, choose:
   marks.set(scroller, 's');
   const scrolled = all.filter((el) => el.scrollTop || el.scrollLeft).map((el) => [el, el.scrollTop, el.scrollLeft] as const);
   for (const [el, kind] of marks) el.setAttribute(attr, kind);
-  // Spelled out, not a constant: this runs in the page as its own source, with nothing of this module around it.
-  (win as unknown as Record<string, unknown>)['__chordShotKept'] = { attr, marked: [...marks.keys()], scrolled };
+  // Spelled out, not a constant: this runs in the page as its own source, with nothing of this module around it. A
+  // Symbol.for key in Chord's world, never a plain name (#499).
+  (win as unknown as Record<symbol, unknown>)[Symbol.for('__chordShotKept')] = { attr, marked: [...marks.keys()], scrolled };
   return { height: Math.min(scroller.scrollHeight, cap) };
 }
 
@@ -159,10 +160,11 @@ export function markScroller(win: ShotWindow, attr: string, cap: number, choose:
  * animates shut once they're back on); then the marks off.
  */
 export function restorePage(win: ShotWindow): boolean {
-  const store = win as unknown as Record<string, { attr: string; marked: ShotElement[]; scrolled: (readonly [ShotElement, number, number])[] } | null>;
-  const kept = store['__chordShotKept'];
+  const store = win as unknown as Record<symbol, { attr: string; marked: ShotElement[]; scrolled: (readonly [ShotElement, number, number])[] } | null>;
+  const key = Symbol.for('__chordShotKept');
+  const kept = store[key];
   if (!kept) return false;
-  store['__chordShotKept'] = null;
+  store[key] = null;
   for (const [el, top, left] of kept.scrolled) {
     el.scrollTop = top;
     el.scrollLeft = left;

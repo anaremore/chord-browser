@@ -50,10 +50,11 @@ test.beforeAll(async () => {
       '<div id="app"><header></header><div id="list">' +
       Array.from({ length: 30 }, (_, i) => `<div style="height: 80px; background: ${i === 29 ? 'rgb(220, 40, 40)' : i % 2 ? 'rgb(200, 200, 200)' : 'rgb(150, 150, 150)'}">Row ${i + 1}</div>`).join('') +
       '</div></div>',
+    // 25 rows, so its picture is told from the fade's by its height, with no clipboard cleared (Windows, #657 CI).
     '/settle':
       '<title>Settle</title><style>html, body { height: 100%; margin: 0; overflow: hidden } header { height: 60px; background: rgb(40, 160, 40) }' +
       ' #list { height: calc(100% - 60px); overflow: auto; transition: height 1s }</style><header></header><div id="list">' +
-      Array.from({ length: 30 }, (_, i) => `<div style="height: 80px; background: ${i === 29 ? 'rgb(220, 40, 40)' : i % 2 ? 'rgb(200, 200, 200)' : 'rgb(150, 150, 150)'}">Row ${i + 1}</div>`).join('') +
+      Array.from({ length: 25 }, (_, i) => `<div style="height: 80px; background: ${i === 29 ? 'rgb(220, 40, 40)' : i % 2 ? 'rgb(200, 200, 200)' : 'rgb(150, 150, 150)'}">Row ${i + 1}</div>`).join('') +
       '</div>',
     '/named-shot': '<title>Named</title><style>body { margin: 0 } #box { position: absolute; left: 100px; top: 80px; width: 200px; height: 120px; background: rgb(220, 40, 40) }</style><div id="__chordShot" style="position: absolute; left: 400px; top: 300px; width: 60px; height: 40px; background: rgb(40, 160, 40)"></div><div id="box"></div>',
   });
@@ -232,7 +233,8 @@ test('Full page under a strict style policy, a side nav scrolled beside the pane
         return {
           scrolls: [nav.scrollTop, list.scrollTop],
           heights: [nav.clientHeight, list.clientHeight],
-          touched: all.filter((e) => e.hasAttribute('style') || e.hasAttribute('data-chord-shot')).length,
+          // A style attribute, or a capture's own mark (`data-v` and a random word, #657 r2).
+          touched: all.filter((e) => e.hasAttribute('style') || [...e.attributes].some((x) => /^data-v[0-9a-f]{12}$/.test(x.name))).length,
           refused: (window as unknown as { refused: number }).refused,
         };
       });
@@ -249,8 +251,15 @@ test('Full page under a strict style policy, a side nav scrolled beside the pane
     await expect.poll(async () => (await clipboardImage(app))?.height).toBe(60 + 30 * 80);
     expect(await clipboardImage(app)).toMatchObject({ bottom: [220, 40, 40] });
     // Both scrolls back (the nav stretched with its row meanwhile), nothing left on any element, and nothing the
-    // page's policy had to refuse (a report-uri would have sent it).
-    expect(await state()).toEqual(before);
+    // page's policy had to refuse (a report-uri would have sent it). On a miss, what's on each element says why.
+    const details = () =>
+      page.evaluate(() =>
+        ['html', 'body', '#row', '#nav', '#list'].map((q) => {
+          const e = document.querySelector(q)!;
+          return `${q} ${[...e.attributes].map((x) => x.name).join(',')} h=${Math.round(e.getBoundingClientRect().height)} top=${e.scrollTop}`;
+        }),
+      );
+    expect(await state(), JSON.stringify(await details())).toEqual(before);
   } finally {
     await app.close();
   }
@@ -278,10 +287,9 @@ test('Full page on a page that faded in, and on a list whose height animates: th
     await expect(shell.getByRole('tree', { name: 'Unpinned tabs' })).toContainText('Settle');
     const height = () => settle.evaluate(() => document.getElementById('list')!.getBoundingClientRect().height);
     const before = await height();
-    await app.evaluate(({ clipboard }) => clipboard.clear());
     await startCapture(shell, overlay);
     await overlay.keyboard.press('f');
-    await expect.poll(async () => (await clipboardImage(app))?.height).toBe(60 + 30 * 80);
+    await expect.poll(async () => (await clipboardImage(app))?.height).toBe(60 + 25 * 80);
     expect(await height()).toBe(before);
   } finally {
     await app.close();
