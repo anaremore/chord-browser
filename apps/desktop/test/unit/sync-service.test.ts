@@ -156,6 +156,32 @@ describe('turning sync off while chord-data refuses writes', () => {
   });
 });
 
+describe('Undo while turning sync off waits for chord-data’s writes (#590)', () => {
+  it('pressed while the writes are still going: sync stays on, and nothing turns it off after', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const asked: SyncRequest[] = [];
+      const h = harness((request) => {
+        asked.push(request);
+        return {};
+      });
+      let release: () => void = () => undefined;
+      h.whenFlushed(() => new Promise<void>((resolve) => (release = resolve)));
+      h.service.hold('off');
+      const undo = h.toasts.find((t) => t.id === 'sync:pending')!.action!.command as { t: 'sync.undo'; token: string };
+      // Its moment to undo passes: turning off begins, and waits for the writes.
+      await vi.advanceTimersByTimeAsync(10_000);
+      // Undo, before the writes are in.
+      h.service.undo(undo.token);
+      release();
+      await vi.advanceTimersByTimeAsync(180_000);
+      expect(asked.some((r) => r.type === 'sync.off')).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe('turning sync off while chord-data keeps refusing writes', () => {
   it('waits two minutes at most: then sync turns off keeping its merged copy, and a toast says how many changes aren’t saved yet', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
