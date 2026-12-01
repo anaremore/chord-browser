@@ -20,6 +20,8 @@
     "agents-spa.spec.ts": 9.4,
     "agents.spec.ts": 78.2,
     "assistant-acting.spec.ts": 134.8,
+    "assistant-reach.spec.ts": 216.0,
+    "assistant-workers.spec.ts": 138.0,
     "assistant.spec.ts": 58,
     "chords.spec.ts": 23.3,
     "devtools.spec.ts": 5.4,
