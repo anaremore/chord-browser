@@ -1,7 +1,8 @@
 /**
- * Formless submits with a component in the way (#65's review rounds), by `submitButtonFor`: every probe gives main's
- * answer. A field or button main can't see (in a component's root) gets none: component-button submits are a known gap,
- * deferred to their own issue, with round 4's three blockers (B1 to B3) kept here as rows.
+ * Formless submits with a component in the way (#65's review rounds): main's rule first, then the component path where
+ * main didn't refuse (#66), as the agent's click listener asks. Every probe gives main's answer, but for the `gap`
+ * rows: a component Sign in main can't see, which the component path now reads as a submit. Round 4's three blockers
+ * (B1 to B3) are kept as rows.
  */
 import { join } from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
@@ -28,7 +29,7 @@ async function probe(page: Page, html: string, target: string) {
   return (await page.evaluate(`${script}\n;globalThis.chordScopeProbe(${JSON.stringify(target)})`)) as boolean | null;
 }
 
-/** [probe, page, target, main's answer: submits or not]. `gap`: a component submit main doesn't make, deferred. */
+/** [probe, page, target, main's answer: submits or not]. `gap`: a component submit main doesn't make, which #66 makes. */
 const PROBES: readonly (readonly [string, string, string, boolean, ('gap' | '')?])[] = [
   ['P1: the page’s Sign in, an x-icon eye beside the field’s box', `<div><div class="row">${LIGHT}${icon()}</div>${SIGN_IN}</div>`, '#go', true],
   ['P1: …the x-icon eye', `<div><div class="row">${LIGHT}${icon()}</div>${SIGN_IN}</div>`, '#eye', false],
@@ -67,7 +68,7 @@ const PROBES: readonly (readonly [string, string, string, boolean, ('gap' | '')?
 ];
 
 for (const [name, html, target, main, gap] of PROBES) {
-  test(`${name}: ${main ? 'submits' : 'no submit'}, as main${gap ? ' (a component submit main doesn’t make: a known gap, deferred)' : ''}`, async ({ page }) => {
-    expect(await probe(page, html, target)).toBe(main);
+  test(`${name}: ${gap ? 'submits by the component path (#66; main: no submit)' : `${main ? 'submits' : 'no submit'}, as main`}`, async ({ page }) => {
+    expect(await probe(page, html, target)).toBe(gap ? true : main);
   });
 }

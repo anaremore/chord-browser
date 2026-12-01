@@ -73,11 +73,16 @@ export function Segmented<T extends string>({
   );
 }
 
-/** A control gets its row's description read with it: a native element as aria-describedby, Chord's controls as `describedBy`. */
+/**
+ * A control gets its row's description read with it: a native element as aria-describedby (after the row's, any of its
+ * own: a notice under the row, #604 r1, N3), Chord's controls as `describedBy`.
+ */
 function describe(control: ReactNode, id: string | undefined): ReactNode {
   if (!id || !isValidElement(control)) return control;
   return typeof control.type === 'string'
-    ? cloneElement(control as ReactElement<{ 'aria-describedby'?: string }>, { 'aria-describedby': id })
+    ? cloneElement(control as ReactElement<{ 'aria-describedby'?: string }>, {
+        'aria-describedby': [id, (control.props as { 'aria-describedby'?: string })['aria-describedby']].filter(Boolean).join(' '),
+      })
     : cloneElement(control as ReactElement<{ describedBy?: string }>, { describedBy: id });
 }
 

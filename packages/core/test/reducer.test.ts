@@ -384,9 +384,10 @@ describe('reducer', () => {
       const t = open3();
       t.run({ t: 'tab.pin', nodeId: 'id-003' });
       t.run({ t: 'tab.activate', windowId: 'w1', nodeId: 'id-003' });
-      t.run({ t: 'tab.updated', nodeId: 'id-003', url: 'https://c.test/elsewhere' });
+      t.run({ t: 'tab.updated', nodeId: 'id-003', url: 'https://c.test/elsewhere', title: 'Somewhere else' });
       const result = t.run({ t: 'tab.close', windowId: 'w1', nodeId: 'id-003' });
-      expect(nodeOf(t.state, 'id-003')).toMatchObject({ section: 'pinned', url: 'https://c.test/' });
+      // Home again, never named by the page it drifted to (round 1 of #537, S1).
+      expect(nodeOf(t.state, 'id-003')).toMatchObject({ section: 'pinned', url: 'https://c.test/', title: '' });
       expect(t.state.live['id-003']).toBeUndefined();
       expect(result.effects).toContainEqual({ e: 'view.destroy', nodeId: 'id-003' });
       expect(t.state.windows['w1']!.activeTab['c1']).not.toBe('id-003');

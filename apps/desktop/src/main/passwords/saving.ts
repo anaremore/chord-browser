@@ -168,6 +168,30 @@ export class SubmissionTracker {
    * `lateNav` go, so `judging` holds until the outcome is out.
    */
   #cap: { readonly late: Lately; readonly timer: unknown } | null = null;
+  /**
+   * A frame's sign-in (#68): the frames main found by the candidate's `frameUrl` and follows by id, kept from its submit
+   * through the late window (past `held`, which goes at `gone`). `before`: the report's form ids just before the
+   * frames' first commit, set then. They go at the window's end, a new submit, a main-frame navigation, or reset.
+   */
+  private framed: { readonly formId: string; readonly origin: string; readonly ids: ReadonlySet<number>; before: ReadonlySet<string> | null } | null = null;
+  /** The last `forms` report's form ids: what was on the page before a frame's commit. */
+  private lastReport: ReadonlySet<string> = new Set();
+
+  /** The frames followed, while their sign-in is held or in its late window; else they go. */
+  private liveFramed(): typeof this.framed {
+    const f = this.framed;
+    if (!f) return null;
+    const held = this.current();
+    const heldIt = !!held && held.submitted && held.candidate.formId === f.formId && held.origin === f.origin;
+    const lateIt = !!this.lately && this.lately.formId === f.formId && this.lately.origin === f.origin && this.now() < this.lately.until;
+    if (!heldIt && !lateIt) this.framed = null;
+    return this.framed;
+  }
+
+  /** Whether a frame's commits are followed now: the listener does nothing else when they aren't. */
+  get followsFrames(): boolean {
+    return this.liveFramed() !== null;
+  }
   readonly #onLate: (outcomes: SavingOutcome[]) => void;
 
   /** The late window's navigation, while it's being judged: past its cap, the cap timer ends it with `lateUnjudged`. */
@@ -278,8 +302,11 @@ export class SubmissionTracker {
     return this.held;
   }
 
-  /** The agent's candidate, from a frame whose origin main read. */
-  candidate(candidate: PasswordsCandidate, origin: string): SavingOutcome[] {
+  /**
+   * The agent's candidate, from a frame whose origin main read. `frames`: for a frame's sign-in (#68), the
+   * `frameTreeNodeId`s of the tab's frames at its `frameUrl` (none found: judged as before).
+   */
+  candidate(candidate: PasswordsCandidate, origin: string, frames: readonly number[] = []): SavingOutcome[] {
     if (!candidate.hasPassword) return [];
     const before = this.current();
     const same = before?.candidate.formId === candidate.formId && before.origin === origin;
@@ -301,6 +328,8 @@ export class SubmissionTracker {
       this.endCap();
       superseded.push({ type: 'failed', formId: judgedLate.formId, kind: judgedLate.kind, origin: judgedLate.origin, why: 'superseded' });
     }
+    // A new submit: the frames followed are this one's, or none.
+    if (submitted && !already) this.framed = frames.length ? { formId: candidate.formId, origin, ids: new Set(frames), before: null } : null;
     this.held = {
       candidate: values ? { ...withoutValues(candidate), values } : withoutValues(candidate),
       origin,
@@ -338,12 +367,65 @@ export class SubmissionTracker {
     return [{ type: 'failed', formId, kind: late.kind, origin: late.origin, why: 'error-response' }];
   }
 
+  /**
+   * A commit (`did-frame-navigate`) of a frame followed for a frame's sign-in (#68), with its HTTP code: every one, not
+   * just the next, as a twin frame's 200 can come before the sign-in's 401. As `hint`: 400 or more while held is a
+   * veto; in the late window, a take-back. -1 (no response) is ignored. The first one marks the page's forms before it.
+   */
+  frameCommitted(frameTreeNodeId: number, code: number): SavingOutcome[] {
+    const f = this.liveFramed();
+    if (!f || !f.ids.has(frameTreeNodeId) || code === -1) return [];
+    f.before ??= this.lastReport;
+    if (code < 400) return [];
+    const held = this.current();
+    if (held && held.submitted && held.candidate.formId === f.formId) {
+      held.status = code;
+      held.error = true;
+      return [];
+    }
+    const late = this.lately;
+    if (!late || late.formId !== f.formId) return [];
+    this.lately = null;
+    this.framed = null;
+    return [{ type: 'failed', formId: late.formId, kind: late.kind, origin: late.origin, why: 'error-response' }];
+  }
+
   /** The page's credential forms now: from the new document, for the reappeared-form check. */
   forms(report: PasswordsForms): SavingOutcome[] {
     if (this.phase.t === 'settling') this.phase.forms = report.forms;
     const lateNav = this.liveLateNav();
     if (lateNav?.t === 'settling') lateNav.forms = report.forms;
-    return [];
+    const out = this.frameReappeared(report);
+    this.lastReport = new Set(report.forms.map((f) => f.formId));
+    return out;
+  }
+
+  /**
+   * A frame's sign-in answered 200 with its form drawn again (#68, S3): from its frames' first commit, each report is
+   * read, and only forms that weren't in the report just before that commit count (the report is page-wide: the top's
+   * own form with the same field isn't the frame's). The same password field among them: failed while held, a take-back
+   * in the late window.
+   */
+  private frameReappeared(report: PasswordsForms): SavingOutcome[] {
+    const f = this.liveFramed();
+    if (!f?.before) return [];
+    const before = f.before;
+    const fresh = report.forms.filter((x) => !before.has(x.formId) && x.kind !== 'username-only');
+    const back = (password: PasswordsFieldSignature | null, newPassword: PasswordsFieldSignature | null) =>
+      fresh.some((x) => sameField(password ?? newPassword, x.password) || sameField(newPassword ?? password, x.newPassword));
+    const held = this.current();
+    if (held && held.submitted && held.candidate.formId === f.formId) {
+      if (!back(held.candidate.password, held.candidate.newPassword)) return [];
+      this.framed = null;
+      if (this.phase.t !== 'idle' && this.phase.held === held) this.phase = { t: 'idle' };
+      failedHeld(held);
+      return [{ type: 'failed', formId: f.formId, kind: held.candidate.kind, origin: held.origin, why: 'reappeared' }];
+    }
+    const late = this.lately;
+    if (!late || late.formId !== f.formId || !back(late.password, late.newPassword)) return [];
+    this.lately = null;
+    this.framed = null;
+    return [{ type: 'failed', formId: late.formId, kind: late.kind, origin: late.origin, why: 'reappeared' }];
   }
 
   /**
@@ -355,6 +437,9 @@ export class SubmissionTracker {
     // your own forgets it. Either way a late error from the next document isn't this sign-in's: it numbers its forms afresh.
     // A second navigation before the first was judged goes on being judged, for the same sign-in (review round 2 of #62).
     const judgingBefore = this.liveLateNav();
+    // A main-frame navigation: the frames followed for a frame's sign-in go (#68), and the last report is the old page's.
+    this.framed = null;
+    this.lastReport = new Set();
     // Open before `until`, closed at it: the assist's held writes come due at `until` (review round 3 of #62).
     const late = this.lately && this.now() < this.lately.until ? this.lately : (judgingBefore?.late ?? null);
     this.lately = null;
@@ -514,6 +599,8 @@ export class SubmissionTracker {
   /** What was held and typed goes; a late window's navigation being judged stays (`navigationStarted`'s). */
   private forget(): void {
     this.dropValues();
+    this.framed = null;
+    this.lastReport = new Set();
     this.held = null;
     this.lately = null;
     this.phase = { t: 'idle' };

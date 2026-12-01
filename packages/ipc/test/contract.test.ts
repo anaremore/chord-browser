@@ -17,6 +17,15 @@ describe('IPC contract', () => {
     expect(RendererCommand.safeParse({ t: 'tab.open', windowId: 'w', url: '' }).success).toBe(false);
   });
 
+  it('never lets a renderer mark a tab sandboxed, or clear its mark (#601; #609 r1, N4)', () => {
+    // tab.open's `sandbox` is main's: stripped from what a renderer sends.
+    const opened = RendererCommand.safeParse({ t: 'tab.open', windowId: 'w', url: 'https://example.com', sandbox: { state: 'marked', opaque: false } });
+    expect(opened.success).toBe(true);
+    expect(opened.success && 'sandbox' in opened.data).toBe(false);
+    // tab.sandbox isn't a renderer's command at all.
+    expect(RendererCommand.safeParse({ t: 'tab.sandbox', nodeId: 'n', sandbox: null }).success).toBe(false);
+  });
+
   it('runs only actions that exist in the shortcut registry', () => {
     const schema = invokeChannels['action:run'].request;
     expect(schema.safeParse({ action: 'view.toggleSidebar' }).success).toBe(true);

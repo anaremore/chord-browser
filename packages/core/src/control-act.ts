@@ -280,6 +280,8 @@ export const ACT_REFUSALS = {
   // the pointer would land can't be told, so it isn't placed.
   cantPoint: 'Chord can’t place the pointer there (that element, its frame or a box around them is transformed or zoomed), so nothing was done. If it was still moving (a panel sliding in), try once more in a moment; if it’s refused again, ask the user to do it.',
   sharedReadOnly: 'That tab is shared with you to read, not to act on. Ask the user if they want you to act in your own tab.',
+  // S20 (#578): a shared tab the agent may act in, paused by your hand there; only the tab's own bar lifts it.
+  sharedPaused: 'The user is using that tab, so you’re paused there. Wait until they let you continue.',
   siteDenied: (site: string) => `The user didn’t let you act on ${site}. Don’t act there again unless the user asks you to.`,
   noSite: 'Chord can’t act on this page (it isn’t a web page).',
   key: `press_key takes one of: ${PRESS_KEYS.join(', ')}. Put text in with type.`,
@@ -298,7 +300,7 @@ export const ACT_REFUSALS = {
 export const ACT_SENDS_WAITING = 'What the page is sending waits for the user on Chord’s card: don’t repeat this step. Its outcome comes with your next result.';
 
 /** #143: why a step's sends, handed over past its call's deadline, went or didn't (HandedOver's one exit, settle). */
-export type SendsWhy = 'allowed' | 'no' | 'no-answer' | 'took-over' | 'stopped' | 'moved-on' | 'closed' | 'ended' | 'too-many' | 'unchecked';
+export type SendsWhy = 'allowed' | 'no' | 'no-answer' | 'took-over' | 'stopped' | 'moved-on' | 'closed' | 'ended' | 'too-many' | 'frame-gone' | 'unchecked';
 
 /** Each reason a step's sends didn't go, in the past tense: what happened, never what to call next. */
 const SENDS_WHY: Record<Exclude<SendsWhy, 'allowed'>, string> = {
@@ -310,6 +312,8 @@ const SENDS_WHY: Record<Exclude<SendsWhy, 'allowed'>, string> = {
   closed: 'the tab was closed.',
   ended: 'the agent’s session with Chord ended.',
   'too-many': 'the page kept sending to more sites, so Chord dropped the rest.',
+  // #627 r2 (Opus's S): a frame of the page went or moved on with what it sent held (control/frame-sends.ts).
+  'frame-gone': 'a frame of the page went away or moved on first, so it wasn’t sent.',
   unchecked: 'Chord couldn’t check it.',
 };
 

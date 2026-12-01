@@ -38,6 +38,7 @@ import {
   type FolderNode,
   type InstalledExtension,
   type LiveTab,
+  type TabSandbox,
   type NodeId,
   type PermissionDecision,
   type Presenting,
@@ -76,14 +77,17 @@ export type Command =
    * (from the command bar) puts it in that chord instead, and the window goes there.
    */
   /** `id`: the new tab's, made by the caller (uuidv7) so it knows which tab it opened without looking; nothing opens if a node has it already. */
-  | { t: 'tab.open'; windowId: WindowId; url: string; background?: boolean; pinned?: boolean; route?: boolean; id?: NodeId }
+  | { t: 'tab.open'; windowId: WindowId; url: string; background?: boolean; pinned?: boolean; route?: boolean; id?: NodeId; chordId?: ChordId; sandbox?: TabSandbox }
+  /** #601, main's only: what's known of a sandboxed popup's tab (null: its page answered clean, only while pending). */
+  | { t: 'tab.sandbox'; nodeId: NodeId; sandbox: TabSandbox | null }
   /**
    * A page that wasn't a tab yet (Peek, a mini window) becomes one as `nodeId`:
    * main has already given TabManager its live page, so it keeps its history.
    * It lands at the top of `chordId`'s Today (the window's chord by default),
    * and the window goes there.
    */
-  | { t: 'tab.adopt'; windowId: WindowId; nodeId: NodeId; chordId?: ChordId; url: string; title: string; favicon?: string | null; live?: Partial<LiveTab> }
+  /** `sandbox` (#606, main's only): a floating page's mark, a popup's (pending included), carried to its tab. */
+  | { t: 'tab.adopt'; windowId: WindowId; nodeId: NodeId; chordId?: ChordId; url: string; title: string; favicon?: string | null; live?: Partial<LiveTab>; sandbox?: TabSandbox }
   /** Send a site's links to a chord (from Crest); a site has at most one route. */
   | { t: 'linkRoute.set'; host: string; chordId: ChordId }
   | { t: 'linkRoute.delete'; host: string }
@@ -347,7 +351,9 @@ export type Effect =
   /** A window was created: open it. */
   | { e: 'window.open'; windowId: WindowId }
   /** Ad blocking turned off or on for a site: its pages on screen reload, in that private window's chord only, or in every other. */
-  | { e: 'site.reload'; site: string; chordId: ChordId | null };
+  | { e: 'site.reload'; site: string; chordId: ChordId | null }
+  /** #609: a sandboxed popup's tab asked into a split (dropped on a page, Split with): refused, and said there. */
+  | { e: 'split.refused'; windowId: WindowId; pending: boolean };
 
 export interface Context {
   now: number;
@@ -386,6 +392,8 @@ const CASCADE = 28;
 /** Commands that can add, move or take away a split's panes: splits settle after them (split.ts). */
 const CHANGES_SPLITS: ReadonlySet<Command['t']> = new Set<Command['t']>([
   'tab.close',
+  // A tab marked (#601) leaves its split; one that answered clean may join one again.
+  'tab.sandbox',
   'tab.archive',
   'tab.reopenClosed',
   'closed.restore',
@@ -576,7 +584,7 @@ function topOfToday(state: Draft<State>, chordId: ChordId): string {
 function toArchive(node: TabNode, reason: ArchiveReason, ctx: Context, effects: Effect[]): string | null {
   if (isInternalUrl(node.url)) return null;
   const id = ctx.newId();
-  const tab: ArchivedTab = { id, chordId: node.chordId, url: node.url, title: node.title, favicon: node.favicon, reason, archivedAt: ctx.now };
+  const tab: ArchivedTab = { id, chordId: node.chordId, url: node.url, title: node.title, favicon: node.favicon, reason, archivedAt: ctx.now, ...(node.sandbox ? { sandbox: { ...node.sandbox } } : {}) };
   effects.push({ e: 'archive.save', nodeId: node.id, tab });
   return id;
 }
@@ -1202,6 +1210,8 @@ function syncIn(draft: Draft<State>, cmd: Extract<Command, { t: 'sync.apply' }>,
         favicon: was && (!onHome || node.favicon === null) ? was.favicon : node.favicon,
         lastActiveAt: was ? was.lastActiveAt : node.lastActiveAt,
         ...(node.muted ? { muted: true } : {}),
+        // Never sync's: a sandboxed popup's tab keeps what's known of it (#601), whatever arrives for its id.
+        ...(was?.sandbox ? { sandbox: { ...was.sandbox } } : {}),
       } as TabNode);
       if (was && Boolean(was.muted) !== Boolean(node.muted)) effects.push({ e: 'view.mute', nodeId: node.id, muted: Boolean(node.muted) });
     } else setNode(draft, { ...node } as SidebarNode);
@@ -1508,8 +1518,10 @@ function run(draft: Draft<State>, cmd: Command, ctx: Context, effects: Effect[])
       if (!win) return;
       if (cmd.id !== undefined && hasNode(draft, cmd.id)) return;
       // A route sends the site to its chord; a private window keeps everything to itself.
+      // A chord asked for (main's: a popup's tab goes in its opener's, #598) must be one the window can show, or no tab.
+      if (cmd.chordId !== undefined && !chordsFor(draft as State, cmd.windowId).some((c) => c.id === cmd.chordId)) return;
       const routed = cmd.route && !win.private ? routeFor(draft as State, cmd.url) : null;
-      const chordId = routed && chordsFor(draft as State, cmd.windowId).some((c) => c.id === routed) ? routed : win.activeChordId;
+      const chordId = cmd.chordId ?? (routed && chordsFor(draft as State, cmd.windowId).some((c) => c.id === routed) ? routed : win.activeChordId);
       const id = cmd.id ?? ctx.newId();
       const tab: TabNode = {
         kind: 'tab',
@@ -1525,6 +1537,8 @@ function run(draft: Draft<State>, cmd: Command, ctx: Context, effects: Effect[])
         favicon: null,
         lastActiveAt: ctx.now,
         createdAt: ctx.now,
+        // Main's (#601): a popup's tab is born pending; a duplicate of a marked one is marked.
+        ...(cmd.sandbox ? { sandbox: cmd.sandbox } : {}),
       };
       setNode(draft, tab);
       // First run's "What do you open every day?" lands straight in Pinned (never in a private window).
@@ -1559,6 +1573,7 @@ function run(draft: Draft<State>, cmd: Command, ctx: Context, effects: Effect[])
         favicon: cmd.favicon ?? null,
         lastActiveAt: ctx.now,
         createdAt: ctx.now,
+        ...(cmd.sandbox ? { sandbox: { ...cmd.sandbox } } : {}),
       });
       draft.live[cmd.nodeId] = { ...IDLE_LIVE, ...cmd.live };
       leave(draft, win, ctx);
@@ -1616,7 +1631,12 @@ function run(draft: Draft<State>, cmd: Command, ctx: Context, effects: Effect[])
       if (node.section === 'pinned') {
         // A pinned pane leaves its split as it closes, and waits just after it.
         if (split) leaveSplit(draft, node, split as Draft<SplitNode>);
-        if (node.pinnedUrl && node.url !== node.pinnedUrl) node.url = node.pinnedUrl;
+        // Home again: the page it had drifted to named it, never its home page (round 1 of #537, S1). The host shows
+        // until home names itself.
+        if (node.pinnedUrl && node.url !== node.pinnedUrl) {
+          node.url = node.pinnedUrl;
+          node.title = '';
+        }
         delete draft.live[cmd.nodeId];
         effects.push({ e: 'view.destroy', nodeId: cmd.nodeId });
         for (const win of Object.values(draft.windows)) {
@@ -1739,6 +1759,8 @@ function run(draft: Draft<State>, cmd: Command, ctx: Context, effects: Effect[])
         favicon: cmd.tab.favicon,
         lastActiveAt: ctx.now,
         createdAt: ctx.now,
+        // Still a sandboxed popup's tab (#601): main's archive kept it, and gives it back.
+        ...(cmd.tab.sandbox ? { sandbox: cmd.tab.sandbox } : {}),
       });
       // If it's also on the ⌘⇧T list, it isn't closed any more.
       const listed = draft.closed.findIndex((c) => c.archiveId === cmd.tab.id);
@@ -1750,6 +1772,19 @@ function run(draft: Draft<State>, cmd: Command, ctx: Context, effects: Effect[])
         if (win.activeChordId !== chordId) win.activeChordId = chordId;
         activate(draft, cmd.windowId, cmd.nodeId, ctx, effects);
       }
+      return;
+    }
+
+    case 'tab.sandbox': {
+      const node = nodeOf(draft, cmd.nodeId);
+      if (node?.kind !== 'tab' || !node.sandbox) return;
+      // A clean answer clears it only while pending; a mark is for good.
+      if (cmd.sandbox === null) {
+        if (node.sandbox.state === 'pending') delete node.sandbox;
+        return;
+      }
+      if (node.sandbox.state === 'marked' && cmd.sandbox.state === 'pending') return;
+      if (JSON.stringify(node.sandbox) !== JSON.stringify(cmd.sandbox)) node.sandbox = cmd.sandbox;
       return;
     }
 
@@ -1765,6 +1800,13 @@ function run(draft: Draft<State>, cmd: Command, ctx: Context, effects: Effect[])
     case 'tab.navigate': {
       const node = nodeOf(draft, cmd.nodeId);
       if (node?.kind !== 'tab') return;
+      // A sandboxed popup's tab showing Chord's frame (#601): an address typed there opens in a new tab beside it, never
+      // silently behind the frame (#609 r1, N1). Chord's own pages show in it (N2).
+      if (node.sandbox && draft.live[node.id]?.sandboxBlocked && !isInternalUrl(cmd.url)) {
+        const win = Object.values(draft.windows).find((w) => Object.values(w.activeTab).includes(node.id));
+        if (win) run(draft, { t: 'tab.open', windowId: win.id, url: cmd.url }, ctx, effects);
+        return;
+      }
       node.url = cmd.url;
       effects.push({ e: 'view.ensure', nodeId: cmd.nodeId }, { e: 'view.navigate', nodeId: cmd.nodeId, url: cmd.url });
       return;
@@ -2527,6 +2569,12 @@ function run(draft: Draft<State>, cmd: Command, ctx: Context, effects: Effect[])
       let split = splitOf(draft as State, beside.id) as Draft<SplitNode> | null;
       const existing = cmd.nodeId ? nodeOf(draft, cmd.nodeId) : undefined;
       if (cmd.nodeId && (existing?.kind !== 'tab' || existing.chordId !== beside.chordId || existing.id === beside.id)) return;
+      // A sandboxed popup's tab never sits in a split (#609 r1, SF-3): refused, and said, never silently.
+      if (beside.sandbox || (existing?.kind === 'tab' && existing.sandbox)) {
+        // Only pending (its page hasn't said yet): said so, since it may yet be a plain tab (#609 r2).
+        const marks = [beside.sandbox, existing?.kind === 'tab' ? existing.sandbox : undefined].filter((m) => m !== undefined);
+        return void effects.push({ e: 'split.refused', windowId: cmd.windowId, pending: marks.every((m) => m.state === 'pending') });
+      }
       if (!cmd.nodeId && !cmd.url) return;
       // A split holds four panes at most (a pane moving within it is fine).
       if (split && existing?.parentId !== split.id && splitMembers(draft as State, split.id).length >= SPLIT.maxPanes) return;
@@ -2797,4 +2845,17 @@ function run(draft: Draft<State>, cmd: Command, ctx: Context, effects: Effect[])
       // Main's: an agent's gate and connection live there (main/agents).
       return;
   }
+}
+
+/**
+ * What a copy of a sandboxed popup's tab carries (#601): its mark, when it's marked. A pending one's never: its page
+ * hasn't said, and a copy has no page of its own to ever say (#609 r1, N3).
+ */
+export function markedCopy(tab: TabNode): { sandbox?: TabSandbox } {
+  return tab.sandbox?.state === 'marked' ? { sandbox: { ...tab.sandbox } } : {};
+}
+
+/** A tab's Duplicate (its menu): a new tab at its address; a sandboxed popup's tab's copy is one too (#601). */
+export function duplicateTab(tab: TabNode, windowId: WindowId): Command {
+  return { t: 'tab.open', windowId, url: tab.url, ...markedCopy(tab) };
 }

@@ -175,6 +175,17 @@ export function SidebarDnd({
   // Handlers read the latest state, not the one from when the drag began.
   const latest = useRef({ state, chordId, drag, windowId });
   latest.current = { state, chordId, drag, windowId };
+  /**
+   * The drag as last rendered: what the rows show (#547). dnd-kit's React adapter runs onDragOver and onDragMove inside
+   * startTransition, so on a slow machine the rows drawn trail `latest` (which onDragOver writes at once) by several
+   * reorders; the drop reads this, not `latest`, so it lands where the row showed.
+   */
+  const rendered = useRef(drag);
+  // Once it's drawn, never during a render: a render React paused (a transition) would let pointerup read a drag the
+  // rows don't show yet (#551 r1, Opus's S1).
+  useLayoutEffect(() => {
+    rendered.current = drag;
+  });
 
   const clearSpring = () => {
     if (springTimer.current) clearTimeout(springTimer.current.timer);
@@ -293,6 +304,8 @@ export function SidebarDnd({
           if (isSortable(source) && source.group !== 'pinned') springLoad(node?.kind === 'folder' && node.collapsed ? node.id : null);
         }}
         onDragEnd={(event) => {
+          // From the rows as rendered, not the reorders still waiting in a transition (#547): the drop, and shownAt below.
+          latest.current = { ...latest.current, drag: rendered.current };
           const { projected, order } = latest.current.drag;
           const lastX = projectedX.current;
           projectedX.current = null;
