@@ -26,7 +26,7 @@
  *   assistant fails, and only then is the hold's listener taken off, once Fetch is off (Neon's B4).
  */
 import { randomBytes } from 'node:crypto';
-import { CLOSE_HOLD_WORLD, closeBinding, closeHold, closePass, closeUntil, PRINT_HOLD_WORLD, printAsks, printBinding, printHold, printUntil } from '../agents/agent-scripts';
+import { CLOSE_HOLD_WORLD, closeBinding, closeHold, closeUntil, PRINT_HOLD_WORLD, printAsks, printBinding, printHold, printUntil } from '../agents/agent-scripts';
 import type { WebContents } from 'electron';
 import { withDebugger } from '../debugger-queue';
 import { failHeld, holdSends, holding, sendHoldDeps, unholdSends, type SendHoldDeps } from './sends';
@@ -58,16 +58,11 @@ const AUTO_ATTACH = {
   ],
 };
 
-/** #624: the world Chord gives a page its user gesture from (numeric: Electron's executeJavaScriptInIsolatedWorld). */
-const GESTURE_WORLD = 1624;
-/** #624: how long the pass Chord gives its own load, back or reload lasts (used once). */
-const PASS_MS = 5000;
-
 /** Network's buffers while the lease has it on (only for the service-worker bypass): small, no bodies kept. */
 const NETWORK_BUFFERS = { maxTotalBufferSize: 64 * 1024, maxResourceBufferSize: 16 * 1024, maxPostDataSize: 0 };
 
 /** What the lease caught, for the chat (a muted row each). */
-export type UserTabNote = 'file' | 'dialog' | 'popup' | 'clipboard' | 'unload' | 'external' | 'print' | 'close';
+export type UserTabNote = 'file' | 'dialog' | 'popup' | 'clipboard' | 'unload' | 'external' | 'print' | 'close' | 'asked';
 
 /** A download the assistant's click started: its name (made safe) and where it comes from (its redirects' end). */
 export interface UserTabDownload {
@@ -158,7 +153,7 @@ interface Lease {
   printSaid: boolean;
   /** #624: the close hold's latest deadline script in the page's session (replaced as it moves). */
   closeUntilScript: string | null;
-  /** #624: the page tried to close itself while held: it's closed once the lease ends (said once). */
+  /** #624: the page tried to close itself while held: said once a lease; the page is left open (Fable's review). */
   closeAsked: boolean;
   /** #624: when its close was last held (an unload kept then is that close, never "unsaved changes"). */
   closeHeldAt: number;
@@ -170,6 +165,8 @@ interface Lease {
   selfTarget: string | null;
   /** #338: the tab's print token (printTokenOf). */
   printToken: string;
+  /** #624: the tab's close token (closeTokenOf): its own, never the print hold's (Fable's review). */
+  closeToken: string;
   /**
    * #346: a frame in another process taken on by this lease after it began (one a lease it superseded had: auto-attach
    * never announces it again), held as one announced is.
@@ -213,6 +210,13 @@ export function printTokenOf(contents: WebContents): string {
   if (!token) printTokens.set(contents, (token = randomBytes(16).toString('hex')));
   return token;
 }
+/** #624: a tab's close-hold token, random and its own for its life, as the print token is (Fable's review: never shared). */
+const closeTokens = new WeakMap<WebContents, string>();
+export function closeTokenOf(contents: WebContents): string {
+  let token = closeTokens.get(contents);
+  if (!token) closeTokens.set(contents, (token = randomBytes(16).toString('hex')));
+  return token;
+}
 /** #338: how long a hold lasts unless renewed: a lease lost with no word (its debugger taken) holds prints no longer. */
 export const PRINT_HOLD_MS = 10 * 60_000;
 
@@ -237,7 +241,7 @@ function noteClose(lease: Lease): void {
  */
 async function moveClose(debug: Electron.Debugger, lease: Lease, until: number, renew = false): Promise<void> {
   if (renew && lease.ended) return;
-  const added = await command(debug, 'Page.addScriptToEvaluateOnNewDocument', { source: closeUntil(lease.printToken, until), worldName: CLOSE_HOLD_WORLD, runImmediately: true }).catch(() => null);
+  const added = await command(debug, 'Page.addScriptToEvaluateOnNewDocument', { source: closeUntil(lease.closeToken, until), worldName: CLOSE_HOLD_WORLD, runImmediately: true }).catch(() => null);
   const id = scriptId(added);
   if (!id) return;
   if (renew && lease.ended) return void (await command(debug, 'Page.removeScriptToEvaluateOnNewDocument', { identifier: id }).catch(() => undefined));
@@ -247,33 +251,6 @@ async function moveClose(debug: Electron.Debugger, lease: Lease, until: number, 
   if (was) {
     await command(debug, 'Page.removeScriptToEvaluateOnNewDocument', { identifier: was }).catch(() => undefined);
     lease.printScripts.set(undefined, (lease.printScripts.get(undefined) ?? []).filter((x) => x !== was));
-  }
-}
-
-/**
- * #624: the page's top frame given a user gesture if it never had one (Chromium keeps a beforeunload's cancel only on a
- * page that has: the spike's probe B). Its few seconds of activation fall inside what the lease catches (AFTER_MS: a
- * window, a file picker, the clipboard, a download), as the assistant's click's would. Bounded; a failure leaves it.
- */
-async function giveGesture(contents: WebContents): Promise<void> {
-  const had = await inPage(contents, 'Boolean(navigator.userActivation && navigator.userActivation.hasBeenActive)');
-  if (had === false) await inPage(contents, '0', true);
-}
-
-/** #624: code in the page's top frame, in GESTURE_WORLD: bounded (COMMAND_MS), never throwing (null then). */
-async function inPage(contents: WebContents, code: string, userGesture = false): Promise<unknown> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const limit = new Promise<null>((done) => {
-    timer = setTimeout(() => done(null), COMMAND_MS);
-    timer.unref?.();
-  });
-  try {
-    if (contents.isDestroyed()) return null;
-    return await Promise.race([contents.executeJavaScriptInIsolatedWorld(GESTURE_WORLD, [{ code }], userGesture), limit]);
-  } catch {
-    return null;
-  } finally {
-    clearTimeout(timer);
   }
 }
 
@@ -411,10 +388,8 @@ export async function beginUserAction(contents: WebContents, owner: string, deps
     // #338: each action hears its own print (Fable's SF1); a long run of actions keeps prints held.
     lease.printSaid = false;
     if (lease.printHoldUntil - Date.now() < PRINT_HOLD_MS / 2) void moveHold(contents.debugger, lease, Date.now() + PRINT_HOLD_MS, [undefined, ...lease.sessions], true);
-    // #624: the close held again for this action (its tail had moved the deadline in), and a gesture if a new
-    // document has none.
+    // #624: the close held again for this action (its tail had moved the deadline in).
     void moveClose(contents.debugger, lease, Date.now() + PRINT_HOLD_MS, true);
-    void giveGesture(contents);
     if (lease.timer) clearTimeout(lease.timer);
     lease.timer = null;
     // Each action tells what must close for it (the vault's menu), not only the lease's first (Neon's S2 on #150).
@@ -476,6 +451,7 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
     printSession: null,
     selfTarget: null,
     printToken: printTokenOf(contents),
+    closeToken: closeTokenOf(contents),
     adopt: () => undefined,
     onMessage: () => undefined,
     onDetach: () => undefined,
@@ -520,7 +496,7 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
     if (lease.ended) return dropPrintSession(debug, lease);
     await sayPrints(attached.sessionId).catch(() => undefined);
     // #624: the page's close held, said through the tab's binding in the close hold's world.
-    await command(debug, 'Runtime.addBinding', { name: closeBinding(token), executionContextName: CLOSE_HOLD_WORLD }, attached.sessionId).catch(() => undefined);
+    await command(debug, 'Runtime.addBinding', { name: closeBinding(lease.closeToken), executionContextName: CLOSE_HOLD_WORLD }, attached.sessionId).catch(() => undefined);
   };
   const holdPrints = async (sessionId?: string) => {
     // Ended meanwhile: nothing more turned on (Neon's SF2, round 2 of #346).
@@ -533,8 +509,8 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
     await addPrintScript(sessionId, { source: printAsks(token), runImmediately: true });
     // #624: the page's own close, held in its top frame (a frame's close() of its top runs the top's beforeunload).
     if (sessionId === undefined) {
-      await addPrintScript(undefined, { source: closeHold(token), worldName: CLOSE_HOLD_WORLD, runImmediately: true });
-      lease.closeUntilScript = await addPrintScript(undefined, { source: closeUntil(token, lease.printHoldUntil), worldName: CLOSE_HOLD_WORLD, runImmediately: true });
+      await addPrintScript(undefined, { source: closeHold(lease.closeToken), worldName: CLOSE_HOLD_WORLD, runImmediately: true });
+      lease.closeUntilScript = await addPrintScript(undefined, { source: closeUntil(lease.closeToken, lease.printHoldUntil), worldName: CLOSE_HOLD_WORLD, runImmediately: true });
     }
   };
   const catching = async (sessionId?: string) => {
@@ -560,7 +536,7 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
       // #338: a print the page tried, held in a frame (its binding, from its hold's world).
       if (method === 'Runtime.bindingCalled' && (params as { name?: unknown }).name === printBinding(token)) return notePrint(lease);
       // #624: the page tried to close itself: it stayed, what it sends still held; closed once the lease ends.
-      if (method === 'Runtime.bindingCalled' && (params as { name?: unknown }).name === closeBinding(token)) return noteClose(lease);
+      if (method === 'Runtime.bindingCalled' && (params as { name?: unknown }).name === closeBinding(lease.closeToken)) return noteClose(lease);
       // Its frame's address, so a dialog from a site the user keeps private is never said (#348, Argon's SF3).
       if (method === 'Page.javascriptDialogOpening') return deps.note('dialog', `${p.type ?? 'alert'}: “${String(p.message ?? '').slice(0, 120)}”`, typeof p.url === 'string' ? p.url : undefined);
     }
@@ -676,9 +652,7 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
     // Frames already there: attached as setAutoAttach answers (and theirs, as they come); held before any input.
     while (lease.pending.size) await Promise.all([...lease.pending]);
     await pageSession();
-    // #624: a page that never had a gesture can close itself past the hold (Chromium keeps no cancel then): given one,
-    // alongside the catches (never on the action's path: invariant 9).
-    await Promise.all([catching(), giveGesture(contents)]);
+    await catching();
   } catch {
     return giveUp();
   }
@@ -817,20 +791,10 @@ export async function userTabPutBack(contents: WebContents): Promise<void> {
   if (lease && !lease.ended) await putBackClipboard(contents, lease);
 }
 
-/**
- * navigate or back is going to `url` (M2e-2c): until the action ends, the page going on to another site asks. #624: and
- * its unload isn't held as the page's own close (Chord's load fires no `navigate` event there): a pass, used once, set
- * before the load starts (awaited). The page's own beforeunload still keeps it put (onUnload).
- */
-export async function userTabGoing(contents: WebContents, url: string): Promise<void> {
+/** navigate or back is going to `url` (M2e-2c): until the action ends, the page going on to another site asks. */
+export function userTabGoing(contents: WebContents, url: string): void {
   const lease = leases.get(contents);
-  if (!lease || lease.ended) return;
-  lease.going = { site: lease.deps.siteOfPage(url), https: /^https:/i.test(url) };
-  if (contents.isDestroyed() || !contents.debugger.isAttached()) return;
-  const debug = contents.debugger;
-  const added = await command(debug, 'Page.addScriptToEvaluateOnNewDocument', { source: closePass(lease.printToken, Date.now() + PASS_MS), worldName: CLOSE_HOLD_WORLD, runImmediately: true }).catch(() => null);
-  const identifier = scriptId(added);
-  if (identifier) await command(debug, 'Page.removeScriptToEvaluateOnNewDocument', { identifier }).catch(() => undefined);
+  if (lease && !lease.ended) lease.going = { site: lease.deps.siteOfPage(url), https: /^https:/i.test(url) };
 }
 
 /** The action's done: the lease ends AFTER_MS after the last one, once nothing's held (or CARD_WAIT_MS on). */
@@ -922,7 +886,7 @@ function letPrintsGo(contents: WebContents, lease: Lease): void {
       .catch(() => undefined);
   }
   // #624: the page's close let go of with them (its deadline over), ahead of the queue.
-  void command(debug, 'Page.addScriptToEvaluateOnNewDocument', { source: closeUntil(lease.printToken, 0), worldName: CLOSE_HOLD_WORLD, runImmediately: true })
+  void command(debug, 'Page.addScriptToEvaluateOnNewDocument', { source: closeUntil(lease.closeToken, 0), worldName: CLOSE_HOLD_WORLD, runImmediately: true })
     .then((added) => {
       const identifier = scriptId(added);
       if (identifier) return command(debug, 'Page.removeScriptToEvaluateOnNewDocument', { identifier });
@@ -1129,18 +1093,4 @@ async function release(contents: WebContents, lease: Lease, putBack: boolean): P
       unholdSends(contents);
     }
   });
-  closeAsAsked(contents, lease, putBack);
-}
-
-/**
- * #624: the page tried to close itself while the assistant acted: it's closed now, as it asked, its unload outside the
- * action (what it sends then is its own). Not when your own input ended the lease (it's yours to close), nor while
- * another lease is on (its hold would keep it). By the page's own close, in an isolated world (the page's can be
- * replaced), so the tab closes as any page closing itself does.
- */
-function closeAsAsked(contents: WebContents, lease: Lease, putBack: boolean): void {
-  if (!lease.closeAsked || !putBack || contents.isDestroyed()) return;
-  const now = leases.get(contents);
-  if (now && now !== lease && !now.ended) return;
-  void inPage(contents, 'window.close(); 0');
 }

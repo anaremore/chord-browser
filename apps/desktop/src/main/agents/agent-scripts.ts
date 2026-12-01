@@ -286,24 +286,27 @@ export const printUntil = (token: string, until: number): string => {
 /** #624: the isolated world the page's own close is held in while the assistant acts (the lease adds it by CDP). */
 export const CLOSE_HOLD_WORLD = 'chord-close-hold';
 export const closeBinding = (token: string): string => `chordCloseHeld_${token}`;
-/** #624: how close to a cross-document `navigate` event a beforeunload counts as that navigation's (the spike's). */
-export const CLOSE_NAV_MS = 100;
 
-/** #624: the close hold's state, symbol-keyed by the tab's token (as holdKeys): installed, deadline, Chord's pass. */
-const closeKeys = (token: string): string =>
-  `const HELD = Symbol.for('chord.closeHold.${token}'); const UNTIL = Symbol.for('chord.closeUntil.${token}'); const PASS = Symbol.for('chord.closePass.${token}');`;
+/** #624: the close hold's state, symbol-keyed by the tab's close token (its own: never the print hold's): installed, deadline. */
+const closeKeys = (token: string): string => `const HELD = Symbol.for('chord.closeHold.${token}'); const UNTIL = Symbol.for('chord.closeUntil.${token}');`;
 
 /**
  * #624: the page's top frame, in CLOSE_HOLD_WORLD. Electron destroys a page that closes itself right after its `close`
  * event, and what Fetch holds is sent as the page goes, so its close is held before that: while the deadline is ahead
- * (closeUntil), a beforeunload cancels the unload (Chromium asks no one: Electron's will-prevent-unload, which the
- * lease leaves alone) and says so through the tab's binding. The page stays, and what it sends on stays held. Chromium
- * keeps a cancel only on a page that has had a user gesture (the spike, probe B): the lease gives it one (user-watch.ts).
+ * (closeUntil), a beforeunload the page's own script set off, with no navigation of its own in that same script,
+ * cancels the unload (Chromium asks no one: Electron's will-prevent-unload, which the lease leaves alone) and says so
+ * through the tab's binding. The page stays, and what it sends on stays held.
  *
- * What still unloads: the page's own navigation (a cross-document `navigate` event within CLOSE_NAV_MS, used once:
- * "navigate, then close at once" is held, the spike's H2), and Chord's own load, back or reload, which fire no
- * `navigate` event: main sets a pass first (closePass), used once, until its deadline. An intercepted navigation (the
- * page's navigate handler) or one the page cancelled isn't counted.
+ * Told apart with no pass from main (Fable's review): two listeners, the first queuing a microtask the second checks.
+ * A beforeunload dispatched from an empty stack runs microtasks between them (measured, Electron 45.5: Chord's own load
+ * and reload, the page's form submit, meta refresh and history.back(), each a navigation); one dispatched inside the
+ * page's script doesn't (its close(), from a click, a timer, a promise or a microtask; and its own location change,
+ * link click() or reload(), each after its `navigate` event in that same script). So: in-script, and no cross-document
+ * `navigate` event earlier in that same script (one queued microtask clears it), not a download (`downloadRequest`:
+ * a download link fires `navigate` and never beforeunload), not intercepted or cancelled by the page: held.
+ *
+ * Not held (stated limits): a page that has never had a user gesture (Chromium keeps no cancel then; the assistant's
+ * click and type give one); a close from another process (a cross-site frame's `top.close()` runs no beforeunload).
  */
 export const closeHold = (token: string): string => {
   if (!isToken(token)) throw new Error('not a close token');
@@ -311,27 +314,33 @@ export const closeHold = (token: string): string => {
   ${closeKeys(token)}
   if (self[HELD] === true) return true;
   if (typeof self[UNTIL] !== 'number') self[UNTIL] = 0;
-  if (typeof self[PASS] !== 'number') self[PASS] = 0;
   const add = EventTarget.prototype.addEventListener;
-  const now = () => Date.now();
+  const later = typeof queueMicrotask === 'function' ? queueMicrotask : (f) => Promise.resolve().then(f);
   let going = null;
   try {
     const nav = self.navigation;
     if (nav) add.call(nav, 'navigate', (event) => {
-      try { if (!event.destination.sameDocument) going = { at: now(), event }; } catch { /* not counted */ }
+      try {
+        if (event.destination.sameDocument || event.downloadRequest) return;
+        going = event;
+        later(() => { if (going === event) going = null; });
+      } catch { /* not counted */ }
     }, true);
-  } catch { /* none: every unload in the deadline held but Chord's own */ }
+  } catch { /* none: every in-script unload in the deadline held */ }
+  let emptied = false;
+  add.call(self, 'beforeunload', () => {
+    emptied = false;
+    later(() => { emptied = true; });
+  }, true);
   add.call(self, 'beforeunload', (event) => {
     const was = going;
     going = null;
-    if (!(now() < self[UNTIL])) return;
-    if (now() < self[PASS]) {
-      self[PASS] = 0;
-      return;
-    }
+    if (!(Date.now() < self[UNTIL])) return;
+    // Dispatched from an empty stack: a navigation the browser runs (Chord's, or the page's form or refresh), never a close.
+    if (emptied) return;
     let navigating = false;
     try {
-      navigating = Boolean(was && now() - was.at < ${CLOSE_NAV_MS} && !was.event.defaultPrevented && !(self.navigation && self.navigation.transition));
+      navigating = Boolean(was && !was.defaultPrevented && !(self.navigation && self.navigation.transition));
     } catch { /* held */ }
     if (navigating) return;
     event.preventDefault();
@@ -347,10 +356,4 @@ export const closeHold = (token: string): string => {
 export const closeUntil = (token: string, until: number): string => {
   if (!isToken(token)) throw new Error('not a close token');
   return `(() => { ${closeKeys(token)} self[UNTIL] = ${Math.max(0, Math.floor(until))}; return true; })()`;
-};
-
-/** #624: Chord's own load, back or reload unloads the page: the next beforeunload until `until` isn't held. */
-export const closePass = (token: string, until: number): string => {
-  if (!isToken(token)) throw new Error('not a close token');
-  return `(() => { ${closeKeys(token)} self[PASS] = ${Math.max(0, Math.floor(until))}; return true; })()`;
 };

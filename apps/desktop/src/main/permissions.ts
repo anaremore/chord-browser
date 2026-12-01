@@ -26,6 +26,16 @@ const HARMLESS = new Set(['fullscreen', 'automatic-fullscreen', 'pointerLock', '
 const ASKED_ELSEWHERE = new Set(['display-capture']);
 /** The clipboard's permissions: refused while the assistant's click sets things off in a tab of yours (S18 M2e-2b). */
 const CLIPBOARD = new Set(['clipboard-sanitized-write', 'clipboard-read']);
+/**
+ * #624 (Fable's review): what a page asks for that the assistant's click would let it have with no word of yours, while
+ * that click is setting things off in a tab of yours: refused and said. Fullscreen with no gesture, the pointer locked,
+ * the screen shared (Chord's picker would come up for something you didn't ask for).
+ */
+const NOT_WHILE_ACTING: ReadonlyMap<string, string> = new Map([
+  ['automatic-fullscreen', 'go fullscreen'],
+  ['pointerLock', 'lock the pointer'],
+  ['display-capture', 'share your screen'],
+]);
 
 /** What a Chromium permission request asks Chord's user for. Null means deny without asking. */
 function sitePermissionsFor(permission: string, mediaTypes: readonly string[] = []): SitePermission[] | null {
@@ -112,6 +122,11 @@ export class PermissionBroker {
         noteUserTab(contents, 'clipboard', permission);
         return callback(false);
       }
+      const notNow = NOT_WHILE_ACTING.get(permission);
+      if (notNow && contents && userTabCatching(contents)) {
+        noteUserTab(contents, 'asked', notNow);
+        return callback(false);
+      }
       // Another program (mailto:, an app's link): never, as in every tab; while the assistant's click is setting things
       // off, said in the chat too (Neon's S4 on #150).
       if (permission === 'openExternal' && contents && userTabCatching(contents)) {
@@ -137,6 +152,7 @@ export class PermissionBroker {
     });
     ses.setPermissionCheckHandler((contents, permission, requestingOrigin, details) => {
       if (CLIPBOARD.has(permission) && contents && userTabCatching(contents)) return false;
+      if (NOT_WHILE_ACTING.has(permission) && contents && userTabCatching(contents)) return false;
       if (HARMLESS.has(permission)) return true;
       // No page (a service worker's check) can't be tied to a tab, agent's or not: it gets the site's saved answer, as before.
       if (contents && this.isAgent(contents)) return false;

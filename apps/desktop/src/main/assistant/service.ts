@@ -1780,9 +1780,9 @@ export class AssistantService {
         // This action's own end: it does nothing to a lease that came after it (Neon's B3, round 3 of #147).
         end: (node) => s.actionEnds.get(node.id)?.shift()?.(),
         // Where navigate or back goes (M2e-2c): a page there sending the tab on to another site asks.
-        going: async (node, url) => {
+        going: (node, url) => {
           const contents = this.browser.tabs.get(node.id)?.webContents;
-          if (contents && !contents.isDestroyed()) await userTabGoing(contents, url);
+          if (contents && !contents.isDestroyed()) userTabGoing(contents, url);
         },
       },
     };
@@ -2457,8 +2457,11 @@ export const USER_TAB_NOTES: Record<UserTabNote, (detail: string) => string> = {
           ? 'Your clipboard changed while the assistant acted, but not by the page itself: a frame inside the page copied something, or you copied something elsewhere. Chord left it as it is; check it before you paste'
           : 'The page asked to use your clipboard; Chord said no',
   unload: () => 'The page has unsaved changes, so it stayed',
-  close: () => 'The page tried to close itself while the assistant acted; it stays until the assistant is done, then closes',
+  // #624: left open after the assistant is done (Fable's review: closing it would guess, and run its unload's sends).
+  close: () => 'The page tried to close itself while the assistant acted; Chord kept it open, and what it sent as it went waits on your answer',
   external: (detail) => `The page tried to open ${detail} in another program; it wasn’t opened`,
+  // #624 (Fable's review): fixed words for each (permissions.ts' NOT_WHILE_ACTING), never the page's.
+  asked: (detail) => `The page asked to ${detail} while the assistant acted; Chord said no`,
 };
 
 export function actCard(card: ControlCard): AssistantActCard | null {

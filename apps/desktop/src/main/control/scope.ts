@@ -78,7 +78,7 @@ export interface ActHost {
     begin(node: TabNode): Promise<string | null>;
     end(node: TabNode): void;
     /** navigate or back is going to `url` (M2e-2c): a page there sending the tab to another site asks, as leaving does. */
-    going(node: TabNode, url: string): void | Promise<void>;
+    going(node: TabNode, url: string): void;
   };
   /** Going from `from` to `to` leaves the site (the assistant in a tab of yours, M2e-2c, B3): asks every time, showing the address. */
   leaving?(from: string, to: string): boolean;

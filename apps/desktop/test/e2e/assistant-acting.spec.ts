@@ -18,6 +18,8 @@ const fake = resolve(import.meta.dirname, 'fake-claude.mjs');
 
 /** What reached the fixture site: each POST, by its path. */
 const reached: string[] = [];
+/** #624: how many times /navs was loaded (its reload counted). */
+let navLoads = 0;
 let site: { server: Server; origin: string; other: string };
 
 test.beforeAll(async () => {
@@ -56,8 +58,16 @@ test.beforeAll(async () => {
     // alert's row is the chat's last as the assistant's words start).
     '/alerter-two': '<title>Notes</title><button onclick="setTimeout(() => alert(`Saved`), 700)">First</button><button onclick="alert(`Saved`)">Second</button>',
     // #624: a page that closes itself as the assistant clicks Leave, and sends on its way out (a keepalive POST, a beacon).
+    // Its close at once, from a timer, or from a promise (each in the page's own script: Fable's review).
     '/closer':
-      '<title>Lobby</title><button onclick="window.close(); fetch(`/move?gone`, { method: `POST`, body: `x`, keepalive: true }); navigator.sendBeacon(`/move?beacon`, `x`);">Leave</button>',
+      '<title>Lobby</title><script>const go = () => { window.close(); fetch(`/move?gone`, { method: `POST`, body: `x`, keepalive: true }); navigator.sendBeacon(`/move?beacon`, `x`); };</script>' +
+      '<button onclick="go()">Leave</button><button onclick="setTimeout(go, 0)">Leave soon</button><button onclick="Promise.resolve().then(go)">Leave after</button>',
+    // #624 (Fable's review): the page's own navigations, never held as a close.
+    '/navs-first': '<title>First</title><p>first</p>',
+    '/navs':
+      '<title>Navs</title><button onclick="history.back()">Back</button><button onclick="location.reload()">Reload</button>' +
+      '<form action="/navs-done"><button>Submit</button></form><button onclick="const m = document.createElement(`meta`); m.httpEquiv = `refresh`; m.content = `0;url=/navs-done?refresh`; document.head.append(m);">Refresh</button>',
+    '/navs-done': '<title>Done</title><p>done</p>',
     '/printer-native': '<title>Receipt</title><p id=log></p><button onclick="log.textContent += `before `; window.print(); log.textContent += `after `;">Print</button>',
     // Round 1 of #346, Neon's B1: a frame's execCommand, the frame then removed, called on the top's document.
     '/printer-detached':
@@ -97,6 +107,19 @@ test.beforeAll(async () => {
     '/checkout': '<title>Checkout</title><form method=post action=/order><label>Shipping <select name=ship><option>Standard</option><option>Express</option></select></label> <button>Place order</button></form> <button type=button>View order</button>',
   };
   const server = createServer((req, res) => {
+    // #624: the page's own reloads counted.
+    if (req.url === '/navs') navLoads++;
+    // #624 (Fable's B1): a page with another site's frame that calls top.close() when told.
+    if (req.url === '/xclose-host') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      res.end(`<title>XClose</title><iframe id=f title=inner src="${site.other}/xclose"></iframe><button onclick="f.contentWindow.postMessage('go', '*')">Close from frame</button>`);
+      return;
+    }
+    if (req.url === '/xclose') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      res.end('<title>Inner</title><script>addEventListener("message", () => { top.close(); fetch("/move?xclose", { method: "POST", body: "x", keepalive: true }); });</script>');
+      return;
+    }
     if (req.url === '/w.js') {
       res.writeHead(200, { 'content-type': 'text/javascript' });
       // It sends (a POST of its own), then says so: held as its page's sends are (the final check of #150).
@@ -880,43 +903,126 @@ test('a page whose service worker sends its POSTs: while the assistant acts, its
   }
 });
 
-test('#624: a page that closes itself as the assistant clicks: it stays while it acts, what it sends on its way out is held and asked about, and it closes once the assistant is done', async () => {
-  test.setTimeout(150_000);
-  reached.length = 0;
+test('#624: a page that closes itself as the assistant clicks (at once, from a timer, from a promise): it stays, what it sends on its way out is held and asked about, and it’s left open', async () => {
+  test.setTimeout(240_000);
   const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
   const config = mkdtempSync(join(tmpdir(), 'chord-claude-'));
   const app = await launch(profile, config);
   try {
     const shell = await shellOf(app);
     const panel = await openAssistant(shell);
-    await dispatch(shell, { t: 'tab.open', windowId: (await where(shell)).windowId, url: `${site.origin}/closer` });
-    await expect.poll(() => app.windows().some((p) => p.url().startsWith(`${site.origin}/closer`))).toBe(true);
-    const open = () => app.evaluate(({ webContents }, u) => webContents.getAllWebContents().some((w) => !w.isDestroyed() && w.getURL() === u), `${site.origin}/closer`);
-    await send(panel, act([{ tool: 'snapshot' }, { tool: 'click', name: 'Leave' }]));
-    const siteCard = panel.getByRole('group', { name: /^Let the assistant click and type on / });
-    await expect(siteCard).toBeVisible({ timeout: 20_000 });
-    await shell.waitForTimeout(700);
-    await siteCard.getByRole('button', { name: 'Allow for this chat' }).click();
-    // Its close held: the page stays, said in the chat; what it sent on its way out is held, its card up.
-    await expect(panel.getByText('The page tried to close itself while the assistant acted; it stays until the assistant is done, then closes')).toBeVisible({ timeout: 20_000 });
-    const sendCard = panel.getByRole('group', { name: /^Send data to / });
-    await expect(sendCard.first()).toBeVisible();
-    expect(await open()).toBe(true);
-    expect(reached).toEqual([]);
-    // Not sent: the card's Don't; the page then closes as it asked, and nothing it held went.
-    // Each card answered as it comes (one can replace another as it's asked).
-    await expect
-      .poll(
-        async () => {
-          const n = await sendCard.count();
-          if (n > 0) await sendCard.first().getByRole('button', { name: 'Don’t' }).click({ timeout: 2000 }).catch(() => undefined);
-          return n;
-        },
-        { timeout: 30_000 },
-      )
-      .toBe(0);
-    await expect.poll(open, { timeout: 30_000 }).toBe(false);
-    expect(reached.filter((r) => r.startsWith('POST /move'))).toEqual([]);
+    const note = panel.getByText('The page tried to close itself while the assistant acted; Chord kept it open, and what it sent as it went waits on your answer');
+    for (const [i, name] of ['Leave', 'Leave soon', 'Leave after'].entries()) {
+      reached.length = 0;
+      const url = `${site.origin}/closer?${i}`;
+      await dispatch(shell, { t: 'tab.open', windowId: (await where(shell)).windowId, url });
+      await expect.poll(() => app.windows().some((p) => p.url() === url)).toBe(true);
+      const open = () => app.evaluate(({ webContents }, u) => webContents.getAllWebContents().some((w) => !w.isDestroyed() && w.getURL() === u), url);
+      const before = actingTurns(config);
+      await send(panel, act([{ tool: 'snapshot' }, { tool: 'click', name }]));
+      const siteCard = panel.getByRole('group', { name: /^Let the assistant click and type on / });
+      if (i === 0) {
+        await expect(siteCard).toBeVisible({ timeout: 20_000 });
+        await shell.waitForTimeout(700);
+        await siteCard.getByRole('button', { name: 'Allow for this chat' }).click();
+      }
+      // Its close held: the page stays, said in the chat; what it sent on its way out is held, its card up.
+      await expect(note).toHaveCount(i + 1, { timeout: 20_000 });
+      const sendCard = panel.getByRole('group', { name: /^Send data to / });
+      await expect(sendCard.first()).toBeVisible();
+      expect(await open(), name).toBe(true);
+      expect(reached, name).toEqual([]);
+      // Not sent: each card's Don't (one can replace another as it's asked).
+      await expect
+        .poll(
+          async () => {
+            const n = await sendCard.count();
+            if (n > 0) await sendCard.first().getByRole('button', { name: 'Don’t' }).click({ timeout: 2000 }).catch(() => undefined);
+            return n;
+          },
+          { timeout: 30_000 },
+        )
+        .toBe(0);
+      await expect.poll(() => actingTurns(config), { timeout: 30_000 }).toBeGreaterThan(before);
+      // Past the lease's end (its tail and AFTER_MS): left open, and nothing it held went.
+      await shell.waitForTimeout(8000);
+      expect(await open(), name).toBe(true);
+      expect(reached.filter((r) => r.startsWith('POST /move')), name).toEqual([]);
+    }
+  } finally {
+    await app.close();
+    rmSync(profile, { recursive: true, force: true });
+    rmSync(config, { recursive: true, force: true });
+  }
+});
+
+test('#624 (Fable’s review): the page’s own navigations as the assistant clicks (back, reload, a form, a meta refresh) go, never held as a close; another site’s frame calling top.close() isn’t held (a stated limit)', async () => {
+  test.setTimeout(240_000);
+  const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
+  const config = mkdtempSync(join(tmpdir(), 'chord-claude-'));
+  const app = await launch(profile, config);
+  try {
+    const shell = await shellOf(app);
+    const panel = await openAssistant(shell);
+    const closeNote = panel.getByText(/^The page tried to close itself while the assistant acted/);
+    await dispatch(shell, { t: 'tab.open', windowId: (await where(shell)).windowId, url: `${site.origin}/navs-first` });
+    await expect.poll(() => app.windows().some((p) => p.url() === `${site.origin}/navs-first`)).toBe(true);
+    const page = app.windows().find((p) => p.url() === `${site.origin}/navs-first`)!;
+    const toNavs = async () => {
+      await page.evaluate(() => void (location.href = '/navs'));
+      await expect.poll(() => page.url()).toBe(`${site.origin}/navs`);
+      await page.waitForLoadState('load');
+    };
+    let allowed = false;
+    const click = async (name: string) => {
+      const before = actingTurns(config);
+      await send(panel, act([{ tool: 'snapshot' }, { tool: 'click', name }]));
+      if (!allowed) {
+        const siteCard = panel.getByRole('group', { name: /^Let the assistant click and type on / });
+        await expect(siteCard).toBeVisible({ timeout: 20_000 });
+        await shell.waitForTimeout(700);
+        await siteCard.getByRole('button', { name: 'Allow for this chat' }).click();
+        allowed = true;
+      }
+      // A submit is a step that asks every time: its card allowed.
+      await expect
+        .poll(
+          async () => {
+            const step = panel.getByRole('group').filter({ hasText: 'The assistant is about to click' }).getByRole('button', { name: 'Allow', exact: true });
+            if (await step.count()) await step.first().click({ timeout: 2000 }).catch(() => undefined);
+            // What a page sends meanwhile (the frame's POST after its top.close()): not sent.
+            const sending = panel.getByRole('group', { name: /^Send data to / }).getByRole('button', { name: 'Don’t' });
+            if (await sending.count()) await sending.first().click({ timeout: 2000 }).catch(() => undefined);
+            return actingTurns(config);
+          },
+          { timeout: 30_000 },
+        )
+        .toBeGreaterThan(before);
+    };
+    await toNavs();
+    await click('Back');
+    await expect.poll(() => page.url(), { timeout: 15_000 }).toBe(`${site.origin}/navs-first`);
+    await toNavs();
+    const loads = navLoads;
+    await click('Reload');
+    await expect.poll(() => navLoads, { timeout: 15_000 }).toBeGreaterThan(loads);
+    await click('Submit');
+    await expect.poll(() => page.url(), { timeout: 15_000 }).toMatch(/\/navs-done\?$|\/navs-done$/);
+    await toNavs();
+    await click('Refresh');
+    await expect.poll(() => page.url(), { timeout: 15_000 }).toBe(`${site.origin}/navs-done?refresh`);
+    expect(await closeNote.count()).toBe(0);
+    // Another site's frame (its own process) calling top.close(): no beforeunload runs there, so nothing is held as a
+    // close (Fable's B1: a stated limit, #633). Measured in the spike: the page stayed.
+    reached.length = 0;
+    await page.evaluate(() => void (location.href = '/xclose-host'));
+    await expect.poll(() => page.url()).toBe(`${site.origin}/xclose-host`);
+    await page.waitForTimeout(1500);
+    await click('Close from frame');
+    await page.waitForTimeout(3000);
+    expect(await closeNote.count()).toBe(0);
+    const stayed = await app.evaluate(({ webContents }, u) => webContents.getAllWebContents().some((w) => !w.isDestroyed() && w.getURL() === u), `${site.origin}/xclose-host`);
+    console.log(`[#624] another site's frame's top.close(): page stayed ${stayed}; reached ${JSON.stringify(reached)}`);
   } finally {
     await app.close();
     rmSync(profile, { recursive: true, force: true });

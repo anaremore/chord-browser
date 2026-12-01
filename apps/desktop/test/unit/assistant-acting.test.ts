@@ -14,7 +14,7 @@ const { AGENT_TAB_REFUSALS, duetScope, USER_TAB_REFUSALS } = await import('../..
 const { ControlAgent } = await import('../../src/main/control/gate');
 const { Store } = await import('../../src/main/store');
 const watch = await import('../../src/main/control/user-watch');
-const { AFTER_MS, askUserTabDownload, COMMAND_MS, endUserLease, onUserLease, onUserLeaseEnd, printTokenOf, PRINT_HOLD_MS, userLeaseLost, userTabActing, userTabCatching, userTabGoing, userTabPutBack, TAIL_MS } = watch;
+const { AFTER_MS, askUserTabDownload, closeTokenOf, COMMAND_MS, endUserLease, onUserLease, onUserLeaseEnd, printTokenOf, PRINT_HOLD_MS, userLeaseLost, userTabActing, userTabCatching, userTabGoing, userTabPutBack, TAIL_MS } = watch;
 const { CLOSE_HOLD_WORLD, closeBinding, closeHold, PRINT_HOLD_WORLD, printAsks, printBinding, printHold, printUntil } = await import('../../src/main/agents/agent-scripts');
 /** Each action's own end, by tab, as its begin handed it (round 3 of #147: an end belongs to its own lease). */
 const actionEnds = new Map<object, (() => void)[]>();
@@ -1576,9 +1576,8 @@ describe('The lease on a tab of yours (S18 M2e-2a, C1)', () => {
   describe('#624: the page’s own close, held while the assistant acts', () => {
     const closeAdds = (t: ReturnType<typeof yourTab>) => printAdds(t).filter((a) => a.worldName === CLOSE_HOLD_WORLD);
     const until = (source: string) => Number(/self\[UNTIL\] = (\d+)/.exec(source)?.[1] ?? NaN);
-    const pass = (source: string) => Number(/self\[PASS\] = (\d+)/.exec(source)?.[1] ?? NaN);
 
-    it('on in the page’s top frame only (never a frame’s session), said through the lease’s own session on it; a page with no gesture given one', async () => {
+    it('on in the page’s top frame only (never a frame’s session), said through the lease’s own session on it, by its own token (never the print hold’s); no gesture given (Fable’s review)', async () => {
       const t = yourTab();
       const before = Date.now();
       await beginUserAction(t.contents, 'chat:1', t.deps());
@@ -1586,10 +1585,11 @@ describe('The lease on a tab of yours (S18 M2e-2a, C1)', () => {
       for (let i = 0; i < 8; i++) await tick();
       const adds = closeAdds(t);
       expect(adds.every((a) => a.session === undefined)).toBe(true);
-      expect(adds[0]!.source).toBe(closeHold(printTokenOf(t.contents)));
+      expect(closeTokenOf(t.contents)).not.toBe(printTokenOf(t.contents));
+      expect(adds[0]!.source).toBe(closeHold(closeTokenOf(t.contents)));
       expect(until(adds[1]!.source)).toBeGreaterThanOrEqual(before + PRINT_HOLD_MS);
-      expect(t.sent.find(([m, , s, p]) => m === 'Runtime.addBinding' && s === 'print-1' && (p as { name: string }).name === closeBinding(printTokenOf(t.contents)))?.[3]).toEqual({ name: closeBinding(printTokenOf(t.contents)), executionContextName: CLOSE_HOLD_WORLD });
-      expect(t.inPage.map((x) => x.gesture)).toEqual([false, true]);
+      expect(t.sent.find(([m, , s, p]) => m === 'Runtime.addBinding' && s === 'print-1' && (p as { name: string }).name === closeBinding(closeTokenOf(t.contents)))?.[3]).toEqual({ name: closeBinding(closeTokenOf(t.contents)), executionContextName: CLOSE_HOLD_WORLD });
+      expect(t.inPage).toEqual([]);
       endUserLease(t.contents);
       for (let i = 0; i < 8; i++) await tick();
     });
@@ -1609,11 +1609,11 @@ describe('The lease on a tab of yours (S18 M2e-2a, C1)', () => {
       expect(until(closeAdds(t).at(-1)!.source)).toBe(0);
     });
 
-    it('its close held: said once, never as unsaved changes; closed as it asked once the lease ends (Stop), never when your input ended it', async () => {
+    it('its close held: said once, never as unsaved changes; left open whatever ends the lease (Fable’s review)', async () => {
       for (const ender of ['chat:1', undefined] as const) {
         const t = yourTab();
         await beginUserAction(t.contents, 'chat:1', t.deps());
-        const held = () => t.debug.emit('message', {}, 'Runtime.bindingCalled', { name: closeBinding(printTokenOf(t.contents)), payload: 'close' });
+        const held = () => t.debug.emit('message', {}, 'Runtime.bindingCalled', { name: closeBinding(closeTokenOf(t.contents)), payload: 'close' });
         (t.contents as unknown as EventEmitter).emit('will-prevent-unload', { preventDefault: () => undefined });
         held();
         held();
@@ -1621,23 +1621,8 @@ describe('The lease on a tab of yours (S18 M2e-2a, C1)', () => {
         expect(t.notes).toEqual(['close: ']);
         endUserLease(t.contents, ender);
         for (let i = 0; i < 12; i++) await tick();
-        expect(t.inPage.some((x) => x.code.includes('window.close()')), String(ender)).toBe(ender !== undefined);
+        expect(t.inPage, String(ender)).toEqual([]);
       }
-    });
-
-    it('navigate or back (Chord’s own load): its pass set, used once, before the load starts', async () => {
-      const t = yourTab();
-      await beginUserAction(t.contents, 'chat:1', t.deps());
-      const at = Date.now();
-      await watch.userTabGoing(t.contents, 'https://game.example/next');
-      const passes = closeAdds(t).filter((a) => /self\[PASS\] = [1-9]/.test(a.source));
-      expect(passes).toHaveLength(1);
-      expect(pass(passes[0]!.source)).toBeGreaterThan(at);
-      expect(pass(passes[0]!.source)).toBeLessThanOrEqual(Date.now() + 5000);
-      // Taken out at once: it ran in the document there, and a new document has no pass.
-      expect(t.sent.filter(([m]) => m === 'Page.removeScriptToEvaluateOnNewDocument').length).toBeGreaterThan(0);
-      endUserLease(t.contents);
-      for (let i = 0; i < 8; i++) await tick();
     });
   });
 
