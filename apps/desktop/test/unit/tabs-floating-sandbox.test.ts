@@ -531,6 +531,8 @@ describe('#621: the popup cap at the handler', () => {
     const t = setup({ section: 'today' });
     const first = t.ask(t.view.page, { url: 'https://news.example/1' });
     t.ask(t.view.page, { url: 'https://news.example/2' });
+    // `noopener`, so in no group of its opener's (#610 r1, S1); its chain still counts all the same (#610's merge of #632).
+    expect(openedBy.get(first.guest as never)).toBeUndefined();
     // The first popup, a tab now, opens on its own: still the same count.
     expect(t.ask(first.guest, { url: 'https://news.example/3' }).response.action).toBe('allow');
     expect(t.ask(first.guest, { url: 'https://news.example/4' }).response).toEqual({ action: 'deny' });

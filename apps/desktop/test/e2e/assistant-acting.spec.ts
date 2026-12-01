@@ -18,7 +18,7 @@ const fake = resolve(import.meta.dirname, 'fake-claude.mjs');
 
 /** What reached the fixture site: each POST, by its path. */
 const reached: string[] = [];
-let site: { server: Server; origin: string; other: string };
+let site: { server: Server; origin: string; other: string; third: string };
 
 test.beforeAll(async () => {
   const pages: Record<string, string> = {
@@ -181,7 +181,8 @@ test.beforeAll(async () => {
   await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
   const port = (server.address() as AddressInfo).port;
   // Another site, the same server: localhost isn't 127.0.0.1's site.
-  site = { server, origin: `http://127.0.0.1:${port}`, other: `http://localhost:${port}` };
+  // A third site (#607's rows need three), named on this machine for every platform (--host-resolver-rules below).
+  site = { server, origin: `http://127.0.0.1:${port}`, other: `http://localhost:${port}`, third: `http://third.test:${port}` };
 });
 test.afterAll(() => site.server.close());
 
@@ -199,7 +200,7 @@ async function launch(profile: string, config: string): Promise<ElectronApplicat
   };
   mkdirSync(join(profile, 'downloads'), { recursive: true });
   delete env['ELECTRON_RUN_AS_NODE'];
-  return watchForMainErrors(await electron.launch({ chromiumSandbox: true, args: [appDir, '--no-first-run'], env, cwd: appDir }));
+  return watchForMainErrors(await electron.launch({ chromiumSandbox: true, args: [appDir, '--no-first-run', '--host-resolver-rules=MAP *.test 127.0.0.1'], env, cwd: appDir }));
 }
 
 async function shellOf(app: ElectronApplication): Promise<Page> {
@@ -583,35 +584,31 @@ test('#598’s B3: the assistant’s click in your tab never moves another tab i
     await dispatch(shell, { t: 'tab.open', windowId, url: `${site.origin}/related` });
     const urls = () => app.evaluate(({ webContents }) => webContents.getAllWebContents().map((w) => w.getURL()));
     await expect.poll(urls).toContain(`${site.origin}/related`);
-    // You open a named tab from it: a tab whose page can reach its opener, and which its opener can name.
-    await app.evaluate(({ webContents }, u) => webContents.getAllWebContents().find((w) => w.getURL() === u)!.mainFrame.executeJavaScript(`void window.open('/named', 'other')`, true), `${site.origin}/related`);
-    await expect.poll(urls).toContain(`${site.origin}/named`);
-    // And a sign-in window of its own (a feature popup), named.
-    await app.evaluate(({ webContents }, u) => webContents.getAllWebContents().find((w) => w.getURL() === u)!.mainFrame.executeJavaScript(`void window.open('/oauth', 'oauth', 'width=320,height=240')`, true), `${site.origin}/related`);
-    await expect.poll(urls).toContain(`${site.origin}/oauth`);
+    // You open a named tab from it: a tab whose page can reach its opener, and which its opener can name; and a sign-in
+    // window of its own (a feature popup), named. Each of a site of its own: #607 never acts in a tab that can reach a page of
+    // a site it has (the end of this row), so this is the layer behind it, for a group of two sites, where acting goes on.
+    await app.evaluate(({ webContents }, [u, named]) => webContents.getAllWebContents().find((w) => w.getURL() === u)!.mainFrame.executeJavaScript(`void window.open('${named}', 'other')`, true), [`${site.origin}/related`, `${site.other}/named`] as const);
+    await expect.poll(urls).toContain(`${site.other}/named`);
+    await app.evaluate(({ webContents }, [u, oauth]) => webContents.getAllWebContents().find((w) => w.getURL() === u)!.mainFrame.executeJavaScript(`void window.open('${oauth}', 'oauth', 'width=320,height=240')`, true), [`${site.origin}/related`, `${site.third}/oauth`] as const);
+    await expect.poll(urls).toContain(`${site.third}/oauth`);
     // Every frame's address, of every page: what moved.
     const frames = () => app.evaluate(({ webContents }) => webContents.getAllWebContents().flatMap((w) => (w.isDestroyed() ? [] : w.mainFrame.framesInSubtree.map((f) => f.url))));
-    await expect.poll(frames).toContain(`${site.origin}/inner-page`);
+    await expect.poll(frames).toContain(`${site.other}/inner-page`);
 
-    // The assistant acts in the named tab (on screen): its clicks set its opener's address, submit its opener's form, and
-    // have its opener set its own address (#605 r1, Fable's S3).
-    await send(panel, act([{ tool: 'snapshot' }, { tool: 'click', name: 'Via opener' }, { tool: 'click', name: 'Via form' }, { tool: 'click', name: 'Opener eval' }]));
+    // The assistant acts in the named tab (on screen): its click sets its opener's address (#605 r1). Its opener's form and
+    // eval are of another site from it here (same-site, #607 refuses the tab first: below).
+    await send(panel, act([{ tool: 'snapshot' }, { tool: 'click', name: 'Via opener' }]));
     const siteCard = panel.getByRole('group', { name: /^Let the assistant click and type on / });
     await expect(siteCard).toBeVisible({ timeout: 20_000 });
     await shell.waitForTimeout(700);
     await siteCard.getByRole('button', { name: 'Allow for this chat' }).click();
     await expect.poll(() => actingTurns(config), { timeout: 30_000 }).toBe(1);
-    await expect(panel.getByText(/^The page tried to open .*moved-opener.* in a new tab or window; it wasn’t opened/)).toBeVisible();
-    expect(await urls()).toContain(`${site.origin}/related`);
-    expect(await urls()).not.toContain(`${site.origin}/moved-opener`);
-    expect((await urls()).filter((u) => u.includes('/moved-') || u.includes('/related-post'))).toEqual([]);
-    expect(reached.filter((r) => r.includes('/related-post'))).toEqual([]);
     const firstCaught = lastActing(config).filter((step) => step.tool === 'click').map((step) => (JSON.parse(step.result) as { data: { caught?: string[] } }).data.caught);
-    expect(firstCaught).toEqual([
-      [`The page tried to open ${site.origin}/moved-opener in a new tab or window; it wasn’t opened`],
-      [`The page tried to open ${site.origin}/related-post in a new tab or window; it wasn’t opened`],
-      [`The page tried to open ${site.origin}/moved-eval in a new tab or window; it wasn’t opened`],
-    ]);
+    // Its opener sent to the acted tab's own site: #607's gate (#610 r1, Opus's S2) refuses it before #605's, in its words.
+    expect(firstCaught).toEqual([[`A window this tab can reach tried to go to ${site.other}/moved-opener while the assistant acted; Chord stopped it`]]);
+    await expect(panel.getByText(/A window this tab can reach tried to go to .*moved-opener.* while the assistant acted; Chord stopped it/)).toBeVisible();
+    expect(await urls()).toContain(`${site.origin}/related`);
+    expect((await urls()).filter((u) => u.includes('/moved-'))).toEqual([]);
 
     // Back on the first tab: the assistant clicks its link named for the other tab, and a window.open naming it.
     const nodeId = await shell.evaluate(async (u) => {
@@ -620,6 +617,10 @@ test('#598’s B3: the assistant’s click in your tab never moves another tab i
     }, `${site.origin}/related`);
     await dispatch(shell, { t: 'tab.activate', windowId, nodeId });
     await send(panel, act([{ tool: 'snapshot' }, { tool: 'click', name: 'Named link' }, { tool: 'click', name: 'Retarget' }, { tool: 'click', name: 'Post to popup' }, { tool: 'click', name: 'Sub link' }]));
+    // Its own site's card (the first was the named tab's site).
+    await expect(siteCard.last()).toBeVisible({ timeout: 20_000 });
+    await shell.waitForTimeout(700);
+    await siteCard.last().getByRole('button', { name: 'Allow for this chat' }).click();
     // A click that submits asks first (a risky step): allowed, so the click happens, and what it sets off is refused.
     const sendCard = panel.getByRole('group', { name: /^Send this on / }).last();
     await expect(sendCard).toBeVisible({ timeout: 20_000 });
@@ -628,18 +629,28 @@ test('#598’s B3: the assistant’s click in your tab never moves another tab i
     await expect.poll(() => actingTurns(config), { timeout: 30_000 }).toBe(2);
     // Each click's result says what it set off and was refused (the chat shows the same, in the step's row).
     const caught = lastActing(config).filter((step) => step.tool === 'click').map((step) => (JSON.parse(step.result) as { data: { caught?: string[] } }).data.caught);
-    expect(caught).toEqual([
-      [`The page tried to open ${site.origin}/moved-named in a new tab or window; it wasn’t opened`],
-      [`The page tried to open ${site.origin}/moved-open in a new tab or window; it wasn’t opened`],
-      [`The page tried to open ${site.origin}/popup-post in a new tab or window; it wasn’t opened`],
-      [`The page tried to open ${site.origin}/moved-sub in a new tab or window; it wasn’t opened`],
-    ]);
+    // The tabs it targets by name are of other sites here: Chromium doesn't move them by a name from this page (nothing
+    // moves, and nothing is set off to say). What it does set off, a post into its own popup, is refused and said. (Of its
+    // own site, #607 refuses the tab before any click: the row's end.)
+    // Into the acted tab's own site: #607's gate's words (#610 r1, Opus's S2).
+    expect(caught[2]).toEqual([`A window this tab can reach tried to go to ${site.origin}/popup-post while the assistant acted; Chord stopped it`]);
     // Nothing posted into the popup, and the other tab's frame stayed.
     expect(reached.filter((r) => r.includes('/popup-post'))).toEqual([]);
-    expect(await frames()).toContain(`${site.origin}/inner-page`);
+    expect(await frames()).toContain(`${site.other}/inner-page`);
     expect((await frames()).filter((u) => u.includes('/moved-sub') || u.includes('/popup-post'))).toEqual([]);
-    await expect(panel.getByText(`The page tried to open ${site.origin}/moved-named in a new tab or window; it wasn’t opened`, { exact: false })).toBeVisible();
-    expect(await urls()).toContain(`${site.origin}/named`);
+    expect(await urls()).toContain(`${site.other}/named`);
+    expect((await urls()).filter((u) => u.includes('/moved-'))).toEqual([]);
+
+    // #607: a named tab of the same site, whose page could submit its opener's form or eval in it: the assistant never
+    // acts there, so nothing it sets off can. (Past the last click's catch first: a window opened in it is refused.)
+    await shell.waitForTimeout(7000);
+    await app.evaluate(({ webContents }, u) => webContents.getAllWebContents().find((w) => w.getURL() === u)!.mainFrame.executeJavaScript(`void window.open('/named', 'same')`, true), `${site.origin}/related`);
+    await expect.poll(urls).toContain(`${site.origin}/named`);
+    reached.length = 0;
+    await send(panel, act([{ tool: 'snapshot' }, { tool: 'click', name: 'Via form' }, { tool: 'click', name: 'Opener eval' }]));
+    await expect.poll(() => actingTurns(config), { timeout: 30_000 }).toBe(3);
+    for (const step of lastActing(config).filter((s) => s.tool === 'click')) expect(step.result).toMatch(/This tab can reach “Related” \(127\.0\.0\.1:\d+\), a window of the same site/);
+    expect(reached.filter((r) => r.includes('/related-post'))).toEqual([]);
     expect((await urls()).filter((u) => u.includes('/moved-'))).toEqual([]);
   } finally {
     await app.close();
@@ -665,46 +676,49 @@ test('#605 r2: a popup that drops its opener first still can’t move it (SF1); 
         return Object.values(state.nodes).flatMap((b) => Object.values(b)).find((n) => n.kind === 'tab' && n.url !== undefined && test(n.url))!.id;
       }, match.toString());
     const activate = async (match: (u: string) => boolean) => dispatch(shell, { t: 'tab.activate', windowId, nodeId: await nodeOfUrl(match) });
-    /** The assistant's turn: `steps` after a snapshot; the site card allowed the first time. */
+    /** The assistant's turn: `steps` after a snapshot; each site's card and each step's card allowed as it comes. */
     let turns = 0;
-    let asked = 0;
-    const turn = async (steps: object[], sends = 0) => {
+    const turn = async (steps: object[]) => {
       await send(panel, act([{ tool: 'snapshot' }, ...steps]));
-      if (turns === 0) {
-        const card = panel.getByRole('group', { name: /^Let the assistant click and type on / });
-        await expect(card).toBeVisible({ timeout: 20_000 });
-        await shell.waitForTimeout(700);
-        await card.getByRole('button', { name: 'Allow for this chat' }).click();
-      }
-      // A click that submits asks first (a risky step): allowed, so the click happens.
-      for (let i = 0; i < sends; i++) {
-        const card = panel.getByRole('group', { name: /^Send this on / }).nth(asked++);
-        await expect(card).toBeVisible({ timeout: 20_000 });
-        await shell.waitForTimeout(700);
-        await card.getByRole('button', { name: 'Allow', exact: true }).click();
+      const until = Date.now() + 30_000;
+      while (Date.now() < until && actingTurns(config) <= turns) {
+        for (const [group, label] of [[/^Let the assistant click and type on /, 'Allow for this chat'], [/^Send this on /, 'Allow']] as const) {
+          const button = panel.getByRole('group', { name: group }).last().getByRole('button', { name: label, exact: true }).last();
+          if ((await button.isVisible().catch(() => false)) && (await button.getAttribute('aria-disabled').catch(() => 'true')) !== 'true') {
+            await shell.waitForTimeout(700);
+            await button.click().catch(() => undefined);
+          }
+        }
+        await shell.waitForTimeout(250);
       }
       turns++;
-      await expect.poll(() => actingTurns(config), { timeout: 30_000 }).toBe(turns);
-      return lastActing(config).filter((step) => step.tool === 'click').map((step) => (JSON.parse(step.result) as { data?: { caught?: string[] } }).data?.caught ?? []);
+      await expect.poll(() => actingTurns(config), { timeout: 5_000 }).toBe(turns);
+      return lastActing(config).filter((step) => step.tool === 'click');
     };
+    const caughtOf = (steps: { result: string }[]) => steps.map((step) => (JSON.parse(step.result) as { data?: { caught?: string[] } }).data?.caught ?? []);
 
     await dispatch(shell, { t: 'tab.open', windowId, url: `${o}/rel2` });
     await expect.poll(urls).toContain(`${o}/rel2`);
-    await app.evaluate(({ webContents }, u) => webContents.getAllWebContents().find((w) => w.getURL() === u)!.mainFrame.executeJavaScript(`void window.open('/pop2')`, true), `${o}/rel2`);
+    // Two popups: one of its own site, one of another (#607: the first is never acted in; the second is, and leases from it).
+    const openFrom = (code: string) => app.evaluate(({ webContents }, [u, c]) => webContents.getAllWebContents().find((w) => w.getURL() === u)!.mainFrame.executeJavaScript(c, true), [`${o}/rel2`, code] as const);
+    await openFrom(`void window.open('/pop2', 'same')`);
+    await openFrom(`void window.open('${site.other}/pop2', 'cross')`);
     await expect.poll(urls).toContain(`${o}/pop2`);
+    await expect.poll(urls).toContain(`${site.other}/pop2`);
 
-    // SF1: the popup nulls window.opener, then submits the opener's form and evals the opener's address: both refused.
-    expect(await turn([{ tool: 'click', name: 'Nulled submit' }, { tool: 'click', name: 'Nulled eval' }], 1)).toEqual([
-      [`The page tried to open ${o}/rel2-post in a new tab or window; it wasn’t opened`],
-      [`The page tried to open ${o}/moved-nulled in a new tab or window; it wasn’t opened`],
-    ]);
+    // SF1, through #607: the same-site popup nulls window.opener, then would submit the opener's form and eval its address.
+    // The record of who opened it stays, so the assistant never acts there: nothing posted, nothing moved.
+    await activate((u) => u.includes('127.0.0.1') && u.endsWith('/pop2'));
+    for (const step of await turn([{ tool: 'click', name: 'Nulled submit' }, { tool: 'click', name: 'Nulled eval' }])) expect(step.result).toMatch(/This tab can reach “Rel2” \(127\.0\.0\.1:\d+\), a window of the same site/);
     expect(reached.filter((r) => r.includes('/rel2-post'))).toEqual([]);
     expect(await urls()).toContain(`${o}/rel2`);
     expect((await urls()).filter((u) => u.includes('/moved-nulled'))).toEqual([]);
+    await app.evaluate(({ webContents }, u) => webContents.getAllWebContents().find((w) => w.getURL() === u)!.close(), `${o}/pop2`);
+    await expect.poll(urls).not.toContain(`${o}/pop2`);
 
-    // SF2 (a): the assistant has just clicked in the popup (its lease catches for a few seconds); you click a link in
-    // the opener with your own hand: it moves.
-    await shell.waitForTimeout(7000);
+    // SF2 (a): the assistant has just clicked in the other popup (its lease catches for a few seconds); you click a link
+    // in the opener with your own hand: it moves.
+    await activate((u) => u.includes('localhost') && u.endsWith('/pop2'));
     await turn([{ tool: 'click', name: 'Noop' }]);
     await activate((u) => u.endsWith('/rel2'));
     await app.evaluate(async ({ webContents }, u) => {
@@ -718,7 +732,7 @@ test('#605 r2: a popup that drops its opener first still can’t move it (SF1); 
 
     // An address you type there, during another lease: its frames load.
     await shell.waitForTimeout(7000);
-    await activate((u) => u.endsWith('/pop2'));
+    await activate((u) => u.includes('localhost') && u.endsWith('/pop2'));
     await turn([{ tool: 'click', name: 'Noop' }]);
     await dispatch(shell, { t: 'tab.navigate', nodeId: await nodeOfUrl((u) => u.endsWith('/moved-userlink')), url: `${o}/rel2-typed` });
     await expect.poll(frames).toContain(`${o}/inner-page`);
@@ -728,10 +742,10 @@ test('#605 r2: a popup that drops its opener first still can’t move it (SF1); 
     await shell.waitForTimeout(7000);
     await dispatch(shell, { t: 'tab.navigate', nodeId: await nodeOfUrl((u) => u.endsWith('/rel2-typed')), url: `${o}/rel2` });
     await expect.poll(urls).toContain(`${o}/rel2`);
-    await activate((u) => u.endsWith('/pop2'));
+    await activate((u) => u.includes('localhost') && u.endsWith('/pop2'));
     await turn([{ tool: 'click', name: 'Noop' }]);
     await activate((u) => u.endsWith('/rel2'));
-    expect(await turn([{ tool: 'click', name: 'Agent link' }])).toEqual([[`The page wasn’t moved to ${o}/moved-agentlink: a tab related to it was still under the assistant’s last action`]]);
+    expect(caughtOf(await turn([{ tool: 'click', name: 'Agent link' }]))).toEqual([[`The page wasn’t moved to ${o}/moved-agentlink: a tab related to it was still under the assistant’s last action`]]);
     expect((await urls()).filter((u) => u.includes('/moved-agentlink'))).toEqual([]);
   } finally {
     await app.close();
