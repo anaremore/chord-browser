@@ -1,0 +1,17 @@
+# PROBE (not for merge): how long each macOS label waits for a runner, all queued at once.
+name: Probe macOS queue
+on:
+  push:
+    branches: [probe/macos-queue]
+permissions:
+  contents: read
+jobs:
+  queue:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, macos-15, macos-latest, macos-14]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    steps:
+      - run: sw_vers && uname -m && sysctl -n hw.ncpu
