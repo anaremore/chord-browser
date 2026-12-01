@@ -1295,6 +1295,7 @@ if (!app.requestSingleInstanceLock()) {
           if (w && !w.isPrivate) void agents?.service?.toggleShare(nodeId, agentId);
         };
         agentBrowser.agentShareMenu = (nodeId) => agents?.service?.shareMenu(nodeId) ?? null;
+        agentBrowser.agentShares = () => agents?.service?.shares?.sharedNames() ?? new Map();
         agentBrowser.agentSharing = () => agents?.service?.sharing ?? false;
         // #358: an agent's tabs stay parked (painting off screen) for its session, not only while its bar says working.
         agentBrowser.agentFullSpeedTabs = () => agents?.service?.chords?.fullSpeedTabs() ?? [];
@@ -1421,6 +1422,7 @@ if (!app.requestSingleInstanceLock()) {
       toast: (windowId, toast) => browser!.window(windowId)?.toast(toast),
       gate: importGate,
       passwords: passwordTransfers,
+      agentShares: () => browser?.agentShares?.() ?? new Map(),
     });
     // Your data's sync (S15 §6–§8): chord-data's thread and its worker do the work; main keeps the key and applies what comes in.
     syncService = new SyncService({
@@ -1430,6 +1432,7 @@ if (!app.requestSingleInstanceLock()) {
       effects: { syncSites: (sites, gone) => browser!.effects.syncSites(sites, gone) },
       toast: (windowId, toast) => browser!.window(windowId)?.toast(toast),
       lastWindow: () => browser!.lastBrowserWindow()?.id ?? null,
+      agentShares: () => browser?.agentShares?.() ?? new Map(),
       notify: (view) => browser?.syncChanged(view),
       info: () => ({ name: hostname().slice(0, 100) || 'This computer', os: platform === 'darwin' ? 'macOS' : platform === 'win32' ? 'Windows' : 'Linux', app: app.getVersion() }),
       platform,

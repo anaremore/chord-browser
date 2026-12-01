@@ -1,7 +1,8 @@
 /**
  * Sharing a tab with an outside agent (S18 M1e): when it can be shared, when
  * sharing ends (you stop it, the tab closes, leaves the site it was shared on
- * or goes to one you keep private, the agent goes), its bar, and what the
+ * or goes to one you keep private, moves to other sign-ins (#546; every way, in
+ * agent-shares-signins.test.ts), the agent goes), its bar, and what the
  * agent's scope makes of it (an `s` ref, read-only, refused in its own words
  * once sharing ends).
  */

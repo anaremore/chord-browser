@@ -102,6 +102,11 @@ export class AgentShares {
     return share ? { agentId: share.agentId, name: share.name, chordId: share.chordId } : null;
   }
 
+  /** Every shared tab, with the agent it's shared with (its name): what a toast compares before and after (#548 r2). */
+  sharedNames(): ReadonlyMap<NodeId, string> {
+    return new Map([...this.shares].map(([id, s]) => [id, s.name]));
+  }
+
   /** The tabs shared with an agent, in the order they were shared. */
   tabsOf(agentId: string): NodeId[] {
     return [...this.shares].filter(([, s]) => s.agentId === agentId).map(([id]) => id);
@@ -159,4 +164,21 @@ export class AgentShares {
     if (this.deps.store.state.live[nodeId]?.agent?.state === 'shared') this.deps.store.dispatch({ t: 'tab.live', nodeId, live: { agent: null } });
     this.deps.ended?.(nodeId, share.agentId);
   }
+}
+
+/**
+ * #548 r2: the agents whose shares ended between two looks (`sharedNames`), once each, in order: a sign-ins change's
+ * toast says so (only when one ended).
+ */
+export function sharesEnded(before: ReadonlyMap<string, string>, after: ReadonlyMap<string, string>): string[] {
+  const names: string[] = [];
+  for (const [id, name] of before) if (!after.has(id) && !names.includes(name)) names.push(name);
+  return names;
+}
+
+/** #548 r2: "no longer shared with Codex" (or "Codex and Claude Code"), for a toast's clause; '' when none ended. */
+export function noLongerShared(names: readonly string[]): string {
+  if (!names.length) return '';
+  const who = names.length === 1 ? names[0]! : `${names.slice(0, -1).join(', ')} and ${names.at(-1)!}`;
+  return `no longer shared with ${who}`;
 }

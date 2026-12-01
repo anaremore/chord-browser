@@ -19,6 +19,7 @@
  * - holds *Turn off* and *Remove* for their toast's Undo (6 s), so Undo has
  *   nothing to write.
  */
+import { noLongerShared, sharesEnded } from './agents/shares';
 import { randomBytes } from 'node:crypto';
 import { basename } from 'node:path';
 import {
@@ -58,6 +59,8 @@ const OFF_WAIT_MAX = 2 * 60_000;
 const RECONCILE_MAX = 5 * 60_000;
 
 export interface SyncServiceOptions {
+  /** #548 r2: every tab shared with an agent now, and with whom: the made-way toast says which shares ended. */
+  agentShares?(): ReadonlyMap<string, string>;
   data: {
     sync(request: SyncRequest): Promise<SyncReply>;
     flush(): Promise<void>;
@@ -423,13 +426,17 @@ export class SyncService {
       return chord && !chord.private && id !== to ? [chord] : [];
     });
     if (mine.length === 0 || !state.chords[to]) return;
+    const sharedBefore = this.options.agentShares?.() ?? new Map();
     this.options.dispatch({ t: 'sync.replace', chordIds: mine.map((c) => c.id), to });
     const windowId = this.options.lastWindow();
     if (!windowId || fresh) return;
     const n = mine.length;
+    // Its tabs went to other sign-ins: one shared with an agent isn't any more, said so (#548 r2).
+    const ended = noLongerShared(sharesEnded(sharedBefore, this.options.agentShares?.() ?? new Map()));
+    const made = n === 1 ? `“${mine[0]!.name}” made way for the synced setup` : `This computer’s ${n} chords made way for the synced setup`;
     this.options.toast(windowId, {
       id: 'sync:replaced',
-      message: n === 1 ? `“${mine[0]!.name}” made way for the synced setup` : `This computer’s ${n} chords made way for the synced setup`,
+      message: ended ? `${made}; its tabs are ${ended}` : made,
       action: { label: 'Undo', command: { t: 'sync.unreplace', windowId, chordIds: mine.map((c) => c.id) } },
     });
   }

@@ -754,7 +754,9 @@ test('you share a tab: the agent reads it and your selection, can’t close it, 
     // says so, and the agent is told so.
     await choose('Share this tab with an agent');
     await expect(bar).toBeVisible();
-    const [ref] = (JSON.parse((await mcp.call('list_tabs')).text) as { data: { tabs: { tab_id: string }[] } }).data.tabs.map((t) => t.tab_id);
+    const listTabs = async () => (JSON.parse((await mcp.call('list_tabs')).text) as { data: { tabs: { tab_id: string; attached: boolean }[] } }).data.tabs;
+    // The shared one, by what list_tabs says of it, never its place in the list (#548 r2, Opus's N4).
+    const ref = (await listTabs()).find((t) => t.attached)!.tab_id;
     expect(JSON.parse((await mcp.call('read_tab', { tab_id: ref })).text).content).toContain('Electron 46 brings a faster start.');
     const tabId = (await where(shell)).tabId!;
     const home = (await where(shell)).chordId;
@@ -766,6 +768,8 @@ test('you share a tab: the agent reads it and your selection, can’t close it, 
     await expect(bar).toBeVisible();
     await shell.evaluate(([nodeId, to]) => (window as unknown as { chord: { sidebar: { moveToChord(n: string, c: string): Promise<void> } } }).chord.sidebar.moveToChord(nodeId!, to!), [tabId, work]);
     await expect(shell.getByRole('region', { name: 'Notifications' })).toContainText('sign-ins differ, so it reloaded and is no longer shared');
+    // The agent no longer sees it (the moved tab is off screen, so the bar can't tell: #548 r2, N1).
+    await expect.poll(listTabs).toEqual([]);
     await expect(bar).toHaveCount(0);
     expect(await mcp.call('read_tab', { tab_id: ref })).toMatchObject({ isError: true, text: expect.stringContaining('isn’t sharing that tab') });
     mcp.child.stdin!.end();
