@@ -29,7 +29,8 @@ import { randomBytes } from 'node:crypto';
 import { PRINT_HOLD_WORLD, printAsks, printBinding, printHold, printUntil } from '../agents/agent-scripts';
 import type { WebContents } from 'electron';
 import { withDebugger } from '../debugger-queue';
-import { failHeld, holdSends, holding, sendHoldDeps, unholdSends, type SendHoldDeps } from './sends';
+import { frameSessionsOf } from './frame-sends';
+import { failHeld, failHeldFrom, holdSends, holding, sendHoldDeps, unholdSends, type SendHoldDeps } from './sends';
 
 /** How long after the assistant's last action in the tab what the page sends is still asked about. */
 export const TAIL_MS = 1500;
@@ -62,7 +63,7 @@ const AUTO_ATTACH = {
 const NETWORK_BUFFERS = { maxTotalBufferSize: 64 * 1024, maxResourceBufferSize: 16 * 1024, maxPostDataSize: 0 };
 
 /** What the lease caught, for the chat (a muted row each). */
-export type UserTabNote = 'file' | 'dialog' | 'popup' | 'clipboard' | 'unload' | 'external' | 'print' | 'related';
+export type UserTabNote = 'file' | 'dialog' | 'popup' | 'clipboard' | 'unload' | 'external' | 'print' | 'related' | 'frameGone';
 
 /** A download the assistant's click started: its name (made safe) and where it comes from (its redirects' end). */
 export interface UserTabDownload {
@@ -172,6 +173,8 @@ interface Lease {
   onMessage: (event: unknown, method: string, params: unknown, sessionId?: string) => void;
   onDetach: () => void;
   onGone: () => void;
+  /** #627 r3: the tab stopped loading (the browser's word): a navigation that never committed is over. */
+  onStopped: () => void;
 }
 
 const leases = new WeakMap<WebContents, Lease>();
@@ -432,6 +435,7 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
     onMessage: () => undefined,
     onDetach: () => undefined,
     onGone: () => undefined,
+    onStopped: () => undefined,
   };
   let handedOut = false;
   /** What the action's click sets off, in the page or a frame: caught for the chat (each command bounded). */
@@ -464,8 +468,11 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
   const pageSession = async () => {
     const self = (await command(debug, 'Target.getTargetInfo', {}).catch(() => null)) as { targetInfo?: { targetId?: unknown } } | null;
     const targetId = self?.targetInfo?.targetId;
-    if (typeof targetId !== 'string') return;
+    // #627 r4 (Fable's N): with no top id the top's navigation can't be told, so no lease (fail closed, as pickers).
+    if (typeof targetId !== 'string') throw new Error('the page’s own target can’t be read');
     lease.selfTarget = targetId;
+    // #627 r2: the page's top frame (its id is the page's target's), for its own navigation taking its frames.
+    frameSessionsOf(contents).setTop(targetId);
     const attached = (await command(debug, 'Target.attachToTarget', { targetId, flatten: true }).catch(() => null)) as { sessionId?: unknown } | null;
     if (typeof attached?.sessionId !== 'string') return;
     lease.printSession = attached.sessionId;
@@ -498,7 +505,9 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
       pageOn.then(() => holdPrints(sessionId)),
     ]);
   };
-  lease.onMessage = (_event, method, params) => {
+  /** #620: the tab's frames in other processes (frame-sends.ts: kept for the tab, across leases). */
+  const frames = frameSessionsOf(contents);
+  lease.onMessage = (_event, method, params, sessionId) => {
     const p = params as { sessionId?: string; waitingForDebugger?: boolean; message?: string; type?: string; url?: string };
     if (!lease.ended && handedOut) {
       if (method === 'Page.fileChooserOpened') return deps.note('file', 'a file picker');
@@ -507,7 +516,22 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
       // Its frame's address, so a dialog from a site the user keeps private is never said (#348, Argon's SF3).
       if (method === 'Page.javascriptDialogOpening') return deps.note('dialog', `${p.type ?? 'alert'}: “${String(p.message ?? '').slice(0, 120)}”`, typeof p.url === 'string' ? p.url : undefined);
     }
+    // #620: a frame of the tab removed, or starting to navigate (it may move into the page's process): what's held from
+    // its session, and its own frames', fails now, before its session detaches (which would send it).
+    if (method === 'Page.frameDetached' || method === 'Page.frameStartedNavigating') {
+      const going = frames.going(method, params, sessionId);
+      if (going) failHeldFrom(contents, going);
+      return;
+    }
+    // #627 r3: a commit ends its navigation's epoch (frame-sends.ts).
+    if (method === 'Page.frameNavigated') {
+      // What the old document's sessions still hold fails as they become gone (Opus's N on #627 r4: a backstop).
+      const gone = frames.committed(params, sessionId);
+      if (gone.size) failHeldFrom(contents, gone);
+      return;
+    }
     if (method === 'Target.detachedFromTarget' && p.sessionId) {
+      frames.detached(p.sessionId);
       leftovers.get(contents)?.delete(p.sessionId);
       lease.paused.delete(p.sessionId);
       return void lease.sessions.delete(p.sessionId);
@@ -523,6 +547,8 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
       if (p.waitingForDebugger) void command(debug, 'Runtime.runIfWaitingForDebugger', {}, frame).catch(() => undefined);
       return;
     }
+    // #620: known for the tab, whichever lease holds it (an ended one's frames are the next lease's leftovers).
+    frames.attached(frame, (params as { targetInfo?: { targetId?: string } }).targetInfo?.targetId, sessionId);
     // Ended already (cancelled while it's set up): not held, but known, so its cleanup can hand it on if auto-attach
     // can't be turned off (leftovers).
     if (lease.ended) {
@@ -577,12 +603,24 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
   lease.onDetach = () => {
     // Its frame sessions went with it: none left for a later lease, on a new attachment (Neon's SF-1 on #366).
     leftovers.delete(contents);
+    // #627 r2 (both reviewers' N): and from the tab's frame record.
+    frames.clear();
     if (handedOut) lose(contents, lease);
     else lease.ended = true;
   };
   lease.onGone = lease.onDetach;
   debug.on('detach', lease.onDetach);
   contents.on('render-process-gone', lease.onGone);
+  // #627 r3: no navigation under way anywhere in the tab (the browser's own word, nothing loading now): one that never
+  // committed is over. And so as the lease begins (the tab's record outlives leases: nothing listened in between).
+  lease.onStopped = () => {
+    if (!contents.isDestroyed() && !contents.isLoading?.()) frames.stopped();
+  };
+  contents.on('did-stop-loading', lease.onStopped);
+  // A tab loading as the lease begins: its navigation may be under way unseen (#627 r4, Fable's N, M3): every frame
+  // going until it stops (fail closed).
+  if (!contents.isDestroyed() && contents.isLoading?.()) frames.loadingAtBegin();
+  else lease.onStopped();
   // The hold listens before Fetch is on: nothing paused in between is left without an answer (Neon's B1, round 2).
   // Until it's handed out, what the page sends is its own (the action's input hasn't gone): it goes.
   holdSends(contents);
@@ -609,6 +647,10 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
       lease.going !== null &&
       (lease.actions > 0 || Date.now() < lease.sendsUntil) &&
       (deps.siteOfPage(url) !== lease.going.site || (lease.going.https && /^http:/i.test(url))),
+    // #620: a frame going with a send held: said.
+    frameGone: () => {
+      if (!lease.ended) deps.note('frameGone', '');
+    },
   });
   debug.on('message', lease.onMessage);
   const giveUp = async (): Promise<UserAction> => {
@@ -910,6 +952,7 @@ function leaveFor(contents: WebContents, frame: string, waiting: boolean): void 
 
 function debugOff(contents: WebContents, lease: Lease): void {
   contents.off('render-process-gone', lease.onGone);
+  contents.off('did-stop-loading', lease.onStopped);
   if (contents.isDestroyed()) return;
   contents.debugger.off('message', lease.onMessage);
   contents.debugger.off('detach', lease.onDetach);

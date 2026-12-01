@@ -2461,6 +2461,9 @@ export const USER_TAB_NOTES: Record<UserTabNote, (detail: string) => string> = {
   // #605 r2 (SF2): this page's own move, kept from happening while a tab related to it (its opener, or one it opened) was
   // under the assistant's click too.
   related: (detail) => `The page wasn’t moved to ${detail}: a tab related to it was still under the assistant’s last action`,
+  // #620: fixed words.
+  // #627 r2 (Fable's N): a frame removed, or moving on (its navigation, or its page's: it may have stayed, a 204).
+  frameGone: () => 'A frame of the page went away or moved on while what it was sending was held, so it wasn’t sent',
 };
 
 export function actCard(card: ControlCard): AssistantActCard | null {
