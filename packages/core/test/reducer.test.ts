@@ -158,7 +158,7 @@ describe('reducer', () => {
     expect(result.effects).not.toContainEqual(expect.objectContaining({ e: 'view.show' }));
   });
 
-  it('opens a background tab in a chord named outright, without switching the window’s chord (#525 r2); one the window can’t show: its own', () => {
+  it('opens a background tab in a chord named outright, without switching the window’s chord (#525 r2); one the window can’t show: none (#598)', () => {
     const t = setup();
     const theme = { stops: [{ l: 0.72, c: 0.12, h: 30 }], grain: 0.2, appearance: 'auto' as const };
     t.run({ t: 'chord.create', windowId: 'w1', name: 'Work', icon: 'W', theme });
@@ -169,9 +169,9 @@ describe('reducer', () => {
     const opened = tabAt('https://mini.test/');
     expect(opened.chordId).toBe(work);
     expect(t.state.windows['w1']!.activeChordId).toBe('c1');
-    // A chord the window can't show: the window's own, as for a route.
+    // A chord the window can't show: no tab, as for a popup's (#598), never one in a chord it wasn't asked for.
     t.run({ t: 'tab.open', windowId: 'w1', url: 'https://nowhere.test/', background: true, chordId: 'no-such-chord' });
-    expect(tabAt('https://nowhere.test/').chordId).toBe('c1');
+    expect(nodeList(t.state).some((n) => n.kind === 'tab' && n.url === 'https://nowhere.test/')).toBe(false);
   });
 
   it('closing the active tab lands on the tab below, then above', () => {
