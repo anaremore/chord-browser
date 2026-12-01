@@ -321,18 +321,22 @@ export const closeHold = (token: string): string => {
     const nav = self.navigation;
     if (nav) add.call(nav, 'navigate', (event) => {
       try {
-        if (event.destination.sameDocument || event.downloadRequest) return;
+        // A page-built NavigateEvent is never a navigation (Opus's S2 on #634).
+        if (!event.isTrusted || event.destination.sameDocument || event.downloadRequest) return;
         going = event;
         later(() => { if (going === event) going = null; });
       } catch { /* not counted */ }
     }, true);
   } catch { /* none: every in-script unload in the deadline held */ }
   let emptied = false;
-  add.call(self, 'beforeunload', () => {
+  add.call(self, 'beforeunload', (event) => {
+    if (!event.isTrusted) return;
     emptied = false;
     later(() => { emptied = true; });
   }, true);
   add.call(self, 'beforeunload', (event) => {
+    // A page's own dispatchEvent(new Event('beforeunload')) unloads nothing: never held, never said (Opus's S2 on #634).
+    if (!event.isTrusted) return;
     const was = going;
     going = null;
     if (!(Date.now() < self[UNTIL])) return;

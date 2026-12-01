@@ -61,15 +61,15 @@ describe('Permissions while the assistant’s click sets things off (S18 M2e-2b)
     lease.on = true;
     lease.notes.length = 0;
     const t = setup();
-    for (const permission of ['automatic-fullscreen', 'pointerLock', 'display-capture']) {
+    for (const permission of ['fullscreen', 'automatic-fullscreen', 'pointerLock', 'display-capture']) {
       expect(t.ask(permission), permission).toBe(false);
       expect(t.has(permission), permission).toBe(false);
     }
-    expect(lease.notes).toEqual(['asked: go fullscreen', 'asked: lock the pointer', 'asked: share your screen']);
-    // Fullscreen a click asks for (with its gesture) is the page's own, as ever.
-    expect(t.ask('fullscreen')).toBe(true);
+    // Fullscreen the assistant's own click set off (its activation) too (Opus's S1).
+    expect(lease.notes).toEqual(['asked: go fullscreen', 'asked: go fullscreen', 'asked: lock the pointer', 'asked: share your screen']);
     lease.on = false;
     const u = setup();
+    expect(u.ask('fullscreen')).toBe(true);
     expect(u.ask('automatic-fullscreen')).toBe(true);
     expect(u.ask('pointerLock')).toBe(true);
     expect(u.has('display-capture')).toBe(true);

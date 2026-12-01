@@ -115,6 +115,12 @@ test.beforeAll(async () => {
       res.end(`<title>XClose</title><iframe id=f title=inner src="${site.other}/xclose"></iframe><button onclick="f.contentWindow.postMessage('go', '*')">Close from frame</button>`);
       return;
     }
+    // #634 r1 (Opus's B): a sandboxed frame the page writes itself, whose top.close() runs no beforeunload in the top.
+    if (req.url === '/sbx-host') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      res.end(`<title>Sbx</title><iframe id=f sandbox="allow-scripts allow-top-navigation" srcdoc="<script>addEventListener('message', () => { top.close(); fetch('${site.origin}/move?sbx', { method: 'POST', body: 'x', keepalive: true }); });</script>"></iframe><button onclick="f.contentWindow.postMessage('go', '*')">Close from sandbox</button>`);
+      return;
+    }
     if (req.url === '/xclose') {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
       res.end('<title>Inner</title><script>addEventListener("message", () => { top.close(); fetch("/move?xclose", { method: "POST", body: "x", keepalive: true }); });</script>');
@@ -1023,6 +1029,19 @@ test('#624 (Fable’s review): the page’s own navigations as the assistant cli
     expect(await closeNote.count()).toBe(0);
     const stayed = await app.evaluate(({ webContents }, u) => webContents.getAllWebContents().some((w) => !w.isDestroyed() && w.getURL() === u), `${site.origin}/xclose-host`);
     console.log(`[#624] another site's frame's top.close(): page stayed ${stayed}; reached ${JSON.stringify(reached)}`);
+    // A sandboxed frame the page writes itself (Opus's B on #634): no beforeunload in the top, so not held: the tab
+    // closes and its keepalive goes. Logged, a stated limit (#633), until scripts can't close tabs (the owner's call).
+    reached.length = 0;
+    await page.evaluate(() => void (location.href = '/sbx-host'));
+    await expect.poll(() => page.url()).toBe(`${site.origin}/sbx-host`);
+    await page.waitForTimeout(1500);
+    const sbxTurns = actingTurns(config);
+    await send(panel, act([{ tool: 'snapshot' }, { tool: 'click', name: 'Close from sandbox' }]));
+    await expect.poll(() => actingTurns(config), { timeout: 30_000 }).toBeGreaterThan(sbxTurns);
+    await shell.waitForTimeout(3000);
+    expect(await closeNote.count()).toBe(0);
+    const sbxStayed = await app.evaluate(({ webContents }, u) => webContents.getAllWebContents().some((w) => !w.isDestroyed() && w.getURL() === u), `${site.origin}/sbx-host`);
+    console.log(`[#624] a sandboxed frame's top.close() (a stated limit): page stayed ${sbxStayed}; reached ${JSON.stringify(reached)}`);
   } finally {
     await app.close();
     rmSync(profile, { recursive: true, force: true });

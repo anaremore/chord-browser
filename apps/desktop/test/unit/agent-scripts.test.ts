@@ -300,15 +300,15 @@ describe('a page’s own close in a tab of yours, held while the assistant acts 
       until: (u: number) => runInContext(closeUntil(TOKEN, u), world),
       /** The page's own script ends: its microtasks run. */
       scriptEnds: flush,
-      navigate: (o2: { sameDocument?: boolean; download?: boolean; emptyStack?: boolean; after?: (e: { defaultPrevented: boolean }) => void } = {}) => {
-        const e = { destination: { sameDocument: Boolean(o2.sameDocument) }, downloadRequest: o2.download ? 'x.bin' : null, defaultPrevented: false };
+      navigate: (o2: { sameDocument?: boolean; download?: boolean; emptyStack?: boolean; untrusted?: boolean; after?: (e: { defaultPrevented: boolean }) => void } = {}) => {
+        const e = { isTrusted: !o2.untrusted, destination: { sameDocument: Boolean(o2.sameDocument) }, downloadRequest: o2.download ? 'x.bin' : null, defaultPrevented: false };
         dispatch(navigation, 'navigate', e, Boolean(o2.emptyStack));
         o2.after?.(e);
       },
       intercepted: () => navigation && (navigation.transition = {}),
       /** A beforeunload: in the page's own script (its close(), its location change), or from an empty stack. Cancelled? */
-      unload: (emptyStack = false) => {
-        const e = { cancelled: false, returnValue: '', preventDefault() { this.cancelled = true; } };
+      unload: (emptyStack = false, untrusted = false) => {
+        const e = { isTrusted: !untrusted, cancelled: false, returnValue: '', preventDefault() { this.cancelled = true; } };
         dispatch(self, 'beforeunload', e, emptyStack);
         return e.cancelled && e.returnValue !== '';
       },
@@ -360,6 +360,15 @@ describe('a page’s own close in a tab of yours, held while the assistant acts 
     const f = topFrame();
     before(f);
     expect(f.unload()).toBe(true);
+  });
+
+  it('a page-built beforeunload (dispatchEvent): nothing held, nothing said; a page-built navigate never lets a close through (Opus’s S2)', () => {
+    const f = topFrame();
+    expect(f.unload(false, true)).toBe(false);
+    expect(f.said).toEqual([]);
+    f.navigate({ untrusted: true });
+    expect(f.unload()).toBe(true);
+    expect(f.said).toEqual(['close']);
   });
 
   it('a close() loop: every one held (no pass to ride: Fable’s review)', () => {

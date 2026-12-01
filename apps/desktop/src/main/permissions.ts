@@ -32,6 +32,8 @@ const CLIPBOARD = new Set(['clipboard-sanitized-write', 'clipboard-read']);
  * the screen shared (Chord's picker would come up for something you didn't ask for).
  */
 const NOT_WHILE_ACTING: ReadonlyMap<string, string> = new Map([
+  // Fullscreen the assistant's own click set off (its activation: Opus's S1 on #634), and fullscreen with none.
+  ['fullscreen', 'go fullscreen'],
   ['automatic-fullscreen', 'go fullscreen'],
   ['pointerLock', 'lock the pointer'],
   ['display-capture', 'share your screen'],
