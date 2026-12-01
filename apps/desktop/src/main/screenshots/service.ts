@@ -20,7 +20,7 @@ import { clipboard, ClipboardItem, type WebContents } from 'electron';
 import { withDebugger } from '../debugger-queue';
 import { pageCall } from '../page-call';
 import type { AppWindow } from '../window';
-import { expandCss, FORGET_SCRIPT, FRAMES_SCRIPT, hitScript, markScript, PICKED_SCRIPT, RESTORE_SCRIPT, SHOT_WORLD, stepScript, stillCss } from './scripts';
+import { expandCss, FORGET_SCRIPT, FRAMES_SCRIPT, hitScript, markName, markScript, PICKED_SCRIPT, RESTORE_SCRIPT, SHOT_WORLD, stepScript, stillCss } from './scripts';
 import { MemoryShots, newShotId, type ShotStore } from './store';
 
 /** The thumbnail's width in the downloads panel's list, in image pixels. */
@@ -308,21 +308,22 @@ export class Screenshots {
     // A page that scrolls inside a panel (#656): its main scroller marked and drawn whole by user stylesheets for the
     // capture. Set once marking was asked for, answered or not: a mark that lands after its wait is undone all the same
     // (the restore queues behind it in the same world, and does nothing when nothing was marked).
-    let token: string | null = null;
+    let attr: string | null = null;
     const sheets: { still?: string; expand?: string } = {};
     try {
       const send = <T>(method: string, params?: object) => pageCall(debug.sendCommand(method, params) as Promise<T>, null, CAPTURE_MS);
       let metrics = await send<Metrics>('Page.getLayoutMetrics');
       if (!metrics) return null;
       if (choice.kind === 'page' && metrics.cssContentSize.height <= metrics.cssVisualViewport.clientHeight + 1) {
-        token = randomBytes(6).toString('hex');
+        attr = markName(randomBytes(6).toString('hex'));
         const run = (code: string, fallback: unknown, ms: number) => pageCall(c.contents.executeJavaScriptInIsolatedWorld(SHOT_WORLD, [{ code }]), fallback, ms);
         // At most what a picture holds a side (#657 r1, S3): a list that draws every row for its box stops there.
-        const marked = (await run(markScript(token, SCREENSHOT_LIMITS.side), null, EXPAND_MS)) as { height?: unknown } | null;
+        const marked = (await run(markScript(attr, SCREENSHOT_LIMITS.side), null, EXPAND_MS)) as { height?: unknown } | null;
         if (marked && typeof marked.height === 'number') {
           // User origin: its !important beats the page's, inline ones too, and the page's style-src doesn't apply.
-          sheets.still = await c.contents.insertCSS(stillCss(token), { cssOrigin: 'user' });
-          sheets.expand = await c.contents.insertCSS(expandCss(token, marked.height), { cssOrigin: 'user' });
+          // Each with a wait, as every call on the page here (#657 r2, S-1): a hung page never holds the debugger queue.
+          sheets.still = (await pageCall(c.contents.insertCSS(stillCss(attr), { cssOrigin: 'user' }), null, HIT_MS)) ?? undefined;
+          sheets.expand = (await pageCall(c.contents.insertCSS(expandCss(attr, marked.height), { cssOrigin: 'user' }), null, HIT_MS)) ?? undefined;
           await run(FRAMES_SCRIPT, null, HIT_MS);
           metrics = (await send<Metrics>('Page.getLayoutMetrics')) ?? metrics;
         }
@@ -346,12 +347,12 @@ export class Screenshots {
       const sized = await send<{ data: string }>('Page.captureScreenshot', { format: 'jpeg', quality: 80, captureBeyondViewport: true, clip: { ...clip, scale: Math.min(scale, ASK_SIDE / (Math.max(clip.width, clip.height) * screen)) } });
       return { png, thumb: Buffer.from(small?.data ?? '', 'base64'), ask: sized?.data ? Buffer.from(sized.data, 'base64') : null, width: png.readUInt32BE(16), height: png.readUInt32BE(20) };
     } finally {
-      if (token && !c.contents.isDestroyed()) {
+      if (attr && !c.contents.isDestroyed()) {
         // The scroller back to its size first, transitions still off; then every scroll put back where it was (a side nav
         // its row stretched lost its own, #657 r1 B2), the marks off, and last the transitions back on.
-        if (sheets.expand) await c.contents.removeInsertedCSS(sheets.expand).catch(() => undefined);
+        if (sheets.expand) await pageCall(c.contents.removeInsertedCSS(sheets.expand), null, HIT_MS);
         await pageCall(c.contents.executeJavaScriptInIsolatedWorld(SHOT_WORLD, [{ code: RESTORE_SCRIPT }]), null, HIT_MS);
-        if (sheets.still) await c.contents.removeInsertedCSS(sheets.still).catch(() => undefined);
+        if (sheets.still) await pageCall(c.contents.removeInsertedCSS(sheets.still), null, HIT_MS);
       }
       if (mine && debug.isAttached()) debug.detach();
     }

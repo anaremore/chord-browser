@@ -42,6 +42,19 @@ test.beforeAll(async () => {
       '<header></header><div id="row"><div id="nav">' + '<div class="r0">Nav</div>'.repeat(40) + '</div><div id="list">' +
       Array.from({ length: 30 }, (_, i) => `<div class="${i === 29 ? 'last' : i % 2 ? 'r1' : 'r0'}">Row ${i + 1}</div>`).join('') +
       '</div></div><script>window.refused = 0; document.addEventListener("securitypolicyviolation", () => window.refused++);</script>',
+    // #657 r2 (B-1): an app shell that fades in once (`forwards`), and (S-2) a list whose height has a transition,
+    // nothing scrolled.
+    '/fade':
+      '<title>Fade</title><style>html, body { height: 100%; margin: 0; overflow: hidden } #app { height: 100%; opacity: 0; animation: fin 0.2s forwards }' +
+      ' @keyframes fin { to { opacity: 1 } } header { height: 60px; background: rgb(40, 160, 40) } #list { height: calc(100% - 60px); overflow: auto }</style>' +
+      '<div id="app"><header></header><div id="list">' +
+      Array.from({ length: 30 }, (_, i) => `<div style="height: 80px; background: ${i === 29 ? 'rgb(220, 40, 40)' : i % 2 ? 'rgb(200, 200, 200)' : 'rgb(150, 150, 150)'}">Row ${i + 1}</div>`).join('') +
+      '</div></div>',
+    '/settle':
+      '<title>Settle</title><style>html, body { height: 100%; margin: 0; overflow: hidden } header { height: 60px; background: rgb(40, 160, 40) }' +
+      ' #list { height: calc(100% - 60px); overflow: auto; transition: height 1s }</style><header></header><div id="list">' +
+      Array.from({ length: 30 }, (_, i) => `<div style="height: 80px; background: ${i === 29 ? 'rgb(220, 40, 40)' : i % 2 ? 'rgb(200, 200, 200)' : 'rgb(150, 150, 150)'}">Row ${i + 1}</div>`).join('') +
+      '</div>',
     '/named-shot': '<title>Named</title><style>body { margin: 0 } #box { position: absolute; left: 100px; top: 80px; width: 200px; height: 120px; background: rgb(220, 40, 40) }</style><div id="__chordShot" style="position: absolute; left: 400px; top: 300px; width: 60px; height: 40px; background: rgb(40, 160, 40)"></div><div id="box"></div>',
   });
 });
@@ -238,6 +251,38 @@ test('Full page under a strict style policy, a side nav scrolled beside the pane
     // Both scrolls back (the nav stretched with its row meanwhile), nothing left on any element, and nothing the
     // page's policy had to refuse (a report-uri would have sent it).
     expect(await state()).toEqual(before);
+  } finally {
+    await app.close();
+  }
+});
+
+test('Full page on a page that faded in, and on a list whose height animates: the page as it shows, and back at its size at once (#657 r2)', async () => {
+  const app = await launch({ CHORD_HOME_URL: `${site.origin}/fade` });
+  try {
+    const shell = await pageWhere(app, isShell);
+    const overlay = await pageWhere(app, isOverlay);
+    await expect(shell.getByRole('tree', { name: 'Unpinned tabs' })).toContainText('Fade');
+    // Faded in: the picture shows it as it is (its header on top), never the fade's start, a blank page.
+    const fade = await pageWhere(app, (url) => url === `${site.origin}/fade`);
+    await expect.poll(() => fade.evaluate(() => getComputedStyle(document.getElementById('app')!).opacity)).toBe('1');
+    await startCapture(shell, overlay);
+    await overlay.keyboard.press('f');
+    await expect.poll(async () => (await clipboardImage(app))?.height).toBe(60 + 30 * 80);
+    expect(await clipboardImage(app)).toMatchObject({ rgb: [40, 160, 40], bottom: [220, 40, 40] });
+    // Nor does the fade play again.
+    expect(await fade.evaluate(() => getComputedStyle(document.getElementById('app')!).opacity)).toBe('1');
+
+    // A list whose height animates, nothing scrolled: drawn whole (never mid-transition), and at its size right after.
+    await fade.evaluate((url) => void (location.href = url), `${site.origin}/settle`);
+    const settle = await pageWhere(app, (url) => url === `${site.origin}/settle`);
+    await expect(shell.getByRole('tree', { name: 'Unpinned tabs' })).toContainText('Settle');
+    const height = () => settle.evaluate(() => document.getElementById('list')!.getBoundingClientRect().height);
+    const before = await height();
+    await app.evaluate(({ clipboard }) => clipboard.clear());
+    await startCapture(shell, overlay);
+    await overlay.keyboard.press('f');
+    await expect.poll(async () => (await clipboardImage(app))?.height).toBe(60 + 30 * 80);
+    expect(await height()).toBe(before);
   } finally {
     await app.close();
   }

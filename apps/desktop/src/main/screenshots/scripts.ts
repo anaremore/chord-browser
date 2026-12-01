@@ -122,12 +122,13 @@ export interface ShotWindow {
 
 /**
  * Full page on a page that scrolls inside a panel (#656): find its main scroller and mark it, its ancestors, and every
- * element scrolled now, with `data-chord-shot` = `<token>-s`, `-a` or `-k`. Nothing else of the page is touched: the
+ * element scrolled now, with the attribute `attr` = `s`, `a` or `k`: a name of this capture's own (`data-` and a random
+ * word, #657 r2 N-1/N-2: never one of the page's, and saying nothing of Chord). Nothing else of the page is touched: the
  * user stylesheet main inserts for those marks draws the scroller whole (#657 r1, B1: a `style` attribute write is
  * refused by a strict `style-src`, and its restore with it). Each scrolled element's offsets are kept to put back
  * (B2: a side nav stretched by its row loses its own). The scroller's height to draw, at most `cap`; null: none.
  */
-export function markScroller(win: ShotWindow, token: string, cap: number, choose: (facts: ScrollerFacts[], screenArea: number) => number): { height: number } | null {
+export function markScroller(win: ShotWindow, attr: string, cap: number, choose: (facts: ScrollerFacts[], screenArea: number) => number): { height: number } | null {
   const doc = win.document;
   const all = [...doc.querySelectorAll('body, body *')];
   const els = all.filter((el) => el.scrollHeight > el.clientHeight + 1);
@@ -146,15 +147,19 @@ export function markScroller(win: ShotWindow, token: string, cap: number, choose
   for (let e = scroller.parentElement; e; e = e.parentElement) marks.set(e, 'a');
   marks.set(scroller, 's');
   const scrolled = all.filter((el) => el.scrollTop || el.scrollLeft).map((el) => [el, el.scrollTop, el.scrollLeft] as const);
-  for (const [el, kind] of marks) el.setAttribute('data-chord-shot', `${token}-${kind}`);
+  for (const [el, kind] of marks) el.setAttribute(attr, kind);
   // Spelled out, not a constant: this runs in the page as its own source, with nothing of this module around it.
-  (win as unknown as Record<string, unknown>)['__chordShotKept'] = { marked: [...marks.keys()], scrolled };
+  (win as unknown as Record<string, unknown>)['__chordShotKept'] = { attr, marked: [...marks.keys()], scrolled };
   return { height: Math.min(scroller.scrollHeight, cap) };
 }
 
-/** After the capture, with the expanding stylesheet gone: every kept scroll offset back, then the marks off. */
+/**
+ * After the capture, with the expanding stylesheet gone: every kept scroll offset back; each marked element laid out
+ * as it is now, while transitions are still off (#657 r2, S-2: else, with nothing scrolled to force it, the scroller
+ * animates shut once they're back on); then the marks off.
+ */
 export function restorePage(win: ShotWindow): boolean {
-  const store = win as unknown as Record<string, { marked: ShotElement[]; scrolled: (readonly [ShotElement, number, number])[] } | null>;
+  const store = win as unknown as Record<string, { attr: string; marked: ShotElement[]; scrolled: (readonly [ShotElement, number, number])[] } | null>;
   const kept = store['__chordShotKept'];
   if (!kept) return false;
   store['__chordShotKept'] = null;
@@ -162,13 +167,14 @@ export function restorePage(win: ShotWindow): boolean {
     el.scrollTop = top;
     el.scrollLeft = left;
   }
-  for (const el of kept.marked) el.removeAttribute('data-chord-shot');
+  for (const el of kept.marked) el.getBoundingClientRect();
+  for (const el of kept.marked) el.removeAttribute(kept.attr);
   return true;
 }
 
 /** The marking, run in the page's isolated world. */
-export const markScript = (token: string, cap: number): string =>
-  `(${markScroller.toString()})(window, ${JSON.stringify(token)}, ${Number(cap)}, (facts, area) => (${mainScroller.toString()})(facts, area, ${MIN_SCROLLER_SHARE}))`;
+export const markScript = (attr: string, cap: number): string =>
+  `(${markScroller.toString()})(window, ${JSON.stringify(attr)}, ${Number(cap)}, (facts, area) => (${mainScroller.toString()})(facts, area, ${MIN_SCROLLER_SHARE}))`;
 
 /** The restore, run in the page's isolated world. */
 export const RESTORE_SCRIPT = `(${restorePage.toString()})(window)`;
@@ -177,11 +183,18 @@ export const RESTORE_SCRIPT = `(${restorePage.toString()})(window)`;
 export const FRAMES_SCRIPT = 'new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))';
 
 /** The user stylesheet that draws the marked scroller whole: user `!important` beats the page's, inline included. */
-export const expandCss = (token: string, height: number): string =>
+export const expandCss = (attr: string, height: number): string =>
   // `clip`, not `visible`: as tall as its content, it's the same; capped (a list that draws a row for every pixel of its
   // box), what's past the cap stays out of the page's size, so the picture isn't scaled down to a sliver (#657 r2, S3).
-  `[data-chord-shot="${token}-s"] { height: ${Math.ceil(height)}px !important; max-height: none !important; min-height: 0 !important; overflow: clip !important }\n` +
-  `[data-chord-shot="${token}-a"] { height: auto !important; max-height: none !important; overflow: visible !important }`;
+  `[${attr}="s"] { height: ${Math.ceil(height)}px !important; max-height: none !important; min-height: 0 !important; overflow: clip !important }\n` +
+  `[${attr}="a"] { height: auto !important; max-height: none !important; overflow: visible !important }`;
 
-/** Transitions off on everything marked, for the capture and its undoing (#657 r1, S5: a height that animates loses its scroll). */
-export const stillCss = (token: string): string => `[data-chord-shot^="${token}-"] { transition: none !important; animation: none !important }`;
+/**
+ * Transitions off on everything marked, for the capture and its undoing (#657 r1, S5: a height that animates loses its
+ * scroll). Not animations (#657 r2, B-1): turning one off sends a `forwards` fade back to its start, a blank page, and
+ * replays a slide-in when it's back.
+ */
+export const stillCss = (attr: string): string => `[${attr}] { transition: none !important }`;
+
+/** A name for a capture's marks: `data-` and a random word (letters first), the page's own never touched. */
+export const markName = (random: string): string => `data-v${random.replace(/[^a-z0-9]/gi, '').toLowerCase()}`;
