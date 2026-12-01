@@ -136,7 +136,9 @@ test('#652: a window you open from a window of the group is held before the next
         w.sendInputEvent({ type: 'mouseUp', x: cx as number, y: cy as number, button: 'left', clickCount: 1 });
       }, [part, x, y] as const);
     const measured: Record<string, unknown> = {};
-    const cardsOf = () => panel.getByRole('group', { name: /^Send data to / }).count();
+    // The window's own Send data card (said as a window this tab can reach), counted by its words: an answered card's
+    // group goes.
+    const cardsOf = () => panel.getByText(/a window this tab can reach is sending something/).count();
 
     // Row 1: a lease on (a step done); you open W from the window of the group; the next step pokes W through it, and
     // W's send is carded (refused: nothing reaches the server).
@@ -170,10 +172,7 @@ test('#652: a window you open from a window of the group is held before the next
     measured['2: then reached'] = arrived.filter((a) => a.includes('w-tab2'));
 
     console.log(`[#652 rows] ${JSON.stringify(measured)}`);
-    // Measured: W opens; your opening it mid-step stops the step (said), and the host's send stays held. Nothing W was
-    // told to send reached the server either way. Not yet measured: its send carded (W's refused load leaves it
-    // loading, and the poke never shows as a card: under investigation).
-    expect({ open: measured['2: W open'], said: measured['2: said'], hostSent: measured['2: host sent'], reached: [measured['1: reached'], measured['2: then reached']] }).toEqual({ open: true, said: true, hostSent: false, reached: [[], []] });
+    expect(measured).toEqual({ '1: carded': true, '1: reached': [], '2: W open': true, '2: said': true, '2: host sent': false, '2: then carded': true, '2: then reached': [] });
   } finally {
     await app.close();
     rmSync(profile, { recursive: true, force: true });
