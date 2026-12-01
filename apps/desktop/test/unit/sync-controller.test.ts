@@ -788,6 +788,59 @@ describe('a worker stopped or let go', () => {
   });
 });
 
+describe('steps refused while off, and a step the folder refuses (#648)', () => {
+  it.each([
+    ['unlocking', { type: 'sync.unlock', passphrase: 'pass phrase words', info: INFO }],
+    ['choosing a moved folder', { type: 'sync.relocate', folder: '/elsewhere' }],
+    ['starting over', { type: 'sync.startOver', passphrase: 'pass phrase words', info: INFO }],
+    ['a new passphrase', { type: 'sync.passphrase', passphrase: 'pass phrase words' }],
+  ] as const)('sync off: %s answers missing, and asks nothing of the folder', async (_, request) => {
+    const { workers, make } = workerLog();
+    controller = new SyncController(() => db, () => undefined, make);
+    expect(await controller.handle(request as never)).toMatchObject({ problem: 'missing' });
+    expect(workers.flatMap((w) => w.posted)).toEqual([]);
+  });
+
+  /** The step's request, posted; the worker's answer said once it is. */
+  async function answered(request: Parameters<SyncController['handle']>[0], answer: (posted: ToWorker) => FromWorker | null, workers: FakeWorker[]) {
+    const reply = controller!.handle(request);
+    await settle();
+    for (const w of workers) for (const m of w.posted) {
+      const said = answer(m);
+      if (said) w.say(said);
+    }
+    return reply;
+  }
+
+  it.each([
+    ['full', 'io'],
+    ['wrong', 'wrong'],
+    ['newer', 'newer'],
+  ] as const)('unlocking, the folder says %s: Settings is told %s', async (problem, shown) => {
+    const { workers, make } = workerLog();
+    on({}, make);
+    const reply = await answered({ type: 'sync.unlock', passphrase: 'pass phrase words', info: INFO } as never, (m) => (m.t === 'unlock' ? { t: 'failed', problem, for: 'unlock' } : null), workers);
+    expect(reply).toMatchObject({ problem: shown });
+  });
+
+  it('starting over, the folder refuses: io, and the generation is as it was', async () => {
+    const { workers, make } = workerLog();
+    on({}, make);
+    const reply = await answered({ type: 'sync.startOver', passphrase: 'pass phrase words', info: INFO } as never, (m) => (m.t === 'restart' ? { t: 'failed', problem: 'io', for: 'restart' } : null), workers);
+    expect(reply).toMatchObject({ problem: 'io' });
+    expect(db.sync.meta.generation).toBe(1);
+  });
+
+  it('a new passphrase, the folder refuses its file: io, and the generation is as it was', async () => {
+    const { workers, make } = workerLog();
+    on({}, make);
+    await controller!.handle({ type: 'sync.start', key: new Uint8Array(32), info: INFO });
+    const reply = await answered({ type: 'sync.passphrase', passphrase: 'pass phrase words' } as never, (m) => (m.t === 'rekey-file' ? { t: 'failed', problem: 'io', for: 'rekey-file' } : null), workers);
+    expect(reply).toMatchObject({ problem: 'io' });
+    expect(db.sync.meta.generation).toBe(1);
+  });
+});
+
 describe('an error taking in what the worker said', () => {
   it('a full disk as this computer is told another writes under its id: chord-data goes on, says so, and the next pass tries again', async () => {
     const w = fake();
