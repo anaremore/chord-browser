@@ -685,7 +685,7 @@ test('#627 r3 (Opus’s B): a frame made by an old document’s frame after the 
   test.setTimeout(120_000);
   await agentOn(async ({ app, mcp, open }) => {
     const popover = await pageWhere(app, isPopover);
-    const look = await open('/frame-late');
+    const look = await open('/frame-leaving');
     const go = refIn(look.content.split('\n').map((l) => l.trim()), 'button "Go late"');
     expect(go, look.content).toBeDefined();
     reached.length = 0;
@@ -707,7 +707,7 @@ test('#627 r3 (Opus’s B): a frame made by an old document’s frame after the 
     await calling;
     console.log(`[#627 r3] late frame: carded ${carded}; reached ${JSON.stringify(reached)}`);
     expect(carded).toBe(false);
-    expect(reached.filter((r) => r.includes('frame-late-post'))).toEqual([]);
+    expect(reached.filter((r) => r.includes('frame-leaving-post'))).toEqual([]);
   });
 });
 

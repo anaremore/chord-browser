@@ -1005,12 +1005,12 @@ export async function startAgentSite(): Promise<{ server: Server; origin: string
     '/frame-go-inner':
       '<title>Partner</title><script>addEventListener("message", (e) => { const [how, to] = String(e.data).split("|"); const post = () => fetch("/frame-go-post", { method: "POST", body: "x", keepalive: true }); if (how === "same") { location = to + "/frame-own"; post(); } else { location = to + "/frame-go-slow"; setTimeout(post, 500); } });</script>',
     // #627 r3 (Opus's B): a frame A makes 400 ms after the page started leaving (a slow address), which sends at once.
-    '/frame-late':
+    '/frame-leaving':
       '<title>Late host</title><main><button id=g type=button>Go late</button><iframe id=k title="Partner"></iframe></main>' +
-      '<script>const k = document.getElementById("k"); k.src = location.origin.replace("127.0.0.1", "localhost") + "/frame-late-a"; document.getElementById("g").onclick = () => { k.contentWindow.postMessage("late|" + location.origin, "*"); location = "/frame-go-slow"; };</script>',
-    '/frame-late-a':
-      '<title>A</title><script>addEventListener("message", (e) => { const to = String(e.data).split("|")[1]; setTimeout(() => { const b = document.createElement("iframe"); b.src = to + "/frame-late-b"; document.body.append(b); }, 400); });</script>',
-    '/frame-late-b': '<title>B</title><script>fetch(location.origin.replace("127.0.0.1", "localhost") + "/frame-late-post", { method: "POST", body: "x", keepalive: true }).catch(() => {});</script>',
+      '<script>const k = document.getElementById("k"); k.src = location.origin.replace("127.0.0.1", "localhost") + "/frame-leaving-a"; document.getElementById("g").onclick = () => { k.contentWindow.postMessage("late|" + location.origin, "*"); location = "/frame-go-slow"; };</script>',
+    '/frame-leaving-a':
+      '<title>A</title><script>addEventListener("message", (e) => { const to = String(e.data).split("|")[1]; setTimeout(() => { const b = document.createElement("iframe"); b.src = to + "/frame-leaving-b"; document.body.append(b); }, 400); });</script>',
+    '/frame-leaving-b': '<title>B</title><script>fetch(location.origin.replace("127.0.0.1", "localhost") + "/frame-leaving-post", { method: "POST", body: "x", keepalive: true }).catch(() => {});</script>',
     '/frame-fetch-inner':
       '<title>Fetcher</title><button id=b type=button>Tell a partner</button><p id=log></p>' +
       '<script>document.getElementById("b").onclick = () => { fetch(location.origin.replace("127.0.0.1", "localhost") + "/frame-fetch-post", { method: "POST", body: "x" }).then(() => { document.getElementById("log").textContent += " sent"; }, () => { document.getElementById("log").textContent += " failed"; }); };</script>',
