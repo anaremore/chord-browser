@@ -227,7 +227,7 @@ function notePrint(lease: Lease): void {
   lease.deps.note('print', '');
 }
 
-/** #624: the page tried to close itself while held: said once a lease, closed once the lease ends. */
+/** #624: the page tried to close itself while held: said once a lease; the page is left open (Fable's review). */
 function noteClose(lease: Lease): void {
   lease.closeHeldAt = Date.now();
   if (lease.closeAsked) return;
@@ -535,7 +535,7 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
       if (method === 'Page.fileChooserOpened') return deps.note('file', 'a file picker');
       // #338: a print the page tried, held in a frame (its binding, from its hold's world).
       if (method === 'Runtime.bindingCalled' && (params as { name?: unknown }).name === printBinding(token)) return notePrint(lease);
-      // #624: the page tried to close itself: it stayed, what it sends still held; closed once the lease ends.
+      // #624: the page tried to close itself: it stayed, what it sends still held; left open after.
       if (method === 'Runtime.bindingCalled' && (params as { name?: unknown }).name === closeBinding(lease.closeToken)) return noteClose(lease);
       // Its frame's address, so a dialog from a site the user keeps private is never said (#348, Argon's SF3).
       if (method === 'Page.javascriptDialogOpening') return deps.note('dialog', `${p.type ?? 'alert'}: “${String(p.message ?? '').slice(0, 120)}”`, typeof p.url === 'string' ? p.url : undefined);

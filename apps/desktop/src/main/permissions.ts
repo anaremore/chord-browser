@@ -28,8 +28,8 @@ const ASKED_ELSEWHERE = new Set(['display-capture']);
 const CLIPBOARD = new Set(['clipboard-sanitized-write', 'clipboard-read']);
 /**
  * #624 (Fable's review): what a page asks for that the assistant's click would let it have with no word of yours, while
- * that click is setting things off in a tab of yours: refused and said. Fullscreen with no gesture, the pointer locked,
- * the screen shared (Chord's picker would come up for something you didn't ask for).
+ * that click is setting things off in a tab of yours: refused and said. Any fullscreen (with the click's gesture or
+ * none), the pointer locked, the screen shared (Chord's picker would come up for something you didn't ask for).
  */
 const NOT_WHILE_ACTING: ReadonlyMap<string, string> = new Map([
   // Fullscreen the assistant's own click set off (its activation: Opus's S1 on #634), and fullscreen with none.

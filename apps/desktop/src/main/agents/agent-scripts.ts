@@ -291,7 +291,9 @@ export const closeBinding = (token: string): string => `chordCloseHeld_${token}`
 const closeKeys = (token: string): string => `const HELD = Symbol.for('chord.closeHold.${token}'); const UNTIL = Symbol.for('chord.closeUntil.${token}');`;
 
 /**
- * #624: the page's top frame, in CLOSE_HOLD_WORLD. Electron destroys a page that closes itself right after its `close`
+ * #624: the page's top frame only, in CLOSE_HOLD_WORLD (the script is added in every frame of the page's process: a
+ * same-process frame returns at once, or it would take its top's own navigation for an unload of its own and hold it:
+ * Sonnet's B on #634 r2, measured). Electron destroys a page that closes itself right after its `close`
  * event, and what Fetch holds is sent as the page goes, so its close is held before that: while the deadline is ahead
  * (closeUntil), a beforeunload the page's own script set off, with no navigation of its own in that same script,
  * cancels the unload (Chromium asks no one: Electron's will-prevent-unload, which the lease leaves alone) and says so
@@ -306,12 +308,17 @@ const closeKeys = (token: string): string => `const HELD = Symbol.for('chord.clo
  * a download link fires `navigate` and never beforeunload), not intercepted or cancelled by the page: held.
  *
  * Not held (stated limits): a page that has never had a user gesture (Chromium keeps no cancel then; the assistant's
- * click and type give one); a close from another process (a cross-site frame's `top.close()` runs no beforeunload).
+ * click and type give one); a close that runs no beforeunload in the top: a sandboxed frame the page writes itself
+ * calling `top.close()` (measured: it escapes, #633), a cross-site frame's if it closes, an opener's `close()`; and a
+ * page's own capture beforeunload listener added before the lease that calls `stopImmediatePropagation()`: this pair
+ * then never runs (measured, Sonnet on #634 r2; the page owns listener order).
  */
 export const closeHold = (token: string): string => {
   if (!isToken(token)) throw new Error('not a close token');
   return String.raw`(() => {
   ${closeKeys(token)}
+  // The top frame only (Sonnet's B on #634 r2): a same-process frame's beforeunload for its top's navigation isn't its own.
+  try { if (self !== self.top) return true; } catch { return true; }
   if (self[HELD] === true) return true;
   if (typeof self[UNTIL] !== 'number') self[UNTIL] = 0;
   const add = EventTarget.prototype.addEventListener;
@@ -330,7 +337,10 @@ export const closeHold = (token: string): string => {
   } catch { /* none: every in-script unload in the deadline held */ }
   let emptied = false;
   add.call(self, 'beforeunload', (event) => {
+    // Defence in depth: the second listener ignores an untrusted one anyway.
     if (!event.isTrusted) return;
+    // Reset each time (load-bearing: a browser-dispatched one that unloaded nothing, a 204 or a download, would
+    // otherwise leave it true for the page's next in-script close: Sonnet's S on #634 r2).
     emptied = false;
     later(() => { emptied = true; });
   }, true);
@@ -344,6 +354,7 @@ export const closeHold = (token: string): string => {
     if (emptied) return;
     let navigating = false;
     try {
+      // (transition is any in-flight one, not only this navigation's: rarely, a close is held that needn't be.)
       navigating = Boolean(was && !was.defaultPrevented && !(self.navigation && self.navigation.transition));
     } catch { /* held */ }
     if (navigating) return;

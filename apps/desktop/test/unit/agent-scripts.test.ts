@@ -263,7 +263,7 @@ describe('a page’s print in a tab of yours, held in its own frame while the as
  * stack (microtasks run between listeners: a navigation the browser runs) isn't. The microtask queue is run by hand.
  */
 describe('a page’s own close in a tab of yours, held while the assistant acts (#624)', () => {
-  function topFrame(o: { until?: 'ahead' | 'over'; navigation?: boolean } = {}) {
+  function topFrame(o: { until?: 'ahead' | 'over'; navigation?: boolean; subframe?: boolean } = {}) {
     const listeners = new Map<object, Map<string, ((e: unknown) => void)[]>>();
     const said: string[] = [];
     const queue: (() => void)[] = [];
@@ -286,6 +286,8 @@ describe('a page’s own close in a tab of yours, held while the assistant acts 
       },
     });
     runInContext(`self = globalThis; self['${closeBinding(TOKEN)}'] = (what) => said(what);`, Object.assign(world, { said: (w: string) => said.push(w) }));
+    // The top frame is its own top; a frame of the page's process (#634 r2) has another.
+    runInContext(o.subframe ? 'self.top = {};' : 'self.top = self;', world);
     const self = runInContext('self', world) as object;
     /** Each listener; between them, microtasks run only when dispatched from an empty stack. */
     const dispatch = (at: object | undefined, type: string, event: object, emptyStack: boolean) => {
@@ -369,6 +371,19 @@ describe('a page’s own close in a tab of yours, held while the assistant acts 
     f.navigate({ untrusted: true });
     expect(f.unload()).toBe(true);
     expect(f.said).toEqual(['close']);
+  });
+
+  it('a frame of the page’s process (not the top): installs nothing, so its top’s own navigation is never held there (Sonnet’s B, #634 r2)', () => {
+    const f = topFrame({ subframe: true });
+    expect(f.count()).toBe(0);
+    expect(f.unload()).toBe(false);
+    expect(f.said).toEqual([]);
+  });
+
+  it('a browser-dispatched beforeunload that unloaded nothing (a 204, a download), then the page’s own close: held (the reset is load-bearing: Sonnet’s S, #634 r2)', () => {
+    const f = topFrame();
+    expect(f.unload(true)).toBe(false);
+    expect(f.unload(false)).toBe(true);
   });
 
   it('a close() loop: every one held (no pass to ride: Fable’s review)', () => {

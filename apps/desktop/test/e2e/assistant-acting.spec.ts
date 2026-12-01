@@ -68,6 +68,8 @@ test.beforeAll(async () => {
       '<title>Navs</title><button onclick="history.back()">Back</button><button onclick="location.reload()">Reload</button>' +
       '<form action="/navs-done"><button>Submit</button></form><button onclick="const m = document.createElement(`meta`); m.httpEquiv = `refresh`; m.content = `0;url=/navs-done?refresh`; document.head.append(m);">Refresh</button>',
     '/navs-done': '<title>Done</title><p>done</p>',
+    // #634 r2 (Sonnet's B): a page with frames of its own process (same-site, srcdoc) that goes on by itself.
+    '/navs-framed': '<title>Framed</title><iframe src="/navs-first"></iframe><iframe srcdoc="<p>child</p>"></iframe><button onclick="location.href = `/navs-done?framed`">Go on</button>',
     '/printer-native': '<title>Receipt</title><p id=log></p><button onclick="log.textContent += `before `; window.print(); log.textContent += `after `;">Print</button>',
     // Round 1 of #346, Neon's B1: a frame's execCommand, the frame then removed, called on the top's document.
     '/printer-detached':
@@ -962,7 +964,7 @@ test('#624: a page that closes itself as the assistant clicks (at once, from a t
   }
 });
 
-test('#624 (Fable’s review): the page’s own navigations as the assistant clicks (back, reload, a form, a meta refresh) go, never held as a close; another site’s frame calling top.close() isn’t held (a stated limit)', async () => {
+test('#624 (Fable’s review): the page’s own navigations as the assistant clicks (back, reload, a form, a meta refresh, a page with frames of its own) go, never held as a close; another site’s frame’s top.close(), and a sandboxed frame’s, aren’t held (stated limits)', async () => {
   test.setTimeout(240_000);
   const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
   const config = mkdtempSync(join(tmpdir(), 'chord-claude-'));
@@ -1017,6 +1019,12 @@ test('#624 (Fable’s review): the page’s own navigations as the assistant cli
     await toNavs();
     await click('Refresh');
     await expect.poll(() => page.url(), { timeout: 15_000 }).toBe(`${site.origin}/navs-done?refresh`);
+    // A page with frames of its own process going on by itself: never held by a frame's copy of the hold (#634 r2).
+    await page.evaluate(() => void (location.href = '/navs-framed'));
+    await expect.poll(() => page.url()).toBe(`${site.origin}/navs-framed`);
+    await page.waitForLoadState('load');
+    await click('Go on');
+    await expect.poll(() => page.url(), { timeout: 15_000 }).toBe(`${site.origin}/navs-done?framed`);
     expect(await closeNote.count()).toBe(0);
     // Another site's frame (its own process) calling top.close(): no beforeunload runs there, so nothing is held as a
     // close (Fable's B1: a stated limit, #633). Measured in the spike: the page stayed.
