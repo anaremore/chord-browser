@@ -396,13 +396,17 @@ test('an open folder dropped back where it was opens again at once (#570)', asyn
     const order = await pinnedOrder(shell);
     const folder = order[200]!;
     const child = order[201]!;
-    await pinned.evaluate((ul, top) => ul.scrollTo({ top }), 192 * ROW);
+    // The folder in the middle of what Pinned shows, wherever its edge is: at a fixed 192 rows down, it sat at the list's
+    // bottom on macOS (a shorter Pinned), under the divider to Today, which took the press (#570 CI, measured).
+    await pinned.evaluate((ul, [at, row]) => ul.scrollTo({ top: at * row - (ul.clientHeight - row) / 2 }), [200, ROW] as const);
     const row = pinned.locator(`[data-row][data-id="${folder}"]`).first();
     await expect(row).toBeVisible();
     await expect(pinned.locator(`[data-row][data-id="${child}"]`).first()).toBeVisible();
     const b = (await row.boundingBox())!;
     const x = b.x + b.width / 2;
     let y = b.y + b.height / 2;
+    // The press lands on the folder's own row, nothing over it.
+    expect(await shell.evaluate(([px, py, id]) => document.elementFromPoint(px, py)?.closest('[data-row]')?.getAttribute('data-id') === id, [x, y, folder] as const), 'the folder’s row under the pointer').toBe(true);
     await shell.mouse.move(x, y);
     await shell.waitForTimeout(250);
     await frames(shell);
