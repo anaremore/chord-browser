@@ -161,9 +161,9 @@ async function actOn(call: Call, tool: ActTool, args: Record<string, unknown>, l
   if (loaded) return refuse(loaded);
   // A tab of yours: its debugger and send hold for this action (control/user-watch.ts), begun only right before its
   // input or its load, once the cards and checks have passed (Neon's B5 on #147); ended by actTool.
-  const leaseOn = async (): Promise<string | null> => {
+  const leaseOn = async (going?: string): Promise<string | null> => {
     if (!host.lease || leased.node) return null;
-    const no = await host.lease.begin(node);
+    const no = await host.lease.begin(node, going);
     if (!no) {
       leased.node = node;
       // #348: this step's notes are those from here on (not those while it waited on a card: Argon's SF1).
@@ -365,7 +365,8 @@ async function actOn(call: Call, tool: ActTool, args: Record<string, unknown>, l
       if (scope.agent.state(node.id).paused) return refuse(CONTROL_REFUSALS.paused);
       // What its load sends, or a redirect to an address that deletes or signs out, is held as an action's is: only what
       // the card named goes (the address itself, when it asked).
-      const notNow = notHereNow() ?? (await leaseOn());
+      // Where it goes counts as the tab's own site for #607's check (#610 r1, Fable's B2).
+      const notNow = notHereNow() ?? (await leaseOn(goingTo));
       if (notNow) return refuse(notNow);
       const w = page.watchSends(goingWhy || leaves || host.lease ? { urls: new Set(), documents: new Set([normalUrl(goingTo)]) } : null);
       if (!w) return refuse(lostWhy(call, node.id, page, false));

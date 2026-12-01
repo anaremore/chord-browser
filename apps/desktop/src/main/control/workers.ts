@@ -1,0 +1,658 @@
+/**
+ * #608: while the assistant acts in a tab of yours, the site's own background workers are held too. The acted page's
+ * script can have a context of its site that isn't the tab send for it: a shared worker (`port.postMessage`), or the
+ * service worker (`postMessage`, or its fetch events). Those requests never pass through the tab's Fetch, so the lease
+ * (user-watch.ts) holds the contexts themselves, on the tab's own debugger, for the lease's life:
+ *
+ * - **Which:** every `service_worker` and `shared_worker` target of the tab's browser context whose script is a web
+ *   address (http or https: an extension's worker is never the page's, #618 r1) of one of the tab's sites or its group's
+ *   (reach.ts' sites: their frames', and where they're going). A `blob:` worker by its creator's site; a web one whose
+ *   site can't be read counts as the tab's (fail closed). A context that can't be read fails the action closed.
+ * - **A service worker:** attached, and Fetch on there: what it sends is paused in the tab's own hold (sends.ts, the same
+ *   debugger), held and asked about as the tab's is during an action and its tail, yours after; the card says it's the
+ *   worker. A running one is never stopped (a stop re-sends another tab's request under way, and cuts a `waitUntil` job).
+ *   A stopped one of the tab's own sites is started (`ServiceWorker.startWorker`), attached with Fetch on, and stopped
+ *   again: its session outlives the stop, so when the page wakes it, it's held from its first request. (A started
+ *   instance lets its own first request through; a throwaway "prime" request meant to take that leak is blocked by the
+ *   worker's own CSP, or as mixed content on https: #618 r1, Fable's B2.) At most MAX_STARTS at a begin; more fails
+ *   the action closed.
+ * - **A shared worker:** Fetch holds nothing there (Electron 45.5's probes), so it's blocked, only during an action and
+ *   its tail (`Network.setBlockedURLs`): a send fails, and the chat says so. Between actions it sends as ever. Each
+ *   session's block commands go one at a time, in order, each sending the state wanted when it runs; one that fails
+ *   leaves the state unknown, so the next action's sends `['*']` again (#618 r1, B1).
+ * - **One started during the lease** is found by discovery and taken as one there at the begin, never stopped (that
+ *   would kill its install). What it sent before Chord saw it wasn't asked about, and the chat says so.
+ * - **A frame gone to another site** (S7): that site's workers are taken, a stopped one started, as at the begin.
+ * - **The tab's group** (#607's `relatedGroup`: windows it can reach; those of its own site refuse the action there):
+ *   each member, whatever its site, is attached and held as the tab is (Fetch on, and its frames in other processes and
+ *   its dedicated workers attached as they come), so a message the acted page posts it (`kid.postMessage`) that a
+ *   listener there sends on is held too, and said as that window's; its sites' workers are taken as the tab's are (S6).
+ *   A member going (its close, or Chord's) fails what's held from it, best effort: a closing page can send as it goes
+ *   before that lands (#624).
+ * - **Two leases** (two tabs of one site): each holds its own session on the worker. Chromium pauses a request in each
+ *   session in turn, and any one block blocks, so each lease's own action and tail decide, never the other's. What the
+ *   leases on one tab's debugger share (discovery, ServiceWorker) is counted, so one lease's end never turns the next's
+ *   off.
+ * - **Ends** in order: the blocks cleared, Fetch off, then detached (what's held failed first, by the lease); a session
+ *   that doesn't answer gets the rest at once (#370).
+ *
+ * Not held (#608's limits): another tab of the site woken by `BroadcastChannel`, a `storage` event or a polled cookie;
+ * a page that waits out the tail; the first sends of a worker made during the action; an extension's worker; what a
+ * page, or a window of its group, sends as it closes itself during the action (Electron destroys it before Chord can hold
+ * it: #624); WebSocket, WebRTC, WebTransport.
+ */
+import type { WebContents } from 'electron';
+import { reachAddress, reachSiteOf } from './reach';
+
+/** What the chat hears from here. */
+export type WorkerNote = 'workerStopped' | 'workerLate';
+
+/** One command, bounded (user-watch.ts' COMMAND_MS), rejecting on failure or time. */
+export type WorkerSend = (method: string, params?: object, sessionId?: string) => Promise<unknown>;
+
+export interface WorkerHoldDeps {
+  /** The tab: what every lease on its debugger shares is counted by it. */
+  key: object;
+  send: WorkerSend;
+  /** The sites the tab and its group have now (their frames' and where they're going), or null if they can't be read. */
+  sites(): Set<string> | null;
+  /** The tab's own sites (its frames'), whose stopped service workers are started; null if they can't be read. */
+  ownSites(): Set<string> | null;
+  /** The pages of the tab's group (#607), held as the tab is (S6). */
+  members(): WebContents[];
+  /** The page a page target is (Electron's webContents.fromDevToolsTargetId), if it's one. */
+  pageOf(targetId: string): WebContents | undefined;
+  /** Whether what the page sends is the assistant's now: an action, or its tail. */
+  acting(): boolean;
+  /** Whether the lease is over (nothing more turned on). */
+  ended(): boolean;
+  note(what: WorkerNote): void;
+  /** What's held from these sessions fails now (a member going: its detach would send it). */
+  failFrom(sessions: ReadonlySet<string>): void;
+}
+
+const TYPES = new Set(['service_worker', 'shared_worker']);
+const FILTER = [...TYPES].map((type) => ({ type }));
+/** Requests only, as the tab's own hold (user-watch.ts' PATTERNS). */
+const PATTERNS = [{ urlPattern: '*', requestStage: 'Request' }];
+/** A member's frames in other processes and its dedicated workers, paused at their start till they're held (as the tab's). */
+const MEMBER_AUTO_ATTACH = {
+  autoAttach: true,
+  waitForDebuggerOnStart: true,
+  flatten: true,
+  filter: [
+    { type: 'iframe', exclude: false },
+    { type: 'worker', exclude: false },
+  ],
+};
+/** Network on a shared worker only to block it and hear what was blocked: small buffers, no bodies. */
+const NETWORK_BUFFERS = { maxTotalBufferSize: 64 * 1024, maxResourceBufferSize: 16 * 1024, maxPostDataSize: 0 };
+/** Methods that send nothing (a blocked one isn't said). */
+const READS = new Set(['GET', 'HEAD', 'OPTIONS']);
+/**
+ * How long the begin waits for the service workers' lists (ServiceWorker.enable answers first, then sends them: both,
+ * empty too, within a few ms in Electron 45.5). Not in by then: the action is refused (fail closed).
+ */
+export const WORKER_LIST_MS = 250;
+/** How long a started service worker's target is looked for, and its stop waited on. */
+const START_MS = 1500;
+const POLL_MS = 25;
+/** At most this many stopped service workers are started for one begin; more refuses the action (fail closed). */
+export const MAX_STARTS = 4;
+/** How long an action waits for the workers being taken before it's refused (each command is bounded already). */
+export const SETTLE_MS = 10_000;
+
+interface TargetInfo {
+  targetId: string;
+  type: string;
+  url: string;
+  browserContextId?: string;
+}
+
+interface Held {
+  targetId: string;
+  type: 'service_worker' | 'shared_worker';
+  /** A shared worker's block: wanted, and as last confirmed (null: unknown, a command that failed or ran out). */
+  want: boolean;
+  confirmed: boolean | null;
+  /** Its block commands, one after another. */
+  queue: Promise<void>;
+  /** Each request's method, by id, till it's done (a shared worker's: to tell what a block stopped). */
+  methods: Map<string, string>;
+}
+
+interface Version {
+  versionId: string;
+  registrationId: string;
+  scriptURL: string;
+  runningStatus: string;
+  status: string;
+  targetId?: string;
+}
+
+/**
+ * What the leases on one tab's debugger share (#618 r1, Fable's S2): discovery and ServiceWorker, counted; and
+ * ServiceWorker's lists, which Chromium sends only as the domain turns on (a second enable while it's on gets none:
+ * #618 r2), kept for a lease that begins while another's has it on.
+ */
+interface Shared {
+  discover: number;
+  serviceWorkers: number;
+  registrations: Map<string, string>;
+  versions: Map<string, Version>;
+  /** Each version's target, as its updates said it (a stopped one's isn't said, but a session kept on it still holds it). */
+  versionTargets: Map<string, string>;
+  hasRegistrations: boolean;
+  hasVersions: boolean;
+}
+const shared = new WeakMap<object, Shared>();
+const counts = (key: object): Shared => {
+  let c = shared.get(key);
+  if (!c) shared.set(key, (c = { discover: 0, serviceWorkers: 0, registrations: new Map(), versions: new Map(), versionTargets: new Map(), hasRegistrations: false, hasVersions: false }));
+  return c;
+};
+
+/** ServiceWorker's off for the tab: its lists with it (the next enable sends them afresh). */
+function forgetLists(c: Shared): void {
+  c.registrations.clear();
+  c.versions.clear();
+  c.versionTargets.clear();
+  c.hasRegistrations = c.hasVersions = false;
+}
+
+const sleep = (ms: number) => new Promise<void>((done) => setTimeout(done, ms).unref?.());
+const isTarget = (t: unknown): t is TargetInfo => typeof (t as TargetInfo | null)?.targetId === 'string' && typeof (t as TargetInfo).type === 'string';
+/** A worker's script as a web address (a blob: by the address inside it), or null for anything else (an extension's). */
+const webAddress = (url: string): string | null => {
+  const address = reachAddress(url);
+  return /^https?:/i.test(address) ? address : null;
+};
+
+/** The lease's hold on its tab's sites' background workers, and its group's windows. */
+export class WorkerHold {
+  /** By session id: the workers held. */
+  private readonly held = new Map<string, Held>();
+  /** Targets being attached now, or held. */
+  private readonly targets = new Set<string>();
+  /** S6: the group's sessions (its pages', their frames' and workers'), each with its page's session. */
+  private readonly members = new Map<string, string>();
+  /** S6: each member page, its session, and its close listener. */
+  private readonly memberPages = new Map<WebContents, { session: string; onClose: () => void }>();
+  /** The tab's browser context, once known. */
+  private context: string | null = null;
+  private discovering = false;
+  private discoverCounted = false;
+  private serviceWorkersCounted = false;
+  /** Discovery's cascade for targets already there, during the begin: they're the begin's, not late. */
+  private beginning = true;
+  private serviceWorkers = false;
+  /** ServiceWorker's lists (the tab's, shared by its leases). */
+  private get registrations(): Map<string, string> {
+    return counts(this.deps.key).registrations;
+  }
+  private get versions(): Map<string, Version> {
+    return counts(this.deps.key).versions;
+  }
+  private get hasRegistrations(): boolean {
+    return counts(this.deps.key).hasRegistrations;
+  }
+  private get hasVersions(): boolean {
+    return counts(this.deps.key).hasVersions;
+  }
+  /** Each version's target, the tab's (shared: a lease that began after it ran still knows it: #618 r3). */
+  private get versionTargets(): Map<string, string> {
+    return counts(this.deps.key).versionTargets;
+  }
+  /** Versions seen stopped since a stop this hold asked for (a wake right after, by anyone's request, is held anyway). */
+  private readonly stoppedSeen = new Set<string>();
+  private listed: (() => void) | null = null;
+  /** A context of the tab's sites that couldn't be held: the next action there is refused (fail closed). */
+  failed = false;
+  private readonly pending = new Set<Promise<unknown>>();
+
+  constructor(private readonly deps: WorkerHoldDeps) {}
+
+  /** A session's sender, for a card's words: a worker's, a window's of the group, or none of this hold's. */
+  by(sessionId: string | undefined): 'worker' | 'window' | undefined {
+    if (sessionId === undefined) return undefined;
+    if (this.held.has(sessionId)) return 'worker';
+    return this.members.has(sessionId) ? 'window' : undefined;
+  }
+
+  /** Turned on early in the lease's set-up, so the service workers' lists are in by the begin. */
+  start(): void {
+    counts(this.deps.key).serviceWorkers++;
+    this.serviceWorkersCounted = true;
+    this.track(
+      this.deps.send('ServiceWorker.enable').then(
+        () => void (this.serviceWorkers = true),
+        () => undefined,
+      ),
+    );
+  }
+
+  /**
+   * At the lease's begin, once its page and frames are held: its group's windows held, every worker of its sites taken,
+   * a stopped service worker of its own sites started and taken, and discovery on. False if one couldn't be held (the
+   * action is refused).
+   */
+  async begin(): Promise<boolean> {
+    try {
+      await this.settled();
+      const self = (await this.deps.send('Target.getTargetInfo')) as { targetInfo?: { browserContextId?: unknown } } | undefined;
+      const context = self?.targetInfo?.browserContextId;
+      // Its context unknown: which workers are its can't be told (fail closed, #618 r1, Opus's N4).
+      if (typeof context !== 'string') throw new Error('no context');
+      this.context = context;
+      await this.holdMembers();
+      const there = await this.workersThere();
+      await Promise.all(there.filter((t) => this.ours(t)).map((t) => this.take(t, 'begin')));
+      await this.startStopped();
+      if (this.deps.ended()) return true;
+      this.discovering = true;
+      counts(this.deps.key).discover++;
+      this.discoverCounted = true;
+      await this.deps.send('Target.setDiscoverTargets', { discover: true, filter: FILTER });
+      this.beginning = false;
+      await this.settled();
+      if (this.deps.acting()) await this.block(true);
+    } catch {
+      this.failed = true;
+    }
+    return !this.failed;
+  }
+
+  /**
+   * A frame of the tab went to another site (#608, S7): that site's workers taken too, a stopped one started, as at the
+   * begin. One the page wakes before this runs isn't held (a stated limit).
+   */
+  refresh(): void {
+    if (this.beginning || this.deps.ended()) return;
+    this.track(
+      (async () => {
+        try {
+          const there = await this.workersThere();
+          await Promise.all(there.filter((t) => !this.targets.has(t.targetId) && this.ours(t)).map((t) => this.take(t, 'begin')));
+          await this.startStopped();
+          if (this.deps.acting()) await this.block(true);
+        } catch {
+          if (!this.deps.ended()) this.failed = true;
+        }
+      })(),
+    );
+  }
+
+  /** Each action's begin (a joined one too): the shared workers' blocks on, before any input. False: refuse it. */
+  async actionOn(): Promise<boolean> {
+    await this.settled();
+    if (!this.failed) await this.block(true);
+    return !this.failed;
+  }
+
+  /**
+   * The action's tail is over: the shared workers send as ever. Each session's queue keeps it in order with the next
+   * action's block, so nothing waits on it (#618 r2: tracking it too failed no row).
+   */
+  actionOff(): void {
+    void this.block(false);
+  }
+
+  /** S6: a member of the group is going (its close, or Chord's: tabs.ts): what's held from it fails, best effort (#624). */
+  memberGoing(page: WebContents): void {
+    const member = this.memberPages.get(page);
+    if (!member) return;
+    const sessions = new Set([...this.members].filter(([, root]) => root === member.session).map(([id]) => id));
+    this.deps.failFrom(sessions);
+  }
+
+  /**
+   * A message on the tab's debugger: true if it's about a worker this holds (or one it attaches), or a member's, so
+   * the lease's own frame handling never sees it.
+   */
+  onMessage(method: string, params: unknown, sessionId?: string): boolean {
+    const p = params as {
+      sessionId?: string;
+      targetInfo?: unknown;
+      requestId?: string;
+      request?: { method?: string };
+      blockedReason?: string;
+      waitingForDebugger?: boolean;
+      registrations?: { registrationId: string; scopeURL: string; isDeleted?: boolean }[];
+      versions?: Version[];
+    };
+    if (method === 'ServiceWorker.workerRegistrationUpdated') {
+      for (const r of p.registrations ?? []) {
+        if (r.isDeleted) this.registrations.delete(r.registrationId);
+        else this.registrations.set(r.registrationId, r.scopeURL);
+      }
+      counts(this.deps.key).hasRegistrations = true;
+      if (this.hasVersions) this.listed?.();
+      return true;
+    }
+    if (method === 'ServiceWorker.workerVersionUpdated') {
+      // By its own id (#618 r1, Fable's S3): two versions of one script are two.
+      for (const v of p.versions ?? []) {
+        this.versions.set(v.versionId, v);
+        if (v.targetId) this.versionTargets.set(v.versionId, v.targetId);
+        if (v.runningStatus === 'stopped') this.stoppedSeen.add(v.versionId);
+      }
+      counts(this.deps.key).hasVersions = true;
+      if (this.hasRegistrations) this.listed?.();
+      return true;
+    }
+    // A member's frame or dedicated worker, announced by its auto-attach (S6): held as it starts.
+    if (method === 'Target.attachedToTarget' && sessionId !== undefined && this.members.has(sessionId) && p.sessionId) {
+      this.track(this.holdMemberChild(p.sessionId, this.members.get(sessionId)!, isTarget(p.targetInfo) ? p.targetInfo.type : '', Boolean(p.waitingForDebugger)));
+      return true;
+    }
+    // A worker or a member's page attached (this one's own attach): never a frame of the tab's.
+    if (method === 'Target.attachedToTarget') return isTarget(p.targetInfo) && (TYPES.has(p.targetInfo.type) || this.targets.has(p.targetInfo.targetId));
+    if (method === 'Target.detachedFromTarget' && p.sessionId && this.members.delete(p.sessionId)) return true;
+    if (sessionId !== undefined && this.members.has(sessionId)) return true;
+    if (method === 'Target.detachedFromTarget') {
+      const gone = p.sessionId ? this.held.get(p.sessionId) : undefined;
+      if (!gone) return false;
+      // A worker gone (closed): forgotten quietly.
+      this.held.delete(p.sessionId!);
+      this.targets.delete(gone.targetId);
+      return true;
+    }
+    if (method === 'Target.targetCreated') {
+      if (!this.discovering || !isTarget(p.targetInfo) || !TYPES.has(p.targetInfo.type) || this.targets.has(p.targetInfo.targetId)) return true;
+      if (this.ours(p.targetInfo)) this.track(this.take(p.targetInfo, this.beginning ? 'begin' : 'late'));
+      return true;
+    }
+    if (method === 'Target.targetDestroyed' || method === 'Target.targetInfoChanged' || method === 'Target.targetCrashed') return this.discovering;
+    const held = sessionId ? this.held.get(sessionId) : undefined;
+    if (!held) return false;
+    if (method === 'Network.requestWillBeSent' && p.requestId) held.methods.set(p.requestId, String(p.request?.method ?? 'GET').toUpperCase());
+    if ((method === 'Network.loadingFinished' || method === 'Network.loadingFailed') && p.requestId) {
+      const how = held.methods.get(p.requestId);
+      held.methods.delete(p.requestId);
+      // Only its own block's (another lease's block is that lease's to say), and only what sends.
+      if (method === 'Network.loadingFailed' && p.blockedReason === 'inspector' && held.want && how && !READS.has(how)) this.deps.note('workerStopped');
+    }
+    return true;
+  }
+
+  /**
+   * Everything let go of, in order: the blocks cleared, Fetch off, detached (what was held failed first: the lease's).
+   * A session that doesn't answer gets the rest of its commands at once (#370). What the tab's leases share goes off only
+   * with the last of them.
+   */
+  async end(): Promise<void> {
+    this.discovering = false;
+    const sessions = [...this.held.entries()];
+    const members = [...this.members.entries()];
+    const pages = [...this.memberPages];
+    this.held.clear();
+    this.members.clear();
+    this.memberPages.clear();
+    this.targets.clear();
+    for (const [page, { onClose }] of pages) (page as unknown as Partial<NodeJS.EventEmitter>).off?.('close', onClose);
+    const c = counts(this.deps.key);
+    // The page's own session's: never waited for (a hung page costs the lease's end nothing more: #370).
+    if (this.discoverCounted && --c.discover === 0) void this.deps.send('Target.setDiscoverTargets', { discover: false }).catch(() => undefined);
+    if (this.serviceWorkersCounted && --c.serviceWorkers === 0) {
+      void this.deps.send('ServiceWorker.disable').catch(() => undefined);
+      forgetLists(c);
+    }
+    this.discoverCounted = this.serviceWorkersCounted = false;
+    const detach = (sessionId: string): [string, object, string?] => ['Target.detachFromTarget', { sessionId }];
+    await Promise.all([
+      ...sessions.map(([sessionId, held]) =>
+        this.inOrder(
+          sessionId,
+          held.type === 'shared_worker'
+            ? [['Network.setBlockedURLs', { urls: [] }, sessionId], ['Network.disable', {}, sessionId], detach(sessionId)]
+            : [['Fetch.disable', {}, sessionId], detach(sessionId)],
+        ),
+      ),
+      // S6: each member's frames' Fetch off; its page's Fetch and auto-attach off, then let go of (its frames with it).
+      ...members
+        .filter(([id, root]) => id !== root)
+        .map(([sessionId]) => this.deps.send('Fetch.disable', {}, sessionId).catch(() => undefined)),
+      ...pages.map(([, { session }]) =>
+        this.inOrder(session, [
+          ['Fetch.disable', {}, session],
+          ['Target.setAutoAttach', { autoAttach: false, waitForDebuggerOnStart: false, flatten: true }, session],
+          detach(session),
+        ]),
+      ),
+    ]);
+  }
+
+  /**
+   * The lease is lost and its debugger gone with it (#618 r2, Opus's note): nothing to send; only its share of what the
+   * tab's leases count let go of, and its state forgotten.
+   */
+  forget(): void {
+    this.discovering = false;
+    for (const [page, { onClose }] of this.memberPages) (page as unknown as Partial<NodeJS.EventEmitter>).off?.('close', onClose);
+    this.held.clear();
+    this.members.clear();
+    this.memberPages.clear();
+    this.targets.clear();
+    const c = counts(this.deps.key);
+    if (this.discoverCounted) c.discover = Math.max(0, c.discover - 1);
+    if (this.serviceWorkersCounted && (c.serviceWorkers = Math.max(0, c.serviceWorkers - 1)) === 0) forgetLists(c);
+    this.discoverCounted = this.serviceWorkersCounted = false;
+  }
+
+  /** One session's commands in order while it answers; once one fails or runs out, the rest at once (#370). */
+  private async inOrder(_session: string, commands: [string, object, string?][]): Promise<void> {
+    for (const [i, [method, params, sessionId]] of commands.entries()) {
+      try {
+        await this.deps.send(method, params, sessionId);
+      } catch {
+        for (const [m, p, s] of commands.slice(i + 1)) void this.deps.send(m, p, s).catch(() => undefined);
+        return;
+      }
+    }
+  }
+
+  /** The service and shared workers there now, in the tab's own context. */
+  private async workersThere(): Promise<TargetInfo[]> {
+    const listed = (await this.deps.send('Target.getTargets', { filter: FILTER })) as { targetInfos?: unknown[] } | undefined;
+    return (listed?.targetInfos ?? []).filter(isTarget).filter((t) => t.browserContextId === undefined || t.browserContextId === this.context);
+  }
+
+  /**
+   * S6: each page of the tab's group attached and held as the tab is: Fetch on, and its frames and dedicated workers
+   * attached as they come; what's held from it failed first when it closes itself. One that can't be found or held: no
+   * action (fail closed).
+   */
+  private async holdMembers(): Promise<void> {
+    const members = this.deps.members();
+    if (!members.length) return;
+    const listed = (await this.deps.send('Target.getTargets', { filter: [{ type: 'page' }] })) as { targetInfos?: unknown[] } | undefined;
+    const pages = (listed?.targetInfos ?? []).filter(isTarget);
+    await Promise.all(
+      members.map(async (member) => {
+        const target = pages.find((t) => this.deps.pageOf(t.targetId) === member);
+        if (!target) throw new Error('a member that can’t be found');
+        this.targets.add(target.targetId);
+        const attached = (await this.deps.send('Target.attachToTarget', { targetId: target.targetId, flatten: true })) as { sessionId?: unknown } | undefined;
+        if (typeof attached?.sessionId !== 'string') throw new Error('a member that can’t be held');
+        const session = attached.sessionId;
+        this.members.set(session, session);
+        // Its own close (window.close(), its opener's kid.close()): what's held from it fails then, best effort: what it
+        // sends as it goes can leave first (Electron destroys the closing page before Chord can hold it: #624).
+        const onClose = () => this.memberGoing(member);
+        this.memberPages.set(member, { session, onClose });
+        (member as unknown as Partial<NodeJS.EventEmitter>).on?.('close', onClose);
+        await this.deps.send('Fetch.enable', { patterns: PATTERNS }, session);
+        await this.deps.send('Target.setAutoAttach', MEMBER_AUTO_ATTACH, session);
+      }),
+    );
+  }
+
+  /**
+   * S6: a member's frame in another process (its requests held, its own frames attached) or dedicated worker (held by
+   * its page's Fetch), let run once it's held; one that can't be held stays paused at its start (as the tab's), and the
+   * next action is refused.
+   */
+  private async holdMemberChild(sessionId: string, root: string, type: string, waiting: boolean): Promise<void> {
+    this.members.set(sessionId, root);
+    try {
+      if (type !== 'worker') {
+        await this.deps.send('Fetch.enable', { patterns: PATTERNS }, sessionId);
+        await this.deps.send('Target.setAutoAttach', MEMBER_AUTO_ATTACH, sessionId);
+      }
+    } catch {
+      if (!this.deps.ended() && this.members.has(sessionId)) this.failed = true;
+      return;
+    }
+    if (waiting) await this.deps.send('Runtime.runIfWaitingForDebugger', {}, sessionId).catch(() => undefined);
+  }
+
+  /** Whether a worker is the tab's sites' (or its group's), in its context, a web one. */
+  private ours(t: TargetInfo, sites = this.deps.sites()): boolean {
+    if (!TYPES.has(t.type)) return false;
+    // An extension's worker (#618 r1) or Chord's own: never the page's.
+    const address = webAddress(t.url);
+    if (!address) return false;
+    if (t.browserContextId !== undefined && t.browserContextId !== this.context) return false;
+    if (!sites) return true;
+    // A web one whose site can't be read (no site list): the tab's (fail closed).
+    const site = reachSiteOf(address);
+    return site === null || sites.has(site);
+  }
+
+  /** One worker attached and held (a service worker) or ready to block (a shared one). */
+  private async take(t: TargetInfo, how: 'begin' | 'late' | 'started'): Promise<string | null> {
+    if (this.targets.has(t.targetId) || this.deps.ended()) return null;
+    this.targets.add(t.targetId);
+    try {
+      const attached = (await this.deps.send('Target.attachToTarget', { targetId: t.targetId, flatten: true })) as { sessionId?: unknown } | undefined;
+      const sessionId = attached?.sessionId;
+      if (typeof sessionId !== 'string') throw new Error('not attached');
+      const held: Held = { targetId: t.targetId, type: t.type as Held['type'], want: false, confirmed: false, queue: Promise.resolve(), methods: new Map() };
+      this.held.set(sessionId, held);
+      if (held.type === 'service_worker') await this.deps.send('Fetch.enable', { patterns: PATTERNS }, sessionId);
+      else {
+        await this.deps.send('Network.enable', NETWORK_BUFFERS, sessionId);
+        if (this.deps.acting() && !this.deps.ended()) {
+          await this.setBlock(sessionId, held, true);
+          // Not blocked only counts if it's still wanted (the tail may have ended meanwhile: #618 r2, Opus's N4).
+          if (held.want && held.confirmed !== true) throw new Error('not blocked');
+        }
+      }
+      if (how === 'late') this.deps.note('workerLate');
+      return sessionId;
+    } catch {
+      // It can't be held: fail closed.
+      this.targets.delete(t.targetId);
+      if (!this.deps.ended()) this.failed = true;
+      return null;
+    }
+  }
+
+  /**
+   * The stopped service workers of the tab's own sites, each started, attached with Fetch on, and stopped again, so the
+   * page's own wake is held from its first request. Bounded (MAX_STARTS); lists not in time, sites that can't be read,
+   * or one that can't be started, held or stopped again: no action (fail closed).
+   */
+  private async startStopped(): Promise<void> {
+    // ServiceWorker that couldn't be turned on sends no lists: refused below.
+    if (!this.hasRegistrations || !this.hasVersions) await Promise.race([new Promise<void>((done) => (this.listed = done)), sleep(WORKER_LIST_MS)]);
+    this.listed = null;
+    if (!this.hasRegistrations || !this.hasVersions) throw new Error('no lists');
+    const own = this.deps.ownSites();
+    if (!own) throw new Error('sites unreadable');
+    // Stopped by its own version's word (by its id: a waiting version of the same script running masks nothing: #618 r2),
+    // and not one whose target this hold holds already (its kept session holds a wake: started by this lease, or
+    // running at its begin; #618 r2, B: never started again).
+    const stopped = [...this.versions.values()].filter(
+      (v) =>
+        v.status === 'activated' &&
+        (v.runningStatus === 'stopped' || v.runningStatus === 'stopping') &&
+        !this.targets.has(this.versionTargets.get(v.versionId) ?? '') &&
+        this.registrations.has(v.registrationId) &&
+        this.ours({ targetId: '', type: 'service_worker', url: v.scriptURL }, own),
+    );
+    if (stopped.length > MAX_STARTS) throw new Error('too many to start');
+    for (const version of stopped) {
+      if (this.deps.ended()) return;
+      await this.deps.send('ServiceWorker.startWorker', { scopeURL: this.registrations.get(version.registrationId)! });
+      const target = await this.findStarted(version);
+      if (!target) throw new Error('not started');
+      if (!(await this.take(target, 'started'))) throw new Error('not held');
+      this.stoppedSeen.delete(version.versionId);
+      await this.deps.send('ServiceWorker.stopWorker', { versionId: version.versionId });
+      if (!(await this.stoppedAgain(version.versionId))) throw new Error('not stopped');
+    }
+  }
+
+  /** The target of a version just started: its own, once the version's update says which (never by its script's address). */
+  private async findStarted(version: Version): Promise<TargetInfo | null> {
+    for (let waited = 0; waited < START_MS && !this.deps.ended(); waited += POLL_MS) {
+      const targetId = this.versions.get(version.versionId)?.targetId;
+      if (targetId && !this.targets.has(targetId)) {
+        const found = (await this.workersThere()).find((t) => t.targetId === targetId);
+        if (found) return found;
+      }
+      await sleep(POLL_MS);
+    }
+    return null;
+  }
+
+  /**
+   * Whether a version started for the action has stopped since (ServiceWorker's updates say so): the instance that lets
+   * its first request through is gone. A request may wake it again at once (the tab's own loads, through it): that one
+   * starts under the session kept, held from its first request.
+   */
+  private async stoppedAgain(versionId: string): Promise<boolean> {
+    for (let waited = 0; waited < START_MS && !this.deps.ended(); waited += POLL_MS) {
+      if (this.stoppedSeen.has(versionId)) return true;
+      await sleep(POLL_MS);
+    }
+    return this.deps.ended();
+  }
+
+  /**
+   * One shared worker's block wanted on or off, sent after any of its commands still going: it sends the state wanted
+   * when it runs, unless that's the one confirmed. One that fails or runs out leaves it unknown (sent again next time).
+   */
+  private setBlock(sessionId: string, held: Held, on: boolean): Promise<void> {
+    held.want = on;
+    const run = held.queue.then(async () => {
+      if (!this.held.has(sessionId)) return;
+      const want = held.want;
+      if (held.confirmed === want) return;
+      try {
+        await this.deps.send('Network.setBlockedURLs', { urls: want ? ['*'] : [] }, sessionId);
+        held.confirmed = want;
+      } catch {
+        held.confirmed = null;
+      }
+    });
+    held.queue = run;
+    return run;
+  }
+
+  /** The shared workers' blocks on or off; one still there that couldn't be turned on fails closed. */
+  private async block(on: boolean): Promise<void> {
+    const shared = [...this.held.entries()].filter(([, held]) => held.type === 'shared_worker');
+    await Promise.all(shared.map(([sessionId, held]) => this.setBlock(sessionId, held, on)));
+    if (on) for (const [sessionId, held] of shared) if (this.held.has(sessionId) && held.want && held.confirmed !== true) this.failed = true;
+  }
+
+  private track(work: Promise<unknown>): void {
+    this.pending.add(work);
+    void work.finally(() => this.pending.delete(work));
+  }
+
+  /** Workers being taken now, waited for (an action's input goes only once they're held), within SETTLE_MS. */
+  private async settled(): Promise<void> {
+    const until = Date.now() + SETTLE_MS;
+    while (this.pending.size) {
+      const left = until - Date.now();
+      const done = left > 0 && (await Promise.race([Promise.all([...this.pending]).then(() => true), sleep(left).then(() => false)]));
+      if (!done) {
+        this.failed = true;
+        return;
+      }
+    }
+  }
+}

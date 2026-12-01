@@ -28,11 +28,17 @@ vi.mock('../../src/main/window', async () => {
 });
 vi.mock('../../src/main/app-icon', () => ({ windowIcon: () => undefined }));
 vi.mock('../../src/main/platform', () => ({ platform: 'linux', applyMaterial: vi.fn(), onUiScale: () => () => undefined, systemInfo: () => ({}), titleBarOverlay: () => ({}), trafficLightPosition: () => ({ x: 0, y: 0 }), windowChromeOptions: () => ({}) }));
-const assisted = vi.hoisted(() => ({ on: false, notes: [] as string[], only: null as Set<object> | null }));
+const assisted = vi.hoisted(() => ({ on: false, notes: [] as string[], only: null as Set<object> | null, reach: { navigation: new Set<string>(), member: new Set<string>(), asked: [] as string[] }, going: [] as unknown[] }));
 vi.mock('../../src/main/control/user-watch', () => ({
   userTabCatching: (contents: object) => assisted.on && (!assisted.only || assisted.only.has(contents)),
   anyUserLease: () => assisted.on,
   noteUserTab: (_c: unknown, what: string, detail: string) => void assisted.notes.push(`${what}: ${detail}`),
+  // #607: no window of a group being acted in here, unless a row says which addresses its gates refuse.
+  userTabReachOpen: () => false,
+  // #608 (#618 r1, B2): a page Chord closes, told to the leases of its group first.
+  userTabMemberGoing: (contents: unknown) => void assisted.going.push(contents),
+  userTabReachMember: (_c: unknown, url: string, as?: string) => (assisted.reach.asked.push(`member ${url}${as && as !== url ? ` as ${as}` : ''}`), assisted.reach.member.has(url)),
+  userTabReachNavigation: (_c: unknown, url: string, as?: string) => (assisted.reach.asked.push(`navigation ${url}${as && as !== url ? ` as ${as}` : ''}`), assisted.reach.navigation.has(url)),
 }));
 
 const agentInput = vi.hoisted(() => ({ on: false }));
@@ -75,7 +81,7 @@ function setup(pinned = false) {
     view.page.emit('will-frame-navigate', event);
     return event;
   };
-  return { open, commands, peeks, clickThenNavigate, navigatedBy, page: view.page };
+  return { open, commands, peeks, clickThenNavigate, navigatedBy, page: view.page, manager };
 }
 
 describe('What the assistant’s click opens from a tab of yours (S18 M2e-2b)', () => {
@@ -192,6 +198,59 @@ describe('What the assistant’s click opens from a tab of yours (S18 M2e-2b)', 
     assisted.on = false;
     assisted.only = null;
     allPages.clear();
+  });
+
+  it('#607: a frame’s navigation, and each redirect, asked of the group’s gates while a lease is on: refused when either says so (#610 r2)', () => {
+    const t = setup();
+    assisted.on = true;
+    try {
+      for (const [gate, url] of [['navigation', 'https://code.example/in'], ['member', 'https://game.example/in']] as const) {
+        assisted.reach[gate].add(url);
+        const nav = { isMainFrame: false, url, initiator: null, preventDefault: vi.fn() };
+        t.page.emit('will-frame-navigate', nav);
+        expect(nav.preventDefault, `will-frame-navigate, ${gate}`).toHaveBeenCalled();
+        const redirect = { preventDefault: vi.fn() };
+        t.page.emit('will-redirect', redirect, url);
+        expect(redirect.preventDefault, `will-redirect, ${gate}`).toHaveBeenCalled();
+        assisted.reach[gate].clear();
+      }
+      // Neither: a redirect goes, and both gates were asked of it.
+      assisted.reach.asked.length = 0;
+      const redirect = { preventDefault: vi.fn() };
+      t.page.emit('will-redirect', redirect, 'https://elsewhere.example/');
+      expect(redirect.preventDefault).not.toHaveBeenCalled();
+      expect(assisted.reach.asked).toEqual(['navigation https://elsewhere.example/', 'member https://elsewhere.example/']);
+      // An about: address is asked by the origin its document will have: its initiator's, or, for a frame with none,
+      // its parent's (#610 r3, (e)).
+      assisted.reach.asked.length = 0;
+      t.page.emit('will-frame-navigate', { isMainFrame: true, url: 'about:blank', initiator: { origin: 'https://game.example' }, preventDefault: vi.fn() });
+      t.page.emit('will-frame-navigate', { isMainFrame: false, url: 'about:srcdoc', initiator: null, frame: { parent: { origin: 'https://code.example' } }, preventDefault: vi.fn() });
+      // A blob: by the address inside it.
+      t.page.emit('will-frame-navigate', { isMainFrame: false, url: 'blob:https://game.example/5d1c', initiator: null, frame: { parent: { origin: 'https://code.example' } }, preventDefault: vi.fn() });
+      expect(assisted.reach.asked).toEqual([
+        'navigation about:blank as https://game.example',
+        'member about:blank as https://game.example',
+        'navigation about:srcdoc as https://code.example',
+        'member about:srcdoc as https://code.example',
+        'navigation blob:https://game.example/5d1c as https://game.example/5d1c',
+        'member blob:https://game.example/5d1c as https://game.example/5d1c',
+      ]);
+      // No lease on anywhere: not asked.
+      assisted.on = false;
+      assisted.reach.asked.length = 0;
+      t.page.emit('will-redirect', { preventDefault: vi.fn() }, 'https://code.example/in');
+      expect(assisted.reach.asked).toEqual([]);
+    } finally {
+      assisted.on = false;
+      assisted.reach.asked.length = 0;
+    }
+  });
+
+  it('#608: a tab’s page Chord closes is told to the leases of its group first (what they hold from it fails before it goes: #618 r1, B2)', () => {
+    const t = setup();
+    assisted.going.length = 0;
+    t.manager.destroy(NODE);
+    expect(assisted.going).toEqual([t.page]);
   });
 
   it('no lease on anywhere: a navigation looks no further, never through every page (#605 r2’s nit)', async () => {
