@@ -1780,9 +1780,9 @@ export class AssistantService {
         // This action's own end: it does nothing to a lease that came after it (Neon's B3, round 3 of #147).
         end: (node) => s.actionEnds.get(node.id)?.shift()?.(),
         // Where navigate or back goes (M2e-2c): a page there sending the tab on to another site asks.
-        going: (node, url) => {
+        going: async (node, url) => {
           const contents = this.browser.tabs.get(node.id)?.webContents;
-          if (contents && !contents.isDestroyed()) userTabGoing(contents, url);
+          if (contents && !contents.isDestroyed()) await userTabGoing(contents, url);
         },
       },
     };
@@ -2457,6 +2457,7 @@ export const USER_TAB_NOTES: Record<UserTabNote, (detail: string) => string> = {
           ? 'Your clipboard changed while the assistant acted, but not by the page itself: a frame inside the page copied something, or you copied something elsewhere. Chord left it as it is; check it before you paste'
           : 'The page asked to use your clipboard; Chord said no',
   unload: () => 'The page has unsaved changes, so it stayed',
+  close: () => 'The page tried to close itself while the assistant acted; it stays until the assistant is done, then closes',
   external: (detail) => `The page tried to open ${detail} in another program; it wasn’t opened`,
 };
 

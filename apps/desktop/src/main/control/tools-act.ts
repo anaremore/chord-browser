@@ -371,7 +371,7 @@ async function actOn(call: Call, tool: ActTool, args: Record<string, unknown>, l
       if (!w) return refuse(lostWhy(call, node.id, page, false));
       // Where it goes: a page there sending the tab on to another site asks too (an open redirect, M2e-2c). Told once
       // the hold is on (Neon's N2 on #151).
-      host.lease?.going(node, goingTo);
+      await host.lease?.going(node, goingTo);
       let went: { loading: boolean } | null = null;
       let sent: string | null = null;
       /** #143: its Send data cards handed over past the call's deadline: they go on, the outcome comes later. */

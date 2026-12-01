@@ -55,6 +55,9 @@ test.beforeAll(async () => {
     // #395, Carbon's probe: two buttons, the same alert each; First's a moment later (after its click's own row, so its
     // alert's row is the chat's last as the assistant's words start).
     '/alerter-two': '<title>Notes</title><button onclick="setTimeout(() => alert(`Saved`), 700)">First</button><button onclick="alert(`Saved`)">Second</button>',
+    // #624: a page that closes itself as the assistant clicks Leave, and sends on its way out (a keepalive POST, a beacon).
+    '/closer':
+      '<title>Lobby</title><button onclick="window.close(); fetch(`/move?gone`, { method: `POST`, body: `x`, keepalive: true }); navigator.sendBeacon(`/move?beacon`, `x`);">Leave</button>',
     '/printer-native': '<title>Receipt</title><p id=log></p><button onclick="log.textContent += `before `; window.print(); log.textContent += `after `;">Print</button>',
     // Round 1 of #346, Neon's B1: a frame's execCommand, the frame then removed, called on the top's document.
     '/printer-detached':
@@ -870,6 +873,50 @@ test('a page whose service worker sends its POSTs: while the assistant acts, its
     reached.length = 0;
     await page.evaluate(() => fetch('/swmove', { method: 'POST', body: 'yours' }));
     await expect.poll(() => reached).toEqual(['POST /swmove?sw']);
+  } finally {
+    await app.close();
+    rmSync(profile, { recursive: true, force: true });
+    rmSync(config, { recursive: true, force: true });
+  }
+});
+
+test('#624: a page that closes itself as the assistant clicks: it stays while it acts, what it sends on its way out is held and asked about, and it closes once the assistant is done', async () => {
+  test.setTimeout(150_000);
+  reached.length = 0;
+  const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
+  const config = mkdtempSync(join(tmpdir(), 'chord-claude-'));
+  const app = await launch(profile, config);
+  try {
+    const shell = await shellOf(app);
+    const panel = await openAssistant(shell);
+    await dispatch(shell, { t: 'tab.open', windowId: (await where(shell)).windowId, url: `${site.origin}/closer` });
+    await expect.poll(() => app.windows().some((p) => p.url().startsWith(`${site.origin}/closer`))).toBe(true);
+    const open = () => app.evaluate(({ webContents }, u) => webContents.getAllWebContents().some((w) => !w.isDestroyed() && w.getURL() === u), `${site.origin}/closer`);
+    await send(panel, act([{ tool: 'snapshot' }, { tool: 'click', name: 'Leave' }]));
+    const siteCard = panel.getByRole('group', { name: /^Let the assistant click and type on / });
+    await expect(siteCard).toBeVisible({ timeout: 20_000 });
+    await shell.waitForTimeout(700);
+    await siteCard.getByRole('button', { name: 'Allow for this chat' }).click();
+    // Its close held: the page stays, said in the chat; what it sent on its way out is held, its card up.
+    await expect(panel.getByText('The page tried to close itself while the assistant acted; it stays until the assistant is done, then closes')).toBeVisible({ timeout: 20_000 });
+    const sendCard = panel.getByRole('group', { name: /^Send data to / });
+    await expect(sendCard.first()).toBeVisible();
+    expect(await open()).toBe(true);
+    expect(reached).toEqual([]);
+    // Not sent: the card's Don't; the page then closes as it asked, and nothing it held went.
+    // Each card answered as it comes (one can replace another as it's asked).
+    await expect
+      .poll(
+        async () => {
+          const n = await sendCard.count();
+          if (n > 0) await sendCard.first().getByRole('button', { name: 'Don’t' }).click({ timeout: 2000 }).catch(() => undefined);
+          return n;
+        },
+        { timeout: 30_000 },
+      )
+      .toBe(0);
+    await expect.poll(open, { timeout: 30_000 }).toBe(false);
+    expect(reached.filter((r) => r.startsWith('POST /move'))).toEqual([]);
   } finally {
     await app.close();
     rmSync(profile, { recursive: true, force: true });
