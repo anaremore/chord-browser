@@ -28,11 +28,20 @@ let O = '';
 const HOST = `<title>Host</title><main>
 <button onclick="for (const k of [window.kidTab, window.kidPop]) { try { k && k.postMessage('close', '*'); } catch {} }">Close kids</button>
 <button onclick="fetch(location.origin.replace('localhost', '127.0.0.2') + '/move?host', { method: 'POST', body: 'x' }).catch(() => {})">Ping</button>
+<button onclick="window.kidPop && window.kidPop.postMessage('frame', '*')">Kid frame</button>
+<button onclick="window.kidPop && window.kidPop.postMessage('self', '*')">Kid self</button>
+<button onclick="window.kidPop && window.kidPop.postMessage('away', '*')">Kid away</button>
 <button onclick="void 0">Plain</button>
 </main>`;
 const KID = (name: string) =>
   `<title>Kid ${name}</title><button id=c style="position:fixed;left:0;top:0;width:200px;height:80px" onclick="window.close()">Close me</button>` +
-  `<script>addEventListener('message', (e) => { if (e.data !== 'close') return; window.close(); fetch('/move?kid-${name}', { method: 'POST', body: 'x', keepalive: true }).catch(() => {}); });</script>`;
+  // Row 9: a frame of its own site (in its process), which it can send elsewhere.
+  `<iframe id=sub src="/sub?n=${name}" style="position:fixed;top:100px"></iframe>` +
+  `<script>addEventListener('message', (e) => {` +
+  ` if (e.data === 'frame') return void (document.getElementById('sub').contentWindow.location = '/sub?n=${name}-moved');` +
+  ` if (e.data === 'self') return void (location.href = '/kid?n=${name}-self');` +
+  ` if (e.data === 'away') return void (location = location.origin.replace('127.0.0.1', '127.0.0.2') + '/kid?n=${name}-away');` +
+  ` if (e.data !== 'close') return; window.close(); fetch('/move?kid-${name}', { method: 'POST', body: 'x', keepalive: true }).catch(() => {}); });</script>`;
 
 test.beforeAll(async () => {
   server = createServer((req, res) => {
@@ -45,6 +54,7 @@ test.beforeAll(async () => {
     }
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
     if (url.pathname === '/kid') return void res.end(KID(url.searchParams.get('n') ?? 'x'));
+    if (url.pathname === '/sub') return void res.end(`<title>Sub</title><p>sub ${url.searchParams.get('n')}</p>`);
     res.end(HOST);
   });
   await new Promise<void>((d) => server.listen(0, '0.0.0.0', d));
@@ -56,7 +66,7 @@ const HELD_NOTE = /A window of this page tried to close itself while the assista
 const STOPPED_LINE = /You used another window of this page, so I stopped this step/;
 
 test('#635: a window of the group closing itself while the assistant acts: held, said, its sends held; after the tail it goes; your click there mid-step goes and stops the step, the hold kept', async () => {
-  test.setTimeout(300_000);
+  test.setTimeout(900_000);
   test.skip(!process.env['CI'] && !process.env['CHORD_E2E_DISPLAY'], 'Linux container or CI');
   const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
   const config = mkdtempSync(join(tmpdir(), 'chord-claude-'));
@@ -77,14 +87,14 @@ test('#635: a window of the group closing itself while the assistant acts: held,
     const other = O.replace('localhost', '127.0.0.1');
     const alive = (part: string) => app.evaluate(({ webContents }, p) => webContents.getAllWebContents().some((w) => !w.isDestroyed() && w.getURL().includes(p)), part);
     /** A fresh host on screen, with its two windows of another site, each clicked once by you before the lease. */
-    const setUp = async (n: string) => {
+    const setUp = async (n: string, clicked = true) => {
       await dispatch(shell, { t: 'tab.navigate', nodeId: hostTab, url: `${O}/host` });
       await expect.poll(() => app.evaluate(({ webContents }, u) => webContents.getAllWebContents().some((w) => w.getURL() === u && !w.isLoading()), `${O}/host`)).toBe(true);
       await app.evaluate(({ webContents }, [u, o, k]) => webContents.getAllWebContents().find((w) => w.getURL() === u)!.executeJavaScript(`window.kidTab = window.open('${o}/kid?n=tab${k}'); window.kidPop = window.open('${o}/kid?n=pop${k}', 'pop${k}', 'width=400,height=300'); 1`, true), [`${O}/host`, other, n] as const);
       for (const kid of [`tab${n}`, `pop${n}`]) await expect.poll(() => alive(`n=${kid}`)).toBe(true);
       await shell.waitForTimeout(1200);
-      // A click of yours in each (its sticky activation), well before the lease.
-      await app.evaluate(({ webContents }, k) => {
+      // A click of yours in each (its sticky activation), well before the lease (row 4′: none).
+      if (clicked) await app.evaluate(({ webContents }, k) => {
         for (const w of webContents.getAllWebContents().filter((x) => x.getURL().includes(`n=tab${k}`) || x.getURL().includes(`n=pop${k}`))) {
           w.sendInputEvent({ type: 'mouseDown', x: 300, y: 200, button: 'left', clickCount: 1 });
           w.sendInputEvent({ type: 'mouseUp', x: 300, y: 200, button: 'left', clickCount: 1 });
@@ -160,6 +170,73 @@ test('#635: a window of the group closing itself while the assistant acts: held,
     expect(ten.closed, 'its Close went').toBe(true);
     expect(ten.line, 'said').toBeGreaterThan(0);
     expect(ten.hostSent, 'the hold kept: the host’s send never went').toBe(false);
+
+    // Logged first, asserted at the end (each row's own words).
+    const measured: Record<string, unknown> = {};
+    const urlOf = (part: string) => app.evaluate(({ webContents }, p) => webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL().includes(p))?.getURL() ?? 'gone', part);
+    const frameOf = (part: string) =>
+      app.evaluate(({ webContents }, p) => {
+        const w = webContents.getAllWebContents().find((x) => !x.isDestroyed() && x.getURL().includes(p));
+        return w ? (w.mainFrame.framesInSubtree.find((f) => f !== w.mainFrame)?.url ?? 'none') : 'gone';
+      }, part);
+
+    // Row 9 (N1, T2): the member's own frame's in-script navigation, and its own location.href, while the assistant acts.
+    await setUp('3');
+    arrived.length = 0;
+    await turn([{ tool: 'snapshot', args: { find: 'Kid frame' } }, { tool: 'click', name: 'Kid frame' }, { sleep: 1500 }, { tool: 'snapshot', args: { find: 'Kid self' } }, { tool: 'click', name: 'Kid self' }, { sleep: 1500 }, { tool: 'snapshot', args: { find: 'Plain' } }]);
+    measured['9 frame'] = await frameOf('n=pop3');
+    measured['9 self'] = await urlOf('n=pop3-self');
+    await shell.waitForTimeout(9000);
+
+    // Row 4′: windows you never clicked in: their close escapes (T3); what #618's memberGoing net still catches.
+    await setUp('4', false);
+    arrived.length = 0;
+    await turn([{ tool: 'snapshot', args: { find: 'Close kids' } }, { tool: 'click', name: 'Close kids' }, { sleep: 2500 }, { tool: 'snapshot', args: { find: 'Plain' } }]);
+    measured['4′ open'] = { tab: await alive('n=tab4'), pop: await alive('n=pop4') };
+    measured['4′ reached'] = arrived.filter((a) => a.includes('kid'));
+    await shell.waitForTimeout(9000);
+
+    // Row 5 (cost): a turn's time with the group's two windows held, and with none (each a click on Plain).
+    const timed = async () => {
+      const t0 = Date.now();
+      await turn([{ tool: 'snapshot', args: { find: 'Plain' } }, { tool: 'click', name: 'Plain' }]);
+      return Date.now() - t0;
+    };
+    await setUp('5');
+    const withMembers = [await timed(), (await shell.waitForTimeout(9000), await timed())];
+    await dispatch(shell, { t: 'tab.navigate', nodeId: hostTab, url: `${O}/host?alone` });
+    await shell.waitForTimeout(9000);
+    for (const w of ['tab5', 'pop5']) await app.evaluate(({ webContents }, k) => webContents.getAllWebContents().filter((x) => x.getURL().includes(`n=${k}`)).forEach((x) => x.close()), w);
+    await shell.waitForTimeout(1500);
+    const alone = [await timed(), (await shell.waitForTimeout(9000), await timed())];
+    measured['5 turn ms (2 members, none)'] = { withMembers, alone };
+
+    // Row 6 (S1): the acted tab closed mid-step with a clicked member popup open: the member's own close (no gesture
+    // of this moment) tried 2 s and 7 s on.
+    await setUp('6');
+    let closedAt = 0;
+    await turn([{ tool: 'snapshot', args: { find: 'Ping' } }, { tool: 'click', name: 'Ping' }], async () => {
+      await dispatch(shell, { t: 'tab.close', windowId, nodeId: hostTab });
+      closedAt = Date.now();
+    });
+    const tryClose = () => app.evaluate(({ webContents }) => void webContents.getAllWebContents().find((x) => x.getURL().includes('n=pop6'))?.executeJavaScript('window.close(); 1', false).catch(() => 0));
+    await shell.waitForTimeout(Math.max(0, closedAt + 2000 - Date.now()));
+    await tryClose();
+    await shell.waitForTimeout(800);
+    measured['6 at 2 s: still open'] = await alive('n=pop6');
+    await shell.waitForTimeout(Math.max(0, closedAt + 7000 - Date.now()));
+    await tryClose();
+    await shell.waitForTimeout(800);
+    measured['6 at 7 s: still open'] = await alive('n=pop6');
+
+    console.log(`[#635 rows] ${JSON.stringify(measured)}`);
+    // Row 9 (measured): a window of the group navigating itself (its frame, its own address) while the assistant acts is
+    // refused by #607's guard (tabs.ts' guardRelatedNavigations), before the close hold sees anything.
+    expect([measured['9 frame'], measured['9 self']], 'row 9: refused by #607').toEqual([expect.stringContaining('sub?n=pop3'), 'gone']);
+    // Row 4′ (T3, a stated limit): windows never clicked in close freely, and what they send as they go isn't held.
+    expect(measured['4′ open'], 'row 4′').toEqual({ tab: false, pop: false });
+    // Row 6 (S1): with the acted tab gone mid-step, the member's own close isn't held long (gone at 2 s already).
+    expect(measured['6 at 7 s: still open'], 'row 6: its close goes').toBe(false);
   } finally {
     await app.close();
     rmSync(profile, { recursive: true, force: true });
