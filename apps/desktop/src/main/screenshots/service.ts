@@ -207,7 +207,8 @@ export class Screenshots {
     return Promise.all(
       (await store.list()).map(async (entry) => {
         const thumb = await store.thumb(entry.id);
-        return { ...entry, thumb: thumb ? `data:image/jpeg;base64,${thumb.toString('base64')}` : null, assistant: this.deps.assistantReady(w, entry.url) };
+        // None, or one left out (it didn't answer in time, #657): the list's plain placeholder, never an empty image.
+        return { ...entry, thumb: thumb?.byteLength ? `data:image/jpeg;base64,${thumb.toString('base64')}` : null, assistant: this.deps.assistantReady(w, entry.url) };
       }),
     );
   }
@@ -226,9 +227,10 @@ export class Screenshots {
     if (action === 'assistant') {
       const ask = last?.entry.id === id ? last.ask : await store.ask(id);
       const thumb = last?.entry.id === id ? last.thumb : await store.thumb(id);
-      if (!ask || !thumb || !this.deps.assistantReady(w, entry.url)) return;
+      if (!ask || !this.deps.assistantReady(w, entry.url)) return;
       const k = Math.min(1, ASK_SIDE / Math.max(entry.width, entry.height));
-      this.deps.askAssistant(w.id, { mime: 'image/jpeg', width: Math.round(entry.width * k), height: Math.round(entry.height * k), bytes: ask, thumb });
+      // A thumbnail left out (#657): the composer shows the picture it sends instead, never an empty one.
+      this.deps.askAssistant(w.id, { mime: 'image/jpeg', width: Math.round(entry.width * k), height: Math.round(entry.height * k), bytes: ask, thumb: thumb?.byteLength ? thumb : ask });
       return;
     }
     if (action === 'copy') {
