@@ -9,7 +9,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { _electron as electron, expect, test, type Page } from '@playwright/test';
-import { dispatch, isShell as isShellUrl, newPage, runAction, tabIdByTitle, where } from './a11y-kit';
+import { dispatch, isShell as isShellUrl, newPage, pageWhere, runAction, tabIdByTitle, where } from './a11y-kit';
 import { failOnMainErrors, watchForMainErrors } from './main-errors';
 
 failOnMainErrors();
@@ -48,6 +48,8 @@ test.beforeAll(async () => {
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
     if (url.pathname === '/kid') return void res.end(KID(url.searchParams.get('n') ?? 'x'));
     if (url.pathname === '/w') return void res.end(W(url.searchParams.get('n') ?? 'x'));
+    // E2E 3: a window of the group whose sandboxed frame shows a link (the page menu opens it from there: #606).
+    if (url.pathname === '/kidmenu') return void res.end(`<title>Kid menu</title><iframe name=s sandbox="allow-scripts allow-popups" srcdoc="<a id=go href='${O.replace('localhost', '127.0.0.1')}/w?n=menu' target=_blank>go</a>"></iframe>`);
     if (url.pathname === '/sub') return void res.end(`<title>Sub</title><p>sub ${url.searchParams.get('n')}</p>`);
     res.end(HOST);
   });
@@ -251,6 +253,84 @@ test('#652, B1 (Sonnet’s design review): a window a member’s script opens wh
     const measured = { wOpen: await app.evaluate(({ webContents }) => webContents.getAllWebContents().some((w) => w.getURL().includes('/w?n=b1'))), carded: (await cards()) > before, reached: arrived.filter((a) => a.includes('w-b1')) };
     console.log(`[#652 B1] ${JSON.stringify(measured)}`);
     expect(measured).toEqual({ wOpen: true, carded: true, reached: [] });
+  } finally {
+    await app.close();
+    rmSync(profile, { recursive: true, force: true });
+    rmSync(config, { recursive: true, force: true });
+  }
+});
+
+test('#652 (N1, N2, E2E 3): the page menu’s open from a window of the group’s sandboxed frame mid-step opens, and joins no group (no opener)', async () => {
+  test.setTimeout(1_500_000);
+  test.skip(!process.env['CI'] && !process.env['CHORD_E2E_DISPLAY'], 'Linux container or CI');
+  const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
+  const config = mkdtempSync(join(tmpdir(), 'chord-claude-'));
+  mkdirSync(join(profile, 'downloads'), { recursive: true });
+  const env: Record<string, string> = { ...(process.env as Record<string, string>), CHORD_USER_DATA: profile, CHORD_HOME_URL: `${O}/host`, CHORD_ASSISTANT_CLAUDE: fake, CHORD_ASSISTANT_CODEX: join(config, 'no-codex'), CLAUDE_CONFIG_DIR: config, CHORD_DOWNLOADS_DIR: join(profile, 'downloads'), CHORD_E2E_HOOKS: '1' };
+  delete env['ELECTRON_RUN_AS_NODE'];
+  const app = await watchForMainErrors(await electron.launch({ chromiumSandbox: true, args: [appDir, '--no-first-run'], env, cwd: appDir }));
+  try {
+    const isShell = (p: Page) => p.url().startsWith('chord://shell');
+    await expect.poll(() => app.windows().some(isShell), { timeout: 20000 }).toBe(true);
+    const shell = app.windows().find(isShell)!;
+    await shell.evaluate(() => (window as unknown as { chord: { action: { run(a: string): Promise<void> } } }).chord.action.run('assistant.toggle'));
+    const panel = shell.getByRole('complementary', { name: 'Assistant' });
+    await panel.getByRole('button', { name: 'Use this' }).first().click();
+    await panel.getByRole('button', { name: 'Got it' }).click();
+    const { windowId } = await where(shell);
+    const hostTab = await tabIdByTitle(shell, 'Host');
+    const other = O.replace('localhost', '127.0.0.1');
+    /** A fresh host on screen, with its two windows of another site, each clicked once by you before the lease. */
+    type Hooks = { chordTestHooks: { contextMenu(id: number): string[] | null; chooseContextMenuItem(id: number, label: string): void } };
+    // M: a member popup of another site the host opened before the lease, its sandboxed frame showing a link.
+    await app.evaluate(({ webContents }, [u, o]) => webContents.getAllWebContents().find((w) => w.getURL() === u)!.executeJavaScript(`window.kidPop = window.open('${o}/kidmenu', 'popmenu', 'width=400,height=300'); 1`, true), [`${O}/host`, other] as const);
+    const m = await pageWhere(app, (u) => u.endsWith('/kidmenu'));
+    const mId = await app.evaluate(({ webContents }) => webContents.getAllWebContents().find((w) => w.getURL().endsWith('/kidmenu'))!.id);
+    await dispatch(shell, { t: 'tab.activate', windowId, nodeId: hostTab });
+    await shell.waitForTimeout(1500);
+    const lines = (): { tool: string; result: string }[][] => {
+      try {
+        return readFileSync(join(config, 'acting.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+      } catch {
+        return [];
+      }
+    };
+    /** One turn of `steps`; the site card allowed, Send data cards refused (or left up: `during`, run while one is). */
+    const turn = async (steps: object[], during?: () => Promise<void>) => {
+      const start = lines().length;
+      const input = panel.getByRole('textbox', { name: 'Message' });
+      await input.fill(`Act: ${JSON.stringify(steps)}`);
+      await input.press('Enter');
+      let ran = false;
+      const t0 = Date.now();
+      while (lines().length <= start && Date.now() - t0 < 90_000) {
+        const site = panel.getByRole('group', { name: /^Let the assistant click and type on / }).last().getByRole('button', { name: 'Allow for this chat' });
+        if (await site.isVisible().catch(() => false)) await site.click().catch(() => undefined);
+        const card = panel.getByRole('group', { name: /^Send data to / }).last();
+        if (await card.isVisible().catch(() => false)) {
+          if (during && !ran) {
+            ran = true;
+            await during();
+          } else await card.getByRole('button', { name: 'Don’t', exact: true }).click().catch(() => undefined);
+        }
+        await shell.waitForTimeout(150);
+      }
+      await shell.waitForTimeout(800);
+      return lines()[start] ?? [];
+    };
+    let menu: string[] | null = null;
+    await turn([{ tool: 'snapshot', args: { find: 'Ping' } }, { tool: 'click', name: 'Ping' }], async () => {
+      // Mid-step: your right-click on the frame's link, then the menu's Open link in new tab.
+      await m.frameLocator('iframe[name="s"]').locator('#go').click({ button: 'right' });
+      await expect.poll(() => app.evaluate((_e, i) => (globalThis as unknown as Hooks).chordTestHooks.contextMenu(i), mId)).toContain('Open link in new tab');
+      menu = await app.evaluate((_e, i) => (globalThis as unknown as Hooks).chordTestHooks.contextMenu(i), mId);
+      await app.evaluate((_e, [i, l]) => (globalThis as unknown as Hooks).chordTestHooks.chooseContextMenuItem(i, l), [mId, 'Open link in new tab'] as const);
+      await shell.waitForTimeout(2000);
+    });
+    const opened = await app.evaluate(({ webContents }) => webContents.getAllWebContents().filter((w) => !w.isDestroyed() && w.getURL().includes('/w?n=menu')).map((w) => ({ opener: Boolean(w.opener) })));
+    const refusedNote = (await panel.getByText(/w\?n=menu in a new tab or window; it wasn’t opened/).count()) > 0;
+    console.log(`[#652 E2E 3] ${JSON.stringify({ menu, opened, refusedNote })}`);
+    expect({ opened, refusedNote }).toEqual({ opened: [{ opener: false }], refusedNote: false });
   } finally {
     await app.close();
     rmSync(profile, { recursive: true, force: true });

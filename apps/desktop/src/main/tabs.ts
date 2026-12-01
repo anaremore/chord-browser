@@ -71,7 +71,12 @@ export const openedBy = new WeakMap<WebContents, WebContents>();
  */
 function recordOpener(guest: WebContents, by: WebContents): void {
   openedBy.set(guest, by);
-  userTabGroupJoined(guest);
+  // Never in the way of the page being made (#665 r1, Sonnet's N2): a failure here refuses the next action anyway.
+  try {
+    userTabGroupJoined(guest);
+  } catch {
+    /* the backstop (actionOn) takes it on */
+  }
 }
 
 /** Each page `contents` came from, nearest first: its opener, its opener's, …, through closed ones too. */

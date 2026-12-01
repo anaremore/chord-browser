@@ -27,7 +27,16 @@
  */
 import { randomBytes } from 'node:crypto';
 import { CLOSE_HOLD_WORLD, closeBinding, closeHold, closeUntil, PRINT_HOLD_WORLD, printAsks, printBinding, printHold, printUntil } from '../agents/agent-scripts';
-import { webContents as electronContents, type WebContents } from 'electron';
+import { app as electronApp, webContents as electronContents, type WebContents } from 'electron';
+
+/** Whether Chord runs unpackaged (a test seam's gate): false whenever it can't be told. */
+function unpackaged(): boolean {
+  try {
+    return electronApp?.isPackaged === false;
+  } catch {
+    return false;
+  }
+}
 import { withDebugger } from '../debugger-queue';
 import { reachConflict, reachMembers, reachReady, reachSiteKnown, reachSiteOf, reachSites, reachUnknown, type ReachConflict } from './reach';
 import { failHeld, failHeldFrom, holdSends, holding, sendHoldDeps, unholdSends, type SendHoldDeps } from './sends';
@@ -652,6 +661,9 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
     // S1: never longer than the action's own life (AFTER_MS on), renewed as actions go on.
     closeFar: () => Date.now() + AFTER_MS,
     closeHeld: (page) => noteMemberClose(lease, page),
+    // A window joining now: held as the lease's own close is now (#665 r1, S6): far while an action runs, the tail's end
+    // during it, none once idle (its close is its own then, and nothing would say it).
+    closeNow: () => (lease.actions > 0 ? Date.now() + AFTER_MS : lease.sendsUntil > Date.now() ? lease.sendsUntil : 0),
   });
   /** What the action's click sets off, in the page or a frame: caught for the chat (each command bounded). */
   // Every catch on, or none: one that fails (or times out) fails the lease closed, as Fetch does (Neon's B3 on #150).
@@ -918,8 +930,8 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
   if (!(await lease.workers.begin()) && !lease.ended && !me.cancelled) return giveUp('workers');
   if (lease.ended || lease.frameFailed || me.cancelled || contents.isDestroyed() || !debug.isAttached()) return giveUp();
   // Test only (#652's B1 row): a pause between the begin's reads of the group and the handout, for a window to join
-  // in. Never in a packaged build (`process.defaultApp`: Electron running an unpackaged app).
-  const pause = (process as { defaultApp?: boolean }).defaultApp === true ? Number(process.env['CHORD_TEST_HANDOUT_DELAY_MS'] ?? 0) : 0;
+  // in. Never in a packaged build (#665 r1, N3: `app.isPackaged`).
+  const pause = unpackaged() ? Number(process.env['CHORD_TEST_HANDOUT_DELAY_MS'] ?? 0) : 0;
   if (pause > 0) await new Promise((done) => setTimeout(done, Math.min(pause, 10_000)));
   // #652 (B1): a window that joined the group while this lease was set up (its hook sees only leases handed out): held
   // first; the last read and the handout in one tick.
