@@ -320,18 +320,37 @@ const isLeaseKey = (key: string): boolean => /^[0-9a-f]{8,32}$/.test(key);
  * page's own capture beforeunload listener added before the lease that calls `stopImmediatePropagation()`: this pair
  * then never runs (measured, Sonnet on #634 r2; the page owns listener order).
  */
-/** `member`: a window of the group's (#635): its close goes while it has your activation (no click of Chord's is ever there). */
-export const closeHold = (token: string, member = false): string => {
+export const closeHold = (token: string): string => {
   if (!isToken(token)) throw new Error('not a close token');
   return String.raw`(() => {
   ${closeKeys(token)}
   // The top frame only (Sonnet's B on #634 r2): a same-process frame's beforeunload for its top's navigation isn't its own.
   try { if (self !== self.top) return true; } catch { return true; }
   if (self[HELD] === true) return true;
-  // Held while any lease's deadline is ahead (#635, S2).
-  const ahead = () => { const now = Date.now(); for (const key in self[UNTIL]) if (now < self[UNTIL][key]) return true; return false; };
+  // Held while any lease's deadline is ahead (#635, S2): 'tab' if a lease acting in this page has one, else 'member' if
+  // a lease holding it as a window of its group has (each entry's own kind: #664 r1, S3, never the first install's).
+  const ahead = () => {
+    const now = Date.now();
+    let member = false;
+    for (const key in self[UNTIL]) {
+      const e = self[UNTIL][key];
+      if (!e || !(now < e.until)) continue;
+      if (!e.member) return 'tab';
+      member = true;
+    }
+    return member ? 'member' : null;
+  };
   const add = EventTarget.prototype.addEventListener;
   const later = typeof queueMicrotask === 'function' ? queueMicrotask : (f) => Promise.resolve().then(f);
+  // #664 r1 (Opus's S): your own click or key in this page, in the task it runs in only (a close its handler makes).
+  let yours = false;
+  const mine = (event) => {
+    if (!event.isTrusted) return;
+    yours = true;
+    setTimeout(() => { yours = false; }, 0);
+  };
+  add.call(self, 'click', mine, true);
+  add.call(self, 'keydown', mine, true);
   let going = null;
   try {
     const nav = self.navigation;
@@ -358,9 +377,11 @@ export const closeHold = (token: string, member = false): string => {
     if (!event.isTrusted) return;
     const was = going;
     going = null;
-    if (!ahead()) return;
-    // A window of the group you just used (its activation is yours: the assistant never clicks there): yours goes (#635).
-    if (${member ? 'true' : 'false'}) { try { if (self.navigator.userActivation && self.navigator.userActivation.isActive) return; } catch { /* held */ } }
+    const held = ahead();
+    if (!held) return;
+    // A window of the group, closed by your own click or key there in this task (its Close): yours goes (#635's one
+    // rule). Never in a page a lease acts in itself (the assistant's own click there).
+    if (held === 'member' && yours) return;
     // Dispatched from an empty stack: a navigation the browser runs (Chord's, or the page's form or refresh), never a close.
     if (emptied) return;
     let navigating = false;
@@ -378,9 +399,15 @@ export const closeHold = (token: string, member = false): string => {
 })()`;
 };
 
-/** #624: a lease's close-hold deadline in the page (ms; 0: over), its own entry only (#635, S2: `lease`, its key). */
-export const closeUntil = (token: string, lease: string, until: number): string => {
+/**
+ * #624: a lease's close-hold deadline in the page (ms; 0: over, its entry taken out: #664 r1, N3), its own entry only
+ * (#635, S2: `lease`, its key). `member`: the page is a window of that lease's group, not the page it acts in (S3).
+ */
+export const closeUntil = (token: string, lease: string, until: number, member = false): string => {
   if (!isToken(token)) throw new Error('not a close token');
   if (!isLeaseKey(lease)) throw new Error('not a lease key');
-  return `(() => { ${closeKeys(token)} self[UNTIL]['${lease}'] = ${Math.max(0, Math.floor(until))}; return true; })()`;
+  const at = Math.max(0, Math.floor(until));
+  return at > 0
+    ? `(() => { ${closeKeys(token)} self[UNTIL]['${lease}'] = { until: ${at}, member: ${member ? 'true' : 'false'} }; return true; })()`
+    : `(() => { ${closeKeys(token)} delete self[UNTIL]['${lease}']; return true; })()`;
 };

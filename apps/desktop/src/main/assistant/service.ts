@@ -593,8 +593,9 @@ export class AssistantService {
   userUsedTab(nodeId: NodeId, why = 'your input'): void {
     const contents = this.browser.tabs.get(nodeId)?.webContents;
     const acting = Boolean(contents && !contents.isDestroyed() && userTabActing(contents));
-    // #635 and #652's one rule: a tab that's a window of an acted tab's group (never one it acts in itself).
-    if (contents && !contents.isDestroyed() && !acting) this.userUsedWindow(contents);
+    // #635 and #652's one rule: a tab that's a window of another acted tab's group, even one another chat acts in
+    // itself (#664 r1, S3: its member entry released, that tab's step stopped).
+    if (contents && !contents.isDestroyed()) this.userUsedWindow(contents);
     if (contents && !contents.isDestroyed()) {
       // The typing guard is the assistant's to drop only while it acts there: an outside agent's (G4) is left alone
       // (Neon's B3, round 2).

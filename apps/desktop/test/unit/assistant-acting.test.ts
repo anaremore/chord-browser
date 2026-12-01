@@ -2091,7 +2091,7 @@ describe('The lease on a tab of yours (S18 M2e-2a, C1)', () => {
   describe('#624: the page’s own close, held while the assistant acts', () => {
     const closeAdds = (t: ReturnType<typeof yourTab>) => printAdds(t).filter((a) => a.worldName === CLOSE_HOLD_WORLD);
     // The lease's own entry among the page's deadlines (#635, S2).
-    const until = (source: string) => Number(/self\[UNTIL\]\['[0-9a-f]+'\] = (\d+)/.exec(source)?.[1] ?? NaN);
+    const until = (source: string) => (/delete self\[UNTIL\]\['[0-9a-f]+'\]/.test(source) ? 0 : Number(/self\[UNTIL\]\['[0-9a-f]+'\] = \{ until: (\d+)/.exec(source)?.[1] ?? NaN));
 
     it('on in the page’s top frame only (never a frame’s session), said through the lease’s own session on it, by its own token (never the print hold’s); no gesture given (Fable’s review)', async () => {
       const t = yourTab();

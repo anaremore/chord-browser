@@ -30,17 +30,17 @@ const HOST = `<title>Host</title><main>
 <button onclick="fetch(location.origin.replace('localhost', '127.0.0.2') + '/move?host', { method: 'POST', body: 'x' }).catch(() => {})">Ping</button>
 <button onclick="window.kidPop && window.kidPop.postMessage('frame', '*')">Kid frame</button>
 <button onclick="window.kidPop && window.kidPop.postMessage('self', '*')">Kid self</button>
-<button onclick="window.kidPop && window.kidPop.postMessage('away', '*')">Kid away</button>
 <button onclick="void 0">Plain</button>
 </main>`;
 const KID = (name: string) =>
   `<title>Kid ${name}</title><button id=c style="position:fixed;left:0;top:0;width:200px;height:80px" onclick="window.close()">Close me</button>` +
+  // #664 r1: a close your click sets off a task later (only closeRelease lets it go); and a spot that does nothing.
+  `<button id=l style="position:fixed;left:200px;top:0;width:150px;height:80px" onclick="setTimeout(() => { window.close(); fetch('/move?kid-${name}-later', { method: 'POST', body: 'x', keepalive: true }).catch(() => {}); }, 300)">Later</button>` +
   // Row 9: a frame of its own site (in its process), which it can send elsewhere.
   `<iframe id=sub src="/sub?n=${name}" style="position:fixed;top:100px"></iframe>` +
   `<script>addEventListener('message', (e) => {` +
   ` if (e.data === 'frame') return void (document.getElementById('sub').contentWindow.location = '/sub?n=${name}-moved');` +
   ` if (e.data === 'self') return void (location.href = '/kid?n=${name}-self');` +
-  ` if (e.data === 'away') return void (location = location.origin.replace('127.0.0.1', '127.0.0.2') + '/kid?n=${name}-away');` +
   ` if (e.data !== 'close') return; window.close(); fetch('/move?kid-${name}', { method: 'POST', body: 'x', keepalive: true }).catch(() => {}); });</script>`;
 
 test.beforeAll(async () => {
@@ -66,7 +66,7 @@ const HELD_NOTE = /A window of this page tried to close itself while the assista
 const STOPPED_LINE = /You used another window of this page, so I stopped this step/;
 
 test('#635: a window of the group closing itself while the assistant acts: held, said, its sends held; after the tail it goes; your click there mid-step goes and stops the step, the hold kept', async () => {
-  test.setTimeout(900_000);
+  test.setTimeout(1_500_000);
   test.skip(!process.env['CI'] && !process.env['CHORD_E2E_DISPLAY'], 'Linux container or CI');
   const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
   const config = mkdtempSync(join(tmpdir(), 'chord-claude-'));
@@ -173,6 +173,48 @@ test('#635: a window of the group closing itself while the assistant acts: held,
 
     // Logged first, asserted at the end (each row's own words).
     const measured: Record<string, unknown> = {};
+    const tell = (code: string) => app.evaluate(({ webContents }, [u, c]) => void webContents.getAllWebContents().find((w) => w.getURL() === u)?.executeJavaScript(c, false).catch(() => 0), [`${O}/host`, code] as const);
+
+    // #664 r1 (B): a step waiting on its card past AFTER_MS: a member's close 8 s in is still held (renewed).
+    await shell.waitForTimeout(9000);
+    await setUp('7');
+    arrived.length = 0;
+    await turn([{ tool: 'snapshot', args: { find: 'Ping' } }, { tool: 'click', name: 'Ping' }], async () => {
+      await shell.waitForTimeout(8000);
+      await tell("window.kidPop.postMessage('close', '*'); 1");
+      await shell.waitForTimeout(1500);
+      measured['B: a close 8 s into a step, held'] = { open: await alive('n=pop7'), reached: arrived.filter((x) => x.includes('kid-pop7')) };
+    });
+
+    // #664 r1 (Opus's S): your click in the popup off its Close (in the tail), then the next step's page-driven close:
+    // held (your click counts only in its own task).
+    await shell.waitForTimeout(9000);
+    await setUp('8');
+    arrived.length = 0;
+    await turn([{ tool: 'snapshot', args: { find: 'Plain' } }, { tool: 'click', name: 'Plain' }]);
+    await app.evaluate(({ webContents }) => {
+      const kid = webContents.getAllWebContents().find((x) => x.getURL().includes('n=pop8'))!;
+      kid.sendInputEvent({ type: 'mouseDown', x: 380, y: 280, button: 'left', clickCount: 1 });
+      kid.sendInputEvent({ type: 'mouseUp', x: 380, y: 280, button: 'left', clickCount: 1 });
+    });
+    await shell.waitForTimeout(300);
+    await turn([{ tool: 'snapshot', args: { find: 'Close kids' } }, { tool: 'click', name: 'Close kids' }, { sleep: 2000 }, { tool: 'snapshot', args: { find: 'Plain' } }]);
+    measured['S: your click off its Close, then the page’s close next step'] = { open: await alive('n=pop8'), reached: arrived.filter((x) => x.includes('kid-pop8')) };
+
+    // N7: closeRelease alone: your click on Later mid-step closes it a task later (the in-script exemption can't).
+    await shell.waitForTimeout(9000);
+    await setUp('9');
+    await turn([{ tool: 'snapshot', args: { find: 'Ping' } }, { tool: 'click', name: 'Ping' }], async () => {
+      await app.evaluate(({ webContents }) => {
+        const kid = webContents.getAllWebContents().find((x) => x.getURL().includes('n=pop9'))!;
+        kid.sendInputEvent({ type: 'mouseDown', x: 270, y: 30, button: 'left', clickCount: 1 });
+        kid.sendInputEvent({ type: 'mouseUp', x: 270, y: 30, button: 'left', clickCount: 1 });
+      });
+      await shell.waitForTimeout(1500);
+    });
+    measured['N7: closeRelease alone (a close a task after your click)'] = await alive('n=pop9');
+    await shell.waitForTimeout(9000);
+
     const urlOf = (part: string) => app.evaluate(({ webContents }, p) => webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL().includes(p))?.getURL() ?? 'gone', part);
     const frameOf = (part: string) =>
       app.evaluate(({ webContents }, p) => {
@@ -219,15 +261,16 @@ test('#635: a window of the group closing itself while the assistant acts: held,
       await dispatch(shell, { t: 'tab.close', windowId, nodeId: hostTab });
       closedAt = Date.now();
     });
-    const tryClose = () => app.evaluate(({ webContents }) => void webContents.getAllWebContents().find((x) => x.getURL().includes('n=pop6'))?.executeJavaScript('window.close(); 1', false).catch(() => 0));
-    await shell.waitForTimeout(Math.max(0, closedAt + 2000 - Date.now()));
+    // The member *tab* (a popup goes with its opener: #664 r1, Sonnet's S).
+    const tryClose = () => app.evaluate(({ webContents }) => void webContents.getAllWebContents().find((x) => x.getURL().includes('n=tab6'))?.executeJavaScript('window.close(); 1', false).catch(() => 0));
+    await shell.waitForTimeout(Math.max(0, closedAt + 300 - Date.now()));
     await tryClose();
-    await shell.waitForTimeout(800);
-    measured['6 at 2 s: still open'] = await alive('n=pop6');
+    await shell.waitForTimeout(500);
+    measured['6 at 0.3 s: still open'] = await alive('n=tab6');
     await shell.waitForTimeout(Math.max(0, closedAt + 7000 - Date.now()));
     await tryClose();
     await shell.waitForTimeout(800);
-    measured['6 at 7 s: still open'] = await alive('n=pop6');
+    measured['6 at 7 s: still open'] = await alive('n=tab6');
 
     console.log(`[#635 rows] ${JSON.stringify(measured)}`);
     // Row 9 (measured): a window of the group navigating itself (its frame, its own address) while the assistant acts is
@@ -235,8 +278,15 @@ test('#635: a window of the group closing itself while the assistant acts: held,
     expect([measured['9 frame'], measured['9 self']], 'row 9: refused by #607').toEqual([expect.stringContaining('sub?n=pop3'), 'gone']);
     // Row 4′ (T3, a stated limit): windows never clicked in close freely, and what they send as they go isn't held.
     expect(measured['4′ open'], 'row 4′').toEqual({ tab: false, pop: false });
-    // Row 6 (S1): with the acted tab gone mid-step, the member's own close isn't held long (gone at 2 s already).
-    expect(measured['6 at 7 s: still open'], 'row 6: its close goes').toBe(false);
+    // Row 6 (S1): with the acted tab gone mid-step, the member tab's own close is still held a moment, then goes.
+    expect([measured['6 at 0.3 s: still open'], measured['6 at 7 s: still open']], 'row 6').toEqual([true, false]);
+    // Row 5: no measurable cost (within 50% and 300 ms of a turn with none).
+    const [w, a] = [Math.max(...withMembers), Math.max(...alone)];
+    expect(w, 'row 5').toBeLessThanOrEqual(a * 1.5 + 300);
+    // #664 r1 rows.
+    expect(measured['B: a close 8 s into a step, held'], 'B').toEqual({ open: true, reached: [] });
+    expect(measured['S: your click off its Close, then the page’s close next step'], 'S: per task').toEqual({ open: true, reached: [] });
+    expect(measured['N7: closeRelease alone (a close a task after your click)'], 'N7').toBe(false);
   } finally {
     await app.close();
     rmSync(profile, { recursive: true, force: true });

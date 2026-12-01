@@ -516,7 +516,7 @@ describe('The acted tab’s sites’ background workers (#608)', () => {
     endUserLease(t.contents);
     await vi.advanceTimersByTimeAsync(10);
     const last = t.sent.filter((c) => c.session === session);
-    const zero = last.findIndex((c) => c.method === 'Page.addScriptToEvaluateOnNewDocument' && /\] = 0;/.test(String(c.params['source'])));
+    const zero = last.findIndex((c) => c.method === 'Page.addScriptToEvaluateOnNewDocument' && /delete self\[UNTIL\]/.test(String(c.params['source'])));
     expect(zero, 'its deadline to 0').toBeGreaterThan(-1);
     expect(zero).toBeLessThan(last.findIndex((c) => c.method === 'Fetch.disable'));
   });
@@ -532,7 +532,7 @@ describe('The acted tab’s sites’ background workers (#608)', () => {
     expect(watch.userTabMemberInput(page as unknown as WebContents)).toEqual([t.contents]);
     await vi.advanceTimersByTimeAsync(0);
     const zero = t.sent.slice(before).find((c) => c.session === session && c.method === 'Page.addScriptToEvaluateOnNewDocument');
-    expect(String(zero?.params['source'])).toMatch(/\] = 0;/);
+    expect(String(zero?.params['source'])).toMatch(/delete self\[UNTIL\]/);
     expect([watch.userLeaseLost(t.contents), watch.userStoppedFromMember(t.contents)]).toEqual([true, true]);
     // Never released: still catching, what it sends still the assistant's.
     expect(watch.userTabCatching(t.contents)).toBe(true);
@@ -545,6 +545,57 @@ describe('The acted tab’s sites’ background workers (#608)', () => {
     // In the tail only: its close goes, nothing stops.
     expect(watch.userTabMemberInput(page as unknown as WebContents)).toEqual([]);
     expect(watch.userLeaseLost(t.contents)).toBe(false);
+    endUserLease(t.contents);
+  });
+
+  it('#664 r1: a member’s close deadline renewed while an action runs (B), and stopped as it ends; a second action’s join moves it far again; a move that fails refuses that action only (Opus’s S)', async () => {
+    vi.useFakeTimers();
+    const fail = new Set<string>();
+    const t = yourTab({ fail });
+    member(t);
+    const session = () => t.sessionOf('member-page')!;
+    const fars = () => t.sent.filter((c) => c.session === session() && c.method === 'Page.addScriptToEvaluateOnNewDocument' && /until: \d+, member: true/.test(String(c.params['source']))).length;
+    const action = await watch.beginUserAction(t.contents, 'chat:1', t.deps);
+    expect(action.begun).toBe('on');
+    const atBegin = fars();
+    // A step waiting on its card outlives AFTER_MS: renewed every 3 s meanwhile.
+    await vi.advanceTimersByTimeAsync(3100);
+    expect(fars()).toBe(atBegin + 1);
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(fars()).toBe(atBegin + 2);
+    action.end();
+    await vi.advanceTimersByTimeAsync(0);
+    const atEnd = fars();
+    // Past the tail (1.5 s), the lease still on: no renewal since the action ended.
+    await vi.advanceTimersByTimeAsync(3500);
+    expect(fars(), 'no renewal once it ended').toBe(atEnd);
+    // A second action joining it, after the tail: far again before its input (Opus: the gate a join's move closes).
+    const second = await watch.beginUserAction(t.contents, 'chat:1', t.deps);
+    expect(second.begun).toBe('on');
+    expect(fars()).toBeGreaterThan(atEnd);
+    second.end();
+    await vi.advanceTimersByTimeAsync(0);
+    // Its move fails: that action refused; the next, with it answering again, goes.
+    fail.add(`Page.addScriptToEvaluateOnNewDocument@${session()}`);
+    expect((await watch.beginUserAction(t.contents, 'chat:1', t.deps)).begun).toBe('workers');
+    fail.clear();
+    const fourth = await watch.beginUserAction(t.contents, 'chat:1', t.deps);
+    expect(fourth.begun).toBe('on');
+    fourth.end();
+    endUserLease(t.contents);
+  });
+
+  it('#664 r1 (Sonnet’s S): a member’s held close is said with that window as fromPage (the private, off-chord and unreadable rules apply)', async () => {
+    vi.useFakeTimers();
+    const { closeBinding } = await import('../../src/main/agents/agent-scripts');
+    const t = yourTab();
+    const page = member(t);
+    const seen: unknown[][] = [];
+    const action = await watch.beginUserAction(t.contents, 'chat:1', { ...t.deps, note: (...args: unknown[]) => void seen.push(args) });
+    t.debug.emit('message', {}, 'Runtime.bindingCalled', { name: closeBinding(watch.closeTokenOf(page as unknown as WebContents)), payload: 'close' }, t.sessionOf('member-page'));
+    const said = seen.find((a) => a[0] === 'memberClose');
+    expect(said?.[3]).toBe(page);
+    action.end();
     endUserLease(t.contents);
   });
 

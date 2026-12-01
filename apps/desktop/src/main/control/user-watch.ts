@@ -280,7 +280,15 @@ function notePrint(lease: Lease): void {
 function noteMemberClose(lease: Lease, page: WebContents): void {
   if (lease.membersClosing.has(page)) return;
   lease.membersClosing.add(page);
-  lease.deps.note('memberClose', '', page.isDestroyed() ? undefined : page.getURL());
+  // As noteUserTab's `fromPage` (#664 r1, Sonnet's S): a private or off chord's window, or one whose address can't be
+  // read, named by nothing.
+  let from: string | undefined;
+  try {
+    from = page.isDestroyed() ? undefined : page.getURL();
+  } catch {
+    from = undefined;
+  }
+  lease.deps.note('memberClose', '', from, page);
 }
 
 /** #624: the page tried to close itself while held: said once a lease; the page is left open (Fable's review). */
@@ -427,7 +435,7 @@ export function userTabMemberInput(page: WebContents): WebContents[] {
   const stopped: WebContents[] = [];
   for (const acted of leased) {
     const lease = leases.get(acted);
-    if (!lease || lease.ended || !handedOutLeases.has(lease) || !lease.workers.holdsMember(page)) continue;
+    if (acted === page || !lease || lease.ended || !handedOutLeases.has(lease) || !lease.workers.holdsMember(page)) continue;
     void lease.workers.closeRelease(page);
     if (lease.actions > 0) {
       lost.add(acted);
@@ -1050,7 +1058,8 @@ function endAction(contents: WebContents, lease: Lease): void {
   lease.sendsUntil = started + TAIL_MS;
   // #624: the page's close held as long as what it sends is (its unload's sends after that are its own).
   void moveClose(contents.debugger, lease, lease.sendsUntil, true);
-  // #635: the group's windows' closes too, held as long as what they send is.
+  // #635: the group's windows' closes too, held as long as what they send is (their renewal stopped first: #664 r1).
+  lease.workers.closeStop();
   void lease.workers.closeMove(lease.sendsUntil);
   // #608, N3: the shared workers send as ever once the tail is over (not at the lease's end, up to CARD_WAIT_MS on).
   lease.tailTimer = setTimeout(() => {
