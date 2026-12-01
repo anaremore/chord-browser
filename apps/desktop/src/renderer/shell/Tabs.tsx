@@ -225,6 +225,14 @@ export function SidebarDnd({
     if (waiting) release(waiting.held);
     // Only a new state drawn lets go.
   }, [state]);
+  // The list gone (its chord switched away, the sidebar collapsed): its moment's wait goes with it (#570 r1, Opus's N2).
+  useEffect(
+    () => () => {
+      if (letting.current) clearTimeout(letting.current.timer);
+      letting.current = null;
+    },
+    [],
+  );
 
   /**
    * The drop is over (round 1 of #570, SF2): a reorder dnd-kit reports after it (onDragOver, 10–90 ms on, from the
