@@ -91,7 +91,7 @@ import { FindInPage } from './find';
 import { send } from './ipc';
 import { attachShortcuts, watchYourHands, type KeyboardHandlers } from './keyboard';
 import { setShortcutOverrides, shortcutOverrides } from './shortcut-overrides';
-import { IdleKeeper, type IdleTiming } from './idle';
+import { IdleKeeper, keptAwake, type IdleTiming } from './idle';
 import { MiniWindows } from './mini-window';
 import { MediaWatcher } from './media';
 import { liveOf, Peeks } from './peek';
@@ -2996,11 +2996,34 @@ export class Browser {
    * before the failure could otherwise still send around the proxy. What was typed in it, and its scroll, may be lost.
    */
   holdPages(ses: Session): void {
+    this.closePagesIn(ses);
+  }
+
+  /**
+   * A session whose route changed (#467, rounds 1 and 2 of #525): its pages close and come back from their history, as
+   * for a failing proxy (holdPages), so nothing they opened on the old route carries on (a stream, a WebSocket), whatever
+   * the page: one with a beforeunload handler (close skips it), one a form POST answered (it loads its address again as a
+   * GET, never a second POST), and one whose new route never answers (the old page is gone at once, not when a new one
+   * commits). A tab off screen sleeps, and loads when it's shown; one kept awake on purpose (keptAwake: an agent's, one
+   * playing sound…) loads again at once instead. An open Peek or mini window closes and its address opens as a tab, in
+   * the background: the change was made in Settings, so nothing takes the focus or switches a window's chord. A page with
+   * a load already waiting at the gate (an address typed during the change) keeps it: that load goes on the new route.
+   * What was typed in a page, and its scroll, may be lost.
+   */
+  reroutePages(ses: Session): void {
+    this.closePagesIn(ses, { keep: (contents) => this.tabs.loadWaiting(contents), background: true });
+  }
+
+  /**
+   * holdPages' and reroutePages' work: the session's Peeks, mini windows and tabs closed, but those `keep` names. With
+   * `background`, a Peek's or mini window's address opens as a tab behind the one showing, in its own chord.
+   */
+  private closePagesIn(ses: Session, { keep = () => false, background = false }: { keep?: (contents: WebContents) => boolean; background?: boolean } = {}): void {
     // A page that isn't a tab yet (Peek, a mini window) in that session closes with what shows it, as openFlaggedAsTab
     // closes them (Neon's SF1-r3: never a Peek card or a mini window left open on a closed page); then any page left.
     // Each one's address opens as a tab, held like the rest (Carbon's SF6): a Peek's in its window, a mini window's in
     // its chord's. After the tabs below are held, so a new one isn't put to sleep with them.
-    const promoted: { w: AppWindow; url: string; sandbox?: TabSandbox }[] = [];
+    const promoted: { w: AppWindow; url: string; chordId?: string; sandbox?: TabSandbox }[] = [];
     for (const w of this.windows.values()) {
       // An open Peek, and one growing into the frame (Open in Today), each: a growing one's page closes below with the
       // session's floating pages, so its growth ends with no tab of it (#455), and its address is kept here as an open
@@ -3025,22 +3048,38 @@ export class Browser {
       const onChord = [...this.windows.values()].find((x) => !x.isPrivate && this.store.state.windows[x.id]?.activeChordId === chordId);
       const w = onChord ?? this.normalWindowForLinks({ quiet: true });
       if (!w) continue;
-      if (this.store.state.windows[w.id]?.activeChordId !== chordId) this.store.dispatch({ t: 'chord.activate', windowId: w.id, chordId });
       // A mini window showing a popup's page (#613 r1): its tab carries the mark, read before its page closes below.
       const sandbox = this.tabs.floatingSandbox(nodeId);
+      if (background) {
+        promoted.push({ w, url, chordId, ...(sandbox ? { sandbox } : {}) });
+        continue;
+      }
+      if (this.store.state.windows[w.id]?.activeChordId !== chordId) this.store.dispatch({ t: 'chord.activate', windowId: w.id, chordId });
       promoted.push({ w, url, ...(sandbox ? { sandbox } : {}) });
     }
     this.tabs.closeFloatingIn(ses);
-    this.holdTabs(ses);
-    for (const { w, url, sandbox } of promoted) this.store.dispatch({ t: 'tab.open', windowId: w.id, url, ...(sandbox ? { sandbox } : {}) });
+    this.holdTabs(ses, keep);
+    for (const { w, url, chordId, sandbox } of promoted) {
+      this.store.dispatch({ t: 'tab.open', windowId: w.id, url, ...(background ? { background: true } : {}), ...(chordId ? { chordId } : {}), ...(sandbox ? { sandbox } : {}) });
+    }
   }
 
-  /** holdPages' tabs: each tab's page in `ses` closes, its history kept. */
-  private holdTabs(ses: Session): void {
-    const held = [...this.tabs.entries()].filter(([, contents]) => !contents.isDestroyed() && contents.session === ses).map(([nodeId]) => nodeId);
+  /**
+   * holdPages' tabs: each tab's page in `ses` closes, its history kept; but those `keep` names. One off screen sleeps,
+   * unless it's kept awake on purpose (keptAwake, a page playing, an agent's full speed): that one's page is made again
+   * at once, as a shown one's is (#525 r2), so its bar and its sound aren't lost to a sleep.
+   */
+  private holdTabs(ses: Session, keep: (contents: WebContents) => boolean = () => false): void {
+    const held = [...this.tabs.entries()].filter(([, contents]) => !contents.isDestroyed() && contents.session === ses && !keep(contents)).map(([nodeId]) => nodeId);
     if (!held.length) return;
     const onScreen = (nodeId: NodeId) => [...this.windows.values()].some((w) => shownTabs(this.store.state, w.id).includes(nodeId));
     for (const nodeId of held) {
+      if (!onScreen(nodeId) && this.awake(nodeId)) {
+        this.tabs.sleep(nodeId);
+        this.histories.touch(nodeId, true);
+        this.tabs.ensure(nodeId);
+        continue;
+      }
       if (!onScreen(nodeId)) {
         this.store.dispatch({ t: 'tab.sleep', nodeId });
         // The store leaves some alone (a tab in a window closed but remembered, one with no `live` entry): their page
@@ -3052,6 +3091,11 @@ export class Browser {
       this.histories.touch(nodeId, true);
     }
     for (const w of this.windows.values()) if (held.some((nodeId) => shownTabs(this.store.state, w.id).includes(nodeId))) this.showPanes(w);
+  }
+
+  /** A tab that stays awake on purpose, as IdleKeeper keeps it. */
+  private awake(nodeId: NodeId): boolean {
+    return keptAwake(this.store.state.live[nodeId]) || this.tabs.isPlaying(nodeId) || (this.agentIsFullSpeed?.(nodeId) ?? false);
   }
 
   /**
