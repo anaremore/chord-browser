@@ -31,7 +31,7 @@ import { guardOps, type GuardOps, type GuardSend } from './control/guard-world';
 import { failHeldForTests } from './control/sends';
 import { userLeaseLost } from './control/user-watch';
 import { frameSessionsOf } from './agents/pickers';
-import { app, BaseWindow, clipboard, nativeTheme, net, powerMonitor, session, shell, webContents, type ContextMenuParams, type Session, type WebContents } from 'electron';
+import { app, BaseWindow, clipboard, nativeTheme, net, powerMonitor, session, shell, webContents, type ContextMenuParams, type Session, type WebContents, webFrameMain } from 'electron';
 import type { ImportEnv } from '../import/detect';
 import { AdBlocking } from './ad-blocking/service';
 import { FILTER_LISTS } from './ad-blocking/lists';
@@ -199,6 +199,9 @@ const passwords = new PasswordService({
 const passwordDetector = createPasswordDetector({
   preloadPath: join(import.meta.dirname, '../preload/passwords.cjs'),
   agentPath: join(import.meta.dirname, 'passwords/agent.js'),
+  // A frame sign-in's frames (#68): found by address at its submit, followed by tree node id.
+  frameOf: (processId, routingId) => webFrameMain.fromId(processId, routingId)?.frameTreeNodeId,
+  framesOf: (contents) => contents.mainFrame.framesInSubtree.map((frame) => ({ id: frame.frameTreeNodeId, url: frame.url })),
 });
 /** Work the first window doesn't need waits until launch is over. */
 const afterLaunch = new AfterLaunch();

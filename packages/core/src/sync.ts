@@ -252,6 +252,9 @@ export function localChordFields(chord: Chord): SyncValues | null {
  */
 export function localNodeFields(node: SidebarNode, icon: string | null): SyncValues | null {
   if (node.section !== 'pinned') return null;
+  // A sandboxed popup's tab, pending or marked (#601): never synced. An older Chord elsewhere would open it as a fresh,
+  // unsandboxed page; one synced before it was marked goes from sync, as a tab leaving Pinned does.
+  if (node.kind === 'tab' && node.sandbox) return null;
   const set = { ...nodeRecord(node, ANY, icon).set };
   if (node.kind === 'tab') {
     delete set['url'];

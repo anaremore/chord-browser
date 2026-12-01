@@ -57,7 +57,7 @@ const LIVE_CHORD = 'JOIN chord c ON c.id = n.chord_id AND c.deleted_at IS NULL';
 
 export function exportCounts(sql: Sql): ExportCounts {
   const count = (text: string, ...params: string[]) => num((sql(text).get(...params) as Row)['n']);
-  const tabs = (section: string) => count(`SELECT COUNT(*) AS n FROM node n JOIN tab t ON t.node_id = n.id ${LIVE_CHORD} WHERE n.deleted_at IS NULL AND n.section = ?`, section);
+  const tabs = (section: string) => count(`SELECT COUNT(*) AS n FROM node n JOIN tab t ON t.node_id = n.id ${LIVE_CHORD} WHERE n.deleted_at IS NULL AND n.section = ? AND t.sandbox IS NULL`, section);
   const themes = parseJson<unknown>((sql(`SELECT value FROM setting WHERE key = 'themes'`).get() as Row | undefined)?.['value'], []);
   const images = new Set<string>();
   for (const r of sql(`SELECT body FROM assistant_message WHERE body LIKE '%"images":%'`).all() as Row[]) {
@@ -162,6 +162,8 @@ export function* exportRecords(sql: Sql, options: ExportOptions): Generator<Expo
   }
   for (const node of nodes) {
     if (node.section !== 'pinned') continue;
+    // A sandboxed popup's tab (#601): never exported. An older Chord's import would open it as a fresh, unsandboxed page.
+    if (node.kind === 'tab' && node.sandbox) continue;
     const r = nodeRow.get(node.id)!;
     yield { phase: 'setup', record: nodeRecord(node, stamp(r), node.kind === 'tab' ? iconFor(r['favicon_key']) : null) };
   }
@@ -199,6 +201,8 @@ export function* exportRecords(sql: Sql, options: ExportOptions): Generator<Expo
 
   for (const node of nodes) {
     if (node.section !== 'today') continue;
+    // A sandboxed popup's tab (#601): never exported. An older Chord's import would open it as a fresh, unsandboxed page.
+    if (node.kind === 'tab' && node.sandbox) continue;
     const r = nodeRow.get(node.id)!;
     yield { phase: 'today', record: nodeRecord(node, stamp(r), node.kind === 'tab' ? iconFor(r['favicon_key']) : null) };
   }
