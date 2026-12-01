@@ -31,6 +31,12 @@ const ASK_SIDE = 1568;
 const HIT_MS = 500;
 /** How long a capture may take before it's given up on (a whole long page takes a moment). */
 const CAPTURE_MS = 15_000;
+/**
+ * How long the thumbnail and the assistant's copy may each take, once the picture itself is taken: a stalled one is left
+ * out (no thumbnail, no Ask about it) rather than keeping a page drawn whole for its scroller meanwhile (#657 CI: on
+ * Windows a JPEG capture after the PNG once stalled past 5 s).
+ */
+const EXTRA_MS = 2_000;
 /** How long finding and drawing a page's main scroller whole may take (#656): a long page has many elements to look at. */
 const EXPAND_MS = 3_000;
 
@@ -351,9 +357,10 @@ export class Screenshots {
       const png = Buffer.from(shot.data, 'base64');
       // The thumbnail: its top, at most 16:10, small and as a JPEG, made by Chromium too.
       const top = { ...clip, height: Math.min(clip.height, clip.width * 0.625) };
-      const small = await send<{ data: string }>('Page.captureScreenshot', { format: 'jpeg', quality: 70, captureBeyondViewport: true, clip: { ...top, scale: Math.min(1, THUMB_WIDTH / (clip.width * screen)) } });
+      const extra = <T>(method: string, params?: object) => pageCall(debug.sendCommand(method, params) as Promise<T>, null, EXTRA_MS);
+      const small = await extra<{ data: string }>('Page.captureScreenshot', { format: 'jpeg', quality: 70, captureBeyondViewport: true, clip: { ...top, scale: Math.min(1, THUMB_WIDTH / (clip.width * screen)) } });
       // What the assistant is sent, if you ask it: the whole picture, at most 1,568 px a side.
-      const sized = await send<{ data: string }>('Page.captureScreenshot', { format: 'jpeg', quality: 80, captureBeyondViewport: true, clip: { ...clip, scale: Math.min(scale, ASK_SIDE / (Math.max(clip.width, clip.height) * screen)) } });
+      const sized = await extra<{ data: string }>('Page.captureScreenshot', { format: 'jpeg', quality: 80, captureBeyondViewport: true, clip: { ...clip, scale: Math.min(scale, ASK_SIDE / (Math.max(clip.width, clip.height) * screen)) } });
       return { png, thumb: Buffer.from(small?.data ?? '', 'base64'), ask: sized?.data ? Buffer.from(sized.data, 'base64') : null, width: png.readUInt32BE(16), height: png.readUInt32BE(20) };
     } finally {
       if (attr && !c.contents.isDestroyed()) {

@@ -34,13 +34,15 @@ test.beforeAll(async () => {
       '</div>',
     // #657 r1 (B1, B2): a strict style policy (no inline styles), a side nav scrolled beside the panel, and the page's own
     // count of what its policy refused.
+    // Each Full page fixture its own height (the strict page 31 rows, the fade 28, the panel 30, the settle 25): Windows'
+    // clipboard outlives the app between rows, so a picture is told as this row's own by its height (#657 CI).
     '/strict':
       `<meta http-equiv="Content-Security-Policy" content="style-src 'nonce-n657'; script-src 'unsafe-inline'"><title>Strict</title>` +
       '<style nonce="n657">html, body { height: 100%; margin: 0; overflow: hidden } header { height: 60px; background: rgb(40, 160, 40) }' +
       ' #row { display: flex; height: calc(100% - 60px) } #nav { width: 240px; overflow: auto } #list { flex: 1; overflow: auto }' +
       ' #nav div { height: 40px } #list div { height: 80px } .r0 { background: rgb(150, 150, 150) } .r1 { background: rgb(200, 200, 200) } .last { background: rgb(220, 40, 40) }</style>' +
       '<header></header><div id="row"><div id="nav">' + '<div class="r0">Nav</div>'.repeat(40) + '</div><div id="list">' +
-      Array.from({ length: 30 }, (_, i) => `<div class="${i === 29 ? 'last' : i % 2 ? 'r1' : 'r0'}">Row ${i + 1}</div>`).join('') +
+      Array.from({ length: 31 }, (_, i) => `<div class="${i === 30 ? 'last' : i % 2 ? 'r1' : 'r0'}">Row ${i + 1}</div>`).join('') +
       '</div></div><script>window.refused = 0; document.addEventListener("securitypolicyviolation", () => window.refused++);</script>',
     // #657 r2 (B-1): an app shell that fades in once (`forwards`), and (S-2) a list whose height has a transition,
     // nothing scrolled.
@@ -48,7 +50,7 @@ test.beforeAll(async () => {
       '<title>Fade</title><style>html, body { height: 100%; margin: 0; overflow: hidden } #app { height: 100%; opacity: 0; animation: fin 0.2s forwards }' +
       ' @keyframes fin { to { opacity: 1 } } header { height: 60px; background: rgb(40, 160, 40) } #list { height: calc(100% - 60px); overflow: auto }</style>' +
       '<div id="app"><header></header><div id="list">' +
-      Array.from({ length: 30 }, (_, i) => `<div style="height: 80px; background: ${i === 29 ? 'rgb(220, 40, 40)' : i % 2 ? 'rgb(200, 200, 200)' : 'rgb(150, 150, 150)'}">Row ${i + 1}</div>`).join('') +
+      Array.from({ length: 28 }, (_, i) => `<div style="height: 80px; background: ${i === 27 ? 'rgb(220, 40, 40)' : i % 2 ? 'rgb(200, 200, 200)' : 'rgb(150, 150, 150)'}">Row ${i + 1}</div>`).join('') +
       '</div></div>',
     // 25 rows, so its picture is told from the fade's by its height, with no clipboard cleared (Windows, #657 CI).
     '/settle':
@@ -247,8 +249,9 @@ test('Full page under a strict style policy, a side nav scrolled beside the pane
 
     await startCapture(shell, overlay);
     await overlay.keyboard.press('f');
-    // The header and the whole panel, its last row at the bottom.
-    await expect.poll(async () => (await clipboardImage(app))?.height).toBe(60 + 30 * 80);
+    // The header and the whole panel, its last row at the bottom. This capture's own picture, by its height: once it's on
+    // the clipboard, the page has been put back.
+    await expect.poll(async () => (await clipboardImage(app))?.height).toBe(60 + 31 * 80);
     expect(await clipboardImage(app)).toMatchObject({ bottom: [220, 40, 40] });
     // Both scrolls back (the nav stretched with its row meanwhile), nothing left on any element, and nothing the
     // page's policy had to refuse (a report-uri would have sent it). On a miss, what's on each element says why.
@@ -276,7 +279,7 @@ test('Full page on a page that faded in, and on a list whose height animates: th
     await expect.poll(() => fade.evaluate(() => getComputedStyle(document.getElementById('app')!).opacity)).toBe('1');
     await startCapture(shell, overlay);
     await overlay.keyboard.press('f');
-    await expect.poll(async () => (await clipboardImage(app))?.height).toBe(60 + 30 * 80);
+    await expect.poll(async () => (await clipboardImage(app))?.height).toBe(60 + 28 * 80);
     expect(await clipboardImage(app)).toMatchObject({ rgb: [40, 160, 40], bottom: [220, 40, 40] });
     // Nor does the fade play again.
     expect(await fade.evaluate(() => getComputedStyle(document.getElementById('app')!).opacity)).toBe('1');
