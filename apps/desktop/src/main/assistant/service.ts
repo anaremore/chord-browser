@@ -2460,6 +2460,9 @@ export const USER_TAB_NOTES: Record<UserTabNote, (detail: string) => string> = {
   // #624: left open after the assistant is done (Fable's review: closing it would guess, and run its unload's sends).
   close: () => 'The page tried to close itself while the assistant acted; Chord kept it open, and what it sent as it went waits on your answer',
   external: (detail) => `The page tried to open ${detail} in another program; it wasn’t opened`,
+  // #605 r2 (SF2): this page's own move, kept from happening while a tab related to it (its opener, or one it opened) was
+  // under the assistant's click too.
+  related: (detail) => `The page wasn’t moved to ${detail}: a tab related to it was still under the assistant’s last action`,
   // #624 (Fable's review): fixed words for each (permissions.ts' NOT_WHILE_ACTING), never the page's.
   asked: (detail) => `The page asked to ${detail} while the assistant acted; Chord said no`,
 };

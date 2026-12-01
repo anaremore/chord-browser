@@ -6,7 +6,7 @@ const { powerMonitor } = await import('electron');
 const { IdleKeeper } = await import('../../src/main/idle');
 
 /** A window on one tab, with a second tab in the background, hidden since time 0. */
-function setup({ onBattery = false, memoryLow = false, sleepAfterMs = 1000, fullSpeed = [] as string[] } = {}) {
+function setup({ onBattery = false, memoryLow = false, sleepAfterMs = 1000, fullSpeed = [] as string[], sandboxed = [] as string[] } = {}) {
   let state: State = emptyState();
   const theme = { stops: [{ l: 0.72, c: 0.12, h: 270 }], grain: 0.2, appearance: 'auto' as const };
   state.chords['c1'] = { id: 'c1', profileId: 'default', name: 'Personal', icon: '✦', theme, rank: 'a0', createdAt: 0 };
@@ -26,6 +26,7 @@ function setup({ onBattery = false, memoryLow = false, sleepAfterMs = 1000, full
         isPlaying: () => false,
         // Asking a page whether it's in picture-in-picture takes a moment.
         inPictureInPicture: () => new Promise<boolean>((resolve) => (answerPip = resolve)),
+        sandboxed: (nodeId: NodeId) => sandboxed.includes(nodeId),
       },
       isCapturing: () => false,
       memoryLow: () => memoryLow,
@@ -64,6 +65,12 @@ describe('the idle check', () => {
 
   it('keeps an agent’s tab awake while its session runs it at full speed, past its bar’s 45 s (SF1 on #361)', async () => {
     const t = setup({ fullSpeed: ['t1'] });
+    await t.keeper.check(10_000);
+    expect(t.dispatched).toEqual([]);
+  });
+
+  it('keeps a popup’s tab awake whose sandbox a fresh page would drop (#598; #605 r1, N5)', async () => {
+    const t = setup({ sandboxed: ['t1'] });
     await t.keeper.check(10_000);
     expect(t.dispatched).toEqual([]);
   });

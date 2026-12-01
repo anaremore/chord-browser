@@ -408,4 +408,10 @@ export const MIGRATIONS: readonly string[] = [
   UPDATE profile SET partition = 'migrating:' || id WHERE is_default = 0 AND substr(id, 1, 8) <> 'private-';
   UPDATE profile SET partition = 'persist:p-' || replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(id, '_', '__'), 'A', '_a'), 'B', '_b'), 'C', '_c'), 'D', '_d'), 'E', '_e'), 'F', '_f'), 'G', '_g'), 'H', '_h'), 'I', '_i'), 'J', '_j'), 'K', '_k'), 'L', '_l'), 'M', '_m'), 'N', '_n'), 'O', '_o'), 'P', '_p'), 'Q', '_q'), 'R', '_r'), 'S', '_s'), 'T', '_t'), 'U', '_u'), 'V', '_v'), 'W', '_w'), 'X', '_x'), 'Y', '_y'), 'Z', '_z') WHERE is_default = 0 AND substr(id, 1, 8) <> 'private-';
   `,
+  // 26 (#601): a sandboxed popup's tab, and its archived copy: what's known of its sandbox (core's TabSandbox, as JSON),
+  // so a fresh page is never made for it, after a relaunch too. Null on every other tab.
+  `
+  ALTER TABLE tab ADD COLUMN sandbox TEXT;
+  ALTER TABLE archive_item ADD COLUMN sandbox TEXT;
+  `,
 ];

@@ -135,7 +135,9 @@ export function settleSplits(state: State): Set<NodeId> {
     // As it is now: a split settled before this one may have taken nodes out, or put them in.
     const inside = [...new Set(inSplits.get(split.id))].map((id) => nodeOf(state, id)).filter((n): n is SidebarNode => n?.parentId === split.id);
     // A split holds only tabs, of its own chord and section; anything else steps out, just after it.
-    const pane = (n: SidebarNode) => n.kind === 'tab' && n.chordId === split.chordId && n.section === split.section;
+    // Never a sandboxed popup's tab (#601; #609 r1, SF-3): its page is its own (never made again), and sync never carries
+    // it, so a split with one couldn't be the same on another computer. It steps out, as a stray.
+    const pane = (n: SidebarNode) => n.kind === 'tab' && !n.sandbox && n.chordId === split.chordId && n.section === split.section;
     // Which is which before any steps out: stepping out can give a stray tab this split's section.
     const strays = inside.filter((n) => !pane(n));
     const members = inside.filter(pane).sort(byRank) as TabNode[];

@@ -12,6 +12,7 @@ import type { Toast } from '@chord/ipc';
 import type { Session, WebContents } from 'electron';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AgentChords, type Going } from '../../src/main/agents/chords';
+import { attachShortcuts } from '../../src/main/keyboard';
 import { AGENT_PROGRESS, agentConnection } from '../../src/main/agents/connection';
 import { AuthBroker } from '../../src/main/http-auth';
 import { agentScope, NOT_YOURS } from '../../src/main/agents/scope';
@@ -136,6 +137,26 @@ describe('The bar, throttling and your hands', () => {
     (contents as unknown as EventEmitter).emit('before-input-event', {}, { type: 'keyDown', key: 'b' });
     t.chords.continue(t.chordId);
     expect(agentLive(t.store, 'a1')).toBeNull();
+  });
+
+  it('a key Chord takes for itself in its tab (Stop’s, a new tab) never pauses it: Stop stops it as Stop does (#549)', () => {
+    const t = setup();
+    const contents = t.page('a1');
+    // As browser.ts wires an agent's tab: the reserved-key router first, then the agent's own listeners. Its run is true
+    // only for an action it has (round 1 of #557): tab.moveDown has keys and no action, so the page gets that key.
+    attachShortcuts(contents, { run: (action) => action !== 'tab.moveDown', onControlUp: () => undefined });
+    t.chords.wire(contents, 'a1');
+    t.store.dispatch({ t: 'tab.activate', windowId: 'w1', nodeId: 'a1' });
+    const mac = process.platform === 'darwin';
+    const press = (key: string, code: string, mods: { shift?: boolean; alt?: boolean } = {}) =>
+      (contents as unknown as EventEmitter).emit('before-input-event', { preventDefault: () => undefined }, { type: 'keyDown', key, code, control: !mac, meta: mac, shift: !!mods.shift, alt: !!mods.alt });
+    press('.', 'Period');
+    press('t', 'KeyT');
+    expect(agentLive(t.store, 'a1')).toBeNull();
+    // A reserved key no action takes reaches the page: yours, so it pauses (round 1 of #557, B1).
+    if (mac) press('ArrowDown', 'ArrowDown', { shift: true, alt: true });
+    else press('PageDown', 'PageDown', { shift: true });
+    expect(agentLive(t.store, 'a1')?.state).toBe('paused');
   });
 
   it('leaving its page never asks (beforeunload)', () => {

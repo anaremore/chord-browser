@@ -52,14 +52,16 @@ export class Peeks {
   constructor(private readonly deps: PeekDeps) {}
 
   /** Open `url` in Peek over `w`, which shows the pinned tab `openerNodeId`. `point` is the click, in the page. */
-  show(w: AppWindow, openerNodeId: NodeId, url: string, point: { x: number; y: number } | null): void {
+  show(w: AppWindow, openerNodeId: NodeId, url: string, point: { x: number; y: number } | null, guest?: WebContents): boolean {
     const state = this.deps.state();
     const opener = nodeOf(state, openerNodeId);
-    if (opener?.kind !== 'tab') return;
-    // The last page still growing into the frame (about 300 ms): this one opens once that's done (#460).
+    if (opener?.kind !== 'tab') return false;
+    // The last page still growing into the frame (about 300 ms): this one opens once that's done (#460). Never a popup's
+    // page, held meanwhile (#606, B4): the caller makes it a tab behind instead.
     if (this.growing.has(w.id)) {
+      if (guest) return false;
       this.waiting.set(w.id, { openerNodeId, url, point });
-      return;
+      return true;
     }
     this.close(w);
     const nodeId = uuidv7();
@@ -67,6 +69,8 @@ export class Peeks {
       session: this.deps.sessionFor(opener.chordId),
       url,
       private: isPrivateChord(state, opener.chordId),
+      // The popup Chromium made (#606): Peek shows it, keeping what its frame set on it, and it loads itself.
+      ...(guest ? { guest } : {}),
     });
     this.open.set(w.id, { nodeId, chordId: opener.chordId });
     const contents = view.webContents;
@@ -90,13 +94,25 @@ export class Peeks {
     contents.on('did-navigate', follow);
     contents.on('did-navigate-in-page', follow);
     contents.on('page-title-updated', follow);
+    // A popup's page may close itself (window.close) or be closed by Chromium: Peek goes with it (#606, SF8).
+    if (guest) {
+      const gone = () => {
+        if (this.open.get(w.id)?.nodeId === nodeId) this.close(w);
+      };
+      (contents as unknown as NodeJS.EventEmitter).once('close', gone);
+      contents.once('destroyed', gone);
+    }
     // The card grows from the click: the page's point, in UI units (the overlay's CSS pixels), as the card is.
     const page = this.deps.tabs.get(openerNodeId)?.getBounds();
     const s = uiScale();
     const origin = point && page ? { x: (page.x + point.x) / s, y: (page.y + point.y) / s } : null;
     const delay = this.deps.animates() ? springCurve(springs.overlay).durationMs : 0;
-    w.openPeek(view, { url, host: hostOf(url) ?? '', title: '', origin }, delay);
+    // One its opener can still reach (`window.opener`) could be written into at the address asked for: about:blank till
+    // its first page commits, as an adopted tab shows (#605; #606, SF8).
+    const shown = guest?.opener ? 'about:blank' : url;
+    w.openPeek(view, { url: shown, host: hostOf(shown) ?? '', title: '', origin }, delay);
     this.deps.changed();
+    return true;
   }
 
   /** Peek's page in this window, while one is open. */
@@ -128,6 +144,12 @@ export class Peeks {
   /** The window whose Peek shows this page (by the id it would have as a tab). */
   windowOf(nodeId: NodeId): WindowId | undefined {
     for (const [windowId, peek] of this.open) if (peek.nodeId === nodeId) return windowId;
+    return undefined;
+  }
+
+  /** The chord of the pinned tab an open Peek's page came from (by the id it would have as a tab): its tabs go there. */
+  chordOf(nodeId: NodeId): ChordId | undefined {
+    for (const peek of this.open.values()) if (peek.nodeId === nodeId) return peek.chordId;
     return undefined;
   }
 
@@ -186,6 +208,7 @@ export class Peeks {
     w.closePeek();
     // Before its first page came, its address is where it's going (Neon's NSF2 on #323).
     const url = this.deps.tabs.floatingAddress(peek.nodeId);
+    const sandbox = this.deps.tabs.floatingSandbox(peek.nodeId);
     const view = this.deps.tabs.adopt(peek.nodeId);
     // Its page gone by the end of the growth: no tab, and its floating page is let go (#455).
     if (!view) {
@@ -194,6 +217,7 @@ export class Peeks {
       return false;
     }
     const contents = view.webContents;
+    // A popup's page (#606, SF1): its mark goes with it, pending included (read before adopt let it go).
     this.deps.dispatch({
       t: 'tab.adopt',
       windowId: w.id,
@@ -202,6 +226,7 @@ export class Peeks {
       url: url ?? contents.getURL(),
       title: contents.getTitle(),
       live: liveOf(contents),
+      ...(sandbox ? { sandbox } : {}),
     });
     this.deps.adopted(contents, peek.nodeId, w);
     this.deps.changed();
