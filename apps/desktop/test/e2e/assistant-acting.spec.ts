@@ -70,6 +70,8 @@ test.beforeAll(async () => {
       '<button onclick="log.textContent += (window.open(\'/table\', \'p\', \'width=300,height=200\') ? \'opened \' : \'blocked \')">Open window</button>' +
       '<button onclick="up.click()">Upload</button>' +
       '<button onclick="getSelection().selectAllChildren(copyme); document.execCommand(\'copy\'); log.textContent += \'copied \'">Copy</button>' +
+      // #557 round 1: a copy, then a send, so the step waits on its Send data card with the page's copy on the clipboard.
+      '<button onclick="getSelection().selectAllChildren(copyme); document.execCommand(\'copy\'); fetch(\'/move?copy\', { method: \'POST\', body: \'copy\' })">Copy along</button>' +
       '<button onclick="const t = Date.now(); navigator.credentials.get({ publicKey: { challenge: new Uint8Array(32), timeout: 20000, userVerification: \'discouraged\', allowCredentials: [] } }).then(() => (log.textContent += \'passkey-ok \'), (e) => (log.textContent += \'passkey-\' + e.name + \'-\' + Math.round((Date.now() - t) / 1000) + \'s \'))">Passkey</button>' +
       '<button onclick="file.click()">Download</button>' +
       // Claude's B1, round 2 of #150: a worker the click starts runs (never left waiting at its start).
@@ -533,6 +535,46 @@ test('what the assistant’s click sets off in your tab is caught: a window, a f
       const cards = await panel.locator('[data-act]').evaluateAll((els) => els.map((e) => `${e.getAttribute('data-act')}${e.hasAttribute('data-pending') ? ' (waiting)' : ''}: ${e.querySelector('p')?.textContent ?? ''}`));
       console.log(`download: folder [${readdirSync(folder).join(', ')}] store [${(await downloadState()).join(' | ')}] cards [${cards.join(' | ')}]`);
     }
+  } finally {
+    await app.close();
+    rmSync(profile, { recursive: true, force: true });
+    rmSync(config, { recursive: true, force: true });
+  }
+});
+
+test('#549: Stop’s key (Ctrl+.) pressed in the page while the assistant acts is Stop, never your input: the clipboard the page changed is put back, its card comes down, and the chat says it stopped', async () => {
+  test.setTimeout(120_000);
+  // The system clipboard: only where it's the test's own (the Linux container, CI's runners).
+  test.skip(!process.env['CI'] && !process.env['CHORD_E2E_DISPLAY'], 'uses the system clipboard: run it in the Linux container or CI');
+  test.skip(process.platform === 'darwin', 'Ctrl+. here; ⌘. on a Mac is the same shortcut');
+  const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
+  const config = mkdtempSync(join(tmpdir(), 'chord-claude-'));
+  const app = await launch(profile, config);
+  try {
+    const shell = await shellOf(app);
+    const panel = await openAssistant(shell);
+    await dispatch(shell, { t: 'tab.open', windowId: (await where(shell)).windowId, url: `${site.other}/tricks` });
+    await expect.poll(() => app.windows().some((p) => p.url().startsWith(`${site.other}/tricks`))).toBe(true);
+    await app.evaluate(({ clipboard }) => clipboard.writeText('yours'));
+    await send(panel, act([{ tool: 'snapshot' }, { tool: 'click', name: 'Copy along' }]));
+    const siteCard = panel.getByRole('group', { name: /^Let the assistant click and type on / });
+    await expect(siteCard).toBeVisible({ timeout: 20_000 });
+    await shell.waitForTimeout(700);
+    await siteCard.getByRole('button', { name: 'Allow for this chat' }).click();
+    // Its click copied, then sent: the step waits on the Send data card, the page's copy on the clipboard meanwhile.
+    // (A plain Copy's step ends at once and puts it back itself, 0.2 s on: round 1 of #557, S1.)
+    const sendCard = panel.getByRole('group', { name: /^Send data to / });
+    await expect(sendCard).toBeVisible({ timeout: 20_000 });
+    expect(await app.evaluate(({ clipboard }) => clipboard.readText())).toBe('page-clipboard-text');
+    // Stop's key, in the page, with the card up. On main it was also your input, which ended the lease as yours: the
+    // page's copy stayed, as if you'd copied it, and the chat said you used the tab.
+    await pressReal(app, `${site.other}/tricks`, '.', ['control']);
+    await expect(sendCard).toHaveCount(0);
+    await expect.poll(() => app.evaluate(({ clipboard }) => clipboard.readText()), { timeout: 5_000 }).toBe('yours');
+    await expect(panel.getByText('Interrupted.')).toBeVisible();
+    await expect(panel.getByText('Stopped: you used the tab')).toHaveCount(0);
+    await shell.waitForTimeout(7_000);
+    expect(await app.evaluate(({ clipboard }) => clipboard.readText())).toBe('yours');
   } finally {
     await app.close();
     rmSync(profile, { recursive: true, force: true });
