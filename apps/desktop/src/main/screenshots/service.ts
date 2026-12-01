@@ -310,6 +310,11 @@ export class Screenshots {
     // (the restore queues behind it in the same world, and does nothing when nothing was marked).
     let attr: string | null = null;
     const sheets: { still?: string; expand?: string } = {};
+    // PROBE #657 (not for merge): each step, with its time.
+    const t0 = Date.now();
+    const diag = ((globalThis as Record<string, unknown>)['probeShotDiag'] ??= []) as unknown[];
+    const note = (step: string, value?: unknown) => diag.push(`${Date.now() - t0}ms ${step} ${JSON.stringify(value ?? null)?.slice(0, 200)}`);
+    note('start', { kind: choice.kind, url: c.contents.getURL() });
     // A sheet whose insert outlasted its wait still lands, its key known only then: taken off as soon as it does (a
     // slow runner's took more than half a second, and the page stayed drawn whole, #657 CI). Never left on the page.
     const late: Promise<string>[] = [];
@@ -328,12 +333,14 @@ export class Screenshots {
         const run = (code: string, fallback: unknown, ms: number) => pageCall(c.contents.executeJavaScriptInIsolatedWorld(SHOT_WORLD, [{ code }]), fallback, ms);
         // At most what a picture holds a side (#657 r1, S3): a list that draws every row for its box stops there.
         const marked = (await run(markScript(attr, SCREENSHOT_LIMITS.side), null, EXPAND_MS)) as { height?: unknown } | null;
+        note('marked', marked);
         if (marked && typeof marked.height === 'number') {
           // User origin: its !important beats the page's, inline ones too, and the page's style-src doesn't apply.
           // Each with a wait, as every call on the page here (#657 r2, S-1): a hung page never holds the debugger queue.
           sheets.still = await insert(stillCss(attr));
           sheets.expand = await insert(expandCss(attr, marked.height));
-          await run(FRAMES_SCRIPT, null, HIT_MS);
+          note('inserted', { ...sheets, late: late.length });
+          note('frames', await run(FRAMES_SCRIPT, null, HIT_MS));
           metrics = (await send<Metrics>('Page.getLayoutMetrics')) ?? metrics;
         }
       }
@@ -347,6 +354,7 @@ export class Screenshots {
       const clip = { x: region.x * zoom, y: region.y * zoom, width: region.width * zoom, height: region.height * zoom };
       const scale = captureScale(clip.width, clip.height, screen) / screen;
       const shot = await send<{ data: string }>('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true, clip: { ...clip, scale } });
+      note('shot', Boolean(shot?.data));
       if (!shot?.data) return null;
       const png = Buffer.from(shot.data, 'base64');
       // The thumbnail: its top, at most 16:10, small and as a JPEG, made by Chromium too.
@@ -359,12 +367,15 @@ export class Screenshots {
       if (attr && !c.contents.isDestroyed()) {
         // The scroller back to its size first, transitions still off; then every scroll put back where it was (a side nav
         // its row stretched lost its own, #657 r1 B2), the marks off, and last the transitions back on.
-        if (sheets.expand) await pageCall(c.contents.removeInsertedCSS(sheets.expand), null, EXPAND_MS);
-        await pageCall(c.contents.executeJavaScriptInIsolatedWorld(SHOT_WORLD, [{ code: RESTORE_SCRIPT }]), null, HIT_MS);
-        if (sheets.still) await pageCall(c.contents.removeInsertedCSS(sheets.still), null, EXPAND_MS);
+        if (sheets.expand) note('expand off', await pageCall(c.contents.removeInsertedCSS(sheets.expand).then(() => 'done', (e: unknown) => String(e)), 'TIMEOUT', EXPAND_MS));
+        note('restore', await pageCall(c.contents.executeJavaScriptInIsolatedWorld(SHOT_WORLD, [{ code: RESTORE_SCRIPT }]).then((r: unknown) => r, (e: unknown) => `ERR ${String(e)}`), 'TIMEOUT', HIT_MS));
+        // And once more, a second later: does it answer then?
+        note('restore again (2 s wait)', await pageCall(c.contents.executeJavaScriptInIsolatedWorld(SHOT_WORLD, [{ code: '1' }]).then((r: unknown) => r, (e: unknown) => `ERR ${String(e)}`), 'TIMEOUT', 2000));
+        if (sheets.still) note('still off', await pageCall(c.contents.removeInsertedCSS(sheets.still).then(() => 'done', (e: unknown) => String(e)), 'TIMEOUT', EXPAND_MS));
         for (const call of late) void call.then((key) => (c.contents.isDestroyed() ? undefined : c.contents.removeInsertedCSS(key))).catch(() => undefined);
       }
       if (mine && debug.isAttached()) debug.detach();
+      note('end');
     }
   }
 }

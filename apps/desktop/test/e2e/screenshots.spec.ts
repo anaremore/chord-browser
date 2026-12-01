@@ -259,6 +259,7 @@ test('Full page under a strict style policy, a side nav scrolled beside the pane
           return `${q} ${[...e.attributes].map((x) => x.name).join(',')} h=${Math.round(e.getBoundingClientRect().height)} top=${e.scrollTop}`;
         }),
       );
+    console.log('PROBE657 strict', JSON.stringify(await app.evaluate(() => (globalThis as Record<string, unknown>)['probeShotDiag'])));
     expect(await state(), JSON.stringify(await details())).toEqual(before);
   } finally {
     await app.close();
@@ -289,6 +290,8 @@ test('Full page on a page that faded in, and on a list whose height animates: th
     const before = await height();
     await startCapture(shell, overlay);
     await overlay.keyboard.press('f');
+    await new Promise((r) => setTimeout(r, 4000));
+    console.log('PROBE657 fade+settle', JSON.stringify(await app.evaluate(() => (globalThis as Record<string, unknown>)['probeShotDiag'])));
     await expect.poll(async () => (await clipboardImage(app))?.height).toBe(60 + 25 * 80);
     expect(await height()).toBe(before);
   } finally {
