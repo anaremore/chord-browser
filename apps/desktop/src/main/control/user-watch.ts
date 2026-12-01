@@ -95,7 +95,7 @@ export interface UserTabDeps extends Omit<SendHoldDeps, 'whose'> {
  * or `reach`: the tab can reach another window of a site it has (#607), which nothing would hold; or `workers`: a
  * background worker of its sites couldn't be held (#608).
  */
-type UserLeaseBegin = 'on' | 'busy' | 'no' | 'reach' | 'workers';
+type UserLeaseBegin = 'on' | 'busy' | 'no' | 'reach' | 'workers' | 'joined';
 
 /**
  * One action's hold on the lease: `end` once it's done (its tail starts after the last one). It belongs to the lease it
@@ -415,6 +415,18 @@ export function userLeaseLost(contents: object): boolean {
   return lost.has(contents as WebContents);
 }
 
+/**
+ * #652: a page that has just joined some tab's group (tabs.ts' recordOpener): every live lease whose group has it now
+ * holds it at once, as its begin holds the group's (control/workers.ts' join); one that can't refuses its next action.
+ */
+export function userTabGroupJoined(page: WebContents): void {
+  for (const acted of leased) {
+    const lease = leases.get(acted);
+    if (!lease || lease.ended || acted === page) continue;
+    if ((reachMembers(acted) ?? []).includes(page)) lease.workers.join(page);
+  }
+}
+
 /** #635: acted tabs whose step under way your input in a window of their group stopped (its lease kept). */
 const stoppedByYou = new WeakSet<WebContents>();
 
@@ -521,7 +533,8 @@ export async function beginUserAction(contents: WebContents, owner: string, deps
     // #608, N3: its shared workers blocked again, before any input.
     if (await lease.workers.actionOn()) return { begun: 'on', end };
     end();
-    return NOT_ON('workers');
+    // #652 (S2, the planner's call 3): a window that joined couldn't be held: this action only, in its own words.
+    return NOT_ON(lease.workers.joinRefused ? 'joined' : 'workers');
   };
   const was = leases.get(contents);
   if (was && !was.ended) return reached() ?? join(was);
@@ -904,6 +917,12 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
   if (lease.ended || lease.frameFailed || me.cancelled || contents.isDestroyed() || !debug.isAttached()) return giveUp();
   if (!(await lease.workers.begin()) && !lease.ended && !me.cancelled) return giveUp('workers');
   if (lease.ended || lease.frameFailed || me.cancelled || contents.isDestroyed() || !debug.isAttached()) return giveUp();
+  // #652 (B1): a window that joined the group while this lease was set up (its hook sees only leases handed out): held
+  // first; the last read and the handout in one tick.
+  for (let round = 0; lease.workers.unheld(); round++) {
+    if (round >= 3 || !(await lease.workers.topUp())) return giveUp('workers');
+    if (lease.ended || me.cancelled || contents.isDestroyed() || !debug.isAttached()) return giveUp();
+  }
   handedOut = true;
   handedOutLeases.add(lease);
   lost.delete(contents);

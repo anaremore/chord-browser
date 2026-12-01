@@ -156,7 +156,7 @@ class FakeTab extends EventEmitter {
   }
 }
 
-type Action = { owner: string; begun: 'on' | 'busy' | 'no' | 'reach' | 'workers'; end(): void; ended: boolean };
+type Action = { owner: string; begun: 'on' | 'busy' | 'no' | 'reach' | 'workers' | 'joined'; end(): void; ended: boolean };
 
 const OPS = ['begin A', 'begin A', 'begin B', 'end', 'end', 'stop A', 'stop B', 'your hands', 'DevTools', 'renderer gone', 'frame', 'wait', 'wait', 'wait'] as const;
 

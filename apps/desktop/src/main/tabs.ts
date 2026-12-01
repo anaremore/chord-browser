@@ -7,7 +7,7 @@
 import { committedTitle } from './page-title';
 import { uuidv7, chordsFor, countShows, isCrossSite, isInternalUrl, isNeverReadable, pageBadge, placeKey, usableDataIcon, nodeOf, type Command, type LiveTab, type NodeId, type State, type TabCount, type TabNode, type TabSandbox, type WindowId, type ChordId, looserMark, sandboxPolicy } from '@chord/core';
 import { isAgentInput } from './control/input';
-import { anyUserLease, noteUserTab, userTabCatching, userTabCopied, userTabMemberGoing, userTabReachMember, userTabReachNavigation, userTabReachOpen } from './control/user-watch';
+import { anyUserLease, noteUserTab, userTabCatching, userTabCopied, userTabMemberGoing, userTabReachMember, userTabReachNavigation, userTabReachOpen, userTabGroupJoined } from './control/user-watch';
 import { reachAddress, reachPending, reachSettled, setReachGroup } from './control/reach';
 import type { NavState } from '@chord/data';
 import { frameRadius } from '@chord/tokens';
@@ -63,6 +63,16 @@ function openerOf(contents: WebContents): WebContents | undefined {
  * between leaves it. M2's group rules (#607) build on this: `openedBy`, and `relatedPages`.
  */
 export const openedBy = new WeakMap<WebContents, WebContents>();
+
+/**
+ * #652: who opened a page, recorded (openedBy's only writer: a source-scan row keeps it so), and the page handed to
+ * every lease whose group it has just joined, held before the next input (control/workers.ts' join). Called as the
+ * page is made (adopt, createWindow: its target is attachable then, measured: S-a).
+ */
+function recordOpener(guest: WebContents, by: WebContents): void {
+  openedBy.set(guest, by);
+  userTabGroupJoined(guest);
+}
 
 /** Each page `contents` came from, nearest first: its opener, its opener's, …, through closed ones too. */
 function openersOf(contents: WebContents): WebContents[] {
@@ -1416,7 +1426,7 @@ export class TabManager {
             if (page.isDestroyed() || guest.session !== page.session) return closeLater(guest);
             // Who opened it (#605 r2, SF1): the frame's page, or the mini window's; #605's related-navigation guard
             // reads it (#613 r2, Fable's S1).
-            openedBy.set(guest, (guest.opener ? electronContents.fromFrame(guest.opener) : undefined) ?? page);
+            recordOpener(guest, (guest.opener ? electronContents.fromFrame(guest.opener) : undefined) ?? page);
             if (!this.deps.onMiniGuest?.(openerNodeId, url, guest)) return closeLater(guest);
             return guest;
           },
@@ -1474,7 +1484,7 @@ export class TabManager {
           if (node?.kind !== 'tab' || this.deps.agentTab?.(openerNodeId) || this.deps.sessionFor(node) !== guest.session) return closeLater(guest);
           // Only with an opener (#610 r1, S1): a `noopener` one is in a group of its own.
           const by = guest.opener ? (electronContents.fromFrame(guest.opener) ?? pageOf(this.views.get(openerNodeId))) : undefined;
-          if (by) openedBy.set(guest, by);
+          if (by) recordOpener(guest, by);
           if (this.deps.onPeekGuest(openerNodeId, url, guest)) return guest;
           // Peek can't take it now (growing, about 300 ms; or its window isn't showing the pinned tab): a tab behind, said.
           const nodeId = this.adoptAsTab(peekWindow, node.chordId, by, url, guest, true);
@@ -1533,7 +1543,7 @@ export class TabManager {
   private adoptAsTab(windowId: WindowId, chordId: ChordId, by: WebContents | undefined, url: string, guest: WebContents, background: boolean): NodeId | null {
     const nodeId = uuidv7();
     this.adopting.set(nodeId, guest);
-    if (by) openedBy.set(guest, by);
+    if (by) recordOpener(guest, by);
     // Its address till its first page commits: what its page is. One its opener can still reach (`window.opener`) could
     // be written into at the address asked for (open, stop, document.write), so that one shows about:blank, as Chrome.
     const shown = guest.opener ? 'about:blank' : url;
@@ -1786,7 +1796,7 @@ export class TabManager {
     // #607: never while another window of its group is being acted in; then #606's sandbox rules.
     contents.setWindowOpenHandler((details) => (reachOpenRefused(contents, details.url) ? { action: 'deny' } : scriptsOffFor(contents, this.openFrom(openerNodeId, details, undefined, contents))));
     // Who opened it, kept whatever the page does to `window.opener` (#605 r2, SF1); a `noopener` one has none (#610 r1, S1).
-    if (contents.opener) openedBy.set(contents, opener);
+    if (contents.opener) recordOpener(contents, opener);
     contents.on('did-create-window', (child) => this.wirePopup(child, openerNodeId, contents));
     this.deps.onPopupCreated(contents, openerNodeId);
   }
