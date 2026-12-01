@@ -917,6 +917,10 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
   if (lease.ended || lease.frameFailed || me.cancelled || contents.isDestroyed() || !debug.isAttached()) return giveUp();
   if (!(await lease.workers.begin()) && !lease.ended && !me.cancelled) return giveUp('workers');
   if (lease.ended || lease.frameFailed || me.cancelled || contents.isDestroyed() || !debug.isAttached()) return giveUp();
+  // Test only (#652's B1 row): a pause between the begin's reads of the group and the handout, for a window to join
+  // in. Never in a packaged build (`process.defaultApp`: Electron running an unpackaged app).
+  const pause = (process as { defaultApp?: boolean }).defaultApp === true ? Number(process.env['CHORD_TEST_HANDOUT_DELAY_MS'] ?? 0) : 0;
+  if (pause > 0) await new Promise((done) => setTimeout(done, Math.min(pause, 10_000)));
   // #652 (B1): a window that joined the group while this lease was set up (its hook sees only leases handed out): held
   // first; the last read and the handout in one tick.
   for (let round = 0; lease.workers.unheld(); round++) {

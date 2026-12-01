@@ -23,6 +23,7 @@ let O = '';
 const HOST = `<title>Host</title><main>
 <button onclick="window.opener && window.opener.postMessage('poke', '*')">Poke W</button>
 <button onclick="fetch(location.origin.replace('localhost', '127.0.0.2') + '/move?host', { method: 'POST', body: 'x' }).catch(() => {})">Ping</button>
+<button onclick="window.kidPop && window.kidPop.postMessage('poke', '*')">Poke M</button>
 <button onclick="void 0">Plain</button>
 </main>`;
 /** A window of the host's group (another site) that opens W on your click, and passes the host's poke on to it. */
@@ -173,6 +174,83 @@ test('#652: a window you open from a window of the group is held before the next
 
     console.log(`[#652 rows] ${JSON.stringify(measured)}`);
     expect(measured).toEqual({ '1: carded': true, '1: reached': [], '2: W open': true, '2: said': true, '2: host sent': false, '2: then carded': true, '2: then reached': [] });
+  } finally {
+    await app.close();
+    rmSync(profile, { recursive: true, force: true });
+    rmSync(config, { recursive: true, force: true });
+  }
+});
+
+test('#652, B1 (Sonnet’s design review): a window a member’s script opens while the lease is being set up (between its reads of the group and the handout) is held before the first input', async () => {
+  test.setTimeout(1_500_000);
+  test.skip(!process.env['CI'] && !process.env['CHORD_E2E_DISPLAY'], 'Linux container or CI');
+  const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
+  const config = mkdtempSync(join(tmpdir(), 'chord-claude-'));
+  mkdirSync(join(profile, 'downloads'), { recursive: true });
+  const env: Record<string, string> = { ...(process.env as Record<string, string>), CHORD_USER_DATA: profile, CHORD_HOME_URL: `${O}/host`, CHORD_ASSISTANT_CLAUDE: fake, CHORD_ASSISTANT_CODEX: join(config, 'no-codex'), CLAUDE_CONFIG_DIR: config, CHORD_DOWNLOADS_DIR: join(profile, 'downloads'), CHORD_TEST_HANDOUT_DELAY_MS: '4000' };
+  delete env['ELECTRON_RUN_AS_NODE'];
+  const app = await watchForMainErrors(await electron.launch({ chromiumSandbox: true, args: [appDir, '--no-first-run'], env, cwd: appDir }));
+  try {
+    const isShell = (p: Page) => p.url().startsWith('chord://shell');
+    await expect.poll(() => app.windows().some(isShell), { timeout: 20000 }).toBe(true);
+    const shell = app.windows().find(isShell)!;
+    await shell.evaluate(() => (window as unknown as { chord: { action: { run(a: string): Promise<void> } } }).chord.action.run('assistant.toggle'));
+    const panel = shell.getByRole('complementary', { name: 'Assistant' });
+    await panel.getByRole('button', { name: 'Use this' }).first().click();
+    await panel.getByRole('button', { name: 'Got it' }).click();
+    const { windowId } = await where(shell);
+    const hostTab = await tabIdByTitle(shell, 'Host');
+    const other = O.replace('localhost', '127.0.0.1');
+    /** A fresh host on screen, with its two windows of another site, each clicked once by you before the lease. */
+    // M: a member popup of another site the host opened before the lease. During the begin's pause (test only), M's
+    // script opens W at a real address: nothing refuses it yet (the lease isn't handed out), so W loads its own page,
+    // whose listener sends to a third site when M tells it to.
+    await app.evaluate(({ webContents }, [u, o]) => webContents.getAllWebContents().find((w) => w.getURL() === u)!.executeJavaScript(`window.kidPop = window.open('${o}/kid?n=b1', 'popb1', 'width=400,height=300'); 1`, true), [`${O}/host`, other] as const);
+    await expect.poll(() => app.evaluate(({ webContents }) => webContents.getAllWebContents().some((w) => w.getURL().includes('n=b1')))).toBe(true);
+    await dispatch(shell, { t: 'tab.activate', windowId, nodeId: hostTab });
+    await shell.waitForTimeout(1500);
+    const lines = (): { tool: string; result: string }[][] => {
+      try {
+        return readFileSync(join(config, 'acting.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+      } catch {
+        return [];
+      }
+    };
+    /** One turn of `steps`; the site card allowed, Send data cards refused (or left up: `during`, run while one is). */
+    const turn = async (steps: object[], during?: () => Promise<void>) => {
+      const start = lines().length;
+      const input = panel.getByRole('textbox', { name: 'Message' });
+      await input.fill(`Act: ${JSON.stringify(steps)}`);
+      await input.press('Enter');
+      let ran = false;
+      const t0 = Date.now();
+      while (lines().length <= start && Date.now() - t0 < 90_000) {
+        const site = panel.getByRole('group', { name: /^Let the assistant click and type on / }).last().getByRole('button', { name: 'Allow for this chat' });
+        if (await site.isVisible().catch(() => false)) await site.click().catch(() => undefined);
+        const card = panel.getByRole('group', { name: /^Send data to / }).last();
+        if (await card.isVisible().catch(() => false)) {
+          if (during && !ran) {
+            ran = true;
+            await during();
+          } else await card.getByRole('button', { name: 'Don’t', exact: true }).click().catch(() => undefined);
+        }
+        await shell.waitForTimeout(150);
+      }
+      await shell.waitForTimeout(800);
+      return lines()[start] ?? [];
+    };
+    const cards = () => panel.getByText(/a window this tab can reach is sending something/).count();
+    arrived.length = 0;
+    const before = await cards();
+    const steps = [{ tool: 'snapshot', args: { find: 'Poke M' } }, { tool: 'click', name: 'Poke M' }, { sleep: 2000 }, { tool: 'snapshot', args: { find: 'Plain' } }];
+    const turning = turn(steps);
+    // Inside the 4 s pause: the lease is being set up, not handed out.
+    await shell.waitForTimeout(1500);
+    await app.evaluate(({ webContents }) => void webContents.getAllWebContents().find((w) => w.getURL().includes('n=b1'))!.executeJavaScript(`window.w = window.open(location.origin + '/w?n=b1', 'wb1', 'width=300,height=200'); 1`, false));
+    await turning;
+    const measured = { wOpen: await app.evaluate(({ webContents }) => webContents.getAllWebContents().some((w) => w.getURL().includes('/w?n=b1'))), carded: (await cards()) > before, reached: arrived.filter((a) => a.includes('w-b1')) };
+    console.log(`[#652 B1] ${JSON.stringify(measured)}`);
+    expect(measured).toEqual({ wOpen: true, carded: true, reached: [] });
   } finally {
     await app.close();
     rmSync(profile, { recursive: true, force: true });
