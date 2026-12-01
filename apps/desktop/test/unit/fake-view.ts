@@ -51,7 +51,14 @@ export class FakeContents extends EventEmitter {
 
 /** A view as Electron's is on macOS: its page is gone from it once destroyed. */
 export class FakeView {
-  readonly page = new FakeContents();
+  readonly page: FakeContents;
+  /** A view around a page made already (a popup adopted as a tab, #598), or a new page. */
+  /** What it was made with (#617 r2: a guest's view keeps its preferences). */
+  readonly options: { webContents?: FakeContents; webPreferences?: Record<string, unknown> } | undefined;
+  constructor(options?: { webContents?: FakeContents; webPreferences?: Record<string, unknown> }) {
+    this.options = options;
+    this.page = options?.webContents ?? new FakeContents();
+  }
   get webContents(): FakeContents | undefined {
     return this.page.destroyed ? undefined : this.page;
   }

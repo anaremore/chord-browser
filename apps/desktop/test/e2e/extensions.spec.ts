@@ -232,6 +232,12 @@ test('the Web Store: a verified package installs, a tampered one is refused, and
     await expect(status).toHaveText('Added Chord Test Extension.', { timeout: 20_000 });
     await expect(settings.getByRole('listitem', { name: 'Chord Test Extension' })).toBeVisible();
     await expect(shell.locator('[data-placement="sidebar"]').getByRole('button', { name: /^Chord Test/ })).toBeVisible();
+    // The ruleset its manifest enables is on by the time it says Added (#528: a worker that didn't start left it off);
+    // polled briefly, as above, for the rule to reach the network service (round 1 of #541, N2).
+    const tab = await pageWhere(app, (url) => url === `${origin}/`);
+    const fetchFrom = (path: string) => tab.evaluate((p) => fetch(p).then(() => 'loaded', () => 'blocked'), path);
+    await expect.poll(() => fetchFrom('/blocked-by-extension'), { timeout: 5_000 }).toBe('blocked');
+    expect(await fetchFrom('/other')).toBe('loaded');
 
     await field.fill(otherId);
     await settings.getByRole('button', { name: 'Add', exact: true }).click();

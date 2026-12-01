@@ -49,6 +49,7 @@ vi.mock('../../src/main/extensions/unpack', async () => {
 const loads = vi.hoisted(() => [] as string[]);
 vi.mock('../../src/main/extensions/host', () => ({
   within: <T>(promise: Promise<T>) => promise,
+  WORKER_WAIT_MS: 15_000,
   ExtensionHost: class {
     readonly session = { serviceWorkers: { startWorkerForScope: async () => {} } };
     async load(path: string) {

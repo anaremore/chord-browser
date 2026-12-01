@@ -393,3 +393,45 @@ describe('making way fails (security review)', () => {
     }
   });
 });
+
+describe('#592: this computer’s own-proxy chords, told to chord-data (#604 r1, N2)', () => {
+  it('told at once, again only when the list changes, again after chord-data starts over, and again after a failed telling', async () => {
+    const told: string[][] = [];
+    let fail = false;
+    const h = harness((request) => {
+      if (request.type !== 'sync.ownProxies') return {};
+      if (fail) {
+        fail = false;
+        throw new Error('chord-data gone');
+      }
+      told.push(request.chords);
+      return {};
+    });
+    const settle = () => new Promise<void>((done) => setImmediate(done));
+    h.service.ownProxies();
+    await settle();
+    expect(told).toEqual([[]]);
+    // Nothing changed: nothing told.
+    h.service.ownProxies();
+    await settle();
+    expect(told).toEqual([[]]);
+    // A chord gets its own proxy.
+    h.dispatch({ t: 'chord.proxy', chordId: h.home, proxy: { mode: 'none', server: null, pac: null }, profileId: '019a0000-0000-7000-8000-000000000604' });
+    h.service.ownProxies();
+    await settle();
+    expect(told).toEqual([[], [h.home]]);
+    // chord-data started over: told again, as it is.
+    await h.service.restarted();
+    await settle();
+    expect(told).toEqual([[], [h.home], [h.home]]);
+    // A telling that fails is told again with the next look, though nothing changed.
+    fail = true;
+    h.dispatch({ t: 'chord.proxy', chordId: h.home, proxy: null });
+    h.service.ownProxies();
+    await settle();
+    expect(told).toEqual([[], [h.home], [h.home]]);
+    h.service.ownProxies();
+    await settle();
+    expect(told).toEqual([[], [h.home], [h.home], []]);
+  });
+});

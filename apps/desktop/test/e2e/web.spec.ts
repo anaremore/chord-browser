@@ -36,6 +36,11 @@ function startSite(): Promise<{ server: Server; origin: string }> {
     '/fullscreen':
       '<title>Fullscreen</title><div id="stage">A video, say</div><button id="go">Go fullscreen</button>' +
       `<script>document.getElementById('go').onclick = () => document.getElementById('stage').requestFullscreen();</script>`,
+    // #637: asks for fullscreen on its own, with no click; says what it got, and whether it ever had a gesture.
+    '/fullscreen-unasked':
+      '<title>Unasked</title><div id="stage">A fake browser, say</div>' +
+      `<script>setTimeout(() => document.getElementById('stage').requestFullscreen().then(` +
+      `() => { document.title = 'Entered ' + navigator.userActivation.hasBeenActive; }, (e) => { document.title = 'Refused ' + navigator.userActivation.hasBeenActive; }), 300);</script>`,
   };
   const server = createServer((req, res) => {
     const path = (req.url ?? '/').split('?')[0]!;
@@ -388,6 +393,23 @@ test('a page in fullscreen covers the whole window, and leaving it brings Chord 
       .poll(() => tab.evaluate(() => (document.fullscreenElement ? document.exitFullscreen().then(() => true, () => false) : true)))
       .toBe(true);
     await expect.poll(page).toEqual({ covers: false, onTop: false });
+  } finally {
+    await app.close();
+  }
+});
+
+test('a page can’t go fullscreen on its own, with no click of yours (#637)', async () => {
+  const app = await launch({ CHORD_HOME_URL: `${site.origin}/fullscreen-unasked` });
+  try {
+    await pageWhere(app, isShell);
+    // Read from the main process: Playwright's own reads of the page (its title, an evaluate) count as a gesture.
+    const page = () =>
+      app.evaluate(({ BaseWindow, webContents }, url) => {
+        const w = webContents.getAllWebContents().find((c) => c.getURL() === url);
+        return { title: w?.getTitle(), window: BaseWindow.getAllWindows()[0]!.isFullScreen() };
+      }, `${site.origin}/fullscreen-unasked`);
+    // Refused, never having had a gesture; nor is the window fullscreen.
+    await expect.poll(page).toEqual({ title: 'Refused false', window: false });
   } finally {
     await app.close();
   }

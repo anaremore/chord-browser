@@ -10,7 +10,7 @@ import type { CaughtNotes, ToolOutput } from './scope';
 import { stamp } from './stamp';
 import { PART_REFUSALS } from './tools-read';
 import { byDeadline, countAllows, HandedOver, OpenCards } from './handed-over';
-import { INPUT_REDRAWN, KEY_REDRAWN, KEY_SEEN_MS, PRESS_SEEN_MS, PRESS_TRIES, RETRY_CHECKS, actRefusal, allowedBy, askHeld, deepRefusal, redrawn, stepOf, stepShape, stepSubmits, targetOf } from './act-steps';
+import { FRAME_WENT, INPUT_REDRAWN, KEY_REDRAWN, KEY_SEEN_MS, PRESS_SEEN_MS, PRESS_TRIES, RETRY_CHECKS, actRefusal, allowedBy, askHeld, deepRefusal, redrawn, stepOf, stepShape, stepSubmits, targetOf } from './act-steps';
 import { type Call, NEVER, blockedAfter, blockedNow, crashedWhy, heldStep, isOutput, loadedPage, notTheirNo, originOf, refuse, resolveTab, unreadable } from './tool-call';
 import { emptyDiff, pageChanges, saidOnce, snapshotTool } from './tools-outline';
 
@@ -458,7 +458,7 @@ async function actOn(call: Call, tool: ActTool, args: Record<string, unknown>, l
             refuseLoad();
           } else past = true;
         } else {
-          sent = settled.sent;
+          sent = settled.sent === FRAME_WENT ? null : settled.sent;
           // Refused already (Stop, a pause, your hand, a card's no): its load, if it hasn't started, never does, and isn't
           // waited for (Neon's NSF1, round 2 of #333; Fable's FB1).
           if (sent) {
@@ -1279,7 +1279,7 @@ async function actOn(call: Call, tool: ActTool, args: Record<string, unknown>, l
       );
       const settled = await byDeadline(sending, call.deadline, cards, inputDone, () => w.held().length);
       if ('past' in settled) past = true;
-      else if (!settled.later) sentRefused = settled.sent;
+      else if (!settled.later) sentRefused = settled.sent === FRAME_WENT ? null : settled.sent;
       else if (refused || call.stopped()) {
         // The step's own refusal after its input, or Stop: nothing waits on the user, its cards come down and what it
         // sent is dropped (Neon's B3).

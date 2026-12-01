@@ -277,6 +277,8 @@ export type SyncRequest =
   | { type: 'sync.off'; keep?: boolean; quitting?: boolean }
   | { type: 'sync.remove'; device: string }
   | { type: 'sync.rename'; name: string }
+  /** #592: this computer's chords with a proxy of their own, for its device record. */
+  | { type: 'sync.ownProxies'; chords: string[] }
   | { type: 'sync.pause'; paused: boolean }
   /** Chord came to the front: look at the folder now. */
   | { type: 'sync.check' }
@@ -505,7 +507,9 @@ export function opsFromPatches(patches: readonly PathPatch[], state: State, befo
         return Boolean(s.chords[op.id] && !s.chords[op.id]!.private);
       case 'node': {
         const node = nodeOf(s, op.id);
-        return Boolean(node && node.section === 'pinned' && s.chords[node.chordId] && !s.chords[node.chordId]!.private);
+        // A sandboxed popup's tab (#601) is out of sync while it has its mark (#609 r1, SF-2): no tombstone per change,
+        // and once its page answers clean, it's new to sync, whole.
+        return Boolean(node && node.section === 'pinned' && !(node.kind === 'tab' && node.sandbox) && s.chords[node.chordId] && !s.chords[node.chordId]!.private);
       }
       case 'favorite':
         return Boolean(s.favorites[op.id]);

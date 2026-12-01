@@ -81,6 +81,9 @@ export const PasswordsForms = z.strictObject({
 });
 export type PasswordsForms = z.infer<typeof PasswordsForms>;
 
+/** A frame's address on a candidate, at most (#68). */
+export const FRAME_URL_MAX = 2048;
+
 /** A form you typed a password into, at a submit signal or as you left the field (S17 §6, step 1). */
 export const PasswordsCandidate = z.strictObject({
   formId,
@@ -93,6 +96,12 @@ export const PasswordsCandidate = z.strictObject({
   /** Whether those hold something. */
   hasUsername: z.boolean(),
   hasPassword: z.boolean(),
+  /**
+   * A same-origin frame's sign-in (#68): the frame document's address, its fragment stripped, at a submit signal only.
+   * Left out for the top document, and over FRAME_URL_MAX. Main finds the frame by it (http(s), the sender's origin),
+   * follows its commits' status, and never logs it.
+   */
+  frameUrl: z.string().min(1).max(FRAME_URL_MAX).optional(),
   /**
    * What was typed, at a submit signal only (never `blur`): the username, and the password to save (the new one
    * where the form has one). Within the vault's own limits; the agent leaves it out when a value isn't. Main holds
@@ -107,8 +116,8 @@ export const PasswordsCandidate = z.strictObject({
     })
     .optional(),
 })
-  // Values only at a submit signal: a candidate sent as you leave the field carries none.
-  .refine((c) => c.signal !== 'blur' || c.values === undefined);
+  // Values and a frame's address only at a submit signal: a candidate sent as you leave the field carries neither.
+  .refine((c) => c.signal !== 'blur' || (c.values === undefined && c.frameUrl === undefined));
 export type PasswordsCandidate = z.infer<typeof PasswordsCandidate>;
 
 /**

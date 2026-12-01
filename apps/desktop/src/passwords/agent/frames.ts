@@ -7,12 +7,18 @@
  * used only while all of these hold, checked at every use (each event, the focus box, a fill), never cached:
  * - it has no `sandbox` attribute at all, `allow-same-origin` included (S17 §5; Bitwarden refuses them too), and its
  *   document was never seen with one (the flags last until the frame's next navigation);
+ * - its document isn't sandboxed by any other way either: a CSP `sandbox` header, or a sandboxed parent (#68, the
+ *   `document.domain` probe: `sandboxedDocument`);
  * - its document is reachable (`contentDocument`, through the top realm's getter: another site's is null);
  * - that document's address is http(s): never `about:blank`, `about:srcdoc`, `data:` or `blob:`, which inherit or hide
  *   an origin; and a navigation made it (its window has a navigation timing entry of the top's origin): an
  *   `about:blank` frame written with `document.open()` takes its parent's address, and gets nothing;
  * - its origin is the top's, exactly (`location.origin` as the address gives it), and not opaque;
  * - every frame above it holds the same.
+ *
+ * **The top document** (#512): one sandboxed by its CSP `sandbox` header gets no agent at all, so no frame either
+ * (`startAgents`, `sandboxedTop`). Only the probe's sandboxed answer refuses it; an answer it can't read keeps the agent
+ * (fails open, #68's N4), and the refusal is silent, as for a frame. A tab it opens isn't covered here (#598).
  *
  * A frame's agent is released when its frame goes (removed, navigated, sandboxed, another origin): its listeners, its
  * forms, its fill and its slot. Its window's `pagehide` starts a look at the frames, as a frame's `load` does.
@@ -53,6 +59,63 @@ const rootElementOf = getter(Document.prototype, 'documentElement');
 const windowOrigin = Object.getOwnPropertyDescriptor(window, 'origin')?.get ?? null;
 /** The effective CSS zoom on an element (Chromium's `currentCSSZoom`), where there's a getter for it. */
 const zoomOf = Object.getOwnPropertyDescriptor(Element.prototype, 'currentCSSZoom')?.get ?? null;
+/**
+ * The top realm's `document.domain` setter, taken at the agent's start (a page can't swap it), or null where there's
+ * none (N4 of #68): then every frame is refused, and the top document's agent runs as ever.
+ */
+const domainSetter = Object.getOwnPropertyDescriptor(Document.prototype, 'domain')?.set ?? null;
+/** What Chromium throws setting `''` on a document that isn't sandboxed (the canary rows guard the string). */
+export const CLEAN_DOMAIN_MESSAGE = "Failed to set the 'domain' property on 'Document': '' is an empty domain.";
+/** An exception's message, or null where reading it throws. */
+const messageOf = (e: unknown): unknown => {
+  try {
+    return (e as { message?: unknown } | null)?.message;
+  } catch {
+    return null;
+  }
+};
+/** The probe's answer per document: sound, as a document's sandbox flags are fixed for its life. */
+const sandboxedDocs = new WeakMap<Document, boolean>();
+
+/**
+ * Whether `doc` is sandboxed, by its sandbox flags rather than its frame's attribute (#68: a CSP `sandbox` header, or a
+ * sandboxed parent, sets them too). `''` is refused either way, so the domain never changes: a clean document throws
+ * exactly CLEAN_DOMAIN_MESSAGE, and anything else (the sandboxed message, no throw, another message, no setter) reads
+ * as sandboxed. It fails closed.
+ */
+export function sandboxedDocument(doc: Document, setter: ((this: Document, v: string) => void) | null = domainSetter): boolean {
+  const known = sandboxedDocs.get(doc);
+  if (known !== undefined) return known;
+  let sandboxed = true;
+  if (setter) {
+    try {
+      setter.call(doc, '');
+    } catch (e) {
+      sandboxed = messageOf(e) !== CLEAN_DOMAIN_MESSAGE;
+    }
+  }
+  sandboxedDocs.set(doc, sandboxed);
+  return sandboxed;
+}
+
+/** What Chromium throws setting `''` on a sandboxed document (a frame's, or a top one's with a CSP `sandbox` header). */
+export const SANDBOXED_DOMAIN_MESSAGE = "Failed to set the 'domain' property on 'Document': Assignment is forbidden for sandboxed iframes.";
+
+/**
+ * Whether the top document says it's sandboxed (#512): only on that positive answer, the setter throwing exactly
+ * SANDBOXED_DOMAIN_MESSAGE. Unlike a frame's (sandboxedDocument, which fails closed), an answer the probe can't read
+ * (no setter, no throw, another message: a Chromium that changes `document.domain`) keeps the top document's agent
+ * running, as #68's N4 decided: failing closed there would turn passwords off on every page.
+ */
+export function sandboxedTop(doc: Document, setter: ((this: Document, v: string) => void) | null = domainSetter): boolean {
+  if (!setter) return false;
+  try {
+    setter.call(doc, '');
+  } catch (e) {
+    return messageOf(e) === SANDBOXED_DOMAIN_MESSAGE;
+  }
+  return false;
+}
 
 /**
  * Documents refused for good: one seen in a frame with a `sandbox` attribute (the flags last until its next navigation),
@@ -96,20 +159,31 @@ export function frameDocumentOf(el: Element, origin: string, record: SandboxReco
 }
 /**
  * `frameDocumentOf`, saying why not: `unnavigated` is a document of the top's origin with no navigation timing entry
- * yet (just loaded: the entry can come after its `load`), which a later look may find; `null` is a no for good.
+ * yet (just loaded: the entry can come after its `load`), which a later look may find; `null` is a no for now. It's a
+ * no for good (the document refused) only for a `sandbox` attribute and the probe's sandboxed answer; a record that
+ * can't vouch yet is asked again at the next use (#521 r1).
  */
 function frameCheck(el: Element, origin: string, record: SandboxRecord): Document | 'unnavigated' | null {
   try {
     const doc = contentDocumentOf(el);
-    if (Element.prototype.getAttribute.call(el, 'sandbox') !== null || record(el)) {
+    // A sandbox attribute: its document is refused for good (its flags last until the frame's next navigation).
+    if (Element.prototype.getAttribute.call(el, 'sandbox') !== null) {
       if (doc) refused.add(doc);
       return null;
     }
+    // The record can't vouch for it yet (its load not heard: a slow answer page, #521 r1): not now, asked again at
+    // every use, and the frame's load starts another look. Never refused for good on that alone.
+    if (record(el)) return null;
     if (!doc || refused.has(doc)) return null;
     const url = String(urlOf.call(doc));
     if (!/^https?:/i.test(url)) return null;
     const own = new URL(url).origin;
     if (own === 'null' || own !== origin) return null;
+    // Its sandbox flags (#68): a header's or a parent's, not only the attribute's. Refused for good.
+    if (sandboxedDocument(doc)) {
+      refused.add(doc);
+      return null;
+    }
     const made = navigated(doc, origin);
     return made === true ? doc : made === 'unknown' ? 'unnavigated' : null;
   } catch {
@@ -195,6 +269,10 @@ export type AgentsStop = (() => void) & { stats(): { agents: number; forms: numb
 export function startAgents(bridge: PasswordsBridge, options: Pick<AgentOptions, 'document' | 'window'> = {}): AgentsStop {
   const doc = options.document ?? document;
   const win = options.window ?? window;
+  // #512: a top document with sandbox flags (a CSP `sandbox` header, which anyone can serve, so the frame gate's refusal
+  // could otherwise be walked around by linking to it) gets no agent, as a sandboxed frame's document gets none: nothing
+  // focused, reported, filled or saved. Chrome fills such a page; Chord doesn't.
+  if (sandboxedTop(doc)) return Object.assign(() => {}, { stats: () => ({ agents: 0, forms: 0, fills: 0, owners: 0 }), documents: () => [] as Document[] });
   const origin = new URL(String(urlOf.call(doc))).origin;
   const ids = { value: 1 };
   /** Each agent's last forms, in the order they started (the top's first). */

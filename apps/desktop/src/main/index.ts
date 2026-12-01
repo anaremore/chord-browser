@@ -31,7 +31,7 @@ import { guardOps, type GuardOps, type GuardSend } from './control/guard-world';
 import { failHeldForTests } from './control/sends';
 import { userLeaseLost } from './control/user-watch';
 import { frameSessionsOf } from './agents/pickers';
-import { app, BaseWindow, clipboard, nativeTheme, net, powerMonitor, session, shell, webContents, type ContextMenuParams, type Session, type WebContents } from 'electron';
+import { app, BaseWindow, clipboard, nativeTheme, net, powerMonitor, session, shell, webContents, type ContextMenuParams, type Session, type WebContents, webFrameMain } from 'electron';
 import type { ImportEnv } from '../import/detect';
 import { AdBlocking } from './ad-blocking/service';
 import { FILTER_LISTS } from './ad-blocking/lists';
@@ -199,6 +199,9 @@ const passwords = new PasswordService({
 const passwordDetector = createPasswordDetector({
   preloadPath: join(import.meta.dirname, '../preload/passwords.cjs'),
   agentPath: join(import.meta.dirname, 'passwords/agent.js'),
+  // A frame sign-in's frames (#68): found by address at its submit, followed by tree node id.
+  frameOf: (processId, routingId) => webFrameMain.fromId(processId, routingId)?.frameTreeNodeId,
+  framesOf: (contents) => contents.mainFrame.framesInSubtree.map((frame) => ({ id: frame.frameTreeNodeId, url: frame.url })),
 });
 /** Work the first window doesn't need waits until launch is over. */
 const afterLaunch = new AfterLaunch();
@@ -1216,6 +1219,9 @@ if (!app.requestSingleInstanceLock()) {
       if (change.patches.some((p) => p.path[0] === 'settings' && (p.path[1] === 'safeBrowsing' || p.path[1] === 'googleFree'))) safeBrowsing.sync();
       // Google-free mode closes Chord Player: its CDM comes from Google, and the component updater asks Google again within a minute.
       if (change.state.settings.googleFree && change.patches.some((p) => p.path[0] === 'settings' && p.path[1] === 'googleFree')) void browser!.player.close();
+      // Which chords have a proxy of their own here, for this computer's sync record (#592): told when a chord comes or
+      // goes, or its proxy (or being private or an agent's) changes, never for a rename (#604 r1, N7).
+      if (change.patches.some((p) => p.path[0] === 'chords' && (p.path.length <= 2 || p.path[2] === 'proxy' || p.path[2] === 'private' || p.path[2] === 'agent'))) syncService?.ownProxies();
       // Counts on tabs follow their switch and the sites they're hidden for.
       if (change.patches.some((p) => p.path[0] === 'settings' && p.path[1] === 'tabCounts')) browser!.tabs.refreshCounts();
       // A failing proxy's toast, where it's due now (Carbon's SF3 on #331): presenting ends, a window shows another
@@ -1437,6 +1443,8 @@ if (!app.requestSingleInstanceLock()) {
       // Tests only (development builds): no keyring, on any system, so a relaunch asks for the passphrase again.
       noKeyring: devEnv('CHORD_E2E_NO_KEYRING') === '1',
     });
+    // This computer's own-proxy chords, as they are at launch (#592).
+    syncService.ownProxies();
     store.onRespawn(() => {
       void syncService?.restarted();
       // The vault's key went with chord-data: locked until it's opened again.
