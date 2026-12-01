@@ -57,7 +57,7 @@ const chordId = (s: State) => Object.keys(s.chords)[0]!;
 describe('migrations 19 to 21', () => {
   it('add sync’s tables, empty, and what its reader remembers of junk', () => {
     expect(db.version).toBe(MIGRATIONS.length);
-    expect(MIGRATIONS.length).toBe(25);
+    expect(MIGRATIONS.length).toBe(26);
     expect(db.sync.outboxSize()).toBe(0);
     expect(db.sync.meta.on).toBe(false);
     expect(db.sync.junk()).toEqual([]);
@@ -67,6 +67,24 @@ describe('migrations 19 to 21', () => {
 });
 
 describe('the stamping hook', () => {
+  it('a pinned sandboxed popup’s tab sends nothing while it has its mark, however it changes; once it answers clean, it’s sent whole, never deleted (#609 r1, SF-2)', () => {
+    let state = setUp();
+    const windowId = Object.keys(state.windows)[0]!;
+    // Pinned, marked: its changes (a title, a move, its mute) send nothing, not even a deletion.
+    state = drive(state, [{ t: 'tab.open', windowId, url: 'https://pop.test/', id: 'pop', sandbox: { state: 'pending' } }]);
+    state = drive(state, [{ t: 'tab.sandbox', nodeId: 'pop', sandbox: { state: 'marked', opaque: true } }, { t: 'tab.pin', nodeId: 'pop' }]);
+    state = drive(state, [{ t: 'tab.updated', nodeId: 'pop', title: 'Changed' }, { t: 'tab.mute', nodeId: 'pop', muted: true }]);
+    expect(outbox().filter((r) => r.id === 'pop')).toEqual([]);
+    // Pending, pinned, then clean: sent whole, as a new tab, and live.
+    state = drive(state, [{ t: 'tab.open', windowId, url: 'https://clean.test/', id: 'clean', sandbox: { state: 'pending' } }, { t: 'tab.pin', nodeId: 'clean' }]);
+    expect(outbox().filter((r) => r.id === 'clean')).toEqual([]);
+    drive(state, [{ t: 'tab.sandbox', nodeId: 'clean', sandbox: null }]);
+    const sent = outbox().filter((r) => r.id === 'clean');
+    expect(sent.length).toBeGreaterThan(0);
+    expect(sent.some((r) => r.set['deleted'] === true)).toBe(false);
+    expect(sent.at(-1)!.set).toMatchObject({ deleted: false, pinnedUrl: 'https://clean.test/' });
+  });
+
   it('does nothing while sync is off', () => {
     const state = seedState({ now: 1000, newId: ctx.newId, theme: THEME, homeUrl: 'https://home.test/' });
     db.write(opsForState(state));

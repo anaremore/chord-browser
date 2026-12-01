@@ -8,7 +8,7 @@ import { describe, expect, it, vi } from 'vitest';
 vi.mock('electron', () => ({ BaseWindow: class {}, BrowserWindow: class {}, Menu: {}, nativeImage: {}, WebContentsView: class {} }));
 vi.mock('../../src/main/ipc', () => ({ send: () => {} }));
 vi.mock('../../src/main/extensions/popup', () => ({ ExtensionPopup: class {} }));
-vi.mock('../../src/main/extensions/host', () => ({ within: <T>(p: Promise<T>) => p, ExtensionHost: class {} }));
+vi.mock('../../src/main/extensions/host', () => ({ within: <T>(p: Promise<T>) => p, WORKER_WAIT_MS: 15_000, ExtensionHost: class {} }));
 
 const { Extensions } = await import('../../src/main/extensions/index');
 

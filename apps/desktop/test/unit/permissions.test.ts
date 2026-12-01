@@ -49,6 +49,8 @@ describe('an outside agent’s tab asks for a permission', () => {
     ['display-capture', false, true],
     ['midi', false, false],
     ['fullscreen', true, true],
+    // With no gesture: refused, yours too, as in Chrome (#637).
+    ['automatic-fullscreen', false, false],
     ['pointerLock', true, true],
   ];
   it.each(table)('%s: the agent’s tab %s, yours %s, and the agent’s never prompts', (permission, agent, mine) => {

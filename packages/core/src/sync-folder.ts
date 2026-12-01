@@ -55,6 +55,10 @@ export interface SyncFs {
   append(path: string, bytes: Uint8Array): Promise<void>;
   /** A file given another name, in place of any file that had it: how a segment written in pieces appears whole. */
   rename(from: string, to: string): Promise<void>;
+  /**
+   * A folder made, its parents inside the sync folder too. Never the sync folder's own parent (the folder you chose):
+   * with that gone, or (for a path inside it) the sync folder itself, it throws FolderMissing (#527).
+   */
   mkdir(path: string): Promise<void>;
   /** A file, or a folder and everything in it. */
   remove(path: string): Promise<void>;
@@ -643,10 +647,13 @@ export async function ownIntact(fs: SyncFs, own: OwnSegment, c: DataCrypto): Pro
   const path = `${deviceFolder(own.generation, own.device)}/${segmentName(own.segment)}`;
   const stat = await fs.stat(path);
   if (!stat) return (await fs.stat(syncFileName(own.generation))) ? 'gone' : 'missing';
-  if (stat.size !== own.size) return 'other';
+  // Not as this computer left it. Unless the folder went meanwhile (between the stat above and the read below: round 1
+  // of #539, S2): then it's missing, never another writer, which would take a new id it didn't need.
+  const other = async () => ((await fs.stat(syncFileName(own.generation))) ? 'other' : 'missing');
+  if (stat.size !== own.size) return await other();
   if (own.tail && own.tail.at < own.size) {
     const bytes = await fs.read(path, own.tail.at, own.size - own.tail.at);
-    if (bytes.length !== own.size - own.tail.at || hex(c.sha256(bytes)) !== own.tail.hash) return 'other';
+    if (bytes.length !== own.size - own.tail.at || hex(c.sha256(bytes)) !== own.tail.hash) return await other();
   }
   return 'ok';
 }
@@ -828,6 +835,18 @@ function sealSegment(
   return { bytes, own: { ...where, size: bytes.length, frames: first.count + rest.count, closed: [], ...(tail ? { tail } : {}) } };
 }
 
+/**
+ * The folder you chose for sync isn't there (or its `Chord sync` isn't, inside it): a sync app stopped, a drive or a
+ * share not mounted yet (#527). `SyncFs.mkdir` throws it rather than making either: sync never makes the folder you
+ * chose, so the real one, back, never finds an empty one in its place. A write answers `missing`; the changes wait.
+ */
+export class FolderMissing extends Error {
+  constructor() {
+    super('The sync folder isn’t there');
+    this.name = 'FolderMissing';
+  }
+}
+
 /** Another computer writes under this one's id: what a snapshot's check finds, and `copied` says. */
 export class AnotherWriter extends Error {
   constructor() {
@@ -967,7 +986,13 @@ export async function appendRecords(
       ...(own.covered ? { covered: own.covered } : {}),
     };
     await opts.onAppend?.({ expect, at: 0, length: segment.bytes.length, hash: hex(c.sha256(segment.bytes)), bytes: segment.bytes });
-    await fs.mkdir(folder);
+    // The folder gone since the check above (#527): it waits, as when the check finds it gone; nothing is made.
+    try {
+      await fs.mkdir(folder);
+    } catch (error) {
+      if (error instanceof FolderMissing) return { ok: false, problem: 'missing' };
+      throw error;
+    }
     await fs.create(`${folder}/${segmentName(n)}`, segment.bytes);
     return { ok: true, own: expect, frames: expect.frames, bytes: expect.size };
   }

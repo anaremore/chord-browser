@@ -15,8 +15,12 @@ import { grantThroughPicker, type Asker } from './display-capture';
 import type { PermissionPrompt } from '@chord/ipc';
 import type { Session, WebContents } from 'electron';
 
-/** Allowed without asking: they can't see or hear anything about you. */
-const HARMLESS = new Set(['fullscreen', 'automatic-fullscreen', 'pointerLock', 'clipboard-sanitized-write', 'persistent-storage', 'storage-access']);
+/**
+ * Allowed without asking: they can't see or hear anything about you. Fullscreen only after your click or key (the page
+ * can't take it otherwise): `automatic-fullscreen`, fullscreen with no gesture, is refused, as in Chrome, where only an
+ * admin's policy grants it; a page could take the whole screen at any moment and draw a fake browser or prompt (#637).
+ */
+const HARMLESS = new Set(['fullscreen', 'pointerLock', 'clipboard-sanitized-write', 'persistent-storage', 'storage-access']);
 /**
  * Let through here because Chord asks elsewhere: sharing the screen goes on
  * to Chord's own picker (screen-share.ts), where nothing is shared until you

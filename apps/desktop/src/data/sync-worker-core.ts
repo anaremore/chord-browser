@@ -22,6 +22,7 @@
 import { createHash } from "node:crypto";
 import {
   AnotherWriter,
+  FolderMissing,
   appendRecords,
   ownIntact,
   othersUnder,
@@ -927,7 +928,9 @@ export function createSyncWorker(env: SyncWorkerEnv): {
       ? "full"
       : error instanceof AnotherWriter
         ? "copied"
-        : "io";
+        : error instanceof FolderMissing
+          ? "missing"
+          : "io";
 
   const receive = (message: ToWorker): void => {
     if (message.t === "checkpoint") return;

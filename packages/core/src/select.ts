@@ -132,6 +132,16 @@ export const isPrivateWindow = (state: State, windowId: WindowId): boolean => Bo
 export const isPrivateChord = (state: State, chordId: ChordId): boolean => Boolean(state.chords[chordId]?.private);
 /** An outside agent's chord (S18): in memory only, its tabs shown below your chord's. */
 export const isAgentChord = (state: State, chordId: ChordId): boolean => Boolean(state.chords[chordId]?.agent);
+
+/**
+ * #592: the chords with a proxy of their own on this computer that sync could carry (never a private window's or an
+ * agent's), by id, in order: what this computer's device record says, so the others can tell a chord that has none there.
+ */
+export const ownProxyChords = (state: State): string[] =>
+  Object.values(state.chords)
+    .filter((c) => c.proxy && !c.private && !c.agent)
+    .map((c) => c.id)
+    .sort();
 /** The agents' chords, oldest first. */
 export const agentChords = (state: State): Chord[] => Object.values(state.chords).filter((c) => c.agent).sort((a, b) => a.createdAt - b.createdAt);
 
