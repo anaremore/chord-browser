@@ -200,19 +200,19 @@ export function SidebarDnd({
     return flattenPinned(s, c, d.active?.type === 'folder' ? d.active.id : null);
   };
 
-  /** Where a row dragged within Pinned lands, from its live index and how far it moved sideways. */
+  /** The pointer's x the Pinned projection last used: the drop uses it too, so it lands at the depth drawn (#508 r1). */
+  const projectedX = useRef<number | null>(null);
   /**
    * Where the drag shows a Pinned row: its place in the order the drag left (reconciled with the rows as they are now),
    * else `fallback` (its sortable index). The drop, and the indent drawn, both project from here (#503, #508 r1).
    */
-  /** The pointer's x the Pinned projection last used: the drop uses it too, so it lands at the depth drawn (#508 r1). */
-  const projectedX = useRef<number | null>(null);
   const shownAt = (sourceId: string, fallback: number): number => {
     const { drag: d, chordId: c } = latest.current;
     if (d.order?.chordId !== c || d.order.section !== 'pinned') return fallback;
     const at = orderOf(d.order, 'pinned', c, pinnedRows().map((r) => r.id)).indexOf(sourceId);
     return at >= 0 ? at : fallback;
   };
+  /** Where a row dragged within Pinned lands, from its live index and how far it moved sideways. */
   const projectWithin = (sourceId: string, index: number, dx: number): Drop | null => {
     const rows = pinnedRows();
     const from = rows.find((r) => r.id === sourceId);

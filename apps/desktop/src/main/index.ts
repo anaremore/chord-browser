@@ -28,6 +28,8 @@ import { defaultChordStops, hexToRgb, rgbToOklch } from '@chord/tokens';
 import { hostname } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { guardOps, type GuardOps, type GuardSend } from './control/guard-world';
+import { failHeldForTests } from './control/sends';
+import { userLeaseLost } from './control/user-watch';
 import { frameSessionsOf } from './agents/pickers';
 import { app, BaseWindow, clipboard, nativeTheme, net, powerMonitor, session, shell, webContents, type ContextMenuParams, type Session, type WebContents, webFrameMain } from 'electron';
 import type { ImportEnv } from '../import/detect';
@@ -94,12 +96,19 @@ import { playerRoot } from './player/paths';
 import { UPDATE_PUBLIC_KEY } from './update-key';
 import { takeUpdateFailure } from './update-outcome';
 import { RELEASE_DOWNLOADS } from './update-signing';
+import { brokenTimers, isTimerCallbackError, startTimerDiagnostic, timerDiagnosticWanted } from './timer-diagnostic';
 
 // A bug in main must never put up Electron's "JavaScript error" box (a native dialog that
 // beeps on Windows). Log it and keep going, as Electron does after that box is closed.
 // The E2E suite fails any test whose run logs one of these lines.
-process.on('uncaughtException', (error) => console.error('[chord] Uncaught exception in main:', error));
+process.on('uncaughtException', (error) => {
+  console.error('[chord] Uncaught exception in main:', error);
+  // Which timer fired with no callback (#514): test-only, right after the error so the E2E watch carries it.
+  if (timerDiagnosticWanted() && isTimerCallbackError(error)) console.error(`[chord] timer diagnostic (#514):\n${brokenTimers()}`);
+});
 process.on('unhandledRejection', (reason) => console.error('[chord] Unhandled rejection in main:', reason));
+// Test-only (CHORD_E2E_TIMER_DIAG=1): where each timer was made, for that diagnostic.
+if (timerDiagnosticWanted()) startTimerDiagnostic();
 
 // Before `ready`: privileged schemes, identity (decides userData), sandbox for every renderer.
 registerSchemes();
@@ -1519,6 +1528,11 @@ if (!app.requestSingleInstanceLock()) {
         },
         /** Stop for every agent, as Ctrl+. will (M1c). */
         agentsStopAll: () => agents?.service?.stopAll(),
+        /** A tab's send hold, for a failure's diagnostic (#542): whether its lease was lost, and failHeld's calls there. */
+        sendHold: (contentsId: number) => {
+          const contents = webContents.fromId(contentsId);
+          return { leaseLost: contents ? userLeaseLost(contents) : null, failHeld: failHeldForTests().filter((f) => f.contents === contentsId) };
+        },
         /**
          * S18 M2a's spike: input sent for the agent to its tab at `url` (and `text` inserted), inside one of its calls so the
          * tab is parked and painting, as an action's will be; and what Chord's own listeners took each event for: the

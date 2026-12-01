@@ -70,6 +70,8 @@ test.beforeAll(async () => {
       '<button onclick="log.textContent += (window.open(\'/table\', \'p\', \'width=300,height=200\') ? \'opened \' : \'blocked \')">Open window</button>' +
       '<button onclick="up.click()">Upload</button>' +
       '<button onclick="getSelection().selectAllChildren(copyme); document.execCommand(\'copy\'); log.textContent += \'copied \'">Copy</button>' +
+      // #557 round 1: a copy, then a send, so the step waits on its Send data card with the page's copy on the clipboard.
+      '<button onclick="getSelection().selectAllChildren(copyme); document.execCommand(\'copy\'); fetch(\'/move?copy\', { method: \'POST\', body: \'copy\' })">Copy along</button>' +
       '<button onclick="const t = Date.now(); navigator.credentials.get({ publicKey: { challenge: new Uint8Array(32), timeout: 20000, userVerification: \'discouraged\', allowCredentials: [] } }).then(() => (log.textContent += \'passkey-ok \'), (e) => (log.textContent += \'passkey-\' + e.name + \'-\' + Math.round((Date.now() - t) / 1000) + \'s \'))">Passkey</button>' +
       '<button onclick="file.click()">Download</button>' +
       // Claude's B1, round 2 of #150: a worker the click starts runs (never left waiting at its start).
@@ -192,6 +194,8 @@ async function launch(profile: string, config: string): Promise<ElectronApplicat
     CHORD_ASSISTANT_CODEX: join(config, 'no-codex'),
     CLAUDE_CONFIG_DIR: config,
     CHORD_DOWNLOADS_DIR: join(profile, 'downloads'),
+    // chordTestHooks.sendHold, for #349's diagnostic (#542).
+    CHORD_E2E_HOOKS: '1',
   };
   mkdirSync(join(profile, 'downloads'), { recursive: true });
   delete env['ELECTRON_RUN_AS_NODE'];
@@ -447,6 +451,15 @@ test('what the assistant’s click sets off in your tab is caught: a window, a f
     // On localhost: WebAuthn takes no IP address as a site (127.0.0.1 is a SecurityError before anything else).
     await expect.poll(() => app.windows().some((p) => p.url().startsWith(`${site.other}/tricks`))).toBe(true);
     const page = app.windows().find((p) => p.url().startsWith(`${site.other}/tricks`))!;
+    // #542: the tab's debugger detaching (with why) and its renderer going, from here on, for #349's diagnostic.
+    const tabId = await app.evaluate(({ webContents }, url) => {
+      const tab = webContents.getAllWebContents().find((c) => c.getURL().startsWith(url))!;
+      const events: string[] = [];
+      (globalThis as unknown as { tabEvents349?: string[] }).tabEvents349 = events;
+      tab.debugger.on('detach', (_event, reason) => events.push(`${new Date().toISOString()} debugger detach: ${reason}`));
+      tab.on('render-process-gone', (_event, details) => events.push(`${new Date().toISOString()} render-process-gone: ${details.reason}`));
+      return tab.id;
+    }, `${site.other}/tricks`);
     await app.evaluate(({ clipboard }) => clipboard.writeText('yours'));
     const windows = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length);
     await send(panel, act([{ tool: 'snapshot' }, { tool: 'click', name: 'Open window' }, { tool: 'click', name: 'Upload' }, { tool: 'click', name: 'Copy' }, { tool: 'click', name: 'Passkey' }]));
@@ -480,6 +493,14 @@ test('what the assistant’s click sets off in your tab is caught: a window, a f
         const cards = await capped(panel.getByRole('group').evaluateAll((groups) => groups.map((g) => g.getAttribute('aria-label') ?? g.textContent?.slice(0, 60))));
         const log = await capped(page.locator('#log').textContent());
         const steps = await capped(Promise.resolve().then(() => lastActing(config).map((s) => `${s.tool}: ${s.result.slice(0, 160)}`)));
+        const tabEvents = await capped(app.evaluate(() => (globalThis as unknown as { tabEvents349?: string[] }).tabEvents349 ?? []));
+        const hold = await capped(
+          app.evaluate((_electron, id) => {
+            const hooks = (globalThis as unknown as { chordTestHooks: { sendHold(id: number): { leaseLost: boolean | null; failHeld: { at: number; held: number }[] } } }).chordTestHooks;
+            const { leaseLost, failHeld } = hooks.sendHold(id);
+            return { leaseLost, failHeld: failHeld.map((f) => `${new Date(f.at).toISOString()} held=${f.held}`) };
+          }, tabId),
+        );
         throw new Error(
           [
             String(error),
@@ -487,6 +508,9 @@ test('what the assistant’s click sets off in your tab is caught: a window, a f
             `[diagnostic] #349 page log: ${JSON.stringify(log)}`,
             `[diagnostic] #349 reached: ${JSON.stringify(reached)}`,
             `[diagnostic] #349 acting turns: ${actingTurns(config)}; the last one's steps: ${JSON.stringify(steps)}`,
+            `[diagnostic] #349 the tab's debugger and renderer: ${JSON.stringify(tabEvents)}`,
+            `[diagnostic] #349 its lease lost, failHeld's calls there: ${JSON.stringify(hold)}`,
+            `[diagnostic] #349 now: ${new Date().toISOString()}`,
           ].join('\n'),
           { cause: error },
         );
@@ -711,6 +735,46 @@ test('#605 r2: a popup that drops its opener first still can’t move it (SF1); 
     expect((await urls()).filter((u) => u.includes('/moved-agentlink'))).toEqual([]);
   } finally {
     await app.close();
+  }
+});
+
+test('#549: Stop’s key (Ctrl+.) pressed in the page while the assistant acts is Stop, never your input: the clipboard the page changed is put back, its card comes down, and the chat says it stopped', async () => {
+  test.setTimeout(120_000);
+  // The system clipboard: only where it's the test's own (the Linux container, CI's runners).
+  test.skip(!process.env['CI'] && !process.env['CHORD_E2E_DISPLAY'], 'uses the system clipboard: run it in the Linux container or CI');
+  test.skip(process.platform === 'darwin', 'Ctrl+. here; ⌘. on a Mac is the same shortcut');
+  const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
+  const config = mkdtempSync(join(tmpdir(), 'chord-claude-'));
+  const app = await launch(profile, config);
+  try {
+    const shell = await shellOf(app);
+    const panel = await openAssistant(shell);
+    await dispatch(shell, { t: 'tab.open', windowId: (await where(shell)).windowId, url: `${site.other}/tricks` });
+    await expect.poll(() => app.windows().some((p) => p.url().startsWith(`${site.other}/tricks`))).toBe(true);
+    await app.evaluate(({ clipboard }) => clipboard.writeText('yours'));
+    await send(panel, act([{ tool: 'snapshot' }, { tool: 'click', name: 'Copy along' }]));
+    const siteCard = panel.getByRole('group', { name: /^Let the assistant click and type on / });
+    await expect(siteCard).toBeVisible({ timeout: 20_000 });
+    await shell.waitForTimeout(700);
+    await siteCard.getByRole('button', { name: 'Allow for this chat' }).click();
+    // Its click copied, then sent: the step waits on the Send data card, the page's copy on the clipboard meanwhile.
+    // (A plain Copy's step ends at once and puts it back itself, 0.2 s on: round 1 of #557, S1.)
+    const sendCard = panel.getByRole('group', { name: /^Send data to / });
+    await expect(sendCard).toBeVisible({ timeout: 20_000 });
+    expect(await app.evaluate(({ clipboard }) => clipboard.readText())).toBe('page-clipboard-text');
+    // Stop's key, in the page, with the card up. On main it was also your input, which ended the lease as yours: the
+    // page's copy stayed, as if you'd copied it, and the chat said you used the tab.
+    await pressReal(app, `${site.other}/tricks`, '.', ['control']);
+    await expect(sendCard).toHaveCount(0);
+    await expect.poll(() => app.evaluate(({ clipboard }) => clipboard.readText()), { timeout: 5_000 }).toBe('yours');
+    await expect(panel.getByText('Interrupted.')).toBeVisible();
+    await expect(panel.getByText('Stopped: you used the tab')).toHaveCount(0);
+    await shell.waitForTimeout(7_000);
+    expect(await app.evaluate(({ clipboard }) => clipboard.readText())).toBe('yours');
+  } finally {
+    await app.close();
+    rmSync(profile, { recursive: true, force: true });
+    rmSync(config, { recursive: true, force: true });
   }
 });
 

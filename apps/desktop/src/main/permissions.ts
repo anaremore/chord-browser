@@ -11,6 +11,7 @@
  */
 import type { Command, NodeId, PermissionDecision, SitePermission, SitePermissions, State } from '@chord/core';
 import { noteUserTab, userTabCatching } from './control/user-watch';
+import { grantThroughPicker, type Asker } from './display-capture';
 import type { PermissionPrompt } from '@chord/ipc';
 import type { Session, WebContents } from 'electron';
 
@@ -19,7 +20,8 @@ const HARMLESS = new Set(['fullscreen', 'automatic-fullscreen', 'pointerLock', '
 /**
  * Let through here because Chord asks elsewhere: sharing the screen goes on
  * to Chord's own picker (screen-share.ts), where nothing is shared until you
- * choose what.
+ * choose what. Only the picker's request: a grant it doesn't hear of (a
+ * desktop source asked for another way) stops the page (display-capture.ts).
  */
 const ASKED_ELSEWHERE = new Set(['display-capture']);
 /** The clipboard's permissions: refused while the assistant's click sets things off in a tab of yours (S18 M2e-2b). */
@@ -119,7 +121,7 @@ export class PermissionBroker {
       }
       if (HARMLESS.has(permission)) return callback(true);
       if (this.isAgent(contents)) return callback(false);
-      if (ASKED_ELSEWHERE.has(permission)) return callback(true);
+      if (ASKED_ELSEWHERE.has(permission)) return grantThroughPicker(contents, callback, details as Asker);
       const mediaTypes = 'mediaTypes' in details ? (details.mediaTypes ?? []) : [];
       const wanted = sitePermissionsFor(permission, mediaTypes);
       const origin = originOf('requestingUrl' in details ? details.requestingUrl : undefined);

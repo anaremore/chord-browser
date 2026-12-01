@@ -77,7 +77,7 @@ import { AutoPip } from './auto-pip';
 import { placeOnDisplays } from './bounds';
 import { buildActs } from './assistant/preview';
 import { attachContextMenu } from './context-menu';
-import { clicksTheTab, inputWhy, isAgentInput, usesTheTab } from './control/input';
+import { isAgentInput } from './control/input';
 import { DevTools } from './devtools';
 import { DrmNotices, drmServiceFor, findBrowsers, launchEnv } from './drm';
 import { Effects } from './effects/service';
@@ -89,7 +89,7 @@ import { Extensions } from './extensions';
 import type { WebStore } from './extensions/webstore';
 import { FindInPage } from './find';
 import { send } from './ipc';
-import { attachShortcuts, type KeyboardHandlers } from './keyboard';
+import { attachShortcuts, watchYourHands, type KeyboardHandlers } from './keyboard';
 import { setShortcutOverrides, shortcutOverrides } from './shortcut-overrides';
 import { IdleKeeper, type IdleTiming } from './idle';
 import { MiniWindows } from './mini-window';
@@ -513,13 +513,28 @@ export class Browser {
         options.adBlocking.attachPage(contents);
         this.effects.attachPage(contents);
         contents.on('did-stop-loading', () => this.previews.loaded(nodeId));
-        // Whatever a page asked for is denied once it's gone or replaced by another page; a share ends.
+        // Whatever a page asked for is denied once it's gone or replaced by another page.
         contents.on('did-start-navigation', (details) => {
           if (!details.isMainFrame || details.isSameDocument) return;
           options.permissions.forgetTab(nodeId);
-          options.screenShare.forgetTab(nodeId);
           options.httpAuth.forgetTab(nodeId);
           options.passkeys.forgetTab(nodeId);
+        });
+        // A share ends once another page has replaced it, never when a navigation only starts: one that never commits (a
+        // 204, a download) leaves the page, and its capture, where they were (#517 round 1, B4). Electron says nothing on
+        // did-navigate for an error page, which replaces it too: a main-frame navigation that fails before it commits
+        // commits one instead, unless it was aborted (-3: a download, a navigation called off). A page that committed and
+        // whose body then fails (the server cuts it) is still the page, capturing: its did-fail-load ends nothing (#517
+        // round 4, B7).
+        contents.on('did-navigate', () => options.screenShare.forgetTab(nodeId));
+        // A frame made, or a window opened, by the page: realms Chord's sharing hook isn't in (#517 round 2, B5).
+        contents.on('frame-created', (_event, details) => {
+          // Not the main frame; one Electron can't name any more is taken as a frame (round 3: fail closed).
+          if (!details.frame || details.frame.parent) options.screenShare.otherRealm(nodeId);
+        });
+        contents.on('did-create-window', () => options.screenShare.otherRealm(nodeId));
+        contents.on('did-fail-provisional-load', (_event, errorCode, _description, _url, isMainFrame) => {
+          if (isMainFrame && errorCode !== -3) options.screenShare.forgetTab(nodeId);
         });
         contents.once('destroyed', () => {
           options.permissions.forgetTab(nodeId);
@@ -531,16 +546,9 @@ export class Browser {
         contents.on('focus', () => {
           if (!isAgentInput(contents)) this.paneFocused(nodeId);
         });
-        // Your key or click in a tab of yours: the assistant stops acting there for this message (S18 M2e-2a, F1). As the
-        // page sees it (before it), never input Chord sends (control/input.ts).
-        contents.on('before-input-event', (_event, input) => {
-          // A modifier alone (Alt+Tab's Alt) isn't using the tab (the owner's test of the 0.15 preview).
-          if (usesTheTab(input) && !isAgentInput(contents)) this.userInput?.(nodeId, inputWhy(input));
-        });
-        contents.on('before-mouse-event', (_event, mouse) => {
-          // A button pressed, never the pointer moving over the page (the owner's test of 9d1ad40).
-          if (clicksTheTab(mouse) && !isAgentInput(contents)) this.userInput?.(nodeId, inputWhy(mouse));
-        });
+        // Your key or click in a tab of yours: the assistant stops acting there for this message (S18 M2e-2a, F1). Never
+        // input Chord sends, and never a key Chord takes for itself (Stop's: #549).
+        watchYourHands(contents, (why) => this.userInput?.(nodeId, why));
         contents.on('input-event', (_event, input) => {
           // A click Chord sends for an agent (control/input.ts) doesn't move your focus to its pane.
           if (input.type === 'mouseDown' && !isAgentInput(contents)) this.paneFocused(nodeId);
@@ -653,6 +661,9 @@ export class Browser {
       onOpenedBehind: (_floatingId, windowId, nodeId) =>
         this.windows.get(windowId)?.toast({ id: `opened-behind:${nodeId}`, message: 'Opened in a new tab', action: { label: 'Show', command: { t: 'tab.activate', windowId, nodeId } } }),
       onPopupCreated: (contents, openerNodeId) => {
+        // Open until it closes: the tab's share is never shown ended on a check meanwhile, whatever page it's on (#517
+        // round 3, B6). A popup's own popups count for the tab too (openerNodeId is the tab's).
+        contents.once('destroyed', options.screenShare.popupOpened(openerNodeId));
         this.safeBrowsing.attachPopup(contents, openerNodeId);
         options.adBlocking.attachPage(contents);
         this.effects.attachPage(contents);

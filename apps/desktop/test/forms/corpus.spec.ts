@@ -18,6 +18,12 @@
  *   against DuckDuckGo's `data-manual-submit` labels. **submit-baseline.json** holds the number
  *   of false signals (a click counted as a sign-in's submit on something that isn't one) and of
  *   labelled submits found: the first may not rise, the second may not fall.
+ * - **The component twin** (#66): each page again, with every credential field and button moved into an open root of
+ *   its own, then again with each field's parent box in one instead (round 1 of #516), measured on the same elements by
+ *   the same click rule (the component path included). Per element, a false signal on a twin must be one on the light
+ *   page too, but for those listed in submit-twin-exceptions.json (a list that may only shrink); each twin's false
+ *   signals stay at most the light baseline's, and the labelled submits each finds (`twinFound`, `twinBoxFound`) may
+ *   not fall.
  *
  * Writes test-results/forms/ (the score, and the scan's records for tuning in Node).
  */
@@ -26,13 +32,21 @@ import { join, resolve } from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
 import { bundleAgent } from '../../src/passwords/build';
 import { CORPUS_COMMIT, ensureCorpus } from './corpus';
-import type { PageResult, SubmitSignals } from './page';
+import type { PageResult, SubmitSignals, TwinSignals } from './page';
 import { compareBaseline, scoreCorpus, type CorpusBaseline, type ScoredFile } from './score';
 
 const here = import.meta.dirname;
 const BASELINE = join(here, 'baseline.json');
 /** The click listener's submit signals on the corpus, against DuckDuckGo's `data-manual-submit`: false ones may not rise, found ones may not fall. */
 const SUBMIT_BASELINE = join(here, 'submit-baseline.json');
+/** The twin's false signals the light page doesn't give (`file: index tag "words"`): a list that may only shrink. */
+const TWIN_EXCEPTIONS = join(here, 'submit-twin-exceptions.json');
+/**
+ * The exceptions list's size when it was taken: it may not grow past this. Its one entry (round 1 of #516): the
+ * combats.com sign-in's own `<input type=submit value=" Sign In ">`, which the corpus doesn't label as a submit; with
+ * the field's box a component the path reads its value, where main's six levels end inside the page's tables.
+ */
+const TWIN_EXCEPTIONS_MAX = 1;
 const RESULTS = resolve(here, '..', '..', 'test-results', 'forms');
 const ORIGIN = 'http://forms.test';
 /** At least this share of files must be wholly right, whatever the baseline says (M0: about 81%). */
@@ -67,6 +81,8 @@ test("DuckDuckGo's corpus, held to the baseline", async ({ page }) => {
   const { formsDir, index } = await ensureCorpus((line) => console.log(`[forms] ${line}`));
   const files: ScoredFile[] = [];
   const signals = { candidates: 0, labelled: 0, found: 0, falseSignals: 0, examples: [] as string[], foundIn: {} as Record<string, number> };
+  const twin = { found: 0, falseSignals: 0, beyondLight: [] as string[] };
+  const twinBox = { found: 0, falseSignals: 0, beyondLight: [] as string[] };
   const records: Record<string, PageResult['records']> = {};
   for (const entry of index) {
     const body = readFileSync(join(formsDir, entry.html), 'utf8');
@@ -80,6 +96,23 @@ test("DuckDuckGo's corpus, held to the baseline", async ({ page }) => {
     if (s.found) signals.foundIn[entry.html] = s.found;
     signals.falseSignals += s.falseSignals;
     signals.examples.push(...s.examples.map((x) => `${entry.html}: ${x}`));
+    // After the light page is measured: the twin moves its fields and buttons.
+    const t = (await page.evaluate(`${script}
+;globalThis.chordTwinSignals()`)) as TwinSignals;
+    twin.found += t.found;
+    twin.falseSignals += t.falseSignals;
+    twin.beyondLight.push(...t.beyondLight.map((x) => `${entry.html}: ${x}`));
+    // Again from the light page, each field's box a component this time (round 1 of #516).
+    if (s.candidates) {
+      await scanPage(page, html, entry.html);
+      await page.evaluate(`${script}
+;globalThis.chordSubmitSignals()`);
+      const b = (await page.evaluate(`${script}
+;globalThis.chordTwinSignals('box')`)) as TwinSignals;
+      twinBox.found += b.found;
+      twinBox.falseSignals += b.falseSignals;
+      twinBox.beyondLight.push(...b.beyondLight.map((x) => `${entry.html}: box ${x}`));
+    }
     files.push({
       html: entry.html,
       fields: result.fields.filter((f) => f.index >= 0).map((f) => ({ index: f.index, label: f.label!, field: f.field, role: f.role })),
@@ -92,6 +125,9 @@ test("DuckDuckGo's corpus, held to the baseline", async ({ page }) => {
   writeFileSync(join(RESULTS, 'score.json'), JSON.stringify(score, null, 2));
   writeFileSync(join(RESULTS, 'records.json'), JSON.stringify(records));
   writeFileSync(join(RESULTS, 'submit-signals.json'), JSON.stringify(signals, null, 2));
+  writeFileSync(join(RESULTS, 'twin-signals.json'), JSON.stringify({ field: twin, box: twinBox }, null, 2));
+  console.log(`[forms] component twin: ${twin.found} labelled submits found; ${twin.falseSignals} false, ${twin.beyondLight.length} beyond the light page's`);
+  console.log(`[forms] component twin, boxes: ${twinBox.found} labelled submits found; ${twinBox.falseSignals} false, ${twinBox.beyondLight.length} beyond the light page's`);
   console.log(
     `[forms] submit signals: ${signals.found} of ${signals.labelled} labelled submits found; ` +
       `${signals.falseSignals} false of ${signals.candidates} clickable elements (${((100 * signals.falseSignals) / Math.max(1, signals.candidates)).toFixed(2)}%)`,
@@ -106,12 +142,27 @@ test("DuckDuckGo's corpus, held to the baseline", async ({ page }) => {
     const baseline: CorpusBaseline = { corpus: `duckduckgo/duckduckgo-autofill@${CORPUS_COMMIT}`, rightFiles: score.rightFiles, scoredFiles: score.scoredFiles, failures: score.failures };
     writeFileSync(BASELINE, `${JSON.stringify(baseline, null, 2)}\n`);
     console.log(`[forms] baseline written: ${BASELINE}`);
-    writeFileSync(SUBMIT_BASELINE, `${JSON.stringify({ candidates: signals.candidates, found: signals.found, falseSignals: signals.falseSignals }, null, 2)}
+    writeFileSync(SUBMIT_BASELINE, `${JSON.stringify({ candidates: signals.candidates, found: signals.found, falseSignals: signals.falseSignals, twinFound: twin.found, twinBoxFound: twinBox.found }, null, 2)}
 `);
   }
-  const held = JSON.parse(readFileSync(SUBMIT_BASELINE, 'utf8')) as { found: number; falseSignals: number };
+  const held = JSON.parse(readFileSync(SUBMIT_BASELINE, 'utf8')) as { found: number; falseSignals: number; twinFound: number; twinBoxFound: number };
   expect(signals.falseSignals, 'false submit signals (submit-signals.json lists some)').toBeLessThanOrEqual(held.falseSignals);
   expect(signals.found, 'labelled submits found').toBeGreaterThanOrEqual(held.found);
+  const exceptions = JSON.parse(readFileSync(TWIN_EXCEPTIONS, 'utf8')) as string[];
+  expect(exceptions.length, 'the twin’s exceptions may only shrink').toBeLessThanOrEqual(TWIN_EXCEPTIONS_MAX);
+  const beyond = [...twin.beyondLight, ...twinBox.beyondLight];
+  expect(
+    beyond.filter((x) => !exceptions.includes(x)),
+    'twin false signals the light page doesn’t give (twin-signals.json)',
+  ).toEqual([]);
+  expect(
+    exceptions.filter((x) => !beyond.includes(x)),
+    'exceptions no longer seen: take them out',
+  ).toEqual([]);
+  expect(twin.falseSignals, 'the twin’s false signals').toBeLessThanOrEqual(held.falseSignals);
+  expect(twin.found, 'labelled submits the twin finds').toBeGreaterThanOrEqual(held.twinFound);
+  expect(twinBox.falseSignals, 'the box twin’s false signals').toBeLessThanOrEqual(held.falseSignals);
+  expect(twinBox.found, 'labelled submits the box twin finds').toBeGreaterThanOrEqual(held.twinBoxFound);
   const baseline = JSON.parse(readFileSync(BASELINE, 'utf8')) as CorpusBaseline;
   const { regressed, fixed } = compareBaseline(score, baseline);
   expect(regressed, 'fields that were right and are now wrong').toEqual([]);

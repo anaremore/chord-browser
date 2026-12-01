@@ -7,9 +7,13 @@
 //   pnpm test:e2e:linux                          the whole suite, X11 (Xvfb with openbox)
 //   pnpm test:e2e:linux --wayland                headless Weston instead
 //   pnpm test:e2e:linux launch.spec.ts -g Peek --repeat-each 3
+//   pnpm test:e2e:linux --forms --project corpus   the password detector's forms suite (test:forms) instead
 //
 // Every argument but these goes to Playwright:
 //   --wayland / --x11   which display server (x11 by default)
+//   --forms             the forms suite (playwright.forms.config.ts: Playwright's own headless Chromium, no Electron,
+//                       no window) instead of E2E; its chromium-headless-shell is installed into the Electron volume,
+//                       once per Playwright version, as CI's corpus jobs install it (#558)
 //   --rebuild           rebuild the image from scratch (fresh Ubuntu packages)
 //   --cpus <n>          n CPUs of the run's own (4 when not given, as CI's runners have; perf.spec.ts's baselines are
 //                       taken so). Each run gets a slot of its own from this machine's CPUs, never CPUs 0-3 (left for
@@ -54,13 +58,14 @@ const WINDOWS_SPEC_PATH = /^[^-][^\\]*\\.*\.[cm]?[jt]sx?(:\d+)*$/;
 
 /** The runner's own options, and the arguments that go to Playwright. */
 export function parseArgs(argv) {
-  const options = { display: 'x11', rebuild: false, help: false, cpus: null, share: null, slow: false, throttle: null, playwright: [] };
+  const options = { display: 'x11', suite: 'e2e', rebuild: false, help: false, cpus: null, share: null, slow: false, throttle: null, playwright: [] };
   // `pnpm test:e2e:linux -- -g x` hands the script the `--` too.
   const args = argv[0] === '--' ? argv.slice(1) : argv;
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
     if (arg === '--wayland' || arg === '--x11') options.display = arg.slice(2);
     else if (arg === '--rebuild') options.rebuild = true;
+    else if (arg === '--forms') options.suite = 'forms';
     else if (arg === '--help' || arg === '-h') options.help = true;
     else if (arg === '--cpus') options.cpus = cpusArg(args[++i]);
     else if (arg.startsWith('--cpus=')) options.cpus = cpusArg(arg.slice('--cpus='.length));
@@ -218,7 +223,7 @@ export function staleRuns(inspected, now = Date.now()) {
 const PASSED_ENV = ['CHORD_NO_MINIFY', 'CHORD_PERF_ENFORCE', 'CHORD_PERF_PROFILE', 'CHORD_E2E_SCREEN', 'CHORD_E2E_CPU_THROTTLE'];
 
 /** `docker run`'s arguments: the tar of the working tree arrives on stdin and is unpacked in /work. */
-export function dockerRunArgs({ name, image, display, root, startedAt, playwright, cpuset = null, quota = null, share = null, build = null, env = {} }) {
+export function dockerRunArgs({ name, image, display, root, startedAt, playwright, suite = 'e2e', cpuset = null, quota = null, share = null, build = null, env = {} }) {
   return [
     'run',
     '--interactive',
@@ -261,6 +266,8 @@ export function dockerRunArgs({ name, image, display, root, startedAt, playwrigh
     // --share: a host folder (as Docker sees it), read and written as uid 1000.
     ...(share ? ['--volume', `${share}:/share`, '--env', 'CHORD_E2E_SHARE=/share'] : []),
     '--env', `CHORD_E2E_DISPLAY=${display}`,
+    // --forms: in-container.sh runs test:forms (and installs its browser) instead of E2E.
+    ...(suite === 'forms' ? ['--env', 'CHORD_E2E_SUITE=forms'] : []),
     '--env', `CHORD_E2E_STARTED=${Math.round(startedAt / 1000)}`,
     // The build's cache key (buildKey): in-container.sh reuses the build it names, if one is kept.
     ...(build ? ['--env', `CHORD_E2E_BUILD_KEY=${build}`] : []),
@@ -478,7 +485,7 @@ async function main() {
   }
   const env = { ...process.env, ...(options.throttle ? { CHORD_E2E_CPU_THROTTLE: String(options.throttle) } : {}) };
   const cpusSaid = cpuset ? `, CPUs ${cpuset}${quota ? ` (tests at ${quota} of CPU ${Math.min(...cpusetCpus(cpuset))})` : ''}` : options.cpus === 'all' ? ', every CPU' : '';
-  const where = `${options.display === 'x11' ? 'X11 (Xvfb with openbox)' : 'Wayland (headless Weston)'}${cpusSaid}${options.throttle ? `, pages ${options.throttle}x slower` : ''}`;
+  const where = `${options.suite === 'forms' ? 'the forms suite (headless Chromium, no display)' : options.display === 'x11' ? 'X11 (Xvfb with openbox)' : 'Wayland (headless Weston)'}${cpusSaid}${options.throttle ? `, pages ${options.throttle}x slower` : ''}`;
   log(`Running in ${name} on ${where}${options.playwright.length ? `: playwright test ${options.playwright.join(' ')}` : ''}`);
   const share = options.share === null ? null : dockerPath(resolve(options.share));
   // A share of a CPU: installed and built on the whole slot, then narrowed to it as the tests start (TESTS_START).
@@ -500,7 +507,7 @@ async function main() {
     narrowed = true;
     log(`Tests at ${quota} of CPU ${Math.min(...cpusetCpus(cpuset))}; install and build ran on CPUs ${cpuset}`);
   };
-  const code = await dockerLive(dockerRunArgs({ name, image, display: options.display, root, startedAt, playwright: options.playwright, cpuset, quota: cpuset ? null : quota, share, build: buildKey(entries, image, env), env }), tar, narrowWhenTestsStart);
+  const code = await dockerLive(dockerRunArgs({ name, image, display: options.display, root, startedAt, playwright: options.playwright, suite: options.suite, cpuset, quota: cpuset ? null : quota, share, build: options.suite === 'forms' ? null : buildKey(entries, image, env), env }), tar, narrowWhenTestsStart);
 
   // Results, back where a local run leaves them. A folder the run didn't write isn't touched.
   const appInDocker = dockerPath(appDir);
