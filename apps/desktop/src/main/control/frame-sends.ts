@@ -16,6 +16,9 @@
  * `frameStoppedLoading` (the renderer's: the old document finishing its load says nothing of the navigation: r3's S).
  * What a going session sends fails at once (sends.ts), never carded and then sent as it detaches.
  *
+ * A commit whose loader no start named counts as an earlier one's (#627 r6, Fable's N3): the frame stays on its way,
+ * one fewer counted. A model choice only: no real message sequence gets a send out this way (reasoned).
+ *
  * Fails closed, stated (#627 r4, Fable's N): a tab that never stops loading (a stream that never ends) keeps a frame
  * whose navigation never committed going until it detaches or the tab stops; and a tab taken on while it's loading
  * (`loadingAtBegin`) has every frame going until it stops.
@@ -81,8 +84,7 @@ export class FrameSessions {
    * top's navigation may be under way unseen, so every frame is going until the tab stops (fail closed).
    */
   loadingAtBegin(): void {
-    // A navigation already seen keeps its loader (Opus's N4); the epoch ends only at the tab's stop (Fable's N, r5).
-    if (!this.topPending) this.topLatest = undefined;
+    // The epoch ends only at the tab's stop (Fable's N, r5): no commit reads the top's loader meanwhile.
     this.topPending = true;
     this.loadingEpoch = true;
     for (const s of this.parentOf.keys()) this.mark(s, 'pending');

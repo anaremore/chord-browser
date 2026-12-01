@@ -162,6 +162,35 @@ describe('holdFilePickers', () => {
     expect(record(contents).isGoing('s2')).toBe(false);
   });
 
+  it('#627 r6 (Fable’s G20): armed again after a detach while the tab is NOT loading: no epoch taken on, a frame attached after it isn’t going', async () => {
+    const { holdFilePickers, retryPickers } = await import('../../src/main/agents/pickers');
+    const { frameSessionsOf: record } = await import('../../src/main/control/frame-sends');
+    const events = new EventEmitter();
+    const page = new EventEmitter();
+    const state = { attached: false, loading: false };
+    const contents = {
+      isDestroyed: () => false,
+      isLoading: () => state.loading,
+      getURL: () => '',
+      on: (e: string, fn: (...a: unknown[]) => void) => page.on(e, fn),
+      once: (e: string, fn: (...a: unknown[]) => void) => page.once(e, fn),
+      debugger: {
+        isAttached: () => state.attached,
+        attach: () => void (state.attached = true),
+        on: (e: string, fn: (...a: unknown[]) => void) => events.on(e, fn),
+        sendCommand: async (method: string) => (method === 'Target.getTargetInfo' ? { targetInfo: { targetId: 'TOP' } } : method === 'Runtime.evaluate' ? { result: { value: true } } : undefined),
+      },
+    } as unknown as WebContents;
+    const settle = () => new Promise((r) => setTimeout(r, 0));
+    holdFilePickers(contents, () => undefined);
+    await settle();
+    events.emit('detach', {}, 'target closed');
+    expect(await retryPickers(contents)).toBe(true);
+    events.emit('message', {}, 'Target.attachedToTarget', { sessionId: 's2', targetInfo: { type: 'iframe', targetId: 'F2' } });
+    await settle();
+    expect(record(contents).isGoing('s2')).toBe(false);
+  });
+
   it('#627 r3: no top id to be had: the hold isn’t handed out (tried again later), never on without it (Opus’s N)', async () => {
     const { contents, state } = fake();
     state.noTarget = true;

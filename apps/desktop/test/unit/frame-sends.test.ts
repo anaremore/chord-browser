@@ -252,7 +252,7 @@ describe('#627 r5: a frame’s own navigation request is asked only when that na
     expect(t.how('xhr')).toBe('Fetch.failRequest');
   });
 
-  it('a top taken on while loading: its first commit doesn’t end the epoch, only the tab’s stop does (Fable’s N); a seen navigation keeps its loader (Opus’s N4)', () => {
+  it('a top taken on while loading: its first commit doesn’t end the epoch, only the tab’s stop does (Fable’s N)', () => {
     const f = new FrameSessions();
     f.setTop('TOP');
     f.attached('a', 'A', undefined);
@@ -266,7 +266,7 @@ describe('#627 r5: a frame’s own navigation request is asked only when that na
     expect([f.isGoing('a'), f.isGoing('e')]).toEqual([true, false]);
   });
 
-  it('gone survives the tab’s stop, after an earlier commit and after a taken-on epoch (Opus’s L5, L6, M4)', () => {
+  it('gone survives the tab’s stop, after an earlier own commit (Opus’s L5) and after a taken-on epoch’s top commit (L6 and M4: their own rows above)', () => {
     const f = new FrameSessions();
     f.setTop('TOP');
     f.attached('a', 'A', undefined);
@@ -283,6 +283,77 @@ describe('#627 r5: a frame’s own navigation request is asked only when that na
     g.committed({ frame: { id: 'TOP' } }, undefined);
     g.stopped();
     expect(g.isGoing('a')).toBe(true);
+  });
+});
+
+type F = InstanceType<typeof FrameSessions>;
+const made = () => {
+  const f = new FrameSessions();
+  f.setTop('TOP');
+  f.attached('a', 'A', undefined);
+  return f;
+};
+const aStarts = (f: F, loaderId?: string, navigationType = 'differentDocument') => f.going('Page.frameStartedNavigating', { frameId: 'A', navigationType, ...(loaderId ? { loaderId } : {}) }, 'a');
+const aCommits = (f: F, loaderId?: string, said: string | undefined = 'a') => f.committed({ frame: { id: 'A', ...(loaderId ? { loaderId } : {}) } }, said);
+const topStarts = (f: F, loaderId?: string) => f.going('Page.frameStartedNavigating', { frameId: 'TOP', navigationType: 'differentDocument', ...(loaderId ? { loaderId } : {}) }, undefined);
+const topCommits = (f: F, loaderId?: string) => f.committed({ frame: { id: 'TOP', ...(loaderId ? { loaderId } : {}) } }, undefined);
+const asked = (f: F) => f.ownNavigation('a', 'A');
+
+describe('#627 r6 (Fable’s rows): the gates no row held', () => {
+  it('G9: the latest commit clears the count: the frame’s next single navigation is asked', () => {
+    const f = made();
+    aStarts(f, 'L1');
+    aCommits(f, 'L1');
+    expect(f.isGoing('a')).toBe(false);
+    aStarts(f, 'L2');
+    expect(asked(f)).toBe(true);
+  });
+
+  it('G16: the tab’s stop ends a taken-on epoch for good: an own navigation after it is asked, and the top’s next commit ends its epoch', () => {
+    const f = made();
+    f.loadingAtBegin();
+    f.stopped();
+    aStarts(f, 'L1');
+    expect(asked(f)).toBe(true);
+    aCommits(f, 'L1');
+    topStarts(f, 'T2');
+    topCommits(f, 'T2');
+    f.attached('n', 'N', undefined);
+    expect(f.isGoing('n')).toBe(false);
+  });
+
+  it('G17: a detach ends a taken-on epoch for good too (clear)', () => {
+    const f = made();
+    f.loadingAtBegin();
+    f.clear();
+    f.setTop('TOP');
+    f.attached('a2', 'A', undefined);
+    f.going('Page.frameStartedNavigating', { frameId: 'A', navigationType: 'differentDocument', loaderId: 'L1' }, 'a2');
+    expect(f.ownNavigation('a2', 'A')).toBe(true);
+    f.committed({ frame: { id: 'A', loaderId: 'L1' } }, 'a2');
+    topStarts(f, 'T2');
+    topCommits(f, 'T2');
+    f.attached('n', 'N', undefined);
+    expect(f.isGoing('n')).toBe(false);
+  });
+});
+
+describe('#627 r6 (Fable’s rows): Opus’s L6 and M4', () => {
+  it('L6: an earlier commit of the top (two under way) still makes every session the old document’s, and that survives the stop', () => {
+    const f = made();
+    topStarts(f, 'T1');
+    topStarts(f, 'T2');
+    topCommits(f, 'T1');
+    f.stopped();
+    expect(f.isGoing('a')).toBe(true);
+  });
+
+  it('M4: a taken-on epoch never turns a session of the old document back to pending: it stays going after the stop', () => {
+    const f = made();
+    f.going('Page.frameDetached', { frameId: 'A', reason: 'remove' }, undefined);
+    f.loadingAtBegin();
+    f.stopped();
+    expect(f.isGoing('a')).toBe(true);
   });
 });
 
