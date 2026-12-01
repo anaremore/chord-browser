@@ -1415,8 +1415,9 @@ export class TabManager {
             const guest = (options as { webContents: WebContents }).webContents;
             if (page.isDestroyed() || guest.session !== page.session) return closeLater(guest);
             // Who opened it (#605 r2, SF1): the frame's page, or the mini window's; #605's related-navigation guard
-            // reads it (#613 r2, Fable's S1).
-            openedBy.set(guest, (guest.opener ? electronContents.fromFrame(guest.opener) : undefined) ?? page);
+            // reads it (#613 r2, Fable's S1). A `noopener` guest has no record, like every other adopt (#610 r1, S1).
+            const by = guest.opener ? (electronContents.fromFrame(guest.opener) ?? page) : undefined;
+            if (by) openedBy.set(guest, by);
             if (!this.deps.onMiniGuest?.(openerNodeId, url, guest)) return closeLater(guest);
             return guest;
           },
