@@ -444,7 +444,8 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
   const pageSession = async () => {
     const self = (await command(debug, 'Target.getTargetInfo', {}).catch(() => null)) as { targetInfo?: { targetId?: unknown } } | null;
     const targetId = self?.targetInfo?.targetId;
-    if (typeof targetId !== 'string') return;
+    // #627 r4 (Fable's N): with no top id the top's navigation can't be told, so no lease (fail closed, as pickers).
+    if (typeof targetId !== 'string') throw new Error('the page’s own target can’t be read');
     lease.selfTarget = targetId;
     // #627 r2: the page's top frame (its id is the page's target's), for its own navigation taking its frames.
     frameSessionsOf(contents).setTop(targetId);
@@ -499,7 +500,12 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
       return;
     }
     // #627 r3: a commit ends its navigation's epoch (frame-sends.ts).
-    if (method === 'Page.frameNavigated') return frames.committed(params, sessionId);
+    if (method === 'Page.frameNavigated') {
+      // What the old document's sessions still hold fails as they become gone (Opus's N on #627 r4: a backstop).
+      const gone = frames.committed(params, sessionId);
+      if (gone.size) failHeldFrom(contents, gone);
+      return;
+    }
     if (method === 'Target.detachedFromTarget' && p.sessionId) {
       frames.detached(p.sessionId);
       leftovers.get(contents)?.delete(p.sessionId);
@@ -587,7 +593,10 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
     if (!contents.isDestroyed() && !contents.isLoading?.()) frames.stopped();
   };
   contents.on('did-stop-loading', lease.onStopped);
-  lease.onStopped();
+  // A tab loading as the lease begins: its navigation may be under way unseen (#627 r4, Fable's N, M3): every frame
+  // going until it stops (fail closed).
+  if (!contents.isDestroyed() && contents.isLoading?.()) frames.loadingAtBegin();
+  else lease.onStopped();
   // The hold listens before Fetch is on: nothing paused in between is left without an answer (Neon's B1, round 2).
   // Until it's handed out, what the page sends is its own (the action's input hasn't gone): it goes.
   holdSends(contents);

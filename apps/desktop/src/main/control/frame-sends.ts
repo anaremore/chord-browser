@@ -16,6 +16,10 @@
  * `frameStoppedLoading` (the renderer's: the old document finishing its load says nothing of the navigation: r3's S).
  * What a going session sends fails at once (sends.ts), never carded and then sent as it detaches.
  *
+ * Fails closed, stated (#627 r4, Fable's N): a tab that never stops loading (a stream that never ends) keeps a frame
+ * whose navigation never committed going until it detaches or the tab stops; and a tab taken on while it's loading
+ * (`loadingAtBegin`) has every frame going until it stops.
+ *
  * Not held (measured, #627 r1): what a frame sends at its last moment, after nothing could fail it: a keepalive request
  * just before it asks its page to remove it, a beacon from its `pagehide` as it goes. Its pause comes after its session
  * has detached, or never. The same class as a page closing itself (#624).
@@ -32,11 +36,15 @@ export class FrameSessions {
   private readonly parentOf = new Map<string, string | undefined>();
   /** Sessions on their way out, or the old document's. */
   private readonly goingNow = new Map<string, Going>();
-  /** Sessions whose own frame has a cross-document navigation under way. */
-  private readonly ownPending = new Set<string>();
-  /** The page's top frame id (its target id), and whether its cross-document navigation is under way. */
+  /**
+   * Sessions whose own frame has a cross-document navigation under way, each with the latest one's loader (#627 r4,
+   * Fable's B: an earlier navigation's commit never ends a later one's epoch).
+   */
+  private readonly ownPending = new Map<string, unknown>();
+  /** The page's top frame id (its target id), and its cross-document navigation under way (its latest loader), if any. */
   private top: string | null = null;
   private topPending = false;
+  private topLatest: unknown = undefined;
 
   /** The page's top frame id (the page's own target id). */
   setTop(frameId: string): void {
@@ -46,6 +54,25 @@ export class FrameSessions {
   /** Whether a frame session is going: what it sends now fails at once. */
   isGoing(session: string | undefined): boolean {
     return session !== undefined && this.goingNow.has(session);
+  }
+
+  /**
+   * #627 r4 (Fable's S): a frame's own navigation request (its Document, in its own session) is the navigation, never a
+   * send of the document going: asked as ever (a form's POST gets its card). Held, it can't commit, so nothing detaches
+   * the session under it.
+   */
+  ownNavigation(session: string | undefined, frameId: unknown): boolean {
+    return session !== undefined && typeof frameId === 'string' && this.byFrame.get(frameId) === session;
+  }
+
+  /**
+   * #627 r4 (Fable's N, M3): the record taken on as the tab is already loading (a lease beginning mid-navigation): the
+   * top's navigation may be under way unseen, so every frame is going until the tab stops (fail closed).
+   */
+  loadingAtBegin(): void {
+    this.topPending = true;
+    this.topLatest = undefined;
+    for (const s of this.parentOf.keys()) this.mark(s, 'pending');
   }
 
   /**
@@ -75,16 +102,18 @@ export class FrameSessions {
     this.goingNow.clear();
     this.ownPending.clear();
     this.topPending = false;
+    this.topLatest = undefined;
   }
 
   /** The sessions whose held requests fail for this message (each marked going), or null. */
   going(method: string, params: unknown, sessionId: string | undefined): Set<string> | null {
-    const p = params as { frameId?: unknown; reason?: unknown; navigationType?: unknown };
+    const p = params as { frameId?: unknown; reason?: unknown; navigationType?: unknown; loaderId?: unknown };
     const crossDocument = p.navigationType !== 'sameDocument' && p.navigationType !== 'historySameDocument';
     // The page's own top starting another document (a reload, leaving): every frame goes with it (#627 r2, Fable's B).
     if (method === 'Page.frameStartedNavigating' && !sessionId && this.top !== null && p.frameId === this.top) {
       if (!crossDocument) return null;
       this.topPending = true;
+      this.topLatest = p.loaderId;
       const all = new Set(this.parentOf.keys());
       for (const s of all) this.mark(s, 'pending');
       return all.size ? all : null;
@@ -99,7 +128,7 @@ export class FrameSessions {
     }
     // Starting to navigate itself, said on its own session: it may move into another process (its session then goes).
     if (method === 'Page.frameStartedNavigating' && sessionId === session && crossDocument) {
-      this.ownPending.add(session);
+      this.ownPending.set(session, p.loaderId);
       const sessions = this.withChildren(session);
       for (const s of sessions) this.mark(s, 'pending');
       return sessions;
@@ -110,20 +139,31 @@ export class FrameSessions {
   /**
    * #627 r3: a cross-document commit (`Page.frameNavigated`). The top's: every session there now is the old document's
    * (the new one's frames attach after it): gone until they detach. A frame's own, in its session: its frames are the
-   * old document's (gone); it goes on with its new document, unless something above it is still on its way.
+   * old document's (gone); it goes on with its new document, unless something above it is still on its way. #627 r4
+   * (Fable's B): the epoch ends only on the commit of the latest navigation started (its loader); an earlier one's
+   * commit still makes the old document's sessions gone, and the frame (or the top) stays on its way. Returns the
+   * sessions newly gone, for what they hold to fail (Opus's N: a backstop).
    */
-  committed(params: unknown, sessionId: string | undefined): void {
-    const frameId = (params as { frame?: { id?: unknown } }).frame?.id;
-    if (!sessionId && this.top !== null && frameId === this.top) {
-      this.topPending = false;
-      for (const s of this.parentOf.keys()) this.goingNow.set(s, 'gone');
-      return;
+  committed(params: unknown, sessionId: string | undefined): Set<string> {
+    const frame = (params as { frame?: { id?: unknown; loaderId?: unknown } }).frame;
+    const newlyGone = new Set<string>();
+    const gone = (s: string) => {
+      if (this.goingNow.get(s) !== 'gone') newlyGone.add(s);
+      this.goingNow.set(s, 'gone');
+    };
+    if (!sessionId && this.top !== null && frame?.id === this.top) {
+      for (const s of this.parentOf.keys()) gone(s);
+      if (this.topLatest === undefined || frame.loaderId === this.topLatest) this.topPending = false;
+      return newlyGone;
     }
-    const session = this.byFrame.get(String(frameId));
-    if (!session || sessionId !== session) return;
+    const session = this.byFrame.get(String(frame?.id));
+    if (!session || sessionId !== session) return newlyGone;
+    for (const s of this.withChildren(session)) if (s !== session) gone(s);
+    const latest = this.ownPending.get(session);
+    if (latest !== undefined && frame?.loaderId !== latest) return newlyGone;
     this.ownPending.delete(session);
-    for (const s of this.withChildren(session)) if (s !== session) this.goingNow.set(s, 'gone');
     if (this.goingNow.get(session) === 'pending' && !this.above(session)) this.goingNow.delete(session);
+    return newlyGone;
   }
 
   /**
@@ -133,6 +173,7 @@ export class FrameSessions {
    */
   stopped(): void {
     this.topPending = false;
+    this.topLatest = undefined;
     this.ownPending.clear();
     for (const [s, why] of this.goingNow) if (why === 'pending') this.goingNow.delete(s);
   }

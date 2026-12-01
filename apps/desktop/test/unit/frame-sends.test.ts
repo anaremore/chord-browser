@@ -181,6 +181,34 @@ describe('A frame on its way out (#627 r2, both reviewers’ B)', () => {
   });
 });
 
+describe('#627 r4: a navigation’s own request, and the commit’s backstop', () => {
+  it('a going frame’s own navigation request (a form’s POST, its Document): asked as ever, and Allow lets it go; another frame’s Document in that session is dropped (a 204: hold.drop) (Fable’s S)', async () => {
+    const t = tab();
+    const frames = frameSessionsOf(t.contents);
+    frames.attached('f1', 'F1', undefined);
+    frames.going('Page.frameStartedNavigating', { frameId: 'F1', navigationType: 'differentDocument', loaderId: 'L1' }, 'f1');
+    const w = watchSends(t.contents, null)!;
+    const document = (requestId: string, frameId: string) => (t.contents.debugger as unknown as EventEmitter).emit('message', {}, 'Fetch.requestPaused', { requestId, frameId, request: { method: 'POST', url: 'https://f1.example/form' }, resourceType: 'Document' }, 'f1');
+    document('form', 'F1');
+    document('child', 'F1-child');
+    await tick();
+    expect([t.how('form'), t.how('child')]).toEqual(['held', 'Fetch.fulfillRequest']);
+    w.allow({ origins: new Set(['https://f1.example']) });
+    expect(t.how('form')).toBe('Fetch.continueRequest');
+    w.end();
+  });
+
+  it('a commit fails what the old document’s sessions still hold (Opus’s N: a backstop), even with no start seen', () => {
+    const f = new FrameSessions();
+    f.setTop('TOP');
+    f.attached('a', 'A', undefined);
+    f.attached('b', 'B', 'a');
+    expect([...f.committed({ frame: { id: 'TOP' } }, undefined)].sort()).toEqual(['a', 'b']);
+    // Gone already: not again.
+    expect([...f.committed({ frame: { id: 'TOP' } }, undefined)]).toEqual([]);
+  });
+});
+
 describe('A tab’s frame record (frame-sends.ts)', () => {
   // #627 r3: one model, a navigation's epoch. Each row: what happens, then which sessions are going. Sessions: a (under
   // the page), b (under a), c (under the page). The top is TOP.
@@ -214,6 +242,17 @@ describe('A tab’s frame record (frame-sends.ts)', () => {
     ['P4: a frame’s own navigation that never commits, then the tab stops loading', [aGoes, stops], []],
     ['a frame removed: it and its frames, until they detach, whatever stops', [(f) => f.going('Page.frameDetached', { frameId: 'A', reason: 'remove' }, undefined), stops], ['a', 'b']],
     ['a frame removed, then the top’s navigation that never commits: the removed one stays gone', [(f) => f.going('Page.frameDetached', { frameId: 'A', reason: 'remove' }, undefined), topGoes, stops], ['a', 'b']],
+    // #627 r4 (Fable's B, M1/M2): an earlier navigation's commit never ends a later one's epoch.
+    ['M1: a frame’s first navigation commits after its second started: still going', [(f) => f.going('Page.frameStartedNavigating', { frameId: 'A', navigationType: 'differentDocument', loaderId: 'L1' }, 'a'), (f) => f.going('Page.frameStartedNavigating', { frameId: 'A', navigationType: 'differentDocument', loaderId: 'L2' }, 'a'), (f) => f.committed({ frame: { id: 'A', loaderId: 'L1' } }, 'a')], ['a', 'b']],
+    ['M1: …and its second commits: it goes on, its old frames gone', [(f) => f.going('Page.frameStartedNavigating', { frameId: 'A', navigationType: 'differentDocument', loaderId: 'L1' }, 'a'), (f) => f.going('Page.frameStartedNavigating', { frameId: 'A', navigationType: 'differentDocument', loaderId: 'L2' }, 'a'), (f) => f.committed({ frame: { id: 'A', loaderId: 'L1' } }, 'a'), (f) => f.committed({ frame: { id: 'A', loaderId: 'L2' } }, 'a')], ['b']],
+    ['M2: the top’s first navigation commits after its second started: a frame attached then is going', [(f) => f.going('Page.frameStartedNavigating', { frameId: 'TOP', navigationType: 'differentDocument', loaderId: 'L1' }, undefined), (f) => f.going('Page.frameStartedNavigating', { frameId: 'TOP', navigationType: 'differentDocument', loaderId: 'L2' }, undefined), (f) => f.committed({ frame: { id: 'TOP', loaderId: 'L1' } }, undefined), (f) => f.attached('d', 'D', undefined)], ['a', 'b', 'c', 'd']],
+    ['M2: …and the second commits: a frame attached then isn’t', [(f) => f.going('Page.frameStartedNavigating', { frameId: 'TOP', navigationType: 'differentDocument', loaderId: 'L1' }, undefined), (f) => f.going('Page.frameStartedNavigating', { frameId: 'TOP', navigationType: 'differentDocument', loaderId: 'L2' }, undefined), (f) => f.committed({ frame: { id: 'TOP', loaderId: 'L2' } }, undefined), (f) => f.attached('d', 'D', undefined)], ['a', 'b', 'c']],
+    // #627 r4 rows for the gates (both reviewers' N).
+    ['a frame’s commit said on another session: nothing', [aGoes, (f) => f.committed({ frame: { id: 'A' } }, undefined)], ['a', 'b']],
+    ['a frame under one still on its way commits its own: still going (above)', [aGoes, (f) => f.going('Page.frameStartedNavigating', { frameId: 'B', navigationType: 'differentDocument' }, 'b'), (f) => f.committed({ frame: { id: 'B' } }, 'b')], ['a', 'b']],
+    ['the tab’s stop ends the top’s epoch: a frame attached after isn’t going', [topGoes, stops, (f) => f.attached('d', 'D', undefined)], []],
+    ['M3: taken on while the tab is loading: every frame going until it stops', [(f) => f.loadingAtBegin(), (f) => f.attached('d', 'D', 'a')], ['a', 'b', 'c', 'd']],
+    ['M3: …and the tab stops: none', [(f) => f.loadingAtBegin(), stops], []],
     ['a swap: nothing', [(f) => f.going('Page.frameDetached', { frameId: 'A', reason: 'swap' }, undefined)], []],
     ['detached: forgotten', [topGoes, (f) => f.detached('a')], ['b', 'c']],
     ['the debugger let go: nothing', [topGoes, (f) => f.clear(), (f) => f.attached('d', 'D', undefined)], []],

@@ -198,7 +198,9 @@ function yourTab() {
       return undefined;
     },
   });
-  const contents = Object.assign(new EventEmitter(), { isDestroyed: () => false, getURL: () => 'https://game.example/table', debugger: debug }) as unknown as WebContents;
+  /** #627 r4: whether the tab is loading, as the browser says (WebContents.isLoading). */
+  let loading = false;
+  const contents = Object.assign(new EventEmitter(), { isDestroyed: () => false, getURL: () => 'https://game.example/table', debugger: debug, isLoading: () => loading }) as unknown as WebContents;
   const post = (requestId: string) => debug.emit('message', {}, 'Fetch.requestPaused', { requestId, request: { method: 'POST', url: 'https://game.example/move' }, resourceType: 'XHR' });
   const how = (requestId: string) => sent.find(([m, id]) => id === requestId && m.startsWith('Fetch.'))?.[0] ?? 'held';
   const notes: string[] = [];
@@ -217,7 +219,7 @@ function yourTab() {
     watch.userTabCopied(contents);
   };
   const bypass = () => sent.filter(([m]) => m === 'Network.setBypassServiceWorker').at(-1)?.[3];
-  return { contents, debug, sent, post, how, notes, deps: tabDeps, bypass, pageCopies, clip: { get: () => clip, set: (text: string) => void (clip = text), unrestorable: () => void (restorable = false) }, attached: () => attached };
+  return { contents, debug, sent, post, how, notes, loading: (v: boolean) => void (loading = v), deps: tabDeps, bypass, pageCopies, clip: { get: () => clip, set: (text: string) => void (clip = text), unrestorable: () => void (restorable = false) }, attached: () => attached };
 }
 
 const deps = (ask: SendHoldDeps['ask'] = async () => 'once') => ({ siteOf: (u: string) => new URL(u).origin, ask, note: () => undefined, askDownload: async () => false, siteOfPage: (u: string) => new URL(u).hostname });
@@ -572,10 +574,11 @@ describe('The lease on a tab of yours (S18 M2e-2a, C1)', () => {
 
   it('the hold listens before Fetch is on: a request paused as it turns on is answered (yours: the input hasn’t gone) (Neon’s B1, round 2)', async () => {
     const t = yourTab();
-    const sendCommand = (t.debug as unknown as { sendCommand: (m: string, p: unknown, s?: string) => Promise<void> }).sendCommand;
+    const sendCommand = (t.debug as unknown as { sendCommand: (m: string, p: unknown, s?: string) => Promise<unknown> }).sendCommand;
     (t.debug as unknown as { sendCommand: typeof sendCommand }).sendCommand = async (m, p, s) => {
-      await sendCommand(m, p, s);
+      const answer = await sendCommand(m, p, s);
       if (m === 'Fetch.enable' && !s) t.post('early');
+      return answer;
     };
     expect(await beginUserAction(t.contents, 'chat:1', deps())).toBe('on');
     expect(t.how('early')).toBe('Fetch.continueRequest');
@@ -622,20 +625,22 @@ describe('The lease on a tab of yours (S18 M2e-2a, C1)', () => {
 
   it('frames: one there as it begins that can’t be held means no lease; one attaching from another is awaited too; one gone is let go of (Neon’s S3, round 2)', async () => {
     const t = yourTab();
-    const sendCommand = (t.debug as unknown as { sendCommand: (m: string, p: unknown, s?: string) => Promise<void> }).sendCommand;
+    const sendCommand = (t.debug as unknown as { sendCommand: (m: string, p: unknown, s?: string) => Promise<unknown> }).sendCommand;
     (t.debug as unknown as { sendCommand: typeof sendCommand }).sendCommand = async (m, p, s) => {
       if (s === 'bad' && m === 'Fetch.enable') throw new Error('target closed');
-      await sendCommand(m, p, s);
+      const answer = await sendCommand(m, p, s);
       if (m === 'Target.setAutoAttach' && !s) t.debug.emit('message', {}, 'Target.attachedToTarget', { sessionId: 'bad', waitingForDebugger: true, targetInfo: { type: 'iframe' } });
+      return answer;
     };
     expect(await beginUserAction(t.contents, 'chat:1', deps())).toBe('no');
     const u = yourTab();
-    const send = (u.debug as unknown as { sendCommand: (m: string, p: unknown, s?: string) => Promise<void> }).sendCommand;
+    const send = (u.debug as unknown as { sendCommand: (m: string, p: unknown, s?: string) => Promise<unknown> }).sendCommand;
     (u.debug as unknown as { sendCommand: typeof send }).sendCommand = async (m, p, s) => {
-      await send(m, p, s);
+      const answer = await send(m, p, s);
       // The outer frame's own frame comes as the outer one turns on auto-attach.
       if (m === 'Target.setAutoAttach' && !s) u.debug.emit('message', {}, 'Target.attachedToTarget', { sessionId: 'outer', waitingForDebugger: true, targetInfo: { type: 'iframe' } });
       if (m === 'Target.setAutoAttach' && s === 'outer') u.debug.emit('message', {}, 'Target.attachedToTarget', { sessionId: 'inner', waitingForDebugger: true, targetInfo: { type: 'iframe' } });
+      return answer;
     };
     expect(await beginUserAction(u.contents, 'chat:1', deps())).toBe('on');
     expect(u.sent.filter(([m]) => m === 'Runtime.runIfWaitingForDebugger').map(([, , s]) => s)).toEqual(['outer', 'inner']);
@@ -708,6 +713,59 @@ describe('The lease on a tab of yours (S18 M2e-2a, C1)', () => {
     // The debugger let go: the tab's record cleared.
     t.debug.emit('detach', {}, 'target closed');
     expect(record.isGoing('f1')).toBe(false);
+  });
+
+  it('#627 r4: the lease’s side, the gates no row caught: the old document’s own stop is no signal; a stop while still loading isn’t one; the stop is read as the lease begins, never after it ends; a tab loading as it begins has every frame going (both reviewers’ N; Fable’s M3)', async () => {
+    const { frameSessionsOf } = await import('../../src/main/control/frame-sends');
+    const t = yourTab();
+    const record = frameSessionsOf(t.contents);
+    // A stale epoch from before any lease (nothing listened then): read as the lease begins, with nothing loading.
+    record.setTop('the-page');
+    record.attached('f0', 'F0', undefined);
+    record.going('Page.frameStartedNavigating', { frameId: 'the-page', navigationType: 'reload' }, undefined);
+    expect(record.isGoing('f0')).toBe(true);
+    expect(await beginUserAction(t.contents, 'chat:1', t.deps(() => new Promise(() => undefined)))).toBe('on');
+    expect(record.isGoing('f0')).toBe(false);
+    t.debug.emit('message', {}, 'Target.attachedToTarget', { sessionId: 'f1', waitingForDebugger: false, targetInfo: { type: 'iframe', targetId: 'F1' } });
+    await tick();
+    t.debug.emit('message', {}, 'Page.frameStartedNavigating', { frameId: 'the-page', navigationType: 'reload' });
+    // P3: the old document finishing its own load says nothing of the navigation.
+    t.debug.emit('message', {}, 'Page.frameStoppedLoading', { frameId: 'the-page' });
+    expect(record.isGoing('f1')).toBe(true);
+    // The browser says it stopped, but something still loads: not over.
+    t.loading(true);
+    (t.contents as unknown as EventEmitter).emit('did-stop-loading');
+    expect(record.isGoing('f1')).toBe(true);
+    t.loading(false);
+    (t.contents as unknown as EventEmitter).emit('did-stop-loading');
+    expect(record.isGoing('f1')).toBe(false);
+    endUserLease(t.contents);
+    for (let i = 0; i < 8; i++) await tick();
+    // After the lease, its listener is off: a stop then ends nothing (the next lease reads it as it begins).
+    record.going('Page.frameStartedNavigating', { frameId: 'the-page', navigationType: 'reload' }, undefined);
+    (t.contents as unknown as EventEmitter).emit('did-stop-loading');
+    expect(record.isGoing('f1')).toBe(true);
+    // Opus's backstop: a frame's POST held, then the top commits with no start seen: what it held fails.
+    const v = yourTab();
+    expect(await beginUserAction(v.contents, 'chat:1', v.deps(() => new Promise(() => undefined)))).toBe('on');
+    v.debug.emit('message', {}, 'Target.attachedToTarget', { sessionId: 'h1', waitingForDebugger: false, targetInfo: { type: 'iframe', targetId: 'H1' } });
+    await tick();
+    v.debug.emit('message', {}, 'Fetch.requestPaused', { requestId: 'old-post', request: { method: 'POST', url: 'https://ads.example/b' }, resourceType: 'Fetch' }, 'h1');
+    await tick();
+    expect(v.how('old-post')).toBe('held');
+    v.debug.emit('message', {}, 'Page.frameNavigated', { frame: { id: 'the-page' } });
+    expect(v.how('old-post')).toBe('Fetch.failRequest');
+    endUserLease(v.contents);
+    for (let i = 0; i < 8; i++) await tick();
+    // M3: a lease beginning while the tab loads: every frame going until it stops.
+    const u = yourTab();
+    u.loading(true);
+    expect(await beginUserAction(u.contents, 'chat:1', u.deps(() => new Promise(() => undefined)))).toBe('on');
+    u.debug.emit('message', {}, 'Target.attachedToTarget', { sessionId: 'g1', waitingForDebugger: false, targetInfo: { type: 'iframe', targetId: 'G1' } });
+    await tick();
+    expect(frameSessionsOf(u.contents).isGoing('g1')).toBe(true);
+    endUserLease(u.contents);
+    for (let i = 0; i < 8; i++) await tick();
   });
 
   it('#620: a frame an earlier lease attached (left over on someone else’s attachment) is known to the next: removed while its POST is held, that fails (#627 r1, S2)', async () => {
@@ -1039,7 +1097,18 @@ describe('The lease on a tab of yours (S18 M2e-2a, C1)', () => {
     }
   });
 
-  it.each(['Target.getTargetInfo', 'Target.attachToTarget', 'Runtime.enable', 'Runtime.addBinding'])(
+  it('#627 r4 (Fable’s N): the page’s own target can’t be read (Target.getTargetInfo fails): no lease, as pickers refuse (its top’s navigation couldn’t be told)', async () => {
+    const t = yourTab();
+    const send = (t.debug as unknown as { sendCommand: (m: string, p: unknown, s?: string) => Promise<unknown> }).sendCommand;
+    (t.debug as unknown as { sendCommand: typeof send }).sendCommand = async (m, p, s) => {
+      if (m === 'Target.getTargetInfo') throw new Error('not allowed');
+      return send(m, p, s);
+    };
+    expect(await beginUserAction(t.contents, 'chat:1', t.deps())).toBe('no');
+    for (let i = 0; i < 8; i++) await tick();
+  });
+
+  it.each(['Target.attachToTarget', 'Runtime.enable', 'Runtime.addBinding'])(
     '#338: the page’s binding can’t be had (%s fails): the lease is still on and prints still held in the page, only not said',
     async (method) => {
       const t = yourTab();

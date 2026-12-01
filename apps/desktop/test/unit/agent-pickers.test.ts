@@ -10,9 +10,10 @@ describe('holdFilePickers', () => {
     const events = new EventEmitter();
     const page = new EventEmitter();
     const sent: [string, unknown, string | undefined][] = [];
-    const state = { attached: false, attachThrows, attaches: 0, fail: new Set<string>(), hold: null as null | Promise<void>, existing: [] as string[], noTarget: false };
+    const state = { attached: false, attachThrows, attaches: 0, fail: new Set<string>(), hold: null as null | Promise<void>, existing: [] as string[], noTarget: false, loading: false };
     const contents = {
       isDestroyed: () => false,
+      isLoading: () => state.loading,
       // A new page: no address, no renderer yet (its service workers are bypassed once it has one: tabs.ts).
       getURL: () => '',
       on: (e: string, f: (...a: unknown[]) => void) => page.on(e, f),
@@ -94,7 +95,7 @@ describe('holdFilePickers', () => {
 
   it('#627 r3: the tab’s frame record in the agent’s tab: the top’s id known before the hold is out, its commit and the tab’s stop dispatched, cleared by a detach and a renderer gone (Opus’s gates G16, G17, G19, the getTargetInfo race)', async () => {
     const { frameSessionsOf: record } = await import('../../src/main/control/frame-sends');
-    const { contents, events, page } = fake();
+    const { contents, events, page, state, sent } = fake();
     holdFilePickers(contents, () => undefined);
     await settle();
     const attach = (s: string, id: string) => events.emit('message', {}, 'Target.attachedToTarget', { sessionId: s, targetInfo: { type: 'iframe', targetId: id } });
@@ -104,6 +105,14 @@ describe('holdFilePickers', () => {
     // The top's id (TOP, from getTargetInfo) is known: its reload takes the frame.
     events.emit('message', {}, 'Page.frameStartedNavigating', { frameId: 'TOP', navigationType: 'reload' });
     expect(going()).toBe(true);
+    // P3 (#627 r4): the old document's own stop is no signal.
+    events.emit('message', {}, 'Page.frameStoppedLoading', { frameId: 'TOP' });
+    expect(going()).toBe(true);
+    // The browser says it stopped while something still loads: not over (#627 r4: isLoading read).
+    state.loading = true;
+    page.emit('did-stop-loading');
+    expect(going()).toBe(true);
+    state.loading = false;
     // The tab stopped loading, by the browser's word: no commit came, so it's over.
     page.emit('did-stop-loading');
     expect(going()).toBe(false);
@@ -112,6 +121,17 @@ describe('holdFilePickers', () => {
     events.emit('message', {}, 'Page.frameNavigated', { frame: { id: 'TOP' } });
     page.emit('did-stop-loading');
     expect(going()).toBe(true);
+    // Opus's backstop (#627 r4): a frame's POST held, the top commits with no start seen: what it held fails.
+    const { holdSends } = await import('../../src/main/control/sends');
+    holdSends(contents);
+    attach('s9', 'F9');
+    await settle();
+    events.emit('message', {}, 'Fetch.requestPaused', { requestId: 'old-post', request: { method: 'POST', url: 'https://ads.example/b' }, resourceType: 'Fetch' }, 's9');
+    await settle();
+    const failedNow = () => sent.some(([m, p, sid]) => m === 'Fetch.failRequest' && (p as { requestId?: string }).requestId === 'old-post' && sid === 's9');
+    expect(failedNow()).toBe(false);
+    events.emit('message', {}, 'Page.frameNavigated', { frame: { id: 'TOP' } });
+    expect(failedNow()).toBe(true);
     // A detach: every session went with it.
     events.emit('detach', {}, 'target closed');
     expect(going()).toBe(false);

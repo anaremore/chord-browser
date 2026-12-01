@@ -310,7 +310,11 @@ export function holdFilePickers(contents: WebContents, held: (detail: string) =>
       if (going) failHeldFrom(contents, going);
     }
     // #627 r2: a navigation ended with its frame still there: what it sends is asked again.
-    else if (method === 'Page.frameNavigated') frames.committed(params, sessionId); else if (method === 'Target.detachedFromTarget') {
+    else if (method === 'Page.frameNavigated') {
+      // What the old document's sessions still hold fails as they become gone (Opus's N on #627 r4: a backstop).
+      const gone = frames.committed(params, sessionId);
+      if (gone.size) failHeldFrom(contents, gone);
+    } else if (method === 'Target.detachedFromTarget') {
       const gone = String((params as { sessionId?: string }).sessionId);
       sessions.get(contents)?.delete(gone);
       frameSessions.get(contents)?.delete(gone);

@@ -220,6 +220,7 @@ export function holdSends(contents: WebContents): void {
       requestId?: string;
       request?: { method?: string; url?: string; hasPostData?: boolean; postData?: string };
       resourceType?: string;
+      frameId?: string;
       responseStatusCode?: number;
       responseHeaders?: { name: string; value: string }[];
       responseErrorReason?: string;
@@ -263,7 +264,10 @@ export function holdSends(contents: WebContents): void {
     // #627 r2 (both reviewers' B, measured): a frame on its way out (its navigation, or its page's, under way): what it
     // sends now would be carded, then sent as its session detaches at the commit. Failed at once, said as the frame's.
     const going = () => {
-      if (!frameSessionsOf(contents).isGoing(p.sessionId)) return false;
+      const frames = frameSessionsOf(contents);
+      if (!frames.isGoing(p.sessionId)) return false;
+      // #627 r4 (Fable's S): the frame's own navigation request (a form's POST) is the navigation, asked as ever.
+      if (type === 'Document' && frames.ownNavigation(p.sessionId, at.frameId)) return false;
       hold.drop(p);
       countDropped(contents, 1);
       hold.deps?.frameGone?.();
