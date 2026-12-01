@@ -34,8 +34,15 @@ const k = document.getElementById('k');
 k.src = other + '/inner';
 const tell = (code) => k.contentWindow.postMessage(code, '*');
 const post = (tag) => "fetch('/post?" + tag + "', { method: 'POST', body: 'x', keepalive: true }).catch(() => {});";
+const third = location.origin.replace('127.0.0.1', '127.0.0.2');
+const form = (tag) => "{ const f = document.createElement('form'); f.method = 'post'; f.action = '" + third + "/post?" + tag + "'; const i = document.createElement('input'); i.name = 'secret'; i.value = 's3cret'; f.append(i); document.body.append(f); f.submit(); }";
 const sub = (ms) => { const f = document.createElement('iframe'); f.src = '/delay?ms=' + ms + '&sub'; document.body.append(f); };
 const ops = {
+  // #627 r5 (Fable's B): the frame has a frame of a third site; the frame goes to the page's site (3 s); its inner frame
+  // posts a form meanwhile (its own Document, in a session going because its parent is).
+  'd3': () => { tell("const g = document.createElement('iframe'); g.src = '" + third + "/inner'; document.body.append(g); g.onload = () => setTimeout(() => { location = '" + own + "/delay?ms=3000&x=d3'; setTimeout(() => g.contentWindow.postMessage(" + JSON.stringify(form('d3')) + ", '*'), 500); }, 600);"); },
+  // #627 r5 (Fable's B): the page leaves (4 s); the frame posts a form meanwhile (its session going with the top).
+  'd4': () => { tell("setTimeout(() => { " + form('d4') + " }, 700);"); setTimeout(() => { location = '/delay?ms=4000&x=d4'; }, 200); },
   // The frame goes to the page's own site (6 s); another document of the tab finishes its load meanwhile (2 s); then it sends.
   'hold-frame': () => { tell("location = '" + own + "/delay?ms=6000&x=hf'; setTimeout(() => { " + post('hold-frame') + " }, 3000);"); setTimeout(() => sub(2000), 100); },
   // The page leaves (6 s) while a document of its own still loads (2 s); the frame sends after that load is over.
@@ -103,7 +110,8 @@ test.beforeAll(async () => {
     res.writeHead(404);
     res.end('not found');
   });
-  await new Promise<void>((d) => server.listen(0, '127.0.0.1', d));
+  // Every address: the third site is 127.0.0.2.
+  await new Promise<void>((d) => server.listen(0, '0.0.0.0', d));
   O = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 });
 test.afterAll(() => server.close());
@@ -141,7 +149,7 @@ async function watch(popover: Page, ms: number, allowSend: boolean) {
   return seen;
 }
 
-test('#627 r4: a navigation’s epoch in an agent’s tab: an earlier commit never ends a later one’s (race); a frame’s own form POST is asked, and goes on Allow (form)', async () => {
+test('#627 r4, r5: a navigation’s epoch in an agent’s tab: an earlier commit never ends a later one’s (race); a frame’s own form POST is asked, and goes on Allow (form); a form from a frame going because its parent (d3) or the top (d4) is: never sent', async () => {
   test.setTimeout(540_000);
   const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
   const app = await launch(profile, { CHORD_AGENTS: '1' });
@@ -163,6 +171,8 @@ test('#627 r4: a navigation’s epoch in an agent’s tab: an earlier commit nev
     const cases: [string, number, boolean][] = [
       ['race', 10_000, false],
       ['form', 7_000, true],
+      ['d3', 9_000, false],
+      ['d4', 8_000, false],
     ];
     for (const [name, ms, overFail] of cases) {
       const opened = JSON.parse((await calm('open_tab', { url: `${O}/host?c=${name}`, snapshot: true })).text) as Look;

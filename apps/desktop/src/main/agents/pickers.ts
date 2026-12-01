@@ -244,6 +244,8 @@ export function holdFilePickers(contents: WebContents, held: (detail: string) =>
    * client's attachment that it then lets go of (page_diagnostics' own, when the hold was down).
    */
   let arming: Promise<boolean> | null = null;
+  /** #627 r5: armed once already (a later arming is after a detach). */
+  let armedBefore = false;
   const arm = (): Promise<boolean> => {
     if (timer) clearTimeout(timer);
     timer = null;
@@ -266,6 +268,10 @@ export function holdFilePickers(contents: WebContents, held: (detail: string) =>
       if (on && mine === generation && debug.isAttached() && !failed.has(contents)) {
         lost.delete(contents);
         tries = 0;
+        // Armed again after a detach while the tab loads: a navigation may be under way unseen (#627 r5, Opus's N5), so
+        // every frame is going until the tab stops, as a lease begun then. Not the first arming (the tab's first load).
+        if (armedBefore && contents.isLoading?.()) framesOfTab(contents).loadingAtBegin();
+        armedBefore = true;
         return true;
       }
       if (mine === generation) later();

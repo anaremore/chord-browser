@@ -22,7 +22,9 @@
  *
  * Not held (measured, #627 r1): what a frame sends at its last moment, after nothing could fail it: a keepalive request
  * just before it asks its page to remove it, a beacon from its `pagehide` as it goes. Its pause comes after its session
- * has detached, or never. The same class as a page closing itself (#624).
+ * has detached, or never. The same class as a page closing itself (#624). And (measured, #627 r5, Fable 3/3) a frame
+ * whose own navigation moves it to another process: its session detaches at that navigation's response, before the
+ * commit, so what its old document sends in between isn't paused at all, inside the action's tail too (#642).
  */
 import type { WebContents } from 'electron';
 
@@ -41,6 +43,10 @@ export class FrameSessions {
    * Fable's B: an earlier navigation's commit never ends a later one's epoch).
    */
   private readonly ownPending = new Map<string, unknown>();
+  /** #627 r5: how many of a session's own navigations have started and not committed (an earlier one still on its way). */
+  private readonly ownStarts = new Map<string, number>();
+  /** #627 r5: the top's epoch is one taken on while the tab loaded (`loadingAtBegin`): only the tab's stop ends it. */
+  private loadingEpoch = false;
   /** The page's top frame id (its target id), and its cross-document navigation under way (its latest loader), if any. */
   private top: string | null = null;
   private topPending = false;
@@ -57,12 +63,17 @@ export class FrameSessions {
   }
 
   /**
-   * #627 r4 (Fable's S): a frame's own navigation request (its Document, in its own session) is the navigation, never a
-   * send of the document going: asked as ever (a form's POST gets its card). Held, it can't commit, so nothing detaches
-   * the session under it.
+   * #627 r4 (Fable's S): a frame's own navigation request (its Document, in its own session, its own frame id) is the
+   * navigation, never a send of the document going: asked as ever (a form's POST gets its card). #627 r5 (Fable's B,
+   * measured; Opus's S1): only while that navigation alone is what makes it go: pending by its own start, one start
+   * not yet committed, nothing above it on its way (no top's or parent frame's navigation), not the old document's, and
+   * not an epoch taken on while the tab loaded. Anything else that held the request could detach the session under it,
+   * and the detach would send it: dropped as any going send.
    */
   ownNavigation(session: string | undefined, frameId: unknown): boolean {
-    return session !== undefined && typeof frameId === 'string' && this.byFrame.get(frameId) === session;
+    if (session === undefined || typeof frameId !== 'string' || this.byFrame.get(frameId) !== session) return false;
+    // (`loadingEpoch` is implied by `above()` today: a taken-on epoch keeps the top on its way until the tab stops.)
+    return this.goingNow.get(session) === 'pending' && this.ownPending.has(session) && this.ownStarts.get(session) === 1 && !this.above(session) && !this.loadingEpoch;
   }
 
   /**
@@ -70,8 +81,10 @@ export class FrameSessions {
    * top's navigation may be under way unseen, so every frame is going until the tab stops (fail closed).
    */
   loadingAtBegin(): void {
+    // A navigation already seen keeps its loader (Opus's N4); the epoch ends only at the tab's stop (Fable's N, r5).
+    if (!this.topPending) this.topLatest = undefined;
     this.topPending = true;
-    this.topLatest = undefined;
+    this.loadingEpoch = true;
     for (const s of this.parentOf.keys()) this.mark(s, 'pending');
   }
 
@@ -93,6 +106,7 @@ export class FrameSessions {
     this.parentOf.delete(session);
     this.goingNow.delete(session);
     this.ownPending.delete(session);
+    this.ownStarts.delete(session);
   }
 
   /** The debugger let go: every session went with it. */
@@ -101,8 +115,10 @@ export class FrameSessions {
     this.parentOf.clear();
     this.goingNow.clear();
     this.ownPending.clear();
+    this.ownStarts.clear();
     this.topPending = false;
     this.topLatest = undefined;
+    this.loadingEpoch = false;
   }
 
   /** The sessions whose held requests fail for this message (each marked going), or null. */
@@ -129,6 +145,7 @@ export class FrameSessions {
     // Starting to navigate itself, said on its own session: it may move into another process (its session then goes).
     if (method === 'Page.frameStartedNavigating' && sessionId === session && crossDocument) {
       this.ownPending.set(session, p.loaderId);
+      this.ownStarts.set(session, (this.ownStarts.get(session) ?? 0) + 1);
       const sessions = this.withChildren(session);
       for (const s of sessions) this.mark(s, 'pending');
       return sessions;
@@ -153,15 +170,20 @@ export class FrameSessions {
     };
     if (!sessionId && this.top !== null && frame?.id === this.top) {
       for (const s of this.parentOf.keys()) gone(s);
-      if (this.topLatest === undefined || frame.loaderId === this.topLatest) this.topPending = false;
+      if (!this.loadingEpoch && (this.topLatest === undefined || frame.loaderId === this.topLatest)) this.topPending = false;
       return newlyGone;
     }
     const session = this.byFrame.get(String(frame?.id));
     if (!session || sessionId !== session) return newlyGone;
     for (const s of this.withChildren(session)) if (s !== session) gone(s);
     const latest = this.ownPending.get(session);
-    if (latest !== undefined && frame?.loaderId !== latest) return newlyGone;
+    if (latest !== undefined && frame?.loaderId !== latest) {
+      // An earlier one committed: one fewer under way (#627 r5).
+      this.ownStarts.set(session, Math.max(0, (this.ownStarts.get(session) ?? 1) - 1));
+      return newlyGone;
+    }
     this.ownPending.delete(session);
+    this.ownStarts.delete(session);
     if (this.goingNow.get(session) === 'pending' && !this.above(session)) this.goingNow.delete(session);
     return newlyGone;
   }
@@ -174,7 +196,9 @@ export class FrameSessions {
   stopped(): void {
     this.topPending = false;
     this.topLatest = undefined;
+    this.loadingEpoch = false;
     this.ownPending.clear();
+    this.ownStarts.clear();
     for (const [s, why] of this.goingNow) if (why === 'pending') this.goingNow.delete(s);
   }
 

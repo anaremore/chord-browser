@@ -143,6 +143,25 @@ describe('holdFilePickers', () => {
     expect(record(contents).isGoing('s2')).toBe(false);
   });
 
+  it('#627 r5 (Opus’s N5): armed again after a detach while the tab loads: every frame going until it stops, as a lease begun then; the first arming (the tab’s first load) isn’t', async () => {
+    const { frameSessionsOf: record } = await import('../../src/main/control/frame-sends');
+    const { contents, events, page, state } = fake();
+    state.loading = true;
+    holdFilePickers(contents, () => undefined);
+    await settle();
+    events.emit('message', {}, 'Target.attachedToTarget', { sessionId: 's1', targetInfo: { type: 'iframe', targetId: 'F1' } });
+    await settle();
+    expect(record(contents).isGoing('s1')).toBe(false);
+    events.emit('detach', {}, 'target closed');
+    expect(await retryPickers(contents)).toBe(true);
+    events.emit('message', {}, 'Target.attachedToTarget', { sessionId: 's2', targetInfo: { type: 'iframe', targetId: 'F2' } });
+    await settle();
+    expect(record(contents).isGoing('s2')).toBe(true);
+    state.loading = false;
+    page.emit('did-stop-loading');
+    expect(record(contents).isGoing('s2')).toBe(false);
+  });
+
   it('#627 r3: no top id to be had: the hold isn’t handed out (tried again later), never on without it (Opus’s N)', async () => {
     const { contents, state } = fake();
     state.noTarget = true;

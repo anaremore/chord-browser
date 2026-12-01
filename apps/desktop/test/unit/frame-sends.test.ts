@@ -209,6 +209,83 @@ describe('#627 r4: a navigation’s own request, and the commit’s backstop', (
   });
 });
 
+describe('#627 r5: a frame’s own navigation request is asked only when that navigation alone makes it go (Fable’s B, Opus’s S1)', () => {
+  type Step = (f: InstanceType<typeof FrameSessions>) => unknown;
+  const own = (loaderId: string): Step => (f) => f.going('Page.frameStartedNavigating', { frameId: 'A', navigationType: 'differentDocument', loaderId }, 'a');
+  it.each<[string, Step[], boolean]>([
+    ['its own single navigation', [own('L1')], true],
+    ['two of its own under way (an earlier one not committed: Opus’s r5-race)', [own('L1'), own('L2')], false],
+    ['two, the earlier one committed in its own session: the later alone', [own('L1'), own('L2'), (f) => f.committed({ frame: { id: 'A', loaderId: 'L1' } }, 'a')], true],
+    ['two, the earlier one committed in the page’s process (said on the page’s session)', [own('L1'), own('L2'), (f) => f.committed({ frame: { id: 'A', loaderId: 'L1' } }, undefined)], false],
+    ['the top on its way too (Fable’s top leaving)', [(f) => f.going('Page.frameStartedNavigating', { frameId: 'TOP', navigationType: 'differentDocument' }, undefined), own('L1')], false],
+    ['going only because the top is', [(f) => f.going('Page.frameStartedNavigating', { frameId: 'TOP', navigationType: 'differentDocument' }, undefined)], false],
+    ['a taken-on epoch (loadingAtBegin), its own navigation too', [(f) => f.loadingAtBegin(), own('L1')], false],
+    ['removed (the old document’s), then its own start', [(f) => f.going('Page.frameDetached', { frameId: 'A', reason: 'remove' }, undefined), own('L1')], false],
+    ['after the tab stopped, a new single navigation (stopped() cleared its count: Fable’s N)', [own('L1'), own('L2'), (f) => f.stopped(), own('L3')], true],
+  ])('%s: %s', (_what, steps, asked) => {
+    const f = new FrameSessions();
+    f.setTop('TOP');
+    f.attached('a', 'A', undefined);
+    for (const step of steps) step(f);
+    expect(f.ownNavigation('a', 'A')).toBe(asked);
+  });
+
+  it('a frame going because its parent frame navigates (Fable’s parent leaving): its own Document isn’t asked', () => {
+    const f = new FrameSessions();
+    f.setTop('TOP');
+    f.attached('a', 'A', undefined);
+    f.attached('b', 'B', 'a');
+    f.going('Page.frameStartedNavigating', { frameId: 'A', navigationType: 'differentDocument' }, 'a');
+    f.going('Page.frameStartedNavigating', { frameId: 'B', navigationType: 'differentDocument' }, 'b');
+    expect([f.ownNavigation('a', 'A'), f.ownNavigation('b', 'B')]).toEqual([true, false]);
+    // Another frame id in the session: never.
+    expect(f.ownNavigation('a', 'B')).toBe(false);
+  });
+
+  it('a going frame’s own Fetch POST, with its own frame id: dropped (the exemption is a Document’s only: both reviewers’ S)', async () => {
+    const t = tab();
+    const frames = frameSessionsOf(t.contents);
+    frames.attached('f1', 'F1', undefined);
+    frames.going('Page.frameStartedNavigating', { frameId: 'F1', navigationType: 'differentDocument', loaderId: 'L1' }, 'f1');
+    (t.contents.debugger as unknown as EventEmitter).emit('message', {}, 'Fetch.requestPaused', { requestId: 'xhr', frameId: 'F1', request: { method: 'POST', url: 'https://f1.example/api' }, resourceType: 'Fetch' }, 'f1');
+    await tick();
+    expect(t.how('xhr')).toBe('Fetch.failRequest');
+  });
+
+  it('a top taken on while loading: its first commit doesn’t end the epoch, only the tab’s stop does (Fable’s N); a seen navigation keeps its loader (Opus’s N4)', () => {
+    const f = new FrameSessions();
+    f.setTop('TOP');
+    f.attached('a', 'A', undefined);
+    f.going('Page.frameStartedNavigating', { frameId: 'TOP', navigationType: 'differentDocument', loaderId: 'L1' }, undefined);
+    f.loadingAtBegin();
+    f.committed({ frame: { id: 'TOP', loaderId: 'L1' } }, undefined);
+    f.attached('d', 'D', undefined);
+    expect(f.isGoing('d')).toBe(true);
+    f.stopped();
+    f.attached('e', 'E', undefined);
+    expect([f.isGoing('a'), f.isGoing('e')]).toEqual([true, false]);
+  });
+
+  it('gone survives the tab’s stop, after an earlier commit and after a taken-on epoch (Opus’s L5, L6, M4)', () => {
+    const f = new FrameSessions();
+    f.setTop('TOP');
+    f.attached('a', 'A', undefined);
+    f.attached('b', 'B', 'a');
+    f.going('Page.frameStartedNavigating', { frameId: 'A', navigationType: 'differentDocument', loaderId: 'L1' }, 'a');
+    f.going('Page.frameStartedNavigating', { frameId: 'A', navigationType: 'differentDocument', loaderId: 'L2' }, 'a');
+    f.committed({ frame: { id: 'A', loaderId: 'L1' } }, 'a');
+    f.stopped();
+    expect([f.isGoing('a'), f.isGoing('b')]).toEqual([false, true]);
+    const g = new FrameSessions();
+    g.setTop('TOP');
+    g.attached('a', 'A', undefined);
+    g.loadingAtBegin();
+    g.committed({ frame: { id: 'TOP' } }, undefined);
+    g.stopped();
+    expect(g.isGoing('a')).toBe(true);
+  });
+});
+
 describe('A tab’s frame record (frame-sends.ts)', () => {
   // #627 r3: one model, a navigation's epoch. Each row: what happens, then which sessions are going. Sessions: a (under
   // the page), b (under a), c (under the page). The top is TOP.
