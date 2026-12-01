@@ -173,14 +173,15 @@ Install is idempotent: present and live means nothing is done (Argon's SF2).
 - **The assistant's lease in a tab of yours:** frames there have no guard (no preload in your tabs' frames). Focus that ends in one is refused, as before.
 - **Born blocking (#444), what it doesn't cover:**
   - a frame of another process attached outside the window (before `guard` adds the script, or after `unguard` takes it off);
-  - a born frame's own `document.open()`: the rewrite erases its guard like any other, and only the disarm's live check sees it;
+  - a born frame's own `document.open()`, or a `javascript:` URL it's sent to: either rewrite erases its guard like any other, and only the disarm's live check sees it;
   - a frame removed while `unguard` counts: its stops counted on its outermost same-origin ancestor stay, the rest go with it;
   - prerendered pages, pages restored from the back-forward cache, and popups: none is a new document of this tab's sessions;
   - an identifier gone stale after a session re-attaches: its removal fails, and the script's own end time stops it.
 - **Its cost:** one `Page.addScriptToEvaluateOnNewDocument` per session at `guard`, and one removal per session at `unguard`, through the debugger.
-- **Its end comes before the guards':** it's stamped before the frames are read, so it ends earlier than the documents' own guards by the setup's time. It fails open only if the setup and the action together reach 30 s.
+- **Its end comes after the guards':** it's stamped `GUARD_SETUP_MS` (10 s) past the setup's start, plus 30 s, so it outlasts every guard the setup arms. A setup the page stretches past 10 s arms nothing: `guard` drops what it armed and refuses (#524 round 3, Fable's S, measured at 44 s).
 - **A script added after an answer that timed out** can still arm a document up to its end, and that document's guard then lasts its own 30 s: blocking up to 60 s from `guard`.
 - **`unguard`'s count for the page's own frames** (`reached` against the frames read) isn't gated by origin, as `armRoot`'s now is (from before #444).
+- **The one-call path** is taken only when a walk from the top reached every document, the windows it couldn't enter were only other sessions' frames right under its own, every document is of the top's one origin (none given, `"null"` and `""` never count as one), and the frame tree read again after the walk is the same (#524 round 3). A frame nested deeper than 8, one `document.domain` keeps out, or a frame added while it walks sends it down the per-document path.
 - **about:blank and srcdoc frames** take the per-document path (the tree gives them no origin, or not the top's): two calls per frame at `guard`.
 
 ## #391's items

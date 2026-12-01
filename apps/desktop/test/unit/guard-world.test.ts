@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { AGENT_GUARD_SCRIPT, AGENT_GUARD_WORLD, armedBorn, guardOps, type GuardSend } from '../../src/main/control/guard-world';
+import { AGENT_GUARD_SCRIPT, AGENT_GUARD_WORLD, armedBorn, GUARD_SETUP_MS, guardOps, type GuardSend } from '../../src/main/control/guard-world';
 
 /** An event as the page's DOM has it: its phase while it's dispatched, and what was done to it. */
 class FakeEvent {
@@ -203,17 +203,29 @@ describe('the guard in its own world (#354: control/guard-world.ts)', () => {
     expect(await api(top).disarm(0)).toMatchObject({ moved: true });
   });
 
-  it('one walk from the top reaches every same-origin frame, and skips another site’s', () => {
+  it('one walk from the top reaches every same-origin frame, and counts another site’s as a window it couldn’t enter (#524 round 3)', () => {
     const top = guarded();
     const child = guarded(top);
     guarded(child);
     // Another site's frame: anything read of it throws, as a cross-origin window does.
     top.frames.push(new Proxy({}, { get: () => { throw new Error('SecurityError'); } }));
-    expect(api(top).walk('live')).toEqual([true, true, true]);
-    expect(api(top).walk('arm', 'target', 'keyup', MARK)).toEqual([true, true, true]);
+    const missed = { missed: true };
+    expect(api(top).walk('live')).toEqual([true, true, true, missed]);
+    expect(api(top).walk('arm', 'target', 'keyup', MARK)).toEqual([true, true, true, missed]);
     expect(api(child).armedNow()).toBe(true);
     expect(send(child, 'keydown').reached).toBe(false);
-    expect(api(top).walk('unblock')).toEqual([true, { moved: true, erased: false }, { moved: false, erased: false }]);
+    expect(api(top).walk('unblock')).toEqual([true, { moved: true, erased: false }, { moved: false, erased: false }, missed]);
+    // The guards it reaches: never the window it couldn't enter.
+    expect(api(top).walk('api')).toHaveLength(3);
+  });
+
+  it('deeper than 8: counted as a window it couldn’t enter (#524 round 3)', () => {
+    const top = guarded();
+    let w = top;
+    for (let i = 0; i < 9; i++) w = guarded(w);
+    const out = api(top).walk('live');
+    expect(out.filter((x) => x === true)).toHaveLength(9);
+    expect(out.filter((x) => typeof x === 'object')).toEqual([{ missed: true }]);
   });
 
   it('erased while armed (document.open() mid-action): its disarm says moved', async () => {
@@ -275,7 +287,8 @@ function tab(frames: Docs, deadSessions: string[] = [], liveSessions: Record<str
       // Every document of one origin unless it says otherwise (#524 round 2: an origin not given counts as another).
       const tree = {
         frameTree: {
-          frame: { id: top!.id, loaderId: hooks.loader ?? 'L', securityOrigin: top!.origin ?? 'https://a.test' },
+          // '' : no origin given, the top's too (#524 round 3: round 2's check of the top).
+          frame: { id: top!.id, loaderId: hooks.loader ?? 'L', ...(top!.origin === '' ? {} : { securityOrigin: top!.origin ?? 'https://a.test' }) },
           // '' : no origin given.
           childFrames: rest.map((f) => ({ frame: { id: f.id, loaderId: 'L', ...(f.origin === '' ? {} : { securityOrigin: f.origin ?? 'https://a.test' }) } })),
         },
@@ -353,8 +366,8 @@ describe('the guard’s calls through the debugger (#354: guardOps)', () => {
       const top = guarded();
       const t = tab([{ id: 'top', win: top }]);
       expect(await t.ops.guard('keyup', MARK)).toBe(true);
-      // Its removal lost: still there, past the 30 s an armed guard lasts.
-      vi.setSystemTime(Date.now() + 31_000);
+      // Its removal lost: still there, past the 30 s an armed guard lasts and the setup's budget before it (round 3).
+      vi.setSystemTime(Date.now() + GUARD_SETUP_MS + 31_000);
       const late = guardedAcross();
       t.born(late);
       expect(api(late).armedNow()).toBe(false);
@@ -416,6 +429,101 @@ describe('the guard’s calls through the debugger (#354: guardOps)', () => {
     const t = tab(docs, [], {}, {}, { onTree: () => void guarded(top) });
     expect(await t.ops.guard('keyup', MARK)).toBe(true);
     expect(api(other).armedNow()).toBe(true);
+  });
+
+  // #524 round 3 (both reviewers' S): a frame the walk can't enter, made up for by a blank frame added while it walks.
+  const unenterable = () => new Proxy({}, { get: () => { throw new Error('SecurityError'); } });
+  it.each([
+    ['deeper than 8, of the top’s own origin', 'https://a.test', 'https://a.test', 'deep'],
+    ['two opaque origins (both "null")', 'null', 'null', 'proxy'],
+    ['a frame document.domain keeps the walk out of (its origin the top’s)', 'https://a.test', 'https://a.test', 'proxy'],
+    ['a top with no origin (round 2’s check)', '', '', 'proxy'],
+  ] as const)('%s: never made up for by a frame added meanwhile; it’s armed on its own', async (_what, topOrigin, origin, how) => {
+    const top = guarded();
+    let hidden: FakeWindow;
+    if (how === 'deep') {
+      // Nine frames deep under the top: the walk reaches eight below it.
+      let w = top;
+      const chain: FakeWindow[] = [];
+      for (let i = 0; i < 9; i++) chain.push((w = guarded(w)));
+      hidden = chain.at(-1)!;
+    } else {
+      hidden = guardedAcross();
+      top.frames.push(unenterable());
+    }
+    const docs: Docs = [{ id: 'top', win: top, origin: topOrigin }];
+    if (how === 'deep') {
+      let w = top;
+      for (let i = 0; i < 9; i++) {
+        w = w.frames[0] as FakeWindow;
+        docs.push({ id: `d${i}`, win: w, origin });
+      }
+    } else docs.push({ id: 'hidden', win: hidden, origin });
+    const t = tab(docs, [], {}, {}, { onTree: () => void guarded(top) });
+    expect(await t.ops.guard('keyup', MARK)).toBe(true);
+    expect(api(hidden).armedNow()).toBe(true);
+    expect(send(hidden, 'keydown').reached).toBe(false);
+  });
+
+  it('the page’s documents changed while it walked (its top another document, the same count): never the fast path; each armed on its own (#524 round 3)', async () => {
+    const evaluates = async (change: boolean) => {
+      const top = guarded();
+      const docs: Docs = [
+        { id: 'top', win: top },
+        { id: 'a', win: guarded(top) },
+      ];
+      // Read once for the setup; the read after the walk finds the top another document (another loader).
+      const t = tab(docs, [], {}, {}, change ? { onTree: () => void (t.hooks.loader = 'L2') } : {});
+      expect(await t.ops.guard('keyup', MARK)).toBe(true);
+      return t.sent.filter((m) => m === 'Runtime.evaluate').length;
+    };
+    const fast = await evaluates(false);
+    // Each document on its own after the walk: one call more for each.
+    expect(await evaluates(true)).toBe(fast + 2);
+  });
+
+  it('a setup the page stretches past its budget: nothing armed, every script for new documents off (#524 round 3, Fable’s S)', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const top = guarded();
+      const t = tab([{ id: 'top', win: top }], [], {}, {}, { onTree: () => vi.setSystemTime(Date.now() + GUARD_SETUP_MS + 1) });
+      expect(await t.ops.guard('keyup', MARK)).toBe(false);
+      expect(api(top).armedNow()).toBe(false);
+      expect(t.onNew()).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a guard’s end takes off only its own entry for new frame sessions, never a later guard’s (#524 round 3, Fable’s N)', async () => {
+    const key = {};
+    const first = tab([{ id: 'top', win: guarded() }], [], {}, key);
+    const second = tab([{ id: 'top', win: guarded() }], [], {}, key);
+    expect(await first.ops.guard('keyup', MARK)).toBe(true);
+    expect(await second.ops.guard('keyup', MARK)).toBe(true);
+    const now = armedBorn.get(key);
+    await first.ops.unguard(0);
+    expect(armedBorn.get(key)).toBe(now);
+    await second.ops.unguard(0);
+    expect(armedBorn.get(key)).toBeUndefined();
+  });
+
+  it('the script for new documents installs the guard itself first: a frame with none yet blocks from its start (#524 round 3, Opus’s N)', async () => {
+    const top = guarded();
+    const t = tab([{ id: 'top', win: top }]);
+    expect(await t.ops.guard('keyup', MARK)).toBe(true);
+    // A bare document: no guard installed before the born script runs.
+    const bare = new FakeTarget() as FakeWindow;
+    bare.document = Object.assign(Object.create(bare) as object, { activeElement: null as object | null });
+    bare.setTimeout = setTimeout;
+    bare.clearTimeout = clearTimeout;
+    bare.frames = [];
+    const across = new Proxy({}, { get: () => { throw new Error('SecurityError'); } });
+    Object.defineProperty(bare, 'parent', { get: () => across, configurable: true });
+    t.born(bare);
+    expect(api(bare).armedNow()).toBe(true);
+    expect(send(bare, 'keydown').reached).toBe(false);
+    await t.ops.unguard(0);
   });
 
   it('drop() and a guard() that fails take its scripts for new documents off; a frame made after the guard came down takes keys', async () => {

@@ -277,13 +277,16 @@ export const AGENT_GUARD_SCRIPT = String.raw`(() => {
     // order only.
     walk(op, role, until, mark) {
       const out = [];
+      // A window it couldn't enter (deeper than 8, another origin, or one document.domain keeps out) is counted as such,
+      // never left out, so the count can't be made up by a frame added meanwhile (#524 round 3, both reviewers' S).
+      const miss = () => { if (op !== 'api') out.push({ missed: true }); };
       const visit = (w, depth) => {
-        if (depth > 8) return;
+        if (depth > 8) return miss();
         let s;
-        try { s = w[SYM]; } catch (e) { return; }
+        try { s = w[SYM]; } catch (e) { return miss(); }
         out.push(!s ? null : op === 'api' ? s : op === 'live' ? s.live() : op === 'arm' ? s.arm(w === g ? role : 'block', until, mark) : op === 'armAll' ? s.arm(role, until, mark) : op === 'unblock' ? (w === g && role !== 'all' ? true : s.unblock()) : op === 'drop' ? s.drop() : null);
         let n = 0;
-        try { n = frameCount(w); } catch (e) { return; }
+        try { n = frameCount(w); } catch (e) { return miss(); }
         for (let i = 0; i < n; i++) {
           let f;
           try { f = frameAt(w, i); } catch (e) { continue; }
@@ -347,12 +350,44 @@ export const armedBorn = new WeakMap<object, { source: string; added(sessionId: 
 
 type Frame = { id: string; loaderId?: string; url?: string; securityOrigin?: string };
 type Tree = { frame: Frame; childFrames?: Tree[] };
-type Root = { sessionId?: string; top: Frame; local: Frame[] };
+/**
+ * A root's documents, its frames of other sessions' roots (cut out of it), and how many of those sit right under one of
+ * its own: the windows a walk from its top meets and can't enter (#524 round 3).
+ */
+type Root = { sessionId?: string; top: Frame; local: Frame[]; elsewhere: ReadonlySet<string>; across: number };
 
 /** The event types a page's own window listener for, put there before the guard, would see first (Argon's B1, B3). */
 const LISTENED = new Set(['keydown', 'keypress', 'keyup', 'beforeinput', 'compositionstart', 'compositionupdate', 'compositionend', 'blur', 'focusout']);
 
 const OF = `globalThis[${SYM}]`;
+
+/** A root's own documents (another session's roots cut out, with what's under them), and how many it cut right under its own. */
+function flatten(tree: Tree, elsewhere: ReadonlySet<string>): { local: Frame[]; across: number } {
+  const local: Frame[] = [];
+  let across = 0;
+  const walk = (t: Tree, isRoot: boolean) => {
+    if (!isRoot && elsewhere.has(t.frame.id)) return void across++;
+    local.push(t.frame);
+    for (const c of t.childFrames ?? []) walk(c, false);
+  };
+  walk(tree, true);
+  return { local, across };
+}
+
+/**
+ * Whether one walk from a root's top reached every one of its documents and nothing else: its answers (the windows it
+ * couldn't enter apart) one a document, and those it couldn't enter only the frames of other sessions right under its
+ * own (#524 round 3). Its answers, or null.
+ */
+function wholeWalk(walked: unknown, root: Root): unknown[] | null {
+  if (!Array.isArray(walked)) return null;
+  const missed = walked.filter((x) => Boolean(x) && typeof x === 'object' && (x as { missed?: unknown }).missed === true).length;
+  const answers = walked.filter((x) => !(Boolean(x) && typeof x === 'object' && (x as { missed?: unknown }).missed === true));
+  return missed === root.across && answers.length === root.local.length ? answers : null;
+}
+
+/** An origin two documents can be said to share: none given, an opaque one ("null") or an empty one never is (#524 round 3). */
+const sharable = (origin: string | undefined): origin is string => typeof origin === 'string' && origin !== '' && origin !== 'null';
 
 /**
  * The guard's calls for one action. `sessions`: the tab's frames of another process (agents/pickers.ts), each its own
@@ -360,6 +395,11 @@ const OF = `globalThis[${SYM}]`;
  */
 /** How long a document born while an action's guard is up blocks, at most: the guard's own ARMED_MS (its script's). */
 const BORN_MS = 30_000;
+/**
+ * How long `guard`'s setup may take (#524 round 3, Fable's S: a busy page stretched it past 30 s). Its scripts for new
+ * documents end BORN_MS after it at most, so they outlast every guard it armed; one that took longer arms nothing.
+ */
+export const GUARD_SETUP_MS = 10_000;
 
 export function guardOps(send: GuardSend, sessions: () => string[], group: string, tab: object): GuardOps {
   /** Each document's context in the guard's world, by session, frame and document. */
@@ -381,14 +421,8 @@ export function guardOps(send: GuardSend, sessions: () => string[], group: strin
     ids.forEach((sessionId, i) => {
       const tree = trees[i];
       if (!tree) return;
-      const local: Frame[] = [];
-      const walk = (t: Tree, isRoot: boolean) => {
-        if (!isRoot && elsewhere.has(t.frame.id)) return;
-        local.push(t.frame);
-        for (const c of t.childFrames ?? []) walk(c, false);
-      };
-      walk(tree, true);
-      out.push({ ...(sessionId ? { sessionId } : {}), top: tree.frame, local });
+      const { local, across } = flatten(tree, elsewhere);
+      out.push({ ...(sessionId ? { sessionId } : {}), top: tree.frame, local, elsewhere, across });
     });
     return out;
   };
@@ -459,8 +493,8 @@ export function guardOps(send: GuardSend, sessions: () => string[], group: strin
    * (then 'cant'). One call from its top when all are live.
    */
   const ensure = async (root: Root): Promise<'ok' | 'cant' | 'gone'> => {
-    const walked = await inFrame(root.sessionId, root.top, `(() => { const s = ${OF}; return s ? s.walk('live') : null; })()`);
-    if (Array.isArray(walked) && walked.length === root.local.length && walked.every((x) => x === true)) return 'ok';
+    const walked = wholeWalk(await inFrame(root.sessionId, root.top, `(() => { const s = ${OF}; return s ? s.walk('live') : null; })()`), root);
+    if (walked && walked.every((x) => x === true)) return 'ok';
     for (const frame of root.local) {
       const live = `(() => { const s = ${OF}; return Boolean(s && s.live()); })()`;
       const now = await inFrame(root.sessionId, frame, live);
@@ -482,13 +516,14 @@ export function guardOps(send: GuardSend, sessions: () => string[], group: strin
    */
   const armRoot = async (root: Root, role: string, until: string, mark: string): Promise<boolean> => {
     const args = `${JSON.stringify(role)}, ${JSON.stringify(until)}, ${JSON.stringify(mark)}`;
-    const walked = await inFrame(root.sessionId, root.top, `(() => { const s = ${OF}; return s ? s.walk('armAll', ${args}) : null; })()`);
+    const walked = wholeWalk(await inFrame(root.sessionId, root.top, `(() => { const s = ${OF}; return s ? s.walk('armAll', ${args}) : null; })()`), root);
     // The walk reaches the documents of the top's origin only, so its count says all were armed only when every frame is
     // of that origin (#524 round 1, S4: a page that adds a blank frame between the read and the walk would make up for
-    // a frame of another origin it never reached). An origin not given counts as another (round 2: fail closed).
+    // a frame of another origin it never reached). An origin not given, opaque or empty counts as another (rounds 2, 3).
+    // And only when the frames are as they were read (round 3: none added or replaced while it walked).
     const origin = root.top.securityOrigin;
-    const oneOrigin = origin !== undefined && root.local.every((f) => f.securityOrigin === origin);
-    if (oneOrigin && Array.isArray(walked) && walked.length === root.local.length && walked.every((x) => x === true)) return true;
+    const oneOrigin = sharable(origin) && root.local.every((f) => f.securityOrigin === origin);
+    if (oneOrigin && walked && walked.every((x) => x === true) && (await unchanged(root))) return true;
     // Each document on its own.
     const one = () => `(() => { const s = ${OF}; return Boolean(s && s.arm(${JSON.stringify(role)}, ${JSON.stringify(until)}, ${JSON.stringify(mark)})); })()`;
     const each = await Promise.all(root.local.map((f) => inFrame(root.sessionId, f, one())));
@@ -497,13 +532,15 @@ export function guardOps(send: GuardSend, sessions: () => string[], group: strin
   /**
    * #444: what each new document of an armed root runs in the guard's world as it starts, after the guard itself (the
    * tab's scripts for new documents run in the order they were added: agents/pickers.ts adds the guard first): blocking
-   * from its start, whatever its origin. One of the page's own origin climbs to the guard above it and blocks anyway;
+   * from its start, of any origin, until it's rewritten (`document.open()`, a `javascript:` URL: Limits). One of the page's own origin climbs to the guard above it and blocks anyway;
    * one of another origin can't, and without this its own guard waited for the next action's walk. Taken off when the
    * guard comes down, so no later document starts blocking.
    */
   // #524 round 1, B2: only until the end its guard could be up (the guard's own ARMED_MS from arming), read in the
   // guard's world, whose Date no page reaches: a script left behind (its removal lost, or added too late) does nothing.
-  const bornSource = (end: number) => `(() => { if (Date.now() >= ${end}) return; const s = ${OF}; if (s && !s.armedNow()) s.arm('block'); })()`;
+  // The guard itself first (it's once a world): a frame session whose born script runs before the guard's still has one
+  // (#524 round 3, Opus's N).
+  const bornSource = (end: number) => `(${AGENT_GUARD_SCRIPT}, (() => { if (Date.now() >= ${end}) return; const s = ${OF}; if (s && !s.armedNow()) s.arm('block'); })())`;
   let born: { sessionId?: string; identifier: string }[] = [];
   /** Whether the guard is up: a script added after it came down (a frame of another process, late) is taken off at once. */
   let bornUp = false;
@@ -514,12 +551,22 @@ export function guardOps(send: GuardSend, sessions: () => string[], group: strin
     else void send('Page.removeScriptToEvaluateOnNewDocument', { identifier: added.identifier }, sessionId);
     return true;
   };
+  /** This guard's own entry in armedBorn: only that one is taken off (#524 round 3, Fable's N). */
+  let mine: { source: string; added(sessionId: string, identifier: string): void } | null = null;
   const bornOff = async () => {
     bornUp = false;
-    armedBorn.delete(tab);
+    if (mine && armedBorn.get(tab) === mine) armedBorn.delete(tab);
+    mine = null;
     const was = born;
     born = [];
     await Promise.all(was.map((b) => send('Page.removeScriptToEvaluateOnNewDocument', { identifier: b.identifier }, b.sessionId)));
+  };
+  /** Whether a root's documents are still those it was read with: the same frames, each the same document. */
+  const unchanged = async (root: Root): Promise<boolean> => {
+    const tree = await treeOf(root.sessionId);
+    if (!tree) return false;
+    const now = flatten(tree, root.elsewhere);
+    return now.across === root.across && now.local.length === root.local.length && now.local.every((f, i) => f.id === root.local[i]!.id && f.loaderId === root.local[i]!.loaderId);
   };
   /** Every document's guard down, at once: by one call from each root's top, and each on its own where it didn't reach. */
   const dropAll = async () => {
@@ -527,7 +574,7 @@ export function guardOps(send: GuardSend, sessions: () => string[], group: strin
     for (const root of (await roots()) ?? []) {
       const walked = await inFrame(root.sessionId, root.top, `(() => { const s = ${OF}; return s ? s.walk('drop') : null; })()`);
       // Past what one call reaches (deeper than 8, under another site's frame): each on its own (#368, Neon's S7).
-      if (!Array.isArray(walked) || walked.length !== root.local.length) await eachFrame(root, `(() => { const s = ${OF}; return s ? s.drop() : null; })()`);
+      if (!wholeWalk(walked, root)) await eachFrame(root, `(() => { const s = ${OF}; return s ? s.drop() : null; })()`);
     }
   };
 
@@ -542,15 +589,18 @@ export function guardOps(send: GuardSend, sessions: () => string[], group: strin
     guard: async (until, mark) => {
       // New documents block from their start (#444), in every session, before the frames are read: none made between the
       // read and the arming is missed (#524 round 1, B1). The page's own session must take it, or nothing is armed.
-      const source = bornSource(Date.now() + BORN_MS);
+      // Its end stamped past the longest setup (#524 round 3, Fable's S): a setup that takes longer arms nothing (below).
+      const start = Date.now();
+      const source = bornSource(start + GUARD_SETUP_MS + BORN_MS);
       bornUp = true;
-      armedBorn.set(tab, {
+      mine = {
         source,
         added: (s, identifier) => {
           if (bornUp) born.push({ sessionId: s, identifier });
           else void send('Page.removeScriptToEvaluateOnNewDocument', { identifier }, s);
         },
-      });
+      };
+      armedBorn.set(tab, mine);
       for (const s of [undefined, ...sessions()]) {
         if ((await bornOn(source, s)) || s !== undefined) continue;
         await bornOff();
@@ -578,6 +628,13 @@ export function guardOps(send: GuardSend, sessions: () => string[], group: strin
           return false;
         }
         // A frame of another process that doesn't answer: the page's own blocks still hold (Opus's S5; Limits).
+      }
+      // The page stretched the setup past its budget: a guard armed now could outlast its scripts for new documents.
+      // Nothing armed (#524 round 3, Fable's S).
+      if (Date.now() - start > GUARD_SETUP_MS) {
+        await dropAll();
+        armedRoots = [];
+        return false;
       }
       return true;
     },
@@ -616,7 +673,7 @@ export function guardOps(send: GuardSend, sessions: () => string[], group: strin
         const walked = await inFrame(root.sessionId, root.top, `(() => { const s = ${OF}; return s ? s.walk('unblock', 'all') : null; })()`);
         // What the walk did read counts, even when it didn't reach every document (#368, Neon's S6); the rest each on its own.
         said(walked);
-        if (!Array.isArray(walked) || walked.length !== root.local.length) said(await eachFrame(root, `(() => { const s = ${OF}; return s ? s.unblock() : null; })()`));
+        if (!wholeWalk(walked, root)) said(await eachFrame(root, `(() => { const s = ${OF}; return s ? s.unblock() : null; })()`));
       }
       armedRoots = [];
       // The page went elsewhere since it was armed (#524 round 1, S2): its next page was born blocking, and answered for
