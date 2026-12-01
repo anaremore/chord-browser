@@ -63,6 +63,12 @@ function openerOf(contents: WebContents): WebContents | undefined {
  * between leaves it. M2's group rules (#607) build on this: `openedBy`, and `relatedPages`.
  */
 export const openedBy = new WeakMap<WebContents, WebContents>();
+/** The page a popup's chain began with (#632 r1, B1): its opener's opener, and so on; itself if nothing opened it. */
+export function openerRoot(contents: WebContents): WebContents {
+  let root = contents;
+  for (let i = 0, up = openedBy.get(root); up && up !== root && i < 64; i++, up = openedBy.get(root)) root = up;
+  return root;
+}
 
 /** Each page `contents` came from, nearest first: its opener, its opener's, …, through closed ones too. */
 function openersOf(contents: WebContents): WebContents[] {
@@ -1427,7 +1433,7 @@ export class TabManager {
   private capped(nodeId: NodeId, contents: WebContents, details: HandlerDetails, agentPage: boolean, open: () => WindowOpenHandlerResponse): WindowOpenHandlerResponse {
     if (agentPage || isMenuIntent(contents, details)) return open();
     const said = () => this.deps.onPopupRefused?.(this.deps.windowFor(nodeId) ?? this.deps.floatingHome?.(nodeId)?.windowId, details.url, 'flood');
-    return mayOpenPopup(contents, said) ? open() : { action: 'deny' };
+    return mayOpenPopup(contents, openerRoot(contents), said) ? open() : { action: 'deny' };
   }
 
   /** Whether this tab's page, or its floating page, is a sandboxed popup's (pending or marked), as the page menu asks (#606). */

@@ -88,6 +88,12 @@ test.beforeAll(async () => {
     } else if (u === '/csp-self') {
       headers['content-security-policy'] = 'sandbox allow-scripts';
       body = '<!doctype html><title>Self-sandboxed</title><p>self</p>';
+    } else if (u === '/xframe-host') {
+      // #632 r1 (S2): a button in a frame of another site (its own process), as a "Sign in with Google" or payment one.
+      const port = (server.address() as AddressInfo).port;
+      body = `<!doctype html><title>Xframe</title><iframe name="x" src="http://localhost:${port}/xframe-button" style="width:300px;height:100px"></iframe>`;
+    } else if (u === '/xframe-button') {
+      body = '<!doctype html><button id="b" style="width:200px;height:60px" onclick="window.open(\'/landed?x\' + (window.n = (window.n || 0) + 1))">Sign in</button>';
     } else if (u === '/flood') {
       // #621: a page that opens windows on its own, and a link you can click.
       body = '<!doctype html><title>Flood</title><a id="go" href="/landed?clicked" target="_blank" style="display:block;padding:20px">Go</a>';
@@ -999,7 +1005,7 @@ test('#621: a page opening windows on its own gets the cap’s worth, refused pa
     // No input of yours: the page's own script, twenty in a row.
     await app.evaluate(({ webContents }, u) => webContents.getAllWebContents().find((w) => w.getURL() === u)!.executeJavaScript(`for (let i = 0; i < 20; i++) window.open('/landed?flood' + i)`), opener);
     await expect.poll(async () => (await tabUrls(app)).filter((u) => u.includes('/landed?flood')).length).toBe(3);
-    await expect(shell.getByText('Chord stopped this page from opening more windows on its own.')).toHaveCount(1);
+    await expect(shell.getByText('Chord stopped this page from opening more tabs or windows on its own.')).toHaveCount(1);
     await page.waitForTimeout(500);
     expect((await tabUrls(app)).filter((u) => u.includes('/landed?flood'))).toHaveLength(3);
     expect(hits.filter((h) => h.includes('/landed?flood'))).toHaveLength(3);
@@ -1011,6 +1017,29 @@ test('#621: a page opening windows on its own gets the cap’s worth, refused pa
     }, opener);
     await page.locator('#go').click();
     await expect.poll(async () => (await tabUrls(app)).includes(`${origin}/landed?clicked`)).toBe(true);
+  } finally {
+    await app.close();
+  }
+});
+
+test('#632 r1 (S2): your clicks on a button in a frame of another site are yours: four popups in a few seconds, none refused, nothing said', async () => {
+  test.setTimeout(60_000);
+  const opener = `${origin}/xframe-host`;
+  const app = await launch({ CHORD_HOME_URL: opener });
+  try {
+    const shell = await pageWhere(app, isShell);
+    const page = await pageWhere(app, (u) => u === opener);
+    const port = new URL(origin).port;
+    for (let i = 1; i <= 4; i++) {
+      await shell.evaluate(async (u) => {
+        const { windowId, state } = await (window as unknown as Api).chord.state.snapshot();
+        const id = Object.values(state.nodes).flatMap((b) => Object.values(b)).find((n) => n.kind === 'tab' && n.url === u)!.id;
+        await (window as unknown as Api).chord.state.dispatch({ t: 'tab.activate', windowId, nodeId: id });
+      }, opener);
+      await page.frameLocator('iframe[name="x"]').locator('#b').click();
+      await expect.poll(async () => (await tabUrls(app)).filter((u) => u.startsWith(`http://localhost:${port}/landed?x`)).length, { message: String(i) }).toBe(i);
+    }
+    await expect(shell.getByText('Chord stopped this page from opening more tabs or windows on its own.')).toHaveCount(0);
   } finally {
     await app.close();
   }

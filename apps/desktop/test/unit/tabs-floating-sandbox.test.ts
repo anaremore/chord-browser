@@ -527,6 +527,16 @@ describe('#621: the popup cap at the handler', () => {
     expect(menuResponse?.action).toBe('allow');
   });
 
+  it('popups that open popups count against the page that began it (#632 r1, B1): the fourth across the chain is refused', () => {
+    const t = setup({ section: 'today' });
+    const first = t.ask(t.view.page, { url: 'https://news.example/1' });
+    t.ask(t.view.page, { url: 'https://news.example/2' });
+    // The first popup, a tab now, opens on its own: still the same count.
+    expect(t.ask(first.guest, { url: 'https://news.example/3' }).response.action).toBe('allow');
+    expect(t.ask(first.guest, { url: 'https://news.example/4' }).response).toEqual({ action: 'deny' });
+    expect(t.refused.at(-1)).toEqual(['w1', 'https://news.example/4', 'flood']);
+  });
+
   it('an agent’s page: never capped (it opens nothing; the agent hears of each)', () => {
     const t = setup({ section: 'today', agent: true });
     for (let i = 0; i < 5; i++) t.ask(t.view.page, { url: `https://news.example/${i}` });
