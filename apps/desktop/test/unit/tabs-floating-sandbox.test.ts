@@ -474,6 +474,14 @@ describe('#619: a link you clicked in a floating page’s clean top loads right 
     }
   });
 
+  it('a click the page cancelled after all (taken back a task on): a tab behind (#629 r1, Opus’s S1)', () => {
+    const f = floatingPage();
+    const top = (f.page as unknown as { mainFrame: object }).mainFrame;
+    f.page.ipc.emit('page:linkClick', { senderFrame: top }, { href: null });
+    expect(f.ask().response).toMatchObject({ action: 'allow' });
+    expect(f.page.loadURL).not.toHaveBeenCalled();
+  });
+
   it('a new top document since the click: its click is gone', () => {
     const f = floatingPage();
     f.page.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false });

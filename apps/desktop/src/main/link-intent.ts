@@ -19,6 +19,8 @@ export function hearLinkClicks(contents: WebContents): void {
   contents.ipc.on('page:linkClick', (event, raw: unknown) => {
     if (event.senderFrame !== contents.mainFrame || typeof raw !== 'object' || raw === null) return;
     const href = (raw as { href?: unknown }).href;
+    // The page cancelled the click after all (#629 r1, Opus's S1): it's taken back.
+    if (href === null) return void clicks.delete(contents);
     if (typeof href !== 'string' || !/^https?:/i.test(href)) return;
     clicks.set(contents, { href, at: Date.now() });
   });
