@@ -10,7 +10,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-26, macos-15, macos-latest, macos-14]
+        include:
+          - { os: macos-26, n: 1 }
+          - { os: macos-26, n: 2 }
+          - { os: macos-latest, n: 1 }
+          - { os: macos-latest, n: 2 }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 5
     steps:
