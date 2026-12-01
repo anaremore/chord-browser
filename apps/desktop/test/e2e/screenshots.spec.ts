@@ -25,6 +25,12 @@ test.beforeAll(async () => {
       ' #tall { position: absolute; left: 400px; top: 300px; width: 120px; height: 2000px; background: rgb(40, 160, 40) }</style>' +
       '<div id="box"><div id="inner"></div></div><div id="tall"></div>',
     // #499: a page with an element named after the picker's own state (Fable's round 1, B3).
+    // #656: an app-like page: the document doesn't scroll; a list 3 screens long scrolls inside it, its last row red.
+    '/panel':
+      '<title>Panel</title><style>html, body { height: 100%; margin: 0; overflow: hidden } header { height: 60px; background: rgb(40, 160, 40) }' +
+      ' #list { height: calc(100% - 60px); overflow: auto }</style><header></header><div id="list">' +
+      Array.from({ length: 30 }, (_, i) => `<div style="height: 80px; background: ${i === 29 ? 'rgb(220, 40, 40)' : i % 2 ? 'rgb(200, 200, 200)' : 'rgb(150, 150, 150)'}">Row ${i + 1}</div>`).join('') +
+      '</div>',
     '/named-shot': '<title>Named</title><style>body { margin: 0 } #box { position: absolute; left: 100px; top: 80px; width: 200px; height: 120px; background: rgb(220, 40, 40) }</style><div id="__chordShot" style="position: absolute; left: 400px; top: 300px; width: 60px; height: 40px; background: rgb(40, 160, 40)"></div><div id="box"></div>',
   });
 });
@@ -38,8 +44,12 @@ const clipboardImage = (app: ElectronApplication) =>
     if (!item) return null;
     const blob = (await item.getType('image/png')) as Blob;
     const image = nativeImage.createFromBuffer(Buffer.from(await blob.arrayBuffer()));
-    const [b, g, r] = image.toBitmap();
-    return { ...image.getSize(), rgb: [r, g, b] };
+    const bitmap = image.toBitmap();
+    const [b, g, r] = bitmap;
+    // And its bottom row's middle pixel.
+    const { width, height } = image.getSize();
+    const at = ((height - 1) * width + Math.floor(width / 2)) * 4;
+    return { ...image.getSize(), rgb: [r, g, b], bottom: [bitmap[at + 2], bitmap[at + 1], bitmap[at]] };
   });
 
 /** Where the page is in the overlay (UI units), from capture mode's clear pane. */
@@ -148,6 +158,37 @@ test('⌘⇧2: an element by pointer or ↑, one taller than the screen, an area
     await shell.getByRole('button', { name: /^Downloads/ }).click();
     await expect(overlay.getByRole('dialog', { name: 'Downloads' })).toBeVisible();
     await expect(overlay.getByRole('region', { name: 'Screenshots' })).toHaveCount(0);
+  } finally {
+    await app.close();
+  }
+});
+
+test('Full page on a page that scrolls inside a panel: the whole list, down to its last row; the page left as it was (#656)', async () => {
+  const app = await launch({ CHORD_HOME_URL: `${site.origin}/panel` });
+  try {
+    const shell = await pageWhere(app, isShell);
+    const overlay = await pageWhere(app, isOverlay);
+    await expect(shell.getByRole('tree', { name: 'Unpinned tabs' })).toContainText('Panel');
+    const page = await pageWhere(app, (url) => url === `${site.origin}/panel`);
+    // Scrolled partway, as you'd be: what the page is like now, to compare after.
+    const state = () =>
+      page.evaluate(() => {
+        const list = document.getElementById('list')!;
+        return { top: list.scrollTop, height: list.clientHeight, styles: [document.documentElement, document.body, list].map((e) => e.getAttribute('style')) };
+      });
+    await page.evaluate(() => void (document.getElementById('list')!.scrollTop = 500));
+    const before = await state();
+    expect(before.top).toBe(500);
+    const screen = await page.evaluate(() => innerHeight);
+
+    await startCapture(shell, overlay);
+    await overlay.keyboard.press('f');
+    // The header and the whole list (60 + 30 × 80): more than 3 screens, the last row at the bottom.
+    await expect.poll(async () => (await clipboardImage(app))?.height).toBe(60 + 30 * 80);
+    expect((await clipboardImage(app))?.height).toBeGreaterThan(3 * screen);
+    expect(await clipboardImage(app)).toMatchObject({ rgb: [40, 160, 40], bottom: [220, 40, 40] });
+    // Scrolled where it was, at its own size, no style left on anything.
+    expect(await state()).toEqual(before);
   } finally {
     await app.close();
   }

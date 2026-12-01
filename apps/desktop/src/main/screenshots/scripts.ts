@@ -66,3 +66,76 @@ export const PICKED_SCRIPT = String.raw`(() => {${DESCRIBE}
 
 /** Forget the pick (the screenshot is done or cancelled). */
 export const FORGET_SCRIPT = `globalThis[Symbol.for('__chordShot')] = null;`;
+
+/** An element whose content is taller than its box, as the scroller choice sees it (#656). */
+export interface ScrollerFacts {
+  /** Its area on screen (cut to the viewport), in CSS pixels². */
+  area: number;
+  /** Its computed `overflow-y`. */
+  overflowY: string;
+  /** Its content's height and its box's (`scrollHeight`, `clientHeight`). */
+  scrollHeight: number;
+  clientHeight: number;
+}
+
+/**
+ * The page's main scroller, when the document itself doesn't scroll (#656): of the elements that scroll vertically
+ * (`overflow-y` auto or scroll, content taller than the box), the one with the most of the screen. Its index, or -1.
+ * Two side by side: the larger; nested: the one with more of the screen (the outer, as a rule).
+ */
+export function mainScroller(candidates: readonly ScrollerFacts[]): number {
+  let best = -1;
+  for (const [i, c] of candidates.entries()) {
+    if ((c.overflowY !== 'auto' && c.overflowY !== 'scroll') || c.scrollHeight <= c.clientHeight + 1 || c.area < 1) continue;
+    if (best < 0 || c.area > candidates[best]!.area) best = i;
+  }
+  return best;
+}
+
+const KEPT = `Symbol.for('__chordShotKept')`;
+
+/**
+ * Full page on a page that scrolls inside a panel (#656): its main scroller drawn whole for the capture. The scroller
+ * gets its content's height, and it and every element above it lose their height limit and clipping; each one's
+ * `style` attribute and the scroller's scroll are kept (in this world) to put back exactly. True once it's drawn
+ * (two frames on), false when there's no scroller to expand.
+ */
+export const EXPAND_SCRIPT = String.raw`(() => {
+  const mainScroller = ${mainScroller.toString()};
+  const els = [...document.querySelectorAll('body *')].filter((el) => el.scrollHeight > el.clientHeight + 1);
+  const facts = els.map((el) => {
+    const r = el.getBoundingClientRect();
+    const w = Math.max(0, Math.min(r.right, innerWidth) - Math.max(r.left, 0));
+    const h = Math.max(0, Math.min(r.bottom, innerHeight) - Math.max(r.top, 0));
+    return { area: w * h, overflowY: getComputedStyle(el).overflowY, scrollHeight: el.scrollHeight, clientHeight: el.clientHeight };
+  });
+  const i = mainScroller(facts);
+  if (i < 0) return false;
+  const scroller = els[i];
+  const chain = [scroller];
+  for (let e = scroller.parentElement; e; e = e.parentElement) chain.push(e);
+  globalThis[${KEPT}] = { scroller, top: scroller.scrollTop, left: scroller.scrollLeft, styles: chain.map((e) => [e, e.hasAttribute('style') ? e.getAttribute('style') : null]) };
+  const height = scroller.scrollHeight;
+  for (const e of chain) {
+    e.style.setProperty('max-height', 'none', 'important');
+    e.style.setProperty('overflow', 'visible', 'important');
+    e.style.setProperty('height', e === scroller ? height + 'px' : 'auto', 'important');
+  }
+  return new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))));
+})()`;
+
+/** The page put back as it was before EXPAND_SCRIPT: each `style` attribute as it was (or none), and the scroll. */
+export const RESTORE_SCRIPT = String.raw`(() => {
+  const kept = globalThis[${KEPT}];
+  if (!kept) return false;
+  globalThis[${KEPT}] = null;
+  for (const [e, style] of kept.styles) {
+    // Set first even when there was none: a style changed through element.style is written back to the attribute
+    // lazily, so removing it alone leaves style="" behind (measured, #656). Setting it syncs it; then it goes.
+    e.setAttribute('style', style ?? '');
+    if (style === null) e.removeAttribute('style');
+  }
+  kept.scroller.scrollTop = kept.top;
+  kept.scroller.scrollLeft = kept.left;
+  return true;
+})()`;

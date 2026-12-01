@@ -19,7 +19,7 @@ import { clipboard, ClipboardItem, type WebContents } from 'electron';
 import { withDebugger } from '../debugger-queue';
 import { pageCall } from '../page-call';
 import type { AppWindow } from '../window';
-import { FORGET_SCRIPT, hitScript, PICKED_SCRIPT, SHOT_WORLD, stepScript } from './scripts';
+import { EXPAND_SCRIPT, FORGET_SCRIPT, hitScript, PICKED_SCRIPT, RESTORE_SCRIPT, SHOT_WORLD, stepScript } from './scripts';
 import { MemoryShots, newShotId, type ShotStore } from './store';
 
 /** The thumbnail's width in the downloads panel's list, in image pixels. */
@@ -30,6 +30,8 @@ const ASK_SIDE = 1568;
 const HIT_MS = 500;
 /** How long a capture may take before it's given up on (a whole long page takes a moment). */
 const CAPTURE_MS = 15_000;
+/** How long finding and drawing a page's main scroller whole may take (#656): a long page has many elements to look at. */
+const EXPAND_MS = 3_000;
 
 /** What the page's isolated world says about the picked element (scripts.ts). */
 interface Picked {
@@ -302,10 +304,20 @@ export class Screenshots {
     const debug = c.contents.debugger;
     const mine = !debug.isAttached();
     if (mine) debug.attach('1.3');
+    // Tried, not just done: an expand that answers after its wait still runs to the end, and the restore, queued after it
+    // in the same world, puts it back all the same (it does nothing when nothing was kept).
+    let expanding = false;
     try {
       const send = <T>(method: string, params?: object) => pageCall(debug.sendCommand(method, params) as Promise<T>, null, CAPTURE_MS);
-      const metrics = await send<Metrics>('Page.getLayoutMetrics');
+      let metrics = await send<Metrics>('Page.getLayoutMetrics');
       if (!metrics) return null;
+      // A page that scrolls inside a panel (#656): the document is the screen, so its main scroller is drawn whole for
+      // the capture, and put back after (finally, below).
+      if (choice.kind === 'page' && metrics.cssContentSize.height <= metrics.cssVisualViewport.clientHeight + 1) {
+        expanding = true;
+        const expanded = (await pageCall(c.contents.executeJavaScriptInIsolatedWorld(SHOT_WORLD, [{ code: EXPAND_SCRIPT }]), false, EXPAND_MS)) === true;
+        if (expanded) metrics = (await send<Metrics>('Page.getLayoutMetrics')) ?? metrics;
+      }
       const region = await this.region(c, choice, metrics);
       if (!region || region.width < 1 || region.height < 1) return null;
       // The protocol clips in the view's own pixels: the page's CSS pixels times its zoom. The page's
@@ -325,6 +337,7 @@ export class Screenshots {
       const sized = await send<{ data: string }>('Page.captureScreenshot', { format: 'jpeg', quality: 80, captureBeyondViewport: true, clip: { ...clip, scale: Math.min(scale, ASK_SIDE / (Math.max(clip.width, clip.height) * screen)) } });
       return { png, thumb: Buffer.from(small?.data ?? '', 'base64'), ask: sized?.data ? Buffer.from(sized.data, 'base64') : null, width: png.readUInt32BE(16), height: png.readUInt32BE(20) };
     } finally {
+      if (expanding && !c.contents.isDestroyed()) await pageCall(c.contents.executeJavaScriptInIsolatedWorld(SHOT_WORLD, [{ code: RESTORE_SCRIPT }]), null, HIT_MS);
       if (mine && debug.isAttached()) debug.detach();
     }
   }
