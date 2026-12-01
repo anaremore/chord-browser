@@ -411,3 +411,97 @@ describe('the page menu’s open from a frame (#606, route 6, SF4)', () => {
     expect(t.agentRefused).toEqual(['https://news.example/a']);
   });
 });
+
+describe('#619: a link you clicked in a floating page’s clean top loads right there', () => {
+  /** A floating page (Peek's, or a mini window's), its top clean or not; and a click the preload reported, if any. */
+  function floatingPage({ clean = true, mini = false, click = 'https://news.example/a' as string | null, fromFrame = false } = {}) {
+    const t = setup({ home: true });
+    if (mini) t.minis.add(FLOAT);
+    t.manager.createFloating(FLOAT, { session: t.session, url: 'https://peek.example/', private: false });
+    const page = (t.manager.getFloating(FLOAT) as unknown as FakeView).page;
+    const top = {};
+    Object.assign(page, { session: t.session, mainFrame: top, getURL: () => 'https://peek.example/' });
+    if (clean) page.ipc.emit('page:sandbox', { senderFrame: top }, { domain: CLEAN.domain, opaque: false, web: true, url: 'https://peek.example/' });
+    if (click) page.ipc.emit('page:linkClick', { senderFrame: fromFrame ? {} : top }, { href: click });
+    page.loadURL.mockClear();
+    const ask = (details: Partial<HandlerDetails> = {}) => t.ask(page, { disposition: 'foreground-tab', features: '', ...details });
+    return { t, page, ask };
+  }
+
+  it.each([
+    ['Peek', false],
+    ['a mini window', true],
+  ])('%s: the popup refused; the address loaded in its own page; no tab, no mini window, nothing said', (_what, mini) => {
+    const f = floatingPage({ mini });
+    const { response, opened } = f.ask();
+    expect(response).toEqual({ action: 'deny' });
+    expect(f.page.loadURL).toHaveBeenCalledWith('https://news.example/a');
+    expect(opened).toEqual([]);
+    expect(f.t.miniGuests).toEqual([]);
+    expect(f.t.behind).toEqual([]);
+  });
+
+  it.each([
+    ['no click', { click: null }, {}],
+    ['a click on another link', { click: 'https://elsewhere.example/' }, {}],
+    ['a click in a frame', { fromFrame: true }, {}],
+    ['a top that hasn’t said it’s clean', { clean: false }, {}],
+    ['asked for behind (⌘/Ctrl-click)', {}, { disposition: 'background-tab' }],
+    ['with window features (a script’s window.open)', {}, { features: 'width=400' }],
+  ] as const)('%s: as #606 has it (a tab behind)', (_what, options, details) => {
+    const f = floatingPage(options);
+    const { response, opened } = f.ask(details as Partial<HandlerDetails>);
+    expect(response).toMatchObject({ action: 'allow' });
+    expect(f.page.loadURL).not.toHaveBeenCalled();
+    expect(opened).toHaveLength(1);
+  });
+
+  it('one click, one load: the next popup to the same address is a tab behind', () => {
+    const f = floatingPage();
+    f.ask();
+    const { response } = f.ask();
+    expect(response).toMatchObject({ action: 'allow' });
+  });
+
+  it('a click more than a second ago: a tab behind', () => {
+    vi.useFakeTimers();
+    try {
+      const f = floatingPage();
+      vi.advanceTimersByTime(1001);
+      expect(f.ask().response).toMatchObject({ action: 'allow' });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a click the page cancelled after all (taken back a task on): a tab behind (#629 r1, Opus’s S1)', () => {
+    const f = floatingPage();
+    const top = (f.page as unknown as { mainFrame: object }).mainFrame;
+    f.page.ipc.emit('page:linkClick', { senderFrame: top }, { href: null });
+    expect(f.ask().response).toMatchObject({ action: 'allow' });
+    expect(f.page.loadURL).not.toHaveBeenCalled();
+  });
+
+  it('a new top document since the click: its click is gone', () => {
+    const f = floatingPage();
+    f.page.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false });
+    // The new document says it's clean too: only the click's going stops it.
+    f.page.ipc.emit('page:sandbox', { senderFrame: (f.page as unknown as { mainFrame: object }).mainFrame }, { domain: CLEAN.domain, opaque: false, web: true, url: 'https://peek.example/' });
+    expect(f.ask().response).toMatchObject({ action: 'allow' });
+  });
+
+  it('a popup’s page in Peek (it has a mark), even clean and clicked: never loaded in place', () => {
+    const t = setup();
+    const { guest } = t.ask(t.view.page);
+    const top = {};
+    Object.assign(guest, { mainFrame: top, getURL: () => 'https://news.example/a' });
+    // Its first page said it's sandboxed (marked, for good); a later one says it's clean.
+    guest.ipc.emit('page:sandbox', { senderFrame: top }, { ...SANDBOXED, url: 'https://news.example/a' });
+    guest.ipc.emit('page:sandbox', { senderFrame: top }, { ...CLEAN, url: 'https://news.example/a' });
+    expect(t.manager.floatingSandbox(FLOAT)?.state).toBe('marked');
+    guest.ipc.emit('page:linkClick', { senderFrame: top }, { href: 'https://third.example/' });
+    const handler = guest.setWindowOpenHandler.mock.calls[0]![0] as (d: Partial<HandlerDetails>) => WindowOpenHandlerResponse;
+    expect(handler({ url: 'https://third.example/', disposition: 'foreground-tab', features: '' }).action).toBe('allow');
+    expect(guest.loadURL).not.toHaveBeenCalled();
+  });
+});
