@@ -167,6 +167,14 @@ test('a tab that can reach another window of a site it has: never acted in; whil
         [url, id, modifiers] as const,
       );
     const showTab = async (title: string) => {
+      // The tab by its title, once its page has named itself (its address can come first: a tab Chord adopts from a
+      // popup is named at its page's title, a moment after the commit the address poll sees).
+      const titles = () =>
+        shell.evaluate(async () => {
+          const { state } = await (window as unknown as { chord: { state: { snapshot(): Promise<{ state: { nodes: Record<string, Record<string, { kind: string; title: string }>> } }> } } }).chord.state.snapshot();
+          return Object.values(state.nodes).flatMap((b) => Object.values(b)).filter((n) => n.kind === 'tab').map((n) => n.title);
+        });
+      await expect.poll(titles, { timeout: 10_000, message: `a tab titled ${title}` }).toContain(title);
       await dispatch(shell, { t: 'tab.activate', windowId, nodeId: await tabIdByTitle(shell, title) });
       await shell.waitForTimeout(800);
     };

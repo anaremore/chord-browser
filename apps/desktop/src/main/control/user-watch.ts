@@ -143,6 +143,11 @@ interface Lease {
   mine: boolean;
   actions: number;
   ended: boolean;
+  /**
+   * S20 (#578): revoked (revokeUserLease), draining: what the page sends fails until `drainUntil`, then is yours; the
+   * catch goes on until the lease ends.
+   */
+  revoked?: { drainUntil: number };
   timer: ReturnType<typeof setTimeout> | null;
   /** Frames in other processes, auto-attached while the lease is on: their sessions, to turn Fetch off in. */
   sessions: Set<string>;
@@ -320,6 +325,8 @@ export function noteUserTab(contents: object, what: UserTabNote, detail: string,
 export function askUserTabDownload(contents: object, download: UserTabDownload): Promise<boolean> | null {
   const lease = leases.get(contents as WebContents);
   if (!lease || lease.ended) return null;
+  // Revoked (#578 round 1, S3): no one's to ask, so it's refused, as the catch refuses the rest.
+  if (lease.revoked) return Promise.resolve(false);
   // The lease stays on while you're asked (its card would die with it): up to CARD_WAIT_MS (Neon's S1 on #150).
   lease.asking++;
   return lease.deps
@@ -385,6 +392,8 @@ export async function beginUserAction(contents: WebContents, owner: string, deps
   };
   const join = async (lease: Lease): Promise<UserAction> => {
     if (lease.owner !== owner) return NOT_ON('busy');
+    // Revoked, draining (#578 round 1, B1): never joined, so the drain's end stands and nothing more is pressed.
+    if (lease.revoked) return NOT_ON('no');
     // A lease whose debugger or hold is gone isn't joined: it's lost (Neon's B1).
     if (!contents.debugger.isAttached()) {
       lose(contents, lease);
@@ -677,7 +686,18 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
     ...deps,
     // A new request: the assistant's only in an action or its tail. No request (a card being settled, sends.ts): still
     // the assistant's while the lease lives, so an Allow after the tail sends what it held (Neon's B4 on #150).
-    whose: (request) => (lease.ended || !handedOut ? 'user' : !request || lease.actions > 0 || Date.now() < lease.sendsUntil ? 'agent' : 'user'),
+    whose: (request) =>
+      lease.ended || !handedOut
+        ? 'user'
+        : lease.revoked
+          ? // Revoked: no one's to ask, so it fails, through the drain (#578), and while a step under way at the revoke
+            // still settles (round 1, B2); yours after both.
+            Date.now() < lease.revoked.drainUntil || lease.actions > 0
+            ? 'none'
+            : 'user'
+          : !request || lease.actions > 0 || Date.now() < lease.sendsUntil
+            ? 'agent'
+            : 'user',
     // #608: the card says when the site's background worker, or a window of the group, sends: not the page.
     by: (sessionId) => lease.workers.by(sessionId),
     leaving: (url) =>
@@ -847,6 +867,8 @@ export function userTabGoing(contents: WebContents, url: string): void {
 /** The action's done: the lease ends AFTER_MS after the last one, once nothing's held (or CARD_WAIT_MS on). */
 function endAction(contents: WebContents, lease: Lease): void {
   lease.actions = Math.max(0, lease.actions - 1);
+  // Revoked meanwhile: the drain's own timer ends it (#578 round 1: never a second).
+  if (lease.revoked) return;
   void putBackClipboard(contents, lease);
   if (lease.actions > 0) return;
   // Where it went stays held through the tail (Neon's SF3 on #151): leaving() checks the time.
@@ -952,6 +974,43 @@ export function userTabReachMember(contents: WebContents, url: string, as = url)
 }
 
 /**
+ * S20 (#578; plan.md's *Revoking*, B1, SF-A, SF-B): the owner's right to act in the tab ended (*Stop sharing*, *Read
+ * only*, Stop), never by your own input in the page (that's endUserLease without an owner, which ends a drain at once;
+ * Chord's reserved keys are never your input: #557, which must merge before SHARED_ACTING_RELEASED goes on). The lease
+ * **drains** instead of ending, so the tail never opens:
+ * - what was held fails now, and its cards come down;
+ * - what the page sends fails (`whose()` answers 'none') until TAIL_MS after the agent's last input; or, with a step
+ *   under way or anything held at the revoke, until TAIL_MS after the revoke (SF-A); then it's yours;
+ * - the catch (pickers, passkeys, popups, downloads, the clipboard) goes on until AFTER_MS after the agent's last input
+ *   (SF-B), and the lease ends then, its clipboard put back.
+ * Only the owner's lease, and its begins under way; another's is left alone.
+ */
+export function revokeUserLease(contents: WebContents, owner: string): void {
+  for (const begin of starting.get(contents) ?? []) if (begin.owner === owner) begin.cancelled = true;
+  const lease = leases.get(contents);
+  if (!lease || lease.ended || lease.owner !== owner || lease.revoked) return;
+  const now = Date.now();
+  const underWay = lease.actions > 0 || holding(contents);
+  // The agent's last input: now if a step is under way, else its last action's end (sendsUntil is that and TAIL_MS).
+  const lastInput = lease.actions > 0 ? now : lease.sendsUntil - TAIL_MS;
+  lease.revoked = { drainUntil: underWay ? now + TAIL_MS : Math.max(now, lease.sendsUntil) };
+  // A step under way hears it as lost (deep.held() goes false), as release() does (round 1, B2).
+  if (lease.actions > 0) lost.add(contents);
+  // Its download cards come down (round 1, S3), and what was held fails.
+  lease.cancel.abort();
+  failHeld(contents);
+  if (lease.timer) clearTimeout(lease.timer);
+  lease.timer = setTimeout(
+    () => {
+      lease.timer = null;
+      void release(contents, lease, true);
+    },
+    Math.max(0, lastInput + AFTER_MS - now, lease.revoked.drainUntil - now),
+  );
+  lease.timer.unref?.();
+}
+
+/**
  * The lease ends now. With an `owner` (that chat's acting ended: Stop, a new chat, the chord off): only that chat's
  * lease, and its begins under way; another chat's is left alone. Without (your key, click or page move: F1): whoever's
  * it is. What's held for the assistant fails (its card comes down); nothing of yours is held from here.
@@ -964,6 +1023,8 @@ export function endUserLease(contents: WebContents, owner?: string): void {
   const lease = leases.get(contents);
   if (!lease || lease.ended) return;
   if (owner !== undefined && lease.owner !== owner) return;
+  // Draining (#578 round 1, S4): only your own input ends it sooner; the owner's own end waits for the drain's.
+  if (owner !== undefined && lease.revoked) return;
   // The clipboard is put back unless it's your own input ending it (no owner).
   void release(contents, lease, owner !== undefined);
 }

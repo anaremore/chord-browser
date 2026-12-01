@@ -179,6 +179,17 @@ describe('Where an outside agent may act (the M2 coverage audit: its scope’s o
   });
 });
 
+describe('S20 slice 0 with SHARED_ACTING_RELEASED off (#578)', () => {
+  it('nothing changes: no right to act, no pause, a shared tab read only', () => {
+    const t = setup();
+    t.shares.share(t.mine, CODEX);
+    expect(t.shares.letAct(t.mine, true)).toBe(false);
+    expect(t.shares.pauseActing(t.mine)).toBe(false);
+    expect(t.shares.continueActing(t.mine)).toBe(false);
+    expect(t.shares.acting(t.mine)).toBe('read');
+  });
+});
+
 describe('Share polish (#89’s review)', () => {
   it('a shared tab is read only on the site it was shared on; the agent’s own tabs anywhere readable', () => {
     const t = setup();
