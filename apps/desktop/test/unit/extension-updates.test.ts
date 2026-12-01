@@ -5,7 +5,7 @@
  * go through the real worker; Electron's extension engine is a stand-in.
  */
 import type { InstalledExtension, State } from '@chord/core';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -147,6 +147,16 @@ describe('updating extensions with the unpacking in a worker', () => {
     expect(record()).toMatchObject({ version: '2.0', path: folder('2.0'), notifiedVersion: '2.0' });
     expect(engine.loaded.get(id)).toBe(folder('2.0'));
     expect(existsSync(folder('1.0'))).toBe(false);
+  });
+
+  it('a record whose folder is outside Chord’s extensions folder (restored from elsewhere): updated, and that folder is never deleted (#590)', async () => {
+    const outside = join(dir, `outside-${n++}`, '1.0_0');
+    cpSync(folder('1.0'), outside, { recursive: true });
+    engine.loaded.set(id, outside);
+    state = { ...state, extensions: { [`default:${id}`]: { ...record()!, path: outside } } } as unknown as State;
+    expect(await setup().checkForUpdates()).toBe(1);
+    expect(record()).toMatchObject({ version: '2.0', path: folder('2.0') });
+    expect(existsSync(join(outside, 'manifest.json'))).toBe(true);
   });
 
   it('runs one check at a time: a second check while one runs gets the same one', async () => {
