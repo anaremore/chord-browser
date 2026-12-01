@@ -47,7 +47,13 @@ function tab() {
     isAttached: () => attached,
     attach: () => void (attached = true),
     detach: () => void (attached = false),
-    sendCommand: async () => undefined,
+    // As Chromium answers what the lease asks (#627: the page's own target, known before any hold is handed out, and the
+    // lease's session on it).
+    sendCommand: async (method: string) => {
+      if (method === 'Target.getTargetInfo') return { targetInfo: { targetId: 'the-page', type: 'page', browserContextId: 'ctx' } };
+      if (method === 'Target.attachToTarget') return { sessionId: 'p1' };
+      return {};
+    },
   });
   return contents;
 }

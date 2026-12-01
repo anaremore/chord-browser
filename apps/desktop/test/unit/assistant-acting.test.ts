@@ -200,7 +200,9 @@ function yourTab() {
       return undefined;
     },
   });
-  const contents = Object.assign(new EventEmitter(), { isDestroyed: () => false, getURL: () => 'https://game.example/table', debugger: debug }) as unknown as WebContents;
+  /** #627 r4: whether the tab is loading, as the browser says (WebContents.isLoading). */
+  let loading = false;
+  const contents = Object.assign(new EventEmitter(), { isDestroyed: () => false, getURL: () => 'https://game.example/table', debugger: debug, isLoading: () => loading }) as unknown as WebContents;
   const post = (requestId: string) => debug.emit('message', {}, 'Fetch.requestPaused', { requestId, request: { method: 'POST', url: 'https://game.example/move' }, resourceType: 'XHR' });
   const how = (requestId: string) => sent.find(([m, id]) => id === requestId && m.startsWith('Fetch.'))?.[0] ?? 'held';
   const notes: string[] = [];
@@ -219,7 +221,7 @@ function yourTab() {
     watch.userTabCopied(contents);
   };
   const bypass = () => sent.filter(([m]) => m === 'Network.setBypassServiceWorker').at(-1)?.[3];
-  return { contents, debug, sent, post, how, notes, deps: tabDeps, bypass, pageCopies, clip: { get: () => clip, set: (text: string) => void (clip = text), unrestorable: () => void (restorable = false) }, attached: () => attached };
+  return { contents, debug, sent, post, how, notes, loading: (v: boolean) => void (loading = v), deps: tabDeps, bypass, pageCopies, clip: { get: () => clip, set: (text: string) => void (clip = text), unrestorable: () => void (restorable = false) }, attached: () => attached };
 }
 
 const deps = (ask: SendHoldDeps['ask'] = async () => 'once') => ({ siteOf: (u: string) => new URL(u).origin, ask, note: () => undefined, askDownload: async () => false, siteOfPage: (u: string) => new URL(u).hostname });
@@ -649,6 +651,220 @@ describe('The lease on a tab of yours (S18 M2e-2a, C1)', () => {
     expect(u.bypass()).toEqual({ bypass: false });
   });
 
+  describe('S20 (#578): a revoke drains the lease, never opens its tail (plan.md’s *Revoking*: B1, SF-A, SF-B)', () => {
+    it('revoked in the tail: what the page sends fails until TAIL_MS after the last input, then is yours; the catch goes on to AFTER_MS, then the lease ends', async () => {
+      vi.useFakeTimers();
+      const t = yourTab();
+      await beginUserAction(t.contents, 'agent:1', t.deps());
+      endUserAction(t.contents);
+      await vi.advanceTimersByTimeAsync(500);
+      watch.revokeUserLease(t.contents, 'agent:1');
+      t.post('r1');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(t.how('r1')).toBe('Fetch.failRequest');
+      // Past TAIL_MS after the action's end: yours.
+      await vi.advanceTimersByTimeAsync(TAIL_MS - 500 + 10);
+      t.post('r2');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(t.how('r2')).toBe('Fetch.continueRequest');
+      expect(userTabCatching(t.contents)).toBe(true);
+      await vi.advanceTimersByTimeAsync(AFTER_MS - TAIL_MS);
+      expect(userTabCatching(t.contents)).toBe(false);
+    });
+
+    it('revoked mid-step: the step hears it lost, and it fails until TAIL_MS after the revoke and while the step still settles (SF-A; round 1, B2)', async () => {
+      vi.useFakeTimers();
+      const t = yourTab();
+      await beginUserAction(t.contents, 'agent:1', t.deps());
+      await vi.advanceTimersByTimeAsync(3000);
+      watch.revokeUserLease(t.contents, 'agent:1');
+      expect(userLeaseLost(t.contents)).toBe(true);
+      await vi.advanceTimersByTimeAsync(TAIL_MS - 100);
+      t.post('r1');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(t.how('r1')).toBe('Fetch.failRequest');
+      // Past TAIL_MS after the revoke, the step still settling: still failed, never sent.
+      await vi.advanceTimersByTimeAsync(200);
+      t.post('r2');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(t.how('r2')).toBe('Fetch.failRequest');
+      // The step ends 4 s after the revoke: yours from then; the catch still ends AFTER_MS after the revoke.
+      await vi.advanceTimersByTimeAsync(4000 - TAIL_MS - 100);
+      endUserAction(t.contents);
+      t.post('r3');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(t.how('r3')).toBe('Fetch.continueRequest');
+      await vi.advanceTimersByTimeAsync(AFTER_MS - 4000 + 10);
+      expect(userTabCatching(t.contents)).toBe(false);
+    });
+
+    it('a begin of the same owner’s during the drain is refused, and the drain’s end stands (round 1, B1)', async () => {
+      vi.useFakeTimers();
+      const t = yourTab();
+      await beginUserAction(t.contents, 'agent:1', t.deps());
+      endUserAction(t.contents);
+      watch.revokeUserLease(t.contents, 'agent:1');
+      expect(await beginUserAction(t.contents, 'agent:1', t.deps())).toBe('no');
+      // Past the drain: no action of the agent's on, nothing it presses.
+      await vi.advanceTimersByTimeAsync(TAIL_MS + 10);
+      expect(userTabActing(t.contents)).toBe(false);
+      await vi.advanceTimersByTimeAsync(AFTER_MS - TAIL_MS);
+      expect(userTabCatching(t.contents)).toBe(false);
+    });
+
+    it('a begin under way at the revoke is called off (round 1, S6)', async () => {
+      vi.useFakeTimers();
+      const t = yourTab();
+      const begun = beginUserAction(t.contents, 'agent:1', t.deps());
+      watch.revokeUserLease(t.contents, 'agent:1');
+      expect(await begun).toBe('no');
+      expect(userTabCatching(t.contents)).toBe(false);
+    });
+
+    it('a download asked during the drain is refused, and one asked before it has its card taken down (round 1, S3)', async () => {
+      vi.useFakeTimers();
+      const t = yourTab();
+      const d = t.deps();
+      let aborted = 0;
+      (d as { askDownload: (download: unknown, signal: AbortSignal) => Promise<boolean> }).askDownload = (_download, signal) => new Promise<boolean>((done) => signal.addEventListener('abort', () => (aborted++, done(false))));
+      await beginUserAction(t.contents, 'agent:1', d);
+      endUserAction(t.contents);
+      const before = watch.askUserTabDownload(t.contents, { filename: 'a.zip', url: 'https://game.example/a.zip' });
+      watch.revokeUserLease(t.contents, 'agent:1');
+      expect(await before).toBe(false);
+      expect(aborted).toBe(1);
+      expect(await watch.askUserTabDownload(t.contents, { filename: 'b.zip', url: 'https://game.example/b.zip' })).toBe(false);
+    });
+
+    it('the owner’s own end never cuts the drain short; a second revoke never moves its end (round 1, S4, S6)', async () => {
+      vi.useFakeTimers();
+      const t = yourTab();
+      await beginUserAction(t.contents, 'agent:1', t.deps());
+      endUserAction(t.contents);
+      await vi.advanceTimersByTimeAsync(500);
+      watch.revokeUserLease(t.contents, 'agent:1');
+      endUserLease(t.contents, 'agent:1');
+      t.post('r1');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(t.how('r1')).toBe('Fetch.failRequest');
+      expect(userTabCatching(t.contents)).toBe(true);
+      await vi.advanceTimersByTimeAsync(800);
+      watch.revokeUserLease(t.contents, 'agent:1');
+      // Past the first revoke's drain (TAIL_MS after the action's end): yours.
+      await vi.advanceTimersByTimeAsync(TAIL_MS - 1300 + 10);
+      t.post('r2');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(t.how('r2')).toBe('Fetch.continueRequest');
+    });
+
+    it('a card held past AFTER_MS, then the revoke: it fails for TAIL_MS after the revoke, and the lease ends then (round 2, Fable)', async () => {
+      vi.useFakeTimers();
+      const t = yourTab();
+      await beginUserAction(t.contents, 'agent:1', t.deps(() => new Promise(() => undefined)));
+      endUserAction(t.contents);
+      t.post('held');
+      await vi.advanceTimersByTimeAsync(AFTER_MS + 2000);
+      expect(userTabCatching(t.contents)).toBe(true);
+      watch.revokeUserLease(t.contents, 'agent:1');
+      await vi.advanceTimersByTimeAsync(300);
+      t.post('r1');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(t.how('r1')).toBe('Fetch.failRequest');
+      await vi.advanceTimersByTimeAsync(TAIL_MS - 400);
+      t.post('r2');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(t.how('r2')).toBe('Fetch.failRequest');
+      expect(userTabCatching(t.contents)).toBe(true);
+      await vi.advanceTimersByTimeAsync(200);
+      expect(userTabCatching(t.contents)).toBe(false);
+    });
+
+    it('another owner’s begin under way survives the revoke (round 2, Fable)', async () => {
+      vi.useFakeTimers();
+      const t = yourTab();
+      const begun = beginUserAction(t.contents, 'chat:9', t.deps());
+      watch.revokeUserLease(t.contents, 'agent:1');
+      expect(await begun).toBe('on');
+      expect(userTabCatching(t.contents)).toBe(true);
+    });
+
+    it('a second revoke mid-step never moves the drain’s end (round 1, S6)', async () => {
+      vi.useFakeTimers();
+      const t = yourTab();
+      await beginUserAction(t.contents, 'agent:1', t.deps());
+      watch.revokeUserLease(t.contents, 'agent:1');
+      await vi.advanceTimersByTimeAsync(1000);
+      watch.revokeUserLease(t.contents, 'agent:1');
+      endUserAction(t.contents);
+      // TAIL_MS after the first revoke, the step over: yours.
+      await vi.advanceTimersByTimeAsync(TAIL_MS - 1000 + 10);
+      t.post('r1');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(t.how('r1')).toBe('Fetch.continueRequest');
+      // And the catch ends AFTER_MS after the first.
+      await vi.advanceTimersByTimeAsync(AFTER_MS - TAIL_MS);
+      expect(userTabCatching(t.contents)).toBe(false);
+    });
+
+    it('the clipboard the page copied during the lease is put back as the drain ends (round 1, S6)', async () => {
+      vi.useFakeTimers();
+      const t = yourTab();
+      await beginUserAction(t.contents, 'agent:1', t.deps());
+      t.pageCopies('the page’s');
+      endUserAction(t.contents);
+      await vi.advanceTimersByTimeAsync(100);
+      // The action's own put-back ran: copied again in the tail.
+      t.pageCopies('the page’s again');
+      await vi.advanceTimersByTimeAsync(100);
+      watch.revokeUserLease(t.contents, 'agent:1');
+      expect(t.clip.get()).toBe('the page’s again');
+      await vi.advanceTimersByTimeAsync(AFTER_MS);
+      expect(t.clip.get()).toBe('yours');
+    });
+
+    it('revoked with a send held on its card: it fails now, and the drain runs TAIL_MS from the revoke (SF-A)', async () => {
+      vi.useFakeTimers();
+      const t = yourTab();
+      await beginUserAction(t.contents, 'agent:1', t.deps(() => new Promise(() => undefined)));
+      endUserAction(t.contents);
+      t.post('r1');
+      await vi.advanceTimersByTimeAsync(TAIL_MS + 500);
+      expect(t.how('r1')).toBe('held');
+      watch.revokeUserLease(t.contents, 'agent:1');
+      expect(t.how('r1')).toBe('Fetch.failRequest');
+      t.post('r2');
+      await vi.advanceTimersByTimeAsync(TAIL_MS - 100);
+      expect(t.how('r2')).toBe('Fetch.failRequest');
+      t.post('r3');
+      await vi.advanceTimersByTimeAsync(200);
+      expect(t.how('r3')).toBe('Fetch.failRequest');
+      t.post('r4');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(t.how('r4')).toBe('Fetch.continueRequest');
+    });
+
+    it('your own input ends the drain at once; another owner’s revoke leaves the lease as it is', async () => {
+      vi.useFakeTimers();
+      const t = yourTab();
+      await beginUserAction(t.contents, 'agent:1', t.deps());
+      endUserAction(t.contents);
+      // Another owner: nothing changes (what the page sends in the tail is still the agent's: asked).
+      watch.revokeUserLease(t.contents, 'agent:2');
+      t.post('r0');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(t.how('r0')).not.toBe('Fetch.failRequest');
+      watch.revokeUserLease(t.contents, 'agent:1');
+      t.post('r1');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(t.how('r1')).toBe('Fetch.failRequest');
+      endUserLease(t.contents);
+      t.post('r2');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(t.how('r2')).toBe('Fetch.continueRequest');
+      expect(userTabCatching(t.contents)).toBe(false);
+    });
+  });
+
   it('your input ends it at once: what was held for the assistant fails, and what the page sends while it lets go is yours (Neon’s B4 on #147)', async () => {
     const t = yourTab();
     expect(await beginUserAction(t.contents, 'chat:1', deps(() => new Promise(() => undefined)))).toBe('on');
@@ -768,10 +984,11 @@ describe('The lease on a tab of yours (S18 M2e-2a, C1)', () => {
 
   it('the hold listens before Fetch is on: a request paused as it turns on is answered (yours: the input hasn’t gone) (Neon’s B1, round 2)', async () => {
     const t = yourTab();
-    const sendCommand = (t.debug as unknown as { sendCommand: (m: string, p: unknown, s?: string) => Promise<void> }).sendCommand;
+    const sendCommand = (t.debug as unknown as { sendCommand: (m: string, p: unknown, s?: string) => Promise<unknown> }).sendCommand;
     (t.debug as unknown as { sendCommand: typeof sendCommand }).sendCommand = async (m, p, s) => {
-      await sendCommand(m, p, s);
+      const answer = await sendCommand(m, p, s);
       if (m === 'Fetch.enable' && !s) t.post('early');
+      return answer;
     };
     expect(await beginUserAction(t.contents, 'chat:1', deps())).toBe('on');
     expect(t.how('early')).toBe('Fetch.continueRequest');
@@ -818,24 +1035,169 @@ describe('The lease on a tab of yours (S18 M2e-2a, C1)', () => {
 
   it('frames: one there as it begins that can’t be held means no lease; one attaching from another is awaited too; one gone is let go of (Neon’s S3, round 2)', async () => {
     const t = yourTab();
-    const sendCommand = (t.debug as unknown as { sendCommand: (m: string, p: unknown, s?: string) => Promise<void> }).sendCommand;
+    const sendCommand = (t.debug as unknown as { sendCommand: (m: string, p: unknown, s?: string) => Promise<unknown> }).sendCommand;
     (t.debug as unknown as { sendCommand: typeof sendCommand }).sendCommand = async (m, p, s) => {
       if (s === 'bad' && m === 'Fetch.enable') throw new Error('target closed');
-      await sendCommand(m, p, s);
+      const answer = await sendCommand(m, p, s);
       if (m === 'Target.setAutoAttach' && !s) t.debug.emit('message', {}, 'Target.attachedToTarget', { sessionId: 'bad', waitingForDebugger: true, targetInfo: { type: 'iframe' } });
+      return answer;
     };
     expect(await beginUserAction(t.contents, 'chat:1', deps())).toBe('no');
     const u = yourTab();
-    const send = (u.debug as unknown as { sendCommand: (m: string, p: unknown, s?: string) => Promise<void> }).sendCommand;
+    const send = (u.debug as unknown as { sendCommand: (m: string, p: unknown, s?: string) => Promise<unknown> }).sendCommand;
     (u.debug as unknown as { sendCommand: typeof send }).sendCommand = async (m, p, s) => {
-      await send(m, p, s);
+      const answer = await send(m, p, s);
       // The outer frame's own frame comes as the outer one turns on auto-attach.
       if (m === 'Target.setAutoAttach' && !s) u.debug.emit('message', {}, 'Target.attachedToTarget', { sessionId: 'outer', waitingForDebugger: true, targetInfo: { type: 'iframe' } });
       if (m === 'Target.setAutoAttach' && s === 'outer') u.debug.emit('message', {}, 'Target.attachedToTarget', { sessionId: 'inner', waitingForDebugger: true, targetInfo: { type: 'iframe' } });
+      return answer;
     };
     expect(await beginUserAction(u.contents, 'chat:1', deps())).toBe('on');
     expect(u.sent.filter(([m]) => m === 'Runtime.runIfWaitingForDebugger').map(([, , s]) => s)).toEqual(['outer', 'inner']);
     endUserLease(u.contents);
+  });
+
+  it('#620: a frame in another process removed while its POST is held: what’s held from it, and from its own frames, fails as it’s detached (its detach would send it); the page’s own stays held', async () => {
+    const t = yourTab();
+    expect(await beginUserAction(t.contents, 'chat:1', t.deps(() => new Promise(() => undefined)))).toBe('on');
+    t.debug.emit('message', {}, 'Target.attachedToTarget', { sessionId: 'f1', waitingForDebugger: false, targetInfo: { type: 'iframe', targetId: 'F1' } });
+    t.debug.emit('message', {}, 'Target.attachedToTarget', { sessionId: 'f2', waitingForDebugger: false, targetInfo: { type: 'iframe', targetId: 'F2' } }, 'f1');
+    t.debug.emit('message', {}, 'Target.attachedToTarget', { sessionId: 'f3', waitingForDebugger: false, targetInfo: { type: 'iframe', targetId: 'F3' } });
+    await tick();
+    const paused = (requestId: string, session?: string) => t.debug.emit('message', {}, 'Fetch.requestPaused', { requestId, request: { method: 'POST', url: 'https://ads.example/beacon' }, resourceType: 'Fetch' }, session);
+    paused('in-f1', 'f1');
+    paused('in-f2', 'f2');
+    paused('in-f3', 'f3');
+    t.post('own');
+    await tick();
+    t.debug.emit('message', {}, 'Page.frameDetached', { frameId: 'F1', reason: 'remove' });
+    expect([t.how('in-f1'), t.how('in-f2'), t.how('in-f3'), t.how('own')]).toEqual(['Fetch.failRequest', 'Fetch.failRequest', 'held', 'held']);
+    // Said in the chat, as the frame's (#627 r2 row 7).
+    expect(t.notes.filter((n) => n.startsWith('frameGone'))).toHaveLength(1);
+    // A swap names the frame id its new session already has: nothing of the old one's is failed by it (#627 r1, S5).
+    t.debug.emit('message', {}, 'Page.frameDetached', { frameId: 'F3', reason: 'swap' });
+    expect(t.how('in-f3')).toBe('held');
+    // The frame starting to navigate, on its own session (it may move into the page's process: its session then goes
+    // with no frameDetached; #627 r1, B): what it holds fails. Said on another session (its parent's), it isn't.
+    t.debug.emit('message', {}, 'Page.frameStartedNavigating', { frameId: 'F3' });
+    expect(t.how('in-f3')).toBe('held');
+    t.debug.emit('message', {}, 'Page.frameStartedNavigating', { frameId: 'F3' }, 'f3');
+    expect(t.how('in-f3')).toBe('Fetch.failRequest');
+    t.debug.emit('message', {}, 'Target.detachedFromTarget', { sessionId: 'f3' });
+    // Its frame id forgotten with it: a frameDetached for it later fails nothing more, not even a frame announced in
+    // its old session (were F3 still known, its children would go with it: #627 r2's row 7).
+    t.debug.emit('message', {}, 'Target.attachedToTarget', { sessionId: 'f4', waitingForDebugger: false, targetInfo: { type: 'iframe', targetId: 'F4' } }, 'f3');
+    await tick();
+    paused('in-f4', 'f4');
+    t.debug.emit('message', {}, 'Page.frameDetached', { frameId: 'F3', reason: 'remove' });
+    expect(t.how('in-f4')).toBe('held');
+    endUserLease(t.contents);
+  });
+
+  it('#627 r3: the lease’s side of the tab’s frame record: the top known (setTop), its navigation taking frames attached meanwhile, its commit and the tab’s stop dispatched, cleared as the debugger goes (Opus’s gates G21, G22, G23)', async () => {
+    const { frameSessionsOf } = await import('../../src/main/control/frame-sends');
+    const t = yourTab();
+    expect(await beginUserAction(t.contents, 'chat:1', t.deps(() => new Promise(() => undefined)))).toBe('on');
+    const record = frameSessionsOf(t.contents);
+    const attach = (s: string, id: string, parent?: string) => t.debug.emit('message', {}, 'Target.attachedToTarget', { sessionId: s, waitingForDebugger: false, targetInfo: { type: 'iframe', targetId: id } }, parent);
+    const paused = (requestId: string, session: string) => t.debug.emit('message', {}, 'Fetch.requestPaused', { requestId, request: { method: 'POST', url: 'https://ads.example/b' }, resourceType: 'Fetch' }, session);
+    attach('f1', 'F1');
+    await tick();
+    // The page's top is the lease's own target (the-page, from Target.getTargetInfo): its reload takes the frame.
+    t.debug.emit('message', {}, 'Page.frameStartedNavigating', { frameId: 'the-page', navigationType: 'reload' });
+    // A frame made under it meanwhile (the old document's: Opus's B) is going from its start.
+    attach('f2', 'F2', 'f1');
+    await tick();
+    paused('late', 'f2');
+    await tick();
+    expect(t.how('late')).toBe('Fetch.failRequest');
+    // No commit; the tab stopped loading (the browser's word): over.
+    (t.contents as unknown as EventEmitter).emit('did-stop-loading');
+    expect(record.isGoing('f1')).toBe(false);
+    // The top's commit: the frames there are the old document's; one attached after it is the new one's.
+    t.debug.emit('message', {}, 'Page.frameStartedNavigating', { frameId: 'the-page', navigationType: 'differentDocument' });
+    t.debug.emit('message', {}, 'Page.frameNavigated', { frame: { id: 'the-page' } });
+    attach('f3', 'F3');
+    await tick();
+    expect([record.isGoing('f1'), record.isGoing('f3')]).toEqual([true, false]);
+    // The debugger let go: the tab's record cleared.
+    t.debug.emit('detach', {}, 'target closed');
+    expect(record.isGoing('f1')).toBe(false);
+  });
+
+  it('#627 r4: the lease’s side, the gates no row caught: the old document’s own stop is no signal; a stop while still loading isn’t one; the stop is read as the lease begins, never after it ends; a tab loading as it begins has every frame going (both reviewers’ N; Fable’s M3)', async () => {
+    const { frameSessionsOf } = await import('../../src/main/control/frame-sends');
+    const t = yourTab();
+    const record = frameSessionsOf(t.contents);
+    // A stale epoch from before any lease (nothing listened then): read as the lease begins, with nothing loading.
+    record.setTop('the-page');
+    record.attached('f0', 'F0', undefined);
+    record.going('Page.frameStartedNavigating', { frameId: 'the-page', navigationType: 'reload' }, undefined);
+    expect(record.isGoing('f0')).toBe(true);
+    expect(await beginUserAction(t.contents, 'chat:1', t.deps(() => new Promise(() => undefined)))).toBe('on');
+    expect(record.isGoing('f0')).toBe(false);
+    t.debug.emit('message', {}, 'Target.attachedToTarget', { sessionId: 'f1', waitingForDebugger: false, targetInfo: { type: 'iframe', targetId: 'F1' } });
+    await tick();
+    t.debug.emit('message', {}, 'Page.frameStartedNavigating', { frameId: 'the-page', navigationType: 'reload' });
+    // P3: the old document finishing its own load says nothing of the navigation.
+    t.debug.emit('message', {}, 'Page.frameStoppedLoading', { frameId: 'the-page' });
+    expect(record.isGoing('f1')).toBe(true);
+    // The browser says it stopped, but something still loads: not over.
+    t.loading(true);
+    (t.contents as unknown as EventEmitter).emit('did-stop-loading');
+    expect(record.isGoing('f1')).toBe(true);
+    t.loading(false);
+    (t.contents as unknown as EventEmitter).emit('did-stop-loading');
+    expect(record.isGoing('f1')).toBe(false);
+    endUserLease(t.contents);
+    for (let i = 0; i < 8; i++) await tick();
+    // After the lease, its listener is off: a stop then ends nothing (the next lease reads it as it begins).
+    record.going('Page.frameStartedNavigating', { frameId: 'the-page', navigationType: 'reload' }, undefined);
+    (t.contents as unknown as EventEmitter).emit('did-stop-loading');
+    expect(record.isGoing('f1')).toBe(true);
+    // Opus's backstop: a frame's POST held, then the top commits with no start seen: what it held fails.
+    const v = yourTab();
+    expect(await beginUserAction(v.contents, 'chat:1', v.deps(() => new Promise(() => undefined)))).toBe('on');
+    v.debug.emit('message', {}, 'Target.attachedToTarget', { sessionId: 'h1', waitingForDebugger: false, targetInfo: { type: 'iframe', targetId: 'H1' } });
+    await tick();
+    v.debug.emit('message', {}, 'Fetch.requestPaused', { requestId: 'old-post', request: { method: 'POST', url: 'https://ads.example/b' }, resourceType: 'Fetch' }, 'h1');
+    await tick();
+    expect(v.how('old-post')).toBe('held');
+    v.debug.emit('message', {}, 'Page.frameNavigated', { frame: { id: 'the-page' } });
+    expect(v.how('old-post')).toBe('Fetch.failRequest');
+    endUserLease(v.contents);
+    for (let i = 0; i < 8; i++) await tick();
+    // M3: a lease beginning while the tab loads: every frame going until it stops.
+    const u = yourTab();
+    u.loading(true);
+    expect(await beginUserAction(u.contents, 'chat:1', u.deps(() => new Promise(() => undefined)))).toBe('on');
+    u.debug.emit('message', {}, 'Target.attachedToTarget', { sessionId: 'g1', waitingForDebugger: false, targetInfo: { type: 'iframe', targetId: 'G1' } });
+    await tick();
+    expect(frameSessionsOf(u.contents).isGoing('g1')).toBe(true);
+    endUserLease(u.contents);
+    for (let i = 0; i < 8; i++) await tick();
+  });
+
+  it('#620: a frame an earlier lease attached (left over on someone else’s attachment) is known to the next: removed while its POST is held, that fails (#627 r1, S2)', async () => {
+    vi.useFakeTimers();
+    const t = yourTab();
+    // Someone else's attachment, whose auto-attach Chord can't turn off: the frame stays attached for the next lease.
+    (t.debug as unknown as { attach(): void }).attach();
+    const send = (t.debug as unknown as { sendCommand: (m: string, p: unknown, s?: string) => Promise<unknown> }).sendCommand;
+    Object.assign(t.debug, { sendCommand: (m: string, p: { autoAttach?: boolean }, s?: string) => (m === 'Target.setAutoAttach' && !s && p?.autoAttach === false ? Promise.reject(new Error('not allowed')) : send(m, p, s)) });
+    expect(await beginUserAction(t.contents, 'chat:1', t.deps(() => new Promise(() => undefined)))).toBe('on');
+    t.debug.emit('message', {}, 'Target.attachedToTarget', { sessionId: 'old', waitingForDebugger: false, targetInfo: { type: 'iframe', targetId: 'OLD' } });
+    await vi.advanceTimersByTimeAsync(0);
+    endUserLease(t.contents);
+    await vi.advanceTimersByTimeAsync(10);
+    // The next lease takes it on from leftovers, never announced again.
+    expect(await beginUserAction(t.contents, 'chat:1', t.deps(() => new Promise(() => undefined)))).toBe('on');
+    t.debug.emit('message', {}, 'Fetch.requestPaused', { requestId: 'from-old', request: { method: 'POST', url: 'https://ads.example/b' }, resourceType: 'Fetch' }, 'old');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(t.how('from-old')).toBe('held');
+    t.debug.emit('message', {}, 'Page.frameDetached', { frameId: 'OLD', reason: 'remove' });
+    expect(t.how('from-old')).toBe('Fetch.failRequest');
+    endUserLease(t.contents);
   });
 
   it('a frame that can’t be held stays paused at its start, never run unheld (Claude’s S3 on #147)', async () => {
@@ -1145,7 +1507,18 @@ describe('The lease on a tab of yours (S18 M2e-2a, C1)', () => {
     }
   });
 
-  it.each(['Target.getTargetInfo', 'Target.attachToTarget', 'Runtime.enable', 'Runtime.addBinding'])(
+  it('#627 r4 (Fable’s N): the page’s own target can’t be read (Target.getTargetInfo fails): no lease, as pickers refuse (its top’s navigation couldn’t be told)', async () => {
+    const t = yourTab();
+    const send = (t.debug as unknown as { sendCommand: (m: string, p: unknown, s?: string) => Promise<unknown> }).sendCommand;
+    (t.debug as unknown as { sendCommand: typeof send }).sendCommand = async (m, p, s) => {
+      if (m === 'Target.getTargetInfo') throw new Error('not allowed');
+      return send(m, p, s);
+    };
+    expect(await beginUserAction(t.contents, 'chat:1', t.deps())).toBe('no');
+    for (let i = 0; i < 8; i++) await tick();
+  });
+
+  it.each(['Target.attachToTarget', 'Runtime.enable', 'Runtime.addBinding'])(
     '#338: the page’s binding can’t be had (%s fails): the lease is still on and prints still held in the page, only not said',
     async (method) => {
       const t = yourTab();
@@ -1890,6 +2263,13 @@ describe('What the print note says (#338)', () => {
   it('fixed words, whatever the page did (the wording is the owner’s: kept)', async () => {
     const { USER_TAB_NOTES } = await import('../../src/main/assistant/service');
     expect(USER_TAB_NOTES.print('anything')).toBe('The page tried to print while the assistant acted; Chord didn’t print it');
+  });
+});
+
+describe('What the frame note says (#620; #627 r2, Fable’s N; Opus’s gate G25)', () => {
+  it('a frame that went away or moved on (a 204 leaves it there): never only “went away”', async () => {
+    const { USER_TAB_NOTES } = await import('../../src/main/assistant/service');
+    expect(USER_TAB_NOTES.frameGone('')).toBe('A frame of the page went away or moved on while what it was sending was held, so it wasn’t sent');
   });
 });
 

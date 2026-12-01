@@ -286,7 +286,7 @@ export async function startAgentSite(): Promise<{ server: Server; origin: string
     '/clobber-up-li': '<title>Up</title><main><ul><li><form><input name=parentElement aria-label="Field parentElement"><p>Words inside the form</p><button type=button onclick="this.textContent = &quot;Pressed inside&quot;">Press inside</button></form></li></ul></main>',
     '/clobber-up-section': '<title>Up</title><main><section aria-label="Part"><form><input name=parentElement aria-label="Field parentElement"><p>Words inside the form</p><button type=button onclick="this.textContent = &quot;Pressed inside&quot;">Press inside</button></form></section></main>',
     '/clobber-up-frame': '<title>Up</title><main><iframe title="Inner" width=400 height=200 srcdoc="<form><input name=parentElement aria-label=&quot;Field parentElement&quot;><p>Words inside the form</p><button type=button onclick=&quot;this.textContent = \'Pressed inside\'&quot;>Press inside</button></form>"></iframe></main>',
-    '/clobber-globals': '<title>Globals</title><main><div id=__chordSnapshots></div><div id=__chordSids></div><div id=__chordSidNext></div><div id=__chordPointers></div><div id=__chordMoved></div><div id=__chordForms></div><div id=__chordFillUndo></div><div id=__chordValues></div><div id=__chordKeysThen></div><div id=__chordBeforeFinish></div><iframe name=__chordSnapshots width=1 height=1></iframe><p>Words inside the form</p><form><label>Name <input name=who></label><button type=button onclick="this.textContent = &quot;Pressed inside&quot;">Press inside</button></form></main>',
+    '/clobber-globals': '<title>Globals</title><main><div id=__chordSnapshots></div><div id=__chordSids></div><div id=__chordSidNext></div><div id=__chordPointers></div><div id=__chordMoved></div><div id=__chordForms></div><div id=__chordFillUndo></div><div id=__chordValues></div><div id=__chordKeysThen></div><div id=__chordBeforeFinish></div><div id=__chordSnapshotWalk></div><div id=__chordSnapshotWalkBoxes></div><iframe name=__chordSnapshots width=1 height=1></iframe><script>{ const own = Symbol.for; for (const k of [&quot;__chordSnapshotWalk&quot;, &quot;__chordSnapshotWalkBoxes&quot;]) Object.defineProperty(Object.prototype, own(k), { get() { throw new Error(&quot;poisoned&quot;); }, set() {} }); Symbol.for = () => own(&quot;poisoned&quot;); }</script><p>Words inside the form</p><form><label>Name <input name=who></label><button type=button onclick="this.textContent = &quot;Pressed inside&quot;">Press inside</button></form></main>',
     '/clobber-labelled': '<title>Labelled</title><main><h3 id=h>Billing</h3><form aria-labelledby=h><input name=getRootNode aria-label="Field getRootNode"><p>Words inside the form</p><button type=button onclick="this.textContent = &quot;Pressed inside&quot;">Press inside</button></form></main>',
     '/clobber-risky': '<title>Account</title><main><form role=button tabindex=0 aria-label="Next" onclick="document.title = &quot;Clicked&quot;">Delete my account<input type=hidden name=innerText></form></main>',
     '/clobber-unseen': '<title>Unseen</title><main><p>Words inside the form</p><form style="display:none"><input name=checkVisibility><p>Hidden form words</p></form><form role=button tabindex=0 style="opacity:0" onclick="document.title = &quot;Ghost&quot;"><input type=hidden name=checkVisibility>Ghost button</form><button type=button onclick="this.textContent = &quot;Pressed inside&quot;">Press inside</button></main>',
@@ -1004,6 +1004,26 @@ export async function startAgentSite(): Promise<{ server: Server; origin: string
     '/frame-blank-rows': '<title>Blank rows</title><main><iframe title="Blank" src="/p-rows" style="width:400px;height:200px"></iframe></main>',
     // #347 (Argon's SF4): a frame's button that posts by fetch to another site: held by the send hold's card.
     '/frame-fetch': '<title>Fetch host</title><main><iframe title="Fetcher" src="/frame-fetch-inner"></iframe></main>',
+    // #620: a frame of another site (localhost) that sends a keepalive POST when its page tells it to.
+    '/frame-keep':
+      '<title>Keep host</title><main><button id=p type=button>Ping the partner</button><iframe id=k title="Partner"></iframe></main>' +
+      '<script>const k = document.getElementById("k"); k.src = location.origin.replace("127.0.0.1", "localhost") + "/frame-keep-inner"; document.getElementById("p").onclick = () => k.contentWindow.postMessage("send", "*");</script>',
+    '/frame-keep-inner': '<title>Partner</title><script>addEventListener("message", () => fetch("/frame-keep-post", { method: "POST", body: "x", keepalive: true }));</script>',
+    '/frame-own': '<title>Own</title><p>the page’s own site</p>',
+    // #627 r2 (both reviewers' B): a frame of another site that starts going to the page's own site, then sends: in the
+    // same task, or 500 ms on while the address answers slowly (5 s).
+    '/frame-go':
+      '<title>Go host</title><main><button id=s type=button>Go same</button><button id=w type=button>Go slow</button><iframe id=k title="Partner"></iframe></main>' +
+      '<script>const k = document.getElementById("k"); k.src = location.origin.replace("127.0.0.1", "localhost") + "/frame-go-inner"; document.getElementById("s").onclick = () => k.contentWindow.postMessage("same|" + location.origin, "*"); document.getElementById("w").onclick = () => k.contentWindow.postMessage("slow|" + location.origin, "*");</script>',
+    '/frame-go-inner':
+      '<title>Partner</title><script>addEventListener("message", (e) => { const [how, to] = String(e.data).split("|"); const post = () => fetch("/frame-go-post", { method: "POST", body: "x", keepalive: true }); if (how === "same") { location = to + "/frame-own"; post(); } else { location = to + "/frame-go-slow"; setTimeout(post, 500); } });</script>',
+    // #627 r3 (Opus's B): a frame A makes 400 ms after the page started leaving (a slow address), which sends at once.
+    '/frame-leaving':
+      '<title>Late host</title><main><button id=g type=button>Go late</button><iframe id=k title="Partner"></iframe></main>' +
+      '<script>const k = document.getElementById("k"); k.src = location.origin.replace("127.0.0.1", "localhost") + "/frame-leaving-a"; document.getElementById("g").onclick = () => { k.contentWindow.postMessage("late|" + location.origin, "*"); location = "/frame-go-slow"; };</script>',
+    '/frame-leaving-a':
+      '<title>A</title><script>addEventListener("message", (e) => { const to = String(e.data).split("|")[1]; setTimeout(() => { const b = document.createElement("iframe"); b.src = to + "/frame-leaving-b"; document.body.append(b); }, 400); });</script>',
+    '/frame-leaving-b': '<title>B</title><script>fetch(location.origin.replace("127.0.0.1", "localhost") + "/frame-leaving-post", { method: "POST", body: "x", keepalive: true }).catch(() => {});</script>',
     '/frame-fetch-inner':
       '<title>Fetcher</title><button id=b type=button>Tell a partner</button><p id=log></p>' +
       '<script>document.getElementById("b").onclick = () => { fetch(location.origin.replace("127.0.0.1", "localhost") + "/frame-fetch-post", { method: "POST", body: "x" }).then(() => { document.getElementById("log").textContent += " sent"; }, () => { document.getElementById("log").textContent += " failed"; }); };</script>',
@@ -1247,6 +1267,16 @@ export async function startAgentSite(): Promise<{ server: Server; origin: string
     // Any method but a read (a preflight without a body is one: round 4 of #112).
     const sends = req.method !== 'GET' && req.method !== 'HEAD' && !(req.method === 'OPTIONS' && !Number(req.headers['content-length'] ?? 0));
     // #351 (Opus's S1): another site's widget that answers only long after any action's load limit.
+    // #627 r2: the page's own site, answering in 5 s (a frame's slow navigation there).
+    if (req.url === '/frame-go-slow') {
+      const late = setTimeout(() => {
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+        res.end('<title>Own</title><p>slow</p>');
+      }, 5000);
+      late.unref();
+      req.on('close', () => clearTimeout(late));
+      return;
+    }
     if (req.url === '/slow-widget') {
       const late = setTimeout(() => {
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });

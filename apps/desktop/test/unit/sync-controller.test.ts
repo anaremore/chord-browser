@@ -117,6 +117,40 @@ describe('writing, when it goes wrong', () => {
     expect(controller!.status().problem).toBeNull();
   });
 
+  it('round 1 of #539 (S3): a new id’s snapshot with the folder gone: it waits as a missing folder, never the couldn’t-write card, and lands once it’s back', async () => {
+    const { state } = on({ write: ['gone', 'gone'], snapshot: ['missing', 'ok'] });
+    await controller!.handle({ type: 'sync.start', key: new Uint8Array(32), info: INFO });
+    rename(state, 'Waiting');
+    const before = db.device();
+    await controller!.handle({ type: 'sync.flush' });
+    expect(controller!.status()).toMatchObject({ problem: 'missing' });
+    expect(db.device()).toBe(before);
+    expect(db.sync.outboxSize()).toBe(1);
+    // Back: the snapshot lands under the new id, and the change goes.
+    await controller!.handle({ type: 'sync.flush' });
+    expect(db.device()).not.toBe(before);
+    expect(db.sync.outboxSize()).toBe(0);
+    expect(controller!.status().problem).toBeNull();
+  });
+
+  it('round 2 of #539 (Fable’s S1): a snapshot owed with nothing in the outbox (a log with no segment yet), the folder gone: it waits as missing; a pass that finds the folder back writes it', async () => {
+    process.env['CHORD_FAKE_SYNC'] = JSON.stringify({ snapshot: ['missing', 'ok'] });
+    db.write(opsForState(seedState({ now: 1000, newId: ctx.newId, theme: THEME, homeUrl: 'https://home.test/' })));
+    // Sync on, no segment of its own yet (a snapshot owed), and nothing of this computer's waiting in the outbox.
+    db.sync.setMeta({ on: true, folder: dir, generation: 1, name: 'Desk', own: null });
+    controller = new SyncController(() => db, () => undefined, worker);
+    await controller.handle({ type: 'sync.start', key: new Uint8Array(32), info: INFO });
+    await controller.handle({ type: 'sync.flush' });
+    await settle();
+    expect(controller.status()).toMatchObject({ problem: 'missing' });
+    expect(db.sync.meta.own).toBeNull();
+    expect(db.sync.outboxSize()).toBe(0);
+    // A pass finds the folder back: the snapshot it owes goes, though nothing waits in the outbox.
+    await controller.handle({ type: 'sync.check' });
+    await vi.waitFor(() => expect(db.sync.meta.own).not.toBeNull());
+    expect(controller.status().problem).toBeNull();
+  });
+
   it('after a relaunch, writing goes on where it was: nothing was cleared', async () => {
     const { state } = on({ write: ['gone'], snapshot: ['io'] });
     await controller!.handle({ type: 'sync.start', key: new Uint8Array(32), info: INFO });
@@ -165,6 +199,22 @@ describe('joining with Keep both, a change made here meanwhile', () => {
     expect([...db.sync.unappliedPages()].some((page) => page.has(thingKey('chord', id)))).toBe(false);
   });
 
+  it('#592: its own proxies told while setting up or joining aren’t stamped then; the join stamps them as it ends (#604 r1, S2 and N1)', async () => {
+    on({ snapshot: ['ok'] });
+    await controller!.handle({ type: 'sync.start', key: new Uint8Array(32), info: INFO });
+    const mine = () => db.sync.devices().find((d) => d.id === db.device())?.ownProxies ?? [];
+    const before = db.sync.outboxSize();
+    for (const waiting of [{ settingUp: true }, { joining: true }]) {
+      db.sync.setMeta({ settingUp: false, joining: false, ...waiting });
+      await controller!.handle({ type: 'sync.ownProxies', chords: ['work'] });
+      expect(mine(), JSON.stringify(waiting)).toEqual([]);
+      expect(db.sync.outboxSize(), JSON.stringify(waiting)).toBe(before);
+    }
+    await controller!.handle({ type: 'sync.choose', mode: 'both' });
+    expect(db.sync.meta.joining).toBe(false);
+    expect(mine()).toEqual(['work']);
+  });
+
   it('Use the synced setup, its last synced chord deleted here while the join waited: this computer’s chords join the copy instead of being left out (S15 §13, the ninth review)', async () => {
     let { state } = on({ snapshot: ['ok'] });
     await controller!.handle({ type: 'sync.start', key: new Uint8Array(32), info: INFO });
@@ -200,6 +250,15 @@ describe('a copy of a profile that never writes', () => {
     expect(reply.key).toBeDefined();
     expect(db.device()).not.toBe(before);
     expect(db.sync.meta.rebind).toBe(false);
+  });
+
+  it('#592: its own proxies, told before: the new id’s device record carries them (#604 r1, S2)', async () => {
+    on({ snapshot: ['ok'] });
+    db.sync.setMeta({ on: false });
+    await controller!.handle({ type: 'sync.ownProxies', chords: ['work'] });
+    db.sync.setMeta({ on: true });
+    await controller!.handle({ type: 'sync.unlock', passphrase: 'correct horse battery staple', info: INFO, rebind: true });
+    expect(db.sync.devices().find((d) => d.id === db.device())?.ownProxies).toEqual(['work']);
   });
 
   it('with changes waiting to be written as it’s unlocked: one new id, not one for the unlock and one for the write', async () => {
@@ -751,6 +810,59 @@ describe('a worker stopped or let go', () => {
     controller = new SyncController(() => db, () => undefined, next.make);
     await controller.handle({ type: 'sync.start', key: new Uint8Array(32), info: INFO });
     expect(next.workers[0]!.posted[0]).toMatchObject({ t: 'start', own: landed, appending: { at: 160 } });
+  });
+});
+
+describe('steps refused while off, and a step the folder refuses (#648)', () => {
+  it.each([
+    ['unlocking', { type: 'sync.unlock', passphrase: 'pass phrase words', info: INFO }],
+    ['choosing a moved folder', { type: 'sync.relocate', folder: '/elsewhere' }],
+    ['starting over', { type: 'sync.startOver', passphrase: 'pass phrase words', info: INFO }],
+    ['a new passphrase', { type: 'sync.passphrase', passphrase: 'pass phrase words' }],
+  ] as const)('sync off: %s answers missing, and asks nothing of the folder', async (_, request) => {
+    const { workers, make } = workerLog();
+    controller = new SyncController(() => db, () => undefined, make);
+    expect(await controller.handle(request as never)).toMatchObject({ problem: 'missing' });
+    expect(workers.flatMap((w) => w.posted)).toEqual([]);
+  });
+
+  /** The step's request, posted; the worker's answer said once it is. */
+  async function answered(request: Parameters<SyncController['handle']>[0], answer: (posted: ToWorker) => FromWorker | null, workers: FakeWorker[]) {
+    const reply = controller!.handle(request);
+    await settle();
+    for (const w of workers) for (const m of w.posted) {
+      const said = answer(m);
+      if (said) w.say(said);
+    }
+    return reply;
+  }
+
+  it.each([
+    ['full', 'io'],
+    ['wrong', 'wrong'],
+    ['newer', 'newer'],
+  ] as const)('unlocking, the folder says %s: Settings is told %s', async (problem, shown) => {
+    const { workers, make } = workerLog();
+    on({}, make);
+    const reply = await answered({ type: 'sync.unlock', passphrase: 'pass phrase words', info: INFO } as never, (m) => (m.t === 'unlock' ? { t: 'failed', problem, for: 'unlock' } : null), workers);
+    expect(reply).toMatchObject({ problem: shown });
+  });
+
+  it('starting over, the folder refuses: io, and the generation is as it was', async () => {
+    const { workers, make } = workerLog();
+    on({}, make);
+    const reply = await answered({ type: 'sync.startOver', passphrase: 'pass phrase words', info: INFO } as never, (m) => (m.t === 'restart' ? { t: 'failed', problem: 'io', for: 'restart' } : null), workers);
+    expect(reply).toMatchObject({ problem: 'io' });
+    expect(db.sync.meta.generation).toBe(1);
+  });
+
+  it('a new passphrase, the folder refuses its file: io, and the generation is as it was', async () => {
+    const { workers, make } = workerLog();
+    on({}, make);
+    await controller!.handle({ type: 'sync.start', key: new Uint8Array(32), info: INFO });
+    const reply = await answered({ type: 'sync.passphrase', passphrase: 'pass phrase words' } as never, (m) => (m.t === 'rekey-file' ? { t: 'failed', problem: 'io', for: 'rekey-file' } : null), workers);
+    expect(reply).toMatchObject({ problem: 'io' });
+    expect(db.sync.meta.generation).toBe(1);
   });
 });
 

@@ -159,6 +159,42 @@ if ((protocol === 'https:' || protocol === 'http:') && isTop) {
   // <noscript> parse is a Trusted Types sink (#617 r1, B). Main's look reads it (tabs.ts' SANDBOX_LOOK).
   ipcRenderer.send('page:sandbox', { domain, opaque: page.origin === 'null', web: true, url: page.location.href });
 }
+// #619: a link you clicked in this top document that opens a new window (target=_blank): told to main, from this world,
+// so Peek or a mini window can load it right there. A trusted, plain left click only (a script's click isn't trusted;
+// a modifier asks for a tab behind); a frame's links never reach here. Heard as the click bubbles to the window, after
+// the link's own handlers (#629 r1, Opus's S1): one that cancelled it (and may have a frame open that address instead)
+// is never told; one cancelled later still (a window listener after this one) is taken back a task on. A page that stops
+// the click before it gets here: not told, and the link opens behind as any.
+if ((protocol === 'https:' || protocol === 'http:') && isTop) {
+  type Clicked = { isTrusted: boolean; button: number; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean; altKey: boolean; defaultPrevented: boolean; composedPath(): unknown[] };
+  type Anchor = { tagName?: unknown; href?: unknown; target?: unknown; hasAttribute?(name: string): boolean };
+  const linkOf = (event: Clicked): Anchor | undefined => {
+    // In a shadow root, or an image map's <area> (#629 r1, N2): the first link on the click's path.
+    for (const node of event.composedPath()) {
+      const n = node as Anchor;
+      const tag = typeof n.tagName === 'string' ? n.tagName.toUpperCase() : '';
+      if ((tag === 'A' || tag === 'AREA') && n.hasAttribute?.('href')) return n;
+    }
+    return undefined;
+  };
+  (globalThis as unknown as { addEventListener(type: string, listener: (event: Clicked) => void, capture: boolean): void }).addEventListener(
+    'click',
+    (event) => {
+      try {
+        if (!event.isTrusted || event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+        const a = linkOf(event);
+        if (!a || String(a.target).toLowerCase() !== '_blank' || typeof a.href !== 'string') return;
+        ipcRenderer.send('page:linkClick', { href: a.href });
+        setTimeout(() => {
+          if (event.defaultPrevented) ipcRenderer.send('page:linkClick', { href: null });
+        }, 0);
+      } catch {
+        // Nothing said: the link opens as any new-tab link from a floating page does.
+      }
+    },
+    false,
+  );
+}
 // Web pages only: not an extension's pages, which share the session, nor a blank frame's.
 if ((protocol === 'https:' || protocol === 'http:') && isTop) {
   // The page calls this through the bridge: only the value crosses, and main takes only the top frame's.

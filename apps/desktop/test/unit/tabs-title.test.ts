@@ -80,3 +80,103 @@ describe('A tab’s title on each new page (the owner’s test of the 0.15 previ
     expect(t.title()).toBe('Your cart');
   });
 });
+
+describe('A restored tab keeps its saved title until its page names itself (#529)', () => {
+  const SAVED = 'https://www.google.com/search?q=forms';
+  it('its first commit, of its saved address, keeps the saved title; the page’s own replaces it when it comes', () => {
+    const t = setup();
+    t.navigate(SAVED, 'www.google.com/search?q=forms');
+    expect(t.title()).toBe('forms - Google Search');
+    t.page.emit('page-title-updated', {}, 'forms - Google Search (new)', true);
+    expect(t.title()).toBe('forms - Google Search (new)');
+  });
+
+  it('a restored page with no <title>: once it finishes loading, none (its host shows), not the saved one for good', () => {
+    const t = setup();
+    t.navigate(SAVED, 'www.google.com/search?q=forms');
+    expect(t.title()).toBe('forms - Google Search');
+    t.page.emit('did-stop-loading');
+    expect(t.title()).toBe('');
+  });
+
+  it('redirected elsewhere at its first load: none at the commit, as the rule says', () => {
+    const t = setup();
+    t.navigate('https://accounts.google.com/signin', 'accounts.google.com/signin');
+    expect(t.title()).toBe('');
+  });
+
+  it('only the first commit: a later navigation to the same address with no title yet gets none', () => {
+    const t = setup();
+    t.navigate(SAVED, 'www.google.com/search?q=forms');
+    t.page.emit('page-title-updated', {}, 'forms - Google Search', true);
+    t.navigate('https://shop.example/cart', 'shop.example/cart');
+    t.navigate(SAVED, 'www.google.com/search?q=forms');
+    expect(t.title()).toBe('');
+  });
+
+  it('once the page named itself, its stop-loading changes nothing', () => {
+    const t = setup();
+    t.navigate(SAVED, 'www.google.com/search?q=forms');
+    t.page.emit('page-title-updated', {}, 'Named', true);
+    t.page.emit('did-stop-loading');
+    expect(t.title()).toBe('Named');
+  });
+});
+
+describe('#537 round 1 (Fable): only a restored tab keeps its title', () => {
+  /** A tab at `url` named `title`, its view not made yet; its address changeable, as the reducer's tab.navigate does. */
+  function at(url: string, saved: string) {
+    const base = { kind: 'tab', id: NODE, url, title: saved, section: 'today', chordId: 'c1' } as SidebarNode;
+    const state = { nodes: nodesFrom([base]), live: {}, windows: {}, chords: { c1: { id: 'c1' } }, settings: { tabCounts: {} } } as unknown as State & { nodes: unknown };
+    const commands: Command[] = [];
+    const manager = new TabManager({
+      state: () => state,
+      dispatch: (c: Command) => void commands.push(c),
+      sessionFor: () => ({}) as Session,
+      proxyReady: () => null,
+      createInternalView: () => new FakeView() as unknown as WebContentsView,
+      windowFor: () => 'w1',
+      onContentsCreated: vi.fn(),
+      onVisit: vi.fn(),
+      onTitle: vi.fn(),
+      onPopupCreated: vi.fn(),
+      onPeek: vi.fn(),
+    } as never);
+    const moveTo = (next: string) => void ((state as { nodes: unknown }).nodes = nodesFrom([{ ...base, url: next } as SidebarNode]));
+    /** The tab's page now commits `next`, Chromium's entry showing `shown`. */
+    const commit = (next: string, shown: string) => {
+      const page = (manager.ensure(NODE) as unknown as FakeView).page as unknown as EventEmitter & { getTitle: () => string; getURL: () => string };
+      page.getTitle = () => shown;
+      page.getURL = () => next;
+      page.emit('did-navigate', {}, next, 200, 'OK');
+    };
+    const last = () => [...commands].reverse().find((c): c is Extract<Command, { t: 'tab.updated' }> => c.t === 'tab.updated' && c.title !== undefined)?.title;
+    return { manager, moveTo, commit, title: last };
+  }
+
+  it('B1 (a): an address typed on Chord Settings (a new view, crossing to the web): its page has none at commit, never “Chord Settings”', () => {
+    const t = at('chord://settings', 'Chord Settings');
+    t.manager.ensure(NODE);
+    t.moveTo('https://example.com/a');
+    t.manager.navigate(NODE, 'https://example.com/a');
+    t.commit('https://example.com/a', 'example.com/a');
+    expect(t.title()).toBe('');
+  });
+
+  it('B1 (b): an asleep tab sent elsewhere (its view made, then the address loaded): none at commit, never the last article’s', () => {
+    const t = at('https://news.example/old', 'Old article');
+    t.moveTo('https://news.example/new');
+    // The reducer's tab.navigate: view.ensure, then view.navigate.
+    t.manager.ensure(NODE);
+    t.manager.navigate(NODE, 'https://news.example/new');
+    t.commit('https://news.example/new', 'news.example/new');
+    expect(t.title()).toBe('');
+  });
+
+  it('N1: a restored tab whose entry has a title of its own at its first commit: the entry’s wins over the saved one', () => {
+    const t = at('https://shop.example/cart', 'Cart (saved)');
+    t.manager.ensure(NODE);
+    t.commit('https://shop.example/cart', 'Your cart');
+    expect(t.title()).toBe('Your cart');
+  });
+});

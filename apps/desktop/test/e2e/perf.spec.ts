@@ -64,7 +64,7 @@ interface Check {
 }
 
 interface Row {
-  group: 'launch' | 'command bar' | 'frames' | 'renders' | 'page view' | 'memory' | 'passwords' | 'export' | 'import' | 'sync';
+  group: 'launch' | 'command bar' | 'frames' | 'renders' | 'page view' | 'memory' | 'passwords' | 'export' | 'import' | 'sync' | 'snapshot';
   name: string;
   scenario: string;
   motion: 'on' | 'off' | null;
@@ -253,6 +253,13 @@ function startSite(): Promise<{ server: Server; origin: string }> {
     // Peek over a page that draws every frame, as a playing video does (the *peek:* test).
     if (req.url === '/peek-from') return void res.end('<title>Peek from</title><p><a id="playing" href="/playing">Playing</a></p>');
     if (req.url === '/playing') return void res.end(PLAYING);
+    // An agent's snapshot of a heavy page (#502): 400 icon buttons (2,800 SVG elements) and 400 labelled fields.
+    if (req.url === '/svg-icons')
+      return void res.end(
+        '<title>Icons</title><main>' +
+          Array.from({ length: 400 }, (_, i) => `<button aria-label="Icon ${i}"><svg width=16 height=16 viewBox="0 0 16 16"><g><path d="M0 0h16v16H0z"/><circle cx=8 cy=8 r=4 /><rect x=2 y=2 width=4 height=4 /><line x1=0 y1=0 x2=16 y2=16 /><polyline points="0,16 8,8 16,16" /></g></svg></button><label>Field ${i} <input name="f${i}"></label>`).join('') +
+          '</main>',
+      );
     res.end(n ? `<title>Page ${n}</title><h1>Page ${n}</h1><p>${'Words on a page. '.repeat(40)}</p>` : '<title>Home</title><p>Home</p>');
   });
   return new Promise((done) => server.listen(0, '127.0.0.1', () => done({ server, origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}` })));
@@ -625,6 +632,64 @@ test("memory: Chord's own processes, idle with one window and one page", async (
  * The page's load time is held only on reference hardware, as every time is. Waking the agent on a
  * sign-in page is reported: one script compile and a scan.
  */
+/**
+ * An agent's snapshot of a heavy page (#502), as a multiple of a plain walk of the same page in the same world (the
+ * hook's baseline: checkVisibility and computed style per element, 8 times over), alternated so load falls on both,
+ * past the first 20 (#599 round 1: the walk's functions are still being optimized then, about 0.50×). Held on every
+ * runner as a ratio, loosely: in the Linux container 0.41–0.45× on 4 CPUs and up to 0.52× on 1 (Fable's), against
+ * 0.585–0.65× compiled anew for each snapshot, as before #502 (CI's main runs, every platform). What carries "made once"
+ * is the check beside it, which doesn't depend on the machine: the walk is in the document, a function, the same one
+ * from one snapshot to the next.
+ */
+const SNAPSHOT_HEAVY_RATIO = 0.7;
+/** Snapshots taken, and how many of the first are left out (warm-up). */
+const SNAPSHOT_HEAVY_RUNS = { runs: 40, skip: 20 } as const;
+
+test('snapshot: an agent’s outline of a heavy page, against a plain walk of it', async () => {
+  test.setTimeout(180_000);
+  cpuBusy = await measureCpuBusy();
+  const app = await launch({});
+  try {
+    await launchTimings(app);
+    const page = await pageWhere(app, (u) => u.startsWith(site.origin));
+    const url = `${site.origin}/svg-icons`;
+    await page.goto(url);
+    const timed = (await app.evaluate(
+      (_electron, [u, runs]) => (globalThis as unknown as { chordTestHooks: { agentSnapshotTimes(u: string, r: number): Promise<unknown> } }).chordTestHooks.agentSnapshotTimes(u, runs),
+      [url, SNAPSHOT_HEAVY_RUNS.runs] as const,
+    )) as { times: number[]; walk: number[]; nodes: number; cut: Record<string, boolean> | null } | null;
+    expect(timed, 'the page’s snapshot').not.toBeNull();
+    const snapshotMs = median(timed!.times.slice(SNAPSHOT_HEAVY_RUNS.skip));
+    const walkMs = median(timed!.walk.slice(SNAPSHOT_HEAVY_RUNS.skip));
+    // Made once (#599 round 1, S1): the walk kept in the document (Chord's world, 4400), a function, and the same one
+    // after another snapshot.
+    const walkKept = () =>
+      app.evaluate(
+        ({ webContents }, u) =>
+          webContents
+            .getAllWebContents()
+            .find((c) => c.getURL() === u)!
+            .executeJavaScriptInIsolatedWorld(4400, [{ code: `(() => { const f = globalThis[Symbol.for('__chordSnapshotWalkBoxes')]; const was = globalThis.__perfWalkSeen; globalThis.__perfWalkSeen = f; return { fn: typeof f === 'function', same: was === undefined ? null : was === f }; })()` }]) as Promise<{ fn: boolean; same: boolean | null }>,
+        url,
+      );
+    expect(await walkKept(), 'the walk, kept in the document').toEqual({ fn: true, same: null });
+    await app.evaluate((_electron, u) => (globalThis as unknown as { chordTestHooks: { agentSnapshotTimes(u: string, r: number): Promise<unknown> } }).chordTestHooks.agentSnapshotTimes(u, 1), url);
+    expect(await walkKept(), 'the same walk after another snapshot').toEqual({ fn: true, same: true });
+    record({
+      group: 'snapshot',
+      name: 'Snapshot of a heavy page',
+      scenario: `/svg-icons: 400 icon buttons, 2,800 SVG elements, 400 fields (${timed!.nodes} nodes)`,
+      motion: null,
+      locked: null,
+      // Two decimals: a ratio near 0.5 reads nothing at one (#599 round 1).
+      checks: [{ ...check('against a plain walk', snapshotMs / walkMs, SNAPSHOT_HEAVY_RATIO, { locked: null, unit: '×' }), value: Math.round((snapshotMs / walkMs) * 100) / 100 }],
+      detail: { snapshotMs: round(snapshotMs), walkMs: round(walkMs), cut: timed!.cut },
+    });
+  } finally {
+    await app.close();
+  }
+});
+
 test('passwords: the sentinel on a page without a sign-in field, and the agent woken on one', async () => {
   test.setTimeout(180_000);
   cpuBusy = await measureCpuBusy();
