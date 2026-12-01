@@ -28,7 +28,7 @@ vi.mock('../../src/main/app-icon', () => ({ windowIcon: () => undefined }));
 // An agent's tab's holds (its file pickers, its service workers) need a debugger: here, held at once, nothing to hold.
 vi.mock('../../src/main/agents/pickers', () => ({ holdFilePickers: async () => undefined, bypassServiceWorkers: async () => true, firstLoadPending: () => false, holdFailed: () => undefined, setFirstLoadPending: () => undefined }));
 vi.mock('../../src/main/platform', () => ({ platform: 'linux', applyMaterial: vi.fn(), onUiScale: () => () => undefined, systemInfo: () => ({}), titleBarOverlay: () => ({}), trafficLightPosition: () => ({ x: 0, y: 0 }), windowChromeOptions: () => ({}) }));
-const { TabManager, openedBy } = await import('../../src/main/tabs');
+const { TabManager, openedBy, openerRoot } = await import('../../src/main/tabs');
 const { openFromFrame } = await import('../../src/main/menu-open');
 
 const NODE = 'n1' as NodeId;
@@ -545,4 +545,39 @@ describe('#621: the popup cap at the handler', () => {
     expect(t.agentRefused).toHaveLength(5);
     expect(t.refused.filter((r) => r[2] === 'flood')).toEqual([]);
   });
+});
+
+describe('#632’s chain cap reaches the page that began it from every route that makes a page (#610’s merge verify, S1)', () => {
+  /** Each route: the setup it needs and the page whose open makes the guest, which is the chain's root here. */
+  const routes: [string, () => { t: ReturnType<typeof setup>; page: FakeContents }][] = [
+    ['a tab’s popup, adopted as a tab', () => { const t = setup({ section: 'today' }); return { t, page: t.view.page }; }],
+    ['a pinned tab’s link, to Peek', () => { const t = setup(); return { t, page: t.view.page }; }],
+    ['Peek’s page’s new-tab link, a tab behind', () => {
+      const t = setup();
+      t.manager.createFloating(FLOAT, { session: t.session, url: 'https://peek.example/', private: false });
+      const page = (t.manager.getFloating(FLOAT) as unknown as FakeView).page;
+      Object.assign(page, { session: t.session });
+      return { t, page };
+    }],
+    ['a mini window’s new-tab link, a mini window of its own', () => {
+      const t = setup();
+      t.minis.add(FLOAT);
+      t.manager.createFloating(FLOAT, { session: t.session, url: 'https://mini.example/', private: false });
+      const page = (t.manager.getFloating(FLOAT) as unknown as FakeView).page;
+      Object.assign(page, { session: t.session });
+      return { t, page };
+    }],
+  ];
+  for (const [route, make] of routes) {
+    for (const opener of [true, false]) {
+      it(`${route}, ${opener ? 'with its opener' : 'noopener'}`, () => {
+        const { t, page } = make();
+        const response = t.handlerOf(page)({ url: 'https://news.example/a', disposition: 'foreground-tab', features: '', frameName: '' } as HandlerDetails);
+        const guest = t.guestFor();
+        Object.assign(guest, { opener: opener ? {} : null });
+        expect(response.action === 'allow' && response.createWindow!({ webContents: guest } as never)).toBe(guest);
+        expect(openerRoot(guest as never)).toBe(page);
+      });
+    }
+  }
 });

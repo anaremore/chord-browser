@@ -402,6 +402,21 @@ describe('A popup that becomes a tab is the page Chromium made (#598)', () => {
     expect(relatedGroup(apart.webContents as never)).toEqual([]);
   });
 
+  it('a popup window’s chain, noopener or not, counts against the page that began it (#632’s cap; #610’s merge verify, S1)', async () => {
+    const { openerRoot } = await import('../../src/main/tabs');
+    const t = setup();
+    const opener = (t.manager.ensure(NODE) as unknown as FakeView).page;
+    const popupWindow = (hasOpener: boolean) => ({ removeMenu: vi.fn(), on: vi.fn(), webContents: Object.assign(new FakeContents(), { opener: hasOpener ? {} : null }) });
+    for (const hasOpener of [true, false]) {
+      const child = popupWindow(hasOpener);
+      opener.emit('did-create-window', child, {});
+      expect(openerRoot(child.webContents as never), String(hasOpener)).toBe(opener);
+      const grandchild = popupWindow(!hasOpener);
+      child.webContents.emit('did-create-window', grandchild, {});
+      expect(openerRoot(grandchild.webContents as never), String(hasOpener)).toBe(opener);
+    }
+  });
+
   it('a muted tab’s adopted page is muted, as a fresh page is (#601’s review, B4)', () => {
     expect(setup({ muted: true }).open({}).guest.setAudioMuted).toHaveBeenCalledWith(true);
     expect(setup().open({}).guest.setAudioMuted).not.toHaveBeenCalled();
