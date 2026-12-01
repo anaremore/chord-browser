@@ -5,6 +5,7 @@ import { type NodeId, ACT_SENDS_WAITING, addressWhy, BOX_REF, VALUE_TYPES, value
 import type { ActAnswer, ActOp } from './act';
 import type { DeepSession } from './deep';
 import { normalUrl, type SendWatch } from './sends';
+import { siteTripped } from './frame-sends';
 import type { AgentInputEvent } from './input';
 import type { CaughtNotes, ToolOutput } from './scope';
 import { stamp } from './stamp';
@@ -124,8 +125,10 @@ export async function withOutline(action: ToolOutput, tool: 'open_tab' | 'naviga
  * right after a click on Buy must never invite the agent to click again). Not crashed: Chord couldn't check the page,
  * which says the step may have gone in, whatever went (the conservative answer, meant).
  */
-function lostWhy(call: Call, nodeId: NodeId, page: { crashed?(): boolean; stoppedByYou?(): boolean }, went: boolean): string {
+function lostWhy(call: Call, nodeId: NodeId, page: { crashed?(): boolean; tripped?(): boolean; stoppedByYou?(): boolean }, went: boolean): string {
   if (page.crashed?.()) return crashedWhy(call, nodeId, went);
+  // GHSA-282j: a frame moved on unfollowed (frame-sends.ts' tripTab): first, as it holds till the page is loaded anew.
+  if (page.tripped?.()) return ACT_REFUSALS.frameLeft;
   // #635: your input in a window of its group stopped it (the lease kept).
   return page.stoppedByYou?.() ? ACT_REFUSALS.usedWindow : ACT_REFUSALS.noCheck;
 }
@@ -158,6 +161,10 @@ async function actOn(call: Call, tool: ActTool, args: Record<string, unknown>, l
   const page = await loadedPage(browser, node.id, call.signal);
   if (!page) return refuse('That tab could not be loaded.');
   if (page.unsecured()) return refuse(ACT_REFUSALS.unsecured);
+  page.stepBegins?.();
+  // GHSA-282j: the page acted on is on a site whose tab tripped (another tab of it, or one a link or
+  // a redirect took there): refused every step, as the tripped tab is, till that tab is reloaded or closed.
+  if (siteTripped(page.url(), (u) => host.siteOf(u))) return refuse(ACT_REFUSALS.frameLeft);
   if (call.stopped()) return refuse(CONTROL_REFUSALS.stopped);
   const loaded = blockedNow(call, node.id, page, 'That tab could not be loaded.');
   if (loaded) return refuse(loaded);
@@ -281,6 +288,8 @@ async function actOn(call: Call, tool: ActTool, args: Record<string, unknown>, l
     const goingTo = tool === 'navigate' ? target : (back?.url ?? '');
     const goingSite = host.siteOf(goingTo);
     if (!goingSite) return refuse(ACT_REFUSALS.noSite);
+    // GHSA-282j: a site whose tab tripped, still open: not again elsewhere till the user reloads or closes it.
+    if (siteTripped(goingTo, (u) => host.siteOf(u))) return refuse(ACT_REFUSALS.frameLeft);
     // Leaving the site (the assistant in a tab of yours): one card, the leaving card with the whole address, below. Going
     // to a page isn't acting on it: never that site's own card, nor its grant; acting on its page later asks it then (the
     // owner's test of the 0.15 preview). An outside agent's own tabs: the site card for where it goes, as before.
@@ -596,6 +605,8 @@ async function actOn(call: Call, tool: ActTool, args: Record<string, unknown>, l
    * no, sends dropped, the page moved on, the tab no longer one it may act in, a Never site.
    */
   const crashAnswer = (refused: string | null): string | null => {
+    // GHSA-282j: a check that failed because the tab tripped (a frame moved on unfollowed) says that, whenever it came.
+    if (refused === ACT_REFUSALS.noCheck && !page.crashed?.() && page.tripped?.()) return ACT_REFUSALS.frameLeft;
     // #635: a check that failed because your input in a window of its group stopped the step says that.
     if (refused === ACT_REFUSALS.noCheck && !page.crashed?.() && page.stoppedByYou?.()) return ACT_REFUSALS.usedWindow;
     if (!refused || !page.crashed?.()) return refused;

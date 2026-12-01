@@ -101,6 +101,7 @@ import { buildActs } from './preview';
 import { dropAgentGuard } from '../control/page';
 import { reachSiteOf, type ReachConflict } from '../control/reach';
 import { beginUserAction, endUserLease, userTabMemberInput, onUserLeaseEnd, userLeaseOwner, userTabActing, userTabGoing, userTabPutBack, type UserTabNote } from '../control/user-watch';
+import { tabTripped } from '../control/frame-sends';
 import { onNeverSite } from '../agents/scope';
 import { stamp } from '../control/stamp';
 
@@ -1826,6 +1827,8 @@ export class AssistantService {
           if (begun === 'no' && (s.actEnded || s.control.isStopped)) return s.actEnded ?? CONTROL_REFUSALS.stopped;
           // Its page crashed while the lease was being had: the crash, never its developer tools (#336, Neon's SF2).
           if (begun === 'no' && !contents.isDestroyed() && contents.isCrashed()) return ACT_REFUSALS.crashedYours;
+          // GHSA-282j: a frame moved on unfollowed while acting: no acting until the page is loaded anew.
+          if (begun === 'no' && tabTripped(contents)) return ACT_REFUSALS.frameLeft;
           if (begun === 'no') return 'Chord can’t check this page now (its developer tools may have it). Ask the user to close them, then to ask again.';
           // (Its *Allow for this chat* stays with the chat through a begin that was cancelled: only taking the tab
           // mid-action ends it.)
@@ -2538,6 +2541,8 @@ export const USER_TAB_NOTES: Record<UserTabNote, (detail: string) => string> = {
   frameGone: () => 'A frame of the page went away or moved on while what it was sending was held, so it wasn’t sent',
   // #624 (Fable's review): fixed words for each (permissions.ts' NOT_WHILE_ACTING), never the page's.
   asked: (detail) => `The page asked to ${detail} while the assistant acted; Chord said no`,
+  // GHSA-282j.
+  frameLeft: () => 'A frame of the page moved on in a way Chord couldn’t follow, so Chord stopped acting in this tab. Reload the page before asking it to act there again',
 };
 
 /** #608: who a Send data card says is sending. */

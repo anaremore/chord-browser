@@ -59,10 +59,11 @@ function guardOn(contents: ReturnType<typeof guardPage>, threat: object | null, 
 
 describe('a mini window’s Back, Forward and Reload (#300)', () => {
   it.each<[string, string, unknown[]]>([
-    ['nav.back', 'go', ['back']],
-    ['nav.forward', 'go', ['forward']],
-    ['nav.reload', 'reload', [{}]],
-    ['nav.hardReload', 'reload', [{ ignoreCache: true }]],
+    // Yours (GHSA-282j: a load you asked for, the one that may clear a tripped tab).
+    ['nav.back', 'go', ['back', true]],
+    ['nav.forward', 'go', ['forward', true]],
+    ['nav.reload', 'reload', [{ yours: true }]],
+    ['nav.hardReload', 'reload', [{ ignoreCache: true, yours: true }]],
   ])('%s through tabs.%s, never the page’s own', (action, method, args) => {
     const history = { canGoBack: () => true, canGoForward: () => true, goBack: vi.fn(), goForward: vi.fn() };
     const page = { isDestroyed: () => false, navigationHistory: history, reload: vi.fn(), reloadIgnoringCache: vi.fn() };

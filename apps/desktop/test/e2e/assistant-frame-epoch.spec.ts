@@ -121,13 +121,15 @@ test('#627 r5: a form from a frame going because its parent frame, or the page, 
     await panel.getByRole('button', { name: 'Got it' }).click();
     const { windowId } = await where(shell);
     const js = (u: string, c: string) => app.evaluate(({ webContents }, [u, c]) => webContents.getAllWebContents().find((x) => x.getURL() === u)!.executeJavaScript(c, true), [u, c] as const);
-    await dispatch(shell, { t: 'tab.activate', windowId, nodeId: await tabIdByTitle(shell, 'Host') });
+    const hostTab = await tabIdByTitle(shell, 'Host');
+    await dispatch(shell, { t: 'tab.activate', windowId, nodeId: hostTab });
     const turns = () => { try { return readFileSync(join(config, 'acting.jsonl'), 'utf8').trim().split('\n').length; } catch { return 0; } };
     const other = O.replace('localhost', '127.0.0.1');
     const sendCard = () => panel.getByRole('group', { name: /^Send data to / }).last();
     for (const [name, tag] of [['Frame childform', 'childform'], ['Frame topform', 'topform']] as const) {
       // A fresh page and frame (the top form leaves the host).
-      await app.evaluate(({ webContents }, [u]) => { const w = webContents.getAllWebContents().find((x) => x.getURL().startsWith(u!)); if (w) void w.loadURL(`${u}/host`); }, [O] as const);
+      // Through the address bar: your own load, so acting is on again if Chord stopped it there (GHSA-282j).
+      await dispatch(shell, { t: 'tab.navigate', nodeId: hostTab, url: `${O}/host` });
       await expect.poll(() => app.evaluate(({ webContents }, u) => webContents.getAllWebContents().some((x) => x.getURL() === u), `${O}/host`)).toBe(true);
       await shell.waitForTimeout(800);
       await js(`${O}/host`, `{ document.getElementById('f')?.remove(); const f = document.createElement('iframe'); f.id = 'f'; f.src = '${other}/inner'; document.body.prepend(f); } 1`);

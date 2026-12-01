@@ -645,6 +645,8 @@ test('#620: a frame of another site removed, or sent into the page’s own site,
       // Nothing held any more: its card comes down by itself, no one's answer.
       await expect(popover.getByRole('alertdialog').filter({ hasText: 'Send data to' }), what).toHaveCount(0, { timeout: 10_000 });
       await calling;
+      // GHSA-282j: Chord may have stopped acting on this tab and its site: closed, so the next case can open the site.
+      await mcp.call('close_tab', { tab_id: look.tab_id });
     }
   });
 });
@@ -677,6 +679,8 @@ test('#627 r2: a frame of another site starting to go to the page’s own site, 
       await calling;
       expect(carded, name).toBe(false);
       expect(reached.filter((r) => r.includes('frame-go-post')), name).toEqual([]);
+      // GHSA-282j: Chord may have stopped acting on this tab and its site: closed, so the next case can open the site.
+      await mcp.call('close_tab', { tab_id: look.tab_id });
     }
   });
 });
@@ -728,7 +732,7 @@ test('nested frames are read three deep; a fourth is listed, never entered', asy
 test('a frame that went elsewhere after the snapshot: its refs are stale, nothing pressed in either page (F2)', async () => {
   test.setTimeout(120_000);
   await agentOn(async ({ mcp, allowed, open, inTab }) => {
-    const host = `${site.origin}/frame-goes`;
+    let host = `${site.origin}/frame-goes`;
     const other = site.origin.replace('127.0.0.1', 'localhost');
     // To another site.
     let look = await open('/frame-goes');
@@ -741,9 +745,16 @@ test('a frame that went elsewhere after the snapshot: its refs are stale, nothin
     // Its next snapshot: another site's frame, unread.
     look = { tab_id: look.tab_id, content: (JSON.parse((await mcp.call('snapshot', { tab_id: look.tab_id })).text) as Look).content };
     expect(look.content).toContain('iframe "Widget" [contents not accessible: another site]');
-    // To another page of the same site (a new document): stale too.
+    // GHSA-282j: back into the page's own site: Chord stops acting in this tab.
     await inTab(host, `document.getElementById("w").src = "/frame-widget?again"`);
     await new Promise((r) => setTimeout(r, 800));
+    out = await allowed('click', { tab_id: look.tab_id, ref: go! });
+    expect([out.isError, out.text], 'back into the page’s site').toEqual([true, ACT_REFUSALS.frameLeft]);
+    // The rest in a tab of its own (the stopped one closed, so its site isn't refused).
+    await mcp.call('close_tab', { tab_id: look.tab_id });
+    host = `${site.origin}/frame-goes?fresh`;
+    look = await open('/frame-goes?fresh');
+    // To another page of the same site (a new document): stale too.
     look = { tab_id: look.tab_id, content: (JSON.parse((await mcp.call('snapshot', { tab_id: look.tab_id })).text) as Look).content };
     go = refIn(inside(look.content, 'Widget'), 'button "Widget go"');
     expect(go, look.content).toBeDefined();

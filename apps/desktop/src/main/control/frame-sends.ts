@@ -28,6 +28,11 @@
  * has detached, or never. The same class as a page closing itself (#624). And (measured, #627 r5, Fable 3/3) a frame
  * whose own navigation moves it to another process: its session detaches at that navigation's response, before the
  * commit, so what its old document sends in between isn't paused at all, inside the action's tail too (#642).
+ *
+ * The tripwire (GHSA-282j-2387-ch62): when a frame leaves in a way Chord can't follow while what the tab sends is the
+ * assistant's (an action or its tail), or in an agent's tab at any time, acting there stops: what's held fails, the chat
+ * or the agent hears it in plain words, and the tab, and its site in any tab, is refused until a load you ask for starts
+ * a new page there (`yourLoadStarts`), or the tab closes. This limits the problem; it doesn't remove it.
  */
 import type { WebContents } from 'electron';
 
@@ -50,6 +55,26 @@ export class FrameSessions {
   private readonly ownStarts = new Map<string, number>();
   /** #627 r5: the top's epoch is one taken on while the tab loaded (`loadingAtBegin`): only the tab's stop ends it. */
   private loadingEpoch = false;
+  /** GHSA-282j: the top's commits so far, for a `top` trip's grace (`detached`). */
+  topCommits = 0;
+  /** GHSA-282j: the top's commit count a grace last began at in this step, and when (`onTrip`). */
+  private graceAt: { commits: number; at: number } | null = null;
+
+  /** GHSA-282j: an agent's or the assistant's step begins: the count of graces starts again. */
+  stepBegins(): void {
+    this.graceAt = null;
+  }
+
+  /**
+   * A top navigation's grace begins (its frames' detach, at the top's commit count `commits`). True if another top
+   * navigation's began before it in this step, within TOP_CHAIN_MS: `onTrip` trips at once then. The frames of one
+   * navigation share its count, so they never count against each other.
+   */
+  graceBegins(commits: number): boolean {
+    const chained = this.graceAt !== null && this.graceAt.commits < commits && Date.now() - this.graceAt.at <= TOP_CHAIN_MS;
+    if (!this.graceAt || this.graceAt.commits < commits) this.graceAt = { commits, at: Date.now() };
+    return chained;
+  }
   /** The page's top frame id (its target id), and its cross-document navigation under way (its latest loader), if any. */
   private top: string | null = null;
   private topPending = false;
@@ -102,13 +127,20 @@ export class FrameSessions {
     if (from) this.goingNow.set(session, from);
   }
 
-  /** A session detached: forgotten. */
-  detached(session: string): void {
+  /**
+   * A session detached: forgotten. Whether it **trips** (GHSA-282j): its frame was on its way (a navigation started, not
+   * committed), whether or not it sent before. The caller stops the action and keeps the tab from being acted in
+   * (`tripTab`). `own`: its own navigation, or a frame's above it. `top`: only the page's top is on its way (every link
+   * the action follows), or an epoch taken on while the tab loaded: the caller gives it TOP_GRACE_MS to commit (`onTrip`).
+   */
+  detached(session: string): 'own' | 'top' | false {
+    const trips: 'own' | 'top' | false = this.goingNow.get(session) === 'pending' ? (this.ownAbove(session) ? 'own' : 'top') : false;
     for (const [frameId, s] of this.byFrame) if (s === session) this.byFrame.delete(frameId);
     this.parentOf.delete(session);
     this.goingNow.delete(session);
     this.ownPending.delete(session);
     this.ownStarts.delete(session);
+    return trips;
   }
 
   /** The debugger let go: every session went with it. */
@@ -171,6 +203,7 @@ export class FrameSessions {
       this.goingNow.set(s, 'gone');
     };
     if (!sessionId && this.top !== null && frame?.id === this.top) {
+      this.topCommits++;
       for (const s of this.parentOf.keys()) gone(s);
       if (!this.loadingEpoch && (this.topLatest === undefined || frame.loaderId === this.topLatest)) this.topPending = false;
       return newlyGone;
@@ -209,6 +242,12 @@ export class FrameSessions {
     if (this.goingNow.get(session) !== 'gone') this.goingNow.set(session, why);
   }
 
+  /** GHSA-282j: whether this session's own frame, or one between it and the top, is on its way. */
+  private ownAbove(session: string): boolean {
+    for (let s: string | undefined = session; s !== undefined; s = this.parentOf.get(s)) if (this.ownPending.has(s)) return true;
+    return false;
+  }
+
   /** Whether something above this session (the top, or a frame between) is on its way. */
   private above(session: string): boolean {
     if (this.topPending) return true;
@@ -238,4 +277,104 @@ export function frameSessionsOf(contents: WebContents): FrameSessions {
   let frames = tabs.get(contents);
   if (!frames) tabs.set(contents, (frames = new FrameSessions()));
   return frames;
+}
+
+/**
+ * GHSA-282j: how long the page's own top has to commit after a frame's detach before it trips (`detached`: `top`). An
+ * ordinary link's took 3 to 11 ms in the container.
+ */
+export const TOP_GRACE_MS = 100;
+
+/**
+ * GHSA-282j: a step has one grace: a later top navigation's detach in the same step, within TOP_CHAIN_MS, trips at once.
+ * Counted by the step (`FrameSessions.stepBegins`), so following a link each step never trips.
+ */
+export const TOP_CHAIN_MS = 5000;
+
+/**
+ * A frame's detach that trips (`FrameSessions.detached`): an `own` one at once; a `top` one only if the page's top
+ * hasn't committed within TOP_GRACE_MS, or at once if an earlier top navigation's grace already passed in this step.
+ * `trip` runs once if it does.
+ */
+export function onTrip(frames: FrameSessions, how: 'own' | 'top' | false, trip: () => void): void {
+  if (how === 'own') return trip();
+  if (how !== 'top') return;
+  const commits = frames.topCommits;
+  // Recorded as it begins, so one inside the first grace counts too.
+  if (frames.graceBegins(commits)) return trip();
+  setTimeout(() => {
+    if (frames.topCommits === commits) trip();
+  }, TOP_GRACE_MS).unref?.();
+}
+
+/** GHSA-282j: tabs where acting is stopped (`tripTab`), each with its address when it tripped (`siteTripped`). */
+const tripped = new Map<WebContents, string>();
+
+/** How long a load you asked for has to start once Chord has called it (`yourLoadStarts`), at most. */
+const YOUR_START_MS = 1000;
+/** Tabs where Chord is starting a load you asked for, this moment (`yourLoadStarts`). */
+const yourStarts = new WeakMap<WebContents, object>();
+
+/**
+ * GHSA-282j: Chord calls a load you asked for in this tab right now (`loadURL`, `reload`, `goBack`, `goForward`, after the
+ * session's gate), from your paths only: the address bar, Reload, Back and Forward from the toolbar, the keys, the page
+ * menu or a mini window, a link you followed in reader view. Never Chord's other loads, or an agent's navigate. The
+ * first navigation start that follows spends it, whichever it is; only a main-frame cross-document one with no initiator
+ * is yours. Gone after YOUR_START_MS if nothing started.
+ */
+export function yourLoadStarts(contents: WebContents): void {
+  if (typeof contents.once !== 'function') return;
+  // Its own token: an earlier one spent late never takes this one away.
+  const token = {};
+  yourStarts.set(contents, token);
+  const spent = () => {
+    clearTimeout(timer);
+    contents.off('did-start-navigation', spent);
+    // After every listener of this start has read it (a tripped tab's does: `tripTab`, whichever was added first), and
+    // before anything else runs: never a task in between.
+    queueMicrotask(() => {
+      if (yourStarts.get(contents) === token) yourStarts.delete(contents);
+    });
+  };
+  contents.once('did-start-navigation', spent);
+  const timer = setTimeout(spent, YOUR_START_MS);
+  timer.unref?.();
+}
+
+/**
+ * The tab tripped: acting refused until its main frame commits a load you asked for (`yourLoadStarts`), or it closes.
+ * The page's own loads never clear it.
+ */
+export function tripTab(contents: WebContents): void {
+  if (tripped.has(contents)) return;
+  tripped.set(contents, typeof contents.getURL === 'function' ? contents.getURL() : '');
+  if (typeof contents.on !== 'function') return;
+  let yours = false;
+  const started = (details: { isMainFrame?: boolean; isSameDocument?: boolean; initiator?: unknown }) => {
+    if (details?.isMainFrame && !details.isSameDocument) yours = !details.initiator && yourStarts.has(contents);
+  };
+  const off = () => {
+    tripped.delete(contents);
+    contents.off('did-start-navigation', started);
+    contents.off('did-navigate', committed);
+  };
+  const committed = () => {
+    if (yours) off();
+  };
+  contents.on('did-start-navigation', started);
+  contents.on('did-navigate', committed);
+  contents.once?.('destroyed', off);
+}
+
+/** Whether acting in this tab is refused for now (`tripTab`). */
+export function tabTripped(contents: object): boolean {
+  return tripped.has(contents as WebContents);
+}
+
+/** Whether a tripped tab (still open) was on `url`'s site when it tripped (`siteOf`: the caller's site rule). */
+export function siteTripped(url: string, siteOf: (url: string) => string | null): boolean {
+  const site = siteOf(url);
+  if (!site) return false;
+  for (const at of tripped.values()) if (at && siteOf(at) === site) return true;
+  return false;
 }

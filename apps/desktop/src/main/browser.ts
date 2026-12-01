@@ -604,8 +604,8 @@ export class Browser {
           },
           extensionItems: (params) => this.extensions.contextMenuItems(contents, params),
           navigates: (going) => this.userNavigates?.(contents, going),
-          reload: () => this.tabs.reload(contents),
-          go: (way) => this.tabs.go(contents, way),
+          reload: () => this.tabs.reload(contents, { yours: true }),
+          go: (way) => this.tabs.go(contents, way, true),
           // A sandboxed popup's page (#606): its tab's mark (#601), or its floating page's (Peek's).
           marked: () => {
             const node = nodeOf(this.store.state, nodeId);
@@ -695,8 +695,8 @@ export class Browser {
             return popup ? { window: popup, x: 0, y: 0 } : undefined;
           },
           // Through the gate, as a tab's are (#326): never before the session is ready, and gone with the popup.
-          reload: () => this.tabs.reload(contents),
-          go: (way) => this.tabs.go(contents, way),
+          reload: () => this.tabs.reload(contents, { yours: true }),
+          go: (way) => this.tabs.go(contents, way, true),
           // A popup window is never a tab's mark; its page's own report says whether it's sandboxed (#606).
           marked: () => false,
           refused: (why) => this.menuRefused(this.windowOfId(this.windowShowing(openerNodeId)), why),
@@ -1366,7 +1366,9 @@ export class Browser {
         case 'view.navigate': {
           // Going between Chord's own page and the web makes a new view; windows showing the tab take it.
           const before = this.tabs.get(effect.nodeId);
-          this.tabs.navigate(effect.nodeId, effect.url);
+          // Yours (the address bar, a link in reader view, back to the pinned page): GHSA-282j's yourLoadStarts. (Safe
+          // Browsing's Visit anyway goes its own way, never marked: a trip stays, fail closed.)
+          this.tabs.navigate(effect.nodeId, effect.url, true);
           const after = this.tabs.get(effect.nodeId);
           if (after && after !== before) {
             for (const w of this.windows.values()) if (shownTabs(this.store.state, w.id).includes(effect.nodeId)) this.showPanes(w);
@@ -2467,7 +2469,7 @@ export class Browser {
    */
   private reloadPage(contents: WebContents, options: { ignoreCache?: boolean } = {}): void {
     this.userNavigates?.(contents);
-    this.tabs.reload(contents, options);
+    this.tabs.reload(contents, { ...options, yours: true });
   }
 
   /**
@@ -2476,7 +2478,7 @@ export class Browser {
    */
   private goPage(contents: WebContents, way: 'back' | 'forward'): void {
     this.userNavigates?.(contents, way);
-    this.tabs.go(contents, way);
+    this.tabs.go(contents, way, true);
   }
 
   openAppMenu(contents: WebContents, anchor: Rect): void {

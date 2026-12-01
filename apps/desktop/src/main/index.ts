@@ -414,14 +414,14 @@ function registerIpc(): void {
     if (action === 'back' && history.canGoBack()) {
       browser!.userNavigates?.(contents, 'back');
       // A load still waiting for its session is dropped first (#287).
-      browser!.tabs.go(contents, 'back');
+      browser!.tabs.go(contents, 'back', true);
     } else if (action === 'forward' && history.canGoForward()) {
       browser!.userNavigates?.(contents, 'forward');
-      browser!.tabs.go(contents, 'forward');
+      browser!.tabs.go(contents, 'forward', true);
     } else if (action === 'reload') {
       browser!.userNavigates?.(contents);
       // A page stopped before it ever loaded: its tab's address (round 1 of #282).
-      browser!.tabs.reload(contents);
+      browser!.tabs.reload(contents, { yours: true });
     }
     else if (action === 'stop') {
       // Your Stop is your hand on the page: the assistant's lease there ends (Claude's B2 on #147).
