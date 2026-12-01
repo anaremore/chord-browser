@@ -580,7 +580,9 @@ export class WorkerHold {
   private renew: ReturnType<typeof setInterval> | null = null;
   private closeRenewing(): void {
     if (this.renew || !this.memberPages.size) return;
-    this.renew = setInterval(() => void this.closeMove(this.deps.closeFar()), CLOSE_RENEW_MS);
+    // A window your input let go stays let go while the stopped step runs on (#664 r2, Opus's S): only the next action
+    // (actionOn) holds it again.
+    this.renew = setInterval(() => void this.closeMove(this.deps.closeFar(), true), CLOSE_RENEW_MS);
     this.renew.unref?.();
   }
 
@@ -608,8 +610,9 @@ export class WorkerHold {
    * the last script replaced. False if one couldn't be moved: an action is refused then (#664 r1, Opus's S: fail
    * closed, as an install that fails is); a later move's failure leaves its last deadline (a few seconds at most: S1).
    */
-  async closeMove(until: number): Promise<boolean> {
-    const moved = await Promise.all([...this.memberPages.values()].map((entry) => this.moveOne(entry, until)));
+  async closeMove(until: number, skipReleased = false): Promise<boolean> {
+    const entries = [...this.memberPages.values()].filter((entry) => !(skipReleased && entry.zero));
+    const moved = await Promise.all(entries.map((entry) => this.moveOne(entry, until)));
     return moved.every(Boolean);
   }
 

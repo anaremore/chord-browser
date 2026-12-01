@@ -15,7 +15,11 @@ vi.mock('electron', () => ({ app: { getPath: () => '', isPackaged: false }, shel
 const leases = vi.hoisted(() => ({ going: [] as [unknown, string][], ended: [] as unknown[], owners: new Map<unknown, string>(), begin: async (): Promise<string> => 'on', deps: null as null | { note(what: string, detail: string, from?: string, fromPage?: unknown): void }, putBack: [] as unknown[] }));
 vi.mock('../../src/main/control/user-watch', () => ({
   // #635: your input in a window of an acted tab's group (none here).
-  userTabMemberInput: () => [],
+  userTabMemberInput: (c: unknown) => {
+    const l = leases as unknown as { member?: unknown[] };
+    (l.member ??= []).push(c);
+    return [];
+  },
   userStoppedFromMember: () => false,
   beginUserAction: async (contents: unknown, owner: string, deps: { note(what: string, detail: string): void }) => {
     leases.deps = deps;
@@ -127,6 +131,16 @@ describe('The service’s side of acting (S18 M2e-2a; the reviews of #147)', () 
     t.store.dispatch({ t: 'tab.live', nodeId: t.mine, live: { agent: { state: 'working', name: 'Codex', chordId: 'c1' } } });
     t.inner.barFor(t.mine, null);
     expect(t.store.state.live[t.mine]?.agent?.name).toBe('Codex');
+  });
+
+  it('#664 r1, S3 (r2 N1): your click in a tab the assistant acts in itself still reaches the one rule (it may be another chat’s window of its group)', async () => {
+    const t = setup();
+    const l = leases as unknown as { member?: unknown[] };
+    l.member = [];
+    leases.owners.set(t.page(t.mine), 'chat:other');
+    t.service.userUsedTab(t.mine);
+    expect(l.member).toEqual([t.page(t.mine)]);
+    leases.owners.delete(t.page(t.mine));
   });
 
   it('your click or your page move after the turn still ends any lease of the assistant’s there (Claude’s and Neon’s B2)', async () => {

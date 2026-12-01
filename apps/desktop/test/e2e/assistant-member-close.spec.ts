@@ -35,6 +35,8 @@ const HOST = `<title>Host</title><main>
 const KID = (name: string) =>
   `<title>Kid ${name}</title><button id=c style="position:fixed;left:0;top:0;width:200px;height:80px" onclick="window.close()">Close me</button>` +
   // #664 r1: a close your click sets off a task later (only closeRelease lets it go); and a spot that does nothing.
+  // #664 r2 (probe R): a close 4 s after your click (an OAuth popup finishing).
+  `<button id=s style="position:fixed;left:0;top:80px;width:200px;height:20px" onclick="setTimeout(() => window.close(), 4000)">Slow</button>` +
   `<button id=l style="position:fixed;left:200px;top:0;width:150px;height:80px" onclick="setTimeout(() => { window.close(); fetch('/move?kid-${name}-later', { method: 'POST', body: 'x', keepalive: true }).catch(() => {}); }, 300)">Later</button>` +
   // Row 9: a frame of its own site (in its process), which it can send elsewhere.
   `<iframe id=sub src="/sub?n=${name}" style="position:fixed;top:100px"></iframe>` +
@@ -215,6 +217,20 @@ test('#635: a window of the group closing itself while the assistant acts: held,
     measured['N7: closeRelease alone (a close a task after your click)'] = await alive('n=pop9');
     await shell.waitForTimeout(9000);
 
+    // #664 r2 (probe R): your click on Slow mid-step (its card up), the popup closing itself 4 s on: never held again by
+    // the renewal while the stopped step runs on.
+    await setUp('11');
+    await turn([{ tool: 'snapshot', args: { find: 'Ping' } }, { tool: 'click', name: 'Ping' }], async () => {
+      await app.evaluate(({ webContents }) => {
+        const kid = webContents.getAllWebContents().find((x) => x.getURL().includes('n=pop11'))!;
+        kid.sendInputEvent({ type: 'mouseDown', x: 100, y: 90, button: 'left', clickCount: 1 });
+        kid.sendInputEvent({ type: 'mouseUp', x: 100, y: 90, button: 'left', clickCount: 1 });
+      });
+      await shell.waitForTimeout(5500);
+      measured['R: a close 4 s after your click, card up: still open'] = await alive('n=pop11');
+    });
+    await shell.waitForTimeout(9000);
+
     const urlOf = (part: string) => app.evaluate(({ webContents }, p) => webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL().includes(p))?.getURL() ?? 'gone', part);
     const frameOf = (part: string) =>
       app.evaluate(({ webContents }, p) => {
@@ -287,6 +303,7 @@ test('#635: a window of the group closing itself while the assistant acts: held,
     expect(measured['B: a close 8 s into a step, held'], 'B').toEqual({ open: true, reached: [] });
     expect(measured['S: your click off its Close, then the page’s close next step'], 'S: per task').toEqual({ open: true, reached: [] });
     expect(measured['N7: closeRelease alone (a close a task after your click)'], 'N7').toBe(false);
+    expect(measured['R: a close 4 s after your click, card up: still open'], 'R').toBe(false);
   } finally {
     await app.close();
     rmSync(profile, { recursive: true, force: true });

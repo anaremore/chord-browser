@@ -585,6 +585,46 @@ describe('The acted tab’s sites’ background workers (#608)', () => {
     endUserLease(t.contents);
   });
 
+  it('#664 r2 (Opus’s S): a window your input let go stays let go under the renewal while the stopped step runs on; the next action holds it again. Your input in the acted page itself is no member’s (N1)', async () => {
+    vi.useFakeTimers();
+    const t = yourTab();
+    const page = member(t);
+    const session = () => t.sessionOf('member-page')!;
+    const scripts = () => t.sent.filter((c) => c.session === session() && c.method === 'Page.addScriptToEvaluateOnNewDocument' && /self\[UNTIL\]/.test(String(c.params['source'])));
+    const action = await watch.beginUserAction(t.contents, 'chat:1', t.deps);
+    expect(action.begun).toBe('on');
+    // The acted page is never its own member: nothing let go, nothing stopped.
+    expect(watch.userTabMemberInput(t.contents)).toEqual([]);
+    expect(watch.userLeaseLost(t.contents)).toBe(false);
+    watch.userTabMemberInput(page as unknown as WebContents);
+    await vi.advanceTimersByTimeAsync(0);
+    const released = scripts().length;
+    expect(String(scripts().at(-1)?.params['source'])).toMatch(/delete self\[UNTIL\]/);
+    // The step still running (its card up): two renewals pass, the window stays let go.
+    await vi.advanceTimersByTimeAsync(6200);
+    expect(scripts().length, 'not held again by the renewal').toBe(released);
+    action.end();
+    await vi.advanceTimersByTimeAsync(0);
+    // Let go again at 0 is skipped (N2: closeRelease's early return).
+    const before = scripts().length;
+    watch.userTabMemberInput(page as unknown as WebContents);
+    await vi.advanceTimersByTimeAsync(0);
+    // (the step-end move to the tail's end held it again first: this one lets it go once more)
+    expect(scripts().length).toBeLessThanOrEqual(before + 1);
+    // The next action: far again.
+    const next = await watch.beginUserAction(t.contents, 'chat:1', t.deps);
+    expect(next.begun).toBe('on');
+    expect(String(scripts().at(-1)?.params['source'])).toMatch(/until: \d+, member: true/);
+    next.end();
+    endUserLease(t.contents);
+    await vi.advanceTimersByTimeAsync(10);
+    // N2: once the lease has ended, no move goes (moveOne's ended() check).
+    const after = scripts().length;
+    watch.userTabMemberInput(page as unknown as WebContents);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(scripts().length).toBe(after);
+  });
+
   it('#664 r1 (Sonnet’s S): a member’s held close is said with that window as fromPage (the private, off-chord and unreadable rules apply)', async () => {
     vi.useFakeTimers();
     const { closeBinding } = await import('../../src/main/agents/agent-scripts');
