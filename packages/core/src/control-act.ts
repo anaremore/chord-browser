@@ -280,6 +280,8 @@ export const ACT_REFUSALS = {
   // the pointer would land can't be told, so it isn't placed.
   cantPoint: 'Chord can’t place the pointer there (that element, its frame or a box around them is transformed or zoomed), so nothing was done. If it was still moving (a panel sliding in), try once more in a moment; if it’s refused again, ask the user to do it.',
   sharedReadOnly: 'That tab is shared with you to read, not to act on. Ask the user if they want you to act in your own tab.',
+  // S20 (#578): a shared tab the agent may act in, paused by your hand there; only the tab's own bar lifts it.
+  sharedPaused: 'The user is using that tab, so you’re paused there. Wait until they let you continue.',
   siteDenied: (site: string) => `The user didn’t let you act on ${site}. Don’t act there again unless the user asks you to.`,
   noSite: 'Chord can’t act on this page (it isn’t a web page).',
   key: `press_key takes one of: ${PRESS_KEYS.join(', ')}. Put text in with type.`,
