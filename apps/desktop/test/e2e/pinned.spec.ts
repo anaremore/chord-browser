@@ -324,8 +324,16 @@ test('held at the edge while Pinned scrolls, then let go without a move: it land
     const box = (await pinned.boundingBox())!;
     await carry(shell, pinned.locator(`[data-row][data-id="${id}"]`), { x: box.x + box.width / 2, y: box.y + box.height - 4 });
     await expect.poll(() => pinned.evaluate((ul) => ul.scrollTop), { timeout: 15_000 }).toBeGreaterThan(60 * ROW);
-    const shown = Number(await pinned.locator(`[data-row][data-id="${id}"]`).first().getAttribute('aria-posinset'));
+    // Where it shows at the release itself, read in the page as the pointer goes up: the list goes on scrolling while
+    // the row is held at its edge, so a read before mouse.up() could be rows behind (#547: it landed 2-4 past it).
+    await pinned.evaluate((ul, rowId) => {
+      const at = ul as HTMLElement & { shownAtRelease?: number };
+      const read = () => (at.shownAtRelease = Number(ul.querySelector(`[data-row][data-id="${rowId}"]`)?.getAttribute('aria-posinset')));
+      window.addEventListener('pointerup', read, { capture: true, once: true });
+    }, id);
     await shell.mouse.up();
+    const shown = await pinned.evaluate((ul) => (ul as HTMLElement & { shownAtRelease?: number }).shownAtRelease ?? Number.NaN);
+    expect(shown, 'where the row showed as it was let go').toBeGreaterThan(60);
     await expect.poll(async () => (await pinnedOrder(shell)).indexOf(id)).toBe(shown - 1);
   } finally {
     await app.close();

@@ -70,7 +70,8 @@ describe('Permissions while the assistant’s click sets things off (S18 M2e-2b)
     lease.on = false;
     const u = setup();
     expect(u.ask('fullscreen')).toBe(true);
-    expect(u.ask('automatic-fullscreen')).toBe(true);
+    // Fullscreen with no gesture: refused always since #637 (main), lease or not.
+    expect(u.ask('automatic-fullscreen')).toBe(false);
     expect(u.ask('pointerLock')).toBe(true);
     expect(u.has('display-capture')).toBe(true);
   });

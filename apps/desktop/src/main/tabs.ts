@@ -29,6 +29,7 @@ const faviconSites = (): Promise<typeof PasswordSites | null> =>
   })).catch(() => null);
 import { pageOf } from './view-page';
 import { hearSandboxReports, refuseMenuIntent, sameUrl, takeMenuIntent, topIsClean } from './menu-open';
+import { hearLinkClicks, takeLinkClick } from './link-intent';
 import { defaultHost, remakeGuest } from './sandbox-remake';
 import { iconOn, TabIconIndex } from './site-icons';
 import { holdFilePickers, bypassServiceWorkers, firstLoadPending, holdFailed, setFirstLoadPending } from './agents/pickers';
@@ -301,7 +302,7 @@ export interface TabManagerDeps {
 }
 
 /** What an agent's tab held or refused: a page dialog, a file picker, a popup or new tab, a download. */
-export type AgentHeld = 'dialog' | 'file' | 'print' | 'popup' | 'download' | 'signin';
+export type AgentHeld = 'dialog' | 'file' | 'print' | 'popup' | 'download' | 'signin' | 'frame';
 
 /** What an agent's tab's preload looks for in its arguments (preload/page.ts has the same). */
 const AGENT_TAB_ARG = '--chord-agent-tab';
@@ -330,6 +331,12 @@ export class TabManager {
    * written over with an empty one (Neon's SF1-r2).
    */
   private readonly restoring = new Map<NodeId, { contents: WebContents; nav: NavState }>();
+  /**
+   * A view's tab's saved address and title, as `ensure` made it, for its page's first commit only (#529): kept there
+   * until the page names itself, rather than wiped for a moment (its host showing, a split's panes unnamed). Dropped
+   * when the tab is sent somewhere (`navigate`, round 1 of #537): only a page coming back where it was keeps it.
+   */
+  private readonly savedTitles = new WeakMap<WebContents, { url: string; title: string }>();
   /** Tabs showing one of Chord's own pages, on Chord's UI session. */
   private readonly internal = new Set<NodeId>();
   /** Pages that aren't tabs yet, by the id they'll have as one. */
@@ -707,6 +714,9 @@ export class TabManager {
     view.setBorderRadius(frameRadius[platform]);
     this.views.set(nodeId, view);
     if (internal) this.internal.add(nodeId);
+    // Made for a tab with a saved title (a relaunch, a crash's restore, waking from sleep): its first page keeps it (#529),
+    // unless the tab is being sent elsewhere (navigate drops it: a new view for a crossing, or an asleep tab's address).
+    if (!internal && node.title) this.savedTitles.set(view.webContents, { url: node.url, title: node.title });
     this.wire(nodeId, view.webContents, internal);
     this.deps.onContentsCreated(view.webContents, nodeId);
     if (internal) return view;
@@ -926,11 +936,15 @@ export class TabManager {
     // Chord's pages and web pages live in different sessions: crossing over needs a new view.
     if (isInternalUrl(url) !== this.internal.has(nodeId)) {
       this.destroy(nodeId);
-      this.ensure(nodeId);
+      // A navigation, not a restore: its page never keeps the last page's title (round 1 of #537, B1).
+      const page = pageOf(this.ensure(nodeId));
+      if (page) this.savedTitles.delete(page);
       return;
     }
     const contents = pageOf(view);
     if (!contents || isInternalUrl(url)) return;
+    // An asleep tab sent elsewhere has its view made just before this (view.ensure, then view.navigate): never kept.
+    this.savedTitles.delete(contents);
     this.load(contents, url);
   }
 
@@ -1040,9 +1054,18 @@ export class TabManager {
       return Boolean(page && !page.private && page.view.webContents === contents && !contents.isDestroyed());
     };
 
+    /** A restored tab's saved title, kept at its first commit until the page names itself or finishes with none (#529). */
+    let savedHeld = false;
     contents.on('did-start-loading', () => live({ loading: true, crashed: false }));
     // A load still waiting for the session keeps the tab loading (a navigation stopped for it: Opus's L1 on #323).
-    contents.on('did-stop-loading', () => live({ loading: this.waiting.has(contents), ...history() }));
+    contents.on('did-stop-loading', () => {
+      live({ loading: this.waiting.has(contents), ...history() });
+      // Loaded with no title of its own: none (its host shows), as for any page (#529).
+      if (savedHeld && !contents.isDestroyed()) {
+        savedHeld = false;
+        dispatch({ t: 'tab.updated', nodeId, title: committedTitle(contents.getTitle(), contents.getURL()) });
+      }
+    });
     if (internal) {
       // Chord's own page keeps its chord:// address (in development it's served from elsewhere),
       // isn't history, and has no site icon.
@@ -1074,7 +1097,17 @@ export class TabManager {
       // The new entry's own title, never the last page's: a page with no <title> gets no page-title-updated, so the last
       // one stayed and named the wrong page in the sidebar and the assistant's cards (the owner's test of the 0.15
       // preview). A reload or Back keeps the entry's title; one with only its address has none, and its host shows.
-      const title = committedTitle(contents.getTitle(), url);
+      let title = committedTitle(contents.getTitle(), url);
+      // The one exception (#529): a restored tab's first commit, of the address it was saved with, keeps its saved
+      // title until the page names itself (page-title-updated) or finishes loading with none (did-stop-loading). A
+      // redirect elsewhere, and every later navigation, follow the rule above.
+      const saved = this.savedTitles.get(contents);
+      this.savedTitles.delete(contents);
+      savedHeld = false;
+      if (saved && !title && url.split('#')[0] === saved.url.split('#')[0]) {
+        title = saved.title;
+        savedHeld = true;
+      }
       if (before?.kind === 'tab' && siteOf(before.url) !== site) {
         dispatch({ t: 'tab.updated', nodeId, url, title, favicon: site ? this.knownIcon(contents.session, site) : null });
       } else {
@@ -1101,6 +1134,7 @@ export class TabManager {
       if (isMainFrame && code !== -3) live({ loading: false, error: { code, url }, ...history() });
     });
     contents.on('page-title-updated', (_event, title) => {
+      savedHeld = false;
       dispatch({ t: 'tab.updated', nodeId, title });
       if (reportsHistory()) this.deps.onTitle(contents.getURL(), title, nodeId);
     });
@@ -1161,6 +1195,7 @@ export class TabManager {
 
     // The page menu's open from a frame (#606, route 6) reads what its page said of itself.
     hearSandboxReports(contents);
+    hearLinkClicks(contents);
     contents.setWindowOpenHandler((details) => scriptsOffFor(contents, cleanTopFor(contents, details.url, this.marked(nodeId), this.openFrom(nodeId, details, agentPage, contents))));
     contents.on('did-create-window', (popup) => this.wirePopup(popup, nodeId, contents));
     guardRelatedNavigations(contents);
@@ -1267,6 +1302,12 @@ export class TabManager {
     if (floating) {
       const page = pageOf(floating.view);
       if (!page) return { action: 'deny' };
+      // A link you clicked in its own clean top document (#619): it loads right there, through the gate, as before #606.
+      // Never a popup's page (it has a mark), nor one whose top hasn't said it's clean.
+      if (!intent && from === page && !this.marked(openerNodeId) && topIsClean(page, page.getURL()) && takeLinkClick(page, details)) {
+        this.load(page, url);
+        return { action: 'deny' };
+      }
       const background = intent ? intent.background : true;
       // A mini window's: a mini window of its own, where you're looking (#613 r1, the planner's call), in its sign-ins.
       if (this.deps.isMini?.(openerNodeId)) {

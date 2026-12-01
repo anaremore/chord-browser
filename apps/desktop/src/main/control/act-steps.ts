@@ -78,6 +78,13 @@ export const PRESS_SEEN_MS = 500;
 const SEND_CARDS = 3;
 
 /**
+ * #627 r2 (Opus's S): askHeld's answer when a frame of the page went (or moved on) with something it sent held, and
+ * nothing else refused: the step ran. Callers that answer now read it as no refusal; a hand-over says it as the frame's
+ * (`frame-gone`), never "the user allowed it". Never shown.
+ */
+export const FRAME_WENT = '\u0000frame-went';
+
+/**
  * What an action's page held (sends.ts), asked about until the action's done: a card for its sites, or the step a
  * document's address is (a script going to a delete address). Allow lets go what goes to the sites the card named,
  * and only after `halt` (Stop, the user taking the tab, the page gone on); something held for another site meanwhile
@@ -98,12 +105,14 @@ export async function askHeld(
     () => 'acted' as const,
   );
   let cards = 0;
+  /** #627 r2 (Opus's S): a card came down as a frame went with what it held: never "the user allowed it" after. */
+  let frameWent = false;
   for (;;) {
     if (w.cancelled.aborted) return halt(mark());
     const next = await Promise.race([acted, w.nextHeld()]);
     const held = w.held();
     if (!held.length) {
-      if (next === 'acted' || w.cancelled.aborted) return w.cancelled.aborted ? halt(mark()) : null;
+      if (next === 'acted' || w.cancelled.aborted) return w.cancelled.aborted ? halt(mark()) : frameWent ? FRAME_WENT : null;
       continue;
     }
     if (++cards > SEND_CARDS) {
@@ -118,8 +127,15 @@ export async function askHeld(
     // Each card its own: one no one answers comes down (Neon's S11), never left at the head of the queue.
     const down = new AbortController();
     const opened = mark();
-    const answer = await ask(held, sites, step?.why ?? null, AbortSignal.any([w.cancelled, down.signal]));
+    // #620: a frame going with all of it held takes the card down: no one's answer, nothing to let go (said as the frame's).
+    const gone = w.gone();
+    const answer = await ask(held, sites, step?.why ?? null, AbortSignal.any([w.cancelled, down.signal, gone]));
     if (answer === 'waiting') down.abort();
+    // Never the user's no: what's newly held (it came as the card came down) gets a card of its own (#627 r2, N).
+    if (gone.aborted && !w.cancelled.aborted) {
+      frameWent = true;
+      continue;
+    }
     if (answer === 'once' || answer === 'always') {
       const halted = halt(opened);
       if (halted) {
