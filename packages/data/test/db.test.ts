@@ -492,6 +492,45 @@ describe('chord-data', () => {
     db.close();
   });
 
+  it('keeps a sandboxed popup’s tab marked across a restart (#601), and a tab whose page answered clean unmarked', () => {
+    let db = new ChordDatabase(file);
+    let state = seed();
+    db.write(opsForState(state));
+    const windowId = Object.keys(state.windows)[0]!;
+    state = drive(db, state, [{ t: 'tab.open', windowId, url: 'https://pop.test/', id: 'pop', sandbox: { state: 'pending' } }]);
+    state = drive(db, state, [{ t: 'tab.open', windowId, url: 'https://clean.test/', id: 'clean', sandbox: { state: 'pending' } }]);
+    drive(db, state, [
+      { t: 'tab.sandbox', nodeId: 'pop', sandbox: { state: 'marked', opaque: false } },
+      { t: 'tab.sandbox', nodeId: 'clean', sandbox: null },
+    ]);
+    db.close();
+    db = new ChordDatabase(file);
+    const nodes = db.load()!.nodes;
+    expect((nodes.find((n) => n.id === 'pop') as TabNode).sandbox).toEqual({ state: 'marked', opaque: false });
+    expect('sandbox' in nodes.find((n) => n.id === 'clean')!).toBe(false);
+    db.close();
+  });
+
+  it('a tab’s sandbox column holding anything but a mark (JSON null, junk) reads as the strictest mark, never none (#609 r1)', () => {
+    let db = new ChordDatabase(file);
+    const state = seed();
+    db.write(opsForState(state));
+    const windowId = Object.keys(state.windows)[0]!;
+    drive(db, state, [
+      { t: 'tab.open', windowId, url: 'https://a.test/', id: 'nulled', sandbox: { state: 'pending' } },
+      { t: 'tab.open', windowId, url: 'https://b.test/', id: 'junk', sandbox: { state: 'pending' } },
+    ]);
+    db.close();
+    const raw = new DatabaseSync(file);
+    raw.prepare(`UPDATE tab SET sandbox = 'null' WHERE node_id = 'nulled'`).run();
+    raw.prepare(`UPDATE tab SET sandbox = '{not json' WHERE node_id = 'junk'`).run();
+    raw.close();
+    db = new ChordDatabase(file);
+    const nodes = db.load()!.nodes;
+    for (const id of ['nulled', 'junk']) expect((nodes.find((n) => n.id === id) as TabNode).sandbox, id).toEqual({ state: 'marked', opaque: true });
+    db.close();
+  });
+
   it('keeps link routes across a restart, and forgets one that was removed', () => {
     let db = new ChordDatabase(file);
     let state = seed();

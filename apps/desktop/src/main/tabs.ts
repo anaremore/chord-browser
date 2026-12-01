@@ -5,12 +5,12 @@
  * included) comes back when it's shown again.
  */
 import { committedTitle } from './page-title';
-import { countShows, isCrossSite, isInternalUrl, isNeverReadable, pageBadge, placeKey, usableDataIcon, nodeOf, type Command, type LiveTab, type NodeId, type State, type TabCount, type TabNode, type WindowId } from '@chord/core';
+import { uuidv7, chordsFor, countShows, isCrossSite, isInternalUrl, isNeverReadable, pageBadge, placeKey, usableDataIcon, nodeOf, type Command, type LiveTab, type NodeId, type State, type TabCount, type TabNode, type TabSandbox, type WindowId, type ChordId, looserMark, sandboxPolicy } from '@chord/core';
 import { isAgentInput } from './control/input';
-import { noteUserTab, userTabCatching, userTabCopied } from './control/user-watch';
+import { anyUserLease, noteUserTab, userTabCatching, userTabCopied } from './control/user-watch';
 import type { NavState } from '@chord/data';
 import { frameRadius } from '@chord/tokens';
-import { WebContentsView, type BrowserWindow, type HandlerDetails, type Session, type WebContents, type WindowOpenHandlerResponse } from 'electron';
+import { WebContentsView, webContents as electronContents, type BrowserWindow, type BrowserWindowConstructorOptions, type HandlerDetails, type Session, type WebContents, type WindowOpenHandlerResponse } from 'electron';
 import { windowIcon } from './app-icon';
 import { trimNavState } from './nav';
 import { platform } from './platform';
@@ -28,6 +28,8 @@ const faviconSites = (): Promise<typeof PasswordSites | null> =>
     throw error;
   })).catch(() => null);
 import { pageOf } from './view-page';
+import { hearSandboxReports, refuseMenuIntent, sameUrl, takeMenuIntent, topIsClean } from './menu-open';
+import { defaultHost, remakeGuest } from './sandbox-remake';
 import { iconOn, TabIconIndex } from './site-icons';
 import { holdFilePickers, bypassServiceWorkers, firstLoadPending, holdFailed, setFirstLoadPending } from './agents/pickers';
 import { agentGuardUp } from './control/page';
@@ -46,14 +48,203 @@ function siteOf(url: string): string | null {
     return null;
   }
 }
+/** The page that opened `contents`, if it's still there. */
+function openerOf(contents: WebContents): WebContents | undefined {
+  const frame = contents.opener;
+  const page = frame ? electronContents.fromFrame(frame) : undefined;
+  return page && !page.isDestroyed() ? page : undefined;
+}
+
+/**
+ * Who opened whom (#605 r2, Fable's SF1; #607's graph): each page Chord made from another's popup (a tab it adopted, a
+ * popup window), recorded in main as it's made. A page can't undo it: nulling `window.opener` or closing a window in
+ * between leaves it. M2's group rules (#607) build on this: `openedBy`, and `relatedPages`.
+ */
+export const openedBy = new WeakMap<WebContents, WebContents>();
+
+/** Each page `contents` came from, nearest first: its opener, its opener's, …, through closed ones too. */
+function openersOf(contents: WebContents): WebContents[] {
+  const out: WebContents[] = [];
+  for (let at = openedBy.get(contents); at && !out.includes(at) && at !== contents; at = openedBy.get(at)) out.push(at);
+  return out;
+}
+
+/**
+ * The pages related to `contents` (#598 made them related): every page it came from (openedBy, and its live `opener`),
+ * and every page that came from it, at any depth, live ones only. Not `contents` itself.
+ */
+export function relatedPages(contents: WebContents): WebContents[] {
+  const out = new Set<WebContents>();
+  const live = (c: WebContents | undefined): c is WebContents => Boolean(c && c !== contents && !c.isDestroyed());
+  for (const up of [...openersOf(contents), openerOf(contents)]) if (live(up)) out.add(up);
+  for (const other of electronContents.getAllWebContents()) {
+    if (!live(other)) continue;
+    if (openersOf(other).includes(contents) || openerOf(other) === contents) out.add(other);
+  }
+  return [...out];
+}
+
+/** A page related to `contents` that the assistant's click is setting things off in; none at all with no lease on (cheap). */
+export function relatedCatching(contents: WebContents): WebContents | null {
+  if (!anyUserLease()) return null;
+  return relatedPages(contents).find((page) => userTabCatching(page)) ?? null;
+}
+
+/** How long after your own click or key in a page its navigations are yours (#605 r2, SF2). */
+const YOURS_MS = 1000;
+/** Pages' last real input of yours (never one Chord sends for the assistant). */
+const yourInput = new WeakMap<WebContents, number>();
+/** Pages loading a navigation no page started (you typed an address, Back, Reload): their frames' loads are theirs. */
+const yourLoad = new WeakSet<WebContents>();
+
+/**
+ * Any frame of `contents` navigated (#605 r1, Fable's S3; #607's review) while the assistant's click is setting things
+ * off in the page that started it, or in a page related to it (`relatedPages`): refused, as a popup of that page is
+ * (A6), and said in the chat. Whoever started it: `opener.location`, a form of the opener's submitted, `opener.eval`, a
+ * name targeted, a form posted into a named popup, a related page's frame. Yours stays yours (#605 r2, SF2): what the
+ * page itself starts within a second of your click, key or touch there (once: the first such navigation spends it), and
+ * its frames' loads while it loads a navigation you
+ * made. Refused in a page the assistant is acting in itself, it's said there, in its own words. One listener per page:
+ * tabs (wire) and feature popups (wirePopup). M2's group rules build on this (#607).
+ */
+export function guardRelatedNavigations(contents: WebContents): void {
+  contents.on('input-event', (_event, input) => {
+    if (isAgentInput(contents)) return;
+    // A click, a key, or a touch (#605 r3): yours.
+    if (input.type === 'mouseDown' || input.type === 'keyDown' || input.type === 'rawKeyDown' || input.type === 'touchStart') yourInput.set(contents, Date.now());
+  });
+  contents.on('did-start-navigation', (details) => {
+    if (!details.isMainFrame || details.isSameDocument) return;
+    if (details.initiator) yourLoad.delete(contents);
+    else yourLoad.add(contents);
+  });
+  contents.on('did-stop-loading', () => yourLoad.delete(contents));
+  contents.on('will-frame-navigate', (event) => {
+    if (!anyUserLease()) return;
+    const by = event.initiator ? electronContents.fromFrame(event.initiator) : undefined;
+    const catcher = by && by !== contents && !by.isDestroyed() && userTabCatching(by) ? by : relatedCatching(contents);
+    if (!catcher) return;
+    // The page's own, on your input there, or a frame of a page loading what you asked for: yours.
+    const own = !by || by === contents;
+    if (own && !event.isMainFrame && yourLoad.has(contents)) return;
+    // Spent by the first navigation it lets through (#605 r3, Limit 2): a page that keeps trying after your one click
+    // gets one through, not every try for a second.
+    if (own && Date.now() - (yourInput.get(contents) ?? 0) < YOURS_MS) {
+      yourInput.delete(contents);
+      return;
+    }
+    event.preventDefault();
+    const url = event.url.slice(0, 4096);
+    // Its own move, in a page the assistant is acting in itself: said there. Set off from the catching page: said there.
+    if (own && userTabCatching(contents)) noteUserTab(contents, 'related', url);
+    else noteUserTab(catcher, 'popup', url);
+  });
+}
+
+/**
+ * A popup Electron made that won't be a tab (#598): handed back, as Electron wants, and closed once it has it. Its first
+ * request may have gone out by then, in its opener's session (with its opener's proxy and rules): a request the opener's
+ * page could have made itself (#605 r1, N2).
+ */
+function closeLater(guest: WebContents): WebContents {
+  setImmediate(() => {
+    if (!guest.isDestroyed()) guest.close();
+  });
+  return guest;
+}
+/**
+ * A page made with JavaScript off (#601 PR 2, a no-scripts original): what it opens is made so too (#617 r1, Fable's
+ * B1). A popup keeps its frame's sandbox flags, and the remake's frame has allow-scripts (it opens the page), so only
+ * this keeps a remade page's popups from running scripts, with its site's origin if the original had it.
+ */
+function scriptsOffFor(opener: WebContents, response: WindowOpenHandlerResponse): WindowOpenHandlerResponse {
+  if (response.action !== 'allow' || !scriptsOff.has(opener)) return response;
+  const options = response.overrideBrowserWindowOptions ?? {};
+  const make = response.createWindow;
+  return {
+    ...response,
+    overrideBrowserWindowOptions: { ...options, webPreferences: { ...options.webPreferences, javascript: false } },
+    // Its popup is one too, and so on down (a popup window's are, in wirePopup).
+    ...(make
+      ? {
+          createWindow: (o: BrowserWindowConstructorOptions) => {
+            scriptsOff.add((o as { webContents: WebContents }).webContents);
+            return make(o);
+          },
+        }
+      : {}),
+  };
+}
+/**
+ * #625: popups asked for while their opener's top document had said, from Chord's world, that it isn't sandboxed: the
+ * opener, and the address asked for. Its first navigation tells whose flags it got (its initiator frame, which a page
+ * can't forge); from that top, it gets no mark at all (watchSandbox).
+ */
+const cleanTopOf = new WeakMap<WebContents, { from: WebContents; url: string }>();
+/** What a clean top asks for (#625): its popups are remembered with it, the opener's report read now, at the handler. */
+function cleanTopFor(opener: WebContents, url: string, marked: boolean, response: WindowOpenHandlerResponse): WindowOpenHandlerResponse {
+  const make = response.createWindow;
+  // As the page menu's rule (#626 r1, Fable's N5): never from a sandboxed popup's page, whatever its top said.
+  if (response.action !== 'allow' || !make || marked || opener.isDestroyed() || !topIsClean(opener, opener.getURL())) return response;
+  return {
+    ...response,
+    createWindow: (o: BrowserWindowConstructorOptions) => {
+      cleanTopOf.set((o as { webContents: WebContents }).webContents, { from: opener, url });
+      return make(o);
+    },
+  };
+}
+
+/** Pages made with JavaScript off (#617 r1): a remade no-scripts page, and what each opens. Electron can't be asked. */
+const scriptsOff = new WeakSet<WebContents>();
+/**
+ * The view for a page Chromium made (an adopted popup, Peek's or a mini window's, a remade one), with its preferences
+ * whole: a view made around a page with none drops what it was made with, and the first recompute (a load, a colour
+ * scheme, a user agent) turned scripts back on in a JavaScript-off page (#617 r2, Fable's B1, measured in the
+ * container). Every wrap of a guest goes through here, so none can forget.
+ */
+function guestView(guest: WebContents): WebContentsView {
+  return new WebContentsView({
+    webContents: guest,
+    webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false, ...(scriptsOff.has(guest) ? { javascript: false } : {}) },
+  });
+}
+/** #598's look at an adopted popup's page: #68's probe (frames.ts), in a world of its own. */
+export const SANDBOX_WORLD = 4450;
+/** What a look that got no answer in time gives: pending still while the page loads, a mark once it's stopped. */
+const NO_ANSWER = Symbol('no answer');
+/**
+ * #601: what's known of a page's sandbox, from that world: #68's probe (Chromium's message) and whether its origin is
+ * opaque (no `allow-same-origin`), and whether the document is the page's own, an http(s) one, as it says itself (#609
+ * r2, Fable's BL-1: Chromium's error page for a load that failed isn't sandboxed, though the address it shows is the
+ * failed one). Nothing in the page changes, and nothing runs in it (#609 r1, B1: an inserted script
+ * reached strict-CSP sites' reports, and a page could see it). Whether its scripts run (#601 PR 2): the `scripting`
+ * media feature, read from this world, which writes nothing (#617 r1, B: a `<noscript>` parse is a Trusted Types sink,
+ * so it threw and sent the site a report). Measured in the container: it matched the page's own script on every CSP
+ * sandbox, `javascript: false`, and Trusted Types, from this world (the preload's world can't tell: it said scripts
+ * ran with JavaScript off). Each part its own try: one that throws is unknown, never the others.
+ */
+export const SANDBOX_LOOK = `(() => {
+  let domain, opaque, scripts, web;
+  try { document.domain = ''; domain = 'no throw'; } catch (e) { try { domain = String(e && e.message); } catch {} }
+  try { opaque = self.origin === 'null'; } catch {}
+  try { scripts = matchMedia('(scripting: enabled)').matches ? true : matchMedia('(scripting: none)').matches ? false : undefined; } catch {}
+  try { web = location.protocol === 'http:' || location.protocol === 'https:'; } catch {}
+  return { domain, opaque, scripts, web };
+})()`;
+export const CLEAN_DOMAIN_ANSWER = "Failed to set the 'domain' property on 'Document': '' is an empty domain.";
+/** Chromium's answer for a sandboxed page (#601 PR 2: a remade page must give this one, word for word). */
+export const SANDBOXED_DOMAIN_ANSWER = "Failed to set the 'domain' property on 'Document': Assignment is forbidden for sandboxed iframes.";
 const MAX_CRASH_RELOADS = 2;
 /** A navigation this soon after a click (or Enter) in the page counts as you following a link, not the page redirecting itself. */
 const LINK_GESTURE_MS = 1500;
 
+export type PopupRefusal = 'chord' | 'signins' | 'nowhere';
+
 export interface TabManagerDeps {
   state(): State;
   dispatch(command: Command): void;
-  sessionFor(node: TabNode): Session;
+  sessionFor(node: Pick<TabNode, 'chordId'>): Session;
   /**
    * While a session's proxy is being set, what its pages wait for before they load (ARCHITECTURE.md §9,
    * Proxies): a page never starts the old way. Null, almost always, when it's in place.
@@ -72,6 +263,31 @@ export interface TabManagerDeps {
   onPopupCreated(contents: WebContents, openerNodeId: NodeId): void;
   /** A link in a pinned tab leads to another site: it opens in Peek (DESIGN.md §8.5), from `origin` (in the page) if known. */
   onPeek(openerNodeId: NodeId, url: string, origin: { x: number; y: number } | null): void;
+  /**
+   * The popup a pinned tab's link to another site made (#606): Peek shows that page, not a fresh one (it keeps what the
+   * page that opened it set on it, a sandboxed frame's flags above all). Whether Peek took it, now: never queued (B4).
+   */
+  onPeekGuest(openerNodeId: NodeId, url: string, guest: WebContents): boolean;
+  /**
+   * Where Peek's page's new-tab links go as tabs (#606): Peek's window and its pinned tab's chord. Never a window made
+   * for it (#613 r1: a page's script could open Chord windows with no gesture).
+   */
+  floatingHome?(floatingId: NodeId): { windowId: WindowId; chordId: ChordId } | undefined;
+  /** Whether this floating page is a mini window's: its new-tab links open as mini windows of their own (#613 r1). */
+  isMini?(floatingId: NodeId): boolean;
+  /** A mini window's new-tab link: the popup Chromium made, in a mini window of its own, its chord as the first's. Shown? */
+  onMiniGuest?(floatingId: NodeId, url: string, guest: WebContents): boolean;
+  /** A link opened as a tab behind, from a floating page or Peek's fallback (#606): said there, with Show. */
+  onOpenedBehind?(floatingId: NodeId, windowId: WindowId, nodeId: NodeId): void;
+  /** A sandboxed popup's tab's page, made again or closed by the tripwire (#601 PR 2): windows showing the tab take it, or the frame. */
+  onSandboxedPage?(nodeId: NodeId): void;
+  /** The remake's hidden host (#601 PR 2; a seam for tests). */
+  createRemakeHost?(session: Session): WebContentsView;
+  /**
+   * A link that wanted a new tab, refused before any page was made (#598, #606), said where the person is: `chord`, a
+   * chord the window can't show; `signins`, its page's sign-ins aren't that chord's; `nowhere`, no window to put it in.
+   */
+  onPopupRefused?(windowId: WindowId | undefined, url: string, why?: PopupRefusal): void;
   /**
    * An outside agent's tab (S18): its page gets no dialogs (Electron's `disableDialogs`, so none is ever a native
    * modal and no read hangs on one), its preload knows it (AGENT_TAB_ARG: it holds them, and file pickers), and it
@@ -423,11 +639,50 @@ export class TabManager {
     if (nav) this.pendingHistory.set(nodeId, nav);
   }
 
+  /** Popups on their way to being tabs (#598), each until tab.open's view.ensure makes its view (openAdopted). */
+  private readonly adopting = new Map<NodeId, WebContents>();
+  /** Floating pages' sandbox marks (#606, SF1), by the id each would have as a tab: a popup's, till it answers clean. */
+  private readonly floatingMarks = new Map<NodeId, TabSandbox>();
+  /** Remakes in flight (#601 PR 2, B4), one per tab: sleep, destroy (a close, a move, holdTabs) cancel theirs. */
+  private readonly remaking = new Map<NodeId, { cancelled: boolean }>();
+  /** Pages made again (#601 PR 2): what they answer never moves a mark (it's frozen at the remake), and a clean one closes them. */
+  private readonly remade = new WeakSet<WebContents>();
+
   ensure(nodeId: NodeId): WebContentsView | undefined {
     const existing = this.views.get(nodeId);
     if (existing) return existing;
     const node = nodeOf(this.deps.state(), nodeId);
     if (node?.kind !== 'tab') return undefined;
+    const guest = this.adopting.get(nodeId);
+    if (guest) {
+      // A popup made into this tab (openFrom): its view, around the page Chromium made, which loads itself.
+      this.adopting.delete(nodeId);
+      const view = guestView(guest);
+      view.setBorderRadius(frameRadius[platform]);
+      this.views.set(nodeId, view);
+      this.wire(nodeId, guest, false);
+      this.deps.onContentsCreated(guest, nodeId);
+      this.watchSandbox(nodeId, guest);
+      // Muted stays muted, as a fresh page's (#601's review, B4).
+      if (node.muted) guest.setAudioMuted(true);
+      return view;
+    }
+    // A sandboxed popup's tab (#601): never a fresh page of its own, which would drop the limits its site opened it
+    // with. Its page only ever came adopted (above); with it gone (asleep, a relaunch, archived, reopened, another
+    // chord's sign-ins, a duplicate), Chord's frame says why instead. The one gate: nothing makes such a tab's page but
+    // this (#601's review, B4).
+    // Chord's own pages (its session, never the site's) aren't a fresh page of the site: a marked tab may show them
+    // (#609 r1, N2). The way back to the web stays here.
+    if (node.sandbox && isInternalUrl(node.url) && this.deps.state().live[nodeId]?.sandboxBlocked) {
+      // Chord's page now, not the frame.
+      queueMicrotask(() => this.deps.dispatch({ t: 'tab.live', nodeId, live: { sandboxBlocked: false } }));
+    }
+    // PR 2: its page made again with its limits put back (remake), never a fresh one; Chord's frame if that can't be
+    // done, till Try again.
+    if (node.sandbox && !isInternalUrl(node.url)) {
+      if (!this.remaking.has(nodeId) && !this.deps.state().live[nodeId]?.sandboxBlocked) this.remake(nodeId, node);
+      return undefined;
+    }
 
     const internal = isInternalUrl(node.url);
     const view = internal
@@ -560,6 +815,11 @@ export class TabManager {
       // Its address instead, once the session is ready (Neon's NN2, round 1 of #323); never over a load asked for
       // since, waiting or already loading (round 2).
       if (contents.isDestroyed() || contents.navigationHistory.length() > 0 || this.loadTurns.get(contents) !== turn) return;
+      // A remade page is never loaded fresh (#617 r2, Opus's N-1): the tripwire closes it, and the frame shows.
+      if (this.remade.has(contents)) {
+        const nodeId = this.nodeFor(contents);
+        return nodeId ? this.tripped(nodeId, contents) : undefined;
+      }
       this.whenProxied(contents, () => void contents.loadURL(url).catch(() => {}));
     });
   }
@@ -570,15 +830,25 @@ export class TabManager {
    * without reloading. Its reports to the store wait until then; its visits
    * still count as history unless it's private.
    */
-  createFloating(nodeId: NodeId, { session, url, private: isPrivate }: { session: Session; url: string; private: boolean }): WebContentsView {
-    const view = new WebContentsView({
-      webPreferences: { session, sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false },
-    });
-    this.floating.set(nodeId, { view, private: isPrivate, url });
+  createFloating(nodeId: NodeId, { session, url, private: isPrivate, guest }: { session: Session; url: string; private: boolean; guest?: WebContents }): WebContentsView {
+    // A popup Chromium made (#606: Peek's, from a pinned tab's link): its view is made around it, and it loads itself.
+    const view = guest
+      ? guestView(guest)
+      : new WebContentsView({
+          webPreferences: { session, sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false },
+        });
+    // A popup its opener can still reach: about:blank till its first page commits, as an adopted tab (#605).
+    this.floating.set(nodeId, { view, private: isPrivate, url: guest?.opener ? 'about:blank' : url });
     // The page as made: the view forgets it once it's destroyed (view-page.ts), and the proxy may take a while.
     const contents = view.webContents;
     this.wire(nodeId, contents, false);
     this.deps.onContentsCreated(contents, nodeId);
+    if (guest) {
+      // Pending till its page answers, as an adopted tab's (#606, SF1): Open as tab carries it to the tab's node.
+      this.floatingMarks.set(nodeId, { state: 'pending' });
+      this.watchSandbox(nodeId, guest);
+      return view;
+    }
     this.whenProxied(contents, () => {
       void contents.loadURL(url).catch(() => {
         // Load failures show in the page itself, as they would in a tab.
@@ -604,6 +874,14 @@ export class TabManager {
     return undefined;
   }
 
+  /**
+   * A floating page's sandbox mark (#606, SF1), as a tab's node has one (#601): a popup's page, pending till it
+   * answers. What it becomes as a tab carries it (tab.adopt's `sandbox`), so it's never made fresh later.
+   */
+  floatingSandbox(nodeId: NodeId): TabSandbox | undefined {
+    return this.floatingMarks.get(nodeId);
+  }
+
   getFloating(nodeId: NodeId): WebContentsView | undefined {
     return this.floating.get(nodeId)?.view;
   }
@@ -613,8 +891,13 @@ export class TabManager {
     const page = this.floating.get(nodeId);
     if (!page || !pageOf(page.view)) return undefined;
     this.floating.delete(nodeId);
+    // Its mark is the node's now (tab.adopt's `sandbox`, read first: floatingSandbox).
+    this.floatingMarks.delete(nodeId);
     this.views.set(nodeId, page.view);
     page.view.setBorderRadius(frameRadius[platform]);
+    // A tab now: closing itself closes it, as any tab's page (#605 r2's nit).
+    const contents = pageOf(page.view);
+    if (contents) this.closeTabWithPage(nodeId, page.view, contents);
     return page.view;
   }
 
@@ -630,6 +913,7 @@ export class TabManager {
   closeFloating(nodeId: NodeId): void {
     const page = this.floating.get(nodeId);
     this.floating.delete(nodeId);
+    this.floatingMarks.delete(nodeId);
     const contents = pageOf(page?.view);
     // A page's close takes a moment: a load waiting for its session never starts in it (Neon's SF2, round 1 of #292).
     if (contents) this.stopWaiting(contents);
@@ -701,11 +985,15 @@ export class TabManager {
   /** Close the tab's page, keeping its history to load when it's shown again. */
   sleep(nodeId: NodeId): void {
     const nav = this.history(nodeId);
+    // Asleep isn't closed: a sandboxed popup's tab keeps its node's mark (#601), so its next page is Chord's frame, never
+    // a fresh one.
     this.destroy(nodeId);
     this.restoreHistoryOnLoad(nodeId, nav);
   }
 
   destroy(nodeId: NodeId): void {
+    // A remake on its way is let go (#601 PR 2, B4): its guest is closed when it comes.
+    this.cancelRemake(nodeId);
     const view = this.views.get(nodeId);
     const contents = pageOf(view);
     // What its hold holds fails first, while the debugger that holds it is still on (#115, SF1: a held send never
@@ -871,8 +1159,13 @@ export class TabManager {
       if (this.badges.delete(nodeId)) live({ badge: null });
     });
 
-    contents.setWindowOpenHandler((details) => this.openFrom(nodeId, details, agentPage));
-    contents.on('did-create-window', (popup) => this.wirePopup(popup, nodeId));
+    // The page menu's open from a frame (#606, route 6) reads what its page said of itself.
+    hearSandboxReports(contents);
+    contents.setWindowOpenHandler((details) => scriptsOffFor(contents, cleanTopFor(contents, details.url, this.marked(nodeId), this.openFrom(nodeId, details, agentPage, contents))));
+    contents.on('did-create-window', (popup) => this.wirePopup(popup, nodeId, contents));
+    guardRelatedNavigations(contents);
+    const tabView = this.views.get(nodeId);
+    if (tabView && pageOf(tabView) === contents) this.closeTabWithPage(nodeId, tabView, contents);
 
     // Peek (DESIGN.md §8.5): following a link in a pinned tab to another site opens it in Peek, so
     // the pinned page stays put. Only links you follow: a page redirecting itself (sign-in flows)
@@ -899,10 +1192,30 @@ export class TabManager {
     });
   }
 
+  /**
+   * A page that closes itself (`window.close()`, or its opener's `w.close()`): its tab goes too, never left on a page
+   * that's gone, which nothing reloads (#605 r1, Fable's S4). Electron's `close` (undocumented: its CloseContents, before
+   * the page is destroyed) says the page asked; a page destroyed otherwise (quitting, its window going) never does.
+   * Chord's own closes (a close, sleeping, a move) take the page off the tab first, so they never land here.
+   */
+  private closeTabWithPage(nodeId: NodeId, tabView: WebContentsView, contents: WebContents): void {
+    (contents as unknown as NodeJS.EventEmitter).once('close', () => {
+      // Still this tab's view as its page asked: nothing of Chord's took it off first.
+      if (this.views.get(nodeId) !== tabView) return;
+      // The window that shows the tab, or one that can show its chord (#605 r2): tab.close lands that window elsewhere.
+      const state = this.deps.state();
+      const node = nodeOf(state, nodeId);
+      const windowId = this.deps.windowFor(nodeId) ?? (node ? Object.keys(state.windows).find((id) => chordsFor(state, id).some((c) => c.id === node.chordId)) : undefined);
+      if (windowId) this.deps.dispatch({ t: 'tab.close', windowId, nodeId });
+    });
+  }
+
   /** Whether following `url` from this tab's page opens Peek: it's pinned, and the link leaves its site. */
   private leadsToPeek(nodeId: NodeId, contents: WebContents, url: string): boolean {
     const node = nodeOf(this.deps.state(), nodeId);
-    return node?.kind === 'tab' && node.section === 'pinned' && this.views.get(nodeId)?.webContents === contents && isCrossSite(contents.getURL(), url);
+    // Never from a sandboxed popup's tab (#606, B1): Peek's page would be a fresh one, without its limits. Its link opens
+    // in the tab itself, as any tab's.
+    return node?.kind === 'tab' && node.section === 'pinned' && !node.sandbox && this.views.get(nodeId)?.webContents === contents && isCrossSite(contents.getURL(), url);
   }
 
   /**
@@ -911,23 +1224,29 @@ export class TabManager {
    * keeping window.opener so they can report back. Everything else becomes a
    * tab in the opener's Chord window.
    */
-  private openFrom(openerNodeId: NodeId, { url, disposition, features }: HandlerDetails, agentPage = Boolean(this.deps.agentTab?.(openerNodeId))): WindowOpenHandlerResponse {
-    // An agent's tab (S18) opens nothing: no window, no tab of yours. The agent hears of it.
+  private openFrom(openerNodeId: NodeId, details: HandlerDetails, agentPage = Boolean(this.deps.agentTab?.(openerNodeId)), from?: WebContents): WindowOpenHandlerResponse {
+    const { url, features } = details;
+    let { disposition } = details;
+    // An agent's tab (S18) opens nothing: no window, no tab of yours. Your menu's open there is refused as such, and the
+    // menu says so (#613 r1, Fable's S4); anything else, the agent hears of.
     if (agentPage) {
-      this.deps.onAgentRefused?.(openerNodeId, 'popup', url);
+      if (!(from && refuseMenuIntent(from, details, 'agent'))) this.deps.onAgentRefused?.(openerNodeId, 'popup', url);
       return { action: 'deny' };
     }
+    // The page menu's open from a frame (#606, SF4): yours, its background as asked, never Peek. One-shot.
+    const intent = from ? takeMenuIntent(from, details) : undefined;
+    if (intent) disposition = intent.background ? 'background-tab' : 'foreground-tab';
     // What the assistant's click set off in a tab of yours (S18 M2e-2b, A6; Neon's B5 and B1 on #150): nothing opens. A
     // window would be unwatched; a new tab, in front or behind, would load with no lease of its own (a download saved
     // unasked, a redirect to an address that deletes or signs out). Said in the chat; the assistant can go there itself,
     // and leaving the site asks every time.
     const opener = pageOf(this.views.get(openerNodeId));
-    if (opener !== undefined && userTabCatching(opener)) {
+    if (opener !== undefined && !intent && userTabCatching(opener)) {
       // Whole (to 4096): the note judges it by its site, then cuts it (#374, Neon's SF1).
       noteUserTab(opener, 'popup', url.slice(0, 4096));
       return { action: 'deny' };
     }
-    if (disposition === 'new-window' && features) {
+    if (!intent && disposition === 'new-window' && features) {
       return {
         action: 'allow',
         overrideBrowserWindowOptions: {
@@ -940,31 +1259,393 @@ export class TabManager {
       };
     }
     if (!/^https?:/i.test(url)) return { action: 'deny' };
-    // Peek and mini windows keep to themselves: a link that wants a new tab opens right there.
+    // A floating page's (Peek's, a mini window's) link that wants a new tab (#606, routes 3 and 4). Never its address
+    // loaded in the floating page's own top: a fresh page there drops a sandboxed frame's flags, and moves a top the
+    // frame wasn't allowed to. Main can't tell a sandboxed frame's link from any other here, so every one goes so: the
+    // popup Chromium makes, keeping what its frame set on it.
     const floating = this.floating.get(openerNodeId);
     if (floating) {
-      // Once its session is ready, over any load still waiting (#326).
       const page = pageOf(floating.view);
-      if (page) this.load(page, url);
-      return { action: 'deny' };
+      if (!page) return { action: 'deny' };
+      const background = intent ? intent.background : true;
+      // A mini window's: a mini window of its own, where you're looking (#613 r1, the planner's call), in its sign-ins.
+      if (this.deps.isMini?.(openerNodeId)) {
+        return {
+          action: 'allow',
+          outlivesOpener: true,
+          overrideBrowserWindowOptions: { webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false } },
+          createWindow: (options) => {
+            const guest = (options as { webContents: WebContents }).webContents;
+            if (page.isDestroyed() || guest.session !== page.session) return closeLater(guest);
+            // Who opened it (#605 r2, SF1): the frame's page, or the mini window's; #605's related-navigation guard
+            // reads it (#613 r2, Fable's S1).
+            openedBy.set(guest, (guest.opener ? electronContents.fromFrame(guest.opener) : undefined) ?? page);
+            if (!this.deps.onMiniGuest?.(openerNodeId, url, guest)) return closeLater(guest);
+            return guest;
+          },
+        };
+      }
+      // Peek's: a tab behind (in front, if your menu asked) in Peek's window and its pinned tab's chord, said with Show.
+      // What can be known before any page is made is refused before one is, and said (#613 r1, S5).
+      const home = this.deps.floatingHome?.(openerNodeId);
+      if (!home) {
+        this.deps.onPopupRefused?.(undefined, url, 'nowhere');
+        return { action: 'deny' };
+      }
+      if (!chordsFor(this.deps.state(), home.windowId).some((c) => c.id === home.chordId)) {
+        this.deps.onPopupRefused?.(home.windowId, url, 'chord');
+        return { action: 'deny' };
+      }
+      if (this.deps.sessionFor({ chordId: home.chordId }) !== page.session) {
+        this.deps.onPopupRefused?.(home.windowId, url, 'signins');
+        return { action: 'deny' };
+      }
+      return {
+        action: 'allow',
+        outlivesOpener: true,
+        overrideBrowserWindowOptions: { webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false } },
+        createWindow: (options) => {
+          const guest = (options as { webContents: WebContents }).webContents;
+          // Checked again, now there's a page (fail closed, #606, SF9): its sign-ins are the floating page's and the chord's.
+          if (page.isDestroyed() || guest.session !== page.session || this.deps.sessionFor({ chordId: home.chordId }) !== guest.session) return closeLater(guest);
+          const by = (guest.opener ? electronContents.fromFrame(guest.opener) : undefined) ?? page;
+          const nodeId = this.adoptAsTab(home.windowId, home.chordId, by, url, guest, background);
+          if (!nodeId) return closeLater(guest);
+          if (background) this.deps.onOpenedBehind?.(openerNodeId, home.windowId, nodeId);
+          return guest;
+        },
+      };
     }
-    // A pinned tab's link to another site opens in Peek, unless it was asked for in the background (⌘/Ctrl-click).
-    if (disposition !== 'background-tab' && opener && this.leadsToPeek(openerNodeId, opener, url)) {
-      this.deps.onPeek(openerNodeId, url, null);
-      return { action: 'deny' };
+    // A pinned tab's link to another site opens in Peek, unless it was asked for in the background (⌘/Ctrl-click). Peek
+    // shows the popup Chromium makes (#606, route 1), so it keeps what its frame set on it; one Peek can't take now (it's
+    // growing into a tab, or its window isn't showing the pinned tab) is a tab behind, never held for later (B4).
+    if (!intent && disposition !== 'background-tab' && opener && this.leadsToPeek(openerNodeId, opener, url)) {
+      const peekWindow = this.deps.windowFor(openerNodeId);
+      // No window for it: refused before any page, as the general path does (#613 r1, S5), and said.
+      if (!peekWindow) {
+        this.deps.onPopupRefused?.(undefined, url, 'nowhere');
+        return { action: 'deny' };
+      }
+      return {
+        action: 'allow',
+        outlivesOpener: true,
+        overrideBrowserWindowOptions: { webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false } },
+        createWindow: (options) => {
+          const guest = (options as { webContents: WebContents }).webContents;
+          const node = nodeOf(this.deps.state(), openerNodeId);
+          if (node?.kind !== 'tab' || this.deps.agentTab?.(openerNodeId) || this.deps.sessionFor(node) !== guest.session) return closeLater(guest);
+          const by = (guest.opener ? electronContents.fromFrame(guest.opener) : undefined) ?? pageOf(this.views.get(openerNodeId));
+          if (by) openedBy.set(guest, by);
+          if (this.deps.onPeekGuest(openerNodeId, url, guest)) return guest;
+          // Peek can't take it now (growing, about 300 ms; or its window isn't showing the pinned tab): a tab behind, said.
+          const nodeId = this.adoptAsTab(peekWindow, node.chordId, by, url, guest, true);
+          if (!nodeId) return closeLater(guest);
+          this.deps.onOpenedBehind?.(openerNodeId, peekWindow, nodeId);
+          return guest;
+        },
+      };
     }
     const windowId = this.deps.windowFor(openerNodeId);
-    if (windowId) this.deps.dispatch({ t: 'tab.open', windowId, url, background: disposition === 'background-tab' });
-    return { action: 'deny' };
+    if (!windowId) return { action: 'deny' };
+    // What can be known before any page is made, refused before one is (#605 r1, Fable's N1): no request of a link or
+    // a form that won't be a tab ever leaves. Not a tab's; or its chord one the window can't show (said there).
+    const state = this.deps.state();
+    const openerNode = nodeOf(state, openerNodeId);
+    if (openerNode?.kind !== 'tab') return { action: 'deny' };
+    if (!chordsFor(state, windowId).some((c) => c.id === openerNode.chordId)) {
+      this.deps.onPopupRefused?.(windowId, url, 'chord');
+      return { action: 'deny' };
+    }
+    // The tab is the popup Chromium makes (#598), not a fresh page loading its address: so it keeps what the page that
+    // opened it set on it. A sandboxed frame's or page's flags above all (unless it allowed
+    // `allow-popups-to-escape-sandbox`), and a form's POST, and `window.opener` for a `window.open` without `noopener`,
+    // as in Chrome. It outlives its opener, as a tab does. Every disposition that wants a tab (Alt-click's
+    // `save-to-disk` too, #605 r1, Fable's N2: a fresh page there would be unsandboxed, its download allowed).
+    return {
+      action: 'allow',
+      outlivesOpener: true,
+      // Its page's preferences, set here, never left to Electron's copy of the opener's and the page's own `features`
+      // (`noopener,nodeIntegration=yes` comes this way: #605 r1, N1).
+      overrideBrowserWindowOptions: { webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false } },
+      createWindow: (options) => this.openAdopted(openerNodeId, windowId, url, (options as { webContents: WebContents }).webContents, disposition === 'background-tab'),
+    };
   }
 
-  private wirePopup(popup: BrowserWindow, openerNodeId: NodeId): void {
+  /**
+   * The popup `guest` becomes a new tab in `windowId`, its view made at once (a background tab's too), so every path
+   * that walks the tabs (a proxy's hold, a close) sees it from its first load on. Electron wants `guest` back whatever
+   * happens: one that can't be a tab here is closed instead, never a tab of a fresh page in its place (which would drop
+   * its sandbox). It goes in its opener's chord, whose sign-ins (session) it lives in; a window that can't show that
+   * chord makes no tab, and says so.
+   */
+  private openAdopted(openerNodeId: NodeId, windowId: WindowId, url: string, guest: WebContents, background: boolean): WebContents {
+    const opener = nodeOf(this.deps.state(), openerNodeId);
+    // Checked again, now there's a page (openFrom checked what it could): fail closed. Not a tab's, an agent's chord
+    // (an agent's tab opens nothing: openFrom), or not its opener's sign-ins.
+    if (opener?.kind !== 'tab' || this.deps.agentTab?.(openerNodeId) || this.deps.sessionFor(opener) !== guest.session) return closeLater(guest);
+    // Who opened it (#605 r2, SF1): the page whose frame asked, or the opener tab's page; kept whatever its page does.
+    const by = (guest.opener ? electronContents.fromFrame(guest.opener) : undefined) ?? pageOf(this.views.get(openerNodeId));
+    return this.adoptAsTab(windowId, opener.chordId, by, url, guest, background) ? guest : closeLater(guest);
+  }
+
+  /** openAdopted's tab, for a tab's popup or a floating page's (#606): its id, or null if none was made (said). */
+  private adoptAsTab(windowId: WindowId, chordId: ChordId, by: WebContents | undefined, url: string, guest: WebContents, background: boolean): NodeId | null {
+    const nodeId = uuidv7();
+    this.adopting.set(nodeId, guest);
+    if (by) openedBy.set(guest, by);
+    // Its address till its first page commits: what its page is. One its opener can still reach (`window.opener`) could
+    // be written into at the address asked for (open, stop, document.write), so that one shows about:blank, as Chrome.
+    const shown = guest.opener ? 'about:blank' : url;
+    // Born pending (#601): counted as sandboxed, kept so in chord.db, till its page first answers.
+    this.deps.dispatch({ t: 'tab.open', windowId, url: shown, background, id: nodeId, chordId, sandbox: { state: 'pending' } });
+    // tab.open's view.ensure took it; still here, no tab was made.
+    if (this.adopting.delete(nodeId)) {
+      this.deps.onPopupRefused?.(windowId, url, 'chord');
+      return null;
+    }
+    return nodeId;
+  }
+
+  /** Whether this tab's page, or its floating page, is a sandboxed popup's (pending or marked), as the page menu asks (#606). */
+  private marked(nodeId: NodeId): boolean {
+    const node = nodeOf(this.deps.state(), nodeId);
+    return (node?.kind === 'tab' && Boolean(node.sandbox)) || this.floatingMarks.has(nodeId);
+  }
+
+  /** Chord's frame for a sandboxed popup's tab with no page (#601): it says why, with Try again and Close tab. */
+  private blockSandboxed(nodeId: NodeId): void {
+    if (!this.deps.state().live[nodeId]?.sandboxBlocked) queueMicrotask(() => this.deps.dispatch({ t: 'tab.live', nodeId, live: { sandboxBlocked: true, loading: false } }));
+  }
+
+  private cancelRemake(nodeId: NodeId): void {
+    const job = this.remaking.get(nodeId);
+    if (!job) return;
+    job.cancelled = true;
+    this.remaking.delete(nodeId);
+  }
+
+  /**
+   * Try again, from Chord's frame (#601 PR 2): the remake once more, never a reload or a fresh page. Whether there was
+   * one to try (a marked tab with no page, its frame showing).
+   */
+  retrySandboxed(nodeId: NodeId): boolean {
+    const node = nodeOf(this.deps.state(), nodeId);
+    if (node?.kind !== 'tab' || !node.sandbox || this.views.has(nodeId) || this.remaking.has(nodeId) || isInternalUrl(node.url)) return false;
+    this.remake(nodeId, node);
+    return true;
+  }
+
+  /**
+   * A sandboxed popup's tab's page, made again with its limits (#601 PR 2; sandbox-remake.ts): the policy its mark
+   * gives, in its own sign-ins. Async against the synchronous `ensure` (B4): one per tab, cancellable; on arrival the
+   * tab must still be there, marked, with no page, in the guest's session, or the guest is closed. Then it's the tab's
+   * page, and its history (kept for `history()` meanwhile) is restored through the session's gate.
+   */
+  private remake(nodeId: NodeId, node: TabNode): void {
+    const mark = node.sandbox!;
+    // An agent's tab is never a popup's (it opens none); if one were marked, nothing is made for it.
+    if (this.deps.agentTab?.(nodeId)) return this.blockSandboxed(nodeId);
+    const job = { cancelled: false };
+    this.remaking.set(nodeId, job);
+    // Frozen at the first remake (#601 plan v2): a tab still pending (Chord closed before its page said) is marked with
+    // the strictest policy it's made with, and a remade page's clean answer can never clear it.
+    const session = this.deps.sessionFor(node);
+    // Never from inside ensure itself (it runs in the store's effects).
+    queueMicrotask(() => {
+      if (mark.state === 'pending') this.deps.dispatch({ t: 'tab.sandbox', nodeId, sandbox: { state: 'marked', opaque: true } });
+      if (this.remaking.get(nodeId) === job) this.deps.dispatch({ t: 'tab.live', nodeId, live: { sandboxBlocked: false, loading: true } });
+    });
+    const deps = {
+      createHost: this.deps.createRemakeHost ?? defaultHost,
+      look: (guest: WebContents) => pageCall(guest.executeJavaScriptInIsolatedWorld(SANDBOX_WORLD, [{ code: SANDBOX_LOOK }]), undefined),
+      sandboxed: SANDBOXED_DOMAIN_ANSWER,
+    };
+    const gone = () => job.cancelled || this.remaking.get(nodeId) !== job;
+    const startUrl = node.url;
+    void remakeGuest(session, sandboxPolicy(mark), deps, gone).then((guest) => {
+      const mine = !gone();
+      if (mine) this.remaking.delete(nodeId);
+      const now = nodeOf(this.deps.state(), nodeId);
+      const still = mine && now?.kind === 'tab' && Boolean(now.sandbox) && !this.views.has(nodeId) && !isInternalUrl(now.url);
+      if (!guest || guest.isDestroyed() || !still || this.deps.sessionFor(now as TabNode) !== guest.session) {
+        if (guest && !guest.isDestroyed()) guest.close();
+        if (still) this.blockSandboxed(nodeId);
+        return;
+      }
+      // An address typed meanwhile (#617 r1, Fable's N2): the page goes there, never back to its old history.
+      if ((now as TabNode).url !== startUrl) this.pendingHistory.delete(nodeId);
+      this.adoptRemade(nodeId, now as TabNode, guest);
+    });
+  }
+
+  /** The remade guest as the tab's page: wired as any, its history restored (or its address loaded) once its session's ready. */
+  private adoptRemade(nodeId: NodeId, node: TabNode, guest: WebContents): void {
+    // Made with JavaScript off (a no-scripts policy): its view keeps it so, and what it opens is too (#617 r1, r2).
+    if (!sandboxPolicy(node.sandbox!).scripts) scriptsOff.add(guest);
+    const view = guestView(guest);
+    view.setBorderRadius(frameRadius[platform]);
+    this.views.set(nodeId, view);
+    this.remade.add(guest);
+    this.wire(nodeId, guest, false);
+    this.deps.onContentsCreated(guest, nodeId);
+    this.watchSandbox(nodeId, guest);
+    // The fresh page's tail (#601's review): muted stays muted, its history restored, through the gate.
+    if (node.muted) guest.setAudioMuted(true);
+    // Always a history restored: one with none gets its address as its one entry (#617 r1). (The load that ran scripts
+    // with JavaScript off was the view dropping its preferences: guestView, r2.)
+    const nav = this.pendingHistory.get(nodeId) ?? { entries: [{ url: node.url, title: node.title ?? '' }], index: 0 };
+    this.pendingHistory.delete(nodeId);
+    this.restoring.set(nodeId, { contents: guest, nav });
+    guest.once('did-navigate', () => {
+      if (this.restoring.get(nodeId)?.contents === guest) this.restoring.delete(nodeId);
+    });
+    this.whenProxied(
+      guest,
+      () => {
+        if (!guest.isDestroyed()) this.restoreInto(guest, nav, node.url);
+      },
+      undefined,
+      true,
+    );
+    this.deps.onSandboxedPage?.(nodeId);
+  }
+
+  /** A JavaScript-off page that ran scripts (#617 r2): a tab's, tripped; a floating page's, closed (Peek or its mini window goes with it). */
+  private scriptsSlipped(nodeId: NodeId, guest: WebContents): void {
+    if (this.views.get(nodeId)?.webContents === guest) return this.tripped(nodeId, guest);
+    if (this.floating.get(nodeId)?.view.webContents === guest) this.closeFloating(nodeId);
+    else if (!guest.isDestroyed()) guest.close();
+  }
+
+  /** A remade page that answered unsandboxed (the tripwire, #601 plan v2): closed, its history kept, and the frame shows. */
+  private tripped(nodeId: NodeId, guest: WebContents): void {
+    if (this.views.get(nodeId)?.webContents !== guest) return;
+    this.sleep(nodeId);
+    // At once (a page's answer, never inside the store's effects): the windows told next must find the frame, or their
+    // ensure would make it again, over and over.
+    this.deps.dispatch({ t: 'tab.live', nodeId, live: { sandboxBlocked: true, loading: false } });
+    this.deps.onSandboxedPage?.(nodeId);
+  }
+
+  /**
+   * Whether this tab is an adopted popup (#598) whose page was found sandboxed, couldn't be asked, or hasn't answered
+   * clean yet: it never sleeps (a fresh page would drop its sandbox).
+   */
+  sandboxed(nodeId: NodeId): boolean {
+    const node = nodeOf(this.deps.state(), nodeId);
+    // Only while its page is here: one with none (Chord's frame) has nothing a sleep would lose, and is archived as any
+    // tab is (#609 r1, S1).
+    return node?.kind === 'tab' && Boolean(node.sandbox) && this.views.has(nodeId);
+  }
+
+  /**
+   * An adopted popup's page (#598), asked at each top-level commit till it's found sandboxed (#68's probe, in a world of
+   * Chord's): its flags would be lost to a fresh page, so it's marked for good. It counts as sandboxed from adoption on
+   * (pending) till a clean answer (#605 r1, SF3: a first load that never commits, or a commit just before an idle look,
+   * left it sleepable). Any answer but the clean one marks it, and so does no answer (fail closed).
+   */
+  private watchSandbox(nodeId: NodeId, guest: WebContents): void {
+    // The tab's node's mark; or, while it's a floating page still (#606, SF1), its floating mark, under the same id.
+    const mark = () => {
+      const node = nodeOf(this.deps.state(), nodeId);
+      return node?.kind === 'tab' ? node.sandbox : this.floatingMarks.get(nodeId);
+    };
+    const set = (sandbox: TabSandbox | null) => {
+      if (nodeOf(this.deps.state(), nodeId)) return this.deps.dispatch({ t: 'tab.sandbox', nodeId, sandbox });
+      if (!this.floatingMarks.has(nodeId)) return;
+      if (sandbox) this.floatingMarks.set(nodeId, sandbox);
+      else this.floatingMarks.delete(nodeId);
+    };
+    /**
+     * An answer for this page's document: clean, from the page's own document, clears a pending mark, for good; clean
+     * from another (Chromium's error page: #609 r2, Fable's BL-1) changes nothing, asked again at its next commit;
+     * anything else marks it.
+     */
+    const answered = (answer: { domain?: unknown; opaque?: unknown; scripts?: unknown; web?: unknown } | null) => {
+      const now = mark();
+      if (!now || guest.isDestroyed()) return;
+      if (answer?.domain === CLEAN_DOMAIN_ANSWER && answer.web !== true) return;
+      if (this.remade.has(guest)) {
+        // A page made again (#601 PR 2): its mark is frozen. The tripwire (fail closed: closed, and the frame shows): a
+        // page of the site that doesn't say it's sandboxed, word for word; or has its origin where the policy has none;
+        // or runs scripts where it has none (#617 r1, Opus's S1, Fable's S3). Only main's look reads scripts: the
+        // preload's report says nothing of them (its world can't tell), and that's no trip.
+        // (Chromium's error page answers clean, not from the web, and is let go above: #609 r2, BL-1.)
+        const policy = sandboxPolicy(now);
+        if (!answer) return;
+        if (answer.domain !== SANDBOXED_DOMAIN_ANSWER || (policy.opaque && answer.opaque !== true) || (!policy.scripts && answer.scripts === true)) this.tripped(nodeId, guest);
+        return;
+      }
+      // A page made with JavaScript off that runs scripts (an inherited popup, #617 r2): its preferences slipped. Closed
+      // (fail closed), and its mark never loosened by it.
+      if (scriptsOff.has(guest) && answer?.scripts === true) return this.scriptsSlipped(nodeId, guest);
+      if (now.state === 'pending' && answer?.domain === CLEAN_DOMAIN_ANSWER) return set(null);
+      // Sandboxed, or no answer (fail closed: opaque is the strictest, scripts unknown). The original's loosest, page
+      // after page: opaque only if every one was, scripts if any ran them (#601's review, B2). A page Chord made with
+      // JavaScript off never turns its mark to scripts (#617 r2); one that runs them was closed just above, so this is
+      // the backstop. Any other page's report may (#617 r3, Fable's N1: a first page that sandboxed itself without
+      // scripts, then one with them, was remade with JavaScript off, and broken, for no safety).
+      const seen: TabSandbox = { state: 'marked', opaque: answer?.opaque !== false, ...(typeof answer?.scripts === 'boolean' ? { scripts: answer.scripts } : {}) };
+      const next = looserMark(now, seen);
+      set(scriptsOff.has(guest) && now.state === 'marked' && now.scripts === false && next.state === 'marked' ? { ...next, scripts: false } : next);
+    };
+    // From a clean top (#625): its first navigation is the one asked for, started by that top frame (and the opener it
+    // keeps, if any, is that frame): its flags are the top's, so it gets no mark. Anything else (a frame's, none named,
+    // another first navigation) stays pending, as ever: a page that never says is then strictest.
+    const clean = cleanTopOf.get(guest);
+    if (clean) {
+      const first = (event: { isMainFrame: boolean; url: string; initiator?: unknown }) => {
+        if (!event.isMainFrame) return;
+        guest.off('did-start-navigation', first as never);
+        const top = clean.from.isDestroyed() ? undefined : clean.from.mainFrame;
+        const opener = guest.opener;
+        if (top && event.initiator === top && (opener === null || opener === undefined || opener === top) && sameUrl(event.url, clean.url) && mark()?.state === 'pending') set(null);
+      };
+      guest.on('did-start-navigation', first as never);
+    }
+    // At its document's start (#609 r1, SF-4): Chord's page preload reports the probe, from its own world, before the
+    // page's scripts and whatever its load waits on. Only the tab's top frame's; a document that answered clean is final.
+    guest.ipc.on('page:sandbox', (event, raw: unknown) => {
+      if (event.senderFrame !== guest.mainFrame || typeof raw !== 'object' || raw === null) return;
+      const answer = raw as { domain?: unknown; opaque?: unknown; scripts?: unknown; web?: unknown };
+      const bool = (v: unknown) => (v === true ? true : v === false ? false : undefined);
+      answered({ domain: typeof answer.domain === 'string' ? answer.domain : undefined, opaque: bool(answer.opaque), scripts: bool(answer.scripts), web: answer.web === true });
+    });
+    // The backstop, should no report come (a page the preload doesn't run in): asked at each commit and when it stops
+    // loading. Each look's number: only the newest one's lack of an answer may mark it (#605 r3, Fable's Limit 1).
+    let looks = 0;
+    const look = () => {
+      // Its node gone, or no longer marked (it answered clean): nothing to do.
+      if (guest.isDestroyed() || !mark()) return;
+      const mine = ++looks;
+      void pageCall(guest.executeJavaScriptInIsolatedWorld(SANDBOX_WORLD, [{ code: SANDBOX_LOOK }]), NO_ANSWER).then((answer) => {
+        if (!mark() || guest.isDestroyed()) return;
+        // No answer while its page still loads (Electron answers once a page's load is over): as it was, asked again
+        // when it stops loading (#605 r2, Fable's B1). Only the newest look's no answer, once it's stopped, marks it.
+        if (answer === NO_ANSWER && (guest.isLoading() || mine !== looks)) return;
+        // A remade page that can't be asked once it's stopped loading: tripped (#617 r1), never trusted.
+        if (answer === NO_ANSWER && this.remade.has(guest)) return this.tripped(nodeId, guest);
+        answered(answer === NO_ANSWER ? null : (answer as { domain?: unknown; opaque?: unknown; scripts?: unknown; web?: unknown } | null));
+      });
+    };
+    guest.on('did-navigate', look);
+    guest.on('did-stop-loading', look);
+  }
+
+  private wirePopup(popup: BrowserWindow, openerNodeId: NodeId, opener: WebContents): void {
     // Not the app menu: Alt would otherwise reveal it on Windows and Linux.
     popup.removeMenu();
     const contents = popup.webContents;
+    // Opened by a page with JavaScript off: made so (scriptsOffFor), and what it opens is too (#617 r1).
+    if (scriptsOff.has(opener)) scriptsOff.add(contents);
+    // Its navigations too: a caught tab moving a popup window it opened (#605 r1, Fable's limit).
+    guardRelatedNavigations(contents);
     // Popups follow the same rules as their opener, so a sign-in window can't spawn unchecked windows.
-    contents.setWindowOpenHandler((details) => this.openFrom(openerNodeId, details));
-    contents.on('did-create-window', (child) => this.wirePopup(child, openerNodeId));
+    hearSandboxReports(contents);
+    contents.setWindowOpenHandler((details) => scriptsOffFor(contents, this.openFrom(openerNodeId, details, undefined, contents)));
+    // Who opened it, kept whatever the page does to `window.opener` (#605 r2, SF1).
+    openedBy.set(contents, opener);
+    contents.on('did-create-window', (child) => this.wirePopup(child, openerNodeId, contents));
     this.deps.onPopupCreated(contents, openerNodeId);
   }
 

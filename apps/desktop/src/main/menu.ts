@@ -296,6 +296,8 @@ export interface TabMenuActions {
   newFolder(): void;
   /** Show it beside the tab on screen (split view); null when it can't (it's that tab, or the split is full). */
   openInSplit: (() => void) | null;
+  /** A sandboxed popup's tab (#609): it never sits in a split, so the menu offers none at all, never a dead item. */
+  splitHidden?: boolean;
   /** Take it out of its split; null when it isn't in one. */
   removeFromSplit: (() => void) | null;
   /** The other chords, for "Move to"; `signInsDiffer` notes the reload. */
@@ -352,10 +354,11 @@ export function buildTabMenu(a: TabMenuActions): Menu {
     { label: 'New folder with tab', enabled: a.canPin, click: a.newFolder },
     { label: 'Move to', enabled: moveTo.length > 0, submenu: moveTo.length > 0 ? moveTo : [{ label: 'No other chords', enabled: false }] },
     { type: 'separator' },
-    a.removeFromSplit
-      ? { label: 'Remove from split', click: () => a.removeFromSplit?.() }
-      : { label: 'Open in split', enabled: a.openInSplit !== null, click: () => a.openInSplit?.() },
-    { type: 'separator' },
+    ...(a.removeFromSplit
+      ? [{ label: 'Remove from split', click: () => a.removeFromSplit?.() }, { type: 'separator' as const }]
+      : a.splitHidden
+        ? []
+        : [{ label: 'Open in split', enabled: a.openInSplit !== null, click: () => a.openInSplit?.() }, { type: 'separator' as const }]),
     { label: 'Reload', click: a.reload },
     ...(a.reader ? [{ label: a.reader.on ? 'Leave reader view' : 'Show in reader view', accelerator: acceleratorFor('view.reader'), click: a.toggleReader }] : []),
     { label: 'Duplicate', click: a.duplicate },

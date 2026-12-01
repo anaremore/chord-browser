@@ -42,6 +42,15 @@ describe('archive', () => {
     expect(db.archiveGet('a2')!.nav).toBeNull();
   });
 
+  it('keeps a sandboxed popup’s tab’s mark with its archived copy, so its restore is one too (#601); others have none', () => {
+    db.write([], now, [
+      { k: 'archive', tab: { ...tab('s1', 'https://pop.test/', 'Pop', now), sandbox: { state: 'marked', opaque: false } }, nav: null },
+      { k: 'archive', tab: tab('s2', 'https://plain.test/', 'Plain', now - 1), nav: null },
+    ]);
+    expect(db.archiveGet('s1')!.tab.sandbox).toEqual({ state: 'marked', opaque: false });
+    expect('sandbox' in db.archiveGet('s2')!.tab).toBe(false);
+  });
+
   it('pages: the newest entries, and whether there are more', () => {
     db.write([], now, [1, 2, 3].map((i) => ({ k: 'archive' as const, tab: tab(`a${i}`, `https://x.test/${i}`, `X ${i}`, now - i), nav: null })));
     expect(db.archiveList('', 2)).toMatchObject({ items: [{ id: 'a1' }, { id: 'a2' }], more: true });

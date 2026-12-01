@@ -63,7 +63,7 @@ const AUTO_ATTACH = {
 const NETWORK_BUFFERS = { maxTotalBufferSize: 64 * 1024, maxResourceBufferSize: 16 * 1024, maxPostDataSize: 0 };
 
 /** What the lease caught, for the chat (a muted row each). */
-export type UserTabNote = 'file' | 'dialog' | 'popup' | 'clipboard' | 'unload' | 'external' | 'print' | 'frameGone';
+export type UserTabNote = 'file' | 'dialog' | 'popup' | 'clipboard' | 'unload' | 'external' | 'print' | 'related' | 'frameGone';
 
 /** A download the assistant's click started: its name (made safe) and where it comes from (its redirects' end). */
 export interface UserTabDownload {
@@ -173,6 +173,8 @@ interface Lease {
 }
 
 const leases = new WeakMap<WebContents, Lease>();
+/** Pages that have had a lease, till it's over (anyUserLease prunes them): a cheap "none at all" for every navigation. */
+const leased = new Set<WebContents>();
 /**
  * Frame sessions an earlier lease left attached (its auto-attach couldn't be turned off on someone else's debugger, or
  * it's ending as the next lease begins: #359), each with whether it's still paused waiting for the debugger.
@@ -187,6 +189,19 @@ const starting = new WeakMap<WebContents, Set<{ owner: string; cancelled: boolea
 export function userTabActing(contents: object): boolean {
   const lease = leases.get(contents as WebContents);
   return Boolean(lease && !lease.ended && (lease.actions > 0 || Date.now() < lease.sendsUntil));
+}
+
+/**
+ * Whether any page's lease is on now (#605 r2): a navigation guard asks this first, and looks no further when none is.
+ * Pages whose lease is over, or that are gone, leave the set as it's asked.
+ */
+export function anyUserLease(): boolean {
+  let any = false;
+  for (const contents of leased) {
+    if (contents.isDestroyed() || !userTabCatching(contents)) leased.delete(contents);
+    else any = true;
+  }
+  return any;
 }
 
 /** Whether what this tab's page does now was set off by the assistant: an action, or its AFTER_MS after (A6). */
@@ -646,6 +661,7 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
   handedOut = true;
   lost.delete(contents);
   leases.set(contents, lease);
+  leased.add(contents);
   // A page with unsaved changes stays put: the action hears it (its move didn't happen).
   contents.on('will-prevent-unload', onUnload);
   for (const listener of beginning) listener(contents);
