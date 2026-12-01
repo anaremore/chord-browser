@@ -298,6 +298,23 @@ describe('a mini window’s new-tab link: a mini window of its own (#613 r1, the
     expect(openedBy.get(guest as never)).toBe(page);
   });
 
+  it('opened from a frame whose page is another (an iframe’s): recorded with that page, not the mini window’s (N1)', async () => {
+    const { webContents } = await import('electron');
+    const t = setup();
+    const page = mini(t);
+    const framePage = new FakeContents();
+    const spy = vi.spyOn(webContents, 'fromFrame').mockReturnValue(framePage as never);
+    try {
+      const response = t.handlerOf(page)({ url: 'https://news.example/a', disposition: 'foreground-tab', features: '' } as HandlerDetails);
+      const guest = t.guestFor();
+      Object.assign(guest, { opener: {} });
+      expect(response.action === 'allow' && response.createWindow!({ webContents: guest } as never)).toBe(guest);
+      expect(openedBy.get(guest as never)).toBe(framePage);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it('other sign-ins, or no mini window to take it: closed', async () => {
     for (const how of ['session', 'refused'] as const) {
       const t = setup({ miniTakes: how !== 'refused' });
@@ -513,5 +530,46 @@ describe('#619: a link you clicked in a floating page’s clean top loads right 
     const handler = guest.setWindowOpenHandler.mock.calls[0]![0] as (d: Partial<HandlerDetails>) => WindowOpenHandlerResponse;
     expect(handler({ url: 'https://third.example/', disposition: 'foreground-tab', features: '' }).action).toBe('allow');
     expect(guest.loadURL).not.toHaveBeenCalled();
+  });
+});
+
+describe('#621: the popup cap at the handler', () => {
+  it('a page opening tabs on its own: the cap’s worth, then refused before any page, said as flood; the menu’s opens never counted', async () => {
+    const t = setup({ section: 'today' });
+    for (let i = 0; i < 3; i++) expect(t.ask(t.view.page, { url: `https://news.example/${i}` }).response.action, String(i)).toBe('allow');
+    const fourth = t.ask(t.view.page, { url: 'https://news.example/3' });
+    expect(fourth.response).toEqual({ action: 'deny' });
+    expect(t.refused.at(-1)).toEqual(['w1', 'https://news.example/3', 'flood']);
+    // Your menu's open, past the cap: yours.
+    const frame = { parent: null, url: 'http://127.0.0.1/broken', detached: false, isDestroyed: () => false, executeJavaScript: vi.fn() };
+    let menuResponse: WindowOpenHandlerResponse | undefined;
+    Object.assign(t.view.page, {
+      mainFrame: frame,
+      executeJavaScriptInIsolatedWorld: vi.fn(async (_w: number, scripts: { code: string }[]) => {
+        const m = /^void window\.open\(("[^"]+"), '_blank', "([^"]+)"\)$/.exec(scripts[0]!.code)!;
+        menuResponse = t.handlerOf(t.view.page)({ url: JSON.parse(m[1]!) as string, disposition: 'foreground-tab', features: m[2]!, frameName: '' } as HandlerDetails);
+      }),
+    });
+    await openFromFrame(t.view.page as unknown as WebContents, frame as never, frame.url, 'https://news.example/menu', false, vi.fn(), vi.fn());
+    expect(menuResponse?.action).toBe('allow');
+  });
+
+  it('popups that open popups count against the page that began it (#632 r1, B1): the fourth across the chain is refused', () => {
+    const t = setup({ section: 'today' });
+    const first = t.ask(t.view.page, { url: 'https://news.example/1' });
+    t.ask(t.view.page, { url: 'https://news.example/2' });
+    // `noopener`, so in no group of its opener's (#610 r1, S1); its chain still counts all the same (#610's merge of #632).
+    expect(openedBy.get(first.guest as never)).toBeUndefined();
+    // The first popup, a tab now, opens on its own: still the same count.
+    expect(t.ask(first.guest, { url: 'https://news.example/3' }).response.action).toBe('allow');
+    expect(t.ask(first.guest, { url: 'https://news.example/4' }).response).toEqual({ action: 'deny' });
+    expect(t.refused.at(-1)).toEqual(['w1', 'https://news.example/4', 'flood']);
+  });
+
+  it('an agent’s page: never capped (it opens nothing; the agent hears of each)', () => {
+    const t = setup({ section: 'today', agent: true });
+    for (let i = 0; i < 5; i++) t.ask(t.view.page, { url: `https://news.example/${i}` });
+    expect(t.agentRefused).toHaveLength(5);
+    expect(t.refused.filter((r) => r[2] === 'flood')).toEqual([]);
   });
 });

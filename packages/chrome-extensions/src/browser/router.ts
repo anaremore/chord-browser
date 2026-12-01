@@ -245,6 +245,8 @@ export class ExtensionRouter {
     const sessionExtensions = session.extensions || session
     sessionExtensions.on('extension-unloaded', (event, extension) => {
       this.filterListeners((listener) => listener.extensionId !== extension.id)
+      // Chord (#564): its events still waiting for a listener go with it, never to a later load of the same ID.
+      this.dropWaiting(extension.id)
     })
 
     app.on('web-contents-created', (event, webContents) => {
@@ -419,18 +421,33 @@ export class ExtensionRouter {
   async waitForListener(
     targetExtensionId: string | undefined,
     targetEventName: string | undefined,
+    signal?: AbortSignal,
   ) {
     return new Promise<void>((resolve) => {
+      const done = () => {
+        this.internalEmitter.removeListener('new-listener', handler)
+        signal?.removeEventListener('abort', done)
+        resolve()
+      }
       const handler = (extensionId: string, eventName: string) => {
         const passExtensionId = targetExtensionId === undefined || extensionId === targetExtensionId
         const passEventName = targetEventName === undefined || eventName === targetEventName
-        if (passExtensionId && passEventName) {
-          this.internalEmitter.removeListener('new-listener', handler)
-          resolve()
-        }
+        if (passExtensionId && passEventName) done()
       }
+      if (signal?.aborted) return resolve()
       this.internalEmitter.addListener('new-listener', handler)
+      signal?.addEventListener('abort', done, { once: true })
     })
+  }
+
+  /** Chord (#564): each extension's events waiting for its listener, so they can be dropped when it unloads. */
+  private waiting: Map<string, Set<AbortController>> = new Map()
+
+  private dropWaiting(extensionId: string) {
+    const waits = this.waiting.get(extensionId)
+    if (!waits) return
+    this.waiting.delete(extensionId)
+    for (const wait of waits) wait.abort()
   }
 
   async queueAndSendEvent(
@@ -446,8 +463,26 @@ export class ExtensionRouter {
         (listener) => targetExtensionId === undefined || listener.extensionId === targetExtensionId,
       )
 
-    while (!hasTargetListener()) {
-      await this.waitForListener(targetExtensionId, eventName)
+    if (!hasTargetListener()) {
+      // Chord (#564): dropped if the extension unloads first, never kept for a later load of the same ID; then the
+      // event wasn't sent (false).
+      const wait = new AbortController()
+      const key = targetExtensionId ?? ''
+      if (targetExtensionId !== undefined) {
+        const waits = this.waiting.get(key) ?? new Set()
+        waits.add(wait)
+        this.waiting.set(key, waits)
+      }
+      try {
+        while (!hasTargetListener()) {
+          await this.waitForListener(targetExtensionId, eventName, wait.signal)
+          if (wait.signal.aborted) return false
+        }
+      } finally {
+        const waits = this.waiting.get(key)
+        waits?.delete(wait)
+        if (waits && waits.size === 0) this.waiting.delete(key)
+      }
     }
 
     return await this.sendEventAsync(targetExtensionId, eventName, ...args)
