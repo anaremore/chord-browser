@@ -13,13 +13,14 @@
  * panel: on disk for a normal window, in memory for a private one, and not
  * at all with "Keep recent screenshots" off.
  */
-import { captureScale, effectsHost, intersectRect, MIN_AREA, pageToUi, screenshotFilename, uiToPage, type ScreenshotEntry, type ScreenshotKind, type ShotRect } from '@chord/core';
+import { randomBytes } from 'node:crypto';
+import { captureScale, effectsHost, intersectRect, MIN_AREA, pageToUi, SCREENSHOT_LIMITS, screenshotFilename, uiToPage, type ScreenshotEntry, type ScreenshotKind, type ShotRect } from '@chord/core';
 import type { CaptureHit, ScreenshotChoice, ScreenshotItem } from '@chord/ipc';
 import { clipboard, ClipboardItem, type WebContents } from 'electron';
 import { withDebugger } from '../debugger-queue';
 import { pageCall } from '../page-call';
 import type { AppWindow } from '../window';
-import { EXPAND_SCRIPT, FORGET_SCRIPT, hitScript, PICKED_SCRIPT, RESTORE_SCRIPT, SHOT_WORLD, stepScript } from './scripts';
+import { expandCss, FORGET_SCRIPT, FRAMES_SCRIPT, hitScript, markScript, PICKED_SCRIPT, RESTORE_SCRIPT, SHOT_WORLD, stepScript, stillCss } from './scripts';
 import { MemoryShots, newShotId, type ShotStore } from './store';
 
 /** The thumbnail's width in the downloads panel's list, in image pixels. */
@@ -304,19 +305,27 @@ export class Screenshots {
     const debug = c.contents.debugger;
     const mine = !debug.isAttached();
     if (mine) debug.attach('1.3');
-    // Tried, not just done: an expand that answers after its wait still runs to the end, and the restore, queued after it
-    // in the same world, puts it back all the same (it does nothing when nothing was kept).
-    let expanding = false;
+    // A page that scrolls inside a panel (#656): its main scroller marked and drawn whole by user stylesheets for the
+    // capture. Set once marking was asked for, answered or not: a mark that lands after its wait is undone all the same
+    // (the restore queues behind it in the same world, and does nothing when nothing was marked).
+    let token: string | null = null;
+    const sheets: { still?: string; expand?: string } = {};
     try {
       const send = <T>(method: string, params?: object) => pageCall(debug.sendCommand(method, params) as Promise<T>, null, CAPTURE_MS);
       let metrics = await send<Metrics>('Page.getLayoutMetrics');
       if (!metrics) return null;
-      // A page that scrolls inside a panel (#656): the document is the screen, so its main scroller is drawn whole for
-      // the capture, and put back after (finally, below).
       if (choice.kind === 'page' && metrics.cssContentSize.height <= metrics.cssVisualViewport.clientHeight + 1) {
-        expanding = true;
-        const expanded = (await pageCall(c.contents.executeJavaScriptInIsolatedWorld(SHOT_WORLD, [{ code: EXPAND_SCRIPT }]), false, EXPAND_MS)) === true;
-        if (expanded) metrics = (await send<Metrics>('Page.getLayoutMetrics')) ?? metrics;
+        token = randomBytes(6).toString('hex');
+        const run = (code: string, fallback: unknown, ms: number) => pageCall(c.contents.executeJavaScriptInIsolatedWorld(SHOT_WORLD, [{ code }]), fallback, ms);
+        // At most what a picture holds a side (#657 r1, S3): a list that draws every row for its box stops there.
+        const marked = (await run(markScript(token, SCREENSHOT_LIMITS.side), null, EXPAND_MS)) as { height?: unknown } | null;
+        if (marked && typeof marked.height === 'number') {
+          // User origin: its !important beats the page's, inline ones too, and the page's style-src doesn't apply.
+          sheets.still = await c.contents.insertCSS(stillCss(token), { cssOrigin: 'user' });
+          sheets.expand = await c.contents.insertCSS(expandCss(token, marked.height), { cssOrigin: 'user' });
+          await run(FRAMES_SCRIPT, null, HIT_MS);
+          metrics = (await send<Metrics>('Page.getLayoutMetrics')) ?? metrics;
+        }
       }
       const region = await this.region(c, choice, metrics);
       if (!region || region.width < 1 || region.height < 1) return null;
@@ -337,7 +346,13 @@ export class Screenshots {
       const sized = await send<{ data: string }>('Page.captureScreenshot', { format: 'jpeg', quality: 80, captureBeyondViewport: true, clip: { ...clip, scale: Math.min(scale, ASK_SIDE / (Math.max(clip.width, clip.height) * screen)) } });
       return { png, thumb: Buffer.from(small?.data ?? '', 'base64'), ask: sized?.data ? Buffer.from(sized.data, 'base64') : null, width: png.readUInt32BE(16), height: png.readUInt32BE(20) };
     } finally {
-      if (expanding && !c.contents.isDestroyed()) await pageCall(c.contents.executeJavaScriptInIsolatedWorld(SHOT_WORLD, [{ code: RESTORE_SCRIPT }]), null, HIT_MS);
+      if (token && !c.contents.isDestroyed()) {
+        // The scroller back to its size first, transitions still off; then every scroll put back where it was (a side nav
+        // its row stretched lost its own, #657 r1 B2), the marks off, and last the transitions back on.
+        if (sheets.expand) await c.contents.removeInsertedCSS(sheets.expand).catch(() => undefined);
+        await pageCall(c.contents.executeJavaScriptInIsolatedWorld(SHOT_WORLD, [{ code: RESTORE_SCRIPT }]), null, HIT_MS);
+        if (sheets.still) await c.contents.removeInsertedCSS(sheets.still).catch(() => undefined);
+      }
       if (mine && debug.isAttached()) debug.detach();
     }
   }

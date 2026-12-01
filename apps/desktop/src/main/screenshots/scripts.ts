@@ -76,66 +76,112 @@ export interface ScrollerFacts {
   /** Its content's height and its box's (`scrollHeight`, `clientHeight`). */
   scrollHeight: number;
   clientHeight: number;
+  /** Whether it shows (`checkVisibility` with `visibility` and opacity): a hidden sheet never wins (#657 r1, S4). */
+  visible: boolean;
 }
 
+/** The least share of the screen a scroller covers to be the page's (#657 r1, S2): a small box of long text never is. */
+export const MIN_SCROLLER_SHARE = 0.3;
+
 /**
- * The page's main scroller, when the document itself doesn't scroll (#656): of the elements that scroll vertically
- * (`overflow-y` auto or scroll, content taller than the box), the one with the most of the screen. Its index, or -1.
- * Two side by side: the larger; nested: the one with more of the screen (the outer, as a rule).
+ * The page's main scroller, when the document itself doesn't scroll (#656): of the visible elements that scroll
+ * vertically (`overflow-y` auto or scroll, content taller than the box) and cover at least MIN_SCROLLER_SHARE of the
+ * screen, the one with the most of it. Its index, or -1. Two side by side: the larger; nested: the outer, as a rule.
  */
-export function mainScroller(candidates: readonly ScrollerFacts[]): number {
+export function mainScroller(candidates: readonly ScrollerFacts[], screenArea: number, minShare: number): number {
   let best = -1;
   for (const [i, c] of candidates.entries()) {
-    if ((c.overflowY !== 'auto' && c.overflowY !== 'scroll') || c.scrollHeight <= c.clientHeight + 1 || c.area < 1) continue;
+    if (!c.visible || (c.overflowY !== 'auto' && c.overflowY !== 'scroll') || c.scrollHeight <= c.clientHeight + 1) continue;
+    if (c.area < screenArea * minShare) continue;
     if (best < 0 || c.area > candidates[best]!.area) best = i;
   }
   return best;
 }
 
-const KEPT = `Symbol.for('__chordShotKept')`;
+
+/** A page element as markScroller and restorePage touch it (main has no DOM types; units run them on fakes, #657 r1). */
+export interface ShotElement {
+  scrollTop: number;
+  scrollLeft: number;
+  readonly scrollHeight: number;
+  readonly clientHeight: number;
+  readonly parentElement: ShotElement | null;
+  getBoundingClientRect(): { left: number; top: number; right: number; bottom: number };
+  checkVisibility?(options: { visibilityProperty: boolean; opacityProperty: boolean }): boolean;
+  setAttribute(name: string, value: string): void;
+  removeAttribute(name: string): void;
+}
+
+/** The page's window, as far as markScroller and restorePage go. */
+export interface ShotWindow {
+  readonly document: { querySelectorAll(selectors: string): Iterable<ShotElement> };
+  readonly innerWidth: number;
+  readonly innerHeight: number;
+  getComputedStyle(el: ShotElement): { overflowY: string };
+}
 
 /**
- * Full page on a page that scrolls inside a panel (#656): its main scroller drawn whole for the capture. The scroller
- * gets its content's height, and it and every element above it lose their height limit and clipping; each one's
- * `style` attribute and the scroller's scroll are kept (in this world) to put back exactly. True once it's drawn
- * (two frames on), false when there's no scroller to expand.
+ * Full page on a page that scrolls inside a panel (#656): find its main scroller and mark it, its ancestors, and every
+ * element scrolled now, with `data-chord-shot` = `<token>-s`, `-a` or `-k`. Nothing else of the page is touched: the
+ * user stylesheet main inserts for those marks draws the scroller whole (#657 r1, B1: a `style` attribute write is
+ * refused by a strict `style-src`, and its restore with it). Each scrolled element's offsets are kept to put back
+ * (B2: a side nav stretched by its row loses its own). The scroller's height to draw, at most `cap`; null: none.
  */
-export const EXPAND_SCRIPT = String.raw`(() => {
-  const mainScroller = ${mainScroller.toString()};
-  const els = [...document.querySelectorAll('body *')].filter((el) => el.scrollHeight > el.clientHeight + 1);
+export function markScroller(win: ShotWindow, token: string, cap: number, choose: (facts: ScrollerFacts[], screenArea: number) => number): { height: number } | null {
+  const doc = win.document;
+  const all = [...doc.querySelectorAll('body, body *')];
+  const els = all.filter((el) => el.scrollHeight > el.clientHeight + 1);
   const facts = els.map((el) => {
     const r = el.getBoundingClientRect();
-    const w = Math.max(0, Math.min(r.right, innerWidth) - Math.max(r.left, 0));
-    const h = Math.max(0, Math.min(r.bottom, innerHeight) - Math.max(r.top, 0));
-    return { area: w * h, overflowY: getComputedStyle(el).overflowY, scrollHeight: el.scrollHeight, clientHeight: el.clientHeight };
+    const w = Math.max(0, Math.min(r.right, win.innerWidth) - Math.max(r.left, 0));
+    const h = Math.max(0, Math.min(r.bottom, win.innerHeight) - Math.max(r.top, 0));
+    const visible = typeof el.checkVisibility === 'function' ? el.checkVisibility({ visibilityProperty: true, opacityProperty: true }) : true;
+    return { area: w * h, overflowY: win.getComputedStyle(el).overflowY, scrollHeight: el.scrollHeight, clientHeight: el.clientHeight, visible };
   });
-  const i = mainScroller(facts);
-  if (i < 0) return false;
-  const scroller = els[i];
-  const chain = [scroller];
-  for (let e = scroller.parentElement; e; e = e.parentElement) chain.push(e);
-  globalThis[${KEPT}] = { scroller, top: scroller.scrollTop, left: scroller.scrollLeft, styles: chain.map((e) => [e, e.hasAttribute('style') ? e.getAttribute('style') : null]) };
-  const height = scroller.scrollHeight;
-  for (const e of chain) {
-    e.style.setProperty('max-height', 'none', 'important');
-    e.style.setProperty('overflow', 'visible', 'important');
-    e.style.setProperty('height', e === scroller ? height + 'px' : 'auto', 'important');
-  }
-  return new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))));
-})()`;
+  const best = choose(facts, win.innerWidth * win.innerHeight);
+  if (best < 0) return null;
+  const scroller = els[best]!;
+  const marks = new Map<ShotElement, string>();
+  for (const el of all) if (el.scrollTop || el.scrollLeft) marks.set(el, 'k');
+  for (let e = scroller.parentElement; e; e = e.parentElement) marks.set(e, 'a');
+  marks.set(scroller, 's');
+  const scrolled = all.filter((el) => el.scrollTop || el.scrollLeft).map((el) => [el, el.scrollTop, el.scrollLeft] as const);
+  for (const [el, kind] of marks) el.setAttribute('data-chord-shot', `${token}-${kind}`);
+  // Spelled out, not a constant: this runs in the page as its own source, with nothing of this module around it.
+  (win as unknown as Record<string, unknown>)['__chordShotKept'] = { marked: [...marks.keys()], scrolled };
+  return { height: Math.min(scroller.scrollHeight, cap) };
+}
 
-/** The page put back as it was before EXPAND_SCRIPT: each `style` attribute as it was (or none), and the scroll. */
-export const RESTORE_SCRIPT = String.raw`(() => {
-  const kept = globalThis[${KEPT}];
+/** After the capture, with the expanding stylesheet gone: every kept scroll offset back, then the marks off. */
+export function restorePage(win: ShotWindow): boolean {
+  const store = win as unknown as Record<string, { marked: ShotElement[]; scrolled: (readonly [ShotElement, number, number])[] } | null>;
+  const kept = store['__chordShotKept'];
   if (!kept) return false;
-  globalThis[${KEPT}] = null;
-  for (const [e, style] of kept.styles) {
-    // Set first even when there was none: a style changed through element.style is written back to the attribute
-    // lazily, so removing it alone leaves style="" behind (measured, #656). Setting it syncs it; then it goes.
-    e.setAttribute('style', style ?? '');
-    if (style === null) e.removeAttribute('style');
+  store['__chordShotKept'] = null;
+  for (const [el, top, left] of kept.scrolled) {
+    el.scrollTop = top;
+    el.scrollLeft = left;
   }
-  kept.scroller.scrollTop = kept.top;
-  kept.scroller.scrollLeft = kept.left;
+  for (const el of kept.marked) el.removeAttribute('data-chord-shot');
   return true;
-})()`;
+}
+
+/** The marking, run in the page's isolated world. */
+export const markScript = (token: string, cap: number): string =>
+  `(${markScroller.toString()})(window, ${JSON.stringify(token)}, ${Number(cap)}, (facts, area) => (${mainScroller.toString()})(facts, area, ${MIN_SCROLLER_SHARE}))`;
+
+/** The restore, run in the page's isolated world. */
+export const RESTORE_SCRIPT = `(${restorePage.toString()})(window)`;
+
+/** Two frames on, so a stylesheet just inserted is drawn. */
+export const FRAMES_SCRIPT = 'new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))';
+
+/** The user stylesheet that draws the marked scroller whole: user `!important` beats the page's, inline included. */
+export const expandCss = (token: string, height: number): string =>
+  // `clip`, not `visible`: as tall as its content, it's the same; capped (a list that draws a row for every pixel of its
+  // box), what's past the cap stays out of the page's size, so the picture isn't scaled down to a sliver (#657 r2, S3).
+  `[data-chord-shot="${token}-s"] { height: ${Math.ceil(height)}px !important; max-height: none !important; min-height: 0 !important; overflow: clip !important }\n` +
+  `[data-chord-shot="${token}-a"] { height: auto !important; max-height: none !important; overflow: visible !important }`;
+
+/** Transitions off on everything marked, for the capture and its undoing (#657 r1, S5: a height that animates loses its scroll). */
+export const stillCss = (token: string): string => `[data-chord-shot^="${token}-"] { transition: none !important; animation: none !important }`;

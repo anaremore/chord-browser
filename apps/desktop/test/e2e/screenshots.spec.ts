@@ -28,9 +28,20 @@ test.beforeAll(async () => {
     // #656: an app-like page: the document doesn't scroll; a list 3 screens long scrolls inside it, its last row red.
     '/panel':
       '<title>Panel</title><style>html, body { height: 100%; margin: 0; overflow: hidden } header { height: 60px; background: rgb(40, 160, 40) }' +
-      ' #list { height: calc(100% - 60px); overflow: auto }</style><header></header><div id="list">' +
+      // Its list sized by an inline !important style too (#657 r1, N3).
+      '</style><header></header><div id="list" style="height: calc(100% - 60px) !important; overflow-y: auto !important">' +
       Array.from({ length: 30 }, (_, i) => `<div style="height: 80px; background: ${i === 29 ? 'rgb(220, 40, 40)' : i % 2 ? 'rgb(200, 200, 200)' : 'rgb(150, 150, 150)'}">Row ${i + 1}</div>`).join('') +
       '</div>',
+    // #657 r1 (B1, B2): a strict style policy (no inline styles), a side nav scrolled beside the panel, and the page's own
+    // count of what its policy refused.
+    '/strict':
+      `<meta http-equiv="Content-Security-Policy" content="style-src 'nonce-n657'; script-src 'unsafe-inline'"><title>Strict</title>` +
+      '<style nonce="n657">html, body { height: 100%; margin: 0; overflow: hidden } header { height: 60px; background: rgb(40, 160, 40) }' +
+      ' #row { display: flex; height: calc(100% - 60px) } #nav { width: 240px; overflow: auto } #list { flex: 1; overflow: auto }' +
+      ' #nav div { height: 40px } #list div { height: 80px } .r0 { background: rgb(150, 150, 150) } .r1 { background: rgb(200, 200, 200) } .last { background: rgb(220, 40, 40) }</style>' +
+      '<header></header><div id="row"><div id="nav">' + '<div class="r0">Nav</div>'.repeat(40) + '</div><div id="list">' +
+      Array.from({ length: 30 }, (_, i) => `<div class="${i === 29 ? 'last' : i % 2 ? 'r1' : 'r0'}">Row ${i + 1}</div>`).join('') +
+      '</div></div><script>window.refused = 0; document.addEventListener("securitypolicyviolation", () => window.refused++);</script>',
     '/named-shot': '<title>Named</title><style>body { margin: 0 } #box { position: absolute; left: 100px; top: 80px; width: 200px; height: 120px; background: rgb(220, 40, 40) }</style><div id="__chordShot" style="position: absolute; left: 400px; top: 300px; width: 60px; height: 40px; background: rgb(40, 160, 40)"></div><div id="box"></div>',
   });
 });
@@ -188,6 +199,44 @@ test('Full page on a page that scrolls inside a panel: the whole list, down to i
     expect((await clipboardImage(app))?.height).toBeGreaterThan(3 * screen);
     expect(await clipboardImage(app)).toMatchObject({ rgb: [40, 160, 40], bottom: [220, 40, 40] });
     // Scrolled where it was, at its own size, no style left on anything.
+    expect(await state()).toEqual(before);
+  } finally {
+    await app.close();
+  }
+});
+
+test('Full page under a strict style policy, a side nav scrolled beside the panel: the whole panel, every scroll back, nothing refused (#657 r1)', async () => {
+  const app = await launch({ CHORD_HOME_URL: `${site.origin}/strict` });
+  try {
+    const shell = await pageWhere(app, isShell);
+    const overlay = await pageWhere(app, isOverlay);
+    await expect(shell.getByRole('tree', { name: 'Unpinned tabs' })).toContainText('Strict');
+    const page = await pageWhere(app, (url) => url === `${site.origin}/strict`);
+    const state = () =>
+      page.evaluate(() => {
+        const [nav, list] = [document.getElementById('nav')!, document.getElementById('list')!];
+        const all = [document.documentElement, document.body, ...document.querySelectorAll('body *')];
+        return {
+          scrolls: [nav.scrollTop, list.scrollTop],
+          heights: [nav.clientHeight, list.clientHeight],
+          touched: all.filter((e) => e.hasAttribute('style') || e.hasAttribute('data-chord-shot')).length,
+          refused: (window as unknown as { refused: number }).refused,
+        };
+      });
+    await page.evaluate(() => {
+      document.getElementById('nav')!.scrollTop = 300;
+      document.getElementById('list')!.scrollTop = 500;
+    });
+    const before = await state();
+    expect(before).toMatchObject({ scrolls: [300, 500], touched: 0, refused: 0 });
+
+    await startCapture(shell, overlay);
+    await overlay.keyboard.press('f');
+    // The header and the whole panel, its last row at the bottom.
+    await expect.poll(async () => (await clipboardImage(app))?.height).toBe(60 + 30 * 80);
+    expect(await clipboardImage(app)).toMatchObject({ bottom: [220, 40, 40] });
+    // Both scrolls back (the nav stretched with its row meanwhile), nothing left on any element, and nothing the
+    // page's policy had to refuse (a report-uri would have sent it).
     expect(await state()).toEqual(before);
   } finally {
     await app.close();
