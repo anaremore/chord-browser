@@ -129,7 +129,9 @@ export const SHORTCUTS: readonly Shortcut[] = [
   s('tab.favorite', 'Add this tab to Favorites', 'page-first', []),
   s('folder.new', 'New folder with this tab', 'page-first', []),
   s('today.clear', 'Clear unpinned tabs', 'page-first', []),
-  // Split view (DESIGN.md §8.4). The backslash reads as a divider; no Alt, so AltGr's letters (ś, ß…) stay typeable.
+  // Split view (DESIGN.md §8.4). The backslash reads as a divider; no Alt: on Windows, Ctrl+Alt with a letter types
+  // one on many layouts (AltGr: ś, ß…), and Chromium then reports it as AltGraph alone, so a Ctrl+Alt key wouldn't
+  // reach it there (#563).
   s('split.with', 'Split with…', 'reserved', ['Mod+Shift+\\']),
   s('split.focusPrevious', 'Focus the pane to the left', 'reserved', ['Mod+Alt+['], ['Ctrl+Alt+[']),
   s('split.focusNext', 'Focus the pane to the right', 'reserved', ['Mod+Alt+]'], ['Ctrl+Alt+]']),
@@ -167,7 +169,8 @@ export const SHORTCUTS: readonly Shortcut[] = [
   s('view.focusNextRegion', 'Move focus to the next area', 'reserved', ['F6']),
   s('view.focusPreviousRegion', 'Move focus to the previous area', 'reserved', ['Shift+F6']),
   // Reader view (DESIGN.md §7.11): Firefox's keys, page-first. Safari's ⌘⇧R reloads without the cache here, and
-  // Ctrl+Alt+R is AltGr+R on Windows, which types a letter on some layouts; F9 is Firefox's and Edge's there.
+  // Ctrl+Alt+R types a letter on some Windows layouts (as AltGr+R), and Chromium reports that as AltGraph alone, so the
+  // key wouldn't work there (#563); F9 is Firefox's and Edge's there.
   s('view.reader', 'Show or hide reader view', 'page-first', ['Mod+Alt+R'], ['F9']),
   // Effects (DESIGN.md §7.15): the card, and Dry/Wet for the site in front, page-first (Google Docs' Ctrl+Shift+E centers text,
   // and keeps it). Dry everywhere and hiding an element are in the card, the menus and the command bar.
@@ -229,6 +232,12 @@ export interface KeyInput {
   meta: boolean;
   alt: boolean;
   shift: boolean;
+  /**
+   * AltGr was down (the AltGraph state). Main reads it from Electron's raw `_modifiers` (#563). On Windows, Chromium
+   * reports AltGr, and a Ctrl+Alt that types a character, as AltGraph alone, with neither Ctrl nor Alt; an input that
+   * has Ctrl+Alt and AltGraph too (remote desktop, injected input) is guarded in `matches`.
+   */
+  altGraph?: boolean;
 }
 
 interface Combo {
@@ -299,6 +308,10 @@ export function sameCombo(a: string, b: string, platform: Platform): boolean {
 
 export function matches(input: KeyInput, text: string, platform: Platform): boolean {
   const combo = parseCombo(text, platform);
+  // Defence in depth (#563): an input with Ctrl+Alt *and* AltGraph that types a character (not the usual Windows path,
+  // where Chromium reports AltGraph alone: remote desktop, injected input) is typing, never a Ctrl+Alt shortcut. A key
+  // that types nothing (Ctrl+Alt+→) stays one.
+  if (input.altGraph && combo.ctrl && combo.alt && [...input.key].length === 1) return false;
   return (
     keyOf(input) === combo.key &&
     input.control === combo.ctrl &&

@@ -53,3 +53,10 @@ New files, not from upstream: `package.json`, `tsconfig.json`, `build-types.mjs`
   ready (its proxy set, its ad-blocking rules on), and drops a load already waiting for it. Without the hooks, as
   upstream. With `navigateTab`, `tabs.update({ url })` answers before the load starts (upstream waited for `loadURL`),
   and its tab details have no `pendingUrl`: the tab still shows its old address until the load begins.
+
+## 2026-11-30
+
+- **`src/browser/router.ts`** (#564): `queueAndSendEvent()` drops an event still waiting for its extension's listener
+  when that extension unloads, and resolves `false` (not sent). Before, it waited on, so a later load of the same ID (an
+  update, or a Remove then Add again) heard it: an update heard its old version's unheard `runtime.onInstalled`, and
+  an Add again heard `install` twice. `waitForListener()` takes an optional `AbortSignal`.

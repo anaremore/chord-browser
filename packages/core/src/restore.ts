@@ -295,7 +295,7 @@ export function restoreChord(chord: Chord): Chord {
  * depend on the nodes' order; what hangs below a cycle stays where it is. One walk: a node known to reach a root is
  * never walked again (#473 r1). Returns the nodes it moved, to be written.
  */
-export function breakCycles(state: State): NodeId[] {
+function breakCycles(state: State): NodeId[] {
   const cut: NodeId[] = [];
   // Which walk met each node; a node met by an earlier walk reaches a root (that walk ended at one, or cut its cycle).
   const met = new Map<NodeId, number>();

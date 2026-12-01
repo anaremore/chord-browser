@@ -248,7 +248,15 @@ function ProxyEditor({ value, all, chord }: { value: ProxySettings | null; all: 
               Your other chords stay signed in.
             </p>
           )}
-          {chord && choice === 'all' && chord.profileId !== DEFAULT_PROFILE && <p className={local.notice}>{chord.name} keeps its own sign-ins.</p>}
+          {/* A changed route loads open pages again (#467): said as a chord's own proxy says it. */}
+          {/* Private windows too, as they use the proxy for every chord; and a download under way isn't moved (round 1 of #525). */}
+          {/* An open Peek or mini window closes and opens as a tab (round 2 of #525). */}
+          {!chord && <p className={local.notice}>Every chord without a proxy of its own, and private windows: their tabs will reload, and an open Peek or mini window becomes a tab. Downloads under way finish as they started.</p>}
+          {chord && !separates && (
+            <p className={local.notice}>
+              {choice === 'all' && chord.profileId !== DEFAULT_PROFILE ? `${chord.name} keeps its own sign-ins, and its tabs will reload.` : `${chord.name}’s tabs will reload.`} An open Peek or mini window becomes a tab. Downloads under way finish as they started.
+            </p>
+          )}
           <button type="button" className={local.primary} disabled={!usable} onClick={apply}>
             {separates ? `Keep sign-ins separate and ${lowerFirst(applyLabel(choice))}` : applyLabel(choice)}
           </button>
