@@ -258,14 +258,7 @@ export function holdFilePickers(contents: WebContents, held: (detail: string) =>
         return false;
       }
       framesArming = [];
-      const top = await hold();
-      // #627 r2: the page's top frame id (its target's), for its own navigation taking its frames.
-      void debug
-        .sendCommand('Target.getTargetInfo')
-        .then((info: { targetInfo?: { targetId?: unknown } }) => {
-          if (typeof info?.targetInfo?.targetId === 'string') framesOfTab(contents).setTop(info.targetInfo.targetId);
-        })
-        .catch(() => undefined);
+      const top = (await hold()) && (await topKnown());
       // Every frame attached meanwhile (the existing ones are attached before setAutoAttach answers).
       const frames = framesArming;
       framesArming = null;
@@ -283,6 +276,21 @@ export function holdFilePickers(contents: WebContents, held: (detail: string) =>
       if (lost.has(contents)) later();
     });
     return arming;
+  };
+  /**
+   * #627 r2/r3 (Opus's N): the page's top frame id (its target's), for its own navigation taking its frames: known before
+   * the hold is handed out (as the lease's), within COMMAND_MS; none to be had fails the arming (tried again later).
+   */
+  const topKnown = async (): Promise<boolean> => {
+    if (contents.isDestroyed() || !debug.isAttached()) return false;
+    const info = (await Promise.race([
+      debug.sendCommand('Target.getTargetInfo').catch(() => null),
+      new Promise<null>((done) => setTimeout(() => done(null), COMMAND_MS).unref?.()),
+    ])) as { targetInfo?: { targetId?: unknown } } | null;
+    const id = info?.targetInfo?.targetId;
+    if (typeof id !== 'string') return false;
+    framesOfTab(contents).setTop(id);
+    return true;
   };
   /** Tried again after a growing wait, at most REARM_TRIES times in a row. */
   const later = () => {
@@ -302,7 +310,7 @@ export function holdFilePickers(contents: WebContents, held: (detail: string) =>
       if (going) failHeldFrom(contents, going);
     }
     // #627 r2: a navigation ended with its frame still there: what it sends is asked again.
-    else if (method === 'Page.frameNavigated' || method === 'Page.frameStoppedLoading') frames.settled(method, params, sessionId); else if (method === 'Target.detachedFromTarget') {
+    else if (method === 'Page.frameNavigated') frames.committed(params, sessionId); else if (method === 'Target.detachedFromTarget') {
       const gone = String((params as { sessionId?: string }).sessionId);
       sessions.get(contents)?.delete(gone);
       frameSessions.get(contents)?.delete(gone);
@@ -340,6 +348,11 @@ export function holdFilePickers(contents: WebContents, held: (detail: string) =>
     generation++;
     lost.add(contents);
     later();
+  });
+  // #627 r3: no navigation under way anywhere in the tab (the browser's own word, nothing loading now): one that never
+  // committed is over (frame-sends.ts).
+  contents.on('did-stop-loading', () => {
+    if (!contents.isDestroyed() && !contents.isLoading?.()) frames.stopped();
   });
   // Another document: its frames are its own (one that couldn't be held went with the old one). A failed hold stays so.
   contents.on('did-navigate', () => {

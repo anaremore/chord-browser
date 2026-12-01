@@ -168,6 +168,8 @@ interface Lease {
   onMessage: (event: unknown, method: string, params: unknown, sessionId?: string) => void;
   onDetach: () => void;
   onGone: () => void;
+  /** #627 r3: the tab stopped loading (the browser's word): a navigation that never committed is over. */
+  onStopped: () => void;
 }
 
 const leases = new WeakMap<WebContents, Lease>();
@@ -409,6 +411,7 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
     onMessage: () => undefined,
     onDetach: () => undefined,
     onGone: () => undefined,
+    onStopped: () => undefined,
   };
   let handedOut = false;
   /** What the action's click sets off, in the page or a frame: caught for the chat (each command bounded). */
@@ -495,8 +498,8 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
       if (going) failHeldFrom(contents, going);
       return;
     }
-    // #627 r2: a navigation ended with its frame still there: what it sends is asked again.
-    if (method === 'Page.frameNavigated' || method === 'Page.frameStoppedLoading') return frames.settled(method, params, sessionId);
+    // #627 r3: a commit ends its navigation's epoch (frame-sends.ts).
+    if (method === 'Page.frameNavigated') return frames.committed(params, sessionId);
     if (method === 'Target.detachedFromTarget' && p.sessionId) {
       frames.detached(p.sessionId);
       leftovers.get(contents)?.delete(p.sessionId);
@@ -578,6 +581,13 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
   lease.onGone = lease.onDetach;
   debug.on('detach', lease.onDetach);
   contents.on('render-process-gone', lease.onGone);
+  // #627 r3: no navigation under way anywhere in the tab (the browser's own word, nothing loading now): one that never
+  // committed is over. And so as the lease begins (the tab's record outlives leases: nothing listened in between).
+  lease.onStopped = () => {
+    if (!contents.isDestroyed() && !contents.isLoading?.()) frames.stopped();
+  };
+  contents.on('did-stop-loading', lease.onStopped);
+  lease.onStopped();
   // The hold listens before Fetch is on: nothing paused in between is left without an answer (Neon's B1, round 2).
   // Until it's handed out, what the page sends is its own (the action's input hasn't gone): it goes.
   holdSends(contents);
@@ -856,6 +866,7 @@ function leaveFor(contents: WebContents, frame: string, waiting: boolean): void 
 
 function debugOff(contents: WebContents, lease: Lease): void {
   contents.off('render-process-gone', lease.onGone);
+  contents.off('did-stop-loading', lease.onStopped);
   if (contents.isDestroyed()) return;
   contents.debugger.off('message', lease.onMessage);
   contents.debugger.off('detach', lease.onDetach);

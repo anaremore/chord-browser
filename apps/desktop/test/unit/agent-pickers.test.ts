@@ -10,7 +10,7 @@ describe('holdFilePickers', () => {
     const events = new EventEmitter();
     const page = new EventEmitter();
     const sent: [string, unknown, string | undefined][] = [];
-    const state = { attached: false, attachThrows, attaches: 0, fail: new Set<string>(), hold: null as null | Promise<void>, existing: [] as string[] };
+    const state = { attached: false, attachThrows, attaches: 0, fail: new Set<string>(), hold: null as null | Promise<void>, existing: [] as string[], noTarget: false };
     const contents = {
       isDestroyed: () => false,
       // A new page: no address, no renderer yet (its service workers are bypassed once it has one: tabs.ts).
@@ -27,7 +27,7 @@ describe('holdFilePickers', () => {
         on: (e: string, f: (...a: unknown[]) => void) => events.on(e, f),
         sendCommand: async (method: string, params?: unknown, sessionId?: string) => {
           // #627 r2: the page's own target (its top frame's id), answered and not listed with the hold's commands.
-          if (method === 'Target.getTargetInfo') return { targetInfo: { targetId: 'TOP' } };
+          if (method === 'Target.getTargetInfo') return state.noTarget ? null : { targetInfo: { targetId: 'TOP' } };
           sent.push([method, params, sessionId]);
           if (state.hold && method === 'Page.setInterceptFileChooserDialog') await state.hold;
           // Frames already there when the page's auto-attach is asked: attached before it answers, running.
@@ -90,10 +90,45 @@ describe('holdFilePickers', () => {
     expect(frameRecord(contents).isGoing('s3')).toBe(true);
     events.emit('message', {}, 'Target.detachedFromTarget', { sessionId: 's3' });
     expect(frameRecord(contents).isGoing('s3')).toBe(false);
-    // #627 r2 (both reviewers' N): its detach clears the tab's frame record.
-    events.emit('detach', {}, 'target closed');
+  });
+
+  it('#627 r3: the tab’s frame record in the agent’s tab: the top’s id known before the hold is out, its commit and the tab’s stop dispatched, cleared by a detach and a renderer gone (Opus’s gates G16, G17, G19, the getTargetInfo race)', async () => {
     const { frameSessionsOf: record } = await import('../../src/main/control/frame-sends');
-    expect(record(contents).isGoing('s3')).toBe(false);
+    const { contents, events, page } = fake();
+    holdFilePickers(contents, () => undefined);
+    await settle();
+    const attach = (s: string, id: string) => events.emit('message', {}, 'Target.attachedToTarget', { sessionId: s, targetInfo: { type: 'iframe', targetId: id } });
+    attach('s1', 'F1');
+    await settle();
+    const going = () => record(contents).isGoing('s1');
+    // The top's id (TOP, from getTargetInfo) is known: its reload takes the frame.
+    events.emit('message', {}, 'Page.frameStartedNavigating', { frameId: 'TOP', navigationType: 'reload' });
+    expect(going()).toBe(true);
+    // The tab stopped loading, by the browser's word: no commit came, so it's over.
+    page.emit('did-stop-loading');
+    expect(going()).toBe(false);
+    // Its commit: the frame is the old document's, and the tab's stop doesn't end that.
+    events.emit('message', {}, 'Page.frameStartedNavigating', { frameId: 'TOP', navigationType: 'reload' });
+    events.emit('message', {}, 'Page.frameNavigated', { frame: { id: 'TOP' } });
+    page.emit('did-stop-loading');
+    expect(going()).toBe(true);
+    // A detach: every session went with it.
+    events.emit('detach', {}, 'target closed');
+    expect(going()).toBe(false);
+    // A renderer gone: the same.
+    attach('s2', 'F2');
+    events.emit('message', {}, 'Page.frameDetached', { frameId: 'F2', reason: 'remove' });
+    expect(record(contents).isGoing('s2')).toBe(true);
+    page.emit('render-process-gone', {}, { reason: 'crashed' });
+    expect(record(contents).isGoing('s2')).toBe(false);
+  });
+
+  it('#627 r3: no top id to be had: the hold isn’t handed out (tried again later), never on without it (Opus’s N)', async () => {
+    const { contents, state } = fake();
+    state.noTarget = true;
+    holdFilePickers(contents, () => undefined);
+    await settle();
+    expect(pickersLost(contents)).toBe(true);
   });
 
   it('a renderer gone takes its frames’ sessions with it (#368 round 2, N3)', async () => {

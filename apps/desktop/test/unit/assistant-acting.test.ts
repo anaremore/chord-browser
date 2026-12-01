@@ -679,6 +679,37 @@ describe('The lease on a tab of yours (S18 M2e-2a, C1)', () => {
     endUserLease(t.contents);
   });
 
+  it('#627 r3: the lease’s side of the tab’s frame record: the top known (setTop), its navigation taking frames attached meanwhile, its commit and the tab’s stop dispatched, cleared as the debugger goes (Opus’s gates G21, G22, G23)', async () => {
+    const { frameSessionsOf } = await import('../../src/main/control/frame-sends');
+    const t = yourTab();
+    expect(await beginUserAction(t.contents, 'chat:1', t.deps(() => new Promise(() => undefined)))).toBe('on');
+    const record = frameSessionsOf(t.contents);
+    const attach = (s: string, id: string, parent?: string) => t.debug.emit('message', {}, 'Target.attachedToTarget', { sessionId: s, waitingForDebugger: false, targetInfo: { type: 'iframe', targetId: id } }, parent);
+    const paused = (requestId: string, session: string) => t.debug.emit('message', {}, 'Fetch.requestPaused', { requestId, request: { method: 'POST', url: 'https://ads.example/b' }, resourceType: 'Fetch' }, session);
+    attach('f1', 'F1');
+    await tick();
+    // The page's top is the lease's own target (the-page, from Target.getTargetInfo): its reload takes the frame.
+    t.debug.emit('message', {}, 'Page.frameStartedNavigating', { frameId: 'the-page', navigationType: 'reload' });
+    // A frame made under it meanwhile (the old document's: Opus's B) is going from its start.
+    attach('f2', 'F2', 'f1');
+    await tick();
+    paused('late', 'f2');
+    await tick();
+    expect(t.how('late')).toBe('Fetch.failRequest');
+    // No commit; the tab stopped loading (the browser's word): over.
+    (t.contents as unknown as EventEmitter).emit('did-stop-loading');
+    expect(record.isGoing('f1')).toBe(false);
+    // The top's commit: the frames there are the old document's; one attached after it is the new one's.
+    t.debug.emit('message', {}, 'Page.frameStartedNavigating', { frameId: 'the-page', navigationType: 'differentDocument' });
+    t.debug.emit('message', {}, 'Page.frameNavigated', { frame: { id: 'the-page' } });
+    attach('f3', 'F3');
+    await tick();
+    expect([record.isGoing('f1'), record.isGoing('f3')]).toEqual([true, false]);
+    // The debugger let go: the tab's record cleared.
+    t.debug.emit('detach', {}, 'target closed');
+    expect(record.isGoing('f1')).toBe(false);
+  });
+
   it('#620: a frame an earlier lease attached (left over on someone else’s attachment) is known to the next: removed while its POST is held, that fails (#627 r1, S2)', async () => {
     vi.useFakeTimers();
     const t = yourTab();
@@ -1753,6 +1784,13 @@ describe('What the print note says (#338)', () => {
   it('fixed words, whatever the page did (the wording is the owner’s: kept)', async () => {
     const { USER_TAB_NOTES } = await import('../../src/main/assistant/service');
     expect(USER_TAB_NOTES.print('anything')).toBe('The page tried to print while the assistant acted; Chord didn’t print it');
+  });
+});
+
+describe('What the frame note says (#620; #627 r2, Fable’s N; Opus’s gate G25)', () => {
+  it('a frame that went away or moved on (a 204 leaves it there): never only “went away”', async () => {
+    const { USER_TAB_NOTES } = await import('../../src/main/assistant/service');
+    expect(USER_TAB_NOTES.frameGone('')).toBe('A frame of the page went away or moved on while what it was sending was held, so it wasn’t sent');
   });
 });
 

@@ -681,6 +681,36 @@ test('#627 r2: a frame of another site starting to go to the page’s own site, 
   });
 });
 
+test('#627 r3 (Opus’s B): a frame made by an old document’s frame after the page started leaving sends: failed at once, never carded, nothing sent', async () => {
+  test.setTimeout(120_000);
+  await agentOn(async ({ app, mcp, open }) => {
+    const popover = await pageWhere(app, isPopover);
+    const look = await open('/frame-late');
+    const go = refIn(look.content.split('\n').map((l) => l.trim()), 'button "Go late"');
+    expect(go, look.content).toBeDefined();
+    reached.length = 0;
+    const calling = mcp.call('click', { tab_id: look.tab_id, ref: go! });
+    let carded = false;
+    for (let t = 0; t < 48; t++) {
+      const card = popover.getByRole('alertdialog').first();
+      if (await card.isVisible().catch(() => false)) {
+        const text = (await card.textContent()) ?? '';
+        if (/Send data to /.test(text)) carded = true;
+        else {
+          await popover.waitForTimeout(600);
+          const label = (await card.getByRole('button', { name: 'Allow for now', exact: true }).count()) ? 'Allow for now' : 'Allow once';
+          await card.getByRole('button', { name: label, exact: true }).click().catch(() => undefined);
+        }
+      }
+      await popover.waitForTimeout(250);
+    }
+    await calling;
+    console.log(`[#627 r3] late frame: carded ${carded}; reached ${JSON.stringify(reached)}`);
+    expect(carded).toBe(false);
+    expect(reached.filter((r) => r.includes('frame-late-post'))).toEqual([]);
+  });
+});
+
 test('nested frames are read three deep; a fourth is listed, never entered', async () => {
   test.setTimeout(90_000);
   await agentOn(async ({ open }) => {

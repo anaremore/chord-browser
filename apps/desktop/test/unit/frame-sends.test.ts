@@ -172,8 +172,8 @@ describe('A frame on its way out (#627 r2, both reviewers’ B)', () => {
     expect(w.held()).toEqual([]);
     expect(takeDroppedAfter(t.contents)).toBe(2);
     expect(t.frameGone()).toBe(2);
-    // Its navigation ended with it still there (a 204): what it sends is asked again.
-    frames.settled('Page.frameStoppedLoading', { frameId: 'F1' }, 'f1');
+    // Its navigation ended with it still there (a 204: the tab stopped loading, by the browser's word): asked again.
+    frames.stopped();
     t.paused('after', 'f1');
     await tick();
     expect(t.how('after')).toBe('held');
@@ -182,59 +182,56 @@ describe('A frame on its way out (#627 r2, both reviewers’ B)', () => {
 });
 
 describe('A tab’s frame record (frame-sends.ts)', () => {
-  it('going: from its own cross-document start until it detaches, commits in place, or stops with no commit; a same-document move isn’t', () => {
+  // #627 r3: one model, a navigation's epoch. Each row: what happens, then which sessions are going. Sessions: a (under
+  // the page), b (under a), c (under the page). The top is TOP.
+  type Step = (f: InstanceType<typeof FrameSessions>) => unknown;
+  const topGoes: Step = (f) => f.going('Page.frameStartedNavigating', { frameId: 'TOP', navigationType: 'differentDocument' }, undefined);
+  const aGoes: Step = (f) => f.going('Page.frameStartedNavigating', { frameId: 'A', navigationType: 'differentDocument' }, 'a');
+  const topCommits: Step = (f) => f.committed({ frame: { id: 'TOP' } }, undefined);
+  const aCommits: Step = (f) => f.committed({ frame: { id: 'A' } }, 'a');
+  const stops: Step = (f) => f.stopped();
+  it.each<[string, Step[], string[]]>([
+    ['nothing under way', [], []],
+    ['the top’s reload: every frame', [topGoes], ['a', 'b', 'c']],
+    ['the top’s same-document move: nothing', [(f) => f.going('Page.frameStartedNavigating', { frameId: 'TOP', navigationType: 'sameDocument' }, undefined)], []],
+    ['a frame’s own navigation: it and its frames', [aGoes], ['a', 'b']],
+    ['a frame’s same-document move: nothing', [(f) => f.going('Page.frameStartedNavigating', { frameId: 'A', navigationType: 'historySameDocument' }, 'a')], []],
+    ['its own navigation said on another session: nothing', [(f) => f.going('Page.frameStartedNavigating', { frameId: 'A', navigationType: 'differentDocument' }, undefined)], []],
+    // Opus's P1 (measured, the agents' tab): a frame made by an old document's frame after the top started leaving.
+    ['P1: a frame attached under a going frame after the top started', [topGoes, (f) => f.attached('d', 'D', 'a')], ['a', 'b', 'c', 'd']],
+    ['a frame attached under the page while the top is on its way', [topGoes, (f) => f.attached('d', 'D', undefined)], ['a', 'b', 'c', 'd']],
+    // P2: under a frame on its own way.
+    ['P2: a frame attached under a frame on its own way', [aGoes, (f) => f.attached('d', 'D', 'a')], ['a', 'b', 'd']],
+    // P3 (r3's S): the old document's own stop is never a navigation's end; only the commit or the tab's stop is.
+    ['P3: the top’s navigation, then nothing but the old document’s own stop (not a signal)', [topGoes], ['a', 'b', 'c']],
+    ['the top commits: every session there is the old document’s, until it detaches', [topGoes, topCommits, stops], ['a', 'b', 'c']],
+    ['the top commits: the new document’s frames attach after it and aren’t going', [topGoes, topCommits, (f) => f.attached('d', 'D', undefined)], ['a', 'b', 'c']],
+    // P5: a top 204 (or download, or cancel) started by the browser: the tab's stop ends it.
+    ['P5: the top’s navigation that never commits, then the tab stops loading', [topGoes, stops], []],
+    ['a frame commits in place: it goes on, its old frames are gone', [aGoes, aCommits, stops], ['b']],
+    ['a frame commits in place while the top is on its way: still going', [topGoes, aGoes, aCommits], ['a', 'b', 'c']],
+    // P4: a frame's own 204: the tab's stop ends it, for its frames too.
+    ['P4: a frame’s own navigation that never commits, then the tab stops loading', [aGoes, stops], []],
+    ['a frame removed: it and its frames, until they detach, whatever stops', [(f) => f.going('Page.frameDetached', { frameId: 'A', reason: 'remove' }, undefined), stops], ['a', 'b']],
+    ['a frame removed, then the top’s navigation that never commits: the removed one stays gone', [(f) => f.going('Page.frameDetached', { frameId: 'A', reason: 'remove' }, undefined), topGoes, stops], ['a', 'b']],
+    ['a swap: nothing', [(f) => f.going('Page.frameDetached', { frameId: 'A', reason: 'swap' }, undefined)], []],
+    ['detached: forgotten', [topGoes, (f) => f.detached('a')], ['b', 'c']],
+    ['the debugger let go: nothing', [topGoes, (f) => f.clear(), (f) => f.attached('d', 'D', undefined)], []],
+  ])('%s', (_what, steps, going) => {
     const f = new FrameSessions();
-    f.attached('s1', 'F1', undefined);
-    f.attached('s2', 'F2', 's1');
-    expect(f.going('Page.frameStartedNavigating', { frameId: 'F1', navigationType: 'sameDocument' }, 's1')).toBeNull();
-    expect(f.going('Page.frameStartedNavigating', { frameId: 'F1', navigationType: 'historySameDocument' }, 's1')).toBeNull();
-    expect(f.isGoing('s1')).toBe(false);
-    f.going('Page.frameStartedNavigating', { frameId: 'F1', navigationType: 'differentDocument' }, 's1');
-    expect([f.isGoing('s1'), f.isGoing('s2'), f.isGoing(undefined)]).toEqual([true, true, false]);
-    // Said on another session: not its own end.
-    f.settled('Page.frameNavigated', { frame: { id: 'F1' } }, undefined);
-    expect(f.isGoing('s1')).toBe(true);
-    // Committed in place (the same process): its new document is asked as ever.
-    f.settled('Page.frameNavigated', { frame: { id: 'F1' } }, 's1');
-    expect(f.isGoing('s1')).toBe(false);
-    f.going('Page.frameStartedNavigating', { frameId: 'F1' }, 's1');
-    f.settled('Page.frameStoppedLoading', { frameId: 'F1' }, 's1');
-    expect(f.isGoing('s1')).toBe(false);
-    f.going('Page.frameDetached', { frameId: 'F2', reason: 'remove' }, undefined);
-    expect(f.isGoing('s2')).toBe(true);
-    f.detached('s2');
-    expect(f.isGoing('s2')).toBe(false);
-    f.going('Page.frameStartedNavigating', { frameId: 'F1' }, 's1');
-    f.clear();
-    expect(f.isGoing('s1')).toBe(false);
+    f.setTop('TOP');
+    f.attached('a', 'A', undefined);
+    f.attached('b', 'B', 'a');
+    f.attached('c', 'C', undefined);
+    for (const step of steps) step(f);
+    expect(['a', 'b', 'c', 'd'].filter((s) => f.isGoing(s))).toEqual(going);
   });
 
-  it('the page’s top starting another document (a reload, leaving): every frame goes with it, until they detach; a 204 there lets them be (Fable’s B)', () => {
+  it('the top’s id not known: its navigation takes nothing (the lease and pickers know it before they hand out a hold)', () => {
     const f = new FrameSessions();
-    f.attached('s1', 'F1', undefined);
-    f.attached('s2', 'F2', 's1');
-    // Its id not known yet: nothing.
+    f.attached('a', 'A', undefined);
     expect(f.going('Page.frameStartedNavigating', { frameId: 'TOP', navigationType: 'reload' }, undefined)).toBeNull();
-    f.setTop('TOP');
-    expect(f.going('Page.frameStartedNavigating', { frameId: 'TOP', navigationType: 'sameDocument' }, undefined)).toBeNull();
-    expect(f.going('Page.frameStartedNavigating', { frameId: 'TOP', navigationType: 'reload' }, undefined)).toEqual(new Set(['s1', 's2']));
-    // Committed: they stay going until they detach (a late request of the old document's is never asked).
-    f.settled('Page.frameNavigated', { frame: { id: 'TOP' } }, undefined);
-    f.settled('Page.frameStoppedLoading', { frameId: 'TOP' }, undefined);
-    expect([f.isGoing('s1'), f.isGoing('s2')]).toEqual([true, true]);
-    f.detached('s1');
-    f.detached('s2');
-    // A 204: nothing committed, the frames stay: asked again once it stops.
-    f.attached('s3', 'F3', undefined);
-    f.going('Page.frameStartedNavigating', { frameId: 'TOP', navigationType: 'differentDocument' }, undefined);
-    expect(f.isGoing('s3')).toBe(true);
-    f.settled('Page.frameStoppedLoading', { frameId: 'TOP' }, undefined);
-    expect(f.isGoing('s3')).toBe(false);
-    // A frame's own going outlives its page's 204.
-    f.going('Page.frameStartedNavigating', { frameId: 'F3' }, 's3');
-    f.going('Page.frameStartedNavigating', { frameId: 'TOP' }, undefined);
-    f.settled('Page.frameStoppedLoading', { frameId: 'TOP' }, undefined);
-    expect(f.isGoing('s3')).toBe(true);
+    expect(f.isGoing('a')).toBe(false);
   });
 
   it('removed: it and its own frames; a swap: nothing; its own navigation, on its own session only; forgotten once detached', () => {
