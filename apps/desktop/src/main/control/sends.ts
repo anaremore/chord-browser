@@ -43,6 +43,7 @@
  */
 import { pageAddressWhy, type RiskWhy } from '@chord/core';
 import type { WebContents } from 'electron';
+import { frameSessionsOf } from './frame-sends';
 
 /** Each command's limit (those whose answer is waited on). */
 const COMMAND_MS = 3000;
@@ -259,15 +260,26 @@ export function holdSends(contents: WebContents): void {
     // Allowed until done: data to those origins goes (a step an address is still asks).
     if (whose === 'agent' && !p.why && hold.until.has(siteBy(hold, url))) return hold.go(p);
     const action = hold.action;
+    // #627 r2 (both reviewers' B, measured): a frame on its way out (its navigation, or its page's, under way): what it
+    // sends now would be carded, then sent as its session detaches at the commit. Failed at once, said as the frame's.
+    const going = () => {
+      if (!frameSessionsOf(contents).isGoing(p.sessionId)) return false;
+      hold.drop(p);
+      countDropped(contents, 1);
+      hold.deps?.frameGone?.();
+      return true;
+    };
     if (action) {
       if (action.denied) return hold.drop(p);
       // The step's own addresses, each once: its form's (any request), its link's (a document going there).
       if (action.urls.delete(normalUrl(url)) || (read && type === 'Document' && action.documents.delete(normalUrl(url)))) return hold.go(p);
       if (!p.why && action.sites.has(siteBy(hold, url))) return hold.go(p);
+      if (going()) return;
       action.held.push(p);
       for (const wake of action.waiting.splice(0)) wake();
       return;
     }
+    if (going()) return;
     heldBetween(hold, [p]);
   };
   debug.on('message', onMessage);

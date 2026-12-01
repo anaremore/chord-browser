@@ -997,6 +997,13 @@ export async function startAgentSite(): Promise<{ server: Server; origin: string
       '<script>const k = document.getElementById("k"); k.src = location.origin.replace("127.0.0.1", "localhost") + "/frame-keep-inner"; document.getElementById("p").onclick = () => k.contentWindow.postMessage("send", "*");</script>',
     '/frame-keep-inner': '<title>Partner</title><script>addEventListener("message", () => fetch("/frame-keep-post", { method: "POST", body: "x", keepalive: true }));</script>',
     '/frame-own': '<title>Own</title><p>the page’s own site</p>',
+    // #627 r2 (both reviewers' B): a frame of another site that starts going to the page's own site, then sends: in the
+    // same task, or 500 ms on while the address answers slowly (5 s).
+    '/frame-go':
+      '<title>Go host</title><main><button id=s type=button>Go same</button><button id=w type=button>Go slow</button><iframe id=k title="Partner"></iframe></main>' +
+      '<script>const k = document.getElementById("k"); k.src = location.origin.replace("127.0.0.1", "localhost") + "/frame-go-inner"; document.getElementById("s").onclick = () => k.contentWindow.postMessage("same|" + location.origin, "*"); document.getElementById("w").onclick = () => k.contentWindow.postMessage("slow|" + location.origin, "*");</script>',
+    '/frame-go-inner':
+      '<title>Partner</title><script>addEventListener("message", (e) => { const [how, to] = String(e.data).split("|"); const post = () => fetch("/frame-go-post", { method: "POST", body: "x", keepalive: true }); if (how === "same") { location = to + "/frame-own"; post(); } else { location = to + "/frame-go-slow"; setTimeout(post, 500); } });</script>',
     '/frame-fetch-inner':
       '<title>Fetcher</title><button id=b type=button>Tell a partner</button><p id=log></p>' +
       '<script>document.getElementById("b").onclick = () => { fetch(location.origin.replace("127.0.0.1", "localhost") + "/frame-fetch-post", { method: "POST", body: "x" }).then(() => { document.getElementById("log").textContent += " sent"; }, () => { document.getElementById("log").textContent += " failed"; }); };</script>',
@@ -1240,6 +1247,16 @@ export async function startAgentSite(): Promise<{ server: Server; origin: string
     // Any method but a read (a preflight without a body is one: round 4 of #112).
     const sends = req.method !== 'GET' && req.method !== 'HEAD' && !(req.method === 'OPTIONS' && !Number(req.headers['content-length'] ?? 0));
     // #351 (Opus's S1): another site's widget that answers only long after any action's load limit.
+    // #627 r2: the page's own site, answering in 5 s (a frame's slow navigation there).
+    if (req.url === '/frame-go-slow') {
+      const late = setTimeout(() => {
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+        res.end('<title>Own</title><p>slow</p>');
+      }, 5000);
+      late.unref();
+      req.on('close', () => clearTimeout(late));
+      return;
+    }
     if (req.url === '/slow-widget') {
       const late = setTimeout(() => {
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });

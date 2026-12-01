@@ -9,8 +9,8 @@ import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('electron', () => ({}));
 const { failHeldFrom, holdSends, sendHoldDeps, takeDroppedAfter, watchSends } = await import('../../src/main/control/sends');
-const { askHeld } = await import('../../src/main/control/act-steps');
-const { FrameSessions } = await import('../../src/main/control/frame-sends');
+const { askHeld, FRAME_WENT } = await import('../../src/main/control/act-steps');
+const { FrameSessions, frameSessionsOf } = await import('../../src/main/control/frame-sends');
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
 
@@ -89,7 +89,7 @@ describe('failHeldFrom (#620)', () => {
 });
 
 describe('askHeld and a frame gone (#620, #627 r1’s N6)', () => {
-  it('its card comes down with nothing held, and the step goes on: no deny, no refusal', async () => {
+  it('its card comes down with nothing held, and the step goes on: no deny, no refusal; said as the frame’s, never “allowed” (#627 r2, Opus’s S)', async () => {
     const t = tab();
     const w = watchSends(t.contents, null)!;
     t.paused('a', 'f1');
@@ -114,13 +114,128 @@ describe('askHeld and a frame gone (#620, #627 r1’s N6)', () => {
     await tick();
     expect(cards[0]!.aborted).toBe(true);
     finish();
-    expect(await answer).toBeNull();
+    expect(await answer).toBe(FRAME_WENT);
     expect(denied).not.toHaveBeenCalled();
+    w.end();
+  });
+
+  it('something newly held as the card comes down gets a card of its own: never the user’s no (#627 r2, both reviewers’ N)', async () => {
+    const t = tab();
+    const w = watchSends(t.contents, null)!;
+    t.paused('a', 'f1');
+    await tick();
+    let finish: () => void = () => undefined;
+    const acting = new Promise<void>((done) => (finish = done));
+    const denied = vi.spyOn(w, 'deny');
+    const cards: AbortSignal[] = [];
+    const answer = askHeld(
+      w,
+      acting,
+      (_held, _sites, _why, takeDown) => {
+        cards.push(takeDown);
+        return new Promise((done) => takeDown.addEventListener('abort', () => done('waiting'), { once: true }));
+      },
+      () => null,
+      'https://game.example',
+    );
+    await tick();
+    // The frame goes (its card comes down), and the page's own POST is held before askHeld looks again: its card next.
+    failHeldFrom(t.contents, new Set(['f1']));
+    t.paused('b');
+    await tick();
+    expect(cards).toHaveLength(2);
+    expect(denied).not.toHaveBeenCalled();
+    expect(t.how('b')).toBe('held');
+    finish();
+    // Its second card left up (no one answers it here).
+    void answer;
+    w.end();
+  });
+});
+
+describe('A frame on its way out (#627 r2, both reviewers’ B)', () => {
+  it('what it sends after its navigation starts fails at once, in an action or between them, counted and said; another frame’s is held', async () => {
+    const t = tab();
+    const frames = frameSessionsOf(t.contents);
+    frames.attached('f1', 'F1', undefined);
+    frames.attached('f2', 'F2', undefined);
+    expect(frames.going('Page.frameStartedNavigating', { frameId: 'F1', navigationType: 'differentDocument' }, 'f1')).toEqual(new Set(['f1']));
+    t.paused('between', 'f1');
+    t.paused('other', 'f2');
+    await tick();
+    expect([t.how('between'), t.how('other')]).toEqual(['Fetch.failRequest', 'held']);
+    const w = watchSends(t.contents, null)!;
+    t.paused('in-action', 'f1');
+    await tick();
+    expect(t.how('in-action')).toBe('Fetch.failRequest');
+    expect(w.held()).toEqual([]);
+    expect(takeDroppedAfter(t.contents)).toBe(2);
+    expect(t.frameGone()).toBe(2);
+    // Its navigation ended with it still there (a 204): what it sends is asked again.
+    frames.settled('Page.frameStoppedLoading', { frameId: 'F1' }, 'f1');
+    t.paused('after', 'f1');
+    await tick();
+    expect(t.how('after')).toBe('held');
     w.end();
   });
 });
 
 describe('A tab’s frame record (frame-sends.ts)', () => {
+  it('going: from its own cross-document start until it detaches, commits in place, or stops with no commit; a same-document move isn’t', () => {
+    const f = new FrameSessions();
+    f.attached('s1', 'F1', undefined);
+    f.attached('s2', 'F2', 's1');
+    expect(f.going('Page.frameStartedNavigating', { frameId: 'F1', navigationType: 'sameDocument' }, 's1')).toBeNull();
+    expect(f.going('Page.frameStartedNavigating', { frameId: 'F1', navigationType: 'historySameDocument' }, 's1')).toBeNull();
+    expect(f.isGoing('s1')).toBe(false);
+    f.going('Page.frameStartedNavigating', { frameId: 'F1', navigationType: 'differentDocument' }, 's1');
+    expect([f.isGoing('s1'), f.isGoing('s2'), f.isGoing(undefined)]).toEqual([true, true, false]);
+    // Said on another session: not its own end.
+    f.settled('Page.frameNavigated', { frame: { id: 'F1' } }, undefined);
+    expect(f.isGoing('s1')).toBe(true);
+    // Committed in place (the same process): its new document is asked as ever.
+    f.settled('Page.frameNavigated', { frame: { id: 'F1' } }, 's1');
+    expect(f.isGoing('s1')).toBe(false);
+    f.going('Page.frameStartedNavigating', { frameId: 'F1' }, 's1');
+    f.settled('Page.frameStoppedLoading', { frameId: 'F1' }, 's1');
+    expect(f.isGoing('s1')).toBe(false);
+    f.going('Page.frameDetached', { frameId: 'F2', reason: 'remove' }, undefined);
+    expect(f.isGoing('s2')).toBe(true);
+    f.detached('s2');
+    expect(f.isGoing('s2')).toBe(false);
+    f.going('Page.frameStartedNavigating', { frameId: 'F1' }, 's1');
+    f.clear();
+    expect(f.isGoing('s1')).toBe(false);
+  });
+
+  it('the page’s top starting another document (a reload, leaving): every frame goes with it, until they detach; a 204 there lets them be (Fable’s B)', () => {
+    const f = new FrameSessions();
+    f.attached('s1', 'F1', undefined);
+    f.attached('s2', 'F2', 's1');
+    // Its id not known yet: nothing.
+    expect(f.going('Page.frameStartedNavigating', { frameId: 'TOP', navigationType: 'reload' }, undefined)).toBeNull();
+    f.setTop('TOP');
+    expect(f.going('Page.frameStartedNavigating', { frameId: 'TOP', navigationType: 'sameDocument' }, undefined)).toBeNull();
+    expect(f.going('Page.frameStartedNavigating', { frameId: 'TOP', navigationType: 'reload' }, undefined)).toEqual(new Set(['s1', 's2']));
+    // Committed: they stay going until they detach (a late request of the old document's is never asked).
+    f.settled('Page.frameNavigated', { frame: { id: 'TOP' } }, undefined);
+    f.settled('Page.frameStoppedLoading', { frameId: 'TOP' }, undefined);
+    expect([f.isGoing('s1'), f.isGoing('s2')]).toEqual([true, true]);
+    f.detached('s1');
+    f.detached('s2');
+    // A 204: nothing committed, the frames stay: asked again once it stops.
+    f.attached('s3', 'F3', undefined);
+    f.going('Page.frameStartedNavigating', { frameId: 'TOP', navigationType: 'differentDocument' }, undefined);
+    expect(f.isGoing('s3')).toBe(true);
+    f.settled('Page.frameStoppedLoading', { frameId: 'TOP' }, undefined);
+    expect(f.isGoing('s3')).toBe(false);
+    // A frame's own going outlives its page's 204.
+    f.going('Page.frameStartedNavigating', { frameId: 'F3' }, 's3');
+    f.going('Page.frameStartedNavigating', { frameId: 'TOP' }, undefined);
+    f.settled('Page.frameStoppedLoading', { frameId: 'TOP' }, undefined);
+    expect(f.isGoing('s3')).toBe(true);
+  });
+
   it('removed: it and its own frames; a swap: nothing; its own navigation, on its own session only; forgotten once detached', () => {
     const f = new FrameSessions();
     f.attached('s1', 'F1', undefined);

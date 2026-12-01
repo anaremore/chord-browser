@@ -26,6 +26,8 @@ describe('holdFilePickers', () => {
         },
         on: (e: string, f: (...a: unknown[]) => void) => events.on(e, f),
         sendCommand: async (method: string, params?: unknown, sessionId?: string) => {
+          // #627 r2: the page's own target (its top frame's id), answered and not listed with the hold's commands.
+          if (method === 'Target.getTargetInfo') return { targetInfo: { targetId: 'TOP' } };
           sent.push([method, params, sessionId]);
           if (state.hold && method === 'Page.setInterceptFileChooserDialog') await state.hold;
           // Frames already there when the page's auto-attach is asked: attached before it answers, running.
@@ -71,6 +73,27 @@ describe('holdFilePickers', () => {
     events.emit('message', {}, 'Page.frameDetached', { frameId: 'F1', reason: 'remove' });
     events.emit('message', {}, 'Page.frameStartedNavigating', { frameId: 'F2' }, 's2');
     expect([failed('r1'), failed('r2')]).toEqual([true, true]);
+    // #627 r2 (Fable's B): the page's own top reloading takes every frame with it: what they hold fails, and what they
+    // send until they go fails at once.
+    events.emit('message', {}, 'Target.attachedToTarget', { sessionId: 's3', targetInfo: { type: 'iframe', targetId: 'F3' } });
+    await settle();
+    paused('r3', 's3');
+    await settle();
+    expect(failed('r3')).toBe(false);
+    events.emit('message', {}, 'Page.frameStartedNavigating', { frameId: 'TOP', navigationType: 'reload' });
+    paused('r4', 's3');
+    await settle();
+    expect([failed('r3'), failed('r4')]).toEqual([true, true]);
+    // Its frame detached: forgotten by the tab's record (#627 r2 row 7), so a frame announced in its old session later
+    // is never taken for one of its.
+    const { frameSessionsOf: frameRecord } = await import('../../src/main/control/frame-sends');
+    expect(frameRecord(contents).isGoing('s3')).toBe(true);
+    events.emit('message', {}, 'Target.detachedFromTarget', { sessionId: 's3' });
+    expect(frameRecord(contents).isGoing('s3')).toBe(false);
+    // #627 r2 (both reviewers' N): its detach clears the tab's frame record.
+    events.emit('detach', {}, 'target closed');
+    const { frameSessionsOf: record } = await import('../../src/main/control/frame-sends');
+    expect(record(contents).isGoing('s3')).toBe(false);
   });
 
   it('a renderer gone takes its frames’ sessions with it (#368 round 2, N3)', async () => {

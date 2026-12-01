@@ -2459,7 +2459,8 @@ export const USER_TAB_NOTES: Record<UserTabNote, (detail: string) => string> = {
   unload: () => 'The page has unsaved changes, so it stayed',
   external: (detail) => `The page tried to open ${detail} in another program; it wasn’t opened`,
   // #620: fixed words.
-  frameGone: () => 'A frame of the page went away while what it was sending was held, so it wasn’t sent',
+  // #627 r2 (Fable's N): a frame removed, or moving on (its navigation, or its page's: it may have stayed, a 204).
+  frameGone: () => 'A frame of the page went away or moved on while what it was sending was held, so it wasn’t sent',
 };
 
 export function actCard(card: ControlCard): AssistantActCard | null {

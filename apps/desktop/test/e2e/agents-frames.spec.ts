@@ -613,6 +613,8 @@ test('#620: a frame of another site removed, or sent into the page’s own site,
     const cases: [string, string][] = [
       ['removed', 'document.getElementById("k").remove()'],
       ['into the page’s own site', 'document.getElementById("k").src = "/frame-own"'],
+      // #627 r2 (Fable's B): the page itself reloading takes its frames, and what they hold, with it.
+      ['the page reloads', 'location.reload()'],
     ];
     for (const [i, [what, then]] of cases.entries()) {
       const path = `/frame-keep?${i}`;
@@ -643,6 +645,38 @@ test('#620: a frame of another site removed, or sent into the page’s own site,
       // Nothing held any more: its card comes down by itself, no one's answer.
       await expect(popover.getByRole('alertdialog').filter({ hasText: 'Send data to' }), what).toHaveCount(0, { timeout: 10_000 });
       await calling;
+    }
+  });
+});
+
+test('#627 r2: a frame of another site starting to go to the page’s own site, then sending (the same task, or 500 ms on a slow load): failed at once, never carded, nothing sent (both reviewers’ B)', async () => {
+  test.setTimeout(180_000);
+  await agentOn(async ({ app, mcp, open }) => {
+    const popover = await pageWhere(app, isPopover);
+    for (const [i, name] of ['Go same', 'Go slow'].entries()) {
+      const look = await open(`/frame-go?${i}`);
+      const go = refIn(look.content.split('\n').map((l) => l.trim()), `button "${name}"`);
+      expect(go, look.content).toBeDefined();
+      reached.length = 0;
+      const calling = mcp.call('click', { tab_id: look.tab_id, ref: go! });
+      // The site card (allowed); then no Send data card, through the slow load and its commit.
+      let carded = false;
+      for (let t = 0; t < 40; t++) {
+        const card = popover.getByRole('alertdialog').first();
+        if (await card.isVisible().catch(() => false)) {
+          const text = (await card.textContent()) ?? '';
+          if (/Send data to /.test(text)) carded = true;
+          else {
+            await popover.waitForTimeout(600);
+            const label = (await card.getByRole('button', { name: 'Allow for now', exact: true }).count()) ? 'Allow for now' : 'Allow once';
+            await card.getByRole('button', { name: label, exact: true }).click().catch(() => undefined);
+          }
+        }
+        await popover.waitForTimeout(250);
+      }
+      await calling;
+      expect(carded, name).toBe(false);
+      expect(reached.filter((r) => r.includes('frame-go-post')), name).toEqual([]);
     }
   });
 });

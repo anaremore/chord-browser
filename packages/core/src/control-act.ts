@@ -298,7 +298,7 @@ export const ACT_REFUSALS = {
 export const ACT_SENDS_WAITING = 'What the page is sending waits for the user on Chord’s card: don’t repeat this step. Its outcome comes with your next result.';
 
 /** #143: why a step's sends, handed over past its call's deadline, went or didn't (HandedOver's one exit, settle). */
-export type SendsWhy = 'allowed' | 'no' | 'no-answer' | 'took-over' | 'stopped' | 'moved-on' | 'closed' | 'ended' | 'too-many' | 'unchecked';
+export type SendsWhy = 'allowed' | 'no' | 'no-answer' | 'took-over' | 'stopped' | 'moved-on' | 'closed' | 'ended' | 'too-many' | 'frame-gone' | 'unchecked';
 
 /** Each reason a step's sends didn't go, in the past tense: what happened, never what to call next. */
 const SENDS_WHY: Record<Exclude<SendsWhy, 'allowed'>, string> = {
@@ -310,6 +310,8 @@ const SENDS_WHY: Record<Exclude<SendsWhy, 'allowed'>, string> = {
   closed: 'the tab was closed.',
   ended: 'the agent’s session with Chord ended.',
   'too-many': 'the page kept sending to more sites, so Chord dropped the rest.',
+  // #627 r2 (Opus's S): a frame of the page went or moved on with what it sent held (control/frame-sends.ts).
+  'frame-gone': 'a frame of the page went away or moved on first, so it wasn’t sent.',
   unchecked: 'Chord couldn’t check it.',
 };
 

@@ -22,6 +22,7 @@
  */
 import { ACT_REFUSALS, CONTROL_REFUSALS, ELEMENT_REFUSALS, sendsLater, toolResult, type NodeId, type SendsLater, type SendsWhy } from '@chord/core';
 import type { ControlAgent } from './gate';
+import { FRAME_WENT } from './act-steps';
 import type { ToolMemory } from './scope';
 import type { SendWatch } from './sends';
 
@@ -224,6 +225,7 @@ export class HandedOver {
     // The hold failed with no other reason live (the agent's session over, Keep): never *allowed* (Neon's B1).
     if (this.o.w.cancelled.aborted) return 'ended';
     if (refusal === null) return 'allowed';
+    if (refusal === FRAME_WENT) return 'frame-gone';
     if (refusal === ACT_REFUSALS.sendsDropped) return 'no-answer';
     if (refusal === ACT_REFUSALS.stepDenied || refusal === ACT_REFUSALS.sendsDenied) return 'no';
     if (refusal === ACT_REFUSALS.sendsTooMany) return 'too-many';

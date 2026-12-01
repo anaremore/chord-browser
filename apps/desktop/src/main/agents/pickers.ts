@@ -259,6 +259,13 @@ export function holdFilePickers(contents: WebContents, held: (detail: string) =>
       }
       framesArming = [];
       const top = await hold();
+      // #627 r2: the page's top frame id (its target's), for its own navigation taking its frames.
+      void debug
+        .sendCommand('Target.getTargetInfo')
+        .then((info: { targetInfo?: { targetId?: unknown } }) => {
+          if (typeof info?.targetInfo?.targetId === 'string') framesOfTab(contents).setTop(info.targetInfo.targetId);
+        })
+        .catch(() => undefined);
       // Every frame attached meanwhile (the existing ones are attached before setAutoAttach answers).
       const frames = framesArming;
       framesArming = null;
@@ -293,7 +300,9 @@ export function holdFilePickers(contents: WebContents, held: (detail: string) =>
     else if (method === 'Page.frameDetached' || method === 'Page.frameStartedNavigating') {
       const going = frames.going(method, params, sessionId);
       if (going) failHeldFrom(contents, going);
-    } else if (method === 'Target.detachedFromTarget') {
+    }
+    // #627 r2: a navigation ended with its frame still there: what it sends is asked again.
+    else if (method === 'Page.frameNavigated' || method === 'Page.frameStoppedLoading') frames.settled(method, params, sessionId); else if (method === 'Target.detachedFromTarget') {
       const gone = String((params as { sessionId?: string }).sessionId);
       sessions.get(contents)?.delete(gone);
       frameSessions.get(contents)?.delete(gone);
@@ -326,6 +335,8 @@ export function holdFilePickers(contents: WebContents, held: (detail: string) =>
     // Its sessions went with it (#368, Neon's S8): never asked again.
     sessions.get(contents)?.clear();
     frameSessions.get(contents)?.clear();
+    // #627 r2 (both reviewers' N): the tab's frame record too.
+    framesOfTab(contents).clear();
     generation++;
     lost.add(contents);
     later();
@@ -337,6 +348,7 @@ export function holdFilePickers(contents: WebContents, held: (detail: string) =>
   contents.on('render-process-gone', () => {
     sessions.get(contents)?.clear();
     frameSessions.get(contents)?.clear();
+    framesOfTab(contents).clear();
     generation++;
     lost.add(contents);
   });

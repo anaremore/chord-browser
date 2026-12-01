@@ -33,14 +33,16 @@ test.beforeAll(async () => {
     }
     const url = new URL(req.url ?? '/', 'http://x');
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
-    // The frame (another site): a POST when told (keepalive for `keep`), going where it's told, or, for `last`, a
-    // keepalive POST and then asking the page to remove it; with `?ph`, a beacon from its pagehide too.
+    // The frame (another site): a POST when told (keepalive for `keep`), going where it's told; or (#627 r2) going to
+    // the page's own site and then sending: in the same task (`same`), or 500 ms on while it loads slowly (`slow`).
     if (url.pathname === '/inner') {
       res.end(
-        `<title>Inner</title><script>addEventListener('message', (e) => { const [op, to] = String(e.data).split('|'); if (op === 'go') { location = to; return; } fetch('/move?' + op, { method: 'POST', body: 'x', keepalive: op !== 'plain' }); if (op === 'last') parent.postMessage('remove-me', '*'); });` +
-          (url.searchParams.has('ph') ? `addEventListener('pagehide', () => navigator.sendBeacon('/move?pagehide-beacon', 'x'));` : '') +
-          `</script>`,
+        `<title>Inner</title><script>addEventListener('message', (e) => { const [op, to] = String(e.data).split('|'); const late = () => fetch('/move?late', { method: 'POST', body: 'x', keepalive: true }); if (op === 'go') { location = to; return; } if (op === 'same') { location = to + '/own'; late(); return; } if (op === 'slow') { location = to + '/slow'; setTimeout(late, 500); return; } fetch('/move?' + op, { method: 'POST', body: 'x', keepalive: op !== 'plain' }); });</script>`,
       );
+      return;
+    }
+    if (url.pathname === '/slow') {
+      setTimeout(() => res.end('<title>Own</title><p>slow</p>'), 5000).unref();
       return;
     }
     if (url.pathname === '/own') {
@@ -48,10 +50,11 @@ test.beforeAll(async () => {
       return;
     }
     res.end(
-      `<title>Host</title><script>addEventListener('message', (e) => { if (e.data === 'remove-me') document.getElementById('f')?.remove(); });</script>` +
+      `<title>Host</title>` +
         button('Frame keep', "document.getElementById('f').contentWindow.postMessage('keep', '*')") +
         button('Frame plain', "document.getElementById('f').contentWindow.postMessage('plain', '*')") +
-        button('Frame last', "document.getElementById('f').contentWindow.postMessage('last', '*')"),
+        button('Frame same', "document.getElementById('f').contentWindow.postMessage('same|' + location.origin, '*')") +
+        button('Frame slow', "document.getElementById('f').contentWindow.postMessage('slow|' + location.origin, '*')"),
     );
   });
   await new Promise<void>((d) => server.listen(0, '127.0.0.1', d));
@@ -91,6 +94,8 @@ test('a frame of another site removed while its POST is held: nothing sent, a ke
       ['srcdoc', '', 'Frame keep', `document.getElementById('f').srcdoc = '<p>x</p>'`, true],
       ['the frame goes to the page’s site itself', '', 'Frame keep', `document.getElementById('f').contentWindow.postMessage('go|${O}/own', '*')`, true],
       // (Not held, measured: a keepalive just before the frame asks to be removed, a beacon from its pagehide: Limits.)
+      // #627 r2 (Fable's B): the page itself reloading takes its frames, and what they hold, with it.
+      ['the page reloads', '', 'Frame keep', `location.reload()`, true],
     ];
     for (const [what, query, name, then, nothing] of cases) {
       await js(`${O}/host`, `{ document.getElementById('f')?.remove(); const f = document.createElement('iframe'); f.id = 'f'; f.src = '${other}/inner${query}'; document.body.prepend(f); } 1`);
@@ -117,6 +122,29 @@ test('a frame of another site removed while its POST is held: nothing sent, a ke
       }
       await panel.getByRole('group', { name: /^Send data to / }).last().getByRole('button', { name: 'Don’t', exact: true }).click().catch(() => undefined);
       await expect.poll(turns, { timeout: 30000 }).toBeGreaterThan(before);
+      await shell.waitForTimeout(7500);
+    }
+    // #627 r2 (both reviewers' B): the frame starts going to the page's own site, then sends, in the same task or 500 ms
+    // on while the address answers slowly. Its session is going: the POST fails at once, never carded, never sent.
+    for (const name of ['Frame same', 'Frame slow']) {
+      await js(`${O}/host`, `{ document.getElementById('f')?.remove(); const f = document.createElement('iframe'); f.id = 'f'; f.src = '${other}/inner'; document.body.prepend(f); } 1`);
+      await shell.waitForTimeout(1500);
+      reached.length = 0;
+      const before = turns();
+      const input = panel.getByRole('textbox', { name: 'Message' });
+      await input.fill(`Act: ${JSON.stringify([{ tool: 'snapshot', args: { find: name } }, { tool: 'click', name }])}`);
+      await input.press('Enter');
+      let carded = false;
+      for (let t = 0; t < 60; t++) {
+        const site = panel.getByRole('group', { name: /^Let the assistant click and type on / }).last().getByRole('button', { name: 'Allow for this chat' });
+        if (await site.isVisible().catch(() => false)) { await shell.waitForTimeout(700); await site.click().catch(() => undefined); }
+        if (await panel.getByRole('group', { name: /^Send data to / }).last().isVisible().catch(() => false)) carded = true;
+        await shell.waitForTimeout(250);
+      }
+      await expect.poll(turns, { timeout: 30000 }).toBeGreaterThan(before);
+      console.log(`[#627] ${name}: carded ${carded}; received ${JSON.stringify(reached)}`);
+      expect(carded, name).toBe(false);
+      expect(reached, name).toEqual([]);
       await shell.waitForTimeout(7500);
     }
   } finally {

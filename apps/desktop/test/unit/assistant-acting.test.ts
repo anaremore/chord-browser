@@ -657,6 +657,8 @@ describe('The lease on a tab of yours (S18 M2e-2a, C1)', () => {
     await tick();
     t.debug.emit('message', {}, 'Page.frameDetached', { frameId: 'F1', reason: 'remove' });
     expect([t.how('in-f1'), t.how('in-f2'), t.how('in-f3'), t.how('own')]).toEqual(['Fetch.failRequest', 'Fetch.failRequest', 'held', 'held']);
+    // Said in the chat, as the frame's (#627 r2 row 7).
+    expect(t.notes.filter((n) => n.startsWith('frameGone'))).toHaveLength(1);
     // A swap names the frame id its new session already has: nothing of the old one's is failed by it (#627 r1, S5).
     t.debug.emit('message', {}, 'Page.frameDetached', { frameId: 'F3', reason: 'swap' });
     expect(t.how('in-f3')).toBe('held');
@@ -667,8 +669,9 @@ describe('The lease on a tab of yours (S18 M2e-2a, C1)', () => {
     t.debug.emit('message', {}, 'Page.frameStartedNavigating', { frameId: 'F3' }, 'f3');
     expect(t.how('in-f3')).toBe('Fetch.failRequest');
     t.debug.emit('message', {}, 'Target.detachedFromTarget', { sessionId: 'f3' });
-    // Its frame id forgotten with it: a frameDetached for it later fails nothing more.
-    t.debug.emit('message', {}, 'Target.attachedToTarget', { sessionId: 'f4', waitingForDebugger: false, targetInfo: { type: 'iframe', targetId: 'F4' } });
+    // Its frame id forgotten with it: a frameDetached for it later fails nothing more, not even a frame announced in
+    // its old session (were F3 still known, its children would go with it: #627 r2's row 7).
+    t.debug.emit('message', {}, 'Target.attachedToTarget', { sessionId: 'f4', waitingForDebugger: false, targetInfo: { type: 'iframe', targetId: 'F4' } }, 'f3');
     await tick();
     paused('in-f4', 'f4');
     t.debug.emit('message', {}, 'Page.frameDetached', { frameId: 'F3', reason: 'remove' });

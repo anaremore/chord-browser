@@ -20,7 +20,7 @@ import { DownloadManager } from '../../src/main/downloads';
 import { PasswordService } from '../../src/main/passwords/service';
 import { Store } from '../../src/main/store';
 import { holdForAgent } from '../../src/preload/agent-hold';
-import { holdSends, watchSends } from '../../src/main/control/sends';
+import { failHeldFrom, holdSends, watchSends } from '../../src/main/control/sends';
 import { pageLoaded, STILL_LOADING } from '../../src/main/control/tools';
 
 afterEach(() => vi.useRealTimers());
@@ -193,6 +193,18 @@ describe('Your hand on an agent’s tab (S18 M2e-1)', () => {
     t.chords.done(t.agent);
     expect(w.cancelled.aborted).toBe(true);
     expect(tab.how(sent)).not.toBe('Fetch.continueRequest');
+  });
+
+  it('#620: a frame of its tab going with a send held: that fails and the agent hears it, once a time; a frame with nothing held, nothing said (#627 r2 row 7)', async () => {
+    const t = setup([], unanswered);
+    const tab = held(t, 'a1');
+    const sent = tab.send('XHR', 'POST', 'f1');
+    await tick();
+    failHeldFrom(tab.contents, new Set(['f9']));
+    expect(t.chords.drain(t.agent).filter((n) => n.what === 'frame')).toEqual([]);
+    failHeldFrom(tab.contents, new Set(['f1']));
+    expect(tab.how(sent)).toBe('Fetch.failRequest');
+    expect(t.chords.drain(t.agent).filter((n) => n.what === 'frame').map((n) => `${n.nodeId} ${n.detail}`)).toEqual(['a1 a frame of the page went away or moved on while what it was sending was held; it wasn’t sent']);
   });
 
   it('Chord quitting (dispose): what its tabs held fails at once, before the pages go; nothing’s left to resume (#322’s SF3)', async () => {

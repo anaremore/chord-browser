@@ -443,6 +443,8 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
     const targetId = self?.targetInfo?.targetId;
     if (typeof targetId !== 'string') return;
     lease.selfTarget = targetId;
+    // #627 r2: the page's top frame (its id is the page's target's), for its own navigation taking its frames.
+    frameSessionsOf(contents).setTop(targetId);
     const attached = (await command(debug, 'Target.attachToTarget', { targetId, flatten: true }).catch(() => null)) as { sessionId?: unknown } | null;
     if (typeof attached?.sessionId !== 'string') return;
     lease.printSession = attached.sessionId;
@@ -493,6 +495,8 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
       if (going) failHeldFrom(contents, going);
       return;
     }
+    // #627 r2: a navigation ended with its frame still there: what it sends is asked again.
+    if (method === 'Page.frameNavigated' || method === 'Page.frameStoppedLoading') return frames.settled(method, params, sessionId);
     if (method === 'Target.detachedFromTarget' && p.sessionId) {
       frames.detached(p.sessionId);
       leftovers.get(contents)?.delete(p.sessionId);
@@ -566,6 +570,8 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
   lease.onDetach = () => {
     // Its frame sessions went with it: none left for a later lease, on a new attachment (Neon's SF-1 on #366).
     leftovers.delete(contents);
+    // #627 r2 (both reviewers' N): and from the tab's frame record.
+    frames.clear();
     if (handedOut) lose(contents, lease);
     else lease.ended = true;
   };
