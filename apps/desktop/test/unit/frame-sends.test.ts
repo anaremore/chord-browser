@@ -11,6 +11,7 @@ vi.mock('electron', () => ({}));
 const { failHeldFrom, holdSends, sendHoldDeps, takeDroppedAfter, watchSends } = await import('../../src/main/control/sends');
 const { askHeld, FRAME_WENT } = await import('../../src/main/control/act-steps');
 const { FrameSessions, frameSessionsOf } = await import('../../src/main/control/frame-sends');
+const { HandedOver, OpenCards } = await import('../../src/main/control/handed-over');
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
 
@@ -247,5 +248,38 @@ describe('A tab’s frame record (frame-sends.ts)', () => {
     expect([...(f.going('Page.frameStartedNavigating', { frameId: 'F3' }, 's3') ?? [])]).toEqual(['s3']);
     f.detached('s3');
     expect(f.going('Page.frameDetached', { frameId: 'F3', reason: 'remove' }, undefined)).toBeNull();
+  });
+});
+
+describe('a step handed over when a frame went (#627 r2, Opus’s S)', () => {
+  /** A hand-over of one step's sends: what it records for the agent's next result, when the cards end with `refusal`. */
+  const handed = (refusal: string | null) => {
+    const t = tab();
+    const w = watchSends(t.contents, null)!;
+    const later: { entry: { went: string; why: string } }[] = [];
+    const over = new HandedOver({
+      nodeId: 'n1' as never,
+      tab: 'n1',
+      tool: 'click',
+      step: 'Clicked “Send”',
+      w,
+      cards: { isUp: () => false } as unknown as InstanceType<typeof OpenCards>,
+      allowed: () => 0,
+      cardsEnd: new AbortController(),
+      memory: { later } as never,
+      from: undefined,
+      live: () => null,
+      onLeave: () => () => undefined,
+    });
+    over.ended(refusal);
+    return later[0]!.entry;
+  };
+
+  it('its frame’s going: said so, nothing went; never “the user allowed it” (null still is)', () => {
+    const gone = handed(FRAME_WENT);
+    expect(gone.went).toBe('none');
+    expect(gone.why).toContain('a frame of the page went away or moved on first, so it wasn’t sent.');
+    expect(gone.why).not.toContain('allowed');
+    expect(handed(null).why).toContain('the user allowed it');
   });
 });
