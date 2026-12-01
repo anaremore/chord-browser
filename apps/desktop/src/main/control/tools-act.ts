@@ -124,8 +124,10 @@ export async function withOutline(action: ToolOutput, tool: 'open_tab' | 'naviga
  * right after a click on Buy must never invite the agent to click again). Not crashed: Chord couldn't check the page,
  * which says the step may have gone in, whatever went (the conservative answer, meant).
  */
-function lostWhy(call: Call, nodeId: NodeId, page: { crashed?(): boolean }, went: boolean): string {
-  return page.crashed?.() ? crashedWhy(call, nodeId, went) : ACT_REFUSALS.noCheck;
+function lostWhy(call: Call, nodeId: NodeId, page: { crashed?(): boolean; stoppedByYou?(): boolean }, went: boolean): string {
+  if (page.crashed?.()) return crashedWhy(call, nodeId, went);
+  // #635: your input in a window of its group stopped it (the lease kept).
+  return page.stoppedByYou?.() ? ACT_REFUSALS.usedWindow : ACT_REFUSALS.noCheck;
 }
 
 /** A refusal's sentence: the shared layer's `{data: {refused}}`, or an agent's plain text (toPlain). */
@@ -594,6 +596,8 @@ async function actOn(call: Call, tool: ActTool, args: Record<string, unknown>, l
    * no, sends dropped, the page moved on, the tab no longer one it may act in, a Never site.
    */
   const crashAnswer = (refused: string | null): string | null => {
+    // #635: a check that failed because your input in a window of its group stopped the step says that.
+    if (refused === ACT_REFUSALS.noCheck && !page.crashed?.() && page.stoppedByYou?.()) return ACT_REFUSALS.usedWindow;
     if (!refused || !page.crashed?.()) return refused;
     const kept = [CONTROL_REFUSALS.stopped, CONTROL_REFUSALS.paused, CONTROL_REFUSALS.closed, ACT_REFUSALS.takenOver, ACT_REFUSALS.stepDenied, ACT_REFUSALS.sendsDenied, ACT_REFUSALS.sendsDropped, ACT_REFUSALS.sendsTooMany, ACT_REFUSALS.movedOn, NEVER, notHereNow()];
     return kept.includes(refused) ? refused : crashedWhy(call, node.id, inputWent);

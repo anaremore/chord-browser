@@ -100,7 +100,7 @@ import { shownOrigin, type SendHoldDeps } from '../control/sends';
 import { buildActs } from './preview';
 import { dropAgentGuard } from '../control/page';
 import { reachSiteOf, type ReachConflict } from '../control/reach';
-import { beginUserAction, endUserLease, onUserLeaseEnd, userLeaseOwner, userTabActing, userTabGoing, userTabPutBack, type UserTabNote } from '../control/user-watch';
+import { beginUserAction, endUserLease, userTabMemberInput, onUserLeaseEnd, userLeaseOwner, userTabActing, userTabGoing, userTabPutBack, type UserTabNote } from '../control/user-watch';
 import { onNeverSite } from '../agents/scope';
 import { stamp } from '../control/stamp';
 
@@ -576,6 +576,18 @@ export class AssistantService {
   userUsedTab(nodeId: NodeId, why = 'your input'): void {
     const contents = this.browser.tabs.get(nodeId)?.webContents;
     const acting = Boolean(contents && !contents.isDestroyed() && userTabActing(contents));
+    // #635 and #652's one rule: your input in a window of an acted tab's group (never one it acts in itself). That
+    // window's own action goes; a step under way there stops and the chat says so; the lease and its hold stay.
+    if (contents && !contents.isDestroyed() && !acting) {
+      for (const acted of userTabMemberInput(contents)) {
+        for (const state of this.threads.values()) {
+          const at = state.actTab ? this.browser.tabs.get(state.actTab.nodeId)?.webContents : undefined;
+          if (at !== acted || !state.streaming || state.actEnded) continue;
+          state.actEnded = USER_TAB_REFUSALS.usedWindow;
+          if (state.thread) void this.activity(state, 'act', 'You used another window of this page, so I stopped this step. Ask me to go on when you’re ready.', '', false);
+        }
+      }
+    }
     if (contents && !contents.isDestroyed()) {
       // The typing guard is the assistant's to drop only while it acts there: an outside agent's (G4) is left alone
       // (Neon's B3, round 2).

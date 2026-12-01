@@ -209,6 +209,8 @@ interface Lease {
 const leases = new WeakMap<WebContents, Lease>();
 /** Pages that have had a lease, till it's over (anyUserLease prunes them): a cheap "none at all" for every navigation. */
 const leased = new Set<WebContents>();
+/** #635: leases handed out to an action (a window of their group is held then). */
+const handedOutLeases = new WeakSet<object>();
 /**
  * Frame sessions an earlier lease left attached (its auto-attach couldn't be turned off on someone else's debugger, or
  * it's ending as the next lease begins: #359), each with whether it's still paused waiting for the debugger.
@@ -405,6 +407,37 @@ export function userLeaseLost(contents: object): boolean {
   return lost.has(contents as WebContents);
 }
 
+/** #635: acted tabs whose step under way your input in a window of their group stopped (its lease kept). */
+const stoppedByYou = new WeakSet<WebContents>();
+
+/** Whether the step under way here was stopped by your input in a window of its group (its refusal says that). */
+export function userStoppedFromMember(contents: object): boolean {
+  return stoppedByYou.has(contents as WebContents);
+}
+
+/**
+ * #635 and #652's one rule (the planner's call on #652's review): your key or click in a window of a leased tab's group.
+ * That window's own action goes through: its close is no longer held (its deadline to 0 at once; the in-script check of
+ * your activation covers the race). A step under way in the acted tab stops (lost for it), and the chat says so. The
+ * hold stays: the lease is never released, what the tab and its group send stays held through the tail, and the lease
+ * ends on its own timer (a member page chooses what your click does there, so it's never a lever that turns the hold
+ * off: #652 review B2). In the tail only, nothing stops and nothing is said. Returns the acted tabs whose step stopped.
+ */
+export function userTabMemberInput(page: WebContents): WebContents[] {
+  const stopped: WebContents[] = [];
+  for (const acted of leased) {
+    const lease = leases.get(acted);
+    if (!lease || lease.ended || !handedOutLeases.has(lease) || !lease.workers.holdsMember(page)) continue;
+    void lease.workers.closeRelease(page);
+    if (lease.actions > 0) {
+      lost.add(acted);
+      stoppedByYou.add(acted);
+      stopped.push(acted);
+    }
+  }
+  return stopped;
+}
+
 /** A lease beginning, for anything that must close itself for it (the vault's menu: Neon's B7 on #147). */
 const beginning = new Set<(contents: WebContents) => void>();
 export function onUserLease(listener: (contents: WebContents) => void): () => void {
@@ -461,6 +494,9 @@ export async function beginUserAction(contents: WebContents, owner: string, deps
     // #608: a worker of its sites that couldn't be held: no action here (fail closed).
     if (lease.workers.failed) return NOT_ON('workers');
     lease.actions++;
+    // #635's one rule: a step your input in a window of the group stopped was that step's only: this one goes on.
+    lost.delete(contents);
+    stoppedByYou.delete(contents);
     if (lease.tailTimer) clearTimeout(lease.tailTimer);
     lease.tailTimer = null;
     lease.going = null;
@@ -861,7 +897,9 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
   if (!(await lease.workers.begin()) && !lease.ended && !me.cancelled) return giveUp('workers');
   if (lease.ended || lease.frameFailed || me.cancelled || contents.isDestroyed() || !debug.isAttached()) return giveUp();
   handedOut = true;
+  handedOutLeases.add(lease);
   lost.delete(contents);
+  stoppedByYou.delete(contents);
   leases.set(contents, lease);
   leased.add(contents);
   // A page with unsaved changes stays put: the action hears it (its move didn't happen).

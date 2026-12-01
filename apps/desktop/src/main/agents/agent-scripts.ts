@@ -320,7 +320,8 @@ const isLeaseKey = (key: string): boolean => /^[0-9a-f]{8,32}$/.test(key);
  * page's own capture beforeunload listener added before the lease that calls `stopImmediatePropagation()`: this pair
  * then never runs (measured, Sonnet on #634 r2; the page owns listener order).
  */
-export const closeHold = (token: string): string => {
+/** `member`: a window of the group's (#635): its close goes while it has your activation (no click of Chord's is ever there). */
+export const closeHold = (token: string, member = false): string => {
   if (!isToken(token)) throw new Error('not a close token');
   return String.raw`(() => {
   ${closeKeys(token)}
@@ -358,6 +359,8 @@ export const closeHold = (token: string): string => {
     const was = going;
     going = null;
     if (!ahead()) return;
+    // A window of the group you just used (its activation is yours: the assistant never clicks there): yours goes (#635).
+    if (${member ? 'true' : 'false'}) { try { if (self.navigator.userActivation && self.navigator.userActivation.isActive) return; } catch { /* held */ } }
     // Dispatched from an empty stack: a navigation the browser runs (Chord's, or the page's form or refresh), never a close.
     if (emptied) return;
     let navigating = false;

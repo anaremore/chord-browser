@@ -521,6 +521,33 @@ describe('The acted tab’s sites’ background workers (#608)', () => {
     expect(zero).toBeLessThan(last.findIndex((c) => c.method === 'Fetch.disable'));
   });
 
+  it('#635 and #652’s one rule: your input in a window of the group mid-step: its close goes (deadline 0), the step stops (said as yours), the lease and its hold stay; the next action goes on; in the tail only, nothing stops', async () => {
+    vi.useFakeTimers();
+    const t = yourTab();
+    const page = member(t);
+    const action = await watch.beginUserAction(t.contents, 'chat:1', t.deps);
+    expect(action.begun).toBe('on');
+    const session = t.sessionOf('member-page')!;
+    const before = t.sent.length;
+    expect(watch.userTabMemberInput(page as unknown as WebContents)).toEqual([t.contents]);
+    await vi.advanceTimersByTimeAsync(0);
+    const zero = t.sent.slice(before).find((c) => c.session === session && c.method === 'Page.addScriptToEvaluateOnNewDocument');
+    expect(String(zero?.params['source'])).toMatch(/\] = 0;/);
+    expect([watch.userLeaseLost(t.contents), watch.userStoppedFromMember(t.contents)]).toEqual([true, true]);
+    // Never released: still catching, what it sends still the assistant's.
+    expect(watch.userTabCatching(t.contents)).toBe(true);
+    action.end();
+    // The next action joins and goes on.
+    const next = await watch.beginUserAction(t.contents, 'chat:1', t.deps);
+    expect(next.begun).toBe('on');
+    expect([watch.userLeaseLost(t.contents), watch.userStoppedFromMember(t.contents)]).toEqual([false, false]);
+    next.end();
+    // In the tail only: its close goes, nothing stops.
+    expect(watch.userTabMemberInput(page as unknown as WebContents)).toEqual([]);
+    expect(watch.userLeaseLost(t.contents)).toBe(false);
+    endUserLease(t.contents);
+  });
+
   it('S6, B2 (#618 r1): a window of the group going (its own close, or Chord’s) fails what’s held from it first, its frames’ too; the tab’s own held stays', async () => {
     vi.useFakeTimers();
     for (const how of ['its close', 'Chord’s close'] as const) {

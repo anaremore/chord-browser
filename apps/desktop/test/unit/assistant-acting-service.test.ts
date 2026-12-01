@@ -14,6 +14,9 @@ vi.mock('electron', () => ({ app: { getPath: () => '', isPackaged: false }, shel
 /** The lease module, as the service sees it: whose lease is on where, and what was ended (by whom). */
 const leases = vi.hoisted(() => ({ going: [] as [unknown, string][], ended: [] as unknown[], owners: new Map<unknown, string>(), begin: async (): Promise<string> => 'on', deps: null as null | { note(what: string, detail: string, from?: string, fromPage?: unknown): void }, putBack: [] as unknown[] }));
 vi.mock('../../src/main/control/user-watch', () => ({
+  // #635: your input in a window of an acted tab's group (none here).
+  userTabMemberInput: () => [],
+  userStoppedFromMember: () => false,
   beginUserAction: async (contents: unknown, owner: string, deps: { note(what: string, detail: string): void }) => {
     leases.deps = deps;
     const begun = await leases.begin();

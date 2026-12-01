@@ -523,7 +523,8 @@ export class WorkerHold {
     entry.token = token;
     await this.deps.send('Runtime.enable', {}, session);
     await this.deps.send('Runtime.addBinding', { name: closeBinding(token), executionContextName: CLOSE_HOLD_WORLD }, session);
-    await this.deps.send('Page.addScriptToEvaluateOnNewDocument', { source: closeHold(token), worldName: CLOSE_HOLD_WORLD, runImmediately: true }, session);
+    // A member's: its close goes while it has your activation (#635's one rule: the race with your click's own close()).
+    await this.deps.send('Page.addScriptToEvaluateOnNewDocument', { source: closeHold(token, true), worldName: CLOSE_HOLD_WORLD, runImmediately: true }, session);
     entry.until = await this.closeAt(session, token, this.deps.closeFar());
   }
 
@@ -531,6 +532,20 @@ export class WorkerHold {
   private async closeAt(session: string, token: string, until: number): Promise<string | null> {
     const added = (await this.deps.send('Page.addScriptToEvaluateOnNewDocument', { source: closeUntil(token, this.deps.closeKey, until), worldName: CLOSE_HOLD_WORLD, runImmediately: true }, session)) as { identifier?: unknown } | undefined;
     return typeof added?.identifier === 'string' ? added.identifier : null;
+  }
+
+  /** #635: whether this hold has `page` as a window of its group. */
+  holdsMember(page: WebContents): boolean {
+    return this.memberPages.has(page);
+  }
+
+  /** #635's one rule: your input in this window: its close no longer held (this lease's entry to 0, at once). */
+  async closeRelease(page: WebContents): Promise<void> {
+    const entry = this.memberPages.get(page);
+    if (!entry?.token) return;
+    const was = entry.until;
+    entry.until = await this.closeAt(entry.session, entry.token, 0).catch(() => null);
+    if (was) void this.deps.send('Page.removeScriptToEvaluateOnNewDocument', { identifier: was }, entry.session).catch(() => undefined);
   }
 
   /**
