@@ -1,0 +1,168 @@
+/**
+ * #635: a window of the acted tab's group closing itself while the assistant acts is held as the tab's own close is
+ * (#624): left open, said in the chat as that window's, what it sends as it goes held. After the tail its own close
+ * goes. And the one rule (#635 with #652): your click in such a window mid-step lets its own action go (its Close
+ * closes it), stops the step with the chat saying so, and keeps the hold. The assistant is played by fake-claude.mjs;
+ * Linux container or CI.
+ *
+ * The host (localhost) opens, before the lease, a tab and a popup window of another site (127.0.0.1), each given a
+ * click of yours (so its close can be held: Chromium keeps no cancel without one).
+ */
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { _electron as electron, expect, test, type Page } from '@playwright/test';
+import { dispatch, tabIdByTitle, where } from './a11y-kit';
+import { failOnMainErrors, watchForMainErrors } from './main-errors';
+
+failOnMainErrors();
+
+const appDir = resolve(import.meta.dirname, '../..');
+const fake = resolve(import.meta.dirname, 'fake-claude.mjs');
+const arrived: string[] = [];
+let server: Server;
+let O = '';
+
+const HOST = `<title>Host</title><main>
+<button onclick="for (const k of [window.kidTab, window.kidPop]) { try { k && k.postMessage('close', '*'); } catch {} }">Close kids</button>
+<button onclick="fetch(location.origin.replace('localhost', '127.0.0.2') + '/move?host', { method: 'POST', body: 'x' }).catch(() => {})">Ping</button>
+<button onclick="void 0">Plain</button>
+</main>`;
+const KID = (name: string) =>
+  `<title>Kid ${name}</title><button id=c style="position:fixed;left:0;top:0;width:200px;height:80px" onclick="window.close()">Close me</button>` +
+  `<script>addEventListener('message', (e) => { if (e.data !== 'close') return; window.close(); fetch('/move?kid-${name}', { method: 'POST', body: 'x', keepalive: true }).catch(() => {}); });</script>`;
+
+test.beforeAll(async () => {
+  server = createServer((req, res) => {
+    const url = new URL(req.url ?? '/', 'http://x');
+    if (req.method === 'POST') {
+      arrived.push(`POST ${url.pathname}${url.search}`);
+      req.resume();
+      res.writeHead(200, { 'content-type': 'text/plain', 'access-control-allow-origin': '*' });
+      return void res.end('ok');
+    }
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+    if (url.pathname === '/kid') return void res.end(KID(url.searchParams.get('n') ?? 'x'));
+    res.end(HOST);
+  });
+  await new Promise<void>((d) => server.listen(0, '0.0.0.0', d));
+  O = `http://localhost:${(server.address() as AddressInfo).port}`;
+});
+test.afterAll(() => server.close());
+
+const HELD_NOTE = /A window of this page tried to close itself while the assistant acted; Chord kept it open/;
+const STOPPED_LINE = /You used another window of this page, so I stopped this step/;
+
+test('#635: a window of the group closing itself while the assistant acts: held, said, its sends held; after the tail it goes; your click there mid-step goes and stops the step, the hold kept', async () => {
+  test.setTimeout(300_000);
+  test.skip(!process.env['CI'] && !process.env['CHORD_E2E_DISPLAY'], 'Linux container or CI');
+  const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
+  const config = mkdtempSync(join(tmpdir(), 'chord-claude-'));
+  mkdirSync(join(profile, 'downloads'), { recursive: true });
+  const env: Record<string, string> = { ...(process.env as Record<string, string>), CHORD_USER_DATA: profile, CHORD_HOME_URL: `${O}/host`, CHORD_ASSISTANT_CLAUDE: fake, CHORD_ASSISTANT_CODEX: join(config, 'no-codex'), CLAUDE_CONFIG_DIR: config, CHORD_DOWNLOADS_DIR: join(profile, 'downloads') };
+  delete env['ELECTRON_RUN_AS_NODE'];
+  const app = await watchForMainErrors(await electron.launch({ chromiumSandbox: true, args: [appDir, '--no-first-run'], env, cwd: appDir }));
+  try {
+    const isShell = (p: Page) => p.url().startsWith('chord://shell');
+    await expect.poll(() => app.windows().some(isShell), { timeout: 20000 }).toBe(true);
+    const shell = app.windows().find(isShell)!;
+    await shell.evaluate(() => (window as unknown as { chord: { action: { run(a: string): Promise<void> } } }).chord.action.run('assistant.toggle'));
+    const panel = shell.getByRole('complementary', { name: 'Assistant' });
+    await panel.getByRole('button', { name: 'Use this' }).first().click();
+    await panel.getByRole('button', { name: 'Got it' }).click();
+    const { windowId } = await where(shell);
+    const hostTab = await tabIdByTitle(shell, 'Host');
+    const other = O.replace('localhost', '127.0.0.1');
+    const alive = (part: string) => app.evaluate(({ webContents }, p) => webContents.getAllWebContents().some((w) => !w.isDestroyed() && w.getURL().includes(p)), part);
+    /** A fresh host on screen, with its two windows of another site, each clicked once by you before the lease. */
+    const setUp = async (n: string) => {
+      await dispatch(shell, { t: 'tab.navigate', nodeId: hostTab, url: `${O}/host` });
+      await expect.poll(() => app.evaluate(({ webContents }, u) => webContents.getAllWebContents().some((w) => w.getURL() === u && !w.isLoading()), `${O}/host`)).toBe(true);
+      await app.evaluate(({ webContents }, [u, o, k]) => webContents.getAllWebContents().find((w) => w.getURL() === u)!.executeJavaScript(`window.kidTab = window.open('${o}/kid?n=tab${k}'); window.kidPop = window.open('${o}/kid?n=pop${k}', 'pop${k}', 'width=400,height=300'); 1`, true), [`${O}/host`, other, n] as const);
+      for (const kid of [`tab${n}`, `pop${n}`]) await expect.poll(() => alive(`n=${kid}`)).toBe(true);
+      await shell.waitForTimeout(1200);
+      // A click of yours in each (its sticky activation), well before the lease.
+      await app.evaluate(({ webContents }, k) => {
+        for (const w of webContents.getAllWebContents().filter((x) => x.getURL().includes(`n=tab${k}`) || x.getURL().includes(`n=pop${k}`))) {
+          w.sendInputEvent({ type: 'mouseDown', x: 300, y: 200, button: 'left', clickCount: 1 });
+          w.sendInputEvent({ type: 'mouseUp', x: 300, y: 200, button: 'left', clickCount: 1 });
+        }
+      }, n);
+      await dispatch(shell, { t: 'tab.activate', windowId, nodeId: hostTab });
+      // Past its transient activation (Chromium's 5 s): only the sticky one stays, so its close is held, not yours.
+      await shell.waitForTimeout(6000);
+    };
+    const lines = (): { tool: string; result: string }[][] => {
+      try {
+        return readFileSync(join(config, 'acting.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+      } catch {
+        return [];
+      }
+    };
+    /** One turn of `steps`; the site card allowed, Send data cards refused (or left up: `during`, run while one is). */
+    const turn = async (steps: object[], during?: () => Promise<void>) => {
+      const start = lines().length;
+      const input = panel.getByRole('textbox', { name: 'Message' });
+      await input.fill(`Act: ${JSON.stringify(steps)}`);
+      await input.press('Enter');
+      let ran = false;
+      const t0 = Date.now();
+      while (lines().length <= start && Date.now() - t0 < 90_000) {
+        const site = panel.getByRole('group', { name: /^Let the assistant click and type on / }).last().getByRole('button', { name: 'Allow for this chat' });
+        if (await site.isVisible().catch(() => false)) await site.click().catch(() => undefined);
+        const card = panel.getByRole('group', { name: /^Send data to / }).last();
+        if (await card.isVisible().catch(() => false)) {
+          if (during && !ran) {
+            ran = true;
+            await during();
+          } else await card.getByRole('button', { name: 'Don’t', exact: true }).click().catch(() => undefined);
+        }
+        await shell.waitForTimeout(150);
+      }
+      await shell.waitForTimeout(800);
+      return lines()[start] ?? [];
+    };
+
+    // Rows 1, 3, 8: the host's click tells both windows to close; each closes itself (it had your click) and posts.
+    await setUp('1');
+    arrived.length = 0;
+    const one = await turn([{ tool: 'snapshot', args: { find: 'Close kids' } }, { tool: 'click', name: 'Close kids' }, { sleep: 2500 }, { tool: 'snapshot', args: { find: 'Plain' } }]);
+    // (The chat groups the same words in one row, a count beside them: #371.)
+    const held = { tab: await alive('n=tab1'), pop: await alive('n=pop1'), said: (await panel.getByText(HELD_NOTE).count()) > 0, reached: arrived.filter((a) => a.includes('kid')) };
+    console.log(`[#635] held: ${JSON.stringify(held)}; the click's result: ${JSON.stringify(one.find((r) => r.tool === 'click')?.result.slice(0, 500))}; the row: ${JSON.stringify(await panel.getByText(HELD_NOTE).first().locator('..').textContent().catch(() => ''))}`);
+    expect(held).toEqual({ tab: true, pop: true, said: true, reached: [] });
+    // After the tail and the lease: their own close goes.
+    await shell.waitForTimeout(9000);
+    await app.evaluate(({ webContents }) => {
+      for (const w of webContents.getAllWebContents().filter((x) => x.getURL().includes('n=tab1') || x.getURL().includes('n=pop1'))) void w.executeJavaScript('window.close(); 1', true);
+    });
+    await expect.poll(async () => [await alive('n=tab1'), await alive('n=pop1')], { timeout: 10_000 }).toEqual([false, false]);
+
+    // Row 10: your click on a window's Close while a step waits on its Send data card: it closes, the step stops and
+    // the chat says so; the hold is kept (the host's send still waits, then is refused).
+    await setUp('2');
+    arrived.length = 0;
+    // (Named Ping: a button named Send is a risky step, asked first.)
+    const results = await turn([{ tool: 'snapshot', args: { find: 'Ping' } }, { tool: 'click', name: 'Ping' }, { tool: 'snapshot', args: { find: 'Plain' } }], async () => {
+      await app.evaluate(({ webContents }) => {
+        // The popup window (its own window, on screen: a tab behind the acted one takes no input).
+        const kid = webContents.getAllWebContents().find((x) => x.getURL().includes('n=pop2'))!;
+        kid.sendInputEvent({ type: 'mouseDown', x: 20, y: 20, button: 'left', clickCount: 1 });
+        kid.sendInputEvent({ type: 'mouseUp', x: 20, y: 20, button: 'left', clickCount: 1 });
+      });
+      await shell.waitForTimeout(1500);
+    });
+    const ten = { closed: !(await alive('n=pop2')), line: await panel.getByText(STOPPED_LINE).count(), click: results.find((r) => r.tool === 'click')?.result.slice(0, 160) ?? '', hostSent: arrived.includes('POST /move?host') };
+    console.log(`[#635] your click mid-step: ${JSON.stringify(ten)}; turns ${lines().length}: ${JSON.stringify(results).slice(0, 600)}`);
+    console.log(`[#635] the panel: ${JSON.stringify(((await panel.innerText().catch(() => '')) ?? '').slice(-900))}`);
+    expect(ten.closed, 'its Close went').toBe(true);
+    expect(ten.line, 'said').toBeGreaterThan(0);
+    expect(ten.hostSent, 'the hold kept: the host’s send never went').toBe(false);
+  } finally {
+    await app.close();
+    rmSync(profile, { recursive: true, force: true });
+    rmSync(config, { recursive: true, force: true });
+  }
+});

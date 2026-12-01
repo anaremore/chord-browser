@@ -573,21 +573,28 @@ export class AssistantService {
    * there ends at once, whatever the chat is doing, so nothing of yours is held or caught (Claude's and Neon's B2 on
    * #147). A chat acting there for this message stops, and says so once.
    */
+  /**
+   * #635 and #652's one rule: your key or click in a window of an acted tab's group (a tab, or a popup window). That
+   * window's own action goes; a step under way in the acted tab stops and the chat says so; the lease and its hold stay
+   * through the tail (never released). In the tail only, nothing is said.
+   */
+  userUsedWindow(contents: Electron.WebContents): void {
+    if (contents.isDestroyed()) return;
+    for (const acted of userTabMemberInput(contents)) {
+      for (const state of this.threads.values()) {
+        const at = state.actTab ? this.browser.tabs.get(state.actTab.nodeId)?.webContents : undefined;
+        if (at !== acted || !state.streaming || state.actEnded) continue;
+        state.actEnded = USER_TAB_REFUSALS.usedWindow;
+        if (state.thread) void this.activity(state, 'act', 'You used another window of this page, so I stopped this step. Ask me to go on when you’re ready.', '', false);
+      }
+    }
+  }
+
   userUsedTab(nodeId: NodeId, why = 'your input'): void {
     const contents = this.browser.tabs.get(nodeId)?.webContents;
     const acting = Boolean(contents && !contents.isDestroyed() && userTabActing(contents));
-    // #635 and #652's one rule: your input in a window of an acted tab's group (never one it acts in itself). That
-    // window's own action goes; a step under way there stops and the chat says so; the lease and its hold stay.
-    if (contents && !contents.isDestroyed() && !acting) {
-      for (const acted of userTabMemberInput(contents)) {
-        for (const state of this.threads.values()) {
-          const at = state.actTab ? this.browser.tabs.get(state.actTab.nodeId)?.webContents : undefined;
-          if (at !== acted || !state.streaming || state.actEnded) continue;
-          state.actEnded = USER_TAB_REFUSALS.usedWindow;
-          if (state.thread) void this.activity(state, 'act', 'You used another window of this page, so I stopped this step. Ask me to go on when you’re ready.', '', false);
-        }
-      }
-    }
+    // #635 and #652's one rule: a tab that's a window of an acted tab's group (never one it acts in itself).
+    if (contents && !contents.isDestroyed() && !acting) this.userUsedWindow(contents);
     if (contents && !contents.isDestroyed()) {
       // The typing guard is the assistant's to drop only while it acts there: an outside agent's (G4) is left alone
       // (Neon's B3, round 2).
