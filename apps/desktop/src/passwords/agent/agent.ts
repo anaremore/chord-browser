@@ -39,7 +39,7 @@
 import { classifyPasswordForm, PASSWORD_LIMITS, type PasswordField, type PasswordFieldRole, type PasswordFormClassification, type PasswordFormKind } from '@chord/core';
 import type { PasswordsAgentChannel, PasswordsAgentMessage, PasswordsFieldSignature, PasswordsFill } from '@chord/ipc';
 import { recipeOf, recipeSubmit, withRecipe } from './recipes';
-import { activeElementOf, controlType, formlessScope, isElementNode, isShadowRootNode, isShown, isTag, MAX_REPORTED_FORMS, rootOf, scanDocument, setControlValue, SKIP_TYPES, submittedBy, valueOfControl, type ScannedForm } from './scan';
+import { activeElementOf, componentForm, controlType, formlessScope, isElementNode, isShadowRootNode, isShown, isTag, MAX_REPORTED_FORMS, rootOf, scanDocument, setControlValue, SKIP_TYPES, submittedWhy, valueOfControl, type ScannedForm } from './scan';
 
 /** What the sentinel exposes in this world (contextBridge.exposeInIsolatedWorld). */
 export interface PasswordsBridge {
@@ -558,14 +558,18 @@ export function startAgent(bridge: PasswordsBridge, options: AgentOptions = {}):
     // A button that submits: in a <form>, its submit buttons; outside one, a button beside the fields; and an element
     // whose words say so (a script's `div`). Never a show-password toggle, a "Forgot password?" or one that wraps the
     // field (submitButtonFor).
-    let k = submittedBy(target, known, anchorOf);
+    let main = submittedWhy(target, known, anchorOf);
+    let k = main.form;
     // Nothing known for a click inside an open root: a component added since the last scan (or with deep scans off) may
     // hold its form. Scanned afresh once and asked again, only then, and not right after a scan (review rounds 3 and 4
     // of #61).
     if (!k && isShadowRootNode(rootOf(target)) && performance.now() - scannedAt >= SCAN_GAP_MS) {
       rescan();
-      k = submittedBy(target, known, anchorOf);
+      main = submittedWhy(target, known, anchorOf);
+      k = main.form;
     }
+    // Where a shadow root kept main from a scope or a button (never where main refused): the component path (#66).
+    if (!k && main.why !== 'refused') k = componentForm(target, known, (el) => typed.has(el) || filled.has(el), (el) => valueOfControl(el) !== '');
     // A provider's own submit the click rule doesn't see (its recipe, S17 phase 3D): through the click rule's refusals.
     // Typed in or filled now, from the agent's own sets: the scan's record is as of its last scan (#446, Opus's S1).
     if (!k) k = recipeSubmit(target, recipe, known, anchorOf, (el) => typed.has(el) || filled.has(el));

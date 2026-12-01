@@ -480,7 +480,14 @@ test('killed mid-session, Chord brings back every window, chord and split', asyn
     });
     await dispatch(shell, { t: 'chord.activate', windowId, chordId: first });
     await expect(shell.getByRole('tree', { name: 'Unpinned tabs' }).getByRole('treeitem', { name: 'Split: Second page + First page' })).toBeVisible();
-    expect(await splitState(shell)).toMatchObject({ panes: ['Second page', 'First page'], direction: 'row' });
+    // The panes reload as the split comes back: each pane's title is empty from its page's commit until its <title>
+    // arrives (tabs.ts' did-navigate), though the row above was named from the restored state. Waited for, not read once (#526).
+    await expect
+      .poll(async () => {
+        const { panes, direction } = await splitState(shell);
+        return { panes, direction };
+      })
+      .toEqual({ panes: ['Second page', 'First page'], direction: 'row' });
   } finally {
     await app.close();
   }

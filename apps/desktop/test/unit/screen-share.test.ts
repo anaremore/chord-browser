@@ -9,15 +9,37 @@ const electron = vi.hoisted(() => ({ getSources: vi.fn(), fromFrame: vi.fn() }))
 vi.mock('electron', () => ({ desktopCapturer: { getSources: electron.getSources }, webContents: { fromFrame: electron.fromFrame } }));
 
 const { ScreenShareBroker, systemPickerFor } = await import('../../src/main/screen-share');
+const { grantThroughPicker } = await import('../../src/main/display-capture');
 
 /** A tab's page as main sees it: events, its main frame, and whether it's throttled in the background. */
 class FakePage extends EventEmitter {
   destroyed = false;
   throttled = true;
   readonly mainFrame: WebFrameMain;
+  /** Its preload's share watch (preload/share-hook.ts), as main asks it (#510, #517): tracks told of, still live. */
+  readonly preload = {
+    /** A hung page: never answers. */
+    silent: false,
+    live: 0,
+    heard: 0,
+    report: () => {
+      this.preload.live++;
+      this.preload.heard++;
+    },
+    end: () => {
+      this.preload.live = 0;
+    },
+  };
   constructor(origin: string) {
     super();
-    this.mainFrame = { origin, isDestroyed: () => this.destroyed, executeJavaScript: vi.fn(async () => 1) } as unknown as WebFrameMain;
+    const ipc = new EventEmitter();
+    const send = vi.fn((channel: string, ask: { id: number; op: string }) => {
+      if (channel !== 'chord:share' || this.preload.silent) return;
+      const w = this.preload;
+      const value = ask.op === 'stop' ? (w.heard === 0 ? -1 : ((w.live = 0), 1)) : { live: w.live, heard: w.heard };
+      queueMicrotask(() => ipc.emit('page:share', {}, { id: ask.id, value }));
+    });
+    this.mainFrame = { origin, isDestroyed: () => this.destroyed, ipc, send } as unknown as WebFrameMain;
   }
   isDestroyed() {
     return this.destroyed;
@@ -66,7 +88,7 @@ function setup(picker: 'mac' | 'portal' | null = null, agentTab?: (nodeId: strin
   setNode(state, tab('meet', 'https://meet.test/', 'Meeting'));
   setNode(state, tab('slides', 'https://slides.test/', 'Slides'));
   const dispatched: Command[] = [];
-  const changes = { popover: 0, sharing: 0, repaints: [] as string[] };
+  const changes = { popover: 0, sharing: 0, repaints: [] as string[], cantStop: 0 };
   const broker = new ScreenShareBroker(picker);
   broker.connect({
     state: () => state,
@@ -78,7 +100,7 @@ function setup(picker: 'mac' | 'portal' | null = null, agentTab?: (nodeId: strin
     onChange: () => changes.popover++,
     sharingChanged: () => changes.sharing++,
     repaint: (nodeId) => changes.repaints.push(nodeId),
-    cantStop: () => {},
+    cantStop: () => changes.cantStop++,
     ...(agentTab ? { agentTab } : {}),
   });
   let handler: ((request: { frame: WebFrameMain; audioRequested: boolean }, callback: (streams: Streams | null) => void) => void) | undefined;
@@ -105,6 +127,20 @@ const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 describe('the share picker', () => {
   beforeEach(() => electron.getSources.mockReset());
   afterEach(() => vi.useRealTimers());
+
+  it('the share handler, called inside display-capture’s grant (as Electron calls it), tells it the picker was asked: the asker is never stopped (#517 rebase, N1)', () => {
+    const t = setup();
+    electron.getSources.mockResolvedValue([]);
+    const kill = vi.spyOn(process, 'kill').mockImplementation(() => true);
+    const asker = Object.assign(t.meet, { forcefullyCrashRenderer: vi.fn(), mainFrame: Object.assign(t.meet.mainFrame, { framesInSubtree: [{ osProcessId: 4101 }] }) });
+    try {
+      grantThroughPicker(asker as unknown as WebContents, () => void t.ask());
+      expect(asker.forcefullyCrashRenderer).not.toHaveBeenCalled();
+      expect(kill).not.toHaveBeenCalled();
+    } finally {
+      kill.mockRestore();
+    }
+  });
 
   it('lists tabs at once, then screens and windows by name, then fills in their pictures', async () => {
     let picture: (sources: DesktopCapturerSource[]) => void = () => {};
@@ -198,11 +234,154 @@ describe('the share picker', () => {
     expect(t.changes.sharing).toBe(2);
   });
 
+  it('a second share in the same document stays shown until its own track is told of, and ended once that ends (#517 round 1, S1)', async () => {
+    vi.useFakeTimers();
+    electron.getSources.mockResolvedValue([]);
+    const t = setup();
+    void t.ask();
+    await t.broker.respond(t.broker.promptFor('meet')!.id, 'tab:slides', true);
+    t.meet.preload.report();
+    // The page ends it: over at the next check.
+    t.meet.preload.end();
+    await vi.advanceTimersByTimeAsync(2100);
+    expect(t.broker.isSharing('meet')).toBe(false);
+    // It shares again; its track isn't told of yet (the system's picker can take longer than a check): still shown.
+    void t.ask();
+    await t.broker.respond(t.broker.promptFor('meet')!.id, 'tab:slides', true);
+    await vi.advanceTimersByTimeAsync(4100);
+    expect(t.broker.isSharing('meet')).toBe(true);
+    t.meet.preload.report();
+    await vi.advanceTimersByTimeAsync(2100);
+    expect(t.broker.isSharing('meet')).toBe(true);
+    t.meet.preload.end();
+    await vi.advanceTimersByTimeAsync(2100);
+    expect(t.broker.isSharing('meet')).toBe(false);
+  });
+
+  it('a page that made a frame or opened a window: never shown ended on a check, and Stop says it can’t be sure (#517 round 2, B5)', async () => {
+    vi.useFakeTimers();
+    electron.getSources.mockResolvedValue([]);
+    const t = setup();
+    void t.ask();
+    await t.broker.respond(t.broker.promptFor('meet')!.id, 'tab:slides', true);
+    t.meet.preload.report();
+    t.broker.otherRealm('meet');
+    t.meet.preload.end();
+    await vi.advanceTimersByTimeAsync(4100);
+    expect(t.broker.isSharing('meet')).toBe(true);
+    await t.broker.stop('meet');
+    expect(t.changes.cantStop).toBe(1);
+    expect(t.broker.isSharing('meet')).toBe(true);
+    // Another page replaces it: over.
+    t.broker.forgetTab('meet');
+    expect(t.broker.isSharing('meet')).toBe(false);
+  });
+
+  it('the next page’s share, once the frame-making page is gone: ended on a check, and Stop says nothing (#517 round 3, nit)', async () => {
+    vi.useFakeTimers();
+    electron.getSources.mockResolvedValue([]);
+    const t = setup();
+    t.broker.otherRealm('meet');
+    t.broker.forgetTab('meet');
+    void t.ask();
+    await t.broker.respond(t.broker.promptFor('meet')!.id, 'tab:slides', true);
+    t.meet.preload.report();
+    await t.broker.stop('meet');
+    expect(t.changes.cantStop).toBe(0);
+    expect(t.broker.isSharing('meet')).toBe(false);
+    void t.ask();
+    await t.broker.respond(t.broker.promptFor('meet')!.id, 'tab:slides', true);
+    t.meet.preload.report();
+    t.meet.preload.end();
+    await vi.advanceTimersByTimeAsync(2100);
+    expect(t.broker.isSharing('meet')).toBe(false);
+  });
+
+  it('a popup still open after its page is gone: the next page’s share never shown ended on a check, Stop says it can’t be sure, until a page with none open (#517 round 3, B6)', async () => {
+    vi.useFakeTimers();
+    electron.getSources.mockResolvedValue([]);
+    const t = setup();
+    const closed = t.broker.popupOpened('meet');
+    const closedToo = t.broker.popupOpened('meet');
+    t.broker.forgetTab('meet');
+    void t.ask();
+    await t.broker.respond(t.broker.promptFor('meet')!.id, 'tab:slides', true);
+    t.meet.preload.report();
+    t.meet.preload.end();
+    await vi.advanceTimersByTimeAsync(4100);
+    expect(t.broker.isSharing('meet')).toBe(true);
+    await t.broker.stop('meet');
+    expect(t.changes.cantStop).toBe(1);
+    // Both closed (one twice): the page that had them is still one with another realm (a clone made with a popup's
+    // prototypes outlives it).
+    closed();
+    closed();
+    closedToo();
+    await vi.advanceTimersByTimeAsync(4100);
+    expect(t.broker.isSharing('meet')).toBe(true);
+    // Another page, with none open: its share ends on a check. One of two closed: the next page's doesn't.
+    t.broker.forgetTab('meet');
+    void t.ask();
+    await t.broker.respond(t.broker.promptFor('meet')!.id, 'tab:slides', true);
+    t.meet.preload.report();
+    t.meet.preload.end();
+    await vi.advanceTimersByTimeAsync(2100);
+    expect(t.broker.isSharing('meet')).toBe(false);
+    const one = t.broker.popupOpened('meet');
+    t.broker.popupOpened('meet');
+    one();
+    t.broker.forgetTab('meet');
+    void t.ask();
+    await t.broker.respond(t.broker.promptFor('meet')!.id, 'tab:slides', true);
+    t.meet.preload.report();
+    t.meet.preload.end();
+    await vi.advanceTimersByTimeAsync(4100);
+    expect(t.broker.isSharing('meet')).toBe(true);
+  });
+
+  it('a popup closed twice counts once: with another still open, the next page’s share is never shown ended on a check (#517 round 4, nit)', async () => {
+    vi.useFakeTimers();
+    electron.getSources.mockResolvedValue([]);
+    const t = setup();
+    const first = t.broker.popupOpened('meet');
+    const second = t.broker.popupOpened('meet');
+    first();
+    first();
+    t.broker.forgetTab('meet');
+    void t.ask();
+    await t.broker.respond(t.broker.promptFor('meet')!.id, 'tab:slides', true);
+    t.meet.preload.report();
+    t.meet.preload.end();
+    await vi.advanceTimersByTimeAsync(4100);
+    expect(t.broker.isSharing('meet')).toBe(true);
+    await t.broker.stop('meet');
+    expect(t.changes.cantStop).toBe(1);
+    second();
+  });
+
+  it('a page whose preload doesn’t answer as the share begins: never shown ended on a check (round 2’s should-fix)', async () => {
+    vi.useFakeTimers();
+    electron.getSources.mockResolvedValue([]);
+    const t = setup();
+    t.meet.preload.silent = true;
+    void t.ask();
+    const responding = t.broker.respond(t.broker.promptFor('meet')!.id, 'tab:slides', true);
+    await vi.advanceTimersByTimeAsync(1100);
+    await responding;
+    // It answers from now on, told of a track that ended: still shown (what it had been told of before isn't known).
+    t.meet.preload.silent = false;
+    t.meet.preload.report();
+    t.meet.preload.end();
+    await vi.advanceTimersByTimeAsync(4100);
+    expect(t.broker.isSharing('meet')).toBe(true);
+  });
+
   it('Stop on the shared tab’s row stops the page sharing it', async () => {
     electron.getSources.mockResolvedValue([]);
     const t = setup();
     void t.ask();
     await t.broker.respond(t.broker.promptFor('meet')!.id, 'tab:slides', true);
+    t.meet.preload.report();
     await t.broker.stop('slides');
     expect(t.broker.isSharing('meet')).toBe(false);
     expect(t.broker.isShared('slides')).toBe(false);

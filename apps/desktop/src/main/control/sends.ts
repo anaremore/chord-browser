@@ -364,6 +364,10 @@ function settleCard(hold: Hold, card: NonNullable<Hold['card']>, answer: SendAns
   askNext(hold);
 }
 
+/** failHeld's last calls (#542): read only by the E2E hooks (chordTestHooks), for a failure's diagnostic. */
+const failHeldNotes: { at: number; contents: number; held: number }[] = [];
+export const failHeldForTests = (): readonly { at: number; contents: number; held: number }[] => failHeldNotes.slice();
+
 /**
  * What's held for the agent fails, and its cards come down (the one between actions, and the action's): you took the
  * tab over (a key, a click), or Stop. From then on, while the tab is yours, what it sends goes.
@@ -371,6 +375,9 @@ function settleCard(hold: Hold, card: NonNullable<Hold['card']>, answer: SendAns
 export function failHeld(contents: object): void {
   const hold = holds.get(contents);
   if (!hold) return;
+  // For tests only (#542): when, and how much was held. Capped; nothing reads it but chordTestHooks.
+  failHeldNotes.push({ at: Date.now(), contents: (contents as { id?: number }).id ?? -1, held: hold.idle.length + (hold.card?.held.length ?? 0) + (hold.action?.held.length ?? 0) });
+  if (failHeldNotes.length > 20) failHeldNotes.shift();
   // Allow until done ends too: you took the tab, or the agent was stopped. A chat's own set (kept) is let go of, never
   // emptied here: the chat ends it.
   if (hold.deps?.kept === hold.until) hold.until = new Set();

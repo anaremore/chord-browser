@@ -92,11 +92,9 @@ type Gap = { gap: string };
  * M2e's assistant acts in your own tabs too, so entries that say "your tab" are rechecked then.
  */
 const INPUT_LISTENERS: Record<string, (typeof CHECKS | Exempt | Gap)[]> = {
-  'agents/chords.ts': [CHECKS, CHECKS],
   'browser.ts': [
-    // Your key or click in a tab of yours, before its page sees it (S18 M2e-2a, F1): the assistant's own input isn't yours.
-    CHECKS,
-    CHECKS,
+    // A click Chord sends for an agent doesn't move your focus to its pane. (Your key or click in a tab of yours, the
+    // assistant's and an agent tab's both, is keyboard.ts' watchYourHands now: #549.)
     CHECKS,
     'DevTools front end of a tab (wire): Chord never sends an agent input there',
     "the passwords menu's own view (Chord's UI): never an agent's page",
@@ -112,7 +110,8 @@ const INPUT_LISTENERS: Record<string, (typeof CHECKS | Exempt | Gap)[]> = {
     "the E2E hook's list of the three events (CHORD_E2E only), subscribed on the next line",
     CHECKS,
   ],
-  'keyboard.ts': [CHECKS],
+  // watchYourHands (your key, your click: never an agent's input, never a key Chord takes, #549), then the reserved keys.
+  'keyboard.ts': [CHECKS, CHECKS, CHECKS],
   'mini-window.ts': ["a mini window's page and bar: never an agent's (agent tabs open no windows: tabs.ts openFrom); recheck in M2e"],
   // S18 A4 (Neon's M2e blocker B2), closed in M2e-2a: the menu's key guard ignores the input Chord sends.
   'passwords/assist.ts': [CHECKS],
@@ -166,6 +165,27 @@ describe('agent input: every input listener in main is classified', () => {
       else if (typeof entry === 'object') expect(listener.checks, `${at} asks isAgentInput now: the gap is closed, so mark it CHECKS`).toBe(false);
       else expect(listener.checks, `${at} asks isAgentInput now: mark it CHECKS`).toBe(false);
     });
+  });
+});
+
+/*
+ * #549 (round 1 of #557): a key Chord took is recorded by attachShortcuts' listener and skipped by watchYourHands' on the
+ * same event, so on a tab's page the router must be attached first: Electron calls a contents' listeners in the order
+ * they were added. Reversed, Stop's key would be your input again.
+ */
+describe('a tab’s keys: the reserved-key router before your hands', () => {
+  it('browser.ts attaches the router before an agent tab’s listeners and before the assistant’s hands, in the page’s first wiring', () => {
+    const source = readFileSync(join(MAIN, 'browser.ts'), 'utf8');
+    const start = source.indexOf('onContentsCreated: (contents, nodeId) => {');
+    expect(start, 'browser.ts has no onContentsCreated for tabs: has it moved?').toBeGreaterThan(0);
+    const at = (needle: string) => {
+      const i = source.indexOf(needle, start);
+      expect(i, `browser.ts: ${needle} after onContentsCreated`).toBeGreaterThan(start);
+      return i;
+    };
+    const router = at('attachShortcuts(contents, this.keyboard);');
+    expect(router).toBeLessThan(at('this.agentContents?.(contents, nodeId)'));
+    expect(router).toBeLessThan(at('watchYourHands(contents,'));
   });
 });
 
