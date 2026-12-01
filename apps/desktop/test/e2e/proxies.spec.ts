@@ -6,7 +6,7 @@
  * (--host-resolver-rules), because Chromium never sends loopback addresses
  * through a proxy. What each server saw is the proof of which way a request went.
  */
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { createServer as createTcpServer, connect, type AddressInfo, type Socket } from 'node:net';
@@ -32,6 +32,9 @@ interface Recorder {
 }
 
 /** What every server answers: a page titled with who answered (`Via A /home`), an icon, suggestions, and the update feed. */
+/** Where `/links` points: another site than the page's (set once the direct server's port is known). */
+let linksTo = '';
+
 function respond(via: string, path: string, res: ServerResponse): void {
   if (path.startsWith('/suggest?q=')) {
     const q = decodeURIComponent(path.slice('/suggest?q='.length));
@@ -41,6 +44,15 @@ function respond(via: string, path: string, res: ServerResponse): void {
   if (path === '/releases') {
     res.writeHead(200, { 'content-type': 'application/json' });
     return void res.end('[]');
+  }
+  // #593: a page with a link to another site (a pinned tab's opens in Peek), and a file to download.
+  if (path === '/links') {
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+    return void res.end(`<!doctype html><title>${via} /links</title><p><a id="out" href="${linksTo}" style="display:block;font-size:40px">Out</a></p>`);
+  }
+  if (path === '/file.bin') {
+    res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-disposition': 'attachment; filename="file.bin"', 'cache-control': 'no-store' });
+    return void res.end(Buffer.alloc(1024, 7));
   }
   if (path === '/icon.png') {
     res.writeHead(200, { 'content-type': 'image/png' });
@@ -140,6 +152,7 @@ let proxyA: Recorder;
 let proxyB: Recorder;
 test.beforeAll(async () => {
   direct = await startDirect();
+  linksTo = `http://socks4.test:${direct.port}/peeked`;
   proxyA = await startProxy('A');
   proxyB = await startProxy('B', { user: 'me', password: 'secret' });
 });
@@ -989,3 +1002,67 @@ test('an extension’s worker already running when its proxy fails (#331, Opus�
   rmSync(profile, { recursive: true, force: true, maxRetries: 3 });
 });
 
+/**
+ * #593: Peek's page, a mini window and a download in a chord with its own proxy go through that proxy, never straight to
+ * the site. The gates that make them wait for their session's proxy are unit-tested (gate-bypasses, gate-edges); this is
+ * the journey: proxy A for the chord Work (its own sign-ins), none for every chord, and the direct server sees nothing of
+ * Work's.
+ */
+test('a chord’s own proxy carries its Peek, its mini window and its download, never straight to the site (#593)', async () => {
+  test.setTimeout(120_000);
+  const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
+  const app = await launch(profile, { CHORD_HOME_URL: url('/home'), CHORD_E2E_HOOKS: '1' });
+  try {
+    const shell = await pageWhere(app, isShell);
+    const overlay = await pageWhere(app, isOverlay);
+    type Api = { chord: { state: { snapshot(): Promise<{ windowId: string; state: { windows: Record<string, { activeChordId: string }> } }>; dispatch(c: unknown): Promise<void> } } };
+    const dispatch = (command: unknown) => shell.evaluate((c) => (window as unknown as Api).chord.state.dispatch(c), command);
+    const chordNow = () => shell.evaluate(async () => {
+      const { windowId, state } = await (window as unknown as Api).chord.state.snapshot();
+      return { windowId, chordId: state.windows[windowId]!.activeChordId };
+    });
+    const { windowId, chordId: home } = await chordNow();
+    // Work: sign-ins of its own, and proxy A of its own.
+    await dispatch({ t: 'chord.create', windowId, name: 'Work', icon: 'W', theme: { stops: [{ l: 0.72, c: 0.12, h: 30 }], grain: 0.2, appearance: 'auto' } });
+    await expect.poll(async () => (await chordNow()).chordId).not.toBe(home);
+    const work = (await chordNow()).chordId;
+    await dispatch({ t: 'chord.proxy', chordId: work, proxy: { mode: 'server', server: { scheme: 'http', host: '127.0.0.1', port: proxyA.port, bypass: [] }, pac: null }, profileId: randomUUID() });
+    clearSeen();
+
+    // Peek: a pinned tab's link to another site, in Work.
+    await dispatch({ t: 'tab.open', windowId, url: url('/links') });
+    const links = await pageWhere(app, (u) => u === url('/links'));
+    await expect(links.locator('#out')).toBeVisible();
+    await runAction(shell, 'tab.pin');
+    await app.evaluate(
+      async ({ webContents }, u) => {
+        const c = webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL() === u)!;
+        const at = (await c.executeJavaScript(`(() => { const r = document.querySelector('#out').getBoundingClientRect(); return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) }; })()`)) as { x: number; y: number };
+        c.sendInputEvent({ type: 'mouseDown', x: at.x, y: at.y, button: 'left', clickCount: 1 });
+        c.sendInputEvent({ type: 'mouseUp', x: at.x, y: at.y, button: 'left', clickCount: 1 });
+      },
+      url('/links'),
+    );
+    await expect(overlay.getByRole('dialog', { name: /^Peek/ })).toBeVisible();
+    await expect.poll(() => proxyA.seen.some((r) => r.endsWith('/peeked'))).toBe(true);
+
+    // A download, from a tab in Work.
+    await dispatch({ t: 'tab.open', windowId, url: url('/file.bin') });
+    await expect.poll(() => proxyA.seen.some((r) => r.endsWith('/file.bin')), { timeout: 15_000 }).toBe(true);
+
+    // A mini window in Work: a link from another app, routed to Work.
+    await dispatch({ t: 'linkRoute.set', host: 'site.test', chordId: work });
+    await app.evaluate(({ app: electronApp }, u) => {
+      electronApp.emit('second-instance', { preventDefault() {} }, ['chord', '--single-argument', u], process.cwd(), {});
+    }, url('/mini'));
+    await pageWhere(app, (u) => u === url('/mini'));
+    await expect.poll(() => proxyA.seen.some((r) => r.endsWith('/mini'))).toBe(true);
+
+    // None of Work's reached the site straight.
+    const works = ['/links', '/peeked', '/file.bin', '/mini'];
+    expect(direct.seen.filter((r) => works.some((w) => r.endsWith(w))), 'Work’s requests that reached the site direct').toEqual([]);
+  } finally {
+    await app.close();
+  }
+  rmSync(profile, { recursive: true, force: true, maxRetries: 3 });
+});

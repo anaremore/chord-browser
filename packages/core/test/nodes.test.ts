@@ -166,32 +166,50 @@ function random(seed: number) {
 const CHORDS = ['c1', 'c2', 'c3'];
 const SECTIONS: Section[] = ['pinned', 'today'];
 
-/** What every query should say, from one plain pass over the nodes as they are now (in a draft, its own copy). */
+/**
+ * What every query should say, from one plain pass over the nodes as they are now (in a draft, its own copy). The plain
+ * pass groups the nodes once (by chord, section and parent; #545: it filtered every node again for each of thousands
+ * of parents, and made an assertion for each, so a 2,000-tab state took most of a second to check and the row timed
+ * out under load), and every answer that differs is gathered: one assertion, naming each that differed.
+ */
 function check(state: State, label: string) {
   const all = nodeList(state);
   const parents = [null, ...all.map((n) => n.id), 'nowhere'];
-  const want = (c: string, sec: Section, p: string | null) =>
-    all
-      .filter((n) => n.chordId === c && n.section === sec && n.parentId === p)
-      .sort(byRank)
-      .map((n) => n.id);
+  const key = (c: string, sec: Section, p: string | null) => `${c}/${sec}/${p}`;
+  const groups = new Map<string, SidebarNode[]>();
+  const inside = new Map<string | null, string[]>();
+  for (const n of all) {
+    const k = key(n.chordId, n.section, n.parentId);
+    const group = groups.get(k);
+    if (group) group.push(n);
+    else groups.set(k, [n]);
+    const kids = inside.get(n.parentId);
+    if (kids) kids.push(n.id);
+    else inside.set(n.parentId, [n.id]);
+  }
+  const sorted = new Map([...groups].map(([k, nodes]) => [k, ids([...nodes].sort(byRank))]));
+  const want = (c: string, sec: Section, p: string | null) => sorted.get(key(c, sec, p)) ?? [];
+  const wrong: { what: string; got: string[]; want: string[] }[] = [];
+  const same = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((x, i) => x === b[i]);
+  const compare = (what: string, got: string[], expected: string[]) => {
+    if (!same(got, expected)) wrong.push({ what: `${label}: ${what}`, got, want: expected });
+  };
   for (const c of CHORDS) {
     const index = childrenIndex(state, c);
     for (const sec of SECTIONS) {
       for (const p of parents) {
         const expected = want(c, sec, p);
-        expect(ids(childrenToRead(state, c, sec, p)), `${label}: ${c}/${sec}/${p}`).toEqual(expected);
-        expect(ids(childrenShared(state, c, sec, p)), `${label}: shared ${c}/${sec}/${p}`).toEqual(expected);
-        expect(ids(index(sec, p)), `${label}: index ${c}/${sec}/${p}`).toEqual(expected);
+        compare(key(c, sec, p), ids(childrenToRead(state, c, sec, p)), expected);
+        compare(`shared ${key(c, sec, p)}`, ids(childrenShared(state, c, sec, p)), expected);
+        compare(`index ${key(c, sec, p)}`, ids(index(sec, p)), expected);
       }
     }
-    expect(ids(nodesOfChord(state, c)).sort(), `${label}: chord ${c}`).toEqual(all.filter((n) => n.chordId === c).map((n) => n.id).sort());
+    compare(`chord ${c}`, ids(nodesOfChord(state, c)).sort(), all.filter((n) => n.chordId === c).map((n) => n.id).sort());
   }
   const splits = splitsWithPanes(state);
-  expect(ids(splits.splits).sort(), `${label}: splits`).toEqual(all.filter((n) => n.kind === 'split').map((n) => n.id).sort());
-  for (const p of parents) {
-    if (p !== null) expect(ids(splits.inside(p)).sort(), `${label}: inside ${p}`).toEqual(all.filter((n) => n.parentId === p).map((n) => n.id).sort());
-  }
+  compare('splits', ids(splits.splits).sort(), all.filter((n) => n.kind === 'split').map((n) => n.id).sort());
+  for (const p of parents) if (p !== null) compare(`inside ${p}`, ids(splits.inside(p)).sort(), [...(inside.get(p) ?? [])].sort());
+  expect(wrong.slice(0, 5), `${label}: ${wrong.length} answers differ from the plain pass`).toEqual([]);
 }
 
 /** One random change, made as the reducer makes them (through the helpers), or once in a while straight to a bucket. */

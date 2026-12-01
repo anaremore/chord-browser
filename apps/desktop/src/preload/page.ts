@@ -27,6 +27,7 @@ import { contextBridge, ipcRenderer } from 'electron';
 import { installAgentGuard, installFrameGuard } from './agent-guard';
 import { installCopyReport } from './copy-report';
 import { holdForAgent } from './agent-hold';
+import { shareHook, watchShares } from './share-hook';
 
 /** The page's globals this touches (the preload's project has no DOM types; this runs in the page's own world). */
 interface Signal {
@@ -139,6 +140,60 @@ const isTop = (() => {
   }
 })();
 const { protocol } = (globalThis as unknown as { location: { protocol: string } }).location;
+// #601 (#609 r1, SF-4): the page's sandbox, read from this world at its document's start, before the page's scripts and
+// whatever its load waits on: #68's probe (Chromium's message; '' is refused either way, so nothing changes) and whether
+// its origin is opaque. Main hears it only for a popup's tab it watches (tabs.ts' watchSandbox), the top frame's only.
+if ((protocol === 'https:' || protocol === 'http:') && isTop) {
+  const page = globalThis as unknown as { document: { domain: string }; origin: string; location: { href: string } };
+  let domain: string;
+  try {
+    page.document.domain = '';
+    domain = 'no throw';
+  } catch (error) {
+    domain = String((error as { message?: unknown } | null)?.message);
+  }
+  // Only an http(s) page runs this: its own document (#609 r2, BL-1), never Chromium's error page.
+  // Its address too: the page menu takes a report only for the document it's on (#606, SF3).
+  // Whether its scripts run isn't read here: this world can't tell (it said they ran with JavaScript off), and a
+  // <noscript> parse is a Trusted Types sink (#617 r1, B). Main's look reads it (tabs.ts' SANDBOX_LOOK).
+  ipcRenderer.send('page:sandbox', { domain, opaque: page.origin === 'null', web: true, url: page.location.href });
+}
+// #619: a link you clicked in this top document that opens a new window (target=_blank): told to main, from this world,
+// so Peek or a mini window can load it right there. A trusted, plain left click only (a script's click isn't trusted;
+// a modifier asks for a tab behind); a frame's links never reach here. Heard as the click bubbles to the window, after
+// the link's own handlers (#629 r1, Opus's S1): one that cancelled it (and may have a frame open that address instead)
+// is never told; one cancelled later still (a window listener after this one) is taken back a task on. A page that stops
+// the click before it gets here: not told, and the link opens behind as any.
+if ((protocol === 'https:' || protocol === 'http:') && isTop) {
+  type Clicked = { isTrusted: boolean; button: number; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean; altKey: boolean; defaultPrevented: boolean; composedPath(): unknown[] };
+  type Anchor = { tagName?: unknown; href?: unknown; target?: unknown; hasAttribute?(name: string): boolean };
+  const linkOf = (event: Clicked): Anchor | undefined => {
+    // In a shadow root, or an image map's <area> (#629 r1, N2): the first link on the click's path.
+    for (const node of event.composedPath()) {
+      const n = node as Anchor;
+      const tag = typeof n.tagName === 'string' ? n.tagName.toUpperCase() : '';
+      if ((tag === 'A' || tag === 'AREA') && n.hasAttribute?.('href')) return n;
+    }
+    return undefined;
+  };
+  (globalThis as unknown as { addEventListener(type: string, listener: (event: Clicked) => void, capture: boolean): void }).addEventListener(
+    'click',
+    (event) => {
+      try {
+        if (!event.isTrusted || event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+        const a = linkOf(event);
+        if (!a || String(a.target).toLowerCase() !== '_blank' || typeof a.href !== 'string') return;
+        ipcRenderer.send('page:linkClick', { href: a.href });
+        setTimeout(() => {
+          if (event.defaultPrevented) ipcRenderer.send('page:linkClick', { href: null });
+        }, 0);
+      } catch {
+        // Nothing said: the link opens as any new-tab link from a floating page does.
+      }
+    },
+    false,
+  );
+}
 // Web pages only: not an extension's pages, which share the session, nor a blank frame's.
 if ((protocol === 'https:' || protocol === 'http:') && isTop) {
   // The page calls this through the bridge: only the value crosses, and main takes only the top frame's.
@@ -151,6 +206,19 @@ if (!agentTab && isTop && (protocol === 'https:' || protocol === 'http:')) {
   installAgentGuard(globalThis as unknown as Parameters<typeof installAgentGuard>[0]);
   // The page copying: reported, so the assistant's lease puts back only what the page copied (copy-report.ts).
   installCopyReport(globalThis as unknown as Parameters<typeof installCopyReport>[0], () => ipcRenderer.send('page:copied'));
+}
+// Sharing's watch (#510, share-hook.ts): the page's shared tracks, followed from this world, so main can tell when its
+// share is over and stop it from the sidebar. The hook goes into the page's world now, before any of its scripts; an
+// agent's tab never shares.
+if (!agentTab && isTop && (protocol === 'https:' || protocol === 'http:')) {
+  // An element in no document, made here and handed to the hook alone: the page never holds it, and document.open()
+  // can't take its listener away (#517 round 1, B3).
+  const reports = (globalThis as unknown as { document: { createElement(tag: string): Parameters<typeof watchShares>[0] } }).document.createElement('chord-share');
+  contextBridge.executeInMainWorld({ func: shareHook, args: [reports] });
+  const shares = watchShares(reports, (globalThis as unknown as { Event: Parameters<typeof watchShares>[1] }).Event);
+  ipcRenderer.on('chord:share', (_event, ask: { id: number; op: string }) =>
+    ipcRenderer.send('page:share', { id: ask.id, value: ask.op === 'stop' ? shares.stop() : shares.count() }),
+  );
 }
 // An outside agent's tab: every frame of it, whatever its address (an about:blank, srcdoc or blob: frame takes its
 // parent's origin, and its pickers and dialogs would be the page's), but never an extension's or DevTools' page.

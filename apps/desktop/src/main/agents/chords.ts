@@ -12,7 +12,8 @@
  *   AGENT_UNTHROTTLED_IDLE_MS, its tabs are unthrottled and Browser keeps them
  *   parked (off screen, painting). Then throttled again, as every hidden page
  *   is. A tab that stops being the agent's (Keep) leaves the set at once.
- * - **Your hands first**: a key you press in an agent's tab pauses the agent
+ * - **Your hands first**: a key you press in an agent's tab (not one Chord
+ *   takes for itself: keyboard.ts' watchYourHands, #549) pauses the agent
  *   there until you leave the tab or let it continue.
  * - **Held, for the agent**: dialogs, file pickers, popups and downloads its
  *   tabs tried go into its next result, never one from a tab now on a site the
@@ -35,7 +36,7 @@ import { ACT_BAR_MIN_MS, AGENT_STEADY_MS, AGENT_UNTHROTTLED_IDLE_MS, CONTROL_WAI
 import type { Toast } from '@chord/ipc';
 import type { WebContents } from 'electron';
 import type { ControlAgent } from '../control/gate';
-import { clicksTheTab, isAgentInput, usesTheTab } from '../control/input';
+import { watchYourHands } from '../keyboard';
 import type { Change } from '../store';
 import type { AgentHeld } from '../tabs';
 import { onNeverSite } from './scope';
@@ -470,14 +471,9 @@ export class AgentChords {
     }
     // Only your hands: input Chord sends for an agent (control/input.ts) never pauses it or makes a navigation yours.
     // Your hands: a key, or a button pressed (Neon's review of #110: a click is using the tab as much as a key is).
-    const yours = () => this.takeOver(nodeId, contents);
-    contents.on('before-mouse-event', (_event, mouse) => {
-      if (clicksTheTab(mouse) && !isAgentInput(contents)) yours();
-    });
-    contents.on('before-input-event', (_event, input) => {
-      // A modifier alone (Alt+Tab's Alt) isn't using the tab (the owner's test of the 0.15 preview).
-      if (usesTheTab(input) && !isAgentInput(contents)) yours();
-    });
+    // Not a key Chord takes for itself either (#549): Stop's stops the agent, as Stop does, and switching tabs by key isn't
+    // using this one.
+    watchYourHands(contents, () => this.takeOver(nodeId, contents));
     contents.on('will-prevent-unload', (event) => event.preventDefault());
     // The page you sent it to: a new document committed in the main frame (`did-navigate` is the main frame's, and never
     // a same-document one), then loaded: what it sends is judged as anything else again. A pushState, a hash or
@@ -545,6 +541,8 @@ export class AgentChords {
       },
       // Exactly an origin (the owner, 2026-11-23): another subdomain, port or scheme is another card.
       siteOf: (url) => originOf(url),
+      // #620: a frame going with a send held: said.
+      frameGone: () => this.note(nodeId, 'frame', 'a frame of the page went away or moved on while what it was sending was held; it wasn’t sent'),
     });
   }
 
