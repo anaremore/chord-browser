@@ -199,6 +199,22 @@ describe('joining with Keep both, a change made here meanwhile', () => {
     expect([...db.sync.unappliedPages()].some((page) => page.has(thingKey('chord', id)))).toBe(false);
   });
 
+  it('#592: its own proxies told while setting up or joining aren’t stamped then; the join stamps them as it ends (#604 r1, S2 and N1)', async () => {
+    on({ snapshot: ['ok'] });
+    await controller!.handle({ type: 'sync.start', key: new Uint8Array(32), info: INFO });
+    const mine = () => db.sync.devices().find((d) => d.id === db.device())?.ownProxies ?? [];
+    const before = db.sync.outboxSize();
+    for (const waiting of [{ settingUp: true }, { joining: true }]) {
+      db.sync.setMeta({ settingUp: false, joining: false, ...waiting });
+      await controller!.handle({ type: 'sync.ownProxies', chords: ['work'] });
+      expect(mine(), JSON.stringify(waiting)).toEqual([]);
+      expect(db.sync.outboxSize(), JSON.stringify(waiting)).toBe(before);
+    }
+    await controller!.handle({ type: 'sync.choose', mode: 'both' });
+    expect(db.sync.meta.joining).toBe(false);
+    expect(mine()).toEqual(['work']);
+  });
+
   it('Use the synced setup, its last synced chord deleted here while the join waited: this computer’s chords join the copy instead of being left out (S15 §13, the ninth review)', async () => {
     let { state } = on({ snapshot: ['ok'] });
     await controller!.handle({ type: 'sync.start', key: new Uint8Array(32), info: INFO });
@@ -234,6 +250,15 @@ describe('a copy of a profile that never writes', () => {
     expect(reply.key).toBeDefined();
     expect(db.device()).not.toBe(before);
     expect(db.sync.meta.rebind).toBe(false);
+  });
+
+  it('#592: its own proxies, told before: the new id’s device record carries them (#604 r1, S2)', async () => {
+    on({ snapshot: ['ok'] });
+    db.sync.setMeta({ on: false });
+    await controller!.handle({ type: 'sync.ownProxies', chords: ['work'] });
+    db.sync.setMeta({ on: true });
+    await controller!.handle({ type: 'sync.unlock', passphrase: 'correct horse battery staple', info: INFO, rebind: true });
+    expect(db.sync.devices().find((d) => d.id === db.device())?.ownProxies).toEqual(['work']);
   });
 
   it('with changes waiting to be written as it’s unlocked: one new id, not one for the unlock and one for the write', async () => {

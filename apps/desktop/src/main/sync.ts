@@ -23,6 +23,7 @@ import { randomBytes } from 'node:crypto';
 import { basename } from 'node:path';
 import {
   emptyApply,
+  ownProxyChords,
   sortedChords,
   syncParts,
   uuidv7,
@@ -290,13 +291,16 @@ export class SyncService {
 
   /** chord-data started again after a crash: it read nothing, and holds no key. */
   async restarted(): Promise<void> {
+    // What it was told of this computer's own proxies went with it.
+    this.proxiesSaid = null;
+    this.ownProxies();
     await this.afterLaunch();
   }
 
   /* ---------- where it stands ---------- */
 
   view(): SyncView {
-    const status = this.status ?? { state: 'off', problem: null, folder: null, computers: [], lastChange: null, pending: 0, ahead: [], changedBy: null, removedAt: null, capped: 0, refused: 0, tooMany: false, cluttered: false, stuck: [], blocked: [], choosing: null };
+    const status = this.status ?? { state: 'off', problem: null, folder: null, computers: [], lastChange: null, pending: 0, ahead: [], changedBy: null, removedAt: null, capped: 0, refused: 0, tooMany: false, cluttered: false, stuck: [], blocked: [], choosing: null, proxiedElsewhere: [] };
     return {
       ...status,
       folderName: status.folder ? basename(status.folder) : null,
@@ -471,6 +475,29 @@ export class SyncService {
     await this.keep(answer.key);
     answer.key?.fill(0);
     return this.stepResult(answer);
+  }
+
+  /** What was last told chord-data of this computer's own-proxy chords (#592): told again only when it changes. */
+  private proxiesSaid: string | null = null;
+
+  /**
+   * #592: this computer's chords with a proxy of their own (ids only), for its device record, so the other computers can
+   * say so of a chord that has none there. From the store, at launch and whenever chords change.
+   */
+  ownProxies(): void {
+    const chords = ownProxyChords(this.options.state());
+    const said = chords.join();
+    if (said === this.proxiesSaid) return;
+    this.proxiesSaid = said;
+    void this.options.data
+      .sync({ type: 'sync.ownProxies', chords })
+      .then((answer) => {
+        if (answer.status) this.setStatus(answer.status);
+      })
+      .catch(() => {
+        // Told again with the next change, or after chord-data starts again.
+        if (this.proxiesSaid === said) this.proxiesSaid = null;
+      });
   }
 
   async rename(name: string): Promise<SyncView> {

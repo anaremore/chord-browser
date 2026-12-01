@@ -97,6 +97,9 @@ test('two Chords sync through one folder: set up, join, edit on both, a wrong pa
     await expect(desk.shell.getByRole('tree', { name: 'Unpinned tabs' })).toContainText('Mail');
     const mail = nodeList((await snapshot(desk.shell)).state).find((n) => n.kind === 'tab' && n.url?.endsWith('/mail'))!.id;
     await dispatch(desk.shell, { t: 'tab.pin', nodeId: mail });
+    // #592: its chord gets a proxy of its own before sync is set up (the usual order, #604 r1, S2): set-up stamps it.
+    const own = { mode: 'none', server: null, pac: null };
+    await dispatch(desk.shell, { t: 'chord.proxy', chordId: deskChord, proxy: own, profileId: crypto.randomUUID() });
 
     // Set up on the desk: a new folder, a passphrase, Start syncing.
     const deskSettings = await openSync(desk.app, desk.shell, folder);
@@ -138,6 +141,29 @@ test('two Chords sync through one folder: set up, join, edit on both, a wrong pa
     const expected = { chords: ['Studio'], pinned: [`${site.origin}/mail`, `${site.origin}/news`].sort(), favorites: [`${site.origin}/mail`], searchEngine: 'duckduckgo' };
     await expect.poll(() => synced(desk.shell), { timeout: 20_000 }).toEqual(expected);
     await expect.poll(() => synced(laptop.shell), { timeout: 20_000 }).toEqual(expected);
+
+    // #592: Studio has had a proxy of its own on the desk since before set-up. The proxy never syncs; the laptop is told
+    // Studio has one there, on the desk by name.
+    type SyncApi = { chord: { sync: { status(): Promise<{ computers: { name: string; self: boolean }[] }> } } };
+    const nameOf = (settings: Page) => settings.evaluate(async () => (await (window as unknown as SyncApi).chord.sync.status()).computers.find((c) => c.self)!.name);
+    const deskName = await nameOf(deskSettings);
+    await laptopSettings.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: 'Privacy' }).click();
+    const elsewhere = laptopSettings.getByText(`Studio has its own proxy on ${deskName}, not on this one.`);
+    await expect(elsewhere).toBeVisible({ timeout: 20_000 });
+    // Its button says so too, after the row's own words (#604 r1, N3).
+    await expect(laptopSettings.getByRole('button', { name: 'Its own…, proxy for Studio' })).toHaveAccessibleDescription(`Same as all chords Studio has its own proxy on ${deskName}, not on this one.`);
+    // Its own proxy on the laptop too: nothing to say.
+    const laptopChord = Object.keys((await snapshot(laptop.shell)).state.chords).find((id) => id === deskChord)!;
+    await dispatch(laptop.shell, { t: 'chord.proxy', chordId: laptopChord, proxy: own, profileId: crypto.randomUUID() });
+    await expect(elsewhere).toBeHidden();
+    // The desk's own proxy goes: now it's the desk that's told, of the laptop's.
+    await dispatch(desk.shell, { t: 'chord.proxy', chordId: deskChord, proxy: null });
+    await carry(desk.app, laptop.app);
+    await carry(laptop.app, desk.app);
+    await deskSettings.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: 'Privacy' }).click();
+    const laptopName = await nameOf(laptopSettings);
+    await expect(deskSettings.getByText(`Studio has its own proxy on ${laptopName}, not on this one.`)).toBeVisible({ timeout: 20_000 });
+    await deskSettings.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: 'Your data' }).click();
 
     // A third Chord with the wrong passphrase: the folder's key check says so, and nothing comes in.
     const third = await chordApp(mkdtempSync(join(tmpdir(), 'chord-e2e-third-')));
