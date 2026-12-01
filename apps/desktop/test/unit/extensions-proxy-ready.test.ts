@@ -98,6 +98,47 @@ describe('Proxies.takenOrHeld (#468)', () => {
   });
 });
 
+describe('two sessions being set at once (#590)', () => {
+  /** Two sessions, both behind A, each answering when the test says. */
+  async function two() {
+    const p = new Proxies();
+    p.start({ proxyFor: () => A, contents: () => [] });
+    const one = fakeSession();
+    const other = fakeSession();
+    p.created(one.session);
+    p.created(other.session);
+    await vi.waitFor(() => expect([one.answers.length, other.answers.length]).toEqual([1, 1]));
+    return { p, one, other };
+  }
+  const watch = (wait: Promise<void> | null) => {
+    const state = { done: false };
+    void wait!.then(() => (state.done = true));
+    return state;
+  };
+
+  it('a session’s wait (an extension’s load) isn’t let go when another session’s proxy takes: only when its own does', async () => {
+    const { p, one, other } = await two();
+    const wait = watch(p.takenOrHeld(one.session));
+    other.answers.at(-1)!.resolve();
+    await vi.waitFor(() => expect(p.ready(other.session)).toBeNull());
+    await flush();
+    expect(wait.done).toBe(false);
+    one.answers.at(-1)!.resolve();
+    await vi.waitFor(() => expect(wait.done).toBe(true));
+  });
+
+  it('launch waits for every session: one taking isn’t enough', async () => {
+    const { p, one, other } = await two();
+    const launch = watch(p.settledOrFailing());
+    one.answers.at(-1)!.resolve();
+    await vi.waitFor(() => expect(p.ready(one.session)).toBeNull());
+    await flush();
+    expect(launch.done).toBe(false);
+    other.answers.at(-1)!.resolve();
+    await vi.waitFor(() => expect(launch.done).toBe(true));
+  });
+});
+
 describe('takenOrHeld’s invariants (#471 r1, Fable’s N4)', () => {
   it('a newer config wanted while it waits: it waits on, until the newer one takes', async () => {
     const settings = { proxy: A };
