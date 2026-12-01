@@ -637,6 +637,7 @@ export class Browser {
           chord: 'Link not opened: it belongs to a chord this window can’t show.',
           signins: 'Link not opened: it would open with other sign-ins than this page’s.',
           nowhere: 'Link not opened: there’s no window to open it in.',
+          flood: 'Chord stopped this page from opening more tabs or windows on its own.',
         }[why];
         (this.windowOfId(windowId) ?? this.lastNormalWindow())?.toast({ id: `popup:${Date.now()}`, message });
       },
