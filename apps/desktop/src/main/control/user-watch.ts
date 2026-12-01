@@ -65,7 +65,7 @@ const AUTO_ATTACH = {
 const NETWORK_BUFFERS = { maxTotalBufferSize: 64 * 1024, maxResourceBufferSize: 16 * 1024, maxPostDataSize: 0 };
 
 /** What the lease caught, for the chat (a muted row each). */
-export type UserTabNote = 'file' | 'dialog' | 'popup' | 'clipboard' | 'unload' | 'external' | 'print' | 'related' | 'reach' | 'reachOpen' | 'reachSelf' | 'workerStopped' | 'workerLate' | 'frameGone' | 'close' | 'asked';
+export type UserTabNote = 'file' | 'dialog' | 'popup' | 'clipboard' | 'unload' | 'external' | 'print' | 'related' | 'reach' | 'reachOpen' | 'reachSelf' | 'workerStopped' | 'workerLate' | 'frameGone' | 'close' | 'memberClose' | 'asked';
 
 /** A download the assistant's click started: its name (made safe) and where it comes from (its redirects' end). */
 export interface UserTabDownload {
@@ -188,6 +188,8 @@ interface Lease {
   closeToken: string;
   /** #635, S2: this lease's own key among a page's close deadlines (its tab's, and its group's windows'). */
   closeKey: string;
+  /** #635 (N6): the group's windows whose held close was said this lease (once each). */
+  membersClosing: WeakSet<WebContents>;
   /**
    * #346: a frame in another process taken on by this lease after it began (one a lease it superseded had: auto-attach
    * never announces it again), held as one announced is.
@@ -267,6 +269,16 @@ function notePrint(lease: Lease): void {
   if (lease.printSaid) return;
   lease.printSaid = true;
   lease.deps.note('print', '');
+}
+
+/**
+ * #635 (S3, S4, N6): a window of the group tried to close itself while held: said once per window a lease, naming that
+ * window only as the private rule allows (its address as `from`: a site you keep private names nothing).
+ */
+function noteMemberClose(lease: Lease, page: WebContents): void {
+  if (lease.membersClosing.has(page)) return;
+  lease.membersClosing.add(page);
+  lease.deps.note('memberClose', '', page.isDestroyed() ? undefined : page.getURL());
 }
 
 /** #624: the page tried to close itself while held: said once a lease; the page is left open (Fable's review). */
@@ -537,6 +549,7 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
     printToken: printTokenOf(contents),
     closeToken: closeTokenOf(contents),
     closeKey: randomBytes(8).toString('hex'),
+    membersClosing: new WeakSet(),
     adopt: () => undefined,
     onMessage: () => undefined,
     onDetach: () => undefined,
@@ -576,6 +589,12 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
     note: (what) => {
       if (!lease.ended) deps.note(what, '');
     },
+    // #635: each window of the group's own close, held as the tab's is: its own token, this lease's entry.
+    closeTokenOf: (page) => closeTokenOf(page),
+    closeKey: lease.closeKey,
+    // S1: never longer than the action's own life (AFTER_MS on), renewed as actions go on.
+    closeFar: () => Date.now() + AFTER_MS,
+    closeHeld: (page) => noteMemberClose(lease, page),
   });
   /** What the action's click sets off, in the page or a frame: caught for the chat (each command bounded). */
   // Every catch on, or none: one that fails (or times out) fails the lease closed, as Fetch does (Neon's B3 on #150).
@@ -993,6 +1012,8 @@ function endAction(contents: WebContents, lease: Lease): void {
   lease.sendsUntil = started + TAIL_MS;
   // #624: the page's close held as long as what it sends is (its unload's sends after that are its own).
   void moveClose(contents.debugger, lease, lease.sendsUntil, true);
+  // #635: the group's windows' closes too, held as long as what they send is.
+  void lease.workers.closeMove(lease.sendsUntil);
   // #608, N3: the shared workers send as ever once the tail is over (not at the lease's end, up to CARD_WAIT_MS on).
   lease.tailTimer = setTimeout(() => {
     lease.tailTimer = null;

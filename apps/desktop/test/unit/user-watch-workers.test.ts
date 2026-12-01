@@ -142,6 +142,9 @@ function member(t: ReturnType<typeof yourTab>, id = 'member-page') {
   return page;
 }
 
+/** #635: the members' close hold, as the lease hands it (a fixed token and key; never said here). */
+const CLOSE_DEPS = { closeTokenOf: () => '0123456789abcdef0123456789abcdef', closeKey: 'aaaaaaaa', closeFar: () => Date.now() + 6000, closeHeld: () => undefined };
+
 describe('The acted tab’s sites’ background workers (#608)', () => {
   it('which are taken: its sites’ web workers in its context, a blob: one by its creator’s site; never another site’s (a blob: of it too), another context’s, an extension’s, a data: one, or Chord’s own', async () => {
     const t = yourTab({
@@ -438,7 +441,7 @@ describe('The acted tab’s sites’ background workers (#608)', () => {
     const t = yourTab();
     const send = (method: string, params?: object, sessionId?: string) => (t.debug as unknown as { sendCommand: (m: string, p?: object, s?: string) => Promise<unknown> }).sendCommand(method, params, sessionId);
     const hold = () =>
-      new WorkerHold({ key: t.contents, send, sites: () => new Set(['game.example']), ownSites: () => new Set(['game.example']), members: () => [], pageOf: () => undefined, acting: () => false, ended: () => false, note: () => undefined, failFrom: () => undefined });
+      new WorkerHold({ key: t.contents, send, sites: () => new Set(['game.example']), ownSites: () => new Set(['game.example']), members: () => [], pageOf: () => undefined, acting: () => false, ended: () => false, note: () => undefined, failFrom: () => undefined, ...CLOSE_DEPS });
     (t.debug as unknown as { attach(): void }).attach();
     const [a, b] = [hold(), hold()];
     t.debug.on('message', (_e: unknown, m: string, p: unknown, s?: string) => (a.onMessage(m, p, s), b.onMessage(m, p, s)));
@@ -462,7 +465,9 @@ describe('The acted tab’s sites’ background workers (#608)', () => {
     const action = await watch.beginUserAction(t.contents, 'chat:1', { ...t.deps, ask: (_s: string[], _w: unknown, _sig: AbortSignal, _g?: string, by?: string) => (asked.push(by), new Promise<'deny'>((done) => (answered = done))) });
     expect(action.begun).toBe('on');
     const page = t.sessionOf('member-page')!;
-    expect(t.on(page)).toEqual(['Fetch.enable', 'Target.setAutoAttach']);
+    // #635: then its own close held as the tab's (row 2's set: no Page.enable; Runtime, the binding before the script,
+    // then this lease's deadline), and moved far again as the action begins.
+    expect(t.on(page).slice(0, 6)).toEqual(['Fetch.enable', 'Target.setAutoAttach', 'Runtime.enable', 'Runtime.addBinding', 'Page.addScriptToEvaluateOnNewDocument', 'Page.addScriptToEvaluateOnNewDocument']);
     expect(t.on(t.sessionOf('memsw'))).toEqual(['Fetch.enable']);
     t.paused(page, 'kid');
     await vi.advanceTimersByTimeAsync(0);
@@ -483,6 +488,37 @@ describe('The acted tab’s sites’ background workers (#608)', () => {
     expect(t.on(page).slice(-2)).toEqual(['Fetch.disable', 'Target.setAutoAttach']);
     expect(t.on('mf').at(-1)).toBe('Fetch.disable');
     expect(t.detachOf(page)).toBeGreaterThan(-1);
+  });
+
+  it('#635 (S3, S4, N6): a window of the group’s own close, held by its own token: said once for that window, never by another’s token; its deadline moves with the action’s and goes to 0 before Fetch goes off', async () => {
+    vi.useFakeTimers();
+    const { closeBinding } = await import('../../src/main/agents/agent-scripts');
+    const t = yourTab();
+    const page = member(t);
+    const action = await watch.beginUserAction(t.contents, 'chat:1', t.deps);
+    expect(action.begun).toBe('on');
+    const session = t.sessionOf('member-page')!;
+    const token = watch.closeTokenOf(page as unknown as WebContents);
+    expect(token).not.toBe(watch.closeTokenOf(t.contents));
+    const binding = t.sent.find((c) => c.method === 'Runtime.addBinding' && c.session === session)?.params['name'];
+    expect(binding).toBe(closeBinding(token));
+    // Its binding, twice: said once. The tab's own token on the member's session, or the member's elsewhere: nothing.
+    t.debug.emit('message', {}, 'Runtime.bindingCalled', { name: closeBinding(token), payload: 'close' }, session);
+    t.debug.emit('message', {}, 'Runtime.bindingCalled', { name: closeBinding(token), payload: 'close' }, session);
+    t.debug.emit('message', {}, 'Runtime.bindingCalled', { name: closeBinding(watch.closeTokenOf(t.contents)), payload: 'close' }, session);
+    expect(t.notes.filter((n) => n === 'memberClose')).toEqual(['memberClose']);
+    // As the action ends: its deadline to the tail's end (a new script, the last taken out).
+    const before = t.sent.length;
+    action.end();
+    await vi.advanceTimersByTimeAsync(0);
+    const moved = t.sent.slice(before).filter((c) => c.session === session).map((c) => c.method);
+    expect(moved).toEqual(['Page.addScriptToEvaluateOnNewDocument', 'Page.removeScriptToEvaluateOnNewDocument']);
+    endUserLease(t.contents);
+    await vi.advanceTimersByTimeAsync(10);
+    const last = t.sent.filter((c) => c.session === session);
+    const zero = last.findIndex((c) => c.method === 'Page.addScriptToEvaluateOnNewDocument' && /\] = 0;/.test(String(c.params['source'])));
+    expect(zero, 'its deadline to 0').toBeGreaterThan(-1);
+    expect(zero).toBeLessThan(last.findIndex((c) => c.method === 'Fetch.disable'));
   });
 
   it('S6, B2 (#618 r1): a window of the group going (its own close, or Chord’s) fails what’s held from it first, its frames’ too; the tab’s own held stays', async () => {
@@ -650,7 +686,7 @@ describe('A WorkerHold by itself (#618 r2: the gates no lease row reaches)', () 
   type Send = (m: string, p?: object, s?: string) => Promise<unknown>;
   const holdOn = (t: ReturnType<typeof yourTab>, over: Partial<ConstructorParameters<typeof WorkerHold>[0]> = {}) => {
     const send: Send = (m, p, s) => (t.debug as unknown as { sendCommand: Send }).sendCommand(m, p, s);
-    const hold = new WorkerHold({ key: t.contents, send, sites: () => new Set(['game.example']), ownSites: () => new Set(['game.example']), members: () => [], pageOf: () => undefined, acting: () => false, ended: () => false, note: () => undefined, failFrom: () => undefined, ...over });
+    const hold = new WorkerHold({ key: t.contents, send, sites: () => new Set(['game.example']), ownSites: () => new Set(['game.example']), members: () => [], pageOf: () => undefined, acting: () => false, ended: () => false, note: () => undefined, failFrom: () => undefined, ...CLOSE_DEPS, ...over });
     t.debug.on('message', (_e: unknown, m: string, p: unknown, sid?: string) => hold.onMessage(m, p, sid));
     return hold;
   };
@@ -845,7 +881,7 @@ describe('Never started again, per lease (Opus’s repro on #618 r3)', () => {
     return { debug, send, idleStop, key: {} };
   }
   const holdOn = (t: ReturnType<typeof tab>) => {
-    const hold = new WorkerHold({ key: t.key, send: t.send, sites: () => new Set(['game.example']), ownSites: () => new Set(['game.example']), members: () => [], pageOf: () => undefined, acting: () => false, ended: () => false, note: () => undefined, failFrom: () => undefined });
+    const hold = new WorkerHold({ key: t.key, send: t.send, sites: () => new Set(['game.example']), ownSites: () => new Set(['game.example']), members: () => [], pageOf: () => undefined, acting: () => false, ended: () => false, note: () => undefined, failFrom: () => undefined, ...CLOSE_DEPS });
     t.debug.on('message', (_e: unknown, m: string, p: unknown, sid?: string) => hold.onMessage(m, p, sid));
     return hold;
   };

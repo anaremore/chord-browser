@@ -2496,6 +2496,8 @@ export const USER_TAB_NOTES: Record<UserTabNote, (detail: string) => string> = {
   unload: () => 'The page has unsaved changes, so it stayed',
   // #624: left open after the assistant is done (Fable's review: closing it would guess, and run its unload's sends).
   close: () => 'The page tried to close itself while the assistant acted; Chord kept it open, and what it sent as it went waits on your answer',
+  // #635 (S4): a window of the page's group, named only as the private rule allows (its address: the note's `from`).
+  memberClose: () => 'A window of this page tried to close itself while the assistant acted; Chord kept it open',
   external: (detail) => `The page tried to open ${detail} in another program; it wasn’t opened`,
   // #605 r2 (SF2): this page's own move, kept from happening while a tab related to it (its opener, or one it opened) was
   // under the assistant's click too.
