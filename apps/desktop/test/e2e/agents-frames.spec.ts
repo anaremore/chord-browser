@@ -606,6 +606,111 @@ test('a frame’s risky step asks as at the top: a form to another site says whe
   });
 });
 
+test('#620: a frame of another site removed, or sent into the page’s own site, while its POST is held on the agent’s card: nothing sent, and the card comes down (#627 r1, Fable’s S1)', async () => {
+  test.setTimeout(180_000);
+  await agentOn(async ({ app, mcp, open, inTab }) => {
+    const popover = await pageWhere(app, isPopover);
+    const cases: [string, string][] = [
+      ['removed', 'document.getElementById("k").remove()'],
+      ['into the page’s own site', 'document.getElementById("k").src = "/frame-own"'],
+      // #627 r2 (Fable's B): the page itself reloading takes its frames, and what they hold, with it.
+      ['the page reloads', 'location.reload()'],
+    ];
+    for (const [i, [what, then]] of cases.entries()) {
+      const path = `/frame-keep?${i}`;
+      const look = await open(path);
+      const ping = refIn(look.content.split('\n').map((l) => l.trim()), 'button "Ping the partner"');
+      expect(ping, look.content).toBeDefined();
+      reached.length = 0;
+      const calling = mcp.call('click', { tab_id: look.tab_id, ref: ping! });
+      // The site card (allowed), then the frame's POST on its Send data card.
+      let sending = false;
+      for (let t = 0; t < 60 && !sending; t++) {
+        const card = popover.getByRole('alertdialog').first();
+        if (await card.isVisible().catch(() => false)) {
+          const text = (await card.textContent()) ?? '';
+          if (/Send data to /.test(text)) sending = true;
+          else {
+            await popover.waitForTimeout(600);
+            const label = (await card.getByRole('button', { name: 'Allow for now', exact: true }).count()) ? 'Allow for now' : 'Allow once';
+            await card.getByRole('button', { name: label, exact: true }).click();
+          }
+        }
+        await popover.waitForTimeout(250);
+      }
+      expect(sending, what).toBe(true);
+      await inTab(`${site.origin}${path}`, then);
+      await new Promise((r) => setTimeout(r, 3000));
+      expect(reached.filter((r) => r.includes('frame-keep-post')), what).toEqual([]);
+      // Nothing held any more: its card comes down by itself, no one's answer.
+      await expect(popover.getByRole('alertdialog').filter({ hasText: 'Send data to' }), what).toHaveCount(0, { timeout: 10_000 });
+      await calling;
+    }
+  });
+});
+
+test('#627 r2: a frame of another site starting to go to the page’s own site, then sending (the same task, or 500 ms on a slow load): failed at once, never carded, nothing sent (both reviewers’ B)', async () => {
+  test.setTimeout(180_000);
+  await agentOn(async ({ app, mcp, open }) => {
+    const popover = await pageWhere(app, isPopover);
+    for (const [i, name] of ['Go same', 'Go slow'].entries()) {
+      const look = await open(`/frame-go?${i}`);
+      const go = refIn(look.content.split('\n').map((l) => l.trim()), `button "${name}"`);
+      expect(go, look.content).toBeDefined();
+      reached.length = 0;
+      const calling = mcp.call('click', { tab_id: look.tab_id, ref: go! });
+      // The site card (allowed); then no Send data card, through the slow load and its commit.
+      let carded = false;
+      for (let t = 0; t < 40; t++) {
+        const card = popover.getByRole('alertdialog').first();
+        if (await card.isVisible().catch(() => false)) {
+          const text = (await card.textContent()) ?? '';
+          if (/Send data to /.test(text)) carded = true;
+          else {
+            await popover.waitForTimeout(600);
+            const label = (await card.getByRole('button', { name: 'Allow for now', exact: true }).count()) ? 'Allow for now' : 'Allow once';
+            await card.getByRole('button', { name: label, exact: true }).click().catch(() => undefined);
+          }
+        }
+        await popover.waitForTimeout(250);
+      }
+      await calling;
+      expect(carded, name).toBe(false);
+      expect(reached.filter((r) => r.includes('frame-go-post')), name).toEqual([]);
+    }
+  });
+});
+
+test('#627 r3 (Opus’s B): a frame made by an old document’s frame after the page started leaving sends: failed at once, never carded, nothing sent', async () => {
+  test.setTimeout(120_000);
+  await agentOn(async ({ app, mcp, open }) => {
+    const popover = await pageWhere(app, isPopover);
+    const look = await open('/frame-leaving');
+    const go = refIn(look.content.split('\n').map((l) => l.trim()), 'button "Go late"');
+    expect(go, look.content).toBeDefined();
+    reached.length = 0;
+    const calling = mcp.call('click', { tab_id: look.tab_id, ref: go! });
+    let carded = false;
+    for (let t = 0; t < 48; t++) {
+      const card = popover.getByRole('alertdialog').first();
+      if (await card.isVisible().catch(() => false)) {
+        const text = (await card.textContent()) ?? '';
+        if (/Send data to /.test(text)) carded = true;
+        else {
+          await popover.waitForTimeout(600);
+          const label = (await card.getByRole('button', { name: 'Allow for now', exact: true }).count()) ? 'Allow for now' : 'Allow once';
+          await card.getByRole('button', { name: label, exact: true }).click().catch(() => undefined);
+        }
+      }
+      await popover.waitForTimeout(250);
+    }
+    await calling;
+    console.log(`[#627 r3] late frame: carded ${carded}; reached ${JSON.stringify(reached)}`);
+    expect(carded).toBe(false);
+    expect(reached.filter((r) => r.includes('frame-leaving-post'))).toEqual([]);
+  });
+});
+
 test('nested frames are read three deep; a fourth is listed, never entered', async () => {
   test.setTimeout(90_000);
   await agentOn(async ({ open }) => {

@@ -2508,6 +2508,9 @@ export const USER_TAB_NOTES: Record<UserTabNote, (detail: string) => string> = {
   workerStopped: () => 'The page’s background worker tried to send data while the assistant acted; Chord stopped it',
   // Started while the assistant acted, by this page or another tab of the site's: Chord can't tell which (Fable's N4).
   workerLate: () => 'A background worker of this site started while the assistant acted; what it sent before Chord saw it wasn’t asked about',
+  // #620: fixed words.
+  // #627 r2 (Fable's N): a frame removed, or moving on (its navigation, or its page's: it may have stayed, a 204).
+  frameGone: () => 'A frame of the page went away or moved on while what it was sending was held, so it wasn’t sent',
 };
 
 /** #608: who a Send data card says is sending. */

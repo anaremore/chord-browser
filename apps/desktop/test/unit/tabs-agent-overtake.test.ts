@@ -60,6 +60,8 @@ class AgentView extends FakeView {
       sendCommand: async (method: string) => {
         sent.push(method);
         await holding.get(method)?.promise;
+        // The page's own target, as Chromium answers (#627 r3: pickers know the top's id before the hold is out).
+        if (method === 'Target.getTargetInfo') return { targetInfo: { targetId: 'the-page', type: 'page' } };
         return method === 'Runtime.evaluate' ? { result: { value: true } } : undefined;
       },
     };
