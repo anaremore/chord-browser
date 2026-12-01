@@ -275,6 +275,50 @@ describe('a step handed over when a frame went (#627 r2, Opus’s S)', () => {
     return later[0]!.entry;
   };
 
+  it('the whole way: an agent’s step handed over with only a frame’s POST held, the frame removed: the next result says frame-gone, never allowed', async () => {
+    const t = tab();
+    const w = watchSends(t.contents, null)!;
+    t.paused('frame-post', 'f1');
+    await tick();
+    let finish: () => void = () => undefined;
+    const acting = new Promise<void>((done) => (finish = done));
+    const sending = askHeld(
+      w,
+      acting,
+      (_held, _sites, _why, takeDown) => new Promise((done) => takeDown.addEventListener('abort', () => done('waiting'), { once: true })),
+      () => null,
+      'https://game.example',
+    );
+    // Past the call's deadline with its card up: handed over, as tools-act does (handOver(..., sending)).
+    const later: { entry: { went: string; why: string } }[] = [];
+    const over = new HandedOver({
+      nodeId: 'n1' as never,
+      tab: 'a1',
+      tool: 'click',
+      step: 'Clicked “Send”',
+      w,
+      cards: { isUp: () => true } as unknown as InstanceType<typeof OpenCards>,
+      allowed: () => 0,
+      cardsEnd: new AbortController(),
+      memory: { later } as never,
+      from: undefined,
+      live: () => null,
+      onLeave: () => () => undefined,
+    });
+    void sending.then((refusal) => over.ended(refusal));
+    await tick();
+    // The page removes the frame: what it held fails, its card comes down; the step's input is done.
+    failHeldFrom(t.contents, new Set(['f1']));
+    finish();
+    await sending;
+    await tick();
+    expect(t.how('frame-post')).toBe('Fetch.failRequest');
+    expect(later).toHaveLength(1);
+    expect(later[0]!.entry.went).toBe('none');
+    expect(later[0]!.entry.why).toContain('a frame of the page went away or moved on first');
+    expect(later[0]!.entry.why).not.toContain('allowed');
+  });
+
   it('its frame’s going: said so, nothing went; never “the user allowed it” (null still is)', () => {
     const gone = handed(FRAME_WENT);
     expect(gone.went).toBe('none');
