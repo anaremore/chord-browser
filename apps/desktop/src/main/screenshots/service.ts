@@ -360,8 +360,10 @@ export class Screenshots {
       // The thumbnail: its top, at most 16:10, small and as a JPEG, made by Chromium too.
       const top = { ...clip, height: Math.min(clip.height, clip.width * 0.625) };
       const small = await send<{ data: string }>('Page.captureScreenshot', { format: 'jpeg', quality: 70, captureBeyondViewport: true, clip: { ...top, scale: Math.min(1, THUMB_WIDTH / (clip.width * screen)) } });
+      note('thumb', Boolean(small?.data));
       // What the assistant is sent, if you ask it: the whole picture, at most 1,568 px a side.
       const sized = await send<{ data: string }>('Page.captureScreenshot', { format: 'jpeg', quality: 80, captureBeyondViewport: true, clip: { ...clip, scale: Math.min(scale, ASK_SIDE / (Math.max(clip.width, clip.height) * screen)) } });
+      note('sized', Boolean(sized?.data));
       return { png, thumb: Buffer.from(small?.data ?? '', 'base64'), ask: sized?.data ? Buffer.from(sized.data, 'base64') : null, width: png.readUInt32BE(16), height: png.readUInt32BE(20) };
     } finally {
       if (attr && !c.contents.isDestroyed()) {

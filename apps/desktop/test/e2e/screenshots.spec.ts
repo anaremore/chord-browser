@@ -267,6 +267,7 @@ test('Full page under a strict style policy, a side nav scrolled beside the pane
 });
 
 test('Full page on a page that faded in, and on a list whose height animates: the page as it shows, and back at its size at once (#657 r2)', async () => {
+  test.setTimeout(120_000);
   const app = await launch({ CHORD_HOME_URL: `${site.origin}/fade` });
   try {
     const shell = await pageWhere(app, isShell);
@@ -291,7 +292,9 @@ test('Full page on a page that faded in, and on a list whose height animates: th
     await startCapture(shell, overlay);
     await overlay.keyboard.press('f');
     await new Promise((r) => setTimeout(r, 4000));
-    console.log('PROBE657 fade+settle', JSON.stringify(await app.evaluate(() => (globalThis as Record<string, unknown>)['probeShotDiag'])));
+    console.log('PROBE657 fade+settle at 4 s', JSON.stringify(await app.evaluate(() => (globalThis as Record<string, unknown>)['probeShotDiag'])));
+    await new Promise((r) => setTimeout(r, 40_000));
+    console.log('PROBE657 fade+settle at 44 s', JSON.stringify(await app.evaluate(() => (globalThis as Record<string, unknown>)['probeShotDiag'])));
     await expect.poll(async () => (await clipboardImage(app))?.height).toBe(60 + 25 * 80);
     expect(await height()).toBe(before);
   } finally {
