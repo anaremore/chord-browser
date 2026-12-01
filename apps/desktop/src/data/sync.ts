@@ -18,7 +18,7 @@ import { randomUUID } from 'node:crypto';
 import { rm } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { Worker } from 'node:worker_threads';
-import { applyIsEmpty, CLOCK_AHEAD_MS, emptyApply, localDeviceFields, newDeviceId, SYNC_OFF, type DataRecord, type FolderInspection, type SyncApply, type SyncProblem, type SyncStatus } from '@chord/core';
+import { applyIsEmpty, CLOCK_AHEAD_MS, emptyApply, localDeviceFields, newDeviceId, ownProxiesOf, SYNC_OFF, type DataRecord, type FolderInspection, type SyncApply, type SyncDevice, type SyncProblem, type SyncStatus } from '@chord/core';
 import type { DataPush, SyncInfo, SyncReply, SyncRequest, WriteSeq } from '@chord/data';
 import { errorPasses, type ChordDatabase } from '@chord/data/db';
 import type { FromWorker, ToWorker } from './sync-worker-core';
@@ -126,6 +126,8 @@ export class SyncController {
   private worker: WorkerLike | null = null;
   private key: Uint8Array | null = null;
   private info: SyncInfo = { name: '', os: '', app: '' };
+  /** #592: this computer's chords with a proxy of their own, as main last said (null: not yet), stamped on its device record. */
+  private proxies: string[] | null = null;
   private readonly asks: Ask[] = [];
   private writeTimer: ReturnType<typeof setTimeout> | undefined;
   private writing: Promise<void> | null = null;
@@ -1088,7 +1090,7 @@ export class SyncController {
       db.sync.setMeta({ newIds: [...today, now], rebind: false });
       db.sync.snapshotted(reply.own, now, mark, reads);
       if (retireOld) db.sync.stampDevice({ removed: true }, old);
-      db.sync.stampDevice({ ...this.info, removed: false });
+      db.sync.stampDevice({ ...this.info, removed: false, ...this.ownProxies() });
     });
     this.scheduleWrite(WRITE_MS);
     return true;
@@ -1186,7 +1188,14 @@ export class SyncController {
       stuck: [...this.stuck.values()],
       blocked: [...this.blocked].map((device) => devices.find((d) => d.id === device)?.name ?? 'Another computer'),
       choosing: meta.joining ? { here: db.sync.chordsHere(), synced: db.sync.syncedChords().length } : null,
+      // Only when another computer in sync has a list at all (#604 r2, N3): no read of sync's chords for every status.
+      proxiedElsewhere: devices.some((d) => d.removed === null && d.id !== self && d.ownProxies.length > 0) ? proxiedElsewhere(devices, self, db.sync.syncedChords()) : [],
     };
+  }
+
+  /** This computer's own-proxy chords for its device record, once main has said them (#592). */
+  private ownProxies(): { ownProxies?: string[] } {
+    return this.proxies ? { ownProxies: this.proxies } : {};
   }
 
   private pushStatus(): void {
@@ -1252,6 +1261,21 @@ export class SyncController {
           this.scheduleWrite(0);
           return { status: this.status() };
         });
+      case 'sync.ownProxies': {
+        const chords = ownProxiesOf(request.chords);
+        this.proxies = chords;
+        // Syncing (not setting up or joining, whose end stamps it): stamped when it differs from the record's. Never a
+        // record of its own made by this (one with no name: #604 r1, N5): setting up and joining make that.
+        const meta = db.sync.meta;
+        if (meta.on && !meta.settingUp && !meta.joining) {
+          const mine = db.sync.devices().find((d) => d.id === db.device());
+          if (mine && mine.ownProxies.join() !== chords.join()) {
+            db.atomically(() => db.sync.stampDevice({ ownProxies: chords }));
+            this.scheduleWrite(WRITE_MS);
+          }
+        }
+        return { status: this.status() };
+      }
       case 'sync.rename': {
         const name = request.name.trim().slice(0, 100);
         if (name) {
@@ -1352,7 +1376,7 @@ export class SyncController {
         db.atomically(() => {
           db.sync.readmitOutbox();
           db.sync.stampJoinWindow('all', Date.now());
-          db.sync.stampDevice({ ...info, removed: false });
+          db.sync.stampDevice({ ...info, removed: false, ...this.ownProxies() });
           db.sync.setMeta({ joining: false, settingUp: false });
         }),
       );
@@ -1477,7 +1501,7 @@ export class SyncController {
         // *Use the synced setup* with no synced chord left as it ends (the last deleted here meanwhile): nothing to make
         // way for, so this computer's chords join it, as when there was none to begin with (`keepChords`).
         if (mode === 'synced' && db.sync.syncedChords().length === 0) db.sync.adoptChords(db.sync.chordsOutOfCopy());
-        db.sync.stampDevice({ ...this.info, removed: false });
+        db.sync.stampDevice({ ...this.info, removed: false, ...this.ownProxies() });
         db.sync.setMeta({ joining: false, chose: null, keepChords: false });
       }),
     );
@@ -1691,3 +1715,26 @@ export class SyncController {
   }
 }
 
+/**
+ * #592: which of this computer's synced chords have a proxy of their own on another computer, and on which: another
+ * computer still in sync (a removed one's list says nothing of now), never this one, only chords sync has here (an
+ * unknown id, or one past sync's chords, is left out: #604 r1, S3).
+ */
+export function proxiedElsewhere(devices: readonly SyncDevice[], self: string, synced: readonly string[]): SyncStatus['proxiedElsewhere'] {
+  const ours = new Set(synced);
+  const on = new Map<string, Set<string>>();
+  for (const device of devices) {
+    if (device.removed !== null || device.id === self) continue;
+    for (const chordId of device.ownProxies) {
+      if (!ours.has(chordId)) continue;
+      const names = on.get(chordId) ?? new Set<string>();
+      // A computer with no name is said as "another computer" (#604 r2, Fable's N2): never an empty name in the list.
+      if (device.name.trim()) names.add(device.name);
+      on.set(chordId, names);
+    }
+  }
+  return [...on]
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .slice(0, synced.length)
+    .map(([chordId, names]) => ({ chordId, on: [...names].sort() }));
+}

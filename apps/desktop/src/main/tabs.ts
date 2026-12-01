@@ -30,6 +30,7 @@ const faviconSites = (): Promise<typeof PasswordSites | null> =>
   })).catch(() => null);
 import { pageOf } from './view-page';
 import { hearSandboxReports, refuseMenuIntent, sameUrl, takeMenuIntent, topIsClean } from './menu-open';
+import { hearLinkClicks, takeLinkClick } from './link-intent';
 import { defaultHost, remakeGuest } from './sandbox-remake';
 import { iconOn, TabIconIndex } from './site-icons';
 import { holdFilePickers, bypassServiceWorkers, firstLoadPending, holdFailed, setFirstLoadPending } from './agents/pickers';
@@ -1289,6 +1290,7 @@ export class TabManager {
 
     // The page menu's open from a frame (#606, route 6) reads what its page said of itself.
     hearSandboxReports(contents);
+    hearLinkClicks(contents);
     // #607: never while another window of its group is being acted in; then #606's sandbox rules.
     contents.setWindowOpenHandler((details) => (reachOpenRefused(contents, details.url) ? { action: 'deny' } : scriptsOffFor(contents, cleanTopFor(contents, details.url, this.marked(nodeId), this.openFrom(nodeId, details, agentPage, contents)))));
     contents.on('did-create-window', (popup) => this.wirePopup(popup, nodeId, contents));
@@ -1396,6 +1398,12 @@ export class TabManager {
     if (floating) {
       const page = pageOf(floating.view);
       if (!page) return { action: 'deny' };
+      // A link you clicked in its own clean top document (#619): it loads right there, through the gate, as before #606.
+      // Never a popup's page (it has a mark), nor one whose top hasn't said it's clean.
+      if (!intent && from === page && !this.marked(openerNodeId) && topIsClean(page, page.getURL()) && takeLinkClick(page, details)) {
+        this.load(page, url);
+        return { action: 'deny' };
+      }
       const background = intent ? intent.background : true;
       // A mini window's: a mini window of its own, where you're looking (#613 r1, the planner's call), in its sign-ins.
       if (this.deps.isMini?.(openerNodeId)) {
