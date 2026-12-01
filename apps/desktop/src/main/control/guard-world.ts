@@ -514,7 +514,7 @@ export function guardOps(send: GuardSend, sessions: () => string[], group: strin
    * frame; only the document Chord's focus check marks takes input, and every other one, unmarked, stops it all, as a
    * block does), another process's frames blocking.
    */
-  const armRoot = async (root: Root, role: string, until: string, mark: string): Promise<boolean> => {
+  const armRoot = async (root: Root, all: Root[], role: string, until: string, mark: string): Promise<boolean> => {
     const args = `${JSON.stringify(role)}, ${JSON.stringify(until)}, ${JSON.stringify(mark)}`;
     const walked = wholeWalk(await inFrame(root.sessionId, root.top, `(() => { const s = ${OF}; return s ? s.walk('armAll', ${args}) : null; })()`), root);
     // The walk reaches the documents of the top's origin only, so its count says all were armed only when every frame is
@@ -523,7 +523,7 @@ export function guardOps(send: GuardSend, sessions: () => string[], group: strin
     // And only when the frames are as they were read (round 3: none added or replaced while it walked).
     const origin = root.top.securityOrigin;
     const oneOrigin = sharable(origin) && root.local.every((f) => f.securityOrigin === origin);
-    if (oneOrigin && walked && walked.every((x) => x === true) && (await unchanged(root))) return true;
+    if (oneOrigin && walked && walked.every((x) => x === true) && (await unchanged(root, all))) return true;
     // Each document on its own.
     const one = () => `(() => { const s = ${OF}; return Boolean(s && s.arm(${JSON.stringify(role)}, ${JSON.stringify(until)}, ${JSON.stringify(mark)})); })()`;
     const each = await Promise.all(root.local.map((f) => inFrame(root.sessionId, f, one())));
@@ -561,20 +561,38 @@ export function guardOps(send: GuardSend, sessions: () => string[], group: strin
     born = [];
     await Promise.all(was.map((b) => send('Page.removeScriptToEvaluateOnNewDocument', { identifier: b.identifier }, b.sessionId)));
   };
-  /** Whether a root's documents are still those it was read with: the same frames, each the same document. */
-  const unchanged = async (root: Root): Promise<boolean> => {
-    const tree = await treeOf(root.sessionId);
-    if (!tree) return false;
-    const now = flatten(tree, root.elsewhere);
-    return now.across === root.across && now.local.length === root.local.length && now.local.every((f, i) => f.id === root.local[i]!.id && f.loaderId === root.local[i]!.loaderId);
+  /** The other sessions' roots, each by its session, top and document: one that went or came changes it. */
+  const othersOf = (all: Root[]) =>
+    all
+      .filter((r) => r.sessionId !== undefined)
+      .map((r) => `${r.sessionId}|${r.top.id}|${r.top.loaderId ?? ''}`)
+      .sort()
+      .join('\n');
+  /**
+   * Whether a root's documents are still those it was read with: every root read afresh (#524 round 4, Opus's S1: a
+   * frame of another session that moved into this root's process keeps its id, and the first read's cut would leave
+   * it out), the same other sessions' roots, and this root's frames, cut by the fresh read, the same documents.
+   */
+  const unchanged = async (root: Root, all: Root[]): Promise<boolean> => {
+    const again = await roots();
+    if (!again || othersOf(again) !== othersOf(all)) return false;
+    const now = again.find((r) => r.sessionId === root.sessionId);
+    return Boolean(
+      now &&
+        now.across === root.across &&
+        now.local.length === root.local.length &&
+        now.local.every((f, i) => f.id === root.local[i]!.id && f.loaderId === root.local[i]!.loaderId),
+    );
   };
   /** Every document's guard down, at once: by one call from each root's top, and each on its own where it didn't reach. */
   const dropAll = async () => {
     await bornOff();
-    for (const root of (await roots()) ?? []) {
+    const all = (await roots()) ?? [];
+    for (const root of all) {
       const walked = await inFrame(root.sessionId, root.top, `(() => { const s = ${OF}; return s ? s.walk('drop') : null; })()`);
-      // Past what one call reaches (deeper than 8, under another site's frame): each on its own (#368, Neon's S7).
-      if (!wholeWalk(walked, root)) await eachFrame(root, `(() => { const s = ${OF}; return s ? s.drop() : null; })()`);
+      // Past what one call reaches (deeper than 8, under another site's frame), or the frames changed as it walked
+      // (#524 round 4): each on its own (#368, Neon's S7).
+      if (!wholeWalk(walked, root) || !(await unchanged(root, all))) await eachFrame(root, `(() => { const s = ${OF}; return s ? s.drop() : null; })()`);
     }
   };
 
@@ -618,7 +636,7 @@ export function guardOps(send: GuardSend, sessions: () => string[], group: strin
         // Checked again as it's armed: a document made since the check (a blank frame a press wrote: Opus's S4) gets
         // its guard put back now, as at the check.
         const ready = await ensure(root);
-        const ok = ready === 'ok' && (await armRoot(root, main ? 'target' : 'block', until, mark));
+        const ok = ready === 'ok' && (await armRoot(root, all, main ? 'target' : 'block', until, mark));
         if (ok) armedRoots.push(root.sessionId);
         // A root that answered and can't be guarded: never armed (round 2's B1). One that doesn't answer: skipped.
         else if (main || ready !== 'gone') {
@@ -673,7 +691,7 @@ export function guardOps(send: GuardSend, sessions: () => string[], group: strin
         const walked = await inFrame(root.sessionId, root.top, `(() => { const s = ${OF}; return s ? s.walk('unblock', 'all') : null; })()`);
         // What the walk did read counts, even when it didn't reach every document (#368, Neon's S6); the rest each on its own.
         said(walked);
-        if (!wholeWalk(walked, root)) said(await eachFrame(root, `(() => { const s = ${OF}; return s ? s.unblock() : null; })()`));
+        if (!wholeWalk(walked, root) || !(await unchanged(root, all))) said(await eachFrame(root, `(() => { const s = ${OF}; return s ? s.unblock() : null; })()`));
       }
       armedRoots = [];
       // The page went elsewhere since it was armed (#524 round 1, S2): its next page was born blocking, and answered for

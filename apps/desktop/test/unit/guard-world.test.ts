@@ -465,6 +465,88 @@ describe('the guard’s calls through the debugger (#354: guardOps)', () => {
     expect(send(hidden, 'keydown').reached).toBe(false);
   });
 
+  // #524 round 4 (Opus's S1, his probe): a frame of another session (its own process) right under the top moves into the
+  // page's process as the walk starts (the page sets its src to its own origin): same frame id, its session gone. It
+  // answers in place of a frame the walk can't enter, so only the frames read afresh after the walk tell.
+  it.each([
+    ['control: nothing changes', false, 'domain'],
+    ['the other session’s frame moves into the page’s process while it walks (a frame document.domain keeps out)', true, 'domain'],
+    ['the same, with the frame the walk can’t enter nine deep (no header needed)', true, 'deep'],
+  ] as const)('%s: the frame the walk can’t enter is armed', async (_what, attack, how) => {
+    const top = guarded();
+    let hidden: FakeWindow;
+    const docs: Docs = [{ id: 'top', win: top }];
+    if (how === 'deep') {
+      let w = top;
+      for (let i = 0; i < 9; i++) {
+        w = guarded(w);
+        docs.push({ id: `d${i}`, win: w });
+      }
+      hidden = w;
+    } else {
+      hidden = guardedAcross();
+      top.frames.push(unenterable());
+      docs.push({ id: 'hidden', win: hidden });
+    }
+    // A frame of another site, in its own session (s2), right under the top.
+    top.frames.push(unenterable());
+    const oop = guardedAcross();
+    docs.push({ id: 'oop', win: oop, origin: 'https://b.test' });
+    const live: Record<string, Docs> = { s2: [{ id: 'oop', win: oop, origin: 'https://b.test' }] };
+    const t = tab(docs, [], live, {}, {
+      onTree: attack
+        ? () => {
+            // Same frame id, now in the page's process (born blocking): its session is gone, once every root was read.
+            top.frames.pop();
+            t.born(guarded(top));
+            queueMicrotask(() => void delete live['s2']);
+          }
+        : undefined,
+    });
+    expect(await t.ops.guard('keyup', MARK)).toBe(true);
+    expect(api(hidden).armedNow()).toBe(true);
+    expect(send(hidden, 'keydown').reached).toBe(false);
+  });
+
+  // #524 round 4 (Opus's N2): an opaque or missing origin refuses the one-call path by itself, everything else whole.
+  it.each([
+    ['"null"', 'null'],
+    ['none given', ''],
+  ])('a top whose origin is %s, with a frame the walk enters: each document on its own', async (_what, origin) => {
+    const evaluates = async (o: string | undefined) => {
+      const top = guarded();
+      const child = guarded(top);
+      const t = tab([
+        { id: 'top', win: top, ...(o === undefined ? {} : { origin: o }) },
+        { id: 'child', win: child, ...(o === undefined ? {} : { origin: o }) },
+      ]);
+      expect(await t.ops.guard('keyup', MARK)).toBe(true);
+      expect(api(child).armedNow()).toBe(true);
+      return t.sent.filter((m) => m === 'Runtime.evaluate').length;
+    };
+    expect(await evaluates(origin)).toBe((await evaluates(undefined)) + 2);
+  });
+
+  it('a document born 35 s after the guard’s setup began still blocks; one born past the setup budget and 30 s doesn’t (#524 round 4, Opus’s N3)', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const top = guarded();
+      const t = tab([{ id: 'top', win: top }]);
+      const start = Date.now();
+      expect(await t.ops.guard('keyup', MARK)).toBe(true);
+      vi.setSystemTime(start + 35_000);
+      const late = guardedAcross();
+      t.born(late);
+      expect(api(late).armedNow()).toBe(true);
+      vi.setSystemTime(start + GUARD_SETUP_MS + 30_000 + 1);
+      const later = guardedAcross();
+      t.born(later);
+      expect(api(later).armedNow()).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('the page’s documents changed while it walked (its top another document, the same count): never the fast path; each armed on its own (#524 round 3)', async () => {
     const evaluates = async (change: boolean) => {
       const top = guarded();
