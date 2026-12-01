@@ -452,6 +452,95 @@ describe('The lease on a tab of yours (S18 M2e-2a, C1)', () => {
     expect(t.notes.filter((n) => n.startsWith('clipboard:'))).toEqual(['clipboard: put back']);
   });
 
+  it('#560 round 4 (Fable’s S): a rewritten page’s lease that began while another tab’s was on never puts that tab’s page text back as yours: said as changed', async () => {
+    vi.useFakeTimers();
+    try {
+      // One clipboard: A's.
+      const a = yourTab();
+      const b = yourTab();
+      const shared = a.deps().clipboard!;
+      await beginUserAction(a.contents, 'chat:1', a.deps());
+      // A's page copies (heard): the clipboard is A's page's text.
+      a.pageCopies('A’s page text');
+      await vi.advanceTimersByTimeAsync(100);
+      // Within a few seconds the assistant acts in B, a page that rewrote itself: its lease starts with A's text.
+      watch.userTabCopyUnheard(b.contents);
+      await beginUserAction(b.contents, 'chat:2', { ...b.deps(), clipboard: shared });
+      // A ends: yours is put back.
+      endUserAction(a.contents);
+      endUserLease(a.contents, 'chat:1');
+      await vi.advanceTimersByTimeAsync(AFTER_MS + 10);
+      expect(a.clip.get()).toBe('yours');
+      // B ends: never A's text back over yours; said as changed.
+      endUserAction(b.contents);
+      endUserLease(b.contents, 'chat:2');
+      await vi.advanceTimersByTimeAsync(AFTER_MS + 10);
+      expect(a.clip.get()).toBe('yours');
+      expect(b.notes.filter((n) => n.startsWith('clipboard:'))).toEqual(['clipboard: changed']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('#560 round 4 (N): a page that copies in a loop: its copy is taken within the 1 s cap, never put off for as long as it goes on', async () => {
+    vi.useFakeTimers();
+    try {
+      const t = yourTab();
+      await beginUserAction(t.contents, 'chat:1', t.deps());
+      // A copy every 30 ms for 2 s.
+      let i = 0;
+      const loop = setInterval(() => t.pageCopies(`copy ${++i}`), 30);
+      // Once the first copy is being taken: the put-back waits for it.
+      await vi.advanceTimersByTimeAsync(40);
+      let done = false;
+      void userTabPutBack(t.contents).then(() => (done = true));
+      await vi.advanceTimersByTimeAsync(1_200);
+      // Taken by the cap (1 s from the first report), and put back, while the page still copies.
+      expect(done).toBe(true);
+      clearInterval(loop);
+      endUserLease(t.contents, 'chat:1');
+      await vi.advanceTimersByTimeAsync(AFTER_MS + 10);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('#560 round 4 (N): a tab marked rewritten after its lease ended, before its put-back ran: put back, as a rewritten page’s', async () => {
+    vi.useFakeTimers();
+    try {
+      const t = yourTab();
+      await beginUserAction(t.contents, 'chat:1', t.deps());
+      // The page copies, its report stopped (not heard).
+      t.clip.set('the page’s, unheard');
+      endUserLease(t.contents, 'chat:1');
+      // Marked now: the lease is over, its put-back still to run.
+      watch.userTabCopyUnheard(t.contents);
+      await vi.advanceTimersByTimeAsync(AFTER_MS + 10);
+      expect(t.clip.get()).toBe('yours');
+      expect(t.notes.filter((n) => n.startsWith('clipboard:'))).toEqual(['clipboard: put back']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('#560 round 4 (N): a rewritten page’s copy that can’t be put back (files) is said once, at the step’s end and the lease’s', async () => {
+    vi.useFakeTimers();
+    try {
+      const t = yourTab();
+      t.clip.unrestorable();
+      watch.userTabCopyUnheard(t.contents);
+      await beginUserAction(t.contents, 'chat:1', t.deps());
+      t.clip.set('files, unheard');
+      endUserAction(t.contents);
+      await vi.advanceTimersByTimeAsync(100);
+      endUserLease(t.contents, 'chat:1');
+      await vi.advanceTimersByTimeAsync(AFTER_MS + 200);
+      expect(t.notes.filter((n) => n.startsWith('clipboard:'))).toEqual(['clipboard: not put back']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('two copies 30 ms apart, the second written late: the last one is taken, and put back (#560 round 2, SF1)', async () => {
     vi.useFakeTimers();
     const t = yourTab();
