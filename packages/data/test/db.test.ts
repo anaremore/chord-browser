@@ -124,13 +124,13 @@ describe('chord-data', () => {
     state = drive(db, state, [
       { t: 'extension.record', extension: ext('default', ubol, '2026.1013.1') },
       { t: 'extension.record', extension: ext('work', ubol, '2026.1013.1') },
-      { t: 'extension.record', extension: { ...ext('default', ubol, '2026.1021.1354'), notifiedVersion: '2026.1013.1' } },
+      { t: 'extension.record', extension: { ...ext('default', ubol, '2026.1021.1354'), notifiedVersion: '2026.1013.1', rulesetsOn: ['ads', 'privacy'] } },
       { t: 'extension.forget', profileId: 'work', id: ubol },
       { t: 'extension.pin', profileId: 'default', id: ubol, pinned: false },
     ]);
     const saved = db.load();
     db.close();
-    expect(saved?.extensions).toEqual([{ ...ext('default', ubol, '2026.1021.1354'), notifiedVersion: '2026.1013.1', pinned: false }]);
+    expect(saved?.extensions).toEqual([{ ...ext('default', ubol, '2026.1021.1354'), notifiedVersion: '2026.1013.1', rulesetsOn: ['ads', 'privacy'], pinned: false }]);
     expect(restoreState(saved, { now: 9, newId: ctx.newId, theme: state.chords[Object.keys(state.chords)[0]!]!.theme, homeUrl: 'x' }).extensions).toEqual(state.extensions);
   });
 
@@ -596,6 +596,49 @@ describe('chord-data', () => {
     ).toThrow();
     expect((db.load()!.nodes[0] as TabNode).title).toBe('');
     db.close();
+  });
+
+  it('upgrades a version-25 profile (0.16.0’s) to 27 (#686): its extensions as they were, with no ruleset remembered as turned on', () => {
+    const v25 = oldDatabase(file, 25);
+    const insert = v25.prepare(
+      `INSERT INTO extension (profile_id, id, name, version, source, path, notified_version, pinned, installed_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    );
+    insert.run('default', 'a'.repeat(32), 'Only rules', '1.0', 'store', '/extensions/a', '1.0', 1, 1000, 2000);
+    insert.run('default', 'b'.repeat(32), 'Not told yet', '2.0', 'store', '/extensions/b', null, 0, 1000, 2000);
+    v25.close();
+
+    const db = new ChordDatabase(file);
+    expect(db.version).toBe(MIGRATIONS.length);
+    const extensions = db.load()!.extensions!;
+    const was = { profileId: 'default', source: 'store', installedAt: 1000, updatedAt: 2000 };
+    expect(extensions).toEqual([
+      { ...was, id: 'a'.repeat(32), name: 'Only rules', version: '1.0', path: '/extensions/a', notifiedVersion: '1.0', pinned: true },
+      { ...was, id: 'b'.repeat(32), name: 'Not told yet', version: '2.0', path: '/extensions/b', notifiedVersion: null, pinned: false },
+    ]);
+    db.close();
+  });
+
+  it('a version back (#686): what an older Chord writes to an extension’s row leaves its rulesets as they were remembered', () => {
+    const id = 'a'.repeat(32);
+    const ext = { id, profileId: 'default', name: 'Rules', version: '1.0', source: 'store' as const, path: '/a', notifiedVersion: '1.0', rulesetsOn: ['ads'], pinned: true, installedAt: 1, updatedAt: 1 };
+    const db = new ChordDatabase(file);
+    db.write([{ k: 'extension', id: `default:${id}`, value: ext }]);
+    db.close();
+    // As 0.17.0 writes one (its db.ts): it names its columns, and knows nothing of this one.
+    const older = new DatabaseSync(file);
+    older
+      .prepare(
+        `INSERT INTO extension (profile_id, id, name, version, source, path, notified_version, pinned, installed_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(profile_id, id) DO UPDATE SET name = excluded.name, version = excluded.version, source = excluded.source,
+           path = excluded.path, notified_version = excluded.notified_version, pinned = excluded.pinned, updated_at = excluded.updated_at`,
+      )
+      .run('default', id, 'Rules', '2.0', 'store', '/a2', '2.0', 0, 1, 5);
+    older.close();
+    const again = new ChordDatabase(file);
+    expect(again.load()!.extensions).toEqual([{ ...ext, version: '2.0', path: '/a2', notifiedVersion: '2.0', pinned: false, updatedAt: 5 }]);
+    again.close();
   });
 
   it('upgrades a version-6 profile (extensions, no Favorites yet) to 7, keeping everything', () => {

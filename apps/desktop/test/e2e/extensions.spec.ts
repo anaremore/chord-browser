@@ -8,6 +8,7 @@ import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test';
 import { crx3, extensionIdOf, folderFiles, keyPair, sha256Hex, spki, zip } from '../fixtures/crx';
 import { failOnMainErrors, watchForMainErrors } from './main-errors';
@@ -18,7 +19,7 @@ const FIXTURE = resolve(appDir, 'test/fixtures/extension');
 const FIXTURE_ID = 'ofclpclncfjjgjdhlgdfpcfolkjfpiag';
 
 /** Pages, plus a stand-in Web Store: /update answers like Google's update service, /crx/<id>.crx serves packages. */
-function startSite(packages: Map<string, Buffer> = new Map()): Promise<{ server: Server; origin: string }> {
+function startSite(packages: Map<string, Buffer> = new Map(), version = () => '1.0'): Promise<{ server: Server; origin: string }> {
   const server = createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://localhost');
     const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -27,7 +28,7 @@ function startSite(packages: Map<string, Buffer> = new Map()): Promise<{ server:
         const id = new URLSearchParams(x).get('id') ?? '';
         const crx = packages.get(id);
         return crx
-          ? `<app appid="${id}" status="ok"><updatecheck status="ok" version="1.0" codebase="${origin}/crx/${id}.crx" hash_sha256="${sha256Hex(crx)}"/></app>`
+          ? `<app appid="${id}" status="ok"><updatecheck status="ok" version="${version()}" codebase="${origin}/crx/${id}.crx" hash_sha256="${sha256Hex(crx)}"/></app>`
           : `<app appid="${id}" status="error-unknownApplication"><updatecheck status="noupdate"/></app>`;
       });
       res.writeHead(200, { 'content-type': 'text/xml' });
@@ -252,5 +253,196 @@ test('the Web Store: a verified package installs, a tampered one is refused, and
   } finally {
     await app.close();
     server.close();
+  }
+});
+
+/** A rule that blocks requests whose address has `word`. */
+const blocks = (word: string) => JSON.stringify([{ id: 1, priority: 1, action: { type: 'block' }, condition: { urlFilter: word, resourceTypes: ['xmlhttprequest', 'other'] } }]);
+
+/** `body` (an async function's) run as the extension, in a page of its own with its worker left out; its answer. */
+const asExtension = (app: ElectronApplication, origin: string, id: string, body: string): Promise<unknown> =>
+  app.evaluate(
+    async ({ BrowserWindow, webContents }, [home, extension, code]) => {
+      const session = webContents.getAllWebContents().find((c) => c.getURL() === `${home}/`)!.session;
+      const window = new BrowserWindow({ show: false, webPreferences: { session, sandbox: true, contextIsolation: true } });
+      const contents = window.webContents;
+      try {
+        await contents.loadURL('about:blank');
+        contents.debugger.attach('1.3');
+        await contents.debugger.sendCommand('Network.enable');
+        await contents.debugger.sendCommand('Network.setBypassServiceWorker', { bypass: true });
+        await contents.loadURL(`chrome-extension://${extension}/_generated_background_page.html`);
+        return (await contents.executeJavaScript(`(async () => { ${code} })()`)) as unknown;
+      } finally {
+        window.destroy();
+      }
+    },
+    [origin, id, body] as const,
+  );
+
+/** A store with one extension in it (by version), Chord over a kept profile, and whether a page's request gets through. */
+async function storeWith(manifest: Record<string, unknown>, files: Record<string, string>) {
+  const developer = keyPair('rsa');
+  const publisher = keyPair('ec');
+  const id = extensionIdOf(developer.publicKey);
+  const packed = (version: string) => crx3(zip({ 'manifest.json': JSON.stringify({ manifest_version: 3, name: 'Only Rules', version, ...manifest }), ...files }), developer, [developer, publisher]);
+  let version = '1.0';
+  const packages = new Map([[id, packed(version)]]);
+  const { server, origin } = await startSite(packages, () => version);
+  const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
+  const start = () => launch({ CHORD_HOME_URL: `${origin}/`, CHORD_WEBSTORE_UPDATE_URL: `${origin}/update`, CHORD_WEBSTORE_PUBLISHER_KEY_HASH: sha256Hex(spki(publisher.publicKey)) }, profile);
+  return {
+    id,
+    origin,
+    profile,
+    start,
+    close: () => server.close(),
+    release: (next: string) => {
+      version = next;
+      packages.set(id, packed(next));
+    },
+    add: async (app: ElectronApplication) => {
+      const settings = await openSettings(app, await pageWhere(app, isShell));
+      await settings.getByRole('textbox', { name: 'Chrome Web Store link or extension ID' }).fill(id);
+      await settings.getByRole('button', { name: 'Add', exact: true }).click();
+      await expect(settings.locator('#extension-add-status')).toHaveText('Added Only Rules.', { timeout: 20_000 });
+      return settings;
+    },
+    /** Whether a page's request for `path` is blocked, once it's settled there. */
+    blocked: async (app: ElectronApplication, path: string) => {
+      const tab = await pageWhere(app, (url) => url === `${origin}/`);
+      await tab.waitForLoadState('load');
+      return tab.evaluate((p) => fetch(p, { cache: 'no-store' }).then(() => false, () => true), path);
+    },
+  };
+}
+
+test('an extension that’s only rules, with no service worker, blocks: as it’s added, after a relaunch, and one added before #686; what it turns off stays off', async () => {
+  test.setTimeout(120_000);
+  const store = await storeWith(
+    { permissions: ['declarativeNetRequest'], declarative_net_request: { rule_resources: [{ id: 'on', enabled: true, path: 'on.json' }, { id: 'off', enabled: false, path: 'off.json' }] } },
+    { 'on.json': blocks('enabled-rule'), 'off.json': blocks('disabled-rule') },
+  );
+  const { id, origin } = store;
+  const turn = (app: ElectronApplication, how: string) => asExtension(app, origin, id, `await chrome.declarativeNetRequest.updateEnabledRulesets(${how}); return chrome.declarativeNetRequest.getEnabledRulesets();`);
+  let app = await store.start();
+  try {
+    expect(await store.blocked(app, '/enabled-rule')).toBe(false);
+    await store.add(app);
+    await expect.poll(() => store.blocked(app, '/enabled-rule')).toBe(true);
+    // Only what its manifest enables.
+    expect(await store.blocked(app, '/disabled-rule')).toBe(false);
+    expect(await store.blocked(app, '/other')).toBe(false);
+    await app.close();
+    app = await store.start();
+    await expect.poll(() => store.blocked(app, '/enabled-rule')).toBe(true);
+
+    // It turns its ruleset off: off it stays, after a relaunch, and after an update.
+    expect(await turn(app, "{ disableRulesetIds: ['on'] }")).toEqual([]);
+    await app.close();
+    app = await store.start();
+    const settings = await openSettings(app, await pageWhere(app, isShell));
+    store.release('2.0');
+    await settings.getByRole('button', { name: 'Check for updates' }).click();
+    const version = () => app.evaluate(({ webContents }, home) => webContents.getAllWebContents().find((c) => c.getURL() === `${home}/`)!.session.extensions.getAllExtensions().find((e) => e.name === 'Only Rules')?.version, origin);
+    await expect.poll(version, { timeout: 20_000 }).toBe('2.0');
+    // As long as Chord would take to turn it on.
+    await settings.waitForTimeout(3_000);
+    expect(await asExtension(app, origin, id, 'return chrome.declarativeNetRequest.getEnabledRulesets();')).toEqual([]);
+    expect(await store.blocked(app, '/enabled-rule')).toBe(false);
+    await app.close();
+
+    // As one added before #686 was left: done, its ruleset never on, and nothing of it remembered.
+    const db = new DatabaseSync(join(store.profile, 'chord.db'));
+    expect(db.prepare('UPDATE extension SET rulesets_on = NULL WHERE id = ? AND notified_version = version').run(id).changes).toBe(1);
+    db.close();
+    app = await store.start();
+    await expect.poll(() => store.blocked(app, '/enabled-rule'), { timeout: 15_000 }).toBe(true);
+    expect(await store.blocked(app, '/disabled-rule')).toBe(false);
+  } finally {
+    await app.close();
+    store.close();
+  }
+});
+
+test('turning an extension’s rulesets on shows it nothing: its worker answers no request for the page, no script of its own runs, and no tab appears (#686)', async () => {
+  const store = await storeWith(
+    {
+      permissions: ['declarativeNetRequest', 'tabs', 'webNavigation', 'storage'],
+      host_permissions: ['http://127.0.0.1/*'],
+      background: { service_worker: 'sw.js' },
+      declarative_net_request: { rule_resources: [{ id: 'on', enabled: true, path: 'on.json' }] },
+    },
+    {
+      'on.json': blocks('enabled-rule'),
+      // Answers every request for a page of its own with a script of its own, and notes all it sees.
+      'ran.js': "chrome.storage.local.set({ ran: location.href });",
+      'sw.js': `
+        const seen = [];
+        // Each request it gets, and each tab or navigation once.
+        const note = (what) => { if (what.startsWith('request') || !seen.includes(what)) { seen.push(what); chrome.storage.local.set({ seen }); } };
+        note('started');
+        self.addEventListener('install', () => self.skipWaiting());
+        self.addEventListener('activate', (event) => event.waitUntil(clients.claim()));
+        self.addEventListener('fetch', (event) => {
+          note('request ' + event.request.url);
+          event.respondWith(new Response('<script src="/ran.js"></scr' + 'ipt>', { headers: { 'content-type': 'text/html' } }));
+        });
+        chrome.tabs.onCreated.addListener((tab) => note('tab ' + tab.url));
+        chrome.tabs.onUpdated.addListener((id, change, tab) => note('tab ' + tab.url));
+        chrome.webNavigation.onCommitted.addListener((details) => note('navigation ' + details.url));
+        setInterval(async () => { for (const tab of await chrome.tabs.query({})) note('tab ' + tab.url); }, 5);`,
+    },
+  );
+  const app = await store.start();
+  try {
+    const tabs = async () =>
+      (await pageWhere(app, isShell)).evaluate(async () => {
+        const { state } = await (window as unknown as { chord: { state: { snapshot(): Promise<{ state: { nodes: Record<string, Record<string, { kind: string; url?: string }>> } }> } } }).chord.state.snapshot();
+        return Object.values(state.nodes).flatMap((b) => Object.values(b)).filter((n) => n.kind === 'tab').map((n) => n.url);
+      });
+    await store.add(app);
+    await expect.poll(() => store.blocked(app, '/enabled-rule')).toBe(true);
+    // Once its worker is up it answers for every page of its own, as this one shows: what the hidden page must leave out. A
+    // try made then (a refused ruleset's later one).
+    const ownPage = () =>
+      app.evaluate(
+        async ({ BrowserWindow, webContents }, [home, extension]) => {
+          const session = webContents.getAllWebContents().find((c) => c.getURL() === `${home}/`)!.session;
+          const window = new BrowserWindow({ show: false, webPreferences: { session, sandbox: true, contextIsolation: true } });
+          try {
+            await window.webContents.loadURL(`chrome-extension://${extension}/_generated_background_page.html`);
+            return (await window.webContents.executeJavaScript('document.scripts.length')) as number;
+          } finally {
+            window.destroy();
+          }
+        },
+        [store.origin, store.id] as const,
+      );
+    await expect.poll(ownPage).toBe(1);
+    await asExtension(app, store.origin, store.id, "await chrome.declarativeNetRequest.updateEnabledRulesets({ disableRulesetIds: ['on'] }); await chrome.storage.local.remove('ran');");
+    const noted = async () => (await asExtension(app, store.origin, store.id, "return chrome.storage.local.get(['seen', 'ran']);")) as { seen: string[]; ran?: string };
+    const before = await noted();
+    // It's listening: it noted the page's own tab, and that page of its own.
+    expect(before.seen).toContain(`tab ${store.origin}/`);
+    expect(before.seen).toContain(`request chrome-extension://${store.id}/_generated_background_page.html`);
+    expect(await store.blocked(app, '/enabled-rule')).toBe(false);
+    const turnedOn = await app.evaluate(
+      (_electron, id) => (globalThis as unknown as { chordTestHooks: { extensionRulesets(id: string, rulesets: string[]): Promise<boolean> } }).chordTestHooks.extensionRulesets(id, ['on']),
+      store.id,
+    );
+    expect(turnedOn).toBe(true);
+    await expect.poll(() => store.blocked(app, '/enabled-rule')).toBe(true);
+    // Nothing more: no request, script, tab or navigation of the hidden page's.
+    const after = await noted();
+    expect(after.seen.slice(before.seen.length).filter((what) => what.includes('chrome-extension://') || what.includes('about:blank'))).toEqual([]);
+    expect(after.seen.filter((what) => /^(tab|navigation) (chrome-extension:|about:blank)/.test(what))).toEqual([]);
+    expect(after.ran).toBeUndefined();
+    expect((await tabs()).filter((url) => url?.startsWith('chrome-extension://'))).toEqual([]);
+    // Closed as it answered: no page of the extension's is left.
+    expect(await app.evaluate(({ webContents }) => webContents.getAllWebContents().map((c) => c.getURL()).filter((url) => url.startsWith('chrome-extension://') && url.includes('_generated_background_page')))).toEqual([]);
+  } finally {
+    await app.close();
+    store.close();
   }
 });

@@ -21,16 +21,15 @@
  * on instead fails: Chromium checks the new files against the old checksums.
  * docs/decisions/S11-ad-blocking.md.)
  */
-import { app, WebContentsView, type Session } from 'electron';
+import { app, type Session } from 'electron';
 import { cp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { FILTER_LISTS } from './lists';
 import { siteOffRule } from './rules';
-import { pageOf } from '../view-page';
+import { ExtensionPages } from '../extension-page';
 
 /** The dynamic rule that holds every site blocking is off for. */
 const SITES_RULE_ID = 1;
-const CONTROL_TIMEOUT_MS = 20_000;
 /** Chromium adding the extension: a page waits for it (#189), so never for good. */
 const LOAD_TIMEOUT_MS = 15_000;
 const RULESETS = FILTER_LISTS.map((l) => l.id);
@@ -58,14 +57,15 @@ function within<T>(promise: Promise<T>, ms: number): Promise<T> {
 
 export class BlockerExtension {
   private extension: Electron.Extension | null = null;
-  /** Control pages open now: if Chord quits before one finishes, it's closed, never left to Electron's teardown. */
-  private readonly controls = new Set<WebContentsView>();
+  private readonly pages: ExtensionPages;
 
   constructor(
     readonly session: Session,
     /** The extension's own folder for this profile. */
     readonly folder: string,
-  ) {}
+  ) {
+    this.pages = new ExtensionPages(session);
+  }
 
   get loaded(): boolean {
     return this.extension !== null && this.session.extensions.getExtension(this.extension.id) !== null;
@@ -126,27 +126,11 @@ export class BlockerExtension {
   /** Run `body` (an async function's body) in the control page, which closes afterwards. */
   private async control<T>(body: string): Promise<T> {
     if (!this.extension) throw new Error('The blocker isn’t loaded');
-    const view = new WebContentsView({ webPreferences: { session: this.session, sandbox: true, contextIsolation: true, nodeIntegration: false } });
-    const contents = view.webContents;
-    // Held until it closes: a view nothing refers to can be collected, and its page goes with it, mid-request.
-    this.controls.add(view);
-    try {
-      await within(contents.loadURL(`chrome-extension://${this.extension.id}/control.html`), CONTROL_TIMEOUT_MS);
-      return (await within(contents.executeJavaScript(`(async () => { ${body} })()`), CONTROL_TIMEOUT_MS)) as T;
-    } finally {
-      this.controls.delete(view);
-      if (!contents.isDestroyed()) contents.close();
-    }
+    return await this.pages.run<T>(this.extension.id, 'control.html', body);
   }
 
-  /**
-   * Quitting with a change still under way (a slow machine can take seconds to
-   * load the control page): its page closes now, and the change fails like any
-   * other. Left open, Electron destroyed it mid-request as it tore down, and on
-   * Windows main crashed (an access violation, in CI).
-   */
+  /** Quitting: a control page still open closes now, and the change it was making fails like any other (extension-page.ts). */
   closeControls(): void {
-    for (const view of this.controls) pageOf(view)?.close();
-    this.controls.clear();
+    this.pages.close();
   }
 }

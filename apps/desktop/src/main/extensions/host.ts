@@ -7,6 +7,7 @@
  */
 import { ElectronChromeExtensions } from '@chord/chrome-extensions';
 import type { BaseWindow, ContextMenuParams, MenuItem, Session, WebContents } from 'electron';
+import { ExtensionPages } from '../extension-page';
 import { proxies } from '../proxy';
 
 /** What a tab looks like to `chrome.tabs`, beyond what the library reads from the page itself. */
@@ -119,8 +120,35 @@ export async function deliver(send: () => Promise<boolean>, deadline = Date.now(
   }
 }
 
+/**
+ * Turns on an extension's rulesets, run in an empty page of its own: all at once; if that's refused, each by itself, so one
+ * Chromium won't take (too many rules, say) never keeps the others off. Answers those refused, and why. `ifNone`: only if it
+ * has none on; with some on, it has chosen for itself, and nothing changes.
+ */
+const turnOnRulesets = (ids: readonly string[], ifNone: boolean) => `
+  const dnr = globalThis.chrome?.declarativeNetRequest;
+  const ids = ${JSON.stringify(ids)};
+  const refused = {};
+  if (!dnr) return refused;
+  if (${JSON.stringify(ifNone)} && (await dnr.getEnabledRulesets()).length > 0) return refused;
+  try {
+    await dnr.updateEnabledRulesets({ enableRulesetIds: ids });
+  } catch {
+    for (const id of ids) await dnr.updateEnabledRulesets({ enableRulesetIds: [id] }).catch((error) => void (refused[id] = error.message));
+  }
+  return refused;`;
+
+export interface RulesetsAsk {
+  deadline?: number;
+  /** Only if the extension has none on. */
+  ifNone?: boolean;
+  /** Told which went on, as they do: each is asked for once. */
+  on(ids: string[]): void;
+}
+
 export class ExtensionHost {
   private readonly lib: ElectronChromeExtensions;
+  private readonly pages: ExtensionPages;
 
   constructor(
     readonly profileId: string,
@@ -128,6 +156,7 @@ export class ExtensionHost {
     preloadPath: string,
     callbacks: HostCallbacks,
   ) {
+    this.pages = new ExtensionPages(session);
     this.lib = new ElectronChromeExtensions({
       // D1: Chord's builds are distributed under GPL-3.0 with this library inside.
       license: 'GPL-3.0',
@@ -284,9 +313,38 @@ export class ExtensionHost {
     return await deliver(() => this.lib.dispatchRuntimeInstalled(id, details as chrome.runtime.InstalledDetails), deadline, this.loadOver(id));
   }
 
-  /** Turn on the declarativeNetRequest rulesets the manifest enables, as Chrome does at install. */
-  async enableStaticRulesets(id: string, rulesetIds: string[], deadline?: number): Promise<boolean> {
-    if (rulesetIds.length === 0) return true;
-    return await deliver(() => this.lib.enableStaticRulesets(id, rulesetIds), deadline, this.loadOver(id));
+  /**
+   * Turn on declarativeNetRequest rulesets the manifest enables, as Chrome does at install. From a page of the extension's
+   * (extension-page.ts), so it needs no service worker, and Chromium's answer is heard (#686): true once they're all on. One
+   * refused is tried again until the deadline, by itself. Chromium keeps them on from then, through updates, Undo and launches.
+   */
+  async enableStaticRulesets(id: string, rulesetIds: readonly string[], { deadline, ifNone = false, on }: RulesetsAsk): Promise<boolean> {
+    let left = [...rulesetIds];
+    if (left.length === 0) return true;
+    const over = this.loadOver(id);
+    let said = '';
+    const turnOn = async () => {
+      let why: string;
+      try {
+        const refused = await this.pages.blank<Record<string, string>>(id, turnOnRulesets(left, ifNone));
+        // Removed, or loaded again, as it answered: the next load's own asks for them.
+        if (over()) return false;
+        const went = left.filter((r) => !(r in refused));
+        left = left.filter((r) => r in refused);
+        if (went.length > 0) on(went);
+        why = left.map((r) => `${r}: ${refused[r]}`).join('; ');
+      } catch (error) {
+        why = error instanceof Error ? error.message : String(error);
+      }
+      // Said once, however often it's tried.
+      if (why && why !== said && !over()) console.warn(`Extension ${id}: its rulesets aren’t all on: ${(said = why)}`);
+      return left.length === 0;
+    };
+    return await deliver(turnOn, deadline, over);
+  }
+
+  /** Quitting: no page of an extension's is left open for Electron's teardown. */
+  closePages(): void {
+    this.pages.close();
   }
 }

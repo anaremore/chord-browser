@@ -28,7 +28,14 @@ const engine = vi.hoisted(() => ({
   rulesetsMs: 0,
   /** Loads and unloads, counted as the real host does (#564, #571). */
   loads: 0,
+  /** The rulesets asked for, each time. */
+  asked: [] as { ids: string[]; ifNone: boolean }[],
+  /** #686: what else its manifest says (its rulesets, a popup). */
+  manifest: {} as Record<string, unknown>,
 }));
+
+/** One ruleset its manifest enables, and one it doesn't. */
+const RULES = vi.hoisted(() => ({ declarative_net_request: { rule_resources: [{ id: 'ads', enabled: true }, { id: 'extra', enabled: false }] } }));
 
 vi.mock('electron', () => ({ BaseWindow: class {}, BrowserWindow: class {}, Menu: {}, nativeImage: {}, WebContentsView: class {} }));
 vi.mock('../../src/main/ipc', () => ({ send: () => {} }));
@@ -62,7 +69,7 @@ vi.mock('../../src/main/extensions/host', () => ({
     }
     get(id: string) {
       const path = engine.loaded.get(id);
-      return path ? { id, manifest: engine.worker ? { background: { service_worker: 'sw.js' } } : {} } : null;
+      return path ? { id, manifest: { manifest_version: 3, ...engine.manifest, ...(engine.worker ? { ...RULES, background: { service_worker: 'sw.js' } } : {}) } } : null;
     }
     async notifyInstalled(_id: string, _details: unknown, deadline?: number) {
       engine.deadlines.push(['told', deadline]);
@@ -71,10 +78,13 @@ vi.mock('../../src/main/extensions/host', () => ({
     async workerRan() {
       return engine.ran;
     }
-    async enableStaticRulesets(_id: string, _ids: string[], deadline?: number) {
-      engine.deadlines.push(['rulesets', deadline]);
+    async enableStaticRulesets(_id: string, ids: string[], ask: { deadline?: number; ifNone?: boolean; on(ids: string[]): void }) {
+      engine.deadlines.push(['rulesets', ask.deadline]);
+      engine.asked.push({ ids, ifNone: Boolean(ask.ifNone) });
       if (engine.rulesetsMs) await new Promise((resolve) => setTimeout(resolve, engine.rulesetsMs));
-      return await engine.rulesets;
+      const on = await engine.rulesets;
+      if (on) ask.on(ids);
+      return on;
     }
   },
 }));
@@ -166,6 +176,8 @@ beforeEach(async () => {
   engine.deadlines = [];
   engine.rulesets = true;
   engine.rulesetsMs = 0;
+  engine.manifest = {};
+  engine.asked = [];
   // Version 1.0, installed and loaded, as the installer leaves it.
   const { unpackInWorker } = await import('../../src/main/extensions/unpack');
   await unpackInWorker(workerPath, { crx: Buffer.from(v1), id, version: '1.0', dest: folder('1.0'), publisherKeyHash });
@@ -579,17 +591,17 @@ describe('updating extensions with the unpacking in a worker', () => {
     // Undo: it's in state again, and reconcile loads it.
     state = { ...state, extensions: { [`default:${id}`]: added } };
     extensions.reconcile();
-    await vi.waitFor(() => expect(engine.deadlines.map(([step]) => step)).toEqual(['rulesets', 'told', 'rulesets', 'told']));
-    // A proxy change loads its session's extensions again.
+    await vi.waitFor(() => expect(engine.deadlines.map(([step]) => step)).toEqual(['rulesets', 'told', 'told']));
+    // Its rulesets, on since the first, are never turned on again (#686). A proxy change loads its session's extensions again.
     engine.told = true;
     const { session } = (extensions as unknown as { host(p: string, make: boolean): { session: Electron.Session } }).host('default', false);
     await extensions.restartIn(session);
     await vi.waitFor(() => expect(record()).toMatchObject({ version: '2.0', notifiedVersion: '2.0' }));
-    expect(engine.deadlines.length).toBe(6);
+    expect(engine.deadlines.length).toBe(4);
     // Done: another reload does nothing more.
     await extensions.restartIn(session);
     await new Promise((resolve) => setTimeout(resolve, 50));
-    expect(engine.deadlines.length).toBe(6);
+    expect(engine.deadlines.length).toBe(4);
   });
 
   it('#571: removed while its rulesets are waiting, and added again: the old step never sends the new copy an onInstalled of its own', async () => {
@@ -598,7 +610,7 @@ describe('updating extensions with the unpacking in a worker', () => {
     const { extensions } = await addAgain();
     await vi.waitFor(() => expect(record()).toMatchObject({ notifiedVersion: '2.0' }));
     // As a launch finds one whose step wasn't done.
-    state = { ...state, extensions: { [`default:${id}`]: { ...record()!, notifiedVersion: null } } };
+    state = { ...state, extensions: { [`default:${id}`]: { ...record()!, notifiedVersion: null, rulesetsOn: undefined } } };
     engine.deadlines = [];
     let oldRulesets: (v: boolean) => void = () => undefined;
     engine.rulesets = new Promise<boolean>((resolve) => (oldRulesets = resolve));
@@ -610,6 +622,101 @@ describe('updating extensions with the unpacking in a worker', () => {
     oldRulesets(false);
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(engine.deadlines.map(([step]) => step)).toEqual(['rulesets', 'rulesets', 'told']);
+  });
+
+  it('#686: no service worker, only rules: the rulesets its manifest enables go on before Added, and it’s recorded with no onInstalled', async () => {
+    engine.manifest = RULES;
+    let turnOn: (v: boolean) => void = () => undefined;
+    engine.rulesets = new Promise<boolean>((resolve) => (turnOn = resolve));
+    const extensions = setup();
+    extensions.remove('default', id);
+    let added = false;
+    const install = extensions.install('default', id).then((r) => ((added = true), r));
+    await vi.waitFor(() => expect(engine.asked).toEqual([{ ids: ['ads'], ifNone: false }]));
+    expect(added).toBe(false);
+    expect(record()).toMatchObject({ notifiedVersion: null });
+    turnOn(true);
+    expect(await install).toEqual({ ok: true, name: 'Fixture' });
+    await vi.waitFor(() => expect(record()).toMatchObject({ version: '2.0', notifiedVersion: '2.0', rulesetsOn: ['ads'] }));
+    expect(engine.deadlines.map(([step]) => step)).toEqual(['rulesets']);
+  });
+
+  it('#686: its rulesets refused: not recorded as done, so they’re tried again at the next launch', async () => {
+    engine.manifest = RULES;
+    engine.rulesets = false;
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const { extensions } = await addAgain();
+    expect(record()).toMatchObject({ version: '2.0', notifiedVersion: null });
+    expect(warn.mock.calls.flat().join(' ')).toContain('its rulesets');
+    warn.mockRestore();
+    engine.rulesets = true;
+    await finish(extensions);
+    expect(record()).toMatchObject({ notifiedVersion: '2.0' });
+  });
+
+  it('#686: one added before, its rulesets never on: with no worker they go on once, if it has none on; with a worker it’s left alone', async () => {
+    const extensions = setup();
+    const asks = async (manifest: Record<string, unknown>, worker = false) => {
+      engine.manifest = manifest;
+      engine.worker = worker;
+      engine.asked = [];
+      await finish(extensions);
+      return engine.asked;
+    };
+    expect(await asks(RULES, true), 'a worker: asked for as it was added').toEqual([]);
+    expect(await asks({}), 'no rules').toEqual([]);
+    expect(await asks({ ...RULES, manifest_version: 2 }), 'Manifest V2').toEqual([]);
+    expect(record()!.rulesetsOn).toBeUndefined();
+    expect(await asks(RULES)).toEqual([{ ids: ['ads'], ifNone: true }]);
+    // It isn't told it was installed again.
+    expect(record()).toMatchObject({ notifiedVersion: '1.0', rulesetsOn: ['ads'] });
+    expect(engine.deadlines.map(([step]) => step)).toEqual(['rulesets']);
+    // Once: what it does with them since is its own.
+    expect(await asks(RULES)).toEqual([]);
+  });
+
+  it('#686: turned on once, they’re never turned on again: not at a launch, an update, nor a first step tried again', async () => {
+    // A worker that never hears onInstalled: its step isn't done, so a launch tries it again, without its rulesets.
+    engine.worker = true;
+    engine.ran = false;
+    engine.told = new Promise<boolean>(() => undefined);
+    const { extensions } = await addAgain();
+    expect(record()).toMatchObject({ version: '2.0', notifiedVersion: null, rulesetsOn: ['ads'] });
+    extensions.reconcile();
+    engine.loads++;
+    engine.told = true;
+    await finish(extensions);
+    expect(record()).toMatchObject({ notifiedVersion: '2.0', rulesetsOn: ['ads'] });
+    expect(engine.asked.length).toBe(1);
+    // An update, with no worker: only a ruleset that's new in it.
+    engine.worker = false;
+    engine.manifest = { declarative_net_request: { rule_resources: [{ id: 'ads', enabled: true }, { id: 'fresh', enabled: true }] } };
+    state = { ...state, extensions: { [`default:${id}`]: { ...record()!, version: '3.0' } } };
+    await finish(extensions);
+    expect(engine.asked.slice(1)).toEqual([{ ids: ['fresh'], ifNone: false }]);
+    expect(record()).toMatchObject({ notifiedVersion: '3.0', rulesetsOn: ['ads', 'fresh'] });
+  });
+
+  it('#686: removed while it’s still being added, then Undo: it’s loaded once that Add is over', async () => {
+    engine.worker = true;
+    let turnOn: (v: boolean) => void = () => undefined;
+    engine.rulesets = new Promise<boolean>((resolve) => (turnOn = resolve));
+    const extensions = setup();
+    extensions.remove('default', id);
+    const install = extensions.install('default', id);
+    await vi.waitFor(() => expect(engine.deadlines.length).toBe(1));
+    const added = record()!;
+    extensions.remove('default', id);
+    expect(engine.loaded.has(id)).toBe(false);
+    // Undo, as the store's change brings it to reconcile: the Add under way still has it.
+    state = { ...state, extensions: { [`default:${id}`]: added } };
+    extensions.reconcile();
+    engine.rulesets = true;
+    turnOn(true);
+    await install;
+    await vi.waitFor(() => expect(engine.loaded.get(id)).toBe(added.path));
+    // And its install step is done by that load.
+    await vi.waitFor(() => expect(record()).toMatchObject({ version: '2.0', notifiedVersion: '2.0' }));
   });
 
   it('#334 (Neon’s SF2 (1)): twins sharing the old version’s folder: the first update leaves it (the twin still runs from it); once the twin updates too, it goes', async () => {

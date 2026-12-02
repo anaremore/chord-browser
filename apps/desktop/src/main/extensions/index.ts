@@ -95,6 +95,7 @@ export interface ExtensionsDeps {
 }
 
 interface ManifestShape {
+  manifest_version?: number;
   name?: string;
   version?: string;
   description?: string;
@@ -614,6 +615,11 @@ export class Extensions {
     if (!this.deps.state().settings.googleFree) await this.checkForUpdates();
   }
 
+  /** Quitting: no hidden page of an extension's is left open for Electron's teardown. */
+  closePages(): void {
+    for (const host of this.hosts.values()) host.closePages();
+  }
+
   stop(): void {
     clearTimeout(this.updateTimer);
     for (const popup of this.popups.values()) popup.close();
@@ -635,6 +641,7 @@ export class Extensions {
       source: 'unpacked',
       path,
       notifiedVersion: previous?.path === path ? previous.notifiedVersion : null,
+      ...(previous?.path === path && previous.rulesetsOn ? { rulesetsOn: previous.rulesetsOn } : {}),
       pinned: previous?.pinned ?? true,
       installedAt: previous?.installedAt ?? now,
       updatedAt: now,
@@ -665,6 +672,8 @@ export class Extensions {
       .catch((error: unknown): InstallResult => ({ ok: false, error: error instanceof Error ? error.message : String(error) }))
       .then((result) => {
         this.installing.delete(key);
+        // Removed while it was being added, then Undo: reconcile left it to this, which is over (#686).
+        this.reconcile();
         this.sync();
         this.deps.changed();
         if (windowId) this.deps.toast(windowId, result.ok ? `Added ${result.name}` : `Couldn’t add the extension: ${result.error}`);
@@ -752,32 +761,50 @@ export class Extensions {
    * it sends and records nothing more, and never stops the next load's own.
    */
   private async finishInstall(record: InstalledExtension, { untilRulesets = false }: { untilRulesets?: boolean } = {}): Promise<void> {
-    if (record.notifiedVersion === record.version) return;
+    const done = record.notifiedVersion === record.version;
     const host = this.host(record.profileId, false);
     const ext = host?.get(record.id);
     if (!host || !ext) return;
     const manifest = ext.manifest as ManifestShape;
-    if (!manifest.background?.service_worker) return this.recordFinished(record);
+    const worker = Boolean(manifest.background?.service_worker);
+    const first = record.notifiedVersion === null;
+    // The rulesets its manifest enables, each turned on once (#686): as it's added; and, with no service worker, at any launch
+    // or update after that finds one not turned on yet. Before #686 those never went on at all. One with a worker had them
+    // asked for as it was added, and may have turned them off since.
+    const mine = manifest.manifest_version === 3 && (first || !worker) ? (manifest.declarative_net_request?.rule_resources ?? []).filter((r) => r.enabled).map((r) => r.id) : [];
+    const owed = mine.filter((id) => !record.rulesetsOn?.includes(id));
+    const turnOn = (deadline?: number) =>
+      host.enableStaticRulesets(record.id, owed, {
+        ...(deadline === undefined ? {} : { deadline }),
+        // Added before #686: any it has on, a page of its own turned on, so it has chosen.
+        ifNone: !first && !record.rulesetsOn,
+        on: (ids) => this.recordRulesets(record, ids),
+      });
+    if (done) {
+      if (owed.length > 0) await turnOn();
+      return;
+    }
+    if (!worker && owed.length === 0) return this.recordFinished(record);
     // One finish per version and load at a time: one still waiting from earlier in this session is the one (SF2), unless its
     // load is over (#571: removed and added again meanwhile), when this load needs its own.
     const key = `${extensionKey(record.profileId, record.id)}@${record.version}`;
     if (this.finishing.get(key)?.() === false) return;
     const over = host.loadOver(record.id);
     const deadline = Date.now() + WORKER_WAIT_MS;
-    const first = record.notifiedVersion === null;
-    let rulesetsWaiting = first;
+    let rulesetsWaiting = owed.length > 0;
     /** When onInstalled's wait ends (its `quiet`): the deadline, or later if the rulesets took most of it. */
     let toldBy = deadline;
     let rulesetsSettled: () => void = () => undefined;
     const rulesetsIn = new Promise<void>((resolve) => (rulesetsSettled = resolve));
     const steps = (async () => {
-      // Its worker is started by its load's loop (host.load). The library's send waits for a listener, which may never come.
-      const enabled = (manifest.declarative_net_request?.rule_resources ?? []).filter((r) => r.enabled).map((r) => r.id);
-      const rulesets = first ? await host.enableStaticRulesets(record.id, enabled, deadline) : true;
+      const rulesets = owed.length > 0 ? await turnOn(deadline) : true;
       rulesetsWaiting = false;
       rulesetsSettled();
       // Its load over meanwhile: onInstalled would go to the next load's worker, which hears its own.
       if (over()) return { rulesets, told: false, ran: false };
+      // No worker to hear onInstalled: done with its rulesets (#686).
+      if (!worker) return { rulesets, told: true, ran: true };
+      // Its worker is started by its load's loop (host.load). The library's send waits for a listener, which may never come.
       // Rulesets that came late: its own wait for onInstalled from then, not one already over.
       const details = first ? { reason: 'install' as const } : { reason: 'update' as const, previousVersion: record.notifiedVersion! };
       toldBy = Math.max(deadline, Date.now() + 1_000);
@@ -829,6 +856,17 @@ export class Extensions {
     })();
     // An Add (#556): Added once its rulesets are on, or the wait is over. The rest goes on as above.
     await (untilRulesets ? Promise.race([rulesetsIn, waited]) : waited);
+  }
+
+  /** Test-only (CHORD_E2E_HOOKS): its rulesets turned on again, as a refused one's later try does, with its worker long since up. */
+  turnOnForTests(profileId: string, id: string, rulesets: readonly string[]): Promise<boolean> {
+    return this.host(profileId, false)!.enableStaticRulesets(id, rulesets, { on: () => undefined });
+  }
+
+  /** Rulesets turned on: remembered at once, so they're never turned on again, whatever the rest of the step does. */
+  private recordRulesets(record: InstalledExtension, ids: readonly string[]): void {
+    const current = this.deps.state().extensions[extensionKey(record.profileId, record.id)];
+    if (current) this.deps.dispatch({ t: 'extension.record', extension: { ...current, rulesetsOn: [...new Set([...(current.rulesetsOn ?? []), ...ids])] } });
   }
 
   /** The version's install step done: remembered, unless it changed or went meanwhile. */

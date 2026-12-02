@@ -146,6 +146,7 @@ export function restoreExtensions(saved: readonly InstalledExtension[] | undefin
       source: e.source,
       path: e.path,
       notifiedVersion: typeof e.notifiedVersion === 'string' ? e.notifiedVersion : null,
+      ...(Array.isArray(e.rulesetsOn) ? { rulesetsOn: e.rulesetsOn.filter((r) => typeof r === 'string') } : {}),
       pinned: e.pinned !== false,
       installedAt: Number.isFinite(e.installedAt) ? e.installedAt : 0,
       updatedAt: Number.isFinite(e.updatedAt) ? e.updatedAt : 0,

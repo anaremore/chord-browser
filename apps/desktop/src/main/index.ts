@@ -1765,6 +1765,8 @@ if (!app.requestSingleInstanceLock()) {
         safeBrowsingCheck: (urls: string[]) => safeBrowsing.check(urls, 'frame'),
         /** Effects: the saved sites, what each page has, and how long applying and checking took (ms). */
         effects: () => browser!.effects.inspect(),
+        /** An extension's rulesets turned on again, while its worker answers for its pages (#686). */
+        extensionRulesets: (id: string, rulesets: string[]) => browser!.extensions.turnOnForTests('default', id, rulesets),
         /** Sync: write what's waiting now (not 3 s after the last change), and look at the folder now (not at the next watch or poll). */
         syncWrite: async () => {
           await store.flush();

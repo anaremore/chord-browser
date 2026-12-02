@@ -414,4 +414,8 @@ export const MIGRATIONS: readonly string[] = [
   ALTER TABLE tab ADD COLUMN sandbox TEXT;
   ALTER TABLE archive_item ADD COLUMN sandbox TEXT;
   `,
+  // 27 (#686): the rulesets of each extension Chord has turned on, once each (JSON ids). Null on every one added before.
+  `
+  ALTER TABLE extension ADD COLUMN rulesets_on TEXT;
+  `,
 ];
