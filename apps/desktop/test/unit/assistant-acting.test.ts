@@ -18,8 +18,8 @@ const { Store } = await import('../../src/main/store');
 const watch = await import('../../src/main/control/user-watch');
 const { setReachGroup } = await import('../../src/main/control/reach');
 setReachGroup(() => []);
-const { AFTER_MS, askUserTabDownload, COMMAND_MS, endUserLease, onUserLease, onUserLeaseEnd, printTokenOf, PRINT_HOLD_MS, userLeaseLost, userTabActing, userTabCatching, userTabGoing, userTabPutBack, TAIL_MS } = watch;
-const { PRINT_HOLD_WORLD, printAsks, printBinding, printHold, printUntil } = await import('../../src/main/agents/agent-scripts');
+const { AFTER_MS, askUserTabDownload, closeTokenOf, COMMAND_MS, endUserLease, onUserLease, onUserLeaseEnd, printTokenOf, PRINT_HOLD_MS, userLeaseLost, userTabActing, userTabCatching, userTabGoing, userTabPutBack, TAIL_MS } = watch;
+const { CLOSE_HOLD_WORLD, closeBinding, closeHold, PRINT_HOLD_WORLD, printAsks, printBinding, printHold, printUntil } = await import('../../src/main/agents/agent-scripts');
 /** Each action's own end, by tab, as its begin handed it (round 3 of #147: an end belongs to its own lease). */
 const actionEnds = new Map<object, (() => void)[]>();
 const beginUserAction = async (...args: Parameters<typeof watch.beginUserAction>) => {
@@ -212,7 +212,16 @@ function yourTab() {
   });
   /** #627 r4: whether the tab is loading, as the browser says (WebContents.isLoading). */
   let loading = false;
-  const contents = Object.assign(new EventEmitter(), { isDestroyed: () => false, getURL: () => 'https://game.example/table', debugger: debug, isLoading: () => loading, mainFrame: (() => { const f = { origin: 'https://game.example', processId: 1, url: 'https://game.example/table' }; return Object.assign(f, { framesInSubtree: [f] }); })() }) as unknown as WebContents;
+  /** #624: what ran in the page's isolated worlds (the gesture, the close as asked): its code, and with a gesture. */
+  const inPage: { code: string; gesture: boolean }[] = [];
+  let hadGesture = false;
+  const executeJavaScriptInIsolatedWorld = async (_world: number, [{ code }]: [{ code: string }], gesture = false) => {
+    inPage.push({ code, gesture });
+    if (code.includes('hasBeenActive')) return hadGesture;
+    if (gesture) hadGesture = true;
+    return 0;
+  };
+  const contents = Object.assign(new EventEmitter(), { isDestroyed: () => false, getURL: () => 'https://game.example/table', debugger: debug, isLoading: () => loading, executeJavaScriptInIsolatedWorld, mainFrame: (() => { const f = { origin: 'https://game.example', processId: 1, url: 'https://game.example/table' }; return Object.assign(f, { framesInSubtree: [f] }); })() }) as unknown as WebContents;
   const post = (requestId: string) => debug.emit('message', {}, 'Fetch.requestPaused', { requestId, request: { method: 'POST', url: 'https://game.example/move' }, resourceType: 'XHR' });
   const how = (requestId: string) => sent.find(([m, id]) => id === requestId && m.startsWith('Fetch.'))?.[0] ?? 'held';
   const notes: string[] = [];
@@ -231,7 +240,7 @@ function yourTab() {
     watch.userTabCopied(contents);
   };
   const bypass = () => sent.filter(([m]) => m === 'Network.setBypassServiceWorker').at(-1)?.[3];
-  return { contents, debug, sent, post, how, notes, loading: (v: boolean) => void (loading = v), deps: tabDeps, bypass, pageCopies, clip: { get: () => clip, set: (text: string) => void (clip = text), unrestorable: () => void (restorable = false) }, attached: () => attached };
+  return { contents, debug, sent, post, how, notes, inPage, loading: (v: boolean) => void (loading = v), deps: tabDeps, bypass, pageCopies, clip: { get: () => clip, set: (text: string) => void (clip = text), unrestorable: () => void (restorable = false) }, attached: () => attached };
 }
 
 const deps = (ask: SendHoldDeps['ask'] = async () => 'once') => ({ siteOf: (u: string) => new URL(u).origin, ask, note: () => undefined, askDownload: async () => false, siteOfPage: (u: string) => new URL(u).hostname });
@@ -394,6 +403,200 @@ describe('The lease on a tab of yours (S18 M2e-2a, C1)', () => {
     endUserLease(u.contents);
     await vi.advanceTimersByTimeAsync(0);
     expect(u.clip.get()).toBe('copied by you');
+  });
+
+  it('a page that rewrote itself (its copy report may be stopped): a changed clipboard is the page’s and put back, until the tab has another document (#560 round 1, B1)', async () => {
+    vi.useFakeTimers();
+    const t = yourTab();
+    watch.userTabCopyUnheard(t.contents);
+    await beginUserAction(t.contents, 'chat:1', t.deps());
+    // The page copies, and stops its copy event before Chord's listener hears it: no report.
+    t.clip.set('the page’s, unheard');
+    endUserAction(t.contents);
+    await vi.advanceTimersByTimeAsync(AFTER_MS + 10);
+    expect(t.clip.get()).toBe('yours');
+    expect(t.notes.filter((n) => n.startsWith('clipboard:'))).toEqual(['clipboard: put back']);
+    // Unchanged: nothing said.
+    const u = yourTab();
+    watch.userTabCopyUnheard(u.contents);
+    await beginUserAction(u.contents, 'chat:1', u.deps());
+    endUserAction(u.contents);
+    await vi.advanceTimersByTimeAsync(AFTER_MS + 10);
+    expect(u.notes.filter((n) => n.startsWith('clipboard:'))).toEqual([]);
+    // Another document at the top: heard again, so a change with no report is only said.
+    watch.userTabNewDocument(t.contents);
+    t.clip.set('yours');
+    await beginUserAction(t.contents, 'chat:1', t.deps());
+    t.clip.set('copied by you elsewhere');
+    endUserAction(t.contents);
+    await vi.advanceTimersByTimeAsync(AFTER_MS + 10);
+    expect(t.clip.get()).toBe('copied by you elsewhere');
+  });
+
+  it('a rewritten page that goes elsewhere during the lease: its clipboard still put back (#560 round 2, NB1)', async () => {
+    vi.useFakeTimers();
+    const t = yourTab();
+    watch.userTabCopyUnheard(t.contents);
+    await beginUserAction(t.contents, 'chat:1', t.deps());
+    t.clip.set('the page’s, unheard');
+    // It navigates: the tab's mark goes, the lease's stays.
+    watch.userTabNewDocument(t.contents);
+    endUserAction(t.contents);
+    await vi.advanceTimersByTimeAsync(AFTER_MS + 10);
+    expect(t.clip.get()).toBe('yours');
+    expect(t.notes.filter((n) => n.startsWith('clipboard:'))).toEqual(['clipboard: put back']);
+    // Marked while the lease is on (rewritten during it): the same.
+    const u = yourTab();
+    await beginUserAction(u.contents, 'chat:1', u.deps());
+    watch.userTabCopyUnheard(u.contents);
+    watch.userTabNewDocument(u.contents);
+    u.clip.set('the page’s, unheard');
+    endUserAction(u.contents);
+    await vi.advanceTimersByTimeAsync(AFTER_MS + 10);
+    expect(u.clip.get()).toBe('yours');
+  });
+
+  it('a rewritten page that lets one copy be heard, then stops the next: what it copied last is put back (#560 round 2, NB2)', async () => {
+    vi.useFakeTimers();
+    const t = yourTab();
+    watch.userTabCopyUnheard(t.contents);
+    await beginUserAction(t.contents, 'chat:1', t.deps());
+    t.pageCopies('first');
+    await vi.advanceTimersByTimeAsync(150);
+    t.clip.set('copyme, unheard');
+    // Put back as the action ends (its step's result says so), not only once the lease is over.
+    endUserAction(t.contents);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(t.clip.get()).toBe('yours');
+    expect(t.notes.filter((n) => n.startsWith('clipboard:'))).toEqual(['clipboard: put back']);
+    await vi.advanceTimersByTimeAsync(AFTER_MS + 10);
+    expect(t.notes.filter((n) => n.startsWith('clipboard:'))).toEqual(['clipboard: put back']);
+  });
+
+  it('#560 round 4 (Fable’s S): a rewritten page’s lease that began while another tab’s was on never puts that tab’s page text back as yours: said as changed', async () => {
+    vi.useFakeTimers();
+    try {
+      // One clipboard: A's.
+      const a = yourTab();
+      const b = yourTab();
+      const shared = a.deps().clipboard!;
+      await beginUserAction(a.contents, 'chat:1', a.deps());
+      // A's page copies (heard): the clipboard is A's page's text.
+      a.pageCopies('A’s page text');
+      await vi.advanceTimersByTimeAsync(100);
+      // Within a few seconds the assistant acts in B, a page that rewrote itself: its lease starts with A's text.
+      watch.userTabCopyUnheard(b.contents);
+      await beginUserAction(b.contents, 'chat:2', { ...b.deps(), clipboard: shared });
+      // A ends: yours is put back.
+      endUserAction(a.contents);
+      endUserLease(a.contents, 'chat:1');
+      await vi.advanceTimersByTimeAsync(AFTER_MS + 10);
+      expect(a.clip.get()).toBe('yours');
+      // B ends: never A's text back over yours; said as changed.
+      endUserAction(b.contents);
+      endUserLease(b.contents, 'chat:2');
+      await vi.advanceTimersByTimeAsync(AFTER_MS + 10);
+      expect(a.clip.get()).toBe('yours');
+      expect(b.notes.filter((n) => n.startsWith('clipboard:'))).toEqual(['clipboard: changed']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('#560 round 4 (N): a page that copies in a loop: its copy is taken within the 1 s cap, never put off for as long as it goes on', async () => {
+    vi.useFakeTimers();
+    try {
+      const t = yourTab();
+      await beginUserAction(t.contents, 'chat:1', t.deps());
+      // A copy every 30 ms for 2 s.
+      let i = 0;
+      const loop = setInterval(() => t.pageCopies(`copy ${++i}`), 30);
+      // Once the first copy is being taken: the put-back waits for it.
+      await vi.advanceTimersByTimeAsync(40);
+      let done = false;
+      void userTabPutBack(t.contents).then(() => (done = true));
+      await vi.advanceTimersByTimeAsync(1_200);
+      // Taken by the cap (1 s from the first report), and put back, while the page still copies.
+      expect(done).toBe(true);
+      clearInterval(loop);
+      endUserLease(t.contents, 'chat:1');
+      await vi.advanceTimersByTimeAsync(AFTER_MS + 10);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('#560 round 4 (N): a tab marked rewritten after its lease ended, before its put-back ran: put back, as a rewritten page’s', async () => {
+    vi.useFakeTimers();
+    try {
+      const t = yourTab();
+      await beginUserAction(t.contents, 'chat:1', t.deps());
+      // The page copies, its report stopped (not heard).
+      t.clip.set('the page’s, unheard');
+      endUserLease(t.contents, 'chat:1');
+      // Marked now: the lease is over, its put-back still to run.
+      watch.userTabCopyUnheard(t.contents);
+      await vi.advanceTimersByTimeAsync(AFTER_MS + 10);
+      expect(t.clip.get()).toBe('yours');
+      expect(t.notes.filter((n) => n.startsWith('clipboard:'))).toEqual(['clipboard: put back']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('#560 round 4 (N): a rewritten page’s copy that can’t be put back (files) is said once, at the step’s end and the lease’s', async () => {
+    vi.useFakeTimers();
+    try {
+      const t = yourTab();
+      t.clip.unrestorable();
+      watch.userTabCopyUnheard(t.contents);
+      await beginUserAction(t.contents, 'chat:1', t.deps());
+      t.clip.set('files, unheard');
+      endUserAction(t.contents);
+      await vi.advanceTimersByTimeAsync(100);
+      endUserLease(t.contents, 'chat:1');
+      await vi.advanceTimersByTimeAsync(AFTER_MS + 200);
+      expect(t.notes.filter((n) => n.startsWith('clipboard:'))).toEqual(['clipboard: not put back']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('two copies 30 ms apart, the second written late: the last one is taken, and put back (#560 round 2, SF1)', async () => {
+    vi.useFakeTimers();
+    const t = yourTab();
+    await beginUserAction(t.contents, 'chat:1', t.deps());
+    t.pageCopies('first');
+    await vi.advanceTimersByTimeAsync(30);
+    // The second's report comes while the first is being taken; its text is written 30 ms later.
+    watch.userTabCopied(t.contents);
+    await vi.advanceTimersByTimeAsync(30);
+    t.clip.set('second');
+    endUserAction(t.contents);
+    await vi.advanceTimersByTimeAsync(AFTER_MS + 10);
+    expect(t.clip.get()).toBe('yours');
+    expect(t.notes.filter((n) => n.startsWith('clipboard:'))).toEqual(['clipboard: put back']);
+  });
+
+  it('a page that copies in a loop: one clipboard snapshot under way at a time (#560 round 1, Opus)', async () => {
+    vi.useFakeTimers();
+    const t = yourTab();
+    const d = t.deps();
+    let snapshots = 0;
+    const snapshot = d.clipboard.snapshot;
+    d.clipboard.snapshot = async () => (snapshots++, snapshot());
+    await beginUserAction(t.contents, 'chat:1', d);
+    const before = snapshots;
+    for (let i = 0; i < 20; i++) t.pageCopies('the page’s');
+    await vi.advanceTimersByTimeAsync(100);
+    expect(snapshots - before).toBe(1);
+    // Once taken, the next copy is taken again.
+    t.pageCopies('the page’s again');
+    await vi.advanceTimersByTimeAsync(100);
+    expect(snapshots - before).toBe(2);
+    endUserAction(t.contents);
+    await vi.advanceTimersByTimeAsync(AFTER_MS + 10);
+    expect(t.clip.get()).toBe('yours');
   });
 
   it('the clipboard is put back only when the page copied, only if it’s still what the page put there, and never cleared when it can’t be (Claude’s B2, round 2 of #150)', async () => {
@@ -1212,7 +1415,8 @@ describe('The lease on a tab of yours (S18 M2e-2a, C1)', () => {
     expect(t.sent.some(([m, , s]) => m.startsWith('Runtime.') && m !== 'Runtime.runIfWaitingForDebugger' && s === undefined)).toBe(false);
     for (const [session, said] of [[undefined, 'print-1'], ['f1', 'f1']] as const) {
       expect(t.sent.find(([m, , s]) => m === 'Runtime.addBinding' && s === said)?.[3], String(session)).toEqual({ name: printBinding(token), executionContextName: PRINT_HOLD_WORLD });
-      const adds = printAdds(t).filter((a) => a.session === session);
+      // #624's close hold (the page's only) has its own row.
+      const adds = printAdds(t).filter((a) => a.session === session && a.worldName !== CLOSE_HOLD_WORLD);
       expect(adds.map((a) => [a.worldName ?? 'page', a.runImmediately]), String(session)).toEqual([
         [PRINT_HOLD_WORLD, true],
         [PRINT_HOLD_WORLD, true],
@@ -2078,10 +2282,66 @@ describe('The lease on a tab of yours (S18 M2e-2a, C1)', () => {
     endUserLease(t.contents);
   });
 
+  describe('#624: the page’s own close, held while the assistant acts', () => {
+    const closeAdds = (t: ReturnType<typeof yourTab>) => printAdds(t).filter((a) => a.worldName === CLOSE_HOLD_WORLD);
+    // The lease's own entry among the page's deadlines (#635, S2).
+    const until = (source: string) => (/delete self\[UNTIL\]\['[0-9a-f]+'\]/.test(source) ? 0 : Number(/self\[UNTIL\]\['[0-9a-f]+'\] = \{ until: (\d+)/.exec(source)?.[1] ?? NaN));
+
+    it('on in the page’s top frame only (never a frame’s session), said through the lease’s own session on it, by its own token (never the print hold’s); no gesture given (Fable’s review)', async () => {
+      const t = yourTab();
+      const before = Date.now();
+      await beginUserAction(t.contents, 'chat:1', t.deps());
+      t.debug.emit('message', {}, 'Target.attachedToTarget', { sessionId: 'f1', waitingForDebugger: false, targetInfo: { type: 'iframe' } });
+      for (let i = 0; i < 8; i++) await tick();
+      const adds = closeAdds(t);
+      expect(adds.every((a) => a.session === undefined)).toBe(true);
+      expect(closeTokenOf(t.contents)).not.toBe(printTokenOf(t.contents));
+      expect(adds[0]!.source).toBe(closeHold(closeTokenOf(t.contents)));
+      expect(until(adds[1]!.source)).toBeGreaterThanOrEqual(before + PRINT_HOLD_MS);
+      expect(t.sent.find(([m, , s, p]) => m === 'Runtime.addBinding' && s === 'print-1' && (p as { name: string }).name === closeBinding(closeTokenOf(t.contents)))?.[3]).toEqual({ name: closeBinding(closeTokenOf(t.contents)), executionContextName: CLOSE_HOLD_WORLD });
+      expect(t.inPage).toEqual([]);
+      endUserLease(t.contents);
+      for (let i = 0; i < 8; i++) await tick();
+    });
+
+    it('its deadline: the action’s tail as the action ends, far again as the next begins, 0 as the lease ends', async () => {
+      const t = yourTab();
+      const first = await watch.beginUserAction(t.contents, 'chat:1', t.deps());
+      first.end();
+      for (let i = 0; i < 4; i++) await tick();
+      expect(until(closeAdds(t).at(-1)!.source)).toBeLessThanOrEqual(Date.now() + TAIL_MS);
+      const next = await watch.beginUserAction(t.contents, 'chat:1', t.deps());
+      for (let i = 0; i < 4; i++) await tick();
+      expect(until(closeAdds(t).at(-1)!.source)).toBeGreaterThan(Date.now() + TAIL_MS);
+      next.end();
+      endUserLease(t.contents, 'chat:1');
+      for (let i = 0; i < 12; i++) await tick();
+      expect(until(closeAdds(t).at(-1)!.source)).toBe(0);
+    });
+
+    it('its close held: said once, never as unsaved changes; left open whatever ends the lease (Fable’s review)', async () => {
+      for (const ender of ['chat:1', undefined] as const) {
+        const t = yourTab();
+        await beginUserAction(t.contents, 'chat:1', t.deps());
+        const held = () => t.debug.emit('message', {}, 'Runtime.bindingCalled', { name: closeBinding(closeTokenOf(t.contents)), payload: 'close' });
+        (t.contents as unknown as EventEmitter).emit('will-prevent-unload', { preventDefault: () => undefined });
+        held();
+        held();
+        await new Promise((r) => setTimeout(r, 300));
+        expect(t.notes).toEqual(['close: ']);
+        endUserLease(t.contents, ender);
+        for (let i = 0; i < 12; i++) await tick();
+        expect(t.inPage, String(ender)).toEqual([]);
+      }
+    });
+  });
+
   it('a page with unsaved changes that stays put is said in the chat; after the lease, it’s yours alone (Neon’s S4 on #150)', async () => {
     const t = yourTab();
     await beginUserAction(t.contents, 'chat:1', t.deps());
     (t.contents as unknown as EventEmitter).emit('will-prevent-unload', { preventDefault: () => undefined });
+    // A moment later (#624: unless the page's close was held meanwhile).
+    await new Promise((r) => setTimeout(r, 300));
     expect(t.notes).toEqual(['unload: the page has unsaved changes, so it stayed']);
     endUserLease(t.contents);
     await tick();

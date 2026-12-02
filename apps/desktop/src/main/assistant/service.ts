@@ -100,7 +100,7 @@ import { shownOrigin, type SendHoldDeps } from '../control/sends';
 import { buildActs } from './preview';
 import { dropAgentGuard } from '../control/page';
 import { reachSiteOf, type ReachConflict } from '../control/reach';
-import { beginUserAction, endUserLease, onUserLeaseEnd, userLeaseOwner, userTabActing, userTabGoing, userTabPutBack, type UserTabNote } from '../control/user-watch';
+import { beginUserAction, endUserLease, userTabMemberInput, onUserLeaseEnd, userLeaseOwner, userTabActing, userTabGoing, userTabPutBack, type UserTabNote } from '../control/user-watch';
 import { onNeverSite } from '../agents/scope';
 import { stamp } from '../control/stamp';
 
@@ -573,9 +573,29 @@ export class AssistantService {
    * there ends at once, whatever the chat is doing, so nothing of yours is held or caught (Claude's and Neon's B2 on
    * #147). A chat acting there for this message stops, and says so once.
    */
+  /**
+   * #635 and #652's one rule: your key or click in a window of an acted tab's group (a tab, or a popup window). That
+   * window's own action goes; a step under way in the acted tab stops and the chat says so; the lease and its hold stay
+   * through the tail (never released). In the tail only, nothing is said.
+   */
+  userUsedWindow(contents: Electron.WebContents): void {
+    if (contents.isDestroyed()) return;
+    for (const acted of userTabMemberInput(contents)) {
+      for (const state of this.threads.values()) {
+        const at = state.actTab ? this.browser.tabs.get(state.actTab.nodeId)?.webContents : undefined;
+        if (at !== acted || !state.streaming || state.actEnded) continue;
+        state.actEnded = USER_TAB_REFUSALS.usedWindow;
+        if (state.thread) void this.activity(state, 'act', 'You used another window of this page, so I stopped this step. Ask me to go on when you’re ready.', '', false);
+      }
+    }
+  }
+
   userUsedTab(nodeId: NodeId, why = 'your input'): void {
     const contents = this.browser.tabs.get(nodeId)?.webContents;
     const acting = Boolean(contents && !contents.isDestroyed() && userTabActing(contents));
+    // #635 and #652's one rule: a tab that's a window of another acted tab's group, even one another chat acts in
+    // itself (#664 r1, S3: its member entry released, that tab's step stopped).
+    if (contents && !contents.isDestroyed()) this.userUsedWindow(contents);
     if (contents && !contents.isDestroyed()) {
       // The typing guard is the assistant's to drop only while it acts there: an outside agent's (G4) is left alone
       // (Neon's B3, round 2).
@@ -1795,6 +1815,7 @@ export class AssistantService {
           if (begun === 'reach') return this.reachRefusal(action.reach);
           // #608: a background worker of the tab's site that Chord couldn't hold, which would send unasked.
           if (begun === 'workers') return USER_TAB_REFUSALS.workers;
+          if (begun === 'joined') return USER_TAB_REFUSALS.joined;
           // Acting ended, or Stop, while the lease was being had: let go of at once, never tracked (Neon's B2, round 2).
           if (begun === 'on' && (s.actEnded || s.control.isStopped)) {
             endUserLease(contents, s.control.id);
@@ -2494,6 +2515,10 @@ export const USER_TAB_NOTES: Record<UserTabNote, (detail: string) => string> = {
           ? 'Your clipboard changed while the assistant acted, but not by the page itself: a frame inside the page copied something, or you copied something elsewhere. Chord left it as it is; check it before you paste'
           : 'The page asked to use your clipboard; Chord said no',
   unload: () => 'The page has unsaved changes, so it stayed',
+  // #624: left open after the assistant is done (Fable's review: closing it would guess, and run its unload's sends).
+  close: () => 'The page tried to close itself while the assistant acted; Chord kept it open, and what it sent as it went waits on your answer',
+  // #635 (S4): a window of the page's group, named only as the private rule allows (its address: the note's `from`).
+  memberClose: () => 'A window of this page tried to close itself while the assistant acted; Chord kept it open',
   external: (detail) => `The page tried to open ${detail} in another program; it wasn’t opened`,
   // #605 r2 (SF2): this page's own move, kept from happening while a tab related to it (its opener, or one it opened) was
   // under the assistant's click too.
@@ -2511,6 +2536,8 @@ export const USER_TAB_NOTES: Record<UserTabNote, (detail: string) => string> = {
   // #620: fixed words.
   // #627 r2 (Fable's N): a frame removed, or moving on (its navigation, or its page's: it may have stayed, a 204).
   frameGone: () => 'A frame of the page went away or moved on while what it was sending was held, so it wasn’t sent',
+  // #624 (Fable's review): fixed words for each (permissions.ts' NOT_WHILE_ACTING), never the page's.
+  asked: (detail) => `The page asked to ${detail} while the assistant acted; Chord said no`,
 };
 
 /** #608: who a Send data card says is sending. */

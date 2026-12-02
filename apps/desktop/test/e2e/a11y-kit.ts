@@ -180,11 +180,23 @@ export async function leavePlaying(app: ElectronApplication, shell: Page, url: s
 }
 
 /** A tab's id by its title. */
-export async function tabIdByTitle(shell: Page, title: string): Promise<string> {
-  return shell.evaluate(async (t) => {
-    const { state } = await (window as unknown as ChordGlobal).chord.state.snapshot();
-    return Object.values(state.nodes).flatMap((b) => Object.values(b)).find((n) => n.kind === 'tab' && n.title === t)!.id;
-  }, title);
+export async function tabIdByTitle(shell: Page, title: string, timeoutMs = 10_000): Promise<string> {
+  // Waited for, never read once: a new tab's page names itself a moment after its address shows (#537 keeps a tab's
+  // held title through its first commit), so a read right after the address is there can find no tab of that title
+  // (#610's and #524's red rows on CI).
+  const read = () =>
+    shell.evaluate(async (t) => {
+      const { state } = await (window as unknown as ChordGlobal).chord.state.snapshot();
+      const tabs = Object.values(state.nodes).flatMap((b) => Object.values(b)).filter((n) => n.kind === 'tab');
+      return { id: tabs.find((n) => n.title === t)?.id ?? null, titles: tabs.map((n) => n.title) };
+    }, title);
+  const until = Date.now() + timeoutMs;
+  for (;;) {
+    const { id, titles } = await read();
+    if (id) return id;
+    if (Date.now() > until) throw new Error(`no tab titled ${JSON.stringify(title)} within ${timeoutMs} ms (tabs: ${JSON.stringify(titles)})`);
+    await new Promise((r) => setTimeout(r, 100));
+  }
 }
 
 /**

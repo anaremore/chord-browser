@@ -43,6 +43,7 @@
  */
 import type { WebContents } from 'electron';
 import { reachAddress, reachSiteOf } from './reach';
+import { CLOSE_HOLD_WORLD, closeBinding, closeHold, closeUntil } from '../agents/agent-scripts';
 
 /** What the chat hears from here. */
 export type WorkerNote = 'workerStopped' | 'workerLate';
@@ -69,7 +70,43 @@ export interface WorkerHoldDeps {
   note(what: WorkerNote): void;
   /** What's held from these sessions fails now (a member going: its detach would send it). */
   failFrom(sessions: ReadonlySet<string>): void;
+  /**
+   * #635: each member's own close held as the tab's is (#624's script, in its own world, by its own token: never the
+   * tab's), this lease's entry among its deadlines (`closeKey`: S2), as far as `closeFar()` while the lease acts.
+   */
+  closeTokenOf(page: WebContents): string;
+  closeKey: string;
+  closeFar(): number;
+  /** #665 r1 (S6): the lease's close deadline now: far while an action runs, the tail's end during it, 0 when idle. */
+  closeNow(): number;
+  /** A member's own close held (its binding): said, naming that window (S3, S4). */
+  closeHeld(page: WebContents): void;
 }
+
+/** #635: a window of the group, held (its session, its close hold's token and last deadline script). */
+interface MemberEntry {
+  session: string;
+  onClose: () => void;
+  token: string;
+  until: string | null;
+  /** Its deadline at 0 (let go: your input there, or the lease's end). */
+  zero: boolean;
+  /** Its moves, one after another. */
+  chain: Promise<void>;
+  /** #652 (S2): fully held (Fetch, auto-attach and its close hold on), not only being taken on. */
+  ready: boolean;
+  /** Its target (taken out of `targets` as it's let go of). */
+  targetId?: string;
+}
+
+/** #652 (B1): reads of the group at a begin or an action, at most, before it's taken as one that won't settle. */
+const MEMBER_ROUNDS = 4;
+/** #652 (S2): a window just made may not be listed yet: looked for this many times, this far apart. */
+const FIND_TRIES = 3;
+const FIND_WAIT_MS = 100;
+
+/** #664 r1 (B): how often a running action renews its members' close deadlines (AFTER_MS / 2: never let lapse). */
+const CLOSE_RENEW_MS = 3000;
 
 const TYPES = new Set(['service_worker', 'shared_worker']);
 const FILTER = [...TYPES].map((type) => ({ type }));
@@ -177,7 +214,7 @@ export class WorkerHold {
   /** S6: the group's sessions (its pages', their frames' and workers'), each with its page's session. */
   private readonly members = new Map<string, string>();
   /** S6: each member page, its session, and its close listener. */
-  private readonly memberPages = new Map<WebContents, { session: string; onClose: () => void }>();
+  private readonly memberPages = new Map<WebContents, MemberEntry>();
   /** The tab's browser context, once known. */
   private context: string | null = null;
   private discovering = false;
@@ -245,6 +282,8 @@ export class WorkerHold {
       if (typeof context !== 'string') throw new Error('no context');
       this.context = context;
       await this.holdMembers();
+      // #664 r1 (B): this begin is an action's: its members' deadlines renewed while it runs.
+      this.closeRenewing();
       const there = await this.workersThere();
       await Promise.all(there.filter((t) => this.ours(t)).map((t) => this.take(t, 'begin')));
       await this.startStopped();
@@ -285,7 +324,28 @@ export class WorkerHold {
   /** Each action's begin (a joined one too): the shared workers' blocks on, before any input. False: refuse it. */
   async actionOn(): Promise<boolean> {
     await this.settled();
-    if (!this.failed) await this.block(true);
+    this.joinRefused = false;
+    // #652 (the backstop, S5's order): the group read again, any window not held yet held now, before the far move.
+    try {
+      await this.holdMembers();
+    } catch {
+      if (!this.deps.ended()) this.joinFailed = true;
+    }
+    // Every window of the group held now (the backstop held the one that failed, or it's gone): nothing to refuse
+    // (#665 r1, Sonnet's S).
+    if (this.joinFailed && !this.unheld()) this.joinFailed = false;
+    if (this.joinFailed || this.childFailed) {
+      this.joinFailed = false;
+      this.childFailed = false;
+      this.joinRefused = true;
+      return false;
+    }
+    // #635 (N3, S5): each member's close held far again before the input, awaited (its session isn't ordered with the
+    // click's); one that can't be: this action refused (#664 r1, Opus's S), not every later one. Renewed while it runs.
+    if (this.failed) return false;
+    if (!(await this.closeMove(this.deps.closeFar()))) return false;
+    this.closeRenewing();
+    await this.block(true);
     return !this.failed;
   }
 
@@ -347,7 +407,19 @@ export class WorkerHold {
     }
     // A worker or a member's page attached (this one's own attach): never a frame of the tab's.
     if (method === 'Target.attachedToTarget') return isTarget(p.targetInfo) && (TYPES.has(p.targetInfo.type) || this.targets.has(p.targetInfo.targetId));
-    if (method === 'Target.detachedFromTarget' && p.sessionId && this.members.delete(p.sessionId)) return true;
+    if (method === 'Target.detachedFromTarget' && p.sessionId && this.members.has(p.sessionId)) {
+      // A window's own session gone (it closed, or another client let go of it): that window forgotten (#665 r1, S2).
+      for (const [page, entry] of this.memberPages) if (entry.session === p.sessionId) this.dropMember(page, false);
+      this.members.delete(p.sessionId);
+      return true;
+    }
+    // #635, S3: a member's own close held, said through its own binding on its own session (its top frame's: the hold
+    // runs there only), by its own token; then swallowed with the rest of its messages.
+    if (method === 'Runtime.bindingCalled' && sessionId !== undefined && this.members.has(sessionId)) {
+      const name = (params as { name?: unknown }).name;
+      for (const [page, entry] of this.memberPages) if (entry.session === sessionId && entry.token && name === closeBinding(entry.token)) this.deps.closeHeld(page);
+      return true;
+    }
     if (sessionId !== undefined && this.members.has(sessionId)) return true;
     if (method === 'Target.detachedFromTarget') {
       const gone = p.sessionId ? this.held.get(p.sessionId) : undefined;
@@ -382,6 +454,7 @@ export class WorkerHold {
    */
   async end(): Promise<void> {
     this.discovering = false;
+    this.closeStop();
     const sessions = [...this.held.entries()];
     const members = [...this.members.entries()];
     const pages = [...this.memberPages];
@@ -412,8 +485,10 @@ export class WorkerHold {
       ...members
         .filter(([id, root]) => id !== root)
         .map(([sessionId]) => this.deps.send('Fetch.disable', {}, sessionId).catch(() => undefined)),
-      ...pages.map(([, { session }]) =>
+      ...pages.map(([, { session, token }]) =>
         this.inOrder(session, [
+          // #635: its close no longer held (this lease's entry to 0) before Fetch goes off (#370's order).
+          ...(token ? [['Page.addScriptToEvaluateOnNewDocument', { source: closeUntil(token, this.deps.closeKey, 0, true), worldName: CLOSE_HOLD_WORLD, runImmediately: true }, session] as [string, object, string]] : []),
           ['Fetch.disable', {}, session],
           ['Target.setAutoAttach', { autoAttach: false, waitForDebuggerOnStart: false, flatten: true }, session],
           detach(session),
@@ -428,6 +503,7 @@ export class WorkerHold {
    */
   forget(): void {
     this.discovering = false;
+    this.closeStop();
     for (const [page, { onClose }] of this.memberPages) (page as unknown as Partial<NodeJS.EventEmitter>).off?.('close', onClose);
     this.held.clear();
     this.members.clear();
@@ -463,28 +539,224 @@ export class WorkerHold {
    * action (fail closed).
    */
   private async holdMembers(): Promise<void> {
-    const members = this.deps.members();
-    if (!members.length) return;
-    const listed = (await this.deps.send('Target.getTargets', { filter: [{ type: 'page' }] })) as { targetInfos?: unknown[] } | undefined;
-    const pages = (listed?.targetInfos ?? []).filter(isTarget);
-    await Promise.all(
-      members.map(async (member) => {
-        const target = pages.find((t) => this.deps.pageOf(t.targetId) === member);
-        if (!target) throw new Error('a member that can’t be found');
-        this.targets.add(target.targetId);
-        const attached = (await this.deps.send('Target.attachToTarget', { targetId: target.targetId, flatten: true })) as { sessionId?: unknown } | undefined;
-        if (typeof attached?.sessionId !== 'string') throw new Error('a member that can’t be held');
-        const session = attached.sessionId;
-        this.members.set(session, session);
-        // Its own close (window.close(), its opener's kid.close()): what's held from it fails then, best effort: what it
-        // sends as it goes can leave first (Electron destroys the closing page before Chord can hold it: #624).
-        const onClose = () => this.memberGoing(member);
-        this.memberPages.set(member, { session, onClose });
-        (member as unknown as Partial<NodeJS.EventEmitter>).on?.('close', onClose);
+    // #652 (B1): until a read finds no member not held yet (a window joining while the begin runs is held by it).
+    for (let round = 0; round < MEMBER_ROUNDS; round++) {
+      const fresh = this.deps.members().filter((m) => !m.isDestroyed?.() && !this.memberPages.get(m)?.ready);
+      if (!fresh.length) return;
+      await Promise.all(fresh.map((member) => this.holdMember(member)));
+    }
+    throw new Error('the group keeps changing');
+  }
+
+  /**
+   * #652: one window of the group held as the tab is: attached, Fetch and auto-attach on, its close held (#635). Once
+   * per lease: one already fully held is left as it is. Its target looked for again a few times (a window just made:
+   * S2). Thrown if it can't be held (the caller fails closed); undone if the lease ended meanwhile (S3).
+   */
+  private async holdMember(member: WebContents): Promise<void> {
+    if (this.memberPages.get(member)?.ready || this.joining.has(member)) return this.joining.get(member);
+    const doing = (async () => {
+      let target: TargetInfo | undefined;
+      for (let i = 0; i < FIND_TRIES && !target; i++) {
+        if (i) await new Promise((r) => setTimeout(r, FIND_WAIT_MS));
+        const listed = (await this.deps.send('Target.getTargets', { filter: [{ type: 'page' }] })) as { targetInfos?: unknown[] } | undefined;
+        target = (listed?.targetInfos ?? []).filter(isTarget).find((t) => this.deps.pageOf(t.targetId) === member);
+      }
+      // Gone meanwhile (closed, or closing): no failure, nothing to hold (S2).
+      if (member.isDestroyed?.() || this.deps.ended()) return;
+      if (!target) throw new Error('a member that can’t be found');
+      // Known before its attach answers (its attachedToTarget is this hold's, never a frame of the tab's).
+      this.targets.add(target.targetId);
+      let attached: { sessionId?: unknown } | undefined;
+      try {
+        attached = (await this.deps.send('Target.attachToTarget', { targetId: target.targetId, flatten: true })) as { sessionId?: unknown } | undefined;
+      } catch (error) {
+        this.targets.delete(target.targetId);
+        throw error;
+      }
+      if (typeof attached?.sessionId !== 'string') {
+        this.targets.delete(target.targetId);
+        throw new Error('a member that can’t be held');
+      }
+      const session = attached.sessionId;
+      this.members.set(session, session);
+      // Its own close (window.close(), its opener's kid.close()): what's held from it fails then, best effort (what it
+      // sends as it goes can leave first: #624); and it's forgotten, so no later move waits on it (#665 r1, S2).
+      const onClose = () => {
+        this.memberGoing(member);
+        this.dropMember(member, false);
+      };
+      this.memberPages.set(member, { session, onClose, token: '', until: null, zero: false, chain: Promise.resolve(), ready: false, targetId: target.targetId });
+      (member as unknown as Partial<NodeJS.EventEmitter>).on?.('close', onClose);
+      // Each step, then: the lease over or the window gone meanwhile, let go of as the end would (#665 r1, S4).
+      const gone = () => this.deps.ended() || Boolean(member.isDestroyed?.());
+      try {
         await this.deps.send('Fetch.enable', { patterns: PATTERNS }, session);
+        if (gone()) return this.dropMember(member, true);
         await this.deps.send('Target.setAutoAttach', MEMBER_AUTO_ATTACH, session);
+        if (gone()) return this.dropMember(member, true);
+        await this.holdClose(member, session);
+        if (gone()) return this.dropMember(member, true);
+      } catch (error) {
+        // Half held: undone, so a retry starts clean and no session is left with Fetch on (#665 r1, S1).
+        this.dropMember(member, true);
+        if (member.isDestroyed?.() || this.deps.ended()) return;
+        throw error;
+      }
+      // Fully held only now (S2: never "held" while its Fetch or close hold is still being turned on).
+      const entry = this.memberPages.get(member);
+      if (entry) entry.ready = true;
+    })().finally(() => this.joining.delete(member));
+    this.joining.set(member, doing);
+    return doing;
+  }
+
+  /**
+   * #665 r1: a window of the group let go of, all of it: its entry, its close listener, its sessions (its frames' too)
+   * and its target. `teardown`: its close no longer held (this lease's entry to 0), Fetch and auto-attach off, detached,
+   * in that order (#370's); not for one already gone (its close, its session's detach).
+   */
+  private dropMember(member: WebContents, teardown: boolean): void {
+    const entry = this.memberPages.get(member);
+    if (!entry) return;
+    this.memberPages.delete(member);
+    (member as unknown as Partial<NodeJS.EventEmitter>).off?.('close', entry.onClose);
+    for (const [id, root] of [...this.members]) if (root === entry.session) this.members.delete(id);
+    if (entry.targetId) this.targets.delete(entry.targetId);
+    if (!teardown) return;
+    const session = entry.session;
+    void this.inOrder(session, [
+      ...(entry.token ? [['Page.addScriptToEvaluateOnNewDocument', { source: closeUntil(entry.token, this.deps.closeKey, 0, true), worldName: CLOSE_HOLD_WORLD, runImmediately: true }, session] as [string, object, string]] : []),
+      ['Fetch.disable', {}, session],
+      ['Target.setAutoAttach', { autoAttach: false, waitForDebuggerOnStart: false, flatten: true }, session],
+      ['Target.detachFromTarget', { sessionId: session }],
+    ]);
+  }
+
+  /** #652 (B1): whether the group has a window not fully held now (read at once: the handout follows in this tick). */
+  unheld(): boolean {
+    return this.deps.members().some((m) => !m.isDestroyed?.() && !this.memberPages.get(m)?.ready);
+  }
+
+  /** #652 (B1): the group's windows not held yet, held now; false if one can't be. */
+  async topUp(): Promise<boolean> {
+    try {
+      await this.holdMembers();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Members being taken on now (one at a time each). */
+  private readonly joining = new Map<WebContents, Promise<void>>();
+  /** #652 (S2): a window that joined and couldn't be held: the next action refused, then forgotten (never sticky). */
+  private joinFailed = false;
+  /** #665 r1 (N): a window's frame that couldn't be held (left paused at its start): the next action refused, once. */
+  private childFailed = false;
+
+  /**
+   * #652: a window that has just joined the group (tabs.ts' recordOpener): held at once, as the begin's are. One that
+   * can't be: the next action is refused, in words of its own; never every later one.
+   */
+  join(member: WebContents): void {
+    if (this.deps.ended() || this.memberPages.get(member)?.ready) return;
+    this.track(
+      this.holdMember(member).catch(() => {
+        // A window gone meanwhile (closed, its route's closeLater) refuses nothing (#665 r1, S3).
+        if (!this.deps.ended() && !member.isDestroyed?.()) this.joinFailed = true;
       }),
     );
+  }
+
+  /** #652: whether the last action was refused because a joined window couldn't be held (said in its own words). */
+  joinRefused = false;
+
+  /**
+   * #635: a member's own close held as the tab's (#624), on Chord's session to it: Runtime on, its binding in the hold's
+   * world, the same script as the tab's (so #634's top-frame check, `emptied` reset and isTrusted checks with it), then
+   * this lease's deadline. No Page.enable (scripts are added without it: row 2). One that fails: thrown, so the member
+   * isn't held and the action is refused (fail closed, as a member that can't be held is).
+   */
+  private async holdClose(member: WebContents, session: string): Promise<void> {
+    const entry = this.memberPages.get(member);
+    if (!entry) return;
+    const token = this.deps.closeTokenOf(member);
+    entry.token = token;
+    await this.deps.send('Runtime.enable', {}, session);
+    await this.deps.send('Runtime.addBinding', { name: closeBinding(token), executionContextName: CLOSE_HOLD_WORLD }, session);
+    await this.deps.send('Page.addScriptToEvaluateOnNewDocument', { source: closeHold(token), worldName: CLOSE_HOLD_WORLD, runImmediately: true }, session);
+    // Its deadline as the lease's is now: far while an action runs, the tail's end in it, none once idle (#665 r1, S6).
+    const until = this.deps.closeNow();
+    entry.until = await this.closeAt(session, token, until);
+    entry.zero = until === 0;
+  }
+
+  /**
+   * A lease's deadline in a member's documents (now and new ones), as a member's entry (#664 r1, S3: a close by your own
+   * click there goes; never so in a page a lease acts in): the new script's id.
+   */
+  private async closeAt(session: string, token: string, until: number): Promise<string | null> {
+    const added = (await this.deps.send('Page.addScriptToEvaluateOnNewDocument', { source: closeUntil(token, this.deps.closeKey, until, true), worldName: CLOSE_HOLD_WORLD, runImmediately: true }, session)) as { identifier?: unknown } | undefined;
+    return typeof added?.identifier === 'string' ? added.identifier : null;
+  }
+
+  /** #664 r1 (Opus's N1): one move at a time per member, in order; none once the lease is over. */
+  private moveOne(entry: MemberEntry, until: number): Promise<boolean> {
+    const next = entry.chain.then(async () => {
+      if (this.deps.ended() || !entry.token) return true;
+      const was = entry.until;
+      try {
+        entry.until = await this.closeAt(entry.session, entry.token, until);
+      } catch {
+        return false;
+      }
+      entry.zero = until === 0;
+      if (was) void this.deps.send('Page.removeScriptToEvaluateOnNewDocument', { identifier: was }, entry.session).catch(() => undefined);
+      return true;
+    });
+    entry.chain = next.then(() => undefined);
+    return next;
+  }
+
+  /** #664 r1 (B): while an action runs, each member's deadline renewed (a step waiting on its card outlives AFTER_MS). */
+  private renew: ReturnType<typeof setInterval> | null = null;
+  private closeRenewing(): void {
+    if (this.renew || !this.memberPages.size) return;
+    // A window your input let go stays let go while the stopped step runs on (#664 r2, Opus's S): only the next action
+    // (actionOn) holds it again.
+    this.renew = setInterval(() => void this.closeMove(this.deps.closeFar(), true), CLOSE_RENEW_MS);
+    this.renew.unref?.();
+  }
+
+  /** The renewal stopped: the action ended (its deadline goes to the tail's end), or the lease did. */
+  closeStop(): void {
+    if (this.renew) clearInterval(this.renew);
+    this.renew = null;
+  }
+
+  /** #635: whether this hold has `page` as a window of its group (#652: fully held). */
+  holdsMember(page: WebContents): boolean {
+    return Boolean(this.memberPages.get(page)?.ready);
+  }
+
+  /** #635's one rule: your input in this window: its close no longer held (this lease's entry to 0, at once). */
+  async closeRelease(page: WebContents): Promise<void> {
+    const entry = this.memberPages.get(page);
+    // Already let go (#664 r1, Sonnet's N2).
+    if (!entry?.token || entry.zero) return;
+    await this.moveOne(entry, 0);
+  }
+
+  /**
+   * #635: every member's close deadline moved (far as an action begins and while it runs, `sendsUntil` as it ends),
+   * the last script replaced. False if one couldn't be moved: an action is refused then (#664 r1, Opus's S: fail
+   * closed, as an install that fails is); a later move's failure leaves its last deadline (a few seconds at most: S1).
+   */
+  async closeMove(until: number, skipReleased = false): Promise<boolean> {
+    const entries = [...this.memberPages].filter(([page, entry]) => !page.isDestroyed?.() && !(skipReleased && entry.zero)).map(([, entry]) => entry);
+    const moved = await Promise.all(entries.map((entry) => this.moveOne(entry, until)));
+    return moved.every(Boolean);
   }
 
   /**
@@ -500,7 +772,8 @@ export class WorkerHold {
         await this.deps.send('Target.setAutoAttach', MEMBER_AUTO_ATTACH, sessionId);
       }
     } catch {
-      if (!this.deps.ended() && this.members.has(sessionId)) this.failed = true;
+      // One action refused (#665 r1, N): a window's frame, never sticky.
+      if (!this.deps.ended() && this.members.has(sessionId)) this.childFailed = true;
       return;
     }
     if (waiting) await this.deps.send('Runtime.runIfWaitingForDebugger', {}, sessionId).catch(() => undefined);

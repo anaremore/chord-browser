@@ -13,13 +13,14 @@
  * panel: on disk for a normal window, in memory for a private one, and not
  * at all with "Keep recent screenshots" off.
  */
-import { captureScale, effectsHost, intersectRect, MIN_AREA, pageToUi, screenshotFilename, uiToPage, type ScreenshotEntry, type ScreenshotKind, type ShotRect } from '@chord/core';
+import { randomBytes } from 'node:crypto';
+import { captureScale, effectsHost, intersectRect, MIN_AREA, pageToUi, SCREENSHOT_LIMITS, screenshotFilename, uiToPage, type ScreenshotEntry, type ScreenshotKind, type ShotRect } from '@chord/core';
 import type { CaptureHit, ScreenshotChoice, ScreenshotItem } from '@chord/ipc';
 import { clipboard, ClipboardItem, type WebContents } from 'electron';
 import { withDebugger } from '../debugger-queue';
 import { pageCall } from '../page-call';
 import type { AppWindow } from '../window';
-import { FORGET_SCRIPT, hitScript, PICKED_SCRIPT, SHOT_WORLD, stepScript } from './scripts';
+import { expandCss, FORGET_SCRIPT, FRAMES_SCRIPT, hitScript, markName, markScript, PICKED_SCRIPT, RESTORE_SCRIPT, SHOT_WORLD, stepScript, stillCss } from './scripts';
 import { MemoryShots, newShotId, type ShotStore } from './store';
 
 /** The thumbnail's width in the downloads panel's list, in image pixels. */
@@ -30,6 +31,14 @@ const ASK_SIDE = 1568;
 const HIT_MS = 500;
 /** How long a capture may take before it's given up on (a whole long page takes a moment). */
 const CAPTURE_MS = 15_000;
+/**
+ * How long the thumbnail and the assistant's copy may each take, once the picture itself is taken: a stalled one is left
+ * out (no thumbnail, no Ask about it) rather than keeping a page drawn whole for its scroller meanwhile (#657 CI: on
+ * Windows a JPEG capture after the PNG once stalled past 5 s).
+ */
+const EXTRA_MS = 2_000;
+/** How long finding and drawing a page's main scroller whole may take (#656): a long page has many elements to look at. */
+const EXPAND_MS = 3_000;
 
 /** What the page's isolated world says about the picked element (scripts.ts). */
 interface Picked {
@@ -198,7 +207,8 @@ export class Screenshots {
     return Promise.all(
       (await store.list()).map(async (entry) => {
         const thumb = await store.thumb(entry.id);
-        return { ...entry, thumb: thumb ? `data:image/jpeg;base64,${thumb.toString('base64')}` : null, assistant: this.deps.assistantReady(w, entry.url) };
+        // None, or one left out (it didn't answer in time, #657): the list's plain placeholder, never an empty image.
+        return { ...entry, thumb: thumb?.byteLength ? `data:image/jpeg;base64,${thumb.toString('base64')}` : null, assistant: this.deps.assistantReady(w, entry.url) };
       }),
     );
   }
@@ -217,9 +227,10 @@ export class Screenshots {
     if (action === 'assistant') {
       const ask = last?.entry.id === id ? last.ask : await store.ask(id);
       const thumb = last?.entry.id === id ? last.thumb : await store.thumb(id);
-      if (!ask || !thumb || !this.deps.assistantReady(w, entry.url)) return;
+      if (!ask || !this.deps.assistantReady(w, entry.url)) return;
       const k = Math.min(1, ASK_SIDE / Math.max(entry.width, entry.height));
-      this.deps.askAssistant(w.id, { mime: 'image/jpeg', width: Math.round(entry.width * k), height: Math.round(entry.height * k), bytes: ask, thumb });
+      // A thumbnail left out (#657): the composer shows the picture it sends instead, never an empty one.
+      this.deps.askAssistant(w.id, { mime: 'image/jpeg', width: Math.round(entry.width * k), height: Math.round(entry.height * k), bytes: ask, thumb: thumb?.byteLength ? thumb : ask });
       return;
     }
     if (action === 'copy') {
@@ -302,10 +313,38 @@ export class Screenshots {
     const debug = c.contents.debugger;
     const mine = !debug.isAttached();
     if (mine) debug.attach('1.3');
+    // A page that scrolls inside a panel (#656): its main scroller marked and drawn whole by user stylesheets for the
+    // capture. Set once marking was asked for, answered or not: a mark that lands after its wait is undone all the same
+    // (the restore queues behind it in the same world, and does nothing when nothing was marked).
+    let attr: string | null = null;
+    const sheets: { still?: string; expand?: string } = {};
+    // A sheet whose insert outlasted its wait still lands, its key known only then: taken off as soon as it does (a
+    // slow runner's took more than half a second, and the page stayed drawn whole, #657 CI). Never left on the page.
+    const late: Promise<string>[] = [];
+    const insert = async (css: string): Promise<string | undefined> => {
+      const call = c.contents.insertCSS(css, { cssOrigin: 'user' });
+      const key = await pageCall(call.then((k): string | null => k), null, EXPAND_MS);
+      if (key === null) late.push(call);
+      return key ?? undefined;
+    };
     try {
       const send = <T>(method: string, params?: object) => pageCall(debug.sendCommand(method, params) as Promise<T>, null, CAPTURE_MS);
-      const metrics = await send<Metrics>('Page.getLayoutMetrics');
+      let metrics = await send<Metrics>('Page.getLayoutMetrics');
       if (!metrics) return null;
+      if (choice.kind === 'page' && metrics.cssContentSize.height <= metrics.cssVisualViewport.clientHeight + 1) {
+        attr = markName(randomBytes(6).toString('hex'));
+        const run = (code: string, fallback: unknown, ms: number) => pageCall(c.contents.executeJavaScriptInIsolatedWorld(SHOT_WORLD, [{ code }]), fallback, ms);
+        // At most what a picture holds a side (#657 r1, S3): a list that draws every row for its box stops there.
+        const marked = (await run(markScript(attr, SCREENSHOT_LIMITS.side), null, EXPAND_MS)) as { height?: unknown } | null;
+        if (marked && typeof marked.height === 'number') {
+          // User origin: its !important beats the page's, inline ones too, and the page's style-src doesn't apply.
+          // Each with a wait, as every call on the page here (#657 r2, S-1): a hung page never holds the debugger queue.
+          sheets.still = await insert(stillCss(attr));
+          sheets.expand = await insert(expandCss(attr, marked.height));
+          await run(FRAMES_SCRIPT, null, HIT_MS);
+          metrics = (await send<Metrics>('Page.getLayoutMetrics')) ?? metrics;
+        }
+      }
       const region = await this.region(c, choice, metrics);
       if (!region || region.width < 1 || region.height < 1) return null;
       // The protocol clips in the view's own pixels: the page's CSS pixels times its zoom. The page's
@@ -320,11 +359,20 @@ export class Screenshots {
       const png = Buffer.from(shot.data, 'base64');
       // The thumbnail: its top, at most 16:10, small and as a JPEG, made by Chromium too.
       const top = { ...clip, height: Math.min(clip.height, clip.width * 0.625) };
-      const small = await send<{ data: string }>('Page.captureScreenshot', { format: 'jpeg', quality: 70, captureBeyondViewport: true, clip: { ...top, scale: Math.min(1, THUMB_WIDTH / (clip.width * screen)) } });
+      const extra = <T>(method: string, params?: object) => pageCall(debug.sendCommand(method, params) as Promise<T>, null, EXTRA_MS);
+      const small = await extra<{ data: string }>('Page.captureScreenshot', { format: 'jpeg', quality: 70, captureBeyondViewport: true, clip: { ...top, scale: Math.min(1, THUMB_WIDTH / (clip.width * screen)) } });
       // What the assistant is sent, if you ask it: the whole picture, at most 1,568 px a side.
-      const sized = await send<{ data: string }>('Page.captureScreenshot', { format: 'jpeg', quality: 80, captureBeyondViewport: true, clip: { ...clip, scale: Math.min(scale, ASK_SIDE / (Math.max(clip.width, clip.height) * screen)) } });
+      const sized = await extra<{ data: string }>('Page.captureScreenshot', { format: 'jpeg', quality: 80, captureBeyondViewport: true, clip: { ...clip, scale: Math.min(scale, ASK_SIDE / (Math.max(clip.width, clip.height) * screen)) } });
       return { png, thumb: Buffer.from(small?.data ?? '', 'base64'), ask: sized?.data ? Buffer.from(sized.data, 'base64') : null, width: png.readUInt32BE(16), height: png.readUInt32BE(20) };
     } finally {
+      if (attr && !c.contents.isDestroyed()) {
+        // The scroller back to its size first, transitions still off; then every scroll put back where it was (a side nav
+        // its row stretched lost its own, #657 r1 B2), the marks off, and last the transitions back on.
+        if (sheets.expand) await pageCall(c.contents.removeInsertedCSS(sheets.expand), null, EXPAND_MS);
+        await pageCall(c.contents.executeJavaScriptInIsolatedWorld(SHOT_WORLD, [{ code: RESTORE_SCRIPT }]), null, HIT_MS);
+        if (sheets.still) await pageCall(c.contents.removeInsertedCSS(sheets.still), null, EXPAND_MS);
+        for (const call of late) void call.then((key) => (c.contents.isDestroyed() ? undefined : c.contents.removeInsertedCSS(key))).catch(() => undefined);
+      }
       if (mine && debug.isAttached()) debug.detach();
     }
   }

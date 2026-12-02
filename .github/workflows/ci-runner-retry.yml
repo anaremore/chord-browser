@@ -1,0 +1,40 @@
+name: CI runner retry
+
+# A CI job GitHub never gave a runner (macOS arm64 at times: "The job was not acquired by Runner of type hosted even
+# after multiple attempts") never ran, so it says nothing about the code; but its run fails, and on main the wave stops
+# (#674: 11 macOS jobs in 40 CI runs to 2026-12-01). When a CI run completes with one, its failed jobs are run again,
+# up to 3 attempts in all (scripts/ci/runner-retry.mjs). A job cancelled for another reason (a newer run of its group,
+# cancelled by hand) is left alone. A workflow of its own, started when CI completes, as ci-main-failed.yml is; it
+# runs main's own copy of the script, never a pull request's.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions:
+  contents: read
+
+jobs:
+  retry:
+    name: Run again what never got a runner
+    if: github.event.workflow_run.conclusion == 'failure' || github.event.workflow_run.conclusion == 'cancelled'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      # The run's jobs read, and its failed jobs run again.
+      actions: write
+      # Each job's annotations: GitHub's reason it was cancelled.
+      checks: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: scripts/ci
+          persist-credentials: false
+      - name: Run again the failed jobs, if some never got a runner
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        run: node scripts/ci/runner-retry.mjs "$REPO" "$RUN_ID" "$ATTEMPT"

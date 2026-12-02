@@ -15,6 +15,8 @@ vi.mock('electron', () => {
   const any: object = new Proxy(function () {}, { get: (_t, k) => (k === 'then' ? undefined : any), apply: () => any, construct: () => any });
   return new Proxy({} as Record<string | symbol, unknown>, { get: (_t, k) => (k === 'then' ? undefined : any), has: () => true });
 });
+// Windows' shortcuts (Ctrl+Alt+[), on every platform these tests run on (#655): keyboard.ts reads platform.ts as it loads.
+vi.mock('../../src/main/platform', async (original) => ({ ...(await original<object>()), platform: 'win32' }));
 const { attachShortcuts, keyInputOf } = await import('../../src/main/keyboard');
 
 const ALT_GRAPH = 1 << 15;
@@ -50,7 +52,7 @@ function route(input: ReturnType<typeof press>) {
   return { ran, prevented };
 }
 
-describe.skipIf(process.platform === 'darwin')('AltGr on the bracket keys is typing, never the panes’ keys (#563)', () => {
+describe('AltGr on the bracket keys is typing, never the panes’ keys (#563)', () => {
   it('reads AltGr from Electron’s raw modifiers', () => {
     expect(keyInputOf(press('[', 'BracketLeft', 'ctrl-alt-altgr')).altGraph).toBe(true);
     expect(keyInputOf(press('[', 'BracketLeft', 'ctrl-alt')).altGraph).toBe(false);

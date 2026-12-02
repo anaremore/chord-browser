@@ -78,7 +78,7 @@ import { AutoPip } from './auto-pip';
 import { placeOnDisplays } from './bounds';
 import { buildActs } from './assistant/preview';
 import { attachContextMenu } from './context-menu';
-import { isAgentInput } from './control/input';
+import { clicksTheTab, isAgentInput, usesTheTab } from './control/input';
 import { DevTools } from './devtools';
 import { DrmNotices, drmServiceFor, findBrowsers, launchEnv } from './drm';
 import { Effects } from './effects/service';
@@ -97,6 +97,7 @@ import { MiniWindows } from './mini-window';
 import { MediaWatcher } from './media';
 import { liveOf, Peeks } from './peek';
 import type { Going } from './agents/chords';
+import { noLongerShared, sharesEnded } from './agents/shares';
 import { buildAgentTabMenu, buildAppMenu, buildChordMenu, buildFavoriteMenu, buildFolderMenu, buildSplitMenu, buildTabMenu, OPTIONS_MENU_WIDTH, type AgentShareMenu } from './menu';
 import type { PermissionBroker } from './permissions';
 import { Previews } from './previews';
@@ -291,6 +292,8 @@ export class Browser {
   agentShare: ((windowId: WindowId, nodeId: NodeId, agentId?: string) => void) | null = null;
   /** The tab menu's item for a tab: whom it can be shared with, or whom it's shared with now; null for none. Set by main. */
   agentShareMenu: ((nodeId: NodeId) => AgentShareMenu | null) | null = null;
+  /** #548 r2: every tab shared with an agent now, and with whom (its name): a sign-ins change's toast says which ended. */
+  agentShares: (() => ReadonlyMap<string, string>) | null = null;
   /** Whether any tab is shared with an agent now (its bar). Set by main. */
   agentSharing: (() => boolean) | null = null;
   /** The agents' tabs at full speed for their session (#358: AgentChords.fullSpeedTabs), parked off screen; set with the agents. */
@@ -325,6 +328,8 @@ export class Browser {
   assistantBars = false;
   /** Your key or click in a tab's page (never input Chord sends): the assistant stops acting there (S18 M2e-2a). Set by main. */
   userInput: ((nodeId: NodeId, why: string) => void) | null = null;
+  /** #635: your key or click in a popup window (not a tab): it may be a window of an acted tab's group. Set by main. */
+  userWindowInput: ((contents: WebContents) => void) | null = null;
   /** What's on screen changed outside the store (Peek, a window minimized): the assistant checks its acting. Set by main. */
   screenChanged: (() => void) | null = null;
   /** The assistant's panel width (DESIGN.md §3: 380, 320–560). */
@@ -663,6 +668,13 @@ export class Browser {
       onOpenedBehind: (_floatingId, windowId, nodeId) =>
         this.windows.get(windowId)?.toast({ id: `opened-behind:${nodeId}`, message: 'Opened in a new tab', action: { label: 'Show', command: { t: 'tab.activate', windowId, nodeId } } }),
       onPopupCreated: (contents, openerNodeId) => {
+        // #635 and #652's one rule: your key or click there, as the page sees it (never Chord's for the assistant).
+        contents.on('before-input-event', (_event, input) => {
+          if (usesTheTab(input) && !isAgentInput(contents)) this.userWindowInput?.(contents);
+        });
+        contents.on('before-mouse-event', (_event, mouse) => {
+          if (clicksTheTab(mouse) && !isAgentInput(contents)) this.userWindowInput?.(contents);
+        });
         // Open until it closes: the tab's share is never shown ended on a check meanwhile, whatever page it's on (#517
         // round 3, B6). A popup's own popups count for the tab too (openerNodeId is the tab's).
         contents.once('destroyed', options.screenShare.popupOpened(openerNodeId));
@@ -2729,13 +2741,16 @@ export class Browser {
     const place = { section: tab.section, parentId: tab.parentId, rank: tab.rank };
     const reloads = state.chords[from]?.profileId !== to.profileId;
     // A shared tab's page closes with other sign-ins, and its share ends: the move's own toast says so (replacing shareLost's).
-    const unshared = reloads && this.options.screenShare.isShared(nodeId);
+    const presenting = reloads && this.options.screenShare.isShared(nodeId);
+    // So does a tab shared with an agent: it was shared with these sign-ins only (#546).
+    const agentMenu = reloads ? this.agentShareMenu?.(nodeId) : null;
+    const unshared = presenting || (agentMenu != null && 'sharedWith' in agentMenu);
     this.store.dispatch({ t: 'node.moveToChord', nodeId, chordId });
     const offer = this.routeOffer(tab.url, chordId, w);
     w.toast({
       id: unshared ? `share-ended:${nodeId}` : `tab-moved:${nodeId}`,
       message: unshared ? `Moved to ${to.name} (sign-ins differ, so it reloaded and is no longer shared)` : reloads ? `Moved to ${to.name} (sign-ins differ, so it reloaded)` : `Moved to ${to.name}`,
-      ...(unshared ? { whilePresenting: true } : {}),
+      ...(presenting ? { whilePresenting: true } : {}),
       action: { label: 'Undo', command: { t: 'node.moveToChord', nodeId, chordId: from, place } },
       // The second move of a site's page to this chord: offer a route on the same toast.
       ...(offer ? { also: { message: `Always open ${offer} here?`, action: { label: 'Always', command: { t: 'linkRoute.set', host: offer, chordId } } } } : {}),
@@ -2940,12 +2955,17 @@ export class Browser {
     if (!chord || chord.private || (chord.profileId !== DEFAULT_PROFILE) === separate) return;
     const previous = chord.profileId;
     const ownProxy = chord.proxy ?? null;
+    const sharedBefore = this.agentShares?.() ?? new Map();
     this.store.dispatch({ t: 'chord.profile', chordId, profileId: separate ? uuidv7() : DEFAULT_PROFILE });
     if (!w) return;
+    // A tab shared with an agent was shared with these sign-ins only: its share ended, said so (#548 r2).
+    const ended = noLongerShared(sharesEnded(sharedBefore, this.agentShares?.() ?? new Map()));
     const shared = ownProxy ? `“${chord.name}” shares sign-ins with your other chords again, and their proxy.` : `“${chord.name}” shares sign-ins with your other chords again.`;
     w.toast({
       id: `chord-signins:${chordId}`,
-      message: separate ? `“${chord.name}” keeps its own sign-ins now. Its tabs reloaded, signed out.` : shared,
+      message: separate
+        ? `“${chord.name}” keeps its own sign-ins now. Its tabs reloaded, signed out${ended ? `, and are ${ended}` : ''}.`
+        : `${shared}${ended ? ` Its tabs reloaded, and are ${ended}.` : ''}`,
       action: { label: 'Undo', command: ownProxy ? { t: 'chord.proxy', chordId, proxy: ownProxy, profileId: previous } : { t: 'chord.profile', chordId, profileId: previous } },
     });
   }
@@ -2961,13 +2981,16 @@ export class Browser {
     if (!chord || chord.private || sameProxy(chord.proxy, proxy)) return;
     const previous = { proxy: chord.proxy ?? null, profileId: chord.profileId };
     const separate = proxy !== null && chord.profileId === DEFAULT_PROFILE;
+    const sharedBefore = this.agentShares?.() ?? new Map();
     this.store.dispatch({ t: 'chord.proxy', chordId, proxy, ...(separate ? { profileId: uuidv7() } : {}) });
     const now = this.store.state.chords[chordId];
     if (!w || !now || sameProxy(now.proxy, previous.proxy)) return;
+    // Its own sign-ins came with the proxy: a tab shared with an agent stopped being shared, said so (#548 r2).
+    const ended = noLongerShared(sharesEnded(sharedBefore, this.agentShares?.() ?? new Map()));
     w.toast({
       id: `chord-proxy:${chordId}`,
       message: separate
-        ? `“${chord.name}” keeps its own sign-ins and proxy now. Its tabs reloaded, signed out.`
+        ? `“${chord.name}” keeps its own sign-ins and proxy now. Its tabs reloaded, signed out${ended ? `, and are ${ended}` : ''}.`
         : proxy
           ? `“${chord.name}” uses its own proxy now.`
           : `“${chord.name}” uses the proxy for all chords again.`,

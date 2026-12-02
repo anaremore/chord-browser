@@ -7,7 +7,7 @@
 import { committedTitle } from './page-title';
 import { uuidv7, chordsFor, countShows, isCrossSite, isInternalUrl, isNeverReadable, pageBadge, placeKey, usableDataIcon, nodeOf, type Command, type LiveTab, type NodeId, type State, type TabCount, type TabNode, type TabSandbox, type WindowId, type ChordId, looserMark, sandboxPolicy } from '@chord/core';
 import { isAgentInput } from './control/input';
-import { anyUserLease, noteUserTab, userTabCatching, userTabCopied, userTabMemberGoing, userTabReachMember, userTabReachNavigation, userTabReachOpen } from './control/user-watch';
+import { anyUserLease, noteUserTab, userTabCatching, userTabCopied, userTabCopyUnheard, userTabGroupJoined, userTabMemberGoing, userTabNewDocument, userTabReachMember, userTabReachNavigation, userTabReachOpen } from './control/user-watch';
 import { reachAddress, reachPending, reachSettled, setReachGroup } from './control/reach';
 import type { NavState } from '@chord/data';
 import { frameRadius } from '@chord/tokens';
@@ -80,6 +80,21 @@ export function openerRoot(contents: WebContents): WebContents {
   let root = contents;
   for (let i = 0, up = startedBy.get(root); up && up !== root && i < 64; i++, up = startedBy.get(root)) root = up;
   return root;
+}
+
+/**
+ * #652: who opened a page, recorded (openedBy's only writer: a source-scan row keeps it so), and the page handed to
+ * every lease whose group it has just joined, held before the next input (control/workers.ts' join). Called as the
+ * page is made (adopt, createWindow: its target is attachable then, measured: S-a).
+ */
+function recordOpener(guest: WebContents, by: WebContents): void {
+  openedBy.set(guest, by);
+  // Never in the way of the page being made (#665 r1, Sonnet's N2): a failure here refuses the next action anyway.
+  try {
+    userTabGroupJoined(guest);
+  } catch {
+    /* the backstop (actionOn) takes it on */
+  }
 }
 
 /** Each page `contents` came from, nearest first: its opener, its opener's, …, through closed ones too. */
@@ -1203,6 +1218,8 @@ export class TabManager {
       this.deps.onVisit(url, '', nodeId);
     };
     contents.on('did-navigate', (_event, url, code) => {
+      // Another document at the top: its copy report is heard again (#560 round 1, B1).
+      userTabNewDocument(contents);
       // An agent's tab's blank first page (createView): never its address.
       if (this.priming.has(contents)) return;
       // A new page: the last one's count goes with it.
@@ -1272,6 +1289,11 @@ export class TabManager {
     contents.ipc.on('page:copied', (event) => {
       if (!agentPage && !event.senderFrame?.parent) userTabCopied(contents);
     });
+    // The page rewrote itself (#560 round 1, B1): its copy report can be stopped by the page from here on, so the
+    // assistant's lease takes any change of the clipboard as the page's, until the top frame has another document.
+    contents.ipc.on('page:copyUnheard', (event) => {
+      if (!agentPage && !event.senderFrame?.parent) userTabCopyUnheard(contents);
+    });
     // A frame of an agent's tab, as its preload starts: is an action's guard up? (agent-guard.ts' installFrameGuard)
     contents.ipc.on('page:agentGuardState', (event) => {
       event.returnValue = agentPage && agentGuardUp(contents);
@@ -1318,7 +1340,7 @@ export class TabManager {
     watchGestures(contents);
     // #607: never while another window of its group is being acted in (before #621's cap counts it); then #606's sandbox rules.
     contents.setWindowOpenHandler((details) =>
-      reachOpenRefused(contents, details.url)
+      !isMenuIntent(contents, details) && reachOpenRefused(contents, details.url)
         ? { action: 'deny' }
         : this.capped(nodeId, contents, details, agentPage, () => scriptsOffFor(contents, cleanTopFor(contents, details.url, this.marked(nodeId), this.openFrom(nodeId, details, agentPage, contents)))),
     );
@@ -1447,7 +1469,7 @@ export class TabManager {
             // guard (#613 r2, Fable's S1) and #607's reach group, so a `noopener` guest has no record, like every other
             // adopt (#610 r1, S1); #632's chain cap counts it anyway (noteMade).
             const by = guest.opener ? (electronContents.fromFrame(guest.opener) ?? page) : undefined;
-            if (by) openedBy.set(guest, by);
+            if (by) recordOpener(guest, by);
             noteMade(guest, page);
             if (!this.deps.onMiniGuest?.(openerNodeId, url, guest)) return closeLater(guest);
             return guest;
@@ -1507,7 +1529,7 @@ export class TabManager {
           if (node?.kind !== 'tab' || this.deps.agentTab?.(openerNodeId) || this.deps.sessionFor(node) !== guest.session) return closeLater(guest);
           // Only with an opener (#610 r1, S1): a `noopener` one is in a group of its own.
           const by = guest.opener ? (electronContents.fromFrame(guest.opener) ?? pageOf(this.views.get(openerNodeId))) : undefined;
-          if (by) openedBy.set(guest, by);
+          if (by) recordOpener(guest, by);
           noteMade(guest, pageOf(this.views.get(openerNodeId)));
           if (this.deps.onPeekGuest(openerNodeId, url, guest)) return guest;
           // Peek can't take it now (growing, about 300 ms; or its window isn't showing the pinned tab): a tab behind, said.
@@ -1568,7 +1590,7 @@ export class TabManager {
   private adoptAsTab(windowId: WindowId, chordId: ChordId, by: WebContents | undefined, url: string, guest: WebContents, background: boolean): NodeId | null {
     const nodeId = uuidv7();
     this.adopting.set(nodeId, guest);
-    if (by) openedBy.set(guest, by);
+    if (by) recordOpener(guest, by);
     // Its address till its first page commits: what its page is. One its opener can still reach (`window.opener`) could
     // be written into at the address asked for (open, stop, document.write), so that one shows about:blank, as Chrome.
     const shown = guest.opener ? 'about:blank' : url;
@@ -1832,10 +1854,10 @@ export class TabManager {
     watchGestures(contents);
     // #607: never while another window of its group is being acted in (before #621's cap counts it); then #606's sandbox rules.
     contents.setWindowOpenHandler((details) =>
-      reachOpenRefused(contents, details.url) ? { action: 'deny' } : this.capped(openerNodeId, contents, details, false, () => scriptsOffFor(contents, this.openFrom(openerNodeId, details, undefined, contents))),
+      !isMenuIntent(contents, details) && reachOpenRefused(contents, details.url) ? { action: 'deny' } : this.capped(openerNodeId, contents, details, false, () => scriptsOffFor(contents, this.openFrom(openerNodeId, details, undefined, contents))),
     );
     // Who opened it, kept whatever the page does to `window.opener` (#605 r2, SF1); a `noopener` one has none (#610 r1, S1).
-    if (contents.opener) openedBy.set(contents, opener);
+    if (contents.opener) recordOpener(contents, opener);
     startedBy.set(contents, opener);
     contents.on('did-create-window', (child) => this.wirePopup(child, openerNodeId, contents));
     this.deps.onPopupCreated(contents, openerNodeId);
