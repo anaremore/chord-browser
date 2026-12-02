@@ -65,7 +65,7 @@ const AUTO_ATTACH = {
 const NETWORK_BUFFERS = { maxTotalBufferSize: 64 * 1024, maxResourceBufferSize: 16 * 1024, maxPostDataSize: 0 };
 
 /** What the lease caught, for the chat (a muted row each). */
-export type UserTabNote = 'file' | 'dialog' | 'popup' | 'clipboard' | 'unload' | 'external' | 'print' | 'related' | 'reach' | 'reachOpen' | 'reachSelf' | 'workerStopped' | 'workerLate' | 'frameGone' | 'close' | 'asked';
+export type UserTabNote = 'file' | 'dialog' | 'popup' | 'clipboard' | 'unload' | 'external' | 'print' | 'related' | 'reach' | 'reachOpen' | 'reachSelf' | 'workerStopped' | 'workerLate' | 'frameGone' | 'close' | 'memberClose' | 'asked';
 
 /** A download the assistant's click started: its name (made safe) and where it comes from (its redirects' end). */
 export interface UserTabDownload {
@@ -200,6 +200,10 @@ interface Lease {
   printToken: string;
   /** #624: the tab's close token (closeTokenOf): its own, never the print hold's (Fable's review). */
   closeToken: string;
+  /** #635, S2: this lease's own key among a page's close deadlines (its tab's, and its group's windows'). */
+  closeKey: string;
+  /** #635 (N6): the group's windows whose held close was said this lease (once each). */
+  membersClosing: WeakSet<WebContents>;
   /**
    * #346: a frame in another process taken on by this lease after it began (one a lease it superseded had: auto-attach
    * never announces it again), held as one announced is.
@@ -219,6 +223,8 @@ interface Lease {
 const leases = new WeakMap<WebContents, Lease>();
 /** Pages that have had a lease, till it's over (anyUserLease prunes them): a cheap "none at all" for every navigation. */
 const leased = new Set<WebContents>();
+/** #635: leases handed out to an action (a window of their group is held then). */
+const handedOutLeases = new WeakSet<object>();
 /** Every lease handed out and not yet over, across tabs (#560 round 4): a lease's start taken amid another's is known. */
 const onLeases = new Set<Lease>();
 /** Put-backs under way, across tabs (#560 round 4). */
@@ -285,6 +291,24 @@ function notePrint(lease: Lease): void {
   lease.deps.note('print', '');
 }
 
+/**
+ * #635 (S3, S4, N6): a window of the group tried to close itself while held: said once per window a lease, naming that
+ * window only as the private rule allows (its address as `from`: a site you keep private names nothing).
+ */
+function noteMemberClose(lease: Lease, page: WebContents): void {
+  if (lease.membersClosing.has(page)) return;
+  lease.membersClosing.add(page);
+  // As noteUserTab's `fromPage` (#664 r1, Sonnet's S): a private or off chord's window, or one whose address can't be
+  // read, named by nothing.
+  let from: string | undefined;
+  try {
+    from = page.isDestroyed() ? undefined : page.getURL();
+  } catch {
+    from = undefined;
+  }
+  lease.deps.note('memberClose', '', from, page);
+}
+
 /** #624: the page tried to close itself while held: said once a lease; the page is left open (Fable's review). */
 function noteClose(lease: Lease): void {
   lease.closeHeldAt = Date.now();
@@ -299,7 +323,7 @@ function noteClose(lease: Lease): void {
  */
 async function moveClose(debug: Electron.Debugger, lease: Lease, until: number, renew = false): Promise<void> {
   if (renew && lease.ended) return;
-  const added = await command(debug, 'Page.addScriptToEvaluateOnNewDocument', { source: closeUntil(lease.closeToken, until), worldName: CLOSE_HOLD_WORLD, runImmediately: true }).catch(() => null);
+  const added = await command(debug, 'Page.addScriptToEvaluateOnNewDocument', { source: closeUntil(lease.closeToken, lease.closeKey, until), worldName: CLOSE_HOLD_WORLD, runImmediately: true }).catch(() => null);
   const id = scriptId(added);
   if (!id) return;
   if (renew && lease.ended) return void (await command(debug, 'Page.removeScriptToEvaluateOnNewDocument', { identifier: id }).catch(() => undefined));
@@ -409,6 +433,37 @@ export function userLeaseLost(contents: object): boolean {
   return lost.has(contents as WebContents);
 }
 
+/** #635: acted tabs whose step under way your input in a window of their group stopped (its lease kept). */
+const stoppedByYou = new WeakSet<WebContents>();
+
+/** Whether the step under way here was stopped by your input in a window of its group (its refusal says that). */
+export function userStoppedFromMember(contents: object): boolean {
+  return stoppedByYou.has(contents as WebContents);
+}
+
+/**
+ * #635 and #652's one rule (the planner's call on #652's review): your key or click in a window of a leased tab's group.
+ * That window's own action goes through: its close is no longer held (its deadline to 0 at once; the in-script check of
+ * your activation covers the race). A step under way in the acted tab stops (lost for it), and the chat says so. The
+ * hold stays: the lease is never released, what the tab and its group send stays held through the tail, and the lease
+ * ends on its own timer (a member page chooses what your click does there, so it's never a lever that turns the hold
+ * off: #652 review B2). In the tail only, nothing stops and nothing is said. Returns the acted tabs whose step stopped.
+ */
+export function userTabMemberInput(page: WebContents): WebContents[] {
+  const stopped: WebContents[] = [];
+  for (const acted of leased) {
+    const lease = leases.get(acted);
+    if (acted === page || !lease || lease.ended || !handedOutLeases.has(lease) || !lease.workers.holdsMember(page)) continue;
+    void lease.workers.closeRelease(page);
+    if (lease.actions > 0) {
+      lost.add(acted);
+      stoppedByYou.add(acted);
+      stopped.push(acted);
+    }
+  }
+  return stopped;
+}
+
 /** A lease beginning, for anything that must close itself for it (the vault's menu: Neon's B7 on #147). */
 const beginning = new Set<(contents: WebContents) => void>();
 export function onUserLease(listener: (contents: WebContents) => void): () => void {
@@ -465,6 +520,9 @@ export async function beginUserAction(contents: WebContents, owner: string, deps
     // #608: a worker of its sites that couldn't be held: no action here (fail closed).
     if (lease.workers.failed) return NOT_ON('workers');
     lease.actions++;
+    // #635's one rule: a step your input in a window of the group stopped was that step's only: this one goes on.
+    lost.delete(contents);
+    stoppedByYou.delete(contents);
     if (lease.tailTimer) clearTimeout(lease.tailTimer);
     lease.tailTimer = null;
     lease.going = null;
@@ -555,6 +613,8 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
     selfTarget: null,
     printToken: printTokenOf(contents),
     closeToken: closeTokenOf(contents),
+    closeKey: randomBytes(8).toString('hex'),
+    membersClosing: new WeakSet(),
     adopt: () => undefined,
     onMessage: () => undefined,
     onDetach: () => undefined,
@@ -594,6 +654,12 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
     note: (what) => {
       if (!lease.ended) deps.note(what, '');
     },
+    // #635: each window of the group's own close, held as the tab's is: its own token, this lease's entry.
+    closeTokenOf: (page) => closeTokenOf(page),
+    closeKey: lease.closeKey,
+    // S1: never longer than the action's own life (AFTER_MS on), renewed as actions go on.
+    closeFar: () => Date.now() + AFTER_MS,
+    closeHeld: (page) => noteMemberClose(lease, page),
   });
   /** What the action's click sets off, in the page or a frame: caught for the chat (each command bounded). */
   // Every catch on, or none: one that fails (or times out) fails the lease closed, as Fetch does (Neon's B3 on #150).
@@ -650,7 +716,7 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
     // #624: the page's own close, held in its top frame (a frame's close() of its top runs the top's beforeunload).
     if (sessionId === undefined) {
       await addPrintScript(undefined, { source: closeHold(lease.closeToken), worldName: CLOSE_HOLD_WORLD, runImmediately: true });
-      lease.closeUntilScript = await addPrintScript(undefined, { source: closeUntil(lease.closeToken, lease.printHoldUntil), worldName: CLOSE_HOLD_WORLD, runImmediately: true });
+      lease.closeUntilScript = await addPrintScript(undefined, { source: closeUntil(lease.closeToken, lease.closeKey, lease.printHoldUntil), worldName: CLOSE_HOLD_WORLD, runImmediately: true });
     }
   };
   const catching = async (sessionId?: string) => {
@@ -860,7 +926,9 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
   if (!(await lease.workers.begin()) && !lease.ended && !me.cancelled) return giveUp('workers');
   if (lease.ended || lease.frameFailed || me.cancelled || contents.isDestroyed() || !debug.isAttached()) return giveUp();
   handedOut = true;
+  handedOutLeases.add(lease);
   lost.delete(contents);
+  stoppedByYou.delete(contents);
   leases.set(contents, lease);
   leased.add(contents);
   for (const l of onLeases) if (l.ended) onLeases.delete(l);
@@ -1076,6 +1144,9 @@ function endAction(contents: WebContents, lease: Lease): void {
   lease.sendsUntil = started + TAIL_MS;
   // #624: the page's close held as long as what it sends is (its unload's sends after that are its own).
   void moveClose(contents.debugger, lease, lease.sendsUntil, true);
+  // #635: the group's windows' closes too, held as long as what they send is (their renewal stopped first: #664 r1).
+  lease.workers.closeStop();
+  void lease.workers.closeMove(lease.sendsUntil);
   // #608, N3: the shared workers send as ever once the tail is over (not at the lease's end, up to CARD_WAIT_MS on).
   lease.tailTimer = setTimeout(() => {
     lease.tailTimer = null;
@@ -1281,7 +1352,7 @@ function letPrintsGo(contents: WebContents, lease: Lease): void {
       .catch(() => undefined);
   }
   // #624: the page's close let go of with them (its deadline over), ahead of the queue.
-  void command(debug, 'Page.addScriptToEvaluateOnNewDocument', { source: closeUntil(lease.closeToken, 0), worldName: CLOSE_HOLD_WORLD, runImmediately: true })
+  void command(debug, 'Page.addScriptToEvaluateOnNewDocument', { source: closeUntil(lease.closeToken, lease.closeKey, 0), worldName: CLOSE_HOLD_WORLD, runImmediately: true })
     .then((added) => {
       const identifier = scriptId(added);
       if (identifier) return command(debug, 'Page.removeScriptToEvaluateOnNewDocument', { identifier });

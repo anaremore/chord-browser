@@ -78,7 +78,7 @@ import { AutoPip } from './auto-pip';
 import { placeOnDisplays } from './bounds';
 import { buildActs } from './assistant/preview';
 import { attachContextMenu } from './context-menu';
-import { isAgentInput } from './control/input';
+import { clicksTheTab, isAgentInput, usesTheTab } from './control/input';
 import { DevTools } from './devtools';
 import { DrmNotices, drmServiceFor, findBrowsers, launchEnv } from './drm';
 import { Effects } from './effects/service';
@@ -328,6 +328,8 @@ export class Browser {
   assistantBars = false;
   /** Your key or click in a tab's page (never input Chord sends): the assistant stops acting there (S18 M2e-2a). Set by main. */
   userInput: ((nodeId: NodeId, why: string) => void) | null = null;
+  /** #635: your key or click in a popup window (not a tab): it may be a window of an acted tab's group. Set by main. */
+  userWindowInput: ((contents: WebContents) => void) | null = null;
   /** What's on screen changed outside the store (Peek, a window minimized): the assistant checks its acting. Set by main. */
   screenChanged: (() => void) | null = null;
   /** The assistant's panel width (DESIGN.md §3: 380, 320–560). */
@@ -666,6 +668,13 @@ export class Browser {
       onOpenedBehind: (_floatingId, windowId, nodeId) =>
         this.windows.get(windowId)?.toast({ id: `opened-behind:${nodeId}`, message: 'Opened in a new tab', action: { label: 'Show', command: { t: 'tab.activate', windowId, nodeId } } }),
       onPopupCreated: (contents, openerNodeId) => {
+        // #635 and #652's one rule: your key or click there, as the page sees it (never Chord's for the assistant).
+        contents.on('before-input-event', (_event, input) => {
+          if (usesTheTab(input) && !isAgentInput(contents)) this.userWindowInput?.(contents);
+        });
+        contents.on('before-mouse-event', (_event, mouse) => {
+          if (clicksTheTab(mouse) && !isAgentInput(contents)) this.userWindowInput?.(contents);
+        });
         // Open until it closes: the tab's share is never shown ended on a check meanwhile, whatever page it's on (#517
         // round 3, B6). A popup's own popups count for the tab too (openerNodeId is the tab's).
         contents.once('destroyed', options.screenShare.popupOpened(openerNodeId));

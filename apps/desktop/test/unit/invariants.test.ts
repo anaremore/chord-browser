@@ -97,6 +97,9 @@ const INPUT_LISTENERS: Record<string, (typeof CHECKS | Exempt | Gap)[]> = {
     // A click Chord sends for an agent doesn't move your focus to its pane. (Your key or click in a tab of yours, the
     // assistant's and an agent tab's both, is keyboard.ts' watchYourHands now: #549.)
     CHECKS,
+    // #635 and #652's one rule: your key or click in a popup window (never Chord's for the assistant).
+    CHECKS,
+    CHECKS,
     'DevTools front end of a tab (wire): Chord never sends an agent input there',
     "the passwords menu's own view (Chord's UI): never an agent's page",
     "the shell (Chord's UI): the swipe's gesture phases only",

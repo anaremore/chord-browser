@@ -1357,6 +1357,7 @@ if (!app.requestSingleInstanceLock()) {
       assistant?.userMovedPage(contents, going === 'back' ? 'Back' : going === 'forward' ? 'Forward' : typeof going === 'object' ? 'a page you opened' : going === 'stay' ? 'your answer to a warning' : 'a reload');
     };
     browser.userInput = (nodeId, why) => assistant?.userUsedTab(nodeId, why);
+    browser.userWindowInput = (contents) => assistant?.userUsedWindow(contents);
     browser.screenChanged = () => assistant?.screenChanged();
     // Ctrl+. / ⌘.: every agent, and every assistant reply, stops.
     browser.stopAll = () => {

@@ -263,18 +263,21 @@ describe('a page’s print in a tab of yours, held in its own frame while the as
  * stack (microtasks run between listeners: a navigation the browser runs) isn't. The microtask queue is run by hand.
  */
 describe('a page’s own close in a tab of yours, held while the assistant acts (#624)', () => {
-  function topFrame(o: { until?: 'ahead' | 'over'; navigation?: boolean; subframe?: boolean } = {}) {
+  function topFrame(o: { until?: 'ahead' | 'over'; navigation?: boolean; subframe?: boolean; member?: boolean } = {}) {
     const listeners = new Map<object, Map<string, ((e: unknown) => void)[]>>();
     const said: string[] = [];
     const queue: (() => void)[] = [];
     const flush = () => {
       while (queue.length) queue.shift()!();
     };
+    /** The page's next task (setTimeout 0). */
+    const timers: (() => void)[] = [];
     const navigation = o.navigation === false ? undefined : { transition: null as unknown };
     const world = createContext({
       Date,
       navigation,
       queueMicrotask: (f: () => void) => void queue.push(f),
+      setTimeout: (f: () => void) => void timers.push(f),
       EventTarget: {
         prototype: {
           addEventListener(this: object, type: string, fn: (e: unknown) => void) {
@@ -299,7 +302,12 @@ describe('a page’s own close in a tab of yours, held while the assistant acts 
     const f = {
       said,
       install: () => runInContext(closeHold(TOKEN), world) as boolean,
-      until: (u: number) => runInContext(closeUntil(TOKEN, u), world),
+      until: (u: number, lease = 'aaaaaaaa', member = Boolean(o.member)) => runInContext(closeUntil(TOKEN, lease, u, member), world),
+      /** Your own click (trusted, or a page's forged one), in the task it runs in; `nextTask` ends that task. */
+      click: (trusted = true) => dispatch(self, 'click', { isTrusted: trusted }, false),
+      nextTask: () => {
+        while (timers.length) timers.shift()!();
+      },
       /** The page's own script ends: its microtasks run. */
       scriptEnds: flush,
       navigate: (o2: { sameDocument?: boolean; download?: boolean; emptyStack?: boolean; untrusted?: boolean; after?: (e: { defaultPrevented: boolean }) => void } = {}) => {
@@ -334,6 +342,46 @@ describe('a page’s own close in a tab of yours, held while the assistant acts 
     g.until(0);
     expect(g.unload()).toBe(false);
     expect([...f.said, ...g.said]).toEqual([]);
+  });
+
+  it('#635 (#664 r1, Opus’s S): a window of the group closed by your own click in that task goes; a task later, or a forged click, it’s held; the tab’s own never goes for a click', () => {
+    const member = topFrame({ member: true });
+    member.click();
+    expect(member.unload(), 'its Close').toBe(false);
+    member.nextTask();
+    expect(member.unload(), 'a task after your click').toBe(true);
+    member.click(false);
+    expect(member.unload(), 'a forged click').toBe(true);
+    // The tab's own hold: the assistant's click there is a trusted click too.
+    const tab = topFrame();
+    tab.click();
+    expect(tab.unload()).toBe(true);
+  });
+
+  it('#664 r1, S3: one page, a lease’s tab and another’s window: held by the tab’s entry for any click; by a member’s only while no click of yours', () => {
+    const f = topFrame({ until: 'over' });
+    f.until(Date.now() + 60_000, 'aaaaaaaa', true);
+    f.until(Date.now() + 60_000, 'bbbbbbbb', false);
+    f.click();
+    expect(f.unload(), 'the tab entry holds').toBe(true);
+    f.until(0, 'bbbbbbbb');
+    f.click();
+    expect(f.unload(), 'only the member entry: yours goes').toBe(false);
+    f.nextTask();
+    expect(f.unload(), 'a task later: held').toBe(true);
+  });
+
+  it('#635, S2: two leases on one page (one’s tab, another’s window of its group): one ending never ends the other’s hold', () => {
+    const f = topFrame({ until: 'over' });
+    f.until(Date.now() + 60_000, 'aaaaaaaa');
+    f.until(Date.now() + 60_000, 'bbbbbbbb');
+    // Lease X ends (its entry to 0): Y still acts.
+    f.until(0, 'aaaaaaaa');
+    expect(f.unload()).toBe(true);
+    // Y ends too: it closes.
+    f.until(0, 'bbbbbbbb');
+    expect(f.unload()).toBe(false);
+    expect(f.said).toEqual(['close']);
   });
 
   it('dispatched from an empty stack (Chord’s load, back or reload; the page’s form submit, meta refresh, history.back()): goes, with no pass', () => {
@@ -405,6 +453,8 @@ describe('a page’s own close in a tab of yours, held while the assistant acts 
 
   it('refuses a token that isn’t one', () => {
     expect(() => closeHold('x')).toThrow();
-    expect(() => closeUntil('x', 1)).toThrow();
+    expect(() => closeUntil('x', 'aaaaaaaa', 1)).toThrow();
+    // Nor a lease key that isn't one (#635: it lands in the script).
+    expect(() => closeUntil(TOKEN, "x'];alert(1)//", 1)).toThrow();
   });
 });
