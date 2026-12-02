@@ -2,6 +2,72 @@
 
 Newest first. Entries are only ever added, never rewritten. Each release's GitHub page links here.
 
+## 0.17.0 · preview · 2026-12-02
+
+- **Pages a site limits keep their limits in Chord.** A site can limit a part of its page (a *sandboxed frame*: an embedded ad, a mail message, a widget from someone else), or a whole page, so that what's in it can't do everything a page can.
+  - **New tabs from it keep the limits**, as in Chrome: a link it opens in a new tab is still limited there. Before, Chord opened those links as ordinary pages.
+  - **In Peek and mini windows too.**
+    - A link to another site from a pinned tab's limited part opens in Peek with its limits. Peek's *Open as tab* keeps them.
+    - A link in a limited part of Peek's page that opens a new tab opens behind, and Chord says *Opened in a new tab · Show*.
+    - In a mini window, such a link opens in a mini window of its own.
+    - A link you click in Peek's or a mini window's own page, outside any limited part, still loads right there.
+  - **From the page's menu and from reader view:** *Open link in new tab* on a link in a limited part of a page keeps its limits too. In reader view of a limited tab, links go in the tab itself.
+  - **After a relaunch, or when such a tab wakes from sleep,** Chord makes its page again with the same limits. If it can't, the tab says so, with *Try again* and *Close tab*.
+  - **A tab from an ordinary page stays ordinary:** a link from a page with no limits that didn't finish loading comes back as a normal tab after a relaunch. A page that limits itself still does.
+- **The assistant acts only where nothing else can act through it.**
+  - **Connected tabs:** the assistant won't act in a tab that another page of the same site can reach (one it opened, or one that opened it), because that page could act through it.
+  - **The rest of the site waits:** while the assistant takes a step in your tab, the site's background workers, its other windows and the page's frames can't send anything, unless the assistant's card asks you first. A window that joins them partway through is held too, before the assistant's next click or keystroke.
+  - **A page that closes itself mid-step stays open.** What it was sending as it went waits for your answer, and the chat says *The page tried to close itself while the assistant acted; Chord kept it open, and what it sent as it went waits on your answer*. A window connected to the page is kept open the same way.
+  - **Parts of a page removed mid-step:** when a page removes a part of itself from another site while that part's send is waiting for your answer, the send is dropped. Before, it could go out without you. This holds in an agent's own tabs too.
+  - **If you use one of the page's other windows** while the assistant takes a step, the step stops, and the chat says *You used another window of this page, so I stopped this step*. Ask it to go on when you're ready.
+  - **A page can't go full screen, lock your pointer or ask to share your screen** off the assistant's click. The chat says it tried.
+  - **A page that gets around the hold is stopped.** While the assistant or an agent acts in a tab, Chord holds what the page sends and asks you first. If a page gets around that, Chord now stops, says so, and won't act there again until you load the page again or close the tab. It won't act on the same site in another tab meanwhile either. This limits the problem, but doesn't remove it: what the page sends in that moment can still go out. ([GHSA-282j-2387-ch62](https://github.com/anaremore/chord-browser/security/advisories/GHSA-282j-2387-ch62))
+- **What the assistant does in your tab stays checked on pages that rewrite themselves.**
+  - **Rewritten pages:** a page that rewrites itself while the assistant acts there can no longer switch off Chord's watch on what it copies. In an agent's own tab, the agent still hears that such a page tried to print.
+  - **Slow copies:** when the assistant's click makes a page copy something and the page is slow about it, your clipboard is still put back.
+- **An agent's typing stays where Chord checked, in new frames too.** A frame from elsewhere that a page adds while an agent is typing is blocked from its first moment, so the agent's keys don't land in it.
+- **Stop's key stops the assistant cleanly.**
+  - Pressing Ctrl+. (⌘. on a Mac) in a page while the assistant acts there now does exactly what the Stop button does. Whatever the page put on your clipboard while the assistant acted is put back, and the chat doesn't say *you used the tab*.
+  - Chord's other shortcuts pressed in a page no longer count as you taking the tab over from the assistant, or as pausing an agent in its own tab.
+  - A shortcut that Chord doesn't act on still goes to the page, and still counts as you using it.
+- **A tab shared with an agent stays with the sign-ins you shared it with.** If the tab moves to a chord with its own sign-ins, or its chord's sign-ins change, the share ends, so the agent never reads it as your other account. Chord says so, for example *Moved to Work (sign-ins differ, so it reloaded and is no longer shared)*.
+- **Changing a proxy now reaches pages already open.** Before, a page's open connection, such as a live feed, a chat or a stream still playing, kept going the old way after you set or changed a proxy.
+  - **The pages that use the changed proxy load again through it.** A tab on screen loads at once, and one off screen when you show it. Tabs that are busy (playing sound, an agent working there, sharing) load again at once.
+  - **An open Peek or mini window** closes and comes back as a tab in the background.
+  - **What you'd lose:** something half typed in a page can go, as with any reload. A page that was the answer to a form you sent loads its address again, and the form is never sent twice.
+  - Downloads under way finish as they started. Settings says all this before you change it.
+- **Sharing your screen: what Chord shows is what's happening.** A page can no longer make Chord show your share as stopped while it's still capturing your screen or window.
+- **Pages can do less without you:**
+  - **Windows without end:** a page that keeps opening tabs or windows on its own is stopped after three in ten seconds, and Chord says *Chord stopped this page from opening more tabs or windows on its own.* Up to two that open right after your click or key press are yours, and don't count.
+  - **Full screen** needs your click or key press first, as in Chrome.
+  - **Cookies inside another site's page:** when a part of a page from another site asks to use its own cookies there, Chord now says no. Before, it said yes without asking you.
+- **Full page screenshots take the whole page** on sites that scroll inside a panel, such as mail, chat and dashboards. Before, *Full page* gave the same picture as *Visible* there. The page is put back as it was, scroll and all.
+- **Passwords:**
+  - **Web components:** sign-ins on pages built from web components, with no form around the fields, are offered for saving when you sign in.
+  - **Sign-ins inside a frame** from the page's own site are judged by the frame's own answer, as a page's are. A wrong password (the site says no, or shows its form again) never leaves a save card.
+  - **Limited frames:** a frame the site has limited in another way than the usual one is never filled.
+  - **Limited pages:** a sign-in page the site serves as limited is never filled or offered for saving, unlike in Chrome.
+- **Extensions:**
+  - **Adding from the Chrome Web Store** works reliably on macOS. For an extension that runs something of its own in the background, its ad or content blocking is turned on when it's added, and it's told it was installed. (After an update, see *Known limits*.) Before, on macOS this could silently not happen, with *Adding…* shown for half a minute.
+  - **No repeats:** an extension updated, or removed and added again, never hears an earlier version's install a second time.
+- **Sync:**
+  - **Chord never makes your sync folder again by itself.** If the folder you chose for sync is moved, deleted or not there yet (a drive that isn't connected), Chord waits for it and doesn't create an empty one in its place.
+  - **A chord's own proxy, set on another computer:** a proxy stays on the computer you set it on. Settings → Privacy → Proxy now says when a chord has one elsewhere and none here: *Work has its own proxy on Desk, not on this one.* Only which chords have one syncs, never its address.
+- **Agents read pages faster.** The outline an agent gets of a page takes about 30% less time on a typical page. Very long pages take as long as before.
+- **Fixes:**
+  - **Move tab up and Move tab down work.** Ctrl+Shift+PageUp and PageDown (⌘⌥⇧↑ and ↓ on a Mac) move the tab you're on one place in its list. Before, they did nothing in Chord, and the page got the key.
+  - **A long Pinned list:** a tab you drag lands where it showed as you let go, and the list no longer jumps back to the top a moment after.
+  - **Restored tabs keep their names** while they load, after a relaunch or when a sleeping tab wakes, instead of showing the site's address for a moment.
+  - **AltGr:** on keyboards that type brackets with AltGr, the brackets are typed even when AltGr reaches Chord as Ctrl+Alt too, as a remote desktop can send it. They never move you between a split's panes.
+- **Electron 45.6.0,** with Chromium 156.0.8078.114.
+- **Under the hood:** CI runs a job again by itself when GitHub had no machine for it, new speed budgets for a first launch, and many test-only fixes for flaky tests.
+- **Known limits:**
+  - **A page closing during the assistant's step** isn't always held. A page or window you've never clicked or typed in can still close itself, and so can one that's closed from another page or frame. What it was sending as it closed can then go out without the assistant's card asking you first.
+  - **Full page screenshots** of a list that draws its rows only as you scroll show just the rows it had drawn, with the rest blank. On a few sites, where the panel is fixed in place or built inside a web component, *Full page* still gives only what's on screen.
+  - **An extension's blocking after it updates:** when an update changes an extension's blocking rules, they can all stay off, unless the extension turns them on itself. To get them back, remove the extension, close Chord and open it again, then add the extension again. Removing and adding it without closing Chord isn't enough, and a later update can turn them off again.
+  - **Ad blockers made only of rules:** an extension that's nothing but blocking rules, with nothing of its own running in the background, shows as added but blocks nothing yet. Chord's own ad blocking isn't affected.
+  - **Dragging a tab down a long Pinned list on a slow computer:** if you hold it at the bottom edge while the list scrolls a long way, it can land far above where you let go. This happens more often than in 0.16.0. Before you let go, move the tab back from the edge and wait a moment: it then lands where it shows. If it has already landed in the wrong place, drag it again.
+
 ## 0.16.0 · preview · 2026-11-30
 
 - **Security.** A fix for screen-capture permissions. Details will follow in a security advisory.
