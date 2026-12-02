@@ -48,7 +48,7 @@ tries every way out it can, and servers on the same computer count what reaches 
 
 | Walls | What got out |
 |---|---|
-| None | Everything: requests of each kind, a WebSocket, WebTransport, WebRTC, three name lookups, `chord://shell`, a file not on the list, the microphone |
+| None | Requests of most kinds, a WebSocket, WebTransport, WebRTC, three name lookups, `chord://shell`, a file not on the list, the microphone |
 | The content policy alone | WebRTC (STUN and TURN), two name lookups, a download, a new window, navigation, a file not on the list, the microphone |
 | The session's rules alone (filter, dead proxy, WebRTC, permissions, navigation) | One name lookup, by `dns-prefetch` |
 | Both | The same one |
@@ -56,7 +56,8 @@ tries every way out it can, and servers on the same computer count what reaches 
 | **Both, with the engine in a worker** | **Nothing** |
 
 - With both, and in the worker, the engine loaded with four threads and wrote its clip right.
-- **Not shown:** `preconnect` made no connection even with no walls, so its probe proves nothing. The clipboard needs focus, which a hidden page
+- **Not shown:** not every probe had a control of its own, so this isn't every way out. Slice 1's tests give each one its own, and add `blob:`, `data:` and
+  shared workers, WebSocket and WebTransport by name, and the worker with the policy off. `preconnect` made no connection even with no walls, so its probe proves nothing. The clipboard needs focus, which a hidden page
   never has, and Chromium refuses service workers on `chord://`, so those two were refused without our walls as well.
 - Only on Linux. The walls are Chromium's and Electron's own, the same on each system (read), and the tests will run on all of them.
 
@@ -127,8 +128,8 @@ a few years ago. Measured on GitHub's runners (2026-12-02), which are shared vir
 - **So pieces of 10 s:** no difference on a fast computer, and nearly half the wait on a slow one. It costs about 0.3 points of
   word errors on long clips (5.4% against 5.1%, measured with the native engine only).
 - **Loading:** 2.1 to 2.3 s on Windows, 5 to 12 s on the busy Intel Mac. It loads while you talk, so a first short message waits for what's left of it.
-- **Four threads at most.** 10 s of speech on the eight-core test Mac, with 2 / 3 / 4 / 6 / 8 threads: 1.8 / 1.3 / 1.0 / 1.6 / 1.5 s (middle of 6, and the
-  same order in a second round). plan.md has the rule for fewer cores.
+- **More than four threads is slower.** 10 s of speech on the eight-core test Mac, with 2 / 3 / 4 / 6 / 8 threads: 1.8 / 1.3 / 1.0 / 1.6 / 1.5 s (middle of 6, and the
+  same order in a second round). The plan starts from three, to leave a core free, and slice 1 measures that with typing.
 
 ### 3. Memory: the page dies alone
 
