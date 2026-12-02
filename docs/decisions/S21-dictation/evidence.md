@@ -118,10 +118,16 @@ Video was asked for with Chromium's fake camera. macOS's and Windows' own prompt
 
 **The network:** a session refuses a `Host` header (`ERR_INVALID_ARGUMENT`). With a proxy file set, a plain-http request to a
 private address, with a 5,000-byte body, went to the proxy. Node's client connected to the address its `lookup` gave and
-kept the name in `Host`. For an address written as numbers it never called `lookup`.
+kept the name in `Host`. For an address written as numbers it never called `lookup`. With its own agent it called it
+once for three requests, and with `agent: false` three times. A URL writes an IPv4 address inside IPv6 in hexadecimal
+(`[::ffff:c0a8:101]`).
+
+**Tailscale on the test Mac:** its address in fd7a:115c:a1e0::/48 is on a tunnel (`utun4`), as a /48, with no hardware
+address. Wi-Fi's interface has one. Not looked at on Windows or Linux.
 
 **A utility process** could read the home folder, start programs and open connections. With `env: {}` it had all of the
-app's 16 variables. With one variable of ours it had that one, and one Electron adds on Linux.
+app's variables: 18 in the first run and 16 in the second, whose shell hadn't set up the sound server. With one variable of
+ours it had that one, and one Electron adds on Linux (`DBUS_SESSION_BUS_ADDRESS`).
 
 ## Not tested
 

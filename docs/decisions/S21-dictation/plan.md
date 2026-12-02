@@ -34,25 +34,59 @@ Claims are marked **measured** (see [evidence.md](evidence.md)), **read** (in co
 ## Who does what
 
 ```
-shell (the box)  ── "start", after your key or click ──→  main  ── makes ──→  capture view  (microphone)
-      ↑ level, time, words                                 │                      │ samples, over a port
-      └────────────────────────────────────────────────────┤                      ↓
-                                                           │      Chord Dictation (utility process)    on this computer
-                                                           └────→ main → your server or your service   the other two
+shell (the box) ── "start", after your key or click ──→ main ── makes ──→ capture view (microphone)
+      ↑ level, time, words                               │ ↑                    │
+      └──────────────────────────────────────────────────┘ └── samples, a port ─┘
+                                                         │
+                 on this computer:  one piece at a time  ├──→ Chord Dictation (utility process) ──→ words
+                 the other two:     all of it, at Done   └──→ your server, or your service ──→ words
 ```
 
 - **The shell** shows the box and asks. It never gets the microphone or the audio.
-- **Main** decides, owns the session (one in the whole app), and ends it. Only main can end it for certain.
+- **Main** decides, owns the session (one in the whole app), ends it, and **holds the audio**.
 - **The capture view** has the microphone, and nothing else.
-- **The dictation process** has the model, and nothing else that main gives it.
+- **The dictation process** has the model, and the piece it's working on.
 
-**The session is one state machine in main, pure and on its own:** off, asking, listening, working, failed. Everything
-that can end it is an event: Done, Esc, letting go, Ctrl+. / ⌘., the panel, chat or window closing, the computer
-locking or sleeping, a crash, the limits. It's its own pull request, with a seeded simulation over every order of them.
+### Who holds the audio
 
-**Nothing is written to disk.** The audio is in memory until the words are in the box or you cancel. After a failure
-whoever had it keeps it, so *Try again* doesn't make you say it twice. It's dropped when you type, send, close the panel,
-or after two minutes. Main logs lengths and outcomes, never words, audio, addresses or keys.
+**Main does, whichever engine it is: at most 4 MB, in memory, until the words are in the box or the dictation is
+cancelled.** Then it's overwritten and let go of.
+
+- Samples go from the view to main over a port, and nowhere else. Main can always drop that port.
+- **On this computer,** main cuts the pieces and sends the process one at a time, each tagged with its session and number.
+  An answer with another tag is ignored. So when the process crashes, main still has the piece and sends it again, once.
+- **After a failure** main keeps it for *Try again*, for two minutes at most.
+- **Never on disk.** Main logs lengths and outcomes, never words, audio, addresses or keys.
+
+**Stated limit:** overwriting reaches main's own copy. Copies made on the way (messages between processes, the
+JavaScript heap) are let go of and not overwritten, and the system can swap memory to disk.
+
+### Every way it ends
+
+**The session is one state machine in main, pure and on its own:** off, asking, listening, working, failed. It's its own
+pull request, with a seeded simulation over every order of these.
+
+| What happens | The view and its port | The work | The audio main holds | The sign |
+|---|---|---|---|---|
+| **Done:** ✓, Enter, letting go, the second tap, two minutes | Asked for its last samples; closed when they've come, or after 250 ms | Goes on with the last piece, or sends the request | Kept | *Writing it down…* |
+| **The words are in the box** | (closed already) | Over | Wiped | Off |
+| **Esc, ✕, Ctrl+. / ⌘.** while asking or listening | Closed at once | Ended; a late answer is ignored | Wiped | Off |
+| The same while working | (closed already) | The request is aborted, or the piece's answer ignored | Wiped | Off |
+| **Another chat** opened or started; the panel closed; the assistant or dictation turned off; the engine, address, model or key changed | Closed at once | Ended, as with Esc | Wiped | Off |
+| The window closed, its shell crashed or reloaded; **quitting** | Closed at once; never holds up a quit | Ended | Wiped | Gone |
+| The window loses focus while listening | As Done | As Done | Kept | *Writing it down…* |
+| The computer locks or sleeps; **the microphone is unplugged;** the capture view crashes | Closed at once, with no wait for last samples | Goes on with what was heard | Kept | *Writing it down…*, or why, if nothing was heard |
+| The microphone is refused, missing, or nothing was heard | Closed at once | None | Wiped | The reason, and *Try again* |
+| The process crashes, or takes too long | (as it was) | The same piece once more in a new process; then failed | Kept | The reason, and *Try again* |
+| The server fails | (closed already) | Over | Kept, two minutes at most | The reason, and *Try again* |
+| **After a failure:** typing, sending, closing the line, two minutes | | | Wiped | Off |
+| **A start in a second window** while the first is listening or working | The first goes on | Goes on | Kept | The second says *You're already dictating in another window.* |
+| The same while the first has failed with audio kept | The second starts | The first's is over | The first's is wiped | The first's line goes |
+
+- **The last samples:** without the short wait in Done, the last word would be clipped. 250 ms is a limit, not a delay: samples
+  on their way came within 13 ms in the spike.
+- With a tap, moving to the page in the same window leaves it listening, so you can look something up as you talk. Held,
+  it's letting go.
 
 **The words** are plain text, put in at the cursor as typed text is, so Undo takes them out. They go only to the chat
 and box they were started in. A missing space before `$` (seen) is put in. Nothing else is rewritten.
@@ -64,8 +98,8 @@ and Electron has no way to take it back. So the microphone is in a view that mai
 
 - For each dictation, main makes a small view of its own on `chord://dictation`, with a role of its own and no channel
   but its port. It's never shown. It's closed at every end, and the sound server saw the recording stop 5 ms later,
-  8 ms at most (measured). Taking it out of a window isn't enough, so it's always closed. Main drops the port at the
-  same time, since samples already on their way arrived up to 13 ms after.
+  8 ms at most (measured). Taking it out of a window isn't enough, so it's always closed, and main drops its end of the
+  port with it.
 - **It starts in about 50 ms,** 81 ms at most, from making the view to the first sample (measured). So there's no view
   kept waiting.
 - **Chord's UI session allows one thing, once:** `media` with audio alone, asked by that view's main frame at that
@@ -80,16 +114,19 @@ and Electron has no way to take it back. So the microphone is in a view that mai
   go, so it goes on as after a tap. If you cancel while it's open, a late yes starts nothing (measured with a late
   answer in the container; macOS's own prompt isn't tested).
 - **Two minutes** is main's own limit, whatever the views do.
+- **A screen reader's press may send no key or click at all,** so main would refuse it. VoiceOver and Narrator are tried by
+  hand in slice 2b. If a press is refused, the box says so and names the shortcut, which is always a real key.
 
 **Sites, agents and the assistant gain nothing.** Site permissions go through another handler, on other sessions. An
 agent's clicks and keys go to its own tab. The assistant has no tool for dictation.
 
 **Stated limit:** main knows you pressed something in the shell, not that it was the microphone. A shell taken over by
-someone else could start a dictation at your next click. It still couldn't hear it, only get the words. The system's own
-recording light would show.
+someone else could start a dictation at your next click, and at every click after it. It couldn't hear the audio, only
+get the words. The system's recording light would show on macOS and Windows; Linux may have none.
 
 **What macOS asks.** Its prompt shows `NSMicrophoneUsageDescription`, which speaks only of sites. New words: *Sites you
-allow can use your microphone, for calls and voice notes. So can you, to dictate messages.* Your own server on the
+allow can use your microphone, for calls and voice notes. So can you, to dictate messages.* They ship when the flag goes
+on, not before: until then they wouldn't be true. Your own server on the
 network also needs `NSLocalNetworkUsageDescription`: *Reaches the speech server you set up on your network, and devices
 you open in a tab.* Chord's macOS builds are unsigned today, so macOS may ask for the microphone again after an update
 (not tested).
@@ -98,8 +135,8 @@ you open in a tab.* Chord's macOS builds are unsigned today, so macOS may ask fo
 
 - 16 kHz, one channel, in an AudioWorklet, with Chromium's own noise removal on.
 - **Over a port, never an IPC call:** those stop at 256 KB (`ipc.ts`, read), and two minutes is 4 MB.
-- **Whoever receives it counts bytes** and stops at 4 MB. Each message must be whole samples and no longer than a
-  second. Anything else ends the session.
+- **Main counts the bytes** and stops at 4 MB. Each message must be whole samples and no longer than a second. Anything else
+  ends the session, as a crash of the view does.
 
 ## The dictation process
 
@@ -107,11 +144,11 @@ It's a utility process. **That's full Node with your own access to your files an
 read the home folder, and could start programs). What keeps it small:
 
 - **An environment of one variable.** `env: {}` is *not* empty: the process then gets all of Chord's (measured).
-- It takes only samples, with their lengths checked, and only from its port. Main alone gives it the model's path.
+- It takes one piece at a time, with its length checked, and only from main. Main alone gives it the model's path.
 - It's given no key, address, database or session, and it makes no request.
 - **Time limits:** 30 s to load, 30 s for a piece. Loading took about a second, and 19 s in a busy container; a 20 s
   piece took 0.4 s (measured). Past the limit it's ended, and said.
-- **A crash** costs one piece, which is done again once in a new process. Not when memory is low: then it's said at once.
+- **After a crash** main sends the same piece once more, to a new process. Not when memory is low: then it's said at once.
 - It ends a minute after the last dictation, and right away when memory is low. What counts as low is measured in
   slice 1.
 
@@ -143,7 +180,7 @@ our pinned model is ever loaded (below).
   swallowed until it's released, or it would type into the box.
 - **Hold or tap:** held for more than 0.3 s, letting go is Done. A quick tap starts it and leaves it on, and another
   tap is Done. So nobody has to hold keys down to dictate.
-- Losing focus once it's listening counts as letting go.
+- Losing focus while it's held counts as letting go.
 
 To check by hand on real keyboards: macOS, Windows with two keyboard layouts (Ctrl+Shift switches them there), and
 Wayland.
@@ -216,12 +253,21 @@ proxy file carried a plain recording to a proxy (both measured).
 
 **Plain http goes only to this computer or the local network:**
 
-- A name is looked up once. Every address it has must pass, and one of those is connected to, through `lookup`.
+- A name is looked up once, and **every** address it has must pass. Node is then given the whole checked list through
+  `lookup`, so one that doesn't answer isn't the end of it.
+- **`agent: false` on every request.** Node's own agent kept the connection and called `lookup` once for three requests;
+  with `agent: false`, three times (measured).
 - **Node never calls `lookup` for an address written as numbers** (measured), so those are checked before the request.
-- An IPv4 address inside an IPv6 one is taken out first, then judged.
+- **Only `::ffff:0:0/96` is unwrapped:** an IPv4 address written inside IPv6 is judged as that IPv4 address, in
+  hexadecimal too, which is how a URL writes it (measured). Nothing else is unwrapped.
 - **Tailscale first** (100.64.0.0/10 and fd7a:115c:a1e0::/48, which is inside fc00::/7 below): allowed only while this
-  computer has an address of its own in fd7a:115c:a1e0::/48, looked at for each request. It's encrypted then. Without one
-  both ranges are refused, since phone carriers use the first too. A name ending in `.ts.net` proves nothing by itself.
+  computer has an address in fd7a:115c:a1e0::/48 **on an interface with no hardware address,** looked at for each request.
+  It's encrypted then. Otherwise both ranges are refused, since phone carriers use the first too. A name ending in `.ts.net`
+  proves nothing by itself.
+  - Why not its prefix length: on this Mac Tailscale's own address is a /48, not a /128 (measured), so asking for a
+    /128 would refuse it. A network can hand out such an address on Wi-Fi, which has a hardware address; a tunnel has none
+    (measured on this Mac). Windows and Linux are looked at in slice 5.
+  - **Stated limit:** another VPN that uses the same range looks the same.
 - **Then allowed:** loopback, private (10/8, 172.16/12, 192.168/16, fc00::/7) and link-local addresses.
 - **Refused:** `0.0.0.0`, `::`, NAT64's addresses, and everything else.
 
@@ -247,6 +293,7 @@ computer.*
 | Your server isn't answering | Your speech server isn't answering. | Try again |
 | The address isn't local | Use https for this address. Plain http only works on your own network. | Open Settings |
 | The key is refused | The service didn't take your key. | Check it (opens Settings) |
+| Another window is dictating | You're already dictating in another window. | (none) |
 | The engine stopped twice, or took too long | Chord couldn't write that down. | Try again |
 | Memory is low | There isn't enough free memory to write that down. Close something, then try again. | Try again |
 
@@ -255,7 +302,8 @@ computer.*
 
 ## Packaging
 
-This is Chord's **first native module** (read). sherpa-onnx publishes one for each of our six builds, 9 to 14 MB
+This is Chord's **first native module** (read). `ARCHITECTURE.md` §1 asks for a decision in §16 before one: slice 1 writes it,
+with the measurement that JavaScript or WebAssembly wouldn't do, or says why that isn't the question. sherpa-onnx publishes one for each of our six builds, 9 to 14 MB
 compressed (measured sizes). It ran in Electron 45.6 on macOS arm64, and in a real utility process on Linux arm64
 (measured). The other four are only read: the files are there, for the right processors.
 
@@ -269,25 +317,29 @@ compressed (measured sizes). It ran in Electron 45.6 on macOS arm64, and in a re
   built or run there yet. **Until a Flatpak has loaded it, dictation on this computer is left out there,** and the other
   two engines stay.
 - Electron refuses the external buffers the addon uses by default, so Chord passes its own samples (measured).
+- **Every build shows that it loads, while the flag is still off.** A start-up switch (`--check-dictation-engine`) makes the
+  packaged app start the process with its real small environment, load the native files, say so, and quit. It loads no model,
+  opens no window and needs no flag. The packaged tests run it on all six builds, after signing. Windows may need
+  `SystemRoot` in that environment; this is what finds out.
 
 ## Off until it's ready
 
 `DICTATION_RELEASED` in core, as agents' actions had. **Main enforces it:** with it off, every `dictation:` call is refused,
-no view or process is ever made, and nothing is downloaded. The shell and Settings then have nothing to show.
+no view is ever made, nothing is downloaded, and the process starts only for the load check above. The shell and Settings then have nothing to show.
 
 ## Tests
 
 - **CI needs no model and no microphone.** A fake engine (a script with the same messages) and Chromium's fake audio
   device with a WAV of ours.
-- **The session:** a seeded simulation over every event in every order. It checks that the view is closed at every end,
-  that there's one session at most, and that no words land twice or in another chat.
+- **The session:** a seeded simulation over every event in every order. It checks every row of the table above: the view
+  closed, the audio kept or wiped, the sign, one session at most, and no words twice, late or in another chat.
 - **Units, tables:** the permission rule, one row for each condition; the piece cutter (never over 20 s); the key machine
   (hold, tap, repeats, every release order, lost focus, macOS's prompt); which addresses may use http; the download's
   states; a marker key and marker words searched for in every view, sync record, export, error and log.
 - **E2E journeys:** dictate, check, send; Esc and ⌘↵ with a card waiting; first use, cut off, continued; a server that's
   slow, wrong, redirecting or huge; a site asking for the microphone while you dictate still gets its own prompt.
 - **Each build, before release:** the packaged app loads the real engine and writes down one clip.
-- **By hand:** the owner with their own voice, macOS's prompt, and the keys above.
+- **By hand:** the owner with their own voice, macOS's prompt, VoiceOver and Narrator, and the keys above.
 
 ## Slices
 
@@ -295,9 +347,9 @@ The [threat checklist](threat-checklist.md) is reviewed before slice 1.
 
 | | What | Tier |
 |---|---|---|
-| 1 | The dictation process, the pieces and the fake engine; the native package in all six builds; the flag | **A** |
+| 1 | The dictation process, the pieces and the fake engine; the native package in all six builds and their load check; the flag; the §16 decision | **A** |
 | 2a | The session: the state machine and its simulation | **A** |
-| 2b | The microphone: the capture view, the one permission, the limits | **A** |
+| 2b | The microphone: the capture view, the one permission, the limits; VoiceOver and Narrator by hand | **A** |
 | 3 | The message box, the `held` shortcut, the failures | B |
 | 4 | The model: download, checks, first-use card, Settings | **A** |
 | 5 | Your own server: the two clients and the address rules | **A** |
