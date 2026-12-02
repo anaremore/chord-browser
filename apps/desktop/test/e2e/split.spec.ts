@@ -23,6 +23,9 @@ const appDir = resolve(import.meta.dirname, '../..');
 /** A title like a news headline or a post's: wider than any window the tests open. */
 const LONG_TITLE = 'A page whose title runs on far longer than the sidebar has room for, the way headlines and posts do: a developer hid a key on a server left unpatched and dared anyone to take it, and many hours later nobody has, which goes well past the width of the whole window';
 
+/** While set, the site answers no page until it resolves: a page seen loading for as long as a test needs (#685). */
+let heldPages: Promise<void> | null = null;
+
 function startSite(): Promise<{ server: Server; origin: string }> {
   const pages: Record<string, string> = {
     '/': '<title>First page</title><p>First</p>',
@@ -30,7 +33,8 @@ function startSite(): Promise<{ server: Server; origin: string }> {
     '/third': '<title>Third page</title><p>Third</p>',
     '/long': `<title>${LONG_TITLE}</title><p>Long</p>`,
   };
-  const server = createServer((req, res) => {
+  const server = createServer(async (req, res) => {
+    await heldPages;
     const body = pages[req.url ?? '/'];
     res.writeHead(body ? 200 : 404, { 'content-type': 'text/html; charset=utf-8' });
     res.end(body ?? 'not found');
@@ -482,7 +486,7 @@ test('killed mid-session, Chord brings back every window, chord and split', asyn
     // from the moment the window is back until the split is named again, alongside the steps below, no pane of a split
     // is ever unnamed.
     const sampled = shell.evaluate(async () => {
-      const w = window as unknown as Chord & { chordStopSampling?: boolean };
+      const w = window as unknown as Chord & { chordStopSampling?: boolean; chordSawLoading?: boolean; chordLoadingNow?: boolean };
       const seen: string[][] = [];
       let loading = false;
       let reads = 0;
@@ -495,7 +499,8 @@ test('killed mid-session, Chord brings back every window, chord and split', asyn
           const panes = nodes.filter((n) => n.parentId === split.id && n.kind === 'tab');
           if (panes.some((n) => !n.title)) seen.push(panes.map((n) => n.title ?? ''));
           const live = (state as unknown as { live?: Record<string, { loading?: boolean } | undefined> }).live ?? {};
-          if (panes.some((n) => live[n.id]?.loading)) loading = true;
+          w.chordLoadingNow = panes.some((n) => live[n.id]?.loading);
+          if (w.chordLoadingNow) w.chordSawLoading = loading = true;
         }
         await new Promise((done) => setTimeout(done, 10));
       }
@@ -508,8 +513,18 @@ test('killed mid-session, Chord brings back every window, chord and split', asyn
       const { windowId, state } = await (window as unknown as Chord).chord.state.snapshot();
       return { windowId, first: Object.values(state.chords).sort((a, b) => (a.rank < b.rank ? -1 : 1))[0]!.id };
     });
-    await dispatch(shell, { t: 'chord.activate', windowId, chordId: first });
-    await expect(shell.getByRole('tree', { name: 'Unpinned tabs' }).getByRole('treeitem', { name: 'Split: Second page + First page' })).toBeVisible();
+    // The panes' pages answer only once the sampling has seen one loading (#685): they can load between two reads of it,
+    // and the saved titles below are right before either has started.
+    let answer = () => {};
+    heldPages = new Promise((done) => (answer = done));
+    try {
+      await dispatch(shell, { t: 'chord.activate', windowId, chordId: first });
+      await expect(shell.getByRole('tree', { name: 'Unpinned tabs' }).getByRole('treeitem', { name: 'Split: Second page + First page' })).toBeVisible();
+      await expect.poll(() => shell.evaluate(() => (window as unknown as { chordSawLoading?: boolean }).chordSawLoading === true), { message: 'a pane seen loading' }).toBe(true);
+    } finally {
+      heldPages = null;
+      answer();
+    }
     // The panes reload as the split comes back: each keeps its saved title until its <title> arrives (#529), and the
     // split's state is waited for, not read once (#526).
     await expect
@@ -518,6 +533,8 @@ test('killed mid-session, Chord brings back every window, chord and split', asyn
         return { panes, direction };
       })
       .toEqual({ panes: ['Second page', 'First page'], direction: 'row' });
+    // Their loads over too: a name lost as one ends is seen.
+    await expect.poll(() => shell.evaluate(() => (window as unknown as { chordLoadingNow?: boolean }).chordLoadingNow), { message: 'the panes loaded' }).toBe(false);
     // Then the sampling stops: it saw a pane loading (so it watched the reload), and never one unnamed.
     await shell.evaluate(() => void ((window as unknown as { chordStopSampling?: boolean }).chordStopSampling = true));
     const { seen, loading, reads } = await sampled;
@@ -584,7 +601,11 @@ test('a split’s row dragged within Today and into a Pinned folder keeps its ta
     await shell.mouse.down();
     await shell.mouse.move(a.x + a.width / 2, a.y + a.height / 2 + 6, { steps: 4 });
     await shell.mouse.move(b.x + b.width / 2, b.y + b.height - 4, { steps: 12 });
+    // Under way, so Esc has a drag to take back: the row carried, not the placeholder it left.
+    const carried = today.locator(`[data-dnd-dragging][data-id="${splitId}"]`);
+    await expect(carried).toHaveCount(1);
     await shell.keyboard.press('Escape');
+    await expect(carried).toHaveCount(0);
     await shell.mouse.up();
     await shell.waitForTimeout(600);
     expect(await todayOrder()).toEqual(before);
