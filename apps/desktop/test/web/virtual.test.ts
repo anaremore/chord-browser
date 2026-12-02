@@ -218,6 +218,10 @@ describe('where a row let go within its list lands (#699)', () => {
     expect(landsAt(shown, 265, 32, view, y)).toBe(lands);
   });
 
+  it('a list that isn’t laid out: where it was shown, never the top', () => {
+    expect(landsAt(64, 265, 32, { top: 0, height: 0 }, 0)).toBe(64);
+  });
+
   it('a list shorter than its box: never past its last row', () => {
     expect(landsAt(40, 5, 32, { top: 0, height: 320 }, 300)).toBe(4);
   });

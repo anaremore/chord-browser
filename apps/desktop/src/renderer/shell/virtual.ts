@@ -91,11 +91,11 @@ export function moveId(ids: readonly string[], source: string, target: string): 
  * view. On a slow computer, a list scrolling under a row held at its edge leaves the place drawn far behind (dnd-kit's
  * reorders are drawn in a transition, which every row scrolled interrupts), and the row would land where nobody is
  * looking: it lands under the pointer then. `view` is what the list shows, `y` the pointer from the list's top edge (past
- * an edge counts as at it).
+ * an edge counts as at it). A list that isn't laid out (no height) says nothing of what's in view: as shown.
  */
 export function landsAt(shown: number, count: number, rowHeight: number, view: { top: number; height: number }, y: number): number {
   const middle = (shown + 0.5) * rowHeight - view.top;
-  if (shown < 0 || (middle >= 0 && middle <= view.height)) return shown;
+  if (shown < 0 || view.height <= 0 || (middle >= 0 && middle <= view.height)) return shown;
   const within = Math.max(0, Math.min(view.height - 1, y));
   return Math.max(0, Math.min(count - 1, Math.floor((within + view.top) / rowHeight)));
 }

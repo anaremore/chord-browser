@@ -73,7 +73,7 @@ import {
   type ReactNode,
   type RefObject,
 } from 'react';
-import { createPortal } from 'react-dom';
+import { createPortal, flushSync } from 'react-dom';
 import { useRoving } from '../shared/a11y';
 import { Favicon } from '../shared/Favicon';
 import { AssistantIcon } from '../shared/icons';
@@ -277,15 +277,33 @@ export function SidebarDnd({
    * A drop within a list: where the row lands, and the order the rows keep until main has the move. Where the drag shows it,
    * in the drag's own order; else, when that's out of view, under the pointer (`landsAt`). The list is measured here, once,
    * never as the pointer moves.
+   * `draw` draws that order. For a row under the pointer, there and then: drawn later, dnd-kit would first fly it to the
+   * place left behind. And with no scroll anchoring: it would follow the rows that close up there, a row up, and leave the
+   * dropped one just out of view.
    */
-  const dropWithin = (source: Draggable, section: Section, ids: readonly string[], shown: number, y: number): { place: number; held: ListOrder | null } => {
+  const dropWithin = (source: Draggable, section: Section, ids: readonly string[], shown: number, y: number): { place: number; held: ListOrder | null; draw(): void } => {
     const { drag: d, chordId: c } = latest.current;
     const id = String(source.id);
     const list = source.element?.closest<HTMLElement>('[data-edge-scroll]');
     const box = list?.getBoundingClientRect();
     const place = list && box ? landsAt(shown, ids.length, size.row, { top: list.scrollTop, height: box.height }, y - box.top) : shown;
-    if (place === shown) return { place, held: d.order?.chordId === c && d.order.section === section ? d.order : null };
-    return { place, held: { chordId: c, section, ids: moveId(ids, id, ids[place]!), moved: id, hiding: d.active?.type === 'folder' ? id : null } };
+    const hold = (order: ListOrder) => setDrag((now) => ({ ...now, order }));
+    if (place === shown || !list) {
+      const held = d.order?.chordId === c && d.order.section === section ? d.order : null;
+      return { place, held, draw: () => held && hold(held) };
+    }
+    const held: ListOrder = { chordId: c, section, ids: moveId(ids, id, ids[place]!), moved: id, hiding: d.active?.type === 'folder' ? id : null };
+    const draw = () => {
+      list.style.overflowAnchor = 'none';
+      flushSync(() => hold(held));
+      // Until dnd-kit is done with the drop (its placeholder leaves the old place some frames on), and that's laid out.
+      const settle = () => {
+        if (list.isConnected && list.querySelector(DND_BUSY)) requestAnimationFrame(settle);
+        else requestAnimationFrame(() => requestAnimationFrame(() => list.style.removeProperty('overflow-anchor')));
+      };
+      requestAnimationFrame(settle);
+    };
+    return { place, held, draw };
   };
   /** Where a row dragged within Pinned lands, from its live index and how far it moved sideways. */
   const projectWithin = (sourceId: string, index: number, dx: number): Drop | null => {
@@ -452,10 +470,10 @@ export function SidebarDnd({
             // that gave the row its place, let go right after, lands there (#503), at the depth drawn (#508 r1). A place
             // out of view isn't where it shows: under the pointer then, projected from there (#699).
             const shown = shownAt(nodeId, source.index);
-            const { place, held } = dropWithin(source, 'pinned', orderOf(order, 'pinned', c, pinnedRows().map((r) => r.id)), shown, position.current.y);
+            const { place, held, draw } = dropWithin(source, 'pinned', orderOf(order, 'pinned', c, pinnedRows().map((r) => r.id)), shown, position.current.y);
             const drop = (place === shown ? projected : null) ?? projectWithin(nodeId, place, (lastX ?? position.current.x) - position.initial.x);
             if (!drop) return;
-            if (held) setDrag((d) => ({ ...d, order: held }));
+            draw();
             void api.state
               .dispatch({ t: 'node.move', nodeId, section: 'pinned', index: drop.index, parentId: drop.parentId })
               .finally(() => {
@@ -467,8 +485,8 @@ export function SidebarDnd({
           // until main has the move, so nothing jumps back.
           if (isSortable(source) && from === 'today' && (to === 'today' || to === null)) {
             const ids = orderOf(order, 'today', c, todayIds(s, c));
-            const { place, held } = dropWithin(source, 'today', ids, ids.indexOf(nodeId), position.current.y);
-            if (held) setDrag((d) => ({ ...d, order: held }));
+            const { place, held, draw } = dropWithin(source, 'today', ids, ids.indexOf(nodeId), position.current.y);
+            draw();
             void api.state
               .dispatch({ t: 'node.move', nodeId, section: 'today', index: held && place >= 0 ? place : source.index })
               .finally(() => {
