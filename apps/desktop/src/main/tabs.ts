@@ -1465,9 +1465,11 @@ export class TabManager {
           createWindow: (options) => {
             const guest = (options as { webContents: WebContents }).webContents;
             if (page.isDestroyed() || guest.session !== page.session) return closeLater(guest);
-            // Who opened it (#605 r2, SF1): the frame's page, or the mini window's; #605's related-navigation guard
-            // reads it (#613 r2, Fable's S1).
-            recordOpener(guest, (guest.opener ? electronContents.fromFrame(guest.opener) : undefined) ?? page);
+            // Who opened it (#605 r2, SF1): the frame's page, or the mini window's. One map for #605's related-navigation
+            // guard (#613 r2, Fable's S1) and #607's reach group, so a `noopener` guest has no record, like every other
+            // adopt (#610 r1, S1); #632's chain cap counts it anyway (noteMade).
+            const by = guest.opener ? (electronContents.fromFrame(guest.opener) ?? page) : undefined;
+            if (by) recordOpener(guest, by);
             noteMade(guest, page);
             if (!this.deps.onMiniGuest?.(openerNodeId, url, guest)) return closeLater(guest);
             return guest;

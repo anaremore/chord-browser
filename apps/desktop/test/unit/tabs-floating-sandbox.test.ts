@@ -281,11 +281,38 @@ describe('a mini window’s new-tab link: a mini window of its own (#613 r1, the
     expect(response).toMatchObject({ action: 'allow', outlivesOpener: true });
     expect(returned).toBe(guest);
     expect(t.miniGuests).toEqual([[FLOAT, 'https://news.example/a', guest]]);
-    // Who opened it, for #605's related-navigation guard (#613 r2, Fable's S1).
-    expect(openedBy.get(guest as never)).toBe(page);
+    // A `noopener` guest (every target=_blank link) has no record: no page of the mini window's can reach it (#610 r1, S1).
+    expect(openedBy.get(guest as never)).toBeUndefined();
     expect(opened).toEqual([]);
     expect(t.refused).toEqual([]);
     expect(page.loadURL).not.toHaveBeenCalled();
+  });
+
+  it('a guest its opener can reach is recorded with the mini window’s page, for #605’s related-navigation guard (#613 r2, Fable’s S1)', () => {
+    const t = setup();
+    const page = mini(t);
+    const response = t.handlerOf(page)({ url: 'https://news.example/a', disposition: 'foreground-tab', features: '' } as HandlerDetails);
+    const guest = t.guestFor();
+    Object.assign(guest, { opener: {} });
+    expect(response.action === 'allow' && response.createWindow!({ webContents: guest } as never)).toBe(guest);
+    expect(openedBy.get(guest as never)).toBe(page);
+  });
+
+  it('opened from a frame whose page is another (an iframe’s): recorded with that page, not the mini window’s (N1)', async () => {
+    const { webContents } = await import('electron');
+    const t = setup();
+    const page = mini(t);
+    const framePage = new FakeContents();
+    const spy = vi.spyOn(webContents, 'fromFrame').mockReturnValue(framePage as never);
+    try {
+      const response = t.handlerOf(page)({ url: 'https://news.example/a', disposition: 'foreground-tab', features: '' } as HandlerDetails);
+      const guest = t.guestFor();
+      Object.assign(guest, { opener: {} });
+      expect(response.action === 'allow' && response.createWindow!({ webContents: guest } as never)).toBe(guest);
+      expect(openedBy.get(guest as never)).toBe(framePage);
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it('other sign-ins, or no mini window to take it: closed', async () => {
