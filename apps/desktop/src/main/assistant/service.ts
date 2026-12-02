@@ -1815,6 +1815,7 @@ export class AssistantService {
           if (begun === 'reach') return this.reachRefusal(action.reach);
           // #608: a background worker of the tab's site that Chord couldn't hold, which would send unasked.
           if (begun === 'workers') return USER_TAB_REFUSALS.workers;
+          if (begun === 'joined') return USER_TAB_REFUSALS.joined;
           // Acting ended, or Stop, while the lease was being had: let go of at once, never tracked (Neon's B2, round 2).
           if (begun === 'on' && (s.actEnded || s.control.isStopped)) {
             endUserLease(contents, s.control.id);

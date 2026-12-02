@@ -13,7 +13,7 @@ vi.mock('../../src/main/platform', () => ({ platform: 'linux' }));
 vi.mock('../../src/main/proxy', () => ({ proxies: { holding: () => false } }));
 
 const { attachContextMenu, observeContextMenusForTests } = await import('../../src/main/context-menu');
-const { hearSandboxReports, refuseMenuIntent, takeMenuIntent, topIsClean } = await import('../../src/main/menu-open');
+const { hearSandboxReports, isMenuIntent, refuseMenuIntent, takeMenuIntent, topIsClean } = await import('../../src/main/menu-open');
 
 /** The window.open the menu ran, and what main's handler hears of it: its address, its name (the nonce), its features. */
 /** The menu's window.open: its address, '_blank', and its features (noopener and its nonce, #613 r2). */
@@ -224,6 +224,23 @@ describe('the page menu’s new-tab links (#606, route 6)', () => {
     expect(seen).toEqual([true, undefined]);
     expect(t.deps.refused).toHaveBeenCalledWith('agent');
     expect(refuseMenuIntent(t.contents as unknown as WebContents, { url: LINK, frameName: '', features: 'noopener' }, 'agent')).toBe(false);
+  });
+
+  it('#652 (N2): isMenuIntent tells the menu’s own open without spending it; a look-alike (other features, another address) isn’t one', async () => {
+    const t = page();
+    const seen: unknown[] = [];
+    t.inner.executeJavaScript.mockImplementationOnce(async (code: string) => {
+      const details = heard(code);
+      seen.push(isMenuIntent(t.contents as unknown as WebContents, details));
+      seen.push(isMenuIntent(t.contents as unknown as WebContents, { ...details, features: 'noopener' }));
+      seen.push(isMenuIntent(t.contents as unknown as WebContents, { ...details, url: 'https://elsewhere.test/' }));
+      // Not spent by the look: the menu's open still takes it.
+      seen.push(takeMenuIntent(t.contents as unknown as WebContents, details) !== undefined);
+      seen.push(isMenuIntent(t.contents as unknown as WebContents, details));
+    });
+    t.choose(t.menu(t.inner), 'Open link in new tab');
+    await settle();
+    expect(seen).toEqual([true, false, false, true, false]);
   });
 
   it('asked twice while the first is on its way: each its own name; the first’s popup is no longer the menu’s (Opus’s N5)', async () => {

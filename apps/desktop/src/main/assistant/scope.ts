@@ -96,6 +96,8 @@ export const USER_TAB_REFUSALS = {
   usedWindow: 'The user used another window of this page, so acting stopped for this message. Stop, and tell them what you did and what’s left.',
   left: 'The user left this chat or closed the assistant, so acting stopped. Stop, and tell them what you did and what’s left.',
   /** #608: a service or shared worker of the tab's sites, or a window of its group, that Chord couldn't hold. */
+  /** #652 (the planner's call 3): a window that joined this tab's group couldn't be watched: this step only. */
+  joined: 'A window of this page couldn’t be watched, so I stopped. Try again.',
   workers: 'This tab can reach a window or a background worker that Chord can’t watch right now, so it could send data without asking. Ask the user to do this step.',
 } as const;
 

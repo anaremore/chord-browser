@@ -34,6 +34,8 @@ interface TabOptions {
   scopes?: Record<string, string>;
   /** Commands that fail: by method, or `method@target` for an attach. */
   fail?: Set<string>;
+  /** #665 r2: commands held back (`method@session`) until the test lets them go. */
+  wait?: Map<string, Promise<void>>;
   noLists?: boolean;
   /** A stopped worker started for the action that never says it stopped again. */
   neverStops?: boolean;
@@ -47,7 +49,7 @@ interface TabOptions {
  * A tab of yours on game.example (context `ctx`), with the targets given: its debugger attaches them (a session each),
  * starts and stops service workers as Chromium says (their versions' updates), and keeps every command it's sent.
  */
-function yourTab({ targets = [], stopped = [], scopes = {}, fail = new Set(), noLists = false, neverStops = false, decoyOnStart = false, context = 'ctx' }: TabOptions = {}) {
+function yourTab({ targets = [], stopped = [], scopes = {}, fail = new Set(), wait = new Map(), noLists = false, neverStops = false, decoyOnStart = false, context = 'ctx' }: TabOptions = {}) {
   const debug = new EventEmitter();
   let attached = false;
   let n = 0;
@@ -72,6 +74,8 @@ function yourTab({ targets = [], stopped = [], scopes = {}, fail = new Set(), no
       sent.push({ method, params, session });
       if (method === 'ServiceWorker.disable') serviceWorkerOn = false;
       if (fail.has(method) || fail.has(`${method}@${String(params['targetId'] ?? session ?? '')}`)) throw new Error(`${method} failed`);
+      const held = wait.get(`${method}@${session ?? ''}`);
+      if (held) await held;
       if (method === 'Network.setBlockedURLs' && slowBlocks) return new Promise<void>((done, refuse) => slow.push({ urls: params['urls'], session, answer: (ok) => (ok ? done() : refuse(new Error('timed out'))) }));
       if (method === 'Page.addScriptToEvaluateOnNewDocument') return { identifier: `s${++n}` };
       if (method === 'Target.getTargetInfo' && !session) return { targetInfo: { targetId: 'the-page', type: 'page', ...(context ? { browserContextId: context } : {}) } };
@@ -143,7 +147,7 @@ function member(t: ReturnType<typeof yourTab>, id = 'member-page') {
 }
 
 /** #635: the members' close hold, as the lease hands it (a fixed token and key; never said here). */
-const CLOSE_DEPS = { closeTokenOf: () => '0123456789abcdef0123456789abcdef', closeKey: 'aaaaaaaa', closeFar: () => Date.now() + 6000, closeHeld: () => undefined };
+const CLOSE_DEPS = { closeTokenOf: () => '0123456789abcdef0123456789abcdef', closeKey: 'aaaaaaaa', closeFar: () => Date.now() + 6000, closeNow: () => Date.now() + 6000, closeHeld: () => undefined };
 
 describe('The acted tab’s sites’ background workers (#608)', () => {
   it('which are taken: its sites’ web workers in its context, a blob: one by its creator’s site; never another site’s (a blob: of it too), another context’s, an extension’s, a data: one, or Chord’s own', async () => {
@@ -639,6 +643,78 @@ describe('The acted tab’s sites’ background workers (#608)', () => {
     endUserLease(t.contents);
   });
 
+  it('#652: a window joining the acted tab’s group mid-lease is held at once (Fetch, its close), before the next action; one that can’t be refuses the next action only (joined), not every later one', async () => {
+    vi.useFakeTimers();
+    const fail = new Set<string>();
+    const t = yourTab({ fail });
+    // No group as the lease begins.
+    setReachGroup(() => []);
+    const first = await watch.beginUserAction(t.contents, 'chat:1', t.deps);
+    expect(first.begun).toBe('on');
+    first.end();
+    // A window joins (recordOpener's hook): held at once.
+    const page = member(t);
+    watch.userTabGroupJoined(page as unknown as WebContents);
+    await vi.advanceTimersByTimeAsync(0);
+    const session = t.sessionOf('member-page')!;
+    expect(t.on(session).slice(0, 3)).toEqual(['Fetch.enable', 'Target.setAutoAttach', 'Runtime.enable']);
+    expect((await watch.beginUserAction(t.contents, 'chat:1', t.deps)).begun).toBe('on');
+    endUserLease(t.contents);
+    await vi.advanceTimersByTimeAsync(10);
+    // Another lease; a window joins that can't be held: the next action refused in its own words, then the backstop holds it.
+    const u = yourTab({ fail });
+    setReachGroup(() => []);
+    const one = await watch.beginUserAction(u.contents, 'chat:1', u.deps);
+    one.end();
+    const other = member(u, 'member-two');
+    setReachGroup((c) => (c === u.contents ? [other] : []) as WebContents[]);
+    fail.add('Target.attachToTarget@member-two');
+    watch.userTabGroupJoined(other as unknown as WebContents);
+    await vi.advanceTimersByTimeAsync(400);
+    expect((await watch.beginUserAction(u.contents, 'chat:1', u.deps)).begun).toBe('joined');
+    fail.clear();
+    const after = await watch.beginUserAction(u.contents, 'chat:1', u.deps);
+    expect(after.begun, 'never sticky: the backstop holds it now').toBe('on');
+    expect(u.sessionOf('member-two')).toBeDefined();
+    after.end();
+    endUserLease(u.contents);
+  });
+
+  it('#665 r2 (N1): the lease ends while a joining window’s close hold is still being turned on: its last deadline script is a delete, never a late hold', async () => {
+    vi.useFakeTimers();
+    let release: () => void = () => undefined;
+    const wait = new Map<string, Promise<void>>();
+    const t = yourTab({ wait });
+    setReachGroup(() => []);
+    const first = await watch.beginUserAction(t.contents, 'chat:1', t.deps);
+    first.end();
+    const page = member(t);
+    // The member's session is w-numbered as it attaches: hold its Runtime.addBinding (the close hold's first step after Runtime).
+    const gate = new Promise<void>((done) => (release = done));
+    const origGet = wait.get.bind(wait);
+    wait.get = (key: string) => (key.startsWith('Runtime.addBinding@') && key !== 'Runtime.addBinding@' ? gate : origGet(key));
+    watch.userTabGroupJoined(page as unknown as WebContents);
+    await vi.advanceTimersByTimeAsync(0);
+    endUserLease(t.contents);
+    await vi.advanceTimersByTimeAsync(0);
+    release();
+    await vi.advanceTimersByTimeAsync(50);
+    const session = t.sessionOf('member-page')!;
+    const untils = t.sent.filter((c) => c.session === session && c.method === 'Page.addScriptToEvaluateOnNewDocument' && /self\[UNTIL\]/.test(String(c.params['source'])));
+    expect(untils.length).toBeGreaterThan(0);
+    expect(String(untils.at(-1)!.params['source'])).toMatch(/delete self\[UNTIL\]/);
+  });
+
+  it('#652 (N5): openedBy is written only by recordOpener, which hands a joined window to the leases', async () => {
+    const { readFileSync } = await import('node:fs');
+    const { join } = await import('node:path');
+    const source = readFileSync(join(import.meta.dirname, '../../src/main/tabs.ts'), 'utf8');
+    expect(source.match(/openedBy\.set\(/g)?.length).toBe(1);
+    const body = source.slice(source.indexOf('function recordOpener('), source.indexOf('\n}\n', source.indexOf('function recordOpener(')));
+    expect(body).toContain('openedBy.set(guest, by);');
+    expect(body).toContain('userTabGroupJoined(guest);');
+  });
+
   it('S6, B2 (#618 r1): a window of the group going (its own close, or Chord’s) fails what’s held from it first, its frames’ too; the tab’s own held stays', async () => {
     vi.useFakeTimers();
     for (const how of ['its close', 'Chord’s close'] as const) {
@@ -673,10 +749,15 @@ describe('The acted tab’s sites’ background workers (#608)', () => {
     const first = await watch.beginUserAction(t.contents, 'chat:1', t.deps);
     t.debug.emit('message', {}, 'Target.attachedToTarget', { sessionId: 'mf', targetInfo: { targetId: 'mf-t', type: 'iframe', url: 'https://ads.example/' }, waitingForDebugger: true }, t.sessionOf('member-page'));
     await vi.advanceTimersByTimeAsync(0);
-    // Left paused at its start, and the next action refused.
+    // Left paused at its start (never running unheld), and the next action refused, in its own words; never sticky
+    // (#665 r1, N): the one after goes on, the frame still paused.
     expect(t.on('mf')).toEqual(['Fetch.enable']);
     first.end();
-    expect((await watch.beginUserAction(t.contents, 'chat:1', t.deps)).begun).toBe('workers');
+    expect((await watch.beginUserAction(t.contents, 'chat:1', t.deps)).begun).toBe('joined');
+    const later = await watch.beginUserAction(t.contents, 'chat:1', t.deps);
+    expect(later.begun).toBe('on');
+    expect(t.on('mf')).toEqual(['Fetch.enable']);
+    later.end();
     endUserLease(t.contents);
   });
 
@@ -808,6 +889,115 @@ describe('A WorkerHold by itself (#618 r2: the gates no lease row reaches)', () 
     t.debug.on('message', (_e: unknown, m: string, p: unknown, sid?: string) => hold.onMessage(m, p, sid));
     return hold;
   };
+
+  /** #665 r1: a window of the group, joined by itself, with a send that can hold one command back or fail it once. */
+  const joinRig = (o: { ended?: () => boolean; closeNow?: () => number } = {}) => {
+    const t = yourTab();
+    (t.debug as unknown as { attach(): void }).attach();
+    const page = member(t);
+    let gone = false;
+    Object.assign(page, { isDestroyed: () => gone });
+    const raw: Send = (m, p, sid) => (t.debug as unknown as { sendCommand: Send }).sendCommand(m, p, sid);
+    const gates: { method: string; once: 'fail' | 'hold'; release?: () => void }[] = [];
+    const listings = { hidden: 0 };
+    const send: Send = async (m, p, sid) => {
+      if (m === 'Target.getTargets' && listings.hidden > 0) {
+        listings.hidden--;
+        return { targetInfos: [] };
+      }
+      const gate = gates.find((g) => g.method === m && sid && sid !== undefined);
+      if (gate && sid?.startsWith('w')) {
+        gates.splice(gates.indexOf(gate), 1);
+        if (gate.once === 'fail') throw new Error(`${m} failed`);
+        await new Promise<void>((done) => (gate.release = done));
+      }
+      return raw(m, p, sid);
+    };
+    const hold = holdOn(t, { send, members: () => (gone ? [] : [page as unknown as WebContents]), pageOf: (id) => (id === 'member-page' ? (page as unknown as WebContents) : undefined), ...(o.ended ? { ended: o.ended } : {}), ...(o.closeNow ? { closeNow: o.closeNow } : {}) });
+    return { t, page, hold, gates, listings, gone: () => void (gone = true), on: (m: string) => t.sent.filter((c) => c.method === m) };
+  };
+
+  it('#665 r1 (S5): a window being taken on isn’t held until its close hold is on (ready); its target found on a second look (FIND_TRIES)', async () => {
+    const r = joinRig();
+    r.listings.hidden = 1;
+    const gate = { method: 'Runtime.addBinding', once: 'hold' as const, release: undefined as undefined | (() => void) };
+    r.gates.push(gate);
+    r.hold.join(r.page as unknown as WebContents);
+    await new Promise((d) => setTimeout(d, 150));
+    expect(r.hold.holdsMember(r.page as unknown as WebContents), 'not ready yet').toBe(false);
+    gate.release?.();
+    await vi.waitFor(() => expect(r.hold.holdsMember(r.page as unknown as WebContents)).toBe(true));
+  });
+
+  it('#665 r1 (S1): a join that fails half way is undone (Fetch off, detached), so its retry starts clean and nothing is left on', async () => {
+    const r = joinRig();
+    r.gates.push({ method: 'Target.setAutoAttach', once: 'fail' });
+    r.hold.join(r.page as unknown as WebContents);
+    await vi.waitFor(() => expect(r.on('Target.detachFromTarget').length).toBe(1));
+    const first = r.on('Target.detachFromTarget')[0]!.params['sessionId'];
+    expect(r.on('Fetch.disable').map((c) => c.session)).toContain(first);
+    expect(r.hold.holdsMember(r.page as unknown as WebContents)).toBe(false);
+    // The backstop's retry: a new session, held.
+    expect(await r.hold.actionOn()).toBe(true);
+    expect(r.hold.holdsMember(r.page as unknown as WebContents)).toBe(true);
+  });
+
+  it('#665 r1 (S4): the lease over while a window was being taken on: its close let go, Fetch off, detached; nothing kept (no listener, not held)', async () => {
+    let ended = false;
+    const r = joinRig({ ended: () => ended });
+    const gate = { method: 'Runtime.addBinding', once: 'hold' as const, release: undefined as undefined | (() => void) };
+    r.gates.push(gate);
+    r.hold.join(r.page as unknown as WebContents);
+    await new Promise((d) => setTimeout(d, 50));
+    ended = true;
+    gate.release?.();
+    await vi.waitFor(() => expect(r.on('Target.detachFromTarget').length).toBe(1));
+    expect(r.on('Fetch.disable').length).toBeGreaterThan(0);
+    // Its close let go by the teardown (#665 r2, U6c): this lease's entry deleted.
+    expect(r.on('Page.addScriptToEvaluateOnNewDocument').some((c) => /delete self\[UNTIL\]/.test(String(c.params['source'])))).toBe(true);
+    expect(r.hold.holdsMember(r.page as unknown as WebContents)).toBe(false);
+    expect((r.page as unknown as EventEmitter).listenerCount('close')).toBe(0);
+  });
+
+  it('#665 r1 (S2, S3): a window that closes is forgotten, so later moves (and actions) go; one that went while it failed to join refuses nothing', async () => {
+    const r = joinRig();
+    r.hold.join(r.page as unknown as WebContents);
+    await vi.waitFor(() => expect(r.hold.holdsMember(r.page as unknown as WebContents)).toBe(true));
+    // Its close: its session no longer answers, but it's forgotten first.
+    r.gone();
+    (r.page as unknown as EventEmitter).emit('close');
+    expect(r.hold.holdsMember(r.page as unknown as WebContents)).toBe(false);
+    expect(await r.hold.closeMove(Date.now() + 6000)).toBe(true);
+    expect(await r.hold.actionOn()).toBe(true);
+    // A join that fails, its window gone meanwhile: the next action goes.
+    const s = joinRig();
+    s.gates.push({ method: 'Target.setAutoAttach', once: 'fail' });
+    s.gone();
+    s.hold.join(s.page as unknown as WebContents);
+    await new Promise((d) => setTimeout(d, 50));
+    expect(await s.hold.actionOn()).toBe(true);
+  });
+
+  it('#665 r2 (S2a): a window’s session detached (another client let go of it): forgotten, and the next action holds it again', async () => {
+    const r = joinRig();
+    r.hold.join(r.page as unknown as WebContents);
+    await vi.waitFor(() => expect(r.hold.holdsMember(r.page as unknown as WebContents)).toBe(true));
+    const session = r.on('Target.attachToTarget').length;
+    const first = r.t.sessionOf('member-page')!;
+    r.t.debug.emit('message', {}, 'Target.detachedFromTarget', { sessionId: first });
+    expect(r.hold.holdsMember(r.page as unknown as WebContents)).toBe(false);
+    expect(await r.hold.actionOn()).toBe(true);
+    expect(r.hold.holdsMember(r.page as unknown as WebContents)).toBe(true);
+    expect(r.on('Target.attachToTarget').length).toBe(session + 1);
+  });
+
+  it('#665 r1 (S6): a window joining while the lease is idle (past its tail) gets no deadline: its close is its own', async () => {
+    const r = joinRig({ closeNow: () => 0 });
+    r.hold.join(r.page as unknown as WebContents);
+    await vi.waitFor(() => expect(r.hold.holdsMember(r.page as unknown as WebContents)).toBe(true));
+    const untils = r.t.sent.filter((c) => c.method === 'Page.addScriptToEvaluateOnNewDocument' && /self\[UNTIL\]/.test(String(c.params['source'])));
+    expect(String(untils.at(-1)?.params['source'])).toMatch(/delete self\[UNTIL\]/);
+  });
 
   it('a second lease while another’s has ServiceWorker on gets no lists from Chromium: it uses the tab’s (#618 r2, S)', async () => {
     const t = yourTab({ scopes: { '1': 'https://game.example/' }, stopped: [] });
