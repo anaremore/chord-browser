@@ -3,7 +3,7 @@
  * (scripts/ci/last-release.mjs, ci.yml), and the ones whose packages go to the Linux repositories (linux-repos.yml).
  */
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -44,6 +44,31 @@ describe('the last Chord release', () => {
     const ci = workflow('ci.yml');
     expect(ci).toContain('tag="$(node scripts/ci/last-release.mjs "$GITHUB_REPOSITORY")"');
     expect(ci).not.toMatch(/gh release list/);
+  });
+
+  // The step itself, with stand-ins for what it calls. Actions runs it in Git's bash on Windows.
+  it.skipIf(process.platform === 'win32')('ci.yml’s step downloads that release’s setup, and fails with no tag, or when the script does', () => {
+    const step = /- name: The last release's setup\n[\s\S]*?\n {8}run: \|\n((?: {10}.*\n)+)/.exec(workflow('ci.yml'))?.[1].replace(/^ {10}/gm, '') ?? '';
+    expect(step).not.toBe('');
+    const run = (node: string) => {
+      const dir = mkdtempSync(join(tmpdir(), 'chord-last-release-'));
+      try {
+        const asked = join(dir, 'asked');
+        const stand = (name: string, body: string) => writeFileSync(join(dir, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+        stand('node', node);
+        stand('gh', `echo "$*" > "${asked}"`);
+        stand('cygpath', 'echo x');
+        stand('ls', 'echo x');
+        // As Actions runs `shell: bash`.
+        const done = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', step], { encoding: 'utf8', env: { PATH: `${dir}:${process.env['PATH']}`, GITHUB_REPOSITORY: 'o/r', RUNNER_TEMP: dir, GITHUB_ENV: join(dir, 'env') } });
+        return { code: done.status, asked: existsSync(asked) ? readFileSync(asked, 'utf8').split(' --')[0] : null };
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    };
+    expect(run('echo v0.16.0')).toEqual({ code: 0, asked: 'release download v0.16.0' });
+    expect(run('exit 0')).toEqual({ code: 1, asked: null });
+    expect(run('exit 1')).toEqual({ code: 1, asked: null });
   });
 });
 
