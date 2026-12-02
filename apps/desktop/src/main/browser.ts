@@ -43,6 +43,7 @@ import {
   sortedChords,
   splitMembers,
   splitOf,
+  stepOf,
   SPLIT,
   findShortcut,
   tabsInOrder,
@@ -91,11 +92,12 @@ import { FindInPage } from './find';
 import { send } from './ipc';
 import { attachShortcuts, watchYourHands, type KeyboardHandlers } from './keyboard';
 import { setShortcutOverrides, shortcutOverrides } from './shortcut-overrides';
-import { IdleKeeper, type IdleTiming } from './idle';
+import { IdleKeeper, keptAwake, type IdleTiming } from './idle';
 import { MiniWindows } from './mini-window';
 import { MediaWatcher } from './media';
 import { liveOf, Peeks } from './peek';
 import type { Going } from './agents/chords';
+import { noLongerShared, sharesEnded } from './agents/shares';
 import { buildAgentTabMenu, buildAppMenu, buildChordMenu, buildFavoriteMenu, buildFolderMenu, buildSplitMenu, buildTabMenu, OPTIONS_MENU_WIDTH, type AgentShareMenu } from './menu';
 import type { PermissionBroker } from './permissions';
 import { Previews } from './previews';
@@ -290,6 +292,8 @@ export class Browser {
   agentShare: ((windowId: WindowId, nodeId: NodeId, agentId?: string) => void) | null = null;
   /** The tab menu's item for a tab: whom it can be shared with, or whom it's shared with now; null for none. Set by main. */
   agentShareMenu: ((nodeId: NodeId) => AgentShareMenu | null) | null = null;
+  /** #548 r2: every tab shared with an agent now, and with whom (its name): a sign-ins change's toast says which ended. */
+  agentShares: (() => ReadonlyMap<string, string>) | null = null;
   /** Whether any tab is shared with an agent now (its bar). Set by main. */
   agentSharing: (() => boolean) | null = null;
   /** The agents' tabs at full speed for their session (#358: AgentChords.fullSpeedTabs), parked off screen; set with the agents. */
@@ -636,6 +640,7 @@ export class Browser {
           chord: 'Link not opened: it belongs to a chord this window can’t show.',
           signins: 'Link not opened: it would open with other sign-ins than this page’s.',
           nowhere: 'Link not opened: there’s no window to open it in.',
+          flood: 'Chord stopped this page from opening more tabs or windows on its own.',
         }[why];
         (this.windowOfId(windowId) ?? this.lastNormalWindow())?.toast({ id: `popup:${Date.now()}`, message });
       },
@@ -2727,13 +2732,16 @@ export class Browser {
     const place = { section: tab.section, parentId: tab.parentId, rank: tab.rank };
     const reloads = state.chords[from]?.profileId !== to.profileId;
     // A shared tab's page closes with other sign-ins, and its share ends: the move's own toast says so (replacing shareLost's).
-    const unshared = reloads && this.options.screenShare.isShared(nodeId);
+    const presenting = reloads && this.options.screenShare.isShared(nodeId);
+    // So does a tab shared with an agent: it was shared with these sign-ins only (#546).
+    const agentMenu = reloads ? this.agentShareMenu?.(nodeId) : null;
+    const unshared = presenting || (agentMenu != null && 'sharedWith' in agentMenu);
     this.store.dispatch({ t: 'node.moveToChord', nodeId, chordId });
     const offer = this.routeOffer(tab.url, chordId, w);
     w.toast({
       id: unshared ? `share-ended:${nodeId}` : `tab-moved:${nodeId}`,
       message: unshared ? `Moved to ${to.name} (sign-ins differ, so it reloaded and is no longer shared)` : reloads ? `Moved to ${to.name} (sign-ins differ, so it reloaded)` : `Moved to ${to.name}`,
-      ...(unshared ? { whilePresenting: true } : {}),
+      ...(presenting ? { whilePresenting: true } : {}),
       action: { label: 'Undo', command: { t: 'node.moveToChord', nodeId, chordId: from, place } },
       // The second move of a site's page to this chord: offer a route on the same toast.
       ...(offer ? { also: { message: `Always open ${offer} here?`, action: { label: 'Always', command: { t: 'linkRoute.set', host: offer, chordId } } } } : {}),
@@ -2938,12 +2946,17 @@ export class Browser {
     if (!chord || chord.private || (chord.profileId !== DEFAULT_PROFILE) === separate) return;
     const previous = chord.profileId;
     const ownProxy = chord.proxy ?? null;
+    const sharedBefore = this.agentShares?.() ?? new Map();
     this.store.dispatch({ t: 'chord.profile', chordId, profileId: separate ? uuidv7() : DEFAULT_PROFILE });
     if (!w) return;
+    // A tab shared with an agent was shared with these sign-ins only: its share ended, said so (#548 r2).
+    const ended = noLongerShared(sharesEnded(sharedBefore, this.agentShares?.() ?? new Map()));
     const shared = ownProxy ? `“${chord.name}” shares sign-ins with your other chords again, and their proxy.` : `“${chord.name}” shares sign-ins with your other chords again.`;
     w.toast({
       id: `chord-signins:${chordId}`,
-      message: separate ? `“${chord.name}” keeps its own sign-ins now. Its tabs reloaded, signed out.` : shared,
+      message: separate
+        ? `“${chord.name}” keeps its own sign-ins now. Its tabs reloaded, signed out${ended ? `, and are ${ended}` : ''}.`
+        : `${shared}${ended ? ` Its tabs reloaded, and are ${ended}.` : ''}`,
       action: { label: 'Undo', command: ownProxy ? { t: 'chord.proxy', chordId, proxy: ownProxy, profileId: previous } : { t: 'chord.profile', chordId, profileId: previous } },
     });
   }
@@ -2959,13 +2972,16 @@ export class Browser {
     if (!chord || chord.private || sameProxy(chord.proxy, proxy)) return;
     const previous = { proxy: chord.proxy ?? null, profileId: chord.profileId };
     const separate = proxy !== null && chord.profileId === DEFAULT_PROFILE;
+    const sharedBefore = this.agentShares?.() ?? new Map();
     this.store.dispatch({ t: 'chord.proxy', chordId, proxy, ...(separate ? { profileId: uuidv7() } : {}) });
     const now = this.store.state.chords[chordId];
     if (!w || !now || sameProxy(now.proxy, previous.proxy)) return;
+    // Its own sign-ins came with the proxy: a tab shared with an agent stopped being shared, said so (#548 r2).
+    const ended = noLongerShared(sharesEnded(sharedBefore, this.agentShares?.() ?? new Map()));
     w.toast({
       id: `chord-proxy:${chordId}`,
       message: separate
-        ? `“${chord.name}” keeps its own sign-ins and proxy now. Its tabs reloaded, signed out.`
+        ? `“${chord.name}” keeps its own sign-ins and proxy now. Its tabs reloaded, signed out${ended ? `, and are ${ended}` : ''}.`
         : proxy
           ? `“${chord.name}” uses its own proxy now.`
           : `“${chord.name}” uses the proxy for all chords again.`,
@@ -2996,11 +3012,34 @@ export class Browser {
    * before the failure could otherwise still send around the proxy. What was typed in it, and its scroll, may be lost.
    */
   holdPages(ses: Session): void {
+    this.closePagesIn(ses);
+  }
+
+  /**
+   * A session whose route changed (#467, rounds 1 and 2 of #525): its pages close and come back from their history, as
+   * for a failing proxy (holdPages), so nothing they opened on the old route carries on (a stream, a WebSocket), whatever
+   * the page: one with a beforeunload handler (close skips it), one a form POST answered (it loads its address again as a
+   * GET, never a second POST), and one whose new route never answers (the old page is gone at once, not when a new one
+   * commits). A tab off screen sleeps, and loads when it's shown; one kept awake on purpose (keptAwake: an agent's, one
+   * playing sound…) loads again at once instead. An open Peek or mini window closes and its address opens as a tab, in
+   * the background: the change was made in Settings, so nothing takes the focus or switches a window's chord. A page with
+   * a load already waiting at the gate (an address typed during the change) keeps it: that load goes on the new route.
+   * What was typed in a page, and its scroll, may be lost.
+   */
+  reroutePages(ses: Session): void {
+    this.closePagesIn(ses, { keep: (contents) => this.tabs.loadWaiting(contents), background: true });
+  }
+
+  /**
+   * holdPages' and reroutePages' work: the session's Peeks, mini windows and tabs closed, but those `keep` names. With
+   * `background`, a Peek's or mini window's address opens as a tab behind the one showing, in its own chord.
+   */
+  private closePagesIn(ses: Session, { keep = () => false, background = false }: { keep?: (contents: WebContents) => boolean; background?: boolean } = {}): void {
     // A page that isn't a tab yet (Peek, a mini window) in that session closes with what shows it, as openFlaggedAsTab
     // closes them (Neon's SF1-r3: never a Peek card or a mini window left open on a closed page); then any page left.
     // Each one's address opens as a tab, held like the rest (Carbon's SF6): a Peek's in its window, a mini window's in
     // its chord's. After the tabs below are held, so a new one isn't put to sleep with them.
-    const promoted: { w: AppWindow; url: string; sandbox?: TabSandbox }[] = [];
+    const promoted: { w: AppWindow; url: string; chordId?: string; sandbox?: TabSandbox }[] = [];
     for (const w of this.windows.values()) {
       // An open Peek, and one growing into the frame (Open in Today), each: a growing one's page closes below with the
       // session's floating pages, so its growth ends with no tab of it (#455), and its address is kept here as an open
@@ -3025,22 +3064,38 @@ export class Browser {
       const onChord = [...this.windows.values()].find((x) => !x.isPrivate && this.store.state.windows[x.id]?.activeChordId === chordId);
       const w = onChord ?? this.normalWindowForLinks({ quiet: true });
       if (!w) continue;
-      if (this.store.state.windows[w.id]?.activeChordId !== chordId) this.store.dispatch({ t: 'chord.activate', windowId: w.id, chordId });
       // A mini window showing a popup's page (#613 r1): its tab carries the mark, read before its page closes below.
       const sandbox = this.tabs.floatingSandbox(nodeId);
+      if (background) {
+        promoted.push({ w, url, chordId, ...(sandbox ? { sandbox } : {}) });
+        continue;
+      }
+      if (this.store.state.windows[w.id]?.activeChordId !== chordId) this.store.dispatch({ t: 'chord.activate', windowId: w.id, chordId });
       promoted.push({ w, url, ...(sandbox ? { sandbox } : {}) });
     }
     this.tabs.closeFloatingIn(ses);
-    this.holdTabs(ses);
-    for (const { w, url, sandbox } of promoted) this.store.dispatch({ t: 'tab.open', windowId: w.id, url, ...(sandbox ? { sandbox } : {}) });
+    this.holdTabs(ses, keep);
+    for (const { w, url, chordId, sandbox } of promoted) {
+      this.store.dispatch({ t: 'tab.open', windowId: w.id, url, ...(background ? { background: true } : {}), ...(chordId ? { chordId } : {}), ...(sandbox ? { sandbox } : {}) });
+    }
   }
 
-  /** holdPages' tabs: each tab's page in `ses` closes, its history kept. */
-  private holdTabs(ses: Session): void {
-    const held = [...this.tabs.entries()].filter(([, contents]) => !contents.isDestroyed() && contents.session === ses).map(([nodeId]) => nodeId);
+  /**
+   * holdPages' tabs: each tab's page in `ses` closes, its history kept; but those `keep` names. One off screen sleeps,
+   * unless it's kept awake on purpose (keptAwake, a page playing, an agent's full speed): that one's page is made again
+   * at once, as a shown one's is (#525 r2), so its bar and its sound aren't lost to a sleep.
+   */
+  private holdTabs(ses: Session, keep: (contents: WebContents) => boolean = () => false): void {
+    const held = [...this.tabs.entries()].filter(([, contents]) => !contents.isDestroyed() && contents.session === ses && !keep(contents)).map(([nodeId]) => nodeId);
     if (!held.length) return;
     const onScreen = (nodeId: NodeId) => [...this.windows.values()].some((w) => shownTabs(this.store.state, w.id).includes(nodeId));
     for (const nodeId of held) {
+      if (!onScreen(nodeId) && this.awake(nodeId)) {
+        this.tabs.sleep(nodeId);
+        this.histories.touch(nodeId, true);
+        this.tabs.ensure(nodeId);
+        continue;
+      }
       if (!onScreen(nodeId)) {
         this.store.dispatch({ t: 'tab.sleep', nodeId });
         // The store leaves some alone (a tab in a window closed but remembered, one with no `live` entry): their page
@@ -3052,6 +3107,11 @@ export class Browser {
       this.histories.touch(nodeId, true);
     }
     for (const w of this.windows.values()) if (held.some((nodeId) => shownTabs(this.store.state, w.id).includes(nodeId))) this.showPanes(w);
+  }
+
+  /** A tab that stays awake on purpose, as IdleKeeper keeps it. */
+  private awake(nodeId: NodeId): boolean {
+    return keptAwake(this.store.state.live[nodeId]) || this.tabs.isPlaying(nodeId) || (this.agentIsFullSpeed?.(nodeId) ?? false);
   }
 
   /**
@@ -3123,6 +3183,13 @@ export class Browser {
       case 'tab.previous':
         this.store.dispatch({ t: 'tab.cycle', windowId: w.id, direction: action === 'tab.next' ? 1 : -1 });
         return true;
+      case 'tab.moveUp':
+      case 'tab.moveDown': {
+        // #562: they had keys and no action, so their key went to the page. One place, as the sidebar's keyboard move.
+        const step = stepOf(this.store.state, w.id, action === 'tab.moveUp' ? -1 : 1);
+        if (step) this.store.dispatch({ t: 'node.move', ...step });
+        return true;
+      }
       case 'nav.reload':
         if (pageContents) this.reloadPage(pageContents);
         return true;

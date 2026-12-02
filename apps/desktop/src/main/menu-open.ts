@@ -81,6 +81,11 @@ export const sameUrl = (a: string, b: string) => {
  * The menu's open, if this popup is it: spent at once (one-shot). It's yours (a right-click and a choice), it keeps the
  * background asked for, and never goes to Peek.
  */
+/** Whether this popup is the menu's open, without taking it (#621: the menu's opens are yours, never counted). */
+export function isMenuIntent(contents: WebContents, details: Pick<HandlerDetails, 'url' | 'frameName' | 'features'>): boolean {
+  return Boolean(matching(contents, details));
+}
+
 export function takeMenuIntent(contents: WebContents, details: Pick<HandlerDetails, 'url' | 'frameName' | 'features'>): { background: boolean } | undefined {
   const intent = matching(contents, details);
   if (!intent) return undefined;

@@ -16,6 +16,11 @@ vi.mock('electron', () => {
   return new Proxy({} as Record<string | symbol, unknown>, { get: (_t, k) => (k === 'then' ? undefined : any), has: () => true });
 });
 const watch = await import('../../src/main/control/user-watch');
+// #610's lease begins only with the tab's reach group known (fail closed): here no other page is in it.
+const { reachReady, setReachGroup } = await import('../../src/main/control/reach');
+setReachGroup(() => []);
+// Its site list loaded before any lease (the service workers' hold reads it: an unread one fails closed).
+await reachReady();
 const { attachShortcuts, reservedShortcut, watchYourHands } = await import('../../src/main/keyboard');
 const { setShortcutOverrides } = await import('../../src/main/shortcut-overrides');
 
@@ -41,17 +46,21 @@ const NEW_TAB = key('t', 'KeyT', { mod: true });
 /** A tab of yours whose debugger answers at once (as user-watch-2b.sim.test.ts' tab). */
 function tab() {
   const debug = new EventEmitter();
-  const contents = Object.assign(new EventEmitter(), { isDestroyed: () => false, getURL: () => 'https://game.example/table', debugger: debug }) as unknown as WebContents;
+  // Its one frame, as #610's reach reads a page's sites.
+  const frame = { origin: 'https://game.example', processId: 1, url: 'https://game.example/table' };
+  const contents = Object.assign(new EventEmitter(), { isDestroyed: () => false, getURL: () => 'https://game.example/table', debugger: debug, mainFrame: Object.assign(frame, { framesInSubtree: [frame] }) }) as unknown as WebContents;
   let attached = false;
   Object.assign(debug, {
     isAttached: () => attached,
     attach: () => void (attached = true),
     detach: () => void (attached = false),
-    // As Chromium answers what the lease asks (#627: the page's own target, known before any hold is handed out, and the
-    // lease's session on it).
+    // As Chromium answers what the lease asks (#610/#618: the page's own target, the lease's session on it, and the
+    // service workers' lists, which come after ServiceWorker.enable's answer).
     sendCommand: async (method: string) => {
       if (method === 'Target.getTargetInfo') return { targetInfo: { targetId: 'the-page', type: 'page', browserContextId: 'ctx' } };
       if (method === 'Target.attachToTarget') return { sessionId: 'p1' };
+      if (method === 'ServiceWorker.enable')
+        queueMicrotask(() => void (debug.emit('message', {}, 'ServiceWorker.workerRegistrationUpdated', { registrations: [] }), debug.emit('message', {}, 'ServiceWorker.workerVersionUpdated', { versions: [] })));
       return {};
     },
   });

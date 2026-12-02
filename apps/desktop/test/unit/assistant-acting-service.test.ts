@@ -7,11 +7,12 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ACT_REFUSALS, CONTROL_REFUSALS, emptyState, nodeOf, splitOf, type State } from '@chord/core';
+import type { WebContents } from 'electron';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('electron', () => ({ app: { getPath: () => '', isPackaged: false }, shell: {}, clipboard: {}, BrowserWindow: class {}, WebContentsView: class {}, net: {}, nativeImage: {}, ClipboardItem: class {} }));
 /** The lease module, as the service sees it: whose lease is on where, and what was ended (by whom). */
-const leases = vi.hoisted(() => ({ going: [] as [unknown, string][], ended: [] as unknown[], owners: new Map<unknown, string>(), begin: async (): Promise<string> => 'on', deps: null as null | { note(what: string, detail: string, from?: string): void }, putBack: [] as unknown[] }));
+const leases = vi.hoisted(() => ({ going: [] as [unknown, string][], ended: [] as unknown[], owners: new Map<unknown, string>(), begin: async (): Promise<string> => 'on', deps: null as null | { note(what: string, detail: string, from?: string, fromPage?: unknown): void }, putBack: [] as unknown[] }));
 vi.mock('../../src/main/control/user-watch', () => ({
   beginUserAction: async (contents: unknown, owner: string, deps: { note(what: string, detail: string): void }) => {
     leases.deps = deps;
@@ -59,14 +60,16 @@ interface Inner {
   barFor(nodeId: string, text: string | null): void;
   actingHost(s: unknown): { lease: { going(node: { id: string }, url: string): void } };
   importChanged(removed?: unknown[]): Promise<void>;
-  tailCard(s: unknown, nodeId: string, contents: unknown): (sites: string[], why: string | null, signal: AbortSignal, going?: string) => Promise<string>;
+  tailCard(s: unknown, nodeId: string, contents: unknown): (sites: string[], why: string | null, signal: AbortSignal, going?: string, by?: 'worker' | 'window') => Promise<string>;
   tools(): readonly { name: string; inputSchema: { properties: Record<string, unknown> } }[];
   scopeOf(s: unknown): { outlineOnGo?: boolean };
 }
 
-function setup(acting = true) {
+/** `more`: other chords (a private one: `private: true`). */
+function setup(acting = true, more: Record<string, { private?: boolean }> = {}) {
   const state: State = emptyState();
   state.chords['c1'] = { id: 'c1', profileId: 'default', name: 'Personal', icon: '✦', theme, rank: 'a0', createdAt: 0 };
+  for (const [id, chord] of Object.entries(more)) state.chords[id] = { id, profileId: 'default', name: id, icon: '✦', theme, rank: `b${id}`, createdAt: 0, ...chord } as State['chords'][string];
   state.windows['w1'] = { id: 'w1', activeChordId: 'c1', activeTab: { c1: null }, sidebar: 'docked', sidebarWidth: 248, bounds: null };
   state.settings = { ...state.settings, assistant: { ...state.settings.assistant, enabled: true, acting } };
   const store = new Store(state);
@@ -187,9 +190,22 @@ describe('The service’s side of acting (S18 M2e-2a; the reviews of #147)', () 
     // Leaving: the whole address, never the bar's short one (Neon's B1 on #151).
     expect(cards[1]!.step).toMatchObject({ site: 'shop.example', going: 'https://shop.example/checkout?secret=W-104388#done' });
     expect(await ask(['https://shop.example'], null, new AbortController().signal)).toBe('until');
+    // #608: sent by the site's background worker, or a window the tab can reach: the card says so.
+    expect(await ask(['https://game.example'], null, new AbortController().signal, undefined, 'worker')).toBe('until');
+    expect(actCard(cards[3] as never)?.note).toBe('After the assistant’s last step, the page’s background worker is sending something to its site.');
+    expect(await ask(['https://code.example'], null, new AbortController().signal, undefined, 'window')).toBe('until');
+    expect(actCard(cards[4] as never)?.note).toBe('After the assistant’s last step, a window this tab can reach is sending something to another site.');
     gone = true;
     expect(await ask(['https://shop.example'], null, new AbortController().signal)).toBe('deny');
-    expect(cards).toHaveLength(3);
+    expect(cards).toHaveLength(5);
+  });
+
+  it('#608: a lease refused for a worker or window Chord can’t hold says so, in its own words', async () => {
+    const t = setup();
+    const s = await t.turn();
+    const host = (t.service as unknown as { actingHost(s: unknown): { lease: { begin(node: unknown): Promise<string | null> } } }).actingHost(s);
+    leases.begin = async () => 'workers';
+    expect(await host.lease.begin({ id: t.mine })).toBe(USER_TAB_REFUSALS.workers);
   });
 
   it('what it types is shown first in a chat with earlier turns (resumed, continued, imported) or an image attached (Neon’s B3 on #151)', async () => {
@@ -680,6 +696,64 @@ describe('The service’s side of acting (S18 M2e-2a; the reviews of #147)', () 
     leases.deps!.note('file', 'a file picker');
     t.store.dispatch({ t: 'settings.set', settings: { assistant: { readsNothing: true } } });
     expect(host.caught({ id: t.mine }, Infinity)).toEqual({ caught: [], earlier: [] });
+  });
+
+  it('#607: what a window this tab can reach did is said in its own words, its address named only when neither it nor that window is private (Fable’s S1 and S2 on #610)', async () => {
+    const t = setup();
+    const { host } = await hostOf(t);
+    t.store.dispatch({ t: 'settings.set', settings: { assistant: { neverSites: ['private.test'] } } });
+    const page = (url?: string) => ({ isDestroyed: () => false, getURL: () => url ?? '' }) as unknown as WebContents;
+    const SECRET = 'https://code.example/x?secret=4242';
+    // A window of a site kept private opened one: said, naming nothing.
+    leases.deps!.note('reachOpen', SECRET, 'https://private.test/page', page('https://private.test/page'));
+    // A window whose address can't be read: the same.
+    leases.deps!.note('reachOpen', SECRET, undefined, page());
+    // A window of a public site, going to a private one: that one unnamed.
+    leases.deps!.note('reach', 'https://private.test/in', 'https://code.example/', page('https://code.example/'));
+    // A public one, to a public one: named.
+    leases.deps!.note('reachOpen', 'https://code.example/w', 'https://code.example/', page('https://code.example/'));
+    // The tab's own move, in its own words.
+    leases.deps!.note('reachSelf', 'https://code.example/y');
+    const said = host.caught({ id: t.mine }, Infinity);
+    const all = [...said.earlier, ...said.caught];
+    expect(all.join('\n')).not.toContain('4242');
+    expect(all.join('\n')).not.toContain('private.test');
+    expect(all).toEqual(
+      expect.arrayContaining([
+        'A window this tab can reach tried to open a page Chord doesn’t name while the assistant acted; it wasn’t opened (2 times)',
+        'A window this tab can reach tried to go to a page Chord doesn’t name while the assistant acted; Chord stopped it',
+        'A window this tab can reach tried to open https://code.example/w while the assistant acted; it wasn’t opened',
+        'This tab tried to go to https://code.example/y, the site of a window it can reach, which Chord can’t watch while the assistant acts here; Chord stopped it. Ask the user to do this step',
+      ]),
+    );
+  });
+
+  it('#607: a window in a private or off chord that opened one, and the tab’s own move into a site kept private: said, naming nothing (#610 r2)', async () => {
+    const t = setup(true, { secret: { private: true }, quiet: {} });
+    const { host } = await hostOf(t);
+    t.store.dispatch({ t: 'settings.set', settings: { assistant: { neverSites: ['private.test'], offChords: ['quiet'] } } });
+    const SECRET = 'https://code.example/x?secret=4242';
+    // A private window's chord (its tabs open only there).
+    t.store.dispatch({ t: 'window.create', windowId: 'w2', privateChordId: 'secret' });
+    for (const [chordId, windowId] of [['secret', 'w2'], ['quiet', 'w1']] as const) {
+      t.store.dispatch({ t: 'tab.open', windowId, url: 'https://code.example/', background: true, chordId });
+      const id = Object.values(t.store.state.nodes).flatMap((b) => Object.values(b)).find((n) => n.kind === 'tab' && n.chordId === chordId)!.id;
+      // Its page, as tabs.nodeFor finds it, on a public site.
+      const asker = t.page(id) as unknown as { getURL: () => string };
+      asker.getURL = () => 'https://code.example/';
+      leases.deps!.note('reachOpen', SECRET, 'https://code.example/', asker as unknown as WebContents);
+    }
+    // The tab's own frame going into a site kept private.
+    leases.deps!.note('reachSelf', 'https://private.test/in?secret=4242');
+    const said = host.caught({ id: t.mine }, Infinity);
+    const all = [...said.earlier, ...said.caught];
+    expect(all.join('\n')).not.toContain('4242');
+    expect(all.join('\n')).not.toContain('private.test');
+    expect(all.join('\n')).not.toContain('code.example');
+    expect(all).toEqual([
+      'A window this tab can reach tried to open a page Chord doesn’t name while the assistant acted; it wasn’t opened (2 times)',
+      'This tab tried to go to a site the user keeps private, the site of a window it can reach, which Chord can’t watch while the assistant acts here; Chord stopped it. Ask the user to do this step',
+    ]);
   });
 
   it('#348: a page Chord never reads for what it is (gone to a blob:) is still the page that did it: its notes said (only the user’s own settings drop them)', async () => {

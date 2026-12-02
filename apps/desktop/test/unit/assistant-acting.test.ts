@@ -9,11 +9,15 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { DuetChat, DuetHost } from '../../src/main/assistant/scope';
 import type { SendHoldDeps } from '../../src/main/control/sends';
 
-vi.mock('electron', () => ({ app: { getPath: () => '', isPackaged: false }, shell: {}, clipboard: {}, BrowserWindow: class {}, WebContentsView: class {}, net: {}, nativeImage: {}, ClipboardItem: class {} }));
+/** #608 (S6): pages by their DevTools target id, as Electron's webContents.fromDevToolsTargetId finds them. */
+const devtoolsPages = vi.hoisted(() => new Map<string, object>());
+vi.mock('electron', () => ({ app: { getPath: () => '', isPackaged: false }, shell: {}, clipboard: {}, BrowserWindow: class {}, WebContentsView: class {}, net: {}, nativeImage: {}, ClipboardItem: class {}, webContents: { fromDevToolsTargetId: (id: string) => devtoolsPages.get(id) } }));
 const { AGENT_TAB_REFUSALS, duetScope, USER_TAB_REFUSALS } = await import('../../src/main/assistant/scope');
 const { ControlAgent } = await import('../../src/main/control/gate');
 const { Store } = await import('../../src/main/store');
 const watch = await import('../../src/main/control/user-watch');
+const { setReachGroup } = await import('../../src/main/control/reach');
+setReachGroup(() => []);
 const { AFTER_MS, askUserTabDownload, COMMAND_MS, endUserLease, onUserLease, onUserLeaseEnd, printTokenOf, PRINT_HOLD_MS, userLeaseLost, userTabActing, userTabCatching, userTabGoing, userTabPutBack, TAIL_MS } = watch;
 const { PRINT_HOLD_WORLD, printAsks, printBinding, printHold, printUntil } = await import('../../src/main/agents/agent-scripts');
 /** Each action's own end, by tab, as its begin handed it (round 3 of #147: an end belongs to its own lease). */
@@ -184,25 +188,31 @@ function yourTab() {
   const sent: [string, string, string | undefined, unknown][] = [];
   let scripts = 0;
   let printSessions = 0;
+  let serviceWorkerOn = false;
   Object.assign(debug, {
     isAttached: () => attached,
     attach: () => void (attached = true),
     detach: () => {
       attached = false;
+      serviceWorkerOn = false;
       debug.emit('detach', {}, 'target closed');
     },
     sendCommand: async (method: string, params: { requestId?: string }, sessionId?: string) => {
       sent.push([method, params?.requestId ?? '', sessionId, params]);
       // #338: each print script's own name, for its removal; the page's own target, and the lease's session on it.
       if (method === 'Page.addScriptToEvaluateOnNewDocument') return { identifier: `script-${++scripts}` };
-      if (method === 'Target.getTargetInfo') return { targetInfo: { targetId: 'the-page', type: 'page' } };
+      if (method === 'Target.getTargetInfo') return { targetInfo: { targetId: 'the-page', type: 'page', browserContextId: 'ctx' } };
       if (method === 'Target.attachToTarget') return { sessionId: `print-${++printSessions}` };
+      // #608: no service workers: their lists come right after the answer, as Chromium sends them, and only as the
+      // domain turns on (a second enable while it's on gets none: #618 r2).
+      if (method === 'ServiceWorker.disable') serviceWorkerOn = false;
+      if (method === 'ServiceWorker.enable' && !serviceWorkerOn && (serviceWorkerOn = true)) queueMicrotask(() => void (debug.emit('message', {}, 'ServiceWorker.workerRegistrationUpdated', { registrations: [] }), debug.emit('message', {}, 'ServiceWorker.workerVersionUpdated', { versions: [] })));
       return undefined;
     },
   });
   /** #627 r4: whether the tab is loading, as the browser says (WebContents.isLoading). */
   let loading = false;
-  const contents = Object.assign(new EventEmitter(), { isDestroyed: () => false, getURL: () => 'https://game.example/table', debugger: debug, isLoading: () => loading }) as unknown as WebContents;
+  const contents = Object.assign(new EventEmitter(), { isDestroyed: () => false, getURL: () => 'https://game.example/table', debugger: debug, isLoading: () => loading, mainFrame: (() => { const f = { origin: 'https://game.example', processId: 1, url: 'https://game.example/table' }; return Object.assign(f, { framesInSubtree: [f] }); })() }) as unknown as WebContents;
   const post = (requestId: string) => debug.emit('message', {}, 'Fetch.requestPaused', { requestId, request: { method: 'POST', url: 'https://game.example/move' }, resourceType: 'XHR' });
   const how = (requestId: string) => sent.find(([m, id]) => id === requestId && m.startsWith('Fetch.'))?.[0] ?? 'held';
   const notes: string[] = [];
@@ -999,8 +1009,9 @@ describe('The lease on a tab of yours (S18 M2e-2a, C1)', () => {
     const t = yourTab();
     const sendCommand = (t.debug as unknown as { sendCommand: (m: string, p: unknown, s?: string) => Promise<void> }).sendCommand;
     (t.debug as unknown as { sendCommand: typeof sendCommand }).sendCommand = async (m, p, s) => {
-      await sendCommand(m, p, s);
+      const answer = await sendCommand(m, p, s);
       if (m === 'Target.setAutoAttach' && !s) (t.contents.debugger as unknown as { detach(): void }).detach();
+      return answer;
     };
     expect(await beginUserAction(t.contents, 'chat:1', deps())).toBe('no');
     expect(userTabActing(t.contents)).toBe(false);
@@ -1229,6 +1240,111 @@ describe('The lease on a tab of yours (S18 M2e-2a, C1)', () => {
     endUserAction(t.contents);
     await vi.advanceTimersByTimeAsync(TAIL_MS + 100);
     expect(userTabActing(t.contents)).toBe(false);
+  });
+
+  /** #607: the tab given frames (one, of its own site), and a member of the same site its group gains when `join()` is called. */
+  function reaching(t: ReturnType<typeof yourTab>, memberOrigin = 'https://www.game.example') {
+    const frame = (origin: string, processId: number) => {
+      const f = { origin, processId, url: `${origin}/` };
+      return Object.assign(f, { framesInSubtree: [f] });
+    };
+    Object.assign(t.contents, { mainFrame: frame('https://game.example', 1) });
+    const member = { isDestroyed: () => false, getURL: () => `${memberOrigin}/`, mainFrame: frame(memberOrigin, 2) };
+    // #608 (S6): the member's page target, which the lease attaches and holds as the tab's.
+    devtoolsPages.set('member-page', member);
+    const send = (t.debug as unknown as { sendCommand: (m: string, p?: { filter?: { type: string }[] }, ...rest: unknown[]) => Promise<unknown> }).sendCommand;
+    Object.assign(t.debug, {
+      sendCommand: (m: string, p?: { filter?: { type: string }[] }, ...rest: unknown[]) =>
+        m === 'Target.getTargets' && p?.filter?.some((f) => f.type === 'page') ? Promise.resolve({ targetInfos: [{ targetId: 'member-page', type: 'page', url: `${memberOrigin}/` }] }) : send(m, p, ...rest),
+    });
+    let members: object[] = [];
+    setReachGroup((c) => (c === t.contents ? members : []) as WebContents[]);
+    return { member, join: () => void (members = [member]) };
+  }
+
+  it('#607: a window of the same site joining the group while the lease is set up (nothing holds it then): refused once the lease is on, which is let go of (Opus’s B2 on #610)', async () => {
+    const t = yourTab();
+    const { member, join } = reaching(t);
+    try {
+      // It opens as Fetch is being turned on: after the begin's own check, before any gate holds.
+      const send = (t.debug as unknown as { sendCommand: (m: string, ...rest: unknown[]) => Promise<unknown> }).sendCommand;
+      Object.assign(t.debug, { sendCommand: (m: string, ...rest: unknown[]) => (m === 'Fetch.enable' && join(), send(m, ...rest)) });
+      const action = await watch.beginUserAction(t.contents, 'chat:1', deps());
+      expect(action.begun).toBe('reach');
+      expect(action.reach?.member).toBe(member);
+      expect(userTabActing(t.contents)).toBe(false);
+      expect(userTabCatching(t.contents)).toBe(false);
+      await tick();
+      expect(t.attached()).toBe(false);
+    } finally {
+      setReachGroup(() => []);
+    }
+  });
+
+  it('#607: while it acts, with a member of another site: its frames don’t go into the member’s site, the member doesn’t go into its, nor opens a window; said as #607’s; frames that can’t be read fail closed (Opus’s S2, N2, N3 on #610)', async () => {
+    const t = yourTab();
+    const { member, join } = reaching(t, 'https://code.example');
+    join();
+    const notes: string[] = [];
+    const m = member as unknown as WebContents;
+    try {
+      expect(await beginUserAction(t.contents, 'chat:1', { ...t.deps(), note: (what: string, detail: string) => void notes.push(`${what}: ${detail}`) })).toBe('on');
+      expect(watch.userTabReachNavigation(t.contents, 'https://game.example/next')).toBe(false);
+      expect(watch.userTabReachNavigation(t.contents, 'https://code.example/x')).toBe(true);
+      // The member: within its own site, as it likes (#605's gate decides that); into the acted tab's, never (S2).
+      setReachGroup((c) => (c === t.contents ? [member] : c === member ? [t.contents] : []) as WebContents[]);
+      expect(watch.userTabReachMember(m, 'https://code.example/y')).toBe(false);
+      expect(watch.userTabReachMember(m, 'https://www.game.example/z')).toBe(true);
+      // A window it opens: in #607's words (N2).
+      expect(watch.userTabReachOpen(m, 'https://elsewhere.example/w')).toBe(true);
+      // One after your own click there opens (Fable's B6), but never to the acted tab's site.
+      expect(watch.userTabReachOpen(m, 'https://elsewhere.example/yours', true)).toBe(false);
+      expect(watch.userTabReachOpen(m, 'https://www.game.example/yours', true)).toBe(true);
+      expect(watch.userTabReachOpen(m, 'data:text/html,yours', true)).toBe(true);
+      // Each said by who did it (Fable's S1).
+      expect(notes).toEqual([
+        'reachSelf: https://code.example/x',
+        'reach: https://www.game.example/z',
+        'reachOpen: https://elsewhere.example/w',
+        'reachOpen: https://www.game.example/yours',
+        'reachOpen: data:text/html,yours',
+      ]);
+      // The member's frames can't be read: any web address of the acted tab's frames is refused (N3).
+      Object.defineProperty(member.mainFrame, 'framesInSubtree', { get: () => { throw new Error('gone'); } });
+      expect(watch.userTabReachNavigation(t.contents, 'https://anywhere.example/')).toBe(true);
+    } finally {
+      setReachGroup(() => []);
+      endUserLease(t.contents);
+    }
+  });
+
+  it('#607: where back or navigate goes counts as the tab’s own site: a member of that site refuses it (Fable’s B2 on #610)', async () => {
+    const t = yourTab();
+    const { join } = reaching(t, 'https://code.example');
+    join();
+    try {
+      expect((await watch.beginUserAction(t.contents, 'chat:1', deps(), 'https://code.example/callback')).begun).toBe('reach');
+      expect(userTabCatching(t.contents)).toBe(false);
+      expect((await watch.beginUserAction(t.contents, 'chat:1', deps(), 'https://game.example/next')).begun).toBe('on');
+      // Joined: asked with its own destination too.
+      expect((await watch.beginUserAction(t.contents, 'chat:1', deps(), 'https://code.example/callback')).begun).toBe('reach');
+    } finally {
+      setReachGroup(() => []);
+      endUserLease(t.contents);
+    }
+  });
+
+  it('#607: asked at every action, a joined one too: a window of the same site there by the second action refuses it (Opus’s S4 on #610)', async () => {
+    const t = yourTab();
+    const { join } = reaching(t);
+    try {
+      expect(await beginUserAction(t.contents, 'chat:1', deps())).toBe('on');
+      join();
+      expect(await beginUserAction(t.contents, 'chat:1', deps())).toBe('reach');
+    } finally {
+      setReachGroup(() => []);
+      endUserLease(t.contents);
+    }
   });
 
   it('Allow for this chat outlives the lease: the next action’s sends to that origin go without a card; your taking the tab ends it (Claude’s S1 and Neon’s S5 on #147)', async () => {
@@ -1483,6 +1599,27 @@ describe('The lease on a tab of yours (S18 M2e-2a, C1)', () => {
     expect(t.attached()).toBe(false);
   });
 
+  it('#608: a lease superseded on someone else’s attachment lets go of its workers’ share: once the next ends too, discovery and ServiceWorker are off (Fable’s S2 on #618)', async () => {
+    const t = yourTab();
+    (t.debug as unknown as { attach(): void }).attach();
+    let first = true;
+    const off = onUserLease((contents) => {
+      if (contents !== t.contents || !first) return;
+      first = false;
+      endUserLease(t.contents, 'chat:1');
+    });
+    const [one, two] = await Promise.all([beginUserAction(t.contents, 'chat:1', deps()), beginUserAction(t.contents, 'chat:2', deps(() => new Promise(() => undefined)))]);
+    off();
+    for (let i = 0; i < 6; i++) await tick();
+    expect([one, two]).toEqual(['on', 'on']);
+    // The first's end left the second's on.
+    expect(t.sent.some(([m, , , p]) => m === 'Target.setDiscoverTargets' && (p as { discover: boolean }).discover === false)).toBe(false);
+    endUserLease(t.contents);
+    for (let i = 0; i < 12; i++) await tick();
+    expect(t.sent.filter(([m, , , p]) => m === 'Target.setDiscoverTargets' && (p as { discover: boolean }).discover === false)).toHaveLength(1);
+    expect(t.sent.filter(([m]) => m === 'ServiceWorker.disable')).toHaveLength(1);
+  });
+
   it('a catch that can’t be turned on fails closed: on the page, no lease; on a frame there as it begins, no lease, the frame left paused (Neon’s B3 on #150)', async () => {
     for (const method of ['Page.enable', 'Page.setInterceptFileChooserDialog', 'WebAuthn.enable', 'Network.enable', 'Network.setBypassServiceWorker', 'Page.addScriptToEvaluateOnNewDocument']) {
       const t = yourTab();
@@ -1523,8 +1660,13 @@ describe('The lease on a tab of yours (S18 M2e-2a, C1)', () => {
     async (method) => {
       const t = yourTab();
       const send = (t.debug as unknown as { sendCommand: (m: string, p: unknown, s?: string) => Promise<unknown> }).sendCommand;
+      // The print session's own (its first getTargetInfo; the workers' read of the context, #608, answers).
+      let first = true;
       (t.debug as unknown as { sendCommand: typeof send }).sendCommand = async (m, p, s) => {
-        if (m === method && (s === undefined || s.startsWith('print-'))) throw new Error('not allowed');
+        if (m === method && (s === undefined || s.startsWith('print-')) && (m !== 'Target.getTargetInfo' || first)) {
+          first = false;
+          throw new Error('not allowed');
+        }
         return send(m, p, s);
       };
       expect(await beginUserAction(t.contents, 'chat:1', t.deps())).toBe('on');
@@ -2205,6 +2347,17 @@ describe('The acting cards in the chat (S18 M2e-2a)', () => {
       // Show me only where the card has something to point at (never a tail card's, nor a load's: the reviews of #147).
       showable: true,
     });
+    // #608: the site's background worker sending, in the action and after it: said as the worker's.
+    expect(actCard({ ...base, kind: 'step', subject: 's', description: 'Clicked “Sync”', step: { why: 'send', site: 'https://game.example', fields: [], more: 0, sends: ['https://game.example'], by: 'worker' } })?.note).toBe(
+      'The assistant clicked “Sync”, and the page’s background worker is sending something to its site.',
+    );
+    expect(actCard({ ...base, kind: 'step', subject: 's', description: 'After the assistant’s last step here', step: { why: 'send', site: 'https://game.example', fields: [], more: 0, sends: ['https://game.example'], idle: true, by: 'worker' } })?.note).toBe(
+      'After the assistant’s last step, the page’s background worker is sending something to its site.',
+    );
+    // A window the tab can reach (its group's), its own words (#618 r1, Opus's N1).
+    expect(actCard({ ...base, kind: 'step', subject: 's', description: 'Clicked “Sync”', step: { why: 'send', site: 'https://game.example', fields: [], more: 0, sends: ['https://code.example'], by: 'window' } })?.note).toBe(
+      'The assistant clicked “Sync”, and a window this tab can reach is sending something to another site.',
+    );
     // A risky step the page took after the last action (a tail card): said as the page's, never as the assistant's next step (round 2 of #147).
     expect(actCard({ ...base, kind: 'step', subject: 's', description: 'After the assistant’s last step here', step: { why: 'sign-out', site: 'game.example', fields: [], more: 0, idle: true, going: 'game.example/logout' } })?.note).toBe(
       'After the assistant’s last step, the page is going to game.example/logout.',
