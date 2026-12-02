@@ -65,19 +65,30 @@ not overwritten, and the system can swap memory to disk.
 
 **Stated limit:** on someone else's network, a private address can be someone else's computer. Settings says it.
 
-## The model and the native code
+## The model and the engine page
+
+**Seen** here means the walls spike: a small Electron 45.6 app in our container, and servers that count what reaches them.
 
 | # | What could go wrong | What stops it | The row |
 |---|---|---|---|
-| E1 | A changed model file reaches a native parser | Pinned SHA-256, after the download, when its size or time changes, and after a crash | One byte changed; changed with its time put back, then a crash |
+| E1 | A changed model file reaches the engine | Pinned SHA-256, after the download, when its size or time changes, and after a crash | One byte changed; changed with its time put back, then a crash |
 | E2 | A resumed download is a mix of two files | Only a `206` from where we stopped, with the pinned total; capped at the pinned size; the hash at the end | 200, a wrong start, a wrong total, more than asked |
-| E3 | A file is removed or replaced while it's in use | The process ends first | Remove while it works, on Windows too |
-| E4 | Someone chooses the model's path | Main alone, from the pinned list | Nothing in any channel has one |
-| E5 | The process gets more than it needs. **Seen:** it's full Node, and `env: {}` gives it all of Chord's variables | One variable; samples only, lengths checked; no key, address or session | What it's given, listed |
-| E6 | It hangs, or never loads | 30 s for each, then ended and said | A fake engine that never answers |
-| E7 | It takes the computer's memory | Pieces of 20 s at most; gone after a minute, or at once when memory is low; no new try then | Longest first, 300 pieces: memory levels off |
-| E8 | The native package changes under us, is missing from a build, or doesn't load there | Pinned version, the lockfile's hash, `packageBlocker`, and each packaged app's own load check, with the flag off | A package without it isn't made; the check on all six builds, with the real environment |
-| E9 | It ships unsigned on Windows | `.node` files are signed, and `release.yml` checks | The release check |
+| E3 | A file is removed or replaced while it's in use | The page closes first | Remove while it works, on Windows too |
+| E4 | Someone chooses the model's path, or the page reads another file | A fixed list by whole name; main has the paths. **Seen:** `/secret.txt`, `%2e%2e%2f`, `file:` and `chord://shell` refused | Each, from the worker |
+| E5 | **The page sends words out** | The filter, the dead proxy, WebRTC kept to it, the policy, nowhere to go, and the engine in a worker. **Seen:** nothing reached a server or the name server | Every way out that was tried: requests, sockets, WebTransport, WebRTC, workers, imports, navigation, windows, forms, downloads, lookups. With the walls off, each gets out, so the test isn't empty |
+| E6 | **A name lookup carries words.** **Seen:** from the document, `dns-prefetch` got past every other wall, and Electron's offline switch | The engine runs in a worker, with no document. The document's script is fixed, and only starts it | The same probe in the worker; a source scan: the document loads one script |
+| E7 | The page gets more than it needs | Its preload hands over one port and exposes nothing; no role; samples and a number of threads only | What it's given, listed; every IPC channel refuses it |
+| E8 | **What it says acts on main** | Three messages, with lengths and tags checked; anything else ends it; the words are capped, cleaned and plain | Each wrong shape, too long, for another piece, before it's ready, a flood |
+| E9 | Its session is given a real proxy or a permission later | It isn't in `ProxyService` or the profile sessions, and one function makes it | Change the proxy while it's open: still the dead one. A source scan for who makes it |
+| E10 | Isolation, or `'wasm-unsafe-eval'`, spreads to Chord's other pages | Only this session's handler sends those headers | The shell's and Settings' headers are the same as before |
+| E11 | It hangs, or never loads | 60 s to load, 30 s for a piece, then closed and said | A fake engine that never answers |
+| E12 | It takes the computer's memory. 1.1 to 1.2 GB, and 1.8 GB for two seconds at loading | Pieces of 10 s at most; closed after a minute, or at once when memory is low; no new try then. **Seen:** 300 pieces levelled off; out of memory, the page died alone (4 of 4) | Longest first, 300 pieces; the page killed while loading and while working |
+| E13 | It takes the processor from everything else | Four threads at most; with fewer than four cores, one stays free | The threads for 1, 2, 3, 4 and 16 cores |
+| E14 | The engine's files change under us, are missing from a build, or don't load there | Pinned version, the lockfile's hash, a list of what goes in, and each packaged app's own load check, with the flag off | A package without one isn't made; the check on all six builds |
 
-**Stated limit:** the process isn't a sandbox. A flaw in the native code, set off by a crafted model, would have your own
-access. Only our pinned model is ever loaded.
+**Stated limits:**
+
+- The wait is about 2 s or less on a calm four-core computer. Two slow cores would probably miss that, and a busy computer waits longer.
+- Someone who broke the engine and then V8 would have the page's process, and could send words out by name lookups, and probably by WebRTC's sockets (not tested). No file and no Node: that
+  would take a flaw in Chromium's sandbox too.
+- Only our pinned model is ever loaded.
