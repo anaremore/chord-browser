@@ -45,6 +45,7 @@ const { AssistantService } = await import('../../src/main/assistant/service');
 const { USER_TAB_REFUSALS } = await import('../../src/main/assistant/scope');
 const { actCard } = await import('../../src/main/assistant/service');
 const { Store } = await import('../../src/main/store');
+const { quitInOrder, QUIT_LIMIT_MS } = await import('../../src/main/quit');
 
 const theme = { stops: [{ l: 0.72, c: 0.12, h: 270 }], grain: 0.2, appearance: 'auto' as const };
 const dirs: string[] = [];
@@ -1263,5 +1264,59 @@ describe('The service’s side of acting (S18 M2e-2a; the reviews of #147)', () 
     expect(host.caught({ id: t.mine }, Infinity).earlier).toEqual([print, 'The page tried to open a file picker; it wasn’t shown']);
     leases.deps!.note('print', '');
     expect(host.caught({ id: t.mine }, Infinity).earlier).toEqual([print]);
+  });
+});
+
+describe('Quitting with replies in flight (#684)', () => {
+  /** Two chats, each with a reply in flight and a provider process; `save` answers chord-data's side of a save. */
+  const replying = async (save: () => Promise<unknown>) => {
+    const t = setup(true, { c2: {} });
+    const order: string[] = [];
+    const inner = t.service as unknown as { persistence: { assistant(op: { op: string; message?: { id: string; body: { status?: string; text: string } } }): Promise<unknown> }; live: Map<string, unknown>; finishTurn(s: unknown, o: unknown): Promise<void> };
+    const states = [await t.inner.stateFor('c1'), await t.inner.stateFor('c2')] as unknown as { streaming: unknown; thread: unknown; messages: { id: string }[]; queue: string[] }[];
+    inner.persistence = {
+      assistant: (op) => {
+        if (op.op !== 'saveMessage') return Promise.resolve({ threads: [] });
+        order.push(`save ${op.message!.id} ${op.message!.body.status}`);
+        return save().then((r) => (order.push(`saved ${op.message!.id}`), r));
+      },
+    };
+    states.forEach((s, i) => {
+      s.thread = { id: `th${i}`, provider: 'codex' };
+      s.streaming = { id: `reply${i}`, threadId: `th${i}`, createdAt: 0, body: { role: 'assistant', text: 'Half an ans', status: 'streaming' } };
+      inner.live.set(`th${i}`, {
+        idle: undefined,
+        // A process killed says so as a failed exit, as Codex's does.
+        session: { close: () => (order.push(`ended th${i}`), void inner.finishTurn(s, { status: 'error', error: { kind: 'other', message: 'exited' } })) },
+      });
+    });
+    const quit = () => quitInOrder({ parts: { assistant: () => t.service.quit() }, close: async () => void order.push('close'), quit: () => void order.push('quit') });
+    return { order, states, quit };
+  };
+  const asked = ['save reply0 interrupted', 'save reply1 interrupted', 'ended th0', 'ended th1'];
+
+  it('chord-data answers: each reply is saved as interrupted, once, before it closes', async () => {
+    const t = await replying(async () => ({}));
+    await t.quit();
+    expect(t.order).toEqual([...asked, 'saved reply0', 'saved reply1', 'close', 'quit']);
+    // On screen as it was until the window goes.
+    expect(t.states[0]!.messages.at(-1)!.id).toBe('reply0');
+  });
+
+  it('chord-data never answers: every save is asked for and every process ended at once, and Chord still closes it and quits, at the limit', async () => {
+    const t = await replying(() => new Promise(() => undefined));
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      void t.quit();
+      expect(t.order).toEqual(asked);
+      await vi.advanceTimersByTimeAsync(QUIT_LIMIT_MS - 1);
+      expect(t.order).toEqual(asked);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(t.order).toEqual([...asked, 'close', 'quit']);
+    } finally {
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    }
   });
 });

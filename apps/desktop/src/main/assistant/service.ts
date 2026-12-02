@@ -1579,6 +1579,8 @@ export class AssistantService {
         if (error && state.streaming) void this.finishTurn(state, { status: 'error', error });
       },
     };
+    // Quitting began meanwhile: no process that would outlive it.
+    if (this.quitting) return null;
     const session = thread.provider === 'claude' ? new ClaudeSession(options, events) : new CodexSession(options, events);
     if (resumeFailed) return null;
     const live: Live = { session, lastUsed: Date.now(), idle: undefined };
@@ -2339,18 +2341,31 @@ export class AssistantService {
     this.schedulePush();
   }
 
-  /** Quitting: replies in flight are kept as interrupted, and every provider process ends. */
+  /** Quitting has begun: no provider is started again. */
+  private quitting = false;
+
+  /**
+   * Quitting: replies in flight are kept as interrupted, and every provider process ends. All of it is asked for at once,
+   * before anything is waited for (#684): the saves are in chord-data's queue ahead of its close, and no process outlives
+   * a chord-data that doesn't answer.
+   */
   async quit(): Promise<void> {
+    this.quitting = true;
     this.saveDirtyRows();
     for (const state of this.threads.values()) this.leaveChat(state, true);
     this.offLeaseEnd();
+    const saves: Promise<unknown>[] = [];
     for (const state of this.threads.values()) {
       if (state.streaming && state.streaming.body.role === 'assistant' && state.thread) {
         const message = { ...state.streaming, body: { ...state.streaming.body, status: 'interrupted' as const } };
-        await this.persistence.assistant({ op: 'saveMessage', message }).catch(() => undefined);
+        saves.push(this.persistence.assistant({ op: 'saveMessage', message }).catch(() => undefined));
+        state.messages.push(message);
       }
+      // The turn is over here: its process ending below never saves it as failed, nor sends what's queued after it.
+      state.streaming = null;
     }
     for (const id of [...this.live.keys()]) this.drop(id);
+    await Promise.all(saves);
   }
 
   /** Command bar @chats. */
