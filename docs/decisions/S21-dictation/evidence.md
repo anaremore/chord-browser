@@ -1,4 +1,6 @@
-# S20: Evidence from the engine test
+# S21: Evidence
+
+## The engine test
 
 2026-12-02, on one MacBook Air (M3, 8 GB, macOS 27.2) in ordinary use: other apps open, about 5 GB in swap. So these are
 a busy small computer's numbers, not a lab's. Nothing here was measured on Windows or an Intel processor.
@@ -96,9 +98,34 @@ clearer than people are.
 started with `--inference-path /v1/audio/transcriptions`. Its default is `/inference` (its README). No cloud service was
 called. OpenAI's guide lists the same request, WAV among the formats, and 25 MB a file (read); two minutes is 4 MB.
 
+## The capture view
+
+2026-12-02, a small app in Electron 45.6.0, in our E2E container (Linux arm64), with a PulseAudio server and a 440 Hz tone
+playing into its microphone. The sound server's own list of who's recording is the proof, not Electron's word.
+
+| What | Seen |
+|---|---|
+| A view made for it, never shown, with the check handler answering no | The tone came through, 440 Hz at 16 kHz |
+| **The permission spent, every later request refused** | **It went on:** 32,512 more samples in 2 s, and still on the sound server's list |
+| The view closed | Off the list after 5 ms (median), 8 ms at most, 13 times. Samples on their way came for up to 13 ms |
+| The renderer crashed | Off the list after 7 ms |
+| The view taken out of its window, not closed | Still recording |
+| Closed while the permission was still being asked, then a yes | Nothing started |
+| From making a view to its first sample | 50 ms (median), 81 ms at most, 12 times; 22 ms for one already loaded |
+| The shell asking, a second request, video, audio with video, the screen, the same address on another session | All refused |
+
+Video was asked for with Chromium's fake camera. macOS's and Windows' own prompts weren't tested.
+
+**The network:** a session refuses a `Host` header (`ERR_INVALID_ARGUMENT`). With a proxy file set, a plain-http request to a
+private address, with a 5,000-byte body, went to the proxy. Node's client connected to the address its `lookup` gave and
+kept the name in `Host`. For an address written as numbers it never called `lookup`.
+
+**A utility process** could read the home folder, start programs and open connections. With `env: {}` it had all of the
+app's 16 variables. With one variable of ours it had that one, and one Electron adds on Linux.
+
 ## Not tested
 
 Windows and Intel speed · languages other than English · a real microphone · the owner's voice · macOS's prompt after
 an update · any cloud service.
 
-The clips, models and scripts were on the test computer only, and are deleted. Nothing from them is in the repo.
+The clips and models were on the test computer only, and are deleted. Nothing from them is in the repo.

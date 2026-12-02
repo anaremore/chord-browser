@@ -1,0 +1,77 @@
+# S21: Threat checklist
+
+Reviewed before slice 1. Each row is something to show in a test, not only to believe. **Seen** means the spike showed it
+in a small app ([evidence.md](evidence.md)); Chord's own row is still to write. See [plan.md](plan.md).
+
+## The microphone
+
+| # | What could go wrong | What stops it | The row |
+|---|---|---|---|
+| M1 | A site gets the microphone through dictation's permission | Another session and handler; only the capture view, its main frame, at its address | A page asks while you dictate: its own prompt, and no before you answer |
+| M2 | An agent or the assistant starts dictation | A start takes the shell's role and a real press in that shell in the last second, never `isAgentInput`; no tool for it | Every other role; no press; an agent's press; an old press |
+| M3 | More than the microphone is asked for | Audio alone, exactly. **Seen:** video, both and the screen refused | Each refused |
+| M4 | **It goes on after you're done.** **Seen:** a spent permission stops nothing | Main closes the capture view at every end, and drops its port. **Seen:** stopped in 5 ms, 8 at most | The simulation: the view is closed after every end, in every order. Each end once, end to end |
+| M5 | The view is only taken out of a window, not closed. **Seen:** it goes on | One function ends a session, and it always closes the view | A source scan: nothing else touches the view |
+| M6 | A late yes to macOS's question, after you cancelled | The view is gone. **Seen** with a late answer | Cancelled while asking, then yes |
+| M7 | It listens with no sign | The shell shows the sign before main makes the view; the system's own light stays | The order of the two |
+| M8 | The permission is used again, or by another | Once, by that view. **Seen:** a second request, the shell, and the same address on another session refused | Each refused; the developer tools' sessions too |
+| M9 | A private window, or dictation not released | Main refuses it, whatever the renderer shows | Each refused, and no view made |
+| M10 | More than one at a time | One session in the app | Starts in two windows, in the same tick |
+
+**Stated limit:** main knows you pressed something in the shell, not which button.
+
+## The audio and the words
+
+| # | What could go wrong | What stops it | The row |
+|---|---|---|---|
+| A1 | Audio or words on disk | Memory only; nothing in logs, settings or crash notes | The profile folder is the same before and after, but for the draft you can see |
+| A2 | Words sent before you read them | They only go in the box; Enter is Done while listening, and nothing while it works | Enter at every moment of it |
+| A3 | **Enter or Esc answers a card in the chat** | Dictation takes both first, whatever else is held | ⌘↵, Ctrl+↵, Enter and Esc with a card waiting: the card still waits |
+| A4 | Words from a server act on Chord | Plain text in a text field; capped; control characters dropped | Markup, 10 MB, bidi marks |
+| A5 | Words land in another chat | Tied to the chat and box it started in | Switch chats while it works |
+| A6 | A flood of audio, or the wrong shape | 4 MB in all, whole samples, a second at most each; else it ends | Each, from a view that misbehaves |
+| A7 | Ctrl+. / ⌘. leaves it running | It ends dictation too | With and without a reply running |
+
+**Stated limit:** the system can swap memory to disk, and Chord can't stop that.
+
+## The key
+
+| # | What could go wrong | What stops it | The row |
+|---|---|---|---|
+| K1 | It reaches a renderer | One way in, no way back; views say only that there is one | No view or reply holds it |
+| K2 | It reaches sync, an export, a backup, an error or a log | It isn't a setting; kept by the system's key store; `dictation:` is in `SECRET_CHANNELS` | Search all of them for a marker key, a malformed request with it too |
+| K3 | It's sent to another address | Tied to the address it was saved for; redirects refused; https only | Change the address; a 302 and a 307 to another host |
+| K4 | Linux without a keyring | Until you quit, and said | `basic_text`: nothing written |
+
+## The network
+
+| # | What could go wrong | What stops it | The row |
+|---|---|---|---|
+| N1 | Your voice in the clear across the internet | http only to loopback, private and link-local addresses, and Tailscale's with Tailscale on | A table: each kind, and the edges of each range |
+| N2 | A name that changes between the check and the request | Looked up once; every address must pass; connected to through `lookup` | A name that answers differently the second time; one good and one bad address |
+| N3 | An address written as numbers skips the check. **Seen:** Node never calls `lookup` for one | Checked before the request | 8.8.8.8, 0x08080808, 134744072, 127.1, [::ffff:8.8.8.8] |
+| N4 | `0.0.0.0`, `::`, IPv4 in IPv6, NAT64 | The IPv4 part is taken out first, then judged; the rest refused | Each |
+| N5 | **A proxy carries plain http off.** **Seen:** through a session, a proxy file did | Plain http uses Node's client, with no proxy, and Settings says so | A proxy, a proxy file and `HTTP_PROXY`: none sees it |
+| N6 | Tailscale's ranges with Tailscale off | Judged before the private ranges, since one is inside `fc00::/7`; this computer's own address is looked at each time | On, off, and turned off between two requests; a `.ts.net` name that answers with a public address |
+| N7 | The request carries your sign-ins | Its own session, no cookies | A server that looks for them |
+| N8 | A server that never answers, never stops, or redirects | 30 s; 64 KB; no redirects | Each |
+| N9 | A web page sets the address | Settings' role only | Refused from every other role |
+
+**Stated limit:** on someone else's network, a private address can be someone else's computer. Settings says it.
+
+## The model and the native code
+
+| # | What could go wrong | What stops it | The row |
+|---|---|---|---|
+| E1 | A changed model file reaches a native parser | Pinned SHA-256, after the download, when its size or time changes, and after a crash | One byte changed; changed with its time put back, then a crash |
+| E2 | A resumed download is a mix of two files | Only a `206` from where we stopped, with the pinned total; capped at the pinned size; the hash at the end | 200, a wrong start, a wrong total, more than asked |
+| E3 | A file is removed or replaced while it's in use | The process ends first | Remove while it works, on Windows too |
+| E4 | Someone chooses the model's path | Main alone, from the pinned list | Nothing in any channel has one |
+| E5 | The process gets more than it needs. **Seen:** it's full Node, and `env: {}` gives it all of Chord's variables | One variable; samples only, lengths checked; no key, address or session | What it's given, listed |
+| E6 | It hangs, or never loads | 30 s for each, then ended and said | A fake engine that never answers |
+| E7 | It takes the computer's memory | Pieces of 20 s at most; gone after a minute, or at once when memory is low; no new try then | Longest first, 300 pieces: memory levels off |
+| E8 | The native package changes under us, or is missing from a build | Pinned version, the lockfile's hash, `packageBlocker`, the packaged app's own test | A package without it isn't made |
+| E9 | It ships unsigned on Windows | `.node` files are signed, and `release.yml` checks | The release check |
+
+**Stated limit:** the process isn't a sandbox. A flaw in the native code, set off by a crafted model, would have your own
+access. Only our pinned model is ever loaded.
