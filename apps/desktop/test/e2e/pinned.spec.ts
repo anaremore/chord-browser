@@ -324,21 +324,76 @@ test('held at the edge while Pinned scrolls, then let go without a move: it land
     const box = (await pinned.boundingBox())!;
     await carry(shell, pinned.locator(`[data-row][data-id="${id}"]`), { x: box.x + box.width / 2, y: box.y + box.height - 4 });
     await expect.poll(() => pinned.evaluate((ul) => ul.scrollTop), { timeout: 15_000 }).toBeGreaterThan(60 * ROW);
-    // Where it shows at the release itself, read in the page as the pointer goes up: the list goes on scrolling while
-    // the row is held at its edge, so a read before mouse.up() could be rows behind (#547: it landed 2-4 past it).
-    await pinned.evaluate((ul, rowId) => {
-      const at = ul as HTMLElement & { shownAtRelease?: number };
-      const read = () => (at.shownAtRelease = Number(ul.querySelector(`[data-row][data-id="${rowId}"]`)?.getAttribute('aria-posinset')));
-      window.addEventListener('pointerup', read, { capture: true, once: true });
-    }, id);
+    // At the release itself, read in the page as the pointer goes up: the list goes on scrolling while the row is held at
+    // its edge, so a read before mouse.up() could be rows behind (#547: it landed 2-4 past it).
+    const read = await releaseOf(pinned, id);
     await shell.mouse.up();
-    const shown = await pinned.evaluate((ul) => (ul as HTMLElement & { shownAtRelease?: number }).shownAtRelease ?? Number.NaN);
-    expect(shown, 'where the row showed as it was let go').toBeGreaterThan(60);
-    await expect.poll(async () => (await pinnedOrder(shell)).indexOf(id)).toBe(shown - 1);
+    const { shown, under, inView, top } = await read();
+    expect(top, 'scrolled down as it was let go').toBeGreaterThan(60 * ROW);
+    // A slow machine draws the place late, even out of view: under the pointer then (#699).
+    const place = inView ? shown : under;
+    await expect.poll(async () => (await pinnedOrder(shell)).indexOf(id) + 1, { message: `shown at ${shown}, the pointer over ${under}` }).toBe(place);
   } finally {
     await app.close();
   }
 });
+
+/** As the pointer next goes up: where the row shows (from 1), whether that's in view, the row under the pointer, and the list's scroll. */
+async function releaseOf(list: Locator, id: string) {
+  type Release = { shown: number; under: number; inView: boolean; top: number };
+  await list.evaluate(
+    (ul, { rowId, row }) => {
+      const at = ul as HTMLElement & { release?: unknown };
+      const read = (e: PointerEvent) => {
+        const box = ul.getBoundingClientRect();
+        const shown = Number(ul.querySelector(`[data-row][data-id="${rowId}"]`)?.getAttribute('aria-posinset'));
+        const middle = (shown - 0.5) * row - ul.scrollTop;
+        at.release = { shown, under: Math.floor((e.clientY - box.top + ul.scrollTop) / row) + 1, inView: middle >= 0 && middle <= box.height, top: ul.scrollTop };
+      };
+      window.addEventListener('pointerup', read, { capture: true, once: true });
+    },
+    { rowId: id, row: ROW },
+  );
+  return () => list.evaluate((ul) => (ul as HTMLElement & { release?: unknown }).release as Release);
+}
+
+// #699: on a slow computer the list scrolls on while the place drawn stands still, far out of view. Let go there, the row
+// landed at that place, where nobody was looking (on 0.17.0, up to 158 rows from the pointer). It lands under the pointer.
+for (const section of ['pinned', 'today'] as const)
+  test(`held at the edge on a slow computer, its place out of view as it’s let go: it lands under the pointer, in view (${section}, #699)`, async () => {
+    test.slow();
+    const { app, shell } = await longPinned(section === 'today' ? { CHORD_PERF_TABS: '300' } : {});
+    try {
+      const list = section === 'pinned' ? pinnedTree(shell) : todayTree(shell);
+      const order = async () => {
+        if (section === 'pinned') return await pinnedOrder(shell);
+        const { windowId, state } = await snapshot(shell);
+        const chordId = state.windows[windowId]!.activeChordId;
+        return nodeList(state).filter((n) => n.chordId === chordId && n.section === 'today').sort((a, b) => (a.rank < b.rank ? -1 : 1)).map((n) => n.id);
+      };
+      const id = (await order())[1]!;
+      const row = list.locator(`[data-row][data-id="${id}"]`).first();
+      const box = (await list.boundingBox())!;
+      const cdp = await app.context().newCDPSession(shell);
+      await cdp.send('Emulation.setCPUThrottlingRate', { rate: 16 });
+      await carry(shell, row, { x: box.x + box.width / 2, y: box.y + box.height - 4 });
+      // Its place well out of view: rows above the first one showing.
+      await expect
+        .poll(() => list.evaluate((ul, { rowId, height }) => ul.scrollTop / height - Number(ul.querySelector(`[data-row][data-id="${rowId}"]`)?.getAttribute('aria-posinset')), { rowId: id, height: ROW }), { timeout: 60_000, intervals: [50] })
+        .toBeGreaterThan(10);
+      const read = await releaseOf(list, id);
+      await shell.mouse.up();
+      await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 });
+      const { shown, under, inView } = await read();
+      expect(inView, `its place (${shown}) out of view, the pointer over ${under}`).toBe(false);
+      await expect.poll(async () => (await order()).indexOf(id) + 1).toBe(under);
+      // Drawn there too, where the person is looking.
+      await expect(row).toHaveAttribute('aria-posinset', String(under));
+      await expect(row).toBeInViewport();
+    } finally {
+      await app.close();
+    }
+  });
 
 // #555: let go after Pinned scrolled far down, it stays where it was, the dropped row in view. On main, a frame drew the old
 // order (the drop's let go of before the state with the move was drawn): the row back near the top, and Pinned's scroll

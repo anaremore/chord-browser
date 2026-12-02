@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { EMPTY, grow, inOrder, inSpan, moveId, pieces, reconcile, rowChanges, slotsInOrder, visibleSpan, WINDOW_ABOVE, type ChangeOptions, type Placed } from '../../src/renderer/shell/virtual';
+import { EMPTY, grow, inOrder, inSpan, landsAt, moveId, pieces, reconcile, rowChanges, slotsInOrder, visibleSpan, WINDOW_ABOVE, type ChangeOptions, type Placed } from '../../src/renderer/shell/virtual';
 
 describe('visibleSpan', () => {
   it('is the rows a viewport shows, partly shown ones included', () => {
@@ -198,5 +198,32 @@ describe('slotsInOrder', () => {
       ['a', 1],
       ['c', 2],
     ]);
+  });
+});
+
+describe('where a row let go within its list lands (#699)', () => {
+  // Rows of 32 px, 10 showing from the 61st (index 60).
+  const view = { top: 60 * 32, height: 320 };
+  it.each([
+    ['its place in view: there, wherever the pointer is', 64, 316, 64],
+    ['the first and last rows showing', 60, 316, 60],
+    ['the last', 69, 4, 69],
+    ['far above, as on a slow computer: under the pointer', 8, 316, 69],
+    ['just above: under the pointer', 59, 316, 69],
+    ['far below (scrolling up): under the pointer', 140, 4, 60],
+    ['the pointer past the bottom edge: the last row showing', 8, 900, 69],
+    ['past the top edge: the first', 140, -50, 60],
+    ['not in the list: left as it is', -1, 316, -1],
+  ])('%s', (_, shown, y, lands) => {
+    expect(landsAt(shown, 265, 32, view, y)).toBe(lands);
+  });
+
+  it('a list shorter than its box: never past its last row', () => {
+    expect(landsAt(40, 5, 32, { top: 0, height: 320 }, 300)).toBe(4);
+  });
+
+  it('scrolled part of a row: its middle decides', () => {
+    expect(landsAt(60, 265, 32, { top: 60 * 32 + 15, height: 320 }, 316)).toBe(60);
+    expect(landsAt(60, 265, 32, { top: 60 * 32 + 17, height: 320 }, 316)).toBe(70);
   });
 });

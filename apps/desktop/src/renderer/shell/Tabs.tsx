@@ -48,7 +48,7 @@ import {
   type TabNode,
 } from '@chord/core';
 import { CollisionPriority } from '@dnd-kit/abstract';
-import { Accessibility, AutoScroller, KeyboardSensor, PointerActivationConstraints, PointerSensor } from '@dnd-kit/dom';
+import { Accessibility, AutoScroller, type Draggable, KeyboardSensor, PointerActivationConstraints, PointerSensor } from '@dnd-kit/dom';
 import { DragDropProvider, useDraggable, useDragDropMonitor, useDroppable } from '@dnd-kit/react';
 import { isSortable, useSortable } from '@dnd-kit/react/sortable';
 import type { SystemInfo } from '@chord/ipc';
@@ -91,7 +91,7 @@ import { useKeys } from './keys';
 import { SPLIT_DROP, splitDropFor, type SplitDrop } from './split-drop';
 import { CHORD_DROP, flattenPinned, type Nodes, levelsFor, MAX_VISUAL_DEPTH, projectDrop, type Drop, type FlatRow } from './tree';
 import { useListWindow } from './useListWindow';
-import { grow, inOrder, inSpan, moveId, OVERSCAN, pieces, reconcile, rowChanges, visibleSpan, WINDOW_ABOVE, type Placed, type RowChanges } from './virtual';
+import { grow, inOrder, inSpan, landsAt, moveId, OVERSCAN, pieces, reconcile, rowChanges, visibleSpan, WINDOW_ABOVE, type Placed, type RowChanges } from './virtual';
 
 const PINNED_ZONE = 'pinned-zone';
 const FAVORITES_ZONE = 'favorites-zone';
@@ -273,6 +273,20 @@ export function SidebarDnd({
     const at = orderOf(d.order, 'pinned', c, pinnedRows().map((r) => r.id)).indexOf(sourceId);
     return at >= 0 ? at : fallback;
   };
+  /**
+   * A drop within a list: where the row lands, and the order the rows keep until main has the move. Where the drag shows it,
+   * in the drag's own order; else, when that's out of view, under the pointer (`landsAt`). The list is measured here, once,
+   * never as the pointer moves.
+   */
+  const dropWithin = (source: Draggable, section: Section, ids: readonly string[], shown: number, y: number): { place: number; held: ListOrder | null } => {
+    const { drag: d, chordId: c } = latest.current;
+    const id = String(source.id);
+    const list = source.element?.closest<HTMLElement>('[data-edge-scroll]');
+    const box = list?.getBoundingClientRect();
+    const place = list && box ? landsAt(shown, ids.length, size.row, { top: list.scrollTop, height: box.height }, y - box.top) : shown;
+    if (place === shown) return { place, held: d.order?.chordId === c && d.order.section === section ? d.order : null };
+    return { place, held: { chordId: c, section, ids: moveId(ids, id, ids[place]!), moved: id, hiding: d.active?.type === 'folder' ? id : null } };
+  };
   /** Where a row dragged within Pinned lands, from its live index and how far it moved sideways. */
   const projectWithin = (sourceId: string, index: number, dx: number): Drop | null => {
     const rows = pinnedRows();
@@ -435,9 +449,11 @@ export function SidebarDnd({
           if (isSortable(source) && from === 'pinned' && (to === 'pinned' || to === null)) {
             // Where the drag shows it, at the depth its indent shows: the projection drawn. It's kept current by every
             // move (onDragMove, from where the move goes and the shown place) and every reorder (onDragOver), so a move
-            // that gave the row its place, let go right after, lands there (#503), at the depth drawn (#508 r1).
-            const held = order?.chordId === c && order.section === 'pinned' ? order : null;
-            const drop = projected ?? projectWithin(nodeId, shownAt(nodeId, source.index), (lastX ?? position.current.x) - position.initial.x);
+            // that gave the row its place, let go right after, lands there (#503), at the depth drawn (#508 r1). A place
+            // out of view isn't where it shows: under the pointer then, projected from there (#699).
+            const shown = shownAt(nodeId, source.index);
+            const { place, held } = dropWithin(source, 'pinned', orderOf(order, 'pinned', c, pinnedRows().map((r) => r.id)), shown, position.current.y);
+            const drop = (place === shown ? projected : null) ?? projectWithin(nodeId, place, (lastX ?? position.current.x) - position.initial.x);
             if (!drop) return;
             if (held) setDrag((d) => ({ ...d, order: held }));
             void api.state
@@ -447,14 +463,16 @@ export function SidebarDnd({
               });
             return;
           }
-          // Within Today: where it made room. The rows stay in that order until main has the move, so nothing jumps back.
+          // Within Today: where it made room, or under the pointer if that's out of view (#699). The rows stay in that order
+          // until main has the move, so nothing jumps back.
           if (isSortable(source) && from === 'today' && (to === 'today' || to === null)) {
-            const at = order?.chordId === c && order.section === 'today' ? order.ids.indexOf(nodeId) : -1;
-            if (order && at >= 0) setDrag((d) => ({ ...d, order }));
+            const ids = orderOf(order, 'today', c, todayIds(s, c));
+            const { place, held } = dropWithin(source, 'today', ids, ids.indexOf(nodeId), position.current.y);
+            if (held) setDrag((d) => ({ ...d, order: held }));
             void api.state
-              .dispatch({ t: 'node.move', nodeId, section: 'today', index: at >= 0 ? at : source.index })
+              .dispatch({ t: 'node.move', nodeId, section: 'today', index: held && place >= 0 ? place : source.index })
               .finally(() => {
-                if (order && at >= 0) letGo(order);
+                if (held) letGo(held);
               });
             return;
           }
