@@ -146,13 +146,20 @@ export function restoreExtensions(saved: readonly InstalledExtension[] | undefin
       source: e.source,
       path: e.path,
       notifiedVersion: typeof e.notifiedVersion === 'string' ? e.notifiedVersion : null,
-      ...(typeof e.rulesets?.version === 'string' && Array.isArray(e.rulesets.owed) ? { rulesets: { version: e.rulesets.version, owed: e.rulesets.owed.filter((r) => typeof r === 'string') } } : {}),
+      ...restoreRulesets(e.rulesets),
       pinned: e.pinned !== false,
       installedAt: Number.isFinite(e.installedAt) ? e.installedAt : 0,
       updatedAt: Number.isFinite(e.updatedAt) ? e.updatedAt : 0,
     };
   }
   return out;
+}
+
+/** An extension's `rulesets` as saved, or nothing: junk reads as never set. */
+function restoreRulesets(r: Partial<NonNullable<InstalledExtension['rulesets']>> | null | undefined): Pick<InstalledExtension, 'rulesets'> {
+  const ids = (list: unknown): string[] => (Array.isArray(list) ? list.filter((id): id is string => typeof id === 'string') : []);
+  if (typeof r?.version !== 'string' || !Array.isArray(r.owed)) return {};
+  return { rulesets: { version: r.version, owed: ids(r.owed), ...(Array.isArray(r.restore) ? { restore: ids(r.restore) } : {}), ...(Number.isInteger(r.unasked) ? { unasked: r.unasked } : {}) } };
 }
 
 const PERMISSIONS: readonly SitePermission[] = ['camera', 'microphone', 'location', 'notifications', 'clipboard-read'];

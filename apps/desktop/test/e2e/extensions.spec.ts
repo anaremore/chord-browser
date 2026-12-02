@@ -396,15 +396,17 @@ for (const worker of [false, true]) {
   });
 }
 
-test('Chord killed partway through an update, its rulesets set for the new version: the next launch has the old one, blocking as it did, and then updates (#686)', async () => {
+test('Chord killed partway through an update, its rulesets set for the new version: the next launch has the old one, with exactly what it had on, and then updates (#686)', async () => {
   test.setTimeout(120_000);
-  const manifest = { permissions: ['declarativeNetRequest'], declarative_net_request: { rule_resources: [{ id: 'on', enabled: true, path: 'on.json' }] } };
-  const second = [manifest, { 'on.json': blocks('new-rule') }] as const;
-  const store = await storeWith(manifest, { 'on.json': blocks('old-rule') });
+  const manifest = { permissions: ['declarativeNetRequest'], declarative_net_request: { rule_resources: [{ id: 'on', enabled: true, path: 'on.json' }, { id: 'off', enabled: false, path: 'off.json' }] } };
+  // `on` is as it was, so nothing but Chord turns it off again; `off` has changed.
+  const second = [manifest, { 'on.json': blocks('old-rule'), 'off.json': blocks('new-off') }] as const;
+  const store = await storeWith(manifest, { 'on.json': blocks('old-rule'), 'off.json': blocks('old-off') });
   let app = await store.start();
   try {
     await store.add(app);
     await expect.poll(() => store.blocked(app, '/old-rule')).toBe(true);
+    await asExtension(app, store.origin, store.id, "await chrome.declarativeNetRequest.updateEnabledRulesets({ enableRulesetIds: ['off'], disableRulesetIds: ['on'] });");
     await app.close();
     app = await store.start({ CHORD_E2E_RULES_HOLD_MS: '60000' });
     await store.update(app, '2.0', ...second, 'Rules');
@@ -415,12 +417,13 @@ test('Chord killed partway through an update, its rulesets set for the new versi
     await kill(app);
 
     app = await store.start();
-    await expect.poll(() => store.blocked(app, '/old-rule'), { timeout: 20_000 }).toBe(true);
+    await expect.poll(() => store.blocked(app, '/old-off'), { timeout: 20_000 }).toBe(true);
+    expect(await store.blocked(app, '/old-rule')).toBe(false);
     // What the update left goes, its stand-in too.
     await expect.poll(folders).toEqual(['1.0_0']);
     await store.update(app, '2.0', ...second);
-    await expect.poll(() => store.blocked(app, '/new-rule')).toBe(true);
-    expect(await store.blocked(app, '/old-rule')).toBe(false);
+    await expect.poll(() => store.blocked(app, '/old-rule')).toBe(true);
+    for (const word of ['old-off', 'new-off']) expect(await store.blocked(app, `/${word}`), word).toBe(false);
   } finally {
     await app.close().catch(() => undefined);
     store.close();

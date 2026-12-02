@@ -54,4 +54,16 @@ describe('the rules-only stand-in', () => {
     expect(existsSync(join(dir, 'secret.json'))).toBe(true);
     expect(existsSync(join(dir, 'out', 'manifest.json'))).toBe(false);
   });
+
+  it('#690 r2, N1: its own manifest named as a ruleset, however it’s spelled: refused, and the real one is never written to', async () => {
+    for (const path of ['manifest.json', '/manifest.json', 'MANIFEST.json', 'rules/../Manifest.JSON', 'manifest.json.', 'manifest.json ', 'manifest.json::$DATA']) {
+      const from = extension(resources('a.json', path), { 'a.json': '[]' });
+      const was = readFileSync(join(from, 'manifest.json'), 'utf8');
+      await expect(writeRulesOnly(from, join(dir, 'out')), path).rejects.toThrow('its manifest named as a ruleset');
+      expect(readFileSync(join(from, 'manifest.json'), 'utf8'), path).toBe(was);
+    }
+    // A file of another folder with that name is only a file.
+    expect(await writeRulesOnly(extension(resources('rules/manifest.json'), { 'rules/manifest.json': '[3]' }), join(dir, 'out'))).toBe(true);
+    expect(readFileSync(join(dir, 'out', 'rules/manifest.json'), 'utf8')).toBe('[3]');
+  });
 });

@@ -6,7 +6,7 @@
  * each rule file's checksum.
  */
 import { copyFile, link, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { dirname, join, resolve, sep } from 'node:path';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 
 interface RulesManifest {
   manifest_version?: number;
@@ -45,6 +45,9 @@ export async function writeRulesOnly(from: string, to: string): Promise<boolean>
   for (const { path } of manifest.declarative_net_request!.rule_resources!) {
     const source = resolve(from, `.${sep}${path}`);
     if (!source.startsWith(within)) throw new Error(`a ruleset outside its folder: ${path}`);
+    // Its own manifest named as a ruleset would link that into the stand-in, and the stand-in's be written over the real one's.
+    // Compared as Windows and macOS would open it: without case, trailing dots or spaces, or a stream's name.
+    if (/^manifest\.json(?:[. ]*|:.*)$/i.test(relative(from, source))) throw new Error(`its manifest named as a ruleset: ${path}`);
     const target = resolve(to, `.${sep}${path}`);
     await mkdir(dirname(target), { recursive: true });
     // Linked, where the disk can: a blocker's rules are tens of megabytes. Two rulesets can name one file.
@@ -52,6 +55,7 @@ export async function writeRulesOnly(from: string, to: string): Promise<boolean>
       if (error.code !== 'EEXIST') await copyFile(source, target);
     });
   }
-  await writeFile(join(to, 'manifest.json'), JSON.stringify(manifest));
+  // Only ever a new file: never through a link to one of the extension's.
+  await writeFile(join(to, 'manifest.json'), JSON.stringify(manifest), { flag: 'wx' });
   return true;
 }

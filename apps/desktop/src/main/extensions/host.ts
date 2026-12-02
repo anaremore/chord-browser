@@ -136,13 +136,26 @@ export interface RulesetsAsk {
    * extension from before #686, whose own choice can't be told from Chord's leaving them off). `add`: these on, nothing else.
    */
   how: 'exactly' | 'ifNone' | 'add';
+  /** `exactly`: the rest of the rulesets it has, to turn off. Named, not asked for: just after a load Chromium can say none is on. */
+  others?: readonly string[];
   /** `exactly`, for an update: the rulesets on in the version before. */
   before?: readonly string[];
   /** Until when those refused are tried again; without it, one try. */
   deadline?: number;
+  /** Given up on: its page is closed, and nothing more is asked. */
+  signal?: AbortSignal;
   /** Told after each answer which are still refused: from the first answer on, its rulesets have been set. */
   set(refused: string[]): void;
 }
+
+/** The rulesets that are on, in a page: none only once Chromium has said so for 2 s, since just after a load it says so at first. */
+const ENABLED = `const enabled = async () => {
+    for (let looks = 0; ; looks++) {
+      const on = await chrome.declarativeNetRequest.getEnabledRulesets();
+      if (on.length > 0 || looks === 10) return on;
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+  };`;
 
 /**
  * Sets an extension's rulesets, run in an empty page of its own: together; if that's refused, each by itself, so one
@@ -150,7 +163,7 @@ export interface RulesetsAsk {
  * `before`: those on in the version before. Chromium holds each one's old checksum, and refuses the new file once (Internal
  * error) before it takes it, so they're turned on first here: one the extension turns on again as it starts isn't refused.
  */
-const setRulesets = (ids: readonly string[], how: RulesetsAsk['how'], before: readonly string[] = []) => `
+const setRulesets = (ids: readonly string[], how: RulesetsAsk['how'], others: readonly string[], before: readonly string[]) => `
   const dnr = globalThis.chrome?.declarativeNetRequest;
   const ids = ${JSON.stringify(ids)};
   if (!dnr) return Object.fromEntries(ids.map((id) => [id, 'it has no declarativeNetRequest']));
@@ -163,9 +176,9 @@ const setRulesets = (ids: readonly string[], how: RulesetsAsk['how'], before: re
     return why;
   };
   for (const id of ${JSON.stringify(before)}) await turnOn(id);
-  const on = await dnr.getEnabledRulesets();
-  if (${JSON.stringify(how)} === 'ifNone' && on.length > 0) return {};
-  const off = ${JSON.stringify(how)} === 'exactly' ? on.filter((id) => !ids.includes(id)) : [];
+  ${ENABLED}
+  if (${JSON.stringify(how)} === 'ifNone' && (await enabled()).length > 0) return {};
+  const off = ${JSON.stringify(others)};
   if (ids.length + off.length === 0) return {};
   const refused = {};
   try {
@@ -277,11 +290,11 @@ export class ExtensionHost {
   }
 
   get(id: string): Electron.Extension | null {
-    return this.session.extensions.getExtension(id);
+    return this.standIns.has(id) ? null : this.session.extensions.getExtension(id);
   }
 
   all(): Electron.Extension[] {
-    return this.session.extensions.getAllExtensions();
+    return this.session.extensions.getAllExtensions().filter((e) => !this.standIns.has(e.id));
   }
 
   /** Track a page as a tab in a window, so extensions see it. */
@@ -352,8 +365,10 @@ export class ExtensionHost {
    * refused. One refused is tried again by itself until the deadline. Chromium keeps them through launches and an Undo, but
    * turns off one whose file an update changed, until it's turned on again.
    */
-  async setRulesets(id: string, { enable, how, before, deadline, set }: RulesetsAsk): Promise<boolean> {
-    const over = this.loadOver(id);
+  async setRulesets(id: string, { enable, how, others = [], before = [], deadline, signal, set }: RulesetsAsk): Promise<boolean> {
+    const loadOver = this.loadOver(id);
+    const over = () => loadOver() || Boolean(signal?.aborted);
+    const wanted = { still: () => !over(), ...(signal ? { signal } : {}) };
     let left = [...enable];
     let next = how;
     let said = '';
@@ -361,7 +376,7 @@ export class ExtensionHost {
       let why: string;
       let answered = false;
       try {
-        const refused = await this.pages.blank<Record<string, string>>(id, setRulesets(left, next, next === how ? before : []));
+        const refused = await this.pages.blank<Record<string, string>>(id, setRulesets(left, next, next === how ? others : [], next === how ? before : []), wanted);
         // Removed, or loaded again, as it answered: the next load's own step asks.
         if (over()) return false;
         answered = true;
@@ -380,30 +395,42 @@ export class ExtensionHost {
     return deadline === undefined ? await ask() : await deliver(ask, deadline, over);
   }
 
-  /** The rulesets an extension has on; none if it can't be asked. */
-  async enabledRulesets(id: string): Promise<string[]> {
-    return await this.pages.blank<string[]>(id, 'return (await globalThis.chrome?.declarativeNetRequest?.getEnabledRulesets()) ?? [];').catch(() => []);
+  /** The rulesets an extension has on (none is an answer); null if it can't be asked. */
+  async enabledRulesets(id: string): Promise<string[] | null> {
+    const over = this.loadOver(id);
+    return await this.pages.blank<string[]>(id, `${ENABLED} return await enabled();`, { still: () => !over() }).catch(() => null);
   }
 
   /**
    * Set a new version's rulesets exactly as its manifest says, before any of it runs: `folder` is its stand-in
-   * (rules-only.ts), loaded for this and taken out again, whatever comes of it. Answers those refused, or null if they
-   * couldn't be set at all (or not within PRESET_MS).
+   * (rules-only.ts), loaded for this and taken out again, whatever comes of it. Answers those refused, or null if that didn't
+   * finish (not within PRESET_MS, say): some may be set then, and nothing more is asked once this answers.
    */
-  async presetRulesets(id: string, folder: string, enable: readonly string[], before: readonly string[]): Promise<string[] | null> {
+  async presetRulesets(id: string, folder: string, ask: Pick<RulesetsAsk, 'enable' | 'others' | 'before'>): Promise<string[] | null> {
     const waiting = this.ready();
     if (waiting) await waiting;
     let refused: string[] | null = null;
-    const ext = await this.session.extensions.loadExtension(folder, { allowFileAccess: false });
+    const stop = new AbortController();
+    this.standIns.add(id);
     try {
-      if (ext.id === id) await within(this.setRulesets(id, { enable, how: 'exactly', before, set: (left) => void (refused = left) }), PRESET_MS);
-      if (PRESET_HOLD_MS) await new Promise((resolve) => setTimeout(resolve, PRESET_HOLD_MS));
+      const ext = await this.session.extensions.loadExtension(folder, { allowFileAccess: false });
+      try {
+        if (ext.id === id) await within(this.setRulesets(id, { ...ask, how: 'exactly', signal: stop.signal, set: (left) => void (refused = left) }), PRESET_MS);
+        if (PRESET_HOLD_MS) await new Promise((resolve) => setTimeout(resolve, PRESET_HOLD_MS));
+      } finally {
+        // Its page first, then the stand-in: a call already made is dropped with it, and can't change the real one's.
+        stop.abort();
+        // Unless it's been removed meanwhile.
+        if (this.session.extensions.getExtension(ext.id)?.path === ext.path) this.session.extensions.removeExtension(ext.id);
+      }
     } finally {
-      // Unless it's been removed, or loaded for real, meanwhile.
-      if (this.session.extensions.getExtension(ext.id)?.path === ext.path) this.session.extensions.removeExtension(ext.id);
+      this.standIns.delete(id);
     }
     return refused;
   }
+
+  /** Extensions whose stand-in is in, or on its way: never shown as the extension (`get`, `all`). */
+  private readonly standIns = new Set<string>();
 
   /** Quitting: no page of an extension's is left open for Electron's teardown. */
   closePages(): void {

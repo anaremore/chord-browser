@@ -124,13 +124,13 @@ describe('chord-data', () => {
     state = drive(db, state, [
       { t: 'extension.record', extension: ext('default', ubol, '2026.1013.1') },
       { t: 'extension.record', extension: ext('work', ubol, '2026.1013.1') },
-      { t: 'extension.record', extension: { ...ext('default', ubol, '2026.1021.1354'), notifiedVersion: '2026.1013.1', rulesets: { version: '2026.1021.1354', owed: ['privacy'] } } },
+      { t: 'extension.record', extension: { ...ext('default', ubol, '2026.1021.1354'), notifiedVersion: '2026.1013.1', rulesets: { version: '2026.1021.1354', owed: ['privacy'], restore: [], unasked: 2 } } },
       { t: 'extension.forget', profileId: 'work', id: ubol },
       { t: 'extension.pin', profileId: 'default', id: ubol, pinned: false },
     ]);
     const saved = db.load();
     db.close();
-    expect(saved?.extensions).toEqual([{ ...ext('default', ubol, '2026.1021.1354'), notifiedVersion: '2026.1013.1', rulesets: { version: '2026.1021.1354', owed: ['privacy'] }, pinned: false }]);
+    expect(saved?.extensions).toEqual([{ ...ext('default', ubol, '2026.1021.1354'), notifiedVersion: '2026.1013.1', rulesets: { version: '2026.1021.1354', owed: ['privacy'], restore: [], unasked: 2 }, pinned: false }]);
     expect(restoreState(saved, { now: 9, newId: ctx.newId, theme: state.chords[Object.keys(state.chords)[0]!]!.theme, homeUrl: 'x' }).extensions).toEqual(state.extensions);
   });
 

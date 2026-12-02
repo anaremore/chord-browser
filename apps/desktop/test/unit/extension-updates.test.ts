@@ -5,7 +5,7 @@
  * go through the real worker; Electron's extension engine is a stand-in.
  */
 import type { InstalledExtension, State } from '@chord/core';
-import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -29,11 +29,11 @@ const engine = vi.hoisted(() => ({
   /** Loads and unloads, counted as the real host does (#564, #571). */
   loads: 0,
   /** The rulesets asked for, each time. */
-  asked: [] as { enable: string[]; how: string }[],
+  asked: [] as { enable: string[]; how: string; others?: string[] }[],
   /** Before a load: the stand-in each time (its manifest and files), what was asked of it, and which Chromium refuses; what the old version has on. */
-  presets: [] as { manifest: Record<string, unknown>; files: string[]; enable: string[]; before: string[]; loaded: boolean }[],
+  presets: [] as { manifest: Record<string, unknown>; files: string[]; enable: string[]; others: string[]; before: string[]; loaded: boolean }[],
   refuses: [] as string[] | null,
-  on: [] as string[],
+  on: [] as string[] | null,
   /** #686: what else its manifest says (its rulesets, a popup). */
   manifest: {} as Record<string, unknown>,
 }));
@@ -73,7 +73,10 @@ vi.mock('../../src/main/extensions/host', () => ({
     }
     get(id: string) {
       const path = engine.loaded.get(id);
-      return path ? { id, manifest: { manifest_version: 3, ...engine.manifest, ...(engine.worker ? { ...RULES, background: { service_worker: 'sw.js' } } : {}) } } : null;
+      if (!path) return null;
+      // Its own rulesets, if it has any on disk.
+      const own = existsSync(join(path, 'manifest.json')) ? (JSON.parse(readFileSync(join(path, 'manifest.json'), 'utf8')) as Record<string, unknown>)['declarative_net_request'] : undefined;
+      return { id, manifest: { manifest_version: 3, ...engine.manifest, ...(engine.worker ? { ...RULES, background: { service_worker: 'sw.js' } } : {}), ...(own ? { declarative_net_request: own } : {}) } };
     }
     async notifyInstalled(_id: string, _details: unknown, deadline?: number) {
       engine.deadlines.push(['told', deadline]);
@@ -86,13 +89,13 @@ vi.mock('../../src/main/extensions/host', () => ({
     async enabledRulesets() {
       return engine.on;
     }
-    async presetRulesets(id: string, folder: string, enable: string[], before: string[]) {
-      engine.presets.push({ manifest: JSON.parse(readFileSync(join(folder, 'manifest.json'), 'utf8')) as Record<string, unknown>, files: (readdirSync(folder, { recursive: true }) as string[]).sort(), enable, before, loaded: engine.loaded.has(id) });
+    async presetRulesets(id: string, folder: string, ask: { enable: string[]; others: string[]; before: string[] }) {
+      engine.presets.push({ manifest: JSON.parse(readFileSync(join(folder, 'manifest.json'), 'utf8')) as Record<string, unknown>, files: (readdirSync(folder, { recursive: true }) as string[]).sort(), ...ask, loaded: engine.loaded.has(id) });
       return engine.refuses;
     }
-    async setRulesets(_id: string, ask: { enable: string[]; how: string; deadline?: number; set(refused: string[]): void }) {
+    async setRulesets(_id: string, ask: { enable: string[]; how: string; others?: string[]; deadline?: number; set(refused: string[]): void }) {
       engine.deadlines.push(['rulesets', ask.deadline]);
-      engine.asked.push({ enable: ask.enable, how: ask.how });
+      engine.asked.push({ enable: ask.enable, how: ask.how, ...(ask.others ? { others: ask.others } : {}) });
       if (engine.rulesetsMs) await new Promise((resolve) => setTimeout(resolve, engine.rulesetsMs));
       const on = await engine.rulesets;
       ask.set(on ? [] : ask.enable);
@@ -665,7 +668,7 @@ describe('updating extensions with the unpacking in a worker', () => {
     expect(await extensions.checkForUpdates()).toBe(1);
     const [preset] = engine.presets;
     // The old version out, the new one not in yet. Exactly what its manifest enables; and the ones on before that it still has.
-    expect(preset).toMatchObject({ enable: ['ads', 'fresh'], before: ['ads', 'extra'], loaded: false });
+    expect(preset).toMatchObject({ enable: ['ads', 'fresh'], others: ['extra'], before: ['ads', 'extra'], loaded: false });
     expect(Object.keys(preset!.manifest).sort()).toEqual(['declarative_net_request', 'host_permissions', 'key', 'manifest_version', 'name', 'permissions', 'version']);
     expect(preset!.manifest['permissions']).toEqual(['storage', 'declarativeNetRequest', 'tabs']);
     expect(preset!.files.filter((f) => f.includes('.')).map((f) => f.replaceAll('\\', '/'))).toEqual(['manifest.json', 'rules/ads.json', 'rules/extra.json']);
@@ -732,36 +735,148 @@ describe('updating extensions with the unpacking in a worker', () => {
     expect(engine.deadlines.filter(([step]) => step === 'told')).toEqual([]);
   });
 
-  it('#686: its rulesets couldn’t be set before it loaded: it still updates, and they go on after, if it has none on', async () => {
+  /** As 1.0 is here: its manifest has `ads` on and `extra` off, and Chord has set them. */
+  const settled = (on: string[] | null) => {
+    engine.manifest = RULES;
+    engine.on = on;
+    state = { ...state, extensions: { [`default:${id}`]: { ...record()!, rulesets: { version: '1.0', owed: [] } } } };
+  };
+
+  it('#690 r2, S1: setting them didn’t finish: the new version’s are owed, and go on after it loads, but for one the old version had and you’d turned off', async () => {
+    for (const [on, owed] of [
+      [['extra'], ['fresh']],
+      [[], ['fresh']],
+      [['ads'], ['ads', 'fresh']],
+    ] as const) {
+      withRules();
+      settled([...on]);
+      engine.refuses = null;
+      engine.asked = [];
+      engine.loaded.set(id, folder('1.0'));
+      expect(await setup().checkForUpdates()).toBe(1);
+      expect(engine.asked, `on before: ${on.join()}`).toEqual([{ enable: owed, how: 'add' }]);
+      expect(record()).toMatchObject({ version: '2.0', rulesets: { version: '2.0', owed: [] } });
+      // Back to 1.0 for the next.
+      mkdirSync(folder('1.0'), { recursive: true });
+      state = { ...state, extensions: { [`default:${id}`]: { ...record()!, version: '1.0', notifiedVersion: '1.0', path: folder('1.0') } } };
+      rmSync(folder('2.0'), { recursive: true, force: true });
+    }
+    // One from before #686 with none on: not a choice, so all of them.
     withRules();
-    engine.worker = true;
-    engine.refuses = null;
+    settled([]);
+    state = { ...state, extensions: { [`default:${id}`]: { ...record()!, rulesets: undefined } } };
+    engine.asked = [];
+    engine.loaded.set(id, folder('1.0'));
     expect(await setup().checkForUpdates()).toBe(1);
-    expect(engine.asked).toEqual([{ enable: ['ads'], how: 'ifNone' }]);
-    expect(record()).toMatchObject({ version: '2.0', notifiedVersion: '2.0', rulesets: { version: '2.0', owed: [] } });
+    expect(engine.asked).toEqual([{ enable: ['ads', 'fresh'], how: 'add' }]);
   });
 
-  it('#686: an update that doesn’t finish (the new version won’t load, or Chord is killed): the old one is what loads, with the rulesets it had on owed until they’re on again', async () => {
+  it('#690 r2, S2: an update that doesn’t finish (the new version won’t load, or Chord is killed): the old one has exactly what it had on, none of them too', async () => {
+    for (const on of [['extra'], []]) {
+      withRules();
+      settled(on);
+      engine.asked = [];
+      engine.deadlines = [];
+      const during: unknown[] = [];
+      const extensions = setup();
+      engine.beforeLoad = async (path) => {
+        during.push(record()!.rulesets);
+        if (path === folder('2.0')) throw new Error('Chromium won’t have it');
+      };
+      const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      expect(await extensions.checkForUpdates()).toBe(0);
+      error.mockRestore();
+      // What a launch after a kill would find, from before the old version was taken out.
+      expect(during[0]).toEqual({ version: '1.0', owed: [], restore: on });
+      expect(engine.loaded.get(id)).toBe(folder('1.0'));
+      await vi.waitFor(() => expect(engine.asked).toEqual([{ enable: on, how: 'exactly', others: ['ads', 'extra'].filter((r) => !on.includes(r)) }]));
+      expect(record()).toMatchObject({ version: '1.0', notifiedVersion: '1.0' });
+      expect(record()!.rulesets).toEqual({ version: '1.0', owed: [] });
+      // Nor is anything told it again.
+      expect(engine.deadlines.map(([step]) => step)).toEqual(['rulesets']);
+      engine.beforeLoad = null;
+    }
+  });
+
+  it('#690 r2, S3: removed as it updates, then Undo: the old version is back with exactly what it had on, with no relaunch; and the new one’s worker never started (N2)', async () => {
     withRules();
-    engine.manifest = RULES;
-    engine.on = ['extra'];
-    state = { ...state, extensions: { [`default:${id}`]: { ...record()!, rulesets: { version: '1.0', owed: [] } } } };
+    settled(['extra']);
     const extensions = setup();
-    const during: unknown[] = [];
-    engine.beforeLoad = async (path) => {
-      during.push(record()!.rulesets);
-      if (path === folder('2.0')) throw new Error('Chromium won’t have it');
-    };
-    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    // Its rulesets tried this session already: that doesn't stop what it had being put back.
+    (extensions as unknown as { rulesetsTried: Set<string> }).rulesetsTried.add(`default:${id}@1.0`);
+    const was = engine.refuses;
+    let removed: InstalledExtension | undefined;
+    const loads: string[] = [];
+    engine.beforeLoad = async (path) => void loads.push(path);
+    Object.defineProperty(engine, 'refuses', {
+      configurable: true,
+      get: () => {
+        // While its stand-in is in.
+        if (!removed) {
+          removed = record();
+          extensions.remove('default', id);
+        }
+        return was;
+      },
+    });
     expect(await extensions.checkForUpdates()).toBe(0);
+    Object.defineProperty(engine, 'refuses', { configurable: true, writable: true, value: was });
+    expect(loads).toEqual([]);
+    expect(engine.loaded.has(id)).toBe(false);
+    state = { ...state, extensions: { [`default:${id}`]: removed! } };
+    extensions.reconcile();
+    await vi.waitFor(() => expect(engine.asked).toEqual([{ enable: ['extra'], how: 'exactly', others: ['ads'] }]));
+    expect(loads).toEqual([folder('1.0')]);
+    expect(record()!.rulesets).toEqual({ version: '1.0', owed: [] });
+  });
+
+  it('#690 r2, S4: removed, then Undo, while its update is still going, which then fails: it’s loaded again', async () => {
+    holdDownload = true;
+    const extensions = setup();
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const check = extensions.checkForUpdates();
+    await downloading();
+    const removed = record()!;
+    extensions.remove('default', id);
+    state = { ...state, extensions: { [`default:${id}`]: removed } };
+    // The store's change brings it to reconcile, which leaves it to the update.
+    extensions.reconcile();
+    expect(engine.loaded.has(id)).toBe(false);
+    served = Buffer.from('not a package');
+    release!();
+    expect(await check).toBe(0);
     error.mockRestore();
-    // What a launch after a kill would find, from before the old version was taken out.
-    expect(during[0]).toEqual({ version: '1.0', owed: ['extra'] });
-    expect(engine.loaded.get(id)).toBe(folder('1.0'));
-    await vi.waitFor(() => expect(engine.asked).toEqual([{ enable: ['extra'], how: 'add' }]));
-    expect(record()).toMatchObject({ version: '1.0', notifiedVersion: '1.0', rulesets: { version: '1.0', owed: [] } });
-    // Nor is anything told it again.
-    expect(engine.deadlines.map(([step]) => step)).toEqual(['rulesets']);
+    await vi.waitFor(() => expect(engine.loaded.get(id)).toBe(folder('1.0')));
+  });
+
+  it('#690 r2: it can’t be asked what it has on: the update waits for the next check, three times at most', async () => {
+    withRules();
+    settled(null);
+    for (let checks = 1; checks <= 3; checks++) {
+      // Each a launch of its own: the count is kept.
+      expect(await setup().checkForUpdates()).toBe(0);
+      expect(record()).toMatchObject({ version: '1.0', rulesets: { version: '1.0', owed: [], unasked: checks } });
+      expect(engine.loaded.get(id)).toBe(folder('1.0'));
+      expect(readdirSync(join(root, 'default', id))).toEqual(['1.0_0']);
+    }
+    engine.refuses = null;
+    expect(await setup().checkForUpdates()).toBe(1);
+    // Not known isn't none: all the new version's, if setting them doesn't finish.
+    expect(engine.asked).toEqual([{ enable: ['ads', 'fresh'], how: 'add' }]);
+    expect(record()!.rulesets).toEqual({ version: '2.0', owed: [] });
+  });
+
+  it('#690 r2, N3: while it updates, Settings lists it as it was: its own name and icon, loaded', async () => {
+    withRules();
+    settled(['ads']);
+    const extensions = setup();
+    let during: unknown;
+    engine.beforeLoad = async () => {
+      engine.loaded.delete(id);
+      during ??= extensions.infos().map((e) => ({ name: e.name, version: e.version, loaded: e.loaded }));
+    };
+    expect(await extensions.checkForUpdates()).toBe(1);
+    expect(during).toEqual([{ name: 'Fixture', version: '1.0', loaded: true }]);
   });
 
   it('#686: an extension with no rulesets updates as it did: no stand-in, and no page asked for what’s on', async () => {
