@@ -16,6 +16,7 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { SHORTCUTS } from '@chord/core';
 import { code } from './source-code';
 
 const repo = resolve(import.meta.dirname, '../../../..');
@@ -118,6 +119,8 @@ const INPUT_LISTENERS: Record<string, (typeof CHECKS | Exempt | Gap)[]> = {
   'peek.ts': ["Peek's page: never an agent's (Peek opens from pinned tabs; agent tabs are never pinned); recheck in M2e"],
   // Peek's link gesture in a pinned tab: closed in M2e-2b, an assistant's click in your pinned tab never opens Peek.
   // And guardRelatedNavigations' "yours" (#605 r2, SF2; the first in the file): never the assistant's input.
+  // #621: a popup right after your click or key isn't counted against the page's cap; the assistant's input never counts.
+  'popup-cap.ts': [CHECKS, CHECKS],
   'tabs.ts': [CHECKS, CHECKS],
   'window.ts': ["the popover's card (Chord's UI): never an agent's page"],
 };
@@ -186,6 +189,36 @@ describe('a tab’s keys: the reserved-key router before your hands', () => {
     const router = at('attachShortcuts(contents, this.keyboard);');
     expect(router).toBeLessThan(at('this.agentContents?.(contents, nodeId)'));
     expect(router).toBeLessThan(at('watchYourHands(contents,'));
+  });
+});
+
+/*
+ * #562: a reserved shortcut is Chord's key, kept from the page (keyboard.ts' attachShortcuts), but only when an action
+ * runs it: one with keys and no case in Browser.runAction went on to the page, though Settings lists it as Chord's
+ * (Move tab up / down did).
+ */
+describe('reserved shortcuts: each has an action', () => {
+  it('every reserved shortcut has a case in browser.ts’ runAction', () => {
+    // runAction's own body (#573 r1, Opus's N2): a case for the same id elsewhere in browser.ts doesn't count.
+    const file = readFileSync(join(MAIN, 'browser.ts'), 'utf8');
+    const start = file.search(/\n {2}(?:private |public )?runAction\(/);
+    expect(start).toBeGreaterThan(0);
+    let depth = 0;
+    let end = file.indexOf('{', start);
+    for (let i = end; i < file.length; i++) {
+      if (file[i] === '{') depth++;
+      else if (file[i] === '}' && --depth === 0) {
+        end = i;
+        break;
+      }
+    }
+    const source = file.slice(start, end);
+    const reserved = SHORTCUTS.filter((s) => s.kind === 'reserved').map((s) => s.id);
+    expect(reserved.length).toBeGreaterThan(10);
+    // Go to chord 1–9 share one branch, by their number (runAction's default: `chord.goto(\d)`).
+    const goto = /^chord\.goto\d$/;
+    expect(source).toContain('/^chord\\.goto(\\d)$/.exec(action)');
+    expect(reserved.filter((id) => !goto.test(id) && !source.includes(`case '${id}'`))).toEqual([]);
   });
 });
 

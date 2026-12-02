@@ -373,11 +373,33 @@ describe('A popup that becomes a tab is the page Chromium made (#598)', () => {
     const { openedBy, relatedPages } = await import('../../src/main/tabs');
     const t = setup();
     const opener = (t.manager.ensure(NODE) as unknown as FakeView).page;
-    const { guest } = t.open({});
+    const { guest } = t.open({}, { opener: true });
     expect(openedBy.get(guest as never)).toBe(opener);
     // `window.opener = null` in the page: Electron's live `opener` goes; the record doesn't.
     Object.assign(guest, { opener: null });
     expect(relatedPages(guest as never)).toContain(opener);
+    // A `noopener` popup (every target=_blank link) has no record: no page of its opener's can reach it (#610 r1, S1).
+    const { guest: apart } = t.open({});
+    expect(openedBy.get(apart as never)).toBeUndefined();
+    expect(relatedPages(apart as never)).not.toContain(opener);
+  });
+
+  it('a popup window (features) is recorded with its opener, its own popup window with it; a noopener window isn’t (#610 r2)', async () => {
+    const { openedBy, relatedGroup } = await import('../../src/main/tabs');
+    const t = setup();
+    const opener = (t.manager.ensure(NODE) as unknown as FakeView).page;
+    /** Electron's window for a popup with features: its page, which has an opener unless it was opened noopener. */
+    const popupWindow = (hasOpener: boolean) => ({ removeMenu: vi.fn(), on: vi.fn(), webContents: Object.assign(new FakeContents(), { opener: hasOpener ? {} : null }) });
+    const kept = popupWindow(true);
+    opener.emit('did-create-window', kept, {});
+    expect(openedBy.get(kept.webContents as never)).toBe(opener);
+    const grandchild = popupWindow(true);
+    kept.webContents.emit('did-create-window', grandchild, {});
+    expect(openedBy.get(grandchild.webContents as never)).toBe(kept.webContents);
+    const apart = popupWindow(false);
+    opener.emit('did-create-window', apart, {});
+    expect(openedBy.get(apart.webContents as never)).toBeUndefined();
+    expect(relatedGroup(apart.webContents as never)).toEqual([]);
   });
 
   it('a muted tab’s adopted page is muted, as a fresh page is (#601’s review, B4)', () => {

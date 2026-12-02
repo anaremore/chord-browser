@@ -813,6 +813,45 @@ describe('a worker stopped or let go', () => {
   });
 });
 
+describe('what the audit found unguarded (#590)', () => {
+  it('a worker that crashed, ending late after the next one started: the next one is still the one heard, and writes', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const { workers, make } = workerLog();
+      const { state } = on({}, make);
+      await controller!.handle({ type: 'sync.start', key: new Uint8Array(32), info: INFO });
+      workers[0]!.emit('error', new Error('gone'));
+      vi.advanceTimersByTime(10_000);
+      expect(workers).toHaveLength(2);
+      // The first one's exit comes after the second started: nothing of it is the second's.
+      workers[0]!.emit('exit');
+      await settle();
+      rename(state, 'Later');
+      const flushing = controller!.handle({ type: 'sync.flush' });
+      await settle();
+      expect(workers).toHaveLength(2);
+      const write = writeOf(workers[1]!);
+      expect(write).toBeDefined();
+      workers[1]!.say({ t: 'written', upto: write!.upto, own: { generation: 1, device: db.device(), segment: 1, size: 300, frames: 2 }, frames: 1, bytes: 100 });
+      await flushing;
+      expect(db.sync.outboxSize()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ['setting up', { type: 'sync.setup', folder: '/elsewhere', passphrase: 'pass phrase words', info: INFO }],
+    ['joining', { type: 'sync.join', folder: '/elsewhere', passphrase: 'pass phrase words', info: INFO }],
+    ['choosing how to join', { type: 'sync.choose', mode: 'both' }],
+  ] as const)('sync on (not joining): %s is refused as busy, and sync stays as it was', async (_, request) => {
+    on({});
+    const before = { ...db.sync.meta };
+    expect(await controller!.handle(request as never)).toMatchObject({ problem: 'busy' });
+    expect(db.sync.meta).toEqual(before);
+  });
+});
+
 describe('steps refused while off, and a step the folder refuses (#648)', () => {
   it.each([
     ['unlocking', { type: 'sync.unlock', passphrase: 'pass phrase words', info: INFO }],
