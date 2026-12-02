@@ -82,6 +82,16 @@ describe('filter → rule', () => {
     expect(one('||ads.example/gpt.js$script,rewrite=abp-resource:blank-js').action.type).toBe('block');
   });
 
+  it('the rest of what can’t be expressed is skipped too, and an empty entry in a domain list is no reason to (#590)', () => {
+    // `$to` and `$denyallow` with what Chromium's rules have no way to say.
+    expect(skipped('||ads.example^$to=cdn.*')).toBe('domain wildcard');
+    expect(skipped('||ads.example^$denyallow=~cdn.example')).toBe('domain wildcard');
+    // A `|` inside a pattern: Chromium rejects the rule, so it's never made.
+    expect(skipped('||ads.example/a|b^')).toBe('pattern');
+    // A stray `|` in a domain list (a list's typo) leaves the rest of it as it was.
+    expect(one('||ads.example^$domain=news.example||blog.example').condition.initiatorDomains).toEqual(['news.example', 'blog.example']);
+  });
+
   it('isn’t a rule: comments, headers, element hiding', () => {
     for (const line of ['! Title: EasyList', '[Adblock Plus 2.0]', '##.ad-banner', 'example.com##.sponsor', 'example.com#@#.ad', 'example.com#?#div:-abp-has(.ad)', '']) {
       expect(parseFilter(line)).toBeNull();

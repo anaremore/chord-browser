@@ -88,6 +88,8 @@ describe('extensionIdFrom', () => {
     expect(extensionIdFrom(`https://evil.example/detail/x/${store}`)).toBeNull();
     expect(extensionIdFrom(`http://chromewebstore.google.com/detail/x/${store}`)).toBeNull();
     expect(extensionIdFrom(`https://chromewebstore.google.com/category/${store}`)).toBeNull();
+    // The old store's host, but not its store (#590).
+    expect(extensionIdFrom(`https://chrome.google.com/other/detail/x/${store}`)).toBeNull();
     expect(extensionIdFrom('zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz')).toBeNull();
   });
 });

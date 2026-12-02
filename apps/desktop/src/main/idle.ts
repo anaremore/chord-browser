@@ -7,9 +7,18 @@
  * microphone, sharing the screen or being shared, or in picture-in-picture
  * are left alone.
  */
-import { archiveCandidates, sleepCandidates, nodeIds, type ArchiveAfter, type Command, type NodeId, type State } from '@chord/core';
+import { archiveCandidates, sleepCandidates, nodeIds, type ArchiveAfter, type Command, type LiveTab, type NodeId, type State } from '@chord/core';
 import { powerMonitor } from 'electron';
 import type { TabManager } from './tabs';
+
+/**
+ * A tab its state keeps awake, whatever its idle time: an agent working on it or holding it (S18), sound, picture in
+ * picture, sharing its screen or shared, a count (unread messages) that would go stale, or its developer tools open (as
+ * in Chrome, sleeping would close them). Anything else that closes pages (a proxy change, #525) reloads these instead.
+ */
+export function keptAwake(live: LiveTab | undefined): boolean {
+  return !!(live?.agent || live?.audible || live?.pip || live?.sharing || live?.shared || live?.badge != null || live?.devtools);
+}
 
 export interface IdleTiming {
   /** How often to look. */
@@ -84,10 +93,9 @@ export class IdleKeeper {
         const out = new Set(busy);
         for (const id of nodeIds(state())) {
           const live = state().live[id];
-          // A tab showing a count (unread messages) stays awake, or its count would go stale; one with its
-          // developer tools open too, as in Chrome (sleeping would close them).
-          // An agent working on a tab, or held there (S18), keeps it awake too, and so does its session's full speed.
-          if (live?.agent || this.deps.agentFullSpeed?.(id) || live?.audible || live?.pip || live?.sharing || live?.shared || live?.badge != null || live?.devtools || tabs.isPlaying(id) || isCapturing(id) || tabs.sandboxed?.(id)) out.add(id);
+          // What keptAwake names (an agent's, a count, devtools, sound, PiP, sharing), an agent's session's full speed, a page
+          // playing or capturing, and a popup's tab whose sandbox a fresh page would lose (#598).
+          if (keptAwake(live) || this.deps.agentFullSpeed?.(id) || tabs.isPlaying(id) || isCapturing(id) || tabs.sandboxed?.(id)) out.add(id);
         }
         return out;
       };
