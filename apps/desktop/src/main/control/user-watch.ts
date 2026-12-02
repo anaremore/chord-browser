@@ -26,7 +26,7 @@
  *   assistant fails, and only then is the hold's listener taken off, once Fetch is off (Neon's B4).
  */
 import { randomBytes } from 'node:crypto';
-import { PRINT_HOLD_WORLD, printAsks, printBinding, printHold, printUntil } from '../agents/agent-scripts';
+import { CLOSE_HOLD_WORLD, closeBinding, closeHold, closeUntil, PRINT_HOLD_WORLD, printAsks, printBinding, printHold, printUntil } from '../agents/agent-scripts';
 import { webContents as electronContents, type WebContents } from 'electron';
 import { withDebugger } from '../debugger-queue';
 import { reachConflict, reachMembers, reachReady, reachSiteKnown, reachSiteOf, reachSites, reachUnknown, type ReachConflict } from './reach';
@@ -65,7 +65,7 @@ const AUTO_ATTACH = {
 const NETWORK_BUFFERS = { maxTotalBufferSize: 64 * 1024, maxResourceBufferSize: 16 * 1024, maxPostDataSize: 0 };
 
 /** What the lease caught, for the chat (a muted row each). */
-export type UserTabNote = 'file' | 'dialog' | 'popup' | 'clipboard' | 'unload' | 'external' | 'print' | 'related' | 'reach' | 'reachOpen' | 'reachSelf' | 'workerStopped' | 'workerLate' | 'frameGone';
+export type UserTabNote = 'file' | 'dialog' | 'popup' | 'clipboard' | 'unload' | 'external' | 'print' | 'related' | 'reach' | 'reachOpen' | 'reachSelf' | 'workerStopped' | 'workerLate' | 'frameGone' | 'close' | 'asked';
 
 /** A download the assistant's click started: its name (made safe) and where it comes from (its redirects' end). */
 export interface UserTabDownload {
@@ -170,6 +170,12 @@ interface Lease {
   printHoldUntil: number;
   /** #338: a print the page tried was said for this action (once an action: Fable's SF1). */
   printSaid: boolean;
+  /** #624: the close hold's latest deadline script in the page's session (replaced as it moves). */
+  closeUntilScript: string | null;
+  /** #624: the page tried to close itself while held: said once a lease; the page is left open (Fable's review). */
+  closeAsked: boolean;
+  /** #624: when its close was last held (an unload kept then is that close, never "unsaved changes"). */
+  closeHeldAt: number;
   /**
    * #338: the lease's own session on the page, for the binding the page's frames say a held print through (Runtime on
    * there, never in the page's own session, which the click (deep.ts) and page_diagnostics turn on and off). Its target.
@@ -178,6 +184,8 @@ interface Lease {
   selfTarget: string | null;
   /** #338: the tab's print token (printTokenOf). */
   printToken: string;
+  /** #624: the tab's close token (closeTokenOf): its own, never the print hold's (Fable's review). */
+  closeToken: string;
   /**
    * #346: a frame in another process taken on by this lease after it began (one a lease it superseded had: auto-attach
    * never announces it again), held as one announced is.
@@ -242,6 +250,13 @@ export function printTokenOf(contents: WebContents): string {
   if (!token) printTokens.set(contents, (token = randomBytes(16).toString('hex')));
   return token;
 }
+/** #624: a tab's close-hold token, random and its own for its life, as the print token is (Fable's review: never shared). */
+const closeTokens = new WeakMap<WebContents, string>();
+export function closeTokenOf(contents: WebContents): string {
+  let token = closeTokens.get(contents);
+  if (!token) closeTokens.set(contents, (token = randomBytes(16).toString('hex')));
+  return token;
+}
 /** #338: how long a hold lasts unless renewed: a lease lost with no word (its debugger taken) holds prints no longer. */
 export const PRINT_HOLD_MS = 10 * 60_000;
 
@@ -250,6 +265,33 @@ function notePrint(lease: Lease): void {
   if (lease.printSaid) return;
   lease.printSaid = true;
   lease.deps.note('print', '');
+}
+
+/** #624: the page tried to close itself while held: said once a lease; the page is left open (Fable's review). */
+function noteClose(lease: Lease): void {
+  lease.closeHeldAt = Date.now();
+  if (lease.closeAsked) return;
+  lease.closeAsked = true;
+  lease.deps.note('close', '');
+}
+
+/**
+ * #624: the close hold's deadline in the page's documents (now and new ones), replacing the last. `renew`: never once
+ * the lease has ended (its own end sets 0, last). Bounded, failing quietly: the last deadline stays.
+ */
+async function moveClose(debug: Electron.Debugger, lease: Lease, until: number, renew = false): Promise<void> {
+  if (renew && lease.ended) return;
+  const added = await command(debug, 'Page.addScriptToEvaluateOnNewDocument', { source: closeUntil(lease.closeToken, until), worldName: CLOSE_HOLD_WORLD, runImmediately: true }).catch(() => null);
+  const id = scriptId(added);
+  if (!id) return;
+  if (renew && lease.ended) return void (await command(debug, 'Page.removeScriptToEvaluateOnNewDocument', { identifier: id }).catch(() => undefined));
+  const was = lease.closeUntilScript;
+  lease.closeUntilScript = id;
+  lease.printScripts.set(undefined, [...(lease.printScripts.get(undefined) ?? []), id]);
+  if (was) {
+    await command(debug, 'Page.removeScriptToEvaluateOnNewDocument', { identifier: was }).catch(() => undefined);
+    lease.printScripts.set(undefined, (lease.printScripts.get(undefined) ?? []).filter((x) => x !== was));
+  }
 }
 
 /** #338: an added script's identifier, from CDP's answer. */
@@ -411,6 +453,8 @@ export async function beginUserAction(contents: WebContents, owner: string, deps
     // #338: each action hears its own print (Fable's SF1); a long run of actions keeps prints held.
     lease.printSaid = false;
     if (lease.printHoldUntil - Date.now() < PRINT_HOLD_MS / 2) void moveHold(contents.debugger, lease, Date.now() + PRINT_HOLD_MS, [undefined, ...lease.sessions], true);
+    // #624: the close held again for this action (its tail had moved the deadline in).
+    void moveClose(contents.debugger, lease, Date.now() + PRINT_HOLD_MS, true);
     if (lease.timer) clearTimeout(lease.timer);
     lease.timer = null;
     // Each action tells what must close for it (the vault's menu), not only the lease's first (Neon's S2 on #150).
@@ -483,9 +527,13 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
     printUntilScripts: new Map(),
     printHoldUntil: Date.now() + PRINT_HOLD_MS,
     printSaid: false,
+    closeUntilScript: null,
+    closeAsked: false,
+    closeHeldAt: 0,
     printSession: null,
     selfTarget: null,
     printToken: printTokenOf(contents),
+    closeToken: closeTokenOf(contents),
     adopt: () => undefined,
     onMessage: () => undefined,
     onDetach: () => undefined,
@@ -566,6 +614,8 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
     lease.printSession = attached.sessionId;
     if (lease.ended) return dropPrintSession(debug, lease);
     await sayPrints(attached.sessionId).catch(() => undefined);
+    // #624: the page's close held, said through the tab's binding in the close hold's world.
+    await command(debug, 'Runtime.addBinding', { name: closeBinding(lease.closeToken), executionContextName: CLOSE_HOLD_WORLD }, attached.sessionId).catch(() => undefined);
   };
   const holdPrints = async (sessionId?: string) => {
     // Ended meanwhile: nothing more turned on (Neon's SF2, round 2 of #346).
@@ -576,6 +626,11 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
     const until = await addPrintScript(sessionId, { source: printUntil(token, lease.printHoldUntil), worldName: PRINT_HOLD_WORLD, runImmediately: true });
     if (until) lease.printUntilScripts.set(sessionId, until);
     await addPrintScript(sessionId, { source: printAsks(token), runImmediately: true });
+    // #624: the page's own close, held in its top frame (a frame's close() of its top runs the top's beforeunload).
+    if (sessionId === undefined) {
+      await addPrintScript(undefined, { source: closeHold(lease.closeToken), worldName: CLOSE_HOLD_WORLD, runImmediately: true });
+      lease.closeUntilScript = await addPrintScript(undefined, { source: closeUntil(lease.closeToken, lease.printHoldUntil), worldName: CLOSE_HOLD_WORLD, runImmediately: true });
+    }
   };
   const catching = async (sessionId?: string) => {
     const pageOn = command(debug, 'Page.enable', {}, sessionId);
@@ -603,6 +658,8 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
       if (method === 'Page.fileChooserOpened') return deps.note('file', 'a file picker');
       // #338: a print the page tried, held in a frame (its binding, from its hold's world).
       if (method === 'Runtime.bindingCalled' && (params as { name?: unknown }).name === printBinding(token)) return notePrint(lease);
+      // #624: the page tried to close itself: it stayed, what it sends still held; left open after.
+      if (method === 'Runtime.bindingCalled' && (params as { name?: unknown }).name === closeBinding(lease.closeToken)) return noteClose(lease);
       // Its frame's address, so a dialog from a site the user keeps private is never said (#348, Argon's SF3).
       if (method === 'Page.javascriptDialogOpening') return deps.note('dialog', `${p.type ?? 'alert'}: “${String(p.message ?? '').slice(0, 120)}”`, typeof p.url === 'string' ? p.url : undefined);
     }
@@ -802,8 +859,22 @@ function actionEnd(contents: WebContents, lease: Lease): () => void {
   };
 }
 
+/**
+ * #624: the close hold's own cancel comes here too, its word (the binding) on another channel, in either order: the
+ * page's "unsaved changes" said a moment later, unless its close was held meanwhile (then it's that close, said so).
+ */
+const UNLOAD_SETTLE_MS = 250;
 function onUnload(this: WebContents): void {
-  noteUserTab(this, 'unload', 'the page has unsaved changes, so it stayed');
+  unloadKept(this);
+}
+function unloadKept(contents: WebContents): void {
+  const lease = leases.get(contents);
+  if (!lease || lease.ended) return;
+  const at = Date.now();
+  setTimeout(() => {
+    if (lease.closeHeldAt >= at - UNLOAD_SETTLE_MS) return;
+    if (leases.get(contents) === lease) noteUserTab(contents, 'unload', 'the page has unsaved changes, so it stayed');
+  }, UNLOAD_SETTLE_MS).unref?.();
 }
 
 /**
@@ -917,6 +988,8 @@ function endAction(contents: WebContents, lease: Lease): void {
   // Where it went stays held through the tail (Neon's SF3 on #151): leaving() checks the time.
   const started = Date.now();
   lease.sendsUntil = started + TAIL_MS;
+  // #624: the page's close held as long as what it sends is (its unload's sends after that are its own).
+  void moveClose(contents.debugger, lease, lease.sendsUntil, true);
   // #608, N3: the shared workers send as ever once the tail is over (not at the lease's end, up to CARD_WAIT_MS on).
   lease.tailTimer = setTimeout(() => {
     lease.tailTimer = null;
@@ -1120,6 +1193,13 @@ function letPrintsGo(contents: WebContents, lease: Lease): void {
       })
       .catch(() => undefined);
   }
+  // #624: the page's close let go of with them (its deadline over), ahead of the queue.
+  void command(debug, 'Page.addScriptToEvaluateOnNewDocument', { source: closeUntil(lease.closeToken, 0), worldName: CLOSE_HOLD_WORLD, runImmediately: true })
+    .then((added) => {
+      const identifier = scriptId(added);
+      if (identifier) return command(debug, 'Page.removeScriptToEvaluateOnNewDocument', { identifier });
+    })
+    .catch(() => undefined);
 }
 
 /**
@@ -1241,6 +1321,8 @@ async function turnOffAttached(contents: WebContents, lease: Lease, debug: Elect
   // another site prints again with no reload (Fable's B1). Not in a session that's hung (#370): its deadline went as
   // the lease ended (letPrintsGo), and runs once it answers.
   await moveHold(debug, lease, 0, everywhere.filter((sessionId) => !hung.has(sessionId)), false, markHung);
+  // #624: the page's close let go of too (its deadline over), before its scripts come out.
+  if (!hung.has(undefined)) await moveClose(debug, lease, 0);
   if (lease.mine) {
     leftovers.delete(contents);
     return void debug.detach();

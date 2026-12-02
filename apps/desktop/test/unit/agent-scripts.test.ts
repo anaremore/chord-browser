@@ -1,6 +1,6 @@
 import { createContext, runInContext } from 'node:vm';
 import { describe, expect, it } from 'vitest';
-import { PAGE_LACKS, printAsks, printBinding, printEvent, printHold, printUntil, WORKER_READS_ONLY } from '../../src/main/agents/agent-scripts';
+import { closeBinding, closeHold, closeUntil, PAGE_LACKS, printAsks, printBinding, printEvent, printHold, printUntil, WORKER_READS_ONLY } from '../../src/main/agents/agent-scripts';
 
 /**
  * A dedicated worker's scope, as far as the lock needs one: its own built-ins (a vm context's), a `fetch` that records
@@ -254,5 +254,157 @@ describe('a page’s print in a tab of yours, held in its own frame while the as
   it('only a token main made is baked in', () => {
     expect(() => printAsks('x"; alert(1); "')).toThrow();
     expect(() => printHold('NOT-HEX')).toThrow();
+  });
+});
+
+/**
+ * #624: the top frame's close hold, in its own world. A beforeunload set off inside the page's own script (its close(),
+ * or a navigation with no `navigate` event of its own in that script) is cancelled and said; one dispatched from an empty
+ * stack (microtasks run between listeners: a navigation the browser runs) isn't. The microtask queue is run by hand.
+ */
+describe('a page’s own close in a tab of yours, held while the assistant acts (#624)', () => {
+  function topFrame(o: { until?: 'ahead' | 'over'; navigation?: boolean; subframe?: boolean } = {}) {
+    const listeners = new Map<object, Map<string, ((e: unknown) => void)[]>>();
+    const said: string[] = [];
+    const queue: (() => void)[] = [];
+    const flush = () => {
+      while (queue.length) queue.shift()!();
+    };
+    const navigation = o.navigation === false ? undefined : { transition: null as unknown };
+    const world = createContext({
+      Date,
+      navigation,
+      queueMicrotask: (f: () => void) => void queue.push(f),
+      EventTarget: {
+        prototype: {
+          addEventListener(this: object, type: string, fn: (e: unknown) => void) {
+            const of = listeners.get(this) ?? new Map<string, ((e: unknown) => void)[]>();
+            of.set(type, [...(of.get(type) ?? []), fn]);
+            listeners.set(this, of);
+          },
+        },
+      },
+    });
+    runInContext(`self = globalThis; self['${closeBinding(TOKEN)}'] = (what) => said(what);`, Object.assign(world, { said: (w: string) => said.push(w) }));
+    // The top frame is its own top; a frame of the page's process (#634 r2) has another.
+    runInContext(o.subframe ? 'self.top = {};' : 'self.top = self;', world);
+    const self = runInContext('self', world) as object;
+    /** Each listener; between them, microtasks run only when dispatched from an empty stack. */
+    const dispatch = (at: object | undefined, type: string, event: object, emptyStack: boolean) => {
+      for (const fn of listeners.get(at as object)?.get(type) ?? []) {
+        fn(event);
+        if (emptyStack) flush();
+      }
+    };
+    const f = {
+      said,
+      install: () => runInContext(closeHold(TOKEN), world) as boolean,
+      until: (u: number) => runInContext(closeUntil(TOKEN, u), world),
+      /** The page's own script ends: its microtasks run. */
+      scriptEnds: flush,
+      navigate: (o2: { sameDocument?: boolean; download?: boolean; emptyStack?: boolean; untrusted?: boolean; after?: (e: { defaultPrevented: boolean }) => void } = {}) => {
+        const e = { isTrusted: !o2.untrusted, destination: { sameDocument: Boolean(o2.sameDocument) }, downloadRequest: o2.download ? 'x.bin' : null, defaultPrevented: false };
+        dispatch(navigation, 'navigate', e, Boolean(o2.emptyStack));
+        o2.after?.(e);
+      },
+      intercepted: () => navigation && (navigation.transition = {}),
+      /** A beforeunload: in the page's own script (its close(), its location change), or from an empty stack. Cancelled? */
+      unload: (emptyStack = false, untrusted = false) => {
+        const e = { isTrusted: !untrusted, cancelled: false, returnValue: '', preventDefault() { this.cancelled = true; } };
+        dispatch(self, 'beforeunload', e, emptyStack);
+        return e.cancelled && e.returnValue !== '';
+      },
+      count: () => listeners.get(self)?.get('beforeunload')?.length ?? 0,
+    };
+    expect(f.install()).toBe(true);
+    if ((o.until ?? 'ahead') === 'ahead') f.until(Date.now() + 60_000);
+    return f;
+  }
+
+  it('its own close (in its script: from a click, a timer, a promise): cancelled, the page stays, said through the tab’s binding', () => {
+    const f = topFrame();
+    expect(f.unload()).toBe(true);
+    expect(f.said).toEqual(['close']);
+  });
+
+  it('the deadline over (the action’s tail past, or the lease ended): it closes, nothing said', () => {
+    const f = topFrame({ until: 'over' });
+    expect(f.unload()).toBe(false);
+    const g = topFrame();
+    g.until(0);
+    expect(g.unload()).toBe(false);
+    expect([...f.said, ...g.said]).toEqual([]);
+  });
+
+  it('dispatched from an empty stack (Chord’s load, back or reload; the page’s form submit, meta refresh, history.back()): goes, with no pass', () => {
+    const f = topFrame();
+    expect(f.unload(true)).toBe(false);
+    f.navigate({ emptyStack: true });
+    expect(f.unload(true)).toBe(false);
+    expect(f.said).toEqual([]);
+  });
+
+  it('the page’s own navigation in its script (location, a link’s click(), reload()): goes; a close after it in the same script is held', () => {
+    const f = topFrame();
+    f.navigate();
+    expect(f.unload()).toBe(false);
+    expect(f.unload()).toBe(true);
+  });
+
+  it.each([
+    ['a same-document navigation (a hash)', (f: ReturnType<typeof topFrame>) => f.navigate({ sameDocument: true })],
+    ['a download link (its navigate has a downloadRequest; it never unloads: Fable’s forge)', (f: ReturnType<typeof topFrame>) => f.navigate({ download: true })],
+    ['a navigation the page cancelled', (f: ReturnType<typeof topFrame>) => f.navigate({ after: (e) => (e.defaultPrevented = true) })],
+    ['a navigation the page intercepted', (f: ReturnType<typeof topFrame>) => (f.navigate(), f.intercepted())],
+    ['a navigation in an earlier script (its microtask ran since)', (f: ReturnType<typeof topFrame>) => (f.navigate(), f.scriptEnds())],
+    ['a navigation the browser dispatched (from an empty stack), then a close in the page’s own script', (f: ReturnType<typeof topFrame>) => f.navigate({ emptyStack: true })],
+  ])('%s, then its close: held', (_what, before) => {
+    const f = topFrame();
+    before(f);
+    expect(f.unload()).toBe(true);
+  });
+
+  it('a page-built beforeunload (dispatchEvent): nothing held, nothing said; a page-built navigate never lets a close through (Opus’s S2)', () => {
+    const f = topFrame();
+    expect(f.unload(false, true)).toBe(false);
+    expect(f.said).toEqual([]);
+    f.navigate({ untrusted: true });
+    expect(f.unload()).toBe(true);
+    expect(f.said).toEqual(['close']);
+  });
+
+  it('a frame of the page’s process (not the top): installs nothing, so its top’s own navigation is never held there (Sonnet’s B, #634 r2)', () => {
+    const f = topFrame({ subframe: true });
+    expect(f.count()).toBe(0);
+    expect(f.unload()).toBe(false);
+    expect(f.said).toEqual([]);
+  });
+
+  it('a browser-dispatched beforeunload that unloaded nothing (a 204, a download), then the page’s own close: held (the reset is load-bearing: Sonnet’s S, #634 r2)', () => {
+    const f = topFrame();
+    expect(f.unload(true)).toBe(false);
+    expect(f.unload(false)).toBe(true);
+  });
+
+  it('a close() loop: every one held (no pass to ride: Fable’s review)', () => {
+    const f = topFrame();
+    for (let i = 0; i < 5; i++) expect(f.unload()).toBe(true);
+  });
+
+  it('no Navigation API: every in-script unload in the deadline held; one from an empty stack goes', () => {
+    const f = topFrame({ navigation: false });
+    expect(f.unload()).toBe(true);
+    expect(f.unload(true)).toBe(false);
+  });
+
+  it('installed once a world: a second lease adds no second pair of listeners, and only moves the deadline', () => {
+    const f = topFrame();
+    expect(f.install()).toBe(true);
+    expect(f.count()).toBe(2);
+  });
+
+  it('refuses a token that isn’t one', () => {
+    expect(() => closeHold('x')).toThrow();
+    expect(() => closeUntil('x', 1)).toThrow();
   });
 });

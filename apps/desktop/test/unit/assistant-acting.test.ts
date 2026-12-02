@@ -18,8 +18,8 @@ const { Store } = await import('../../src/main/store');
 const watch = await import('../../src/main/control/user-watch');
 const { setReachGroup } = await import('../../src/main/control/reach');
 setReachGroup(() => []);
-const { AFTER_MS, askUserTabDownload, COMMAND_MS, endUserLease, onUserLease, onUserLeaseEnd, printTokenOf, PRINT_HOLD_MS, userLeaseLost, userTabActing, userTabCatching, userTabGoing, userTabPutBack, TAIL_MS } = watch;
-const { PRINT_HOLD_WORLD, printAsks, printBinding, printHold, printUntil } = await import('../../src/main/agents/agent-scripts');
+const { AFTER_MS, askUserTabDownload, closeTokenOf, COMMAND_MS, endUserLease, onUserLease, onUserLeaseEnd, printTokenOf, PRINT_HOLD_MS, userLeaseLost, userTabActing, userTabCatching, userTabGoing, userTabPutBack, TAIL_MS } = watch;
+const { CLOSE_HOLD_WORLD, closeBinding, closeHold, PRINT_HOLD_WORLD, printAsks, printBinding, printHold, printUntil } = await import('../../src/main/agents/agent-scripts');
 /** Each action's own end, by tab, as its begin handed it (round 3 of #147: an end belongs to its own lease). */
 const actionEnds = new Map<object, (() => void)[]>();
 const beginUserAction = async (...args: Parameters<typeof watch.beginUserAction>) => {
@@ -212,7 +212,16 @@ function yourTab() {
   });
   /** #627 r4: whether the tab is loading, as the browser says (WebContents.isLoading). */
   let loading = false;
-  const contents = Object.assign(new EventEmitter(), { isDestroyed: () => false, getURL: () => 'https://game.example/table', debugger: debug, isLoading: () => loading, mainFrame: (() => { const f = { origin: 'https://game.example', processId: 1, url: 'https://game.example/table' }; return Object.assign(f, { framesInSubtree: [f] }); })() }) as unknown as WebContents;
+  /** #624: what ran in the page's isolated worlds (the gesture, the close as asked): its code, and with a gesture. */
+  const inPage: { code: string; gesture: boolean }[] = [];
+  let hadGesture = false;
+  const executeJavaScriptInIsolatedWorld = async (_world: number, [{ code }]: [{ code: string }], gesture = false) => {
+    inPage.push({ code, gesture });
+    if (code.includes('hasBeenActive')) return hadGesture;
+    if (gesture) hadGesture = true;
+    return 0;
+  };
+  const contents = Object.assign(new EventEmitter(), { isDestroyed: () => false, getURL: () => 'https://game.example/table', debugger: debug, isLoading: () => loading, executeJavaScriptInIsolatedWorld, mainFrame: (() => { const f = { origin: 'https://game.example', processId: 1, url: 'https://game.example/table' }; return Object.assign(f, { framesInSubtree: [f] }); })() }) as unknown as WebContents;
   const post = (requestId: string) => debug.emit('message', {}, 'Fetch.requestPaused', { requestId, request: { method: 'POST', url: 'https://game.example/move' }, resourceType: 'XHR' });
   const how = (requestId: string) => sent.find(([m, id]) => id === requestId && m.startsWith('Fetch.'))?.[0] ?? 'held';
   const notes: string[] = [];
@@ -231,7 +240,7 @@ function yourTab() {
     watch.userTabCopied(contents);
   };
   const bypass = () => sent.filter(([m]) => m === 'Network.setBypassServiceWorker').at(-1)?.[3];
-  return { contents, debug, sent, post, how, notes, loading: (v: boolean) => void (loading = v), deps: tabDeps, bypass, pageCopies, clip: { get: () => clip, set: (text: string) => void (clip = text), unrestorable: () => void (restorable = false) }, attached: () => attached };
+  return { contents, debug, sent, post, how, notes, inPage, loading: (v: boolean) => void (loading = v), deps: tabDeps, bypass, pageCopies, clip: { get: () => clip, set: (text: string) => void (clip = text), unrestorable: () => void (restorable = false) }, attached: () => attached };
 }
 
 const deps = (ask: SendHoldDeps['ask'] = async () => 'once') => ({ siteOf: (u: string) => new URL(u).origin, ask, note: () => undefined, askDownload: async () => false, siteOfPage: (u: string) => new URL(u).hostname });
@@ -1212,7 +1221,8 @@ describe('The lease on a tab of yours (S18 M2e-2a, C1)', () => {
     expect(t.sent.some(([m, , s]) => m.startsWith('Runtime.') && m !== 'Runtime.runIfWaitingForDebugger' && s === undefined)).toBe(false);
     for (const [session, said] of [[undefined, 'print-1'], ['f1', 'f1']] as const) {
       expect(t.sent.find(([m, , s]) => m === 'Runtime.addBinding' && s === said)?.[3], String(session)).toEqual({ name: printBinding(token), executionContextName: PRINT_HOLD_WORLD });
-      const adds = printAdds(t).filter((a) => a.session === session);
+      // #624's close hold (the page's only) has its own row.
+      const adds = printAdds(t).filter((a) => a.session === session && a.worldName !== CLOSE_HOLD_WORLD);
       expect(adds.map((a) => [a.worldName ?? 'page', a.runImmediately]), String(session)).toEqual([
         [PRINT_HOLD_WORLD, true],
         [PRINT_HOLD_WORLD, true],
@@ -2078,10 +2088,65 @@ describe('The lease on a tab of yours (S18 M2e-2a, C1)', () => {
     endUserLease(t.contents);
   });
 
+  describe('#624: the page’s own close, held while the assistant acts', () => {
+    const closeAdds = (t: ReturnType<typeof yourTab>) => printAdds(t).filter((a) => a.worldName === CLOSE_HOLD_WORLD);
+    const until = (source: string) => Number(/self\[UNTIL\] = (\d+)/.exec(source)?.[1] ?? NaN);
+
+    it('on in the page’s top frame only (never a frame’s session), said through the lease’s own session on it, by its own token (never the print hold’s); no gesture given (Fable’s review)', async () => {
+      const t = yourTab();
+      const before = Date.now();
+      await beginUserAction(t.contents, 'chat:1', t.deps());
+      t.debug.emit('message', {}, 'Target.attachedToTarget', { sessionId: 'f1', waitingForDebugger: false, targetInfo: { type: 'iframe' } });
+      for (let i = 0; i < 8; i++) await tick();
+      const adds = closeAdds(t);
+      expect(adds.every((a) => a.session === undefined)).toBe(true);
+      expect(closeTokenOf(t.contents)).not.toBe(printTokenOf(t.contents));
+      expect(adds[0]!.source).toBe(closeHold(closeTokenOf(t.contents)));
+      expect(until(adds[1]!.source)).toBeGreaterThanOrEqual(before + PRINT_HOLD_MS);
+      expect(t.sent.find(([m, , s, p]) => m === 'Runtime.addBinding' && s === 'print-1' && (p as { name: string }).name === closeBinding(closeTokenOf(t.contents)))?.[3]).toEqual({ name: closeBinding(closeTokenOf(t.contents)), executionContextName: CLOSE_HOLD_WORLD });
+      expect(t.inPage).toEqual([]);
+      endUserLease(t.contents);
+      for (let i = 0; i < 8; i++) await tick();
+    });
+
+    it('its deadline: the action’s tail as the action ends, far again as the next begins, 0 as the lease ends', async () => {
+      const t = yourTab();
+      const first = await watch.beginUserAction(t.contents, 'chat:1', t.deps());
+      first.end();
+      for (let i = 0; i < 4; i++) await tick();
+      expect(until(closeAdds(t).at(-1)!.source)).toBeLessThanOrEqual(Date.now() + TAIL_MS);
+      const next = await watch.beginUserAction(t.contents, 'chat:1', t.deps());
+      for (let i = 0; i < 4; i++) await tick();
+      expect(until(closeAdds(t).at(-1)!.source)).toBeGreaterThan(Date.now() + TAIL_MS);
+      next.end();
+      endUserLease(t.contents, 'chat:1');
+      for (let i = 0; i < 12; i++) await tick();
+      expect(until(closeAdds(t).at(-1)!.source)).toBe(0);
+    });
+
+    it('its close held: said once, never as unsaved changes; left open whatever ends the lease (Fable’s review)', async () => {
+      for (const ender of ['chat:1', undefined] as const) {
+        const t = yourTab();
+        await beginUserAction(t.contents, 'chat:1', t.deps());
+        const held = () => t.debug.emit('message', {}, 'Runtime.bindingCalled', { name: closeBinding(closeTokenOf(t.contents)), payload: 'close' });
+        (t.contents as unknown as EventEmitter).emit('will-prevent-unload', { preventDefault: () => undefined });
+        held();
+        held();
+        await new Promise((r) => setTimeout(r, 300));
+        expect(t.notes).toEqual(['close: ']);
+        endUserLease(t.contents, ender);
+        for (let i = 0; i < 12; i++) await tick();
+        expect(t.inPage, String(ender)).toEqual([]);
+      }
+    });
+  });
+
   it('a page with unsaved changes that stays put is said in the chat; after the lease, it’s yours alone (Neon’s S4 on #150)', async () => {
     const t = yourTab();
     await beginUserAction(t.contents, 'chat:1', t.deps());
     (t.contents as unknown as EventEmitter).emit('will-prevent-unload', { preventDefault: () => undefined });
+    // A moment later (#624: unless the page's close was held meanwhile).
+    await new Promise((r) => setTimeout(r, 300));
     expect(t.notes).toEqual(['unload: the page has unsaved changes, so it stayed']);
     endUserLease(t.contents);
     await tick();

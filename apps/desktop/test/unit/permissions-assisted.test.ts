@@ -56,4 +56,23 @@ describe('Permissions while the assistant’s click sets things off (S18 M2e-2b)
     expect(u.ask('clipboard-sanitized-write')).toBe(true);
     expect(u.has('clipboard-read')).toBe(true);
   });
+
+  it('#624 (Fable’s review): fullscreen with no gesture, the pointer locked, the screen shared: refused and said during the lease, both the request and the check; as ever without one', () => {
+    lease.on = true;
+    lease.notes.length = 0;
+    const t = setup();
+    for (const permission of ['fullscreen', 'automatic-fullscreen', 'pointerLock', 'display-capture']) {
+      expect(t.ask(permission), permission).toBe(false);
+      expect(t.has(permission), permission).toBe(false);
+    }
+    // Fullscreen the assistant's own click set off (its activation) too (Opus's S1).
+    expect(lease.notes).toEqual(['asked: go fullscreen', 'asked: go fullscreen', 'asked: lock the pointer', 'asked: share your screen']);
+    lease.on = false;
+    const u = setup();
+    expect(u.ask('fullscreen')).toBe(true);
+    // Fullscreen with no gesture: refused always since #637 (main), lease or not.
+    expect(u.ask('automatic-fullscreen')).toBe(false);
+    expect(u.ask('pointerLock')).toBe(true);
+    expect(u.has('display-capture')).toBe(true);
+  });
 });

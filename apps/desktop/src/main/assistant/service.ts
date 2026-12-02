@@ -2494,6 +2494,8 @@ export const USER_TAB_NOTES: Record<UserTabNote, (detail: string) => string> = {
           ? 'Your clipboard changed while the assistant acted, but not by the page itself: a frame inside the page copied something, or you copied something elsewhere. Chord left it as it is; check it before you paste'
           : 'The page asked to use your clipboard; Chord said no',
   unload: () => 'The page has unsaved changes, so it stayed',
+  // #624: left open after the assistant is done (Fable's review: closing it would guess, and run its unload's sends).
+  close: () => 'The page tried to close itself while the assistant acted; Chord kept it open, and what it sent as it went waits on your answer',
   external: (detail) => `The page tried to open ${detail} in another program; it wasn’t opened`,
   // #605 r2 (SF2): this page's own move, kept from happening while a tab related to it (its opener, or one it opened) was
   // under the assistant's click too.
@@ -2511,6 +2513,8 @@ export const USER_TAB_NOTES: Record<UserTabNote, (detail: string) => string> = {
   // #620: fixed words.
   // #627 r2 (Fable's N): a frame removed, or moving on (its navigation, or its page's: it may have stayed, a 204).
   frameGone: () => 'A frame of the page went away or moved on while what it was sending was held, so it wasn’t sent',
+  // #624 (Fable's review): fixed words for each (permissions.ts' NOT_WHILE_ACTING), never the page's.
+  asked: (detail) => `The page asked to ${detail} while the assistant acted; Chord said no`,
 };
 
 /** #608: who a Send data card says is sending. */

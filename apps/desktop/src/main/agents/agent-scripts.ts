@@ -282,3 +282,93 @@ export const printUntil = (token: string, until: number): string => {
   if (!isToken(token)) throw new Error('not a print token');
   return `(() => { ${holdKeys(token)} self[UNTIL] = ${Math.max(0, Math.floor(until))}; return true; })()`;
 };
+
+/** #624: the isolated world the page's own close is held in while the assistant acts (the lease adds it by CDP). */
+export const CLOSE_HOLD_WORLD = 'chord-close-hold';
+export const closeBinding = (token: string): string => `chordCloseHeld_${token}`;
+
+/** #624: the close hold's state, symbol-keyed by the tab's close token (its own: never the print hold's): installed, deadline. */
+const closeKeys = (token: string): string => `const HELD = Symbol.for('chord.closeHold.${token}'); const UNTIL = Symbol.for('chord.closeUntil.${token}');`;
+
+/**
+ * #624: the page's top frame only, in CLOSE_HOLD_WORLD (the script is added in every frame of the page's process: a
+ * same-process frame returns at once, or it would take its top's own navigation for an unload of its own and hold it:
+ * Sonnet's B on #634 r2, measured). Electron destroys a page that closes itself right after its `close`
+ * event, and what Fetch holds is sent as the page goes, so its close is held before that: while the deadline is ahead
+ * (closeUntil), a beforeunload the page's own script set off, with no navigation of its own in that same script,
+ * cancels the unload (Chromium asks no one: Electron's will-prevent-unload, which the lease leaves alone) and says so
+ * through the tab's binding. The page stays, and what it sends on stays held.
+ *
+ * Told apart with no pass from main (Fable's review): two listeners, the first queuing a microtask the second checks.
+ * A beforeunload dispatched from an empty stack runs microtasks between them (measured, Electron 45.5: Chord's own load
+ * and reload, the page's form submit, meta refresh and history.back(), each a navigation); one dispatched inside the
+ * page's script doesn't (its close(), from a click, a timer, a promise or a microtask; and its own location change,
+ * link click() or reload(), each after its `navigate` event in that same script). So: in-script, and no cross-document
+ * `navigate` event earlier in that same script (one queued microtask clears it), not a download (`downloadRequest`:
+ * a download link fires `navigate` and never beforeunload), not intercepted or cancelled by the page: held.
+ *
+ * Not held (stated limits): a page that has never had a user gesture (Chromium keeps no cancel then; the assistant's
+ * click and type give one); a close that runs no beforeunload in the top: a sandboxed frame the page writes itself
+ * calling `top.close()` (measured: it escapes, #633), a cross-site frame's if it closes, an opener's `close()`; and a
+ * page's own capture beforeunload listener added before the lease that calls `stopImmediatePropagation()`: this pair
+ * then never runs (measured, Sonnet on #634 r2; the page owns listener order).
+ */
+export const closeHold = (token: string): string => {
+  if (!isToken(token)) throw new Error('not a close token');
+  return String.raw`(() => {
+  ${closeKeys(token)}
+  // The top frame only (Sonnet's B on #634 r2): a same-process frame's beforeunload for its top's navigation isn't its own.
+  try { if (self !== self.top) return true; } catch { return true; }
+  if (self[HELD] === true) return true;
+  if (typeof self[UNTIL] !== 'number') self[UNTIL] = 0;
+  const add = EventTarget.prototype.addEventListener;
+  const later = typeof queueMicrotask === 'function' ? queueMicrotask : (f) => Promise.resolve().then(f);
+  let going = null;
+  try {
+    const nav = self.navigation;
+    if (nav) add.call(nav, 'navigate', (event) => {
+      try {
+        // A page-built NavigateEvent is never a navigation (Opus's S2 on #634).
+        if (!event.isTrusted || event.destination.sameDocument || event.downloadRequest) return;
+        going = event;
+        later(() => { if (going === event) going = null; });
+      } catch { /* not counted */ }
+    }, true);
+  } catch { /* none: every in-script unload in the deadline held */ }
+  let emptied = false;
+  add.call(self, 'beforeunload', (event) => {
+    // Defence in depth: the second listener ignores an untrusted one anyway.
+    if (!event.isTrusted) return;
+    // Reset each time (load-bearing: a browser-dispatched one that unloaded nothing, a 204 or a download, would
+    // otherwise leave it true for the page's next in-script close: Sonnet's S on #634 r2).
+    emptied = false;
+    later(() => { emptied = true; });
+  }, true);
+  add.call(self, 'beforeunload', (event) => {
+    // A page's own dispatchEvent(new Event('beforeunload')) unloads nothing: never held, never said (Opus's S2 on #634).
+    if (!event.isTrusted) return;
+    const was = going;
+    going = null;
+    if (!(Date.now() < self[UNTIL])) return;
+    // Dispatched from an empty stack: a navigation the browser runs (Chord's, or the page's form or refresh), never a close.
+    if (emptied) return;
+    let navigating = false;
+    try {
+      // (transition is any in-flight one, not only this navigation's: rarely, a close is held that needn't be.)
+      navigating = Boolean(was && !was.defaultPrevented && !(self.navigation && self.navigation.transition));
+    } catch { /* held */ }
+    if (navigating) return;
+    event.preventDefault();
+    event.returnValue = 'x';
+    try { self['${closeBinding(token)}']('close'); } catch { /* not said */ }
+  }, true);
+  self[HELD] = true;
+  return true;
+})()`;
+};
+
+/** #624: the close hold's deadline (ms; 0: over). */
+export const closeUntil = (token: string, until: number): string => {
+  if (!isToken(token)) throw new Error('not a close token');
+  return `(() => { ${closeKeys(token)} self[UNTIL] = ${Math.max(0, Math.floor(until))}; return true; })()`;
+};
