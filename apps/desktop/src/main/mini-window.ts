@@ -342,16 +342,16 @@ export class MiniWindows {
       // Through the tab manager's, as a tab's are (#300): a load waiting for its session is dropped first, and these wait
       // for it too; Back and Forward look again once it's ready.
       case 'nav.back':
-        this.deps.tabs.go(page, 'back');
+        this.deps.tabs.go(page, 'back', true);
         return true;
       case 'nav.forward':
-        this.deps.tabs.go(page, 'forward');
+        this.deps.tabs.go(page, 'forward', true);
         return true;
       case 'nav.reload':
-        this.deps.tabs.reload(page, {});
+        this.deps.tabs.reload(page, { yours: true });
         return true;
       case 'nav.hardReload':
-        this.deps.tabs.reload(page, { ignoreCache: true });
+        this.deps.tabs.reload(page, { ignoreCache: true, yours: true });
         return true;
       case 'address.copy':
         clipboard.writeText(page.getURL());

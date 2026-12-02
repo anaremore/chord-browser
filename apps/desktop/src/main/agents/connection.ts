@@ -42,6 +42,7 @@ import { pageOf } from '../view-page';
 import type { AgentChords } from './chords';
 import { siteOfUrl, type AgentShares } from './shares';
 import { allowFirstLoad, forgetFirstLoad } from '../control/sends';
+import { siteTripped } from '../control/frame-sends';
 import { laterContent } from '../control/handed-over';
 import { firstLoadPending, pickersUnsecured } from './pickers';
 import type { Send } from './endpoint';
@@ -186,6 +187,9 @@ export function agentConnection(hello: Omit<AgentHello, 'token'>, send: Send, de
     const url = typeof args['url'] === 'string' ? args['url'].trim() : '';
     if (!WEB_ADDRESS.test(url) || url.length > 2048) return { text: 'Only http and https addresses, up to 2,048 characters.', isError: true };
     if (isNeverReadable(url, neverSites())) return { text: NEVER_OPEN, isError: true };
+    // GHSA-282j: a site whose tab tripped, still open: never opened again in a fresh tab till the user reloads or closes
+    // that tab.
+    if (actions && siteTripped(url, siteOfUrl)) return { text: ACT_REFUSALS.frameLeft, isError: true };
     // Still a read (no site card), but an address that deletes or signs out asks first, as navigate's does (the owner,
     // 2026-11-23): opening it would do it.
     const why = actions ? addressWhy(url) : null;

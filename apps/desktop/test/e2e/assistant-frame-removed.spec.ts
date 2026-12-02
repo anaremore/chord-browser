@@ -81,9 +81,17 @@ test('a frame of another site removed while its POST is held: nothing sent, a ke
     await panel.getByRole('button', { name: 'Got it' }).click();
     const { windowId } = await where(shell);
     const js = (u: string, c: string) => app.evaluate(({ webContents }, [u, c]) => webContents.getAllWebContents().find((x) => x.getURL() === u)!.executeJavaScript(c, true), [u, c] as const);
-    await dispatch(shell, { t: 'tab.activate', windowId, nodeId: await tabIdByTitle(shell, 'Host') });
+    const hostTab = await tabIdByTitle(shell, 'Host');
+    await dispatch(shell, { t: 'tab.activate', windowId, nodeId: hostTab });
     const turns = () => { try { return readFileSync(join(config, 'acting.jsonl'), 'utf8').trim().split('\n').length; } catch { return 0; } };
     const other = O.replace('localhost', '127.0.0.1');
+    // Each case starts on the page loaded anew.
+    const fresh = async () => {
+      // Through the address bar: your own load, so acting is on again if Chord stopped it there (GHSA-282j).
+      await dispatch(shell, { t: 'tab.navigate', nodeId: hostTab, url: `${O}/host` });
+      await expect.poll(() => app.evaluate(({ webContents }, u) => webContents.getAllWebContents().some((x) => x.getURL() === u && !x.isLoading()), `${O}/host`)).toBe(true);
+      await shell.waitForTimeout(600);
+    };
     // [what, the frame's address query, the button, what the page or frame then does while its POST is held (null: the
     // frame itself asks to be removed), whether nothing may be received]
     const cases: [string, string, string, string | null, boolean][] = [
@@ -98,6 +106,7 @@ test('a frame of another site removed while its POST is held: nothing sent, a ke
       ['the page reloads', '', 'Frame keep', `location.reload()`, true],
     ];
     for (const [what, query, name, then, nothing] of cases) {
+      await fresh();
       await js(`${O}/host`, `{ document.getElementById('f')?.remove(); const f = document.createElement('iframe'); f.id = 'f'; f.src = '${other}/inner${query}'; document.body.prepend(f); } 1`);
       await shell.waitForTimeout(1500);
       reached.length = 0;
@@ -127,6 +136,7 @@ test('a frame of another site removed while its POST is held: nothing sent, a ke
     // #627 r2 (both reviewers' B): the frame starts going to the page's own site, then sends, in the same task or 500 ms
     // on while the address answers slowly. Its session is going: the POST fails at once, never carded, never sent.
     for (const name of ['Frame same', 'Frame slow']) {
+      await fresh();
       await js(`${O}/host`, `{ document.getElementById('f')?.remove(); const f = document.createElement('iframe'); f.id = 'f'; f.src = '${other}/inner'; document.body.prepend(f); } 1`);
       await shell.waitForTimeout(1500);
       reached.length = 0;

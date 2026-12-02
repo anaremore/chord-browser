@@ -39,9 +39,9 @@ function unpackaged(): boolean {
 }
 import { withDebugger } from '../debugger-queue';
 import { reachConflict, reachMembers, reachReady, reachSiteKnown, reachSiteOf, reachSites, reachUnknown, type ReachConflict } from './reach';
+import { frameSessionsOf, onTrip, tabTripped, tripTab } from './frame-sends';
 import { failHeld, failHeldFrom, holdSends, holding, sendHoldDeps, unholdSends, type SendHoldDeps } from './sends';
 import { WorkerHold } from './workers';
-import { frameSessionsOf } from './frame-sends';
 
 /** How long after the assistant's last action in the tab what the page sends is still asked about. */
 export const TAIL_MS = 1500;
@@ -74,7 +74,7 @@ const AUTO_ATTACH = {
 const NETWORK_BUFFERS = { maxTotalBufferSize: 64 * 1024, maxResourceBufferSize: 16 * 1024, maxPostDataSize: 0 };
 
 /** What the lease caught, for the chat (a muted row each). */
-export type UserTabNote = 'file' | 'dialog' | 'popup' | 'clipboard' | 'unload' | 'external' | 'print' | 'related' | 'reach' | 'reachOpen' | 'reachSelf' | 'workerStopped' | 'workerLate' | 'frameGone' | 'close' | 'memberClose' | 'asked';
+export type UserTabNote = 'file' | 'dialog' | 'popup' | 'clipboard' | 'unload' | 'external' | 'print' | 'related' | 'reach' | 'reachOpen' | 'reachSelf' | 'workerStopped' | 'workerLate' | 'frameGone' | 'frameLeft' | 'close' | 'memberClose' | 'asked';
 
 /** A download the assistant's click started: its name (made safe) and where it comes from (its redirects' end). */
 export interface UserTabDownload {
@@ -520,6 +520,8 @@ function command(debug: Electron.Debugger, method: string, params: object = {}, 
  */
 export async function beginUserAction(contents: WebContents, owner: string, deps: UserTabDeps, going?: string): Promise<UserAction> {
   if (contents.isDestroyed()) return NOT_ON('no');
+  // GHSA-282j: a tab tripped (a frame moved on unfollowed while acting): nothing until its page is loaded anew.
+  if (tabTripped(contents)) return NOT_ON('no');
   // #607: a tab that can reach another window sharing a site with it acts nowhere: what its script would send through
   // that window goes out there, with no card. Asked at every action (a joined one too, the list loaded by its lease's
   // begin); the gates (userTabReachOpen, the reach gate) keep it so for the lease's whole life: no window joins, nothing
@@ -791,7 +793,21 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
       return;
     }
     if (method === 'Target.detachedFromTarget' && p.sessionId) {
-      frames.detached(p.sessionId);
+      // GHSA-282j: a frame that left in a way Chord can't follow, with what it sends the assistant's. Fail closed: the
+      // action stops, it's said, and the tab isn't acted in until its page is loaded anew.
+      const how = frames.detached(p.sessionId);
+      if (how && !lease.ended && handedOut && (lease.actions > 0 || Date.now() < lease.sendsUntil)) {
+        onTrip(frames, how, () => {
+          tripTab(contents);
+          // Said even when the lease has ended meanwhile: the next ask is refused, never unexplained.
+          deps.note('frameLeft', '');
+          if (lease.ended) return;
+          failHeld(contents);
+          // Lost once Chromium is done with the detach: torn down inside its message, the app crashed (SIGBUS,
+          // Electron 45.5, measured). Tripped meanwhile: nothing more is acted on there.
+          setImmediate(() => lose(contents, lease));
+        });
+      }
       leftovers.get(contents)?.delete(p.sessionId);
       lease.paused.delete(p.sessionId);
       return void lease.sessions.delete(p.sessionId);

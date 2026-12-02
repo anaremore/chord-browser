@@ -17,6 +17,7 @@ import { trimNavState } from './nav';
 import { platform } from './platform';
 import { pageCall } from './page-call';
 import { failHeld } from './control/sends';
+import { yourLoadStarts } from './control/frame-sends';
 import { pickFavicon } from './favicon-pick';
 import type * as PasswordSites from '@chord/core/password-sites';
 
@@ -570,9 +571,12 @@ export class TabManager {
     return drop;
   }
 
-  /** `url` in the page, as queueLoad does. */
-  load(contents: WebContents, url: string): void {
-    this.queueLoad(contents, () => void contents.loadURL(url).catch(() => {}));
+  /** `url` in the page, as queueLoad does. `yours`: a load you asked for (GHSA-282j: frame-sends.ts' yourLoadStarts). */
+  load(contents: WebContents, url: string, yours = false): void {
+    this.queueLoad(contents, () => {
+      if (yours) yourLoadStarts(contents);
+      void contents.loadURL(url).catch(() => {});
+    });
   }
 
   /**
@@ -612,7 +616,7 @@ export class TabManager {
    * reload, so its address loads, as a navigation; any other page reloads. A tab's, and a mini window's or a Peek's
    * (Opus's SF1, round 1 of #323: from its window's Reload, or the page's menu).
    */
-  reload(contents: WebContents, options: { ignoreCache?: boolean } = {}): void {
+  reload(contents: WebContents, options: { ignoreCache?: boolean; yours?: boolean } = {}): void {
     // A page already gone (its menu can outlive it: Neon's SF3, round 1 of #292).
     if (contents.isDestroyed()) return;
     const nodeId = this.nodeFor(contents);
@@ -640,13 +644,17 @@ export class TabManager {
         this.whenProxied(contents, () => this.restoreInto(contents, restoring.nav, url), undefined, true);
         return;
       }
-      if (nodeId) return this.navigate(nodeId, url);
+      if (nodeId) return this.navigate(nodeId, url, options.yours);
       // Load failures show in the page itself, as they would in a tab.
-      return this.load(contents, url);
+      return this.load(contents, url, options.yours);
     }
     // Once its session is ready, like any load (Neon's B2): never over the old connection, nor before its rules are on.
     // A load waiting already is overtaken by this one. Hard Reload too (round 1 of #292, SF2).
-    this.queueLoad(contents, () => (options.ignoreCache ? contents.reloadIgnoringCache() : contents.reload()));
+    this.queueLoad(contents, () => {
+      // GHSA-282j: your Reload, as Chord calls it (never a crash's: frame-sends.ts' yourLoadStarts).
+      if (options.yours) yourLoadStarts(contents);
+      return options.ignoreCache ? contents.reloadIgnoringCache() : contents.reload();
+    });
   }
 
   /**
@@ -673,7 +681,7 @@ export class TabManager {
    * Your Back or Forward (#287): a load still waiting for its session is dropped first (stopWaiting), so it never lands
    * over the page you went to.
    */
-  go(contents: WebContents, way: 'back' | 'forward'): void {
+  go(contents: WebContents, way: 'back' | 'forward', yours = false): void {
     if (contents.isDestroyed()) return;
     const can = () => (way === 'back' ? contents.navigationHistory.canGoBack() : contents.navigationHistory.canGoForward());
     // Nowhere to go: nothing, and a load waiting isn't dropped for it (round 2 of #292).
@@ -688,6 +696,7 @@ export class TabManager {
         if (nodeId) this.deps.dispatch({ t: 'tab.live', nodeId, live: { loading: false } });
         return;
       }
+      if (yours) yourLoadStarts(contents);
       if (way === 'back') contents.navigationHistory.goBack();
       else contents.navigationHistory.goForward();
     });
@@ -1060,7 +1069,7 @@ export class TabManager {
     contents?.close();
   }
 
-  navigate(nodeId: NodeId, url: string): void {
+  navigate(nodeId: NodeId, url: string, yours = false): void {
     const view = this.views.get(nodeId);
     if (!view) return;
     // Chord's pages and web pages live in different sessions: crossing over needs a new view.
@@ -1075,7 +1084,7 @@ export class TabManager {
     if (!contents || isInternalUrl(url)) return;
     // An asleep tab sent elsewhere has its view made just before this (view.ensure, then view.navigate): never kept.
     this.savedTitles.delete(contents);
-    this.load(contents, url);
+    this.load(contents, url, yours);
   }
 
   /** Silence the tab's page, or let it be heard. A tab without a page is silenced when it gets one (ensure). */

@@ -200,6 +200,8 @@ test('#627 r4, r5: a navigation’s epoch in an agent’s tab: an earlier commit
       const left = popover.getByRole('alertdialog').first();
       if (await left.isVisible().catch(() => false)) await left.getByRole('button', { name: 'Don’t', exact: true }).click().catch(() => undefined);
       await sleep(800);
+      // GHSA-282j: Chord may have stopped acting on this tab and its site: closed, so the next case can open the site.
+      await mcp.call('close_tab', { tab_id: opened.tab_id });
     }
     console.log(`[#627 r4 agents] all reached: ${JSON.stringify(reached)}`);
     mcp.child.stdin!.end();
