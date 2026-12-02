@@ -21,7 +21,7 @@ import type { WebContents } from 'electron';
 import { frameSessionsOf as framesOfTab } from '../control/frame-sends';
 import { failHeldFrom, holdSends, sendsOn } from '../control/sends';
 import { PAGE_LACKS, WORKER_READS_ONLY } from './agent-scripts';
-import { AGENT_GUARD_SCRIPT, AGENT_GUARD_WORLD } from '../control/guard-world';
+import { AGENT_GUARD_SCRIPT, AGENT_GUARD_WORLD, armedBorn } from '../control/guard-world';
 import { withDebugger } from '../debugger-queue';
 
 type Message = { method: string; params: unknown; sessionId?: string };
@@ -202,6 +202,15 @@ export function holdFilePickers(contents: WebContents, held: (detail: string) =>
     // The typing guard too, in its own world, before each document's scripts (#354: control/guard-world.ts).
     const guarding =
       sessionId || contents.getURL() ? await send('Page.addScriptToEvaluateOnNewDocument', { source: AGENT_GUARD_SCRIPT, worldName: AGENT_GUARD_WORLD, runImmediately: true }, sessionId) : true;
+    // A frame of another process attached while an action's guard is armed: blocking from its start too (#444).
+    const armed = sessionId ? armedBorn.get(contents) : undefined;
+    if (sessionId && armed && !contents.isDestroyed() && debug.isAttached()) {
+      const added = (await Promise.race([
+        debug.sendCommand('Page.addScriptToEvaluateOnNewDocument', { source: armed.source, worldName: AGENT_GUARD_WORLD, runImmediately: true }, sessionId).catch(() => null),
+        new Promise<null>((done) => setTimeout(() => done(null), COMMAND_MS).unref?.()),
+      ])) as { identifier?: unknown } | null;
+      if (typeof added?.identifier === 'string') armed.added(sessionId, added.identifier);
+    }
     const intercepted =
       (await send('Page.setInterceptFileChooserDialog', { enabled: true }, sessionId)) || (await send('Page.setInterceptFileChooserDialog', { enabled: true }, sessionId));
     // What it sends held from its start too (control/sends.ts): in the page, and in a frame before it runs.

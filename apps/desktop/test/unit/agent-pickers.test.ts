@@ -2,6 +2,7 @@ import { EventEmitter } from 'node:events';
 import type { WebContents } from 'electron';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { frameSessionsOf, holdFailed, holdFilePickers, pickersLost, pickersUnsecured, retryPickers } from '../../src/main/agents/pickers';
+import { armedBorn } from '../../src/main/control/guard-world';
 
 // Neon's review of #110: an agent's tab holds file pickers for its whole life, in its page and its frames' targets.
 describe('holdFilePickers', () => {
@@ -34,6 +35,8 @@ describe('holdFilePickers', () => {
           // Frames already there when the page's auto-attach is asked: attached before it answers, running.
           if (method === 'Target.setAutoAttach' && !sessionId) for (const id of state.existing) events.emit('message', {}, 'Target.attachedToTarget', { sessionId: id, targetInfo: { type: 'iframe' }, waitingForDebugger: false });
           if (state.fail.has(method) || state.fail.has(`${method}@${sessionId ?? ''}`)) throw new Error(`${method} failed`);
+          // The typing guard's script for a frame born while an action's is up (#444): an id to take it off by.
+          if (method === 'Page.addScriptToEvaluateOnNewDocument' && (params as { source?: string } | undefined)?.source === 'BORN') return { identifier: `born-${sessionId ?? ''}` };
           // A worker's read-only script: true, unless the page's own threw first.
           if (method === 'Runtime.evaluate') return state.fail.has(`throws@${sessionId ?? ''}`) ? { exceptionDetails: { text: 'x' } } : { result: { value: true } };
           return undefined;
@@ -54,6 +57,30 @@ describe('holdFilePickers', () => {
     expect(frameSessionsOf(contents)).toEqual(['s1']);
     events.emit('detach', {}, 'target closed');
     expect(frameSessionsOf(contents)).toEqual([]);
+  });
+
+  it('a frame of another process attached while an action’s guard is up: told to block from its start, before it runs, and where said (#444; #524 round 1, S3)', async () => {
+    const { contents, events, sent } = fake();
+    holdFilePickers(contents, () => undefined);
+    await settle();
+    const added: [string, string][] = [];
+    armedBorn.set(contents, { source: 'BORN', added: (s, id) => added.push([s, id]) });
+    try {
+      events.emit('message', {}, 'Target.attachedToTarget', { sessionId: 's9', targetInfo: { type: 'iframe' }, waitingForDebugger: true });
+      await settle();
+      const calls = sent.map(([m, p, s]) => `${m}${(p as { source?: string } | undefined)?.source === 'BORN' ? '(born)' : ''}${s ? `@${s}` : ''}`);
+      const bornAt = calls.indexOf('Page.addScriptToEvaluateOnNewDocument(born)@s9');
+      expect(bornAt).toBeGreaterThan(-1);
+      expect(bornAt).toBeLessThan(calls.indexOf('Runtime.runIfWaitingForDebugger@s9'));
+      expect(added).toEqual([['s9', 'born-s9']]);
+      // None while no action's guard is up.
+      armedBorn.delete(contents);
+      events.emit('message', {}, 'Target.attachedToTarget', { sessionId: 's10', targetInfo: { type: 'iframe' }, waitingForDebugger: true });
+      await settle();
+      expect(sent.some(([m, p, s]) => m === 'Page.addScriptToEvaluateOnNewDocument' && (p as { source?: string } | undefined)?.source === 'BORN' && s === 's10')).toBe(false);
+    } finally {
+      armedBorn.delete(contents);
+    }
   });
 
   it('#620: a frame removed, or navigating itself, while its POST is held in the agent’s tab: that fails first (#627 r1, Fable’s S1)', async () => {

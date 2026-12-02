@@ -1534,7 +1534,7 @@ if (!app.requestSingleInstanceLock()) {
           let ops = guardsForTests.get(contents);
           if (!ops) {
             const send: GuardSend = (method, params, sessionId) => contents.debugger.sendCommand(method, params, sessionId).catch(() => null);
-            guardsForTests.set(contents, (ops = guardOps(send, () => frameSessionsOf(contents), 'chord-test')));
+            guardsForTests.set(contents, (ops = guardOps(send, () => frameSessionsOf(contents), 'chord-test', contents)));
           }
           return (ops[op] as (...a: unknown[]) => unknown)(...args);
         },

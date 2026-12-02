@@ -739,6 +739,9 @@ export async function startAgentSite(): Promise<{ server: Server; origin: string
       '<label>Name <input id=a></label><label>Password <input id=b type=password></label><iframe title="Inner" src="/guard-inner"></iframe>' +
       '<script>document.getElementById("a").addEventListener("beforeinput", () => { if (location.search.includes("frame")) document.querySelector("iframe").contentDocument.getElementById("t").focus(); else document.getElementById("b").focus(); });</script>',
     '/guard-inner': '<title>Inner</title><label>Code <input id=t></label>',
+    // #444: a page that makes a frame of another origin when asked (during an action, after the guard is armed).
+    '/guard-born':
+      '<title>Born</title><label>Name <input id=n></label><script>window.makeFrame = (origin) => new Promise((done) => { const f = document.createElement("iframe"); f.title = "Born"; f.src = origin + "/guard-other"; f.onload = () => done(1); document.body.append(f); });</script>',
     // #394 (Neon's SF2): an editor frame whose beforeinput or keypress takes the focus to a password field at the top.
     '/frame-editor-steals':
       '<title>Editor steals</title><label>Pass <input id=pw type=password></label>' +
@@ -817,6 +820,9 @@ export async function startAgentSite(): Promise<{ server: Server; origin: string
       'addEventListener("mousedown", () => { document.getElementById("log").textContent += " down"; }, true);' +
       '</script>',
     // Another site's (or a sandboxed) frame whose field takes the focus when its parent asks.
+    // #524 round 1: a frame that frames /guard-other of the origin asked (?o=), and passes messages both ways.
+    '/guard-nest':
+      '<title>Nest</title><script>const f = document.createElement("iframe"); f.title = "Inner"; f.src = new URLSearchParams(location.search).get("o") + "/guard-other"; addEventListener("message", (e) => { if (e.source === f.contentWindow) parent.postMessage(e.data, "*"); else { if (e.data === "focus") f.focus(); f.contentWindow.postMessage(e.data, "*"); } }); document.documentElement.append(f);</script>',
     '/guard-other': '<title>Other</title><label>Code <input id=t></label><script>addEventListener("message", (e) => { if (e.data === "focus") document.getElementById("t").focus(); if (e.data === "clear") document.getElementById("t").value = ""; if (e.data === "read") parent.postMessage("value:" + document.getElementById("t").value, "*"); });</script>',
     '/frame-form': '<title>Shop</title><main><h1>Shop</h1><iframe title="Order form" src="/frame-form-inner" style="width:420px;height:300px"></iframe></main>',
     '/frame-form-inner':
