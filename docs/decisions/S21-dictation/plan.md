@@ -1,7 +1,7 @@
 # S21: Dictation in the message box
 
-**Status:** the [mock](mock.html) is approved (2026-12-02); this plan is in review. No app code before the review is
-clean. For after 0.17.0.
+**Status:** the [mock](mock.html) is approved (2026-12-02); the plan passed its review with a native engine, and the
+engine's part is new since: WebAssembly in a page. That part is in review, and the page isn't built before it's clean. For after 0.17.0.
 
 Claims are marked **measured** (see [evidence.md](evidence.md)), **read** (in code or docs), or **not tested**.
 
@@ -13,25 +13,37 @@ Claims are marked **measured** (see [evidence.md](evidence.md)), **read** (in co
 - API keys are allowed **for dictation only**. D8's rule against them in the assistant stands.
 - While it listens, the box itself is the sign (A in the mock).
 - The default downloads 670 MB once, and takes 1.1 to 1.2 GB of memory while you dictate, with a peak of 1.8 GB for about two seconds as it loads
-  (the WebAssembly engine, measured; [webassembly.md](webassembly.md)). **Parakeet is the default, if it
+  (measured). They'd said yes to 670 MB and about 1 GB. **Parakeet is the default, if it
   does well in [the owner's own try](#the-owners-try).**
 - Later, not here: voice typing into web pages.
 
 ## The engine
 
-**Parakeet TDT 0.6b v3 (int8), through sherpa-onnx, on the CPU.** [webassembly.md](webassembly.md) proposes the same model in a
-sandboxed page instead of native code. If that's taken, this section and *Packaging* change.
+**Parakeet TDT 0.6b v3 (int8) on ONNX Runtime's WebAssembly build, on the CPU, in a sandboxed page.** The planner chose it over
+the native engine on 2026-12-02, on the measurements in [webassembly.md](webassembly.md). Native is kept as the fallback, if
+real old laptops turn out too slow.
 
-1. **It works in pieces of at most 20 seconds, cut at pauses.** Longer ones crash Electron: ONNX Runtime asks for one
-   2 GiB block, and Electron's allocator ends the process (measured). Pieces are also more accurate on minute-long
-   clips (5.1% word errors, against 17.0% in one pass), and they're worked through while you're still talking.
-2. **No Whisper download at first.** Whisper large-v3-turbo is the more accurate one, most of all with noise behind you
+1. **It works in pieces of at most 10 seconds, cut at pauses.** They're worked through while you're still talking, so the wait at
+   the end is for the last piece alone. On a slow computer 10 s pieces waited about half as long as 20 s ones. On minute-long
+   clips they had 5.4% word errors, 20 s ones 5.1%, and one pass 17.0% (measured with the native engine).
+2. **Its threads come from the computer's cores:** four, where the system reports four logical cores or more. With fewer, one less
+   than it has, and at least one, so one stays free for Chord. Why four at most: with six and eight it was slower than with four on
+   an eight-core Mac (1.6 and 1.5 s against 1.0 s for 10 s of speech, measured). Why all four of four: it took 1.7 to 2.0 s with four, and 2.5 to
+   2.7 s with two, on a calm four-core machine. Three on three or fewer cores isn't tested.
+3. **No Whisper download at first.** Whisper large-v3-turbo is the more accurate one, most of all with noise behind you
    (17.0% word errors against 39.4% with loud voices) and in short commands (13.7% against 20.7%). But on the CPU it
-   takes 3.3 s for a 5 s clip, where Parakeet takes 0.15 s (measured). It's fast enough only on the GPU, which stays free
+   takes 3.3 s for a 5 s clip, where Parakeet takes 0.5 s (measured, test Mac). It's fast enough only on the GPU, which stays free
    for a local model. People who want it, or who speak other languages, can use a server or the cloud.
 
 **Weak spots, stated:** voices nearby, speech from across a room, unusual names, and spoken web addresses
-(*example.com slash pricing*). Only English was measured, and only on one Mac.
+(*example.com slash pricing*). Only English was measured, and accuracy on only one Mac.
+
+**Speed, stated.** The wait after the last word of a 10 s message (measured): 1.0 s on the test Mac, 1.1 and 1.6 s on two Windows
+runners, 1.7 to 2.0 s on a calm 2018 Intel i7. The aim is about 2 s.
+
+- **Two slow cores would probably miss it:** 2.5 to 2.7 s with two threads on that i7. No real old laptop was tried.
+- **A busy computer waits longer:** 6 s on that i7 with 29 programs wanting its four cores, and 12 s in another run.
+- **The first message after a minute's rest** also waits for what's left of loading: about 2 s in all, and 5 to 12 s on that busy i7.
 
 ## Who does what
 
@@ -40,14 +52,14 @@ shell (the box) ── "start", after your key or click ──→ main ── ma
       ↑ level, time, words                               │ ↑                    │
       └──────────────────────────────────────────────────┘ └── samples, a port ─┘
                                                          │
-                 on this computer:  one piece at a time  ├──→ Chord Dictation (utility process) ──→ words
+                 on this computer:  one piece at a time  ├──→ engine page (sandboxed, no network) ──→ words
                  the other two:     all of it, at Done   └──→ your server, or your service ──→ words
 ```
 
 - **The shell** shows the box and asks. It never gets the microphone or the audio.
 - **Main** decides, owns the session (one in the whole app), ends it, and **holds the audio**.
 - **The capture view** has the microphone, and nothing else.
-- **The dictation process** has the model, and the piece it's working on.
+- **The engine page** has the model, and the piece it's working on.
 
 ### Who holds the audio
 
@@ -55,8 +67,8 @@ shell (the box) ── "start", after your key or click ──→ main ── ma
 cancelled.** Then it's overwritten and let go of.
 
 - Samples go from the view to main over a port, and nowhere else. Main can always drop that port.
-- **On this computer,** main cuts the pieces and sends the process one at a time, each tagged with its session and number.
-  An answer with another tag is ignored. So when the process crashes, main still has the piece and sends it again, once.
+- **On this computer,** main cuts the pieces and sends the page one at a time, each tagged with its session and number.
+  An answer with another tag is ignored. So when the page crashes, main still has the piece and sends it again, once.
 - **After a failure** main keeps it for *Try again*, for two minutes at most.
 - **Never on disk.** Main logs lengths and outcomes, never words, audio, addresses or keys.
 
@@ -79,7 +91,7 @@ pull request, with a seeded simulation over every order of these.
 | The window loses focus while listening | As Done | As Done | Kept | *Writing it down…* |
 | The computer locks or sleeps; **the microphone is unplugged;** the capture view crashes | Closed at once, with no wait for last samples | Goes on with what was heard | Kept | *Writing it down…*, or why, if nothing was heard |
 | The microphone is refused, missing, or nothing was heard | Closed at once | None | Wiped | The reason, and *Try again* |
-| The process crashes, or takes too long | (as it was) | The same piece once more in a new process; then failed | Kept | The reason, and *Try again* |
+| The engine page crashes, or takes too long | (as it was) | The same piece once more in a new page; then failed | Kept | The reason, and *Try again* |
 | The server fails | (closed already) | Over | Kept, two minutes at most | The reason, and *Try again* |
 | **After a failure:** typing, sending, closing the line, two minutes | | | Wiped | Off |
 | **A start in a second window** while the first is listening or working | The first goes on | Goes on | Kept | The second says *You're already dictating in another window.* |
@@ -140,22 +152,54 @@ you open in a tab.* Chord's macOS builds are unsigned today, so macOS may ask fo
 - **Main counts the bytes** and stops at 4 MB. Each message must be whole samples and no longer than a second. Anything else
   ends the session, as a crash of the view does.
 
-## The dictation process
+## The engine page
 
-It's a utility process. **That's full Node with your own access to your files and network, not a sandbox** (measured: it
-read the home folder, and could start programs). What keeps it small:
+The engine and its model run in a page of their own, on `chord://dictation-engine`. It's never shown, and it isn't a tab. It has
+a WebAssembly engine's memory around the engine, and Chromium's sandbox around the page (on Linux: seccomp, and no new privileges, measured).
 
-- **An environment of one variable.** `env: {}` is *not* empty: the process then gets all of Chord's (measured).
-- It takes one piece at a time, with its length checked, and only from main. Main alone gives it the model's path.
-- It's given no key, address, database or session, and it makes no request.
-- **Time limits:** 30 s to load, 30 s for a piece. Loading took about a second, and 19 s in a busy container; a 20 s
-  piece took 0.4 s (measured). Past the limit it's ended, and said.
-- **After a crash** main sends the same piece once more, to a new process. Not when memory is low: then it's said at once.
-- It ends a minute after the last dictation, and right away when memory is low. What counts as low is measured in
-  slice 1.
+**Its walls.** Each was tried in a small Electron 45.6 app in our container, against servers that count what reaches them
+(measured; [webassembly.md](webassembly.md#the-walls-tried)):
 
-**Stated limit:** a flaw in sherpa-onnx or ONNX Runtime, set off by a crafted model, would have your own access. So only
-our pinned model is ever loaded (below).
+- **A session of its own,** in memory, with no cache, shared with nothing. It refuses every permission, device and
+  download. It isn't in `ProxyService`, whose changes would undo the next point.
+- **No network, three times over:** a filter that cancels every request outside a fixed list; a proxy that isn't there (port 9 on this computer,
+  with loopback included); and WebRTC kept to that proxy.
+- **A fixed list of files.** Its protocol handler knows each by its whole name: the page, two scripts, the engine's files from the app, and the five model
+  files. It answers nothing else, and no other `chord://` address. The page names a file; main has the paths.
+- **The content policy:** `default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; connect-src 'self'; base-uri 'none';
+  form-action 'none'; frame-ancestors 'none'`. No other page of Chord's has `'wasm-unsafe-eval'`.
+- **Cross-origin isolated,** which threads need (`SharedArrayBuffer`): `Cross-Origin-Opener-Policy: same-origin` and
+  `Cross-Origin-Embedder-Policy: require-corp`. Only this session's handler sends them, so no other page of Chord's changes.
+- **It goes nowhere:** navigation, redirects, frames and new windows are refused.
+- **The engine is in a worker, not in the page's document.** With all of the above, one thing still got out: a `dns-prefetch` link looked
+  a name up, and a name can carry words. Electron's offline switch didn't stop it. Such a link needs a document, and a worker has none. With the engine in the
+  worker, nothing got out (measured). The document's one script starts the worker and passes the port on.
+
+**What it reaches over its port,** which is all it has:
+
+- **Its preload hands over one port, once,** and exposes nothing. The page has no role, so every IPC channel of Chord's refuses it.
+- **Main sends:** the number of threads, and one piece at a time: 10 s at most, with its session and number. No path, key, address, history, or anything else.
+- **It can say three things:** it's ready; a piece's words; it couldn't do a piece. Words are 4,000 characters at most, with
+  control characters dropped, and go in the box as plain text. An answer with another tag is ignored. **Anything else it says ends it,** as a crash does.
+
+**The model gets in through that list,** after main has checked its hashes (below). Main streams each file from the disk, so it never has one whole in memory.
+
+**Its life:**
+
+- **Time limits:** 60 s to load, 30 s for a piece. Loading took about 2 s, and up to 28 s in a busy container. The slowest 10 s piece
+  took 13 s, on a swamped runner (measured). Past the limit it's closed, and said.
+- **Memory:** 1.1 to 1.2 GB once loaded, and 1.8 GB for about two seconds as it loads. It levelled off over 300 pieces. When memory ran out, the page died alone, and main and another
+  page went on (4 of 4, measured in the container).
+- **After a crash** main sends the same piece once more, to a new page, once the old one is gone. Not when memory is low: then it's said at once.
+- It's closed a minute after the last dictation, and right away when memory is low. What counts as low is measured in slice 1.
+
+**Stated limits:**
+
+- A flaw in the engine, set off by a crafted model or by sound, stays in WebAssembly's own memory. It could write wrong words into your box, for you to see, and no more.
+- Someone who also broke V8, from inside that worker, would have the whole page process: the piece in it, and what Chromium gives any page's process. The filter and the dead
+  proxy are outside it and still hold. Name lookups would be open to them, and probably WebRTC's own sockets, whose limit may be kept inside that process (not tested). So they could send words out.
+  They'd have no file and no Node. Breaking the sandbox too would be a flaw in Chromium itself, as with any website.
+- Only our pinned model is ever loaded.
 
 ## While it listens
 
@@ -202,22 +246,22 @@ Wayland.
 
 - **Pinned:** each file's address, size and SHA-256 are in Chord's code.
 - **Checked before it's loaded:** the hash, after the download, again when a file's size or modified time has changed,
-  and again after the process has crashed. One that doesn't match is deleted and never loaded.
+  and again after the engine page has crashed. One that doesn't match is deleted and never loaded.
 - **It picks up where it stopped** only on a `206` whose range starts where we stopped and whose total is the pinned
   size. Anything else starts that file over. It stops at the pinned size, however much is sent.
 - It needs 1 GB free, and says so first if there isn't.
 - **Its folder** is in the profile folder, named by the model's hash. It's shared by every chord, and left out of exports, sync
   and backups.
-- **Who deletes it:** *Remove* in Settings, once the dictation process has ended. When a Chord update brings another
+- **Who deletes it:** *Remove* in Settings, once the engine page has closed. When a Chord update brings another
   model, main deletes the old folder after the new one has been checked. At launch it deletes folders it doesn't know
   there.
 - **Google-free mode** changes nothing: none of it comes from Google.
-- **Credit:** *Parakeet TDT 0.6b v3 by NVIDIA, CC BY 4.0* in Settings and in the notices, with sherpa-onnx and
-  ONNX Runtime beside it.
+- **Credit:** *Parakeet TDT 0.6b v3 by NVIDIA, CC BY 4.0. Chord uses a converted copy.* in Settings and in the notices, with
+  ONNX Runtime beside it. What's converted: the encoder's weights are in a file of their own, none of them changed.
 
 ### Where it comes from
 
-Chord's own GitHub releases: four files, 670 MB together, under the tag `speech-model-1`. Then `-2` for another model; a
+Chord's own GitHub releases: five files, 671 MB together, and the script that converted them, under the tag `speech-model-1`. Then `-2` for another model; a
 release is never changed. It's published as a pre-release and never as *Latest*. **Nothing is uploaded before slice 4 needs it
 and the owner has been asked.** What reads our releases, and what each does with that tag:
 
@@ -304,30 +348,22 @@ computer.*
 
 ## Packaging
 
-This is Chord's **first native module** (read). `ARCHITECTURE.md` §1 asks for a decision in §16 before one: slice 1 writes it,
-with the measurement that JavaScript or WebAssembly wouldn't do, or says why that isn't the question. sherpa-onnx publishes one for each of our six builds, 9 to 14 MB
-compressed (measured sizes). It ran in Electron 45.6 on macOS arm64, and in a real utility process on Linux arm64
-(measured). The other four are only read: the files are there, for the right processors.
+**There's no native module.** `ARCHITECTURE.md` §1 asks whether JavaScript or WebAssembly can do it before one is added, and they can. Slice 1 writes that
+in §16, with the numbers, and with native as the fallback and what would bring it back (proposed): a real four-core laptop of the last six or seven years that takes more than about 3 s, not busy.
 
-- **Each build carries its own processor's files.** Releases are one build per system and processor, macOS too.
-- **They're copied on purpose.** Packages leave `node_modules` out (read), so the build puts the files in a folder under
-  `out/`, and `extraResources` copies that folder beside the app. `packageBlocker` stops a package without them, as it
-  does for `window-owner.exe`.
-- **Signed:** on macOS with the app. On Windows, `.node` files aren't signed today (read), so they're added to what's
-  signed, and `release.yml` checks them.
-- **Flatpak** builds offline from the lockfile's packages, so the Linux package comes in with the others (read). It's not
-  built or run there yet. **Until a Flatpak has loaded it, dictation on this computer is left out there,** and the other
-  two engines stay.
-- Electron refuses the external buffers the addon uses by default, so Chord passes its own samples (measured).
+- **One set of files, the same in all six builds:** ONNX Runtime's web build (`onnxruntime-web`, MIT, its version pinned and its hash in the lockfile), 14.8 MB of WebAssembly and
+  about 80 KB of script, unpacked. They go in `out/` with the app's own pages. What it adds to each installer is measured in slice 1.
+- **Only the CPU build's files.** The package also has WebGPU and WebGL builds. They're left out, and a test lists what's in.
+- **Nothing to sign or match to a processor,** and no rebuilding for a new Electron.
+- **Flatpak has the same files as the rest,** so dictation on this computer isn't left out there any more. A Flatpak running it is still to be tried, with the others before release.
 - **Every build shows that it loads, while the flag is still off.** A start-up switch (`--check-dictation-engine`) makes the
-  packaged app start the process with its real small environment, load the native files, say so, and quit. It loads no model,
-  opens no window and needs no flag. The packaged tests run it on all six builds, after signing. Windows may need
-  `SystemRoot` in that environment; this is what finds out.
+  packaged app open the page with all its walls, start the engine with two threads, run a model of a few hundred bytes from the repo, say so, and quit. It opens no
+  window, downloads nothing and needs no flag. The packaged tests run it on all six builds, after signing. It finds a file left out, or a policy or an Electron that stops threads.
 
 ## Off until it's ready
 
 `DICTATION_RELEASED` in core, as agents' actions had. **Main enforces it:** with it off, every `dictation:` call is refused,
-no view is ever made, nothing is downloaded, and the process starts only for the load check above. The shell and Settings then have nothing to show.
+no view is ever made, nothing is downloaded, and the engine page opens only for the load check above. The shell and Settings then have nothing to show.
 
 ## Tests
 
@@ -335,11 +371,13 @@ no view is ever made, nothing is downloaded, and the process starts only for the
   device with a WAV of ours.
 - **The session:** a seeded simulation over every event in every order. It checks every row of the table above: the view
   closed, the audio kept or wiped, the sign, one session at most, and no words twice, late or in another chat.
-- **Units, tables:** the permission rule, one row for each condition; the piece cutter (never over 20 s); the key machine
+- **Units, tables:** the permission rule, one row for each condition; the piece cutter (never over 10 s); the threads for each number of cores; the features and the decoding; the key machine
   (hold, tap, repeats, every release order, lost focus, macOS's prompt); which addresses may use http; the download's
   states; a marker key and marker words searched for in every view, sync record, export, error and log.
 - **E2E journeys:** dictate, check, send; Esc and ⌘↵ with a card waiting; first use, cut off, continued; a server that's
   slow, wrong, redirecting or huge; a site asking for the microphone while you dictate still gets its own prompt.
+- **The engine page's walls, end to end:** every way out that was tried in the spike, from the worker and from the document, against servers that count. The
+  document's `dns-prefetch` is the one that's known to get out, and it's written down as that.
 - **Each build, before release:** the packaged app loads the real engine and writes down one clip.
 - **By hand:** the owner with their own voice, macOS's prompt, VoiceOver and Narrator, and the keys above.
 
@@ -349,7 +387,7 @@ The [threat checklist](threat-checklist.md) is reviewed before slice 1.
 
 | | What | Tier |
 |---|---|---|
-| 1 | The dictation process, the pieces and the fake engine; the native package in all six builds and their load check; the flag; the §16 decision | **A** |
+| 1 | The engine page and its walls, the pieces, the features and decoding, and the fake engine; the engine's files in all six builds and their load check; the flag; the §16 decision | **A** |
 | 2a | The session: the state machine and its simulation | **A** |
 | 2b | The microphone: the capture view, the one permission, the limits; VoiceOver and Narrator by hand | **A** |
 | 3 | The message box, the `held` shortcut, the failures | B |
@@ -372,7 +410,8 @@ repo. It comes before slice 3 at the latest.
    browser asks for the microphone. Chrome or Edge is best: it's the same capture, with the same noise removal, as Chord's.
 3. **It records only while the button is held,** with the level showing, for two minutes at most. The audio goes to the
    script's memory and nowhere else. It's never written to disk.
-4. The words appear with how long they took, through the same 20-second pieces as the plan.
+4. The words appear with how long they took, through pieces of 20 seconds. **The script uses the native engine, so its
+   waits are shorter than Chord's will be:** on the test Mac about 0.3 s for 10 s of speech, where Chord's takes about 1 s.
 5. Given a server's address, it can send the same recording there too and show both. Off unless the address is typed in.
 6. **Delete everything** on the page removes the one folder it made, after showing which. The browser's microphone
    permission is theirs to take back, and the page says where.

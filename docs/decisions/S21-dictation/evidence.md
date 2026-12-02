@@ -4,6 +4,7 @@
 
 2026-12-02, on one MacBook Air (M3, 8 GB, macOS 27.2) in ordinary use: other apps open, about 5 GB in swap. So these are
 a busy small computer's numbers, not a lab's. Nothing here was measured on Windows or an Intel processor.
+The engine here is the native one; the one that's built is WebAssembly, measured in [webassembly.md](webassembly.md), on Intel and AMD too.
 
 - **Parakeet:** TDT 0.6b v3, int8, 671 MB in four files, through sherpa-onnx 2.0.3, on the CPU, 4 threads. Run in
   Electron 45.6.0's own runtime (`ELECTRON_RUN_AS_NODE`), except where it says otherwise.

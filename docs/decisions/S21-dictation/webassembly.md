@@ -1,7 +1,7 @@
-# S21: The engine in WebAssembly, instead of native code
+# S21: Why the engine is WebAssembly, and not native code
 
-**Status:** works in a prototype, and passes the four tests below (2026-12-02), Intel narrowly. **Proposed:** it replaces
-the native engine in [plan.md](plan.md), with 10 s pieces. Until that's been reviewed, the native plan stands.
+**Status:** chosen (the planner, 2026-12-02), with 10 s pieces. It passes the four tests below, Intel narrowly. This is the
+evidence; [plan.md](plan.md) is what's built. Native is the fallback, if real old laptops turn out too slow.
 
 `ARCHITECTURE.md` §1 asks for this question before a native module: can WebAssembly do it? It can.
 
@@ -26,7 +26,7 @@ Electron 45.6 page in our E2E container.
   `disable_prepacking`, which cost no time here. The loading peak is the weights being there twice, once as the page
   read them and once in WebAssembly's memory.
 - **Shorter pieces wait less:** 10 s pieces took about half as long as 20 s ones, so the last piece would too. In the native engine's test, 10 s
-  pieces had 5.4% word errors on minute-long clips against 5.1% (evidence.md). 10 s is proposed, from Intel's numbers below.
+  pieces had 5.4% word errors on minute-long clips against 5.1% (evidence.md). 10 s was chosen from Intel's numbers below.
 
 ## What it would change
 
@@ -41,25 +41,28 @@ Electron 45.6 page in our E2E container.
 | Speed | 1.5 to 4 times faster, by machine | |
 | Our own code | A few lines | 130 lines of features and decoding, to test and keep |
 
-## The page, kept to what it needs
+## The walls, tried
 
-- **A page of its own,** on `chord://dictation-engine`, never shown, apart from the capture view. It never gets a microphone.
-- **A session of its own,** in memory. It refuses every permission and every request but its own page's files. Its protocol
-  handler serves a fixed list: the page, the engine's files from the app, and the model's files.
-- **The model comes through that handler,** after main has checked its hashes. The page names a file from the list; it has no
-  path and no file access. Main streams it, so it's never whole in main's memory.
-- **Its CSP:** `default-src 'none'`, scripts and workers from itself, `connect-src 'self'`, and `'wasm-unsafe-eval'`, which no
-  other page of Chord's has. In the prototype a request to another site was refused by it.
-- **Its preload** hands over main's port, and nothing else. No IPC channel, no role.
-- **Threads need `SharedArrayBuffer`,** which needs the page to be cross-origin isolated: `Cross-Origin-Opener-Policy:
-  same-origin` and `Cross-Origin-Embedder-Policy: require-corp`. Only this page's answers have those headers, so no other page
-  of Chord's changes.
-- **Main's side is the same** as for a native engine: one piece at a time, tagged, with the time limits, the one retry and
-  the minute (`main/dictation/engine.ts`). Closing the page ends it.
+The page's walls are in [plan.md](plan.md#the-engine-page). They were tried in a small Electron 45.6 app in our container (2026-12-02). The page
+tries every way out it can, and servers on the same computer count what reaches them: HTTP, TCP, UDP and a name server.
+
+| Walls | What got out |
+|---|---|
+| None | Everything: requests of each kind, a WebSocket, WebTransport, WebRTC, three name lookups, `chord://shell`, a file not on the list, the microphone |
+| The content policy alone | WebRTC (STUN and TURN), two name lookups, a download, a new window, navigation, a file not on the list, the microphone |
+| The session's rules alone (filter, dead proxy, WebRTC, permissions, navigation) | One name lookup, by `dns-prefetch` |
+| Both | The same one |
+| Both, and Electron's offline switch | The same one |
+| **Both, with the engine in a worker** | **Nothing** |
+
+- With both, and in the worker, the engine loaded with four threads and wrote its clip right.
+- **Not shown:** `preconnect` made no connection even with no walls, so its probe proves nothing. The clipboard needs focus, which a hidden page
+  never has, and Chromium refuses service workers on `chord://`, so those two were refused without our walls as well.
+- Only on Linux. The walls are Chromium's and Electron's own, the same on each system (read), and the tests will run on all of them.
 
 ## Our own 130 lines
 
-Sound to features (NeMo's log-mel), and the model's output to words (the TDT decoding). They're held to the native engine:
+Sound to features (NeMo's log-mel), and the model's output to words (the TDT decoding). They're held to the model's own recipe, and to the native engine's words:
 
 - **Features:** a clip made by a formula, compared number by number with what librosa makes of it. It's an outside reference for the
   model's own recipe. The native engine's library isn't one: it differs from that recipe a little, as test 1 shows.
@@ -124,7 +127,8 @@ a few years ago. Measured on GitHub's runners (2026-12-02), which are shared vir
 - **So pieces of 10 s:** no difference on a fast computer, and nearly half the wait on a slow one. It costs about 0.3 points of
   word errors on long clips (5.4% against 5.1%, measured with the native engine only).
 - **Loading:** 2.1 to 2.3 s on Windows, 5 to 12 s on the busy Intel Mac. It loads while you talk, so a first short message waits for what's left of it.
-- **Four threads,** or as many as the computer has if that's fewer.
+- **Four threads at most.** 10 s of speech on the eight-core test Mac, with 2 / 3 / 4 / 6 / 8 threads: 1.8 / 1.3 / 1.0 / 1.6 / 1.5 s (middle of 6, and the
+  same order in a second round). plan.md has the rule for fewer cores.
 
 ### 3. Memory: the page dies alone
 
