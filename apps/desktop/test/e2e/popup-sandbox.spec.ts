@@ -1036,7 +1036,16 @@ test('#632 r1 (S2): your clicks on a button in a frame of another site are yours
         const id = Object.values(state.nodes).flatMap((b) => Object.values(b)).find((n) => n.kind === 'tab' && n.url === u)!.id;
         await (window as unknown as Api).chord.state.dispatch({ t: 'tab.activate', windowId, nodeId: id });
       }, opener);
-      await page.frameLocator('iframe[name="x"]').locator('#b').click();
+      // Each popup opens in front, so the opener comes back for the next click. One made while it was still coming back
+      // (60 ms after the last) reached the page but not the frame's button, and opened nothing (#677: 6 runs in 10 on main,
+      // measured). The button counts the clicks it hears: a click it didn't hear is made again, so each of yours is heard
+      // once, and opens once.
+      const button = page.frameLocator('iframe[name="x"]').locator('#b');
+      const heard = () => button.evaluate(() => (window as unknown as { n?: number }).n ?? 0);
+      await expect(async () => {
+        if ((await heard()) < i) await button.click();
+        expect(await heard()).toBe(i);
+      }).toPass({ intervals: [250, 500, 1000], timeout: 10_000 });
       await expect.poll(async () => (await tabUrls(app)).filter((u) => u.startsWith(`http://localhost:${port}/landed?x`)).length, { message: String(i) }).toBe(i);
     }
     await expect(shell.getByText('Chord stopped this page from opening more tabs or windows on its own.')).toHaveCount(0);
