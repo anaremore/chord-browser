@@ -103,6 +103,8 @@ Electron updates change Chromium, so the packaged smoke test matters: it proves 
 
 Releases come only from CI, from a `v*` tag (§15.3). The tag must match `apps/desktop/package.json`, or the release workflow stops. One commit carries everything the tag needs, because the release page links to `RELEASE_NOTES.md` **at the tag**. `pnpm release:prep A.B.C --kind security` makes the first three edits below (`--lists` the fourth); write the notes over its placeholder, and `node scripts/release-prep.mjs --check A.B.C` says whether the commit is complete. The release workflow runs that check on the tag too.
 
+The release's date is in two places: the notes heading, and `date="…"` in the metainfo. If the release slips a day, change both; `--check` fails when they differ.
+
 - [ ] Bump the patch `version` in `apps/desktop/package.json` (`A.B.C` → `A.B.C+1`).
 - [ ] Add the [release notes](#9-release-notes) entry at the top of `RELEASE_NOTES.md`.
 - [ ] Add a `<release>` line at the top of `<releases>` in `flatpak/io.github.anaremore.chord-browser.metainfo.xml` (Flathub shows it).
@@ -110,10 +112,12 @@ Releases come only from CI, from a `v*` tag (§15.3). The tag must match `apps/d
 - [ ] If the release adds or changes a major feature, update chordbrowser.com in this commit: its copy, and the README's and the site's screenshots ([site/README.md](../../site/README.md#with-each-release)). The download links update themselves when the release is published.
 - [ ] Commit to `main` (through a PR if `main` is protected): `chore(release): vA.B.C`.
 - [ ] **Every platform green on that commit.** A merge runs Linux x64 X11, plus Windows x64 and macOS arm64 when it's platform-sensitive, so the last full CI run on the commit you tag (the nightly run, `gh workflow run ci.yml --ref main`, or an Electron change's merge group) must have passed every E2E platform and Chord Player, with no open *Nightly full tier failed on main* issue. Check with `gh run list --workflow ci.yml --branch main --commit <sha>`. Not green: fix it, or rerun to rule out a flake, before tagging. release.yml's builds and smoke tests don't run E2E.
-- [ ] Tag that commit and push only the tag:
+- [ ] Tag that commit by its SHA, and push only the tag. This works from any worktree: nothing is checked out, and `main` may be checked out in another one (`git switch main` would refuse).
   ```sh
-  git switch main && git pull --ff-only
-  git tag -a vA.B.C -m "Chord A.B.C"
+  git fetch origin
+  git merge-base --is-ancestor <sha> origin/main && echo "on main"   # on a release branch: origin/release/A.B.x
+  git show <sha>:apps/desktop/package.json | grep '"version"'         # says A.B.C
+  git tag -a vA.B.C -m "Chord A.B.C" <sha>
   git push origin vA.B.C
   ```
 
@@ -136,9 +140,19 @@ Watch it: `gh run watch --repo anaremore/chord-browser` or *Actions → Release*
 
 ## 7. Smoke-test the artifacts
 
-CI has already installed and smoke-tested each file. Before publishing, a person checks what CI can't:
+CI has already installed and smoke-tested each file. Before publishing, a person checks what CI can't. No one machine can do it all:
 
-- [ ] Download the draft's files and check them: `sha256sum -c SHA256SUMS.txt` (macOS: `shasum -a 256 -c`).
+| Check | Where |
+|---|---|
+| The checksums | any machine |
+| The Windows install and the agents check | a Windows PC |
+| The macOS install | an Apple silicon Mac |
+| The `.deb` install | a Linux desktop, or a VM of one |
+| Real sites | each machine you've installed it on |
+
+With no Windows PC or Linux desktop at hand, say which checks weren't done when you ask for the release to be published.
+
+- [ ] Download the draft's files to a folder outside the repository (`gh release download vA.B.C --dir <folder>`), and check them there: `sha256sum -c SHA256SUMS.txt` (or `shasum -a 256 -c SHA256SUMS.txt`, on a Mac without `sha256sum`).
 - [ ] **Windows** (your machine): install the `.exe` **over the previous version**, as users will. Chord starts, your tabs are there, and Settings → About shows Electron X and Chromium Y.
 - [ ] **Windows, agents** (the packaged build's own `window-owner.exe`, beside the archive; #264): with Settings → Agents on, connect an agent (Claude Code's `claude mcp add`, as Settings shows). The card says *Started by* that agent's program (never Chord.exe, never *Chord can't tell*), and Chord's log has no *couldn't tighten the agent pipe's access*.
 - [ ] **macOS** (Apple Silicon MacBook): open the `.dmg`, replace the app, and start it (Gatekeeper's *Open Anyway* the first time). Same About check. Allow *Chord Safe Storage* if asked.
