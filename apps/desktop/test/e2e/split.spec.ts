@@ -108,6 +108,18 @@ const pageViews = async (app: ElectronApplication) => {
   return all.filter((v) => /^https?:/.test(v.url)).sort((a, b) => a.x - b.x || a.y - b.y);
 };
 
+/** A row's box once the list has settled: a pointer presses, and aims, where it is, not where it's gliding to. */
+async function settledBox(shell: Page, row: Locator) {
+  let box = (await row.boundingBox())!;
+  for (let settled = false; !settled; ) {
+    await shell.waitForTimeout(100);
+    const again = (await row.boundingBox())!;
+    settled = again.x === box.x && again.y === box.y;
+    box = again;
+  }
+  return box;
+}
+
 /** Drag with the mouse the way a hand does: pick up, travel, settle, let go. */
 async function drag(shell: Page, from: Locator, to: { x: number; y: number }) {
   const a = (await from.boundingBox())!;
@@ -131,14 +143,7 @@ async function pointerDrag(app: ElectronApplication, shell: Page, from: Locator,
   const pointer = await systemPointer(app);
   try {
     // `to` is in the window's pixels (pageViews); the row's box is in the shell's, which the interface size zooms.
-    // The row's box once the list has settled: a real pointer presses where it is, not where it's gliding to.
-    let a = (await from.boundingBox())!;
-    for (let settled = false; !settled; ) {
-      await shell.waitForTimeout(100);
-      const again = (await from.boundingBox())!;
-      settled = again.x === a.x && again.y === a.y;
-      a = again;
-    }
+    const a = await settledBox(shell, from);
     const start = { x: (a.x + a.width / 2) * uiScale, y: (a.y + a.height / 2) * uiScale };
     await pointer.move(start.x, start.y);
     await shell.waitForTimeout(100);
@@ -565,7 +570,7 @@ test('a split’s row dragged within Today and into a Pinned folder keeps its ta
     expect(await todayOrder()).toEqual([long, splitId]);
 
     // Within Today: above Long.
-    const l = (await row(today, long).boundingBox())!;
+    const l = await settledBox(shell, row(today, long));
     // Its upper part, clear of Today's top edge (the divider and Pinned's drop zone are just above).
     await drag(shell, row(today, splitId), { x: l.x + l.width / 2, y: l.y + l.height * 0.3 });
     await expect.poll(todayOrder).toEqual([splitId, long]);
@@ -573,8 +578,8 @@ test('a split’s row dragged within Today and into a Pinned folder keeps its ta
 
     // Esc mid-drag: back where it was.
     const before = await todayOrder();
-    const a = (await row(today, splitId).boundingBox())!;
-    const b = (await row(today, long).boundingBox())!;
+    const a = await settledBox(shell, row(today, splitId));
+    const b = await settledBox(shell, row(today, long));
     await shell.mouse.move(a.x + a.width / 2, a.y + a.height / 2);
     await shell.mouse.down();
     await shell.mouse.move(a.x + a.width / 2, a.y + a.height / 2 + 6, { steps: 4 });
@@ -587,7 +592,7 @@ test('a split’s row dragged within Today and into a Pinned folder keeps its ta
 
     // Into the Pinned folder: dropped on its tab's upper half, it joins the folder, its tabs still in it, in order.
     const folderId = (await nodes()).all.find((n) => n.kind === 'folder')!.id;
-    const t = (await row(pinned, third).boundingBox())!;
+    const t = await settledBox(shell, row(pinned, third));
     await drag(shell, row(today, splitId), { x: t.x + t.width / 2, y: t.y + 4 });
     await expect.poll(place).toEqual({ section: 'pinned', parentId: folderId });
     expect(await members()).toEqual([second, first]);
