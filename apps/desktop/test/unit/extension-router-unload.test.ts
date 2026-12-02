@@ -228,8 +228,9 @@ describe('an unloaded extension’s events waiting for a listener are dropped (#
     // On #541's head: [install, update]: 1.0's unheard install reached 2.0.
     expect(world.installs).toEqual([{ reason: 'update', previousVersion: '1.0' }]);
     expect(record()?.notifiedVersion).toBe('2.0');
-    expect(world.rulesetSends).toBe(1);
-    expect(world.rulesetOn).toBe(false);
+    // A new version starts from its manifest (#686), as in Chrome: its ruleset is on again, though 1.0 had turned it off.
+    expect(world.rulesetSends).toBe(2);
+    expect(world.rulesetOn).toBe(true);
   });
 
   it('G: 1.0 and 2.0 never listen; 3.0 does: it hears only its own update', async () => {

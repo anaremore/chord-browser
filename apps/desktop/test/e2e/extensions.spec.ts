@@ -3,7 +3,7 @@
  * unpacked test extension (test/fixtures/extension), and a stand-in Chrome
  * Web Store that serves packages signed with keys made on the spot.
  */
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, readdirSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -11,7 +11,7 @@ import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test';
 import { crx3, extensionIdOf, folderFiles, keyPair, sha256Hex, spki, zip } from '../fixtures/crx';
-import { failOnMainErrors, watchForMainErrors } from './main-errors';
+import { failOnMainErrors, kill, watchForMainErrors } from './main-errors';
 
 const appDir = resolve(import.meta.dirname, '../..');
 const FIXTURE = resolve(appDir, 'test/fixtures/extension');
@@ -285,21 +285,32 @@ async function storeWith(manifest: Record<string, unknown>, files: Record<string
   const developer = keyPair('rsa');
   const publisher = keyPair('ec');
   const id = extensionIdOf(developer.publicKey);
-  const packed = (version: string) => crx3(zip({ 'manifest.json': JSON.stringify({ manifest_version: 3, name: 'Only Rules', version, ...manifest }), ...files }), developer, [developer, publisher]);
+  const packed = (version: string, of = manifest, its = files) => crx3(zip({ 'manifest.json': JSON.stringify({ manifest_version: 3, name: 'Only Rules', version, ...of }), ...its }), developer, [developer, publisher]);
   let version = '1.0';
   const packages = new Map([[id, packed(version)]]);
   const { server, origin } = await startSite(packages, () => version);
   const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
-  const start = () => launch({ CHORD_HOME_URL: `${origin}/`, CHORD_WEBSTORE_UPDATE_URL: `${origin}/update`, CHORD_WEBSTORE_PUBLISHER_KEY_HASH: sha256Hex(spki(publisher.publicKey)) }, profile);
+  const start = (env: Record<string, string> = {}) => launch({ ...env, CHORD_HOME_URL: `${origin}/`, CHORD_WEBSTORE_UPDATE_URL: `${origin}/update`, CHORD_WEBSTORE_PUBLISHER_KEY_HASH: sha256Hex(spki(publisher.publicKey)) }, profile);
   return {
     id,
     origin,
     profile,
     start,
     close: () => server.close(),
-    release: (next: string) => {
+    /** The store has a newer version, and Chord takes it: resolves once it's loaded (or `until` is: the stand-in, say). */
+    update: async (app: ElectronApplication, next: string, of: Record<string, unknown>, its: Record<string, string>, until = 'Only Rules') => {
       version = next;
-      packages.set(id, packed(next));
+      packages.set(id, packed(next, of, its));
+      const settings = await openSettings(app, await pageWhere(app, isShell));
+      await settings.getByRole('button', { name: 'Check for updates' }).click();
+      const loaded = () => app.evaluate(({ webContents }, home) => webContents.getAllWebContents().find((c) => c.getURL() === `${home}/`)!.session.extensions.getAllExtensions().map((e) => `${e.name} ${e.version}`), origin);
+      await expect.poll(loaded, { timeout: 20_000 }).toContain(`${until} ${next}`);
+    },
+    remove: async (app: ElectronApplication) => {
+      const settings = await openSettings(app, await pageWhere(app, isShell));
+      await settings.getByRole('button', { name: 'Remove Only Rules', exact: true }).click();
+      await settings.getByRole('button', { name: 'Remove Only Rules for good' }).click();
+      await expect(settings.getByText('No extensions yet.')).toBeVisible();
     },
     add: async (app: ElectronApplication) => {
       const settings = await openSettings(app, await pageWhere(app, isShell));
@@ -317,48 +328,136 @@ async function storeWith(manifest: Record<string, unknown>, files: Record<string
   };
 }
 
-test('an extension that’s only rules, with no service worker, blocks: as it’s added, after a relaunch, and one added before #686; what it turns off stays off', async () => {
+for (const worker of [false, true]) {
+  test(`an extension’s rulesets, ${worker ? 'with' : 'with no'} service worker: its manifest’s as it’s added and at each new version, its rules changed too; its own choice within one (#686)`, async () => {
+    test.setTimeout(150_000);
+    const background = worker ? { background: { service_worker: 'sw.js' } } : {};
+    const sw: Record<string, string> = worker ? { 'sw.js': '/* leaves it all to its manifest */' } : {};
+    const manifest = (rulesets: Record<string, boolean>) => ({
+      permissions: ['declarativeNetRequest'],
+      ...background,
+      declarative_net_request: { rule_resources: Object.entries(rulesets).map(([id, enabled]) => ({ id, enabled, path: `${id}.json` })) },
+    });
+    const store = await storeWith(manifest({ on: true, off: false }), { ...sw, 'on.json': blocks('old-rule'), 'off.json': blocks('disabled-rule') });
+    const { id, origin } = store;
+    const enabled = async (app: ElectronApplication) => ((await asExtension(app, origin, id, 'return chrome.declarativeNetRequest.getEnabledRulesets();')) as string[]).sort();
+    let app = await store.start();
+    const relaunch = async () => {
+      await app.close();
+      app = await store.start();
+      await pageWhere(app, (url) => url === `${origin}/`);
+    };
+    /** Which of these are blocked, of everything a ruleset here has ever blocked. */
+    const blocking = async () => {
+      const out: string[] = [];
+      for (const word of ['old-rule', 'new-rule', 'fresh-rule', 'disabled-rule', 'nothing']) if (await store.blocked(app, `/${word}`)) out.push(word);
+      return out;
+    };
+    try {
+      expect(await blocking()).toEqual([]);
+      await store.add(app);
+      await expect.poll(blocking).toEqual(['old-rule']);
+      await relaunch();
+      await expect.poll(blocking).toEqual(['old-rule']);
+
+      // Its own choice, within a version: through a relaunch, and Remove then Undo.
+      await asExtension(app, origin, id, "await chrome.declarativeNetRequest.updateEnabledRulesets({ enableRulesetIds: ['off'], disableRulesetIds: ['on'] });");
+      await relaunch();
+      await expect.poll(blocking).toEqual(['disabled-rule']);
+      await store.remove(app);
+      await (await pageWhere(app, isShell)).evaluate((ext) => (window as unknown as { chord: { state: { dispatch(c: unknown): Promise<void> } } }).chord.state.dispatch({ t: 'extension.restore', profileId: 'default', id: ext }), id);
+      await expect.poll(blocking).toEqual(['disabled-rule']);
+
+      // A new version, its rules changed and a ruleset added: exactly its manifest's, and they last.
+      const second = { ...sw, 'on.json': blocks('new-rule'), 'off.json': blocks('disabled-rule'), 'fresh.json': blocks('fresh-rule') };
+      await store.update(app, '2.0', manifest({ on: true, off: false, fresh: true }), second);
+      await expect.poll(blocking).toEqual(['new-rule', 'fresh-rule']);
+      expect(await enabled(app)).toEqual(['fresh', 'on']);
+      await relaunch();
+      await expect.poll(blocking).toEqual(['new-rule', 'fresh-rule']);
+
+      // Removed and added again, with Chord open throughout.
+      await store.remove(app);
+      await store.add(app);
+      await expect.poll(blocking).toEqual(['new-rule', 'fresh-rule']);
+
+      // As one updated before #686 was left: told, its rulesets off, and nothing of them remembered.
+      await asExtension(app, origin, id, "await chrome.declarativeNetRequest.updateEnabledRulesets({ disableRulesetIds: ['on', 'fresh'] });");
+      await app.close();
+      const db = new DatabaseSync(join(store.profile, 'chord.db'));
+      expect(db.prepare('UPDATE extension SET rulesets = NULL, notified_version = version WHERE id = ?').run(id).changes).toBe(1);
+      db.close();
+      app = await store.start();
+      await expect.poll(blocking, { timeout: 20_000 }).toEqual(['new-rule', 'fresh-rule']);
+    } finally {
+      await app.close();
+      store.close();
+    }
+  });
+}
+
+test('Chord killed partway through an update, its rulesets set for the new version: the next launch has the old one, blocking as it did, and then updates (#686)', async () => {
   test.setTimeout(120_000);
-  const store = await storeWith(
-    { permissions: ['declarativeNetRequest'], declarative_net_request: { rule_resources: [{ id: 'on', enabled: true, path: 'on.json' }, { id: 'off', enabled: false, path: 'off.json' }] } },
-    { 'on.json': blocks('enabled-rule'), 'off.json': blocks('disabled-rule') },
-  );
-  const { id, origin } = store;
-  const turn = (app: ElectronApplication, how: string) => asExtension(app, origin, id, `await chrome.declarativeNetRequest.updateEnabledRulesets(${how}); return chrome.declarativeNetRequest.getEnabledRulesets();`);
+  const manifest = { permissions: ['declarativeNetRequest'], declarative_net_request: { rule_resources: [{ id: 'on', enabled: true, path: 'on.json' }] } };
+  const second = [manifest, { 'on.json': blocks('new-rule') }] as const;
+  const store = await storeWith(manifest, { 'on.json': blocks('old-rule') });
   let app = await store.start();
   try {
-    expect(await store.blocked(app, '/enabled-rule')).toBe(false);
     await store.add(app);
-    await expect.poll(() => store.blocked(app, '/enabled-rule')).toBe(true);
-    // Only what its manifest enables.
-    expect(await store.blocked(app, '/disabled-rule')).toBe(false);
-    expect(await store.blocked(app, '/other')).toBe(false);
+    await expect.poll(() => store.blocked(app, '/old-rule')).toBe(true);
     await app.close();
-    app = await store.start();
-    await expect.poll(() => store.blocked(app, '/enabled-rule')).toBe(true);
+    app = await store.start({ CHORD_E2E_RULES_HOLD_MS: '60000' });
+    await store.update(app, '2.0', ...second, 'Rules');
+    // Chromium writes its own settings every 10 s.
+    await new Promise((resolve) => setTimeout(resolve, 13_000));
+    const folders = () => readdirSync(join(store.profile, 'Extensions', 'default', store.id)).sort();
+    expect(folders()).toEqual(['1.0_0', '2.0_0', '2.0_0_rules']);
+    await kill(app);
 
-    // It turns its ruleset off: off it stays, after a relaunch, and after an update.
-    expect(await turn(app, "{ disableRulesetIds: ['on'] }")).toEqual([]);
-    await app.close();
     app = await store.start();
-    const settings = await openSettings(app, await pageWhere(app, isShell));
-    store.release('2.0');
-    await settings.getByRole('button', { name: 'Check for updates' }).click();
-    const version = () => app.evaluate(({ webContents }, home) => webContents.getAllWebContents().find((c) => c.getURL() === `${home}/`)!.session.extensions.getAllExtensions().find((e) => e.name === 'Only Rules')?.version, origin);
-    await expect.poll(version, { timeout: 20_000 }).toBe('2.0');
-    // As long as Chord would take to turn it on.
-    await settings.waitForTimeout(3_000);
-    expect(await asExtension(app, origin, id, 'return chrome.declarativeNetRequest.getEnabledRulesets();')).toEqual([]);
-    expect(await store.blocked(app, '/enabled-rule')).toBe(false);
-    await app.close();
+    await expect.poll(() => store.blocked(app, '/old-rule'), { timeout: 20_000 }).toBe(true);
+    // What the update left goes, its stand-in too.
+    await expect.poll(folders).toEqual(['1.0_0']);
+    await store.update(app, '2.0', ...second);
+    await expect.poll(() => store.blocked(app, '/new-rule')).toBe(true);
+    expect(await store.blocked(app, '/old-rule')).toBe(false);
+  } finally {
+    await app.close().catch(() => undefined);
+    store.close();
+  }
+});
 
-    // As one added before #686 was left: done, its ruleset never on, and nothing of it remembered.
-    const db = new DatabaseSync(join(store.profile, 'chord.db'));
-    expect(db.prepare('UPDATE extension SET rulesets_on = NULL WHERE id = ? AND notified_version = version').run(id).changes).toBe(1);
-    db.close();
-    app = await store.start();
-    await expect.poll(() => store.blocked(app, '/enabled-rule'), { timeout: 15_000 }).toBe(true);
-    expect(await store.blocked(app, '/disabled-rule')).toBe(false);
+test('a blocker that puts back the lists you chose as it starts keeps them through an update: its manifest’s are set before it runs (#686)', async () => {
+  test.setTimeout(120_000);
+  // As uBlock Origin Lite does: each start, what's on is made what was chosen; and its errors are kept.
+  const sw = `
+    const dnr = chrome.declarativeNetRequest;
+    (async () => {
+      const { chosen, version } = await chrome.storage.local.get(['chosen', 'version']);
+      const on = await dnr.getEnabledRulesets();
+      const want = chosen ?? on;
+      const failed = await dnr.updateEnabledRulesets({ enableRulesetIds: want.filter((r) => !on.includes(r)), disableRulesetIds: on.filter((r) => !want.includes(r)) }).then(() => null, (e) => e.message);
+      await chrome.storage.local.set({ version: chrome.runtime.getManifest().version, found: on, failed });
+    })();`;
+  const manifest = {
+    permissions: ['declarativeNetRequest', 'storage'],
+    background: { service_worker: 'sw.js' },
+    declarative_net_request: { rule_resources: [{ id: 'ads', enabled: true, path: 'ads.json' }, { id: 'malware', enabled: true, path: 'malware.json' }, { id: 'cookies', enabled: false, path: 'cookies.json' }] },
+  };
+  const rules = (n: number) => ({ 'sw.js': sw, 'ads.json': blocks(`ads-${n}`), 'malware.json': blocks(`malware-${n}`), 'cookies.json': blocks(`cookies-${n}`) });
+  const store = await storeWith(manifest, rules(1));
+  const app = await store.start();
+  try {
+    await store.add(app);
+    const own = (body: string) => asExtension(app, store.origin, store.id, body);
+    await expect.poll(() => own("return (await chrome.storage.local.get('version')).version;")).toBe('1.0');
+    // You turn one of its lists off, and another on.
+    await own("await chrome.declarativeNetRequest.updateEnabledRulesets({ enableRulesetIds: ['cookies'], disableRulesetIds: ['malware'] }); await chrome.storage.local.set({ chosen: ['ads', 'cookies'] });");
+    await store.update(app, '2.0', manifest, rules(2));
+    await expect.poll(() => own("return (await chrome.storage.local.get('version')).version;")).toBe('2.0');
+    // It found its manifest's, as in Chrome, and what it then asked for was done.
+    expect(await own("const { found, failed } = await chrome.storage.local.get(['found', 'failed']); return { found: found.sort(), failed, on: (await chrome.declarativeNetRequest.getEnabledRulesets()).sort() };")).toEqual({ found: ['ads', 'malware'], failed: null, on: ['ads', 'cookies'] });
+    for (const [word, is] of [['ads-2', true], ['cookies-2', true], ['malware-2', false], ['ads-1', false]] as const) await expect.poll(() => store.blocked(app, `/${word}`), { message: word }).toBe(is);
   } finally {
     await app.close();
     store.close();

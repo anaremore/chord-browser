@@ -124,13 +124,13 @@ describe('chord-data', () => {
     state = drive(db, state, [
       { t: 'extension.record', extension: ext('default', ubol, '2026.1013.1') },
       { t: 'extension.record', extension: ext('work', ubol, '2026.1013.1') },
-      { t: 'extension.record', extension: { ...ext('default', ubol, '2026.1021.1354'), notifiedVersion: '2026.1013.1', rulesetsOn: ['ads', 'privacy'] } },
+      { t: 'extension.record', extension: { ...ext('default', ubol, '2026.1021.1354'), notifiedVersion: '2026.1013.1', rulesets: { version: '2026.1021.1354', owed: ['privacy'] } } },
       { t: 'extension.forget', profileId: 'work', id: ubol },
       { t: 'extension.pin', profileId: 'default', id: ubol, pinned: false },
     ]);
     const saved = db.load();
     db.close();
-    expect(saved?.extensions).toEqual([{ ...ext('default', ubol, '2026.1021.1354'), notifiedVersion: '2026.1013.1', rulesetsOn: ['ads', 'privacy'], pinned: false }]);
+    expect(saved?.extensions).toEqual([{ ...ext('default', ubol, '2026.1021.1354'), notifiedVersion: '2026.1013.1', rulesets: { version: '2026.1021.1354', owed: ['privacy'] }, pinned: false }]);
     expect(restoreState(saved, { now: 9, newId: ctx.newId, theme: state.chords[Object.keys(state.chords)[0]!]!.theme, homeUrl: 'x' }).extensions).toEqual(state.extensions);
   });
 
@@ -621,7 +621,7 @@ describe('chord-data', () => {
 
   it('a version back (#686): what an older Chord writes to an extension’s row leaves its rulesets as they were remembered', () => {
     const id = 'a'.repeat(32);
-    const ext = { id, profileId: 'default', name: 'Rules', version: '1.0', source: 'store' as const, path: '/a', notifiedVersion: '1.0', rulesetsOn: ['ads'], pinned: true, installedAt: 1, updatedAt: 1 };
+    const ext = { id, profileId: 'default', name: 'Rules', version: '1.0', source: 'store' as const, path: '/a', notifiedVersion: '1.0', rulesets: { version: '1.0', owed: [] }, pinned: true, installedAt: 1, updatedAt: 1 };
     const db = new ChordDatabase(file);
     db.write([{ k: 'extension', id: `default:${id}`, value: ext }]);
     db.close();

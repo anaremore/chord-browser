@@ -398,10 +398,11 @@ export interface InstalledExtension {
    */
   notifiedVersion: string | null;
   /**
-   * The rulesets its manifest enables that Chord has turned on, once each (#686: Electron skips that step of Chrome's
-   * too). From then they're the extension's own: one it has turned off since is never turned on again.
+   * The version whose declarativeNetRequest rulesets Chord has set, as its manifest says (#686: Electron skips that step of
+   * Chrome's too), and which are still to turn on: refused by Chromium, or on before an update that didn't finish. Set once a
+   * version: within one, which are on is otherwise the extension's own.
    */
-  rulesetsOn?: string[];
+  rulesets?: { version: string; owed: string[] };
   /** Its button shows in the sidebar's extensions shelf (or the title bar); every install starts pinned. */
   pinned: boolean;
   installedAt: number;

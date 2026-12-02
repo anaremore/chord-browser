@@ -29,6 +29,7 @@ import type { AppWindow } from '../window';
 import { extensionIdFrom } from './crx';
 import { ExtensionHost, within, WORKER_WAIT_MS, type HostCallbacks } from './host';
 import { openableFrom } from './links';
+import { writeRulesOnly } from './rules-only';
 import { ExtensionPopup } from './popup';
 import { unpackInWorker } from './unpack';
 import { isNewerVersion, type WebStore } from './webstore';
@@ -106,6 +107,11 @@ interface ManifestShape {
   background?: { service_worker?: string };
   declarative_net_request?: { rule_resources?: { id: string; enabled?: boolean }[] };
 }
+
+const hasRulesets = (m: ManifestShape | undefined): boolean => m?.manifest_version === 3 && (m.declarative_net_request?.rule_resources?.length ?? 0) > 0;
+
+/** The rulesets its manifest has on. */
+const enabledRulesets = (m: ManifestShape): string[] => (m.declarative_net_request?.rule_resources ?? []).filter((r) => r.enabled).map((r) => r.id);
 
 const readManifest = (dir: string): ManifestShape & Record<string, unknown> =>
   // Some manifests start with a byte-order mark, which JSON.parse rejects (\s matches it).
@@ -641,7 +647,7 @@ export class Extensions {
       source: 'unpacked',
       path,
       notifiedVersion: previous?.path === path ? previous.notifiedVersion : null,
-      ...(previous?.path === path && previous.rulesetsOn ? { rulesetsOn: previous.rulesetsOn } : {}),
+      ...(previous?.path === path && previous.rulesets ? { rulesets: previous.rulesets } : {}),
       pinned: previous?.pinned ?? true,
       installedAt: previous?.installedAt ?? now,
       updatedAt: now,
@@ -692,7 +698,9 @@ export class Extensions {
     const path = await this.unpackFromStore(profileId, id, info.version, await this.deps.webStore.download(info), info.sha256);
     const host = this.host(profileId, true)!;
     let ext: Electron.Extension;
+    let rulesets: InstalledExtension['rulesets'];
     try {
+      rulesets = await this.presetRulesets(host, id, info.version, path, []);
       ext = await host.load(path);
     } catch (error) {
       await this.removeFolder(path);
@@ -704,7 +712,7 @@ export class Extensions {
       throw new Error('The package’s ID doesn’t match.');
     }
     const now = Date.now();
-    const record: InstalledExtension = { id, profileId, name: ext.name, version: ext.version, source: 'store', path, notifiedVersion: null, pinned: true, installedAt: now, updatedAt: now };
+    const record: InstalledExtension = { id, profileId, name: ext.name, version: ext.version, source: 'store', path, notifiedVersion: null, ...(rulesets ? { rulesets } : {}), pinned: true, installedAt: now, updatedAt: now };
     this.deps.dispatch({ t: 'extension.record', extension: record });
     // Added once it's loaded and its rulesets are on: onInstalled, which some extensions never listen for, goes on (#556).
     await this.finishInstall(record, { untilRulesets: true });
@@ -744,12 +752,11 @@ export class Extensions {
   private readonly unpacking = new Set<string>();
 
   /**
-   * The install step Electron skips: turn on the rulesets the manifest
-   * enables (first install only; afterwards they're the extension's own
-   * choice), then tell the extension it was installed or updated. Remembered,
-   * so it happens once per version even across a crash; but only once it's
-   * done (#528): rulesets that didn't go in, or an `onInstalled` its worker
-   * never got because it never started, are tried again at the next launch.
+   * The install step Electron skips: set its rulesets (`rulesetsStep`), then
+   * tell the extension it was installed or updated. Each remembered by itself,
+   * so it happens once per version even across a crash; but `onInstalled` only
+   * once it's done (#528): one its worker never got because it never started
+   * is tried again at the next launch.
    * It waits WORKER_WAIT_MS at most; steps still waiting then are kept,
    * and if they finish later in this session the version is recorded then, so
    * a late delivery isn't sent again at the next launch (round 1 of #541, SF2).
@@ -761,49 +768,39 @@ export class Extensions {
    * it sends and records nothing more, and never stops the next load's own.
    */
   private async finishInstall(record: InstalledExtension, { untilRulesets = false }: { untilRulesets?: boolean } = {}): Promise<void> {
-    const done = record.notifiedVersion === record.version;
     const host = this.host(record.profileId, false);
     const ext = host?.get(record.id);
     if (!host || !ext) return;
     const manifest = ext.manifest as ManifestShape;
     const worker = Boolean(manifest.background?.service_worker);
     const first = record.notifiedVersion === null;
-    // The rulesets its manifest enables, each turned on once (#686): as it's added; and, with no service worker, at any launch
-    // or update after that finds one not turned on yet. Before #686 those never went on at all. One with a worker had them
-    // asked for as it was added, and may have turned them off since.
-    const mine = manifest.manifest_version === 3 && (first || !worker) ? (manifest.declarative_net_request?.rule_resources ?? []).filter((r) => r.enabled).map((r) => r.id) : [];
-    const owed = mine.filter((id) => !record.rulesetsOn?.includes(id));
-    const turnOn = (deadline?: number) =>
-      host.enableStaticRulesets(record.id, owed, {
-        ...(deadline === undefined ? {} : { deadline }),
-        // Added before #686: any it has on, a page of its own turned on, so it has chosen.
-        ifNone: !first && !record.rulesetsOn,
-        on: (ids) => this.recordRulesets(record, ids),
-      });
-    if (done) {
-      if (owed.length > 0) await turnOn();
+    const rulesets = this.rulesetsStep(host, record, manifest);
+    if (record.notifiedVersion === record.version) {
+      // Told already: only rulesets never set (one from before #686), or refused before (one try a launch).
+      await rulesets?.();
       return;
     }
-    if (!worker && owed.length === 0) return this.recordFinished(record);
+    if (!worker && !rulesets) return this.recordFinished(record);
     // One finish per version and load at a time: one still waiting from earlier in this session is the one (SF2), unless its
     // load is over (#571: removed and added again meanwhile), when this load needs its own.
     const key = `${extensionKey(record.profileId, record.id)}@${record.version}`;
     if (this.finishing.get(key)?.() === false) return;
     const over = host.loadOver(record.id);
     const deadline = Date.now() + WORKER_WAIT_MS;
-    let rulesetsWaiting = owed.length > 0;
+    let rulesetsWaiting = rulesets !== null;
     /** When onInstalled's wait ends (its `quiet`): the deadline, or later if the rulesets took most of it. */
     let toldBy = deadline;
     let rulesetsSettled: () => void = () => undefined;
     const rulesetsIn = new Promise<void>((resolve) => (rulesetsSettled = resolve));
     const steps = (async () => {
-      const rulesets = owed.length > 0 ? await turnOn(deadline) : true;
+      // Whatever comes of them, onInstalled goes on: one refused for good never has it sent again at every launch.
+      await rulesets?.(deadline);
       rulesetsWaiting = false;
       rulesetsSettled();
       // Its load over meanwhile: onInstalled would go to the next load's worker, which hears its own.
-      if (over()) return { rulesets, told: false, ran: false };
-      // No worker to hear onInstalled: done with its rulesets (#686).
-      if (!worker) return { rulesets, told: true, ran: true };
+      if (over()) return { told: false, ran: false };
+      // No worker to hear onInstalled: done (#686).
+      if (!worker) return { told: true, ran: true };
       // Its worker is started by its load's loop (host.load). The library's send waits for a listener, which may never come.
       // Rulesets that came late: its own wait for onInstalled from then, not one already over.
       const details = first ? { reason: 'install' as const } : { reason: 'update' as const, previousVersion: record.notifiedVersion! };
@@ -814,7 +811,7 @@ export class Extensions {
       // A worker that never ran: kept waiting, and recorded if it hears it before Chord quits.
       const quiet = new Promise<boolean>((resolve) => setTimeout(() => void host.workerRan(record.id).then(resolve, () => resolve(false)), Math.max(0, toldBy - Date.now())).unref?.());
       const told = await Promise.race([sent, quiet.then((ran) => (ran ? false : sent))]);
-      return { rulesets, told, ran: told || (await host.workerRan(record.id)) };
+      return { told, ran: told || (await host.workerRan(record.id)) };
     })();
     this.finishing.set(key, over);
     /** This step is no longer under way; the next load's, if it has begun, still is. */
@@ -826,10 +823,9 @@ export class Extensions {
         ended();
         // Its load is over (#571): what it heard says nothing of the next one.
         if (over()) return;
-        // Not done: its rulesets didn't go in, or its worker never started to hear of it. Tried again at the next launch.
-        if (!done.rulesets || !done.ran) {
-          const missing = [...(done.rulesets ? [] : ['its rulesets']), ...(done.ran ? [] : ['onInstalled (its worker never ran)'])];
-          console.warn(`Extension ${record.id} ${record.version}: install step not done: ${missing.join(', ')}; tried again at the next launch`);
+        // Not done: its worker never started to hear of it. Tried again at the next launch.
+        if (!done.ran) {
+          console.warn(`Extension ${record.id} ${record.version}: install step not done: onInstalled (its worker never ran); tried again at the next launch`);
           return;
         }
         // Recorded once done, or once its worker ran and doesn't listen for onInstalled (some don't): one try per version then.
@@ -858,15 +854,66 @@ export class Extensions {
     await (untilRulesets ? Promise.race([rulesetsIn, waited]) : waited);
   }
 
-  /** Test-only (CHORD_E2E_HOOKS): its rulesets turned on again, as a refused one's later try does, with its worker long since up. */
-  turnOnForTests(profileId: string, id: string, rulesets: readonly string[]): Promise<boolean> {
-    return this.host(profileId, false)!.enableStaticRulesets(id, rulesets, { on: () => undefined });
+  /**
+   * A new version's rulesets, set before any of it runs (#686): exactly the ones its manifest enables are on, as Chrome does
+   * and Electron doesn't. What to remember of it; nothing if there was nothing to set, or it couldn't be (`rulesetsStep` then).
+   */
+  private async presetRulesets(host: ExtensionHost, id: string, version: string, path: string, before: readonly string[]): Promise<InstalledExtension['rulesets']> {
+    const folder = `${path}_rules`;
+    // Set anew (added again, say): any refused now get this session's tries.
+    this.rulesetsTried.delete(`${extensionKey(host.profileId, id)}@${version}`);
+    try {
+      if (!(await writeRulesOnly(path, folder))) return undefined;
+      const manifest = readManifest(path);
+      const enable = enabledRulesets(manifest);
+      const refused = await host.presetRulesets(id, folder, enable, before.filter((r) => manifest.declarative_net_request?.rule_resources?.some((has) => has.id === r)));
+      return refused ? { version, owed: refused } : undefined;
+    } catch (error) {
+      console.warn(`Extension ${id} ${version}: its rulesets couldn’t be set before it loaded:`, error);
+      return undefined;
+    } finally {
+      await this.removeFolder(folder);
+    }
   }
 
-  /** Rulesets turned on: remembered at once, so they're never turned on again, whatever the rest of the step does. */
-  private recordRulesets(record: InstalledExtension, ids: readonly string[]): void {
+  /**
+   * What's to do about a loaded extension's rulesets, or null (#686). A new version's were set before it loaded
+   * (`presetRulesets`), and from then which are on is the extension's own. So only:
+   * - **those still owed** (refused then, or on before an update that didn't finish): as it's added or updated, until
+   *   `deadline`; then one try a launch;
+   * - **an extension whose rulesets nobody remembers setting** (from before this): its manifest's go on if it has none on. An
+   *   update may have turned them off, or they never went on; with any on, it has chosen.
+   * Manifest V3 only (extension-page.ts).
+   */
+  private rulesetsStep(host: ExtensionHost, record: InstalledExtension, manifest: ManifestShape): ((deadline?: number) => Promise<boolean>) | null {
+    const all = manifest.manifest_version === 3 ? (manifest.declarative_net_request?.rule_resources ?? []) : [];
+    const set = (owed: string[]) => this.recordRulesets(record, owed);
+    const key = `${extensionKey(record.profileId, record.id)}@${record.version}`;
+    if (record.rulesets?.version === record.version) {
+      // Still in its manifest: a folder loaded for development can have changed.
+      const owed = record.rulesets.owed.filter((id) => all.some((r) => r.id === id));
+      if (owed.length === 0 || this.rulesetsTried.has(key)) return null;
+      this.rulesetsTried.add(key);
+      return (deadline) => host.setRulesets(record.id, { enable: owed, how: 'add', ...(deadline === undefined ? {} : { deadline }), set });
+    }
+    const enable = enabledRulesets(manifest);
+    if (manifest.manifest_version !== 3 || enable.length === 0) return null;
+    this.rulesetsTried.add(key);
+    return (deadline = Date.now() + WORKER_WAIT_MS) => host.setRulesets(record.id, { enable, how: 'ifNone', deadline, set });
+  }
+
+  /** Extensions (by version) whose rulesets have been set or tried this session: what's refused waits for the next launch. */
+  private readonly rulesetsTried = new Set<string>();
+
+  /** Test-only (CHORD_E2E_HOOKS): its rulesets turned on again, as a refused one's later try does, with its worker long since up. */
+  turnOnForTests(profileId: string, id: string, rulesets: readonly string[]): Promise<boolean> {
+    return this.host(profileId, false)!.setRulesets(id, { enable: rulesets, how: 'add', set: () => undefined });
+  }
+
+  /** Its rulesets set for this version: remembered at once, so they're never set again for it, whatever the rest of the step does. */
+  private recordRulesets(record: InstalledExtension, owed: string[]): void {
     const current = this.deps.state().extensions[extensionKey(record.profileId, record.id)];
-    if (current) this.deps.dispatch({ t: 'extension.record', extension: { ...current, rulesetsOn: [...new Set([...(current.rulesetsOn ?? []), ...ids])] } });
+    if (current?.version === record.version) this.deps.dispatch({ t: 'extension.record', extension: { ...current, rulesets: { version: record.version, owed } } });
   }
 
   /** The version's install step done: remembered, unless it changed or went meanwhile. */
@@ -958,13 +1005,28 @@ export class Extensions {
       await this.removeFolder(path);
       return false;
     }
+    const before = hasRulesets(host.get(e.id)?.manifest as ManifestShape | undefined) ? await host.enabledRulesets(e.id) : [];
+    if (!this.stillCurrent(e)) {
+      await this.removeFolder(path);
+      return false;
+    }
+    // The new version's rulesets are set over this one's, by the extension's ID. Should it never get in (a crash, or it won't
+    // load), this one is what loads: those it has on are remembered as still to turn on, until the new version is in.
+    if (before.length > 0) this.recordRulesets(e, before);
     host.unload(e.id);
+    let rulesets: InstalledExtension['rulesets'];
     try {
+      rulesets = await this.presetRulesets(host, e.id, version, path, before);
       await host.load(path);
     } catch (error) {
-      // Back to the version that worked.
+      // Back to the version that worked, and its rulesets to how it had them.
       await this.removeFolder(path);
-      if (this.stillCurrent(e)) await host.load(e.path).catch(() => undefined);
+      if (this.stillCurrent(e)) {
+        await host.load(e.path).catch(() => undefined);
+        this.rulesetsTried.delete(`${extensionKey(e.profileId, e.id)}@${e.version}`);
+        const back = this.deps.state().extensions[extensionKey(e.profileId, e.id)];
+        if (back) void this.finishInstall(back);
+      }
       throw error;
     }
     if (!this.stillCurrent(e)) {
@@ -973,7 +1035,7 @@ export class Extensions {
       await this.removeFolder(path);
       return false;
     }
-    const record: InstalledExtension = { ...e, version, path, updatedAt: Date.now() };
+    const record: InstalledExtension = { ...e, version, path, rulesets, updatedAt: Date.now() };
     this.deps.dispatch({ t: 'extension.record', extension: record });
     // The old version's folder, unless another extension uses it too (a twin's, #319).
     if (!samePath(e.path, path) && this.usedBy(e.path, extensionKey(e.profileId, e.id)) === null) await this.removeFolder(e.path);

@@ -1,8 +1,10 @@
 /**
  * Pages of an extension that main opens out of sight, to make `chrome.*` calls as that extension and hear their answer
  * (declarativeNetRequest's rulesets, mostly: Electron has no way of its own to turn them on). Each is opened for one call
- * and closed after; no preload of Chord's, no IPC, never a tab. Used by Chord's ad blocking (ad-blocking/extension.ts) and
- * for the extensions you add (extensions/host.ts).
+ * and closed after; never a tab. No script of Chord's is put in it but the call itself, though the extension library's own
+ * preload, which its session has for every page, runs there too. An open page of the extension's could probably reach it, by
+ * `chrome.extension.getViews()`: it's the extension's own origin, and there's nothing in it to find. Used by Chord's ad
+ * blocking (ad-blocking/extension.ts) and for the extensions you add (extensions/host.ts).
  */
 import { WebContentsView, type Session, type WebContents } from 'electron';
 import { pageOf } from './view-page';
