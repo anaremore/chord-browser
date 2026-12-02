@@ -14,6 +14,8 @@ const { Browser } = await import('../../src/main/browser');
 const { Peeks } = await import('../../src/main/peek');
 
 const failing = { id: 'failing' };
+/** The sandbox mark of the page Peek shows in w1 (#606, SF1), when a row gives it one. */
+let peekMark: object | undefined;
 const other = { id: 'other' };
 
 /** A Browser with these tabs' pages, the store's `tab.sleep` doing what the reducer does for each (`asleep` or not). */
@@ -24,16 +26,22 @@ function browser(
   minisHeld: { nodeId: string; chordId: string | null; url: string }[] = [],
   /** Windows whose Peek is growing into the frame (Open in Today), and its page's session: out of Peeks' open ones. */
   growing: Record<string, object> = {},
+  /** reroutePages (#525) in place of holdPages, and the tabs whose page has a load waiting at the gate. */
+  { reroute = false, waiting = [] as string[] } = {},
 ) {
   const live = new Set(Object.keys(pages));
   const tabs = {
     *entries() {
-      for (const [id, page] of Object.entries(pages)) if (live.has(id)) yield [id, { isDestroyed: () => false, session: page.session }];
+      for (const [id, page] of Object.entries(pages)) if (live.has(id)) yield [id, { id, isDestroyed: () => false, session: page.session }];
     },
+    loadWaiting: (contents: { id: string }) => waiting.includes(contents.id),
+    isPlaying: () => false,
+    ensure: vi.fn((id: string) => void live.add(id)),
     get: (id: string) => (live.has(id) ? { webContents: {} } : undefined),
     sleep: vi.fn((id: string) => void live.delete(id)),
     closeFloatingIn: vi.fn(),
     floatingAddress: (id: string) => (id === 'peek-w1' ? 'https://peeked.test/' : undefined),
+    floatingSandbox: (id: string) => (id === 'peek-w1' || id === 'm1' ? peekMark : undefined),
   };
   const dispatch = vi.fn((command: { t: string; nodeId?: string }) => {
     if (command.t === 'tab.sleep' && command.nodeId && pages[command.nodeId]?.reducerSleeps) live.delete(command.nodeId);
@@ -58,7 +66,8 @@ function browser(
     showPanes: vi.fn(),
     normalWindowForLinks: () => ({ id: 'w9' }),
   });
-  (Browser.prototype as unknown as { holdPages(s: object): void }).holdPages.call(self, failing);
+  const methods = Browser.prototype as unknown as { holdPages(s: object): void; reroutePages(s: object): void };
+  (reroute ? methods.reroutePages : methods.holdPages).call(self, failing);
   return { live, tabs, dispatch, peeks, minis };
 }
 
@@ -96,6 +105,29 @@ describe('holdPages (#331)', () => {
     expect(dispatch).toHaveBeenCalledTimes(1);
   });
 
+  it('a popup’s page in Peek: its tab carries its mark, pending or marked, so it’s never a fresh page (#606, SF1; #613 r1)', () => {
+    for (const mark of [{ state: 'pending' }, { state: 'marked', opaque: true }]) {
+      peekMark = mark;
+      try {
+        const { dispatch } = browser({}, undefined, { w1: failing });
+        expect(dispatch, JSON.stringify(mark)).toHaveBeenCalledWith({ t: 'tab.open', windowId: 'w1', url: 'https://peeked.test/', sandbox: mark });
+      } finally {
+        peekMark = undefined;
+      }
+    }
+  });
+
+  it('a mini window showing a popup’s page: its tab carries the mark too (#613 r1)', () => {
+    peekMark = { state: 'marked', opaque: true };
+    try {
+      const state = { windows: { w2: { id: 'w2', activeChordId: 'c1', activeTab: {} } }, nodes: {}, chords: { c1: { id: 'c1' } }, live: {} };
+      const { dispatch } = browser({}, state, {}, [{ nodeId: 'm1', chordId: 'c1', url: 'https://mini.test/' }]);
+      expect(dispatch).toHaveBeenLastCalledWith(expect.objectContaining({ t: 'tab.open', url: 'https://mini.test/', sandbox: { state: 'marked', opaque: true } }));
+    } finally {
+      peekMark = undefined;
+    }
+  });
+
   it('a Peek growing into the frame (Open in Today) on that session: its address is held as a tab too, never lost (#461)', () => {
     const { peeks, dispatch, tabs } = browser({}, undefined, {}, [], { w1: failing, w2: other });
     // Its page closes with the session's floating pages; the growth ends without a tab of it (#455), so this is the one.
@@ -125,6 +157,56 @@ describe('holdPages (#331)', () => {
   it('another session’s tabs are left alone', () => {
     const { live } = browser({ n1: { session: failing, reducerSleeps: true }, n2: { session: other, reducerSleeps: true } });
     expect([...live]).toEqual(['n2']);
+  });
+});
+
+describe('reroutePages (#525 r2)', () => {
+  const reroute = { reroute: true };
+
+  it('N3: a tab whose page has a load waiting at the gate keeps it: that load goes on the new route; the others close', () => {
+    const { live, dispatch } = browser({ n1: { session: failing, reducerSleeps: true }, n2: { session: failing, reducerSleeps: true } }, undefined, {}, [], {}, { reroute: true, waiting: ['n1'] });
+    expect([...live]).toEqual(['n1']);
+    expect(dispatch).not.toHaveBeenCalledWith({ t: 'tab.sleep', nodeId: 'n1' });
+    expect(dispatch).toHaveBeenCalledWith({ t: 'tab.sleep', nodeId: 'n2' });
+  });
+
+  it('SF2: a Peek on that session becomes a tab behind the one showing; nothing takes the focus', () => {
+    const { dispatch } = browser({}, undefined, { w1: failing }, [], {}, reroute);
+    expect(dispatch.mock.calls.map(([c]) => c)).toEqual([{ t: 'tab.open', windowId: 'w1', url: 'https://peeked.test/', background: true }]);
+  });
+
+  it('SF2: a mini window whose chord no window shows: a tab in its own chord, in the background; no window switches its chord', () => {
+    const state = { windows: { w9: { id: 'w9', activeChordId: 'c2', activeTab: {} } }, nodes: {}, chords: { c1: { id: 'c1' } }, live: {} };
+    const { dispatch } = browser({}, state, {}, [{ nodeId: 'm1', chordId: 'c1', url: 'https://mini.test/' }], {}, reroute);
+    expect(dispatch.mock.calls.map(([c]) => c)).toEqual([{ t: 'tab.open', windowId: 'w9', url: 'https://mini.test/', background: true, chordId: 'c1' }]);
+  });
+});
+
+describe('a tab kept awake on purpose, off screen (#525 r2, nit 3)', () => {
+  // [what keeps it awake, its live entry]
+  const table: [string, object][] = [
+    ['playing sound', { audible: true }],
+    ['an agent working there', { agent: { name: 'Codex', chordId: '', state: 'working' } }],
+    ['picture in picture', { pip: true }],
+    ['sharing its screen', { sharing: true }],
+    ['shared', { shared: true }],
+  ];
+  for (const reroute of [false, true])
+    for (const [what, entry] of table)
+      it(`${reroute ? 'reroutePages' : 'holdPages'}: ${what}: its page is made again at once, never put to sleep`, () => {
+        const state = { windows: {}, nodes: {}, chords: {}, live: { n1: entry } };
+        const { live, dispatch, tabs } = browser({ n1: { session: failing, reducerSleeps: true } }, state, {}, [], {}, { reroute });
+        expect(dispatch).not.toHaveBeenCalledWith({ t: 'tab.sleep', nodeId: 'n1' });
+        expect(tabs.sleep).toHaveBeenCalledWith('n1');
+        expect(tabs.ensure).toHaveBeenCalledWith('n1');
+        expect(live.has('n1')).toBe(true);
+      });
+
+  it('a tab with nothing keeping it awake still sleeps', () => {
+    const state = { windows: {}, nodes: {}, chords: {}, live: { n1: { audible: false } } };
+    const { dispatch, tabs } = browser({ n1: { session: failing, reducerSleeps: true } }, state);
+    expect(dispatch).toHaveBeenCalledWith({ t: 'tab.sleep', nodeId: 'n1' });
+    expect(tabs.ensure).not.toHaveBeenCalled();
   });
 });
 
@@ -187,6 +269,7 @@ describe('holdPages with Peeks as they are (#461, #469)', () => {
       get: () => undefined,
       sleep: vi.fn(),
       floatingAddress: (id: string) => (floating.has(id) ? `https://${id}.test/` : undefined),
+      floatingSandbox: () => undefined,
       getFloating: (id: string) => floating.get(id),
       adopt: vi.fn((id: string) => {
         const view = floating.get(id);
@@ -266,3 +349,57 @@ describe('holdPages with Peeks as they are (#461, #469)', () => {
   });
 });
 
+
+describe('Safe Browsing flags a popup’s page in Peek or a mini window (#606, SF2; #613 r1)', () => {
+  /** openFlaggedAsTab on a Browser with one Peek (w1) or one mini window showing the flagged page, marked `mark`. */
+  function flag(where: 'peek' | 'mini', mark: object | undefined) {
+    const dispatch = vi.fn();
+    const page = { id: 'page' };
+    const mini = { window: { close: vi.fn() } };
+    const self = Object.assign(Object.create(Browser.prototype) as object, {
+      tabs: { floatingSandbox: (id: string) => (id === 'f1' ? mark : undefined), get: () => undefined },
+      peeks: { windowOf: (id: string) => (where === 'peek' && id === 'f1' ? 'w1' : undefined), close: vi.fn() },
+      minis: { forContents: (c: object) => (where === 'mini' && c === page ? mini : undefined) },
+      windows: new Map([['w1', { id: 'w1', window: { focus: vi.fn() } }]]),
+      store: { state: { windows: {}, nodes: {} }, dispatch },
+      normalWindowForLinks: () => ({ id: 'w1', window: { focus: vi.fn() } }),
+    });
+    (Browser.prototype as unknown as { openFlaggedAsTab(c: object, n: string, u: string): void }).openFlaggedAsTab.call(self, page, 'f1', 'https://flagged.test/');
+    return dispatch.mock.calls.map(([c]) => c);
+  }
+
+  it.each(['peek', 'mini'] as const)('%s: its tab keeps the mark, pending or marked; none, none', (where) => {
+    for (const mark of [{ state: 'pending' }, { state: 'marked', opaque: true }, undefined]) {
+      expect(flag(where, mark), JSON.stringify(mark)).toEqual([{ t: 'tab.open', windowId: 'w1', url: 'https://flagged.test/', ...(mark ? { sandbox: mark } : {}) }]);
+    }
+  });
+});
+
+describe('reader view’s links in a sandboxed popup’s tab (#613 r1, Fable’s S2)', () => {
+  /** followFromReader on a pinned tab (marked or not) whose reader view's link to another site is followed so. */
+  async function follow(sandbox: object | undefined, target: 'here' | 'tab' | 'background') {
+    const { emptyState, setNode } = await import('@chord/core');
+    const state = emptyState();
+    setNode(state, { kind: 'tab', id: 'pin', chordId: 'c1', section: 'pinned', parentId: null, rank: 'a0', url: 'https://a.test/', title: '', pinnedUrl: null, customTitle: null, favicon: null, lastActiveAt: 0, createdAt: 0, ...(sandbox ? { sandbox } : {}) } as never);
+    const dispatch = vi.fn();
+    const peeks = { show: vi.fn() };
+    const self = Object.assign(Object.create(Browser.prototype) as object, {
+      store: { state, dispatch },
+      windows: new Map([['w1', { id: 'w1' }]]),
+      windowShowing: () => 'w1',
+      peeks,
+      tabs: { get: () => undefined },
+    });
+    (Browser.prototype as unknown as { followFromReader(n: string, u: string, t: string): void }).followFromReader.call(self, 'pin', 'https://other.test/', target);
+    return { commands: dispatch.mock.calls.map(([c]) => c), peeked: peeks.show.mock.calls.length };
+  }
+
+  it.each(['here', 'tab', 'background'] as const)('followed %s: in the tab itself, never a fresh Peek or tab', async (target) => {
+    expect(await follow({ state: 'marked', opaque: true }, target)).toEqual({ commands: [{ t: 'tab.navigate', nodeId: 'pin', url: 'https://other.test/' }], peeked: 0 });
+  });
+
+  it('a tab with no mark: as before (Peek for a pinned tab’s link to another site; a tab behind when asked)', async () => {
+    expect((await follow(undefined, 'here')).peeked).toBe(1);
+    expect((await follow(undefined, 'background')).commands).toEqual([{ t: 'tab.open', windowId: 'w1', url: 'https://other.test/', background: true }]);
+  });
+});

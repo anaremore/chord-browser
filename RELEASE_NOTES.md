@@ -5,6 +5,7 @@ Newest first. Entries are only ever added, never rewritten. Each release's GitHu
 ## 0.16.0 · preview · 2026-11-30
 
 - **Security.** A fix for screen-capture permissions. Details will follow in a security advisory.
+  - The advisory is out: [GHSA-vgjm-mmg5-952q](https://github.com/anaremore/chord-browser/security/advisories/GHSA-vgjm-mmg5-952q). Before 0.16.0, a page could capture your whole screen without asking. Update to 0.16.0 or later.
 - **A proxy that isn't working never lets a page load without it.** If Chord can't set a chord's proxy, or the proxy for every chord, that chord's pages wait instead of loading straight to the site. Chord keeps trying, after a second and then more and more slowly, and the pages go on by themselves once it works.
   - **You're told where it's failing.** A toast says *Work's proxy isn't working. Its pages are waiting*, with **Settings**. The proxy icon in that chord's header turns the warning colour, and clicking it opens its proxy settings.
   - **Settings → Privacy → Proxy** shows *Can't use Work's proxy* (or *Can't use this proxy*), with why and **Try again**.

@@ -1,11 +1,12 @@
 /**
  * Sharing a tab with an outside agent (S18 M1e): when it can be shared, when
  * sharing ends (you stop it, the tab closes, leaves the site it was shared on
- * or goes to one you keep private, the agent goes), its bar, and what the
+ * or goes to one you keep private, moves to other sign-ins (#546; every way, in
+ * agent-shares-signins.test.ts), the agent goes), its bar, and what the
  * agent's scope makes of it (an `s` ref, read-only, refused in its own words
  * once sharing ends).
  */
-import { emptyState, nodeOf, type State } from '@chord/core';
+import { ACT_REFUSALS, emptyState, nodeOf, type State } from '@chord/core';
 import { describe, expect, it } from 'vitest';
 import { agentScope, NOT_SHARED, NOT_YOURS } from '../../src/main/agents/scope';
 import { AgentShares, shareable, siteOfUrl } from '../../src/main/agents/shares';
@@ -33,6 +34,15 @@ function setup() {
 
 const bar = (store: Store, nodeId: string) => store.state.live[nodeId]?.agent ?? null;
 
+/** Another chord (Work) with these sign-ins, and the shared tab moved to it. */
+function moveTo(t: ReturnType<typeof setup>, profileId: string): void {
+  t.store.dispatch({ t: 'chord.create', windowId: 'w1', name: 'Work', icon: '✦', theme });
+  const work = Object.values(t.store.state.chords).find((c) => c.name === 'Work')!;
+  if (work.profileId !== profileId) t.store.dispatch({ t: 'chord.profile', chordId: work.id, profileId });
+  t.store.dispatch({ t: 'node.moveToChord', nodeId: t.mine, chordId: work.id });
+  expect(nodeOf(t.store.state, t.mine)?.chordId).toBe(work.id);
+}
+
 describe('Sharing a tab', () => {
   it('shares a web page of yours, with its bar; never a private window’s, an agent’s, a Chord page or a site you keep private', () => {
     const t = setup();
@@ -51,7 +61,7 @@ describe('Sharing a tab', () => {
     expect(shareable(priv, t.mine, [])).toBe(false);
   });
 
-  it('ends when you stop it, the tab closes, leaves its site, goes somewhere you keep private, or the agent goes', () => {
+  it('ends when you stop it, the tab closes, leaves its site, goes somewhere you keep private, moves to other sign-ins, or the agent goes', () => {
     // [what happens, still shared after]
     const table: [string, (t: ReturnType<typeof setup>) => void, boolean][] = [
       ['another page on the same site', (t) => t.store.dispatch({ t: 'tab.updated', nodeId: t.mine, url: 'https://www.example.com/b' }), true],
@@ -70,6 +80,10 @@ describe('Sharing a tab', () => {
         false,
       ],
       ['the agent goes', (t) => t.shares.agentGone('agent:1'), false],
+      // #546: a share is made with its chord's sign-ins; other sign-ins end it.
+      ['it moves to a chord with the same sign-ins', (t) => moveTo(t, 'default'), true],
+      ['it moves to a chord with its own sign-ins', (t) => moveTo(t, 'p2'), false],
+      ['its chord gets sign-ins of its own', (t) => t.store.dispatch({ t: 'chord.profile', chordId: 'c1', profileId: 'p2' }), false],
     ];
     for (const [what, act, stays] of table) {
       const t = setup();
@@ -139,6 +153,54 @@ describe('A shared tab in the agent’s scope', () => {
     expect(scope.refs.resolve(ref, () => true)).toEqual({ ok: false, why: 'closed' });
     // A new ref for it would be a new one, never the old.
     expect(scope.refs.refFor(t.mine)).toBe('a2');
+  });
+});
+
+describe('Where an outside agent may act (the M2 coverage audit: its scope’s own gate, never a stand-in)', () => {
+  it('its own tabs only: a tab you share stays read only, even once unshared; your other tabs and another agent’s are never its', () => {
+    // Your chord with two tabs, and two agents' chords with a tab each.
+    const state: State = emptyState();
+    state.chords['c1'] = { id: 'c1', profileId: 'default', name: 'Personal', icon: '✦', theme, rank: 'a0', createdAt: 0 };
+    state.chords['ag'] = { id: 'ag', profileId: 'default', name: 'Codex', icon: '✳', theme, rank: 'a1', createdAt: 1, agent: { name: 'Codex' } };
+    state.chords['ag2'] = { id: 'ag2', profileId: 'default', name: 'Claude Code', icon: '✳', theme, rank: 'a2', createdAt: 2, agent: { name: 'Claude Code' } };
+    state.windows['w1'] = { id: 'w1', activeChordId: 'c1', activeTab: { c1: null }, sidebar: 'docked', sidebarWidth: 248, bounds: null };
+    const store = new Store(state);
+    store.dispatch({ t: 'tab.open', windowId: 'w1', url: 'https://docs.example.com/a' });
+    const mine = store.state.windows['w1']!.activeTab['c1']!;
+    store.dispatch({ t: 'tab.open', windowId: 'w1', url: 'https://other.test/' });
+    const other = store.state.windows['w1']!.activeTab['c1']!;
+    const t = { store, mine, other, shares: new AgentShares({ store, neverSites: () => [] }) };
+    t.store.dispatch({ t: 'agent.tab.add', chordId: 'ag', nodeId: 'own', url: 'https://shop.example/' });
+    t.store.dispatch({ t: 'agent.tab.add', chordId: 'ag2', nodeId: 'theirs', url: 'https://shop.example/' });
+    const act = { siteAllowed: () => false, keepSite: () => undefined, doing: () => undefined };
+    const scope = agentScope(new ControlAgent('agent:1', async () => 'once'), { actions: true, act, state: () => t.store.state, chordId: () => 'ag', neverSites: () => [], shared: () => t.shares.tabsOf('agent:1') });
+    const mayAct = (id: string) => scope.act!.mayAct(nodeOf(t.store.state, id) as Parameters<NonNullable<typeof scope.act>['mayAct']>[0]);
+    // [what, the tab, the refusal or null]
+    const rows: [string, () => string, string | null][] = [
+      ['its own tab', () => 'own', null],
+      ['another agent’s tab', () => 'theirs', NOT_YOURS],
+      ['a tab of yours, never shared', () => t.other, NOT_YOURS],
+    ];
+    for (const [what, id, expected] of rows) expect(mayAct(id()), what).toBe(expected);
+    // Shared, and given its ref: read only. Unshared after: still read only, in those words.
+    t.shares.share(t.mine, CODEX);
+    expect(scope.refs.refFor(t.mine)).toBe('s1');
+    expect(mayAct(t.mine), 'a tab you share').toBe(ACT_REFUSALS.sharedReadOnly);
+    t.shares.unshare(t.mine);
+    expect(mayAct(t.mine), 'a tab you shared, then stopped sharing').toBe(ACT_REFUSALS.sharedReadOnly);
+    // With M2's tools off (agentActions), no acting at all.
+    expect(agentScope(new ControlAgent('agent:1', async () => 'once'), { actions: false, act, state: () => t.store.state, chordId: () => 'ag', neverSites: () => [] }).act).toBeUndefined();
+  });
+});
+
+describe('S20 slice 0 with SHARED_ACTING_RELEASED off (#578)', () => {
+  it('nothing changes: no right to act, no pause, a shared tab read only', () => {
+    const t = setup();
+    t.shares.share(t.mine, CODEX);
+    expect(t.shares.letAct(t.mine, true)).toBe(false);
+    expect(t.shares.pauseActing(t.mine)).toBe(false);
+    expect(t.shares.continueActing(t.mine)).toBe(false);
+    expect(t.shares.acting(t.mine)).toBe('read');
   });
 });
 

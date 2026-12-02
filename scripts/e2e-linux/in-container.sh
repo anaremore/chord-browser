@@ -23,6 +23,17 @@ export CHORD_DICTIONARY_CACHE="$HOME/.cache/electron/chord-dictionaries"
 step "pnpm install (store and Electron download cached in volumes)"
 # The store is a volume and /work isn't, so pnpm copies packages out of it rather than linking them.
 pnpm install --frozen-lockfile --prefer-offline --store-dir "$HOME/.cache/pnpm-store" --package-import-method copy
+# --forms (run.mjs): the password detector's forms suite, in Playwright's own headless Chromium. No Electron, so no
+# build, and no window, so no display server. Its chromium-headless-shell, the build this lockfile's Playwright wants,
+# is kept in the Electron volume: downloaded once per Playwright version, as CI's corpus jobs cache it (#558).
+if [ "${CHORD_E2E_SUITE:-e2e}" = forms ]; then
+  export PLAYWRIGHT_BROWSERS_PATH="$HOME/.cache/electron/ms-playwright"
+  step "Playwright's headless Chromium (kept in the Electron volume)"
+  pnpm --filter @chord/desktop exec playwright install --only-shell chromium
+  # run.mjs narrows a --slow run's CPUs when it sees this line (TESTS_START).
+  step "E2E on the forms suite"
+  exec pnpm --filter @chord/desktop test:forms "$@"
+fi
 # The last few builds are kept in the Electron volume, by a hash of what they're built from (CHORD_E2E_BUILD_KEY,
 # from run.mjs: the tree without its tests, docs and CI). A run that changed only tests reuses the build.
 builds="$HOME/.cache/electron/chord-builds"

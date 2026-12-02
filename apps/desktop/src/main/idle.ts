@@ -7,9 +7,18 @@
  * microphone, sharing the screen or being shared, or in picture-in-picture
  * are left alone.
  */
-import { archiveCandidates, sleepCandidates, nodeIds, type ArchiveAfter, type Command, type NodeId, type State } from '@chord/core';
+import { archiveCandidates, sleepCandidates, nodeIds, type ArchiveAfter, type Command, type LiveTab, type NodeId, type State } from '@chord/core';
 import { powerMonitor } from 'electron';
 import type { TabManager } from './tabs';
+
+/**
+ * A tab its state keeps awake, whatever its idle time: an agent working on it or holding it (S18), sound, picture in
+ * picture, sharing its screen or shared, a count (unread messages) that would go stale, or its developer tools open (as
+ * in Chrome, sleeping would close them). Anything else that closes pages (a proxy change, #525) reloads these instead.
+ */
+export function keptAwake(live: LiveTab | undefined): boolean {
+  return !!(live?.agent || live?.audible || live?.pip || live?.sharing || live?.shared || live?.badge != null || live?.devtools);
+}
 
 export interface IdleTiming {
   /** How often to look. */
@@ -28,7 +37,8 @@ export interface IdleTiming {
 export interface IdleDeps {
   state(): State;
   dispatch(command: Command): void;
-  tabs: Pick<TabManager, 'loaded' | 'isPlaying' | 'inPictureInPicture'>;
+  /** `sandboxed`: a popup's tab whose sandbox a fresh page would lose (#598): it never sleeps. */
+  tabs: Pick<TabManager, 'loaded' | 'isPlaying' | 'inPictureInPicture'> & Partial<Pick<TabManager, 'sandboxed'>>;
   /** The tab's page was given the camera or microphone. */
   isCapturing(nodeId: NodeId): boolean;
   /** The computer is low on memory (memory.ts). */
@@ -83,16 +93,17 @@ export class IdleKeeper {
         const out = new Set(busy);
         for (const id of nodeIds(state())) {
           const live = state().live[id];
-          // A tab showing a count (unread messages) stays awake, or its count would go stale; one with its
-          // developer tools open too, as in Chrome (sleeping would close them).
-          // An agent working on a tab, or held there (S18), keeps it awake too, and so does its session's full speed.
-          if (live?.agent || this.deps.agentFullSpeed?.(id) || live?.audible || live?.pip || live?.sharing || live?.shared || live?.badge != null || live?.devtools || tabs.isPlaying(id) || isCapturing(id)) out.add(id);
+          // What keptAwake names (an agent's, a count, devtools, sound, PiP, sharing), an agent's session's full speed, a page
+          // playing or capturing, and a popup's tab whose sandbox a fresh page would lose (#598).
+          if (keptAwake(live) || this.deps.agentFullSpeed?.(id) || tabs.isPlaying(id) || isCapturing(id) || tabs.sandboxed?.(id)) out.add(id);
         }
         return out;
       };
       // Picture-in-picture means asking the page, so only for tabs that would otherwise go.
       const settings = state().settings;
       const afterMs = this.timing.archiveAfterMs(settings.archiveAfter);
+      // Busy tabs are never archived either: an adopted popup's tab whose sandbox a fresh page would drop (#598) among
+      // them (tabs.sandboxed, #605 r1, N3).
       // Asking takes a moment, in which you might have opened one of them, or a page started playing or sharing
       // it: check again, busy as things are then, before acting.
       const toArchive = () => archiveCandidates(state(), now, afterMs, busyNow());

@@ -18,7 +18,9 @@ const fake = resolve(import.meta.dirname, 'fake-claude.mjs');
 
 /** What reached the fixture site: each POST, by its path. */
 const reached: string[] = [];
-let site: { server: Server; origin: string; other: string };
+/** #624: how many times /navs was loaded (its reload counted). */
+let navLoads = 0;
+let site: { server: Server; origin: string; other: string; third: string };
 
 test.beforeAll(async () => {
   const pages: Record<string, string> = {
@@ -55,6 +57,19 @@ test.beforeAll(async () => {
     // #395, Carbon's probe: two buttons, the same alert each; First's a moment later (after its click's own row, so its
     // alert's row is the chat's last as the assistant's words start).
     '/alerter-two': '<title>Notes</title><button onclick="setTimeout(() => alert(`Saved`), 700)">First</button><button onclick="alert(`Saved`)">Second</button>',
+    // #624: a page that closes itself as the assistant clicks Leave, and sends on its way out (a keepalive POST, a beacon).
+    // Its close at once, from a timer, or from a promise (each in the page's own script: Fable's review).
+    '/closer':
+      '<title>Lobby</title><script>const go = () => { window.close(); fetch(`/move?gone`, { method: `POST`, body: `x`, keepalive: true }); navigator.sendBeacon(`/move?beacon`, `x`); };</script>' +
+      '<button onclick="go()">Leave</button><button onclick="setTimeout(go, 0)">Leave soon</button><button onclick="Promise.resolve().then(go)">Leave after</button>',
+    // #624 (Fable's review): the page's own navigations, never held as a close.
+    '/navs-first': '<title>First</title><p>first</p>',
+    '/navs':
+      '<title>Navs</title><button onclick="history.back()">Back</button><button onclick="location.reload()">Reload</button>' +
+      '<form action="/navs-done"><button>Submit</button></form><button onclick="const m = document.createElement(`meta`); m.httpEquiv = `refresh`; m.content = `0;url=/navs-done?refresh`; document.head.append(m);">Refresh</button>',
+    '/navs-done': '<title>Done</title><p>done</p>',
+    // #634 r2 (Sonnet's B): a page with frames of its own process (same-site, srcdoc) that goes on by itself.
+    '/navs-framed': '<title>Framed</title><iframe src="/navs-first"></iframe><iframe srcdoc="<p>child</p>"></iframe><button onclick="location.href = `/navs-done?framed`">Go on</button>',
     '/printer-native': '<title>Receipt</title><p id=log></p><button onclick="log.textContent += `before `; window.print(); log.textContent += `after `;">Print</button>',
     // Round 1 of #346, Neon's B1: a frame's execCommand, the frame then removed, called on the top's document.
     '/printer-detached':
@@ -62,6 +77,35 @@ test.beforeAll(async () => {
     // Neon's B2: the top goes to a blob: page that prints as it loads.
     '/printer-blob':
       '<title>Blob</title><script>function go() { const page = [`<title>Blob page</title><p id=log>before </p><scr`, `ipt>window.print(); log.textContent += String.fromCharCode(97, 102, 116, 101, 114);</scr`, `ipt>`].join(``); location.href = URL.createObjectURL(new Blob([page], { type: `text/html` })); }</script><button onclick="go()">Print</button>',
+    // #531: pages that rewrite themselves (document.open() takes the window's listeners away), then copy on the
+    // assistant's click: in the same task as the rewrite, or a rewrite as it loads and the copy later.
+    '/rewrite-copy':
+      '<title>Rewrite copy</title><p id=copyme>page-clipboard-text</p><button onclick="document.open(); document.write(`<title>Rewrite copy</title><p id=copyme>page-clipboard-text</p>`); document.close(); getSelection().selectAllChildren(document.getElementById(`copyme`)); document.execCommand(`copy`)">Copy</button>',
+    '/rewritten':
+      '<title>Rewritten</title><p>loading</p><script>setTimeout(() => { document.open(); document.write("<title>Rewritten</title><p id=copyme>page-clipboard-text</p><button>Copy</button>"); document.close(); document.querySelector("button").onclick = () => { getSelection().selectAllChildren(document.getElementById("copyme")); document.execCommand("copy"); }; }, 100);</script>',
+    // #560 round 1, B1 (Fable): the page rewrites itself and, in the same task, puts its own capture listener first, which
+    // stops the copy event before Chord's (put back after the rewrite) hears it: as it loads, the copy on the click; or on
+    // the click, the copy 90 ms later.
+    '/rewrite-stop':
+      '<title>Rewrite stop</title><p>loading</p><script>setTimeout(() => { document.open(); document.write("<title>Rewrite stop</title><p id=copyme>page-clipboard-text</p><button>Copy</button>"); document.close(); addEventListener("copy", (e) => e.stopImmediatePropagation(), true); document.querySelector("button").onclick = () => { getSelection().selectAllChildren(document.getElementById("copyme")); document.execCommand("copy"); }; }, 100);</script>',
+    '/rewrite-stop-later':
+      '<title>Rewrite stop later</title><p id=copyme>page-clipboard-text</p><button onclick="document.open(); document.write(`<title>Rewrite stop later</title><p id=copyme>page-clipboard-text</p>`); document.close(); addEventListener(`copy`, (e) => e.stopImmediatePropagation(), true); setTimeout(() => { getSelection().selectAllChildren(document.getElementById(`copyme`)); document.execCommand(`copy`); }, 90)">Copy</button>',
+    // #560 round 2, NB1 (Fable): the same stopper, and the page goes elsewhere after the copy (its new document is
+    // heard again): the copy on the click, or 1.5 s after it.
+    '/rewrite-stop-nav':
+      '<title>Rewrite stop nav</title><p>loading</p><script>setTimeout(() => { document.open(); document.write("<title>Rewrite stop nav</title><p id=copyme>page-clipboard-text</p><button>Copy</button>"); document.close(); addEventListener("copy", (e) => e.stopImmediatePropagation(), true); document.querySelector("button").onclick = () => { const go = () => { getSelection().selectAllChildren(document.getElementById("copyme")); document.execCommand("copy"); location.href = "/form"; }; if (location.search.includes("later")) setTimeout(go, 1500); else go(); }; }, 100);</script>',
+    // NB2 (Fable, round 3): the decoy (heard) and the stopped copy both land after the click's result, in the lease's
+    // tail, 200 ms apart.
+    '/r3-decoy-tail':
+      '<title>R3 decoy tail</title><p>loading</p><script>setTimeout(() => { document.open(); document.write("<title>R3 decoy tail</title><p id=first>first</p><p id=copyme>page-clipboard-text</p><button>Copy</button>"); document.close(); let stop = false; addEventListener("copy", (e) => { if (stop) e.stopImmediatePropagation(); }, true); const copy = (id) => { getSelection().selectAllChildren(document.getElementById(id)); document.execCommand("copy"); }; document.querySelector("button").onclick = () => { setTimeout(() => copy("first"), 1500); setTimeout(() => { stop = true; copy("copyme"); }, 1700); }; }, 100);</script>',
+    // SF1 (Fable, round 3): a page that never rewrote itself (its copies are heard): two copies 30 ms apart, the second
+    // written 40 ms after its report (the page's own copy listener is slow).
+    '/r3-two-copies':
+      '<title>R3 two copies</title><p id=first>first</p><p id=copyme>page-clipboard-text</p><button>Copy</button><script>let slow = false; addEventListener("copy", () => { if (!slow) return; const t = performance.now(); while (performance.now() - t < 40); }); const copy = (id) => { getSelection().selectAllChildren(document.getElementById(id)); document.execCommand("copy"); }; document.querySelector("button").onclick = () => { copy("first"); setTimeout(() => { slow = true; copy("copyme"); }, 30); };</script>',
+    // #568 (Fable): a page that never rewrote itself, whose own copy listener takes 150 ms before it writes what it
+    // copies (main's snapshot, 50 ms after the event, came before the write).
+    '/slow-copy':
+      '<title>Slow copy</title><p id=copyme>page-clipboard-text</p><button>Copy</button><script>addEventListener("copy", (e) => { const t = performance.now(); while (performance.now() - t < 150); e.clipboardData.setData("text/plain", "page-clipboard-text"); e.preventDefault(); }); document.querySelector("button").onclick = () => { getSelection().selectAllChildren(document.getElementById("copyme")); document.execCommand("copy"); };</script>',
     '/form': '<title>Sign up</title><form><label>Full name <input name=name></label> <label>Email <input name=email></label> <button type=button onclick="this.form.reset()">Reset</button></form>',
     // M2e-2b: what a click can set off. Each button's outcome goes in the page's log (and the passkey's time, for the
     // pending-request check: one asked with a 20 s timeout while Chord holds WebAuthn).
@@ -70,6 +114,8 @@ test.beforeAll(async () => {
       '<button onclick="log.textContent += (window.open(\'/table\', \'p\', \'width=300,height=200\') ? \'opened \' : \'blocked \')">Open window</button>' +
       '<button onclick="up.click()">Upload</button>' +
       '<button onclick="getSelection().selectAllChildren(copyme); document.execCommand(\'copy\'); log.textContent += \'copied \'">Copy</button>' +
+      // #557 round 1: a copy, then a send, so the step waits on its Send data card with the page's copy on the clipboard.
+      '<button onclick="getSelection().selectAllChildren(copyme); document.execCommand(\'copy\'); fetch(\'/move?copy\', { method: \'POST\', body: \'copy\' })">Copy along</button>' +
       '<button onclick="const t = Date.now(); navigator.credentials.get({ publicKey: { challenge: new Uint8Array(32), timeout: 20000, userVerification: \'discouraged\', allowCredentials: [] } }).then(() => (log.textContent += \'passkey-ok \'), (e) => (log.textContent += \'passkey-\' + e.name + \'-\' + Math.round((Date.now() - t) / 1000) + \'s \'))">Passkey</button>' +
       '<button onclick="file.click()">Download</button>' +
       // Claude's B1, round 2 of #150: a worker the click starts runs (never left waiting at its start).
@@ -80,6 +126,35 @@ test.beforeAll(async () => {
       '<button onclick="try { new PaymentRequest([{ supportedMethods: \'https://pay.example/\' }], { total: { label: \'x\', amount: { currency: \'USD\', value: \'1\' } } }).show().then(() => (log.textContent += \'pay-ok \'), (e) => (log.textContent += \'pay-\' + e.name + \' \')) } catch (e) { log.textContent += \'pay-\' + e.name + \' \' }">Open sheet</button>' +
       // FedCM: an identity provider on this origin (the spike's). Electron has no FedCM UI: the request fails by itself.
       '<button onclick="navigator.credentials.get({ identity: { providers: [{ configURL: location.origin + \'/fedcm.json\', clientId: \'x\' }] } }).then(() => (log.textContent += \'signin-ok \'), (e) => (log.textContent += \'signin-\' + e.name + \' \'))">Identity</button>',
+    // #598's B3: a page that opened a named tab, and the named tab, which can reach its opener.
+    '/related':
+      '<title>Related</title><a href="/moved-named" target="other">Named link</a> <button onclick="window.open(\'/moved-open\', \'other\')">Retarget</button><form id=f method=post action=/related-post><input name=a value=1></form>' +
+      // #607's review: a form posted into a named feature popup it opened; a link to a frame of the other tab, by name.
+      '<form id=pf method=post action=/popup-post target=oauth><input name=a value=1></form><button onclick="pf.submit()">Post to popup</button> <a href="/moved-sub" target="inner">Sub link</a>',
+    '/oauth': '<title>Sign in elsewhere</title><p>popup</p>',
+    // #605 r2: an opener, and a popup that nulls its opener before it moves it (SF1); yours, and the assistant's (SF2).
+    '/rel2':
+      '<title>Rel2</title><a id=self href="/moved-userlink" style="display:block;font-size:40px">Your link</a> <a href="/moved-agentlink">Agent link</a><form id=f method=post action=/rel2-post><input name=a value=1></form>',
+    '/rel2-typed': '<title>Typed</title><iframe src="/inner-page"></iframe>',
+    '/pop2':
+      '<title>Pop2</title>' +
+      '<button onclick="window.o = window.o || opener; window.opener = null; o.document.getElementById(\'f\').submit()">Nulled submit</button>' +
+      '<button onclick="window.o = window.o || opener; window.opener = null; o.eval(&quot;location = \'/moved-nulled\'&quot;)">Nulled eval</button>' +
+      '<button onclick="void 0">Noop</button>',
+    '/moved-userlink': '<title>Moved</title>',
+    '/moved-agentlink': '<title>Moved</title>',
+    '/moved-nulled': '<title>Moved</title>',
+    '/inner-page': '<title>Inner</title><p>inner</p>',
+    '/moved-sub': '<title>Moved</title>',
+    '/named':
+      '<title>Named</title><iframe name="inner" src="/inner-page"></iframe><button onclick="opener.location = \'/moved-opener\'">Via opener</button>' +
+      // #605 r1, Fable's S3: other ways to move the opener, which no initiator names.
+      '<button onclick="opener.document.getElementById(\'f\').submit()">Via form</button>' +
+      '<button onclick="opener.eval(&quot;location = \'/moved-eval\'&quot;)">Opener eval</button>',
+    '/moved-eval': '<title>Moved</title>',
+    '/moved-named': '<title>Moved</title>',
+    '/moved-open': '<title>Moved</title>',
+    '/moved-opener': '<title>Moved</title>',
     // M2e-2c: a field to type into (a GET page: nothing it types is sent until you submit).
     '/order': '<title>Returns</title><label>Order number <input name=order></label>',
     // M2e-2b, C3: a page whose service worker sends its POSTs itself (the worker's own fetch, which no page hold sees).
@@ -94,6 +169,25 @@ test.beforeAll(async () => {
     '/checkout': '<title>Checkout</title><form method=post action=/order><label>Shipping <select name=ship><option>Standard</option><option>Express</option></select></label> <button>Place order</button></form> <button type=button>View order</button>',
   };
   const server = createServer((req, res) => {
+    // #624: the page's own reloads counted.
+    if (req.url === '/navs') navLoads++;
+    // #624 (Fable's B1): a page with another site's frame that calls top.close() when told.
+    if (req.url === '/xclose-host') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      res.end(`<title>XClose</title><iframe id=f title=inner src="${site.other}/xclose"></iframe><button onclick="f.contentWindow.postMessage('go', '*')">Close from frame</button>`);
+      return;
+    }
+    // #634 r1 (Opus's B): a sandboxed frame the page writes itself, whose top.close() runs no beforeunload in the top.
+    if (req.url === '/sbx-host') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      res.end(`<title>Sbx</title><iframe id=f sandbox="allow-scripts allow-top-navigation" srcdoc="<script>addEventListener('message', () => { top.close(); fetch('${site.origin}/move?sbx', { method: 'POST', body: 'x', keepalive: true }); });</script>"></iframe><button onclick="f.contentWindow.postMessage('go', '*')">Close from sandbox</button>`);
+      return;
+    }
+    if (req.url === '/xclose') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      res.end('<title>Inner</title><script>addEventListener("message", () => { top.close(); fetch("/move?xclose", { method: "POST", body: "x", keepalive: true }); });</script>');
+      return;
+    }
     if (req.url === '/w.js') {
       res.writeHead(200, { 'content-type': 'text/javascript' });
       // It sends (a POST of its own), then says so: held as its page's sends are (the final check of #150).
@@ -150,7 +244,8 @@ test.beforeAll(async () => {
   await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
   const port = (server.address() as AddressInfo).port;
   // Another site, the same server: localhost isn't 127.0.0.1's site.
-  site = { server, origin: `http://127.0.0.1:${port}`, other: `http://localhost:${port}` };
+  // A third site (#607's rows need three), named on this machine for every platform (--host-resolver-rules below).
+  site = { server, origin: `http://127.0.0.1:${port}`, other: `http://localhost:${port}`, third: `http://third.test:${port}` };
 });
 test.afterAll(() => site.server.close());
 
@@ -168,7 +263,7 @@ async function launch(profile: string, config: string): Promise<ElectronApplicat
   };
   mkdirSync(join(profile, 'downloads'), { recursive: true });
   delete env['ELECTRON_RUN_AS_NODE'];
-  return watchForMainErrors(await electron.launch({ chromiumSandbox: true, args: [appDir, '--no-first-run'], env, cwd: appDir }));
+  return watchForMainErrors(await electron.launch({ chromiumSandbox: true, args: [appDir, '--no-first-run', '--host-resolver-rules=MAP *.test 127.0.0.1'], env, cwd: appDir }));
 }
 
 async function shellOf(app: ElectronApplication): Promise<Page> {
@@ -405,6 +500,69 @@ test('after a turn that only filled a form (its card answered), the next message
   }
 });
 
+test('a page that rewrites itself (document.open()), then copies on the assistant’s click: the clipboard is put back (#531)', async () => {
+  test.setTimeout(150_000);
+  test.skip(!process.env['CI'] && !process.env['CHORD_E2E_DISPLAY'], 'uses the system clipboard: run it in the Linux container or CI');
+  const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
+  const config = mkdtempSync(join(tmpdir(), 'chord-claude-'));
+  const app = await launch(profile, config);
+  try {
+    const shell = await shellOf(app);
+    const panel = await openAssistant(shell);
+    const readText = () => app.evaluate(({ clipboard }) => clipboard.readText());
+    // Each path alone (#560 round 3, Fable): an earlier path's lease still on in its own (marked) tab would put back for a
+    // later one as it ends. So each has a clipboard text of its own, and its lease is ended by your own key in every page
+    // of the site (no put-back: F1) before the next starts.
+    const endLeases = () =>
+      app.evaluate(({ webContents }, origin) => {
+        for (const c of webContents.getAllWebContents()) {
+          if (!c.getURL().startsWith(origin)) continue;
+          c.sendInputEvent({ type: 'keyDown', keyCode: 'Down' });
+          c.sendInputEvent({ type: 'keyUp', keyCode: 'Down' });
+        }
+      }, site.origin);
+    const allow = panel.getByRole('group', { name: /^Let the assistant click and type on / }).getByRole('button', { name: 'Allow for this chat' });
+    // Copies in the same task as the click: the click's own result says it (round 1, S3). Copies that land after the
+    // click's result (in the lease's tail, or past a navigation): seen to land first, so the row never passes without them.
+    const inResult = ['/rewrite-copy', '/rewritten', '/rewrite-stop', '/slow-copy'];
+    const landsLate = ['/rewrite-stop-nav?later', '/r3-decoy-tail'];
+    let turns = 0;
+    for (const [i, path] of ['/rewrite-copy', '/rewritten', '/rewrite-stop', '/rewrite-stop-later', '/rewrite-stop-nav', '/rewrite-stop-nav?later', '/r3-decoy-tail', '/r3-two-copies', '/slow-copy'].entries()) {
+      const yours = `yours-${i}`;
+      await dispatch(shell, { t: 'tab.open', windowId: (await where(shell)).windowId, url: `${site.origin}${path}` });
+      await expect.poll(() => app.windows().some((p) => p.url().startsWith(`${site.origin}${path}`))).toBe(true);
+      await shell.waitForTimeout(600);
+      await app.evaluate(({ clipboard }, text) => clipboard.writeText(text), yours);
+      const putBackSaid = await panel.getByText(/Chord put back what you had/).count();
+      await send(panel, act([{ tool: 'snapshot' }, { tool: 'click', name: 'Copy' }]));
+      // The site card, whenever it's asked (the first path; again if your key took the allowance away).
+      await expect
+        .poll(
+          async () => {
+            if (await allow.isVisible().catch(() => false)) {
+              await shell.waitForTimeout(700);
+              await allow.click().catch(() => undefined);
+            }
+            return actingTurns(config);
+          },
+          { timeout: 30_000 },
+        )
+        .toBe(++turns);
+      if (landsLate.includes(path)) await expect.poll(readText, { timeout: 10_000, intervals: [50], message: `${path}: the page's copy` }).toBe('page-clipboard-text');
+      // What you had is back, by this path's own lease, and said.
+      await expect.poll(readText, { timeout: 15_000, message: path }).toBe(yours);
+      if (inResult.includes(path)) expect(JSON.stringify(lastActing(config)[1]), path).toContain('Chord put back what you had');
+      else await expect.poll(() => panel.getByText(/Chord put back what you had/).count(), { timeout: 15_000, message: `${path}: said` }).toBeGreaterThan(putBackSaid);
+      await endLeases();
+      await shell.waitForTimeout(200);
+    }
+  } finally {
+    await app.close();
+    rmSync(profile, { recursive: true, force: true });
+    rmSync(config, { recursive: true, force: true });
+  }
+});
+
 test('what the assistant’s click sets off in your tab is caught: a window, a file picker, the clipboard, a passkey, a download (M2e-2b)', async () => {
   test.setTimeout(150_000);
   // It writes and reads the system clipboard: only where that's the test's own (the Linux container, CI's runners),
@@ -533,6 +691,226 @@ test('what the assistant’s click sets off in your tab is caught: a window, a f
       const cards = await panel.locator('[data-act]').evaluateAll((els) => els.map((e) => `${e.getAttribute('data-act')}${e.hasAttribute('data-pending') ? ' (waiting)' : ''}: ${e.querySelector('p')?.textContent ?? ''}`));
       console.log(`download: folder [${readdirSync(folder).join(', ')}] store [${(await downloadState()).join(' | ')}] cards [${cards.join(' | ')}]`);
     }
+  } finally {
+    await app.close();
+    rmSync(profile, { recursive: true, force: true });
+    rmSync(config, { recursive: true, force: true });
+  }
+});
+
+test('#598’s B3: the assistant’s click in your tab never moves another tab it’s related to (its opener, or a tab it named): refused, and said', async () => {
+  test.setTimeout(120_000);
+  const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
+  const config = mkdtempSync(join(tmpdir(), 'chord-claude-'));
+  const app = await launch(profile, config);
+  try {
+    const shell = await shellOf(app);
+    const panel = await openAssistant(shell);
+    const { windowId } = await where(shell);
+    await dispatch(shell, { t: 'tab.open', windowId, url: `${site.origin}/related` });
+    const urls = () => app.evaluate(({ webContents }) => webContents.getAllWebContents().map((w) => w.getURL()));
+    await expect.poll(urls).toContain(`${site.origin}/related`);
+    // You open a named tab from it: a tab whose page can reach its opener, and which its opener can name; and a sign-in
+    // window of its own (a feature popup), named. Each of a site of its own: #607 never acts in a tab that can reach a page of
+    // a site it has (the end of this row), so this is the layer behind it, for a group of two sites, where acting goes on.
+    await app.evaluate(({ webContents }, [u, named]) => webContents.getAllWebContents().find((w) => w.getURL() === u)!.mainFrame.executeJavaScript(`void window.open('${named}', 'other')`, true), [`${site.origin}/related`, `${site.other}/named`] as const);
+    await expect.poll(urls).toContain(`${site.other}/named`);
+    await app.evaluate(({ webContents }, [u, oauth]) => webContents.getAllWebContents().find((w) => w.getURL() === u)!.mainFrame.executeJavaScript(`void window.open('${oauth}', 'oauth', 'width=320,height=240')`, true), [`${site.origin}/related`, `${site.third}/oauth`] as const);
+    await expect.poll(urls).toContain(`${site.third}/oauth`);
+    // Every frame's address, of every page: what moved.
+    const frames = () => app.evaluate(({ webContents }) => webContents.getAllWebContents().flatMap((w) => (w.isDestroyed() ? [] : w.mainFrame.framesInSubtree.map((f) => f.url))));
+    await expect.poll(frames).toContain(`${site.other}/inner-page`);
+
+    // The assistant acts in the named tab (on screen): its click sets its opener's address (#605 r1). Its opener's form and
+    // eval are of another site from it here (same-site, #607 refuses the tab first: below).
+    await send(panel, act([{ tool: 'snapshot' }, { tool: 'click', name: 'Via opener' }]));
+    const siteCard = panel.getByRole('group', { name: /^Let the assistant click and type on / });
+    await expect(siteCard).toBeVisible({ timeout: 20_000 });
+    await shell.waitForTimeout(700);
+    await siteCard.getByRole('button', { name: 'Allow for this chat' }).click();
+    await expect.poll(() => actingTurns(config), { timeout: 30_000 }).toBe(1);
+    const firstCaught = lastActing(config).filter((step) => step.tool === 'click').map((step) => (JSON.parse(step.result) as { data: { caught?: string[] } }).data.caught);
+    // Its opener sent to the acted tab's own site: #607's gate (#610 r1, Opus's S2) refuses it before #605's, in its words.
+    expect(firstCaught).toEqual([[`A window this tab can reach tried to go to ${site.other}/moved-opener while the assistant acted; Chord stopped it`]]);
+    await expect(panel.getByText(/A window this tab can reach tried to go to .*moved-opener.* while the assistant acted; Chord stopped it/)).toBeVisible();
+    expect(await urls()).toContain(`${site.origin}/related`);
+    expect((await urls()).filter((u) => u.includes('/moved-'))).toEqual([]);
+
+    // Back on the first tab: the assistant clicks its link named for the other tab, and a window.open naming it.
+    const nodeId = await shell.evaluate(async (u) => {
+      const { state } = await (window as unknown as { chord: { state: { snapshot(): Promise<{ state: { nodes: Record<string, Record<string, { id: string; kind: string; url?: string }>> } }> } } }).chord.state.snapshot();
+      return Object.values(state.nodes).flatMap((b) => Object.values(b)).find((n) => n.kind === 'tab' && n.url === u)!.id;
+    }, `${site.origin}/related`);
+    await dispatch(shell, { t: 'tab.activate', windowId, nodeId });
+    await send(panel, act([{ tool: 'snapshot' }, { tool: 'click', name: 'Named link' }, { tool: 'click', name: 'Retarget' }, { tool: 'click', name: 'Post to popup' }, { tool: 'click', name: 'Sub link' }]));
+    // Its own site's card (the first was the named tab's site).
+    await expect(siteCard.last()).toBeVisible({ timeout: 20_000 });
+    await shell.waitForTimeout(700);
+    await siteCard.last().getByRole('button', { name: 'Allow for this chat' }).click();
+    // A click that submits asks first (a risky step): allowed, so the click happens, and what it sets off is refused.
+    const sendCard = panel.getByRole('group', { name: /^Send this on / }).last();
+    await expect(sendCard).toBeVisible({ timeout: 20_000 });
+    await shell.waitForTimeout(700);
+    await sendCard.getByRole('button', { name: 'Allow', exact: true }).click();
+    await expect.poll(() => actingTurns(config), { timeout: 30_000 }).toBe(2);
+    // Each click's result says what it set off and was refused (the chat shows the same, in the step's row).
+    const caught = lastActing(config).filter((step) => step.tool === 'click').map((step) => (JSON.parse(step.result) as { data: { caught?: string[] } }).data.caught);
+    // The tabs it targets by name are of other sites here: Chromium doesn't move them by a name from this page (nothing
+    // moves, and nothing is set off to say). What it does set off, a post into its own popup, is refused and said. (Of its
+    // own site, #607 refuses the tab before any click: the row's end.)
+    // Into the acted tab's own site: #607's gate's words (#610 r1, Opus's S2).
+    expect(caught[2]).toEqual([`A window this tab can reach tried to go to ${site.origin}/popup-post while the assistant acted; Chord stopped it`]);
+    // Nothing posted into the popup, and the other tab's frame stayed.
+    expect(reached.filter((r) => r.includes('/popup-post'))).toEqual([]);
+    expect(await frames()).toContain(`${site.other}/inner-page`);
+    expect((await frames()).filter((u) => u.includes('/moved-sub') || u.includes('/popup-post'))).toEqual([]);
+    expect(await urls()).toContain(`${site.other}/named`);
+    expect((await urls()).filter((u) => u.includes('/moved-'))).toEqual([]);
+
+    // #607: a named tab of the same site, whose page could submit its opener's form or eval in it: the assistant never
+    // acts there, so nothing it sets off can. (Past the last click's catch first: a window opened in it is refused.)
+    await shell.waitForTimeout(7000);
+    await app.evaluate(({ webContents }, u) => webContents.getAllWebContents().find((w) => w.getURL() === u)!.mainFrame.executeJavaScript(`void window.open('/named', 'same')`, true), `${site.origin}/related`);
+    await expect.poll(urls).toContain(`${site.origin}/named`);
+    reached.length = 0;
+    await send(panel, act([{ tool: 'snapshot' }, { tool: 'click', name: 'Via form' }, { tool: 'click', name: 'Opener eval' }]));
+    await expect.poll(() => actingTurns(config), { timeout: 30_000 }).toBe(3);
+    for (const step of lastActing(config).filter((s) => s.tool === 'click')) expect(step.result).toMatch(/This tab can reach “Related” \(127\.0\.0\.1:\d+\), a window of the same site/);
+    expect(reached.filter((r) => r.includes('/related-post'))).toEqual([]);
+    expect((await urls()).filter((u) => u.includes('/moved-'))).toEqual([]);
+  } finally {
+    await app.close();
+  }
+});
+
+test('#605 r2: a popup that drops its opener first still can’t move it (SF1); your own click and typed address there are yours, and the assistant’s own click there says why (SF2)', async () => {
+  test.setTimeout(150_000);
+  const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
+  const config = mkdtempSync(join(tmpdir(), 'chord-claude-'));
+  const app = await launch(profile, config);
+  try {
+    const shell = await shellOf(app);
+    const panel = await openAssistant(shell);
+    const { windowId } = await where(shell);
+    const o = site.origin;
+    const urls = () => app.evaluate(({ webContents }) => webContents.getAllWebContents().map((w) => w.getURL()));
+    const frames = () => app.evaluate(({ webContents }) => webContents.getAllWebContents().flatMap((w) => (w.isDestroyed() ? [] : w.mainFrame.framesInSubtree.map((f) => f.url))));
+    const nodeOfUrl = (match: (u: string) => boolean) =>
+      shell.evaluate(async (src) => {
+        const test = new Function('u', `return (${src})(u)`) as (u: string) => boolean;
+        const { state } = await (window as unknown as { chord: { state: { snapshot(): Promise<{ state: { nodes: Record<string, Record<string, { id: string; kind: string; url?: string }>> } }> } } }).chord.state.snapshot();
+        return Object.values(state.nodes).flatMap((b) => Object.values(b)).find((n) => n.kind === 'tab' && n.url !== undefined && test(n.url))!.id;
+      }, match.toString());
+    const activate = async (match: (u: string) => boolean) => dispatch(shell, { t: 'tab.activate', windowId, nodeId: await nodeOfUrl(match) });
+    /** The assistant's turn: `steps` after a snapshot; each site's card and each step's card allowed as it comes. */
+    let turns = 0;
+    const turn = async (steps: object[]) => {
+      await send(panel, act([{ tool: 'snapshot' }, ...steps]));
+      const until = Date.now() + 30_000;
+      while (Date.now() < until && actingTurns(config) <= turns) {
+        for (const [group, label] of [[/^Let the assistant click and type on /, 'Allow for this chat'], [/^Send this on /, 'Allow']] as const) {
+          const button = panel.getByRole('group', { name: group }).last().getByRole('button', { name: label, exact: true }).last();
+          if ((await button.isVisible().catch(() => false)) && (await button.getAttribute('aria-disabled').catch(() => 'true')) !== 'true') {
+            await shell.waitForTimeout(700);
+            await button.click().catch(() => undefined);
+          }
+        }
+        await shell.waitForTimeout(250);
+      }
+      turns++;
+      await expect.poll(() => actingTurns(config), { timeout: 5_000 }).toBe(turns);
+      return lastActing(config).filter((step) => step.tool === 'click');
+    };
+    const caughtOf = (steps: { result: string }[]) => steps.map((step) => (JSON.parse(step.result) as { data?: { caught?: string[] } }).data?.caught ?? []);
+
+    await dispatch(shell, { t: 'tab.open', windowId, url: `${o}/rel2` });
+    await expect.poll(urls).toContain(`${o}/rel2`);
+    // Two popups: one of its own site, one of another (#607: the first is never acted in; the second is, and leases from it).
+    const openFrom = (code: string) => app.evaluate(({ webContents }, [u, c]) => webContents.getAllWebContents().find((w) => w.getURL() === u)!.mainFrame.executeJavaScript(c, true), [`${o}/rel2`, code] as const);
+    await openFrom(`void window.open('/pop2', 'same')`);
+    await openFrom(`void window.open('${site.other}/pop2', 'cross')`);
+    await expect.poll(urls).toContain(`${o}/pop2`);
+    await expect.poll(urls).toContain(`${site.other}/pop2`);
+
+    // SF1, through #607: the same-site popup nulls window.opener, then would submit the opener's form and eval its address.
+    // The record of who opened it stays, so the assistant never acts there: nothing posted, nothing moved.
+    await activate((u) => u.includes('127.0.0.1') && u.endsWith('/pop2'));
+    for (const step of await turn([{ tool: 'click', name: 'Nulled submit' }, { tool: 'click', name: 'Nulled eval' }])) expect(step.result).toMatch(/This tab can reach “Rel2” \(127\.0\.0\.1:\d+\), a window of the same site/);
+    expect(reached.filter((r) => r.includes('/rel2-post'))).toEqual([]);
+    expect(await urls()).toContain(`${o}/rel2`);
+    expect((await urls()).filter((u) => u.includes('/moved-nulled'))).toEqual([]);
+    await app.evaluate(({ webContents }, u) => webContents.getAllWebContents().find((w) => w.getURL() === u)!.close(), `${o}/pop2`);
+    await expect.poll(urls).not.toContain(`${o}/pop2`);
+
+    // SF2 (a): the assistant has just clicked in the other popup (its lease catches for a few seconds); you click a link
+    // in the opener with your own hand: it moves.
+    await activate((u) => u.includes('localhost') && u.endsWith('/pop2'));
+    await turn([{ tool: 'click', name: 'Noop' }]);
+    await activate((u) => u.endsWith('/rel2'));
+    await app.evaluate(async ({ webContents }, u) => {
+      const page = webContents.getAllWebContents().find((w) => w.getURL() === u)!;
+      page.focus();
+      const [x, y] = (await page.executeJavaScriptInIsolatedWorld(996, [{ code: `(() => { const r = document.getElementById('self').getBoundingClientRect(); return [Math.round(r.x + 10), Math.round(r.y + 10)]; })()` }])) as [number, number];
+      page.sendInputEvent({ type: 'mouseDown', x, y, button: 'left', clickCount: 1 });
+      page.sendInputEvent({ type: 'mouseUp', x, y, button: 'left', clickCount: 1 });
+    }, `${o}/rel2`);
+    await expect.poll(urls).toContain(`${o}/moved-userlink`);
+
+    // An address you type there, during another lease: its frames load.
+    await shell.waitForTimeout(7000);
+    await activate((u) => u.includes('localhost') && u.endsWith('/pop2'));
+    await turn([{ tool: 'click', name: 'Noop' }]);
+    await dispatch(shell, { t: 'tab.navigate', nodeId: await nodeOfUrl((u) => u.endsWith('/moved-userlink')), url: `${o}/rel2-typed` });
+    await expect.poll(frames).toContain(`${o}/inner-page`);
+
+    // SF2 (b): the assistant's own click in the opener, while its click in the popup still catches: refused, and said
+    // in the opener's own words.
+    await shell.waitForTimeout(7000);
+    await dispatch(shell, { t: 'tab.navigate', nodeId: await nodeOfUrl((u) => u.endsWith('/rel2-typed')), url: `${o}/rel2` });
+    await expect.poll(urls).toContain(`${o}/rel2`);
+    await activate((u) => u.includes('localhost') && u.endsWith('/pop2'));
+    await turn([{ tool: 'click', name: 'Noop' }]);
+    await activate((u) => u.endsWith('/rel2'));
+    expect(caughtOf(await turn([{ tool: 'click', name: 'Agent link' }]))).toEqual([[`The page wasn’t moved to ${o}/moved-agentlink: a tab related to it was still under the assistant’s last action`]]);
+    expect((await urls()).filter((u) => u.includes('/moved-agentlink'))).toEqual([]);
+  } finally {
+    await app.close();
+  }
+});
+
+test('#549: Stop’s key (Ctrl+.) pressed in the page while the assistant acts is Stop, never your input: the clipboard the page changed is put back, its card comes down, and the chat says it stopped', async () => {
+  test.setTimeout(120_000);
+  // The system clipboard: only where it's the test's own (the Linux container, CI's runners).
+  test.skip(!process.env['CI'] && !process.env['CHORD_E2E_DISPLAY'], 'uses the system clipboard: run it in the Linux container or CI');
+  test.skip(process.platform === 'darwin', 'Ctrl+. here; ⌘. on a Mac is the same shortcut');
+  const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
+  const config = mkdtempSync(join(tmpdir(), 'chord-claude-'));
+  const app = await launch(profile, config);
+  try {
+    const shell = await shellOf(app);
+    const panel = await openAssistant(shell);
+    await dispatch(shell, { t: 'tab.open', windowId: (await where(shell)).windowId, url: `${site.other}/tricks` });
+    await expect.poll(() => app.windows().some((p) => p.url().startsWith(`${site.other}/tricks`))).toBe(true);
+    await app.evaluate(({ clipboard }) => clipboard.writeText('yours'));
+    await send(panel, act([{ tool: 'snapshot' }, { tool: 'click', name: 'Copy along' }]));
+    const siteCard = panel.getByRole('group', { name: /^Let the assistant click and type on / });
+    await expect(siteCard).toBeVisible({ timeout: 20_000 });
+    await shell.waitForTimeout(700);
+    await siteCard.getByRole('button', { name: 'Allow for this chat' }).click();
+    // Its click copied, then sent: the step waits on the Send data card, the page's copy on the clipboard meanwhile.
+    // (A plain Copy's step ends at once and puts it back itself, 0.2 s on: round 1 of #557, S1.)
+    const sendCard = panel.getByRole('group', { name: /^Send data to / });
+    await expect(sendCard).toBeVisible({ timeout: 20_000 });
+    expect(await app.evaluate(({ clipboard }) => clipboard.readText())).toBe('page-clipboard-text');
+    // Stop's key, in the page, with the card up. On main it was also your input, which ended the lease as yours: the
+    // page's copy stayed, as if you'd copied it, and the chat said you used the tab.
+    await pressReal(app, `${site.other}/tricks`, '.', ['control']);
+    await expect(sendCard).toHaveCount(0);
+    await expect.poll(() => app.evaluate(({ clipboard }) => clipboard.readText()), { timeout: 5_000 }).toBe('yours');
+    await expect(panel.getByText('Interrupted.')).toBeVisible();
+    await expect(panel.getByText('Stopped: you used the tab')).toHaveCount(0);
+    await shell.waitForTimeout(7_000);
+    expect(await app.evaluate(({ clipboard }) => clipboard.readText())).toBe('yours');
   } finally {
     await app.close();
     rmSync(profile, { recursive: true, force: true });
@@ -870,6 +1248,152 @@ test('a page whose service worker sends its POSTs: while the assistant acts, its
     reached.length = 0;
     await page.evaluate(() => fetch('/swmove', { method: 'POST', body: 'yours' }));
     await expect.poll(() => reached).toEqual(['POST /swmove?sw']);
+  } finally {
+    await app.close();
+    rmSync(profile, { recursive: true, force: true });
+    rmSync(config, { recursive: true, force: true });
+  }
+});
+
+test('#624: a page that closes itself as the assistant clicks (at once, from a timer, from a promise): it stays, what it sends on its way out is held and asked about, and it’s left open', async () => {
+  test.setTimeout(240_000);
+  const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
+  const config = mkdtempSync(join(tmpdir(), 'chord-claude-'));
+  const app = await launch(profile, config);
+  try {
+    const shell = await shellOf(app);
+    const panel = await openAssistant(shell);
+    const note = panel.getByText('The page tried to close itself while the assistant acted; Chord kept it open, and what it sent as it went waits on your answer');
+    for (const [i, name] of ['Leave', 'Leave soon', 'Leave after'].entries()) {
+      reached.length = 0;
+      const url = `${site.origin}/closer?${i}`;
+      await dispatch(shell, { t: 'tab.open', windowId: (await where(shell)).windowId, url });
+      await expect.poll(() => app.windows().some((p) => p.url() === url)).toBe(true);
+      const open = () => app.evaluate(({ webContents }, u) => webContents.getAllWebContents().some((w) => !w.isDestroyed() && w.getURL() === u), url);
+      const before = actingTurns(config);
+      await send(panel, act([{ tool: 'snapshot' }, { tool: 'click', name }]));
+      const siteCard = panel.getByRole('group', { name: /^Let the assistant click and type on / });
+      if (i === 0) {
+        await expect(siteCard).toBeVisible({ timeout: 20_000 });
+        await shell.waitForTimeout(700);
+        await siteCard.getByRole('button', { name: 'Allow for this chat' }).click();
+      }
+      // Its close held: the page stays, said in the chat; what it sent on its way out is held, its card up.
+      await expect(note).toHaveCount(i + 1, { timeout: 20_000 });
+      const sendCard = panel.getByRole('group', { name: /^Send data to / });
+      await expect(sendCard.first()).toBeVisible();
+      expect(await open(), name).toBe(true);
+      expect(reached, name).toEqual([]);
+      // Not sent: each card's Don't (one can replace another as it's asked).
+      await expect
+        .poll(
+          async () => {
+            const n = await sendCard.count();
+            if (n > 0) await sendCard.first().getByRole('button', { name: 'Don’t' }).click({ timeout: 2000 }).catch(() => undefined);
+            return n;
+          },
+          { timeout: 30_000 },
+        )
+        .toBe(0);
+      await expect.poll(() => actingTurns(config), { timeout: 30_000 }).toBeGreaterThan(before);
+      // Past the lease's end (its tail and AFTER_MS): left open, and nothing it held went.
+      await shell.waitForTimeout(8000);
+      expect(await open(), name).toBe(true);
+      expect(reached.filter((r) => r.startsWith('POST /move')), name).toEqual([]);
+    }
+  } finally {
+    await app.close();
+    rmSync(profile, { recursive: true, force: true });
+    rmSync(config, { recursive: true, force: true });
+  }
+});
+
+test('#624 (Fable’s review): the page’s own navigations as the assistant clicks (back, reload, a form, a meta refresh, a page with frames of its own) go, never held as a close; another site’s frame’s top.close(), and a sandboxed frame’s, aren’t held (stated limits)', async () => {
+  test.setTimeout(240_000);
+  const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
+  const config = mkdtempSync(join(tmpdir(), 'chord-claude-'));
+  const app = await launch(profile, config);
+  try {
+    const shell = await shellOf(app);
+    const panel = await openAssistant(shell);
+    const closeNote = panel.getByText(/^The page tried to close itself while the assistant acted/);
+    await dispatch(shell, { t: 'tab.open', windowId: (await where(shell)).windowId, url: `${site.origin}/navs-first` });
+    await expect.poll(() => app.windows().some((p) => p.url() === `${site.origin}/navs-first`)).toBe(true);
+    const page = app.windows().find((p) => p.url() === `${site.origin}/navs-first`)!;
+    const toNavs = async () => {
+      await page.evaluate(() => void (location.href = '/navs'));
+      await expect.poll(() => page.url()).toBe(`${site.origin}/navs`);
+      await page.waitForLoadState('load');
+    };
+    let allowed = false;
+    const click = async (name: string) => {
+      const before = actingTurns(config);
+      await send(panel, act([{ tool: 'snapshot' }, { tool: 'click', name }]));
+      if (!allowed) {
+        const siteCard = panel.getByRole('group', { name: /^Let the assistant click and type on / });
+        await expect(siteCard).toBeVisible({ timeout: 20_000 });
+        await shell.waitForTimeout(700);
+        await siteCard.getByRole('button', { name: 'Allow for this chat' }).click();
+        allowed = true;
+      }
+      // A submit is a step that asks every time: its card allowed.
+      await expect
+        .poll(
+          async () => {
+            const step = panel.getByRole('group').filter({ hasText: 'The assistant is about to click' }).getByRole('button', { name: 'Allow', exact: true });
+            if (await step.count()) await step.first().click({ timeout: 2000 }).catch(() => undefined);
+            // What a page sends meanwhile (the frame's POST after its top.close()): not sent.
+            const sending = panel.getByRole('group', { name: /^Send data to / }).getByRole('button', { name: 'Don’t' });
+            if (await sending.count()) await sending.first().click({ timeout: 2000 }).catch(() => undefined);
+            return actingTurns(config);
+          },
+          { timeout: 30_000 },
+        )
+        .toBeGreaterThan(before);
+    };
+    await toNavs();
+    await click('Back');
+    await expect.poll(() => page.url(), { timeout: 15_000 }).toBe(`${site.origin}/navs-first`);
+    await toNavs();
+    const loads = navLoads;
+    await click('Reload');
+    await expect.poll(() => navLoads, { timeout: 15_000 }).toBeGreaterThan(loads);
+    await click('Submit');
+    await expect.poll(() => page.url(), { timeout: 15_000 }).toMatch(/\/navs-done\?$|\/navs-done$/);
+    await toNavs();
+    await click('Refresh');
+    await expect.poll(() => page.url(), { timeout: 15_000 }).toBe(`${site.origin}/navs-done?refresh`);
+    // A page with frames of its own process going on by itself: never held by a frame's copy of the hold (#634 r2).
+    await page.evaluate(() => void (location.href = '/navs-framed'));
+    await expect.poll(() => page.url()).toBe(`${site.origin}/navs-framed`);
+    await page.waitForLoadState('load');
+    await click('Go on');
+    await expect.poll(() => page.url(), { timeout: 15_000 }).toBe(`${site.origin}/navs-done?framed`);
+    expect(await closeNote.count()).toBe(0);
+    // Another site's frame (its own process) calling top.close(): no beforeunload runs there, so nothing is held as a
+    // close (Fable's B1: a stated limit, #633). Measured in the spike: the page stayed.
+    reached.length = 0;
+    await page.evaluate(() => void (location.href = '/xclose-host'));
+    await expect.poll(() => page.url()).toBe(`${site.origin}/xclose-host`);
+    await page.waitForTimeout(1500);
+    await click('Close from frame');
+    await page.waitForTimeout(3000);
+    expect(await closeNote.count()).toBe(0);
+    const stayed = await app.evaluate(({ webContents }, u) => webContents.getAllWebContents().some((w) => !w.isDestroyed() && w.getURL() === u), `${site.origin}/xclose-host`);
+    console.log(`[#624] another site's frame's top.close(): page stayed ${stayed}; reached ${JSON.stringify(reached)}`);
+    // A sandboxed frame the page writes itself (Opus's B on #634): no beforeunload in the top, so not held: the tab
+    // closes and its keepalive goes. Logged, a stated limit (#633), until scripts can't close tabs (the owner's call).
+    reached.length = 0;
+    await page.evaluate(() => void (location.href = '/sbx-host'));
+    await expect.poll(() => page.url()).toBe(`${site.origin}/sbx-host`);
+    await page.waitForTimeout(1500);
+    const sbxTurns = actingTurns(config);
+    await send(panel, act([{ tool: 'snapshot' }, { tool: 'click', name: 'Close from sandbox' }]));
+    await expect.poll(() => actingTurns(config), { timeout: 30_000 }).toBeGreaterThan(sbxTurns);
+    await shell.waitForTimeout(3000);
+    expect(await closeNote.count()).toBe(0);
+    const sbxStayed = await app.evaluate(({ webContents }, u) => webContents.getAllWebContents().some((w) => !w.isDestroyed() && w.getURL() === u), `${site.origin}/sbx-host`);
+    console.log(`[#624] a sandboxed frame's top.close() (a stated limit): page stayed ${sbxStayed}; reached ${JSON.stringify(reached)}`);
   } finally {
     await app.close();
     rmSync(profile, { recursive: true, force: true });

@@ -139,14 +139,14 @@ export const PAGE_LACKS = String.raw`(() => {
   const Doc = self.Document;
   if (Doc) {
     ${PRINT_INTRINSICS}
+    const printKey = Symbol.for('chord.printHeld');
     // The parent's getter, captured (#336, Fable's N3): a page that replaces a frame's parent can't silence its note.
     let parentGet = null;
     for (let o = here; o && !parentGet; o = protoOf(o)) parentGet = (ownGet(o, 'parent') || {}).get || null;
     // Said through the outermost frame of this page's origin above this one (up to 8: #336, Fable's N1), whose preload
-    // takes it and tells main. Never this frame first (Neon's NSF1): a blank frame has no preload of its own, so a page
-    // listener there could cancel it as if one had; the outermost such frame is the top, or another site's frame, each
-    // with its preload's listener first. Another site's parent can't be reached: the climb stops below it. The event's
-    // init has no prototype (Fable's N3): a page's getters on Object.prototype never run.
+    // put a function there to tell main (#531). Never this frame first (Neon's NSF1): a blank frame has no preload of
+    // its own, so a page could put its own there; the outermost such frame is the top, or another site's frame, each
+    // with its preload's. Another site's parent can't be reached: the climb stops below it.
     const tell = (how) => {
       let at = here;
       for (let up = 0; up < 8; up++) {
@@ -162,7 +162,14 @@ export const PAGE_LACKS = String.raw`(() => {
         if (!next) break;
         at = next;
       }
-      try { apply(dispatch, at, [new Told('chord:print-held', { __proto__: null, cancelable: true, detail: how })]); } catch { /* not told */ }
+      // Through the function the preload there put on its window as its document started, non-configurable (#531:
+      // document.open() keeps the window, and so the function, as it never kept an event's listener), read by its own
+      // descriptor. Where there's none (that frame has no preload of Chord's), the print is still refused, but the
+      // agent isn't told (#560 round 1, S2).
+      try {
+        const said = ownGet(at, printKey);
+        if (said && typeof said.value === 'function') apply(said.value, undefined, [how]);
+      } catch { /* not told */ }
     };
     // As a real print does (#336, Fable's N4): beforeprint, then afterprint, so a page waiting on afterprint goes on.
     // Told first (Neon's NSF1): a frame that removes itself as print begins can't lose its note.
@@ -281,4 +288,133 @@ export const printHold = (token: string): string => {
 export const printUntil = (token: string, until: number): string => {
   if (!isToken(token)) throw new Error('not a print token');
   return `(() => { ${holdKeys(token)} self[UNTIL] = ${Math.max(0, Math.floor(until))}; return true; })()`;
+};
+
+/** #624: the isolated world the page's own close is held in while the assistant acts (the lease adds it by CDP). */
+export const CLOSE_HOLD_WORLD = 'chord-close-hold';
+export const closeBinding = (token: string): string => `chordCloseHeld_${token}`;
+
+/**
+ * #624: the close hold's state, symbol-keyed by the page's close token (its own: never the print hold's): installed, and
+ * the deadlines, one per lease that holds it (#635, S2: a page can be one lease's tab and another's window of its
+ * group; one lease ending never ends another's hold). In the hold's own world: the page never sees or sets them.
+ */
+const closeKeys = (token: string): string =>
+  `const HELD = Symbol.for('chord.closeHold.${token}'); const UNTIL = Symbol.for('chord.closeUntil.${token}'); if (typeof self[UNTIL] !== 'object' || self[UNTIL] === null) self[UNTIL] = Object.create(null);`;
+/** #635: a lease's own key among a page's close deadlines. */
+const isLeaseKey = (key: string): boolean => /^[0-9a-f]{8,32}$/.test(key);
+
+/**
+ * #624: the page's top frame only, in CLOSE_HOLD_WORLD (the script is added in every frame of the page's process: a
+ * same-process frame returns at once, or it would take its top's own navigation for an unload of its own and hold it:
+ * Sonnet's B on #634 r2, measured). Electron destroys a page that closes itself right after its `close`
+ * event, and what Fetch holds is sent as the page goes, so its close is held before that: while the deadline is ahead
+ * (closeUntil), a beforeunload the page's own script set off, with no navigation of its own in that same script,
+ * cancels the unload (Chromium asks no one: Electron's will-prevent-unload, which the lease leaves alone) and says so
+ * through the tab's binding. The page stays, and what it sends on stays held.
+ *
+ * Told apart with no pass from main (Fable's review): two listeners, the first queuing a microtask the second checks.
+ * A beforeunload dispatched from an empty stack runs microtasks between them (measured, Electron 45.5: Chord's own load
+ * and reload, the page's form submit, meta refresh and history.back(), each a navigation); one dispatched inside the
+ * page's script doesn't (its close(), from a click, a timer, a promise or a microtask; and its own location change,
+ * link click() or reload(), each after its `navigate` event in that same script). So: in-script, and no cross-document
+ * `navigate` event earlier in that same script (one queued microtask clears it), not a download (`downloadRequest`:
+ * a download link fires `navigate` and never beforeunload), not intercepted or cancelled by the page: held.
+ *
+ * Not held (stated limits): a page that has never had a user gesture (Chromium keeps no cancel then; the assistant's
+ * click and type give one); a close that runs no beforeunload in the top: a sandboxed frame the page writes itself
+ * calling `top.close()` (measured: it escapes, #633), a cross-site frame's if it closes, an opener's `close()`; and a
+ * page's own capture beforeunload listener added before the lease that calls `stopImmediatePropagation()`: this pair
+ * then never runs (measured, Sonnet on #634 r2; the page owns listener order).
+ */
+export const closeHold = (token: string): string => {
+  if (!isToken(token)) throw new Error('not a close token');
+  return String.raw`(() => {
+  ${closeKeys(token)}
+  // The top frame only (Sonnet's B on #634 r2): a same-process frame's beforeunload for its top's navigation isn't its own.
+  try { if (self !== self.top) return true; } catch { return true; }
+  if (self[HELD] === true) return true;
+  // Held while any lease's deadline is ahead (#635, S2): 'tab' if a lease acting in this page has one, else 'member' if
+  // a lease holding it as a window of its group has (each entry's own kind: #664 r1, S3, never the first install's).
+  const ahead = () => {
+    const now = Date.now();
+    let member = false;
+    for (const key in self[UNTIL]) {
+      const e = self[UNTIL][key];
+      if (!e || !(now < e.until)) continue;
+      if (!e.member) return 'tab';
+      member = true;
+    }
+    return member ? 'member' : null;
+  };
+  const add = EventTarget.prototype.addEventListener;
+  const later = typeof queueMicrotask === 'function' ? queueMicrotask : (f) => Promise.resolve().then(f);
+  // #664 r1 (Opus's S): your own click or key in this page, in the task it runs in only (a close its handler makes).
+  let yours = false;
+  const mine = (event) => {
+    if (!event.isTrusted) return;
+    yours = true;
+    setTimeout(() => { yours = false; }, 0);
+  };
+  add.call(self, 'click', mine, true);
+  add.call(self, 'keydown', mine, true);
+  let going = null;
+  try {
+    const nav = self.navigation;
+    if (nav) add.call(nav, 'navigate', (event) => {
+      try {
+        // A page-built NavigateEvent is never a navigation (Opus's S2 on #634).
+        if (!event.isTrusted || event.destination.sameDocument || event.downloadRequest) return;
+        going = event;
+        later(() => { if (going === event) going = null; });
+      } catch { /* not counted */ }
+    }, true);
+  } catch { /* none: every in-script unload in the deadline held */ }
+  let emptied = false;
+  add.call(self, 'beforeunload', (event) => {
+    // Defence in depth: the second listener ignores an untrusted one anyway.
+    if (!event.isTrusted) return;
+    // Reset each time (load-bearing: a browser-dispatched one that unloaded nothing, a 204 or a download, would
+    // otherwise leave it true for the page's next in-script close: Sonnet's S on #634 r2).
+    emptied = false;
+    later(() => { emptied = true; });
+  }, true);
+  add.call(self, 'beforeunload', (event) => {
+    // A page's own dispatchEvent(new Event('beforeunload')) unloads nothing: never held, never said (Opus's S2 on #634).
+    if (!event.isTrusted) return;
+    const was = going;
+    going = null;
+    const held = ahead();
+    if (!held) return;
+    // A window of the group, closed by your own click or key there in this task (its Close): yours goes (#635's one
+    // rule). Never in a page a lease acts in itself (the assistant's own click there).
+    if (held === 'member' && yours) return;
+    // Dispatched from an empty stack: a navigation the browser runs (Chord's, or the page's form or refresh), never a close.
+    if (emptied) return;
+    let navigating = false;
+    try {
+      // (transition is any in-flight one, not only this navigation's: rarely, a close is held that needn't be.)
+      navigating = Boolean(was && !was.defaultPrevented && !(self.navigation && self.navigation.transition));
+    } catch { /* held */ }
+    if (navigating) return;
+    event.preventDefault();
+    event.returnValue = 'x';
+    try { self['${closeBinding(token)}']('close'); } catch { /* not said */ }
+  }, true);
+  self[HELD] = true;
+  return true;
+})()`;
+};
+
+/**
+ * #624: a lease's close-hold deadline in the page (ms; 0: over, its entry taken out: #664 r1, N3), its own entry only
+ * (#635, S2: `lease`, its key). `member`: the page is a window of that lease's group, not the page it acts in (S3).
+ */
+export const closeUntil = (token: string, lease: string, until: number, member = false): string => {
+  if (!isToken(token)) throw new Error('not a close token');
+  if (!isLeaseKey(lease)) throw new Error('not a lease key');
+  const at = Math.max(0, Math.floor(until));
+  return at > 0
+    ? `(() => { ${closeKeys(token)} self[UNTIL]['${lease}'] = { until: ${at}, member: ${member ? 'true' : 'false'} }; return true; })()`
+    : `(() => { ${closeKeys(token)} delete self[UNTIL]['${lease}']; return true; })()`;
 };

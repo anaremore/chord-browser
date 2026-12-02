@@ -43,6 +43,7 @@
  */
 import { pageAddressWhy, type RiskWhy } from '@chord/core';
 import type { WebContents } from 'electron';
+import { frameSessionsOf } from './frame-sends';
 
 /** Each command's limit (those whose answer is waited on). */
 const COMMAND_MS = 3000;
@@ -57,7 +58,7 @@ const READS = new Set(['GET', 'HEAD', 'OPTIONS']);
 /** At most this many origins on one card (the card lists 8): the rest wait for the next (round 4 of #112). */
 export const CARD_ORIGINS = 8;
 
-type Paused = { requestId: string; sessionId: string | undefined; url: string; type: string; why: RiskWhy | null };
+type Paused = { requestId: string; sessionId: string | undefined; url: string; type: string; why: RiskWhy | null; by: 'worker' | 'window' | null };
 
 /**
  * What the hold pauses: every request at its start (a redirect's next one too), and a document's response, to add
@@ -85,8 +86,13 @@ export interface SendHoldDeps {
   /** Whose the tab's sends are now: the agent's (held, asked), yours (they go), or no one's to ask (dropped). */
   /** `request`: the one held now (its resource type, its address, and whether it's the page's own target's, not a frame's in another process), when there is one. */
   whose(request?: { type: string; url: string; top: boolean }): 'agent' | 'user' | 'none';
-  /** Between actions: the card, *Codex's tab wants to send data to …* (or the step an address is: `why`, `going` there). */
-  ask(sites: string[], why: RiskWhy | null, signal: AbortSignal, going?: string): Promise<SendAnswer>;
+  /**
+   * Between actions: the card, *Codex's tab wants to send data to …* (or the step an address is: `why`, `going` there).
+   * `by`: all of it sent by a background worker of the site's, or a window of the tab's group (#608), not the page.
+   */
+  ask(sites: string[], why: RiskWhy | null, signal: AbortSignal, going?: string, by?: 'worker' | 'window'): Promise<SendAnswer>;
+  /** #608: who a session sends for (control/workers.ts), for the card's words: a worker, a window of the group, or the page. */
+  by?(sessionId: string): 'worker' | 'window' | undefined;
   /** A request's origin: what a card covers (the owner, 2026-11-23: exactly that origin, never its whole site). */
   siteOf(url: string): string;
   /** A page of the tab's own going to `url` leaves where the assistant asked to go (a tab of yours: M2e-2c), so it asks. */
@@ -97,18 +103,22 @@ export interface SendHoldDeps {
    * for this hold, never empties them (the chat does, as it ends or you take the tab).
    */
   kept?: Set<string>;
+  /** #620: a frame went with what it was sending held: that's dropped, and said (never as the user's no). */
+  frameGone?(): void;
 }
 
 /** What one action sent, held, so far. */
 export interface SendWatch {
-  /** What's held now: each request's address and, for a document going somewhere risky, why. */
-  held(): { url: string; why: RiskWhy | null }[];
+  /** What's held now: each request's address, for a document going somewhere risky why, and who sent it if not the page (#608). */
+  held(): { url: string; why: RiskWhy | null; by: 'worker' | 'window' | null }[];
   /** The sites of these addresses, as the hold tells them apart (what allow() compares): each once, in order. */
   sitesOf(urls: readonly string[]): string[];
   /** Resolves once something is held (at once if something is now), or the action is cancelled. */
   nextHeld(): Promise<'held'>;
   /** Cancelled: you took the tab over, or Stop (failHeld). The action's card comes down. */
   readonly cancelled: AbortSignal;
+  /** #620: aborted when a frame going (failHeldFrom) leaves nothing held: the card up now comes down, no one's no. */
+  gone(): AbortSignal;
   /**
    * Allow. A send card's: what's held for these origins goes, and what's sent to them from now on in this action
    * (`until`: and after it, until the agent's done). A step card's (a document going to an address that deletes or
@@ -141,6 +151,8 @@ interface Action {
   held: Paused[];
   waiting: (() => void)[];
   cancel: AbortController;
+  /** #620: a frame's going emptied what's held (a fresh one after each). */
+  gone: AbortController;
 }
 
 interface Hold {
@@ -213,6 +225,7 @@ export function holdSends(contents: WebContents): void {
       requestId?: string;
       request?: { method?: string; url?: string; hasPostData?: boolean; postData?: string };
       resourceType?: string;
+      frameId?: string;
       responseStatusCode?: number;
       responseHeaders?: { name: string; value: string }[];
       responseErrorReason?: string;
@@ -236,7 +249,7 @@ export function holdSends(contents: WebContents): void {
     const why: RiskWhy | null = how === 'DELETE' ? 'delete' : !read || type === 'Document' ? pageAddressWhy(url) : null;
     // The tab's own page going on to another site than the one the assistant asked to go to (an open redirect: B3).
     const leave: RiskWhy | null = !why && read && type === 'Document' && !sessionId && hold.deps?.leaving?.(url) ? 'leave' : null;
-    const p: Paused = { requestId: at.requestId, sessionId: sessionId || undefined, url, type, why: why ?? leave };
+    const p: Paused = { requestId: at.requestId, sessionId: sessionId || undefined, url, type, why: why ?? leave, by: (sessionId && hold.deps?.by?.(sessionId)) || null };
     // A document the agent already asked about (open_tab): its first load goes.
     if (read && type === 'Document' && hold.once.delete(normalUrl(url))) return hold.go(p);
     if (read && !p.why) return hold.go(p);
@@ -253,15 +266,29 @@ export function holdSends(contents: WebContents): void {
     // Allowed until done: data to those origins goes (a step an address is still asks).
     if (whose === 'agent' && !p.why && hold.until.has(siteBy(hold, url))) return hold.go(p);
     const action = hold.action;
+    // #627 r2 (both reviewers' B, measured): a frame on its way out (its navigation, or its page's, under way): what it
+    // sends now would be carded, then sent as its session detaches at the commit. Failed at once, said as the frame's.
+    const going = () => {
+      const frames = frameSessionsOf(contents);
+      if (!frames.isGoing(p.sessionId)) return false;
+      // #627 r4 (Fable's S): the frame's own navigation request (a form's POST) is the navigation, asked as ever.
+      if (type === 'Document' && frames.ownNavigation(p.sessionId, at.frameId)) return false;
+      hold.drop(p);
+      countDropped(contents, 1);
+      hold.deps?.frameGone?.();
+      return true;
+    };
     if (action) {
       if (action.denied) return hold.drop(p);
       // The step's own addresses, each once: its form's (any request), its link's (a document going there).
       if (action.urls.delete(normalUrl(url)) || (read && type === 'Document' && action.documents.delete(normalUrl(url)))) return hold.go(p);
       if (!p.why && action.sites.has(siteBy(hold, url))) return hold.go(p);
+      if (going()) return;
       action.held.push(p);
       for (const wake of action.waiting.splice(0)) wake();
       return;
     }
+    if (going()) return;
     heldBetween(hold, [p]);
   };
   debug.on('message', onMessage);
@@ -340,7 +367,8 @@ function askNext(hold: Hold): void {
   const sites = [...new Set(batch.map((p) => siteBy(hold, p.url)))];
   const card = { sites: new Set(step ? [] : sites), held: batch, cancel: new AbortController() };
   hold.card = card;
-  void deps.ask(sites, step?.why ?? null, card.cancel.signal, step?.url).then(
+  const by = batch[0]?.by;
+  void deps.ask(sites, step?.why ?? null, card.cancel.signal, step?.url, by && batch.every((p) => p.by === by) ? by : undefined).then(
     (answer) => settleCard(hold, card, answer),
     () => settleCard(hold, card, 'deny'),
   );
@@ -392,6 +420,43 @@ export function failHeld(contents: object): void {
 }
 
 /**
+ * What's held from some of the tab's sessions fails now: a frame of the tab going (#620), or a window of the lease's
+ * group going (#608, #618 r1 B2), whose detach would send it; the rest stays held. A card left with nothing comes
+ * down. `frame`: said as a frame's going (the chat's frameGone); a window's going is said by nothing.
+ */
+export function failHeldFrom(contents: object, from: ReadonlySet<string>, frame = true): void {
+  const hold = holds.get(contents);
+  if (!hold) return;
+  const mine = (p: Paused) => p.sessionId !== undefined && from.has(p.sessionId);
+  const failed = [...hold.idle.filter(mine), ...(hold.card?.held.filter(mine) ?? []), ...(hold.action?.held.filter(mine) ?? [])];
+  if (!failed.length) return;
+  hold.idle = hold.idle.filter((p) => !mine(p));
+  const action = hold.action;
+  if (action) {
+    const had = action.held.length;
+    action.held = action.held.filter((p) => !mine(p));
+    // Its card's held nothing now: it comes down (its answer would let nothing go, or count as the user's no).
+    if (had && !action.held.length) {
+      const was = action.gone;
+      action.gone = new AbortController();
+      was.abort();
+    }
+  }
+  if (hold.card) {
+    hold.card.held = hold.card.held.filter((p) => !mine(p));
+    if (!hold.card.held.length) {
+      const card = hold.card;
+      hold.card = null;
+      card.cancel.abort();
+    }
+  }
+  for (const p of failed) hold.drop(p);
+  countDropped(contents, failed.length);
+  if (frame) hold.deps?.frameGone?.();
+  askNext(hold);
+}
+
+/**
  * Starts watching what `contents` sends for one action. `allowed`: what a step the user already allowed lets go (its
  * card named it); nothing for an action no card asked about. What a card covers is a request's origin (the chord's
  * deps' siteOf). Null
@@ -400,13 +465,14 @@ export function failHeld(contents: object): void {
 export function watchSends(contents: WebContents, allowed: Allowed | null): SendWatch | null {
   const hold = holds.get(contents);
   if (!hold || hold.action || contents.isDestroyed() || !contents.debugger.isAttached()) return null;
-  const action: Action = { denied: false, sites: new Set(), urls: new Set(allowed?.urls ?? []), documents: new Set(allowed?.documents ?? []), held: [], waiting: [], cancel: new AbortController() };
+  const action: Action = { denied: false, sites: new Set(), urls: new Set(allowed?.urls ?? []), documents: new Set(allowed?.documents ?? []), held: [], waiting: [], cancel: new AbortController(), gone: new AbortController() };
   hold.action = action;
   return {
-    held: () => action.held.map((p) => ({ url: p.url, why: p.why })),
+    held: () => action.held.map((p) => ({ url: p.url, why: p.why, by: p.by })),
     sitesOf: (urls) => [...new Set(urls.map((u) => siteBy(hold, u)))],
     nextHeld: () => (action.held.length || action.denied ? Promise.resolve('held' as const) : new Promise<'held'>((done) => action.waiting.push(() => done('held')))),
     cancelled: action.cancel.signal,
+    gone: () => action.gone.signal,
     allow: (grant) => {
       if (action.denied) return;
       // A step card's yes: what's held for that one address, nothing else (Claude's review 3 of #112), once.

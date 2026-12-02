@@ -8,7 +8,7 @@
 import { randomBytes } from 'node:crypto';
 import { lstat, mkdir, open, readdir, realpath, rename, rm, stat } from 'node:fs/promises';
 import { dirname, join, sep } from 'node:path';
-import type { SyncFs } from '@chord/core';
+import { FolderMissing, type SyncFs } from '@chord/core';
 
 /**
  * Set once chord-data has let this worker go (a file call that never returned
@@ -168,10 +168,34 @@ export class NodeFolder implements SyncFs {
 
   async mkdir(path: string): Promise<void> {
     // `Chord sync` itself is made only where nothing is: a link someone put there is never written through.
-    if ((await lstat(this.root).catch(() => null))?.isSymbolicLink()) throw new Error('Sync won’t write through a link');
+    const own = await lstat(this.root).catch(() => null);
+    if (own?.isSymbolicLink()) throw new Error('Sync won’t write through a link');
     live();
-    await mkdir(this.full(path), { recursive: true });
-    if (path) await this.writable(`${path}/.`);
+    if (!path) {
+      // `Chord sync`, only inside the folder you chose: never that folder itself (#527). Not there: FolderMissing.
+      if (own?.isDirectory()) return;
+      if (own) throw new Error('`Chord sync` in that folder isn’t a folder');
+      if (!(await stat(dirname(this.root)).catch(() => null))?.isDirectory()) throw new FolderMissing();
+      await mkdir(this.root).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT') throw new FolderMissing();
+        if (error.code !== 'EEXIST') throw error;
+      });
+      return;
+    }
+    // Inside it, only once `Chord sync` is there: never `Chord sync`, nor the folder you chose, made again by a write.
+    // One level at a time, never recursive (round 1 of #539, S1): a folder gone between the check above and a level
+    // (ENOENT) is FolderMissing, and nothing above it is made again.
+    if (!own?.isDirectory()) throw new FolderMissing();
+    let at = this.root;
+    for (const part of path.split('/')) {
+      at = join(at, part);
+      live();
+      await mkdir(at).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT') throw new FolderMissing();
+        if (error.code !== 'EEXIST') throw error;
+      });
+    }
+    await this.writable(`${path}/.`);
   }
 
   async remove(path: string): Promise<void> {

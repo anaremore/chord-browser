@@ -262,6 +262,8 @@ export const ACT_REFUSALS = {
   guardUnread: 'Chord couldn’t read this page’s frames to guard typing (is its DevTools window busy?), so nothing was typed or pressed. Try once more; if it’s refused the same way again, ask the user to do it.',
   // The same once the text went in, for the key after it (Enter, to submit: #368 round 2, Opus's S2).
   cantGuardAfterText: 'The text went in, but Chord can’t guard the key after it on this page now (it rewrote itself, or listens to keys before Chord can), so Enter wasn’t pressed. Call snapshot and check the field, then ask the user to submit it.',
+  // #635 and #652's one rule: the user used a window of this page's group mid-step; the step stopped, the hold kept.
+  usedWindow: 'The user used another window of this page, so this step stopped. The step may have gone in. Stop, and tell them what you did and what’s left.',
   noCheck: 'Chord couldn’t check that page right now (is its DevTools window busy?). The step may have gone in: call snapshot before you try it again.',
   // The tab's page crashed (#115 PR 2): an outside agent's own tab is never reloaded by Chord, so its own way first
   // (#336, Fable's S2: a new tab of the address, then this one closed, works at once), or the user's reload.
@@ -280,6 +282,8 @@ export const ACT_REFUSALS = {
   // the pointer would land can't be told, so it isn't placed.
   cantPoint: 'Chord can’t place the pointer there (that element, its frame or a box around them is transformed or zoomed), so nothing was done. If it was still moving (a panel sliding in), try once more in a moment; if it’s refused again, ask the user to do it.',
   sharedReadOnly: 'That tab is shared with you to read, not to act on. Ask the user if they want you to act in your own tab.',
+  // S20 (#578): a shared tab the agent may act in, paused by your hand there; only the tab's own bar lifts it.
+  sharedPaused: 'The user is using that tab, so you’re paused there. Wait until they let you continue.',
   siteDenied: (site: string) => `The user didn’t let you act on ${site}. Don’t act there again unless the user asks you to.`,
   noSite: 'Chord can’t act on this page (it isn’t a web page).',
   key: `press_key takes one of: ${PRESS_KEYS.join(', ')}. Put text in with type.`,
@@ -298,7 +302,7 @@ export const ACT_REFUSALS = {
 export const ACT_SENDS_WAITING = 'What the page is sending waits for the user on Chord’s card: don’t repeat this step. Its outcome comes with your next result.';
 
 /** #143: why a step's sends, handed over past its call's deadline, went or didn't (HandedOver's one exit, settle). */
-export type SendsWhy = 'allowed' | 'no' | 'no-answer' | 'took-over' | 'stopped' | 'moved-on' | 'closed' | 'ended' | 'too-many' | 'unchecked';
+export type SendsWhy = 'allowed' | 'no' | 'no-answer' | 'took-over' | 'stopped' | 'moved-on' | 'closed' | 'ended' | 'too-many' | 'frame-gone' | 'unchecked';
 
 /** Each reason a step's sends didn't go, in the past tense: what happened, never what to call next. */
 const SENDS_WHY: Record<Exclude<SendsWhy, 'allowed'>, string> = {
@@ -310,6 +314,8 @@ const SENDS_WHY: Record<Exclude<SendsWhy, 'allowed'>, string> = {
   closed: 'the tab was closed.',
   ended: 'the agent’s session with Chord ended.',
   'too-many': 'the page kept sending to more sites, so Chord dropped the rest.',
+  // #627 r2 (Opus's S): a frame of the page went or moved on with what it sent held (control/frame-sends.ts).
+  'frame-gone': 'a frame of the page went away or moved on first, so it wasn’t sent.',
   unchecked: 'Chord couldn’t check it.',
 };
 

@@ -384,6 +384,19 @@ describe('what a sync app leaves in the folder', () => {
 });
 
 describe('junk anyone who can write to the folder puts there, without the passphrase', () => {
+  it('round 1 of #539 (S2): the folder gone between the check’s stat and its read: `missing`, never another writer (no new id)', async () => {
+    const { fs, own } = await twoComputers();
+    const mine = own();
+    expect(mine.tail && mine.tail.at < mine.size).toBeTruthy();
+    const read = fs.read.bind(fs);
+    fs.read = async (path: string, position: number, length: number) => {
+      // The sync app takes the folder away just now: everything in it goes.
+      for (const file of [...fs.files.keys()]) fs.files.delete(file);
+      return read(path, position, length);
+    };
+    expect(await ownIntact(fs, mine, nodeCrypto)).toBe('missing');
+  });
+
   it('a segment name past a computer’s own neither makes it take a new id nor numbers its next segment out of reach', async () => {
     const { fs, root, reader, append, own, setOwn } = await twoComputers();
     fs.plant(`1/${A}/${segmentName(MAX_SEGMENT)}`, junkHeader({ generation: 1, device: A, segment: MAX_SEGMENT }));

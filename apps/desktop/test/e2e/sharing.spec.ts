@@ -121,6 +121,9 @@ test.beforeAll(async () => {
       capturer('Cheat popup') +
       KEPT +
       "<script>window.cheat = () => { const p = window.open('', 'pp'); const t = window.firstTrack(); window.keep = p.MediaStreamTrack.prototype.clone.call(t); t.stop(); }; window.unpop = () => window.open('', 'pp').close();</script>",
+    // #513: a share a frame of the tab asks for (no preload of Chord's there): its own button, its own getDisplayMedia.
+    '/frame-share':
+      '<title>Frame share</title><iframe title="Meeting" srcdoc="<button id=share>Share</button><script>document.getElementById(&quot;share&quot;).onclick = () => navigator.mediaDevices.getDisplayMedia({ video: true }).then((s) => { window.got = s; parent.document.documentElement.dataset.share = &quot;sharing&quot;; }, (e) => { parent.document.documentElement.dataset.share = &quot;refused: &quot; + e.name; });</script>"></iframe>',
     // B4: once shared, a navigation that never commits (a 204): the page, and its capture, stay.
     '/cheat-204': capturer('Cheat 204'),
     '/204': '',
@@ -542,6 +545,42 @@ test('no MediaStreamTrack or MediaStream subtype has a clone of its own, so the 
     // A subtype's own clone would go round preload/share-hook.ts' wrappers (MediaStreamTrack.prototype.clone,
     // MediaStream.prototype.clone): wrap it there too, then add it here.
     expect(own).toEqual([]);
+  } finally {
+    await app.close();
+  }
+});
+
+test('a share a frame of your tab asked for: shown while it captures, and Stop says it can’t stop it (#513: fails closed; #561 for Stop)', async () => {
+  test.setTimeout(120_000);
+  const app = await launch({ CHORD_HOME_URL: `${site.origin}/slides` });
+  try {
+    const shell = await pageWhere(app, isShell);
+    const popover = await pageWhere(app, isPopover);
+    const slides = await pageWhere(app, (url) => url === `${site.origin}/slides`);
+    await slides.waitForLoadState('load');
+    await open(shell, '/frame-share', false);
+    const page = await pageWhere(app, (url) => url === `${site.origin}/frame-share`);
+    await expect(row(shell, 'Frame share')).toBeVisible();
+    await page.frameLocator('iframe[title="Meeting"]').locator('#share').click();
+    const card = picker(popover);
+    await expect(card).toBeVisible();
+    await card.getByRole('listbox', { name: 'Tabs' }).getByRole('option', { name: /Slides/ }).click();
+    await card.getByRole('button', { name: 'Share', exact: true }).click();
+    await expect.poll(() => shareState(page)).toBe('sharing');
+    const capturing = () => page.evaluate(() => (window.frames[0] as unknown as { got?: MediaStream }).got?.getVideoTracks()[0]?.readyState === 'live');
+    // Past Chord's checks: still shown, while the frame captures.
+    await page.waitForTimeout(6_500);
+    expect(await capturing()).toBe(true);
+    await expect(row(shell, 'Frame share').locator('[aria-label="Stop sharing"]')).toBeVisible();
+    // Stop can't reach the frame: said so, and the share stays shown while it captures.
+    await row(shell, 'Frame share').locator('[aria-label="Stop sharing"]').click();
+    await expect(shell.getByText("Chord can't stop this share.", { exact: false })).toBeVisible();
+    await page.waitForTimeout(2_500);
+    expect(await capturing()).toBe(true);
+    await expect(row(shell, 'Frame share').locator('[aria-label="Stop sharing"]')).toBeVisible();
+    // The page goes: so does its share.
+    await page.goto(`${site.origin}/other`);
+    await expect(row(shell, 'Other').locator('[aria-label="Stop sharing"]')).toHaveCount(0);
   } finally {
     await app.close();
   }

@@ -11,10 +11,14 @@
  *    login frame, and it still wakes on the login frame's field.
  * 4. **A frame loaded sandboxed, its attribute removed at its load** (P3a, the real sentinel's record): the agent is
  *    awake on the page's own field, and the frame's sign-in gets no menu and sends nothing.
+ * 5. **A frame sign-in's own answer** (#68): a form in the frame posts within the frame. A 401, or a 200 with the form
+ *    drawn again (also once its page's load is held by a slow image), takes the sign-in back (no save card left); the
+ *    probe's clean message, read in the agent's world, is Chromium's exact string; a frame sandboxed by a CSP header (allow-same-origin)
+ *    sends nothing; a 302 then a 200 is signed in; a 200 to another page is saved as before.
  */
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { expect, test, type ElectronApplication } from '@playwright/test';
@@ -52,6 +56,40 @@ interface Site {
 function startSite(): Promise<Site> {
   const posts: Record<string, string>[] = [];
   const server = createServer((req, res) => {
+    // #68: the frame's own post, answered by `mode`.
+    if (req.method === 'POST' && req.url?.startsWith('/frame-session')) {
+      const mode = new URL(req.url, 'http://x').searchParams.get('mode');
+      req.resume();
+      req.on('end', () => {
+        if (mode === '401') res.writeHead(401, { 'content-type': 'text/html; charset=utf-8' }).end('<!doctype html><p>Wrong password.</p>');
+        else if (mode === 'redirect') res.writeHead(302, { location: '/frame-done' }).end();
+        else if (mode === 'slow') res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(`${FRAME_FORM('slow')}<img src="/slow.png" alt="">`);
+        else if (mode === 'again') res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(FRAME_FORM('again'));
+        else res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end('<!doctype html><p>Signed in.</p>');
+      });
+      return;
+    }
+    // An image that holds the answer page's load (#521 r1: its load not heard when the old window goes).
+    if (req.url === '/slow.png') {
+      setTimeout(() => res.writeHead(404).end(), 2_500);
+      return;
+    }
+    if (req.url === '/frame-done') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end('<!doctype html><p>Signed in.</p>');
+      return;
+    }
+    const framed = req.url?.match(/^\/frame-form\/(401|again|ok|csp|redirect|slow)$/);
+    if (framed) {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', ...(framed[1] === 'csp' ? { 'content-security-policy': 'sandbox allow-same-origin allow-scripts allow-forms' } : {}) });
+      res.end(FRAME_FORM(framed[1]!));
+      return;
+    }
+    const outer = req.url?.match(/^\/frame-login\/(401|again|ok|csp|redirect|slow)$/);
+    if (outer) {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      res.end(`<!doctype html><title>Sign in</title><h1>Sign in</h1><iframe id="fr" src="/frame-form/${outer[1]}" style="width:420px;height:260px;border:0"></iframe>`);
+      return;
+    }
     if (req.method === 'POST' && req.url === '/session') {
       let body = '';
       req.on('data', (chunk: Buffer) => (body += chunk.toString('utf8')));
@@ -91,6 +129,10 @@ test.afterAll(() => {
   site.server.close();
   ads.close();
 });
+/** #68: a sign-in form that posts within its frame, answered by `mode`. */
+const FRAME_FORM = (mode: string) =>
+  `<!doctype html><title>Frame</title><form method="post" action="/frame-session?mode=${mode}"><input id="email" name="email" type="email" autocomplete="username" aria-label="Email"><input id="password" name="password" type="password" autocomplete="current-password" aria-label="Password"><button id="go">Sign in</button></form>`;
+
 /** 25 other sites' frames, then the login frame. */
 const ADS_LOGIN = () =>
   `<!doctype html><title>Sign in</title><h1>Sign in</h1>${`<iframe src="${adsOrigin}/ad" style="width:60px;height:30px"></iframe>`.repeat(25)}<iframe id="fr" src="/frame" style="width:420px;height:260px;border:0"></iframe>`;
@@ -170,5 +212,108 @@ test('passwords: 25 other sites’ frames ahead of a same-origin login frame, an
     expect(await app.evaluate(({ webContents }) => webContents.getAllWebContents().some((w) => w.getURL().endsWith('#menu') && w.isFocused()))).toBe(false);
   } finally {
     await app.close();
+  }
+});
+
+test('passwords: a frame sign-in’s own answer: a 401 or its form again takes it back, a CSP-sandboxed frame sends nothing, a 200 is saved (#68)', async () => {
+  test.setTimeout(150_000);
+  const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-passwords-frames-status-'));
+  const app = await launch({ CHORD_HOME_URL: `${site.origin}/frame-login/401`, CHORD_E2E_HOOKS: '1', CHORD_APPEARANCE: 'light', CHORD_E2E_NO_KEYRING: '1' }, { profile });
+  try {
+    let page = await pageWhere(app, (u) => u.startsWith(`${site.origin}/frame-login/401`));
+    const popover = await pageWhere(app, isCards);
+    const save = popover.getByRole('dialog', { name: `Save this password for ${site.host}?` });
+    const signIn = async (mode: string) => {
+      await app.evaluate(() => (globalThis as unknown as { chordTestHooks: Hooks }).chordTestHooks.clearPasswordEvents());
+      if (!page.url().endsWith(`/frame-login/${mode}`)) await page.goto(`${site.origin}/frame-login/${mode}`);
+      const frame = page.frameLocator('#fr');
+      await frame.locator('#email').click();
+      await page.waitForTimeout(300);
+      await frame.locator('#email').fill(USER);
+      await frame.locator('#password').fill(PASSWORD);
+      await frame.locator('#go').click();
+    };
+    const sees = (type: string) => expect.poll(() => types(app), { timeout: 15_000 }).toContain(type);
+
+    // A 401 in the frame: taken back (or never offered), no card left.
+    await signIn('401');
+    await sees('failed');
+    expect(await types(app)).toContain('submitted');
+    await expect(save).toHaveCount(0);
+
+    // A 200 with the same form drawn again: taken back.
+    page = await pageWhere(app, (u) => u.startsWith(`${site.origin}/`));
+    await signIn('again');
+    await sees('failed');
+    await expect(save).toHaveCount(0);
+
+    // The same, the answer page's load held 2.5 s by an image (#521 r1): its form is still read, and taken back.
+    await signIn('slow');
+    await sees('failed');
+    await expect(save).toHaveCount(0);
+
+    // The canary, in Electron (the agent's world): a clean frame's message is Chromium's exact full string (#521 r1).
+    await page.goto(`${site.origin}/frame-login/ok`);
+    await expect
+      .poll(() =>
+        inAgentWorld(
+          app,
+          `${site.origin}/frame-login/ok`,
+          `(() => { const f = document.getElementById('fr'); try { Object.getOwnPropertyDescriptor(Document.prototype, 'domain').set.call(f.contentDocument, ''); return 'no throw'; } catch (e) { return String(e.message); } })()`,
+        ),
+      )
+      .toBe("Failed to set the 'domain' property on 'Document': '' is an empty domain.");
+
+    // A frame sandboxed by a CSP header, allow-same-origin: never used.
+    await signIn('csp');
+    // Nothing must come here: a fixed wait, then nothing.
+    await page.waitForTimeout(3000);
+    expect(await types(app)).not.toContain('submitted');
+
+    // A 302, then a 200: signed in, nothing taken back.
+    await signIn('redirect');
+    await sees('signedIn');
+    // Nothing taken back after it, either.
+    await page.waitForTimeout(2000);
+    expect(await types(app)).not.toContain('failed');
+
+    // A 200 to another page: saved as before.
+    await signIn('ok');
+    await expect(save).toBeVisible({ timeout: 15_000 });
+    await expect(save.getByLabel('Username')).toHaveValue(USER);
+  } finally {
+    await app.close();
+  }
+});
+
+test('passwords: a top-level sign-in page served with a CSP sandbox header gets no save card; the same page without it does (#512)', async () => {
+  test.setTimeout(120_000);
+  const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-passwords-top-sandbox-'));
+  const app = await launch({ CHORD_HOME_URL: `${site.origin}/frame-form/csp`, CHORD_E2E_HOOKS: '1', CHORD_APPEARANCE: 'light', CHORD_E2E_NO_KEYRING: '1' }, { profile });
+  try {
+    const page = await pageWhere(app, (u) => u.startsWith(`${site.origin}/frame-form/csp`));
+    const popover = await pageWhere(app, isCards);
+    const save = popover.getByRole('dialog', { name: `Save this password for ${site.host}?` });
+    const signIn = async () => {
+      await app.evaluate(() => (globalThis as unknown as { chordTestHooks: Hooks }).chordTestHooks.clearPasswordEvents());
+      await page.locator('#email').click();
+      await page.waitForTimeout(300);
+      await page.locator('#email').fill(USER);
+      await page.locator('#password').fill(PASSWORD);
+      await page.locator('#go').click();
+    };
+    // Sandboxed by its header (allow-same-origin): no agent, so nothing is reported, and no card. A fixed wait, then nothing.
+    await signIn();
+    await page.waitForTimeout(3_000);
+    expect(await types(app)).toEqual([]);
+    await expect(save).toHaveCount(0);
+    // The canary: the same page without the header is offered for saving.
+    await page.goto(`${site.origin}/frame-form/ok`);
+    await expect.poll(() => inAgentWorld(app, `${site.origin}/frame-form/ok`, 'typeof chordPasswords'), { timeout: 10_000 }).toBe('object');
+    await signIn();
+    await expect(save).toBeVisible({ timeout: 15_000 });
+  } finally {
+    await app.close();
+    rmSync(profile, { recursive: true, force: true });
   }
 });

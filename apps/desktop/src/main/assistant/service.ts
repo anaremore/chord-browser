@@ -99,7 +99,8 @@ import { siteOfUrl } from '../agents/shares';
 import { shownOrigin, type SendHoldDeps } from '../control/sends';
 import { buildActs } from './preview';
 import { dropAgentGuard } from '../control/page';
-import { beginUserAction, endUserLease, onUserLeaseEnd, userLeaseOwner, userTabActing, userTabGoing, userTabPutBack, type UserTabNote } from '../control/user-watch';
+import { reachSiteOf, type ReachConflict } from '../control/reach';
+import { beginUserAction, endUserLease, userTabMemberInput, onUserLeaseEnd, userLeaseOwner, userTabActing, userTabGoing, userTabPutBack, type UserTabNote } from '../control/user-watch';
 import { onNeverSite } from '../agents/scope';
 import { stamp } from '../control/stamp';
 
@@ -572,9 +573,29 @@ export class AssistantService {
    * there ends at once, whatever the chat is doing, so nothing of yours is held or caught (Claude's and Neon's B2 on
    * #147). A chat acting there for this message stops, and says so once.
    */
+  /**
+   * #635 and #652's one rule: your key or click in a window of an acted tab's group (a tab, or a popup window). That
+   * window's own action goes; a step under way in the acted tab stops and the chat says so; the lease and its hold stay
+   * through the tail (never released). In the tail only, nothing is said.
+   */
+  userUsedWindow(contents: Electron.WebContents): void {
+    if (contents.isDestroyed()) return;
+    for (const acted of userTabMemberInput(contents)) {
+      for (const state of this.threads.values()) {
+        const at = state.actTab ? this.browser.tabs.get(state.actTab.nodeId)?.webContents : undefined;
+        if (at !== acted || !state.streaming || state.actEnded) continue;
+        state.actEnded = USER_TAB_REFUSALS.usedWindow;
+        if (state.thread) void this.activity(state, 'act', 'You used another window of this page, so I stopped this step. Ask me to go on when you’re ready.', '', false);
+      }
+    }
+  }
+
   userUsedTab(nodeId: NodeId, why = 'your input'): void {
     const contents = this.browser.tabs.get(nodeId)?.webContents;
     const acting = Boolean(contents && !contents.isDestroyed() && userTabActing(contents));
+    // #635 and #652's one rule: a tab that's a window of another acted tab's group, even one another chat acts in
+    // itself (#664 r1, S3: its member entry released, that tab's step stopped).
+    if (contents && !contents.isDestroyed()) this.userUsedWindow(contents);
     if (contents && !contents.isDestroyed()) {
       // The typing guard is the assistant's to drop only while it acts there: an outside agent's (G4) is left alone
       // (Neon's B3, round 2).
@@ -614,7 +635,7 @@ export class AssistantService {
    * card down when nobody answers in time (what it held fails).
    */
   private tailCard(s: ThreadState, nodeId: NodeId, contents: WebContents): SendHoldDeps['ask'] {
-    return async (sites, why, signal, going) => {
+    return async (sites, why, signal, going, by) => {
       if (contents.isDestroyed()) return 'deny';
       const takeDown = new AbortController();
       signal.addEventListener('abort', () => takeDown.abort(), { once: true });
@@ -630,7 +651,7 @@ export class AssistantService {
           tab: nodeId,
           subject: `${nodeId}|tail|${randomBytes(4).toString('hex')}`,
           // Leaving: the whole address (Neon's B1 on #151); another step's, the bar's short one.
-          step: why ? { why, site: hosts[0] ?? site, fields: [], more: 0, idle: true, ...(going ? { going: why === 'leave' ? wholeAddress(going) : barAddress(going) } : {}) } : { why: 'send', site, fields: [], more: 0, sends: hosts, idle: true },
+          step: why ? { why, site: hosts[0] ?? site, fields: [], more: 0, idle: true, ...(going ? { going: why === 'leave' ? wholeAddress(going) : barAddress(going) } : {}) } : { why: 'send', site, fields: [], more: 0, sends: hosts, idle: true, ...(by ? { by } : {}) },
           takeDown: takeDown.signal,
         },
         signal,
@@ -752,22 +773,54 @@ export class AssistantService {
    * it came from (a dialog's), is on a site the user keeps private; an address there it would name (a popup's, an
    * external one's; a blob: by the address inside it) is said as such.
    */
-  private userTabNote(nodeId: NodeId, contents: Electron.WebContents, what: UserTabNote, detail: string, from?: string): string | null {
+  private userTabNote(nodeId: NodeId, contents: Electron.WebContents, what: UserTabNote, detail: string, from?: string, fromPage?: Electron.WebContents): string | null {
     const node = nodeOf(this.browser.store.state, nodeId);
     // The user's own settings only: a page Chord never reads for what it is (a blob:, by its own address) is still the
     // page that printed, and said so (#346's Neon's B2).
     if (this.settings.readsNothing || node?.kind !== 'tab' || this.isPrivateChord(node.chordId) || this.settings.offChords.includes(node.chordId)) return null;
     if (this.privateAddress(node.url) || (!contents.isDestroyed() && this.privateAddress(contents.getURL()))) return null;
+    // #607: what a window this tab can reach did is said whatever that window is (the model must hear its step was
+    // stopped), but its address is named only when neither it nor the window asking is private (#610 r1, Fable's S2): a
+    // site kept private, a page in a private or off chord, one whose address can't be read.
+    if (what === 'reach' || what === 'reachOpen') {
+      const asker = fromPage && !fromPage.isDestroyed() ? this.browser.tabs.nodeFor(fromPage) : undefined;
+      const askerNode = asker ? nodeOf(this.browser.store.state, asker) : undefined;
+      const hidden =
+        (fromPage !== undefined && from === undefined) ||
+        (from !== undefined && this.privateAddress(from)) ||
+        (askerNode?.kind === 'tab' && (this.isPrivateChord(askerNode.chordId) || this.settings.offChords.includes(askerNode.chordId))) ||
+        this.privateAddress(detail);
+      return USER_TAB_NOTES[what](hidden ? 'a page Chord doesn’t name' : plainNote(detail));
+    }
     if (from !== undefined && this.privateAddress(from)) return null;
     // A popup's or another program's address: a site the user keeps private never named, and Chord's or the browser's
     // pages said as such, in words the model can say on (never "private": Opus's N-B, Neon's N1 on #374); another
     // program's (mailto:, an app's link) named, as ever.
-    if (what === 'popup' || what === 'external') {
+    if (what === 'popup' || what === 'external' || what === 'reachSelf') {
       const kind = this.addressKind(detail);
       if (kind === 'never') return USER_TAB_NOTES[what]('a site the user keeps private');
       if (kind === 'browser' && what === 'popup') return USER_TAB_NOTES[what]('a page Chord doesn’t name');
     }
     return USER_TAB_NOTES[what](plainNote(detail));
+  }
+
+  /**
+   * #607: why the assistant won't act in a tab that can reach another window of a site it has (Opus's SF3). It names the
+   * window, or the part of a page that matched and its site, unless anything there is one the user keeps private (then
+   * nothing of it is named), and offers the step to the user.
+   */
+  private reachRefusal(reach: ReachConflict | undefined): string {
+    const tail = 'which Chord can’t watch while the assistant acts here. Ask the user to do this step, or to close that window and ask again.';
+    const unnamed = `This tab can reach another window of the same site, ${tail}`;
+    if (!reach?.member || reach.member.isDestroyed()) return unnamed;
+    const memberUrl = reach.member.getURL();
+    const id = this.browser.tabs.nodeFor(reach.member);
+    const node = id ? nodeOf(this.browser.store.state, id) : undefined;
+    if (this.privateAddress(memberUrl) || this.privateAddress(reach.url) || (node?.kind === 'tab' && (this.isPrivateChord(node.chordId) || this.settings.offChords.includes(node.chordId)))) return unnamed;
+    const title = plainNote((node?.kind === 'tab' ? node.title : '') || reach.member.getTitle() || reachSiteOf(memberUrl) || 'another window');
+    const where = reach.inFrame ? `a part of “${title}”${reach.site ? ` from ${reach.site}` : ''}` : `“${title}”${reach.site ? ` (${reach.site})` : ''}`;
+    // Matched by a shared renderer process only, or not told apart (#610 r1, Fable's nit): not said to be the same site.
+    return `This tab can reach ${where}, ${reach.bySite ? 'a window of the same site' : 'a window Chord can’t tell apart from this tab'}, ${tail}`;
   }
 
   /**
@@ -1708,7 +1761,7 @@ export class AssistantService {
         if (contents && !contents.isDestroyed()) await userTabPutBack(contents);
       },
       lease: {
-        begin: async (node) => {
+        begin: async (node, going) => {
           const contents = this.browser.tabs.get(node.id)?.webContents;
           if (!contents || contents.isDestroyed()) return 'That tab could not be loaded.';
           // A tab of yours whose page crashed (Chord reloads it): said so, never its developer tools (#336, Neon's NSF2).
@@ -1718,13 +1771,13 @@ export class AssistantService {
             ask: this.tailCard(s, node.id, contents),
             kept: this.sendGrantsFor(s, node.id),
             // What its click set off, caught in the moment after (M2e-2b, A6): a muted row each.
-            note: (what, detail, from) => {
+            note: (what, detail, from, fromPage) => {
               // Closed tabs' notes never stay behind (#348, Argon's N2), nor their rows' (#395).
               for (const id of s.caught.keys()) if (nodeOf(this.browser.store.state, id)?.kind !== 'tab') s.caught.delete(id);
               for (const id of s.noteRows.keys()) if (nodeOf(this.browser.store.state, id)?.kind !== 'tab') s.noteRows.delete(id);
               for (const id of s.moreRows.keys()) if (nodeOf(this.browser.store.state, id)?.kind !== 'tab') s.moreRows.delete(id);
               for (const id of s.leaseStarts.keys()) if (nodeOf(this.browser.store.state, id)?.kind !== 'tab') s.leaseStarts.delete(id);
-              const said = this.userTabNote(node.id, contents, what, detail, from);
+              const said = this.userTabNote(node.id, contents, what, detail, from, fromPage);
               if (said === null) return;
               // In the chat, and in the next result there, so the model never says done when the page said no. When it
               // came, so that result tells its own from earlier ones (#348); the same words grouped as it's taken (#371).
@@ -1755,9 +1808,14 @@ export class AssistantService {
             },
             clipboard: electronClipboard,
             siteOfPage: siteOfUrl,
-          });
+          }, going);
           const begun = action.begun;
           if (begun === 'busy') return 'Another chat is acting in this tab. Wait for it to finish, or ask the user.';
+          // #607: the tab can reach another window of a site it has, which nothing would hold.
+          if (begun === 'reach') return this.reachRefusal(action.reach);
+          // #608: a background worker of the tab's site that Chord couldn't hold, which would send unasked.
+          if (begun === 'workers') return USER_TAB_REFUSALS.workers;
+          if (begun === 'joined') return USER_TAB_REFUSALS.joined;
           // Acting ended, or Stop, while the lease was being had: let go of at once, never tracked (Neon's B2, round 2).
           if (begun === 'on' && (s.actEnded || s.control.isStopped)) {
             endUserLease(contents, s.control.id);
@@ -2457,8 +2515,33 @@ export const USER_TAB_NOTES: Record<UserTabNote, (detail: string) => string> = {
           ? 'Your clipboard changed while the assistant acted, but not by the page itself: a frame inside the page copied something, or you copied something elsewhere. Chord left it as it is; check it before you paste'
           : 'The page asked to use your clipboard; Chord said no',
   unload: () => 'The page has unsaved changes, so it stayed',
+  // #624: left open after the assistant is done (Fable's review: closing it would guess, and run its unload's sends).
+  close: () => 'The page tried to close itself while the assistant acted; Chord kept it open, and what it sent as it went waits on your answer',
+  // #635 (S4): a window of the page's group, named only as the private rule allows (its address: the note's `from`).
+  memberClose: () => 'A window of this page tried to close itself while the assistant acted; Chord kept it open',
   external: (detail) => `The page tried to open ${detail} in another program; it wasn’t opened`,
+  // #605 r2 (SF2): this page's own move, kept from happening while a tab related to it (its opener, or one it opened) was
+  // under the assistant's click too.
+  related: (detail) => `The page wasn’t moved to ${detail}: a tab related to it was still under the assistant’s last action`,
+  // #607: a window the acted tab can reach going to a site of the acted tab's; opening a window; the acted tab's own move
+  // into a site of a window it can reach (#610 r1, Fable's S1: who did it, in its own words).
+  reach: (detail) => `A window this tab can reach tried to go to ${detail} while the assistant acted; Chord stopped it`,
+  reachOpen: (detail) => `A window this tab can reach tried to open ${detail} while the assistant acted; it wasn’t opened`,
+  reachSelf: (detail) =>
+    `This tab tried to go to ${detail}, the site of a window it can reach, which Chord can’t watch while the assistant acts here; Chord stopped it. Ask the user to do this step`,
+  // #608: fixed words, nothing of the page's.
+  workerStopped: () => 'The page’s background worker tried to send data while the assistant acted; Chord stopped it',
+  // Started while the assistant acted, by this page or another tab of the site's: Chord can't tell which (Fable's N4).
+  workerLate: () => 'A background worker of this site started while the assistant acted; what it sent before Chord saw it wasn’t asked about',
+  // #620: fixed words.
+  // #627 r2 (Fable's N): a frame removed, or moving on (its navigation, or its page's: it may have stayed, a 204).
+  frameGone: () => 'A frame of the page went away or moved on while what it was sending was held, so it wasn’t sent',
+  // #624 (Fable's review): fixed words for each (permissions.ts' NOT_WHILE_ACTING), never the page's.
+  asked: (detail) => `The page asked to ${detail} while the assistant acted; Chord said no`,
 };
+
+/** #608: who a Send data card says is sending. */
+const SENDER = { page: 'the page', worker: 'the page’s background worker', window: 'a window this tab can reach' } as const;
 
 export function actCard(card: ControlCard): AssistantActCard | null {
   if (card.kind === 'site') {
@@ -2480,7 +2563,8 @@ export function actCard(card: ControlCard): AssistantActCard | null {
     return {
       kind: 'send',
       title: sendTitle(step.sends),
-      note: step.idle ? `After the assistant’s last step, the page is sending something to ${where}.` : `The assistant ${did}, and the page is sending something to ${where}.`,
+      // #608: the site's background worker, or a window the tab can reach, when it's that and not the page.
+      note: step.idle ? `After the assistant’s last step, ${SENDER[step.by ?? 'page']} is sending something to ${where}.` : `The assistant ${did}, and ${SENDER[step.by ?? 'page']} is sending something to ${where}.`,
       lines: [`Goes to: ${step.sends.join(', ')}`],
       danger: other,
       showable: Boolean(card.show),
@@ -2564,7 +2648,7 @@ interface CaughtNote {
 }
 
 /** #395: the notes worded by the page (its dialog's text, an address), which the kinds' cap counts. */
-const PAGE_WORDED = new Set<UserTabNote>(['dialog', 'popup', 'external']);
+const PAGE_WORDED = new Set<UserTabNote>(['dialog', 'popup', 'external', 'reach', 'reachOpen', 'reachSelf']);
 /** #395: in place of the page's notes past the cap: how many more weren't kept, said once. */
 const NOT_KEPT = '\u0000not kept';
 

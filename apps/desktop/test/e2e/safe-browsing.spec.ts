@@ -34,6 +34,8 @@ test.beforeAll(async () => {
     '/phish.html': '<title>Phish page</title><form><input name="password" type="password"></form>',
     '/framed.html': '<title>Framed page</title><p>A page with a frame</p><iframe src="/evil-frame.html"></iframe>',
     '/evil-frame.html': '<p>The frame</p>',
+    // #598: ways a page opens a listed page in a new tab (the popup Chromium makes, adopted as the tab).
+    '/opens.html': '<title>Opens</title><a id="link" href="/phish.html" target="_blank">link</a>',
     // Download links start downloads without a navigation (a navigation to a listed address gets the page warning).
     '/files.html':
       '<title>Files</title><a id="ok" href="/ok.bin" download>ok</a> <a id="evil" href="/evil.bin" download>evil</a> <a id="via" href="/via-redirect.bin" download>via</a>',
@@ -252,6 +254,39 @@ test('redirects and frames are checked too, and Back to safety goes back', async
     const tabs = await shell.getByRole('tree', { name: 'Unpinned tabs' }).getByRole('treeitem').count();
     await warning.getByRole('button', { name: 'Back to safety' }).click();
     await expect(shell.getByRole('tree', { name: 'Unpinned tabs' }).getByRole('treeitem')).toHaveCount(tabs - 1);
+  } finally {
+    await app.close();
+  }
+});
+
+test('a page that opens a listed page in a new tab (a link, window.open, with noopener): the new tab gets the warning (#598)', async () => {
+  const { app } = await launch();
+  try {
+    const shell = await pageWhere(app, isShell);
+    const overlay = await pageWhere(app, isOverlay);
+    await answerOffer(app, true);
+    const warning = shell.locator('[data-safe-browsing]');
+    await visit(shell, overlay, `${site.origin}/opens.html`);
+    await expect.poll(() => pageUrls(app)).toContain(`${site.origin}/opens.html`);
+    const ways: [string, string][] = [
+      ['a target=_blank link', `document.getElementById('link').click()`],
+      ['window.open', `void window.open('/phish.html')`],
+      ['window.open with noopener', `void window.open('/phish.html', '_blank', 'noopener')`],
+    ];
+    for (const [how, code] of ways) {
+      const tabs = await shell.getByRole('tree', { name: 'Unpinned tabs' }).getByRole('treeitem').count();
+      // A click's gesture, in the page.
+      await app.evaluate(({ webContents }, [u, c]) => webContents.getAllWebContents().find((w) => w.getURL() === u)!.mainFrame.executeJavaScript(c, true), [`${site.origin}/opens.html`, code] as const);
+      await expect(warning, how).toContainText('This site may be trying to trick you.');
+      await expect.poll(() => pageUrls(app), { message: how }).not.toContain(`${site.origin}/phish.html`);
+      // Nothing before it in its tab: Back to safety closes it.
+      await warning.getByRole('button', { name: 'Back to safety' }).click();
+      await expect(warning, how).toHaveCount(0);
+      await expect(shell.getByRole('tree', { name: 'Unpinned tabs' }).getByRole('treeitem'), how).toHaveCount(tabs);
+      // Back on the page that opened it, for the next way.
+      const opener = shell.getByRole('tree', { name: 'Unpinned tabs' }).getByRole('treeitem', { name: /Opens/ });
+      await opener.click();
+    }
   } finally {
     await app.close();
   }

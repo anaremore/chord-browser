@@ -2,7 +2,7 @@
 import { MAX_FAVORITES, type Chord, type ChordId, type Download, type Favorite, type NodeId, type Section, type SidebarNode, type State, type TabNode, type WindowId } from './model';
 import { childrenIndex, hasNode, nodeOf, nodesOfChord } from './nodes';
 import { placeKey } from './rank';
-import { shownTabs } from './split';
+import { shownTabs, splitOf } from './split';
 
 /** Every tab of a chord in visual order: pinned (depth-first through folders and splits), then Today. To read (in a draft, see `nodeList`). */
 export function tabsInOrder(state: State, chordId: ChordId): TabNode[] {
@@ -132,6 +132,16 @@ export const isPrivateWindow = (state: State, windowId: WindowId): boolean => Bo
 export const isPrivateChord = (state: State, chordId: ChordId): boolean => Boolean(state.chords[chordId]?.private);
 /** An outside agent's chord (S18): in memory only, its tabs shown below your chord's. */
 export const isAgentChord = (state: State, chordId: ChordId): boolean => Boolean(state.chords[chordId]?.agent);
+
+/**
+ * #592: the chords with a proxy of their own on this computer that sync could carry (never a private window's or an
+ * agent's), by id, in order: what this computer's device record says, so the others can tell a chord that has none there.
+ */
+export const ownProxyChords = (state: State): string[] =>
+  Object.values(state.chords)
+    .filter((c) => c.proxy && !c.private && !c.agent)
+    .map((c) => c.id)
+    .sort();
 /** The agents' chords, oldest first. */
 export const agentChords = (state: State): Chord[] => Object.values(state.chords).filter((c) => c.agent).sort((a, b) => a.createdAt - b.createdAt);
 
@@ -178,4 +188,23 @@ export function windowsShowing(state: State, nodeId: NodeId): WindowId[] {
   return Object.values(state.windows)
     .filter((w) => shownTabs(state, w.id).includes(nodeId))
     .map((w) => w.id);
+}
+
+/**
+ * Move tab up / down (#562): the window's tab on screen, one place among its siblings in its list (its folder's, or
+ * its section's), as the sidebar's keyboard move does (Space, then ↑ ↓). A tab in a split moves with its split, the row
+ * it's listed as. Null when there's nothing to move, or it's already first or last.
+ */
+export function stepOf(state: State, windowId: WindowId, by: 1 | -1): { nodeId: NodeId; section: Section; index: number; parentId: NodeId | null } | null {
+  // The tab on screen: an agent's, when the window shows one over its chord (#573 r1, Opus's S1), never your tab hidden
+  // behind it. An agent's tab isn't yours to move: nothing.
+  const tabId = activeTabId(state, windowId);
+  const tab = tabId ? nodeOf(state, tabId) : undefined;
+  if (!tab || isAgentChord(state, tab.chordId)) return null;
+  const row = splitOf(state, tab.id) ?? tab;
+  const siblings = childrenIndex(state, row.chordId)(row.section, row.parentId);
+  const at = siblings.findIndex((s) => s.id === row.id);
+  const to = at + by;
+  if (at < 0 || to < 0 || to >= siblings.length) return null;
+  return { nodeId: row.id, section: row.section, index: to, parentId: row.parentId };
 }

@@ -31,7 +31,7 @@ import { guardOps, type GuardOps, type GuardSend } from './control/guard-world';
 import { failHeldForTests } from './control/sends';
 import { userLeaseLost } from './control/user-watch';
 import { frameSessionsOf } from './agents/pickers';
-import { app, BaseWindow, clipboard, nativeTheme, net, powerMonitor, session, shell, webContents, type ContextMenuParams, type Session, type WebContents } from 'electron';
+import { app, BaseWindow, clipboard, nativeTheme, net, powerMonitor, session, shell, webContents, type ContextMenuParams, type Session, type WebContents, webFrameMain } from 'electron';
 import type { ImportEnv } from '../import/detect';
 import { AdBlocking } from './ad-blocking/service';
 import { FILTER_LISTS } from './ad-blocking/lists';
@@ -96,12 +96,19 @@ import { playerRoot } from './player/paths';
 import { UPDATE_PUBLIC_KEY } from './update-key';
 import { takeUpdateFailure } from './update-outcome';
 import { RELEASE_DOWNLOADS } from './update-signing';
+import { brokenTimers, isTimerCallbackError, startTimerDiagnostic, timerDiagnosticWanted } from './timer-diagnostic';
 
 // A bug in main must never put up Electron's "JavaScript error" box (a native dialog that
 // beeps on Windows). Log it and keep going, as Electron does after that box is closed.
 // The E2E suite fails any test whose run logs one of these lines.
-process.on('uncaughtException', (error) => console.error('[chord] Uncaught exception in main:', error));
+process.on('uncaughtException', (error) => {
+  console.error('[chord] Uncaught exception in main:', error);
+  // Which timer fired with no callback (#514): test-only, right after the error so the E2E watch carries it.
+  if (timerDiagnosticWanted() && isTimerCallbackError(error)) console.error(`[chord] timer diagnostic (#514):\n${brokenTimers()}`);
+});
 process.on('unhandledRejection', (reason) => console.error('[chord] Unhandled rejection in main:', reason));
+// Test-only (CHORD_E2E_TIMER_DIAG=1): where each timer was made, for that diagnostic.
+if (timerDiagnosticWanted()) startTimerDiagnostic();
 
 // Before `ready`: privileged schemes, identity (decides userData), sandbox for every renderer.
 registerSchemes();
@@ -192,6 +199,9 @@ const passwords = new PasswordService({
 const passwordDetector = createPasswordDetector({
   preloadPath: join(import.meta.dirname, '../preload/passwords.cjs'),
   agentPath: join(import.meta.dirname, 'passwords/agent.js'),
+  // A frame sign-in's frames (#68): found by address at its submit, followed by tree node id.
+  frameOf: (processId, routingId) => webFrameMain.fromId(processId, routingId)?.frameTreeNodeId,
+  framesOf: (contents) => contents.mainFrame.framesInSubtree.map((frame) => ({ id: frame.frameTreeNodeId, url: frame.url })),
 });
 /** Work the first window doesn't need waits until launch is over. */
 const afterLaunch = new AfterLaunch();
@@ -1033,6 +1043,15 @@ if (!app.requestSingleInstanceLock()) {
       // Settings → Privacy → Proxy asks for proxy:status itself, every second while it shows a failing one.
       changed: () => proxyToasts(),
       // A proxy that just began failing: that session's open tabs are held, their pages closed (the owner's pick on #331).
+      // A route that changed (#467): the session's pages load again, on it (a stream or a WebSocket they opened before
+      // stays on the old route otherwise), and its extensions' running workers start again, as for a failing proxy.
+      rerouted: (ses) => {
+        // Its pages close and come back from their history on the new route (round 1 of #525: a reload left a page
+        // with a beforeunload handler, or a POST's answer, on the old one), and its extensions' running workers start
+        // again on it.
+        browser?.reroutePages(ses);
+        void browser?.extensions.restartIn(ses);
+      },
       failed: (ses) => {
         browser?.holdPages(ses);
         // Its extensions' workers, already running, send around the block too: they start again under it (SF-A).
@@ -1209,6 +1228,9 @@ if (!app.requestSingleInstanceLock()) {
       if (change.patches.some((p) => p.path[0] === 'settings' && (p.path[1] === 'safeBrowsing' || p.path[1] === 'googleFree'))) safeBrowsing.sync();
       // Google-free mode closes Chord Player: its CDM comes from Google, and the component updater asks Google again within a minute.
       if (change.state.settings.googleFree && change.patches.some((p) => p.path[0] === 'settings' && p.path[1] === 'googleFree')) void browser!.player.close();
+      // Which chords have a proxy of their own here, for this computer's sync record (#592): told when a chord comes or
+      // goes, or its proxy (or being private or an agent's) changes, never for a rename (#604 r1, N7).
+      if (change.patches.some((p) => p.path[0] === 'chords' && (p.path.length <= 2 || p.path[2] === 'proxy' || p.path[2] === 'private' || p.path[2] === 'agent'))) syncService?.ownProxies();
       // Counts on tabs follow their switch and the sites they're hidden for.
       if (change.patches.some((p) => p.path[0] === 'settings' && p.path[1] === 'tabCounts')) browser!.tabs.refreshCounts();
       // A failing proxy's toast, where it's due now (Carbon's SF3 on #331): presenting ends, a window shows another
@@ -1288,6 +1310,7 @@ if (!app.requestSingleInstanceLock()) {
           if (w && !w.isPrivate) void agents?.service?.toggleShare(nodeId, agentId);
         };
         agentBrowser.agentShareMenu = (nodeId) => agents?.service?.shareMenu(nodeId) ?? null;
+        agentBrowser.agentShares = () => agents?.service?.shares?.sharedNames() ?? new Map();
         agentBrowser.agentSharing = () => agents?.service?.sharing ?? false;
         // #358: an agent's tabs stay parked (painting off screen) for its session, not only while its bar says working.
         agentBrowser.agentFullSpeedTabs = () => agents?.service?.chords?.fullSpeedTabs() ?? [];
@@ -1334,6 +1357,7 @@ if (!app.requestSingleInstanceLock()) {
       assistant?.userMovedPage(contents, going === 'back' ? 'Back' : going === 'forward' ? 'Forward' : typeof going === 'object' ? 'a page you opened' : going === 'stay' ? 'your answer to a warning' : 'a reload');
     };
     browser.userInput = (nodeId, why) => assistant?.userUsedTab(nodeId, why);
+    browser.userWindowInput = (contents) => assistant?.userUsedWindow(contents);
     browser.screenChanged = () => assistant?.screenChanged();
     // Ctrl+. / ⌘.: every agent, and every assistant reply, stops.
     browser.stopAll = () => {
@@ -1414,6 +1438,7 @@ if (!app.requestSingleInstanceLock()) {
       toast: (windowId, toast) => browser!.window(windowId)?.toast(toast),
       gate: importGate,
       passwords: passwordTransfers,
+      agentShares: () => browser?.agentShares?.() ?? new Map(),
     });
     // Your data's sync (S15 §6–§8): chord-data's thread and its worker do the work; main keeps the key and applies what comes in.
     syncService = new SyncService({
@@ -1423,6 +1448,7 @@ if (!app.requestSingleInstanceLock()) {
       effects: { syncSites: (sites, gone) => browser!.effects.syncSites(sites, gone) },
       toast: (windowId, toast) => browser!.window(windowId)?.toast(toast),
       lastWindow: () => browser!.lastBrowserWindow()?.id ?? null,
+      agentShares: () => browser?.agentShares?.() ?? new Map(),
       notify: (view) => browser?.syncChanged(view),
       info: () => ({ name: hostname().slice(0, 100) || 'This computer', os: platform === 'darwin' ? 'macOS' : platform === 'win32' ? 'Windows' : 'Linux', app: app.getVersion() }),
       platform,
@@ -1430,6 +1456,8 @@ if (!app.requestSingleInstanceLock()) {
       // Tests only (development builds): no keyring, on any system, so a relaunch asks for the passphrase again.
       noKeyring: devEnv('CHORD_E2E_NO_KEYRING') === '1',
     });
+    // This computer's own-proxy chords, as they are at launch (#592).
+    syncService.ownProxies();
     store.onRespawn(() => {
       void syncService?.restarted();
       // The vault's key went with chord-data: locked until it's opened again.
@@ -1506,7 +1534,7 @@ if (!app.requestSingleInstanceLock()) {
           let ops = guardsForTests.get(contents);
           if (!ops) {
             const send: GuardSend = (method, params, sessionId) => contents.debugger.sendCommand(method, params, sessionId).catch(() => null);
-            guardsForTests.set(contents, (ops = guardOps(send, () => frameSessionsOf(contents), 'chord-test')));
+            guardsForTests.set(contents, (ops = guardOps(send, () => frameSessionsOf(contents), 'chord-test', contents)));
           }
           return (ops[op] as (...a: unknown[]) => unknown)(...args);
         },

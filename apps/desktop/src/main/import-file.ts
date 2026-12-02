@@ -16,6 +16,7 @@
  * the file is read (main/passwords/transfer.ts), and come in last, as chosen,
  * into an open vault; the same Undo takes them back.
  */
+import { noLongerShared, sharesEnded } from './agents/shares';
 import { rm } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { importedText, sortedChords, uuidv7, type Command, type AssistantThread, type MergePart, type PasswordImportChoices, type Platform, type SiteEffects, type State, type WindowId } from '@chord/core';
@@ -38,6 +39,8 @@ const MAX_UNDO_PARTS = 10_000;
 const NONE: FileImportCounts = { chords: 0, tabs: 0, favorites: 0, other: 0, effects: 0, settings: 0, pages: 0, chats: 0 };
 
 export interface FileImporterOptions {
+  /** #548 r2: every tab shared with an agent now, and with whom: the import's toast says which shares it ended. */
+  agentShares?(): ReadonlyMap<string, string>;
   /** The import process's script, as built (out/main/import-file.js). */
   workerPath: string;
   database: string;
@@ -243,6 +246,8 @@ export class FileImporter {
     let total = 0;
     let done = 0;
     const report = (phase: FileImportProgress['phase']) => record.notify({ importId, phase, done, total, counts: { ...counts } });
+    // A tab the import moves to other sign-ins stops being shared with an agent: its toast says so (#548 r2).
+    const sharedBefore = this.options.agentShares?.() ?? new Map();
     let failed = false;
     try {
       // What's pending is in chord.db, which the plan weighs the file against.
@@ -305,7 +310,9 @@ export class FileImporter {
     report(failed ? 'failed' : 'done');
     // Whatever landed, even from an import that stopped part way, gets its Undo.
     const landed = Boolean(this.options.state().imports[importId]) || counts.pages > 0 || counts.chats > 0 || counts.effects > 0 || Boolean(record.passwords);
-    const message = !failed ? importedText(counts) : landed ? `${importedText(counts)}. Chord couldn’t import all of it.` : `Chord couldn’t import ${name}`;
+    const ended = noLongerShared(sharesEnded(sharedBefore, this.options.agentShares?.() ?? new Map()));
+    const said = !failed ? importedText(counts) : landed ? `${importedText(counts)}. Chord couldn’t import all of it.` : `Chord couldn’t import ${name}`;
+    const message = ended ? `${said} Some of your tabs are ${ended}.` : said;
     this.options.toast(windowId, { id: `import:${importId}`, message, ...(landed ? { action: { label: 'Undo', command: { t: 'import.undo', importId } } } : {}) });
   }
 

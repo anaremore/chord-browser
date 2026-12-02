@@ -27,6 +27,7 @@ import { contextBridge, ipcRenderer } from 'electron';
 import { installAgentGuard, installFrameGuard } from './agent-guard';
 import { installCopyReport } from './copy-report';
 import { holdForAgent } from './agent-hold';
+import { keepListening } from './keep-listening';
 import { shareHook, watchShares } from './share-hook';
 
 /** The page's globals this touches (the preload's project has no DOM types; this runs in the page's own world). */
@@ -140,6 +141,60 @@ const isTop = (() => {
   }
 })();
 const { protocol } = (globalThis as unknown as { location: { protocol: string } }).location;
+// #601 (#609 r1, SF-4): the page's sandbox, read from this world at its document's start, before the page's scripts and
+// whatever its load waits on: #68's probe (Chromium's message; '' is refused either way, so nothing changes) and whether
+// its origin is opaque. Main hears it only for a popup's tab it watches (tabs.ts' watchSandbox), the top frame's only.
+if ((protocol === 'https:' || protocol === 'http:') && isTop) {
+  const page = globalThis as unknown as { document: { domain: string }; origin: string; location: { href: string } };
+  let domain: string;
+  try {
+    page.document.domain = '';
+    domain = 'no throw';
+  } catch (error) {
+    domain = String((error as { message?: unknown } | null)?.message);
+  }
+  // Only an http(s) page runs this: its own document (#609 r2, BL-1), never Chromium's error page.
+  // Its address too: the page menu takes a report only for the document it's on (#606, SF3).
+  // Whether its scripts run isn't read here: this world can't tell (it said they ran with JavaScript off), and a
+  // <noscript> parse is a Trusted Types sink (#617 r1, B). Main's look reads it (tabs.ts' SANDBOX_LOOK).
+  ipcRenderer.send('page:sandbox', { domain, opaque: page.origin === 'null', web: true, url: page.location.href });
+}
+// #619: a link you clicked in this top document that opens a new window (target=_blank): told to main, from this world,
+// so Peek or a mini window can load it right there. A trusted, plain left click only (a script's click isn't trusted;
+// a modifier asks for a tab behind); a frame's links never reach here. Heard as the click bubbles to the window, after
+// the link's own handlers (#629 r1, Opus's S1): one that cancelled it (and may have a frame open that address instead)
+// is never told; one cancelled later still (a window listener after this one) is taken back a task on. A page that stops
+// the click before it gets here: not told, and the link opens behind as any.
+if ((protocol === 'https:' || protocol === 'http:') && isTop) {
+  type Clicked = { isTrusted: boolean; button: number; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean; altKey: boolean; defaultPrevented: boolean; composedPath(): unknown[] };
+  type Anchor = { tagName?: unknown; href?: unknown; target?: unknown; hasAttribute?(name: string): boolean };
+  const linkOf = (event: Clicked): Anchor | undefined => {
+    // In a shadow root, or an image map's <area> (#629 r1, N2): the first link on the click's path.
+    for (const node of event.composedPath()) {
+      const n = node as Anchor;
+      const tag = typeof n.tagName === 'string' ? n.tagName.toUpperCase() : '';
+      if ((tag === 'A' || tag === 'AREA') && n.hasAttribute?.('href')) return n;
+    }
+    return undefined;
+  };
+  (globalThis as unknown as { addEventListener(type: string, listener: (event: Clicked) => void, capture: boolean): void }).addEventListener(
+    'click',
+    (event) => {
+      try {
+        if (!event.isTrusted || event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+        const a = linkOf(event);
+        if (!a || String(a.target).toLowerCase() !== '_blank' || typeof a.href !== 'string') return;
+        ipcRenderer.send('page:linkClick', { href: a.href });
+        setTimeout(() => {
+          if (event.defaultPrevented) ipcRenderer.send('page:linkClick', { href: null });
+        }, 0);
+      } catch {
+        // Nothing said: the link opens as any new-tab link from a floating page does.
+      }
+    },
+    false,
+  );
+}
 // Web pages only: not an extension's pages, which share the session, nor a blank frame's.
 if ((protocol === 'https:' || protocol === 'http:') && isTop) {
   // The page calls this through the bridge: only the value crosses, and main takes only the top frame's.
@@ -150,8 +205,23 @@ if ((protocol === 'https:' || protocol === 'http:') && isTop) {
 // (S18 M2e-2a, F4), in the top frame only (your tabs' frames get no preload: focus that ends in one is refused).
 if (!agentTab && isTop && (protocol === 'https:' || protocol === 'http:')) {
   installAgentGuard(globalThis as unknown as Parameters<typeof installAgentGuard>[0]);
-  // The page copying: reported, so the assistant's lease puts back only what the page copied (copy-report.ts).
-  installCopyReport(globalThis as unknown as Parameters<typeof installCopyReport>[0], () => ipcRenderer.send('page:copied'));
+  // The page copying: reported, so the assistant's lease puts back only what the page copied (copy-report.ts). Put back
+  // after the page rewrites itself (#531: document.open() takes the listeners away), but no longer trusted: the page
+  // can add its own listener first in the same task, and stop the copy event before this one hears it (#560 round 1,
+  // B1). So the rewrite is said once, and main takes any change of the clipboard during a lease there as the page's,
+  // until the tab's top frame has another document.
+  const copied = () => ipcRenderer.send('page:copied');
+  let unheardSaid = false;
+  keepListening(
+    globalThis as unknown as Parameters<typeof keepListening>[0],
+    (globalThis as unknown as { document: unknown }).document,
+    () => installCopyReport(globalThis as unknown as Parameters<typeof installCopyReport>[0], copied, (run) => void setTimeout(run, 0)),
+    () => {
+      if (unheardSaid) return;
+      unheardSaid = true;
+      ipcRenderer.send('page:copyUnheard');
+    },
+  );
 }
 // Sharing's watch (#510, share-hook.ts): the page's shared tracks, followed from this world, so main can tell when its
 // share is over and stop it from the sidebar. The hook goes into the page's world now, before any of its scripts; an
@@ -171,23 +241,31 @@ if (!agentTab && isTop && (protocol === 'https:' || protocol === 'http:')) {
 if (agentTab && protocol !== 'chrome-extension:' && protocol !== 'devtools:') {
   const held = (kind: 'dialog' | 'file', detail: string) => ipcRenderer.send('page:agentHeld', { kind, detail: String(detail).slice(0, 500) });
   contextBridge.executeInMainWorld({ func: holdForAgent, args: [held] });
-  // Print (#115 PR 2): the hold's stub (agents/agent-scripts.ts' PAGE_LACKS) refuses it and says so with this event,
-  // heard here in this frame's own world first (capture, before any of the page's) and cancelled, so a frame with no
-  // preload of its own passes it up instead. At most one each 100 ms, for the IPC only: main keeps one note per tab and
-  // way until the agent hears it (agents/chords.ts), so a page that loops on print, or 25 frames, say it once (#336,
-  // Fable's S3), and a second print another way a moment later is said too.
+  // Print (#115 PR 2): the hold's stub (agents/agent-scripts.ts' PAGE_LACKS) refuses it and says so through a function
+  // this preload put on its window as the document started (#531: never an event, whose listener document.open() takes
+  // away): non-configurable, under Symbol.for('chord.printHeld'). The stub climbs to the outermost frame of its origin,
+  // whose preload's it is, so a blank frame (no preload) says it there. At most one each 100 ms, for the IPC only: main
+  // keeps one note per tab and way until the agent hears it (agents/chords.ts), so a page that loops on print, or 25
+  // frames, say it once (#336, Fable's S3), and a second print another way a moment later is said too. (A page that calls
+  // it says only that it tried to print.)
   let printedAt = -Infinity;
-  (globalThis as unknown as { addEventListener(type: string, listener: (event: { detail: unknown; preventDefault(): void }) => void, capture: boolean): void }).addEventListener(
-    'chord:print-held',
-    (event) => {
-      event.preventDefault();
-      const now = performance.now();
-      if (now - printedAt < 100) return;
-      printedAt = now;
-      ipcRenderer.send('page:agentHeld', { kind: 'print', detail: event.detail === 'execCommand' ? 'document.execCommand("print")' : 'window.print()' });
+  const printHeld = (how: unknown) => {
+    const now = performance.now();
+    if (now - printedAt < 100) return;
+    printedAt = now;
+    ipcRenderer.send('page:agentHeld', { kind: 'print', detail: how === 'execCommand' ? 'document.execCommand("print")' : 'window.print()' });
+  };
+  contextBridge.executeInMainWorld({
+    func: (tell: (how: unknown) => void) => {
+      try {
+        Object.defineProperty(globalThis, Symbol.for('chord.printHeld'), { value: (how: unknown) => tell(how === 'execCommand' ? 'execCommand' : 'print'), writable: false, enumerable: false, configurable: false });
+      } catch {
+        // Already there: a frame's initial blank document whose Window its first real document reuses (a popup, a
+        // srcdoc frame) had its own, which stays, and still reaches this frame's preload.
+      }
     },
-    true,
-  );
+    args: [printHeld],
+  });
   const guardWindow = globalThis as unknown as Parameters<typeof installAgentGuard>[0];
   // The guard while an agent's text and keys go in: the window's first listeners (agent-guard.ts). A frame's blocks
   // every key and insertion while main has it up (an agent's input is never for a frame), and says so.
@@ -202,17 +280,21 @@ if (agentTab && protocol !== 'chrome-extension:' && protocol !== 'devtools:') {
     );
   // A click on a file input (yours, in the agent's tab) opens no picker: it would act for the agent. On the window,
   // the first listener there, so a page's own capture listener can't stop it first (Neon's review of #110). Behind it,
-  // main's interception holds any picker that still opens (agents/pickers.ts).
+  // main's interception holds any picker that still opens (agents/pickers.ts). Put back after the page rewrites itself
+  // (#531: document.open() takes it away), but then no longer first: a listener the page adds in the same task can stop
+  // the click before it (#560 round 1, S1), and main's interception is what holds the picker.
   const win = globalThis as unknown as { addEventListener(type: string, listener: (event: { composedPath(): unknown[]; preventDefault(): void }) => void, capture: boolean): void };
-  win.addEventListener(
-    'click',
-    (event) => {
-      const target = event.composedPath()[0] as { tagName?: string; type?: string } | undefined;
-      if (target?.tagName === 'INPUT' && target.type === 'file') {
-        event.preventDefault();
-        held('file', 'a file input');
-      }
-    },
-    true,
-  );
+  keepListening(globalThis as unknown as Parameters<typeof keepListening>[0], (globalThis as unknown as { document: unknown }).document, () => {
+    win.addEventListener(
+      'click',
+      (event) => {
+        const target = event.composedPath()[0] as { tagName?: string; type?: string } | undefined;
+        if (target?.tagName === 'INPUT' && target.type === 'file') {
+          event.preventDefault();
+          held('file', 'a file input');
+        }
+      },
+      true,
+    );
+  });
 }
