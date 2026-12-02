@@ -8,7 +8,8 @@
  * Sharing ends when you stop it (the bar's Stop sharing, the tab menu, the
  * key), when the tab closes, when it leaves the site it was shared on (or goes
  * to one you keep private), when it stops being a tab of yours (moved to a
- * private window's chord), or when the agent goes.
+ * private window's chord), when it moves to other sign-ins (another chord's
+ * profile, or its chord's own changing: #546), or when the agent goes.
  *
  * Each shared tab's bar says so (LiveTab.agent, state `shared`); a tab whose
  * page was made again (it slept) gets it back.
@@ -49,6 +50,8 @@ export interface SharedWith {
 interface Share extends SharedWith {
   /** The site it was shared on: leaving it ends the share. */
   site: string;
+  /** The sign-ins it was shared with (its chord's profile): other sign-ins end the share (#546). */
+  profileId: string;
   /** S20 (#578): the agent may act here (never by default, never kept past the share). */
   act: boolean;
   /**
@@ -99,7 +102,7 @@ export class AgentShares {
     if (before && (before.agentId !== agent.agentId || before.site !== site)) this.end(nodeId);
     // Shared again with the same agent on the same site: its right to act, and its pause, stay as they were.
     const kept = this.shares.get(nodeId) ?? null;
-    this.shares.set(nodeId, { ...agent, site, act: kept?.act ?? false, paused: kept?.paused ?? false });
+    this.shares.set(nodeId, { ...agent, site, act: kept?.act ?? false, paused: kept?.paused ?? false, profileId: state.chords[node.chordId]!.profileId });
     this.showBar(nodeId);
     return true;
   }
@@ -122,6 +125,11 @@ export class AgentShares {
   sharedWith(nodeId: NodeId): SharedWith | null {
     const share = this.shares.get(nodeId);
     return share ? { agentId: share.agentId, name: share.name, chordId: share.chordId } : null;
+  }
+
+  /** Every shared tab, with the agent it's shared with (its name): what a toast compares before and after (#548 r2). */
+  sharedNames(): ReadonlyMap<NodeId, string> {
+    return new Map([...this.shares].map(([id, s]) => [id, s.name]));
   }
 
   /** S20 (#578): what the agent may do in the tab; `read` for a tab not shared, or with SHARED_ACTING_RELEASED off. */
@@ -190,12 +198,16 @@ export class AgentShares {
     for (const id of [...this.shares.keys()]) this.end(id);
   }
 
-  /** After a change: shares whose tab closed, left its site or stopped being yours end; a bar lost with its page comes back. */
+  /** After a change: shares whose tab closed, left its site or its sign-ins, or stopped being yours end; a bar lost with its page comes back. */
   private settle(): void {
     const state = this.deps.store.state;
     for (const [id, share] of [...this.shares]) {
       const node = nodeOf(state, id);
-      const stays = node?.kind === 'tab' && shareable(state, id, this.deps.neverSites()) && siteOfUrl(node.url) === share.site;
+      const stays =
+        node?.kind === 'tab' &&
+        shareable(state, id, this.deps.neverSites()) &&
+        siteOfUrl(node.url) === share.site &&
+        state.chords[node.chordId]?.profileId === share.profileId;
       if (!stays) this.end(id);
       // Only a bar lost with its page comes back: another's on the tab (the assistant acting there) stays until it clears it.
       else if (state.live[id] && !state.live[id]!.agent) this.showBar(id);
@@ -227,4 +239,21 @@ export class AgentShares {
     if (this.deps.store.state.live[nodeId]?.agent?.state === 'shared') this.deps.store.dispatch({ t: 'tab.live', nodeId, live: { agent: null } });
     this.deps.ended?.(nodeId, share.agentId);
   }
+}
+
+/**
+ * #548 r2: the agents whose shares ended between two looks (`sharedNames`), once each, in order: a sign-ins change's
+ * toast says so (only when one ended).
+ */
+export function sharesEnded(before: ReadonlyMap<string, string>, after: ReadonlyMap<string, string>): string[] {
+  const names: string[] = [];
+  for (const [id, name] of before) if (!after.has(id) && !names.includes(name)) names.push(name);
+  return names;
+}
+
+/** #548 r2: "no longer shared with Codex" (or "Codex and Claude Code"), for a toast's clause; '' when none ended. */
+export function noLongerShared(names: readonly string[]): string {
+  if (!names.length) return '';
+  const who = names.length === 1 ? names[0]! : `${names.slice(0, -1).join(', ')} and ${names.at(-1)!}`;
+  return `no longer shared with ${who}`;
 }
