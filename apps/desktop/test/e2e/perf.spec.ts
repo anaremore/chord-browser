@@ -2209,7 +2209,7 @@ async function chordDataMemory(app: ElectronApplication): Promise<number> {
 
 /**
  * Where the sync row is (#662): it hung once on Windows, and a timeout alone says nothing of where. Printed only when it
- * times out: each step with its time, then whether main and chord-data still answer.
+ * times out: each step with its time, whether main and chord-data still answer, then whether Chord can quit and what's left.
  */
 let syncSteps: { what: string; at: number }[] = [];
 let syncApp: ElectronApplication | undefined;
@@ -2220,10 +2220,10 @@ test.afterEach(async () => {
   syncSteps = [];
   syncApp = undefined;
   if (test.info().status !== 'timedOut' || steps.length === 0) return;
-  const answers = async (ask: () => Promise<unknown>) => {
+  const answers = async (ask: () => Promise<unknown>, ms = 5000) => {
     const t0 = Date.now();
     let timer: NodeJS.Timeout | undefined;
-    const late = new Promise<string>((done) => (timer = setTimeout(() => done('no answer in 5 s'), 5000)));
+    const late = new Promise<string>((done) => (timer = setTimeout(() => done(`no answer in ${ms / 1000} s`), ms)));
     const answer = ask().then(
       (value) => `answers in ${Date.now() - t0} ms: ${JSON.stringify(value)}`,
       (error: unknown) => `fails: ${String(error).slice(0, 300)}`,
@@ -2232,9 +2232,29 @@ test.afterEach(async () => {
   };
   const now = Date.now();
   const lines = steps.map((s, i) => `  ${s.what}: ${(steps[i + 1]?.at ?? now) - s.at} ms${i === steps.length - 1 ? ' (stuck here)' : ''}`);
+  let processes: { pid: number; what: string }[] = [];
   if (app) {
-    lines.push(`  main ${await answers(() => app.evaluate(({ app: electronApp }) => electronApp.getAppMetrics().map((m) => `${m.name ?? m.type} ${m.pid}`)))}`);
+    lines.push(
+      `  main ${await answers(async () => {
+        processes = await app.evaluate(({ app: electronApp }) => electronApp.getAppMetrics().map((m) => ({ pid: m.pid, what: m.name ?? m.type })));
+        return processes.map((p) => `${p.what} ${p.pid}`);
+      })}`,
+    );
     lines.push(`  chord-data ${await answers(async () => slowest((await syncHook<SyncTimings>(app, 'syncTimings')).steps))}`);
+  }
+  if (app) {
+    // Quitting as a person would: main allows 2 s for each part of it, so 20 s is far past a slow one.
+    lines.push(`  quit ${await answers(() => app.close().then(() => 'closed'), 20_000)}`);
+    const alive = (pid: number) => {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch (error) {
+        // Windows won't let us open a sandboxed process (EPERM): it's still there.
+        return (error as NodeJS.ErrnoException).code === 'EPERM';
+      }
+    };
+    lines.push(`  left running: ${processes.filter((p) => alive(p.pid)).map((p) => `${p.what} ${p.pid}`).join(', ') || (processes.length > 0 ? 'none' : 'unknown (main never answered)')}`);
   }
   console.log(`#662: the sync row timed out\n${lines.join('\n')}`);
 });
