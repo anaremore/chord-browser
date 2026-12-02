@@ -93,13 +93,13 @@ describe('the speech engine, from main', () => {
     expect(t.last().given).toHaveLength(1);
   });
 
-  it('answers that aren’t this piece’s, or aren’t answers, are ignored', async () => {
+  it('answers that aren’t this piece’s are ignored', async () => {
     const t = setup();
     const a = outcome(t.engine.write(piece(3, 1)));
     // Words before it's even loaded.
     t.last().say({ says: 'words', session: 3, piece: 1, text: 'too early' });
     t.last().ready();
-    for (const m of [null, 'words', {}, { says: 'words' }, { says: 'words', session: 3, piece: 0, text: 'x' }, { says: 'words', session: 2, piece: 1, text: 'x' }, { says: 'words', session: 3, piece: 1, text: 5 }, { says: 'words', session: 3, piece: 1, text: 'x'.repeat(4001) }, { says: 'failed', session: 2, piece: 1 }, { says: 'ready' }]) t.last().say(m);
+    for (const m of [{ says: 'words', session: 3, piece: 0, text: 'x' }, { says: 'words', session: 2, piece: 1, text: 'x' }, { says: 'failed', session: 2, piece: 1 }, { says: 'ready' }]) t.last().say(m);
     await settle();
     expect(a.is).toBe('open');
     expect(t.last().given).toHaveLength(1);
@@ -107,6 +107,38 @@ describe('the speech engine, from main', () => {
     t.last().words('again', piece(3, 1));
     await settle();
     expect(a.is).toBe('words: mine');
+  });
+
+  it.each([null, 'words', {}, { says: 'words' }, { says: 'words', session: 3, piece: 1, text: 5 }, { says: 'words', session: 3, piece: 1, text: 'x'.repeat(4001) }])('an engine that says what none can is ended, and the piece goes to a new one: %j', async (nonsense) => {
+    const t = setup();
+    const a = outcome(t.engine.write(piece(3, 1)));
+    const broken = t.last();
+    broken.ready();
+    broken.say(nonsense);
+    expect(broken.told).toBe(true);
+    broken.words('not any more', piece(3, 1));
+    await settle();
+    expect(t.engines).toHaveLength(2);
+    t.last().ready();
+    t.last().words('mine');
+    await settle();
+    expect(a.is).toBe('words: mine');
+  });
+
+  it('the same before it’s loaded, and with nothing to do', async () => {
+    const t = setup();
+    t.engine.warm();
+    t.last().say({ says: 'hello' });
+    expect(t.last().told).toBe(true);
+    await settle();
+    expect(t.engine.running).toBe(false);
+    t.engine.warm();
+    t.last().ready();
+    t.last().say(1);
+    expect(t.last().told).toBe(true);
+    await settle();
+    expect(t.engines).toHaveLength(2);
+    expect(t.engine.running).toBe(false);
   });
 
   it.each<[string, (t: ReturnType<typeof setup>) => Promise<void> | void]>([
@@ -294,6 +326,7 @@ describe('the speech engine, from main', () => {
   it('only what an engine can say is taken', () => {
     expect(engineSays({ says: 'ready', more: 1 })).toEqual({ says: 'ready' });
     expect(engineSays({ says: 'words', session: 1, piece: 0, text: 'a', more: 1 })).toEqual({ says: 'words', session: 1, piece: 0, text: 'a' });
+    expect(engineSays({ says: 'words', session: 1, piece: 0, text: 'pay\u0000 \u202Eyou\u2066 né\r\n\u200Dso\u001B' })).toMatchObject({ text: 'pay you né\u200Dso' });
     for (const m of [{ says: 'failed', session: 1.5, piece: 0 }, { says: 'failed', session: NaN, piece: 0 }, { says: 'failed', session: '1', piece: 0 }, { says: 'other', session: 1, piece: 0 }, []]) expect(engineSays(m)).toBeNull();
   });
 });

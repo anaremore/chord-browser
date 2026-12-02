@@ -1,5 +1,5 @@
 /** The audio main holds for a dictation (S21, main/dictation/audio.ts): its limits, its pieces, and that it's wiped. */
-import { DICTATION_MAX_SECONDS, DICTATION_PIECE_SECONDS, DICTATION_RATE, dictationBuilt, DICTATION_RELEASED } from '@chord/core';
+import { DICTATION_MAX_SECONDS, DICTATION_PIECE_SECONDS, DICTATION_RATE, dictationBuilt, DICTATION_RELEASED, dictationThreads } from '@chord/core';
 import { describe, expect, it } from 'vitest';
 import { HeldAudio } from '../../src/main/dictation/audio';
 
@@ -118,7 +118,7 @@ describe('held audio', () => {
 });
 
 describe('pieces', () => {
-  it.each([0.1, 5, 19.99, 20, 20.01, 33, 60, 119.9, 120])('%s s: everything once, in order, none over 20 s, whatever the messages’ sizes', (seconds) => {
+  it.each([0.1, 5, 9.99, 10, 10.01, 20, 33, 60, 119.9, 120])('%s s: everything once, in order, none over 10 s, whatever the messages’ sizes', (seconds) => {
     const samples = speech(seconds);
     const all = [160, 1600, RATE].map((size) => pieces(samples, size));
     for (const list of all) {
@@ -143,7 +143,7 @@ describe('pieces', () => {
   });
 
   it('waits while a piece may still grow', () => {
-    const audio = held(speech(20));
+    const audio = held(speech(DICTATION_PIECE_SECONDS));
     expect(audio.pieceEnd(0, false)).toBeNull();
     expect(audio.pieceEnd(0, true)).toBe(PIECE);
     audio.append(new Int16Array(1));
@@ -151,11 +151,15 @@ describe('pieces', () => {
     expect(new HeldAudio().pieceEnd(0, true)).toBeNull();
   });
 
-  it('no pauses at all, and pure silence: still at most 20 s', () => {
+  it('no pauses at all, and pure silence: still at most 10 s', () => {
     for (const samples of [new Int16Array(50 * RATE).fill(9000), new Int16Array(50 * RATE)]) {
       for (const [from, end] of pieces(samples, 1600)) expect(end - from).toBeLessThanOrEqual(PIECE);
     }
   });
+});
+
+describe('the engine’s threads', () => {
+  it.each([[1, 1], [2, 1], [3, 2], [4, 4], [8, 4], [128, 4], [0, 1], [NaN, 1]])('%s cores: %s', (cores, threads) => expect(dictationThreads(cores)).toBe(threads));
 });
 
 describe('the release switch', () => {

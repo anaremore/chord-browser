@@ -4,6 +4,7 @@
  * only as something that takes messages, answers them, and can end (`EngineRun`).
  *
  * - Every piece has its session and number, and an answer with another's is ignored: a late one never lands.
+ * - It can say three things (`EngineSays`). One that says anything else is broken, or someone else's: it's ended, as after a crash.
  * - Loading and each piece have a time limit. Past it, the engine is ended.
  * - An engine that ends, or is ended for being slow, has the same piece once more in a new one. Never when memory is low:
  *   the next would end the same way.
@@ -45,7 +46,7 @@ export class EngineError extends Error {
 
 /** Loading took one or two seconds, and up to 28 in a busy container, reading 650 MB from a slow disk (webassembly.md). */
 export const LOAD_MS = 60_000;
-/** A 20-second piece took under a second, and some seconds in a busy container. */
+/** A 10-second piece took one to two seconds, and up to 13 on a swamped computer (webassembly.md). */
 export const PIECE_MS = 30_000;
 export const IDLE_MS = 60_000;
 /** How long an engine that was told to end is waited for. */
@@ -68,7 +69,10 @@ interface Run {
   whenGone: (() => void)[];
 }
 
-/** An engine's message, if it's one it can say. */
+/** What words never have in them: control characters, and marks that turn the writing's direction. */
+const NOT_WORDS = /[\p{Cc}\p{Bidi_Control}]/gu;
+
+/** An engine's message, if it's one it can say. Its words are made plain. */
 export function engineSays(message: unknown): EngineSays | null {
   if (!message || typeof message !== 'object') return null;
   const m = message as Record<string, unknown>;
@@ -77,7 +81,7 @@ export function engineSays(message: unknown): EngineSays | null {
   if (!Number.isSafeInteger(session) || !Number.isSafeInteger(piece)) return null;
   if (m['says'] === 'failed') return { says: 'failed', session: session as number, piece: piece as number };
   if (m['says'] !== 'words' || typeof m['text'] !== 'string' || m['text'].length > MAX_TEXT) return null;
-  return { says: 'words', session: session as number, piece: piece as number, text: m['text'] };
+  return { says: 'words', session: session as number, piece: piece as number, text: m['text'].replace(NOT_WORDS, '') };
 }
 
 export class DictationEngine {
@@ -190,7 +194,7 @@ export class DictationEngine {
   private said(run: Run, message: unknown): void {
     if (run !== this.run) return;
     const m = engineSays(message);
-    if (!m) return;
+    if (!m) return this.failed('crashed');
     if (m.says === 'ready') {
       if (run.ready) return;
       run.ready = true;

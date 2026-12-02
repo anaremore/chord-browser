@@ -19,7 +19,13 @@ export const DICTATION_RATE = 16_000;
 export const DICTATION_MAX_SECONDS = 120;
 
 /**
- * The longest piece the engine is given, in seconds. Longer ones ended the process in the engine test, and took longer
- * after you stop talking; pieces were more accurate too (evidence.md).
+ * The longest piece the engine is given, in seconds. The wait after the last word is for the last piece alone, and on a
+ * slow computer 20 s ones waited about twice as long (webassembly.md).
  */
-export const DICTATION_PIECE_SECONDS = 20;
+export const DICTATION_PIECE_SECONDS = 10;
+
+/**
+ * The engine's threads, for the logical cores the system reports: four at most, since more were slower on eight cores
+ * (webassembly.md). With fewer than four cores one stays free for Chord, and there's always one to work with.
+ */
+export const dictationThreads = (cores: number): number => (cores >= 4 ? 4 : Math.max(1, Math.floor(cores) - 1 || 1));
