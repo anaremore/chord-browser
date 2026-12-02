@@ -30,7 +30,9 @@ export default defineConfig({
   // About one test in each CI run (of some 1,800 across the runners) stalls on a shared machine, never the same one
   // twice, and none reproduce in the Linux container. One retry on CI: Playwright still reports those as flaky,
   // and a real failure, a performance baseline's included, fails both tries.
-  retries: process.env['CI'] ? 1 : 0,
+  // The #662 probe (this branch only, never merged): the first hit ends the run, its diagnostic printed.
+  retries: 0,
+  maxFailures: 1,
   // One app at a time: each test launches its own Electron instance.
   workers: 1,
   // On CI, a JSON report too: scripts/ci/flaky-summary.mjs lists every test that passed only on its retry in the job's
