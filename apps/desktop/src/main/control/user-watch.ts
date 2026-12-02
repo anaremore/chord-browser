@@ -134,6 +134,9 @@ interface Lease {
   copyPending?: boolean;
   /** Another copy report came while one was being taken (#560 round 2, SF1). */
   copyAgain?: boolean;
+  /** Takings started, and the latest one whose copy is kept: an older one that ends later never replaces it (#653). */
+  copyTakings?: number;
+  copyTaken?: number;
   /**
    * #560 round 2, NB1: the page's copy report can't be trusted during this lease (its top document rewrote itself
    * before or during it). Kept on the lease: a navigation the page makes meanwhile never clears it for this lease.
@@ -1011,6 +1014,12 @@ function unloadKept(contents: WebContents): void {
  * #150). Your own copy never comes here: your key ends the lease first. One taking at a time (#560 round 1, Opus): a
  * report while one is under way puts it off another moment (round 2, SF1: the last copy is the one taken), up to
  * COPY_SETTLE_MAX_MS from the first, so a page that copies in a loop takes one timer at a time and one snapshot.
+ *
+ * Each copy is reported twice (preload/copy-report.ts). On most pages the second report comes within the first's moment,
+ * so there's one snapshot. A page listener slower than that has two: the first may hold what was there before the page
+ * wrote, until the second replaces it. It's taken all the same, since the second report may never come (the page gone).
+ * The two can overlap, so an older taking that ends later is dropped (#653). One that's only followed by another is
+ * kept: a page that copies in a loop would otherwise never have a copy to know it by.
  */
 export function userTabCopied(contents: object): void {
   const lease = leases.get(contents as WebContents);
@@ -1020,6 +1029,7 @@ export function userTabCopied(contents: object): void {
     return;
   }
   lease.copyPending = true;
+  const taking = (lease.copyTakings = (lease.copyTakings ?? 0) + 1);
   const first = Date.now();
   const settle = () =>
     new Promise<void>((done) => {
@@ -1037,7 +1047,9 @@ export function userTabCopied(contents: object): void {
     // Your own input ended the lease meanwhile: what's there is yours (#374, Neon's B2a).
     if (lease.userEnded) return;
     const copy = await takeClipboard(lease.deps);
-    if (!lease.userEnded) lease.pageCopy = copy;
+    if (lease.userEnded || taking < (lease.copyTaken ?? 0)) return;
+    lease.copyTaken = taking;
+    lease.pageCopy = copy;
   });
 }
 
