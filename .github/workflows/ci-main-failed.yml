@@ -23,10 +23,29 @@ jobs:
     timeout-minutes: 5
     # This workflow's alone: nothing else can write issues.
     permissions:
+      contents: read
       actions: read
       issues: write
+      checks: read
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: scripts/ci
+          persist-credentials: false
+      # A run that failed only because some job never got a runner is run again (ci-runner-retry.yml, #674): no issue
+      # for it while tries are left; a later attempt that fails says so.
+      - name: Is it being run again?
+        id: retry
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        run: |
+          node scripts/ci/runner-retry.mjs "$REPO" "$RUN_ID" "$ATTEMPT" --dry-run | tee "$RUNNER_TEMP/retry.txt"
+          if grep -q 'never got a runner; attempt' "$RUNNER_TEMP/retry.txt"; then echo "again=true" >> "$GITHUB_OUTPUT"; fi
       - name: Open or update the issue
+        if: steps.retry.outputs.again != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}

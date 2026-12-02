@@ -78,6 +78,15 @@ export const sameUrl = (a: string, b: string) => {
 };
 
 /**
+ * Whether this popup is the menu's open, without taking it (takeMenuIntent spends it after). The menu's opens are
+ * yours: never counted (#621), and never refused by #607's group rule, being `noopener` with their nonce exactly (#652
+ * N2; S-e measured: no opener, so no group).
+ */
+export function isMenuIntent(contents: WebContents, details: Pick<HandlerDetails, 'url' | 'frameName' | 'features'>): boolean {
+  return Boolean(matching(contents, details));
+}
+
+/**
  * The menu's open, if this popup is it: spent at once (one-shot). It's yours (a right-click and a choice), it keeps the
  * background asked for, and never goes to Peek.
  */
@@ -97,14 +106,6 @@ export function refuseMenuIntent(contents: WebContents, details: Pick<HandlerDet
   intent.refusedAs = why;
   intents.delete(contents);
   return true;
-}
-
-/**
- * #652 (N2): whether this popup is the menu's own open (not spent: takeMenuIntent spends it after). It's `noopener`
- * with its nonce, exactly (S-e measured: no opener, so no group), so #607's group rule never refuses it.
- */
-export function isMenuIntent(contents: WebContents, details: Pick<HandlerDetails, 'url' | 'frameName' | 'features'>): boolean {
-  return matching(contents, details) !== undefined;
 }
 
 /**

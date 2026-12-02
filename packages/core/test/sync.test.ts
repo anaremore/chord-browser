@@ -453,6 +453,18 @@ describe('what a change does here', () => {
     expect(out.settings).not.toHaveProperty('adBlocking');
   });
 
+  it('a settings change naming this computer’s own settings (agents, updates, its proxy, another OS’s shortcuts) touches none of them (#590)', () => {
+    const local = { agentsEnabled: true, checkForUpdates: true };
+    const { ctx, changed } = context(
+      [rec('settings', 'settings', at(1, B), { agentsEnabled: false, checkForUpdates: false, proxy: { mode: 'none' }, 'shortcuts.mac': { 'tab.new': 'Cmd+Y' }, searchEngine: 'duckduckgo' })],
+      local,
+    );
+    const out = planApply(changed, ctx);
+    // What syncs comes through; nothing of this computer's is set, not even back to Chord's default.
+    expect(out.settings).toMatchObject({ searchEngine: 'duckduckgo' });
+    for (const name of ['agentsEnabled', 'checkForUpdates', 'proxy', 'shortcuts']) expect(out.settings, name).not.toHaveProperty(name);
+  });
+
   it('a tombstone names one thing of its type, and Effects that end up empty go', () => {
     const { ctx, changed } = context([
       rec('tab', 't', at(1), { pos: pos('w', null), pinnedUrl: 'https://t.test/', title: 'T' }),

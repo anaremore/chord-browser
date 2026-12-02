@@ -14,11 +14,14 @@ export default defineConfig({
   // Chromium's throwaway profiles go in the run's temp folder, under the test temp base (#364), as every suite's do.
   globalSetup: './test/run-temp.ts',
   timeout: 60_000,
-  workers: 1,
+  // Two at a time (#660): each test makes its own page, no port or file is shared, and the corpus job went from ~9 to
+  // ~15 minutes on one worker.
+  workers: 2,
   reporter: process.env['CI'] ? [['list'], ['github']] : 'list',
   use: { browserName: 'chromium', headless: true },
   projects: [
-    { name: 'corpus', testIgnore: /ttw\.spec\.ts$/ },
+    // A file's tests spread over the workers too: agent.spec.ts alone is most of the job.
+    { name: 'corpus', testIgnore: /ttw\.spec\.ts$/, fullyParallel: true },
     { name: 'ttw', testMatch: /ttw\.spec\.ts$/ },
   ],
 });

@@ -428,7 +428,7 @@ export const chordListField = (name: string): ((chordId: string) => string) | nu
   name === 'passwords.onChords' || name === 'passwords.offChords' ? passwordChordField : name === 'assistant.offChords' ? assistantChordOffField : null;
 /** The field a chord's passwords switch travels in, and the assistant's. */
 export const passwordChordField = (chordId: string): string => `${PASSWORD_CHORD}${chordId}`;
-export const assistantChordOffField = (chordId: string): string => `${ASSISTANT_CHORD_OFF}${chordId}`;
+const assistantChordOffField = (chordId: string): string => `${ASSISTANT_CHORD_OFF}${chordId}`;
 const chordIds = (value: unknown): string[] => (Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string' && v.length > 0 && v.length <= 100) : []);
 
 const groupParts = (group: Group): string[] => Object.keys(DEFAULT_SETTINGS[group]).filter((part) => !NOT_EXPORTED[group]?.includes(part) && !CHORD_LIST_PARTS[group]?.includes(part));

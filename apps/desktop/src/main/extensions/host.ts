@@ -110,9 +110,10 @@ export async function startWorker(start: () => Promise<unknown>, deadline = Date
  * for ever: a worker that never listens) is waited for as long as it takes. The caller bounds its own wait, and a late
  * delivery still counts (round 1 of #541, SF2). True once delivered.
  */
-export async function deliver(send: () => Promise<boolean>, deadline = Date.now() + WORKER_WAIT_MS): Promise<boolean> {
+export async function deliver(send: () => Promise<boolean>, deadline = Date.now() + WORKER_WAIT_MS, gone: () => boolean = () => false): Promise<boolean> {
   for (let attempt = 0; ; attempt++) {
-    if (deadline - Date.now() <= 0) return false;
+    // `gone`: the load it was for is over (#564): never sent to a later load of the same ID.
+    if (deadline - Date.now() <= 0 || gone()) return false;
     if (await send()) return true;
     await backoff(attempt, deadline);
   }
@@ -170,10 +171,20 @@ export class ExtensionHost {
     // Its worker started now, however it was loaded (the store's, unpacked, at launch): one that doesn't come up by
     // itself would leave the extension without its listeners, its action's icon and its install step (#528, #413).
     const id = ext.id;
+    this.loads.set(id, (this.loads.get(id) ?? 0) + 1);
     if ((ext.manifest as { background?: { service_worker?: string } } | undefined)?.background?.service_worker) {
       this.workers.set(id, startWorker(() => this.startWorkerOf(id), undefined, () => !this.session.extensions.getExtension(id)));
     }
     return ext;
+  }
+
+  /** Each extension's loads and unloads, counted: a send for one load is never retried into the next (#564). */
+  private readonly loads = new Map<string, number>();
+
+  /** Whether the extension's load as of now is over (unloaded, or loaded again since). */
+  private loadOver(id: string): () => boolean {
+    const now = this.loads.get(id) ?? 0;
+    return () => (this.loads.get(id) ?? 0) !== now;
   }
 
   /** Each loaded extension's worker start: true once it started (its last load's). */
@@ -199,6 +210,7 @@ export class ExtensionHost {
 
   unload(id: string): void {
     this.workers.delete(id);
+    this.loads.set(id, (this.loads.get(id) ?? 0) + 1);
     if (this.session.extensions.getExtension(id)) this.session.extensions.removeExtension(id);
   }
 
@@ -269,12 +281,12 @@ export class ExtensionHost {
    * time (some don't listen at all).
    */
   async notifyInstalled(id: string, details: { reason: 'install' | 'update'; previousVersion?: string }, deadline?: number): Promise<boolean> {
-    return await deliver(() => this.lib.dispatchRuntimeInstalled(id, details as chrome.runtime.InstalledDetails), deadline);
+    return await deliver(() => this.lib.dispatchRuntimeInstalled(id, details as chrome.runtime.InstalledDetails), deadline, this.loadOver(id));
   }
 
   /** Turn on the declarativeNetRequest rulesets the manifest enables, as Chrome does at install. */
   async enableStaticRulesets(id: string, rulesetIds: string[], deadline?: number): Promise<boolean> {
     if (rulesetIds.length === 0) return true;
-    return await deliver(() => this.lib.enableStaticRulesets(id, rulesetIds), deadline);
+    return await deliver(() => this.lib.enableStaticRulesets(id, rulesetIds), deadline, this.loadOver(id));
   }
 }

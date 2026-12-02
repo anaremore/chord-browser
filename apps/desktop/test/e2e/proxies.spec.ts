@@ -8,7 +8,7 @@
  */
 import { createHash, randomUUID } from 'node:crypto';
 import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import { createServer, request as httpRequest, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { createServer as createTcpServer, connect, type AddressInfo, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -269,7 +269,9 @@ test('the proxy for every chord and a chord’s own, set in Settings: pages, pri
     // No proxy set (the system's, which here is none): the page goes direct, and its connection stays pooled.
     await expect.poll(titleOf(app, '/home')).toBe('Direct /home');
     await expect.poll(() => direct.open()).toBeGreaterThan(0);
-    const home = await pageWhere(app, (u) => u === url('/home'));
+    let home = await pageWhere(app, (u) => u === url('/home'));
+    // The tab's page after a change of route: closed and made again from its history (#467, round 1 of #525).
+    const homeNow = async () => (home = await pageWhere(app, (u) => u === url('/home')));
     await gathersUdp(home);
 
     // Settings → Privacy → Proxy: a proxy server for every chord, checked as it's typed.
@@ -285,14 +287,15 @@ test('the proxy for every chord and a chord’s own, set in Settings: pages, pri
     await address.blur();
     await expect(address).toHaveValue('127.0.0.1');
     await expect(settings.getByLabel('Proxy for every chord: port', { exact: true })).toHaveValue(String(proxyA.port));
+    // Said before it's used: open tabs reload, as a chord's own proxy says (#467).
+    await expect(settings.getByText('Every chord without a proxy of its own, and private windows: their tabs will reload, and an open Peek or mini window becomes a tab. Downloads under way finish as they started.')).toBeVisible();
+    clearSeen();
     await settings.getByRole('button', { name: 'Use this proxy' }).click();
     await expect(forAll.getByRole('radio', { name: /^A proxy server/ }).getByLabel('In use')).toBeVisible();
 
-    // Connections opened direct are closed at once, and the next load goes through A.
+    // Connections opened direct are closed at once, and the page loads again, through A (#467).
     await expect.poll(() => direct.open()).toBe(0);
-    clearSeen();
-    await home.reload();
-    await expect.poll(() => home.title()).toBe('Via A /home');
+    await expect.poll(async () => (await homeNow()).title()).toBe('Via A /home');
     expect(proxyA.seen).toContain(at('/home'));
     expect(direct.seen).toEqual([]);
     // WebRTC sends nothing past it: no UDP candidates with this computer's addresses.
@@ -357,12 +360,12 @@ test('the proxy for every chord and a chord’s own, set in Settings: pages, pri
     // No proxy for every chord: A's connections close, Personal goes direct, and Work keeps B (its connections too).
     await shell.getByRole('tablist', { name: 'Chords' }).getByRole('tab', { name: 'Personal' }).click();
     await forAll.getByRole('radio', { name: /^No proxy/ }).click();
+    clearSeen();
     await settings.getByRole('button', { name: 'Connect directly' }).click();
     await expect.poll(() => proxyA.open()).toBe(0);
     expect(proxyB.open()).toBeGreaterThan(0);
-    clearSeen();
-    await home.reload();
-    await expect.poll(() => home.title()).toBe('Direct /home');
+    // The page loads again, direct (#467).
+    await expect.poll(async () => (await homeNow()).title()).toBe('Direct /home');
     expect(proxyA.seen).toEqual([]);
     await gathersUdp(home);
 
@@ -1066,3 +1069,197 @@ test('a chord’s own proxy carries its Peek, its mini window and its download, 
   }
   rmSync(profile, { recursive: true, force: true, maxRetries: 3 });
 });
+
+/**
+ * A site a page keeps talking to (#467): `/page` opens a response that never ends (`/stream`) and a WebSocket (`/ws`),
+ * and opens the socket again half a second after it closes, as an app does. Everything that reaches it came direct (a
+ * proxy here serves its own pages, and can't tunnel a socket): it counts what's open, and every request.
+ */
+async function startLive(): Promise<{
+  server: Server;
+  port: number;
+  streams: () => number;
+  sockets: () => number;
+  /** The streams and sockets open now, each by the port it came from. */
+  open: () => number[];
+  posts: () => number;
+  requests: { url: string; from: number; method: string }[];
+}> {
+  const streams = new Map<ServerResponse, number>();
+  const sockets = new Map<Socket, number>();
+  let posts = 0;
+  /** Each request, and the port it came from: a tunnel's upstream port, or the browser's own (direct). */
+  const requests: { url: string; from: number; method: string }[] = [];
+  const server = createServer((req, res) => {
+    const from = req.socket.remotePort ?? 0;
+    requests.push({ url: req.url ?? '', from, method: req.method ?? '' });
+    if (req.method === 'POST') posts++;
+    if (req.url === '/stream') {
+      res.writeHead(200, { 'content-type': 'text/plain', 'cache-control': 'no-store' });
+      streams.set(res, from);
+      const tick = setInterval(() => res.write('x\n'), 200);
+      res.on('close', () => {
+        clearInterval(tick);
+        streams.delete(res);
+      });
+      return;
+    }
+    // A form that posts at once: its answer is the live page (#525 round 1, B2).
+    if (req.url === '/form') {
+      res.writeHead(200, { 'content-type': 'text/html' });
+      res.end('<title>Form</title><form method="post" action="/page"><input name="a" value="1"></form><script>document.forms[0].submit();</script>');
+      return;
+    }
+    res.writeHead(200, { 'content-type': 'text/html' });
+    // `/bu`: the live page with a beforeunload handler (B1).
+    const unload = req.url === '/bu' ? "addEventListener('beforeunload', (e) => { e.preventDefault(); e.returnValue = ''; });" : '';
+    res.end(`<title>Live</title><script>${unload}
+      fetch('/stream').then((r) => { const read = r.body.getReader(); const pump = () => read.read().then((c) => { if (!c.done) pump(); }).catch(() => {}); pump(); }).catch(() => {});
+      const open = () => { const ws = new WebSocket('ws://' + location.host + '/ws'); ws.onclose = () => setTimeout(open, 500); };
+      open();
+    </script>`);
+  });
+  server.on('upgrade', (req: IncomingMessage, socket: Socket) => {
+    requests.push({ url: `upgrade ${req.url ?? ''}`, from: socket.remotePort ?? 0, method: req.method ?? '' });
+    const accept = createHash('sha1').update(`${req.headers['sec-websocket-key']}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest('base64');
+    socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
+    sockets.set(socket, socket.remotePort ?? 0);
+    // A close frame from the page (it unloads): answered with one, and the connection ends, as a real server does.
+    socket.on('data', (frame: Buffer) => {
+      if ((frame[0]! & 0x0f) === 0x8) socket.end(Buffer.from([0x88, 0x00]));
+    });
+    socket.on('close', () => sockets.delete(socket));
+    socket.on('error', () => sockets.delete(socket));
+  });
+  const { port } = await listen(server);
+  return { server, port, streams: () => streams.size, sockets: () => sockets.size, open: () => [...streams.values(), ...sockets.values()], posts: () => posts, requests };
+}
+
+/**
+ * A forward proxy that reaches the live site for real: a page's requests (absolute URIs) forwarded, and a CONNECT (a
+ * WebSocket through a proxy) tunnelled. Its upstream connections' ports tell the site's requests that came through it.
+ */
+async function startTunnel(livePort: number, { hang = false } = {}): Promise<{ server: Server; port: number; upstream: Set<number> }> {
+  const upstream = new Set<number>();
+  const server = createServer((req, res) => {
+    // Accepted, never answered.
+    if (hang) return;
+    const target = new URL(req.url ?? '');
+    const out = httpRequest({ host: '127.0.0.1', port: livePort, method: req.method, path: `${target.pathname}${target.search}`, headers: req.headers, agent: false }, (answer) => {
+      res.writeHead(answer.statusCode ?? 502, answer.headers);
+      answer.pipe(res);
+    });
+    out.on('socket', (s) => s.on('connect', () => upstream.add(s.localPort ?? 0)));
+    out.on('error', () => res.destroy());
+    res.on('close', () => out.destroy());
+    req.pipe(out);
+  });
+  server.on('connect', (_req: IncomingMessage, client: Socket, head: Buffer) => {
+    if (hang) return;
+    const up = connect(livePort, '127.0.0.1', () => {
+      upstream.add(up.localPort ?? 0);
+      client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+      if (head.length) up.write(head);
+      up.pipe(client);
+      client.pipe(up);
+    });
+    up.on('error', () => client.destroy());
+    client.on('error', () => up.destroy());
+    client.on('close', () => up.destroy());
+  });
+  const { port } = await listen(server);
+  return { server, port, upstream };
+}
+
+test('a page’s open stream and WebSocket don’t carry on around a proxy set after they opened, and open again through it (#467)', async () => {
+  const live = await startLive();
+  const tunnel = await startTunnel(live.port);
+  const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
+  const app = await launch(profile, { CHORD_HOME_URL: 'about:blank' });
+  try {
+    const shell = await pageWhere(app, isShell);
+    const overlay = await pageWhere(app, isOverlay);
+    // No proxy yet: the page opens both, direct.
+    await visit(shell, overlay, `http://site.test:${live.port}/page`);
+    await expect.poll(() => [live.streams(), live.sockets()], { timeout: 15_000 }).toEqual([1, 1]);
+    // Its first load's favicon asked for too, before the change: never counted as going direct after it.
+    await expect.poll(() => live.requests.some((r) => r.url === '/favicon.ico'), { timeout: 10_000 }).toBe(true);
+    const before = live.requests.length;
+    // A proxy for every chord, set now.
+    const settings = await privacy(app, shell);
+    await settings.evaluate(
+      (port) =>
+        (window as unknown as { chord: { settings: { set(s: unknown): Promise<void> } } }).chord.settings.set({
+          proxy: { mode: 'server', server: { scheme: 'http', host: '127.0.0.1', port, bypass: [] }, pac: null },
+        }),
+      tunnel.port,
+    );
+    // What was open ends; the page comes back from its history (its document may come from the cache, so no request
+    // for /page: round 1 of #525) and opens its stream and socket again through the proxy.
+    const direct = () => live.requests.slice(before).filter((r) => !tunnel.upstream.has(r.from));
+    await expect.poll(() => live.requests.slice(before).map((r) => r.url), { timeout: 15_000 }).toEqual(expect.arrayContaining(['/stream', 'upgrade /ws']));
+    await expect.poll(() => [live.streams(), live.sockets()], { timeout: 10_000, message: 'the stream and the socket open, once each' }).toEqual([1, 1]);
+    expect(direct(), 'requests that reached the site direct after the proxy was set').toEqual([]);
+    await new Promise((resolve) => setTimeout(resolve, 2_000));
+    expect(direct(), 'requests that reached the site direct after the proxy was set, 2 s on').toEqual([]);
+  } finally {
+    await app.close();
+    live.server.close();
+    tunnel.server.close();
+  }
+  rmSync(profile, { recursive: true, force: true, maxRetries: 3 });
+});
+
+/**
+ * #525 round 1 (Opus, Fable): pages a reload leaves alone, or leaves open until the new page commits. A page with a
+ * beforeunload handler (a click gives it the activation to ask), a page a form POST answered, and a proxy that accepts and
+ * never answers: whatever, nothing opened before the change stays open around it, nothing reaches the site direct after
+ * it, and a POST is never sent again: the form's answer loads its address again as a GET, through the proxy (round 2,
+ * SF1).
+ */
+for (const [name, path, hang] of [
+  ['a page with a beforeunload handler, clicked', '/bu', false],
+  ['a page a form POST answered', '/form', false],
+  ['a proxy that accepts and never answers', '/page', true],
+] as const) {
+  test(`#525 r1: ${name}: what it opened before a proxy was set doesn't carry on around it`, async () => {
+    const live = await startLive();
+    const tunnel = await startTunnel(live.port, { hang });
+    const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
+    const app = await launch(profile, { CHORD_HOME_URL: 'about:blank' });
+    try {
+      const shell = await pageWhere(app, isShell);
+      const overlay = await pageWhere(app, isOverlay);
+      await visit(shell, overlay, `http://site.test:${live.port}${path}`);
+      await expect.poll(() => [live.streams(), live.sockets()], { timeout: 15_000 }).toEqual([1, 1]);
+      await expect.poll(() => live.requests.some((r) => r.url === '/favicon.ico'), { timeout: 10_000 }).toBe(true);
+      if (path === '/bu') {
+        const page = await pageWhere(app, (u) => u.endsWith('/bu'));
+        await page.mouse.click(20, 20);
+      }
+      const posted = live.posts();
+      const before = live.requests.length;
+      const settings = await privacy(app, shell);
+      await settings.evaluate(
+        (port) =>
+          (window as unknown as { chord: { settings: { set(s: unknown): Promise<void> } } }).chord.settings.set({
+            proxy: { mode: 'server', server: { scheme: 'http', host: '127.0.0.1', port, bypass: [] }, pac: null },
+          }),
+        tunnel.port,
+      );
+      const direct = () => live.requests.slice(before).filter((r) => !tunnel.upstream.has(r.from));
+      // Nothing opened before the change, nor since, open on the site but through the proxy.
+      await expect.poll(() => live.open().filter((from) => !tunnel.upstream.has(from)), { timeout: 10_000, message: 'a stream or socket still open direct' }).toEqual([]);
+      await new Promise((resolve) => setTimeout(resolve, 2_000));
+      expect(live.open().filter((from) => !tunnel.upstream.has(from)), 'a stream or socket open direct, 2 s on').toEqual([]);
+      expect(direct(), 'requests that reached the site direct after the proxy was set').toEqual([]);
+      expect(live.posts(), 'the form sent again').toBe(posted);
+      if (path === '/form') expect(live.requests.slice(before).filter((r) => r.url === '/page').map((r) => [r.method, tunnel.upstream.has(r.from)]), 'the answer loaded again').toEqual([['GET', true]]);
+    } finally {
+      await app.close();
+      live.server.close();
+      tunnel.server.close();
+    }
+    rmSync(profile, { recursive: true, force: true, maxRetries: 3 });
+  });
+}
