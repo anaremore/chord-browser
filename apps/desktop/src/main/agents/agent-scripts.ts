@@ -139,14 +139,14 @@ export const PAGE_LACKS = String.raw`(() => {
   const Doc = self.Document;
   if (Doc) {
     ${PRINT_INTRINSICS}
+    const printKey = Symbol.for('chord.printHeld');
     // The parent's getter, captured (#336, Fable's N3): a page that replaces a frame's parent can't silence its note.
     let parentGet = null;
     for (let o = here; o && !parentGet; o = protoOf(o)) parentGet = (ownGet(o, 'parent') || {}).get || null;
     // Said through the outermost frame of this page's origin above this one (up to 8: #336, Fable's N1), whose preload
-    // takes it and tells main. Never this frame first (Neon's NSF1): a blank frame has no preload of its own, so a page
-    // listener there could cancel it as if one had; the outermost such frame is the top, or another site's frame, each
-    // with its preload's listener first. Another site's parent can't be reached: the climb stops below it. The event's
-    // init has no prototype (Fable's N3): a page's getters on Object.prototype never run.
+    // put a function there to tell main (#531). Never this frame first (Neon's NSF1): a blank frame has no preload of
+    // its own, so a page could put its own there; the outermost such frame is the top, or another site's frame, each
+    // with its preload's. Another site's parent can't be reached: the climb stops below it.
     const tell = (how) => {
       let at = here;
       for (let up = 0; up < 8; up++) {
@@ -162,7 +162,14 @@ export const PAGE_LACKS = String.raw`(() => {
         if (!next) break;
         at = next;
       }
-      try { apply(dispatch, at, [new Told('chord:print-held', { __proto__: null, cancelable: true, detail: how })]); } catch { /* not told */ }
+      // Through the function the preload there put on its window as its document started, non-configurable (#531:
+      // document.open() keeps the window, and so the function, as it never kept an event's listener), read by its own
+      // descriptor. Where there's none (that frame has no preload of Chord's), the print is still refused, but the
+      // agent isn't told (#560 round 1, S2).
+      try {
+        const said = ownGet(at, printKey);
+        if (said && typeof said.value === 'function') apply(said.value, undefined, [how]);
+      } catch { /* not told */ }
     };
     // As a real print does (#336, Fable's N4): beforeprint, then afterprint, so a page waiting on afterprint goes on.
     // Told first (Neon's NSF1): a frame that removes itself as print begins can't lose its note.

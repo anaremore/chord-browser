@@ -27,6 +27,7 @@ import { contextBridge, ipcRenderer } from 'electron';
 import { installAgentGuard, installFrameGuard } from './agent-guard';
 import { installCopyReport } from './copy-report';
 import { holdForAgent } from './agent-hold';
+import { keepListening } from './keep-listening';
 import { shareHook, watchShares } from './share-hook';
 
 /** The page's globals this touches (the preload's project has no DOM types; this runs in the page's own world). */
@@ -204,8 +205,23 @@ if ((protocol === 'https:' || protocol === 'http:') && isTop) {
 // (S18 M2e-2a, F4), in the top frame only (your tabs' frames get no preload: focus that ends in one is refused).
 if (!agentTab && isTop && (protocol === 'https:' || protocol === 'http:')) {
   installAgentGuard(globalThis as unknown as Parameters<typeof installAgentGuard>[0]);
-  // The page copying: reported, so the assistant's lease puts back only what the page copied (copy-report.ts).
-  installCopyReport(globalThis as unknown as Parameters<typeof installCopyReport>[0], () => ipcRenderer.send('page:copied'));
+  // The page copying: reported, so the assistant's lease puts back only what the page copied (copy-report.ts). Put back
+  // after the page rewrites itself (#531: document.open() takes the listeners away), but no longer trusted: the page
+  // can add its own listener first in the same task, and stop the copy event before this one hears it (#560 round 1,
+  // B1). So the rewrite is said once, and main takes any change of the clipboard during a lease there as the page's,
+  // until the tab's top frame has another document.
+  const copied = () => ipcRenderer.send('page:copied');
+  let unheardSaid = false;
+  keepListening(
+    globalThis as unknown as Parameters<typeof keepListening>[0],
+    (globalThis as unknown as { document: unknown }).document,
+    () => installCopyReport(globalThis as unknown as Parameters<typeof installCopyReport>[0], copied),
+    () => {
+      if (unheardSaid) return;
+      unheardSaid = true;
+      ipcRenderer.send('page:copyUnheard');
+    },
+  );
 }
 // Sharing's watch (#510, share-hook.ts): the page's shared tracks, followed from this world, so main can tell when its
 // share is over and stop it from the sidebar. The hook goes into the page's world now, before any of its scripts; an
@@ -225,23 +241,31 @@ if (!agentTab && isTop && (protocol === 'https:' || protocol === 'http:')) {
 if (agentTab && protocol !== 'chrome-extension:' && protocol !== 'devtools:') {
   const held = (kind: 'dialog' | 'file', detail: string) => ipcRenderer.send('page:agentHeld', { kind, detail: String(detail).slice(0, 500) });
   contextBridge.executeInMainWorld({ func: holdForAgent, args: [held] });
-  // Print (#115 PR 2): the hold's stub (agents/agent-scripts.ts' PAGE_LACKS) refuses it and says so with this event,
-  // heard here in this frame's own world first (capture, before any of the page's) and cancelled, so a frame with no
-  // preload of its own passes it up instead. At most one each 100 ms, for the IPC only: main keeps one note per tab and
-  // way until the agent hears it (agents/chords.ts), so a page that loops on print, or 25 frames, say it once (#336,
-  // Fable's S3), and a second print another way a moment later is said too.
+  // Print (#115 PR 2): the hold's stub (agents/agent-scripts.ts' PAGE_LACKS) refuses it and says so through a function
+  // this preload put on its window as the document started (#531: never an event, whose listener document.open() takes
+  // away): non-configurable, under Symbol.for('chord.printHeld'). The stub climbs to the outermost frame of its origin,
+  // whose preload's it is, so a blank frame (no preload) says it there. At most one each 100 ms, for the IPC only: main
+  // keeps one note per tab and way until the agent hears it (agents/chords.ts), so a page that loops on print, or 25
+  // frames, say it once (#336, Fable's S3), and a second print another way a moment later is said too. (A page that calls
+  // it says only that it tried to print.)
   let printedAt = -Infinity;
-  (globalThis as unknown as { addEventListener(type: string, listener: (event: { detail: unknown; preventDefault(): void }) => void, capture: boolean): void }).addEventListener(
-    'chord:print-held',
-    (event) => {
-      event.preventDefault();
-      const now = performance.now();
-      if (now - printedAt < 100) return;
-      printedAt = now;
-      ipcRenderer.send('page:agentHeld', { kind: 'print', detail: event.detail === 'execCommand' ? 'document.execCommand("print")' : 'window.print()' });
+  const printHeld = (how: unknown) => {
+    const now = performance.now();
+    if (now - printedAt < 100) return;
+    printedAt = now;
+    ipcRenderer.send('page:agentHeld', { kind: 'print', detail: how === 'execCommand' ? 'document.execCommand("print")' : 'window.print()' });
+  };
+  contextBridge.executeInMainWorld({
+    func: (tell: (how: unknown) => void) => {
+      try {
+        Object.defineProperty(globalThis, Symbol.for('chord.printHeld'), { value: (how: unknown) => tell(how === 'execCommand' ? 'execCommand' : 'print'), writable: false, enumerable: false, configurable: false });
+      } catch {
+        // Already there: a frame's initial blank document whose Window its first real document reuses (a popup, a
+        // srcdoc frame) had its own, which stays, and still reaches this frame's preload.
+      }
     },
-    true,
-  );
+    args: [printHeld],
+  });
   const guardWindow = globalThis as unknown as Parameters<typeof installAgentGuard>[0];
   // The guard while an agent's text and keys go in: the window's first listeners (agent-guard.ts). A frame's blocks
   // every key and insertion while main has it up (an agent's input is never for a frame), and says so.
@@ -256,17 +280,21 @@ if (agentTab && protocol !== 'chrome-extension:' && protocol !== 'devtools:') {
     );
   // A click on a file input (yours, in the agent's tab) opens no picker: it would act for the agent. On the window,
   // the first listener there, so a page's own capture listener can't stop it first (Neon's review of #110). Behind it,
-  // main's interception holds any picker that still opens (agents/pickers.ts).
+  // main's interception holds any picker that still opens (agents/pickers.ts). Put back after the page rewrites itself
+  // (#531: document.open() takes it away), but then no longer first: a listener the page adds in the same task can stop
+  // the click before it (#560 round 1, S1), and main's interception is what holds the picker.
   const win = globalThis as unknown as { addEventListener(type: string, listener: (event: { composedPath(): unknown[]; preventDefault(): void }) => void, capture: boolean): void };
-  win.addEventListener(
-    'click',
-    (event) => {
-      const target = event.composedPath()[0] as { tagName?: string; type?: string } | undefined;
-      if (target?.tagName === 'INPUT' && target.type === 'file') {
-        event.preventDefault();
-        held('file', 'a file input');
-      }
-    },
-    true,
-  );
+  keepListening(globalThis as unknown as Parameters<typeof keepListening>[0], (globalThis as unknown as { document: unknown }).document, () => {
+    win.addEventListener(
+      'click',
+      (event) => {
+        const target = event.composedPath()[0] as { tagName?: string; type?: string } | undefined;
+        if (target?.tagName === 'INPUT' && target.type === 'file') {
+          event.preventDefault();
+          held('file', 'a file input');
+        }
+      },
+      true,
+    );
+  });
 }

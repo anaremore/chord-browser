@@ -121,8 +121,22 @@ interface Lease {
   pageCopy: unknown;
   /** The page's copy being taken now (putBackClipboard waits for it). */
   copying?: Promise<void>;
+  /** A copy is being taken: each report meanwhile puts the taking off a moment, up to COPY_SETTLE_MAX_MS (#560 rounds 1 and 2). */
+  copyPending?: boolean;
+  /** Another copy report came while one was being taken (#560 round 2, SF1). */
+  copyAgain?: boolean;
+  /**
+   * #560 round 2, NB1: the page's copy report can't be trusted during this lease (its top document rewrote itself
+   * before or during it). Kept on the lease: a navigation the page makes meanwhile never clears it for this lease.
+   */
+  unheard?: boolean;
   /** A change the page's top frame didn't make was said (once a lease). */
   changeSaid?: boolean;
+  /**
+   * #560 round 4 (Fable's S): its start was taken while another lease whose page touched the clipboard was on, or a
+   * put-back was under way: what it began from may be another tab's page's copy, not yours. A rewritten page's lease then never puts that back as yours; it says changed.
+   */
+  startedAmid?: boolean;
   /**
    * #374: your own input ended the lease (your key, your click): what's on the clipboard from then on is yours, never
    * taken for the page's copy nor put back over (Neon's B2a).
@@ -211,6 +225,10 @@ const leases = new WeakMap<WebContents, Lease>();
 const leased = new Set<WebContents>();
 /** #635: leases handed out to an action (a window of their group is held then). */
 const handedOutLeases = new WeakSet<object>();
+/** Every lease handed out and not yet over, across tabs (#560 round 4): a lease's start taken amid another's is known. */
+const onLeases = new Set<Lease>();
+/** Put-backs under way, across tabs (#560 round 4). */
+let puttingNow = 0;
 /**
  * Frame sessions an earlier lease left attached (its auto-attach couldn't be turned off on someone else's debugger, or
  * it's ending as the next lease begins: #359), each with whether it's still paused waiting for the debugger.
@@ -567,6 +585,9 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
     sendsUntil: 0,
     // Taken alongside the set-up, never on the first action's path (invariant 9: the final check of #150).
     clipboard: takeClipboard(deps),
+    // Another lease on whose page has touched the clipboard (a copy heard or being taken, or a rewritten page's), or a
+    // put-back under way: what's there now may be that page's.
+    startedAmid: [...onLeases].some((l) => !l.ended && (l.pageCopy !== undefined || l.copyPending === true || l.unheard === true)) || puttingNow > 0,
     pageCopy: undefined,
     cancel: new AbortController(),
     asking: 0,
@@ -910,6 +931,9 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
   stoppedByYou.delete(contents);
   leases.set(contents, lease);
   leased.add(contents);
+  for (const l of onLeases) if (l.ended) onLeases.delete(l);
+  onLeases.add(lease);
+  if (copyUnheard.has(contents)) lease.unheard = true;
   // A page with unsaved changes stays put: the action hears it (its move didn't happen).
   contents.on('will-prevent-unload', onUnload);
   for (const listener of beginning) listener(contents);
@@ -948,16 +972,32 @@ function unloadKept(contents: WebContents): void {
 /**
  * The page copied (its copy or cut event, from the page preload: execCommand('copy') on the click's activation isn't a
  * permission): what it put there is taken a moment later, once it's written, to know it again (Claude's B2, round 2 of
- * #150). Your own copy never comes here: your key ends the lease first.
+ * #150). Your own copy never comes here: your key ends the lease first. One taking at a time (#560 round 1, Opus): a
+ * report while one is under way puts it off another moment (round 2, SF1: the last copy is the one taken), up to
+ * COPY_SETTLE_MAX_MS from the first, so a page that copies in a loop takes one timer at a time and one snapshot.
  */
 export function userTabCopied(contents: object): void {
   const lease = leases.get(contents as WebContents);
   if (!lease || lease.ended) return;
-  // Taken a moment later (once it's written); a put-back meanwhile waits for it.
-  lease.copying = new Promise<void>((done) => {
-    const timer = setTimeout(done, COPY_SETTLE_MS);
-    timer.unref?.();
-  }).then(async () => {
+  if (lease.copyPending) {
+    lease.copyAgain = true;
+    return;
+  }
+  lease.copyPending = true;
+  const first = Date.now();
+  const settle = () =>
+    new Promise<void>((done) => {
+      const timer = setTimeout(done, COPY_SETTLE_MS);
+      timer.unref?.();
+    });
+  // Taken a moment after the last report (once it's written); a put-back meanwhile waits for it.
+  lease.copying = (async () => {
+    do {
+      lease.copyAgain = false;
+      await settle();
+    } while (lease.copyAgain && Date.now() - first < COPY_SETTLE_MAX_MS);
+  })().then(async () => {
+    lease.copyPending = false;
     // Your own input ended the lease meanwhile: what's there is yours (#374, Neon's B2a).
     if (lease.userEnded) return;
     const copy = await takeClipboard(lease.deps);
@@ -965,8 +1005,29 @@ export function userTabCopied(contents: object): void {
   });
 }
 
+/**
+ * #560 round 1, B1: the tab's top document rewrote itself (`document.open()`), so its copy report, put back after, may
+ * no longer be first: the page can stop a copy event before it. Until the top frame has another document, any change
+ * of the clipboard during a lease there is taken as the page's and put back (a copy of yours in another app meanwhile
+ * too, said as put back).
+ */
+const copyUnheard = new WeakSet<object>();
+
+export function userTabCopyUnheard(contents: object): void {
+  copyUnheard.add(contents);
+  const lease = leases.get(contents as WebContents);
+  if (lease && !lease.ended) lease.unheard = true;
+}
+
+/** The tab's top frame has another document: its copy report is heard again, from the next lease on (round 2, NB1). */
+export function userTabNewDocument(contents: object): void {
+  copyUnheard.delete(contents);
+}
+
 /** How long after the page's copy event its copy is on the clipboard. */
 const COPY_SETTLE_MS = 50;
+/** How long reports coming one after another can put off the taking, from the first. */
+const COPY_SETTLE_MAX_MS = 1000;
 
 async function takeClipboard(deps: UserTabDeps): Promise<unknown> {
   try {
@@ -984,8 +1045,10 @@ async function takeClipboard(deps: UserTabDeps): Promise<unknown> {
  */
 function putBackClipboard(contents: WebContents, lease: Lease): Promise<void> {
   // One at a time (#374, Neon's B2b): a step's and the lease's end at once never both put back, or both say so.
-  const next = (lease.putting ?? Promise.resolve()).then(() => putBackOnce(lease));
+  puttingNow++;
+  const next = (lease.putting ?? Promise.resolve()).then(() => putBackOnce(contents, lease));
   lease.putting = next;
+  void next.finally(() => void puttingNow--);
   // Known while it runs, even once the lease is gone (Stop, its tail): your own input then still reaches it, and what
   // you copy is yours (#374, Neon's SF-1, round 2).
   let running = puttingBack.get(contents);
@@ -1001,7 +1064,7 @@ function putBackClipboard(contents: WebContents, lease: Lease): Promise<void> {
 /** #374: the leases whose put-back is under way, per tab (their lease may have ended already). */
 const puttingBack = new WeakMap<WebContents, Set<Lease>>();
 
-async function putBackOnce(lease: Lease): Promise<void> {
+async function putBackOnce(contents: WebContents, lease: Lease): Promise<void> {
   await lease.copying;
   const clipboard = lease.deps.clipboard;
   const start = await lease.clipboard;
@@ -1011,6 +1074,29 @@ async function putBackOnce(lease: Lease): Promise<void> {
   const page = lease.pageCopy;
   lease.pageCopy = undefined;
   try {
+    // A page whose copy report can't be trusted (#560 round 1, B1): a clipboard changed since the lease began is the
+    // page's, and put back, whatever was heard (round 2, NB2: a copy let through first, then one stopped), and though
+    // the page went elsewhere meanwhile (NB1: the lease keeps it).
+    if (lease.unheard || copyUnheard.has(contents)) {
+      if ((await clipboard.same(start)) || lease.userEnded) return;
+      // Its start taken while another lease was on (#560 round 4, Fable's S): it may be another tab's page's copy, never
+      // put back as yours. Said as changed, once: check before pasting.
+      if (lease.startedAmid) {
+        if (!lease.changeSaid) {
+          lease.changeSaid = true;
+          lease.deps.note('clipboard', 'changed');
+        }
+        return;
+      }
+      const restored = await clipboard.restore(start);
+      // Not put back (files): said once a lease (#560 round 3), never at each put-back after.
+      if (!restored) {
+        if (lease.changeSaid) return;
+        lease.changeSaid = true;
+      }
+      lease.deps.note('clipboard', restored ? 'put back' : 'not put back');
+      return;
+    }
     if (page === undefined) {
       // Changed with no copy the page's top frame saw (a frame's copy, or yours elsewhere): never put back, but said once,
       // to check before pasting (the final check of #150).
@@ -1225,6 +1311,7 @@ function lose(contents: WebContents, lease: Lease): void {
   lease.cancel.abort();
   lost.add(contents);
   if (leases.get(contents) === lease) leases.delete(contents);
+  onLeases.delete(lease);
   failHeld(contents);
   ended(contents, lease);
   void putBackClipboard(contents, lease);
@@ -1462,6 +1549,7 @@ async function release(contents: WebContents, lease: Lease, putBack: boolean): P
   if (lease.actions > 0) lost.add(contents);
   lease.cancel.abort();
   if (leases.get(contents) === lease) leases.delete(contents);
+  onLeases.delete(lease);
   failHeld(contents);
   letPrintsGo(contents, lease);
   handOn(contents, lease);
