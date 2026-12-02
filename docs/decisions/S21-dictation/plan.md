@@ -12,13 +12,15 @@ Claims are marked **measured** (see [evidence.md](evidence.md)), **read** (in co
 - One setting, three engines: **On this computer** (the default), **Your own server**, and **Cloud** with your own key.
 - API keys are allowed **for dictation only**. D8's rule against them in the assistant stands.
 - While it listens, the box itself is the sign (A in the mock).
-- The default downloads 670 MB once, and takes about 1 GB of memory while you dictate. **Parakeet is the default, if it
+- The default downloads 670 MB once, and takes 1.1 to 1.2 GB of memory while you dictate, with a peak of 1.8 GB for about two seconds as it loads
+  (the WebAssembly engine, measured; [webassembly.md](webassembly.md)). **Parakeet is the default, if it
   does well in [the owner's own try](#the-owners-try).**
 - Later, not here: voice typing into web pages.
 
 ## The engine
 
-**Parakeet TDT 0.6b v3 (int8), through sherpa-onnx, on the CPU.**
+**Parakeet TDT 0.6b v3 (int8), through sherpa-onnx, on the CPU.** [webassembly.md](webassembly.md) proposes the same model in a
+sandboxed page instead of native code. If that's taken, this section and *Packaging* change.
 
 1. **It works in pieces of at most 20 seconds, cut at pauses.** Longer ones crash Electron: ONNX Runtime asks for one
    2 GiB block, and Electron's allocator ends the process (measured). Pieces are also more accurate on minute-long
