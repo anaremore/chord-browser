@@ -610,13 +610,14 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @chord/desktop package --win --x64
-      # The newest published release (they're pre-releases, which `gh release download` alone skips).
+      # The newest published Chord release, never Chord Player's (#697). They're pre-releases, which `gh release download`
+      # alone skips.
       - name: The last release's setup
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          tag="$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --limit 1 --json tagName -q '.[0].tagName')"
+          tag="$(node scripts/ci/last-release.mjs "$GITHUB_REPOSITORY")"
           gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern '*-win-x64-setup.exe' --dir "$RUNNER_TEMP/previous"
           echo "CHORD_PREVIOUS_INSTALLER=$(cygpath -w "$(ls "$RUNNER_TEMP"/previous/*-setup.exe)")" >> "$GITHUB_ENV"
           echo "CHORD_INSTALLER=$(cygpath -w "$(ls "$PWD"/apps/desktop/release/*-setup.exe)")" >> "$GITHUB_ENV"
