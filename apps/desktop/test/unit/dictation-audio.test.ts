@@ -159,7 +159,7 @@ describe('pieces', () => {
 });
 
 describe('the engine’s threads', () => {
-  it.each([[1, 1], [2, 1], [3, 2], [4, 4], [8, 4], [128, 4], [0, 1], [NaN, 1]])('%s cores: %s', (cores, threads) => expect(dictationThreads(cores)).toBe(threads));
+  it.each([[1, 1], [2, 1], [3, 2], [4, 3], [8, 3], [128, 3], [0, 1], [NaN, 1]])('%s cores: %s', (cores, threads) => expect(dictationThreads(cores)).toBe(threads));
 });
 
 describe('the release switch', () => {

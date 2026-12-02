@@ -1,9 +1,9 @@
 /**
- * The speech model's answers to words (S21). Once with what the real model answered for a public-domain clip, held to the
+ * The speech model's answers to the numbers of words' bits (S21). Once with what the real model answered for a public-domain clip, held to the
  * words the native engine wrote for it (fixtures/dictation/words.json), and then each rule by hand.
  */
 import { describe, expect, it } from 'vitest';
-import { findTokens, readTokens, toText, type WordModel } from '../../src/renderer/dictation-engine/words';
+import { findTokens, type WordModel } from '../../src/renderer/dictation-engine/words';
 import recorded from '../fixtures/dictation/words.json' with { type: 'json' };
 
 describe('a recorded clip', () => {
@@ -23,9 +23,8 @@ describe('a recorded clip', () => {
     };
     const said = await findTokens(model, recorded.places, recorded.blank);
     expect(steps.next().done).toBe(true);
-    const tokens: string[] = [];
-    for (const [token, bit] of Object.entries(recorded.tokens)) tokens[Number(token)] = bit;
-    expect(toText(said, tokens)).toBe(recorded.native);
+    const bits = recorded.tokens as Record<string, string>;
+    expect(said.map((token) => bits[token]).join('').replaceAll('▁', ' ').trim()).toBe(recorded.native);
   });
 });
 
@@ -76,18 +75,5 @@ describe('finding words', () => {
     const { model, asked } = scripted([]);
     expect(await findTokens(model, 0, 3)).toEqual([]);
     expect(asked).toEqual([]);
-  });
-});
-
-describe('tokens as text', () => {
-  it('reads the list by its numbers', () => {
-    expect(readTokens('<unk> 0\n▁the 2\ns 1\n<blk> 3\n')).toEqual(['<unk>', 's', '▁the', '<blk>']);
-  });
-
-  it("joins bits into words, and never writes the model's own marks", () => {
-    const tokens = ['<unk>', '▁The', '▁cat', 's', '<|en|>', '<', '>', '.'];
-    expect(toText([4, 1, 2, 3, 0, 7], tokens)).toBe('The cats.');
-    expect(toText([1, 5, 6, 99], tokens)).toBe('The<>');
-    expect(toText([], tokens)).toBe('');
   });
 });

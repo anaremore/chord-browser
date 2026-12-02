@@ -347,6 +347,13 @@ const RELAY_BUDGETS = {
 /** Each of Linux's zygotes (#98's review): measured 63–75 MB resident (release.yml run 44965503884), much of it shared with the relay. */
 const ZYGOTE_MB = 100;
 
+test('the speech engine’s page starts in this build, with its threads and all its walls (S21)', () => {
+  const profile = mkdtempSync(join(tmpdir(), 'chord-packaged-'));
+  // It says "ok" and quits with 0, or says why not and fails here.
+  const said = execFileSync(packagedExecutable(), ['--check-dictation-engine', `--user-data-dir=${profile}`, ...keychainArgs], { env: childEnv(), encoding: 'utf8', timeout: 90_000, stdio: ['ignore', 'pipe', 'inherit'] });
+  expect(said).toContain('Dictation engine: ok');
+});
+
 test('Chord mcp: the relay alone answers fast, in one process, with no window and nothing written to the profile', async () => {
   const executable = packagedExecutable();
   const profile = mkdtempSync(join(tmpdir(), 'chord-packaged-'));

@@ -3,7 +3,10 @@
  * time limits, the one retry, memory, ending. dictation-engine.sim.test.ts has many orders of all of it.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { DictationEngine, EngineError, engineSays, IDLE_MS, LOAD_MS, PIECE_MS, type EnginePiece } from '../../src/main/dictation/engine';
+import { AFTER_MS, DictationEngine, EngineError, engineSays, IDLE_MS, LOAD_MS, mostTokens, PIECE_MS, type EnginePiece } from '../../src/main/dictation/engine';
+
+/** The test's own list of tokens: each letter is its character's number, and 0 isn't in it. */
+const tokens = (text: string) => Uint16Array.from(text, (c) => c.charCodeAt(0));
 
 /** One engine that was started, driven by the test. */
 class Fake {
@@ -15,7 +18,7 @@ class Fake {
     private readonly ended: () => void,
   ) {}
   ready = () => this.say({ says: 'ready' });
-  words = (text: string, p = this.given.at(-1)!) => this.say({ says: 'words', session: p.session, piece: p.piece, text });
+  words = (text: string, p = this.given.at(-1)!) => this.say({ says: 'tokens', session: p.session, piece: p.piece, tokens: tokens(text) });
   die = () => {
     this.gone = true;
     this.ended();
@@ -27,6 +30,7 @@ function setup({ endsWhenTold = true } = {}) {
   const world = { low: false, cantStart: false, diesAtOnce: false, endsWhenTold };
   const engine = new DictationEngine({
     lowMemory: () => world.low,
+    words: (said) => (said.includes(0) ? null : String.fromCharCode(...said)),
     start: (said, ended) => {
       if (world.cantStart) throw new Error('no');
       const fake = new Fake(said, ended);
@@ -47,7 +51,7 @@ function setup({ endsWhenTold = true } = {}) {
   return { engine, engines, world, last: () => engines.at(-1)! };
 }
 
-const piece = (session: number, n: number): EnginePiece => ({ session, piece: n, samples: Int16Array.of(session, n) });
+const piece = (session: number, n: number): EnginePiece => ({ session, piece: n, samples: new Int16Array(8000).fill(session * 10 + n) });
 const settle = () => vi.advanceTimersByTimeAsync(0);
 /** A promise's outcome, as a word: its text, its problem, or that it's still open. */
 function outcome(p: Promise<string>) {
@@ -93,36 +97,74 @@ describe('the speech engine, from main', () => {
     expect(t.last().given).toHaveLength(1);
   });
 
-  it('answers that aren’t this piece’s are ignored', async () => {
-    const t = setup();
-    const a = outcome(t.engine.write(piece(3, 1)));
-    // Words before it's even loaded.
-    t.last().say({ says: 'words', session: 3, piece: 1, text: 'too early' });
-    t.last().ready();
-    for (const m of [{ says: 'words', session: 3, piece: 0, text: 'x' }, { says: 'words', session: 2, piece: 1, text: 'x' }, { says: 'failed', session: 2, piece: 1 }, { says: 'ready' }]) t.last().say(m);
-    await settle();
-    expect(a.is).toBe('open');
-    expect(t.last().given).toHaveLength(1);
-    t.last().words('mine');
-    t.last().words('again', piece(3, 1));
-    await settle();
-    expect(a.is).toBe('words: mine');
-  });
-
-  it.each([null, 'words', {}, { says: 'words' }, { says: 'words', session: 3, piece: 1, text: 5 }, { says: 'words', session: 3, piece: 1, text: 'x'.repeat(4001) }])('an engine that says what none can is ended, and the piece goes to a new one: %j', async (nonsense) => {
+  it.each<[string, unknown]>([
+    ['nothing', null],
+    ['a word', 'words'],
+    ['an object', {}],
+    ['no numbers', { says: 'tokens' }],
+    ['text', { says: 'tokens', session: 3, piece: 1, text: 'hello' }],
+    ['an array', { says: 'tokens', session: 3, piece: 1, tokens: [104] }],
+    ['one that isn’t in the list', { says: 'tokens', session: 3, piece: 1, tokens: Uint16Array.of(104, 0) }],
+    ['more than the piece could hold', { says: 'tokens', session: 3, piece: 1, tokens: new Uint16Array(mostTokens(8000) + 1).fill(104) }],
+    ['another piece’s', { says: 'tokens', session: 3, piece: 0, tokens: tokens('x') }],
+    ['another session’s', { says: 'tokens', session: 2, piece: 1, tokens: tokens('x') }],
+    ['that it couldn’t do another', { says: 'failed', session: 2, piece: 1 }],
+    ['that it’s ready, again', { says: 'ready' }],
+    ['that it can’t start, when it has', { says: 'cant' }],
+  ])('an engine that says what it can’t now is ended, and the piece goes to a new one: %s', async (_what, message) => {
     const t = setup();
     const a = outcome(t.engine.write(piece(3, 1)));
     const broken = t.last();
     broken.ready();
-    broken.say(nonsense);
+    broken.say(message);
     expect(broken.told).toBe(true);
     broken.words('not any more', piece(3, 1));
     await settle();
+    expect(a.is).toBe('open');
     expect(t.engines).toHaveLength(2);
     t.last().ready();
     t.last().words('mine');
     await settle();
     expect(a.is).toBe('words: mine');
+  });
+
+  it('as many tokens as the piece could hold are its words', async () => {
+    const t = setup();
+    expect([0, 8000, 160_000].map(mostTokens)).toEqual([10, 23, 260]);
+    const a = outcome(t.engine.write(piece(1, 0)));
+    t.last().ready();
+    t.last().words('x'.repeat(23));
+    await settle();
+    expect(a.is).toBe(`words: ${'x'.repeat(23)}`);
+  });
+
+  it('a second answer to a piece ends it, also while the next one is being done', async () => {
+    const t = setup();
+    const a = outcome(t.engine.write(piece(1, 0)));
+    const b = outcome(t.engine.write(piece(1, 1)));
+    t.last().ready();
+    t.last().words('one');
+    t.last().words('one again', piece(1, 0));
+    expect(t.engines[0]!.told).toBe(true);
+    await settle();
+    t.last().ready();
+    t.last().words('two');
+    await settle();
+    expect([a.is, b.is, t.engines.length]).toEqual(['words: one', 'words: two', 2]);
+  });
+
+  it('it says it couldn’t start: no second try, and no wait', async () => {
+    const t = setup();
+    const a = outcome(t.engine.write(piece(1, 0)));
+    t.last().say({ says: 'cant' });
+    expect(t.last().told).toBe(true);
+    await settle();
+    expect([a.is, t.engines.length]).toEqual(['cant', 1]);
+    // Warmed, with nothing to do yet: the first piece has a try of its own.
+    t.engine.warm();
+    t.last().say({ says: 'cant' });
+    await settle();
+    expect([t.engines.length, t.engine.running]).toEqual([2, false]);
   });
 
   it('the same before it’s loaded, and with nothing to do', async () => {
@@ -144,7 +186,6 @@ describe('the speech engine, from main', () => {
   it.each<[string, (t: ReturnType<typeof setup>) => Promise<void> | void]>([
     ['it ends in the middle', (t) => t.last().die()],
     ['it says it couldn’t', (t) => t.last().say({ says: 'failed', session: 1, piece: 0 })],
-    ['it’s too slow', () => void vi.advanceTimersByTime(PIECE_MS)],
   ])('%s: the same piece once more in a new one; twice, and it has failed', async (_what, go) => {
     const t = setup();
     const a = outcome(t.engine.write(piece(1, 0)));
@@ -158,7 +199,7 @@ describe('the speech engine, from main', () => {
     expect(t.last().given).toEqual([piece(1, 0)]);
     await go(t);
     await settle();
-    expect(a.is).toBe(_what === 'it’s too slow' ? 'slow' : 'crashed');
+    expect(a.is).toBe('crashed');
     // The next piece has a try of its own.
     expect(t.engines).toHaveLength(3);
     t.last().ready();
@@ -167,13 +208,64 @@ describe('the speech engine, from main', () => {
     expect(b.is).toBe('words: two');
   });
 
-  it('it never loads, can’t be started, or is gone at once: twice, then failed', async () => {
+  it('too slow: ended, and no second try; the next piece has one of its own', async () => {
+    const t = setup();
+    const a = outcome(t.engine.write(piece(1, 0)));
+    const b = outcome(t.engine.write(piece(1, 1)));
+    t.last().ready();
+    await vi.advanceTimersByTimeAsync(PIECE_MS);
+    expect([a.is, b.is, t.engines[0]!.told, t.engines.length]).toEqual(['slow', 'open', true, 2]);
+    expect(t.last().given).toEqual([]);
+    t.last().ready();
+    t.last().words('two');
+    await settle();
+    expect(b.is).toBe('words: two');
+  });
+
+  it('everything after the last word has a minute, whatever goes wrong', async () => {
+    const t = setup();
+    const [a, b, c, other] = [piece(1, 0), piece(1, 1), piece(1, 2), piece(2, 0)].map((p) => outcome(t.engine.write(p)));
+    t.engine.finish(1);
+    t.engine.finish(1);
+    // Nearly a minute to load, nearly half of one for the first.
+    await vi.advanceTimersByTimeAsync(AFTER_MS - 20_000);
+    t.last().ready();
+    t.last().words('one');
+    await vi.advanceTimersByTimeAsync(19_999);
+    expect([a!.is, b!.is, c!.is]).toEqual(['words: one', 'open', 'open']);
+    await vi.advanceTimersByTimeAsync(1);
+    expect([b!.is, c!.is, other!.is]).toEqual(['slow', 'slow', 'open']);
+    expect(t.engines[0]!.told).toBe(true);
+    t.last().ready();
+    t.last().words('theirs');
+    await settle();
+    expect(other!.is).toBe('words: theirs');
+  });
+
+  it('a session that’s done in time, cancelled, or had nothing left leaves no limit behind', async () => {
+    const t = setup();
+    t.engine.finish(1);
+    const a = outcome(t.engine.write(piece(1, 0)));
+    t.engine.finish(1);
+    t.last().ready();
+    t.last().words('one');
+    void outcome(t.engine.write(piece(2, 0)));
+    t.engine.finish(2);
+    t.engine.cancel(2);
+    t.last().words('late', piece(2, 0));
+    await settle();
+    expect(a.is).toBe('words: one');
+    // Only the minute's rest is left to wait for.
+    expect(vi.getTimerCount()).toBe(1);
+    await t.engine.stop();
+  });
+
+  it('it can’t be started, or is gone at once: twice, then failed; one that never loads, once', async () => {
     const t = setup();
     const a = outcome(t.engine.write(piece(1, 0)));
     await vi.advanceTimersByTimeAsync(LOAD_MS);
-    expect(t.engines).toHaveLength(2);
-    await vi.advanceTimersByTimeAsync(LOAD_MS);
     expect(a.is).toBe('slow');
+    expect(t.engines).toHaveLength(1);
     expect(t.engine.running).toBe(false);
     for (const how of ['cantStart', 'diesAtOnce'] as const) {
       const u = setup();
@@ -190,44 +282,41 @@ describe('the speech engine, from main', () => {
     }
   });
 
-  it('the next one waits until the last is gone, so two models are never in memory; five seconds at most', async () => {
+  it('the next one waits until the last’s process is gone, however long, so two models are never in memory', async () => {
+    const t = setup({ endsWhenTold: false });
+    const a = outcome(t.engine.write(piece(1, 0)));
+    const b = outcome(t.engine.write(piece(1, 1)));
+    t.last().ready();
+    await vi.advanceTimersByTimeAsync(PIECE_MS);
+    expect([a.is, t.last().told, t.engines.length]).toEqual(['slow', true, 1]);
+    t.engine.warm();
+    await vi.advanceTimersByTimeAsync(LOAD_MS - 1);
+    expect([b.is, t.engines.length]).toEqual(['open', 1]);
+    const old = t.engines[0]!;
+    old.die();
+    expect(t.engines).toHaveLength(2);
+    // Nothing the old one says counts, not even for the piece it had.
+    old.words('from the old one', piece(1, 1));
+    t.last().ready();
+    old.words('from the old one', piece(1, 1));
+    await settle();
+    expect(b.is).toBe('open');
+    t.last().words('from the new one');
+    await settle();
+    expect(b.is).toBe('words: from the new one');
+  });
+
+  it('one that won’t go: pieces fail after as long as loading may take, and none is started beside it', async () => {
     const t = setup({ endsWhenTold: false });
     void outcome(t.engine.write(piece(1, 0)));
     t.last().ready();
     await vi.advanceTimersByTimeAsync(PIECE_MS);
-    expect(t.last().told).toBe(true);
-    expect(t.engines).toHaveLength(1);
-    t.engine.warm();
-    expect(t.engines).toHaveLength(1);
-    t.engines[0]!.die();
-    expect(t.engines).toHaveLength(2);
-    // One that won't go.
-    t.last().ready();
     const b = outcome(t.engine.write(piece(1, 1)));
-    await vi.advanceTimersByTimeAsync(PIECE_MS);
-    expect(t.engines).toHaveLength(2);
-    await vi.advanceTimersByTimeAsync(5000);
-    expect(t.engines).toHaveLength(3);
-    expect(b.is).toBe('open');
-  });
-
-  it('one that was given up on and won’t go is never heard again, not even for the same piece', async () => {
-    const t = setup({ endsWhenTold: false });
-    const a = outcome(t.engine.write(piece(1, 0)));
-    t.last().ready();
-    await vi.advanceTimersByTimeAsync(PIECE_MS + 5000);
-    const [old, now] = t.engines as [Fake, Fake];
-    old.words('from the old one', piece(1, 0));
-    now.ready();
-    old.words('from the old one', piece(1, 0));
-    old.say({ says: 'failed', session: 1, piece: 0 });
-    await settle();
-    expect(a.is).toBe('open');
-    expect(now.given).toEqual([piece(1, 0)]);
-    now.words('from the new one');
-    old.die();
-    await settle();
-    expect([a.is, t.engine.running]).toEqual(['words: from the new one', true]);
+    const c = outcome(t.engine.write(piece(1, 2)));
+    await vi.advanceTimersByTimeAsync(LOAD_MS);
+    expect([b.is, c.is]).toEqual(['slow', 'open']);
+    await vi.advanceTimersByTimeAsync(LOAD_MS);
+    expect([c.is, t.engines.length]).toEqual(['slow', 1]);
   });
 
   it('memory is low: no second try, no warming, and it ends as soon as it has nothing to do', async () => {
@@ -325,8 +414,8 @@ describe('the speech engine, from main', () => {
 
   it('only what an engine can say is taken', () => {
     expect(engineSays({ says: 'ready', more: 1 })).toEqual({ says: 'ready' });
-    expect(engineSays({ says: 'words', session: 1, piece: 0, text: 'a', more: 1 })).toEqual({ says: 'words', session: 1, piece: 0, text: 'a' });
-    expect(engineSays({ says: 'words', session: 1, piece: 0, text: 'pay\u0000 \u202Eyou\u2066 né\r\n\u200Dso\u001B' })).toMatchObject({ text: 'pay you né\u200Dso' });
-    for (const m of [{ says: 'failed', session: 1.5, piece: 0 }, { says: 'failed', session: NaN, piece: 0 }, { says: 'failed', session: '1', piece: 0 }, { says: 'other', session: 1, piece: 0 }, []]) expect(engineSays(m)).toBeNull();
+    expect(engineSays({ says: 'cant', why: 'x' })).toEqual({ says: 'cant' });
+    expect(engineSays({ says: 'tokens', session: 1, piece: 0, tokens: tokens('a'), more: 1 })).toEqual({ says: 'tokens', session: 1, piece: 0, tokens: tokens('a') });
+    for (const m of [{ says: 'failed', session: 1.5, piece: 0 }, { says: 'failed', session: NaN, piece: 0 }, { says: 'failed', session: '1', piece: 0 }, { says: 'other', session: 1, piece: 0 }, { says: 'words', session: 1, piece: 0, text: 'x' }, []]) expect(engineSays(m)).toBeNull();
   });
 });

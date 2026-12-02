@@ -8,7 +8,7 @@
 import type { ProxySettings } from '@chord/core';
 import type { Session, WebContents } from 'electron';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { CHECK_PROXY, Proxies, type ProxyOwner } from '../../src/main/proxy';
+import { CHECK_PROXY, Proxies, seal, type ProxyOwner } from '../../src/main/proxy';
 import { answerOf, isCheckProxy } from './proxy-fakes';
 
 const A: ProxySettings = { mode: 'server', server: { scheme: 'http', host: '10.0.0.2', port: 3128, bypass: [] }, pac: null };
@@ -239,5 +239,47 @@ describe('a proxy counts as applied only once the network service uses it (#462,
     const failingOrSettled = proxies.settledOrFailing();
     expect(await resolvedAfter(failingOrSettled, 10_500)).toBe(true);
     expect(proxies.blocked(made.session)).toBe(true);
+  });
+});
+
+describe('a session that reaches nothing (S21: the speech engine’s)', () => {
+  it('made in `exempt`: no proxy from the settings, then, when they change, or to its pages’ WebRTC', async () => {
+    const { proxies, settings } = setup(A);
+    const made = fakeSession();
+    expect(
+      proxies.exempt(() => {
+        // Electron says so inside session.fromPartition.
+        proxies.created(made.session);
+        return made.session;
+      }),
+    ).toBe(made.session);
+    const contents = { session: made.session, setWebRTCIPHandlingPolicy: vi.fn() } as unknown as WebContents;
+    proxies.contentsCreated(contents);
+    settings.proxy = NONE;
+    proxies.sync();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(made.state.log).toEqual([]);
+    expect(contents.setWebRTCIPHandlingPolicy).not.toHaveBeenCalled();
+    expect([proxies.ready(made.session), proxies.settled()]).toEqual([null, null]);
+    // The next one is as any other, also after one that couldn't be made.
+    expect(() => proxies.exempt(() => { throw new Error('no'); })).toThrow('no');
+    settings.proxy = A;
+    const other = fakeSession();
+    proxies.created(other.session);
+    expect(proxies.ready(other.session)).not.toBeNull();
+  });
+
+  it('sealed once the network service answers with the proxy that isn’t there; never if it doesn’t', async () => {
+    const made = fakeSession(() => 3);
+    const sealed = vi.fn();
+    void seal(made.session).then(sealed);
+    await vi.advanceTimersByTimeAsync(2);
+    expect(sealed).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(sealed).toHaveBeenCalled();
+    expect(made.state.log).toEqual(['setProxy check', 'ask']);
+    const never = seal(fakeSession(() => Infinity).session).then(() => 'sealed', () => 'refused');
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(await never).toBe('refused');
   });
 });
