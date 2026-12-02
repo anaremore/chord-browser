@@ -23,6 +23,8 @@ const engine = vi.hoisted(() => ({
   /** The install step's whole wait, and each step's deadline as it was called (round 1 of #541). */
   waitMs: 15_000,
   deadlines: [] as [string, number | undefined][],
+  /** What each onInstalled said. */
+  details: [] as unknown[],
   /** The rulesets' answer (held, if a promise), and how long they take to go in (round 2 of #541). */
   rulesets: true as boolean | Promise<boolean>,
   rulesetsMs: 0,
@@ -78,7 +80,8 @@ vi.mock('../../src/main/extensions/host', () => ({
       const own = existsSync(join(path, 'manifest.json')) ? (JSON.parse(readFileSync(join(path, 'manifest.json'), 'utf8')) as Record<string, unknown>)['declarative_net_request'] : undefined;
       return { id, manifest: { manifest_version: 3, ...engine.manifest, ...(engine.worker ? { ...RULES, background: { service_worker: 'sw.js' } } : {}), ...(own ? { declarative_net_request: own } : {}) } };
     }
-    async notifyInstalled(_id: string, _details: unknown, deadline?: number) {
+    async notifyInstalled(_id: string, details: unknown, deadline?: number) {
+      engine.details.push(details);
       engine.deadlines.push(['told', deadline]);
       return await engine.told;
     }
@@ -1004,6 +1007,28 @@ describe('updating extensions with the unpacking in a worker', () => {
     };
     expect(await extensions.checkForUpdates()).toBe(1);
     expect(during).toEqual([{ name: 'Fixture', version: '1.0', loaded: true }]);
+  });
+
+  it.each([
+    ['pinned', true],
+    ['unpinned', false],
+  ])('#694: its button %s while it updates, up to the new version’s load: kept', async (_, pinned) => {
+    const change = (c: Partial<InstalledExtension>) => void (state = { ...state, extensions: { [`default:${id}`]: { ...record()!, ...c } } });
+    change({ pinned: !pinned });
+    engine.beforeLoad = async () => change({ pinned });
+    expect(await setup().checkForUpdates()).toBe(1);
+    expect(record()).toMatchObject({ version: '2.0', pinned });
+  });
+
+  it('#694: the old version hears it was installed while it updates: the new one is told it’s an update, not an install', async () => {
+    const change = (c: Partial<InstalledExtension>) => void (state = { ...state, extensions: { [`default:${id}`]: { ...record()!, ...c } } });
+    engine.worker = true;
+    engine.details = [];
+    change({ notifiedVersion: null });
+    engine.beforeLoad = async () => change({ notifiedVersion: '1.0' });
+    expect(await setup().checkForUpdates()).toBe(1);
+    expect(engine.details).toEqual([{ reason: 'update', previousVersion: '1.0' }]);
+    expect(record()).toMatchObject({ version: '2.0', notifiedVersion: '2.0' });
   });
 
   it('#686: an extension with no rulesets updates as it did: no stand-in, and no page asked for what’s on', async () => {

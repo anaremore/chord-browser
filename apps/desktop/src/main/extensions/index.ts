@@ -1119,7 +1119,10 @@ export class Extensions {
       await this.removeFolder(path);
       return false;
     }
-    const record: InstalledExtension = { ...e, version, path, rulesets, updatedAt: Date.now() };
+    // From the record as it is now, not as the update began: its button may have been pinned or unpinned meanwhile, or the old
+    // version heard that it was installed.
+    const current = this.deps.state().extensions[extensionKey(e.profileId, e.id)]!;
+    const record: InstalledExtension = { ...current, version, path, rulesets, updatedAt: Date.now() };
     this.deps.dispatch({ t: 'extension.record', extension: record });
     // The old version's folder, unless another extension uses it too (a twin's, #319).
     if (!samePath(e.path, path) && this.usedBy(e.path, extensionKey(e.profileId, e.id)) === null) await this.removeFolder(e.path);
