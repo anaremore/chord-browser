@@ -1013,7 +1013,7 @@ function unloadKept(contents: WebContents): void {
  * permission): what it put there is taken a moment later, once it's written, to know it again (Claude's B2, round 2 of
  * #150). Your own copy never comes here: your key ends the lease first. One taking at a time (#560 round 1, Opus): a
  * report while one is under way puts it off another moment (round 2, SF1: the last copy is the one taken), up to
- * COPY_SETTLE_MAX_MS from the first, so a page that copies in a loop takes one timer at a time and one snapshot.
+ * COPY_SETTLE_MAX_MS from the first, so a page that copies in a loop takes one taking's timer at a time.
  *
  * Each copy is reported twice (preload/copy-report.ts). On most pages the second report comes within the first's moment,
  * so there's one snapshot. A page listener slower than that has two: the first may hold what was there before the page
@@ -1047,6 +1047,8 @@ export function userTabCopied(contents: object): void {
     // Your own input ended the lease meanwhile: what's there is yours (#374, Neon's B2a).
     if (lease.userEnded) return;
     const copy = await takeClipboard(lease.deps);
+    // A newer taking that couldn't be read (undefined) counts as the one kept too, so an older good one that ends after it
+    // is dropped, and nothing is put back: as when the older ends first, and never anything wrong.
     if (lease.userEnded || taking < (lease.copyTaken ?? 0)) return;
     lease.copyTaken = taking;
     lease.pageCopy = copy;
