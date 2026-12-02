@@ -16,9 +16,11 @@ in a small app ([evidence.md](evidence.md)); Chord's own row is still to write. 
 | M7 | It listens with no sign | The shell shows the sign before main makes the view; the system's own light stays | The order of the two |
 | M8 | The permission is used again, or by another | Once, by that view. **Seen:** a second request, the shell, and the same address on another session refused | Each refused; the developer tools' sessions too |
 | M9 | A private window, or dictation not released | Main refuses it, whatever the renderer shows | Each refused, and no view made |
-| M10 | More than one at a time | One session in the app | Starts in two windows, in the same tick |
+| M10 | More than one at a time | One session in the app | Starts in two windows, in the same tick; while the first listens, works, and has failed |
+| M11 | A press from a screen reader is refused with no word | The box says so and names the shortcut | By hand: VoiceOver, Narrator |
 
-**Stated limit:** main knows you pressed something in the shell, not which button.
+**Stated limit:** main knows you pressed something in the shell, not which button. A shell taken over could start one at
+every click, and get the words, never the audio. Linux may show no recording light.
 
 ## The audio and the words
 
@@ -31,8 +33,12 @@ in a small app ([evidence.md](evidence.md)); Chord's own row is still to write. 
 | A5 | Words land in another chat | Tied to the chat and box it started in | Switch chats while it works |
 | A6 | A flood of audio, or the wrong shape | 4 MB in all, whole samples, a second at most each; else it ends | Each, from a view that misbehaves |
 | A7 | Ctrl+. / ⌘. leaves it running | It ends dictation too | With and without a reply running |
+| A8 | **The audio is lost with a crash, or kept after it's over** | Main alone holds it, 4 MB at most, and wipes it at the ends the plan's table says | The simulation: kept or wiped after every event, in every order |
+| A9 | A late answer, from an old piece, process or request | Each has its session and number; another's is ignored; a request is aborted | Esc, then the answer; a new start, then the old answer |
+| A10 | The last word is clipped | Done asks for the last samples and waits 250 ms at most | A clip that ends in speech; a view that never answers |
 
-**Stated limit:** the system can swap memory to disk, and Chord can't stop that.
+**Stated limit:** wiping reaches main's own copy. Copies made between processes and in the JavaScript heap are let go of,
+not overwritten, and the system can swap memory to disk.
 
 ## The key
 
@@ -48,11 +54,11 @@ in a small app ([evidence.md](evidence.md)); Chord's own row is still to write. 
 | # | What could go wrong | What stops it | The row |
 |---|---|---|---|
 | N1 | Your voice in the clear across the internet | http only to loopback, private and link-local addresses, and Tailscale's with Tailscale on | A table: each kind, and the edges of each range |
-| N2 | A name that changes between the check and the request | Looked up once; every address must pass; connected to through `lookup` | A name that answers differently the second time; one good and one bad address |
+| N2 | A name that changes between the check and the request | Looked up once; every address must pass; the checked list goes in through `lookup`, with `agent: false`. **Seen:** Node's own agent skipped `lookup` on later requests | A name that answers differently the second time; one good and one bad address; two requests in a row; a first address that doesn't answer |
 | N3 | An address written as numbers skips the check. **Seen:** Node never calls `lookup` for one | Checked before the request | 8.8.8.8, 0x08080808, 134744072, 127.1, [::ffff:8.8.8.8] |
-| N4 | `0.0.0.0`, `::`, IPv4 in IPv6, NAT64 | The IPv4 part is taken out first, then judged; the rest refused | Each |
+| N4 | `0.0.0.0`, `::`, IPv4 in IPv6, NAT64 | Only `::ffff:0:0/96` is unwrapped, and judged as IPv4; the rest refused | Each, in both ways of writing it |
 | N5 | **A proxy carries plain http off.** **Seen:** through a session, a proxy file did | Plain http uses Node's client, with no proxy, and Settings says so | A proxy, a proxy file and `HTTP_PROXY`: none sees it |
-| N6 | Tailscale's ranges with Tailscale off | Judged before the private ranges, since one is inside `fc00::/7`; this computer's own address is looked at each time | On, off, and turned off between two requests; a `.ts.net` name that answers with a public address |
+| N6 | Tailscale's ranges with Tailscale off | Judged before the private ranges, since one is inside `fc00::/7`; this computer's own address is looked at each time, on an interface with no hardware address | On, off, and turned off between two requests; the same range handed out on Wi-Fi; a `.ts.net` name that answers with a public address |
 | N7 | The request carries your sign-ins | Its own session, no cookies | A server that looks for them |
 | N8 | A server that never answers, never stops, or redirects | 30 s; 64 KB; no redirects | Each |
 | N9 | A web page sets the address | Settings' role only | Refused from every other role |
@@ -70,7 +76,7 @@ in a small app ([evidence.md](evidence.md)); Chord's own row is still to write. 
 | E5 | The process gets more than it needs. **Seen:** it's full Node, and `env: {}` gives it all of Chord's variables | One variable; samples only, lengths checked; no key, address or session | What it's given, listed |
 | E6 | It hangs, or never loads | 30 s for each, then ended and said | A fake engine that never answers |
 | E7 | It takes the computer's memory | Pieces of 20 s at most; gone after a minute, or at once when memory is low; no new try then | Longest first, 300 pieces: memory levels off |
-| E8 | The native package changes under us, or is missing from a build | Pinned version, the lockfile's hash, `packageBlocker`, the packaged app's own test | A package without it isn't made |
+| E8 | The native package changes under us, is missing from a build, or doesn't load there | Pinned version, the lockfile's hash, `packageBlocker`, and each packaged app's own load check, with the flag off | A package without it isn't made; the check on all six builds, with the real environment |
 | E9 | It ships unsigned on Windows | `.node` files are signed, and `release.yml` checks | The release check |
 
 **Stated limit:** the process isn't a sandbox. A flaw in the native code, set off by a crafted model, would have your own
