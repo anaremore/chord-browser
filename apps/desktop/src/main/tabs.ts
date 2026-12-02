@@ -7,7 +7,7 @@
 import { committedTitle } from './page-title';
 import { uuidv7, chordsFor, countShows, isCrossSite, isInternalUrl, isNeverReadable, pageBadge, placeKey, usableDataIcon, nodeOf, type Command, type LiveTab, type NodeId, type State, type TabCount, type TabNode, type TabSandbox, type WindowId, type ChordId, looserMark, sandboxPolicy } from '@chord/core';
 import { isAgentInput } from './control/input';
-import { anyUserLease, noteUserTab, userTabCatching, userTabCopied, userTabMemberGoing, userTabReachMember, userTabReachNavigation, userTabReachOpen } from './control/user-watch';
+import { anyUserLease, noteUserTab, userTabCatching, userTabCopied, userTabCopyUnheard, userTabMemberGoing, userTabNewDocument, userTabReachMember, userTabReachNavigation, userTabReachOpen } from './control/user-watch';
 import { reachAddress, reachPending, reachSettled, setReachGroup } from './control/reach';
 import type { NavState } from '@chord/data';
 import { frameRadius } from '@chord/tokens';
@@ -1203,6 +1203,8 @@ export class TabManager {
       this.deps.onVisit(url, '', nodeId);
     };
     contents.on('did-navigate', (_event, url, code) => {
+      // Another document at the top: its copy report is heard again (#560 round 1, B1).
+      userTabNewDocument(contents);
       // An agent's tab's blank first page (createView): never its address.
       if (this.priming.has(contents)) return;
       // A new page: the last one's count goes with it.
@@ -1271,6 +1273,11 @@ export class TabManager {
     // A tab of yours copied (its page preload): the assistant's lease there puts it back if its click set it off (S18 M2e-2b).
     contents.ipc.on('page:copied', (event) => {
       if (!agentPage && !event.senderFrame?.parent) userTabCopied(contents);
+    });
+    // The page rewrote itself (#560 round 1, B1): its copy report can be stopped by the page from here on, so the
+    // assistant's lease takes any change of the clipboard as the page's, until the top frame has another document.
+    contents.ipc.on('page:copyUnheard', (event) => {
+      if (!agentPage && !event.senderFrame?.parent) userTabCopyUnheard(contents);
     });
     // A frame of an agent's tab, as its preload starts: is an action's guard up? (agent-guard.ts' installFrameGuard)
     contents.ipc.on('page:agentGuardState', (event) => {

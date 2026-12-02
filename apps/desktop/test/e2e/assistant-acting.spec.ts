@@ -77,6 +77,31 @@ test.beforeAll(async () => {
     // Neon's B2: the top goes to a blob: page that prints as it loads.
     '/printer-blob':
       '<title>Blob</title><script>function go() { const page = [`<title>Blob page</title><p id=log>before </p><scr`, `ipt>window.print(); log.textContent += String.fromCharCode(97, 102, 116, 101, 114);</scr`, `ipt>`].join(``); location.href = URL.createObjectURL(new Blob([page], { type: `text/html` })); }</script><button onclick="go()">Print</button>',
+    // #531: pages that rewrite themselves (document.open() takes the window's listeners away), then copy on the
+    // assistant's click: in the same task as the rewrite, or a rewrite as it loads and the copy later.
+    '/rewrite-copy':
+      '<title>Rewrite copy</title><p id=copyme>page-clipboard-text</p><button onclick="document.open(); document.write(`<title>Rewrite copy</title><p id=copyme>page-clipboard-text</p>`); document.close(); getSelection().selectAllChildren(document.getElementById(`copyme`)); document.execCommand(`copy`)">Copy</button>',
+    '/rewritten':
+      '<title>Rewritten</title><p>loading</p><script>setTimeout(() => { document.open(); document.write("<title>Rewritten</title><p id=copyme>page-clipboard-text</p><button>Copy</button>"); document.close(); document.querySelector("button").onclick = () => { getSelection().selectAllChildren(document.getElementById("copyme")); document.execCommand("copy"); }; }, 100);</script>',
+    // #560 round 1, B1 (Fable): the page rewrites itself and, in the same task, puts its own capture listener first, which
+    // stops the copy event before Chord's (put back after the rewrite) hears it: as it loads, the copy on the click; or on
+    // the click, the copy 90 ms later.
+    '/rewrite-stop':
+      '<title>Rewrite stop</title><p>loading</p><script>setTimeout(() => { document.open(); document.write("<title>Rewrite stop</title><p id=copyme>page-clipboard-text</p><button>Copy</button>"); document.close(); addEventListener("copy", (e) => e.stopImmediatePropagation(), true); document.querySelector("button").onclick = () => { getSelection().selectAllChildren(document.getElementById("copyme")); document.execCommand("copy"); }; }, 100);</script>',
+    '/rewrite-stop-later':
+      '<title>Rewrite stop later</title><p id=copyme>page-clipboard-text</p><button onclick="document.open(); document.write(`<title>Rewrite stop later</title><p id=copyme>page-clipboard-text</p>`); document.close(); addEventListener(`copy`, (e) => e.stopImmediatePropagation(), true); setTimeout(() => { getSelection().selectAllChildren(document.getElementById(`copyme`)); document.execCommand(`copy`); }, 90)">Copy</button>',
+    // #560 round 2, NB1 (Fable): the same stopper, and the page goes elsewhere after the copy (its new document is
+    // heard again): the copy on the click, or 1.5 s after it.
+    '/rewrite-stop-nav':
+      '<title>Rewrite stop nav</title><p>loading</p><script>setTimeout(() => { document.open(); document.write("<title>Rewrite stop nav</title><p id=copyme>page-clipboard-text</p><button>Copy</button>"); document.close(); addEventListener("copy", (e) => e.stopImmediatePropagation(), true); document.querySelector("button").onclick = () => { const go = () => { getSelection().selectAllChildren(document.getElementById("copyme")); document.execCommand("copy"); location.href = "/form"; }; if (location.search.includes("later")) setTimeout(go, 1500); else go(); }; }, 100);</script>',
+    // NB2 (Fable, round 3): the decoy (heard) and the stopped copy both land after the click's result, in the lease's
+    // tail, 200 ms apart.
+    '/r3-decoy-tail':
+      '<title>R3 decoy tail</title><p>loading</p><script>setTimeout(() => { document.open(); document.write("<title>R3 decoy tail</title><p id=first>first</p><p id=copyme>page-clipboard-text</p><button>Copy</button>"); document.close(); let stop = false; addEventListener("copy", (e) => { if (stop) e.stopImmediatePropagation(); }, true); const copy = (id) => { getSelection().selectAllChildren(document.getElementById(id)); document.execCommand("copy"); }; document.querySelector("button").onclick = () => { setTimeout(() => copy("first"), 1500); setTimeout(() => { stop = true; copy("copyme"); }, 1700); }; }, 100);</script>',
+    // SF1 (Fable, round 3): a page that never rewrote itself (its copies are heard): two copies 30 ms apart, the second
+    // written 40 ms after its report (the page's own copy listener is slow).
+    '/r3-two-copies':
+      '<title>R3 two copies</title><p id=first>first</p><p id=copyme>page-clipboard-text</p><button>Copy</button><script>let slow = false; addEventListener("copy", () => { if (!slow) return; const t = performance.now(); while (performance.now() - t < 40); }); const copy = (id) => { getSelection().selectAllChildren(document.getElementById(id)); document.execCommand("copy"); }; document.querySelector("button").onclick = () => { copy("first"); setTimeout(() => { slow = true; copy("copyme"); }, 30); };</script>',
     '/form': '<title>Sign up</title><form><label>Full name <input name=name></label> <label>Email <input name=email></label> <button type=button onclick="this.form.reset()">Reset</button></form>',
     // M2e-2b: what a click can set off. Each button's outcome goes in the page's log (and the passkey's time, for the
     // pending-request check: one asked with a 20 s timeout while Chord holds WebAuthn).
@@ -465,6 +490,69 @@ test('after a turn that only filled a form (its card answered), the next message
       }
     })();
     if (acted) console.log(`acting: ${acted}`);
+    await app.close();
+    rmSync(profile, { recursive: true, force: true });
+    rmSync(config, { recursive: true, force: true });
+  }
+});
+
+test('a page that rewrites itself (document.open()), then copies on the assistant’s click: the clipboard is put back (#531)', async () => {
+  test.setTimeout(150_000);
+  test.skip(!process.env['CI'] && !process.env['CHORD_E2E_DISPLAY'], 'uses the system clipboard: run it in the Linux container or CI');
+  const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
+  const config = mkdtempSync(join(tmpdir(), 'chord-claude-'));
+  const app = await launch(profile, config);
+  try {
+    const shell = await shellOf(app);
+    const panel = await openAssistant(shell);
+    const readText = () => app.evaluate(({ clipboard }) => clipboard.readText());
+    // Each path alone (#560 round 3, Fable): an earlier path's lease still on in its own (marked) tab would put back for a
+    // later one as it ends. So each has a clipboard text of its own, and its lease is ended by your own key in every page
+    // of the site (no put-back: F1) before the next starts.
+    const endLeases = () =>
+      app.evaluate(({ webContents }, origin) => {
+        for (const c of webContents.getAllWebContents()) {
+          if (!c.getURL().startsWith(origin)) continue;
+          c.sendInputEvent({ type: 'keyDown', keyCode: 'Down' });
+          c.sendInputEvent({ type: 'keyUp', keyCode: 'Down' });
+        }
+      }, site.origin);
+    const allow = panel.getByRole('group', { name: /^Let the assistant click and type on / }).getByRole('button', { name: 'Allow for this chat' });
+    // Copies in the same task as the click: the click's own result says it (round 1, S3). Copies that land after the
+    // click's result (in the lease's tail, or past a navigation): seen to land first, so the row never passes without them.
+    const inResult = ['/rewrite-copy', '/rewritten', '/rewrite-stop'];
+    const landsLate = ['/rewrite-stop-nav?later', '/r3-decoy-tail'];
+    let turns = 0;
+    for (const [i, path] of ['/rewrite-copy', '/rewritten', '/rewrite-stop', '/rewrite-stop-later', '/rewrite-stop-nav', '/rewrite-stop-nav?later', '/r3-decoy-tail', '/r3-two-copies'].entries()) {
+      const yours = `yours-${i}`;
+      await dispatch(shell, { t: 'tab.open', windowId: (await where(shell)).windowId, url: `${site.origin}${path}` });
+      await expect.poll(() => app.windows().some((p) => p.url().startsWith(`${site.origin}${path}`))).toBe(true);
+      await shell.waitForTimeout(600);
+      await app.evaluate(({ clipboard }, text) => clipboard.writeText(text), yours);
+      const putBackSaid = await panel.getByText(/Chord put back what you had/).count();
+      await send(panel, act([{ tool: 'snapshot' }, { tool: 'click', name: 'Copy' }]));
+      // The site card, whenever it's asked (the first path; again if your key took the allowance away).
+      await expect
+        .poll(
+          async () => {
+            if (await allow.isVisible().catch(() => false)) {
+              await shell.waitForTimeout(700);
+              await allow.click().catch(() => undefined);
+            }
+            return actingTurns(config);
+          },
+          { timeout: 30_000 },
+        )
+        .toBe(++turns);
+      if (landsLate.includes(path)) await expect.poll(readText, { timeout: 10_000, intervals: [50], message: `${path}: the page's copy` }).toBe('page-clipboard-text');
+      // What you had is back, by this path's own lease, and said.
+      await expect.poll(readText, { timeout: 15_000, message: path }).toBe(yours);
+      if (inResult.includes(path)) expect(JSON.stringify(lastActing(config)[1]), path).toContain('Chord put back what you had');
+      else await expect.poll(() => panel.getByText(/Chord put back what you had/).count(), { timeout: 15_000, message: `${path}: said` }).toBeGreaterThan(putBackSaid);
+      await endLeases();
+      await shell.waitForTimeout(200);
+    }
+  } finally {
     await app.close();
     rmSync(profile, { recursive: true, force: true });
     rmSync(config, { recursive: true, force: true });
