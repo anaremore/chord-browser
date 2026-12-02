@@ -102,6 +102,10 @@ test.beforeAll(async () => {
     // written 40 ms after its report (the page's own copy listener is slow).
     '/r3-two-copies':
       '<title>R3 two copies</title><p id=first>first</p><p id=copyme>page-clipboard-text</p><button>Copy</button><script>let slow = false; addEventListener("copy", () => { if (!slow) return; const t = performance.now(); while (performance.now() - t < 40); }); const copy = (id) => { getSelection().selectAllChildren(document.getElementById(id)); document.execCommand("copy"); }; document.querySelector("button").onclick = () => { copy("first"); setTimeout(() => { slow = true; copy("copyme"); }, 30); };</script>',
+    // #568 (Fable): a page that never rewrote itself, whose own copy listener takes 150 ms before it writes what it
+    // copies (main's snapshot, 50 ms after the event, came before the write).
+    '/slow-copy':
+      '<title>Slow copy</title><p id=copyme>page-clipboard-text</p><button>Copy</button><script>addEventListener("copy", (e) => { const t = performance.now(); while (performance.now() - t < 150); e.clipboardData.setData("text/plain", "page-clipboard-text"); e.preventDefault(); }); document.querySelector("button").onclick = () => { getSelection().selectAllChildren(document.getElementById("copyme")); document.execCommand("copy"); };</script>',
     '/form': '<title>Sign up</title><form><label>Full name <input name=name></label> <label>Email <input name=email></label> <button type=button onclick="this.form.reset()">Reset</button></form>',
     // M2e-2b: what a click can set off. Each button's outcome goes in the page's log (and the passkey's time, for the
     // pending-request check: one asked with a 20 s timeout while Chord holds WebAuthn).
@@ -520,10 +524,10 @@ test('a page that rewrites itself (document.open()), then copies on the assistan
     const allow = panel.getByRole('group', { name: /^Let the assistant click and type on / }).getByRole('button', { name: 'Allow for this chat' });
     // Copies in the same task as the click: the click's own result says it (round 1, S3). Copies that land after the
     // click's result (in the lease's tail, or past a navigation): seen to land first, so the row never passes without them.
-    const inResult = ['/rewrite-copy', '/rewritten', '/rewrite-stop'];
+    const inResult = ['/rewrite-copy', '/rewritten', '/rewrite-stop', '/slow-copy'];
     const landsLate = ['/rewrite-stop-nav?later', '/r3-decoy-tail'];
     let turns = 0;
-    for (const [i, path] of ['/rewrite-copy', '/rewritten', '/rewrite-stop', '/rewrite-stop-later', '/rewrite-stop-nav', '/rewrite-stop-nav?later', '/r3-decoy-tail', '/r3-two-copies'].entries()) {
+    for (const [i, path] of ['/rewrite-copy', '/rewritten', '/rewrite-stop', '/rewrite-stop-later', '/rewrite-stop-nav', '/rewrite-stop-nav?later', '/r3-decoy-tail', '/r3-two-copies', '/slow-copy'].entries()) {
       const yours = `yours-${i}`;
       await dispatch(shell, { t: 'tab.open', windowId: (await where(shell)).windowId, url: `${site.origin}${path}` });
       await expect.poll(() => app.windows().some((p) => p.url().startsWith(`${site.origin}${path}`))).toBe(true);
