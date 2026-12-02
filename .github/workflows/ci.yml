@@ -618,6 +618,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           tag="$(node scripts/ci/last-release.mjs "$GITHUB_REPOSITORY")"
+          # Never with no tag: `gh release download ""` would take another release.
+          if [ -z "$tag" ]; then echo "::error::last-release.mjs named no release"; exit 1; fi
           gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern '*-win-x64-setup.exe' --dir "$RUNNER_TEMP/previous"
           echo "CHORD_PREVIOUS_INSTALLER=$(cygpath -w "$(ls "$RUNNER_TEMP"/previous/*-setup.exe)")" >> "$GITHUB_ENV"
           echo "CHORD_INSTALLER=$(cygpath -w "$(ls "$PWD"/apps/desktop/release/*-setup.exe)")" >> "$GITHUB_ENV"
