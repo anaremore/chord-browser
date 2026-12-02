@@ -1469,7 +1469,7 @@ export class AssistantService {
     const unseen = !thread.providerSessionId && !this.live.get(thread.id)?.session.alive;
     const session = await this.sessionFor(state);
     if (!session) {
-      await this.finishTurn(state, { status: 'error', error: state.lastError ?? { kind: 'other', message: "Couldn't start. Check Settings → Assistant." } });
+      await this.notStarted(state, "Couldn't start. Check Settings → Assistant.");
       return;
     }
     const earlier = unseen ? earlierTurns(state.messages.filter((m) => m !== sent)) : '';
@@ -1487,6 +1487,11 @@ export class AssistantService {
       if (bytes) out.push({ mime: image.mime, data: bytes.toString('base64') });
     }
     return out;
+  }
+
+  /** No provider for this reply: it failed, saying why; or, as Chord quits, it's interrupted (with Retry), as any other in flight (#684). */
+  private notStarted(state: ThreadState, message: string): Promise<void> {
+    return this.finishTurn(state, this.quitting ? { status: 'interrupted' } : { status: 'error', error: state.lastError ?? { kind: 'other', message } });
   }
 
   private async sessionFor(state: ThreadState): Promise<AssistantSession | null> {
@@ -1608,7 +1613,7 @@ export class AssistantService {
     // and the assistant's own replies can carry what pages said (S15 §5).
     const session = await this.sessionFor(state);
     if (session && lastUser?.body.role === 'user') session.send(earlierTurns(earlier) + userTurnText(lastUser.body.text, lastUser.body.attachments), await this.imagesToSend(lastUser.body.images ?? [], []));
-    else if (!session) await this.finishTurn(state, { status: 'error', error: state.lastError ?? { kind: 'other', message: "Couldn't start." } });
+    else if (!session) await this.notStarted(state, "Couldn't start.");
   }
 
   private touch(threadId: string, live: Live): void {
@@ -1688,6 +1693,8 @@ export class AssistantService {
       if (live) this.touch(state.thread.id, live);
     }
     this.schedulePush();
+    // Quitting: what's queued isn't sent, to a provider that's never started (#684).
+    if (this.quitting) return;
     const next = state.queue.shift();
     const with_ = state.queuedWith.shift();
     const tab = state.queuedTab.shift() ?? null;
@@ -2345,9 +2352,9 @@ export class AssistantService {
   private quitting = false;
 
   /**
-   * Quitting: replies in flight are kept as interrupted, and every provider process ends. All of it is asked for at once,
-   * before anything is waited for (#684): the saves are in chord-data's queue ahead of its close, and no process outlives
-   * a chord-data that doesn't answer.
+   * Quitting: replies in flight are kept as interrupted, and every provider process is told to end (Codex's is killed;
+   * Claude Code's, and Codex's inside WSL, has its stdin closed). All of it at once, before anything is waited for (#684):
+   * the saves are in chord-data's queue ahead of its close, and a chord-data that doesn't answer keeps no process going.
    */
   async quit(): Promise<void> {
     this.quitting = true;

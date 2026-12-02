@@ -570,13 +570,16 @@ describe('Zero cost, and off in packaged builds', () => {
     const inner = service as unknown as { endpoint: { close(): void } | null };
     const endpoint = inner.endpoint!;
     cleanup.push(() => endpoint.close());
-    const c = client(ud2);
-    void c.initialize().then(() => c.call('list_tabs'));
+    const socket = (await connectEndpoint(ud2, { initialize: null, bridgePid: process.pid, parentPid: 1, cwd: ud2, toolsVersion: agentToolsVersion(agentToolList(true)) }))!;
+    cleanup.push(() => socket.destroy());
+    const hungUp = new Promise<boolean>((resolve) => socket.once('close', () => resolve(true)));
+    socket.resume();
     await expect.poll(() => service.restricted !== null).toBe(true);
     inner.endpoint = null;
     void service.stop(true);
     restricted(0);
-    await sleep(100);
+    // Its code loaded, however long that takes: hung up on, and never one of the service's connections.
+    expect(await hungUp).toBe(true);
     expect(service.connections.size).toBe(0);
   });
 

@@ -1317,6 +1317,61 @@ describe('Quitting with replies in flight (#684)', () => {
     expect(inner.live.size).toBe(0);
   });
 
+  /** A chat whose provider could start, and every message saved, by role and status; `hold` keeps one save unanswered until it's let go. */
+  const chatting = async (hold: (body: { role: string; status?: string }) => boolean) => {
+    const t = setup();
+    const state = (await t.inner.stateFor('c1')) as unknown as { thread: unknown; windowId: string | null; streaming: unknown; queue: string[]; messages: { body: { role: string; status?: string; error?: string } }[] };
+    state.thread = { id: 'th', provider: 'codex', model: null, providerSessionId: null };
+    const inner = t.service as unknown as { persistence: unknown; statuses: unknown; launches: unknown; opened: Promise<void>; finishTurn(s: unknown, o: unknown): Promise<void> };
+    await inner.opened;
+    inner.statuses = { codex: { installed: true } };
+    inner.launches = { codex: { command: process.execPath, prefix: [], args: [], env: {} } };
+    const saves: string[] = [];
+    let letGo: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => (letGo = resolve));
+    let holding = false;
+    inner.persistence = {
+      assistant: async (op: { op: string; message?: { body: { role: string; status?: string; error?: string } } }) => {
+        if (op.op !== 'saveMessage') return { threads: [] };
+        const { role, status, error } = op.message!.body;
+        saves.push([role, status, error].filter(Boolean).join(' '));
+        if (!holding && hold(op.message!.body)) {
+          holding = true;
+          await held;
+        }
+        return {};
+      },
+    };
+    return { t, state, inner, saves, letGo, holding: () => holding };
+  };
+
+  it('a message sent as quitting begins, still being saved: its reply is interrupted, never saved as a provider that couldn’t start', async () => {
+    const c = await chatting((body) => body.role === 'user');
+    const sending = c.t.inner.send('w1', c.state, 'Hello');
+    await vi.waitFor(() => expect(c.holding()).toBe(true));
+    await c.t.service.quit();
+    c.letGo();
+    await sending;
+    expect(c.saves).toEqual(['user', 'assistant interrupted']);
+    expect(c.state.messages.at(-1)!.body).toMatchObject({ role: 'assistant', status: 'interrupted' });
+  });
+
+  it('a reply being saved as quitting begins, with a follow-up queued: the follow-up isn’t sent', async () => {
+    const c = await chatting((body) => body.role === 'assistant');
+    c.state.windowId = 'w1';
+    c.state.queue.push('And then?');
+    c.state.streaming = { id: 'reply', threadId: 'th', createdAt: 0, body: { role: 'assistant', text: 'Done.', status: 'streaming' } };
+    const finishing = c.inner.finishTurn(c.state, { status: 'done' });
+    await vi.waitFor(() => expect(c.holding()).toBe(true));
+    await c.t.service.quit();
+    c.letGo();
+    await finishing;
+    // A send not awaited would have saved its message by now.
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(c.saves).toEqual(['assistant done']);
+    expect(c.state.messages.map((m) => m.body.role)).toEqual(['assistant']);
+  });
+
   it('chord-data never answers: every save is asked for and every process ended at once, and Chord still closes it and quits, at the limit', async () => {
     const t = await replying(() => new Promise(() => undefined));
     vi.spyOn(console, 'warn').mockImplementation(() => undefined);
