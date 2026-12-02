@@ -586,7 +586,9 @@ describe('a page’s load waiting for its session (#189)', () => {
     expect(stop).not.toHaveBeenCalled();
   });
 
-  it('a link that wants a new tab, in a mini window or a Peek (#326): it loads there once the session is ready', async () => {
+  it('a link that wants a new tab, in a mini window or a Peek: never loaded in the floating page itself (#606, was #326)', async () => {
+    // #606 made it a tab behind (tabs-floating-sandbox.test.ts): a fresh load in the floating page's top would drop a
+    // sandboxed frame's flags. With nowhere to put that tab (no floatingHome), nothing opens, and the page stays put.
     const waits: Array<ReturnType<typeof held>> = [];
     const t = setup(waits);
     const view = t.manager.createFloating('f1' as NodeId, { session: {} as Session, url: SECOND, private: false }) as unknown as FakeView;
@@ -596,10 +598,9 @@ describe('a page’s load waiting for its session (#189)', () => {
     waits.push(proxy);
     const open = page.setWindowOpenHandler.mock.calls[0]![0] as (d: object) => { action: string };
     expect(open({ url: 'https://third.test/', disposition: 'foreground-tab', features: '', frameName: '', referrer: {}, postBody: null }).action).toBe('deny');
-    expect(page.loadURL).not.toHaveBeenCalled();
     proxy.resolve();
     await tick();
-    expect(page.loadURL.mock.calls.map(([url]) => url)).toEqual(['https://third.test/']);
+    expect(page.loadURL).not.toHaveBeenCalled();
   });
 
   it('a page that crashed, reloaded by itself (#326): once the session is ready', async () => {

@@ -60,8 +60,10 @@ class MiniWindow {
     private readonly deps: MiniDeps,
     index: number,
     private readonly onClosed: (mini: MiniWindow) => void,
+    /** A popup Chromium made (#613 r1: a mini window's new-tab link), and the chord of the mini window it came from. */
+    from?: { guest: WebContents; target: ChordId | null },
   ) {
-    this.target = deps.defaultChord();
+    this.target = from ? from.target : deps.defaultChord();
     const remembered = deps.state().settings.miniWindowSize;
     const width = remembered?.width ?? size.miniWidth;
     const height = remembered?.height ?? size.miniHeight;
@@ -77,7 +79,7 @@ class MiniWindow {
     });
     this.bar = createUiView(deps.uiSession, 'mini');
     deps.wire(this.bar.webContents);
-    this.page = deps.tabs.createFloating(nodeId, { session: this.sessionForTarget(), url, private: false });
+    this.page = deps.tabs.createFloating(nodeId, { session: from?.guest.session ?? this.sessionForTarget(), url, private: false, ...(from ? { guest: from.guest } : {}) });
     this.page.setBorderRadius(0);
     this.window.contentView.addChildView(this.page);
     this.window.contentView.addChildView(this.bar);
@@ -203,12 +205,41 @@ export class MiniWindows {
 
   /** Open a link from another app in a mini window of its own. */
   show(url: string): void {
+    this.make(url);
+  }
+
+  /**
+   * A mini window's new-tab link (#613 r1, the planner's call): the popup Chromium made, shown in a mini window of its
+   * own (keeping what its frame set on it; its mark is the floating page's), with the chord of the one it came from, in
+   * its sign-ins. Whether it's shown: never from a mini window that's gone or moving to a tab.
+   */
+  showGuest(fromNodeId: NodeId, url: string, guest: WebContents): boolean {
+    const from = this.open.get(fromNodeId);
+    if (!from || from.promoted || from.page.webContents?.session !== guest.session) return false;
+    const mini = this.make(url, { guest, target: from.target });
+    // Its page closes itself (window.close), or Chromium closes it: the window goes with it (as Peek's, #606 SF8).
+    const gone = () => {
+      if (!mini.window.isDestroyed()) mini.window.close();
+    };
+    (guest as unknown as NodeJS.EventEmitter).once('close', gone);
+    guest.once('destroyed', gone);
+    return true;
+  }
+
+  private make(url: string, from?: { guest: WebContents; target: ChordId | null }): MiniWindow {
     const nodeId = uuidv7();
-    const mini = new MiniWindow(nodeId, url, this.deps, this.open.size, (closed) => {
-      this.open.delete(closed.nodeId);
-      // Closed without "Open in": the page goes. (Promoted, it's a tab by now and this does nothing.)
-      this.deps.tabs.closeFloating(closed.nodeId);
-    });
+    const mini = new MiniWindow(
+      nodeId,
+      url,
+      this.deps,
+      this.open.size,
+      (closed) => {
+        this.open.delete(closed.nodeId);
+        // Closed without "Open in": the page goes. (Promoted, it's a tab by now and this does nothing.)
+        this.deps.tabs.closeFloating(closed.nodeId);
+      },
+      from,
+    );
     this.open.set(nodeId, mini);
     // ⌘↵ / Ctrl+Enter: "Open in", as in Peek.
     for (const contents of [mini.page.webContents, mini.bar.webContents]) {
@@ -219,6 +250,7 @@ export class MiniWindows {
         this.promote(contents);
       });
     }
+    return mini;
   }
 
   /** The mini window this contents belongs to: its bar, or its page. */

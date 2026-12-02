@@ -208,6 +208,27 @@ describe('tab.adopt', () => {
     expect(t.run({ t: 'tab.adopt', windowId: 'pw', nodeId: 'x', chordId: 'c1', url: 'https://b.test/', title: '' }).patches).toEqual([]);
     expect(t.run({ t: 'tab.adopt', windowId: 'w1', nodeId: 'y', chordId: 'pc', url: 'https://b.test/', title: '' }).patches).toEqual([]);
   });
+
+  it('a new tab in a chord asked for (a popup’s, in its opener’s chord, #598): there, in front or behind; no tab where the window can’t show it, never another chord instead', () => {
+    const t = setup();
+    t.run({ t: 'window.create', windowId: 'pw', privateChordId: 'pc' });
+    // The window shows c1; the tab goes in c2, behind, and the window stays on c1.
+    t.run({ t: 'tab.open', windowId: 'w1', url: 'https://b.test/', id: 'in-c2', chordId: 'c2', background: true });
+    expect(nodeOf(t.state, 'in-c2')).toMatchObject({ chordId: 'c2', section: 'today' });
+    expect(t.state.windows['w1']!.activeChordId).toBe('c1');
+    // In front: the window goes to that chord, as a route's tab does.
+    t.run({ t: 'tab.open', windowId: 'w1', url: 'https://b.test/', id: 'front', chordId: 'c2' });
+    expect(t.state.windows['w1']!.activeChordId).toBe('c2');
+    // A chord asked for wins over a route's.
+    t.run({ t: 'linkRoute.set', host: 'c.test', chordId: 'c2' });
+    t.run({ t: 'tab.open', windowId: 'w1', url: 'https://c.test/', id: 'asked', chordId: 'c1', route: true });
+    expect(nodeOf(t.state, 'asked')).toMatchObject({ chordId: 'c1' });
+    // Not across the private line either way, nor in a chord that isn't there: no tab at all.
+    for (const [windowId, chordId, id] of [['pw', 'c1', 'x'], ['w1', 'pc', 'y'], ['w1', 'gone', 'z']] as const) {
+      expect(t.run({ t: 'tab.open', windowId, url: 'https://b.test/', id, chordId }).patches, `${windowId} → ${chordId}`).toEqual([]);
+      expect(nodeOf(t.state, id)).toBeUndefined();
+    }
+  });
 });
 
 describe('external links setting', () => {

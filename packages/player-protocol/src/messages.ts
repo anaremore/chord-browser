@@ -262,6 +262,20 @@ export interface KeyReport {
   shift: boolean;
   alt: boolean;
   meta: boolean;
+  /**
+   * AltGr was down (#638): Chord's shortcuts take a Ctrl+Alt key with it as typing (core's `matches`). Optional: a
+   * player from before it sends none, read as up.
+   */
+  altGraph?: boolean;
+}
+
+/** blink's kAltGrKey (`1 << 15`), in Electron's raw `_modifiers`: the only place Electron gives AltGr's state. */
+const ALT_GRAPH = 1 << 15;
+
+/** The report of a key from Electron's `Input` as the player sees it, AltGr's state read from its raw modifiers (#638). */
+export function keyReportOf(input: Pick<KeyReport, 'type' | 'key' | 'code' | 'control' | 'shift' | 'alt' | 'meta'> & { _modifiers?: number }): KeyReport {
+  const { type, key, code, control, shift, alt, meta } = input;
+  return { type, key, code, control, shift, alt, meta, altGraph: ((input._modifiers ?? 0) & ALT_GRAPH) !== 0 };
 }
 
 export function parseKey(value: unknown): KeyReport | null {
@@ -270,7 +284,7 @@ export function parseKey(value: unknown): KeyReport | null {
   const type = v['type'];
   if ((type !== 'keyDown' && type !== 'keyUp') || !isString(v['key'], 40) || !isString(v['code'], 40) || !v['key']) return null;
   const flag = (k: string) => v[k] === true;
-  return { type, key: v['key'], code: v['code'], control: flag('control'), shift: flag('shift'), alt: flag('alt'), meta: flag('meta') };
+  return { type, key: v['key'], code: v['code'], control: flag('control'), shift: flag('shift'), alt: flag('alt'), meta: flag('meta'), altGraph: flag('altGraph') };
 }
 
 /** Whether the docked player sends Chord this key: it may be a shortcut (KeyReport). */

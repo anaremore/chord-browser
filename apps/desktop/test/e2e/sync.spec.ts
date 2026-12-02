@@ -7,7 +7,7 @@
  * keeps what it has. The system's folder picker is answered in main, so no
  * window but Chord's opens.
  */
-import { mkdtempSync, readdirSync, renameSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, renameSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test, type ElectronApplication, type Page } from '@playwright/test';
@@ -97,6 +97,9 @@ test('two Chords sync through one folder: set up, join, edit on both, a wrong pa
     await expect(desk.shell.getByRole('tree', { name: 'Unpinned tabs' })).toContainText('Mail');
     const mail = nodeList((await snapshot(desk.shell)).state).find((n) => n.kind === 'tab' && n.url?.endsWith('/mail'))!.id;
     await dispatch(desk.shell, { t: 'tab.pin', nodeId: mail });
+    // #592: its chord gets a proxy of its own before sync is set up (the usual order, #604 r1, S2): set-up stamps it.
+    const own = { mode: 'none', server: null, pac: null };
+    await dispatch(desk.shell, { t: 'chord.proxy', chordId: deskChord, proxy: own, profileId: crypto.randomUUID() });
 
     // Set up on the desk: a new folder, a passphrase, Start syncing.
     const deskSettings = await openSync(desk.app, desk.shell, folder);
@@ -138,6 +141,29 @@ test('two Chords sync through one folder: set up, join, edit on both, a wrong pa
     const expected = { chords: ['Studio'], pinned: [`${site.origin}/mail`, `${site.origin}/news`].sort(), favorites: [`${site.origin}/mail`], searchEngine: 'duckduckgo' };
     await expect.poll(() => synced(desk.shell), { timeout: 20_000 }).toEqual(expected);
     await expect.poll(() => synced(laptop.shell), { timeout: 20_000 }).toEqual(expected);
+
+    // #592: Studio has had a proxy of its own on the desk since before set-up. The proxy never syncs; the laptop is told
+    // Studio has one there, on the desk by name.
+    type SyncApi = { chord: { sync: { status(): Promise<{ computers: { name: string; self: boolean }[] }> } } };
+    const nameOf = (settings: Page) => settings.evaluate(async () => (await (window as unknown as SyncApi).chord.sync.status()).computers.find((c) => c.self)!.name);
+    const deskName = await nameOf(deskSettings);
+    await laptopSettings.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: 'Privacy' }).click();
+    const elsewhere = laptopSettings.getByText(`Studio has its own proxy on ${deskName}, not on this one.`);
+    await expect(elsewhere).toBeVisible({ timeout: 20_000 });
+    // Its button says so too, after the row's own words (#604 r1, N3).
+    await expect(laptopSettings.getByRole('button', { name: 'Its own…, proxy for Studio' })).toHaveAccessibleDescription(`Same as all chords Studio has its own proxy on ${deskName}, not on this one.`);
+    // Its own proxy on the laptop too: nothing to say.
+    const laptopChord = Object.keys((await snapshot(laptop.shell)).state.chords).find((id) => id === deskChord)!;
+    await dispatch(laptop.shell, { t: 'chord.proxy', chordId: laptopChord, proxy: own, profileId: crypto.randomUUID() });
+    await expect(elsewhere).toBeHidden();
+    // The desk's own proxy goes: now it's the desk that's told, of the laptop's.
+    await dispatch(desk.shell, { t: 'chord.proxy', chordId: deskChord, proxy: null });
+    await carry(desk.app, laptop.app);
+    await carry(laptop.app, desk.app);
+    await deskSettings.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: 'Privacy' }).click();
+    const laptopName = await nameOf(laptopSettings);
+    await expect(deskSettings.getByText(`Studio has its own proxy on ${laptopName}, not on this one.`)).toBeVisible({ timeout: 20_000 });
+    await deskSettings.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: 'Your data' }).click();
 
     // A third Chord with the wrong passphrase: the folder's key check says so, and nothing comes in.
     const third = await chordApp(mkdtempSync(join(tmpdir(), 'chord-e2e-third-')));
@@ -299,13 +325,40 @@ test('a passphrase changed on one computer pauses the other until it has it; wit
     // Where a watch doesn't hold the folder (macOS, Linux), it moves while Chord runs too, and comes back: the watch and the looks
     // go on through both, and the next look finds it where it was.
     if (process.platform !== 'win32') {
+      /** Every byte in a folder and the folders in it. */
+      // What the folder holds, in bytes. A file renamed into place between the listing and its stat (a temp file of the
+      // write under way) counts as nothing that moment, never an ENOENT that fails the poll (round 2 of #539, Fable's N1).
+      const sizeOf = (path: string): number => {
+        try {
+          return statSync(path).size;
+        } catch {
+          return 0;
+        }
+      };
+      const bytesIn = (dir: string): number => {
+        try {
+          return readdirSync(dir, { withFileTypes: true }).reduce((n, e) => n + (e.isDirectory() ? bytesIn(join(dir, e.name)) : sizeOf(join(dir, e.name))), 0);
+        } catch {
+          return 0;
+        }
+      };
+      const bytesBefore = bytesIn(moved);
       renameSync(moved, folder);
       await hooks(again.app, 'syncRead');
       await expect(again.settings.getByText('Chord can’t find the sync folder. Is your sync app running?')).toBeVisible({ timeout: 20_000 });
+      // A change written while it's gone waits: nothing is made at the folder's path meanwhile, so it can come back (#527:
+      // a folder made there again failed this rename with ENOTEMPTY).
+      const { windowId, state } = await snapshot(again.shell);
+      await dispatch(again.shell, { t: 'chord.update', chordId: state.windows[windowId]!.activeChordId, name: 'While it was gone' });
+      await hooks(again.app, 'syncWrite');
+      expect(existsSync(moved), 'the sync folder made again while it was gone').toBe(false);
       renameSync(folder, moved);
       await hooks(again.app, 'syncRead');
       await expect(again.settings.getByText('Chord can’t find the sync folder. Is your sync app running?')).toBeHidden({ timeout: 20_000 });
       await expect(again.settings.getByRole('button', { name: 'Pause' })).toBeVisible();
+      // What waited goes once it's back (round 1 of #539): the folder grows by it.
+      await hooks(again.app, 'syncWrite');
+      await expect.poll(() => bytesIn(moved), { timeout: 10_000 }).toBeGreaterThan(bytesBefore);
     }
   } finally {
     await desk.app.close().catch(() => undefined);

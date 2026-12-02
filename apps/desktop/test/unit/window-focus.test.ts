@@ -671,3 +671,31 @@ describe('the last push (#245, Opus’s round 3)', () => {
     done();
   });
 });
+
+describe('a split with a pane that has no page (#609 r1, B2: a sandboxed popup’s tab, Chord’s frame in its place)', () => {
+  it('each page keeps its own place; the empty one is left for the shell, for 2 and 3 panes', () => {
+    for (const count of [2, 3]) {
+      const t = newWindow();
+      const pages = Array.from({ length: count }, () => new FakeView());
+      const sizes = Array.from({ length: count }, () => 1 / count);
+      // All there: where each place is.
+      t.w.showTabs(pages as unknown as WebContentsView[], 0, { direction: 'row', sizes }, []);
+      const places = pages.map((v) => v.getBounds());
+      // The middle (or last) one has no page now: the others stay in their places.
+      const gone = 1;
+      const views = pages.map((v, i) => (i === gone ? null : (v as unknown as WebContentsView)));
+      t.w.showTabs(views, 0, { direction: 'row', sizes }, []);
+      pages.forEach((v, i) => {
+        if (i !== gone) expect(v.getBounds(), `${count} panes, pane ${i}`).toEqual(places[i]);
+      });
+    }
+  });
+
+  it('its active pane with no page: the shell takes the keyboard', () => {
+    const t = newWindow();
+    const left = new FakeView();
+    t.w.showTabs([left as unknown as WebContentsView, null], 1, { direction: 'row', sizes: [0.5, 0.5] }, []);
+    expect(t.shell.page.focus).toHaveBeenCalled();
+    expect(left.page.focus).not.toHaveBeenCalled();
+  });
+});

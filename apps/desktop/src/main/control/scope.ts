@@ -75,7 +75,8 @@ export interface ActHost {
    * begun before it (null, or why not) and ended after it. Absent: an agent's own tab, which has them for its life.
    */
   lease?: {
-    begin(node: TabNode): Promise<string | null>;
+    /** `going`: where navigate or back is about to load (#607: counted among the tab's sites). */
+    begin(node: TabNode, going?: string): Promise<string | null>;
     end(node: TabNode): void;
     /** navigate or back is going to `url` (M2e-2c): a page there sending the tab to another site asks, as leaving does. */
     going(node: TabNode, url: string): void;

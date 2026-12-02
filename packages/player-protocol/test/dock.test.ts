@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { MAX_STILL_CHARS, mayBeShortcut, parseBounds, parseDock, parseHandle, parseKey, parseStill, roundedShape, type KeyReport } from '../src/messages.ts';
+import { keyReportOf, MAX_STILL_CHARS, mayBeShortcut, parseBounds, parseDock, parseHandle, parseKey, parseStill, roundedShape, type KeyReport } from '../src/messages.ts';
 
 describe('docking messages (Chord Player in the tab)', () => {
   it('takes only sane on-screen rectangles', () => {
@@ -31,7 +31,7 @@ describe('docking messages (Chord Player in the tab)', () => {
   });
 
   it('forwards keys that may be shortcuts, and Ctrl’s release', () => {
-    const key = (k: Partial<KeyReport>): KeyReport => ({ type: 'keyDown', key: 'a', code: 'KeyA', control: false, shift: false, alt: false, meta: false, ...k });
+    const key = (k: Partial<KeyReport>): KeyReport => ({ type: 'keyDown', key: 'a', code: 'KeyA', control: false, shift: false, alt: false, meta: false, altGraph: false, ...k });
     expect(mayBeShortcut(key({ key: 't', control: true }))).toBe(true);
     expect(mayBeShortcut(key({ key: 'ArrowLeft', alt: true }))).toBe(true);
     expect(mayBeShortcut(key({ key: 'F11' }))).toBe(true);
@@ -44,6 +44,18 @@ describe('docking messages (Chord Player in the tab)', () => {
     expect(parseKey({ type: 'keyDown', key: 't', code: 'KeyT', control: true, extra: 1 })).toEqual(key({ key: 't', code: 'KeyT', control: true }));
     expect(parseKey({ type: 'char', key: 't', code: 'KeyT' })).toBeNull();
     expect(parseKey({ type: 'keyDown', key: '', code: '' })).toBeNull();
+  });
+
+  it('carries AltGr’s state, read from Electron’s raw modifiers; a player from before it sends none, read as up (#638)', () => {
+    const input = { type: 'keyDown' as const, key: '[', code: 'BracketLeft', control: true, shift: false, alt: true, meta: false };
+    // blink's kAltGrKey, 1 << 15, with Ctrl (1 << 1) and Alt (1 << 2) as remote desktop sends them.
+    expect(keyReportOf({ ...input, _modifiers: (1 << 15) | (1 << 1) | (1 << 2) })).toEqual({ ...input, altGraph: true });
+    expect(keyReportOf({ ...input, _modifiers: (1 << 1) | (1 << 2) })).toEqual({ ...input, altGraph: false });
+    expect(keyReportOf(input)).toEqual({ ...input, altGraph: false });
+    // Through the channel: kept when true; missing or not a boolean, up.
+    expect(parseKey({ ...input, altGraph: true })?.altGraph).toBe(true);
+    expect(parseKey(input)?.altGraph).toBe(false);
+    expect(parseKey({ ...input, altGraph: 'yes' })?.altGraph).toBe(false);
   });
 
   it('rounds a window’s corners with rectangles that cover it exactly once', () => {

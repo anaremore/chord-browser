@@ -452,7 +452,7 @@ Each item says where its answer comes from: **carries over** (M2c or M2d, unchan
 
 **F. Focus, keyboard, and you**
 
-- **F1. You use the tab while it acts.** Your key or click in the tab, your reload, back, forward or typed address: acting ends **for this message**; the action in flight sends nothing more, held sends fail, cards come down, the chat says *Stopped: you used the tab*. Your next message acts again (the owner's answer 5). *New in M2e.*
+- **F1. You use the tab while it acts.** Your key (not one Chord takes for itself, such as Stop's Ctrl+. / ⌘., which stops it as Stop does: #549) or click in the tab, your reload, back, forward or typed address: acting ends **for this message**; the action in flight sends nothing more, held sends fail, cards come down, the chat says *Stopped: you used the tab*. Your next message acts again (the owner's answer 5). *New in M2e.*
 - **F2. You use the tab right after it acted** (Neon's B3). Your own input ends the after-window and the tail **at once**: your click, picker, passkey, download or clipboard right after the assistant's is never caught. What was already held for the assistant fails; nothing of yours is held. No chat row after a finished turn. *New in M2e.*
 - **F3. You type in the chat while it acts.** The assistant's input goes to the page's WebContents only. *Carries over*, with an E2E row.
 - **F4. Keys or text in the wrong place.** The typing guard, dormant in Chord's page preload (top frame), armed only during an action. Frames: E5. *New in M2e.*
@@ -1051,3 +1051,18 @@ On a real game site, an agent's first `tab_screenshot` of a tab it had just open
 - **One exit, `settle`.** Allow, a partial Allow, Don't, no answer, too many sites, the tab closed (the live store), Stop, the user taking the tab (or Keep on it), the agent's session ending (`chords.done` fails what its tabs hold), or the page committing another document while something's held. It drops what wasn't allowed, takes the card down, ends the watch, clears `sendsWaiting`, and records one entry, `{tab_id, tool, step, went, why}` in the past tense, for the agent's **next** result (`later`, inside the untrusted envelope: `step` is the page's words), never the answer that handed over. A refusal after the hand-over withdraws it, entry and all.
 - **Past the deadline with no card up and nothing held**, the call answers then (`loading: true`); what the page sends after is the tab's, asked between actions.
 - **navigate and back** check, before handing over, what an answer would (Stop, the user's hand, the hold, a page that can't be read); a card's Allow counts only while the page is the document it was when the card opened (`movedOn`). A batch stops at a step that hands over (`sending`, `stopped_after`).
+
+## #531: pages that rewrite themselves (as built, #560)
+
+A page that calls `document.open()` replaces its top document, and with it the listeners Chord's page preload put there: the copy report, the print hold and the file input's watch. They're put back by an observer of the document's own children (`keepListening`), and the tab is marked: until its top frame has another document, its copy report isn't trusted (the page can stop a copy event before Chord's listener), so any change of the clipboard during a lease there is taken as the page's and put back.
+
+**Limits:**
+- **After a rewrite, a copy of yours during the assistant's lease there** (in another app) is put back too, and said as the page's: the page's copy can't be told from yours. The mark lasts to the end of a lease it was on in; only a lease begun after the top frame has another document is clear of it.
+- **Two leases in two tabs within 6 s** (a lease's tail): a rewritten page's lease that began while another tab's page had touched the clipboard (or a put-back was under way) never puts back what it began from, which may be that page's text, as yours; it says the clipboard changed (#560 round 4, Fable's S).
+- **A page that copies in a loop** puts the taking off, so the click's result can wait up to about 1 s.
+- **The observer runs as a microtask:** listeners removed and an event dispatched in the same task as the rewrite (before it runs) aren't heard. For copy, the clipboard is then the page's anyway; for a file input, main's interception holds the picker.
+- **The outermost frame of the origin with no preload of Chord's:** the print is refused, and the agent isn't told.
+- **The reused initial Window** (a popup's or a srcdoc frame's first blank document, whose Window the first real one keeps) keeps the function from that first document; untested.
+- **A copy in a frame of your tab, or by `navigator.clipboard.writeText`,** isn't reported and isn't put back (said as changed), as before.
+- **A single copy whose page listener takes more than 50 ms** is written after the snapshot, so it's left (said as changed), as on main: #568.
+- **Cost:** one observer per document in your tabs' top frame and in each frame of an agent's tab. It fires only when the document's own children change (a rewrite, or the parser adding `<html>`), each time with one event dispatched.

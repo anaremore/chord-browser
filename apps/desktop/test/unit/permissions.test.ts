@@ -49,7 +49,11 @@ describe('an outside agent’s tab asks for a permission', () => {
     ['display-capture', false, true],
     ['midi', false, false],
     ['fullscreen', true, true],
+    // With no gesture: refused, yours too, as in Chrome (#637).
+    ['automatic-fullscreen', false, false],
     ['pointerLock', true, true],
+    // A frame from another site's own cookies: refused, yours too, never asked (#640).
+    ['storage-access', false, false],
   ];
   it.each(table)('%s: the agent’s tab %s, yours %s, and the agent’s never prompts', (permission, agent, mine) => {
     const t = setup();

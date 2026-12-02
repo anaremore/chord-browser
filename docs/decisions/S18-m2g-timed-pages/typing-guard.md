@@ -78,6 +78,10 @@ Install is idempotent: present and live means nothing is done (Argon's SF2).
   - Same document: nothing is typed anywhere (Argon's probe).
   - Into another frame: the top's window loses the focus inside the insertion, so it's cancelled too. Nothing is typed in either field (the test), and the move is said.
 - **A document made while the guard is up** (SF1) climbs `parent` in the guard world as it installs. An armed ancestor makes it start blocking at once, before any of its scripts.
+  - **One of another origin** can't climb to it. Since #444, `guard` first adds a script for new documents in the guard's world, in the page's session and each frame session's, before the frames are read (#524 round 1, B1): every document made from then on, whatever its origin, starts blocking right after the guard installs. It ends itself at the guard's own limit, 30 s stamped as it's made, just before the frames are read (read in the guard's world), so one left behind does nothing. The page's own session must take it, or nothing is armed (fail closed).
+  - **The walk's count** says every document of a root was armed only when every frame of it is of the top's origin, an origin not given counting as another (#524 rounds 1 and 2): otherwise each document is armed on its own.
+  - **A frame of another process attached while it's up** gets the same script through `pickers.ts`' hold, before it runs (`armedBorn`, by tab); one added after the guard came down is taken off at once.
+  - **It's taken off** once `unguard`'s wait is over, before the frames are read again, and by `drop` and a failed `guard`. A document born blocking comes down with the rest. If the top's loader changed since arming (a submit's Enter navigated, and the next page, born blocking, would answer for it with `{ moved: false }`), `unguard` says *gone*, as before #444: done if the page committed another document (`tools-act.ts`).
 - **What a block stops** is also counted on the outermost same-origin ancestor's guard, so a frame removed before `unguard` can't take its *moved* with it (SF1).
 - **`unguard`:**
   - It waits for the target's last event only (at most 250 ms), then disarms the blocks with no wait (SF4).
@@ -167,6 +171,18 @@ Install is idempotent: present and live means nothing is done (Argon's SF2).
 - **A hostile frame of another process that stalls its live check** past the session's command limit (DEEP_COMMAND_MS) twice answers nothing, so it's skipped like a session gone. The top's own *lost* and *moved* stay honest.
 - **No E2E for the user typing into another site's frame after the guard comes down;** the unit covers its top unblocked (S1).
 - **The assistant's lease in a tab of yours:** frames there have no guard (no preload in your tabs' frames). Focus that ends in one is refused, as before.
+- **Born blocking (#444), what it doesn't cover:**
+  - a frame of another process attached outside the window (before `guard` adds the script, or after `unguard` takes it off);
+  - a born frame's own `document.open()`, or a `javascript:` URL it's sent to: either rewrite erases its guard like any other, and only the disarm's live check sees it;
+  - a frame removed while `unguard` counts: its stops counted on its outermost same-origin ancestor stay, the rest go with it;
+  - prerendered pages, pages restored from the back-forward cache, and popups: none is a new document of this tab's sessions;
+  - an identifier gone stale after a session re-attaches: its removal fails, and the script's own end time stops it.
+- **Its cost:** one `Page.addScriptToEvaluateOnNewDocument` per session at `guard`, and one removal per session at `unguard`, through the debugger.
+- **Its end comes after the guards':** it's stamped `GUARD_SETUP_MS` (10 s) past the setup's start, plus 30 s, so it outlasts every guard the setup arms. A setup the page stretches past 10 s arms nothing: `guard` drops what it armed and refuses (#524 round 3, Fable's S, measured at 44 s).
+- **A script added after an answer that timed out** can still arm a document up to its end, and that document's guard then lasts its own 30 s: blocking up to 60 s from `guard`.
+- **`unguard`'s count for the page's own frames** (`reached` against the frames read) isn't gated by origin, as `armRoot`'s now is (from before #444).
+- **The one-call path** is taken only when a walk from the top reached every document, the windows it couldn't enter were only other sessions' frames right under its own, every document is of the top's one origin (none given, `"null"` and `""` never count as one), and every root read again after the walk is the same: the same other sessions' roots, and this root's frames cut by that fresh read (#524 rounds 3 and 4: a frame of another session that moves into the page's process keeps its id). `drop` and `unguard` check the same before they trust one call. A frame nested deeper than 8, one `document.domain` keeps out, or a frame added while it walks sends it down the per-document path.
+- **about:blank and srcdoc frames** take the per-document path (the tree gives them no origin, or not the top's): two calls per frame at `guard`.
 
 ## #391's items
 

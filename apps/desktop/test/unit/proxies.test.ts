@@ -206,3 +206,88 @@ describe('Proxies', () => {
     expect(made.calls).toEqual(['setProxy fixed_servers http://10.0.0.2:3128', 'closeAllConnections']);
   });
 });
+
+describe('a route that changed (#467): its session’s pages load again', () => {
+  const setupRerouted = (all: ProxySettings) => {
+    const settings = { all };
+    const rerouted: string[] = [];
+    const proxies = new Proxies();
+    proxies.start({ proxyFor: () => settings.all, contents: () => [], rerouted: (ses) => void rerouted.push((ses as unknown as { name: string }).name) });
+    const s = fakeSession('persist:default');
+    proxies.make('default', () => (proxies.created(s.session), s.session));
+    return { proxies, settings, rerouted, s };
+  };
+
+  it('set as the session is made (its pages wait at the gate): no reroute', async () => {
+    const { proxies, rerouted } = setupRerouted(A);
+    await proxies.settled();
+    expect(rerouted).toEqual([]);
+  });
+
+  it('none, then a proxy; then another; then none again: each change once, after it took', async () => {
+    const { proxies, settings, rerouted } = setupRerouted(SYSTEM);
+    await proxies.settled();
+    expect(rerouted).toEqual([]);
+    for (const next of [A, B, NONE]) {
+      settings.all = next;
+      // None before the change has taken (round 1 of #525, N4: the count taken first).
+      const before = rerouted.length;
+      proxies.sync();
+      expect(rerouted).toHaveLength(before);
+      await proxies.settled();
+      expect(rerouted).toHaveLength(before + 1);
+    }
+    expect(rerouted).toEqual(['persist:default', 'persist:default', 'persist:default']);
+  });
+
+  it('A, then B taking, then A again before B was settled: a reroute all the same (round 1 of #525, N1)', async () => {
+    const { proxies, settings, rerouted, s } = setupRerouted(A);
+    await proxies.settled();
+    // As B's try closes the old connections (B in place), A is wanted again: B's try ends unsettled, A's sets A.
+    const close = s.session.closeAllConnections.bind(s.session);
+    let swapped = false;
+    (s.session as unknown as { closeAllConnections: () => Promise<void> }).closeAllConnections = async () => {
+      await close();
+      if (swapped) return;
+      swapped = true;
+      settings.all = A;
+      proxies.sync();
+    };
+    settings.all = B;
+    proxies.sync();
+    await proxies.settled();
+    await proxies.settled();
+    expect(swapped).toBe(true);
+    // Pages may have opened something on B: their route changed, though it ends where it began.
+    expect(rerouted).toEqual(['persist:default']);
+  });
+
+  it('the same config again, and a change undone before it took: no reroute', async () => {
+    const { proxies, settings, rerouted } = setupRerouted(A);
+    await proxies.settled();
+    proxies.sync();
+    settings.all = B;
+    proxies.sync();
+    settings.all = A;
+    proxies.sync();
+    await proxies.settled();
+    expect(rerouted).toEqual([]);
+  });
+
+  it('a session made before the settings were read, with the system’s: then one set as it starts: a later change is a reroute either way, the first never', async () => {
+    for (const first of [SYSTEM, A]) {
+      const settings = { all: first };
+      const rerouted: string[] = [];
+      const proxies = new Proxies();
+      const s = fakeSession('persist:default');
+      proxies.make('default', () => (proxies.created(s.session), s.session));
+      proxies.start({ proxyFor: () => settings.all, contents: () => [], rerouted: (ses) => void rerouted.push((ses as unknown as { name: string }).name) });
+      await proxies.settled();
+      expect(rerouted).toEqual([]);
+      settings.all = B;
+      proxies.sync();
+      await proxies.settled();
+      expect(rerouted).toEqual(['persist:default']);
+    }
+  });
+});

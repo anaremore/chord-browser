@@ -16,6 +16,7 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { SHORTCUTS } from '@chord/core';
 import { code } from './source-code';
 
 const repo = resolve(import.meta.dirname, '../../../..');
@@ -92,10 +93,11 @@ type Gap = { gap: string };
  * M2e's assistant acts in your own tabs too, so entries that say "your tab" are rechecked then.
  */
 const INPUT_LISTENERS: Record<string, (typeof CHECKS | Exempt | Gap)[]> = {
-  'agents/chords.ts': [CHECKS, CHECKS],
   'browser.ts': [
-    // Your key or click in a tab of yours, before its page sees it (S18 M2e-2a, F1): the assistant's own input isn't yours.
+    // A click Chord sends for an agent doesn't move your focus to its pane. (Your key or click in a tab of yours, the
+    // assistant's and an agent tab's both, is keyboard.ts' watchYourHands now: #549.)
     CHECKS,
+    // #635 and #652's one rule: your key or click in a popup window (never Chord's for the assistant).
     CHECKS,
     CHECKS,
     'DevTools front end of a tab (wire): Chord never sends an agent input there',
@@ -112,13 +114,17 @@ const INPUT_LISTENERS: Record<string, (typeof CHECKS | Exempt | Gap)[]> = {
     "the E2E hook's list of the three events (CHORD_E2E only), subscribed on the next line",
     CHECKS,
   ],
-  'keyboard.ts': [CHECKS],
+  // watchYourHands (your key, your click: never an agent's input, never a key Chord takes, #549), then the reserved keys.
+  'keyboard.ts': [CHECKS, CHECKS, CHECKS],
   'mini-window.ts': ["a mini window's page and bar: never an agent's (agent tabs open no windows: tabs.ts openFrom); recheck in M2e"],
   // S18 A4 (Neon's M2e blocker B2), closed in M2e-2a: the menu's key guard ignores the input Chord sends.
   'passwords/assist.ts': [CHECKS],
   'peek.ts': ["Peek's page: never an agent's (Peek opens from pinned tabs; agent tabs are never pinned); recheck in M2e"],
   // Peek's link gesture in a pinned tab: closed in M2e-2b, an assistant's click in your pinned tab never opens Peek.
-  'tabs.ts': [CHECKS],
+  // And guardRelatedNavigations' "yours" (#605 r2, SF2; the first in the file): never the assistant's input.
+  // #621: a popup right after your click or key isn't counted against the page's cap; the assistant's input never counts.
+  'popup-cap.ts': [CHECKS, CHECKS],
+  'tabs.ts': [CHECKS, CHECKS],
   'window.ts': ["the popover's card (Chord's UI): never an agent's page"],
 };
 
@@ -165,6 +171,57 @@ describe('agent input: every input listener in main is classified', () => {
       else if (typeof entry === 'object') expect(listener.checks, `${at} asks isAgentInput now: the gap is closed, so mark it CHECKS`).toBe(false);
       else expect(listener.checks, `${at} asks isAgentInput now: mark it CHECKS`).toBe(false);
     });
+  });
+});
+
+/*
+ * #549 (round 1 of #557): a key Chord took is recorded by attachShortcuts' listener and skipped by watchYourHands' on the
+ * same event, so on a tab's page the router must be attached first: Electron calls a contents' listeners in the order
+ * they were added. Reversed, Stop's key would be your input again.
+ */
+describe('a tab’s keys: the reserved-key router before your hands', () => {
+  it('browser.ts attaches the router before an agent tab’s listeners and before the assistant’s hands, in the page’s first wiring', () => {
+    const source = readFileSync(join(MAIN, 'browser.ts'), 'utf8');
+    const start = source.indexOf('onContentsCreated: (contents, nodeId) => {');
+    expect(start, 'browser.ts has no onContentsCreated for tabs: has it moved?').toBeGreaterThan(0);
+    const at = (needle: string) => {
+      const i = source.indexOf(needle, start);
+      expect(i, `browser.ts: ${needle} after onContentsCreated`).toBeGreaterThan(start);
+      return i;
+    };
+    const router = at('attachShortcuts(contents, this.keyboard);');
+    expect(router).toBeLessThan(at('this.agentContents?.(contents, nodeId)'));
+    expect(router).toBeLessThan(at('watchYourHands(contents,'));
+  });
+});
+
+/*
+ * #562: a reserved shortcut is Chord's key, kept from the page (keyboard.ts' attachShortcuts), but only when an action
+ * runs it: one with keys and no case in Browser.runAction went on to the page, though Settings lists it as Chord's
+ * (Move tab up / down did).
+ */
+describe('reserved shortcuts: each has an action', () => {
+  it('every reserved shortcut has a case in browser.ts’ runAction', () => {
+    // runAction's own body (#573 r1, Opus's N2): a case for the same id elsewhere in browser.ts doesn't count.
+    const file = readFileSync(join(MAIN, 'browser.ts'), 'utf8');
+    const start = file.search(/\n {2}(?:private |public )?runAction\(/);
+    expect(start).toBeGreaterThan(0);
+    let depth = 0;
+    let end = file.indexOf('{', start);
+    for (let i = end; i < file.length; i++) {
+      if (file[i] === '{') depth++;
+      else if (file[i] === '}' && --depth === 0) {
+        end = i;
+        break;
+      }
+    }
+    const source = file.slice(start, end);
+    const reserved = SHORTCUTS.filter((s) => s.kind === 'reserved').map((s) => s.id);
+    expect(reserved.length).toBeGreaterThan(10);
+    // Go to chord 1–9 share one branch, by their number (runAction's default: `chord.goto(\d)`).
+    const goto = /^chord\.goto\d$/;
+    expect(source).toContain('/^chord\\.goto(\\d)$/.exec(action)');
+    expect(reserved.filter((id) => !goto.test(id) && !source.includes(`case '${id}'`))).toEqual([]);
   });
 });
 
@@ -237,6 +294,7 @@ const AUDITED: Record<string, [Site['kind'], string, string][]> = {
     ['fetch', 'reader.session', "reader view's images, which you opened; reader view isn't an agent's tool"],
   ],
   'safe-browsing/service.ts': [['fetch', '(await this.session())', "Safe Browsing's lookups, through its own session"]],
+  'sandbox-remake.ts': [['window-open', 'hostContents', "the remake's hidden host (#601 PR 2, never a tab): one blank popup in the tab's session, nothing else"]],
   'screenshots/service.ts': [['debugger', 'debug', 'your screenshot of a whole page, through the debugger queue; detached unless another client had it']],
   'security.ts': [['window-open', 'contents', "Chord's own UI views: denied"]],
   'suggestions.ts': [['fetch', 'ses', "the search engine's suggestions, through their own session, no credentials"]],
@@ -393,6 +451,7 @@ const LOADS: Record<string, [string, string, string][]> = {
     ['loadURL', 'contents', 'a Peek’s or a mini window’s first load: started by the gate (whenProxied in createFloating)'],
     ['reload', 'this', 'a crashed page’s reload: this.reload, the gate, and not over a load you asked for that’s waiting'],
   ],
+  'main/sandbox-remake.ts': [['loadURL', 'hostContents', "the remake's hidden host (#601 PR 2): a data: page of Chord's, no request; the tab's page is loaded by tabs.ts, through the gate"]],
   'chrome-extensions/browser/popup.ts': [['loadURL', 'win.webContents', "upstream's own popup window: Chord shows popups itself (openActionPopup), so it never opens"]],
   'chrome-extensions/browser/api/tabs.ts': [
     ['reload', 'this', "the API's own handlers (this.reload.bind(this)) as it registers them: no page"],

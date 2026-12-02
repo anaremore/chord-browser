@@ -2,6 +2,7 @@ import { EventEmitter } from 'node:events';
 import type { WebContents } from 'electron';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { frameSessionsOf, holdFailed, holdFilePickers, pickersLost, pickersUnsecured, retryPickers } from '../../src/main/agents/pickers';
+import { armedBorn } from '../../src/main/control/guard-world';
 
 // Neon's review of #110: an agent's tab holds file pickers for its whole life, in its page and its frames' targets.
 describe('holdFilePickers', () => {
@@ -10,9 +11,10 @@ describe('holdFilePickers', () => {
     const events = new EventEmitter();
     const page = new EventEmitter();
     const sent: [string, unknown, string | undefined][] = [];
-    const state = { attached: false, attachThrows, attaches: 0, fail: new Set<string>(), hold: null as null | Promise<void>, existing: [] as string[] };
+    const state = { attached: false, attachThrows, attaches: 0, fail: new Set<string>(), hold: null as null | Promise<void>, existing: [] as string[], noTarget: false, loading: false };
     const contents = {
       isDestroyed: () => false,
+      isLoading: () => state.loading,
       // A new page: no address, no renderer yet (its service workers are bypassed once it has one: tabs.ts).
       getURL: () => '',
       on: (e: string, f: (...a: unknown[]) => void) => page.on(e, f),
@@ -26,11 +28,15 @@ describe('holdFilePickers', () => {
         },
         on: (e: string, f: (...a: unknown[]) => void) => events.on(e, f),
         sendCommand: async (method: string, params?: unknown, sessionId?: string) => {
+          // #627 r2: the page's own target (its top frame's id), answered and not listed with the hold's commands.
+          if (method === 'Target.getTargetInfo') return state.noTarget ? null : { targetInfo: { targetId: 'TOP' } };
           sent.push([method, params, sessionId]);
           if (state.hold && method === 'Page.setInterceptFileChooserDialog') await state.hold;
           // Frames already there when the page's auto-attach is asked: attached before it answers, running.
           if (method === 'Target.setAutoAttach' && !sessionId) for (const id of state.existing) events.emit('message', {}, 'Target.attachedToTarget', { sessionId: id, targetInfo: { type: 'iframe' }, waitingForDebugger: false });
           if (state.fail.has(method) || state.fail.has(`${method}@${sessionId ?? ''}`)) throw new Error(`${method} failed`);
+          // The typing guard's script for a frame born while an action's is up (#444): an id to take it off by.
+          if (method === 'Page.addScriptToEvaluateOnNewDocument' && (params as { source?: string } | undefined)?.source === 'BORN') return { identifier: `born-${sessionId ?? ''}` };
           // A worker's read-only script: true, unless the page's own threw first.
           if (method === 'Runtime.evaluate') return state.fail.has(`throws@${sessionId ?? ''}`) ? { exceptionDetails: { text: 'x' } } : { result: { value: true } };
           return undefined;
@@ -51,6 +57,173 @@ describe('holdFilePickers', () => {
     expect(frameSessionsOf(contents)).toEqual(['s1']);
     events.emit('detach', {}, 'target closed');
     expect(frameSessionsOf(contents)).toEqual([]);
+  });
+
+  it('a frame of another process attached while an action’s guard is up: told to block from its start, before it runs, and where said (#444; #524 round 1, S3)', async () => {
+    const { contents, events, sent } = fake();
+    holdFilePickers(contents, () => undefined);
+    await settle();
+    const added: [string, string][] = [];
+    armedBorn.set(contents, { source: 'BORN', added: (s, id) => added.push([s, id]) });
+    try {
+      events.emit('message', {}, 'Target.attachedToTarget', { sessionId: 's9', targetInfo: { type: 'iframe' }, waitingForDebugger: true });
+      await settle();
+      const calls = sent.map(([m, p, s]) => `${m}${(p as { source?: string } | undefined)?.source === 'BORN' ? '(born)' : ''}${s ? `@${s}` : ''}`);
+      const bornAt = calls.indexOf('Page.addScriptToEvaluateOnNewDocument(born)@s9');
+      expect(bornAt).toBeGreaterThan(-1);
+      expect(bornAt).toBeLessThan(calls.indexOf('Runtime.runIfWaitingForDebugger@s9'));
+      expect(added).toEqual([['s9', 'born-s9']]);
+      // None while no action's guard is up.
+      armedBorn.delete(contents);
+      events.emit('message', {}, 'Target.attachedToTarget', { sessionId: 's10', targetInfo: { type: 'iframe' }, waitingForDebugger: true });
+      await settle();
+      expect(sent.some(([m, p, s]) => m === 'Page.addScriptToEvaluateOnNewDocument' && (p as { source?: string } | undefined)?.source === 'BORN' && s === 's10')).toBe(false);
+    } finally {
+      armedBorn.delete(contents);
+    }
+  });
+
+  it('#620: a frame removed, or navigating itself, while its POST is held in the agent’s tab: that fails first (#627 r1, Fable’s S1)', async () => {
+    const { holdSends } = await import('../../src/main/control/sends');
+    const { contents, events, sent } = fake();
+    holdSends(contents);
+    holdFilePickers(contents, () => undefined);
+    await settle();
+    events.emit('message', {}, 'Target.attachedToTarget', { sessionId: 's1', targetInfo: { type: 'iframe', targetId: 'F1' } });
+    events.emit('message', {}, 'Target.attachedToTarget', { sessionId: 's2', targetInfo: { type: 'iframe', targetId: 'F2' } });
+    await settle();
+    const paused = (requestId: string, session: string) => events.emit('message', {}, 'Fetch.requestPaused', { requestId, request: { method: 'POST', url: 'https://ads.example/b' }, resourceType: 'Fetch' }, session);
+    const failed = (requestId: string) => sent.some(([m, p, sid]) => m === 'Fetch.failRequest' && (p as { requestId?: string }).requestId === requestId && sid !== undefined);
+    paused('r1', 's1');
+    paused('r2', 's2');
+    await settle();
+    expect([failed('r1'), failed('r2')]).toEqual([false, false]);
+    events.emit('message', {}, 'Page.frameDetached', { frameId: 'F1', reason: 'remove' });
+    events.emit('message', {}, 'Page.frameStartedNavigating', { frameId: 'F2' }, 's2');
+    expect([failed('r1'), failed('r2')]).toEqual([true, true]);
+    // #627 r2 (Fable's B): the page's own top reloading takes every frame with it: what they hold fails, and what they
+    // send until they go fails at once.
+    events.emit('message', {}, 'Target.attachedToTarget', { sessionId: 's3', targetInfo: { type: 'iframe', targetId: 'F3' } });
+    await settle();
+    paused('r3', 's3');
+    await settle();
+    expect(failed('r3')).toBe(false);
+    events.emit('message', {}, 'Page.frameStartedNavigating', { frameId: 'TOP', navigationType: 'reload' });
+    paused('r4', 's3');
+    await settle();
+    expect([failed('r3'), failed('r4')]).toEqual([true, true]);
+    // Its frame detached: forgotten by the tab's record (#627 r2 row 7), so a frame announced in its old session later
+    // is never taken for one of its.
+    const { frameSessionsOf: frameRecord } = await import('../../src/main/control/frame-sends');
+    expect(frameRecord(contents).isGoing('s3')).toBe(true);
+    events.emit('message', {}, 'Target.detachedFromTarget', { sessionId: 's3' });
+    expect(frameRecord(contents).isGoing('s3')).toBe(false);
+  });
+
+  it('#627 r3: the tab’s frame record in the agent’s tab: the top’s id known before the hold is out, its commit and the tab’s stop dispatched, cleared by a detach and a renderer gone (Opus’s gates G16, G17, G19, the getTargetInfo race)', async () => {
+    const { frameSessionsOf: record } = await import('../../src/main/control/frame-sends');
+    const { contents, events, page, state, sent } = fake();
+    holdFilePickers(contents, () => undefined);
+    await settle();
+    const attach = (s: string, id: string) => events.emit('message', {}, 'Target.attachedToTarget', { sessionId: s, targetInfo: { type: 'iframe', targetId: id } });
+    attach('s1', 'F1');
+    await settle();
+    const going = () => record(contents).isGoing('s1');
+    // The top's id (TOP, from getTargetInfo) is known: its reload takes the frame.
+    events.emit('message', {}, 'Page.frameStartedNavigating', { frameId: 'TOP', navigationType: 'reload' });
+    expect(going()).toBe(true);
+    // P3 (#627 r4): the old document's own stop is no signal.
+    events.emit('message', {}, 'Page.frameStoppedLoading', { frameId: 'TOP' });
+    expect(going()).toBe(true);
+    // The browser says it stopped while something still loads: not over (#627 r4: isLoading read).
+    state.loading = true;
+    page.emit('did-stop-loading');
+    expect(going()).toBe(true);
+    state.loading = false;
+    // The tab stopped loading, by the browser's word: no commit came, so it's over.
+    page.emit('did-stop-loading');
+    expect(going()).toBe(false);
+    // Its commit: the frame is the old document's, and the tab's stop doesn't end that.
+    events.emit('message', {}, 'Page.frameStartedNavigating', { frameId: 'TOP', navigationType: 'reload' });
+    events.emit('message', {}, 'Page.frameNavigated', { frame: { id: 'TOP' } });
+    page.emit('did-stop-loading');
+    expect(going()).toBe(true);
+    // Opus's backstop (#627 r4): a frame's POST held, the top commits with no start seen: what it held fails.
+    const { holdSends } = await import('../../src/main/control/sends');
+    holdSends(contents);
+    attach('s9', 'F9');
+    await settle();
+    events.emit('message', {}, 'Fetch.requestPaused', { requestId: 'old-post', request: { method: 'POST', url: 'https://ads.example/b' }, resourceType: 'Fetch' }, 's9');
+    await settle();
+    const failedNow = () => sent.some(([m, p, sid]) => m === 'Fetch.failRequest' && (p as { requestId?: string }).requestId === 'old-post' && sid === 's9');
+    expect(failedNow()).toBe(false);
+    events.emit('message', {}, 'Page.frameNavigated', { frame: { id: 'TOP' } });
+    expect(failedNow()).toBe(true);
+    // A detach: every session went with it.
+    events.emit('detach', {}, 'target closed');
+    expect(going()).toBe(false);
+    // A renderer gone: the same.
+    attach('s2', 'F2');
+    events.emit('message', {}, 'Page.frameDetached', { frameId: 'F2', reason: 'remove' });
+    expect(record(contents).isGoing('s2')).toBe(true);
+    page.emit('render-process-gone', {}, { reason: 'crashed' });
+    expect(record(contents).isGoing('s2')).toBe(false);
+  });
+
+  it('#627 r5 (Opus’s N5): armed again after a detach while the tab loads: every frame going until it stops, as a lease begun then; the first arming (the tab’s first load) isn’t', async () => {
+    const { frameSessionsOf: record } = await import('../../src/main/control/frame-sends');
+    const { contents, events, page, state } = fake();
+    state.loading = true;
+    holdFilePickers(contents, () => undefined);
+    await settle();
+    events.emit('message', {}, 'Target.attachedToTarget', { sessionId: 's1', targetInfo: { type: 'iframe', targetId: 'F1' } });
+    await settle();
+    expect(record(contents).isGoing('s1')).toBe(false);
+    events.emit('detach', {}, 'target closed');
+    expect(await retryPickers(contents)).toBe(true);
+    events.emit('message', {}, 'Target.attachedToTarget', { sessionId: 's2', targetInfo: { type: 'iframe', targetId: 'F2' } });
+    await settle();
+    expect(record(contents).isGoing('s2')).toBe(true);
+    state.loading = false;
+    page.emit('did-stop-loading');
+    expect(record(contents).isGoing('s2')).toBe(false);
+  });
+
+  it('#627 r6 (Fable’s G20): armed again after a detach while the tab is NOT loading: no epoch taken on, a frame attached after it isn’t going', async () => {
+    const { holdFilePickers, retryPickers } = await import('../../src/main/agents/pickers');
+    const { frameSessionsOf: record } = await import('../../src/main/control/frame-sends');
+    const events = new EventEmitter();
+    const page = new EventEmitter();
+    const state = { attached: false, loading: false };
+    const contents = {
+      isDestroyed: () => false,
+      isLoading: () => state.loading,
+      getURL: () => '',
+      on: (e: string, fn: (...a: unknown[]) => void) => page.on(e, fn),
+      once: (e: string, fn: (...a: unknown[]) => void) => page.once(e, fn),
+      debugger: {
+        isAttached: () => state.attached,
+        attach: () => void (state.attached = true),
+        on: (e: string, fn: (...a: unknown[]) => void) => events.on(e, fn),
+        sendCommand: async (method: string) => (method === 'Target.getTargetInfo' ? { targetInfo: { targetId: 'TOP' } } : method === 'Runtime.evaluate' ? { result: { value: true } } : undefined),
+      },
+    } as unknown as WebContents;
+    const settle = () => new Promise((r) => setTimeout(r, 0));
+    holdFilePickers(contents, () => undefined);
+    await settle();
+    events.emit('detach', {}, 'target closed');
+    expect(await retryPickers(contents)).toBe(true);
+    events.emit('message', {}, 'Target.attachedToTarget', { sessionId: 's2', targetInfo: { type: 'iframe', targetId: 'F2' } });
+    await settle();
+    expect(record(contents).isGoing('s2')).toBe(false);
+  });
+
+  it('#627 r3: no top id to be had: the hold isn’t handed out (tried again later), never on without it (Opus’s N)', async () => {
+    const { contents, state } = fake();
+    state.noTarget = true;
+    holdFilePickers(contents, () => undefined);
+    await settle();
+    expect(pickersLost(contents)).toBe(true);
   });
 
   it('a renderer gone takes its frames’ sessions with it (#368 round 2, N3)', async () => {

@@ -51,10 +51,12 @@ test('acting: an agent types, clicks and chooses in its own tab; the first actio
     // The page changed: the front page's refs are stale.
     expect((await mcp.call('click', { tab_id: 'a1', ref: search })).text).toBe('That ref is from an earlier snapshot. Call snapshot again, then use its refs.');
     const results = await snap();
-    // On the same site, no card again; the bar says what it's doing.
+    // On the same site, no card again; the bar says what it's doing while it does it (#565: looked for from before the
+    // call, since the wording goes once the action ends, ACT_BAR_MIN_MS after it began at least).
+    const saying = expect(shell.getByRole('status').filter({ hasText: 'Codex is clicking “Start a return”' })).toBeVisible();
     const clicked = await mcp.call('click', { tab_id: 'a1', ref: refOf(results, 'button "Start a return"') });
     expect(JSON.parse(clicked.text)).toMatchObject({ data: { done: 'Clicked “Start a return”', navigated: false } });
-    await expect(shell.getByRole('status').filter({ hasText: 'Codex is clicking “Start a return”' })).toBeVisible();
+    await saying;
     await expect(siteCardOf(popover, 'Codex')).toHaveCount(0);
     expect((JSON.parse((await mcp.call('read_tab', { tab_id: 'a1' })).text) as { content: string }).content).toContain('return started');
     // Covered: nothing is sent, and the agent hears what covers it.
@@ -134,6 +136,71 @@ test('Always on this site: offered to an agent you always allow, kept, listed in
     await popover.waitForTimeout(600);
     await siteCardOf(popover, 'Claude Code').getByRole('button', { name: 'Deny', exact: true }).click();
     expect((await again).text).toBe(`The user didn’t let you act on ${host}. Don’t act there again unless the user asks you to.`);
+    mcp.child.stdin!.end();
+    await mcp.exited;
+  } finally {
+    await app.close();
+    rmSync(profile, { recursive: true, force: true });
+  }
+});
+
+test('a page that rewrote itself (document.open()) opens a file input: held by the preload’s own listener, put back, before any picker (#531)', async () => {
+  test.setTimeout(120_000);
+  const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
+  const app = await launch(profile, { CHORD_AGENTS: '1' });
+  try {
+    await expect.poll(async () => (await agents(app)).serving).toBeTruthy();
+    const mcp = relay(profile);
+    await mcp.request('initialize', CODEX);
+    const opening = mcp.call('open_tab', { url: `${site.origin}/rewrite-file` });
+    await answer(app, 'Codex', 'Allow once');
+    await opening;
+    await new Promise((r) => setTimeout(r, 600));
+    const outline = (JSON.parse((await mcp.call('snapshot', { tab_id: 'a1' })).text) as { content: string }).content;
+    const attaching = mcp.call('click', { tab_id: 'a1', ref: refOf(outline, 'button "Attach"') });
+    const popover = await pageWhere(app, isPopover);
+    const card = siteCardOf(popover, 'Codex');
+    await expect(card).toBeVisible({ timeout: 15_000 });
+    await popover.waitForTimeout(600);
+    await card.getByRole('button', { name: 'Allow for now', exact: true }).click();
+    const attach = await attaching;
+    // The preload's listener says "a file input" and opens nothing; without it, the picker opens and main's interception
+    // holds it ("a file picker").
+    const heard: string[] = [attach.text, ...attach.held];
+    await expect.poll(async () => [...heard, ...(await mcp.call('list_tabs')).held].join(' | '), { timeout: 10_000 }).toMatch(/a file input/);
+    expect([...heard, ...(await mcp.call('list_tabs')).held].join(' | ')).not.toMatch(/a file picker/);
+    mcp.child.stdin!.end();
+    await mcp.exited;
+  } finally {
+    await app.close();
+    rmSync(profile, { recursive: true, force: true });
+  }
+});
+
+test('a page that rewrote itself and stops a file input’s click before the preload’s listener: main’s interception holds the picker (#560 round 1, S1)', async () => {
+  test.setTimeout(120_000);
+  const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
+  const app = await launch(profile, { CHORD_AGENTS: '1' });
+  try {
+    await expect.poll(async () => (await agents(app)).serving).toBeTruthy();
+    const mcp = relay(profile);
+    await mcp.request('initialize', CODEX);
+    const opening = mcp.call('open_tab', { url: `${site.origin}/rewrite-file-stop` });
+    await answer(app, 'Codex', 'Allow once');
+    await opening;
+    await new Promise((r) => setTimeout(r, 600));
+    const outline = (JSON.parse((await mcp.call('snapshot', { tab_id: 'a1' })).text) as { content: string }).content;
+    const attaching = mcp.call('click', { tab_id: 'a1', ref: refOf(outline, 'button "Attach"') });
+    const popover = await pageWhere(app, isPopover);
+    const card = siteCardOf(popover, 'Codex');
+    await expect(card).toBeVisible({ timeout: 15_000 });
+    await popover.waitForTimeout(600);
+    await card.getByRole('button', { name: 'Allow for now', exact: true }).click();
+    const attach = await attaching;
+    // The preload's listener never hears it (no longer first after the rewrite): the picker opens, and main's
+    // interception holds it, said as a file picker.
+    const heard: string[] = [attach.text, ...attach.held];
+    await expect.poll(async () => [...heard, ...(await mcp.call('list_tabs')).held].join(' | '), { timeout: 10_000 }).toMatch(/a file picker/);
     mcp.child.stdin!.end();
     await mcp.exited;
   } finally {

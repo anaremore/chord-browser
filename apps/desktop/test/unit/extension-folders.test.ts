@@ -49,6 +49,7 @@ vi.mock('../../src/main/extensions/unpack', async () => {
 const loads = vi.hoisted(() => [] as string[]);
 vi.mock('../../src/main/extensions/host', () => ({
   within: <T>(promise: Promise<T>) => promise,
+  WORKER_WAIT_MS: 15_000,
   ExtensionHost: class {
     readonly session = { serviceWorkers: { startWorkerForScope: async () => {} } };
     async load(path: string) {
@@ -317,3 +318,12 @@ describe('#334 round 1 (Neon)', () => {
   });
 });
 
+describe('what install refuses before it fetches anything (#590)', () => {
+  it('a private window’s profile, and something that isn’t a Web Store ID or page: refused, said why, nothing unpacked', async () => {
+    const ext = extensions();
+    expect(await ext.install('private-w2', A)).toEqual({ ok: false, error: 'Extensions can’t be added in a private window.' });
+    expect(await ext.install('work', 'https://example.test/not-an-extension')).toEqual({ ok: false, error: 'That isn’t a Chrome Web Store extension or its ID.' });
+    expect(unpack.dests).toEqual([]);
+    expect(state.extensions).toEqual({});
+  });
+});
