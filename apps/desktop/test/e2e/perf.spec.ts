@@ -623,15 +623,8 @@ test("memory: Chord's own processes, idle with one window and one page", async (
   record({ group: 'memory', name: 'Memory at idle: other processes (reported only)', scenario: 'one window, one page', motion: null, locked: null, checks: [], detail: Object.fromEntries(others) });
 });
 
-/* ---------- Passwords ---------- */
+/* ---------- Snapshot ---------- */
 
-/**
- * The passwords sentinel (S17 §8): registered on the session only while passwords are on, it adds two passive
- * listeners and a `querySelector` to a page without a sign-in field. Held: its built size, and the page's
- * memory with it against without (the page reloaded each time, the two alternated, the median of each).
- * The page's load time is held only on reference hardware, as every time is. Waking the agent on a
- * sign-in page is reported: one script compile and a scan.
- */
 /**
  * An agent's snapshot of a heavy page (#502), as a multiple of a plain walk of the same page in the same world (the
  * hook's baseline: checkVisibility and computed style per element, 8 times over), alternated so load falls on both,
@@ -690,6 +683,15 @@ test('snapshot: an agent’s outline of a heavy page, against a plain walk of it
   }
 });
 
+/* ---------- Passwords ---------- */
+
+/**
+ * The passwords sentinel (S17 §8): registered on the session only while passwords are on, it adds two passive
+ * listeners and a `querySelector` to a page without a sign-in field. Held: its built size, and the page's
+ * memory with it against without (the page reloaded each time, the two alternated, the median of each).
+ * The page's load time is held only on reference hardware, as every time is. Waking the agent on a
+ * sign-in page is reported: one script compile and a scan.
+ */
 test('passwords: the sentinel on a page without a sign-in field, and the agent woken on one', async () => {
   test.setTimeout(180_000);
   cpuBusy = await measureCpuBusy();

@@ -901,7 +901,8 @@ const walkSource = (boxes: boolean): string => {
 };
 const WALK = { plain: walkSource(false), boxes: walkSource(true) } as const;
 
-function snapshotScript(owner: string, token: string, pinned = true, boxes = false, probe: SnapshotProbe = {}, frameRefs = false, other: OtherFrameRead = {}): string {
+/** Exported for its rows (#666): which walk a call runs, and that only its own values follow it. */
+export function snapshotScript(owner: string, token: string, pinned = true, boxes = false, probe: SnapshotProbe = {}, frameRefs = false, other: OtherFrameRead = {}): string {
   const args = { owner, token, pinned, boxes, probe, frameRefs, scan: SNAPSHOT_SCAN, ms: SNAPSHOT_SCAN_MS, maxRefs: SNAPSHOT_MAX_REFS, nameMax: SNAPSHOT_NAME_MAX, owners: SNAPSHOT_OWNERS, history: SNAPSHOT_HISTORY, mark: other.mark === true, expectOrigin: other.origin ?? null, depthBase: other.depth ?? 0, keepRead: other.keep !== false, allText: other.keep === false };
   if (other.nameMax !== undefined) args.nameMax = Math.max(1, Math.min(2000, other.nameMax));
   return `${boxes ? WALK.boxes : WALK.plain}(${JSON.stringify(args)})`;
