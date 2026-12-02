@@ -1,7 +1,8 @@
 # S21: Dictation in the message box
 
 **Status:** the [mock](mock.html) is approved (2026-12-02); the plan passed its review with a native engine, and the
-engine's part is new since: WebAssembly in a page. That part is in review, and the page isn't built before it's clean. For after 0.17.0.
+engine's part is new since: WebAssembly in a page. That part passed its review too
+(2026-12-02), and slice 1 builds it. For after 0.17.0.
 
 Claims are marked **measured** (see [evidence.md](evidence.md)), **read** (in code or docs), or **not tested**.
 
@@ -26,10 +27,12 @@ real old laptops turn out too slow.
 1. **It works in pieces of at most 10 seconds, cut at pauses.** They're worked through while you're still talking, so the wait at
    the end is for the last piece alone. On a slow computer 10 s pieces waited about half as long as 20 s ones. On minute-long
    clips they had 5.4% word errors, 20 s ones 5.1%, and one pass 17.0% (measured with the native engine).
-2. **Its threads come from the computer's cores:** four, where the system reports four logical cores or more. With fewer, one less
-   than it has, and at least one, so one stays free for Chord. Why four at most: with six and eight it was slower than with four on
-   an eight-core Mac (1.6 and 1.5 s against 1.0 s for 10 s of speech, measured). Why all four of four: it took 1.7 to 2.0 s with four, and 2.5 to
-   2.7 s with two, on a calm four-core machine. Three on three or fewer cores isn't tested.
+2. **Its threads come from the computer's cores: three at most, and always one fewer than the system reports,** with at least one.
+   So a core stays free for Chord. That's where it starts. Slice 1 measures two, three and four threads on a four-core computer, with how long typing
+   waits and how long main is held up, also while the model streams through main. **The rule for choosing:** the fewest threads within 0.3 s of the
+   fastest, and never a number that makes the slowest twentieth of key presses wait 50 ms more. Known so far: 10 s of speech on an eight-core Mac took
+   1.8 / 1.3 / 1.0 / 1.6 / 1.5 s with 2 / 3 / 4 / 6 / 8 threads. On a calm four-core Intel it took 2.5 to 2.7 s with two, and 1.7 to 2.0 s with four
+   (measured). Three isn't measured there yet.
 3. **No Whisper download at first.** Whisper large-v3-turbo is the more accurate one, most of all with noise behind you
    (17.0% word errors against 39.4% with loud voices) and in short commands (13.7% against 20.7%). But on the CPU it
    takes 3.3 s for a 5 s clip, where Parakeet takes 0.5 s (measured, test Mac). It's fast enough only on the GPU, which stays free
@@ -39,7 +42,7 @@ real old laptops turn out too slow.
 (*example.com slash pricing*). Only English was measured, and accuracy on only one Mac.
 
 **Speed, stated.** The wait after the last word of a 10 s message (measured): 1.0 s on the test Mac, 1.1 and 1.6 s on two Windows
-runners, 1.7 to 2.0 s on a calm 2018 Intel i7. The aim is about 2 s.
+runners, 1.7 to 2.0 s on a calm 2018 Intel i7, all with four threads. With three it's 1.3 s on the Mac, and not measured on the others. The aim is about 2 s.
 
 - **Two slow cores would probably miss it:** 2.5 to 2.7 s with two threads on that i7. No real old laptop was tried.
 - **A busy computer waits longer:** 6 s on that i7 with 29 programs wanting its four cores, and 12 s in another run.
@@ -157,17 +160,21 @@ you open in a tab.* Chord's macOS builds are unsigned today, so macOS may ask fo
 The engine and its model run in a page of their own, on `chord://dictation-engine`. It's never shown, and it isn't a tab. It has
 a WebAssembly engine's memory around the engine, and Chromium's sandbox around the page (on Linux: seccomp, and no new privileges, measured).
 
-**Its walls.** Each was tried in a small Electron 45.6 app in our container, against servers that count what reaches them
-(measured; [webassembly.md](webassembly.md#the-walls-tried)):
+**Its walls.** They were tried in a small Electron 45.6 app in our container, against servers that count what reaches them
+(measured, unless it says otherwise; [webassembly.md](webassembly.md#the-walls-tried)):
 
 - **A session of its own,** in memory, with no cache, shared with nothing. It refuses every permission, device and
-  download. It isn't in `ProxyService`, whose changes would undo the next point.
+  download. Spelling is off in it, since a new session can fetch a dictionary. Its storage is cleared each time the page closes.
+- **`ProxyService` has to be told to leave it alone.** Every session is handed to it as it's made (`index.ts`, *session-created*), and it would set
+  the real proxy over the one below, and could loosen WebRTC's rule. So this one is made inside an explicit exemption. `forget` afterwards isn't
+  enough: a try that has begun goes on (read).
 - **No network, three times over:** a filter that cancels every request outside a fixed list; a proxy that isn't there (port 9 on this computer,
   with loopback included); and WebRTC kept to that proxy.
-- **A fixed list of files.** Its protocol handler knows each by its whole name: the page, two scripts, the engine's files from the app, and the five model
-  files. It answers nothing else, and no other `chord://` address. The page names a file; main has the paths.
+  The page opens only once the session itself answers with that proxy (`resolveProxy`): setting one isn't the same as its being in use (#462).
+- **A fixed list of files.** Its protocol handler knows each by its whole name: the page, two scripts, the engine's files from the app, and the model's four
+  big files. It answers nothing else, and no other `chord://` address. The page names a file; main has the paths.
 - **The content policy:** `default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; connect-src 'self'; base-uri 'none';
-  form-action 'none'; frame-ancestors 'none'`. No other page of Chord's has `'wasm-unsafe-eval'`.
+  form-action 'none'; frame-ancestors 'none'`. It's on every answer, not only the page's, so the workers have it too. No other page of Chord's has `'wasm-unsafe-eval'`.
 - **Cross-origin isolated,** which threads need (`SharedArrayBuffer`): `Cross-Origin-Opener-Policy: same-origin` and
   `Cross-Origin-Embedder-Policy: require-corp`. Only this session's handler sends them, so no other page of Chord's changes.
 - **It goes nowhere:** navigation, redirects, frames and new windows are refused.
@@ -177,29 +184,52 @@ a WebAssembly engine's memory around the engine, and Chromium's sandbox around t
 
 **What it reaches over its port,** which is all it has:
 
-- **Its preload hands over one port, once,** and exposes nothing. The page has no role, so every IPC channel of Chord's refuses it.
+- **Its preload hands over one port, once,** and exposes nothing. The page has no role, so Chord's IPC channels refuse it. One answers any page by
+  design: the passwords agent's ask, and for a page that isn't a site's, its answer is `null`.
 - **Main sends:** the number of threads, and one piece at a time: 10 s at most, with its session and number. No path, key, address, history, or anything else.
-- **It can say three things:** it's ready; a piece's words; it couldn't do a piece. Words are 4,000 characters at most, with
-  control characters dropped, and go in the box as plain text. An answer with another tag is ignored. **Anything else it says ends it,** as a crash does.
+- **It can say four things:** it's ready; it couldn't start; a piece's **token numbers**; it couldn't do a piece. *It couldn't start* is fixed words, with
+  no reason in it.
+- **It never sends text.** Main turns the numbers into words with the model's own list, which main reads and checks itself. So the page can only make
+  words out of that list's 7,928 bits, and none has an invisible character in it (measured: no control, format, zero-width, tag or direction marks). The
+  model's own marks (`<|en|>`) aren't written. Main takes out what isn't visible text all the same, as it must for a server's answer.
+- **The cap follows the piece:** 25 tokens for each second of it, and 10 more. The fastest of the 452 test clips had 24 characters a second, and a token
+  is at least one character.
+- **One answer for each piece sent.** Anything else ends the page, as a crash does: a second answer, another piece's, one before it's ready, too many
+  tokens, or a number that isn't in the list.
 
-**The model gets in through that list,** after main has checked its hashes (below). Main streams each file from the disk, so it never has one whole in memory.
+**The model gets in through that list,** streamed by main from the disk, so main never has one whole in memory. **The worker checks the bytes it
+holds** before ONNX Runtime sees them: each 16 MB part against its pinned SHA-256, which is in the worker's own script. So what's loaded is what's
+pinned, even if a file changed after main's own check (below). For the 610 MB file it takes 0.07 s with four at once, and 0.23 s one by one (measured in
+Node on the test Mac). A part that doesn't match is *it couldn't start*, and main checks the files again.
 
 **Its life:**
 
-- **Time limits:** 60 s to load, 30 s for a piece. Loading took about 2 s, and up to 28 s in a busy container. The slowest 10 s piece
+- **Time limits:** 60 s to load, 30 s for a piece, and **60 s for everything after Done**, whatever is left to do. Loading took about 2 s, and up to 28 s in a busy container. The slowest 10 s piece
   took 13 s, on a swamped runner (measured). Past the limit it's closed, and said.
 - **Memory:** 1.1 to 1.2 GB once loaded, and 1.8 GB for about two seconds as it loads. It levelled off over 300 pieces. When memory ran out, the page died alone, and main and another
   page went on (4 of 4, measured in the container).
-- **After a crash** main sends the same piece once more, to a new page, once the old one is gone. Not when memory is low: then it's said at once.
+- **After a crash** main sends the same piece once more, to a new page. **Only after a crash:** one that was too slow would be too slow again, and one
+  that couldn't start wouldn't start. Not when memory is low either: then it's said at once.
+- **A crash is noticed at once.** An error nobody caught in the worker ends the worker. That closes the port, and main takes a closed port as a crash, so
+  nobody waits for the 60 s.
+- **It's gone only when its process is.** Closing a page doesn't promise that. Main ends the process (`forcefullyCrashRenderer`), and opens no new page
+  before Electron has said it's gone (`render-process-gone`). Otherwise there could be two, at over 1 GB each.
+- **It isn't slowed for being hidden** (`backgroundThrottling: false`). Chromium gives hidden pages less of the processor, and someone is waiting for this
+  one. What keeps Chord smooth is the free core. The typing measurement is made both ways, and this changes if typing needs it.
 - It's closed a minute after the last dictation, and right away when memory is low. What counts as low is measured in slice 1.
 
 **Stated limits:**
 
-- A flaw in the engine, set off by a crafted model or by sound, stays in WebAssembly's own memory. It could write wrong words into your box, for you to see, and no more.
-- Someone who also broke V8, from inside that worker, would have the whole page process: the piece in it, and what Chromium gives any page's process. The filter and the dead
-  proxy are outside it and still hold. Name lookups would be open to them, and probably WebRTC's own sockets, whose limit may be kept inside that process (not tested). So they could send words out.
-  They'd have no file and no Node. Breaking the sandbox too would be a flaw in Chromium itself, as with any website.
-- Only our pinned model is ever loaded.
+- A flaw in the engine, set off by sound, stays in WebAssembly's own memory. It could write wrong words into your box, all of them visible, and no more. A
+  crafted model doesn't get that far: its parts are checked first.
+- Someone who also broke V8, from inside that worker, would have the whole page process: the piece in it, **every later piece until the page closes,** and
+  what Chromium gives any page's process. The filter and the dead proxy are outside it and still hold. Name lookups would be open to them, and probably
+  WebRTC's own sockets, whose limit may be kept inside that process (not tested). Lookups could carry words out slowly; those sockets could carry the sound
+  itself. They'd have no file and no Node. Breaking the sandbox too would be a flaw in Chromium itself, as with any website.
+- Main sees a message only once it has been copied in. So a page that was taken over could send a huge one, and main's memory would feel it before it's
+  refused and the page ended.
+- The engine's own files are as safe as Chord's: they're inside the app's archive, which Electron checks on macOS and Windows as it reads it. Linux has no
+  such check (read).
 
 ## While it listens
 
@@ -352,7 +382,7 @@ computer.*
 in §16, with the numbers, and with native as the fallback and what would bring it back (proposed): a real four-core laptop of the last six or seven years that takes more than about 3 s, not busy.
 
 - **One set of files, the same in all six builds:** ONNX Runtime's web build (`onnxruntime-web`, MIT, its version pinned and its hash in the lockfile), 14.8 MB of WebAssembly and
-  about 80 KB of script, unpacked. They go in `out/` with the app's own pages. What it adds to each installer is measured in slice 1.
+  about 80 KB of script, unpacked. They go in `out/`, so they're **inside `app.asar`**, where its integrity check covers them, and never beside it. What it adds to each installer is measured in slice 1.
 - **Only the CPU build's files.** The package also has WebGPU and WebGL builds. They're left out, and a test lists what's in.
 - **Nothing to sign or match to a processor,** and no rebuilding for a new Electron.
 - **Flatpak has the same files as the rest,** so dictation on this computer isn't left out there any more. A Flatpak running it is still to be tried, with the others before release.
@@ -376,8 +406,10 @@ no view is ever made, nothing is downloaded, and the engine page opens only for 
   states; a marker key and marker words searched for in every view, sync record, export, error and log.
 - **E2E journeys:** dictate, check, send; Esc and ⌘↵ with a card waiting; first use, cut off, continued; a server that's
   slow, wrong, redirecting or huge; a site asking for the microphone while you dictate still gets its own prompt.
-- **The engine page's walls, end to end:** every way out that was tried in the spike, from the worker and from the document, against servers that count. The
-  document's `dns-prefetch` is the one that's known to get out, and it's written down as that.
+- **The engine page's walls, end to end:** every way out, from the worker and from the document, against servers that count. The document's `dns-prefetch`
+  is the one that's known to get out, and it's written down as that. **Each probe has its own control:** the same probe with no walls, which has to get out,
+  or the row says it proves nothing. Also `blob:`, `data:` and shared workers; WebSocket and WebTransport by name; and the worker with the content policy off,
+  so the session's rules are shown to hold alone.
 - **Each build, before release:** the packaged app loads the real engine and writes down one clip.
 - **By hand:** the owner with their own voice, macOS's prompt, VoiceOver and Narrator, and the keys above.
 
