@@ -158,6 +158,22 @@ describe('reducer', () => {
     expect(result.effects).not.toContainEqual(expect.objectContaining({ e: 'view.show' }));
   });
 
+  it('opens a background tab in a chord named outright, without switching the window’s chord (#525 r2); one the window can’t show: none (#598)', () => {
+    const t = setup();
+    const theme = { stops: [{ l: 0.72, c: 0.12, h: 30 }], grain: 0.2, appearance: 'auto' as const };
+    t.run({ t: 'chord.create', windowId: 'w1', name: 'Work', icon: 'W', theme });
+    const work = Object.values(t.state.chords).find((c) => c.name === 'Work')!.id;
+    t.run({ t: 'chord.activate', windowId: 'w1', chordId: 'c1' });
+    t.run({ t: 'tab.open', windowId: 'w1', url: 'https://mini.test/', background: true, chordId: work });
+    const tabAt = (url: string) => nodeList(t.state).find((n) => n.kind === 'tab' && n.url === url)!;
+    const opened = tabAt('https://mini.test/');
+    expect(opened.chordId).toBe(work);
+    expect(t.state.windows['w1']!.activeChordId).toBe('c1');
+    // A chord the window can't show: no tab, as for a popup's (#598), never one in a chord it wasn't asked for.
+    t.run({ t: 'tab.open', windowId: 'w1', url: 'https://nowhere.test/', background: true, chordId: 'no-such-chord' });
+    expect(nodeList(t.state).some((n) => n.kind === 'tab' && n.url === 'https://nowhere.test/')).toBe(false);
+  });
+
   it('closing the active tab lands on the tab below, then above', () => {
     const t = setup();
     for (const u of ['a', 'b', 'c']) t.run({ t: 'tab.open', windowId: 'w1', url: `https://${u}.test/` });
@@ -384,9 +400,10 @@ describe('reducer', () => {
       const t = open3();
       t.run({ t: 'tab.pin', nodeId: 'id-003' });
       t.run({ t: 'tab.activate', windowId: 'w1', nodeId: 'id-003' });
-      t.run({ t: 'tab.updated', nodeId: 'id-003', url: 'https://c.test/elsewhere' });
+      t.run({ t: 'tab.updated', nodeId: 'id-003', url: 'https://c.test/elsewhere', title: 'Somewhere else' });
       const result = t.run({ t: 'tab.close', windowId: 'w1', nodeId: 'id-003' });
-      expect(nodeOf(t.state, 'id-003')).toMatchObject({ section: 'pinned', url: 'https://c.test/' });
+      // Home again, never named by the page it drifted to (round 1 of #537, S1).
+      expect(nodeOf(t.state, 'id-003')).toMatchObject({ section: 'pinned', url: 'https://c.test/', title: '' });
       expect(t.state.live['id-003']).toBeUndefined();
       expect(result.effects).toContainEqual({ e: 'view.destroy', nodeId: 'id-003' });
       expect(t.state.windows['w1']!.activeTab['c1']).not.toBe('id-003');

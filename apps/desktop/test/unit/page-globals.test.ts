@@ -13,10 +13,8 @@ const SOURCES = ['apps', 'packages'].flatMap((top) => readdirSync(join(ROOT, top
 const FILE = /\.(ts|tsx|mts|mjs|js)$/;
 
 /** The names that aren't Symbol.for keys, by file and their text, and why. Each must still be there. */
-const ALLOWED: [file: string, text: string, why: string][] = [
-  ['apps/desktop/src/main/screen-share.ts', '`__chordSharing${KEY}`', 'a name with a random key a page can’t write as an id (its own issue: the key is per launch)'],
-  ['apps/desktop/src/main/screen-share.ts', '`__chordStopSharing${KEY}`', 'the same'],
-];
+// (Empty since #510: sharing's names with a random key are gone, its watch in the preload's world.)
+const ALLOWED: [file: string, text: string, why: string][] = [];
 
 function filesUnder(dir: string): string[] {
   let names: string[];

@@ -18,7 +18,7 @@ import { randomUUID } from 'node:crypto';
 import { rm } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { Worker } from 'node:worker_threads';
-import { applyIsEmpty, CLOCK_AHEAD_MS, emptyApply, localDeviceFields, newDeviceId, SYNC_OFF, type DataRecord, type FolderInspection, type SyncApply, type SyncProblem, type SyncStatus } from '@chord/core';
+import { applyIsEmpty, CLOCK_AHEAD_MS, emptyApply, localDeviceFields, newDeviceId, ownProxiesOf, SYNC_OFF, type DataRecord, type FolderInspection, type SyncApply, type SyncDevice, type SyncProblem, type SyncStatus } from '@chord/core';
 import type { DataPush, SyncInfo, SyncReply, SyncRequest, WriteSeq } from '@chord/data';
 import { errorPasses, type ChordDatabase } from '@chord/data/db';
 import type { FromWorker, ToWorker } from './sync-worker-core';
@@ -126,6 +126,8 @@ export class SyncController {
   private worker: WorkerLike | null = null;
   private key: Uint8Array | null = null;
   private info: SyncInfo = { name: '', os: '', app: '' };
+  /** #592: this computer's chords with a proxy of their own, as main last said (null: not yet), stamped on its device record. */
+  private proxies: string[] | null = null;
   private readonly asks: Ask[] = [];
   private writeTimer: ReturnType<typeof setTimeout> | undefined;
   private writing: Promise<void> | null = null;
@@ -610,11 +612,11 @@ export class SyncController {
   }
 
   /** A snapshot of the copy as this computer's newest segment (compaction, or its first): true once it's there; `copied` when another computer writes under this id. */
-  private async snapshotNow(db: ChordDatabase): Promise<true | 'copied' | false> {
+  private async snapshotNow(db: ChordDatabase): Promise<true | 'copied' | 'missing' | false> {
     const { snapshot, mark, reads } = this.snapshotOf(db);
     const reply = await this.ask({ t: 'snapshot', snapshot }, ['snapshotted']);
     this.streams.delete(snapshot.stream);
-    if (reply.t !== 'snapshotted') return reply.t === 'failed' && reply.problem === 'copied' ? 'copied' : false;
+    if (reply.t !== 'snapshotted') return reply.t === 'failed' && (reply.problem === 'copied' || reply.problem === 'missing') ? reply.problem : false;
     db.atomically(() => db.sync.snapshotted(reply.own, Date.now(), mark, reads));
     return true;
   }
@@ -788,7 +790,10 @@ export class SyncController {
     }
     this.retire();
     // The folder is back (the sync app runs again): what waited in the outbox goes now.
-    if (was === 'missing' && this.problem === null && db.sync.outboxSize() > 0) this.scheduleWrite(0);
+    // A snapshot owed (a new id, a first segment, another's log gone back) too, though nothing waits in the outbox
+    // (round 1 of #539, S3).
+    const owed = db.sync.meta.rebind || !db.sync.meta.own || db.sync.meta.republish;
+    if (was === 'missing' && this.problem === null && (db.sync.outboxSize() > 0 || owed)) this.scheduleWrite(0);
     this.pushStatus();
   }
 
@@ -972,8 +977,11 @@ export class SyncController {
       // A copied profile, or a log with no segment yet: a snapshot first, under a new id if this may be a copy.
       if (meta.rebind || !meta.own) {
         const made = meta.rebind ? await this.newId() : await this.snapshotNow(db);
+        if (made === 'missing') return this.folderMissing();
         if (made === 'copied') {
-          if (!(await this.newId())) return this.writeFailed();
+          const id = await this.newId();
+          if (id === 'missing') return this.folderMissing();
+          if (!id) return this.writeFailed();
         } else if (!made) return this.writeFailed();
         continue;
       }
@@ -985,8 +993,11 @@ export class SyncController {
           if (db.sync.outboxSize() === 0) return;
         } else {
           const made = await this.snapshotNow(db);
+          if (made === 'missing') return this.folderMissing();
           if (made === 'copied') {
-            if (!(await this.newId())) return this.writeFailed();
+            const id = await this.newId();
+            if (id === 'missing') return this.folderMissing();
+            if (!id) return this.writeFailed();
           } else if (!made) return this.writeFailed();
           db.sync.setMeta({ republish: false });
           continue;
@@ -1011,7 +1022,9 @@ export class SyncController {
         // Another computer writes under this one's id (a copied profile), its log has gone (another copy may have
         // compacted it away: S15 §6's copied id), or its segments reached the top: a new id, and its snapshot there.
         // Nothing in the old folder is deleted; until the new snapshot is there, nothing changes here.
-        if (await this.newId(problem === 'full')) continue;
+        const id = await this.newId(problem === 'full');
+        if (id === 'missing') return this.folderMissing();
+        if (id) continue;
         return this.writeFailed();
       }
       if (problem === 'missing') {
@@ -1022,6 +1035,12 @@ export class SyncController {
       }
       return this.writeFailed();
     }
+  }
+
+  /** The folder isn't there (the sync app isn't running): what's owed waits, and goes once a look finds it. */
+  private folderMissing(): void {
+    this.problem = 'missing';
+    this.pushStatus();
   }
 
   /** Written: writing's problem, if it had one, is over. */
@@ -1048,7 +1067,7 @@ export class SyncController {
    * MAX_NEW_IDS a day, another computer keeps writing as this one: it stops
    * writing, and says so.
    */
-  private async newId(retireOld = false): Promise<boolean> {
+  private async newId(retireOld = false): Promise<boolean | 'missing'> {
     const db = this.db();
     if (!db) return false;
     const now = Date.now();
@@ -1063,14 +1082,15 @@ export class SyncController {
     const { snapshot, mark, reads } = this.snapshotOf(db, device);
     const reply = await this.ask({ t: 'snapshot', snapshot, as: fresh }, ['snapshotted']);
     this.streams.delete(snapshot.stream);
-    if (reply.t !== 'snapshotted') return false;
+    // The folder gone: it waits, as a write does (round 1 of #539, S3).
+    if (reply.t !== 'snapshotted') return reply.t === 'failed' && reply.problem === 'missing' ? 'missing' : false;
     const old = db.device();
     db.atomically(() => {
       db.adoptDevice(fresh);
       db.sync.setMeta({ newIds: [...today, now], rebind: false });
       db.sync.snapshotted(reply.own, now, mark, reads);
       if (retireOld) db.sync.stampDevice({ removed: true }, old);
-      db.sync.stampDevice({ ...this.info, removed: false });
+      db.sync.stampDevice({ ...this.info, removed: false, ...this.ownProxies() });
     });
     this.scheduleWrite(WRITE_MS);
     return true;
@@ -1085,7 +1105,17 @@ export class SyncController {
     if (!force && !due) return true;
     const made = await this.snapshotNow(db);
     // Another computer writes under this id (one of its segments grew past what this one wrote): a new id, deleting nothing.
-    if (made === 'copied') return this.newId();
+    // The folder gone (round 1 of #539, S3): writing waits for a look to find it, as a write does.
+    if (made === 'missing') {
+      this.folderMissing();
+      return false;
+    }
+    if (made === 'copied') {
+      const id = await this.newId();
+      if (id !== 'missing') return id;
+      this.folderMissing();
+      return false;
+    }
     return true;
   }
 
@@ -1158,7 +1188,14 @@ export class SyncController {
       stuck: [...this.stuck.values()],
       blocked: [...this.blocked].map((device) => devices.find((d) => d.id === device)?.name ?? 'Another computer'),
       choosing: meta.joining ? { here: db.sync.chordsHere(), synced: db.sync.syncedChords().length } : null,
+      // Only when another computer in sync has a list at all (#604 r2, N3): no read of sync's chords for every status.
+      proxiedElsewhere: devices.some((d) => d.removed === null && d.id !== self && d.ownProxies.length > 0) ? proxiedElsewhere(devices, self, db.sync.syncedChords()) : [],
     };
+  }
+
+  /** This computer's own-proxy chords for its device record, once main has said them (#592). */
+  private ownProxies(): { ownProxies?: string[] } {
+    return this.proxies ? { ownProxies: this.proxies } : {};
   }
 
   private pushStatus(): void {
@@ -1224,6 +1261,21 @@ export class SyncController {
           this.scheduleWrite(0);
           return { status: this.status() };
         });
+      case 'sync.ownProxies': {
+        const chords = ownProxiesOf(request.chords);
+        this.proxies = chords;
+        // Syncing (not setting up or joining, whose end stamps it): stamped when it differs from the record's. Never a
+        // record of its own made by this (one with no name: #604 r1, N5): setting up and joining make that.
+        const meta = db.sync.meta;
+        if (meta.on && !meta.settingUp && !meta.joining) {
+          const mine = db.sync.devices().find((d) => d.id === db.device());
+          if (mine && mine.ownProxies.join() !== chords.join()) {
+            db.atomically(() => db.sync.stampDevice({ ownProxies: chords }));
+            this.scheduleWrite(WRITE_MS);
+          }
+        }
+        return { status: this.status() };
+      }
       case 'sync.rename': {
         const name = request.name.trim().slice(0, 100);
         if (name) {
@@ -1324,7 +1376,7 @@ export class SyncController {
         db.atomically(() => {
           db.sync.readmitOutbox();
           db.sync.stampJoinWindow('all', Date.now());
-          db.sync.stampDevice({ ...info, removed: false });
+          db.sync.stampDevice({ ...info, removed: false, ...this.ownProxies() });
           db.sync.setMeta({ joining: false, settingUp: false });
         }),
       );
@@ -1344,7 +1396,8 @@ export class SyncController {
     if (reply.t !== 'set-up') {
       db.atomically(() => db.sync.clear());
       this.stopWorker();
-      return { problem: reply.t === 'failed' && reply.problem === 'conflict' ? 'conflict' : 'io' };
+      // The folder gone as it's set up: the line for a missing folder, not a write that failed (round 1 of #539).
+      return { problem: reply.t === 'failed' && (reply.problem === 'conflict' || reply.problem === 'missing') ? reply.problem : 'io' };
     }
     db.atomically(() => db.sync.snapshotted(reply.own, Date.now(), mark));
     this.key = reply.key;
@@ -1448,7 +1501,7 @@ export class SyncController {
         // *Use the synced setup* with no synced chord left as it ends (the last deleted here meanwhile): nothing to make
         // way for, so this computer's chords join it, as when there was none to begin with (`keepChords`).
         if (mode === 'synced' && db.sync.syncedChords().length === 0) db.sync.adoptChords(db.sync.chordsOutOfCopy());
-        db.sync.stampDevice({ ...this.info, removed: false });
+        db.sync.stampDevice({ ...this.info, removed: false, ...this.ownProxies() });
         db.sync.setMeta({ joining: false, chose: null, keepChords: false });
       }),
     );
@@ -1662,3 +1715,26 @@ export class SyncController {
   }
 }
 
+/**
+ * #592: which of this computer's synced chords have a proxy of their own on another computer, and on which: another
+ * computer still in sync (a removed one's list says nothing of now), never this one, only chords sync has here (an
+ * unknown id, or one past sync's chords, is left out: #604 r1, S3).
+ */
+export function proxiedElsewhere(devices: readonly SyncDevice[], self: string, synced: readonly string[]): SyncStatus['proxiedElsewhere'] {
+  const ours = new Set(synced);
+  const on = new Map<string, Set<string>>();
+  for (const device of devices) {
+    if (device.removed !== null || device.id === self) continue;
+    for (const chordId of device.ownProxies) {
+      if (!ours.has(chordId)) continue;
+      const names = on.get(chordId) ?? new Set<string>();
+      // A computer with no name is said as "another computer" (#604 r2, Fable's N2): never an empty name in the list.
+      if (device.name.trim()) names.add(device.name);
+      on.set(chordId, names);
+    }
+  }
+  return [...on]
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .slice(0, synced.length)
+    .map(([chordId, names]) => ({ chordId, on: [...names].sort() }));
+}

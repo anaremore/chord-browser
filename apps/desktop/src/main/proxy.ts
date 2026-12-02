@@ -15,9 +15,12 @@
  *   wanted, waits until the answer is anything else, and only then closes the
  *   old connections; until then `ready` is pending, and TabManager and Chord's
  *   own requests wait for it. A network service that never answers fails
- *   closed, as a failed setProxy does. A page already open isn't stopped; its
- *   idle and pooled connections close, but a response still streaming or a
- *   WebSocket can stay on the route it opened on (#467).
+ *   closed, as a failed setProxy does. Idle and pooled connections close; a
+ *   response still streaming or a WebSocket would stay on the route it opened
+ *   on, so once a changed route has taken, the session's pages close and come
+ *   back from their history (`rerouted`, through the gate: off-screen tabs
+ *   sleep, Peeks and mini windows become tabs) and its extensions' workers start
+ *   again (#467, #525). A session's first route, as it's made, is no change.
  * - **No work without one.** A session that should use the system's proxy,
  *   as Electron's do already, is never touched: no setProxy, nothing pending.
  * - **WebRTC** sends nothing past a proxy: its pages get `disable_non_proxied_udp`.
@@ -59,6 +62,13 @@ export interface ProxiesDeps {
    * what they'd start next, but a page open before it (in a session with extensions) sends around it (measured).
    */
   failed?(ses: Session): void;
+  /**
+   * The session's route just changed (a config in use replaced by another that took): what its pages opened before
+   * (a response still streaming, a WebSocket) stays on the old route, as closeAllConnections closes only idle and
+   * pooled connections (#467, measured). Its pages close and come back from their history (off-screen tabs sleep, Peeks
+   * and mini windows become tabs: `Browser.reroutePages`), so they open them anew on the new route.
+   */
+  rerouted?(ses: Session): void;
 }
 
 interface Tracked {
@@ -89,6 +99,17 @@ interface Tracked {
   tries: number;
   /** Failing for an owner no live chord uses: not retried until a chord does again (make, sync). */
   parked: boolean;
+  /**
+   * The config the session's requests last went by: `rerouted` when it changes (#467). Null until its first one is in
+   * place (being set as it's made, or before the settings were read): that one is no change of route, as nothing of
+   * the session's has loaded yet.
+   */
+  route: string | null;
+  /**
+   * A config other than `route` took since it was last settled (A, then B taking, then A again before B's try was
+   * settled: round 1 of #525, N1): the session's pages may have opened something on it, so the next settle reroutes.
+   */
+  moved: boolean;
 }
 
 const SYSTEM = JSON.stringify(DEFAULT_PROXY_CONFIG);
@@ -177,8 +198,13 @@ export class Proxies {
       retry: null,
       tries: 0,
       parked: false,
+      route: null,
+      moved: false,
     });
     this.apply(ses);
+    // Nothing to set (the system's, in place): that's its route from the start.
+    const made = this.sessions.get(ses)!;
+    if (this.deps && !made.attempt && made.applied === made.wanted) made.route = made.applied;
   }
 
   /** A profile's session (or, with null, one of Chord's own): `create` calls session.fromPartition. */
@@ -327,6 +353,8 @@ export class Proxies {
       // In place: nothing to do. Being set: its try answers. Failing: try it again now (Settings synced, or asked, or
       // a chord using it again after it was parked), unless a try is under way, which answers by itself (#331).
       tracked.parked = false;
+      // In place from the start (the system's, before the settings were read): its first route (#467).
+      if (tracked.route === null && !tracked.attempt && tracked.applied === key) tracked.route = key;
       if (!tracked.pending || tracked.failure === null || tracked.attempt || this.stopped) return;
       if (tracked.retry) clearTimeout(tracked.retry);
       tracked.retry = null;
@@ -390,14 +418,24 @@ export class Proxies {
             // closed (Electron makes a PAC mandatory), never direct (#464 r2, Opus's nit).
             .then(() => answered(ses, current, (answer) => answer !== CHECK_ANSWER, 'The proxy'))
             .then(() => ses.closeAllConnections())
-            .then(() => void (tracked.applied = key));
+            .then(() => {
+              tracked.applied = key;
+              if (tracked.route !== null && tracked.route !== key) tracked.moved = true;
+            });
     const attempt: Promise<unknown> = (tracked.attempt ? tracked.attempt.then(set, set) : set()).then(
       () => {
         if (tracked.attempt === attempt) tracked.attempt = null;
         // Forgotten meanwhile (a private window closed): nothing to say (Neon's N2 on #331).
         if (this.sessions.get(ses) !== tracked) return;
         // A newer config was wanted meanwhile: its own try follows this one, and the wait stays for it.
-        if (key === tracked.wanted) this.settle(ses, tracked, null);
+        if (key !== tracked.wanted) return;
+        this.settle(ses, tracked, null);
+        // On a new route now: what its pages opened on the old one ends with them, as they load again (#467).
+        const before = tracked.route;
+        const moved = tracked.moved || (before !== null && before !== key);
+        tracked.route = key;
+        tracked.moved = false;
+        if (before !== null && moved && !this.stopped) this.deps?.rerouted?.(ses);
       },
       (error: unknown) => {
         if (tracked.attempt === attempt) tracked.attempt = null;

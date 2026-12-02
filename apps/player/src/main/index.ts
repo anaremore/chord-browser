@@ -17,6 +17,7 @@ import './guard';
 import {
   connect,
   makeLock,
+  keyReportOf,
   mayBeShortcut,
   parseDock,
   parseTheme,
@@ -207,9 +208,10 @@ class Player {
   }
 
   /** Docked, a key that may be one of Chord's shortcuts goes to Chord too (the page still gets it). */
-  private forwardKey(input: Pick<Electron.Input, 'type' | 'key' | 'code' | 'control' | 'shift' | 'alt' | 'meta'>): void {
+  private forwardKey(input: Pick<Electron.Input, 'type' | 'key' | 'code' | 'control' | 'shift' | 'alt' | 'meta'> & { _modifiers?: number }): void {
     if (!this.window.isDocked || (input.type !== 'keyDown' && input.type !== 'keyUp')) return;
-    const key: KeyReport = { type: input.type, key: input.key, code: input.code, control: input.control, shift: input.shift, alt: input.alt, meta: input.meta };
+    // AltGr's state too (#638), so Chord takes AltGr typing as typing, never a Ctrl+Alt shortcut.
+    const key: KeyReport = keyReportOf({ ...input, type: input.type });
     if (mayBeShortcut(key)) this.peer.send('key', { ...key });
   }
 

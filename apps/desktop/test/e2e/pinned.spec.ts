@@ -324,8 +324,16 @@ test('held at the edge while Pinned scrolls, then let go without a move: it land
     const box = (await pinned.boundingBox())!;
     await carry(shell, pinned.locator(`[data-row][data-id="${id}"]`), { x: box.x + box.width / 2, y: box.y + box.height - 4 });
     await expect.poll(() => pinned.evaluate((ul) => ul.scrollTop), { timeout: 15_000 }).toBeGreaterThan(60 * ROW);
-    const shown = Number(await pinned.locator(`[data-row][data-id="${id}"]`).first().getAttribute('aria-posinset'));
+    // Where it shows at the release itself, read in the page as the pointer goes up: the list goes on scrolling while
+    // the row is held at its edge, so a read before mouse.up() could be rows behind (#547: it landed 2-4 past it).
+    await pinned.evaluate((ul, rowId) => {
+      const at = ul as HTMLElement & { shownAtRelease?: number };
+      const read = () => (at.shownAtRelease = Number(ul.querySelector(`[data-row][data-id="${rowId}"]`)?.getAttribute('aria-posinset')));
+      window.addEventListener('pointerup', read, { capture: true, once: true });
+    }, id);
     await shell.mouse.up();
+    const shown = await pinned.evaluate((ul) => (ul as HTMLElement & { shownAtRelease?: number }).shownAtRelease ?? Number.NaN);
+    expect(shown, 'where the row showed as it was let go').toBeGreaterThan(60);
     await expect.poll(async () => (await pinnedOrder(shell)).indexOf(id)).toBe(shown - 1);
   } finally {
     await app.close();
@@ -388,13 +396,17 @@ test('an open folder dropped back where it was opens again at once (#570)', asyn
     const order = await pinnedOrder(shell);
     const folder = order[200]!;
     const child = order[201]!;
-    await pinned.evaluate((ul, top) => ul.scrollTo({ top }), 192 * ROW);
+    // The folder in the middle of what Pinned shows, wherever its edge is: at a fixed 192 rows down, it sat at the list's
+    // bottom on macOS (a shorter Pinned), under the divider to Today, which took the press (#570 CI, measured).
+    await pinned.evaluate((ul, [at, row]) => ul.scrollTo({ top: at * row - (ul.clientHeight - row) / 2 }), [200, ROW] as const);
     const row = pinned.locator(`[data-row][data-id="${folder}"]`).first();
     await expect(row).toBeVisible();
     await expect(pinned.locator(`[data-row][data-id="${child}"]`).first()).toBeVisible();
     const b = (await row.boundingBox())!;
     const x = b.x + b.width / 2;
     let y = b.y + b.height / 2;
+    // The press lands on the folder's own row, nothing over it.
+    expect(await shell.evaluate(([px, py, id]) => document.elementFromPoint(px, py)?.closest('[data-row]')?.getAttribute('data-id') === id, [x, y, folder] as const), 'the folder’s row under the pointer').toBe(true);
     await shell.mouse.move(x, y);
     await shell.waitForTimeout(250);
     await frames(shell);
@@ -438,7 +450,8 @@ test('an open folder dropped back where it was opens again at once (#570)', asyn
     await shell.mouse.up();
     await expect.poll(() => shell.evaluate(() => (window as unknown as { opened570: number | null }).opened570), { timeout: 4_000 }).not.toBeNull();
     const opened = await shell.evaluate(() => (window as unknown as { opened570: number | null }).opened570);
-    expect(opened, 'ms from the drop until its first child is drawn again').toBeLessThan(200);
+    // Well under the 1 s backstop, with room for a loaded runner (291 ms seen under load: #570 r1, Opus's S1).
+    expect(opened, 'ms from the drop until its first child is drawn again').toBeLessThan(600);
     expect((await pinnedOrder(shell)).indexOf(folder)).toBe(200);
   } finally {
     await app.close();

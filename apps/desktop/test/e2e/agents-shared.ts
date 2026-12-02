@@ -76,6 +76,8 @@ export const cardOf = (popover: Page, name: string) => popover.getByRole('alertd
 /** Answer the card as you would: once it's shown (its buttons wait a moment before they take a click). */
 export async function answer(app: ElectronApplication, name: string, button: 'Deny' | 'Allow once' | 'Always allow' | 'Close'): Promise<void> {
   const popover = await pageWhere(app, isPopover);
+  // #327: what the card's buttons went through from here, for the diagnostic below (never changes the test).
+  await capped(popover.evaluate(watchCards));
   const card = cardOf(popover, name);
   await expect(card).toBeVisible({ timeout: 15_000 });
   await popover.waitForTimeout(600);
@@ -94,6 +96,38 @@ const PROBE_MS = 2000;
 
 const capped = <T>(probe: Promise<T>): Promise<T | string> =>
   Promise.race([probe.catch((e: unknown) => `failed: ${String(e).split('\n')[0]}`), new Promise<string>((r) => setTimeout(() => r('no answer'), PROBE_MS))]);
+
+/**
+ * #327: in the popover's page, a log of its cards' states as they change (`window.__chordCardLog`, 60 at most): when a
+ * card appears, when its buttons stop waiting (`aria-disabled`/`data-waiting`, cleared by AgentCard's timer after
+ * promptInputDelay) and when it goes, and the page's focus and visibility changes, each with performance.now(). Once
+ * per popover page.
+ */
+function watchCards(): void {
+  const w = window as unknown as { __chordCardLog?: unknown[] };
+  if (w.__chordCardLog) return;
+  const log: unknown[] = (w.__chordCardLog = []);
+  const add = (entry: Record<string, unknown>) => {
+    log.push({ t: Math.round(performance.now()), ...entry });
+    if (log.length > 60) log.shift();
+  };
+  let last = '';
+  const read = () => {
+    const cards = [...document.querySelectorAll('[role="alertdialog"]')].map((d) => ({
+      name: d.getAttribute('aria-label'),
+      waiting: d.querySelectorAll('button[data-waiting]').length,
+      ariaDisabled: d.querySelectorAll('button[aria-disabled="true"]').length,
+      disabled: [...d.querySelectorAll('button')].filter((b) => (b as HTMLButtonElement).disabled).length,
+    }));
+    const now = JSON.stringify(cards);
+    if (now === last) return;
+    last = now;
+    add({ cards });
+  };
+  new MutationObserver(read).observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ['aria-disabled', 'data-waiting', 'disabled', 'role'] });
+  for (const type of ['visibilitychange', 'focus', 'blur'] as const) window.addEventListener(type, () => add({ event: type, visibility: document.visibilityState, hasFocus: document.hasFocus() }), true);
+  read();
+}
 
 /**
  * #327: why Playwright found the card's button not "visible, enabled and stable", as `[diagnostic]` lines (CI's flaky
@@ -127,6 +161,12 @@ async function popoverDiagnostic(app: ElectronApplication, popover: Page, button
               boxes,
               style: style && { visibility: style.visibility, display: style.display, opacity: style.opacity, pointerEvents: style.pointerEvents },
               ariaDisabled: el?.getAttribute('aria-disabled') ?? null,
+              dataWaiting: el?.getAttribute('data-waiting') ?? null,
+              disabled: el ? (el as HTMLButtonElement).disabled : null,
+              active: document.activeElement ? `${document.activeElement.tagName} ${(document.activeElement.textContent ?? '').trim().slice(0, 30)}` : null,
+              // When its card appeared and its buttons stopped waiting, against now (watchCards' log).
+              now: Math.round(performance.now()),
+              cardLog: (window as unknown as { __chordCardLog?: unknown[] }).__chordCardLog ?? 'not watched',
               framesIn500ms: frames,
               visibility: document.visibilityState,
               hasFocus: document.hasFocus(),
@@ -246,7 +286,7 @@ export async function startAgentSite(): Promise<{ server: Server; origin: string
     '/clobber-up-li': '<title>Up</title><main><ul><li><form><input name=parentElement aria-label="Field parentElement"><p>Words inside the form</p><button type=button onclick="this.textContent = &quot;Pressed inside&quot;">Press inside</button></form></li></ul></main>',
     '/clobber-up-section': '<title>Up</title><main><section aria-label="Part"><form><input name=parentElement aria-label="Field parentElement"><p>Words inside the form</p><button type=button onclick="this.textContent = &quot;Pressed inside&quot;">Press inside</button></form></section></main>',
     '/clobber-up-frame': '<title>Up</title><main><iframe title="Inner" width=400 height=200 srcdoc="<form><input name=parentElement aria-label=&quot;Field parentElement&quot;><p>Words inside the form</p><button type=button onclick=&quot;this.textContent = \'Pressed inside\'&quot;>Press inside</button></form>"></iframe></main>',
-    '/clobber-globals': '<title>Globals</title><main><div id=__chordSnapshots></div><div id=__chordSids></div><div id=__chordSidNext></div><div id=__chordPointers></div><div id=__chordMoved></div><div id=__chordForms></div><div id=__chordFillUndo></div><div id=__chordValues></div><div id=__chordKeysThen></div><div id=__chordBeforeFinish></div><iframe name=__chordSnapshots width=1 height=1></iframe><p>Words inside the form</p><form><label>Name <input name=who></label><button type=button onclick="this.textContent = &quot;Pressed inside&quot;">Press inside</button></form></main>',
+    '/clobber-globals': '<title>Globals</title><main><div id=__chordSnapshots></div><div id=__chordSids></div><div id=__chordSidNext></div><div id=__chordPointers></div><div id=__chordMoved></div><div id=__chordForms></div><div id=__chordFillUndo></div><div id=__chordValues></div><div id=__chordKeysThen></div><div id=__chordBeforeFinish></div><div id=__chordSnapshotWalk></div><div id=__chordSnapshotWalkBoxes></div><iframe name=__chordSnapshots width=1 height=1></iframe><script>{ const own = Symbol.for; for (const k of [&quot;__chordSnapshotWalk&quot;, &quot;__chordSnapshotWalkBoxes&quot;]) Object.defineProperty(Object.prototype, own(k), { get() { throw new Error(&quot;poisoned&quot;); }, set() {} }); Symbol.for = () => own(&quot;poisoned&quot;); }</script><p>Words inside the form</p><form><label>Name <input name=who></label><button type=button onclick="this.textContent = &quot;Pressed inside&quot;">Press inside</button></form></main>',
     '/clobber-labelled': '<title>Labelled</title><main><h3 id=h>Billing</h3><form aria-labelledby=h><input name=getRootNode aria-label="Field getRootNode"><p>Words inside the form</p><button type=button onclick="this.textContent = &quot;Pressed inside&quot;">Press inside</button></form></main>',
     '/clobber-risky': '<title>Account</title><main><form role=button tabindex=0 aria-label="Next" onclick="document.title = &quot;Clicked&quot;">Delete my account<input type=hidden name=innerText></form></main>',
     '/clobber-unseen': '<title>Unseen</title><main><p>Words inside the form</p><form style="display:none"><input name=checkVisibility><p>Hidden form words</p></form><form role=button tabindex=0 style="opacity:0" onclick="document.title = &quot;Ghost&quot;"><input type=hidden name=checkVisibility>Ghost button</form><button type=button onclick="this.textContent = &quot;Pressed inside&quot;">Press inside</button></main>',
@@ -322,6 +362,14 @@ export async function startAgentSite(): Promise<{ server: Server; origin: string
       '<select id=sl aria-label="Size"><option selected>Small</option><option>option-label-x</option></select><button aria-labelledby=sl>Pick</button></main>' +
       '<script>host.attachShadow({ mode: "open" }).innerHTML = "<button>In the shadow</button>";</script>',
     // Neon's review of #110: closed shadow roots, a page's own capture listeners, file inputs.
+    // #531: a page that rewrites itself as it loads (document.open() takes the window's listeners away), then opens a
+    // file input from its button.
+    // #560 round 1, S1: the same, with the page's own capture listener put first in the rewrite's task, stopping the
+    // click before the preload's (put back after it) hears it.
+    '/rewrite-file-stop':
+      '<title>Rewrite file stop</title><p>loading</p><script>setTimeout(() => { document.open(); document.write("<title>Rewrite file stop</title><input type=file id=f hidden><button>Attach</button>"); document.close(); addEventListener("click", (e) => { if (e.target.type === "file") e.stopImmediatePropagation(); }, true); document.querySelector("button").onclick = () => document.getElementById("f").click(); }, 100);</script>',
+    '/rewrite-file':
+      '<title>Rewrite file</title><p>loading</p><script>setTimeout(() => { document.open(); document.write("<title>Rewrite file</title><input type=file id=f hidden><button>Attach</button>"); document.close(); document.querySelector("button").onclick = () => document.getElementById("f").click(); }, 100);</script>',
     '/neon':
       '<title>Neon</title><style>body{margin:0;padding:20px}.row{display:block;margin:12px 0}</style><main>' +
       '<x-deal class=row role=button tabindex=0 aria-label="Closed deal" id=deal></x-deal>' +
@@ -645,8 +693,13 @@ export async function startAgentSite(): Promise<{ server: Server; origin: string
       ' "silence-parent": () => { const f = frame(); f.contentWindow.parent = 5; f.contentWindow.print(); },' +
       ' "silence-proto": () => { Object.defineProperty(Object.prototype, "bubbles", { get() { throw new Error("no"); }, configurable: true }); try { window.print(); } finally { delete Object.prototype.bubbles; } },' +
       // #336 (Neon's NSF1): a blank frame that cancels the note on its own window, or removes itself as print begins.
-      ' "silence-cancel": () => { const f = frame(); f.contentWindow.addEventListener("chord:print-held", (e) => e.preventDefault(), true); f.contentWindow.print(); },' +
+      // #560 round 1 (S2): the note is a function the preload put on the top's window; a page that puts its own on the
+      // blank frame, and tries to replace the top's, silences nothing.
+      ' "silence-cancel": () => { const f = frame(); const k = Symbol.for("chord.printHeld"); try { Object.defineProperty(window, k, { value: () => undefined }); } catch {} Object.defineProperty(f.contentWindow, k, { value: () => undefined }); f.contentWindow.print(); },' +
       ' "silence-remove": () => { const f = frame(); f.contentWindow.addEventListener("beforeprint", () => f.remove()); f.contentWindow.print(); },' +
+      // #531: a page that rewrites itself (document.open() takes the window's listeners away), then prints, in one task.
+      ' "rewrite-print": () => { document.open(); document.write("<title>Print</title><main><p id=log></p></main>"); document.close(); window.print(); },' +
+      ' "rewrite-exec": () => { document.open(); document.write("<title>Print</title><main><p id=log></p></main>"); document.close(); document.execCommand("print"); },' +
       // #336 (Fable's N4): a page waiting on afterprint goes on.
       ' "afterprint": () => { addEventListener("beforeprint", () => log("beforeprint")); addEventListener("afterprint", () => log("afterprint")); window.print(); },' +
       // #336 (Fable's S3): a second print, another way, 183 ms after the first: both said.
@@ -686,6 +739,9 @@ export async function startAgentSite(): Promise<{ server: Server; origin: string
       '<label>Name <input id=a></label><label>Password <input id=b type=password></label><iframe title="Inner" src="/guard-inner"></iframe>' +
       '<script>document.getElementById("a").addEventListener("beforeinput", () => { if (location.search.includes("frame")) document.querySelector("iframe").contentDocument.getElementById("t").focus(); else document.getElementById("b").focus(); });</script>',
     '/guard-inner': '<title>Inner</title><label>Code <input id=t></label>',
+    // #444: a page that makes a frame of another origin when asked (during an action, after the guard is armed).
+    '/guard-born':
+      '<title>Born</title><label>Name <input id=n></label><script>window.makeFrame = (origin) => new Promise((done) => { const f = document.createElement("iframe"); f.title = "Born"; f.src = origin + "/guard-other"; f.onload = () => done(1); document.body.append(f); });</script>',
     // #394 (Neon's SF2): an editor frame whose beforeinput or keypress takes the focus to a password field at the top.
     '/frame-editor-steals':
       '<title>Editor steals</title><label>Pass <input id=pw type=password></label>' +
@@ -764,6 +820,9 @@ export async function startAgentSite(): Promise<{ server: Server; origin: string
       'addEventListener("mousedown", () => { document.getElementById("log").textContent += " down"; }, true);' +
       '</script>',
     // Another site's (or a sandboxed) frame whose field takes the focus when its parent asks.
+    // #524 round 1: a frame that frames /guard-other of the origin asked (?o=), and passes messages both ways.
+    '/guard-nest':
+      '<title>Nest</title><script>const f = document.createElement("iframe"); f.title = "Inner"; f.src = new URLSearchParams(location.search).get("o") + "/guard-other"; addEventListener("message", (e) => { if (e.source === f.contentWindow) parent.postMessage(e.data, "*"); else { if (e.data === "focus") f.focus(); f.contentWindow.postMessage(e.data, "*"); } }); document.documentElement.append(f);</script>',
     '/guard-other': '<title>Other</title><label>Code <input id=t></label><script>addEventListener("message", (e) => { if (e.data === "focus") document.getElementById("t").focus(); if (e.data === "clear") document.getElementById("t").value = ""; if (e.data === "read") parent.postMessage("value:" + document.getElementById("t").value, "*"); });</script>',
     '/frame-form': '<title>Shop</title><main><h1>Shop</h1><iframe title="Order form" src="/frame-form-inner" style="width:420px;height:300px"></iframe></main>',
     '/frame-form-inner':
@@ -951,6 +1010,26 @@ export async function startAgentSite(): Promise<{ server: Server; origin: string
     '/frame-blank-rows': '<title>Blank rows</title><main><iframe title="Blank" src="/p-rows" style="width:400px;height:200px"></iframe></main>',
     // #347 (Argon's SF4): a frame's button that posts by fetch to another site: held by the send hold's card.
     '/frame-fetch': '<title>Fetch host</title><main><iframe title="Fetcher" src="/frame-fetch-inner"></iframe></main>',
+    // #620: a frame of another site (localhost) that sends a keepalive POST when its page tells it to.
+    '/frame-keep':
+      '<title>Keep host</title><main><button id=p type=button>Ping the partner</button><iframe id=k title="Partner"></iframe></main>' +
+      '<script>const k = document.getElementById("k"); k.src = location.origin.replace("127.0.0.1", "localhost") + "/frame-keep-inner"; document.getElementById("p").onclick = () => k.contentWindow.postMessage("send", "*");</script>',
+    '/frame-keep-inner': '<title>Partner</title><script>addEventListener("message", () => fetch("/frame-keep-post", { method: "POST", body: "x", keepalive: true }));</script>',
+    '/frame-own': '<title>Own</title><p>the page’s own site</p>',
+    // #627 r2 (both reviewers' B): a frame of another site that starts going to the page's own site, then sends: in the
+    // same task, or 500 ms on while the address answers slowly (5 s).
+    '/frame-go':
+      '<title>Go host</title><main><button id=s type=button>Go same</button><button id=w type=button>Go slow</button><iframe id=k title="Partner"></iframe></main>' +
+      '<script>const k = document.getElementById("k"); k.src = location.origin.replace("127.0.0.1", "localhost") + "/frame-go-inner"; document.getElementById("s").onclick = () => k.contentWindow.postMessage("same|" + location.origin, "*"); document.getElementById("w").onclick = () => k.contentWindow.postMessage("slow|" + location.origin, "*");</script>',
+    '/frame-go-inner':
+      '<title>Partner</title><script>addEventListener("message", (e) => { const [how, to] = String(e.data).split("|"); const post = () => fetch("/frame-go-post", { method: "POST", body: "x", keepalive: true }); if (how === "same") { location = to + "/frame-own"; post(); } else { location = to + "/frame-go-slow"; setTimeout(post, 500); } });</script>',
+    // #627 r3 (Opus's B): a frame A makes 400 ms after the page started leaving (a slow address), which sends at once.
+    '/frame-leaving':
+      '<title>Late host</title><main><button id=g type=button>Go late</button><iframe id=k title="Partner"></iframe></main>' +
+      '<script>const k = document.getElementById("k"); k.src = location.origin.replace("127.0.0.1", "localhost") + "/frame-leaving-a"; document.getElementById("g").onclick = () => { k.contentWindow.postMessage("late|" + location.origin, "*"); location = "/frame-go-slow"; };</script>',
+    '/frame-leaving-a':
+      '<title>A</title><script>addEventListener("message", (e) => { const to = String(e.data).split("|")[1]; setTimeout(() => { const b = document.createElement("iframe"); b.src = to + "/frame-leaving-b"; document.body.append(b); }, 400); });</script>',
+    '/frame-leaving-b': '<title>B</title><script>fetch(location.origin.replace("127.0.0.1", "localhost") + "/frame-leaving-post", { method: "POST", body: "x", keepalive: true }).catch(() => {});</script>',
     '/frame-fetch-inner':
       '<title>Fetcher</title><button id=b type=button>Tell a partner</button><p id=log></p>' +
       '<script>document.getElementById("b").onclick = () => { fetch(location.origin.replace("127.0.0.1", "localhost") + "/frame-fetch-post", { method: "POST", body: "x" }).then(() => { document.getElementById("log").textContent += " sent"; }, () => { document.getElementById("log").textContent += " failed"; }); };</script>',
@@ -1194,6 +1273,16 @@ export async function startAgentSite(): Promise<{ server: Server; origin: string
     // Any method but a read (a preflight without a body is one: round 4 of #112).
     const sends = req.method !== 'GET' && req.method !== 'HEAD' && !(req.method === 'OPTIONS' && !Number(req.headers['content-length'] ?? 0));
     // #351 (Opus's S1): another site's widget that answers only long after any action's load limit.
+    // #627 r2: the page's own site, answering in 5 s (a frame's slow navigation there).
+    if (req.url === '/frame-go-slow') {
+      const late = setTimeout(() => {
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+        res.end('<title>Own</title><p>slow</p>');
+      }, 5000);
+      late.unref();
+      req.on('close', () => clearTimeout(late));
+      return;
+    }
     if (req.url === '/slow-widget') {
       const late = setTimeout(() => {
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });

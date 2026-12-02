@@ -7,9 +7,10 @@ import { ELECTRON_VOLUME, NOT_NARROWED_EXIT, RESERVED_CPUS, TESTS_START, narrowA
 
 describe('parseArgs', () => {
   it('runs X11 by default and hands everything else to Playwright, in order', () => {
-    expect(parseArgs([])).toEqual({ display: 'x11', rebuild: false, help: false, cpus: null, share: null, slow: false, throttle: null, playwright: [] });
+    expect(parseArgs([])).toEqual({ display: 'x11', suite: 'e2e', rebuild: false, help: false, cpus: null, share: null, slow: false, throttle: null, playwright: [] });
     expect(parseArgs(['launch.spec.ts', '-g', 'Peek', '--repeat-each', '3', '--workers=2'])).toEqual({
       display: 'x11',
+      suite: 'e2e',
       rebuild: false,
       help: false,
       cpus: null,
@@ -22,6 +23,10 @@ describe('parseArgs', () => {
 
   it('takes its own options wherever they are', () => {
     expect(parseArgs(['-g', 'Peek', '--wayland', '--rebuild'])).toMatchObject({ display: 'wayland', rebuild: true, playwright: ['-g', 'Peek'] });
+  });
+
+  it('--forms runs the forms suite, and everything else still goes to Playwright (#558)', () => {
+    expect(parseArgs(['--forms', '--project', 'corpus', '-g', 'Bitwarden'])).toMatchObject({ suite: 'forms', playwright: ['--project', 'corpus', '-g', 'Bitwarden'] });
     expect(parseArgs(['--wayland', '--x11'])).toMatchObject({ display: 'x11' });
     expect(parseArgs(['--help'])).toMatchObject({ help: true });
     expect(parseArgs(['perf.spec.ts', '--cpus', '4', '-g', 'memory'])).toMatchObject({ cpus: 4, playwright: ['perf.spec.ts', '-g', 'memory'] });
@@ -112,6 +117,12 @@ describe('dockerRunArgs', () => {
     expect(after('--volume')).toEqual([`${STORE_VOLUME}:/home/chord/.cache/pnpm-store`, `${ELECTRON_VOLUME}:/home/chord/.cache/electron`]);
     expect([STORE_VOLUME, ELECTRON_VOLUME].every((v) => v.startsWith('chord-e2e-'))).toBe(true);
     expect(after('--env')).toEqual(['CHORD_E2E_DISPLAY=wayland', 'CHORD_E2E_STARTED=1700000000']);
+  });
+
+  it('tells the container to run the forms suite only with --forms (#558)', () => {
+    const forms = dockerRunArgs({ ...base, suite: 'forms' });
+    expect(forms.flatMap((a, i) => (forms[i - 1] === '--env' ? [a] : []))).toContain('CHORD_E2E_SUITE=forms');
+    expect(args.join(' ')).not.toContain('CHORD_E2E_SUITE');
   });
 
   it('hands the build’s cache key in only when there is one', () => {
