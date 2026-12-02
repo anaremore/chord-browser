@@ -402,7 +402,7 @@ export interface InstalledExtension {
    * Chrome's too). Set once a version: within one, which are on is the extension's own, but for
    * - `owed`: still to turn on, as Chromium refused them, or setting them didn't finish;
    * - `restore`: an update of this version is under way, and changes what's on by the extension's ID. Should this version load
-   *   again (the update failed, or Chord was killed), exactly these go back on, none if it's empty;
+   *   again (the update failed, or Chord was killed), exactly these go back on, and any `owed`;
    * - `unasked`: update checks in a row that couldn't find out what's on, and left the update for the next.
    */
   rulesets?: { version: string; owed: string[]; restore?: string[]; unasked?: number };

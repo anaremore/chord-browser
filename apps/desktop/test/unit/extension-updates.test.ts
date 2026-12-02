@@ -5,7 +5,7 @@
  * go through the real worker; Electron's extension engine is a stand-in.
  */
 import type { InstalledExtension, State } from '@chord/core';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -864,6 +864,133 @@ describe('updating extensions with the unpacking in a worker', () => {
     // Not known isn't none: all the new version's, if setting them doesn't finish.
     expect(engine.asked).toEqual([{ enable: ['ads', 'fresh'], how: 'add' }]);
     expect(record()!.rulesets).toEqual({ version: '2.0', owed: [] });
+  });
+
+  it('#690 r3, S1: one refused as the new version’s were set isn’t owed if the old version had it and you’d turned it off', async () => {
+    withRules();
+    settled(['extra']);
+    engine.refuses = ['ads', 'fresh'];
+    expect(await setup().checkForUpdates()).toBe(1);
+    expect(engine.asked).toEqual([{ enable: ['fresh'], how: 'add' }]);
+  });
+
+  /** Removed, then Undo, during its update's download: not loaded as the update goes on. */
+  const undoneInDownload = async (extensions: ReturnType<typeof setup>) => {
+    holdDownload = true;
+    const check = extensions.checkForUpdates();
+    await downloading();
+    const removed = record()!;
+    extensions.remove('default', id);
+    state = { ...state, extensions: { [`default:${id}`]: removed } };
+    extensions.reconcile();
+    expect(engine.loaded.has(id)).toBe(false);
+    release!();
+    return await check;
+  };
+
+  it('#690 r3, S2: removed, then Undo, during the download: the old version is loaded and asked what it has on before it’s updated; if it won’t load, it’s updated all the same', async () => {
+    withRules();
+    settled(['extra']);
+    writeFileSync(join(folder('1.0'), 'manifest.json'), JSON.stringify({ manifest_version: 3, name: 'Fixture', version: '1.0', ...RULES }));
+    const before = record()!;
+    for (const loads of [true, false]) {
+      engine.refuses = null;
+      engine.asked = [];
+      engine.presets = [];
+      const during: unknown[] = [];
+      engine.beforeLoad = async (path) => {
+        during.push([path, record()!.rulesets]);
+        if (!loads && path === folder('1.0')) throw new Error('Chromium won’t have it');
+      };
+      expect(await undoneInDownload(setup())).toBe(1);
+      const was = { version: '1.0', owed: [] };
+      expect(during).toEqual([[folder('1.0'), was], [folder('2.0'), loads ? { ...was, restore: ['extra'] } : was]]);
+      expect(engine.presets).toMatchObject([{ before: loads ? ['extra'] : [], loaded: false }]);
+      expect(engine.asked).toEqual([{ enable: loads ? ['fresh'] : ['ads', 'fresh'], how: 'add' }]);
+      // Back to 1.0 for the next.
+      mkdirSync(folder('1.0'), { recursive: true });
+      writeFileSync(join(folder('1.0'), 'manifest.json'), JSON.stringify({ manifest_version: 3, name: 'Fixture', version: '1.0', ...RULES }));
+      state = { ...state, extensions: { [`default:${id}`]: before } };
+      rmSync(folder('2.0'), { recursive: true, force: true });
+      engine.loaded.set(id, folder('1.0'));
+    }
+    // Loaded, but it can't be asked: the update waits, and the old version's install step is this load's.
+    engine.beforeLoad = null;
+    engine.on = null;
+    engine.asked = [];
+    state = { ...state, extensions: { [`default:${id}`]: { ...before, rulesets: { version: '1.0', owed: ['ads'] } } } };
+    expect(await undoneInDownload(setup())).toBe(0);
+    expect(engine.loaded.get(id)).toBe(folder('1.0'));
+    await vi.waitFor(() => expect(engine.asked).toEqual([{ enable: ['ads'], how: 'add' }]));
+  });
+
+  it('#690 r3, S2: removed, then Undo, during the download, with no rulesets: nothing to ask, so the old version isn’t loaded for it', async () => {
+    const loads: string[] = [];
+    engine.beforeLoad = async (path) => void loads.push(path);
+    expect(await undoneInDownload(setup())).toBe(1);
+    expect(loads).toEqual([folder('2.0')]);
+  });
+
+  it('#690 r3, S2: removed again while the old version loads to be asked: it doesn’t stay loaded', async () => {
+    withRules();
+    settled(['extra']);
+    writeFileSync(join(folder('1.0'), 'manifest.json'), JSON.stringify({ manifest_version: 3, name: 'Fixture', version: '1.0', ...RULES }));
+    const extensions = setup();
+    engine.beforeLoad = async () => extensions.remove('default', id);
+    expect(await undoneInDownload(extensions)).toBe(0);
+    expect(engine.loaded.has(id)).toBe(false);
+    expect(engine.presets).toEqual([]);
+    expect(existsSync(folder('2.0'))).toBe(false);
+  });
+
+  it('#690 r3, N1: what’s still owed or to be put back is kept through an update that waits, or doesn’t finish, and owed isn’t taken as turned off', async () => {
+    const rulesets = (r: NonNullable<InstalledExtension['rulesets']>) => void (state = { ...state, extensions: { [`default:${id}`]: { ...record()!, rulesets: r } } });
+    withRules();
+    settled(null);
+    // It can't be asked: both are kept, with the count.
+    rulesets({ version: '1.0', owed: ['ads'], restore: ['extra'] });
+    expect(await setup().checkForUpdates()).toBe(0);
+    expect(record()!.rulesets).toEqual({ version: '1.0', owed: ['ads'], restore: ['extra'], unasked: 1 });
+    // The new version won't load: what's to be put back stays what it had, not what's on now, and the old version gets both.
+    engine.on = [];
+    const during: unknown[] = [];
+    engine.beforeLoad = async (path) => {
+      during.push(record()!.rulesets);
+      if (path === folder('2.0')) throw new Error('Chromium won’t have it');
+    };
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    expect(await setup().checkForUpdates()).toBe(0);
+    error.mockRestore();
+    expect(during[0]).toEqual({ version: '1.0', owed: ['ads'], restore: ['extra'] });
+    expect(engine.presets.at(-1)).toMatchObject({ before: ['extra'] });
+    await vi.waitFor(() => expect(engine.asked).toEqual([{ enable: ['extra', 'ads'], how: 'exactly', others: [] }]));
+    // It updates, and setting them doesn't finish: one the old version was still owed was off, but nobody's choice.
+    engine.beforeLoad = null;
+    engine.refuses = null;
+    engine.asked = [];
+    engine.on = ['extra'];
+    rulesets({ version: '1.0', owed: ['ads'] });
+    expect(await setup().checkForUpdates()).toBe(1);
+    expect(engine.asked).toEqual([{ enable: ['ads', 'fresh'], how: 'add' }]);
+  });
+
+  it('#690 r3, N1: what was owed goes on while it’s asked what it has on: asked again, and never written back as owed', async () => {
+    withRules();
+    settled([]);
+    state = { ...state, extensions: { [`default:${id}`]: { ...record()!, rulesets: { version: '1.0', owed: ['ads'] } } } };
+    let asks = 0;
+    const on = vi.spyOn(engine, 'on', 'get').mockImplementation(() => {
+      if (asks++ > 0) return ['ads'];
+      // Its own step, done just after Chromium answered.
+      state = { ...state, extensions: { [`default:${id}`]: { ...record()!, rulesets: { version: '1.0', owed: [] } } } };
+      return [];
+    });
+    const during: unknown[] = [];
+    engine.beforeLoad = async () => void during.push(record()!.rulesets);
+    expect(await setup().checkForUpdates()).toBe(1);
+    on.mockRestore();
+    expect(asks).toBe(2);
+    expect(during).toEqual([{ version: '1.0', owed: [], restore: ['ads'] }]);
   });
 
   it('#690 r2, N3: while it updates, Settings lists it as it was: its own name and icon, loaded', async () => {
