@@ -1,0 +1,104 @@
+# S20: Evidence from the engine test
+
+2026-12-02, on one MacBook Air (M3, 8 GB, macOS 27.2) in ordinary use: other apps open, about 5 GB in swap. So these are
+a busy small computer's numbers, not a lab's. Nothing here was measured on Windows or an Intel processor.
+
+- **Parakeet:** TDT 0.6b v3, int8, 671 MB in four files, through sherpa-onnx 2.0.3, on the CPU, 4 threads. Run in
+  Electron 45.6.0's own runtime (`ELECTRON_RUN_AS_NODE`), except where it says otherwise.
+- **Whisper:** large-v3-turbo, q5_0, 574 MB, through whisper.cpp 1.9.6's server, on the CPU with 4 threads, and on the GPU.
+- Every model file matched its published SHA-256 (`tokens.txt` has none published).
+
+## The wait, and the memory
+
+The wait is from the end of speech to the text. Five clips of each length: each twice for Parakeet, once for Whisper. Median, then the worst.
+
+| Speech | Parakeet, CPU | Whisper, CPU | Whisper, GPU |
+|---|---|---|---|
+| 5 s | 0.15 s (0.15) | 3.3 s (3.4) | 1.2 s (1.8) |
+| 15 s | 0.40 s (0.43) | 3.5 s (3.6) | 1.4 s (1.4) |
+| 60 s, all of it at the end | 1.7 s (1.8) | 11.1 s (11.2) | 4.5 s (4.8) |
+| 60 s, earlier pieces done while talking | 0.37 s (0.56) | not tested | not tested |
+
+| | Parakeet, CPU | Whisper, CPU | Whisper, GPU |
+|---|---|---|---|
+| Load | 0.8 to 1.3 s | 6.4 s (its first load) | 0.5 to 0.6 s |
+| Memory, loaded and idle | 691 MB | 703 MB | 757 MB |
+| Peak after 5 / 15 / 60 s clips | 800 / 1,037 / 1,229 MB | 1,168 MB (all three) | 775 MB (may leave out some of the GPU's) |
+| Peak after 340 pieces, longest order first | 1,440 MB, leveling off | not tested | not tested |
+
+With 2 threads Parakeet took 0.19, 0.56 and 2.2 s.
+
+## Accuracy
+
+Word error rate, in English, after the same clean-up of case, punctuation and numbers for both. Lower is better.
+
+| What | Clips | Parakeet | Whisper |
+|---|---|---|---|
+| Read aloud (LibriSpeech, *other*) | 60 | 5.0% | **4.3%** |
+| The same, a fan-like noise at 5 dB | 60 | 9.0% | **6.0%** |
+| The same, voices behind at 10 dB | 60 | 13.0% | **8.1%** |
+| The same, voices behind at 5 dB (loud) | 60 | 39.4% | **17.0%** |
+| Conversation in many accents (EdAcc) | 80 | **13.4%** | 15.3% |
+| Things said to an assistant, some across a room (SLURP) | 120 | 20.7% | **13.7%** |
+| Minute-long, pieces of 20 s at most | 7 | 5.1% | 3.0% (whole) |
+| Minute-long, in one pass (Parakeet in plain Node) | 7 | 17.0% | |
+
+- **Whisper is the more accurate one,** most of all with noise and in short commands. Parakeet is about 20 times faster
+  on the CPU for a short clip.
+- Parakeet gave nothing at all for 3 of the 120 commands. Whisper always gave something.
+- **Nobody speaking** (silence, a quiet room, a fan): Parakeet wrote nothing. Whisper wrote *Thank you.* for silence.
+  With faint voices behind, Parakeet wrote *Oh, yeah.*
+- The noise was mixed in by us. The microphone's own noise removal, which Chord would turn on, isn't in these numbers.
+- Minute-long: seven clips only, so a point or two either way means little.
+
+**Names, addresses and numbers.** No public set has these, so 12 sentences were made with macOS's voices. They're
+clearer than people are.
+
+| You'd want | Parakeet | Whisper |
+|---|---|---|
+| Open example.com/pricing and compare it with this tab. | Open example.com slash pricing and… | as wanted |
+| Go to docs.example.org/api/v2. | …docs.example.org slash a PI slash version 2. | …docs.example.org/api/version2 |
+| Email the notes to maria.lopez@example.com. | …maria.lopez at example.com | …maria.lopez at example.com. |
+| What's 15% of $2,480? | What's 15% of$2480? | What's 15% of $2480? |
+| Draft a reply to Siobhan Nguyen… | …Shivon Wyn… | …Siobhan Wynn… |
+| …my name, Oluwaseun Adeyemi, and the ZIP code 60614. | …Aluwasuna Diami… 60614. | …Alu Wasunadaemi… 60614. |
+| My order number is 7492-AB6. | as wanted | as wanted |
+| Call it version 45.6.0, not 45.5. | as wanted | as wanted |
+
+## Electron
+
+- **Long audio crashes it.** Clips of 5, 15 and 60 s in turn ended the process (signal 5) in all three runs, at most 30
+  clips in. Random lengths up to 60 s ended it after more than 200. One 60 s clip alone was fine. The crash reports show
+  ONNX Runtime's memory arena asking for one 2 GiB block (`0x80000000`), and Electron's allocator trapping. Plain Node
+  ran even a 120 s clip, at 2.4 GB.
+- **Pieces of 20 s at most don't.** 340 in a row, from the shortest to the longest first and then at random: no crash,
+  a median of 0.38 s, at most 0.67 s. Pieces of 30 s survived too, but memory went on to 1.9 GB.
+- **The addon's default audio read fails in Electron,** which doesn't allow external buffers. With `false` for that
+  option, or with our own samples, it works.
+- **A real utility process:** loaded and wrote down four clips in Electron 45.6.0 on Linux arm64, in our E2E container.
+  Ending the process left the app running. (Its times aren't given: the
+  machine was busy with another run.)
+
+**What's published for each build** (sherpa-onnx 2.0.3):
+
+| Build | Package | Compressed | Run by us |
+|---|---|---|---|
+| macOS arm64 | `sherpa-onnx-darwin-arm64` | 10.3 MB | Yes |
+| macOS x64 | `sherpa-onnx-darwin-x64` | 11.5 MB | No: the file is for x86_64 (read) |
+| Windows x64 | `sherpa-onnx-win-x64` | 9.0 MB | No: for x86-64 (read) |
+| Windows arm64 | `sherpa-onnx-win-arm64` | 8.6 MB | No: for Aarch64 (read) |
+| Linux x64 | `sherpa-onnx-linux-x64` | 11.3 MB | No: for x86-64 (read) |
+| Linux arm64 | `sherpa-onnx-linux-arm64` | 14.2 MB | Yes, in the container |
+
+## The request for the other two engines
+
+`POST /v1/audio/transcriptions` with a WAV, `model` and `response_format=json` worked against whisper.cpp's server
+started with `--inference-path /v1/audio/transcriptions`. Its default is `/inference` (its README). No cloud service was
+called. OpenAI's guide lists the same request, WAV among the formats, and 25 MB a file (read); two minutes is 4 MB.
+
+## Not tested
+
+Windows and Intel speed · languages other than English · a real microphone · the owner's voice · macOS's prompt after
+an update · any cloud service.
+
+The clips, models and scripts were on the test computer only, and are deleted. Nothing from them is in the repo.
