@@ -43,8 +43,8 @@ export class EngineError extends Error {
   }
 }
 
-/** Loading took about a second, and 19 in a busy container (evidence.md). */
-export const LOAD_MS = 30_000;
+/** Loading took one or two seconds, and up to 28 in a busy container, reading 650 MB from a slow disk (webassembly.md). */
+export const LOAD_MS = 60_000;
 /** A 20-second piece took under a second, and some seconds in a busy container. */
 export const PIECE_MS = 30_000;
 export const IDLE_MS = 60_000;
