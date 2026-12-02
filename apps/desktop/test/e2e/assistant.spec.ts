@@ -294,6 +294,48 @@ test('what the assistant can read: "Ask every time" attaches nothing for you; "N
   }
 });
 
+test('quitting with a reply in flight: it’s kept as interrupted; and with chord-data frozen, Chord still quits (#684)', async () => {
+  const setup = fresh();
+  let app = await launch(setup, '/article');
+  /** Quit as a person does, and how long until main's process has ended. */
+  const quit = async () => {
+    const child = app.process();
+    const ended = new Promise<number>((done) => child.once('exit', () => done(Date.now())));
+    const began = Date.now();
+    await app.evaluate(({ app: electronApp }) => void setTimeout(() => electronApp.quit(), 0));
+    return (await ended) - began;
+  };
+  try {
+    const first = await openAssistant(await shellOf(app));
+    await setUp(first);
+    await send(first, 'write something long');
+    await expect(first.getByText(/word5 /)).toBeVisible();
+    // Nothing stuck: the limit isn't waited for.
+    const took = await quit();
+    console.log(`quit with a reply in flight: ${took} ms`);
+    app = await launch(setup, '/article');
+    const panel = await openAssistant(await shellOf(app));
+    await expect(panel.getByText(/word5 /)).toBeVisible();
+    await expect(panel.getByText('Interrupted.')).toBeVisible();
+
+    // Windows can't freeze a process with a signal.
+    if (process.platform === 'win32') return;
+    await send(panel, 'write something long');
+    await expect(panel.getByText(/word5 /)).toHaveCount(2);
+    const data = await app.evaluate(({ app: electronApp }) => electronApp.getAppMetrics().find((m) => m.name === 'Chord Data')!.pid);
+    process.kill(data, 'SIGSTOP');
+    try {
+      const stuck = await quit();
+      console.log(`quit with chord-data frozen: ${stuck} ms`);
+    } finally {
+      // Frozen, it can't hear that Chord went.
+      process.kill(data, 'SIGKILL');
+    }
+  } finally {
+    await app.close().catch(() => undefined);
+  }
+});
+
 test('Assistant: set up, ask about the page with a citation, gate reads, stop, and resume after a relaunch', async () => {
   const setup = fresh();
   let app = await launch(setup, '/article');

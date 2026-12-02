@@ -555,9 +555,11 @@ describe('Zero cost, and off in packaged builds', () => {
     await sleep(0);
     const quit = agents.quit();
     const late = new AgentService({ userData: ud, browser, ask: answering('once'), helper: null });
+    let starts = 0;
+    late.start = async () => void starts++;
     made(late);
     await quit;
-    expect(late.serving).toBeNull();
+    expect(starts).toBe(0);
     expect(existsSync(join(ud, AGENT_ENDPOINT_FILE))).toBe(false);
 
     // A connection that waits (its pipe's restriction) as quitting begins, while the start hasn't handed the endpoint over.

@@ -1303,6 +1303,20 @@ describe('Quitting with replies in flight (#684)', () => {
     expect(t.states[0]!.messages.at(-1)!.id).toBe('reply0');
   });
 
+  it('a provider being started as quitting begins is never run: no process outlives Chord', async () => {
+    const t = setup();
+    const s = (await t.inner.stateFor('c1')) as unknown as { thread: unknown };
+    s.thread = { id: 'th', provider: 'codex', model: null, providerSessionId: null };
+    const inner = t.service as unknown as { statuses: unknown; launches: unknown; live: Map<string, unknown>; opened: Promise<void>; sessionFor(s: unknown): Promise<unknown> };
+    await inner.opened;
+    inner.statuses = { codex: { installed: true } };
+    inner.launches = { codex: { command: process.execPath, args: ['-e', ''], env: {} } };
+    const starting = inner.sessionFor(s);
+    await t.service.quit();
+    expect(await starting).toBeNull();
+    expect(inner.live.size).toBe(0);
+  });
+
   it('chord-data never answers: every save is asked for and every process ended at once, and Chord still closes it and quits, at the limit', async () => {
     const t = await replying(() => new Promise(() => undefined));
     vi.spyOn(console, 'warn').mockImplementation(() => undefined);
