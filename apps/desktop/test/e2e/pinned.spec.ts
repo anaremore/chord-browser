@@ -378,8 +378,8 @@ for (const section of ['pinned', 'today'] as const)
       let rate = 16;
       await cdp.send('Emulation.setCPUThrottlingRate', { rate });
       await carry(shell, row, { x: box.x + box.width / 2, y: box.y + box.height - 4 });
-      // Its place well out of view: rows above the first one showing. A fast machine's may keep up: slowed twice as much
-      // again each 60 rows, well before the list's end.
+      // Its place well out of view: rows above the first one showing. In case a fast machine's keeps up at 16×, slowed twice
+      // as much again each 60 rows, before the list's end (never needed where this was written, so not seen to work).
       const behind = async () => {
         const { top, shown } = await list.evaluate((ul, { rowId, height }) => ({ top: ul.scrollTop / height, shown: Number(ul.querySelector(`[data-row][data-id="${rowId}"]`)?.getAttribute('aria-posinset')) }), { rowId: id, height: ROW });
         if (top - shown <= 10 && rate < 128 && top > 60 * (Math.log2(rate / 16) + 1)) await cdp.send('Emulation.setCPUThrottlingRate', { rate: (rate *= 2) });

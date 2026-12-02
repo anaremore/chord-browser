@@ -296,7 +296,7 @@ export function SidebarDnd({
     const draw = () => {
       list.style.overflowAnchor = 'none';
       flushSync(() => hold(held));
-      // Until dnd-kit is done with the drop (its placeholder leaves the old place some frames on), and that's laid out.
+      // Until dnd-kit is done with the drop (its placeholder holds the new place while the row flies there), and that's laid out.
       const settle = () => {
         if (list.isConnected && list.querySelector(DND_BUSY)) requestAnimationFrame(settle);
         else requestAnimationFrame(() => requestAnimationFrame(() => list.style.removeProperty('overflow-anchor')));
