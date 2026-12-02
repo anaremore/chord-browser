@@ -5,7 +5,7 @@
  * go through the real worker; Electron's extension engine is a stand-in.
  */
 import type { InstalledExtension, State } from '@chord/core';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -177,6 +177,16 @@ describe('updating extensions with the unpacking in a worker', () => {
     expect(existsSync(folder('1.0'))).toBe(false);
   });
 
+  it('a record whose folder is outside Chord’s extensions folder (restored from elsewhere): updated, and that folder is never deleted (#590)', async () => {
+    const outside = join(dir, `outside-${n++}`, '1.0_0');
+    cpSync(folder('1.0'), outside, { recursive: true });
+    engine.loaded.set(id, outside);
+    state = { ...state, extensions: { [`default:${id}`]: { ...record()!, path: outside } } } as unknown as State;
+    expect(await setup().checkForUpdates()).toBe(1);
+    expect(record()).toMatchObject({ version: '2.0', path: folder('2.0') });
+    expect(existsSync(join(outside, 'manifest.json'))).toBe(true);
+  });
+
   it('#528: an update its worker never heard of, the worker never having started: not recorded as done, so it’s tried again', async () => {
     engine.worker = true;
     engine.told = false;
@@ -316,6 +326,24 @@ describe('updating extensions with the unpacking in a worker', () => {
     try {
       await setup().checkForUpdates();
       expect(warn.mock.calls.flat().join(' ')).toContain('install step not done: onInstalled (its worker never ran)');
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('#541 r3 (Fable’s S1): a first install whose rulesets didn’t go in, its worker run and told: not recorded, and the warning names its rulesets', async () => {
+    engine.worker = true;
+    engine.rulesets = false;
+    engine.told = true;
+    engine.ran = true;
+    state = { ...state, extensions: { [`default:${id}`]: { ...record()!, notifiedVersion: null } } } as unknown as State;
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      await setup().checkForUpdates();
+      expect(record()).toMatchObject({ version: '2.0', notifiedVersion: null });
+      const said = warn.mock.calls.flat().map(String).join(' ');
+      expect(said).toContain('install step not done: its rulesets');
+      expect(said).not.toContain('onInstalled (its worker never ran)');
     } finally {
       warn.mockRestore();
     }

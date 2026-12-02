@@ -19,7 +19,7 @@ import { actOnPage, settle, type ActAnswer, type ActOp } from './act';
 import { dropSessionGuard, openDeep, type DeepSession } from './deep';
 import { pickersLost, pickersUnsecured, retryPickers } from '../agents/pickers';
 import { takeDroppedAfter, watchSends, type Allowed, type SendWatch } from './sends';
-import { userLeaseLost } from './user-watch';
+import { userLeaseLost, userStoppedFromMember } from './user-watch';
 import { pageCall } from '../page-call';
 import { windowShown } from '../window-shown';
 import { sendAgentInput, type AgentInputEvent } from './input';
@@ -111,6 +111,8 @@ export interface ControlPage {
   lost(): boolean;
   /** Its page crashed (#115 PR 2): why its hold is lost, said as that. */
   crashed?(): boolean;
+  /** #635: its step stopped by your input in a window of its group (said in those words). */
+  stoppedByYou?(): boolean;
   /** One try to put a lost hold back on (an action's); whether it's on. */
   retryHold(): Promise<boolean>;
   /** Watches what one action sends (control/sends.ts): held, or let go for a step already allowed; null if it can't. */
@@ -427,6 +429,7 @@ export function controlPage(contents: WebContents, gate: LoadGate): ControlPage 
     // An agent's tab whose hold is down, or a tab of yours whose lease was lost (S18 M2e-2a): nothing goes there.
     lost: () => pickersLost(contents) || userLeaseLost(contents),
     crashed: () => !contents.isDestroyed() && contents.isCrashed(),
+    stoppedByYou: () => userStoppedFromMember(contents),
     retryHold: () => retryPickers(contents),
     watchSends: (allowed) => watchSends(contents, allowed),
     droppedAfter: () => takeDroppedAfter(contents),

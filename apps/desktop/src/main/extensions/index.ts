@@ -502,9 +502,9 @@ export class Extensions {
   }
 
   /**
-   * A session whose proxy began failing (#331, Opus's SF-A): its installed extensions are taken out and loaded again,
-   * so a worker already running (fetching on a loop, sending around the session's block) stops, and the one that
-   * starts again runs under the block (measured in Chord: 12 requests in 3 s before, none after). Chord's own ad-blocking
+   * A session whose proxy began failing (#331, Opus's SF-A), or whose route changed (a reroute, #467): its installed
+   * extensions are taken out and loaded again, so a worker already running (fetching on a loop, sending around the
+   * session's block, or on the old route) stops, and the one that starts again runs under the block or the new route (measured in Chord: 12 requests in 3 s before, none after). Chord's own ad-blocking
    * extension in the session isn't one of these (not installed here), and loads nothing itself.
    */
   async restartIn(ses: Session): Promise<void> {
@@ -527,7 +527,7 @@ export class Extensions {
         } catch (error) {
           // Not tried again by itself (reconcile skips it), as any extension that won't load.
           this.unloadable.add(key);
-          console.error(`Extension ${e.name} (${e.id}) didn't load again after its proxy began failing:`, error);
+          console.error(`Extension ${e.name} (${e.id}) didn't load again after its session's proxy failed or its route changed:`, error);
         } finally {
           this.loading.delete(key);
         }

@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { AGENT_GUARD_SCRIPT, guardOps, type GuardSend } from '../../src/main/control/guard-world';
+import { describe, expect, it, vi } from 'vitest';
+import { AGENT_GUARD_SCRIPT, AGENT_GUARD_WORLD, armedBorn, GUARD_SETUP_MS, guardOps, type GuardSend } from '../../src/main/control/guard-world';
 
 /** An event as the page's DOM has it: its phase while it's dispatched, and what was done to it. */
 class FakeEvent {
@@ -65,6 +65,18 @@ function guarded(parent?: FakeWindow): FakeWindow {
   Object.defineProperty(win, 'parent', { get: () => parent ?? win, configurable: true });
   install(win);
   if (parent) parent.frames.push(win);
+  return win;
+}
+/** A document's window whose parent is of another origin (reading anything of it throws), with the guard installed. */
+function guardedAcross(): FakeWindow {
+  const win = new FakeTarget() as FakeWindow;
+  win.document = Object.assign(Object.create(win) as object, { activeElement: null as object | null });
+  win.setTimeout = setTimeout;
+  win.clearTimeout = clearTimeout;
+  win.frames = [];
+  const across = new Proxy({}, { get: () => { throw new Error('SecurityError'); } });
+  Object.defineProperty(win, 'parent', { get: () => across, configurable: true });
+  install(win);
   return win;
 }
 type FakeWindow = FakeTarget & { document: { activeElement: object | null }; setTimeout: typeof setTimeout; clearTimeout: typeof clearTimeout; frames: unknown[]; [SYM]?: Api };
@@ -191,17 +203,29 @@ describe('the guard in its own world (#354: control/guard-world.ts)', () => {
     expect(await api(top).disarm(0)).toMatchObject({ moved: true });
   });
 
-  it('one walk from the top reaches every same-origin frame, and skips another site’s', () => {
+  it('one walk from the top reaches every same-origin frame, and counts another site’s as a window it couldn’t enter (#524 round 3)', () => {
     const top = guarded();
     const child = guarded(top);
     guarded(child);
     // Another site's frame: anything read of it throws, as a cross-origin window does.
     top.frames.push(new Proxy({}, { get: () => { throw new Error('SecurityError'); } }));
-    expect(api(top).walk('live')).toEqual([true, true, true]);
-    expect(api(top).walk('arm', 'target', 'keyup', MARK)).toEqual([true, true, true]);
+    const missed = { missed: true };
+    expect(api(top).walk('live')).toEqual([true, true, true, missed]);
+    expect(api(top).walk('arm', 'target', 'keyup', MARK)).toEqual([true, true, true, missed]);
     expect(api(child).armedNow()).toBe(true);
     expect(send(child, 'keydown').reached).toBe(false);
-    expect(api(top).walk('unblock')).toEqual([true, { moved: true, erased: false }, { moved: false, erased: false }]);
+    expect(api(top).walk('unblock')).toEqual([true, { moved: true, erased: false }, { moved: false, erased: false }, missed]);
+    // The guards it reaches: never the window it couldn't enter.
+    expect(api(top).walk('api')).toHaveLength(3);
+  });
+
+  it('deeper than 8: counted as a window it couldn’t enter (#524 round 3)', () => {
+    const top = guarded();
+    let w = top;
+    for (let i = 0; i < 9; i++) w = guarded(w);
+    const out = api(top).walk('live');
+    expect(out.filter((x) => x === true)).toHaveLength(9);
+    expect(out.filter((x) => typeof x === 'object')).toEqual([{ missed: true }]);
   });
 
   it('erased while armed (document.open() mid-action): its disarm says moved', async () => {
@@ -224,11 +248,21 @@ describe('the guard in its own world (#354: control/guard-world.ts)', () => {
  * A tab as the debugger sees it: documents (stand-in windows) by frame id, each with a context in the guard's world,
  * and the page's own capture listeners on each window, for guardOps' calls.
  */
-type Docs = { id: string; win: FakeWindow; pageListens?: string[] }[];
-function tab(frames: Docs, deadSessions: string[] = [], liveSessions: Record<string, Docs> = {}) {
+type Docs = { id: string; win: FakeWindow; pageListens?: string[]; origin?: string }[];
+/** The harness's switches (#524 round 1): a frame made right after the page's frames are read, scripts with no id, the top's loader. */
+type TabHooks = { onTree?: () => void; noScriptId?: boolean; loader?: string; noTree?: boolean };
+function tab(frames: Docs, deadSessions: string[] = [], liveSessions: Record<string, Docs> = {}, key: object = {}, hooks: TabHooks = {}) {
   const sent: string[] = [];
+  /** Each call, with disarmAll marked (for the order of the guard coming down and its scripts going: #524's S1). */
+  const calls: string[] = [];
+  const removed: string[] = [];
+  // What Chord left to run in each new document of the page's process (#444), by its id: in the guard's world.
+  const onNew = new Map<string, { source: string; worldName?: string }>();
+  let scripts = 0;
   const send = async (method: string, params?: Record<string, unknown>, sessionId?: string): Promise<unknown> => {
     sent.push(method);
+    calls.push(String(params?.['expression'] ?? '').includes('disarmAll') ? 'disarmAll' : method);
+    if (sessionId && method === 'Page.removeScriptToEvaluateOnNewDocument') removed.push(`${sessionId}:${params!['identifier'] as string}`);
     // A frame of another process with a session that answers: its own documents, as the page's are answered.
     if (sessionId && liveSessions[sessionId]) return answer(liveSessions[sessionId]!, method, params);
     // A frame of another process whose session answers its tree and nothing else (a guard that can't be armed there).
@@ -236,9 +270,34 @@ function tab(frames: Docs, deadSessions: string[] = [], liveSessions: Record<str
     return answer(frames, method, params);
   };
   const answer = async (frames: Docs, method: string, params?: Record<string, unknown>): Promise<unknown> => {
+    if (method === 'Page.addScriptToEvaluateOnNewDocument') {
+      if (hooks.noScriptId) return null;
+      const identifier = `s${++scripts}`;
+      onNew.set(identifier, { source: params!['source'] as string, worldName: params!['worldName'] as string | undefined });
+      return { identifier };
+    }
+    if (method === 'Page.removeScriptToEvaluateOnNewDocument') {
+      removed.push(params!['identifier'] as string);
+      onNew.delete(params!['identifier'] as string);
+      return {};
+    }
     if (method === 'Page.getFrameTree') {
       const [top, ...rest] = frames;
-      return { frameTree: { frame: { id: top!.id, loaderId: 'L' }, childFrames: rest.map((f) => ({ frame: { id: f.id, loaderId: 'L' } })) } };
+      if (hooks.noTree) return null;
+      // Every document of one origin unless it says otherwise (#524 round 2: an origin not given counts as another).
+      const tree = {
+        frameTree: {
+          // '' : no origin given, the top's too (#524 round 3: round 2's check of the top).
+          frame: { id: top!.id, loaderId: hooks.loader ?? 'L', ...(top!.origin === '' ? {} : { securityOrigin: top!.origin ?? 'https://a.test' }) },
+          // '' : no origin given.
+          childFrames: rest.map((f) => ({ frame: { id: f.id, loaderId: 'L', ...(f.origin === '' ? {} : { securityOrigin: f.origin ?? 'https://a.test' }) } })),
+        },
+      };
+      // Made right after the frames were read, before anything else (once).
+      const made = hooks.onTree;
+      hooks.onTree = undefined;
+      made?.();
+      return tree;
     }
     if (method === 'Page.createIsolatedWorld') return { executionContextId: frames.findIndex((f) => f.id === params!['frameId']) + 1 };
     if (method === 'Runtime.evaluate') {
@@ -258,10 +317,357 @@ function tab(frames: Docs, deadSessions: string[] = [], liveSessions: Record<str
     }
     return null;
   };
-  return { ops: guardOps(send as unknown as GuardSend, () => [...deadSessions, ...Object.keys(liveSessions)], 'test'), sent };
+  /** A new document of the page's process starting: what Chord left for new documents in the guard's world runs in it. */
+  const born = (win: FakeWindow) => {
+    for (const { source, worldName } of onNew.values()) if (worldName === AGENT_GUARD_WORLD) new Function('globalThis', 'EventTarget', 'Event', `return ${source}`)(win, FakeTarget, FakeEvent);
+  };
+  return { ops: guardOps(send as unknown as GuardSend, () => [...deadSessions, ...Object.keys(liveSessions)], 'test', key), sent, calls, born, onNew: () => [...onNew.values()], removed, hooks };
 }
 
 describe('the guard’s calls through the debugger (#354: guardOps)', () => {
+
+  it('a frame made between the frames’ read and the arming: blocks from its start (#524 round 1, B1)', async () => {
+    const top = guarded();
+    const docs: Docs = [{ id: 'top', win: top }];
+    let late: FakeWindow | null = null;
+    const t = tab(docs, [], {}, {}, {
+      onTree: () => {
+        // A frame of another origin, made now: it runs whatever Chord had left for new documents by then.
+        late = guardedAcross();
+        t.born(late);
+      },
+    });
+    expect(await t.ops.guard('keyup', MARK)).toBe(true);
+    expect(api(late!).armedNow()).toBe(true);
+    expect(send(late!, 'keydown').reached).toBe(false);
+  });
+
+  it('the page’s frames unreadable: no check, and every script for new documents it added taken off (#524 round 2)', async () => {
+    const top = guarded();
+    const t = tab([{ id: 'top', win: top }], [], { s2: [{ id: 'f2', win: guardedAcross() }] }, {}, { noTree: true });
+    expect(await t.ops.guard('keyup', MARK)).toBe('no-check');
+    await new Promise((r) => setTimeout(r, 0));
+    expect(t.onNew()).toEqual([]);
+    // The page's (s1) and the frame session's (s2, in s2).
+    expect(t.removed).toEqual(expect.arrayContaining(['s1', 's2:s2']));
+    expect(api(top).armedNow()).toBe(false);
+  });
+
+  it('the page’s session taking no script for new documents: nothing armed (#524 round 1, B2)', async () => {
+    const top = guarded();
+    const t = tab([{ id: 'top', win: top }], [], {}, {}, { noScriptId: true });
+    expect(await t.ops.guard('keyup', MARK)).toBe(false);
+    expect(api(top).armedNow()).toBe(false);
+  });
+
+  it('a script for new documents left behind does nothing once its guard could no longer be up (#524 round 1, B2)', async () => {
+    vi.useFakeTimers();
+    try {
+      const top = guarded();
+      const t = tab([{ id: 'top', win: top }]);
+      expect(await t.ops.guard('keyup', MARK)).toBe(true);
+      // Its removal lost: still there, past the 30 s an armed guard lasts and the setup's budget before it (round 3).
+      vi.setSystemTime(Date.now() + GUARD_SETUP_MS + 31_000);
+      const late = guardedAcross();
+      t.born(late);
+      expect(api(late).armedNow()).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a frame of another process whose script is added after the guard came down: taken off at once (#524 round 1, B2)', async () => {
+    const top = guarded();
+    const key = {};
+    const t = tab([{ id: 'top', win: top }], [], {}, key);
+    expect(await t.ops.guard('keyup', MARK)).toBe(true);
+    const armed = armedBorn.get(key)!;
+    await t.ops.unguard(0);
+    armed.added('late-session', 'l1');
+    await Promise.resolve();
+    expect(t.removed).toContain('late-session:l1');
+  });
+
+  it('its scripts for new documents go once the guard’s wait is over, never before (#524 round 1, S1)', async () => {
+    const top = guarded();
+    const t = tab([{ id: 'top', win: top }]);
+    expect(await t.ops.guard('keyup', MARK)).toBe(true);
+    await t.ops.unguard(0);
+    expect(t.calls.indexOf('Page.removeScriptToEvaluateOnNewDocument')).toBeGreaterThan(t.calls.indexOf('disarmAll'));
+  });
+
+  it('the page gone elsewhere since it was armed (its top’s loader changed): gone, as before #444 (#524 round 1, S2)', async () => {
+    const top = guarded();
+    const t = tab([{ id: 'top', win: top }]);
+    expect(await t.ops.guard('keyup', MARK)).toBe(true);
+    t.hooks.loader = 'L2';
+    expect(await t.ops.unguard(0)).toBe('gone');
+  });
+
+  it('a blank frame added between the read and the walk never makes up for a frame of another origin (#524 round 1, S4)', async () => {
+    const top = guarded();
+    const other = guardedAcross();
+    const docs: Docs = [
+      { id: 'top', win: top, origin: 'https://a.test' },
+      { id: 'other', win: other, origin: 'https://b.test' },
+    ];
+    // Another origin's frame: the walk from the top never reaches it.
+    top.frames.push(new Proxy({}, { get: () => { throw new Error('SecurityError'); } }));
+    const t = tab(docs, [], {}, {}, { onTree: () => void guarded(top) });
+    expect(await t.ops.guard('keyup', MARK)).toBe(true);
+    expect(api(other).armedNow()).toBe(true);
+  });
+
+  it('a frame whose origin isn’t given counts as another origin’s (#524 round 2: fail closed)', async () => {
+    const top = guarded();
+    const other = guardedAcross();
+    const docs: Docs = [
+      { id: 'top', win: top },
+      { id: 'other', win: other, origin: '' },
+    ];
+    top.frames.push(new Proxy({}, { get: () => { throw new Error('SecurityError'); } }));
+    const t = tab(docs, [], {}, {}, { onTree: () => void guarded(top) });
+    expect(await t.ops.guard('keyup', MARK)).toBe(true);
+    expect(api(other).armedNow()).toBe(true);
+  });
+
+  // #524 round 3 (both reviewers' S): a frame the walk can't enter, made up for by a blank frame added while it walks.
+  const unenterable = () => new Proxy({}, { get: () => { throw new Error('SecurityError'); } });
+  it.each([
+    ['deeper than 8, of the top’s own origin', 'https://a.test', 'https://a.test', 'deep'],
+    ['two opaque origins (both "null")', 'null', 'null', 'proxy'],
+    ['a frame document.domain keeps the walk out of (its origin the top’s)', 'https://a.test', 'https://a.test', 'proxy'],
+    ['a top with no origin (round 2’s check)', '', '', 'proxy'],
+  ] as const)('%s: never made up for by a frame added meanwhile; it’s armed on its own', async (_what, topOrigin, origin, how) => {
+    const top = guarded();
+    let hidden: FakeWindow;
+    if (how === 'deep') {
+      // Nine frames deep under the top: the walk reaches eight below it.
+      let w = top;
+      const chain: FakeWindow[] = [];
+      for (let i = 0; i < 9; i++) chain.push((w = guarded(w)));
+      hidden = chain.at(-1)!;
+    } else {
+      hidden = guardedAcross();
+      top.frames.push(unenterable());
+    }
+    const docs: Docs = [{ id: 'top', win: top, origin: topOrigin }];
+    if (how === 'deep') {
+      let w = top;
+      for (let i = 0; i < 9; i++) {
+        w = w.frames[0] as FakeWindow;
+        docs.push({ id: `d${i}`, win: w, origin });
+      }
+    } else docs.push({ id: 'hidden', win: hidden, origin });
+    const t = tab(docs, [], {}, {}, { onTree: () => void guarded(top) });
+    expect(await t.ops.guard('keyup', MARK)).toBe(true);
+    expect(api(hidden).armedNow()).toBe(true);
+    expect(send(hidden, 'keydown').reached).toBe(false);
+  });
+
+  // #524 round 4 (Opus's S1, his probe): a frame of another session (its own process) right under the top moves into the
+  // page's process as the walk starts (the page sets its src to its own origin): same frame id, its session gone. It
+  // answers in place of a frame the walk can't enter, so only the frames read afresh after the walk tell.
+  it.each([
+    ['control: nothing changes', false, 'domain'],
+    ['the other session’s frame moves into the page’s process while it walks (a frame document.domain keeps out)', true, 'domain'],
+    ['the same, with the frame the walk can’t enter nine deep (no header needed)', true, 'deep'],
+  ] as const)('%s: the frame the walk can’t enter is armed', async (_what, attack, how) => {
+    const top = guarded();
+    let hidden: FakeWindow;
+    const docs: Docs = [{ id: 'top', win: top }];
+    if (how === 'deep') {
+      let w = top;
+      for (let i = 0; i < 9; i++) {
+        w = guarded(w);
+        docs.push({ id: `d${i}`, win: w });
+      }
+      hidden = w;
+    } else {
+      hidden = guardedAcross();
+      top.frames.push(unenterable());
+      docs.push({ id: 'hidden', win: hidden });
+    }
+    // A frame of another site, in its own session (s2), right under the top.
+    top.frames.push(unenterable());
+    const oop = guardedAcross();
+    docs.push({ id: 'oop', win: oop, origin: 'https://b.test' });
+    const live: Record<string, Docs> = { s2: [{ id: 'oop', win: oop, origin: 'https://b.test' }] };
+    const t = tab(docs, [], live, {}, {
+      onTree: attack
+        ? () => {
+            // Same frame id, now in the page's process (born blocking): its session is gone, once every root was read.
+            top.frames.pop();
+            t.born(guarded(top));
+            queueMicrotask(() => void delete live['s2']);
+          }
+        : undefined,
+    });
+    expect(await t.ops.guard('keyup', MARK)).toBe(true);
+    expect(api(hidden).armedNow()).toBe(true);
+    expect(send(hidden, 'keydown').reached).toBe(false);
+  });
+
+  // #524 round 4 (Opus's N2): an opaque or missing origin refuses the one-call path by itself, everything else whole.
+  it.each([
+    ['"null"', 'null'],
+    ['none given', ''],
+  ])('a top whose origin is %s, with a frame the walk enters: each document on its own', async (_what, origin) => {
+    const evaluates = async (o: string | undefined) => {
+      const top = guarded();
+      const child = guarded(top);
+      const t = tab([
+        { id: 'top', win: top, ...(o === undefined ? {} : { origin: o }) },
+        { id: 'child', win: child, ...(o === undefined ? {} : { origin: o }) },
+      ]);
+      expect(await t.ops.guard('keyup', MARK)).toBe(true);
+      expect(api(child).armedNow()).toBe(true);
+      return t.sent.filter((m) => m === 'Runtime.evaluate').length;
+    };
+    expect(await evaluates(origin)).toBe((await evaluates(undefined)) + 2);
+  });
+
+  it('a document born 35 s after the guard’s setup began still blocks; one born past the setup budget and 30 s doesn’t (#524 round 4, Opus’s N3)', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const top = guarded();
+      const t = tab([{ id: 'top', win: top }]);
+      const start = Date.now();
+      expect(await t.ops.guard('keyup', MARK)).toBe(true);
+      vi.setSystemTime(start + 35_000);
+      const late = guardedAcross();
+      t.born(late);
+      expect(api(late).armedNow()).toBe(true);
+      vi.setSystemTime(start + GUARD_SETUP_MS + 30_000 + 1);
+      const later = guardedAcross();
+      t.born(later);
+      expect(api(later).armedNow()).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('the page’s documents changed while it walked (its top another document, the same count): never the fast path; each armed on its own (#524 round 3)', async () => {
+    const evaluates = async (change: boolean) => {
+      const top = guarded();
+      const docs: Docs = [
+        { id: 'top', win: top },
+        { id: 'a', win: guarded(top) },
+      ];
+      // Read once for the setup; the read after the walk finds the top another document (another loader).
+      const t = tab(docs, [], {}, {}, change ? { onTree: () => void (t.hooks.loader = 'L2') } : {});
+      expect(await t.ops.guard('keyup', MARK)).toBe(true);
+      return t.sent.filter((m) => m === 'Runtime.evaluate').length;
+    };
+    const fast = await evaluates(false);
+    // Each document on its own after the walk: one call more for each.
+    expect(await evaluates(true)).toBe(fast + 2);
+  });
+
+  it('a setup the page stretches past its budget: nothing armed, every script for new documents off (#524 round 3, Fable’s S)', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const top = guarded();
+      const t = tab([{ id: 'top', win: top }], [], {}, {}, { onTree: () => vi.setSystemTime(Date.now() + GUARD_SETUP_MS + 1) });
+      expect(await t.ops.guard('keyup', MARK)).toBe(false);
+      expect(api(top).armedNow()).toBe(false);
+      expect(t.onNew()).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a guard’s end takes off only its own entry for new frame sessions, never a later guard’s (#524 round 3, Fable’s N)', async () => {
+    const key = {};
+    const first = tab([{ id: 'top', win: guarded() }], [], {}, key);
+    const second = tab([{ id: 'top', win: guarded() }], [], {}, key);
+    expect(await first.ops.guard('keyup', MARK)).toBe(true);
+    expect(await second.ops.guard('keyup', MARK)).toBe(true);
+    const now = armedBorn.get(key);
+    await first.ops.unguard(0);
+    expect(armedBorn.get(key)).toBe(now);
+    await second.ops.unguard(0);
+    expect(armedBorn.get(key)).toBeUndefined();
+  });
+
+  it('the script for new documents installs the guard itself first: a frame with none yet blocks from its start (#524 round 3, Opus’s N)', async () => {
+    const top = guarded();
+    const t = tab([{ id: 'top', win: top }]);
+    expect(await t.ops.guard('keyup', MARK)).toBe(true);
+    // A bare document: no guard installed before the born script runs.
+    const bare = new FakeTarget() as FakeWindow;
+    bare.document = Object.assign(Object.create(bare) as object, { activeElement: null as object | null });
+    bare.setTimeout = setTimeout;
+    bare.clearTimeout = clearTimeout;
+    bare.frames = [];
+    const across = new Proxy({}, { get: () => { throw new Error('SecurityError'); } });
+    Object.defineProperty(bare, 'parent', { get: () => across, configurable: true });
+    t.born(bare);
+    expect(api(bare).armedNow()).toBe(true);
+    expect(send(bare, 'keydown').reached).toBe(false);
+    await t.ops.unguard(0);
+  });
+
+  it('drop() and a guard() that fails take its scripts for new documents off; a frame made after the guard came down takes keys', async () => {
+    const top = guarded();
+    const t = tab([{ id: 'top', win: top }]);
+    expect(await t.ops.guard('keyup', MARK)).toBe(true);
+    t.ops.drop();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(t.onNew()).toEqual([]);
+    // A guard that can't be armed (the page listens first on an erased document): nothing left either.
+    const erased = guarded();
+    const u = tab([{ id: 'top', win: erased, pageListens: ['keydown'] }]);
+    delete (erased as unknown as Record<symbol, unknown>)[SYM];
+    expect(await u.ops.guard('keyup', MARK)).toBe(false);
+    expect(u.onNew()).toEqual([]);
+    // After the action: a new frame is the page's own business.
+    expect(await t.ops.guard('keyup', MARK)).toBe(true);
+    await t.ops.unguard(0);
+    const after = guardedAcross();
+    t.born(after);
+    expect(api(after).armedNow()).toBe(false);
+    expect(send(after, 'keydown').reached).toBe(true);
+  });
+  it('a frame of another process attached while it’s armed: told what to run as it starts, and that taken off with the rest (#444)', async () => {
+    const top = guarded();
+    const key = {};
+    const t = tab([{ id: 'top', win: top }], [], {}, key);
+    expect(armedBorn.get(key)).toBeUndefined();
+    expect(await t.ops.guard('keyup', MARK)).toBe(true);
+    // What agents/pickers.ts adds to a new frame session as it starts, and where it says it did.
+    const armed = armedBorn.get(key)!;
+    expect(armed.source).toContain("arm('block')");
+    armed.added('frame-session', 'f1');
+    await t.ops.unguard(0);
+    expect(armedBorn.get(key)).toBeUndefined();
+    expect(t.removed).toContain('frame-session:f1');
+  });
+
+  it('a document of another origin born in the page’s process while it’s armed blocks from its start, and comes down with the rest (#444)', async () => {
+    const top = guarded();
+    const field = {};
+    top.document.activeElement = field;
+    const docs: Docs = [{ id: 'top', win: top }];
+    const t = tab(docs);
+    expect(await t.ops.ready()).toBe('ok');
+    expect(await t.ops.guard('keyup', MARK)).toBe(true);
+    send(top, MARK, [field]);
+    // A frame of another origin made now: it can't climb to the top's guard (reading its parent throws); its own is
+    // installed as it starts, then whatever Chord left for new documents.
+    const late = guardedAcross();
+    t.born(late);
+    top.frames.push(new Proxy({}, { get: () => { throw new Error('SecurityError'); } }));
+    docs.push({ id: 'late', win: late });
+    expect(api(late).armedNow()).toBe(true);
+    expect(send(late, 'keydown').reached).toBe(false);
+    // Down with the rest: what it stopped is said, and it no longer blocks.
+    expect(await t.ops.unguard(0)).toMatchObject({ moved: true });
+    expect(api(late).armedNow()).toBe(false);
+    // Nothing left for the next documents once the action is over.
+    expect(t.onNew()).toEqual([]);
+  });
+
   it('every document live: ready in one call from the top, without Runtime.enable', async () => {
     const top = guarded();
     const child = guarded(top);

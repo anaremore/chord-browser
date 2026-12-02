@@ -543,10 +543,17 @@ export interface OthersRead {
   nameMax?: number;
 }
 
-function snapshotScript(owner: string, token: string, pinned = true, boxes = false, probe: SnapshotProbe = {}, frameRefs = false, other: OtherFrameRead = {}): string {
-  const args = { owner, token, pinned, boxes, probe, frameRefs, scan: SNAPSHOT_SCAN, ms: SNAPSHOT_SCAN_MS, maxRefs: SNAPSHOT_MAX_REFS, nameMax: SNAPSHOT_NAME_MAX, owners: SNAPSHOT_OWNERS, history: SNAPSHOT_HISTORY, mark: other.mark === true, expectOrigin: other.origin ?? null, depthBase: other.depth ?? 0, keepRead: other.keep !== false, allText: other.keep === false };
-  if (other.nameMax !== undefined) args.nameMax = Math.max(1, Math.min(2000, other.nameMax));
-  return String.raw`((args) => {
+/**
+ * The snapshot's walk, made once per document in Chord's world and called after (#502): a script compiled anew for each
+ * snapshot made its small functions (DOM_LIB's helpers, the role and name rules) new each time, so V8 never kept what it
+ * learned of them; kept, they're optimized, and a snapshot of a typical page takes about 30% less. Built here, once for
+ * each of the two kinds (`boxes`: TEXT_LIB in it or not, each under its own name), so a call only adds its own values
+ * (`args`) after it: what's kept in a document can't be another call's source (#599 round 1, S2). No page reaches that
+ * world, and the walk goes with the document.
+ */
+const walkSource = (boxes: boolean): string => {
+  const walk = `globalThis[Symbol.for('__chordSnapshotWalk${boxes ? 'Boxes' : ''}')]`;
+  return String.raw`((args) => { const run = ${walk} || (${walk} = (args) => {
   ${SNAPSHOT_LIB}
   ${boxes ? TEXT_LIB : ''}
   // A frame of another origin, read in its own world (#275): its document's own origin (never its URL's: a sandboxed
@@ -890,7 +897,15 @@ function snapshotScript(owner: string, token: string, pinned = true, boxes = fal
     while (all.size > 8) all.delete(all.keys().next().value);
   }
   return { url: location.href, title: document.title, nodes, cut };
-})(${JSON.stringify(args)})`;
+}); return run(args); })`;
+};
+const WALK = { plain: walkSource(false), boxes: walkSource(true) } as const;
+
+/** Exported for its rows (#666): which walk a call runs, and that only its own values follow it. */
+export function snapshotScript(owner: string, token: string, pinned = true, boxes = false, probe: SnapshotProbe = {}, frameRefs = false, other: OtherFrameRead = {}): string {
+  const args = { owner, token, pinned, boxes, probe, frameRefs, scan: SNAPSHOT_SCAN, ms: SNAPSHOT_SCAN_MS, maxRefs: SNAPSHOT_MAX_REFS, nameMax: SNAPSHOT_NAME_MAX, owners: SNAPSHOT_OWNERS, history: SNAPSHOT_HISTORY, mark: other.mark === true, expectOrigin: other.origin ?? null, depthBase: other.depth ?? 0, keepRead: other.keep !== false, allText: other.keep === false };
+  if (other.nameMax !== undefined) args.nameMax = Math.max(1, Math.min(2000, other.nameMax));
+  return `${boxes ? WALK.boxes : WALK.plain}(${JSON.stringify(args)})`;
 }
 
 /** What wait_for looks for (M2g-1): a text, or an element by its role and exact name; and whether it's to show or go. */

@@ -49,6 +49,28 @@ export interface SimResult {
   trace: string[];
 }
 
+/** What each computer shows of the scenario's things, at its end (#595). */
+export type RejoinSeen = Record<string, { folder: string | null; chord: string | null; theirs: string[]; mine: string[] }>;
+
+/**
+ * #595: a computer offline a long time, with edits of its own, rejoins after the others have made newer ones. Its older
+ * edits mustn't win over the newer ones, what it made must arrive, and nothing either made is lost (the invariants at
+ * each quiet point, and `seen` for the scenario's own things). Fake timers must be on.
+ */
+export async function runOfflineRejoin(seed: number): Promise<SimResult & { seen: RejoinSeen; apart: boolean }> {
+  const sim = new Sim({ seed, faults: false });
+  let seen: RejoinSeen = {};
+  let apart = false;
+  try {
+    ({ seen, apart } = await sim.offlineRejoin());
+  } catch (error) {
+    sim.fail(`crashed the simulation: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}`);
+  } finally {
+    await sim.dispose();
+  }
+  return { seed, violations: sim.violations, stats: sim.stats, trace: sim.trace, seen, apart };
+}
+
 /** One run. Fake timers must be on (the caller's test sets them up). */
 export async function runSeed(options: SimOptions): Promise<SimResult> {
   const sim = new Sim(options);
@@ -310,6 +332,84 @@ class Sim {
   }
 
   async run(): Promise<void> {
+    await this.start();
+    const steps = this.options.steps ?? 120;
+    for (let i = 0; i < steps; i++) {
+      this.stats['steps']!++;
+      await this.tick(1 + this.rng.int(1500));
+      await this.step();
+      if (i > 0 && i % 40 === 0) await this.quiet();
+    }
+    await this.quiet();
+  }
+
+  /** #595's scenario (runOfflineRejoin): c offline for three days, editing; a and b edit the same things later. */
+  async offlineRejoin(): Promise<{ seen: RejoinSeen; apart: boolean }> {
+    const [a, b, c] = await this.start();
+    const windowOf = (x: Computer) => Object.keys(x.state.windows)[0]!;
+    const chordOf = (x: Computer) => Object.values(x.state.chords).find((ch) => !ch.private)!.id;
+    const pinned = (x: Computer, url: string) => {
+      const id = x.newId();
+      this.run1(x, { t: 'tab.open', windowId: windowOf(x), url, id });
+      this.run1(x, { t: 'tab.pin', nodeId: id });
+      return id;
+    };
+    // Before: one folder, one chord, everywhere.
+    const folderId = a.newId();
+    this.run1(a, { t: 'folder.create', folderId, chordId: chordOf(a), title: 'Reading' });
+    await this.quiet();
+    const chordId = chordOf(a);
+
+    // c goes offline, and works there: renames both, and makes a pinned tab and a folder of its own.
+    this.app.offline.add(c.name);
+    this.log('c goes offline');
+    await this.tick(2000);
+    this.run1(c, { t: 'folder.rename', nodeId: folderId, title: 'Reading (c, offline)' });
+    this.run1(c, { t: 'chord.update', chordId, name: 'Home (c, offline)' });
+    const cTab = pinned(c, 'https://offline-c.test/');
+    const cFolder = c.newId();
+    this.run1(c, { t: 'folder.create', folderId: cFolder, chordId, title: 'Made offline' });
+    await this.tick(5000);
+
+    // Three days on, a and b edit the same things, and make their own.
+    vi.setSystemTime(Date.now() + 3 * 24 * 60 * 60_000);
+    await this.tick(2000);
+    this.run1(a, { t: 'folder.rename', nodeId: folderId, title: 'Reading (a, later)' });
+    await this.tick(1000);
+    this.run1(b, { t: 'chord.update', chordId, name: 'Home (b, later)' });
+    const aTab = pinned(a, 'https://later-a.test/');
+    await this.tick(5000);
+
+    // Apart till now: neither has the other's tab.
+    const apart = !nodeOf(a.state, cTab) && !nodeOf(c.state, aTab) && nodeOf(c.state, folderId)?.kind === 'folder' && (nodeOf(c.state, folderId) as { title: string }).title === 'Reading (c, offline)';
+    // c comes back.
+    this.app.offline.delete(c.name);
+    this.log('c is back online');
+    await this.quiet();
+
+    const seen: RejoinSeen = {};
+    for (const x of [a, b, c]) {
+      const node = nodeOf(x.state, folderId);
+      const urls = nodeList(x.state).flatMap((n) => (n.kind === 'tab' && n.section === 'pinned' ? [n.id] : []));
+      seen[x.name] = {
+        folder: node?.kind === 'folder' ? node.title : null,
+        chord: x.state.chords[chordId]?.name ?? null,
+        theirs: [aTab].filter((id) => urls.includes(id)),
+        mine: [cTab, cFolder].filter((id) => urls.includes(id) || nodeOf(x.state, id)?.kind === 'folder'),
+      };
+    }
+    return { seen, apart };
+  }
+
+  /** One change you make on `x`, as the run's own are (seen by the model). */
+  private run1(x: Computer, command: Command): void {
+    this.stats['changes']!++;
+    this.log(`${x.name}: ${JSON.stringify(command).slice(0, 160)}`);
+    x.dispatch(command);
+  }
+
+  /** Three computers, a set up and b and c joined: what every run starts from. */
+  private async start(): Promise<[Computer, Computer, Computer]> {
     const said = (kind: string) => (...args: unknown[]) => this.log(`(${kind}) ${args.map((a) => (a instanceof Error ? a.message : typeof a === 'string' ? a : JSON.stringify(a))).join(' ').slice(0, 300)}`);
     vi.spyOn(console, 'error').mockImplementation(said('error'));
     vi.spyOn(console, 'warn').mockImplementation(said('warn'));
@@ -331,14 +431,7 @@ class Sim {
     await this.tick(500);
     this.app.settle();
     await this.join(c, 'synced');
-    const steps = this.options.steps ?? 120;
-    for (let i = 0; i < steps; i++) {
-      this.stats['steps']!++;
-      await this.tick(1 + this.rng.int(1500));
-      await this.step();
-      if (i > 0 && i % 40 === 0) await this.quiet();
-    }
-    await this.quiet();
+    return [a, b, c];
   }
 
   async dispose(): Promise<void> {

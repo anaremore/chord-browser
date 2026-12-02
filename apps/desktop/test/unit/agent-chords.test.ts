@@ -12,6 +12,7 @@ import type { Toast } from '@chord/ipc';
 import type { Session, WebContents } from 'electron';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AgentChords, type Going } from '../../src/main/agents/chords';
+import { attachShortcuts } from '../../src/main/keyboard';
 import { AGENT_PROGRESS, agentConnection } from '../../src/main/agents/connection';
 import { AuthBroker } from '../../src/main/http-auth';
 import { agentScope, NOT_YOURS } from '../../src/main/agents/scope';
@@ -20,7 +21,7 @@ import { DownloadManager } from '../../src/main/downloads';
 import { PasswordService } from '../../src/main/passwords/service';
 import { Store } from '../../src/main/store';
 import { holdForAgent } from '../../src/preload/agent-hold';
-import { holdSends, watchSends } from '../../src/main/control/sends';
+import { failHeldFrom, holdSends, watchSends } from '../../src/main/control/sends';
 import { pageLoaded, STILL_LOADING } from '../../src/main/control/tools';
 
 afterEach(() => vi.useRealTimers());
@@ -64,7 +65,8 @@ describe('What an agent sees', () => {
   it('only its own tabs, readable unless they’re never readable, and inspected only if they’re its own', () => {
     const t = setup();
     const scope = agentScope(t.agent, { state: () => t.store.state, chordId: () => t.chordId, neverSites: () => ['bank.test'] });
-    expect(scope.tabs().map(({ node }) => node.id)).toEqual(['a1', 'a2']);
+    // Oldest first, but two opened in the same millisecond tie (#622): which, not the order.
+    expect(scope.tabs().map(({ node }) => node.id).sort()).toEqual(['a1', 'a2']);
     const tab = (id: string) => nodeOf(t.store.state, id) as TabNode;
     t.open('a3', 'https://www.bank.test/statements');
     // [tab, readable, what forms and diagnostics say]
@@ -137,6 +139,26 @@ describe('The bar, throttling and your hands', () => {
     expect(agentLive(t.store, 'a1')).toBeNull();
   });
 
+  it('a key Chord takes for itself in its tab (Stop’s, a new tab) never pauses it: Stop stops it as Stop does (#549)', () => {
+    const t = setup();
+    const contents = t.page('a1');
+    // As browser.ts wires an agent's tab: the reserved-key router first, then the agent's own listeners. Its run is true
+    // only for an action it has (round 1 of #557): tab.moveDown has keys and no action, so the page gets that key.
+    attachShortcuts(contents, { run: (action) => action !== 'tab.moveDown', onControlUp: () => undefined });
+    t.chords.wire(contents, 'a1');
+    t.store.dispatch({ t: 'tab.activate', windowId: 'w1', nodeId: 'a1' });
+    const mac = process.platform === 'darwin';
+    const press = (key: string, code: string, mods: { shift?: boolean; alt?: boolean } = {}) =>
+      (contents as unknown as EventEmitter).emit('before-input-event', { preventDefault: () => undefined }, { type: 'keyDown', key, code, control: !mac, meta: mac, shift: !!mods.shift, alt: !!mods.alt });
+    press('.', 'Period');
+    press('t', 'KeyT');
+    expect(agentLive(t.store, 'a1')).toBeNull();
+    // A reserved key no action takes reaches the page: yours, so it pauses (round 1 of #557, B1).
+    if (mac) press('ArrowDown', 'ArrowDown', { shift: true, alt: true });
+    else press('PageDown', 'PageDown', { shift: true });
+    expect(agentLive(t.store, 'a1')?.state).toBe('paused');
+  });
+
   it('leaving its page never asks (beforeunload)', () => {
     const t = setup();
     const contents = t.page('a1');
@@ -193,6 +215,18 @@ describe('Your hand on an agent’s tab (S18 M2e-1)', () => {
     t.chords.done(t.agent);
     expect(w.cancelled.aborted).toBe(true);
     expect(tab.how(sent)).not.toBe('Fetch.continueRequest');
+  });
+
+  it('#620: a frame of its tab going with a send held: that fails and the agent hears it, once a time; a frame with nothing held, nothing said (#627 r2 row 7)', async () => {
+    const t = setup([], unanswered);
+    const tab = held(t, 'a1');
+    const sent = tab.send('XHR', 'POST', 'f1');
+    await tick();
+    failHeldFrom(tab.contents, new Set(['f9']));
+    expect(t.chords.drain(t.agent).filter((n) => n.what === 'frame')).toEqual([]);
+    failHeldFrom(tab.contents, new Set(['f1']));
+    expect(tab.how(sent)).toBe('Fetch.failRequest');
+    expect(t.chords.drain(t.agent).filter((n) => n.what === 'frame').map((n) => `${n.nodeId} ${n.detail}`)).toEqual(['a1 a frame of the page went away or moved on while what it was sending was held; it wasn’t sent']);
   });
 
   it('Chord quitting (dispose): what its tabs held fails at once, before the pages go; nothing’s left to resume (#322’s SF3)', async () => {

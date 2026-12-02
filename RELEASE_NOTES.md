@@ -2,6 +2,68 @@
 
 Newest first. Entries are only ever added, never rewritten. Each release's GitHub page links here.
 
+## 0.16.0 · preview · 2026-11-30
+
+- **Security.** A fix for screen-capture permissions. Details will follow in a security advisory.
+  - The advisory is out: [GHSA-vgjm-mmg5-952q](https://github.com/anaremore/chord-browser/security/advisories/GHSA-vgjm-mmg5-952q). Before 0.16.0, a page could capture your whole screen without asking. Update to 0.16.0 or later.
+- **A proxy that isn't working never lets a page load without it.** If Chord can't set a chord's proxy, or the proxy for every chord, that chord's pages wait instead of loading straight to the site. Chord keeps trying, after a second and then more and more slowly, and the pages go on by themselves once it works.
+  - **You're told where it's failing.** A toast says *Work's proxy isn't working. Its pages are waiting*, with **Settings**. The proxy icon in that chord's header turns the warning colour, and clicking it opens its proxy settings.
+  - **Settings → Privacy → Proxy** shows *Can't use Work's proxy* (or *Can't use this proxy*), with why and **Try again**.
+- **Pages wait for their proxy and ad blocking in more places.** Undoing a change to a chord's sign-ins or proxy, restoring a deleted chord, Reload, Back and Forward, a mini window's buttons, an extension moving a tab, and the agent's and the assistant's own page loads all now wait until the chord's proxy is set and its ad-blocking rules are on. Before, these could load a page outside the proxy for a moment.
+- **What you type never goes around your proxy.** The first search suggestions after Chord started, or the first typed in a chord with its own proxy, could reach the search site straight from this computer, around the proxy. Chord now waits until the proxy is really in use before anything new goes out: suggestions, private windows, a chord with its own sign-ins, and Chord's own update check.
+  - **Spelling** waits for the proxy too, and downloads its dictionary once the proxy works. In Google-free mode it still never downloads from Google. Spelling works when Chord starts again with a proxy saved, changing the language in Settings no longer loses the dictionary, and spelling stays off when you've turned it off.
+  - **Extensions** wait for the proxy too: one loading or updating in a chord starts only once that chord's proxy is in use, so nothing it sends first goes around it.
+  - A proxy set up by a PAC file whose server takes more than 10 seconds to answer is said not to be working, and that chord's pages wait.
+- **Tab icons from other sites don't get your cookies.** When a page names another site's image as its icon, Chord now fetches it without that site's cookies, as Chrome does, so a page can't use its icon to send a site your signed-in cookies.
+- **Settings says when ad blocking didn't start.** If ad blocking couldn't start for a chord, Settings → Privacy shows *Not blocking in Work*, with **Try again**. That chord's pages load without blocking meanwhile, rather than waiting.
+  - A page's first load also waits for its chord's ad blocking a little longer when Chromium is slow to start it, so the first page is blocked too.
+  - **Try again that fails again** is said again to screen readers (*Still not blocking in Work*), not left silent. And turning ad blocking off and on while a chord's rules are going in never leaves that chord quietly not blocking.
+- **Sign-ins and extensions stay with the right chord.** Chords whose sign-ins are kept separately no longer risk sharing, or losing, their sign-ins or extension files when their internal names differ only in upper and lower case. When a chord shares the usual sign-ins again, the extensions installed for its old sign-ins are removed with them, and those sign-ins are deleted from disk as they should be.
+- **Agents act more precisely:**
+  - A step on a list where rows look alike never acts on a different row than the one the agent saw. When the page redraws look-alikes, Chord refuses and says how to pick one.
+  - **Inside a frame from the page's own site,** agents can read it, click and hover on what's in it, type, press keys and pick choices, in their own tabs, with the same checks as on the page itself. A frame Chord can't point into safely is refused, never clicked in the wrong place.
+  - **A frame from another part of the page's site,** such as the payment frame on a shop's checkout, can now be read by an agent in its own tab, marked with where it comes from. Agents can't act in it yet. Frames from other sites, and sites on your *Never read* list, are never read. An agent waiting for text to go counts what those frames show, so it doesn't call the text gone while one still shows it.
+  - **An agent's typing goes only where Chord checked.** That holds inside frames, on pages that rewrite themselves, and when the page moves the focus as you type: text never lands in another field, such as a password box.
+    - Typing is no longer refused on pages that add a checkbox, a read-only preview of what you type, or a disabled copy of the field as you type, and fields a page makes while the agent types are checked too.
+    - Text that lands in a field the page then removes, hides or makes uneditable is still caught.
+  - **Step cards say what the step is.** A click on an everyday button, such as *View order*, asks *Click “View order” on shop.example?*, with a line saying what it could do. Before, the title named what the button's words seemed to risk, such as *Place the order?* over *View order*.
+  - **When you say Don't to what a page tried to send** after a step went in, the agent hears that the step went in but the send didn't.
+  - They can read one part of a page on its own, and get a page's outline without its text.
+  - `open_tab` and `navigate` can return the page at once.
+  - `find` lists up to 20 matches, nearest names first.
+  - Results are shorter, so a task uses fewer tokens.
+- **Agents keep working on pages that move.** An agent's tabs keep their animations and timers running at full speed while it works, even off screen: games, timed pages and pages that draw as they go no longer stall 45 seconds after its last step. They let go once the agent is done, or after 10 minutes without a call.
+  - **A tab an agent left for long enough to sleep** wakes into its page when the agent comes back to read it. Before, the read failed after 15 seconds.
+- **Printing while someone else is at the wheel:**
+  - **An agent's tab never prints.** A page's print button or `print()` in an agent's tab no longer opens a print dialog that freezes the page. The agent hears that the page tried to print. A crashed agent tab is refused as one, with *That tab stopped working*.
+  - **While the assistant acts in your tab,** a page's own print doesn't open the print dialog either. Nothing prints, the page goes on, and the chat says *The page tried to print while the assistant acted; Chord didn't print it.* Your own Print works as always.
+- **Agents' tabs keep to themselves:**
+  - an agent's page never makes Chord fetch an icon from another site;
+  - focus goes back where you left it after each step;
+  - anything a step held back isn't sent if its tab closes;
+  - a page can no longer hide what's on it from an agent, or stop its click, by naming its form fields after the browser's own properties (such as `childNodes`, `form` or `focus`).
+- **The assistant types only where it can check what it typed.** In your tab, on a page that has taken down Chord's typing guard (one that rewrote itself), the assistant's typing and key presses are refused before any click goes in, with words that say why. Before, the click went in first.
+- **The assistant's step rows name the page it read.** A page still loading, or one the tab moved to while you were deciding, no longer splits a task's steps into separate rows or names the wrong page. Titles with hidden or direction-changing characters are cleaned before they show.
+- **The assistant lets go of a frozen page quickly.** When a page in your tab has stopped answering, the assistant now lets go of it in seconds, not over a minute or more.
+- **A page that keeps showing alerts while the assistant acts no longer floods the chat.** The assistant hears each one once, with how many times.
+  - **In the chat,** a repeat counts on its row, even when two notes take turns (two rows, not two hundred). Past 20 different notes from a tab since your last message, one row says how many more came, such as *480 more notes from this page*.
+  - Chord's own notes (a file picker, a print, the clipboard) are never crowded out.
+- **On a page with two sign-in forms side by side,** the sign-in Chord saves is the one from the form you used.
+  - That holds too on sign-in pages that keep a later step's form hidden or off screen, and on pages built from web components.
+- **Generated passwords are offered when they should be.** The strength check no longer overcounts a password, so a strong one is never held back.
+- **A password box that shows up after the email is filled too.** When a page shows or adds its password field just after you click into the email field, Chord now sees it, so filling a sign-in puts in both.
+- **Fixes:**
+  - **Swipes:** a two-finger swipe between chords ends where your fingers do. Switching chords mid-swipe no longer leaves a pane behind, and turning off *Slide between chords*, or reduced motion, now turns off the slide.
+  - **macOS:** a card no longer takes the keyboard unless it asks for it.
+  - **Folders that loop into each other:** if saved folders ended up inside each other in a loop (from a damaged file or a sync), their tabs no longer go missing from the sidebar. Chord breaks each loop at one folder, keeps every tab where it was, and saves the repair. An Undo after an import can no longer make such a loop, and neither can dragging a folder, or an Undo putting one back, inside its own subfolder, however deep.
+  - **Peek:** Ctrl+Enter (⌘↵) in Peek's page, which opens it as a tab, stops the card where it is, and Esc closes Peek wherever the focus is. A Peek whose page closes while it opens as a tab no longer leaves the window dimmed. If a proxy stops working while Peek's page opens as a tab, its address is kept as a tab that waits, like the chord's others. A link opened in Peek meanwhile opens once that's done, as a tab behind, or as a Peek if the page it came from is still in front, instead of a Peek that vanished at once.
+  - **Windows:** agents connect faster.
+  - **A long Pinned list:** a tab you drag lands where the drag showed it, in place and indent. That holds when you let go right after it moves, and when you hold it at the edge while the list scrolls. Before, it could land one row off, or far off after scrolling.
+  - **Per-chord switches:** turning a setting on or off for one chord syncs chord by chord, so two computers no longer undo each other's. A deleted chord is cleared from these switches for good, even with sync on, and a switch you can't change is drawn solid in High Contrast.
+  - **Pages can't turn off Chord's own features:** an element on a page named after one of Chord's internals can no longer turn off password fill on that page, the Player's Play after a pause, or the screenshot picker.
+  - **Stop:** Stop drops a page that was still waiting to load. Stop is answered as Stop, even when the page crashes at the same moment.
+- **Under the hood:** faster CI that cancels outdated runs and always runs every platform for a pull request marked ready, a sweep of unused code, and many test-only fixes for flaky tests.
+
 ## 0.15.1 · preview · 2026-11-25
 
 0.15.0 was never published: everything in its entry below comes in this release.

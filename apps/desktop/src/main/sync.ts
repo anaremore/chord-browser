@@ -19,10 +19,12 @@
  * - holds *Turn off* and *Remove* for their toast's Undo (6 s), so Undo has
  *   nothing to write.
  */
+import { noLongerShared, sharesEnded } from './agents/shares';
 import { randomBytes } from 'node:crypto';
 import { basename } from 'node:path';
 import {
   emptyApply,
+  ownProxyChords,
   sortedChords,
   syncParts,
   uuidv7,
@@ -58,6 +60,8 @@ const OFF_WAIT_MAX = 2 * 60_000;
 const RECONCILE_MAX = 5 * 60_000;
 
 export interface SyncServiceOptions {
+  /** #548 r2: every tab shared with an agent now, and with whom: the made-way toast says which shares ended. */
+  agentShares?(): ReadonlyMap<string, string>;
   data: {
     sync(request: SyncRequest): Promise<SyncReply>;
     flush(): Promise<void>;
@@ -290,13 +294,16 @@ export class SyncService {
 
   /** chord-data started again after a crash: it read nothing, and holds no key. */
   async restarted(): Promise<void> {
+    // What it was told of this computer's own proxies went with it.
+    this.proxiesSaid = null;
+    this.ownProxies();
     await this.afterLaunch();
   }
 
   /* ---------- where it stands ---------- */
 
   view(): SyncView {
-    const status = this.status ?? { state: 'off', problem: null, folder: null, computers: [], lastChange: null, pending: 0, ahead: [], changedBy: null, removedAt: null, capped: 0, refused: 0, tooMany: false, cluttered: false, stuck: [], blocked: [], choosing: null };
+    const status = this.status ?? { state: 'off', problem: null, folder: null, computers: [], lastChange: null, pending: 0, ahead: [], changedBy: null, removedAt: null, capped: 0, refused: 0, tooMany: false, cluttered: false, stuck: [], blocked: [], choosing: null, proxiedElsewhere: [] };
     return {
       ...status,
       folderName: status.folder ? basename(status.folder) : null,
@@ -423,13 +430,17 @@ export class SyncService {
       return chord && !chord.private && id !== to ? [chord] : [];
     });
     if (mine.length === 0 || !state.chords[to]) return;
+    const sharedBefore = this.options.agentShares?.() ?? new Map();
     this.options.dispatch({ t: 'sync.replace', chordIds: mine.map((c) => c.id), to });
     const windowId = this.options.lastWindow();
     if (!windowId || fresh) return;
     const n = mine.length;
+    // Its tabs went to other sign-ins: one shared with an agent isn't any more, said so (#548 r2).
+    const ended = noLongerShared(sharesEnded(sharedBefore, this.options.agentShares?.() ?? new Map()));
+    const made = n === 1 ? `“${mine[0]!.name}” made way for the synced setup` : `This computer’s ${n} chords made way for the synced setup`;
     this.options.toast(windowId, {
       id: 'sync:replaced',
-      message: n === 1 ? `“${mine[0]!.name}” made way for the synced setup` : `This computer’s ${n} chords made way for the synced setup`,
+      message: ended ? `${made}; its tabs are ${ended}` : made,
       action: { label: 'Undo', command: { t: 'sync.unreplace', windowId, chordIds: mine.map((c) => c.id) } },
     });
   }
@@ -471,6 +482,29 @@ export class SyncService {
     await this.keep(answer.key);
     answer.key?.fill(0);
     return this.stepResult(answer);
+  }
+
+  /** What was last told chord-data of this computer's own-proxy chords (#592): told again only when it changes. */
+  private proxiesSaid: string | null = null;
+
+  /**
+   * #592: this computer's chords with a proxy of their own (ids only), for its device record, so the other computers can
+   * say so of a chord that has none there. From the store, at launch and whenever chords change.
+   */
+  ownProxies(): void {
+    const chords = ownProxyChords(this.options.state());
+    const said = chords.join();
+    if (said === this.proxiesSaid) return;
+    this.proxiesSaid = said;
+    void this.options.data
+      .sync({ type: 'sync.ownProxies', chords })
+      .then((answer) => {
+        if (answer.status) this.setStatus(answer.status);
+      })
+      .catch(() => {
+        // Told again with the next change, or after chord-data starts again.
+        if (this.proxiesSaid === said) this.proxiesSaid = null;
+      });
   }
 
   async rename(name: string): Promise<SyncView> {

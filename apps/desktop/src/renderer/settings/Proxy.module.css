@@ -98,6 +98,14 @@
   font: var(--text-small);
 }
 
+/* A chord's own proxy on another computer (#592): under its row, in the card, with the row's own inset (#604 r1, S1). */
+.elsewhere {
+  margin: 0;
+  padding: 0 var(--space-4) var(--space-2);
+  color: var(--color-fg-muted);
+  font: var(--text-small);
+}
+
 .primary {
   block-size: var(--size-icon-button);
   padding-inline: var(--space-3);

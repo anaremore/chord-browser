@@ -92,7 +92,13 @@ export const USER_TAB_REFUSALS = {
     `That tab left the screen while you were working on this message (${seen}), so acting stopped for it. Stop, and tell the user that: they switched away while you were working, what you did and what’s left, and that if they ask again with the tab on screen you’ll pick up from there.`,
   split: 'Acting works on a tab shown alone, not in a split. Ask the user to show the tab on its own.',
   tookOver: 'The user took over the tab. Stop, and tell them what you did and what’s left.',
+  /** #635 and #652's one rule: your input in a window of the acted tab's group: this message's acting ends, the hold kept. */
+  usedWindow: 'The user used another window of this page, so acting stopped for this message. Stop, and tell them what you did and what’s left.',
   left: 'The user left this chat or closed the assistant, so acting stopped. Stop, and tell them what you did and what’s left.',
+  /** #608: a service or shared worker of the tab's sites, or a window of its group, that Chord couldn't hold. */
+  /** #652 (the planner's call 3): a window that joined this tab's group couldn't be watched: this step only. */
+  joined: 'A window of this page couldn’t be watched, so I stopped. Try again.',
+  workers: 'This tab can reach a window or a background worker that Chord can’t watch right now, so it could send data without asking. Ask the user to do this step.',
 } as const;
 
 export function duetScope(chat: DuetChat, host: DuetHost, actions = false, goOutline = false, flatFind = false): ControlScope {

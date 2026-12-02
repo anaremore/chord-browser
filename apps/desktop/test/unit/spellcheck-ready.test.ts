@@ -24,13 +24,25 @@ type Spellcheck = typeof SpellcheckModule;
 let applySpellcheckWhenReady: Spellcheck['applySpellcheckWhenReady'];
 let DOWNLOAD_TURN_MS: number;
 
-beforeEach(async () => {
+/**
+ * spellcheck.ts reads the platform as it loads (macOS: the system's spellchecker, no downloads). These rows are of the
+ * downloads, so each loads it as on Linux, whichever machine runs them (#614: all 16 failed on a Mac); the macOS row
+ * loads it as on macOS.
+ */
+const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+async function load(os: NodeJS.Platform = 'linux') {
   vi.resetModules();
-  log.length = 0;
+  Object.defineProperty(process, 'platform', { ...platform, value: os });
   ({ applySpellcheckWhenReady, DOWNLOAD_TURN_MS } = await import('../../src/main/spellcheck'));
+}
+
+beforeEach(async () => {
+  log.length = 0;
+  await load();
 });
 
 afterEach(() => {
+  Object.defineProperty(process, 'platform', platform);
   vi.useRealTimers();
   vi.restoreAllMocks();
 });
@@ -74,6 +86,19 @@ const settings = () => ({ spellcheck: DEFAULT_SETTINGS.spellcheck, googleFree: f
 /** Settings applied to a session with nothing to wait for (a change in Settings, applied to each session as it is). */
 const applySpellcheck = (ses: Session, spellcheck: typeof DEFAULT_SETTINGS.spellcheck, googleFree: boolean) => applySpellcheckWhenReady(ses, () => ({ spellcheck, googleFree }), null);
 const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+
+describe('macOS: the system’s spellchecker (#614)', () => {
+  it('once its proxy is ready: spelling as the settings say, and no dictionary source, languages or turns', async () => {
+    await load('darwin');
+    const { session, languagesSet, isOn } = fakeSession();
+    applySpellcheckWhenReady(session, settings, Promise.resolve());
+    expect(isOn()).toBe(false);
+    await vi.waitFor(() => expect(isOn()).toBe(DEFAULT_SETTINGS.spellcheck.enabled));
+    await settle();
+    expect(languagesSet).toEqual([]);
+    expect(log).toEqual([]);
+  });
+});
 
 describe('spelling waits for the session’s proxy (#464 r3)', () => {
   it('its proxy still being set: spelling off now, and on only once the proxy is in use', async () => {

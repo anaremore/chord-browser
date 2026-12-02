@@ -230,6 +230,14 @@ export class AppWindow {
   /** The pages shown: one tab, or a split's panes in order. */
   private panes: WebContentsView[] = [];
   private focusedPane = 0;
+  /**
+   * Each pane's place in the split's layout (#609 r1, B2): a split pane with no page (a sandboxed popup's tab, Chord's
+   * frame in its place) leaves its place empty for the shell, rather than the others moving up into it.
+   */
+  private paneSlots: number[] = [];
+  private slotCount = 0;
+  /** The split's active pane has no page: the shell holds the keyboard. */
+  private focusOnShell = false;
   private paneLayout: PaneLayout | null = null;
   /** Each pane's docked developer tools, in pane order; null where its tab has none open here. */
   private devtools: (DockedDevtools | null)[] = [];
@@ -485,6 +493,7 @@ export class AppWindow {
 
   /** The focused page: the active tab, or the focused pane of a split. */
   private get tabView(): WebContentsView | null {
+    if (this.focusOnShell) return null;
     return this.panes[this.focusedPane] ?? null;
   }
 
@@ -497,17 +506,26 @@ export class AppWindow {
    * Show tabs' views in the content frame: one, or a split's panes laid out
    * by `layout`, with `focused` the one that takes the keyboard. None: the
    * shell's empty state shows through. `devtools`: each pane's docked
-   * developer tools, beside its page (DESIGN.md §7.16).
+   * developer tools, beside its page (DESIGN.md §7.16). A null entry is a
+   * pane with no page (#609 r1, B2): its place stays empty, the shell's frame
+   * shows there, and focused, the shell takes the keyboard.
    */
-  showTabs(views: readonly WebContentsView[], focused: number, layout: PaneLayout | null, devtools: readonly (DockedDevtools | null)[] = []): void {
+  showTabs(views: readonly (WebContentsView | null)[], focused: number, layout: PaneLayout | null, devtools: readonly (DockedDevtools | null)[] = []): void {
     // Pages coming or going while a frame snapshot moves: the pictures are of the old ones, so they're done.
     this.snapshots.finish();
-    const next = views.slice(0, 4);
-    const focus = next[focused] ?? next[0] ?? null;
+    const slots = views.slice(0, 4);
+    const next = slots.filter((v): v is WebContentsView => v !== null);
+    const nextSlots = next.map((v) => slots.indexOf(v));
+    const onShell = slots[focused] === null;
+    const focus = onShell ? null : (slots[focused] ?? next[0] ?? null);
     const focusChanged = focus !== this.tabView;
-    const same = next.length === this.panes.length && next.every((v, i) => v === this.panes[i]);
-    this.paneLayout = next.length > 1 ? layout : null;
-    this.showDevtools(next.map((_, i) => devtools[i] ?? null));
+    const same =
+      next.length === this.panes.length && next.every((v, i) => v === this.panes[i]) && nextSlots.every((n, i) => n === this.paneSlots[i]) && slots.length === this.slotCount;
+    this.paneLayout = slots.length > 1 ? layout : null;
+    this.paneSlots = nextSlots;
+    this.slotCount = slots.length;
+    this.focusOnShell = onShell;
+    this.showDevtools(next.map((v) => devtools[slots.indexOf(v)] ?? null));
     if (same && !focusChanged) {
       this.layout();
       return;
@@ -532,7 +550,8 @@ export class AppWindow {
     this.focusedPane = focus ? next.indexOf(focus) : 0;
     this.layout();
     if (this.overlayVisible || !focusChanged) return;
-    // A page that's gone leaves the keyboard with the shell.
+    // A page that's gone, or an active pane with none (Chord's frame in its place, #609 r1, B2), leaves the keyboard
+    // with the shell.
     (pageOf(focus) ?? pageOf(this.shell))?.focus();
   }
 
@@ -906,7 +925,11 @@ export class AppWindow {
    * agent's tab with its bar (S18) gives the bar the top of the frame.
    */
   private paneRectsIn(frame: Rect): Rect[] {
-    if (this.paneLayout && this.panes.length > 1) return paneRects(frame, this.paneLayout.direction, this.paneLayout.sizes);
+    // Each page in its own place in the split, by its slot (a pane with no page keeps its place empty: #609 r1, B2).
+    if (this.paneLayout && this.slotCount > 1) {
+      const all = paneRects(frame, this.paneLayout.direction, this.paneLayout.sizes);
+      return this.panes.map((_, i) => all[this.paneSlots[i] ?? i] ?? frame);
+    }
     if (this.agentBar) return [{ x: frame.x, y: frame.y + AGENT_BAR_HEIGHT, width: frame.width, height: Math.max(0, frame.height - AGENT_BAR_HEIGHT) }];
     return [frame];
   }

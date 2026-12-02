@@ -25,6 +25,8 @@ let recorder = '';
 let pages: Record<string, string> = {};
 /** Response headers by path (a CSP `sandbox`). */
 let headers: Record<string, Record<string, string>> = {};
+/** How long each path's answer waits, in ms (a slow answer page, #521 r1). */
+let delays: Record<string, number> = {};
 test.beforeAll(async () => {
   script = await bundleAgent({ entry: join(import.meta.dirname, 'agent-entry.ts'), minify: false });
   recorder = await bundleAgent({ entry: join(import.meta.dirname, 'sandbox-recorder.ts'), minify: true });
@@ -32,11 +34,13 @@ test.beforeAll(async () => {
 test.beforeEach(async ({ context }) => {
   pages = {};
   headers = {};
+  delays = {};
   // The sentinel's sandbox record, from each document's start, as the preload keeps it.
   await context.addInitScript({ content: recorder });
-  await context.route('**/*', (route) => {
+  await context.route('**/*', async (route) => {
     const url = new URL(route.request().url());
     if (url.origin !== ORIGIN && url.origin !== OTHER) return route.abort();
+    if (delays[url.pathname]) await new Promise((done) => setTimeout(done, delays[url.pathname]));
     const body = pages[url.pathname];
     return body === undefined
       ? route.fulfill({ status: 404, body: '' })
@@ -760,4 +764,234 @@ test('P12, before the agent wakes: the BL1 setup in the page’s own script, the
   );
   test.skip(!(await page.evaluate(() => (window as unknown as { moved?: boolean }).moved)), 'this Chromium has no moveBefore');
   await notUsed(page, a);
+});
+
+/* ---------- #68: the sandbox flags, read by the document.domain probe ---------- */
+
+const SANDBOX_MESSAGE = "Failed to set the 'domain' property on 'Document': Assignment is forbidden for sandboxed iframes.";
+/** What the page realm's native setter throws, setting `''` on the frame's document (the canary: Chromium's strings). */
+const probeThrows = (page: Page) =>
+  page.evaluate(() => {
+    const set = Object.getOwnPropertyDescriptor(Document.prototype, 'domain')!.set!;
+    try {
+      set.call((document.getElementById('fr') as HTMLIFrameElement).contentDocument!, '');
+      return 'no throw';
+    } catch (e) {
+      return String((e as Error).message);
+    }
+  });
+
+test('#68 canary: a clean same-origin frame reads as clean (Chromium’s message for it unchanged)', async ({ page }) => {
+  await open(page, frame('/login'), { '/login': SIGN_IN() });
+  expect(await probeThrows(page)).toBe("Failed to set the 'domain' property on 'Document': '' is an empty domain.");
+});
+
+test('#68 canary: a header-sandboxed frame reads as sandboxed (Chromium’s message for it unchanged)', async ({ page }) => {
+  headers['/login'] = { 'content-security-policy': 'sandbox allow-same-origin allow-scripts allow-forms' };
+  await open(page, frame('/login'), { '/login': SIGN_IN() });
+  expect(await probeThrows(page)).toBe(SANDBOX_MESSAGE);
+});
+
+test('#68: a frame sandboxed by a CSP header with allow-same-origin: never used', async ({ page }) => {
+  headers['/login'] = { 'content-security-policy': 'sandbox allow-same-origin allow-scripts allow-forms' };
+  const a = await open(page, frame('/login'), { '/login': SIGN_IN() });
+  await notUsed(page, a);
+  await page.frameLocator('#fr').locator('#p').fill('secret pass');
+  await page.frameLocator('#fr').locator('#p').press('Enter');
+  await a.settle();
+  expect(await a.of('candidate')).toEqual([]);
+});
+
+test('#68: a clean sign-in frame inside a header-sandboxed parent (its flags inherited), added once the parent is up: never used', async ({ page }) => {
+  headers['/l1'] = { 'content-security-policy': 'sandbox allow-same-origin allow-scripts allow-forms' };
+  const a = await open(page, `<iframe id="fr" src="/l1" style="width:440px;height:260px"></iframe>`, levels(2));
+  await addNested(page, 2);
+  await a.clear();
+  await deepField(page, 2).click();
+  await deepField(page, 2).fill('secret pass');
+  await deepField(page, 2).press('Enter');
+  await a.settle();
+  expect(await a.of('focus')).toEqual([]);
+  expect(await a.of('candidate')).toEqual([]);
+  expect(await formIds(a)).toEqual([]);
+});
+
+test('#68: no document.domain setter at the agent’s start: every frame refused, and the top’s own sign-in still works', async ({ page }) => {
+  await page.addInitScript(() => {
+    // No property at all (r1: a descriptor with no setter didn't tell `?.set ?? null` from `!.set!`).
+    delete (Document.prototype as unknown as { domain?: unknown }).domain;
+  });
+  const a = await open(page, `${SIGN_IN('top')}${frame('/login')}`, { '/login': SIGN_IN() });
+  await notUsed(page, a);
+  await page.locator('#top #p').click();
+  await a.settle();
+  expect((await a.of('focus')).at(-1)).toMatchObject({ kind: 'sign-in', role: 'current-password' });
+});
+
+for (const [name, outcome, sandboxed] of [
+  ['clean (the exact message)', 'clean', false],
+  ['sandboxed (its message)', 'sandboxed', true],
+  ['another message', 'other', true],
+  ['no throw', 'none', true],
+  ['no setter', 'no-setter', true],
+  ['the clean tail after another prefix (r1)', 'tail', true],
+] as const) {
+  test(`#68 unit: the probe, ${name}: ${sandboxed ? 'sandboxed (refused)' : 'clean'}`, async ({ page }) => {
+    await open(page, '<p>Top</p>');
+    expect(await page.evaluate((o) => (globalThis as unknown as { chordAgentTest: { probe(o: string): boolean } }).chordAgentTest.probe(o), outcome)).toBe(sandboxed);
+  });
+}
+
+test('#68: a frame’s submit carries its address (no fragment), its blur and the top’s submit carry none', async ({ page }) => {
+  const a = await open(page, `${SIGN_IN('top')}<iframe id="fr" src="/login#step" style="width:400px;height:200px"></iframe>`, { '/login': SIGN_IN() });
+  const fr = page.frameLocator('#fr');
+  await fr.locator('#p').fill('typed pass');
+  await page.locator('#top #u').click();
+  await a.settle();
+  // Its blur (leaving the frame's field), before anything is cleared: sent, and with no address (r1).
+  const blurs = (await a.of('candidate')).filter((c) => c['signal'] === 'blur');
+  expect(blurs.length).toBeGreaterThan(0);
+  expect(blurs.filter((c) => 'frameUrl' in c)).toEqual([]);
+  await a.clear();
+  await fr.locator('#p').press('Enter');
+  await a.settle();
+  const frameSubmit = (await a.of('candidate')).find((c) => c['signal'] !== 'blur');
+  expect(frameSubmit?.['frameUrl']).toBe(`${ORIGIN}/login`);
+  await page.waitForTimeout(1100);
+  await a.clear();
+  await page.locator('#top #p').fill('top pass');
+  await page.locator('#top #p').press('Enter');
+  await a.settle();
+  const topSubmit = (await a.of('candidate')).find((c) => c['signal'] !== 'blur');
+  expect(topSubmit).toBeDefined();
+  expect('frameUrl' in topSubmit!).toBe(false);
+});
+
+test('#68: a frame whose address is over 2,048 characters: its submit carries none (main judges it as before)', async ({ page }) => {
+  const long = `/login?${'q'.repeat(2100)}`;
+  const a = await open(page, `<iframe id="fr" src="${long}" style="width:400px;height:200px"></iframe>`, { '/login': SIGN_IN() });
+  await a.clear();
+  await page.frameLocator('#fr').locator('#p').fill('typed pass');
+  await page.frameLocator('#fr').locator('#p').press('Enter');
+  await a.settle();
+  const c = (await a.of('candidate')).find((x) => x['signal'] !== 'blur');
+  expect(c).toBeDefined();
+  expect('frameUrl' in c!).toBe(false);
+});
+
+// #521 r1 (Fable's B-1): a frame's answer page that loads slowly, an image holding its load (not heard at the old
+// window's pagehide look).
+const POSTING = '<form method="post" action="/answer"><input id="u" name="email" type="email" aria-label="Email"><input id="p" name="password" type="password" aria-label="Password"><button id="go">Sign in</button></form>';
+for (const ms of [150, 600]) {
+  test(`#521 r1: a frame sign-in answered with its form again, its load ${ms} ms late: the redrawn form is reported, and its field gets the menu`, async ({ page }) => {
+    delays['/slow.png'] = ms;
+    const a = await open(page, frame('/login'), { '/login': POSTING, '/answer': `${POSTING}<img src="/slow.png" alt="">` });
+    const fr = page.frameLocator('#fr');
+    await fr.locator('#u').fill('ada@example.com');
+    await fr.locator('#p').fill('wrong pass');
+    const before = await formIds(a);
+    await fr.locator('#p').press('Enter');
+    await page.waitForURL(/./);
+    await expect.poll(() => page.frames().find((f) => f.url().endsWith('/answer'))?.url() ?? '', { timeout: 5_000 }).toContain('/answer');
+    await page.waitForTimeout(ms + 500);
+    await a.settle();
+    // The answer page's form, reported (a form id the page didn't have before).
+    expect((await formIds(a)).filter((id) => !before.includes(id))).toHaveLength(1);
+    // The frame's second page is used: its field gets the menu.
+    await a.clear();
+    await fr.locator('#p').click();
+    await a.settle();
+    expect((await a.of('focus')).at(-1)).toMatchObject({ role: 'current-password' });
+  });
+}
+
+// #521 r2 (Fable's item 1): the probe as the only guard. A frame loaded sandboxed in a shadow root, its attribute
+// removed, moved into the page's tree with moveBefore, then rewriting itself (document.open/write/close, a real load
+// that the record hears): the record vouches for it then, and only the probe still refuses it.
+const SELF_REWRITE = (signIn: string) => `(f) => f.contentWindow.setTimeout(${JSON.stringify(`document.open(); document.write(${JSON.stringify(signIn)}); document.close();`)})`;
+const buildAndRewrite = (sandbox: string, move: string, rewrite: string) => `new Promise((done) => {
+  const host = document.createElement('x-shell');
+  document.body.append(host);
+  const root = host.attachShadow({ mode: 'open' });
+  root.innerHTML = '<iframe id="fr" src="/login" sandbox="${sandbox}" style="width:400px;height:200px"></iframe>';
+  const f = root.getElementById('fr');
+  f.addEventListener('load', () => {
+    f.removeAttribute('sandbox');
+    if (!(${move})(f, document.getElementById('dst'))) return done(false);
+    f.addEventListener('load', () => done(true), { once: true });
+    (${rewrite})(f);
+  }, { once: true });
+})`;
+for (const awake of [true, false]) {
+  test(`#521 r2: a sandboxed frame moved out of a shadow root, its attribute gone, then rewriting itself (a real load), the agent ${awake ? 'awake' : 'asleep'} meanwhile: never used (the probe)`, async ({ page }) => {
+    const build = buildAndRewrite(SANDBOX, MOVE, SELF_REWRITE(SIGN_IN()));
+    const a = awake
+      ? await open(page, '<h1>Top</h1><div id="dst"></div>', { '/login': SIGN_IN() })
+      : await open(page, `<h1>Top</h1><div id="dst"></div><script>window.built = ${build};</script>`, { '/login': SIGN_IN() });
+    const moved = awake ? await page.evaluate(build) : await page.evaluate(() => (window as unknown as { built: Promise<boolean> }).built);
+    test.skip(!moved, 'this Chromium has no moveBefore');
+    // The premise: in the page's tree, no attribute, rewritten (its own sign-in drawn again).
+    expect(await page.evaluate(() => !!document.querySelector('#dst > #fr') && !document.getElementById('fr')!.hasAttribute('sandbox'))).toBe(true);
+    await page.waitForTimeout(300);
+    await notUsed(page, a);
+  });
+}
+
+test('#521 r2 nested: in a frame in use, a sandboxed frame moved out of a shadow root, its attribute gone, then rewriting itself: never used (the probe)', async ({ page }) => {
+  const a = await open(page, `<iframe id="l1" src="/l1" style="width:440px;height:260px"></iframe>`, { '/l1': '<div id="dst"></div>', '/login': SIGN_IN() });
+  await page.waitForTimeout(200);
+  const outer = page.frames().find((f) => f.url().endsWith('/l1'))!;
+  const moved = await outer.evaluate(buildAndRewrite(SANDBOX, MOVE, SELF_REWRITE(SIGN_IN())));
+  test.skip(!moved, 'this Chromium has no moveBefore');
+  await page.waitForTimeout(300);
+  await a.clear();
+  await page.frameLocator('#l1').frameLocator('#fr').locator('#p').click();
+  await a.settle();
+  expect(await a.of('focus')).toEqual([]);
+});
+
+/*
+ * #512: a top-level document served with a CSP `sandbox` header has its sandbox flags as a sandboxed frame's document
+ * does, and #68's probe reads them there too. On that sandboxed answer it gets no agent: nothing focused, reported, filled
+ * or offered for saving, as for a sandboxed frame. Unlike a frame, an answer the probe can't read keeps the agent (fails
+ * open, #68's N4: the last row). Chrome fills it; Chord refuses (the planner's call on #512).
+ * The no-`allow-same-origin` variant never got an agent in the real app (main refuses an opaque sender); only this fake did.
+ */
+for (const [what, policy] of [
+  ['allow-same-origin', 'sandbox allow-same-origin allow-scripts allow-forms'],
+  ['no allow-same-origin', 'sandbox allow-scripts allow-forms'],
+] as const) {
+  test(`#512: a top document sandboxed by its CSP header (${what}): no focus, no forms, no fill, no submit for a save card`, async ({ page }) => {
+    headers['/page'] = { 'content-security-policy': policy };
+    const a = await open(page, SIGN_IN());
+    // The premise: the probe reads the top document as sandboxed.
+    expect(await page.evaluate(() => (globalThis as unknown as { chordAgentTest: { sandboxed(): boolean } }).chordAgentTest.sandboxed())).toBe(true);
+    await page.locator('#u').click();
+    await page.locator('#u').fill('ada@example.com');
+    await page.locator('#p').click();
+    await page.locator('#p').fill('pw-typed');
+    await a.settle();
+    // f1: the id the agent gives a document's first form (the canary below checks it), so a fill would bite.
+    await a.fill('f1');
+    await page.locator('#go').click();
+    await a.settle();
+    expect(await page.evaluate(() => (globalThis as unknown as { chordAgentTest: AgentTest }).chordAgentTest.messages())).toEqual([]);
+    expect(await page.locator('#p').inputValue()).toBe('pw-typed');
+  });
+}
+
+test('#512: the same page without the header (the canary): its form is reported and focused, as ever', async ({ page }) => {
+  const a = await open(page, SIGN_IN());
+  expect(await page.evaluate(() => (globalThis as unknown as { chordAgentTest: { sandboxed(): boolean } }).chordAgentTest.sandboxed())).toBe(false);
+  await page.locator('#p').click();
+  await a.settle();
+  expect((await a.of('focus')).length).toBeGreaterThan(0);
+  expect(await formIds(a)).toEqual(['f1']);
+});
+
+test('#512: the top document is refused only on the sandboxed answer; one the probe can’t read keeps its agent (as #68’s N4)', async ({ page }) => {
+  await open(page, SIGN_IN());
+  const probeTop = (outcome: string) => page.evaluate((o) => (globalThis as unknown as { chordAgentTest: { probeTop(o: string): boolean } }).chordAgentTest.probeTop(o), outcome);
+  expect(await probeTop('sandboxed')).toBe(true);
+  for (const outcome of ['clean', 'other', 'none', 'no-setter', 'tail']) expect(await probeTop(outcome), outcome).toBe(false);
 });

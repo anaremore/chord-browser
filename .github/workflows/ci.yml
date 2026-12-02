@@ -502,7 +502,9 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true' && needs.changes.outputs.forms == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    # About 1.7× what it takes now (#658: ~885 s since #516's twin passes and agent rows; 551 tests on one worker), so a
+    # slow runner still fits: the cap cancels the whole run, and the pull request gets no E2E status.
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
