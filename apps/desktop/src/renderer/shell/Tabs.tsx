@@ -112,6 +112,9 @@ type Section = 'pinned' | 'today';
 
 /* ---------- Drag state, shared by every list in the sidebar ---------- */
 
+/** How long a drop's order is kept when no new state comes to draw (a move main refused): #555. */
+const LET_GO_MS = 1000;
+
 interface DragState {
   /**
    * What's being dragged: a tab, a folder, a split, or a favorite. `member`:
@@ -161,6 +164,7 @@ export function SidebarDnd({
   windowId,
   frame,
   onLift,
+  current,
   children: content,
 }: {
   state: State;
@@ -168,6 +172,8 @@ export function SidebarDnd({
   windowId: string;
   frame: HTMLElement | null;
   onLift(lifted: boolean): void;
+  /** The state as the mirror has it now, drawn or not (`mirror.get`): whether a newer one is waiting to be drawn. */
+  current(): State;
   children: ReactNode;
 }) {
   const [drag, setDrag] = useState<DragState>({ active: null, projected: null, order: null });
@@ -191,6 +197,50 @@ export function SidebarDnd({
     if (springTimer.current) clearTimeout(springTimer.current.timer);
     springTimer.current = null;
   };
+
+  /**
+   * A drop's order, let go of once the state with its move is drawn (#555). Main sends that state before its
+   * `node.move` resolves, but the shell draws a new state at its next frame (shared/frames.ts' `nextFrame`, the
+   * mirror's notify: shell/main.tsx): let go of at the resolve, a frame could draw the old state with no order, the row
+   * back where the drag began, and Pinned's scroll anchoring followed it up (to the top, from rows down). So, at the
+   * resolve: with no newer state waiting (it's drawn already, or the move changed nothing), let go of at once; else after
+   * the next state is drawn, or, if none comes, a moment later (round 1 of #570, SF1: a folder dropped back in place
+   * stayed closed for that moment).
+   */
+  const letting = useRef<{ held: ListOrder; timer: ReturnType<typeof setTimeout> } | null>(null);
+  const release = (held: ListOrder) => {
+    if (letting.current?.held === held) {
+      clearTimeout(letting.current.timer);
+      letting.current = null;
+    }
+    setDrag((d) => (d.order === held ? { ...d, order: null } : d));
+  };
+  const letGo = (held: ListOrder) => {
+    if (current() === latest.current.state) return release(held);
+    const timer = setTimeout(() => release(held), LET_GO_MS);
+    letting.current = { held, timer };
+  };
+  useEffect(() => {
+    const waiting = letting.current;
+    if (waiting) release(waiting.held);
+    // Only a new state drawn lets go.
+  }, [state]);
+  // The list gone (its chord switched away, the sidebar collapsed): its moment's wait goes with it (#570 r1, Opus's N2).
+  useEffect(
+    () => () => {
+      if (letting.current) clearTimeout(letting.current.timer);
+      letting.current = null;
+    },
+    [],
+  );
+
+  /**
+   * The drop is over (round 1 of #570, SF2): a reorder dnd-kit reports after it (onDragOver, 10–90 ms on, from the
+   * adapter's transition) would set an order the drop never held, and the row would stay drawn rows from the state's
+   * place. Set at the drop, cleared when the next drag starts.
+   */
+  const ended = useRef(false);
+
   /** A closed folder right above the dragged row opens after a moment. */
   const springLoad = (folderId: string | null) => {
     if (springTimer.current?.id === folderId) return;
@@ -248,6 +298,7 @@ export function SidebarDnd({
         onDragStart={(event) => {
           const source = event.operation.source;
           if (!source) return;
+          ended.current = false;
           const type = source.type === 'folder' || source.type === 'favorite' || source.type === 'split' ? source.type : 'tab';
           setDrag({ active: { id: String(source.id), type, member: type === 'tab' && !isSortable(source) }, projected: null, order: null });
           // A tab can be dropped on the page, so the shell goes over it to show where.
@@ -274,6 +325,11 @@ export function SidebarDnd({
           // Live reordering stays within a list (see the note at the top).
           const { source, target } = event.operation;
           if (isSortable(source) && isSortable(target) && source.group !== target.group) event.preventDefault();
+          // Reported after the drop: nothing moves any more (SF2).
+          if (ended.current) {
+            if (isSortable(source) && isSortable(target)) event.preventDefault();
+            return;
+          }
           // Within a list, React makes room: the dragged row moves to where the row under it is.
           if (isSortable(source) && isSortable(target) && source.group === target.group && (source.group === 'today' || source.group === 'pinned')) {
             event.preventDefault();
@@ -306,6 +362,7 @@ export function SidebarDnd({
         onDragEnd={(event) => {
           // From the rows as rendered, not the reorders still waiting in a transition (#547): the drop, and shownAt below.
           latest.current = { ...latest.current, drag: rendered.current };
+          ended.current = true;
           const { projected, order } = latest.current.drag;
           const lastX = projectedX.current;
           projectedX.current = null;
@@ -385,7 +442,9 @@ export function SidebarDnd({
             if (held) setDrag((d) => ({ ...d, order: held }));
             void api.state
               .dispatch({ t: 'node.move', nodeId, section: 'pinned', index: drop.index, parentId: drop.parentId })
-              .finally(() => setDrag((d) => (held && d.order === held ? { ...d, order: null } : d)));
+              .finally(() => {
+                if (held) letGo(held);
+              });
             return;
           }
           // Within Today: where it made room. The rows stay in that order until main has the move, so nothing jumps back.
@@ -394,7 +453,9 @@ export function SidebarDnd({
             if (order && at >= 0) setDrag((d) => ({ ...d, order }));
             void api.state
               .dispatch({ t: 'node.move', nodeId, section: 'today', index: at >= 0 ? at : source.index })
-              .finally(() => setDrag((d) => (d.order === order ? { ...d, order: null } : d)));
+              .finally(() => {
+                if (order && at >= 0) letGo(order);
+              });
             return;
           }
           // Across: above the row it was dropped on, or below if past its middle. The row's place

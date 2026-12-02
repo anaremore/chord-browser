@@ -340,6 +340,124 @@ test('held at the edge while Pinned scrolls, then let go without a move: it land
   }
 });
 
+// #555: let go after Pinned scrolled far down, it stays where it was, the dropped row in view. On main, a frame drew the old
+// order (the drop's let go of before the state with the move was drawn): the row back near the top, and Pinned's scroll
+// anchoring followed it there (to 0 from rows down, in about 1 drop of 4 under --slow).
+test('held at the edge while Pinned scrolls, then let go: Pinned keeps its scroll, and the row is drawn where the state has it (#555)', async () => {
+  const { app, shell } = await longPinned();
+  try {
+    const pinned = pinnedTree(shell);
+    const id = (await pinnedOrder(shell))[1]!;
+    const box = (await pinned.boundingBox())!;
+    await carry(shell, pinned.locator(`[data-row][data-id="${id}"]`), { x: box.x + box.width / 2, y: box.y + box.height - 4 });
+    await expect.poll(() => pinned.evaluate((ul) => ul.scrollTop), { timeout: 15_000 }).toBeGreaterThan(60 * ROW);
+    // From the release on, the lowest scroll each frame, for 3 s (a jump lasts: it's to 0 and stays there).
+    await pinned.evaluate((ul) => {
+      const at = ul as HTMLElement & { lowest555?: number; atRelease555?: number };
+      window.addEventListener(
+        'pointerup',
+        () => {
+          at.atRelease555 = ul.scrollTop;
+          at.lowest555 = ul.scrollTop;
+          const until = performance.now() + 3_000;
+          const sample = () => {
+            at.lowest555 = Math.min(at.lowest555!, ul.scrollTop);
+            if (performance.now() < until) requestAnimationFrame(sample);
+          };
+          requestAnimationFrame(sample);
+        },
+        { capture: true, once: true },
+      );
+    });
+    await shell.mouse.up();
+    await shell.waitForTimeout(3_300);
+    const { atRelease, lowest } = await pinned.evaluate((ul) => {
+      const at = ul as HTMLElement & { lowest555?: number; atRelease555?: number };
+      return { atRelease: at.atRelease555 ?? Number.NaN, lowest: at.lowest555 ?? Number.NaN };
+    });
+    expect(atRelease, 'scrolled down as it was let go').toBeGreaterThan(60 * ROW);
+    // Settling may move it a row or two (the row's own landing); never back up the list.
+    expect(lowest, `Pinned's lowest scroll after the drop (it was ${atRelease})`).toBeGreaterThan(atRelease - 3 * ROW);
+    // Drawn where the state has it (round 1 of #570, SF2: a reorder dnd-kit reported after the drop left it drawn rows
+    // from there, for good).
+    const row = pinned.locator(`[data-row][data-id="${id}"]`).first();
+    expect(Number(await row.getAttribute('aria-posinset')), 'drawn where the state has it').toBe((await pinnedOrder(shell)).indexOf(id) + 1);
+  } finally {
+    await app.close();
+  }
+});
+
+// Round 1 of #570 (Fable's SF1): an open folder dragged up a place and back, then let go where it was: main makes no change
+// for that, so no state comes to draw; the drag's order (which drew it closed) is let go of at once, never a second on.
+test('an open folder dropped back where it was opens again at once (#570)', async () => {
+  const { app, shell } = await longPinned();
+  try {
+    const pinned = pinnedTree(shell);
+    const order = await pinnedOrder(shell);
+    const folder = order[200]!;
+    const child = order[201]!;
+    // The folder in the middle of what Pinned shows, wherever its edge is: at a fixed 192 rows down, it sat at the list's
+    // bottom on macOS (a shorter Pinned), under the divider to Today, which took the press (#570 CI, measured).
+    await pinned.evaluate((ul, [at, row]) => ul.scrollTo({ top: at * row - (ul.clientHeight - row) / 2 }), [200, ROW] as const);
+    const row = pinned.locator(`[data-row][data-id="${folder}"]`).first();
+    await expect(row).toBeVisible();
+    await expect(pinned.locator(`[data-row][data-id="${child}"]`).first()).toBeVisible();
+    const b = (await row.boundingBox())!;
+    const x = b.x + b.width / 2;
+    let y = b.y + b.height / 2;
+    // The press lands on the folder's own row, nothing over it.
+    expect(await shell.evaluate(([px, py, id]) => document.elementFromPoint(px, py)?.closest('[data-row]')?.getAttribute('data-id') === id, [x, y, folder] as const), 'the folder’s row under the pointer').toBe(true);
+    await shell.mouse.move(x, y);
+    await shell.waitForTimeout(250);
+    await frames(shell);
+    await shell.mouse.down();
+    await shell.mouse.move(x, y - 6, { steps: 4 });
+    y -= 6;
+    const place = async () => Number(await row.getAttribute('aria-posinset'));
+    const start = await place();
+    let shown = start;
+    for (let i = 0; i < 3 * ROW && shown === start; i++) {
+      y -= 1;
+      await shell.mouse.move(x, y);
+      await frames(shell);
+      shown = await place();
+    }
+    expect(shown, 'moved up one').toBe(start - 1);
+    for (let i = 0; i < 4 * ROW && shown !== start; i++) {
+      y += 1;
+      await shell.mouse.move(x, y);
+      await frames(shell);
+      shown = await place();
+    }
+    expect(shown, 'back at its place').toBe(start);
+    await frames(shell);
+    await pinned.evaluate((ul, c) => {
+      const at = window as unknown as { opened570: number | null };
+      at.opened570 = null;
+      window.addEventListener(
+        'pointerup',
+        () => {
+          const t0 = performance.now();
+          const sample = () => {
+            if (ul.querySelector(`[data-row][data-id="${c}"]`)) at.opened570 = Math.round(performance.now() - t0);
+            else if (performance.now() < t0 + 3_000) requestAnimationFrame(sample);
+          };
+          requestAnimationFrame(sample);
+        },
+        { capture: true, once: true },
+      );
+    }, child);
+    await shell.mouse.up();
+    await expect.poll(() => shell.evaluate(() => (window as unknown as { opened570: number | null }).opened570), { timeout: 4_000 }).not.toBeNull();
+    const opened = await shell.evaluate(() => (window as unknown as { opened570: number | null }).opened570);
+    // Well under the 1 s backstop, with room for a loaded runner (291 ms seen under load: #570 r1, Opus's S1).
+    expect(opened, 'ms from the drop until its first child is drawn again').toBeLessThan(600);
+    expect((await pinnedOrder(shell)).indexOf(folder)).toBe(200);
+  } finally {
+    await app.close();
+  }
+});
+
 test('a drag past the edge of a long Pinned scrolls it, and the row lands among rows that weren’t mounted when it began', async () => {
   const { app, shell } = await longPinned();
   try {

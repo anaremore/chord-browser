@@ -713,7 +713,7 @@ export function App({ info: infoSource, mirror, toasts }: { info: Live<SystemInf
             </div>
 
             {/* One drag space: tabs move between lists, onto Favorites, and onto chords in the switcher. */}
-            <SidebarDnd state={state} chordId={chord?.id ?? ''} windowId={windowId} frame={dropHost} onLift={lift}>
+            <SidebarDnd state={state} chordId={chord?.id ?? ''} windowId={windowId} frame={dropHost} onLift={lift} current={mirror.get}>
               {!isPrivate && <FavoritesRow state={state} windowId={windowId} activeId={activeId} appearance={appearance} />}
 
               <div ref={trackRef} className={styles.paneTrack} data-swiping={swipe.ghosts.length > 0 || swipe.paneMotion !== null || undefined}>
