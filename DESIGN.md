@@ -536,7 +536,7 @@ Speed beats animation. Settings → Motion lets people switch off each larger an
 - **Results:** rows of 40 px with `radius-sm`.
   - Row anatomy: `[icon or favicon 16] [title] [— domain, fg-muted, text-small] … [chord chip if another chord] [hint]`.
   - The hint shows on the selected row only, e.g. "Switch to tab ↵".
-  - Up to 8 visible, then the list scrolls.
+  - They show while they fit between the bar and the window's foot; past that the list scrolls, and ↑ ↓ and Tab keep the chosen row in view (#770).
 - **Sections** (`text-micro` headers, 24 px) appear only when two or more kinds are present. Order: Top hit · Tabs · Pinned · History · Archive · Actions · "Search for …".
 - **Selection** is the accent at 14% alpha (light) or 22% (dark). The highlight glides between rows (`snappy`) for arrow keys and jumps instantly while typing.
 - **Inline autocomplete:** the completed suffix is selected in the input; Tab accepts it.
