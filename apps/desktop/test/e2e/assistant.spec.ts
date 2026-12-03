@@ -1473,10 +1473,14 @@ test('what you type belongs to the chat you typed it in, also when you leave it 
       Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(el, 'for a new one, and still more');
       el.dispatchEvent(new InputEvent('input', { bubbles: true }));
       await assistant.act({ do: 'toggle' });
-      await new Promise((done) => setTimeout(done, 80));
-      return { draft: (await assistant.view()).draft, sliding: el.isConnected };
+      // While the box is still there, sliding out.
+      while (el.isConnected) {
+        if ((await assistant.view()).draft === el.value) return el.isConnected;
+        await new Promise((done) => setTimeout(done, 5));
+      }
+      return false;
     });
-    expect(kept).toEqual({ draft: 'for a new one, and still more', sliding: true });
+    expect(kept).toBe(true);
     await expect(panel).toHaveCount(0);
     await runAction(shell, 'assistant.toggle');
     await expect(box).toHaveValue('for a new one, and still more');
