@@ -1,6 +1,6 @@
 /**
  * The microphone's view (S21, main/dictation/microphone.ts), with Electron faked: who may use the microphone, what the view says, and
- * that it's closed. dictation-microphone.spec.ts has the real one.
+ * that it's closed. dictation-engine.spec.ts has the real one.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Asked } from '../../src/main/dictation/walls';
@@ -25,6 +25,7 @@ vi.mock('electron', async () => {
     webRequest: { onBeforeRequest: v.fn() },
     protocol: { handle: v.fn() },
     setProxy: v.fn(async () => undefined),
+    clearStorageData: v.fn(async () => undefined),
     resolveProxy: v.fn(async () => 'PROXY 127.0.0.1:9'),
   });
   return {
@@ -50,7 +51,7 @@ vi.mock('electron', async () => {
 });
 
 const { mayUseMicrophone, openMicrophone, systemAllows } = await import('../../src/main/dictation/microphone');
-const { systemPreferences } = await import('electron');
+const { session, systemPreferences } = await import('electron');
 
 const proxies = { exempt: (create: () => unknown) => create() } as never;
 const settle = async () => {
@@ -72,6 +73,7 @@ beforeEach(() => {
   made.loads = true;
   made.status = 'granted';
   vi.mocked(systemPreferences.askForMediaAccess).mockClear();
+  vi.mocked(session.fromPartition('').clearStorageData).mockClear();
 });
 
 /** What the view asks for when it does as it should. */
@@ -128,10 +130,30 @@ describe('who may use the microphone', () => {
     const ask = made.ask as (contents: unknown, permission: string, callback: (ok: boolean) => void, details: object) => void;
     const details = { isMainFrame: true, requestingUrl: 'chord://dictation/' };
     ask(page(), 'fullscreen', (ok) => answers.push(ok), details);
+    for (const wrong of [{ isMainFrame: false }, { requestingUrl: 'https://dictation/' }, { mediaTypes: ['audio', 'video'] }, { mediaTypes: undefined }, {}]) {
+      open();
+      await settle();
+      ask(page(), 'media', (ok) => answers.push(ok), { ...details, mediaTypes: ['audio'], ...wrong });
+    }
+    expect(answers).toEqual([false, false, false, false, false, true]);
+  });
+});
+
+describe('its walls', () => {
+  it('are all there before its page loads', async () => {
     open();
     await settle();
-    ask(page(), 'media', (ok) => answers.push(ok), { ...details, mediaTypes: ['audio'] });
-    expect(answers).toEqual([false, true]);
+    const view = made.views.at(-1) as FakeView;
+    const contents = page() as FakeContents & { setWebRTCIPHandlingPolicy: ReturnType<typeof vi.fn> };
+    expect(view.options!.webPreferences).toMatchObject({ sandbox: true, contextIsolation: true, nodeIntegration: false, nodeIntegrationInWorker: false, spellcheck: false, backgroundThrottling: false, preload: expect.stringMatching(/dictation-port\.cjs$/) as unknown });
+    expect(contents.setWebRTCIPHandlingPolicy.mock.calls).toEqual([['disable_non_proxied_udp']]);
+    expect((contents.setWindowOpenHandler.mock.calls[0]![0] as () => unknown)()).toEqual({ action: 'deny' });
+    for (const wall of [contents.setWebRTCIPHandlingPolicy, contents.setWindowOpenHandler]) expect(wall.mock.invocationCallOrder[0]).toBeLessThan(contents.loadURL.mock.invocationCallOrder[0]!);
+    for (const going of ['will-navigate', 'will-frame-navigate', 'will-redirect']) {
+      const event = { preventDefault: vi.fn() };
+      contents.emit(going, event);
+      expect(event.preventDefault, going).toHaveBeenCalled();
+    }
   });
 });
 
@@ -188,17 +210,18 @@ describe('closed', () => {
     capture.close();
     capture.finish();
     expect([port().close.mock.calls.length, page().close.mock.calls.length, port().postMessage.mock.calls.length]).toEqual([1, 1, 0]);
+    expect(session.fromPartition('').clearStorageData).toHaveBeenCalledTimes(1);
     port().emit('message', { data: new Int16Array(1600) });
     page().emit('render-process-gone');
     expect(said).toEqual([]);
   });
 
-  it('while the system asks you: a late yes makes no view', async () => {
+  it.each([true, false])('while the system asks you: a late answer (%s) makes no view, and says nothing', async (late) => {
     let yes!: (ok: boolean) => void;
     const { capture, said } = open(() => new Promise((resolve) => (yes = resolve)));
     await settle();
     capture.close();
-    yes(true);
+    yes(late);
     await settle();
     expect([made.views.length, said]).toEqual([0, []]);
   });

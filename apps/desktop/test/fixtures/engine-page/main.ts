@@ -75,7 +75,7 @@ const api = {
   start(folder: string, window = 'w1') {
     dictation ??= Dictation.make({
       may: () => true,
-      capture: (heard) => openMicrophone({ app: folder, proxies }, heard),
+      capture: (heard) => openMicrophone({ app: folder, proxies, allows: () => Promise.resolve(true) }, heard),
       writer: () => ({
         pieces: true,
         warm: () => undefined,

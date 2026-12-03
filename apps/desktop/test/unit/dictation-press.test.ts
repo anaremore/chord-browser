@@ -19,6 +19,7 @@ function shell() {
     page,
     key: (more: object = {}) => contents.emit('before-input-event', {}, { type: 'keyDown', key: 'd', isAutoRepeat: false, ...more }),
     mouse: (type: string) => contents.emit('before-mouse-event', {}, { type }),
+    touch: (type: string) => contents.emit('input-event', {}, { type }),
   };
 }
 
@@ -34,6 +35,8 @@ describe('a press of yours', () => {
     expect(presses.take(b.page)).toBe(false);
     expect(presses.take(a.page)).toBe(true);
     expect(presses.take(a.page)).toBe(false);
+    a.touch('touchStart');
+    expect(presses.take(a.page)).toBe(true);
     a.mouse('mouseDown');
     vi.advanceTimersByTime(PRESS_MS);
     expect(presses.take(a.page)).toBe(true);
@@ -50,6 +53,7 @@ describe('a press of yours', () => {
     a.key({ isAutoRepeat: true });
     a.mouse('mouseMove');
     a.mouse('mouseUp');
+    for (const type of ['touchEnd', 'touchMove', 'mouseMove', 'gestureTap']) a.touch(type);
     expect(presses.take(a.page)).toBe(false);
     a.key();
     vi.setSystemTime(Date.now() - 60_000);

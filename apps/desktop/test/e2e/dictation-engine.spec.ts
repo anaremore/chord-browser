@@ -409,6 +409,17 @@ test.describe('the microphone', () => {
     });
   });
 
+  test('a microphone that stops without a word: what was heard is written down within seconds', async () => {
+    // Its own count, held still from a second on: what a stopped device's does. The view's script is the real one.
+    const script = readFileSync(join(appDir, 'out/main/dictation-microphone/capture.js'), 'utf8');
+    const stopped = `{ const real = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices); navigator.mediaDevices.getUserMedia = async (c) => { const stream = await real(c); const [track] = stream.getAudioTracks(); const { deliveredFrames } = track.stats; if (!(deliveredFrames >= 0)) throw new Error('no count'); const from = performance.now(); let last = 0; Object.defineProperty(track, 'stats', { get() { if (performance.now() - from < 1000) last++; return { deliveredFrames: last }; } }); return stream; }; }\n`;
+    const started = Date.now();
+    expect(await start(microphoneFolder({ 'capture.js': stopped + script }))).toBe(true);
+    await expect.poll(sign, { timeout: 10_000 }).toBe('w1 off');
+    expect(Date.now() - started).toBeGreaterThan(2500);
+    expect((await talk()).words).toEqual(['piece1']);
+  });
+
   test('a view that crashes in the middle: what was heard is written down', async () => {
     await start();
     await listening(0.5);
@@ -417,6 +428,21 @@ test.describe('the microphone', () => {
     expect((await talk()).words).toEqual(['piece1']);
     expect(await view()).toBe(0);
   });
+});
+
+test('the microphone’s view with no content policy: its session alone still lets nothing out', async () => {
+  const app = await launch({ policy: false });
+  try {
+    expect(await app.evaluate((_electron, f) => (globalThis as unknown as { engine: EnginePageApi }).engine.start(f), microphoneFolder({ 'capture.js': '' }))).toBe(true);
+    await expect.poll(() => app.evaluate(() => (globalThis as unknown as { engine: EnginePageApi }).engine.microphone())).toBeGreaterThan(0);
+    const ask = (script: string) => app.evaluate((_electron, s) => (globalThis as unknown as { engine: EnginePageApi }).engine.ask(s), script);
+    expect(await ask("fetch('https://example.test/', { mode: 'no-cors' }).then(() => 'allowed', (error) => error.name)")).toBe('TypeError');
+    // Its own file it may read, and no policy stopped it: the walls did.
+    expect(await ask("fetch('/worklet.js').then((r) => r.status + ' ' + r.headers.get('content-security-policy'))")).toBe('200 null');
+    expect(await ask("fetch('/another.js').then((r) => String(r.status), (error) => error.name)")).toBe('TypeError');
+  } finally {
+    await app.close();
+  }
 });
 
 test('Chord’s own pages still may not use the microphone', async () => {

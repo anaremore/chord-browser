@@ -10,7 +10,7 @@
  */
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { MessageChannelMain, systemPreferences, WebContentsView, type WebContents } from 'electron';
+import { MessageChannelMain, systemPreferences, WebContentsView, type Session, type WebContents } from 'electron';
 import type { Proxies } from '../proxy';
 import { CHORD_SCHEME } from '../urls';
 import type { Capture, Heard } from './session';
@@ -54,7 +54,7 @@ export interface MicrophoneOptions {
 export function openMicrophone({ app, proxies, allows = systemAllows }: MicrophoneOptions, heard: Heard): Capture {
   const { port1: port, port2: theirs } = new MessageChannelMain();
   /** The view too, which nothing else holds: let go of, it's collected, and its page goes with it. */
-  let page: { view: WebContentsView; contents: WebContents } | null = null;
+  let page: { view: WebContentsView; contents: WebContents; ses: Session } | null = null;
   let closed = false;
 
   const close = () => {
@@ -64,6 +64,7 @@ export function openMicrophone({ app, proxies, allows = systemAllows }: Micropho
     if (!page) return;
     if (waiting === page.contents) waiting = null;
     if (!page.contents.isDestroyed()) page.contents.close();
+    void page.ses.clearStorageData().catch(() => undefined);
   };
   const gone = () => {
     if (!closed) heard.failed('gone');
@@ -80,15 +81,18 @@ export function openMicrophone({ app, proxies, allows = systemAllows }: Micropho
   port.on('close', gone);
 
   const open = async () => {
-    if (!(await allows())) return heard.failed('refused');
+    const allowed = await allows();
+    // Closed while the system asked.
+    if (closed) return;
+    if (!allowed) return heard.failed('refused');
     const list: Answers = new Map([[`${ORIGIN}/`, () => Promise.resolve(answer(HEADERS, PAGE, 'text/html', PAGE.length))]]);
     for (const name of MICROPHONE_FILES) list.set(`${ORIGIN}/${name}`, () => readFile(join(app, name)).then((file) => answer(HEADERS, new Uint8Array(file), 'text/javascript', file.length)));
     const ses = await walled.ready(proxies, list);
-    // Closed while the system asked, or since.
+    // Or since.
     if (closed) return;
     const view = new WebContentsView({ webPreferences: { ...WALLED_PREFERENCES, session: ses, preload: join(app, '../../preload/dictation-port.cjs') } });
     const contents = view.webContents;
-    page = { view, contents };
+    page = { view, contents, ses };
     wallIn(contents);
     contents.on('render-process-gone', gone);
     contents.on('destroyed', gone);

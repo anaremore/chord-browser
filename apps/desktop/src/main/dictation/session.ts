@@ -87,7 +87,10 @@ export const FOCUS_MS = 1000;
 /** The longest it asks for the microphone, the system's own question included. A driver that never answers would hold every window's dictation. */
 export const ASK_MS = 120_000;
 
-/** An open microphone that sends nothing for this long has stopped, whatever it says: samples come ten times a second. */
+/**
+ * A view that sends nothing for this long has stopped, whatever it says: samples come ten times a second. It goes on sending zeros for a
+ * microphone that has stopped, so that is the view's to see, and say (capture.ts).
+ */
 export const STALL_MS = 2000;
 
 /** The longest the last samples are waited for, once you're done. In the spike they came within 13 ms. */

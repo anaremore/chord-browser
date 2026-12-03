@@ -34,6 +34,8 @@ describe('the engine page’s session', () => {
       expect(page.indexOf('await walled.ready'), name).toBeGreaterThan(0);
       expect(page.indexOf('await walled.ready'), name).toBeLessThan(page.indexOf('new WebContentsView'));
       expect(times(page, 'new WebContentsView'), name).toBe(1);
+      expect(page.indexOf('wallIn(contents)'), name).toBeGreaterThan(page.indexOf('new WebContentsView'));
+      expect(page.indexOf('wallIn(contents)'), name).toBeLessThan(page.indexOf('loadURL'));
     }
   });
 
@@ -86,6 +88,37 @@ describe('what’s in the page', () => {
     const made = await microphoneFiles(join(src, 'renderer/dictation-microphone'));
     expect([...made.keys()].sort()).toEqual([...MICROPHONE_FILES].sort());
     for (const script of made.values()) expect(script).not.toMatch(/fetch|XMLHttp|WebSocket|RTC/);
+  });
+
+  it('the worklet: every sample once and in order, a tenth of a second at a time; done, 150 ms more, then the rest', async () => {
+    type Worklet = { port: { onmessage: (() => void) | null; postMessage: (message: Int16Array | string) => void }; process(inputs: Float32Array[][]): boolean };
+    const said: (Int16Array | string)[] = [];
+    let Samples!: new () => Worklet;
+    const script = (await microphoneFiles(join(src, 'renderer/dictation-microphone'))).get('worklet.js') as string;
+    class AudioWorkletProcessor {
+      port = { onmessage: null, postMessage: (message: Int16Array | string) => void said.push(message) };
+    }
+    new Function('registerProcessor', 'AudioWorkletProcessor', script)((_name: string, made: typeof Samples) => (Samples = made), AudioWorkletProcessor);
+    const worklet = new Samples();
+    let next = 0;
+    const block = () => worklet.process([[Float32Array.from({ length: 128 }, () => (next++ % 30_000) / 32767 + 1e-5)]]);
+    for (let i = 0; i < 100; i++) expect(block()).toBe(true);
+    expect(said.map((message) => message.length)).toEqual(Array<number>(8).fill(1600));
+    // Done, twice: it ends once. No sound for a moment: the time passes.
+    worklet.port.onmessage!();
+    expect(worklet.process([[]])).toBe(true);
+    worklet.port.onmessage!();
+    let more = 1;
+    while (block()) more++;
+    expect(more + 1).toBe(Math.ceil(2400 / 128));
+    expect(said.at(-1)).toBe('finished');
+    const heard = said.slice(0, -1) as Int16Array[];
+    expect(heard.flatMap((samples) => [...samples])).toEqual(Array.from({ length: next }, (_, i) => i % 30_000));
+    expect(heard.slice(0, -1).every((samples) => samples.length === 1600)).toBe(true);
+    // Louder than there is: kept in range.
+    const loud = new Samples();
+    for (let i = 0; i < 13; i++) loud.process([[new Float32Array(128).fill(i % 2 ? 2 : -2)]]);
+    expect(new Set(said.at(-1) as Int16Array)).toEqual(new Set([32767, -32767]));
   });
 
   it('ONNX Runtime’s CPU build alone, its two files as published', () => {

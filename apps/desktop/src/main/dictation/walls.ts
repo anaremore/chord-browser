@@ -67,7 +67,7 @@ export class WalledSession {
     ses.setSpellCheckerEnabled(false);
     ses.on('will-download', (event) => event.preventDefault());
     ses.webRequest.onBeforeRequest(({ url }, callback) => callback({ cancel: !this.allowed.has(url) }));
-    const none = () => new Response(null, { status: 404 });
+    const none = () => new Response(null, { status: 404, headers: headersWith("default-src 'none'") });
     ses.protocol.handle(CHORD_SCHEME, ({ url }) => this.allowed.get(url)?.().catch(none) ?? none());
     return ses;
   }

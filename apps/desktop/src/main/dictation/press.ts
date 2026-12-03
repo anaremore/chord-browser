@@ -20,6 +20,10 @@ export class Presses {
       // Held down, it repeats: that's still the first press.
       if (input.type === 'keyDown' && !input.isAutoRepeat && !isAgentInput(shell)) this.last.set(shell, Date.now());
     });
+    // A finger's tap has no mouse event before it.
+    shell.on('input-event', (_event, input) => {
+      if (input.type === 'touchStart' && !isAgentInput(shell)) this.last.set(shell, Date.now());
+    });
     shell.on('before-mouse-event', (_event, mouse) => {
       if (mouse.type === 'mouseDown' && !isAgentInput(shell)) this.last.set(shell, Date.now());
     });
