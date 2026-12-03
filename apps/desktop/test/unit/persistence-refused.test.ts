@@ -87,6 +87,18 @@ describe('a write chord-data refused', () => {
     expect(await persistence.written()).toBe(false);
   });
 
+  it('written: not if the database refused it for good', async () => {
+    const said = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const { persistence } = await Persistence.open('/profile/chord.db');
+    child.answer = () => ({ ok: false, error: 'CHECK constraint failed' });
+    applied(persistence);
+    expect(await persistence.written()).toBe(false);
+    child.answer = () => ({ ok: true });
+    applied(persistence);
+    expect(await persistence.written()).toBe(true);
+    said.mockRestore();
+  });
+
   it('for what’s in it (it would fail for ever): dropped and reported, as before', async () => {
     const { persistence } = await Persistence.open('/profile/chord.db');
     child.answer = () => ({ ok: false, error: 'Error: NOT NULL constraint failed', passing: false });

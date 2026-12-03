@@ -1790,6 +1790,8 @@ export class Browser {
       if (w) this.setSidebar(w, 'docked');
     }
     this.collapsedForPresenting.clear();
+    // Nobody was to see it till now.
+    this.extensions.held.tell();
   }
 
   /**

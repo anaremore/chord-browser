@@ -1216,15 +1216,23 @@ export class Extensions {
   private async updateHeld(e: InstalledExtension, allowed: ExtensionAccess): Promise<UpdateOutcome> {
     const key = extensionKey(e.profileId, e.id);
     let info: UpdateInfo | undefined;
+    let problem: unknown;
     // A check may be getting another version of it, or begin to as the store is asked: what that leaves is what there is.
     do {
       const other = this.updating.get(key);
       if (other && (await within(other.catch(() => null), this.deps.updateDeadlineMs ?? UPDATE_DEADLINE_MS)) === undefined) throw new Error(TOO_LONG);
-      [info] = await this.deps.webStore.check([{ id: e.id, version: e.version }]);
+      // Another is in, or it's gone: the store has nothing to say to that.
+      if (!this.stillCurrent(e)) break;
+      problem = undefined;
+      [info] = await this.deps.webStore.check([{ id: e.id, version: e.version }]).catch((error: unknown) => {
+        problem = error;
+        return [];
+      });
     } while (this.updating.has(key));
     const now = this.deps.state().extensions[key];
     if (!now) return 'gone';
     if (!this.stillCurrent(e)) return 'in';
+    if (problem) throw problem;
     if (!newerThan(now, info)) {
       this.dropHeld(now, info?.status);
       throw new Error(storeSaid(info?.status));

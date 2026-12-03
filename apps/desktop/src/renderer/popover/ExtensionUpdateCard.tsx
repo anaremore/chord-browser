@@ -49,8 +49,9 @@ function Line({ line }: { line: AccessLine }) {
           <>
             {/* It scrolls, so the keyboard can be in it. */}
             <ul className={styles.accessRest} tabIndex={0} aria-label="The others">
-              {line.rest.map((site) => (
-                <li key={site}>{site}</li>
+              {/* By place, too: two long ones can be cut to the same words. */}
+              {line.rest.map((site, i) => (
+                <li key={i}>{site}</li>
               ))}
             </ul>
             <button type="button" className={styles.accessMore} onClick={() => setAll(false)}>

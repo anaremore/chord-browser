@@ -629,6 +629,42 @@ describe('Update', () => {
     expect([t.running(), t.record().access!.held!.version]).toEqual(['6.0', '8.0']);
   });
 
+  it('…and the store can’t be reached by then: it’s in all the same, so it says that', async () => {
+    const t = await holding(ALL);
+    t.review();
+    t.toasts.length = 0;
+    t.store = ['6.0', {}];
+    let arrives = () => undefined as void;
+    t.network = new Promise((resolve) => (arrives = resolve));
+    const checked = t.check();
+    await vi.waitFor(() => expect(t.now).toBe(1));
+    const answered = t.answer(true);
+    t.offline = true;
+    arrives();
+    await Promise.all([checked, answered]);
+    expect([t.running(), t.toasts]).toEqual(['6.0', ['w1: Updated Note Clipper']]);
+  });
+
+  it('a check begins to get another as the store is asked, and that fails: what the check leaves is what there is', async () => {
+    const t = await holding(ALL);
+    t.review();
+    t.toasts.length = 0;
+    let fails = () => undefined as void;
+    t.asked = new Promise((_resolve, reject) => (fails = () => reject(new Error('no network'))));
+    const answered = t.answer(true);
+    await vi.advanceTimersByTimeAsync(0);
+    t.store = ['6.0', {}];
+    let arrives = () => undefined as void;
+    t.network = new Promise((resolve) => (arrives = resolve));
+    const checked = t.check();
+    await vi.waitFor(() => expect(t.now).toBe(1));
+    fails();
+    await vi.advanceTimersByTimeAsync(0);
+    arrives();
+    await Promise.all([checked, answered]);
+    expect([t.running(), t.toasts]).toEqual(['6.0', ['w1: Updated Note Clipper']]);
+  });
+
   it('the download a check began never ends: given up on, and it says so (S1)', async () => {
     const t = await holding();
     t.review();
