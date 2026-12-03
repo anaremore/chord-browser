@@ -8,26 +8,39 @@
  * A page's own links never come this way: they're Chromium's navigations, refused in permissions.ts.
  */
 import type { Session, WebContents } from 'electron';
+import { kindOf } from './address-kind';
 
-/** Kinds of address Chromium shows itself, in every session. Never `javascript:`: a script is no page. */
-const SHOWN = new Set(['http:', 'https:', 'file:', 'about:', 'data:', 'blob:', 'filesystem:', 'chrome:', 'chrome-error:', 'chrome-extension:', 'devtools:']);
-const SOURCE = 'view-source:';
+/** Kinds of address Chromium shows itself, in every session. Never `javascript`: a script is no page. */
+const SHOWN = new Set(['http', 'https', 'file', 'about', 'data', 'blob', 'filesystem', 'chrome', 'chrome-error', 'chrome-extension', 'devtools']);
+const SOURCE = 'view-source';
 
-/** Whether an address would be handed to another program in this session, not shown in a page. One that can't be read (none, or no kind) isn't: it fails by itself. */
-export function handedOver(url: string, session: Pick<Session, 'protocol'>): boolean {
-  if (!URL.canParse(url)) return false;
-  const { protocol: kind, href } = new URL(url);
+/**
+ * Whether an address would be handed to another program in this session, not shown in a page. By its kind alone, never by
+ * whether Node can read the rest (address-kind.ts). One with no kind isn't (it fails by itself), nor one of a page's that can't
+ * be read, which shows its error.
+ */
+export function handedOver(url: string, session: Pick<Session, 'protocol'>, platform: NodeJS.Platform = process.platform): boolean {
+  const kind = kindOf(url);
+  if (!kind) return false;
   // A page's source, of a page that's shown. Once, as Chromium has it.
-  if (kind === SOURCE) {
-    const of = href.slice(SOURCE.length);
-    return !URL.canParse(of) || new URL(of).protocol === SOURCE || handedOver(of, session);
+  if (kind.name === SOURCE) {
+    const of = kindOf(kind.rest);
+    return !of || of.name === SOURCE || handedOver(kind.rest, session, platform);
   }
+  // `C:\page.html`: a file, as Chromium has it on Windows.
+  if (platform === 'win32' && kind.name.length === 1) return false;
   // Chord's own kind only where it's registered: its own pages' session.
-  return !SHOWN.has(kind) && !session.protocol.isProtocolHandled(kind.slice(0, -1));
+  return !SHOWN.has(kind.name) && !session.protocol.isProtocolHandled(kind.name);
 }
 
 /** From here on, this page loads only what's shown in it. Anything else is refused, as a load that failed. */
 export function gateLoads(contents: WebContents): void {
   const load = contents.loadURL.bind(contents);
-  contents.loadURL = (url, options) => (handedOver(url, contents.session) ? Promise.reject(new Error(`Not loaded: ${new URL(url).protocol} isn’t shown in a page`)) : load(url, options));
+  contents.loadURL = (url, options) => {
+    if (!handedOver(url, contents.session)) return load(url, options);
+    const refused = Promise.reject<void>(new Error(`Not loaded: ${kindOf(url)!.name}: isn’t shown in a page`));
+    // As Electron's own promise: one nobody listens to isn't an error of Chord's.
+    refused.catch(() => undefined);
+    return refused;
+  };
 }

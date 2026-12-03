@@ -576,7 +576,20 @@ export class TabManager {
   load(contents: WebContents, url: string, yours = false): void {
     this.queueLoad(contents, () => {
       if (yours) yourLoadStarts(contents);
-      void contents.loadURL(url).catch(() => {});
+      this.start(contents, url);
+    });
+  }
+
+  /**
+   * An address loaded now, its session ready. Load failures surface through did-fail-load; one that was refused before it
+   * started (load-gate.ts) has no events, so the tab is told what its page is really doing: never loading for good, and a
+   * newer load's spinner stays (#749 r1, Opus's S1).
+   */
+  private start(contents: WebContents, url: string): void {
+    void contents.loadURL(url).catch(() => {
+      if (contents.isDestroyed() || !handedOver(url, contents.session)) return;
+      const nodeId = this.nodeFor(contents);
+      if (nodeId) this.deps.dispatch({ t: 'tab.live', nodeId, live: { loading: this.waiting.has(contents) || contents.isLoading() } });
     });
   }
 
@@ -884,10 +897,7 @@ export class TabManager {
       if (nav) {
         this.restoreInto(contents, nav, url);
       } else {
-        void contents.loadURL(url).catch(() => {
-          // Load failures surface through did-fail-load. One that never started (load-gate.ts) has no events: not loading.
-          if (!contents.isDestroyed() && handedOver(url, contents.session)) this.deps.dispatch({ t: 'tab.live', nodeId, live: { loading: false } });
-        });
+        this.start(contents, url);
       }
     };
     // An agent's tab: a blank page first, for a renderer to bypass service workers in (agents/pickers.ts), then its
@@ -973,7 +983,7 @@ export class TabManager {
         const nodeId = this.nodeFor(contents);
         return nodeId ? this.tripped(nodeId, contents) : undefined;
       }
-      this.whenProxied(contents, () => void contents.loadURL(url).catch(() => {}));
+      this.whenProxied(contents, () => this.start(contents, url));
     });
   }
 

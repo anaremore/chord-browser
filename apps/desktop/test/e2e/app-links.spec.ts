@@ -77,7 +77,7 @@ test('an address for another program is never loaded by Chord itself: the page t
     const refused = await app.evaluate(
       async ({ webContents }, { at, kind }) => {
         const page = webContents.getAllWebContents().find((c) => c.getURL() === at)!;
-        return await Promise.all([`${kind}:main`, 'chord://shell/index.html', `view-source:${kind}:x`].map((url) => page.loadURL(url).then(() => 'loaded', (error: Error) => error.message)));
+        return await Promise.all([`${kind}:main`, 'chord://shell/index.html', `view-source:${kind}:x`, 'steam://a<b'].map((url) => page.loadURL(url).then(() => 'loaded', (error: Error) => error.message)));
       },
       { at: `${origin}/`, kind: KIND },
     );
