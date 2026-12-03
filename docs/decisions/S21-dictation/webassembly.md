@@ -70,7 +70,7 @@ Sound to features (NeMo's log-mel), and the model's output to words (the TDT dec
 - **Decoding:** what the model answered at each step of a public-domain clip, recorded. The words must be the ones the native
   engine wrote for that clip. So CI needs no model.
 - **The whole thing,** by hand when either changes: the same 452 clips. The code for the app wrote the same words as the
-  prototype in all 452 (measured), so test 1 is its result too.
+  prototype in all 452, in the real page (measured), so test 1 is its result too.
 
 ## The model's files and their license
 
@@ -129,7 +129,19 @@ a few years ago. Measured on GitHub's runners (2026-12-02), which are shared vir
   word errors on long clips (5.4% against 5.1%, measured with the native engine only).
 - **Loading:** 2.1 to 2.3 s on Windows, 5 to 12 s on the busy Intel Mac. It loads while you talk, so a first short message waits for what's left of it.
 - **More than four threads is slower.** 10 s of speech on the eight-core test Mac, with 2 / 3 / 4 / 6 / 8 threads: 1.8 / 1.3 / 1.0 / 1.6 / 1.5 s (middle of 6, and the
-  same order in a second round). The plan starts from three, to leave a core free, and slice 1 measures that with typing.
+  same order in a second round). The plan takes three, to leave a core free: below.
+
+**Typing while it works,** with the real page and model in Electron 45.6 on two Windows runners with four logical processors (2026-12-02). A letter every 50 ms in a
+window of its own, and how long until it was painted; and how late main's own loop ran. Two rounds each, with the page slowed for being hidden and not: no difference, so they're together.
+
+| | 10 s of speech, 2 / 3 / 4 threads | Typing: the slowest 5%, nothing else / writing / loading | Main's loop: the latest 1%, nothing else / writing / loading |
+|---|---|---|---|
+| AMD EPYC 9V74 | 1.8 to 2.0 / 2.0 to 2.1 / 1.7 to 1.8 s | 19 to 27 / 19 to 29 / 29 to 31 ms | 15 / 15 to 16 / 14 to 15 ms |
+| AMD EPYC 7763 | 2.2 to 2.5 / 2.3 / 2.0 s | 23 / 23 to 28 / 31 to 35 ms | 15 / 15 / 15 ms |
+
+- **No number of threads made typing slower** in any way you'd notice: 12 ms at most, while the model streams through main.
+- Two logical processors there are one real core, so three threads are no faster than two. On computers with four real cores they are.
+- **It's slower in the page than in Node:** 1.7 to 1.8 s against 1.6 s for the same clip length on the 9V74, and loading is 4.0 to 4.6 s against 2.3 s.
 
 ### 3. Memory: the page dies alone
 

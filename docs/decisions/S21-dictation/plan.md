@@ -27,12 +27,11 @@ real old laptops turn out too slow.
 1. **It works in pieces of at most 10 seconds, cut at pauses.** They're worked through while you're still talking, so the wait at
    the end is for the last piece alone. On a slow computer 10 s pieces waited about half as long as 20 s ones. On minute-long
    clips they had 5.4% word errors, 20 s ones 5.1%, and one pass 17.0% (measured with the native engine).
-2. **Its threads come from the computer's cores: three at most, and always one fewer than the system reports,** with at least one.
-   So a core stays free for Chord. That's where it starts. Slice 1 measures two, three and four threads on a four-core computer, with how long typing
-   waits and how long main is held up, also while the model streams through main. **The rule for choosing:** the fewest threads within 0.3 s of the
-   fastest, and never a number that makes the slowest twentieth of key presses wait 50 ms more. Known so far: 10 s of speech on an eight-core Mac took
-   1.8 / 1.3 / 1.0 / 1.6 / 1.5 s with 2 / 3 / 4 / 6 / 8 threads. On a calm four-core Intel it took 2.5 to 2.7 s with two, and 1.7 to 2.0 s with four
-   (measured). Three isn't measured there yet.
+2. **Its threads come from the computer's cores: three at most, and always one fewer than the system reports,** with at least one. So a core stays free
+   for Chord. The rule for choosing it: the fewest threads within about 0.3 s of the fastest on the machines measured, and never a number that makes the slowest
+   twentieth of key presses wait 50 ms more. Two are too slow on an eight-core Mac (1.8 s against 1.0 s with four) and on a four-core i7 (2.7 against 1.7).
+   Three are 0.2 to 0.3 s behind four, and less of a load on a busy computer. **Typing wasn't slower with any number,** so four stays possible if people
+   find it slow (webassembly.md has the numbers). Three on the i7, and any number on fewer than four cores, aren't measured.
 3. **No Whisper download at first.** Whisper large-v3-turbo is the more accurate one, most of all with noise behind you
    (17.0% word errors against 39.4% with loud voices) and in short commands (13.7% against 20.7%). But on the CPU it
    takes 3.3 s for a 5 s clip, where Parakeet takes 0.5 s (measured, test Mac). It's fast enough only on the GPU, which stays free
@@ -41,12 +40,14 @@ real old laptops turn out too slow.
 **Weak spots, stated:** voices nearby, speech from across a room, unusual names, and spoken web addresses
 (*example.com slash pricing*). Only English was measured, and accuracy on only one Mac.
 
-**Speed, stated.** The wait after the last word of a 10 s message (measured): 1.0 s on the test Mac, 1.1 and 1.6 s on two Windows
-runners, 1.7 to 2.0 s on a calm 2018 Intel i7, all with four threads. With three it's 1.3 s on the Mac, and not measured on the others. The aim is about 2 s.
+**Speed, stated.** The wait after the last word of a 10 s message (measured): in the page with
+three threads, 2.0 to 2.1 s and 2.3 s on two Windows runners, where four took 1.7 to 1.8 s and 2.0 s. In Node, 1.3 s on the test Mac with three, and 1.7 to 2.0 s on
+a calm 2018 Intel i7 with four. The aim is about 2 s, so a four-core computer is at the edge of it.
 
 - **Two slow cores would probably miss it:** 2.5 to 2.7 s with two threads on that i7. No real old laptop was tried.
 - **A busy computer waits longer:** 6 s on that i7 with 29 programs wanting its four cores, and 12 s in another run.
-- **The first message after a minute's rest** also waits for what's left of loading: about 2 s in all, and 5 to 12 s on that busy i7.
+- **The first message after a minute's rest** also waits for what's left of loading: 4 to 6 s in the page on the Windows runners, and 5 to 12 s in Node on that busy i7.
+  It starts when you start to talk, so only a message shorter than that waits for it.
 
 ## Who does what
 
@@ -204,7 +205,7 @@ Node on the test Mac). A part that doesn't match is *it couldn't start*, and mai
 
 **Its life:**
 
-- **Time limits:** 60 s to load, 30 s for a piece, and **60 s for everything after Done**, whatever is left to do. Loading took about 2 s, and up to 28 s in a busy container. The slowest 10 s piece
+- **Time limits:** 60 s to load, 30 s for a piece, and **60 s for everything after Done**, whatever is left to do. Loading took 4 to 6 s on the Windows runners, and up to 28 s in a busy container. The slowest 10 s piece
   took 13 s, on a swamped runner (measured). Past the limit it's closed, and said.
 - **Memory:** 1.1 to 1.2 GB once loaded, and 1.8 GB for about two seconds as it loads. It levelled off over 300 pieces. When memory ran out, the page died alone, and main and another
   page went on (4 of 4, measured in the container).
@@ -215,8 +216,9 @@ Node on the test Mac). A part that doesn't match is *it couldn't start*, and mai
 - **It's gone only when its process is.** Closing a page doesn't promise that. Main ends the process (`forcefullyCrashRenderer`), and opens no new page
   before Electron has said it's gone (`render-process-gone`). Otherwise there could be two, at over 1 GB each.
 - **It isn't slowed for being hidden** (`backgroundThrottling: false`). Chromium gives hidden pages less of the processor, and someone is waiting for this
-  one. What keeps Chord smooth is the free core. The typing measurement is made both ways, and this changes if typing needs it.
-- It's closed a minute after the last dictation, and right away when memory is low. What counts as low is measured in slice 1.
+  one. What keeps Chord smooth is the free core. Typing was
+  measured both ways, and so was the speed: no difference, on Windows or Linux.
+- It's closed a minute after the last dictation, and right away when memory is low. What counts as low is measured in slice 2a, where it's first asked: it isn't the same before loading as after.
 
 **Stated limits:**
 
