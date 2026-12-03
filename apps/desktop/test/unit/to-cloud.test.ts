@@ -9,7 +9,7 @@ import { describe, expect, it } from 'vitest';
 import type { SessionEvents } from '../../src/main/assistant/adapter';
 import type { ClaudeSession } from '../../src/main/assistant/claude';
 import type { CodexSession } from '../../src/main/assistant/codex';
-import { requestForCloud, resultForCloud, toCloud, type CloudMessage, type CloudResult, type Given, type ToCloud } from '../../src/main/assistant/to-cloud';
+import { requestForCloud, resultForCloud, toCloud, CloudMessage, CloudResult, type Given, type ToCloud } from '../../src/main/assistant/to-cloud';
 
 const thread: AssistantThread = { id: 't', chordId: 'c', title: '', provider: 'claude', model: null, providerSessionId: null, apps: [newAssistantApp('ollama')], left: false, scope: 'ask', createdAt: 0, updatedAt: 0, lastUsedAt: 0 };
 const request: AssistantMessage = { id: 'q', threadId: 't', createdAt: 2, body: { role: 'user', text: 'Write it nicely', attachments: [{ ref: 't1', url: 'https://news.example/a', title: 'News' }], from: [], sent: [] } };
@@ -120,6 +120,25 @@ describe('nothing goes round them (A1)', () => {
       void [plain, output, copied];
     };
     expect(never).toBeTypeOf('function');
+  });
+
+  it('what gets round the types ends where a session takes it: a copy made otherwise, or a cast', async () => {
+    const real = (await toCloud(what()))!;
+    const answered = resultForCloud({ text: 'x', from: [] }, [], []);
+    expect(CloudMessage.read(real).text).toContain('Write it nicely');
+    expect(CloudResult.read(answered)).toEqual({ text: 'x', isError: false });
+    // These two compile: TypeScript takes an object with everything of both for one of them.
+    const copied: CloudMessage = Object.assign({}, real, { text: 'MARKER' });
+    const result: CloudResult = Object.assign({}, answered, { text: 'MARKER' });
+    expect(() => CloudMessage.read(copied)).toThrow(TypeError);
+    expect(() => CloudResult.read(result)).toThrow(TypeError);
+    // And the two sessions take them by no other way.
+    expect(lines(/Cloud(Message|Result)\.read/)).toEqual([
+      'assistant/claude.ts: const out = CloudResult.read(await call(name, args));',
+      'assistant/claude.ts: const { text, images } = CloudMessage.read(message);',
+      "assistant/codex.ts: const { text, images } = CloudMessage.read(message);",
+      "assistant/codex.ts: const out = CloudResult.read(await this.events.onTool(String(params['tool'] ?? ''), (params['arguments'] as Record<string, unknown>) ?? {}));",
+    ]);
   });
 
   it('nothing else calls itself one, and only these places make one', () => {

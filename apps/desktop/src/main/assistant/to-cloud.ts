@@ -13,31 +13,52 @@ import type { SessionImage } from './adapter';
 let message: (text: string, images: readonly SessionImage[]) => CloudMessage;
 let result: (out: ToolOutput) => CloudResult;
 
-/** What a cloud app is given as a message. Only this file can make one. */
+/**
+ * What a cloud app is given as a message. Only this file can make one: its private fields keep a plain object, or a spread copy with
+ * other words, from having its type. What gets round the types (a cast, `Object.assign`) ends at `read`, the only way a session takes
+ * it: there's nothing in it for an object that wasn't made here.
+ */
 export class CloudMessage {
-  /** With it, only what this class made is one: a plain object, or a copy with other words, doesn't fit the type. */
-  // oxlint-disable-next-line no-unused-private-class-members -- it's there for the type alone
-  readonly #made = true;
-  private constructor(
-    readonly text: string,
-    readonly images: readonly SessionImage[],
-  ) {}
+  readonly #text: string;
+  readonly #images: readonly SessionImage[];
+  private constructor(text: string, images: readonly SessionImage[]) {
+    this.#text = text;
+    this.#images = images;
+  }
+  get text(): string {
+    return this.#text;
+  }
+  get images(): readonly SessionImage[] {
+    return this.#images;
+  }
+  static read(m: CloudMessage): { text: string; images: readonly SessionImage[] } {
+    return { text: m.#text, images: m.#images };
+  }
   static {
     message = (text, images) => new CloudMessage(text, images);
   }
 }
 
-/** What a cloud app is given as a tool's answer. Only this file can make one. */
+/** What a cloud app is given as a tool's answer. Only this file can make one, as above. */
 export class CloudResult {
-  // oxlint-disable-next-line no-unused-private-class-members -- it's there for the type alone
-  readonly #made = true;
-  private constructor(
-    readonly text: string | undefined,
-    readonly image: ToolOutput['image'],
-    readonly isError: boolean,
-  ) {}
+  readonly #out: Pick<ToolOutput, 'text' | 'image'> & { isError: boolean };
+  private constructor(out: ToolOutput) {
+    this.#out = { ...(out.text === undefined ? {} : { text: out.text }), ...(out.image ? { image: out.image } : {}), isError: out.isError ?? false };
+  }
+  get text(): string | undefined {
+    return this.#out.text;
+  }
+  get image(): ToolOutput['image'] {
+    return this.#out.image;
+  }
+  get isError(): boolean {
+    return this.#out.isError;
+  }
+  static read(r: CloudResult): Pick<ToolOutput, 'text' | 'image'> & { isError: boolean } {
+    return r.#out;
+  }
   static {
-    result = (out) => new CloudResult(out.text, out.image, out.isError ?? false);
+    result = (out) => new CloudResult(out);
   }
 }
 

@@ -12,7 +12,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import type { AssistantContextUsage, AssistantToolSpec } from '@chord/core';
 import { errorCopy, killTree, type CloudSession, type ProviderError, type SessionEvents, type SessionOptions } from './adapter';
-import type { CloudMessage, CloudResult } from './to-cloud';
+import { CloudMessage, CloudResult } from './to-cloud';
 import { cliPath, spawnSpec } from './launch';
 
 const SERVER = 'chord';
@@ -101,7 +101,7 @@ export async function mcpReply(message: { id?: unknown; method?: string; params?
   if (method === 'tools/call') {
     const name = String(params?.['name'] ?? '');
     const args = (params?.['arguments'] as Record<string, unknown>) ?? {};
-    const out = await call(name, args);
+    const out = CloudResult.read(await call(name, args));
     const content = out.image ? [{ type: 'image', data: out.image.data, mimeType: out.image.mimeType }] : [{ type: 'text', text: out.text ?? '' }];
     return { jsonrpc: '2.0', id, result: { content, isError: Boolean(out.isError) } };
   }
@@ -156,7 +156,8 @@ export class ClaudeSession implements CloudSession {
     return !this.ended;
   }
 
-  send({ text, images }: CloudMessage): void {
+  send(message: CloudMessage): void {
+    const { text, images } = CloudMessage.read(message);
     this.turnRunning = true;
     this.lastUsage = null;
     const pictures = images.map((image) => ({ type: 'image', source: { type: 'base64', media_type: image.mime, data: image.data } }));

@@ -13,7 +13,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import type { AssistantContextUsage } from '@chord/core';
 import { errorCopy, killTree, type CloudSession, type ProviderError, type SessionEvents, type SessionOptions } from './adapter';
-import type { CloudMessage, CloudResult } from './to-cloud';
+import { CloudMessage, CloudResult } from './to-cloud';
 import { cliPath, spawnSpec } from './launch';
 
 /** Default-on features that add tools (research §3.3). Unknown names are ignored by older versions. */
@@ -116,7 +116,8 @@ export class CodexSession implements CloudSession {
     return !this.ended;
   }
 
-  send({ text, images }: CloudMessage): void {
+  send(message: CloudMessage): void {
+    const { text, images } = CloudMessage.read(message);
     this.turnRunning = true;
     this.turnError = null;
     void this.ready.then((ok) => {
@@ -308,7 +309,7 @@ export class CodexSession implements CloudSession {
 
   private async onRequest(id: number, method: string, params: Record<string, unknown>): Promise<void> {
     if (method === 'item/tool/call') {
-      const out = await this.events.onTool(String(params['tool'] ?? ''), (params['arguments'] as Record<string, unknown>) ?? {});
+      const out = CloudResult.read(await this.events.onTool(String(params['tool'] ?? ''), (params['arguments'] as Record<string, unknown>) ?? {}));
       const contentItems = out.image ? [{ type: 'inputImage', imageUrl: `data:${out.image.mimeType};base64,${out.image.data}` }] : [{ type: 'inputText', text: out.text ?? '' }];
       return this.write({ id, result: { contentItems, success: !out.isError } });
     }
