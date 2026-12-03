@@ -43,6 +43,15 @@ const bridgeFor = (extensionId: string) => {
 
     addListener: (name: string, callback: any) => addExtensionListener(extensionId, name, callback),
     removeListener: (name: string, callback: any) => removeExtensionListener(extensionId, name, callback),
+    /** SPIKE: main says the extension was loaded again: bring this page's APIs back, and say how it went. */
+    onLiveAgain: (bringBack: () => Promise<string>) => {
+      ipcRenderer.on('crx-live-again', () => {
+        bringBack().then(
+          (how) => ipcRenderer.send('crx-live-again', how),
+          (error) => ipcRenderer.send('crx-live-again', `failed: ${error?.message ?? error}`),
+        )
+      })
+    },
 
     connectNative: (
       application: string,
@@ -98,7 +107,7 @@ function mainWorldScript(isContentScript: boolean, given?: Bridge, claim?: strin
   // To avoid this, JS bindings for RendererExtensionRegistry would be
   // required.
   // OFFSCREEN_DOCUMENT contexts do not have this function defined.
-  const manifest: chrome.runtime.Manifest =
+  let manifest: chrome.runtime.Manifest =
     (chrome.runtime?.id && chrome.runtime.getManifest?.()) || ({} as any)
 
   /**
@@ -755,6 +764,122 @@ function mainWorldScript(isContentScript: boolean, given?: Bridge, claim?: strin
       },
     },
   }
+
+  /* ---------- SPIKE: loaded again ---------- */
+
+  const isPage = !isContentScript && typeof document !== 'undefined'
+  /** What this page listens for on Chromium's own events, to be listened for again. */
+  const heard: { path: string[]; args: any[] }[] = []
+  const nativeEvents = [['runtime', 'onMessage'], ['runtime', 'onConnect'], ['storage', 'onChanged']]
+  const at = (root: any, path: string[]) => path.reduce((o, key) => o?.[key], root)
+  if (isPage) {
+    for (const path of nativeEvents) {
+      const event = at(chrome, path)
+      if (!event?.addListener) continue
+      const add = event.addListener.bind(event)
+      const remove = event.removeListener.bind(event)
+      event.addListener = (...args: any[]) => {
+        heard.push({ path, args })
+        add(...args)
+      }
+      event.removeListener = (callback: any) => {
+        const i = heard.findIndex((h) => h.path === path && h.args[0] === callback)
+        if (i >= 0) heard.splice(i, 1)
+        remove(callback)
+      }
+    }
+  }
+
+  /** `old`'s members replaced by `live`'s, each called on its own object, and the objects in it the same way. */
+  const graft = (old: any, live: any, depth: number) => {
+    const names = new Set<string>()
+    for (let o = live; o && o !== Object.prototype && o !== frameObject?.prototype; o = Object.getPrototypeOf(o)) {
+      for (const name of Object.getOwnPropertyNames(o)) if (name !== 'constructor') names.add(name)
+    }
+    for (const name of names) {
+      let value: any
+      try {
+        value = live[name]
+      } catch {
+        continue
+      }
+      try {
+        if (typeof value === 'function') {
+          Object.defineProperty(old, name, { value: (...args: any[]) => Reflect.apply(live[name], live, args), configurable: true, enumerable: true, writable: true })
+        } else if (value && typeof value === 'object' && !Array.isArray(value) && depth > 0) {
+          let mine: any
+          try {
+            mine = old[name]
+          } catch {
+            // Gone with the old one.
+          }
+          if (!mine || typeof mine !== 'object') mine = {}
+          graft(mine, value, depth - 1)
+          Object.defineProperty(old, name, { value: mine, configurable: true, enumerable: true, writable: true })
+        } else {
+          Object.defineProperty(old, name, { value, configurable: true, enumerable: true, writable: true })
+        }
+      } catch {
+        // One that can't be replaced stays as it was (a few of the old one's own, which throw as they're read).
+      }
+    }
+  }
+  let frameObject: any
+  const isOurs = new Set(['action', 'browserAction', 'commands', 'contextMenus', 'cookies', 'notifications', 'permissions', 'webNavigation', 'windows'])
+  let liveFrame: HTMLIFrameElement | undefined
+
+  const bringBack = async () => {
+    const started = performance.now()
+    // Only once this page has heard that the old one went: a frame made before goes with it.
+    const current = liveFrame ? (liveFrame.contentWindow as any)?.chrome : chrome
+    const gone = () => {
+      try {
+        return !current?.runtime?.id
+      } catch {
+        return true
+      }
+    }
+    while (!gone() && performance.now() - started < 3000) await new Promise((resolve) => setTimeout(resolve, 5))
+    const frame = document.createElement('iframe')
+    frame.setAttribute('style', 'display:none!important')
+    frame.setAttribute('aria-hidden', 'true')
+    frame.src = `${location.origin}/_generated_background_page.html`
+    await new Promise<void>((resolve, reject) => {
+      frame.onload = () => resolve()
+      setTimeout(() => reject(new Error('the frame did not load')), 2000)
+      document.documentElement.append(frame)
+    })
+    const live = (frame.contentWindow as any)?.chrome
+    if (!live?.runtime?.id) throw new Error('the frame has no living chrome')
+    frameObject = (frame.contentWindow as any).Object
+    liveFrame?.remove()
+    liveFrame = frame
+    manifest = live.runtime.getManifest()
+    for (const name of Object.getOwnPropertyNames(live)) {
+      let base: any
+      try {
+        base = live[name]
+      } catch {
+        continue
+      }
+      if (!base || typeof base !== 'object') continue
+      const definition = (apiDefinitions as any)[name]
+      if (definition?.shouldInject && !definition.shouldInject()) continue
+      const now = definition ? definition.factory(base) : base
+      let old = (chrome as any)[name]
+      if (!old || typeof old !== 'object') old = {}
+      graft(old, now, 3)
+      Object.defineProperty(chrome, name, { value: old, configurable: true, enumerable: true, writable: true })
+    }
+    // An API that came with the yes, all of it Chord's own.
+    for (const [name, definition] of Object.entries(apiDefinitions) as [string, any][]) {
+      if (!isOurs.has(name) || (chrome as any)[name] || (definition.shouldInject && !definition.shouldInject())) continue
+      Object.defineProperty(chrome, name, { value: definition.factory(undefined), configurable: true, enumerable: true, writable: true })
+    }
+    for (const { path, args } of heard) at(chrome, path)?.addListener(...args)
+    return `back in ${Math.round(performance.now() - started)} ms`
+  }
+  if (isPage) electron.onLiveAgain(bringBack)
 
   // Initialize APIs
   Object.keys(apiDefinitions).forEach((key: any) => {

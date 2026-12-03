@@ -31,6 +31,7 @@ export class StorageAPI {
 
     const sessionExtensions = ctx.session.extensions || ctx.session
     sessionExtensions.on('extension-unloaded', (_event, extension) => {
+      if (this.ctx.store.loadingAgain.has(extension.id)) return
       this.openToContent.delete(extension.id)
       const sessionArea = this.sessionAreas.get(extension.id)
       if (sessionArea) {

@@ -196,6 +196,9 @@ export class ExtensionRouter {
   /** Pages whose end is watched for their listeners. */
   private observedHosts: WeakSet<Electron.WebContents> = new WeakSet()
 
+  /** SPIKE */
+  loadingAgain?: Set<string>
+
   /** Chord: what each extension was given. Nothing, until it's there. */
   permissions?: { has(extensionId: string, permission: chrome.runtime.ManifestPermissions): boolean }
 
@@ -220,7 +223,9 @@ export class ExtensionRouter {
 
     const sessionExtensions = session.extensions || session
     sessionExtensions.on('extension-unloaded', (event, extension) => {
-      this.filterListeners((listener) => listener.extensionId !== extension.id)
+      // SPIKE: its open pages stay, and go on listening.
+      const again = this.loadingAgain?.has(extension.id)
+      this.filterListeners((listener) => listener.extensionId !== extension.id || Boolean(again && listener.type === 'frame' && listener.context === 'extension'))
       // Chord (#564): its events still waiting for a listener go with it, never to a later load of the same ID.
       this.dropWaiting(extension.id)
     })

@@ -92,6 +92,7 @@ export class ContextMenusAPI {
 
     const sessionExtensions = ctx.session.extensions || ctx.session
     sessionExtensions.on('extension-unloaded', (event, extension) => {
+      if (this.ctx.store.loadingAgain.has(extension.id)) return
       if (this.menus.has(extension.id)) {
         this.menus.delete(extension.id)
       }

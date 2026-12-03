@@ -29,6 +29,9 @@ export class ExtensionStore extends EventEmitter {
 
   urlOverrides: Record<string, string> = {}
 
+  /** SPIKE: extensions being loaded again to be given more: what they set stays. */
+  loadingAgain = new Set<string>()
+
   constructor(public impl: ChromeExtensionImpl) {
     super()
   }
@@ -204,6 +207,7 @@ export class ExtensionStore extends EventEmitter {
       return true
     }
     const result: unknown = await this.impl.requestPermissions(extension, permissions)
+    if (result === 'loaded again') return result
     return typeof result === 'boolean' ? result : false
   }
 }

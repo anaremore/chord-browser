@@ -188,10 +188,12 @@ export class BrowserActionAPI {
   private setupSession(session: Electron.Session) {
     const sessionExtensions = session.extensions || session
     sessionExtensions.on('extension-loaded', (event, extension) => {
+      if (this.ctx.store.loadingAgain.has(extension.id)) return
       this.processExtension(extension)
     })
 
     sessionExtensions.on('extension-unloaded', (event, extension) => {
+      if (this.ctx.store.loadingAgain.has(extension.id)) return
       this.removeActions(extension.id)
     })
   }

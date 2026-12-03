@@ -7,6 +7,8 @@
  */
 import { ElectronChromeExtensions } from '@chord/chrome-extensions';
 import type { BaseWindow, ContextMenuParams, MenuItem, Session, WebContents } from 'electron';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { proxies } from '../proxy';
 
 /** What a tab looks like to `chrome.tabs`, beyond what the library reads from the page itself. */
@@ -153,7 +155,13 @@ export class ExtensionHost {
         if (!window.isDestroyed()) callbacks.closeWindow(window);
       },
       // Optional permissions (`permissions.request`) are refused until Chord can ask you first.
-      requestPermissions: async () => false,
+      requestPermissions: async (ext, request) => {
+        // SPIKE: yes after a moment, as if you'd pressed Allow.
+        if (process.env['CHORD_SPIKE_GRANT'] !== '1') return false;
+        await new Promise((resolve) => setTimeout(resolve, 700));
+        await this.grantAndLoadAgain(ext, request);
+        return 'loaded again' as unknown as boolean;
+      },
       openActionPopup: ({ extensionId, tab, window, url }) => callbacks.openPopup({ extensionId, tab, window, url }),
     });
     this.lib.on('browser-action-updated', () => callbacks.actionsChanged());
@@ -176,6 +184,22 @@ export class ExtensionHost {
       this.workers.set(id, startWorker(() => this.startWorkerOf(id), undefined, () => !this.session.extensions.getExtension(id)));
     }
     return ext;
+  }
+
+  /** SPIKE: what was allowed, required in its manifest, and the extension loaded again. */
+  private async grantAndLoadAgain(ext: Electron.Extension, request: { permissions?: string[]; origins?: string[] }): Promise<void> {
+    const file = join(ext.path, 'manifest.json');
+    const manifest = JSON.parse(readFileSync(file, 'utf8').replace(/^\s+/, '')) as { permissions?: string[]; host_permissions?: string[] };
+    manifest.permissions = [...new Set([...(manifest.permissions ?? []), ...(request.permissions ?? [])])];
+    manifest.host_permissions = [...new Set([...(manifest.host_permissions ?? []), ...(request.origins ?? [])])];
+    writeFileSync(file, JSON.stringify(manifest, null, 2));
+    const started = performance.now();
+    const back = await this.lib.loadAgain(ext.id, async () => {
+      this.unload(ext.id);
+      await this.load(ext.path);
+      console.log(`[spike] loaded again in ${Math.round(performance.now() - started)} ms`);
+    });
+    console.log(`[spike] pages: ${JSON.stringify(back)}, ${Math.round(performance.now() - started)} ms in all`);
   }
 
   /** Each extension's loads and unloads, counted: a send for one load is never retried into the next (#564). */

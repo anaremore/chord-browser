@@ -1,5 +1,5 @@
 // Modified by Chord contributors, 2026-10-22: the preloadPath option, and getActionState(), getActionIcon(), activateAction(), getActionMenuItems() and enableStaticRulesets() for the app. See CHORD-CHANGES.md in this package.
-import { session as electronSession } from 'electron'
+import { session as electronSession, webContents } from 'electron'
 import { EventEmitter } from 'node:events'
 import path from 'node:path'
 import { existsSync } from 'node:fs'
@@ -124,6 +124,7 @@ export class ElectronChromeExtensions extends EventEmitter {
 
     const router = new ExtensionRouter(session)
     const store = new ExtensionStore(impl)
+    router.loadingAgain = store.loadingAgain
 
     const ctx = {
       emit: this.emit.bind(this),
@@ -259,6 +260,36 @@ export class ElectronChromeExtensions extends EventEmitter {
    */
   async dispatchRuntimeInstalled(extensionId: string, details: chrome.runtime.InstalledDetails) {
     return await this.api.runtime.dispatchInstalled(extensionId, details)
+  }
+
+  /** SPIKE: load an extension again, its open pages and what it set kept, and those pages' APIs brought back. */
+  async loadAgain(extensionId: string, load: () => Promise<unknown>) {
+    const origin = `chrome-extension://${extensionId}`
+    const pages = webContents.getAllWebContents().filter((c) => {
+      try {
+        return c.session === this.ctx.session && c.mainFrame.origin === origin
+      } catch {
+        return false
+      }
+    })
+    this.ctx.store.loadingAgain.add(extensionId)
+    try {
+      await load()
+    } finally {
+      this.ctx.store.loadingAgain.delete(extensionId)
+    }
+    const back = await Promise.all(
+      pages.map(
+        (page) =>
+          new Promise((resolve) => {
+            const done = (_e: unknown, result: unknown) => resolve(result)
+            page.mainFrame.ipc.once('crx-live-again', done)
+            page.mainFrame.send('crx-live-again', extensionId)
+            setTimeout(() => resolve('no answer'), 3000)
+          }),
+      ),
+    )
+    return back
   }
 
   /**

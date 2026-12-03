@@ -197,6 +197,7 @@ export class PermissionsAPI {
 
   constructor(private ctx: Omit<ExtensionContext, 'permissions'>) {
     const handle = this.ctx.router.apiHandler()
+    this.ctx.router.apiEvents()(['permissions.onAdded', 'permissions.onRemoved'], { permission: 'none' })
     handle('permissions.contains', this.contains, { permission: 'none' })
     handle('permissions.getAll', this.getAll, { permission: 'none' })
     handle('permissions.remove', this.remove, { permission: 'none' })
@@ -283,8 +284,18 @@ export class PermissionsAPI {
       throw new Error('Permissions request includes undeclared origin')
     }
 
+    // SPIKE: what it has already is a yes at once, as in Chrome.
+    const has =
+      (request.permissions ?? []).every((p) => permissions.permissions.includes(p)) &&
+      (request.origins ?? []).every((o) => permissions.explicitOrigins.some((g) => explicitOriginContains(g, o)))
+    if (has) return true
+
     const granted = await this.ctx.store.requestPermissions(extension, request)
     if (!granted) return false
+    if (granted === 'loaded again') {
+      this.ctx.router.sendEvent(extension.id, 'permissions.onAdded', request)
+      return true
+    }
 
     if (request.origins) {
       for (const origin of request.origins) {
