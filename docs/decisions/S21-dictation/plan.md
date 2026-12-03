@@ -269,7 +269,7 @@ Node on the test Mac). A part that doesn't match is *it couldn't start*, and mai
 ## While it listens
 
 - The box is the sign: a red dot, *Listening*, bars that move with your voice, and the time. Screen readers hear
-  *Listening* and *Done*. With reduced motion the bars change in steps.
+  *Listening* and *Done*.
 - **Dictation takes Enter and Esc first, whatever else is held,** before the box's own keys. With a card waiting in the
   chat, ⌘↵ / Ctrl+↵ approves it and Esc refuses it (`Assistant.tsx`, read). While you dictate they do neither.
   - **Enter** is Done while listening. During *Writing it down…* it does nothing, so it can't send half a message.
