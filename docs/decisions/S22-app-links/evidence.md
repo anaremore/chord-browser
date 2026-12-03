@@ -50,15 +50,25 @@ three systems. "By" is the event's `initiator`. The request came 0 to 3 ms after
 | A link to B, which redirects | the two for B's address, `will-navigate`, then **`will-redirect`** with the app link, request | the page | the page (A) |
 | A frame whose address is B's, which redirects | the two for B's address, then **`will-redirect`**, request | the frame | the page (A) |
 
-- **Every request had an event with the same address right before it:** `will-frame-navigate`, or `will-redirect` after a
+- **Someone else sends the page** (a third probe; on Linux so far):
+
+| Way in | The frame that goes | By | The request |
+| --- | --- | --- | --- |
+| A frame of B's sets `top.location`, with a click | the page (A) | **the frame, origin B** | B, not the main frame |
+| The same, and the frame is removed at once (by the page, by its parent in B, or in the same script) | the page (A) | **still the frame, origin B** | B |
+| Another tab (B, which opened this one) sets its `location` | the other tab's page (A) | **B's page** | B, and **it comes for B's tab**, where nothing navigated |
+| The same, and B closes itself at once | the same | **still B's page** | the same |
+
+  So the initiator was there each time. Electron's typings say it can be `null` once its frame is gone, so that's refused all the
+  same.
+- **Every other request had an event with the same address, in the same tab, right before it:** `will-frame-navigate`, or `will-redirect` after a
   redirect. The event has the frame and who started it, so Chord takes them from there, never from the request.
 - **Two at once** came as two whole sequences, one after the other.
-- On Linux, the link rows (a click, Enter) got no navigation in this probe: the first window there didn't take the input. A
-  click on a link to B did.
+- On Linux, the two plain link rows (a click, Enter) are from the third probe: in the second, its first window took no input.
 
 ## Whose click it was
 
-- Main hears every click: `before-mouse-event` and `input-event`. Neither says which frame it was for.
+- Main heard each click this probe sent: `before-mouse-event` and `input-event`. Neither says which frame it was for.
 - **`focusedFrame` can't tell.** A 20-pixel frame of B's that called `window.focus()` every 150 ms was the focused frame as the
   person clicked on A, on all three systems.
 - **The page's own `navigator.userActivation` can't tell main.** It was right (A active, B never), but main can only read it in the
@@ -106,6 +116,7 @@ three systems. "By" is the event's `initiator`. The request came 0 to 3 ms after
 ## Not measured
 
 - Packages that keep Chord from the system (Flatpak, Snap), where it may not see the apps.
+- *Someone else sends the page* on Windows and macOS: CI hadn't run them yet.
 - A real click in a cross-site frame: the first probe's rows used a script with a user gesture.
 - `window.open` and `target="_blank"` as Chord handles them: the probe let a real window open, and Chord doesn't.
 - macOS taking the kinds of link of an app that was only unpacked in Downloads (published, not tried here).
