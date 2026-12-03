@@ -33,8 +33,11 @@ export function useDictation(has: boolean, input: RefObject<HTMLTextAreaElement 
   });
   useEffect(() => {
     let last = '';
-    // What came as you talk: where in the box, how much of it, and the text that was selected there.
-    let live: { from: number; length: number; space: number; was: string } | null = null;
+    /**
+     * What came as you talk: where in the box, all of it, the space after it, the text that was selected there, and in how many steps Undo has it
+     * (null when it hasn't: the words came while you were somewhere else).
+     */
+    let live: { from: number; text: string; space: string; was: string; steps: number | null } | null = null;
     const offSign = api.dictation.onSign((sign) => {
       // Ten a second while it listens: only what changes what's shown here.
       const soon = sign.is === 'listening' && DICTATION_MAX_SECONDS - sign.seconds <= SOON;
@@ -46,52 +49,76 @@ export function useDictation(has: boolean, input: RefObject<HTMLTextAreaElement 
       else if (sign.is === 'working') announce('Writing it down');
       // Nothing went wrong, so it's said when it's quiet. (A problem's line is an alert of its own.)
       else if (sign.is === 'failed' && sign.left) announce(`${lineFor(sign, 'linux')!.text} Put it in?`);
-      if (sign.is === 'asking' || sign.is === 'off') {
-        if (live && sign.is === 'off') announce('Done');
-        live = null;
+      if (live && (sign.is === 'off' || sign.is === 'failed')) {
+        asOne(live);
+        if (sign.is === 'off') announce('Done');
       }
+      if (sign.is === 'asking' || sign.is === 'off') live = null;
       setShown(sign.is === 'failed' ? sign : sign.is === 'listening' ? { is: 'listening', soon } : { is: sign.is });
     });
-    /** `text` in place of what's from `from` to `to` in the box. The cursor goes after it, or after `then` of it. */
-    const write = (box: HTMLTextAreaElement, from: number, to: number, text: string, then = text.length) => {
-      const { value } = box;
-      // As typed text is, so Undo takes them out. Not while you're typing somewhere else by now: that keeps the keyboard, and the words are put in the box's text.
+    /** Something done to the box's text as typing does it, so Undo knows it. Not while you're typing somewhere else by now: that keeps the keyboard. Whether it was. */
+    const typed = (box: HTMLTextAreaElement, edit: () => void): boolean => {
       const { activeElement } = document;
-      if (activeElement === document.body || box.parentElement!.contains(activeElement)) {
-        const { readOnly } = box;
-        box.readOnly = false;
-        box.focus();
+      if (activeElement !== document.body && !box.parentElement!.contains(activeElement)) return false;
+      const { readOnly } = box;
+      box.readOnly = false;
+      box.focus();
+      edit();
+      box.readOnly = readOnly;
+      return true;
+    };
+    /** `text` in place of what's from `from` to `to` in the box, and the cursor after it. Whether Undo knows it. */
+    const write = (box: HTMLTextAreaElement, from: number, to: number, text: string, after = ''): boolean => {
+      const { value } = box;
+      const known = typed(box, () => {
         box.setSelectionRange(from, to);
-        document.execCommand(text ? 'insertText' : 'delete', false, text);
-        box.setSelectionRange(from + then, from + then);
-        box.readOnly = readOnly;
-      }
-      latest.current(value.slice(0, from) + text + value.slice(to));
+        document.execCommand(text + after ? 'insertText' : 'delete', false, text + after);
+        box.setSelectionRange(from + text.length, from + text.length);
+      });
+      latest.current(value.slice(0, from) + text + after + value.slice(to));
+      return known;
+    };
+    /** One Undo for all that came: its steps are taken back, and it's put in again as one. */
+    const asOne = (all: NonNullable<typeof live>) => {
+      const box = input.current;
+      if (!box || all.steps === null || all.steps < 2) return;
+      const { value } = box;
+      const known = typed(box, () => {
+        for (let i = 0; i < all.steps!; i++) document.execCommand('undo');
+        box.setSelectionRange(all.from, all.from + all.was.length);
+        document.execCommand('insertText', false, all.text + all.space);
+        box.setSelectionRange(all.from + all.text.length, all.from + all.text.length);
+      });
+      if (!known) return;
+      all.steps = 1;
+      latest.current(value);
     };
     const offWords = api.dictation.onWords(({ text, how }) => {
       const box = input.current;
       if (!box) return;
       const { selectionStart: from, selectionEnd: to, value } = box;
       if (how === 'back') {
-        if (live) write(box, live.from, live.from + live.length + live.space, live.was);
+        if (live) write(box, live.from, live.from + live.text.length + live.space.length, live.was);
         live = null;
         return;
       }
       if (how === 'more' && live) {
-        write(box, live.from + live.length, live.from + live.length, text);
-        live.length += text.length;
+        const at = live.from + live.text.length;
+        const known = write(box, at, at, text);
+        live.steps = known && live.steps !== null ? live.steps + 1 : null;
+        live.text += text;
         return;
       }
-      const words = wordsAt(value.slice(0, from), text, value.slice(to));
+      const [before, after] = [value.slice(0, from), value.slice(to)];
       if (how === 'all') {
-        write(box, from, to, words);
+        write(box, from, to, wordsAt(before, text, after));
         announce('Done');
         return;
       }
       // The space before what's after the cursor stays there.
-      const length = wordsAt(value.slice(0, from), text, '').length;
-      live = { from, length, space: words.length - length, was: value.slice(from, to) };
-      write(box, from, to, words);
+      const words = wordsAt(before, text, '');
+      const space = wordsAt(before, text, after).slice(words.length);
+      live = { from, text: words, space, was: value.slice(from, to), steps: write(box, from, to, words, space) ? 1 : null };
     });
     return () => {
       offSign();

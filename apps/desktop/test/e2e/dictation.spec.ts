@@ -321,6 +321,7 @@ test('in a box you made taller: it stays as tall while it listens, its buttons a
 test('Enter in a new chat, and you talk on at once: it’s the same chat as it gets its id, and the words are in its box', async () => {
   await open(true);
   await box.fill('hello');
+  await app.evaluate(({ webContents }) => webContents.getAllWebContents().find((c) => c.getURL().includes('shell'))!.focus());
   await press('Enter');
   await press('D', HOLD);
   await expect(panel.getByText('Hello from the fake.')).toBeVisible();
