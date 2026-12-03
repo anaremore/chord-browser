@@ -36,7 +36,8 @@ export async function moved(from: string, to: string): Promise<void> {
 /** On its way out: what's left of one goes with the next `tidyModels`. */
 const GONE = /^[0-9a-f]{16}(\.part)?-[0-9a-f]{8}\.gone$/;
 
-const deleted = (path: string): Promise<void> => rm(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+/** Windows may hold a file a moment longer. A link goes, and not what it leads to. */
+export const deleted = (path: string): Promise<void> => rm(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 
 /** Takes a model's folder away, all of it or none: out of the way by one rename, and then deleted. Only a folder, as Chord makes it: never a link, nor a file of that name. Rejects if it's still there. */
 export async function takeAway(root: string, name: string): Promise<void> {

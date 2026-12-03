@@ -24,8 +24,8 @@ export const WAYS: Readonly<Record<DictationKind, Way>> = {
 };
 
 const mb = (bytes: number): number => Math.floor(bytes / 1_000_000);
-/** *240 of 670 MB*. */
-export const arrived = (kind: DictationKind, have: number): string => `${mb(have)} of ${WAYS[kind].size}`;
+/** *240 of 670 MB*. Never more than that: the size in words is a round one. */
+export const arrived = (kind: DictationKind, have: number): string => `${Math.min(mb(have), Number.parseInt(WAYS[kind].size, 10))} of ${WAYS[kind].size}`;
 /** *1.5 GB*. */
 export const gigabytes = (bytes: number): string => `${(Math.ceil(bytes / 100_000_000) / 10).toFixed(1)} GB`;
 
@@ -41,6 +41,8 @@ export const picksUp = (state: SpeechModelState): boolean => state.is === 'stopp
 /** Under *The download stopped*: why, and what there is. */
 export const stopped = (kind: DictationKind, state: Extract<SpeechModelState, { is: 'stopped' }>): string =>
   [WHY[state.why], picksUp(state) ? `Chord has ${arrived(kind, state.have)} and picks up from there.` : ''].filter(Boolean).join(' ') || 'None of it is here yet.';
+/** There's some of it that takes up room, and nothing is being done with it: it can be removed. */
+export const hasRest = (state: SpeechModelState): boolean => state.is === 'stopped' || (state.is === 'room' && state.have > 0);
 /** What's wrong with it, if anything is. */
 export function wrongWith(kind: DictationKind, state: SpeechModelState): string | null {
   switch (state.is) {

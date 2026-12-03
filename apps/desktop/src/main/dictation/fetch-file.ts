@@ -6,6 +6,7 @@
  *   `us.aws.cdn.hf.co` for the big files and to `huggingface.co` for the small one (seen 2026-12-03).
  * - **It goes on from what's there** only with a `206` from exactly that byte, of a file of the pinned size. A `200` is the whole file, so
  *   it starts over.
+ * - **What's here isn't given up for something else:** a `200` has to say the pinned length first.
  * - **Never more than the pinned size,** whatever is sent.
  */
 import { constants } from 'node:fs';
@@ -101,6 +102,9 @@ export async function fetchFile({ url, path, size, have, ask, allowed, signal, g
     if (status >= 500 || status === 408 || status === 429) return over('broke');
     if (status !== 200 && !(have > 0 && status === 206)) return 'no';
     if (status === 206 && answer.header('content-range') !== `bytes ${have}-${size - 1}/${size}`) return 'no';
+    // All of it over again, or a page that isn't it: told by its length, before what's here makes way. Without one, only where nothing is.
+    const length = answer.header('content-length');
+    if (status === 200 && length !== String(size) && (length !== null || have > 0)) return over('broke');
     const from = status === 206 ? have : 0;
     const file = await open(path, OWN | (from > 0 ? constants.O_RDWR : constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC));
     try {

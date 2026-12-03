@@ -220,7 +220,7 @@ describe('stopped, and going on', () => {
         yield bytes.subarray(from, from + GETS_ON);
         if (from + GETS_ON < bytes.length) throw new Error('gone');
       })();
-      return { status: from > 0 ? 206 : 200, header: () => `bytes ${from}-${bytes.length - 1}/${bytes.length}`, body, drop: () => undefined };
+      return { status: from > 0 ? 206 : 200, header: (name) => (name === 'content-length' ? String(bytes.length - from) : `bytes ${from}-${bytes.length - 1}/${bytes.length}`), body, drop: () => undefined };
     };
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
     const s = store({ model: long, ask: breaks });
@@ -351,6 +351,37 @@ describe('what came is wrong', () => {
 });
 
 describe('room', () => {
+  /** A disk of this size, with what's really there taken off. */
+  const disk = (size: number) => async () => size - (existsSync(root) ? readdirSync(root, { recursive: true, withFileTypes: true }).reduce((sum, at) => sum + (at.isFile() ? statSync(join(at.parentPath, at.name)).size : 0), 0) : 0);
+  const EXTRA = SMALL.files['encoder.data']!.length + SMALL.files['encoder.onnx']!.length;
+
+  it('ended as it was split, with just room for it: what was made isn’t in the way of making it again', async () => {
+    for (const [name, bytes] of Object.entries(SMALL.published)) {
+      mkdirSync(join(root, part), { recursive: true });
+      writeFileSync(join(root, part, name), bytes);
+    }
+    mkdirSync(join(root, part, 'made'));
+    for (const name of ['encoder.data', 'encoder.onnx']) writeFileSync(join(root, part, 'made', name), Buffer.alloc(SMALL.files[name]!.length, 7));
+    const s = store({ free: disk(TOTAL + EXTRA + 200_000_000) });
+    s.own.start();
+    await s.until('ready');
+    whole();
+    expect(asked).toEqual([]);
+  });
+
+  it('the disk is full with most of it here: how much is said, and it can be removed', async () => {
+    let disks = disk(TOTAL + EXTRA + 200_000_000);
+    const s = store({ free: () => disks() });
+    disks = disk(TOTAL + EXTRA + 200_000_000 - 1);
+    mkdirSync(join(root, part), { recursive: true });
+    writeFileSync(join(root, part, NAMES[0]!), SMALL.published[NAMES[0]!]!);
+    s.own.start();
+    await s.until('room');
+    expect(s.own.state).toMatchObject({ is: 'room', have: SMALL.published[NAMES[0]!]!.length });
+    await s.own.cancel();
+    expect([s.own.state, here()]).toEqual([{ is: 'none' }, []]);
+  });
+
   it('the disk fills as it comes: said as that, with how much it needs', async () => {
     const s = store({ ask: async () => Promise.reject(Object.assign(new Error('full'), { code: 'ENOSPC' })) });
     s.own.start();
@@ -363,7 +394,7 @@ describe('room', () => {
     const s = store({ free: async () => needs - 1 });
     s.own.start();
     await s.until('room');
-    expect([s.own.state, asked]).toEqual([{ is: 'room', needs }, []]);
+    expect([s.own.state, asked]).toEqual([{ is: 'room', needs, have: 0 }, []]);
     const just = store({ free: async () => needs });
     just.own.start();
     await just.until('ready');

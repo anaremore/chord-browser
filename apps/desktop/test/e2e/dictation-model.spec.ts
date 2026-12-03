@@ -330,8 +330,16 @@ test('the card is the one that’s being got, also when that’s the other; in a
   await calm();
   await card('Getting the speech model').getByRole('button', { name: 'Cancel' }).click();
   const ask = card('Talk instead of typing');
-  // The one you chose.
+  // The one you chose. Another one chosen in Settings meanwhile is the card's too.
   await expect(ask).toContainText('Your words show as you talk');
+  await runAction(shell, 'app.settings');
+  const choices = await pageWhere(app, isSettings);
+  await choices.getByRole('navigation').getByText('Assistant', { exact: true }).click();
+  for (const [way, words] of [['Writes when you stop', 'when you stop talking'], ['Shows words as you talk', 'Your words show as you talk']] as const) {
+    await choices.getByRole('radio', { name: way }).click();
+    await expect(ask).toContainText(words);
+  }
+  await closeSettings(app);
   /** The box is whole, and over it the card has *Download* with what it accepts and how much it is, all of them in sight. */
   const fits = async () => {
     const at = async (what: Locator) => (await what.boundingBox())!;

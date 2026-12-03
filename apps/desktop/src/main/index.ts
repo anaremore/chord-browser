@@ -175,12 +175,16 @@ const presses = new Presses();
 let dictation: Promise<DictationService | null> | undefined;
 /** The speech models' folder. A development build can be given another, and other pages for its engine and microphone (the tests' own). */
 const speechModels = () => devEnv('CHORD_SPEECH_MODELS') ?? join(app.getPath('userData'), 'speech-models');
-const modelNow = () => modelInUse(browser?.store.state.settings.assistant.dictation ?? null, modelsHere(speechModels()));
+const modelNow = (at = modelsHere(speechModels())) => modelInUse(browser?.store.state.settings.assistant.dictation ?? null, at);
 const dictationOn = () => {
   const settings = browser?.store.state.settings.assistant;
   return dictationBuilt({ packaged: app.isPackaged }) && Boolean(settings?.enabled && settings.dictate);
 };
-const speechModelsView = (service: DictationService): SpeechModelsView => ({ states: service.modelStates, wants: browser!.store.state.settings.assistant.dictation ?? modelsHere(speechModels()).suits, used: modelNow(), writing: service.writing, short: service.short });
+const speechModelsView = (service: DictationService): SpeechModelsView => {
+  // One look at the disk: this is made for every megabyte that comes.
+  const at = modelsHere(speechModels());
+  return { states: service.modelStates, wants: browser!.store.state.settings.assistant.dictation ?? at.suits, used: modelNow(at), writing: service.writing, short: service.short };
+};
 const makeDictation = () =>
   import('./dictation/service').then(({ DictationService }) => {
     const test = devEnv('CHORD_SPEECH_TEST');
@@ -191,7 +195,7 @@ const makeDictation = () =>
       chat: (windowId) => assistant?.chatIn(windowId) ?? null,
       on: dictationOn,
       models: speechModels(),
-      model: modelNow,
+      model: () => modelNow(),
       after: () => {
         if (modelsHere(speechModels()).here.includes('after')) browser?.store.dispatch({ t: 'settings.set', settings: { assistant: { dictation: 'after' } } });
         else browser?.openSettings('assistant');
@@ -1343,7 +1347,11 @@ if (!app.requestSingleInstanceLock()) {
     // Chord's icon shows its tabs' counts added up.
     watchAppBadge(browser.store);
     browser.store.subscribe((change) => {
-      if (change.patches.some((p) => p.path[0] === 'settings' && p.path[1] === 'assistant' && p.path[2] === 'dictation')) tellDictation((d) => d.modelChanged());
+      if (change.patches.some((p) => p.path[0] === 'settings' && p.path[1] === 'assistant' && p.path[2] === 'dictation')) {
+        tellDictation((d) => d.modelChanged());
+        // The box's card offers the one you chose now.
+        tellModels();
+      }
       if (change.patches.some((p) => p.path[0] === 'settings' && p.path[1] === 'assistant') && !dictationOn()) tellDictation((d) => d.off());
       if (change.patches.some((p) => p.path[0] === 'settings' && p.path[1] === 'colorScheme')) followScheme();
       // Spelling settings (and where dictionaries come from) apply to every profile's session at once,

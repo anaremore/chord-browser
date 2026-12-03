@@ -13,12 +13,12 @@
  *   the older ones' ids (`RETIRED`), and takes them away once its own is there. *Remove* takes away this model, and those.
  */
 import { lstatSync } from 'node:fs';
-import { mkdir, rm } from 'node:fs/promises';
+import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { SpeechModelState as ModelState, SpeechStoppedWhy as StoppedWhy } from '@chord/core';
 import { speechDownload, type SpeechModel } from '@chord/core/speech-models';
 import { fetchFile, SILENT_MS, type Ask, type Fetched } from './fetch-file';
-import { hasModel, kindOf, moved, takeAway } from './model-files';
+import { deleted, hasModel, kindOf, moved, takeAway } from './model-files';
 import type { ModelAnswer, ModelJob } from './model-job';
 
 /** Models an earlier Chord used: theirs to take away, once this one's is there. */
@@ -58,7 +58,7 @@ export interface ModelStoreDeps {
 /** Nothing of what's written goes through a link: one that's there, or anything else that isn't Chord's own, makes way. */
 async function ours(path: string, kind: 'folder' | 'file'): Promise<void> {
   const is = kindOf(path);
-  if (is !== null && is !== kind) await rm(path, { recursive: true, force: true });
+  if (is !== null && is !== kind) await deleted(path);
 }
 
 export class ModelStore {
@@ -159,10 +159,14 @@ export class ModelStore {
     // What's made is there beside what it's made of, for a moment.
     const result = split ? files.filter(({ name }) => name === split.graph || name === split.data) : [];
     const extra = result.reduce((sum, { size }) => sum + size, 0);
+    /** What's missing of it, and what's made beside it. Once all of it is here, only that. */
+    const full = (needs = this.total - this.have() + extra + SPARE): ModelState => ({ is: 'room', needs, have: this.have() });
     const room = async (): Promise<ModelState | null> => {
-      const needs = this.total - this.have() + extra + SPARE;
-      return (await this.deps.free(this.part)) < needs ? { is: 'room', needs } : null;
+      const state = full();
+      return state.is === 'room' && (await this.deps.free(this.part)) < state.needs ? state : null;
     };
+    // Made by a start that was ended: it's made again, so it isn't in the way of that.
+    await deleted(made);
     const short = await room();
     if (short) return short;
     /** Checked, split, and what came of it checked. */
@@ -183,7 +187,7 @@ export class ModelStore {
       for (const file of source.files) {
         const how = await this.fetched(file, signal);
         if (how === 'stopped') return this.stopped('you');
-        if (how === 'full') return { is: 'room', needs: this.total - this.have() + extra + SPARE };
+        if (how === 'full') return full();
         if (how !== 'done') return this.stopped(how);
       }
       through = 0;
@@ -192,25 +196,24 @@ export class ModelStore {
       if (signal.aborted) return this.stopped('you');
       if (bad.length === 0) break;
       // Never used, and fetched once more: a byte lost on the way. Wrong again, it's what they have there.
-      for (const name of bad) await rm(join(this.part, name), { force: true });
+      for (const name of bad) await deleted(join(this.part, name));
       if (round > 0) return this.stopped('wrong');
       this.set({ is: 'fetching', have: this.have(), total: this.total });
     }
     const still = await room();
     if (still) return still;
-    await rm(made, { recursive: true, force: true });
     await mkdir(made);
     if (split) {
       const answer = await work({ op: 'split', from: join(this.part, split.from), graph: join(made, split.graph), data: join(made, split.data), gentle }, signal, did);
       if (signal.aborted) return this.stopped('you');
       if ('failed' in answer) {
-        await rm(made, { recursive: true, force: true });
-        return answer.failed === 'ENOSPC' || answer.failed === 'EDQUOT' ? { is: 'room', needs: extra + SPARE } : this.stopped('wrong');
+        await deleted(made);
+        return answer.failed === 'ENOSPC' || answer.failed === 'EDQUOT' ? full(extra + SPARE) : this.stopped('wrong');
       }
       const off = await wrong(made, result);
       if (signal.aborted) return this.stopped('you');
       if (off.length > 0) {
-        await rm(made, { recursive: true, force: true });
+        await deleted(made);
         return this.stopped('wrong');
       }
     }

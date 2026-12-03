@@ -82,6 +82,18 @@ describe('going on where it was', () => {
     expect([how, there().equals(FILE), got[0]]).toEqual(['done', true, 0]);
   });
 
+  it('a page instead of it, with a `200`: what’s here stays, and it’s tried again', async () => {
+    for (const answer of [
+      (_: unknown, r: ServerResponse) => void r.writeHead(200, { 'content-length': 5 }).end('sorry'),
+      // No length: it may be anything.
+      (_: unknown, r: ServerResponse) => void (r.writeHead(200), r.write('sor'), r.end('ry')),
+    ]) {
+      answers = answer;
+      expect((await fetched({ have: 2000 })).how).toBe('broke');
+      expect(there().equals(FILE.subarray(0, 2000))).toBe(true);
+    }
+  });
+
   it.each([
     ['another start', rest(1999, `bytes 1999-${FILE.length - 1}/${FILE.length}`)],
     ['another size', rest(2000, 'bytes 2000-5999/6000')],

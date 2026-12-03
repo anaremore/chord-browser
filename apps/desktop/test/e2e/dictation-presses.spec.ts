@@ -20,7 +20,7 @@ let panel: Locator;
 let box: Locator;
 
 const NONE: SpeechModelState = { is: 'none' };
-const LIVE = { none: NONE, fetching: { is: 'fetching', have: 240e6, total: 660e6 }, stopped: { is: 'stopped', why: 'you', have: 240e6, total: 660e6 }, broke: { is: 'stopped', why: 'broke', have: 240e6, total: 660e6 }, room: { is: 'room', needs: 1.5e9 }, damaged: { is: 'damaged' }, ready: { is: 'ready' } } as const satisfies Record<string, SpeechModelState>;
+const LIVE = { none: NONE, fetching: { is: 'fetching', have: 240e6, total: 660e6 }, stopped: { is: 'stopped', why: 'you', have: 240e6, total: 660e6 }, broke: { is: 'stopped', why: 'broke', have: 240e6, total: 660e6 }, room: { is: 'room', needs: 1.5e9, have: 0 }, full: { is: 'room', needs: 1.5e9, have: 240e6 }, damaged: { is: 'damaged' }, ready: { is: 'ready' } } as const satisfies Record<string, SpeechModelState>;
 const view = (live: SpeechModelState, more: Partial<SpeechModelsView> = {}): SpeechModelsView => ({ states: { live, after: NONE }, wants: 'live', used: live.is === 'ready' ? 'live' : null, writing: null, short: null, ...more });
 
 test.beforeAll(async () => {
@@ -145,9 +145,10 @@ test.describe('one thing happens, and it’s the first', () => {
     ['Remove it', LIVE.stopped, ['cancel live']],
     ['Continue', LIVE.stopped, ['download live']],
     ['Try again', LIVE.room, ['download live']],
+    ['Remove it', LIVE.full, ['cancel live']],
     ['Download again', LIVE.damaged, ['download live']],
   ] as const)
-    test(`the card’s ${label}`, async () => {
+    test(`the card’s ${label}${live === LIVE.full ? ', on a full disk' : ''}`, async () => {
       for (const [how, press] of Object.entries(WAYS)) {
         await open(view(live));
         const button = card().getByRole('button', { name: label, exact: true });
@@ -176,9 +177,10 @@ test.describe('one thing happens, and it’s the first', () => {
     ['Cancel', LIVE.fetching, 'cancel live'],
     ['Remove it', LIVE.stopped, 'cancel live'],
     ['Continue', LIVE.stopped, 'download live'],
+    ['Remove it', LIVE.full, 'cancel live'],
     ['Remove', LIVE.ready, 'remove live'],
   ] as const)
-    test(`Settings’ ${label}`, async () => {
+    test(`Settings’ ${label}${live === LIVE.full ? ', on a full disk' : ''}`, async () => {
       // A removal takes a moment: what comes then is no one's press either.
       for (const late of [0, 200])
         for (const [how, press] of Object.entries(WAYS)) {
@@ -270,6 +272,18 @@ test('it stops by itself: said, and why; a press that didn’t count is said, an
   await settings.waitForTimeout(600);
   await way.getByRole('button', { name: /^Download/ }).click();
   await expect(way.getByRole('status')).toHaveText('That press didn’t count. Press it again.');
+});
+
+test('another model is chosen while the card is open: it’s that one’s card, and its first half second again', async () => {
+  await open(view(LIVE.none));
+  await tell(view(LIVE.none, { wants: 'after' }));
+  await expect(card()).toContainText('when you stop talking');
+  const download = card().getByRole('button', { name: 'Download' });
+  await expect(download).toHaveAttribute('aria-disabled', 'true', { timeout: 400 });
+  await shell.waitForTimeout(600);
+  await download.click();
+  expect(await did()).toEqual(['download after']);
+  await tell(view(LIVE.none));
 });
 
 test('little memory is said before the download, with what it needs; *Download* says how much it is and what it accepts', async () => {

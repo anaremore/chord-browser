@@ -37,8 +37,8 @@ export type SpeechModelState =
   /** All of it is here: checked, and made into what Chord loads. `done`: how much of that work, from 0 to 1. */
   | { is: 'making'; done: number }
   | { is: 'stopped'; why: SpeechStoppedWhy; have: number; total: number }
-  /** There isn't this much free. */
-  | { is: 'room'; needs: number }
+  /** There isn't this much free. `have`: what of it is there all the same, and can be removed. */
+  | { is: 'room'; needs: number; have: number }
   /** `stays`: you wanted it gone, and it couldn't be taken away. */
   | { is: 'ready'; stays?: true }
   /** It was there, and was changed or damaged: it's gone now. */

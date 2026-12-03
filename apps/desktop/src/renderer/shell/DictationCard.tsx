@@ -9,7 +9,7 @@ import type { DictationKind, SpeechModelsView } from '@chord/core';
 import { durations } from '@chord/tokens';
 import { Mic, X } from 'lucide-react';
 import { useEffect, useEffectEvent, useId, useRef, useState, type ReactNode } from 'react';
-import { arrived, fetching, NVIDIA_LICENSE, percent, picksUp, progress, shortOfMemory, stopped, UNHEARD, WAYS, wrongWith } from '../shared/speech-models';
+import { arrived, fetching, hasRest, NVIDIA_LICENSE, percent, picksUp, progress, shortOfMemory, stopped, UNHEARD, WAYS, wrongWith } from '../shared/speech-models';
 import { still } from '../shared/still';
 import { announce } from './announce';
 import { api } from './api';
@@ -75,20 +75,22 @@ export function DictationCard({ go, close, onLink }: { go: number; close(focus?:
       clearTimeout(timer);
       setReady(false);
     };
-  }, [shown, doing]);
+  }, [shown, doing, kind]);
   // The button you pressed is gone with what it was for: the keys go to the card, and not to what's there now.
   const is = state?.is;
+  // Another model's is another card too.
+  const which = `${kind} ${is}`;
   /** What it was at a press that didn't count. */
   const [unheardAt, setUnheardAt] = useState<string | null>(null);
-  const before = useRef(is);
+  const before = useRef({ which, is });
   const changed = useEffectEvent(() => {
     still(card.current);
-    if (shown && before.current !== is && document.activeElement === document.body) card.current?.focus();
+    if (shown && before.current.which !== which && document.activeElement === document.body) card.current?.focus();
     // It stopped by itself.
-    if (state && (before.current === 'fetching' || before.current === 'making') && (is === 'stopped' || is === 'room')) announce(wrongWith(kind, state) ?? '');
-    before.current = is;
+    if (state && before.current.which.startsWith(kind!) && (before.current.is === 'fetching' || before.current.is === 'making') && (is === 'stopped' || is === 'room')) announce(wrongWith(kind, state) ?? '');
+    before.current = { which, is };
   });
-  useEffect(() => changed(), [is, shown]);
+  useEffect(() => changed(), [which, shown]);
   if (!view || !kind || !state || here) return null;
   const way = WAYS[kind];
   const act = (action: 'download' | 'cancel') => void api.dictation.models.act(kind, action).then((heard) => setUnheardAt(heard ? null : state.is));
@@ -104,6 +106,7 @@ export function DictationCard({ go, close, onLink }: { go: number; close(focus?:
       {label}
     </button>
   );
+  const removeIt = () => button('Remove it', `${styles.quiet} ${styles.speechLeft}`, () => act('cancel'));
   const notNow = button('Not now', styles.secondary, () => close());
   const download = (label: string) => (
     <button type="button" className={styles.primary} data-waiting={!ready || undefined} aria-disabled={!ready || undefined} aria-describedby={`${what} ${agree}`} onClick={(e) => {
@@ -172,7 +175,7 @@ export function DictationCard({ go, close, onLink }: { go: number; close(focus?:
       </div>
       {under}
       {/* New ones each time: none of them has the keyboard because another had. */}
-      <div key={state.is} className={styles.speechActions}>
+      <div key={which} className={styles.speechActions}>
         {actions}
       </div>
     </div>
@@ -195,7 +198,7 @@ export function DictationCard({ go, close, onLink }: { go: number; close(focus?:
       'The download stopped',
       <p id={what}>{stopped(kind, state)}</p>,
       <>
-        {button('Remove it', `${styles.quiet} ${styles.speechLeft}`, () => act('cancel'))}
+        {removeIt()}
         {download(picksUp(state) ? 'Continue' : 'Try again')}
       </>,
       { away: true, under: terms(false) },
@@ -206,10 +209,10 @@ export function DictationCard({ go, close, onLink }: { go: number; close(focus?:
       'Talk instead of typing',
       <p id={what}>{wrong}</p>,
       <>
-        {notNow}
+        {hasRest(state) ? removeIt() : notNow}
         {download(state.is === 'room' ? 'Try again' : 'Download again')}
       </>,
-      { under: terms(state.is === 'damaged') },
+      { away: hasRest(state), under: terms(state.is === 'damaged') },
     );
   return part(
     'Talk instead of typing',

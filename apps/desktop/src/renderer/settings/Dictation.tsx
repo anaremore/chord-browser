@@ -2,7 +2,7 @@
 import { DEFAULT_SETTINGS, DICTATION_KINDS, formatKeys, type DictationKind, type Platform, type SpeechModelAction, type SpeechModelsView } from '@chord/core';
 import type { SettingsSnapshot } from '@chord/ipc';
 import { useEffect, useRef, useState } from 'react';
-import { arrived, fetching, NVIDIA_LICENSE, percent, picksUp, progress, UNHEARD, WAYS, wrongWith } from '../shared/speech-models';
+import { arrived, fetching, hasRest, NVIDIA_LICENSE, percent, picksUp, progress, UNHEARD, WAYS, wrongWith } from '../shared/speech-models';
 import { still } from '../shared/still';
 import { api } from './api';
 import { RadioGroup, Row, Switch } from './controls';
@@ -92,11 +92,12 @@ function Way({ kind, view, chosen, on, choose }: { kind: DictationKind; view: Sp
   const actions = () => {
     if (state.is === 'ready') return button('Remove', 'remove', writing);
     if (other === kind) return button('Cancel', 'cancel');
-    if (state.is !== 'stopped') return button(state.is === 'damaged' ? 'Download again' : state.is === 'room' ? 'Try again' : 'Download', 'download', waits);
+    const again = state.is === 'damaged' ? 'Download again' : state.is === 'room' ? 'Try again' : picksUp(state) ? 'Continue' : state.is === 'stopped' ? 'Try again' : 'Download';
+    if (!hasRest(state)) return button(again, 'download', waits);
     return (
       <>
         {button('Remove it', 'cancel')}
-        {button(picksUp(state) ? 'Continue' : 'Try again', 'download', waits)}
+        {button(again, 'download', waits)}
       </>
     );
   };
