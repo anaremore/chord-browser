@@ -6,6 +6,8 @@
  * What holds in every order (dictation-session.sim.test.ts):
  * - The box shows it before the microphone is asked for, and the capture is closed at every end: for good, once, and before
  *   anything else is done about it.
+ * - Closing and wiping come first, and nothing outside can stop them: a box, a writer or a capture that throws changes no end. A sign
+ *   that can't be shown ends it: the microphone is never open with nothing to show for it.
  * - The audio is wiped at every end but one: after the writing failed it's kept for *Try again*, for two minutes at most.
  * - The words go once, to the box it started in. Nothing that comes late, for another dictation or after its end, counts.
  */
@@ -31,9 +33,7 @@ export type DictationSign =
   | { is: 'asking' }
   | { is: 'listening'; level: number; seconds: number }
   | { is: 'working' }
-  | { is: 'failed'; why: DictationProblem; kept: boolean }
-  /** Another window is dictating. This window has no dictation, and nothing of the other's changes. */
-  | { is: 'busy' };
+  | { is: 'failed'; why: DictationProblem; kept: boolean };
 
 /** The microphone, open. */
 export interface Capture {
@@ -60,6 +60,7 @@ export interface Writer {
   /** Whether it takes pieces while you talk. Otherwise it gets all of it as one, at the end. */
   readonly pieces: boolean;
   warm(session: number): void;
+  /** Always settles, in its own time limits: the session waits for it as long as it takes. */
   write(piece: EnginePiece): Promise<string>;
   /** The last piece has been given. */
   finish(session: number): void;
@@ -77,15 +78,22 @@ export interface DictationDeps {
   put(place: DictationPlace, text: string): void;
 }
 
+/** What became of a press: one started; another window is dictating; or it may not now, which needs no word. */
+export type Started = 'started' | 'busy' | 'no';
+
+/** How long after the microphone opens the window may be without the keyboard: macOS's question has just given it back. */
+export const FOCUS_MS = 1000;
+
 /** The longest the last samples are waited for, once you're done. In the spike they came within 13 ms. */
 export const LAST_MS = 250;
 /** How long the audio is kept for *Try again*, and a failure is shown. */
 export const KEPT_MS = 120_000;
 /**
- * Quieter than this, from 0 to 1, nothing was said: it isn't given to an engine, which writes words for a quiet room's noise.
- * About 40 dB under the loudest there can be. Not tried with a real microphone yet (slice 2b, by hand).
+ * Quieter than this, from 0 to 1, there's no sound at all: a muted or dead microphone, 80 dB under the loudest there can be. Only that
+ * isn't given to the engine. Anything else is, and the engine says whether it's words: a level that's too high would lose what someone
+ * said, and not say so.
  */
-export const QUIET = 0.01;
+export const QUIET = 0.0001;
 
 /** Words as they go in the box. The engine leaves out the space before a price: `less than$600` (seen). */
 export const tidy = (pieces: readonly string[]): string =>
@@ -116,6 +124,10 @@ interface Session {
   /** The audio before this is in pieces. */
   cut: number;
   problem: DictationProblem | null;
+  /** The window has the keyboard. */
+  focused: boolean;
+  /** It opened in a window without it, and is over unless that comes back. */
+  alone: ReturnType<typeof setTimeout> | null;
   timer: ReturnType<typeof setTimeout> | null;
 }
 
@@ -124,48 +136,80 @@ export class Dictation {
   private ids = 0;
   private quitting = false;
 
-  constructor(private readonly deps: DictationDeps) {}
+  private constructor(private readonly deps: DictationDeps) {}
+
+  /**
+   * The gate (DICTATION_RELEASED), and the only way to have one: in a packaged build with dictation off there's none at all, so nothing
+   * can open the microphone, start the engine or download.
+   */
+  static make(deps: DictationDeps, build: { packaged: boolean }): Dictation | null {
+    return dictationBuilt(build) ? new Dictation(deps) : null;
+  }
 
   /** Whether it's asking, listening or writing down now, in any window. */
   get busy(): boolean {
     return this.session !== null && this.session.is !== 'failed';
   }
 
-  /** You pressed the microphone, or its shortcut. Whether one started. */
-  start(place: DictationPlace): boolean {
-    if (this.quitting || !this.deps.may(place)) return false;
+  /** You pressed the microphone, or its shortcut. */
+  start(place: DictationPlace): Started {
+    if (this.quitting || !this.deps.may(place)) return 'no';
     const now = this.session;
-    if (now && now.is !== 'failed') {
-      if (now.place.window !== place.window) this.deps.show(place, { is: 'busy' });
-      return false;
-    }
+    if (now && now.is !== 'failed') return now.place.window === place.window ? 'no' : 'busy';
+    const writer = this.deps.writer();
     if (now) this.drop(now);
-    const session: Session = { place, writer: this.deps.writer(), audio: new HeldAudio(), id: ++this.ids, is: 'asking', capture: null, closed: false, pieces: [], cut: 0, problem: null, timer: null };
+    // Someone told that the last one is over may have started another.
+    if (this.session) return 'no';
+    // A copy: the words go where it was started, whatever the caller does with its own.
+    const session: Session = { place: { ...place }, writer, audio: new HeldAudio(), id: ++this.ids, is: 'asking', capture: null, closed: false, pieces: [], cut: 0, problem: null, focused: true, alone: null, timer: null };
     this.session = session;
     // The sign first: the microphone never opens with nothing to show for it.
-    this.deps.show(place, { is: 'asking' });
+    if (!this.show(session, { is: 'asking' })) return 'no';
     this.open(session);
-    return true;
+    return 'started';
   }
 
-  /** ✓, Enter, letting go, the second tap. While the system still asks for the microphone there's nothing to write down: it's over. */
+  /** ✓, Enter, the second tap. While the system still asks for the microphone there's nothing to write down: it's over. */
   done(window: string): void {
     const session = this.of(window);
     if (session?.is === 'asking') this.drop(session);
     else if (session) this.finish(session);
   }
 
-  /** The window lost focus. While it's asking that's the system's own question, which takes it: it goes on as after a tap. */
-  blur(window: string): void {
+  /** You let go of the shortcut. While the system asks that's only to answer it, with the same hand: it goes on as after a tap. */
+  letGo(window: string): void {
     const session = this.of(window);
     if (session) this.finish(session);
   }
 
-  /** The computer locks or sleeps: the microphone closes now, and what was heard is written down. */
-  halt(): void {
+  /** The window lost the keyboard: done. While it's asking that's the system's own question, which takes it; `started` sees to the rest. */
+  blur(window: string): void {
+    const session = this.of(window);
+    if (!session) return;
+    session.focused = false;
+    this.finish(session);
+  }
+
+  /** The window has the keyboard again. */
+  focus(window: string): void {
+    const session = this.of(window);
+    if (!session) return;
+    session.focused = true;
+    if (session.alone) clearTimeout(session.alone);
+    session.alone = null;
+  }
+
+  /** The computer locks: the microphone closes now, and what was heard is written down. */
+  lock(): void {
     const session = this.session;
     if (session?.is === 'asking') this.drop(session);
     else if (session) this.lost(session);
+  }
+
+  /** It sleeps: the same, and audio kept for *Try again* goes now, since its two minutes may not run while it sleeps. */
+  sleep(): void {
+    if (this.session?.is === 'failed') this.drop(this.session);
+    else this.lock();
   }
 
   /** Esc and ✕, or the failure's line closed, typed over or sent past: over, and nothing is kept. */
@@ -192,11 +236,24 @@ export class Dictation {
     this.clear(session);
     session.is = 'working';
     session.problem = null;
-    this.deps.show(session.place, { is: 'working' });
-    session.writer.warm(session.id);
+    if (!this.show(session, { is: 'working' })) return false;
+    quietly(() => session.writer.warm(session.id));
     for (const piece of session.pieces) if (piece.text === null) this.write(session, piece);
-    session.writer.finish(session.id);
+    quietly(() => session.writer.finish(session.id));
+    // All of it may be written down, and only not in the box.
+    this.settle(session);
     return true;
+  }
+
+  /** What the box shows. If it can't be shown there's no box: the dictation is over, with what it holds. Whether it goes on. */
+  private show(session: Session, sign: DictationSign): boolean {
+    try {
+      this.deps.show(session.place, sign);
+    } catch {
+      this.drop(session);
+    }
+    // It may have ended it, and started another: that one is nothing to whoever asked.
+    return this.session === session;
   }
 
   private of(window: string): Session | null {
@@ -231,18 +288,21 @@ export class Dictation {
     if (session.is !== 'asking') return;
     session.is = 'listening';
     session.timer = setTimeout(() => this.finish(session), DICTATION_MAX_SECONDS * 1000);
-    this.deps.show(session.place, { is: 'listening', level: 0, seconds: 0 });
+    // You left while the system asked, and haven't come back: nothing listens in a window you aren't in. Nothing is written down.
+    if (!session.focused) session.alone = setTimeout(() => this.drop(session), FOCUS_MS);
+    if (!this.show(session, { is: 'listening', level: 0, seconds: 0 })) return;
     // Not while the system asks: that may take as long as you like, and the engine takes a gigabyte.
-    session.writer.warm(session.id);
+    quietly(() => session.writer.warm(session.id));
   }
 
   private samples(session: Session, message: unknown): void {
     this.started(session);
+    if (session.closed) return;
     const kept = session.audio.append(message);
     // Not a microphone's: the view is broken, or someone else's.
     if (kept === 'bad') return this.lost(session);
     if (session.writer.pieces) this.cut(session, false);
-    if (session.is === 'listening') this.deps.show(session.place, { is: 'listening', level: peak(message as Int16Array), seconds: session.audio.length / DICTATION_RATE });
+    if (session.is === 'listening' && !this.show(session, { is: 'listening', level: peak(message as Int16Array), seconds: session.audio.length / DICTATION_RATE })) return;
     // Two minutes of it: there's no more to wait for.
     if (kept === 'full') this.lost(session);
   }
@@ -258,13 +318,10 @@ export class Dictation {
     if (session.is !== 'listening') return;
     session.is = 'working';
     this.clear(session);
-    this.deps.show(session.place, { is: 'working' });
     session.timer = setTimeout(() => this.drained(session), LAST_MS);
-    try {
-      session.capture?.finish();
-    } catch {
-      this.drained(session);
-    }
+    // If that throws, the quarter of a second runs out.
+    quietly(() => session.capture?.finish());
+    if (!session.closed) this.show(session, { is: 'working' });
   }
 
   /** The microphone is closed now, whatever was still on its way, and what was heard is written down. */
@@ -273,7 +330,7 @@ export class Dictation {
     const listening = session.is === 'listening';
     session.is = 'working';
     this.shut(session);
-    if (listening) this.deps.show(session.place, { is: 'working' });
+    if (listening && !this.show(session, { is: 'working' })) return;
     this.drained(session);
   }
 
@@ -282,7 +339,7 @@ export class Dictation {
     this.clear(session);
     this.shut(session);
     this.cut(session, true);
-    session.writer.finish(session.id);
+    quietly(() => session.writer.finish(session.id));
     this.settle(session);
   }
 
@@ -310,9 +367,11 @@ export class Dictation {
       what();
       this.settle(session);
     };
-    session.writer.write({ session: id, piece: session.pieces.indexOf(piece), samples: session.audio.copy(piece.from, piece.to) }).then(
+    const given = { session: id, piece: session.pieces.indexOf(piece), samples: session.audio.copy(piece.from, piece.to) };
+    // In a promise of its own: one that throws has failed.
+    new Promise<string>((done) => done(session.writer.write(given))).then(
       (text) => answered(() => (piece.text = text))(),
-      (error: unknown) => answered(() => (session.problem = error instanceof EngineError && error.problem === 'memory' ? 'memory' : 'engine'))(),
+      (error: unknown) => answered(() => (session.problem ??= error instanceof EngineError && error.problem === 'memory' ? 'memory' : 'engine'))(),
     );
   }
 
@@ -325,43 +384,42 @@ export class Dictation {
     if (!text) return this.fail(session, 'nothing', false);
     try {
       this.deps.put(session.place, text);
-    } finally {
-      this.drop(session);
+    } catch {
+      // They're not in the box, and they're written down: Try again puts them there.
+      return this.fail(session, 'engine', true);
     }
+    this.drop(session);
   }
 
   private fail(session: Session, why: DictationProblem, kept: boolean): void {
+    const { id } = session;
     session.is = 'failed';
     this.clear(session);
     this.shut(session);
-    session.writer.cancel(session.id);
+    if (!kept) this.wipe(session);
+    session.problem = kept ? why : null;
     // What's still being written down is nobody's from now on.
     session.id = ++this.ids;
-    session.problem = kept ? why : null;
-    if (!kept) this.wipe(session);
     session.timer = setTimeout(() => this.drop(session), KEPT_MS);
-    this.deps.show(session.place, { is: 'failed', why, kept });
+    quietly(() => session.writer.cancel(id));
+    this.show(session, { is: 'failed', why, kept });
   }
 
   /** Over, with nothing left of it. */
   private drop(session: Session): void {
-    this.session = null;
+    if (this.session === session) this.session = null;
     this.clear(session);
     this.shut(session);
-    session.writer.cancel(session.id);
     this.wipe(session);
-    this.deps.show(session.place, { is: 'off' });
+    quietly(() => session.writer.cancel(session.id));
+    quietly(() => this.deps.show(session.place, { is: 'off' }));
   }
 
   private shut(session: Session): void {
     session.closed = true;
     const { capture } = session;
     session.capture = null;
-    try {
-      capture?.close();
-    } catch {
-      /* Its view is gone, and the microphone with it. */
-    }
+    quietly(() => capture?.close());
   }
 
   private wipe(session: Session): void {
@@ -371,7 +429,17 @@ export class Dictation {
 
   private clear(session: Session): void {
     if (session.timer) clearTimeout(session.timer);
-    session.timer = null;
+    if (session.alone) clearTimeout(session.alone);
+    session.timer = session.alone = null;
+  }
+}
+
+/** Something outside: whatever it throws changes nothing here. */
+function quietly(call: () => void): void {
+  try {
+    call();
+  } catch {
+    /* Its window, view or engine is gone. */
   }
 }
 
@@ -381,9 +449,3 @@ function peak(samples: Int16Array): number {
   for (const sample of samples) most = Math.max(most, Math.abs(sample));
   return most / 32768;
 }
-
-/**
- * The gate (DICTATION_RELEASED): in a packaged build with dictation off there's no session at all, so nothing can open the
- * microphone, start the engine or download. This is the only place one is made.
- */
-export const makeDictation = (deps: DictationDeps, build: { packaged: boolean }, released?: boolean): Dictation | null => (dictationBuilt(build, released) ? new Dictation(deps) : null);

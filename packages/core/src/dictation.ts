@@ -5,7 +5,7 @@
 
 /**
  * Whether dictation ships in release builds. Off until slices 1 to 4 are in. While it's off, a packaged build has no dictation
- * session at all (`makeDictation`, main/dictation/session.ts), so nothing can open the microphone, start the engine or download.
+ * session at all (`Dictation.make`, main/dictation/session.ts), so nothing can open the microphone, start the engine or download.
  */
 export const DICTATION_RELEASED = false as boolean;
 

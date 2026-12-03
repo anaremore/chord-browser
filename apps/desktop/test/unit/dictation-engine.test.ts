@@ -27,9 +27,9 @@ class Fake {
 
 function setup({ endsWhenTold = true } = {}) {
   const engines: Fake[] = [];
-  const world = { low: false, cantStart: false, diesAtOnce: false, endsWhenTold };
+  const world = { low: false as boolean | ((loaded: boolean) => boolean), cantStart: false, diesAtOnce: false, endsWhenTold };
   const engine = new DictationEngine({
-    lowMemory: () => world.low,
+    lowMemory: (loaded) => (typeof world.low === 'function' ? world.low(loaded) : world.low),
     words: (said) => (said.includes(0) ? null : String.fromCharCode(...said)),
     start: (said, ended) => {
       if (world.cantStart) throw new Error('no');
@@ -418,6 +418,52 @@ describe('the speech engine, from main', () => {
       await vi.advanceTimersByTimeAsync(1);
       expect(t.engine.running, over).toBe(false);
     }
+  });
+
+  it('warmed again just before its minute is over: it stays', async () => {
+    const t = setup();
+    t.engine.warm(1);
+    t.last().ready();
+    t.engine.finish(1);
+    await vi.advanceTimersByTimeAsync(IDLE_MS - 1);
+    t.engine.warm(2);
+    await vi.advanceTimersByTimeAsync(IDLE_MS * 2);
+    expect([t.engine.running, t.engines.length, t.last().told]).toEqual([true, 1, false]);
+  });
+
+  it('memory is asked about as what it is: too low to load isn’t too low to keep one that’s loaded', async () => {
+    const u = setup();
+    u.world.low = (loaded) => loaded;
+    u.engine.warm(1);
+    expect(u.engines).toHaveLength(1);
+    const t = setup();
+    t.world.low = (loaded) => !loaded;
+    void outcome(t.engine.write(piece(1, 0)));
+    t.last().ready();
+    t.last().words('one');
+    await settle();
+    expect(t.engine.running).toBe(true);
+    t.engine.warm(2);
+    t.world.low = (loaded) => loaded;
+    t.engine.finish(2);
+    expect(t.engine.running).toBe(false);
+  });
+
+  it('a second try is decided once the one that failed has gone, with what it held', async () => {
+    const t = setup({ endsWhenTold: false });
+    // Low only while the first is there.
+    t.world.low = (loaded) => !loaded && !t.engines[0]!.gone;
+    const a = outcome(t.engine.write(piece(1, 0)));
+    t.last().ready();
+    t.last().say('nonsense');
+    await settle();
+    expect([a.is, t.engines.length]).toEqual(['open', 1]);
+    t.last().die();
+    expect(t.engines).toHaveLength(2);
+    t.last().ready();
+    t.last().words('mine');
+    await settle();
+    expect(a.is).toBe('words: mine');
   });
 
   it('warmed while the last one is still going: the next loads once it has, if you’re still talking', async () => {

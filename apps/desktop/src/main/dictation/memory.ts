@@ -3,8 +3,9 @@
  *
  * Measured in a container with no swap (2026-12-03), with the real model: loading was killed with 0.7, 1.0 and 1.3 GB available
  * before it, every time, and went well with 1.6 GB and more. So after a crash with less than that, the next try would end the same
- * way, and warming it is no use. What's swapped out counts as free on Windows and Linux, which say how much there is. macOS makes swap
- * as it needs it: it loaded on an 8 GB Mac with 5 GB swapped out, so there only a Mac with next to nothing left is low.
+ * way, and warming it is no use. Free swap counts too. macOS makes swap as it needs it, and what's
+ * available there has inactive pages in it that may be programs' own: it loaded on an 8 GB Mac with 5 GB swapped out and 1.7 GB available. So
+ * there only a Mac with next to nothing left is low. (Not measured.)
  */
 const TO_LOAD_MB = 1600;
 const MAC_TO_LOAD_MB = 500;
@@ -15,14 +16,15 @@ export interface Memory {
   platform: NodeJS.Platform;
   /** What programs can have without anything being swapped out, in bytes (`process.availableMemory`). */
   available: number;
-  /** Swap that's free, in bytes; 0 where the system doesn't say. */
+  /** Swap that's free, in bytes; 0 where the system doesn't say. On Windows it's what programs can still be given in all, memory and page file (Chromium's `ullAvailPageFile`). */
   swap: number;
 }
 
 export function lowMemory({ platform, available, swap }: Memory, loaded: boolean): boolean {
   const needed = loaded ? LOADED_MB : platform === 'darwin' ? MAC_TO_LOAD_MB : TO_LOAD_MB;
-  return (available + swap) / 1_000_000 < needed;
+  const free = platform === 'win32' ? swap || available : available + swap;
+  return free / 1_000_000 < needed;
 }
 
-/** This computer's, now. */
+/** This computer's, now. Electron says swap in KB. */
 export const memoryNow = (): Memory => ({ platform: process.platform, available: process.availableMemory(), swap: (process.getSystemMemoryInfo?.().swapFree ?? 0) * 1024 });

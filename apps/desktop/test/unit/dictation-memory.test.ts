@@ -9,10 +9,14 @@ describe('low memory', () => {
     ['linux', 1311, 0, false, true],
     ['linux', 1625, 0, false, false],
     ['linux', 900, 800, false, false],
-    ['win32', 900, 400, false, true],
+    // Windows' number has the memory in it already.
+    ['win32', 900, 1400, false, true],
     ['win32', 900, 8000, false, false],
+    ['win32', 1599, 0, false, true],
+    ['win32', 1600, 0, false, false],
     // An 8 GB Mac with 5 GB swapped out loaded it, with 1711 MB available.
     ['darwin', 1711, 0, false, false],
+    ['darwin', 500, 0, false, false],
     ['darwin', 499, 0, false, true],
     // Loaded already: only for a computer in trouble.
     ['linux', 400, 0, true, false],
@@ -20,6 +24,17 @@ describe('low memory', () => {
     ['darwin', 250, 0, true, true],
   ] as const)('%s, %i MB available and %i MB of swap, loaded: %s: %s', (platform, available, swap, loaded, low) => {
     expect(lowMemory({ platform, available: available * MB, swap: swap * MB }, loaded)).toBe(low);
+  });
+
+  it('Electron’s swap is in KB, and Node has none', () => {
+    const node = process as unknown as { getSystemMemoryInfo?: () => { swapFree: number } };
+    expect(memoryNow().swap).toBe(0);
+    node.getSystemMemoryInfo = () => ({ swapFree: 3 });
+    try {
+      expect(memoryNow().swap).toBe(3072);
+    } finally {
+      delete node.getSystemMemoryInfo;
+    }
   });
 
   it('reads this computer’s', () => {

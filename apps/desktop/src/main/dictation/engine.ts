@@ -227,6 +227,8 @@ export class DictationEngine implements Writer {
       this.stuck = setTimeout(() => this.failed('slow'), LOAD_MS);
       return;
     }
+    // Once more only if there's room, which is asked now: the one that failed has gone, with its gigabyte.
+    if (!this.run && job.tries > 0 && this.deps.lowMemory(false)) return this.gaveUp('memory');
     if (!this.run && !this.start()) return this.failed('crashed');
     const run = this.run!;
     if (!run.ready) return;
@@ -296,11 +298,16 @@ export class DictationEngine implements Writer {
     const job = this.job;
     if (!job) return;
     job.tries++;
-    const low = this.deps.lowMemory(false);
     // (A cancelled one isn't given: `give`.)
-    if (problem === 'crashed' && job.tries < 2 && !low) return this.give();
+    if (problem === 'crashed' && job.tries < 2) return this.give();
+    this.gaveUp(problem);
+  }
+
+  /** The piece in hand has failed, and the next one is taken. */
+  private gaveUp(problem: EngineProblem): void {
+    const job = this.job!;
     this.job = null;
-    if (!job.cancelled) job.fail(new EngineError(low ? 'memory' : problem));
+    if (!job.cancelled) job.fail(new EngineError(problem));
     this.next();
   }
 

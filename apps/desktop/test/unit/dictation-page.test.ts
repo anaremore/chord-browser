@@ -39,6 +39,9 @@ describe('the engine page’s session', () => {
 
 describe('the gate', () => {
   it('a dictation is made in one place, which looks at the release switch; the engine’s page only by that and the builds’ check', () => {
+    // Its constructor is private, so `Dictation.make` is the one way, whatever it's called by.
+    expect(main.find(({ name }) => name === 'dictation/session.ts')!.text).toContain('private constructor(');
+    expect(having('extends Dictation')).toEqual([]);
     expect(having('new Dictation(')).toEqual(['dictation/session.ts']);
     expect(having('dictationBuilt')).toEqual(['dictation/session.ts']);
     // Slice 2b puts the engine behind the session, and then it's here by name.
