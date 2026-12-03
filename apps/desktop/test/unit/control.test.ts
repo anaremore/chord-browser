@@ -919,6 +919,58 @@ describe('Never read, through a redirect (security review)', () => {
   });
 });
 
+// S23: what a chat's answer came from, and what a cloud app may be given, go by this list. None is unknown, the worst case.
+describe('the addresses behind each result', () => {
+  const A = 'https://news.test/a';
+  const formAt = (url: string) => async () => ({ url, forms: [], controls: [], truncated: false });
+  const readAt = (url: string) => async () => ({ title: 'Inbox', url, contentType: 'text/html', text: 'words', selection: 'words' });
+
+  it.each<[string, string, Parameters<typeof setup>[0], Record<string, unknown>, readonly string[] | 'unknown' | undefined]>([
+    ['a page', 'read_tab', {}, {}, [A]],
+    ['a selection', 'read_selection', {}, {}, [A]],
+    ['a form', 'read_form', { read: formAt(A) }, {}, [A]],
+    ['a page that went elsewhere while its card was up', 'read_tab', { needsCard: true, onCard: ({ go }) => go('n1', 'https://shop.test/x'), read: readAt('https://shop.test/x') }, {}, ['https://shop.test/x', A]],
+    ['one that went elsewhere as it was read', 'read_tab', { read: readAt('https://shop.test/x') }, {}, [A, 'https://shop.test/x']],
+    ['one whose page is ahead of its tab', 'read_selection', { onEnsure: ({ go }) => go('n1', 'https://shop.test/x', true), read: readAt('https://shop.test/x') }, {}, [A, 'https://shop.test/x']],
+    ['a refusal, about that tab', 'read_tab', { needsCard: true, answer: 'deny' }, {}, [A]],
+    ['a tab that’s a file', 'read_tab', { onEnsure: ({ go }) => go('n1', 'file:///home/me/saved.html'), read: readAt('file:///home/me/saved.html') }, {}, 'unknown'],
+    // Until the frames in them are listed (slice 3), an outline and a picture can have any site's.
+    ['a picture', 'tab_screenshot', {}, {}, undefined],
+    ['a tool there isn’t', 'no_such_tool', {}, {}, []],
+  ])('%s (%s)', async (_what, tool, opts, args, expected) => {
+    const { scope, call } = setup(opts);
+    const out = await call(tool, { tab_id: scope.refs.refFor('n1'), ...args });
+    expect(Array.isArray(out.from) ? [...out.from].sort() : out.from).toEqual(Array.isArray(expected) ? [...expected].sort() : expected);
+  });
+
+  it('a list is from every tab in it, and a search from everything it found', async () => {
+    const { scope, call, close } = setup();
+    expect((await call('list_tabs')).from).toEqual([A, 'https://news.test/b']);
+    close('n3');
+    const found = [{ title: 'A', url: 'https://one.test/' }, { title: 'B', url: 'https://two.test/x' }];
+    (scope as { search?: unknown }).search = async () => found;
+    expect((await call('search_history', { query: 'x' })).from).toEqual(['https://one.test/', 'https://two.test/x']);
+    // One Chord can't name the address of says nothing of the rest.
+    found.push({ title: 'C' } as never);
+    expect((await call('search_history', { query: 'x' })).from).toBe('unknown');
+  });
+
+  it('a PDF is from the tab’s address and where its download ended up, also when it’s read on from what Chord has (C4)', async () => {
+    pdfPages.pages = ['abcdefghij'.repeat(5_000)];
+    const { scope, call } = setup({ read: async () => ({ title: 'Report', url: A, contentType: 'application/pdf', text: '', selection: '' }), pdfLandsAt: 'https://files.test/report.pdf' });
+    const ref = scope.refs.refFor('n1');
+    expect((await call('read_tab', { tab_id: ref })).from).toEqual([A, 'https://files.test/report.pdf']);
+    expect((await call('read_tab', { tab_id: ref, start: 40_000 })).from).toEqual([A, 'https://files.test/report.pdf']);
+  });
+
+  it('acting: a refusal lists the tab it’s about and the one it names; what an action says is unknown', async () => {
+    const { scope, call } = setup({ actions: true, act: { mayAct: () => 'You can act only in “Your test results”.' } });
+    (scope as { names?: () => string[] }).names = () => ['https://results.test/'];
+    expect((await call('click', { tab_id: scope.refs.refFor('n1'), ref: 'e1' })).from).toEqual([A, 'https://results.test/']);
+    expect((await call('snapshot', { tab_id: scope.refs.refFor('n1') })).from).not.toEqual([]);
+  });
+});
+
 describe('a Never read site’s frame in a page (#734)', () => {
   it('no picture, nothing kept as read, and the chat says why; the site’s name is in neither', async () => {
     const t = setup();

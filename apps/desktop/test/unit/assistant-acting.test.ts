@@ -114,6 +114,13 @@ describe('Where the assistant may act (S18 M2e-2a, A1)', () => {
     }
   });
 
+  it('a refusal to act elsewhere names the tab it may act in, so that one’s address goes with it (S23)', () => {
+    const t = setup();
+    expect(t.scope.names!()).toEqual(['https://game.example/table']);
+    t.chat.actTab = null;
+    expect(t.scope.names!()).toEqual([]);
+  });
+
   it('never batch nor wait_for: outside agents’ alone, by the list it’s given and by its scope (M2g-1 beside M2e-2c)', () => {
     const names = assistantTools(true, true).map((t) => t.name);
     expect(names).toContain('click');

@@ -1,7 +1,7 @@
 /**
  * Random turns in one chat, from a seed (S23 slice 1a), through the real service: asking, answering, reading, stopping, switching
  * between Claude Code, Codex and a model here, queueing, retrying, editing an earlier question, sessions dropped and gone, saves
- * that fail, a relaunch, and turns an older Chord wrote. Beside it, a plain model of what each app was really given and told.
+ * that fail, a relaunch, an import, a chat from a file, and turns an older Chord wrote. Beside it, a plain model of what each app was really given and told.
  *
  * After every step:
  * - **No cloud app has anything that was asked or answered on this computer** (#711's stopgap, which stays on until there's a
@@ -45,7 +45,12 @@ async function run(seed: number, steps: number): Promise<{ problems: string[]; t
   const trace: string[] = [];
   const problems: string[] = [];
   const did = new Set<string>();
-  const t = setup([], rng.pick(['claude', 'codex', 'ollama'] as const));
+  const first = rng.pick(['claude', 'codex', 'ollama'] as const);
+  // Some begin with a chat from a file, whose turns say nothing of themselves (G8).
+  const fromFile = rng.chance(0.25);
+  const turns = (['user', 'assistant'] as const).map((role, i): AssistantMessage => ({ id: `f${i}`, threadId: 'file', createdAt: i, body: role === 'user' ? { role, text: 'file-user-', attachments: [] } : { role, text: 'file-answer-', citations: [], status: 'done' } }));
+  const file: AssistantThread = { id: 'file', chordId: 'c1', title: 'From a file', provider: first, model: first === 'ollama' ? 'm:1b' : null, providerSessionId: null, scope: 'ask', createdAt: 1, updatedAt: 1, lastUsedAt: Date.now(), importedAt: 5 };
+  const t = setup(fromFile ? [{ thread: file, messages: turns }] : [], first);
   let app = t.start();
   await app.inner.opened;
   let n = 0;
@@ -56,6 +61,8 @@ async function run(seed: number, steps: number): Promise<{ problems: string[]; t
   const toldOf = (chat: string, p: string) => told.get(`${chat} ${p}`) ?? told.set(`${chat} ${p}`, new Set()).get(`${chat} ${p}`)!;
   /** What was asked and answered where: a word of its own for each, the chat's it's in, and who was given it. */
   const words = new Map<string, { chat: string; here: boolean; by: string; given: Set<string>; behind: Set<string> }>();
+  // Nobody knows where they were made, so a file's chat with a local model never goes to a cloud app (core's localPart).
+  if (fromFile) for (const m of turns) words.set((m.body as { text: string }).text, { chat: 'file', here: first === 'ollama', by: first, given: new Set(), behind: new Set(['https://file.example/']) });
   const shownChat = async () => (await app.view()).thread?.id ?? null;
   const saved = (id: string) => t.threads.get(id)!;
   /** A retry is another message with the same words. */
@@ -75,7 +82,7 @@ async function run(seed: number, steps: number): Promise<{ problems: string[]; t
         const where = of.at(-1)?.[1].chat ?? chat!;
         for (const [word, w] of of) {
           // A question that waited is where it went, not where it was asked.
-          if (!w.by) w.here = messagesOf(w.chat, word).some((m) => m.body.role === 'user' && m.body.local);
+          if (!w.by && w.chat !== 'file') w.here = messagesOf(w.chat, word).some((m) => m.body.role === 'user' && m.body.local);
           if (s.provider !== 'ollama' && w.here) problems.push(`${s.provider} was given ${word}, which stayed here`);
           w.given.add(s.provider);
           for (const a of w.behind) toldOf(where, s.provider).add(a);
@@ -91,7 +98,7 @@ async function run(seed: number, steps: number): Promise<{ problems: string[]; t
     await look();
     for (const [id, { thread, messages }] of t.threads) {
       const gone = [...words.values()].some((w) => w.chat === id && [...w.given].some((p) => p !== 'ollama'));
-      if (gone && stayedHere(thread, messages)) problems.push(`${id} says that nothing has left`);
+      if ((gone || id === 'file') && stayedHere(thread, messages)) problems.push(`${id} says that nothing has left`);
       for (const p of ['claude', 'codex', 'ollama'] as const) {
         const row = appOf(thread, p);
         for (const a of toldOf(id, p)) if (row.told !== 'unknown' && !row.told.includes(a)) problems.push(`${p} was told of ${a}, and its row has ${JSON.stringify(row.told)}`);
@@ -184,6 +191,9 @@ async function run(seed: number, steps: number): Promise<{ problems: string[]; t
       if (!asked?.length) continue;
       say('edits an earlier question');
       await app.act({ do: 'reuseImages', messageId: rng.pick(asked).id });
+    } else if (roll < 0.95) {
+      say('an import lands');
+      await app.service.importChanged();
     } else if (roll < 0.97) {
       failing = false;
       say('relaunches');
