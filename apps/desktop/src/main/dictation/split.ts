@@ -11,6 +11,8 @@ import { open, type FileHandle } from 'node:fs/promises';
 const SMALL = 1024;
 /** Read and written at once. */
 const CHUNK = 4 * 1024 * 1024;
+/** A message has no more parts than this: the model's have a few thousand. */
+const PARTS = 100_000;
 /** A message that isn't a weight is held whole: none of the model's is near this, and nothing that lies about its length gets there. */
 const MOST = 64 * 1024 * 1024;
 
@@ -76,7 +78,7 @@ export async function split(original: string, graphFile: string, dataFile: strin
         else if (kind === 1) length = 8;
         else throw new Error('Not a model file.');
         const value = at + i;
-        if (value + length > to) throw new Error('Not a model file.');
+        if (value + length > to || list.length === PARTS) throw new Error('Not a model file.');
         list.push({ number: Math.floor(key / 8), start: at, value, end: value + length });
         at = value + length;
       }

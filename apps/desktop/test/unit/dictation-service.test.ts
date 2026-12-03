@@ -52,8 +52,7 @@ beforeEach(() => {
   model = modelFolder(models, 'after');
   for (const kind of DICTATION_KINDS) {
     mkdirSync(modelFolder(models, kind));
-    writeFileSync(join(modelFolder(models, kind), 'tokens.txt'), LIST);
-    writeFileSync(join(modelFolder(models, kind), 'encoder.data'), '');
+    for (const { name } of SMALL_MODEL.files) writeFileSync(join(modelFolder(models, kind), name), name === 'tokens.txt' ? LIST : '');
   }
   made.packaged = false;
   made.opened.length = made.microphones.length = made.engines.length = 0;
@@ -516,6 +515,22 @@ describe('the speech models', () => {
     act.mockRestore();
   });
 
+  it('the press that opens the card is used up, and downloads nothing; one Chromium says is yours counts, and whether it did is said', async () => {
+    const t = setup();
+    for (const kind of DICTATION_KINDS) rmSync(modelFolder(models, kind), { recursive: true });
+    const act = vi.spyOn(SpeechModels.prototype, 'act').mockResolvedValue();
+    const shell = t.windows['w1']!.shell.webContents as never;
+    expect(t.start()).toBe('model');
+    expect(await t.service.model(shell, false, 'live', 'download')).toBe(false);
+    expect(await t.service.model(shell, false, 'live', 'download', true)).toBe(true);
+    expect(await t.service.model(shell, true, 'live', 'download', true)).toBe(false);
+    t.world.on = false;
+    expect(await t.service.model(shell, false, 'live', 'download', true)).toBe(false);
+    expect(await t.service.model(shell, false, 'live', 'cancel')).toBe(true);
+    expect(act.mock.calls).toEqual([['live', 'download'], ['live', 'cancel']]);
+    act.mockRestore();
+  });
+
   it('turned off: the dictation is over, the engine goes, and a download stops; what there is stays', () => {
     const t = setup();
     const stop = vi.spyOn(SpeechModels.prototype, 'stop');
@@ -527,12 +542,12 @@ describe('the speech models', () => {
 
   it('every box and Settings hear when you start and stop: the model that’s used can’t be removed meanwhile', () => {
     const t = setup();
-    expect(t.service.busy).toBe(false);
+    expect(t.service.writing).toBeNull();
     t.talk();
     const { changes } = t.world;
-    expect([t.service.busy, changes > 0]).toEqual([true, true]);
+    expect([t.service.writing, changes > 0]).toEqual(['after', true]);
     t.service.act('w1', 'cancel');
-    expect([t.service.busy, t.world.changes > changes]).toEqual([false, true]);
+    expect([t.service.writing, t.world.changes > changes]).toEqual([null, true]);
   });
 
   it('one is removed: its own engine goes first, and the other’s stays', async () => {

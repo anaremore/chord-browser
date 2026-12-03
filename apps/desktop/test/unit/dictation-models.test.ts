@@ -1,5 +1,5 @@
 /** Chord's two speech models (S21 slice 4, main/dictation/models.ts): what you asked for, one at a time, and what can't be done now. With made-up models and files that are served at once. */
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DICTATION_MODEL_IDS, type DictationKind } from '@chord/core';
@@ -73,6 +73,22 @@ it('one at a time: the other waits until that one is over, whoever asked', async
   expect(t.world.here).toEqual(['after']);
 });
 
+it('cancelled in the moment it’s done: it’s there, and isn’t your choice', async () => {
+  const t = setup();
+  t.world.held = true;
+  await t.models.act('live', 'download');
+  await vi.waitFor(() => expect(t.world.asked).toHaveLength(1));
+  const cancelled = t.models.act('live', 'cancel');
+  // As if its last rename had come first.
+  mkdirSync(join(root, DICTATION_MODEL_IDS.live));
+  for (const [name, bytes] of Object.entries(SMALL.files)) writeFileSync(join(root, DICTATION_MODEL_IDS.live, name), bytes);
+  await cancelled;
+  expect([t.is()[0], t.world.here]).toEqual(['ready', []]);
+  // And *Cancel* for one that's here takes nothing, whoever sends it.
+  await t.models.act('live', 'cancel');
+  expect(t.is()[0]).toBe('ready');
+});
+
 it('the one that writes a dictation down isn’t removed meanwhile; the other is, by itself', async () => {
   const t = setup();
   for (const kind of ['live', 'after'] as const) {
@@ -102,6 +118,34 @@ it('Chord quits: it stops with what there is, and none starts; it stays open aft
   t.world.held = false;
   await t.models.act('live', 'download');
   await vi.waitFor(() => expect(t.is()[0]).toBe('ready'));
+});
+
+it('what’s left of a removed one goes as dictation is first used', async () => {
+  const left = join(root, `${DICTATION_MODEL_IDS.live}-0123abcd.gone`);
+  mkdirSync(left);
+  writeFileSync(join(left, 'encoder.data'), 'much');
+  setup();
+  await vi.waitFor(() => expect(existsSync(left)).toBe(false));
+});
+
+it('a model’s folder is deleted by hand while Chord is open, or put there: it looks again, and what’s wrong is still said', async () => {
+  const t = setup();
+  await t.models.act('live', 'download');
+  await vi.waitFor(() => expect(t.is()[0]).toBe('ready'));
+  rmSync(join(root, DICTATION_MODEL_IDS.live), { recursive: true });
+  t.models.lookAgain();
+  expect(t.is()).toEqual(['none', 'none']);
+  await t.models.act('live', 'download');
+  await vi.waitFor(() => expect(t.is()[0]).toBe('ready'));
+  writeFileSync(join(root, DICTATION_MODEL_IDS.live, 'tokens.txt'), 'another list');
+  await t.models.suspect('live');
+  t.models.lookAgain();
+  expect(t.is()[0]).toBe('damaged');
+  t.world.held = true;
+  await t.models.act('live', 'download');
+  t.models.lookAgain();
+  expect(t.is()[0]).toBe('fetching');
+  await t.models.stop();
 });
 
 it('a damaged one goes, and only that one', async () => {

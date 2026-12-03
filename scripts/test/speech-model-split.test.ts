@@ -42,6 +42,10 @@ it('a file that’s cut short, or isn’t one, is refused', async () => {
   await expect(run(Buffer.from([0x3a, 0xff, 0xff, 0xff, 0xff, 0xff, 0x0f, 1, 2]))).rejects.toThrow('Not a model file.');
 });
 
+it('a file of nothing but tiny parts is refused before they’re all held', { timeout: 30_000 }, async () => {
+  await expect(run(Buffer.alloc(220_000, Buffer.from([8, 1])))).rejects.toThrow('Not a model file.');
+});
+
 it('only the published file is read, and only what’s right is put in place', async () => {
   const pin = (name: string, bytes: Buffer) => ({ name, size: bytes.length, sha: createHash('sha256').update(bytes).digest('hex') });
   const model = field(7, weight('a', Buffer.alloc(3000, 1)));

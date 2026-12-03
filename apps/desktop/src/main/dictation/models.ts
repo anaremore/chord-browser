@@ -12,6 +12,7 @@ import type { Proxies } from '../proxy';
 import { askIn } from './ask';
 import { ofHuggingFace, type Ask } from './fetch-file';
 import type { ModelAnswer, ModelJob } from './model-job';
+import { tidyModels } from './model-files';
 import { ModelStore } from './model-store';
 
 export interface SpeechModelsDeps {
@@ -105,6 +106,7 @@ export class SpeechModels {
         },
       });
     this.stores = { live: make('live'), after: make('after') };
+    void tidyModels(deps.root);
   }
 
   get states(): SpeechModelStates {
@@ -131,6 +133,11 @@ export class SpeechModels {
         this.wanted.delete(kind);
         await store.remove();
     }
+  }
+
+  /** What's on disk may have been changed by hand. */
+  lookAgain(): void {
+    for (const kind of DICTATION_KINDS) this.stores[kind].lookAgain();
   }
 
   /** Dictation or the assistant is turned off: it stops, and what there is stays. */

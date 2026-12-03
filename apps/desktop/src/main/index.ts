@@ -23,7 +23,6 @@ import {
   type Command,
   type Repaired,
   type WindowId,
-  type SpeechModelStates,
   type SpeechModelsView,
 } from '@chord/core';
 import type { AntigravityAnswer, ProxyFailingChord, RendererCommand } from '@chord/ipc';
@@ -43,6 +42,7 @@ import { showDevelopmentDockIcon } from './app-icon';
 import { Browser } from './browser';
 import { AssistantService } from './assistant/service';
 import { modelInUse, modelsHere } from './dictation/model';
+import { tidyModels } from './dictation/model-files';
 import { Presses } from './dictation/press';
 import type { DictationService } from './dictation/service';
 import type { AppWindow } from './window';
@@ -180,7 +180,7 @@ const dictationOn = () => {
   const settings = browser?.store.state.settings.assistant;
   return dictationBuilt({ packaged: app.isPackaged }) && Boolean(settings?.enabled && settings.dictate);
 };
-const speechModelsView = (states: SpeechModelStates, busy: boolean): SpeechModelsView => ({ states, wants: browser!.store.state.settings.assistant.dictation ?? modelsHere(speechModels()).suits, used: modelNow(), busy });
+const speechModelsView = (service: DictationService): SpeechModelsView => ({ states: service.modelStates, wants: browser!.store.state.settings.assistant.dictation ?? modelsHere(speechModels()).suits, used: modelNow(), writing: service.writing, short: service.short });
 const makeDictation = () =>
   import('./dictation/service').then(({ DictationService }) => {
     const test = devEnv('CHORD_SPEECH_TEST');
@@ -210,7 +210,7 @@ const makeDictation = () =>
 /** Every box and Settings show the same. */
 const tellModels = () =>
   tellDictation((service) => {
-    const view = speechModelsView(service.modelStates, service.busy);
+    const view = speechModelsView(service);
     for (const contents of [...(browser?.allWindows.filter((w) => !w.isPrivate).map((w) => w.shell.webContents) ?? []), browser?.settingsContents]) {
       if (contents && !contents.isDestroyed()) send(contents, 'dictation:changed', view);
     }
@@ -676,11 +676,14 @@ function registerIpc(): void {
     // Settings' own presses, as a shell's: fetching a model takes one.
     if (sender === browser!.settingsContents) presses.watch(sender);
     const service = await (dictation ??= makeDictation());
-    return service && speechModelsView(service.modelStates, service.busy);
+    service?.lookAgain();
+    return service && speechModelsView(service);
   });
-  handle('dictation:model', async ({ kind, action }, sender) => {
+  handle('dictation:model', async ({ kind, action, yours }, sender) => {
+    // Settings, or the card in a window's own box: no other page of Chord's.
+    if (sender !== browser!.settingsContents && !browser!.allWindows.some((w) => w.shell.webContents === sender)) return false;
     const service = await (dictation ??= makeDictation());
-    await service?.model(sender, sender !== browser!.settingsContents && fromPrivateWindow(sender), kind, action);
+    return (await service?.model(sender, sender !== browser!.settingsContents && fromPrivateWindow(sender), kind, action, yours)) ?? false;
   });
   handle('assistant:search', async ({ query }, sender) => {
     if (fromPrivateWindow(sender) || presenting()) return [];
@@ -1525,6 +1528,7 @@ if (!app.requestSingleInstanceLock()) {
     });
     // Copies of another browser's files an import left when Chord was killed go, once launch is long over.
     setTimeout(() => void importer?.sweep(), 60_000).unref();
+    if (dictationBuilt({ packaged: app.isPackaged })) setTimeout(() => void tidyModels(speechModels()), 60_000).unref();
     // Passwords in and out (S17 §10): the import process reads a CSV and stages it in chord-data, which alone compares and writes.
     passwordTransfers = new PasswordTransfers({
       workerPath: join(import.meta.dirname, 'import-file.js'),

@@ -8,15 +8,17 @@
  *
  * - **It goes on only when you say so,** after a quit too: what a launch does is one look at what's there.
  * - **A broken connection** is tried again three times while Chord is open. Then it's stopped, and waits for you.
+ * - **It's taken away all at once** (model-files.ts), and nothing starts meanwhile. What's said is what's there then, whether it went or not.
  * - **An older Chord leaves what it doesn't know,** so going back to one never costs a download. A newer one that brings another model knows
  *   the older ones' ids (`RETIRED`), and takes them away once its own is there. *Remove* takes away this model, and those.
  */
-import { existsSync, lstatSync, statSync } from 'node:fs';
-import { mkdir, rename, rm } from 'node:fs/promises';
+import { lstatSync } from 'node:fs';
+import { mkdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { SpeechModelState as ModelState, SpeechStoppedWhy as StoppedWhy } from '@chord/core';
 import { speechDownload, type SpeechModel } from '@chord/core/speech-models';
-import { fetchFile, type Ask, type Fetched } from './fetch-file';
+import { fetchFile, SILENT_MS, type Ask, type Fetched } from './fetch-file';
+import { hasModel, kindOf, moved, takeAway } from './model-files';
 import type { ModelAnswer, ModelJob } from './model-job';
 
 /** Models an earlier Chord used: theirs to take away, once this one's is there. */
@@ -53,24 +55,12 @@ export interface ModelStoreDeps {
   changed(): void;
 }
 
-/** Renamed: Windows may hold a file it has just been given a moment longer (a virus scanner looks at it). */
-async function moved(from: string, to: string): Promise<void> {
-  for (let tries = 0; ; tries++) {
-    try {
-      return await rename(from, to);
-    } catch (error) {
-      if (tries >= 20 || !['EPERM', 'EACCES', 'EBUSY'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
-      await new Promise((done) => setTimeout(done, 250));
-    }
-  }
-}
-
 export class ModelStore {
   private now: ModelState | null = null;
   private job: AbortController | null = null;
   /** What's under way, to wait for: a fetch, or a removal. */
   private busy: Promise<void> = Promise.resolve();
-  private removing = false;
+  private taking = false;
 
   constructor(private readonly deps: ModelStoreDeps) {}
 
@@ -101,17 +91,25 @@ export class ModelStore {
     this.deps.changed();
   }
 
+  /** Looks once more, if nothing is going on and what was said last is only what was there. */
+  lookAgain(): void {
+    if (this.job || this.taking || !this.now || !['none', 'ready'].includes(this.now.is)) return;
+    const now = this.look();
+    if (now.is !== this.now.is) this.now = now;
+  }
+
   /** What's on disk, by names and sizes alone: what's in a finished one is checked as it's loaded (the engine's worker). */
   private look(): ModelState {
-    const { files } = this.deps.model;
-    if (files.every(({ name }) => existsSync(join(this.folder, name)))) return { is: 'ready' };
+    if (hasModel(this.folder)) return { is: 'ready' };
     const have = this.have();
     return have > 0 ? { is: 'stopped', why: 'you', have, total: this.total } : { is: 'none' };
   }
 
+  /** How much of one is there. A link's isn't. */
   private sizeOf(name: string): number {
     try {
-      return statSync(join(this.part, name)).size;
+      const at = lstatSync(join(this.part, name));
+      return at.isFile() ? at.size : 0;
     } catch {
       return 0;
     }
@@ -124,7 +122,7 @@ export class ModelStore {
   /** You said so: it starts, or goes on from where it was. One at a time. */
   start(): void {
     const { is } = this.state;
-    if (this.job || this.removing || is === 'ready' || is === 'fetching' || is === 'making') return;
+    if (this.job || this.taking || is === 'ready' || is === 'fetching' || is === 'making') return;
     const job = (this.job = new AbortController());
     this.set({ is: 'fetching', have: this.have(), total: this.total });
     this.busy = this.run(job.signal)
@@ -137,7 +135,8 @@ export class ModelStore {
       .then((state) => {
         if (this.job !== job) return;
         this.job = null;
-        this.set(state);
+        // Being taken away: what's there after that is said.
+        if (!this.taking) this.set(state);
       });
   }
 
@@ -148,7 +147,14 @@ export class ModelStore {
   private async run(signal: AbortSignal): Promise<ModelState> {
     const { model, work, gentle } = this.deps;
     const { source, split, files } = model;
+    // Nothing of what's written here goes through a link.
+    const ours = async (path: string, kind: 'folder' | 'file') => {
+      const is = kindOf(path);
+      if (is !== null && is !== kind) await rm(path, { recursive: true, force: true });
+    };
+    await ours(this.part, 'folder');
     await mkdir(this.part, { recursive: true });
+    for (const { name } of source.files) await ours(join(this.part, name), 'file');
     const made = join(this.part, 'made');
     // What's made is there beside what it's made of, for a moment.
     const result = split ? files.filter(({ name }) => name === split.graph || name === split.data) : [];
@@ -210,24 +216,34 @@ export class ModelStore {
     }
     for (const { name } of files) if (name !== split?.graph && name !== split?.data) await moved(join(this.part, name), join(made, name));
     // A folder there that isn't a whole model (a file taken out by hand) makes way.
-    await rm(this.folder, { recursive: true, force: true });
+    await ours(this.folder, 'folder');
+    await this.away(model.id);
     await moved(made, this.folder);
-    await rm(this.part, { recursive: true, force: true }).catch(() => undefined);
-    for (const id of this.retired) for (const name of [id, `${id}.part`]) await this.away(name);
+    // It's here: what can't be taken away now is the next start's (tidyModels).
+    for (const name of [`${model.id}.part`, ...this.retired.flatMap((id) => [id, `${id}.part`])]) await this.away(name).catch(() => undefined);
     return { is: 'ready' };
   }
 
-  private async fetched({ name, size }: { name: string; size: number }, signal: AbortSignal): Promise<Fetched> {
+  private async fetched({ name, size }: { name: string; size: number }, signal: AbortSignal): Promise<Fetched | 'proxy'> {
     const { deps } = this;
     for (let tries = 0; ; tries++) {
       const have = this.sizeOf(name);
       if (have === size) return 'done';
       const before = this.have() - Math.min(have, size);
-      const ready = await Promise.race([deps.ready().then(() => true, () => false), new Promise<false>((done) => signal.addEventListener('abort', () => done(false), { once: true }))]);
+      // A set proxy that can't be: it's waited for as long as a server may say nothing.
+      let late: ReturnType<typeof setTimeout> | undefined;
+      const ready = await Promise.race([
+        deps.ready().then(() => true, () => false),
+        new Promise<false>((done) => {
+          late = setTimeout(() => done(false), SILENT_MS);
+          signal.addEventListener('abort', () => done(false), { once: true });
+        }),
+      ]);
+      clearTimeout(late);
       if (signal.aborted) return 'stopped';
       let shown = -1;
       const how = !ready
-        ? 'broke'
+        ? 'proxy'
         : await fetchFile({
             url: deps.address(deps.model, name),
             path: join(this.part, name),
@@ -247,7 +263,7 @@ export class ModelStore {
           });
       // It gets on: another three. (Not for a byte or two.)
       if (this.sizeOf(name) - have >= GETS_ON) tries = 0;
-      if (how !== 'broke' || tries >= AGAIN_MS.length) return how;
+      if ((how !== 'broke' && how !== 'proxy') || tries >= AGAIN_MS.length) return how;
       await new Promise<void>((done) => {
         const timer = setTimeout(done, AGAIN_MS[tries]);
         signal.addEventListener('abort', () => (clearTimeout(timer), done()), { once: true });
@@ -262,56 +278,59 @@ export class ModelStore {
     return this.busy;
   }
 
+  /** Takes something away once what's under way has stopped. Nothing starts meanwhile; then what's there is said, also if it wouldn't go. */
+  private take(what: () => Promise<void>, after: (state: ModelState) => ModelState): Promise<void> {
+    this.taking = true;
+    const stopped = this.stop();
+    const took = async () => {
+      await stopped;
+      await what().catch((error: unknown) => console.error('[chord] the speech model couldn’t be taken away:', (error as NodeJS.ErrnoException).code));
+      this.taking = false;
+      this.set(after(this.look()));
+    };
+    return (this.busy = took());
+  }
+
   /** You stopped it, or don't want what's left of it: nothing of it stays. */
   async cancel(): Promise<void> {
+    if (this.taking) return this.busy;
     if (this.ready) return;
-    await this.stop();
-    await this.away(`${this.deps.model.id}.part`);
-    this.set(this.look());
+    await this.take(() => this.away(`${this.deps.model.id}.part`), (state) => state);
   }
 
-  /** It goes, whole or half done, once the engine has let go of it. False if it can't be had: the engine is still there. */
+  /** It goes, whole or half done, once the engine has let go of it. Whether it did: the engine may still be there, or the system holds a file. */
   async remove(): Promise<boolean> {
-    if (this.removing) return false;
-    this.removing = true;
-    try {
-      await this.stop();
-      if (!(await this.deps.endEngine())) return false;
-      for (const id of [this.deps.model.id, ...this.retired]) for (const name of [id, `${id}.part`]) await this.away(name);
-      this.set(this.look());
-      return true;
-    } finally {
-      this.removing = false;
-    }
+    if (this.taking) return false;
+    await this.take(
+      async () => {
+        if (!(await this.deps.endEngine())) return;
+        for (const id of [this.deps.model.id, ...this.retired]) for (const name of [id, `${id}.part`]) await this.away(name);
+      },
+      (state) => (state.is === 'ready' ? { is: 'ready', stays: true } : state),
+    );
+    return !this.ready;
   }
 
-  /** Only a folder, as Chord makes it: never a link, nor a file of that name. */
-  private async away(name: string): Promise<void> {
-    const path = join(this.deps.root, name);
-    try {
-      if (!lstatSync(path).isDirectory()) return;
-    } catch {
-      return;
-    }
-    // Windows may hold a file a moment after who had it is gone.
-    await rm(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  private away(name: string): Promise<void> {
+    return takeAway(this.deps.root, name);
   }
 
   /** The engine couldn't load it. Is it the model? Then it goes, and the state says so; anything else leaves it as it is. Whether it was. */
   async suspect(): Promise<boolean> {
-    if (!this.ready || this.job || this.removing) return false;
+    if (!this.ready || this.job || this.taking) return false;
     const job = (this.job = new AbortController());
     let damaged = false;
     this.busy = (async () => {
       const answer = await this.deps.work({ op: 'check', files: this.deps.model.files.map(({ name, size, sha256 }) => ({ path: join(this.folder, name), size, sha256 })), gentle: this.deps.gentle }, job.signal, () => undefined);
       // Only a file that was read and isn't right: never one that couldn't be read now.
       if (job.signal.aborted || 'failed' in answer || answer.wrong.length === 0) return;
-      damaged = await this.deps.endEngine();
-      if (damaged) await this.away(this.deps.model.id);
+      if (!(await this.deps.endEngine())) return;
+      await this.away(this.deps.model.id);
+      damaged = true;
     })().catch(() => undefined);
     await this.busy;
     if (this.job === job) this.job = null;
-    if (damaged) this.set({ is: 'damaged' });
+    if (damaged && !this.taking) this.set({ is: 'damaged' });
     return damaged;
   }
 }

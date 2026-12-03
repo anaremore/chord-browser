@@ -1,14 +1,15 @@
 /** The speech model on this computer (S21 slice 4, main/dictation/model-store.ts): a made-up model of a few thousand bytes, real files, and a real server on this computer. */
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer, get, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { SpeechModelState as ModelState } from '@chord/core';
+import { DICTATION_MODEL_IDS, type SpeechModelState as ModelState } from '@chord/core';
 import { PARAKEET, speechDownload } from '@chord/core/speech-models';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Answer, Ask } from '../../src/main/dictation/fetch-file';
+import { tidyModels } from '../../src/main/dictation/model-files';
 import { runModelJob, type ModelJob } from '../../src/main/dictation/model-job';
 import { AGAIN_MS, GETS_ON, ModelStore, type ModelStoreDeps } from '../../src/main/dictation/model-store';
 import { SMALL, SMALL_MODEL, speechModelId } from './small-speech-model';
@@ -250,6 +251,43 @@ describe('stopped, and going on', () => {
     expect([held.own.state, asked]).toEqual([{ is: 'stopped', why: 'you', have: 0, total: TOTAL }, []]);
   });
 
+  it('the proxy is asked about before each request: each file, each new try', async () => {
+    let ready = 0;
+    let broke = 0;
+    instead = (name, _request, response) => name === NAMES[1] && broke++ === 0 && (response.destroy(), true);
+    const s = store({ ready: async () => void ready++ });
+    s.own.start();
+    await s.until('ready');
+    expect([asked.length, ready]).toEqual([NAMES.length + 1, NAMES.length + 1]);
+  });
+
+  it('a proxy that can’t be set for a moment is tried again, as a connection is', { timeout: 15_000 }, async () => {
+    let tries = 0;
+    const s = store({ ready: async () => (tries++ === 0 ? Promise.reject(new Error('not now')) : undefined) });
+    s.own.start();
+    await vi.waitFor(() => expect(s.own.state.is).toBe('ready'), { timeout: 10_000 });
+    expect(asked).toEqual(NAMES);
+  });
+
+  it('a proxy that never answers whether it’s set: after a while that’s said, and it doesn’t start by itself later', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const answers: (() => void)[] = [];
+    const s = store({ ready: () => new Promise((done) => void answers.push(done)) });
+    s.own.start();
+    // (The folder is made in real time.)
+    while (answers.length === 0) await new Promise<void>((done) => setImmediate(done));
+    let seconds = 0;
+    for (; seconds < 1000 && s.own.state.is !== 'stopped'; seconds++) {
+      await vi.advanceTimersByTimeAsync(1000);
+      await new Promise<void>((done) => setImmediate(done));
+    }
+    expect(s.own.state).toMatchObject({ is: 'stopped', why: 'proxy' });
+    expect(seconds).toBeLessThan(200);
+    for (const answer of answers) answer();
+    await vi.advanceTimersByTimeAsync(100_000);
+    expect([asked, s.own.state.is]).toEqual([[], 'stopped']);
+  });
+
   it('a proxy that can’t be set: nothing goes out', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const s = store({ ready: async () => Promise.reject(new Error('no proxy')) });
@@ -417,7 +455,101 @@ describe('taking it away', () => {
     await s.until('ready');
     expect(await s.own.remove()).toBe(false);
     whole();
-    expect(s.own.state.is).toBe('ready');
+    expect(s.own.state).toEqual({ is: 'ready', stays: true });
+  });
+
+  it('you cancel, and at once want it again: that waits for nothing, and nothing of it is deleted under it', async () => {
+    instead = () => true;
+    const s = store();
+    s.own.start();
+    await vi.waitFor(() => expect(asked).toHaveLength(1));
+    const cancelled = s.own.cancel();
+    // Two presses, and both again: not while it's still being taken away.
+    s.own.start();
+    void s.own.cancel();
+    expect(await s.own.remove()).toBe(false);
+    expect(s.own.state.is).toBe('fetching');
+    await cancelled;
+    expect([s.own.state, here(), asked.length]).toEqual([{ is: 'none' }, [], 1]);
+    instead = null;
+    s.own.start();
+    await s.until('ready');
+    whole();
+    expect(asked).toHaveLength(1 + NAMES.length);
+  });
+
+  it('what’s left of one that was stopped goes, and a start in that moment does nothing', async () => {
+    mkdirSync(join(root, part), { recursive: true });
+    writeFileSync(join(root, part, NAMES[0]!), 'some of it');
+    const s = store();
+    expect(s.own.state.is).toBe('stopped');
+    const cancelled = s.own.cancel();
+    s.own.start();
+    await cancelled;
+    expect([s.own.state, here(), asked]).toEqual([{ is: 'none' }, [], []]);
+  });
+
+  // (A folder that can't be written in: root may all the same, and Windows has no such thing.)
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('it can’t be taken away: all of it stays, and that’s said; later it can', { timeout: 20_000 }, async () => {
+    const s = store();
+    s.own.start();
+    await s.until('ready');
+    chmodSync(root, 0o500);
+    try {
+      expect([await s.own.remove(), s.own.state]).toEqual([false, { is: 'ready', stays: true }]);
+      whole();
+      // Damaged, and it can't go: not said as gone.
+      writeFileSync(join(s.own.folder, 'tokens.txt'), 'another list');
+      expect([await s.own.suspect(), s.own.ready]).toEqual([false, true]);
+    } finally {
+      chmodSync(root, 0o700);
+    }
+    expect([await s.own.remove(), s.own.state, here()]).toEqual([true, { is: 'none' }, []]);
+  });
+
+  it('what a Chord that was ended hadn’t deleted yet goes with the next, and what a finished one was made of; nothing else does', async () => {
+    const id = DICTATION_MODEL_IDS.live;
+    const gone = [`${id}-0123abcd.gone`, `${id}.part-0123abcd.gone`, '0123456789abcdef-00000000.gone'];
+    const stays = [`${DICTATION_MODEL_IDS.after}.part`, 'mine.gone', `${id}-0123abcd.gone2`, '0123456789abcdef.part', id];
+    for (const name of [...gone, ...stays, `${id}.part`]) {
+      mkdirSync(join(root, name), { recursive: true });
+      for (const file of Object.keys(SMALL.files)) writeFileSync(join(root, name, file), file);
+    }
+    const outside = join(root, '..', 'outside');
+    mkdirSync(outside);
+    writeFileSync(join(outside, 'letter'), 'mine');
+    const link = `${id}-99999999.gone`;
+    symlinkSync(outside, join(root, link), 'junction');
+    await tidyModels(root);
+    expect(here()).toEqual([...stays, link].sort());
+    expect(readFileSync(join(outside, 'letter'), 'utf8')).toBe('mine');
+    await tidyModels(join(root, 'none'));
+  });
+
+  it('a link where Chord writes: what it leads to isn’t touched', async () => {
+    const outside = join(root, '..', 'outside');
+    mkdirSync(outside);
+    const letters = NAMES.map((name) => join(outside, name));
+    for (const path of letters) writeFileSync(path, 'mine');
+    const same = () => expect(letters.map((path) => readFileSync(path, 'utf8'))).toEqual(letters.map(() => 'mine'));
+    mkdirSync(root);
+    for (const name of [part, SMALL_MODEL.id]) symlinkSync(outside, join(root, name), 'junction');
+    const s = store();
+    s.own.start();
+    await s.until('ready');
+    whole();
+    same();
+    await s.own.remove();
+    if (process.platform === 'win32') return;
+    // (Links to files take a right there.)
+    mkdirSync(join(root, part));
+    NAMES.forEach((name, i) => symlinkSync(letters[i]!, join(root, part, name)));
+    const again = store();
+    expect(again.own.state.is).toBe('none');
+    again.own.start();
+    await again.until('ready');
+    whole();
+    same();
   });
 
   it('twice at once, and while it’s being fetched: once, and nothing starts meanwhile', async () => {
@@ -428,9 +560,10 @@ describe('taking it away', () => {
     await vi.waitFor(() => expect(asked).toHaveLength(1));
     const first = s.own.remove();
     expect(await s.own.remove()).toBe(false);
-    await vi.waitFor(() => expect(s.own.state.is).toBe('stopped'));
+    // What it says changes once it's gone.
+    await new Promise((done) => setTimeout(done, 50));
     s.own.start();
-    expect(s.own.state.is).toBe('stopped');
+    expect([s.own.state.is, asked.length, here()]).toEqual(['fetching', 1, [part]]);
     go();
     expect(await first).toBe(true);
     expect([s.own.state, here()]).toEqual([{ is: 'none' }, []]);
@@ -463,6 +596,19 @@ describe('the engine couldn’t load it', () => {
     const held = store({ endEngine: async () => false });
     expect(await held.own.suspect()).toBe(false);
     expect([s.own.state.is, readdirSync(s.own.folder).length]).toEqual(['ready', 5]);
+  });
+
+  it('*Cancel*, which is for a download, doesn’t stop it being looked at', async () => {
+    let look = () => undefined as void;
+    let stopped = false;
+    const s = store();
+    s.own.start();
+    await s.until('ready');
+    const other = store({ work: (_job, signal) => new Promise((done) => ((look = () => done({ wrong: ['x'] })), signal.addEventListener('abort', () => (stopped = true)))) });
+    const damaged = other.own.suspect();
+    await other.own.cancel();
+    look();
+    expect([await damaged, stopped]).toEqual([true, false]);
   });
 
   it('one of its files is gone by now: that’s damage too', async () => {

@@ -17,7 +17,7 @@ import type { Proxies } from '../proxy';
 import { QUIT_LIMIT_MS } from '../quit';
 import type { AppWindow } from '../window';
 import { DictationEngine, type EngineRun } from './engine';
-import { lowMemory, memoryNow } from './memory';
+import { lowMemory, memoryNow, toLoad } from './memory';
 import { openMicrophone } from './microphone';
 import { modelFolder } from './model';
 import { SpeechModels, speechSource } from './models';
@@ -216,14 +216,14 @@ export class DictationService {
     const models: SpeechModels = new SpeechModels({
       root: deps.models,
       worker: deps.worker,
-      writes: (kind) => session.busy && engines.kind === kind,
+      writes: (kind) => service.writing === kind,
       endEngine: (kind) => engines.end(kind),
       here: deps.here,
       changed: deps.changed,
       source: speechSource(deps.proxies, deps.test?.origin),
       ...(deps.test && { model: (kind: DictationKind) => deps.test!.models[kind] }),
     });
-    const service = new DictationService(session, engines, models, deps);
+    const service: DictationService = new DictationService(session, engines, models, deps);
     shown = ({ is }) => {
       service.open = is !== 'off';
       // Another model was chosen meanwhile: now.
@@ -237,7 +237,12 @@ export class DictationService {
     switch (action) {
       case 'start': {
         const chat = this.deps.chat(windowId);
-        if (chat !== null && this.deps.model() === null) return 'model';
+        if (chat !== null && this.deps.model() === null) {
+          // Used up: it opened the card, and downloads nothing.
+          const shell = this.deps.window(windowId)?.shell.webContents;
+          if (shell) this.deps.presses.take(shell);
+          return 'model';
+        }
         return chat === null ? 'no' : this.session.start({ window: windowId, chat });
       }
       case 'done':
@@ -273,15 +278,30 @@ export class DictationService {
     return this.models.states;
   }
 
-  /** You're dictating, in some window. */
-  get busy(): boolean {
-    return this.session.busy;
+  /** You're dictating, in some window: the model that writes it down. */
+  get writing(): DictationKind | null {
+    return this.session.busy ? this.engines.kind : null;
   }
 
-  /** The card or Settings asked for something to be done with a model. Fetching one takes a press of yours there, as starting does. */
-  async model(asker: WebContents, isPrivate: boolean, kind: DictationKind, action: SpeechModelAction): Promise<void> {
-    if (action === 'download' && (isPrivate || !this.deps.on() || !this.deps.presses.take(asker))) return;
+  /** How much memory loading one takes, when there isn't that much free. */
+  get short(): number | null {
+    const now = memoryNow();
+    return this.engines.kind === null && lowMemory(now, false) ? toLoad(now) : null;
+  }
+
+  /** The card or Settings is opened: a model's folder may have been deleted by hand, or put there. */
+  lookAgain(): void {
+    this.models.lookAgain();
+  }
+
+  /** The card or Settings asked for something to be done with a model. Fetching one takes a press of yours there (`yours`: Chromium's word for it, for one main didn't hear). Whether it counted. */
+  async model(asker: WebContents, isPrivate: boolean, kind: DictationKind, action: SpeechModelAction, yours = false): Promise<boolean> {
+    if (action === 'download') {
+      const heard = this.deps.presses.take(asker);
+      if (isPrivate || !this.deps.on() || !(heard || yours)) return false;
+    }
     await this.models.act(kind, action);
+    return true;
   }
 
   /** The assistant or dictation is off now. */

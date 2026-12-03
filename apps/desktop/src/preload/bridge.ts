@@ -29,3 +29,6 @@ export const stateApi = {
   onPatch: (listener: (event: EventPayload<'state:patch'>) => void) => subscribe('state:patch', listener),
   dispatch: (command: InvokeRequest<'cmd:dispatch'>) => invoke('cmd:dispatch', command),
 };
+
+/** Chromium says that you've just pressed something here, by any means: a script can't make it say so. (Not in the types this is checked with.) */
+export const pressedByYou = (): boolean => (navigator as unknown as { userActivation: { isActive: boolean } }).userActivation.isActive;

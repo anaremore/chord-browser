@@ -28,8 +28,8 @@ export const DICTATION_PIECE_SECONDS = 10;
 export const DICTATION_KINDS = ['live', 'after'] as const;
 export type DictationKind = (typeof DICTATION_KINDS)[number];
 
-/** Why it stopped: the connection; it isn't to be had from there; what came is wrong; you (Chord quit, or dictation is off). */
-export type SpeechStoppedWhy = 'broke' | 'no' | 'wrong' | 'you';
+/** Why it stopped: the connection; Chord's proxy can't be used; it isn't to be had from there; what came is wrong; you (Chord quit, or dictation is off). */
+export type SpeechStoppedWhy = 'broke' | 'proxy' | 'no' | 'wrong' | 'you';
 
 export type SpeechModelState =
   | { is: 'none' }
@@ -39,7 +39,8 @@ export type SpeechModelState =
   | { is: 'stopped'; why: SpeechStoppedWhy; have: number; total: number }
   /** There isn't this much free. */
   | { is: 'room'; needs: number }
-  | { is: 'ready' }
+  /** `stays`: you wanted it gone, and it couldn't be taken away. */
+  | { is: 'ready'; stays?: true }
   /** It was there, and was changed or damaged: it's gone now. */
   | { is: 'damaged' };
 
@@ -53,8 +54,10 @@ export interface SpeechModelsView {
   wants: DictationKind;
   /** The one that's used; null while it isn't here. */
   used: DictationKind | null;
-  /** You're dictating, in some window: the one that writes it down can't be removed now. */
-  busy: boolean;
+  /** You're dictating, in some window, and this one writes it down: it can't be removed now. */
+  writing: DictationKind | null;
+  /** There isn't enough free memory to load one now: how much it needs, in bytes. Null when there is. */
+  short: number | null;
 }
 
 /** What you can do with one. `download` goes on from what there is; `cancel` takes that away; `remove` takes the finished one. */

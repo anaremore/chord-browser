@@ -54,16 +54,24 @@ it.each([
 ])('%s on %s, translated: %s. A Mac’s processor: %s, measured: %s, and a GB is 1,024 MB', (platform, arch, translated, mac, measured) =>
   expect(asComputer({ platform, arch, translated, cores: 6, bytes: 8 * 1024 ** 3 })).toEqual({ cores: 6, memoryGB: 8, mac, measured }));
 
-it('a model is here once the last of its files and its words are', () => {
+it('a model is here once all of its files are, whichever came last', () => {
   const root = mkdtempSync(join(tmpdir(), 'chord-models-'));
   expect(modelsHere(join(root, 'none')).here).toEqual([]);
   for (const kind of BOTH) {
-    expect(speechModelFor(kind)).toMatchObject({ id: DICTATION_MODEL_IDS[kind], live: kind === 'live' });
+    const { id, live, files } = speechModelFor(kind);
+    expect([id, live]).toEqual([DICTATION_MODEL_IDS[kind], kind === 'live']);
     mkdirSync(modelFolder(root, kind));
-    writeFileSync(join(modelFolder(root, kind), 'encoder.data'), '');
+    for (const { name } of files) {
+      expect(modelsHere(root).here).not.toContain(kind);
+      writeFileSync(join(modelFolder(root, kind), name), '');
+    }
+    for (const { name } of files) {
+      rmSync(join(modelFolder(root, kind), name));
+      expect(modelsHere(root).here, `with no ${name}`).not.toContain(kind);
+      writeFileSync(join(modelFolder(root, kind), name), '');
+    }
+    expect(modelsHere(root).here).toContain(kind);
   }
-  writeFileSync(join(modelFolder(root, 'after'), 'tokens.txt'), '');
-  expect(modelsHere(root).here).toEqual(['after']);
   rmSync(root, { recursive: true, force: true });
 });
 

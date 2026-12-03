@@ -1,6 +1,6 @@
 /** When memory is too low for the speech engine (S21, main/dictation/memory.ts). */
 import { describe, expect, it } from 'vitest';
-import { lowMemory, memoryNow } from '../../src/main/dictation/memory';
+import { lowMemory, memoryNow, toLoad } from '../../src/main/dictation/memory';
 
 const MB = 1_000_000;
 describe('low memory', () => {
@@ -25,6 +25,8 @@ describe('low memory', () => {
   ] as const)('%s, %i MB available and %i MB of swap, loaded: %s: %s', (platform, available, swap, loaded, low) => {
     expect(lowMemory({ platform, available: available * MB, swap: swap * MB }, loaded)).toBe(low);
   });
+
+  it('what it says it needs is where it’s low', () => expect(['linux', 'win32', 'darwin'].map((platform) => toLoad({ platform: platform as NodeJS.Platform }))).toEqual([1600 * MB, 1600 * MB, 500 * MB]));
 
   it('Electron’s swap is in KB, and Node has none', () => {
     const node = process as unknown as { getSystemMemoryInfo?: () => { swapFree: number } };
