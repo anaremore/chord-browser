@@ -71,8 +71,6 @@ interface Job extends EnginePiece {
 interface Run {
   engine: EngineRun;
   ready: boolean;
-  /** It has a piece it hasn't answered. */
-  asked: boolean;
   gone: boolean;
   timer: ReturnType<typeof setTimeout> | null;
   whenGone: (() => void)[];
@@ -213,7 +211,6 @@ export class DictationEngine {
     const run = this.run!;
     if (!run.ready) return;
     this.limit(run, PIECE_MS);
-    run.asked = true;
     try {
       run.engine.send({ session: job.session, piece: job.piece, samples: job.samples });
     } catch {
@@ -222,7 +219,7 @@ export class DictationEngine {
   }
 
   private start(): boolean {
-    const run: Run = { engine: null as unknown as EngineRun, ready: false, asked: false, gone: false, timer: null, whenGone: [] };
+    const run: Run = { engine: null as unknown as EngineRun, ready: false, gone: false, timer: null, whenGone: [] };
     try {
       run.engine = this.deps.start(
         (message) => this.said(run, message),
@@ -250,11 +247,10 @@ export class DictationEngine {
       return;
     }
     const job = this.job;
-    // One answer for each piece it was given, and nothing else.
-    if (!m || m.says === 'ready' || m.says === 'cant' || !job || !run.asked || m.session !== job.session || m.piece !== job.piece) return this.failed('crashed');
+    // One answer for each piece, and nothing else. (It's loaded, so the piece in hand has been given to it.)
+    if (!m || m.says === 'ready' || m.says === 'cant' || !job || m.session !== job.session || m.piece !== job.piece) return this.failed('crashed');
     const text = m.says === 'tokens' && m.tokens.length <= mostTokens(job.samples.length) ? this.deps.words(m.tokens) : null;
     if (text === null) return this.failed('crashed');
-    run.asked = false;
     this.limit(run, null);
     this.job = null;
     if (!job.cancelled) job.done(text);
@@ -305,7 +301,7 @@ export class DictationEngine {
 
   /** One that was told to end is gone: the piece that waited for it goes on. */
   private left(run: Run): void {
-    if (this.leaving.delete(run) && this.leaving.size === 0 && this.job && !this.run) this.give();
+    if (this.leaving.delete(run) && this.job && !this.run) this.give();
   }
 
   private clearStuck(): void {
