@@ -19,7 +19,8 @@
  * - **A page that closes is answered first** (`close`, which Electron emits on the page before it goes, whoever closes it:
  *   Chord as its tab closes, sleeps or is archived, its window, its opener). Chromium counts a page's process as blocked
  *   while it asks, and only an answer takes that back: left without one, every other page of that process (a site's tabs
- *   share one) took no click or key till all of them were closed.
+ *   share one) took no click or key till all of them were closed. Its scripts run on from there till it's gone, and what
+ *   they ask then is Cancel at once too (`closing`).
  * - **A frame that went is never answered** (#738): with a debugger on the tab (the assistant's, DevTools), Chromium
  *   reads the frame it can't find, and Chord's main process ends with it. Electron says nothing when such a frame goes,
  *   so Chord looks, with the same lookup Chromium makes (`frameHere`), while a card is up and before every answer.
@@ -28,9 +29,12 @@
  *   If the page won't run it, the tab is made again and says why (`stuck`).
  *
  * **A page that keeps asking.** From its second question since you came to it, the card offers to stop it; then its
- * questions are answered Cancel, unseen, until you load it again or go elsewhere (`leaving`): its own reload changes nothing. Answers nobody sees are paced (`unseen`): a page that
- * loops on `alert` asked main 3,700 times a second, 82% of a core, when each was answered at once.
+ * questions are answered Cancel, unseen. The count and the stop are its site's, in this tab, until a load of yours
+ * (`startsAfresh`): another site starts with its own, whoever took the tab there, and a page that reloads itself, or goes
+ * away and comes back, finds its own as they were. Answers nobody sees are paced (`unseen`): a page that loops on
+ * `alert` asked main 3,700 times a second, 82% of a core, when each was answered at once.
  */
+import { hostOf, siteOf } from '@chord/core';
 import type { PageDialog } from '@chord/ipc';
 import type { WebContents } from 'electron';
 import { isReleaseAlert, releaseToken } from './dialog-release';
@@ -78,6 +82,8 @@ export interface PageDialogDeps {
   frameHere(processId: number, routingId: number): boolean;
   /** Run this in a world of Chord's in the page's top frame. It settles once it has run, or can't. */
   run(contents: WebContents, code: string): Promise<unknown>;
+  /** The address the page is at (its top frame's). */
+  address(contents: WebContents): string;
   /** An extension's name, for its own pages. */
   extensionName(contents: WebContents, id: string): string | null;
   /** The page can't be let go on (above): make the tab again, and say why. */
@@ -99,11 +105,9 @@ interface Page {
   asks: Ask[];
   /** To be answered unseen, each waiting its turn. */
   unseen: Set<Ask>;
-  /** Questions since a load of yours brought it here. */
-  count: number;
-  /** You stopped it, until the next. */
-  stopped: boolean;
-  /** When it last asked, or you last answered. */
+  /** Each site's questions since the last load of yours, and whether you stopped it. */
+  sites: Map<string, { count: number; stopped: boolean }>;
+  /** When a card last came up here, or you last answered one. */
   lastAsked: number;
   /** The navigation under way is yours. */
   yours: boolean;
@@ -132,6 +136,24 @@ const RELEASE_AGAIN_MS = 1000;
 /** Answers nobody sees: this many at once, then one each QUIET_MS. */
 export const QUIET_BURST = 50;
 export const QUIET_MS = 100;
+
+/** How long after your click or key in a page a load is yours by it (tabs.ts' YOURS_MS). */
+export const YOURS_MS = 1000;
+
+/**
+ * Whether the load starting in a tab is yours, so its page's questions count from none again:
+ *
+ * - no page started it, and Chord calls one you asked for (the address bar, Reload, Back, Forward: `called`);
+ * - or you clicked or pressed a key in the page just before, and after its last card: a link, a form, the mouse's Back
+ *   (which Chromium does by itself). An old click, or the one that led to the card, makes nothing yours.
+ */
+export function startsAfresh(load: { byPage: boolean; called: boolean; lastInput: number; lastAsked: number; now: number }): boolean {
+  if (!load.byPage && load.called) return true;
+  return load.lastInput > load.lastAsked && load.now - load.lastInput < YOURS_MS;
+}
+
+/** The site a page's count and stop are kept for: a web page's, an extension's own, or one for every page that has none. */
+export const askingSite = (url: string): string => siteOf(hostOf(url.replace(/^blob:/, '')) ?? /^chrome-extension:\/\/([a-p]+)/.exec(url)?.[1] ?? '');
 
 const KINDS = new Set(['alert', 'confirm', 'prompt']);
 
@@ -165,6 +187,8 @@ export function askerOf(frame: Pick<AskingFrame, 'origin' | 'parent'>, extension
 
 export class PageDialogs {
   private readonly pages = new Map<WebContents, Page>();
+  /** Closing, and not gone yet: whatever they ask now is Cancel at once. */
+  private readonly closing = new WeakSet<WebContents>();
   private nextId = 1;
 
   constructor(private readonly deps: PageDialogDeps) {}
@@ -178,7 +202,11 @@ export class PageDialogs {
     events.on('-cancel-dialogs', () => this.letGo(contents));
     contents.on('render-process-gone', () => this.letGo(contents));
     // Before it's destroyed, with its frames still there to answer (above). Undocumented, as tabs.ts' closeTabWithPage has it.
-    events.on('close', () => this.letGo(contents));
+    events.on('close', () => {
+      // First: the answer lets its script run on, and ask again.
+      this.closing.add(contents);
+      this.letGo(contents);
+    });
     contents.once('destroyed', () => {
       const page = this.pages.get(contents);
       this.pages.delete(contents);
@@ -193,8 +221,7 @@ export class PageDialogs {
 
   /**
    * The page's tab starts to go elsewhere. The navigation waits for the page's own question, so that's Cancel (above).
-   * `yours`: a load you asked for (the address bar, Reload, Back, Forward), or one after your own click or key in the page
-   * since it last asked. A page that moves or reloads itself doesn't start afresh by it.
+   * `yours`: whether it's a load of yours, told when a card last came up there (`startsAfresh`).
    */
   leaving(contents: WebContents, yours: (lastAsked: number) => boolean): void {
     this.letGo(contents);
@@ -206,10 +233,7 @@ export class PageDialogs {
   arrived(contents: WebContents): void {
     const page = this.pages.get(contents);
     if (!page) return;
-    if (page.yours) {
-      page.count = 0;
-      page.stopped = false;
-    }
+    if (page.yours) page.sites.clear();
     page.yours = false;
     // One that went with the last page, and couldn't be seen to there (a page that crashed never answers).
     page.releasing = null;
@@ -237,7 +261,7 @@ export class PageDialogs {
     page.lastAsked = Date.now();
     this.settle(page, ask, answer.ok, answer.ok && ask.dialog.kind === 'prompt' ? answer.text : '');
     if (answer.stop && ask.again) {
-      page.stopped = true;
+      this.siteIn(page).stopped = true;
       for (const other of page.asks.splice(0)) this.unseen(page, other);
     }
     this.next(page);
@@ -250,8 +274,7 @@ export class PageDialogs {
         contents,
         asks: [],
         unseen: new Set(),
-        count: 0,
-        stopped: false,
+        sites: new Map(),
         lastAsked: 0,
         yours: false,
         budget: QUIET_BURST,
@@ -267,8 +290,16 @@ export class PageDialogs {
     return page;
   }
 
+  private siteIn(page: Page): { count: number; stopped: boolean } {
+    const site = askingSite(this.deps.address(page.contents));
+    let own = page.sites.get(site);
+    if (!own) page.sites.set(site, (own = { count: 0, stopped: false }));
+    return own;
+  }
+
   private asked(contents: WebContents, info: RunDialog, answer: Answer): void {
     if (contents.isDestroyed()) return;
+    if (this.closing.has(contents)) return answer(false, '');
     const page = this.pageFor(contents);
     // Chord's own (release, below): answered as it's asked, and that's all it was for.
     if (isReleaseAlert(contents, info.messageText)) {
@@ -278,6 +309,7 @@ export class PageDialogs {
     const { frame } = info;
     // Never seen: it has to be there to ask. Named or not, it hears something now.
     if (!frame) return answer(false, '');
+    const site = this.siteIn(page);
     const kind = KINDS.has(info.dialogType) ? (info.dialogType as PageDialog['kind']) : 'alert';
     const ask: Ask = {
       id: this.nextId++,
@@ -289,13 +321,13 @@ export class PageDialogs {
       },
       processId: frame.processId,
       routingId: frame.routingId,
-      again: page.count > 0,
+      again: site.count > 0,
       answer,
     };
-    if (this.deps.quiet(contents) || page.stopped) return this.unseen(page, ask);
+    if (this.deps.quiet(contents) || site.stopped) return this.unseen(page, ask);
     page.card ??= this.deps.card(contents);
     clearTimeout(page.cardTimer);
-    page.count++;
+    site.count++;
     page.lastAsked = Date.now();
     page.asks.push(ask);
     page.look ??= setInterval(() => this.lookFor(page), LOOK_MS);

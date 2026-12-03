@@ -6,7 +6,7 @@
 import { EventEmitter } from 'node:events';
 import { describe, expect, it, vi } from 'vitest';
 import { isReleaseAlert, releaseToken } from '../../src/main/dialog-release';
-import { askerOf, LOOK_MS, MESSAGE_MAX, SUGGESTED_MAX, PageDialogs, QUIET_BURST, QUIET_MS, readable } from '../../src/main/page-dialogs';
+import { askerOf, askingSite, LOOK_MS, MESSAGE_MAX, SUGGESTED_MAX, PageDialogs, QUIET_BURST, QUIET_MS, readable, startsAfresh, YOURS_MS } from '../../src/main/page-dialogs';
 
 const top = null;
 const within = {};
@@ -64,13 +64,50 @@ describe('Chord’s own alert (dialog-release.ts)', () => {
   });
 });
 
+describe('whether a load is yours, so its page starts afresh (startsAfresh)', () => {
+  const now = 100_000;
+  it.each([
+    // [what, a page started it, Chord calls one of yours, your last click or key, its last card, yours]
+    ['the address bar, Reload, Back, Forward', false, true, 0, 0, true],
+    ['the same, a moment after a card', false, true, 0, now - 1, true],
+    ['Chord’s own (Back to safety, an extension’s)', false, false, 0, 0, false],
+    ['the mouse’s Back, which Chromium does by itself', false, false, now - 80, 0, true],
+    ['a link you click, after its last card', true, false, now - 80, now - 5000, true],
+    ['a link’s page, while Chord calls a load of yours', true, true, 0, 0, false],
+    ['the page’s own reload', true, false, 0, 0, false],
+    ['the same, long after a click', true, false, now - 600_000, 0, false],
+    ['the same, just past a click’s moment', true, false, now - YOURS_MS, 0, false],
+    ['the same, just within it', true, false, now - YOURS_MS + 1, 0, true],
+    ['the click that led to its card, which you answered since', true, false, now - 400, now - 100, false],
+    ['the mouse’s Back, then a card, then Chord’s own load', false, false, now - 400, now - 100, false],
+  ])('%s', (_what, byPage, called, lastInput, lastAsked, yours) => {
+    expect(startsAfresh({ byPage, called, lastInput, lastAsked, now })).toBe(yours);
+  });
+});
+
+describe('the site a count and a stop are kept for (askingSite)', () => {
+  it.each([
+    ['https://shop.example/a?b', 'shop.example'],
+    ['http://www.shop.example:8443/', 'shop.example'],
+    ['blob:https://shop.example/1-2', 'shop.example'],
+    ['http://127.0.0.1:3000/', '127.0.0.1'],
+    ['chrome-extension://abcdefghijklmnopabcdefghijklmnop/page.html', 'abcdefghijklmnopabcdefghijklmnop'],
+    ['file:///home/me/a.html', ''],
+    ['about:blank', ''],
+    ['', ''],
+  ])('%s', (url, site) => {
+    expect(askingSite(url)).toBe(site);
+  });
+});
+
 /** A page of yours whose questions are Chord's, and what it heard. */
 function page({ run = () => Promise.resolve() as Promise<unknown>, quiet = false, kind = 'confirm', suggested = '' } = {}) {
   const contents = Object.assign(new EventEmitter(), { isDestroyed: () => false });
+  const at = { url: 'https://a.example/' };
   const frames = new Set([1, 2]);
   const stuck = vi.fn();
   const card = { update: vi.fn(), show: vi.fn(), hide: vi.fn(), close: vi.fn() };
-  const dialogs = new PageDialogs({ card: () => card, quiet: () => quiet, changed: () => undefined, frameHere: (_process, id) => frames.has(id), run, extensionName: () => null, stuck });
+  const dialogs = new PageDialogs({ card: () => card, quiet: () => quiet, changed: () => undefined, frameHere: (_process, id) => frames.has(id), run, address: () => at.url, extensionName: () => null, stuck });
   const electrons = vi.fn();
   for (const event of ['-run-dialog', '-cancel-dialogs']) contents.on(event, electrons);
   dialogs.attach(contents as never);
@@ -79,7 +116,7 @@ function page({ run = () => Promise.resolve() as Promise<unknown>, quiet = false
     contents.emit('-run-dialog', { frame: { origin: 'https://a.example', processId: 1, routingId: frame, parent: frame === 1 ? null : {} }, dialogType: kind, messageText: 'Yes?', defaultPromptText: suggested }, answer);
     return answer;
   };
-  return { contents: contents as never, dialogs, frames, stuck, card, electrons, ask };
+  return { contents: contents as never, at, dialogs, frames, stuck, card, electrons, ask };
 }
 
 describe('the hook', () => {
@@ -172,15 +209,66 @@ describe('the card', () => {
     t.dialogs.leaving(t.contents, () => false);
     t.dialogs.arrived(t.contents);
     expect(t.ask()).toHaveBeenCalledExactlyOnceWith(false, '');
-    // Yours does, once it's there; told by when the page last asked.
-    const asked = vi.fn(() => true);
-    t.dialogs.leaving(t.contents, asked);
-    expect(asked).toHaveBeenCalledExactlyOnceWith(expect.any(Number));
+    // Yours does, once it's there.
+    t.dialogs.leaving(t.contents, () => true);
     expect(t.ask()).toHaveBeenCalledExactlyOnceWith(false, '');
     t.dialogs.arrived(t.contents);
     const fresh = t.ask();
     expect(fresh).not.toHaveBeenCalled();
     expect(now(t).again).toBe(false);
+  });
+
+  it('a count and a stop are their site’s, until a load of yours: another site starts with its own, and coming back finds them as they were', () => {
+    const t = page();
+    const goes = (url: string, yours = false) => {
+      t.dialogs.leaving(t.contents, () => yours);
+      t.at.url = url;
+      t.dialogs.arrived(t.contents);
+    };
+    /** Whether it's asked of you, and whether its card offers to stop it. */
+    const asks = (stop = false) => {
+      const heard = t.ask();
+      if (heard.mock.calls.length > 0) return 'unseen';
+      const { again } = now(t);
+      answer(t, { stop });
+      return again ? 'again' : 'first';
+    };
+    expect([asks(), asks(true), asks()]).toEqual(['first', 'again', 'unseen']);
+    goes('https://b.example/');
+    expect([asks(), asks()]).toEqual(['first', 'again']);
+    // Back and forth, by themselves: A is as you left it, and so is B.
+    goes('https://www.a.example/other');
+    expect(asks()).toBe('unseen');
+    goes('https://b.example/2');
+    expect([asks(true), asks()]).toEqual(['again', 'unseen']);
+    goes('https://a.example/');
+    expect(asks()).toBe('unseen');
+    // Yours: every site's are gone, those it only passed too.
+    goes('https://a.example/', true);
+    expect(asks()).toBe('first');
+    goes('https://b.example/');
+    expect(asks()).toBe('first');
+  });
+
+  it('a load is told when a card last came up, or was answered', () => {
+    vi.useFakeTimers({ now: 1000 });
+    try {
+      const t = page();
+      const told = () => {
+        const yours = vi.fn((_lastAsked: number) => false);
+        t.dialogs.leaving(t.contents, yours);
+        return yours.mock.calls[0]?.[0];
+      };
+      t.ask();
+      expect(told()).toBe(1000);
+      vi.setSystemTime(2000);
+      t.ask();
+      vi.setSystemTime(5000);
+      answer(t);
+      expect(told()).toBe(5000);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it.each([
@@ -195,6 +283,24 @@ describe('the card', () => {
     for (const heard of answers) expect(heard).toHaveBeenCalledExactlyOnceWith(false, '');
     expect(t.dialogs.current(t.contents)).toBeNull();
     expect(t.card.hide).toHaveBeenCalled();
+  });
+
+  it.each(['waiting for you', 'stopped, its answers paced'])('what it asks between closing and going hears Cancel at once too (%s): its script runs on', (how) => {
+    const t = page();
+    const stopped = how !== 'waiting for you';
+    if (stopped) {
+      t.ask();
+      answer(t);
+      t.ask();
+      answer(t, { stop: true });
+      for (let i = 0; i < QUIET_BURST; i++) t.ask();
+    }
+    const going = t.ask();
+    expect(going).not.toHaveBeenCalled();
+    (t.contents as EventEmitter).emit('close');
+    expect(going).toHaveBeenCalledExactlyOnceWith(false, '');
+    for (let i = 0; i < 3; i++) expect(t.ask()).toHaveBeenCalledExactlyOnceWith(false, '');
+    expect(t.dialogs.current(t.contents)).toBeNull();
   });
 });
 

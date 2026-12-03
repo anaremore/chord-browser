@@ -8,7 +8,7 @@
  * Chord's own card is what answers. Playwright is a debugger with `Page` on, though, so the last tests run Chord, and a
  * bare Electron, with none (fixtures/page-dialogs).
  */
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
@@ -34,6 +34,9 @@ test.beforeAll(async () => {
     '/second': '<title>Second</title><h1>Second</h1><button id=b onclick="document.title = `clicked second`">Click</button>',
     '/other': '<title>Other</title><h1>Other</h1>',
     '/inner': '<title>Inner</title><p>inner</p>',
+    // A link of another site's frame, as big as the frame, that moves the tab.
+    '/moved': '<title>Moved</title><iframe src="http://localhost:{port}/mover" style="position: fixed; inset: 0; width: 100%; height: 100%; border: 0"></iframe>',
+    '/mover': '<title>Mover</title><a target=_top href="http://127.0.0.1:{port}/" style="position: fixed; inset: 0">go</a>',
     '/framed':
       '<title>Framed</title><h1>Framed</h1><iframe id=same src="/inner"></iframe><iframe id=cross src="http://localhost:{port}/inner"></iframe>' +
       '<iframe id=boxed sandbox="allow-scripts allow-modals" src="/inner?boxed"></iframe>',
@@ -450,6 +453,83 @@ test('a page that keeps asking: from its second, the card offers to stop it; sto
   }
 });
 
+test('a stop is its site’s, until a load of yours: not the page’s own reload long after a click, nor going away and back; another site asks as any', async () => {
+  const { app, page } = await open('/');
+  const url = { a: `${site.origin}/`, b: `${site.other}/other` };
+  /** There, and loaded: the page says so (main names an address before the page is there). */
+  const at = (u: string) => expect.poll(() => page.evaluate(() => [location.href, document.readyState, 'old' in window].join()).catch(() => '')).toBe(`${u},complete,false`);
+  /** The page's own script moves it, with no click. */
+  const moves = async (code: string, to: string) => {
+    await page.evaluate((js) => void setTimeout(js, 0), code);
+    await at(to);
+  };
+  const stopIt = async () => {
+    void ask(page, 'confirm', 'One');
+    await (await cardSaying(app, 'One')).keyboard.press('Enter');
+    void ask(page, 'confirm', 'Two');
+    const card = await cardSaying(app, 'Two');
+    await card.getByRole('checkbox').check();
+    await card.getByRole('button', { name: 'OK' }).click();
+    expect(await ask(page, 'confirm', 'Unseen').heard).toBe(false);
+  };
+  const asksAfresh = async (words: string) => {
+    const question = ask(page, 'confirm', words);
+    const card = await cardSaying(app, words);
+    await expect(card.getByRole('checkbox')).toHaveCount(0);
+    await card.getByRole('button', { name: 'OK' }).click();
+    expect(await question.heard).toBe(true);
+  };
+  try {
+    await stopIt();
+    // You click in it once, to read on. Its own reload a while later is still its own.
+    await clickLink(app, page.url(), '#b');
+    await expect(page).toHaveTitle('clicked');
+    await page.waitForTimeout(1200);
+    await page.evaluate(() => void Object.assign(window, { old: true }));
+    await moves('location.reload()', url.a);
+    expect(await ask(page, 'confirm', 'After its own reload').heard).toBe(false);
+    // It goes to another site by itself, which asks as any; and back, where it's still stopped.
+    await moves(`location.href = "${url.b}"`, url.b);
+    await asksAfresh('Elsewhere');
+    await moves(`location.href = "${url.a}"`, url.a);
+    expect(await ask(page, 'confirm', 'Back by itself').heard).toBe(false);
+    // The mouse's Back, which Chromium does by itself: yours. And Forward, to the site that was stopped.
+    if (process.platform === 'linux' && systemPointerAvailable) {
+      const click = async (button: string) => {
+        const { x, y } = await app.evaluate(({ BaseWindow }, u) => {
+          for (const w of BaseWindow.getAllWindows()) {
+            const view = (w.contentView.children as Electron.WebContentsView[]).find((v) => v.webContents?.getURL() === u);
+            if (view) return { x: w.getContentBounds().x + view.getBounds().x + 200, y: w.getContentBounds().y + view.getBounds().y + 200 };
+          }
+          throw new Error('no page');
+        }, page.url());
+        execFileSync('xdotool', ['mousemove', String(x), String(y), 'click', button]);
+      };
+      await click('8');
+      await at(url.b);
+      await asksAfresh('After the mouse’s Back');
+      await click('9');
+      await at(url.a);
+      await asksAfresh('After the mouse’s Forward');
+      // A link you click in another site's frame, which moves the tab: yours too.
+      void ask(page, 'confirm', 'And again');
+      const card = await cardSaying(app, 'And again');
+      await card.getByRole('checkbox').check();
+      await card.getByRole('button', { name: 'OK' }).click();
+      await moves('location.href = "/moved"', `${site.origin}/moved`);
+      await expect.poll(() => page.frames().length).toBe(2);
+      await page.frames()[1]!.waitForLoadState();
+      expect(await ask(page, 'confirm', 'Still stopped').heard).toBe(false);
+      await page.waitForTimeout(1100);
+      await click('1');
+      await at(url.a);
+      await asksAfresh('After a link in a frame');
+    } else await runAction(await pageWhere(app, isShell), 'nav.reload');
+  } finally {
+    await app.close();
+  }
+});
+
 test('a tab behind waits: its row says so until you look, and the card is there when you do; a question never takes the keyboard from where you type', async () => {
   const { app, shell, page } = await open('/');
   try {
@@ -550,7 +630,7 @@ for (const what of ['sent elsewhere', 'reloaded', 'closed', 'crashed'] as const)
   }
 }
 
-for (const how of ['its tab is closed', 'Today is cleared', 'its own window is closed', 'the page that opened it closes it'] as const) {
+for (const how of ['its tab is closed', 'it asks again as its tab closes', 'Today is cleared', 'its own window is closed', 'the page that opened it closes it'] as const) {
   test(`a page that goes while it asks leaves its site’s other pages working: ${how}`, async () => {
     const { app, shell, page } = await open('/family');
     // From main: Playwright doesn't list a page Chromium made and Chord took as a tab.
@@ -587,9 +667,9 @@ for (const how of ['its tab is closed', 'Today is cleared', 'its own window is c
       await expect.poll(async () => [(await ofPage(asks))?.title, (await ofPage(stays))?.title].sort()).toEqual(['Family', 'Second']);
       expect((await ofPage(asks))!.pid).toBe((await ofPage(stays))!.pid);
       const { windowId, tabId } = await where(shell);
-      await runIn(asks, 'confirm("Going")');
+      await runIn(asks, how === 'it asks again as its tab closes' ? 'confirm("Going"); alert("Bye"); confirm("Still here?")' : 'confirm("Going")');
       await cardSayingAnywhere(app, 'Going');
-      if (how === 'its tab is closed') await dispatch(shell, { t: 'tab.close', windowId, nodeId: tabId });
+      if (how === 'its tab is closed' || how === 'it asks again as its tab closes') await dispatch(shell, { t: 'tab.close', windowId, nodeId: tabId });
       else if (how === 'Today is cleared') {
         // The one that stays is pinned, and on screen: Today goes without it.
         await dispatch(shell, { t: 'tab.activate', windowId, nodeId: first });

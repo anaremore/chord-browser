@@ -91,7 +91,8 @@ import type { WebStore } from './extensions/webstore';
 import { FindInPage } from './find';
 import { send } from './ipc';
 import { PageDialogCards, placePopupCard } from './page-dialog-card';
-import { PageDialogs } from './page-dialogs';
+import { PageDialogs, startsAfresh } from './page-dialogs';
+import { lastGestureIn } from './popup-cap';
 import { userTabCatching } from './control/user-watch';
 import { yourLoadStarting } from './control/frame-sends';
 import { attachShortcuts, watchYourHands, type KeyboardHandlers } from './keyboard';
@@ -122,7 +123,7 @@ import { spellcheckLanguages } from './spellcheck';
 import { platform, setUiScale, systemInfo } from './platform';
 import { SettingsWindow } from './settings-window';
 import { Store, type Change } from './store';
-import { lastInputIn, TabManager, type AgentHeld } from './tabs';
+import { TabManager, type AgentHeld } from './tabs';
 import { pageOf } from './view-page';
 import { AppWindow, createUiView, hwndOf } from './window';
 
@@ -525,6 +526,7 @@ export class Browser {
       // Electron's own step under executeJavaScriptInIsolatedWorld (45.6, private): that one first waits for the page to
       // stop loading, and a page whose frames wait on this never does (page-dialogs.spec.ts, the crashed tab).
       run: (contents, code) => (contents as unknown as { _executeJavaScript(world: number, scripts: { code: string }[], gesture: boolean): Promise<unknown> })._executeJavaScript(DIALOG_WORLD, [{ code }], false),
+      address: (contents) => contents.mainFrame.url,
       extensionName: (contents, id) => contents.session.extensions.getExtension(id)?.name ?? null,
       stuck: (contents) => this.remakeStuck(contents),
     });
@@ -2104,7 +2106,9 @@ export class Browser {
 
   /** A page's tab starts to go elsewhere: whether that's yours (page-dialogs.ts' `leaving`). */
   private leavingPage(contents: WebContents, initiator: unknown): void {
-    this.pageDialogs.leaving(contents, (lastAsked) => (initiator ? lastInputIn(contents) > lastAsked : yourLoadStarting(contents)));
+    this.pageDialogs.leaving(contents, (lastAsked) =>
+      startsAfresh({ byPage: Boolean(initiator), called: yourLoadStarting(contents), lastInput: lastGestureIn(contents), lastAsked, now: Date.now() }),
+    );
   }
 
   /** A tab whose page waits for your answer, or doesn't any more: its row says so, it's kept awake, and the assistant is told. */

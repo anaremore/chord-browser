@@ -110,6 +110,7 @@ async function run(sim: Sim) {
         if (rng.chance(0.1)) setTimeout(() => failed(new Error('not yet')), rng.latency());
         else setTimeout(runs, rng.latency(800));
       }),
+    address: () => 'https://a.example/',
     extensionName: () => null,
     stuck: (contents) => void stuck.push(contents as unknown as Page),
   };
@@ -184,6 +185,12 @@ async function run(sim: Sim) {
         const open = waiting(page);
         page.emit('close');
         for (const q of open) expect(q.answers, `${q.said}: its page closes`).toEqual([{ ok: false, text: '' }]);
+        // Its scripts run on till it's gone: what they ask then is the same.
+        for (let more = rng.int(4); more > 0; more--) {
+          const from = rng.pick(page.frames.filter((f) => f.here));
+          if (page.questions.some((q) => q.frame === from && q.answers.length === 0)) continue;
+          expect(ask(page, from, `q${++said}`).answers, 'asked as its page closes').toEqual([{ ok: false, text: '' }]);
+        }
         page.destroyed = true;
         page.frames.forEach(gone);
         page.emit('destroyed');
