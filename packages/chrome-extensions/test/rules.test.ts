@@ -27,8 +27,8 @@ const session = Object.assign(new EventEmitter(), {
   registerPreloadScript() {},
 })
 const library = new ElectronChromeExtensions({ license: 'GPL-3.0', session: session as never, preloadPath: import.meta.filename })
-const { handlers, events } = (library as unknown as { ctx: { router: { rules(): Record<'handlers' | 'events', Record<string, { permission: string; content?: unknown }>> } } }).ctx.router.rules()
-const said = (rules: typeof handlers) => Object.fromEntries(Object.entries(rules).map(([name, { permission, content }]) => [name, content ? `${permission}, content scripts` : permission]))
+const { handlers, events } = (library as unknown as { ctx: { router: { rules(): Record<'handlers' | 'events', Record<string, { permission: string; content?: unknown; tabs?: true }>> } } }).ctx.router.rules()
+const said = (rules: typeof handlers) => Object.fromEntries(Object.entries(rules).map(([name, { permission, content, tabs }]) => [name, `${permission}${content ? ', content scripts' : ''}${tabs ? ', tabs as it may see them' : ''}`]))
 const all = (names: string[], rule: string) => Object.fromEntries(names.map((name) => [name, rule]))
 
 it('every handler', () => {
@@ -42,20 +42,24 @@ it('every handler', () => {
     ...all(['runtime.connectNative', 'runtime.disconnectNative', 'runtime.sendNativeMessage'], 'nativeMessaging'),
     ...all(['clear', 'get', 'getBytesInUse', 'getKeys', 'remove', 'set'].map((n) => `storage.session.${n}`), 'storage, content scripts'),
     'storage.session.setAccessLevel': 'storage',
-    ...all(['create', 'get', 'getAllInWindow', 'getCurrent', 'goBack', 'goForward', 'insertCSS', 'query', 'reload', 'remove', 'update'].map((n) => `tabs.${n}`), 'none'),
+    ...all(['create', 'get', 'getAllInWindow', 'getCurrent', 'query', 'update'].map((n) => `tabs.${n}`), 'none, tabs as it may see them'),
+    ...all(['goBack', 'goForward', 'insertCSS', 'reload', 'remove'].map((n) => `tabs.${n}`), 'none'),
     ...all(['webNavigation.getFrame', 'webNavigation.getAllFrames'], 'webNavigation'),
-    ...all(['create', 'get', 'getAll', 'getCurrent', 'getLastFocused', 'remove', 'update'].map((n) => `windows.${n}`), 'none'),
+    ...all(['create', 'get', 'getAll', 'getCurrent', 'getLastFocused'].map((n) => `windows.${n}`), 'none, tabs as it may see them'),
+    ...all(['remove', 'update'].map((n) => `windows.${n}`), 'none'),
   })
 })
 
 it('every event', () => {
   expect(said(events)).toEqual({
-    ...all(['browserAction.onClicked', 'runtime.onInstalled'], 'none'),
-    'contextMenus.onClicked': 'contextMenus',
+    ...all(['runtime.onInstalled'], 'none'),
+    'browserAction.onClicked': 'none, tabs as it may see them',
+    'contextMenus.onClicked': 'contextMenus, tabs as it may see them',
     'cookies.onChanged': 'cookies',
     ...all(['notifications.onClicked', 'notifications.onClosed'], 'notifications'),
     'storage.session.onChanged': 'storage, content scripts',
-    ...all(['tabs.onActivated', 'tabs.onCreated', 'tabs.onRemoved', 'tabs.onUpdated'], 'none'),
+    ...all(['tabs.onCreated', 'tabs.onUpdated'], 'none, tabs as it may see them'),
+    ...all(['tabs.onActivated', 'tabs.onRemoved'], 'none'),
     ...all(['onBeforeNavigate', 'onCommitted', 'onCompleted', 'onCreatedNavigationTarget', 'onDOMContentLoaded', 'onHistoryStateUpdated'].map((n) => `webNavigation.${n}`), 'webNavigation'),
     ...all(['windows.onBoundsChanged', 'windows.onCreated', 'windows.onFocusChanged', 'windows.onRemoved'], 'none'),
   })
@@ -65,7 +69,7 @@ const src = resolve(import.meta.dirname, '../src')
 const sources = (dir: string) => (readdirSync(join(src, dir), { recursive: true }) as string[]).filter((f) => f.endsWith('.ts')).map((f) => readFileSync(join(src, dir, f), 'utf8')).join('\n')
 
 it('each event main sends by name is one of them', () => {
-  const sent = [...sources('browser').matchAll(/(?:sendEvent|broadcastEvent|queueAndSendEvent|sendNavigationEvent)\(\s*(?:[\w.]+,\s*)?'([\w.]+)'/g)].map((m) => (m[1]!.includes('.') ? m[1]! : `webNavigation.${m[1]}`))
+  const sent = [...sources('browser').matchAll(/(?:sendEvent|sendToEach|broadcastEvent|queueAndSendEvent|sendNavigationEvent)\(\s*(?:[\w.]+,\s*)?'([\w.]+)'/g)].map((m) => (m[1]!.includes('.') ? m[1]! : `webNavigation.${m[1]}`))
   expect(sent.length).toBeGreaterThan(15)
   for (const name of sent) expect(Object.keys(events), name).toContain(name)
 })

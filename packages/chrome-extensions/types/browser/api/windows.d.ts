@@ -5,9 +5,12 @@ export declare class WindowsAPI {
     static WINDOW_ID_CURRENT: number;
     constructor(ctx: ExtensionContext);
     private observeWindow;
-    private createWindowTabsDetails;
+    /** Chord: a window's tabs, each as an extension may see it. */
+    private tabsFor;
     private createWindowDetails;
     private getWindowDetails;
+    /** Chord: a window as an extension asked for it: its tabs only with `populate`, as in Chrome. */
+    private windowFor;
     private getWindowFromId;
     private get;
     private getLastFocused;

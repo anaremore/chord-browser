@@ -348,6 +348,8 @@ export interface LiveTab {
   devtools: DevtoolsPlace | null;
   /** #601: a sandboxed popup's tab Chord won't make a fresh page for: the frame says why instead. */
   sandboxBlocked?: boolean;
+  /** Its page waits for your answer to an `alert`, a `confirm` or a `prompt` (#240): its row says so until you look, and it never sleeps. */
+  asking?: boolean;
 }
 
 type DownloadState = 'progressing' | 'paused' | 'completed' | 'cancelled' | 'interrupted';

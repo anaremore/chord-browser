@@ -62,6 +62,8 @@ export const size = {
   pinnedFade: 14,
   /** A mini window (DESIGN.md §7.9): its bar, and its size until you resize one. */
   miniBar: 36,
+  /** The least room a mini window's bar keeps for the site's name: the rest gives way first (DESIGN.md §10). */
+  miniSite: 112,
   /** An outside agent's bar over its tab (S18), as core's AGENT_BAR_HEIGHT: main lowers the page by it. And its tab's dot in the sidebar. */
   agentBar: 36,
   agentDot: 6,
@@ -75,6 +77,8 @@ export const size = {
   /** The archive page's reading column. */
   archiveContent: 720,
   settingRow: 52,
+  /** The least room a row's text keeps beside its control; with less, the control goes under it (DESIGN.md §10). */
+  settingText: 112,
   switchWidth: 36,
   switchHeight: 20,
   switchKnob: 16,
@@ -93,6 +97,8 @@ export const size = {
 
 /** Parts of a container, as fractions of it (CSS: `--share-*`, a percentage). */
 export const share = {
+  /** Settings' page list takes at most this much of a window too narrow for its own width (DESIGN.md §10). */
+  settingsNav: 0.32,
   /** Pinned grows to at most about this much of the chord's pane (down to whole rows), then scrolls on its own; Today keeps the rest (DESIGN.md §6.7). */
   pinnedMax: 0.5,
 } as const;

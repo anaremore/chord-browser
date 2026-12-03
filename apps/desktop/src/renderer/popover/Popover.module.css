@@ -18,6 +18,11 @@
   color: var(--color-fg);
 }
 
+/* A card came, went or moved: no clicks for a moment (Popover.tsx' useSettling). */
+.root[data-settling]:not(.menuRoot) > * {
+  pointer-events: none;
+}
+
 .card {
   box-sizing: border-box;
   inline-size: var(--size-popover-card);
@@ -202,6 +207,56 @@
   padding: 0 var(--space-4);
   color: var(--color-fg-muted);
   font: var(--text-small);
+}
+
+/* A link that opens another program: its icon, its name and whose link it is. */
+.appLinkHead {
+  display: flex;
+  gap: var(--space-3);
+  align-items: center;
+  padding: var(--space-4) var(--space-4) 0;
+}
+
+.appLinkText {
+  padding: var(--space-4) var(--space-4) 0;
+}
+
+.appLinkIcon {
+  flex: none;
+  inline-size: var(--size-row);
+  block-size: var(--size-row);
+  border-radius: var(--radius-sm);
+  object-fit: contain;
+}
+
+/* Until the system has the icon, and where it has none. */
+.appLinkLetter {
+  display: grid;
+  place-items: center;
+  background: var(--color-accent);
+  color: var(--color-accent-fg);
+  font: var(--text-label);
+}
+
+.appLinkTitle {
+  margin: 0;
+  font: var(--text-label);
+  overflow-wrap: anywhere;
+}
+
+.appLinkWho {
+  margin: var(--space-1) 0 0;
+  color: var(--color-fg-muted);
+  font: var(--text-body);
+}
+
+/* The system's text, as long as it likes: the button stays in the card. */
+.appLinkName {
+  display: block;
+  overflow: hidden;
+  max-inline-size: 12em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .actions {

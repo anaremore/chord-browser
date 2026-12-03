@@ -21,6 +21,8 @@ export interface ControlBrowser {
 export const PDFS_KEPT = 3;
 
 export const NEVER = 'This page can never be read (a private window, a Chord page, or a site the user keeps private).';
+/** A picture of a page with such a site's frame in it (#734): which site isn't said. */
+export const NEVER_FRAME = 'No picture was taken: part of this page is from a site the user keeps private, and the picture would show it. Read the page as text instead, which leaves that part out.';
 
 /** Why a tab the scope won't read is refused: the scope's own words if it has them (sharing ended), else NEVER. */
 export const unreadable = (scope: ControlScope, node: TabNode): string => scope.whyNot?.(node) ?? NEVER;
@@ -95,6 +97,9 @@ export function blockedAfter(call: Call, nodeId: NodeId, page: ControlPage | nul
   if (now?.kind !== 'tab') return CONTROL_REFUSALS.closed;
   if (!call.scope.readable(now)) return unreadable(call.scope, now);
   if (page?.gone()) return unread;
+  // Its page waits for your answer (#240): nothing in it answers till then, so that's said at once, never a read that
+  // times out. After a step that went in, the step's own result stands.
+  if (!went && call.browser.store.state.live?.[nodeId]?.asking) return CONTROL_REFUSALS.asking;
   // Its page crashed: said so, at once, for every read and act (#336, Fable's S1).
   if (page?.crashed?.()) return crashedWhy(call, nodeId, went);
   const addresses = [...(page ? [page.url()] : []), ...urls];

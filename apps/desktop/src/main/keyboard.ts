@@ -45,14 +45,14 @@ const routed = new WeakSet<object>();
  * so the page never sees its keydown (`taken`; its keyup isn't counted as yours anyway). Stop's Ctrl+. / ⌘. above all, which must stop the assistant as Stop does, never end
  * its lease as your own input would (that left the clipboard it changed unrestored, and said you used the tab).
  */
-export function watchYourHands(contents: WebContents, yours: (why: string) => void): void {
+export function watchYourHands(contents: WebContents, yours: (why: string, asks: boolean) => void): void {
   // #643: the router first, or a key Chord takes would read as yours (it's recorded on the same event, before this).
   if (!routed.has(contents)) console.error('watchYourHands before attachShortcuts: a key Chord takes would read as your input');
   contents.on('before-input-event', (event, input) => {
-    if (usesTheTab(input) && !isAgentInput(contents) && !taken.has(event)) yours(inputWhy(input));
+    if (usesTheTab(input) && !isAgentInput(contents) && !taken.has(event)) yours(inputWhy(input), input.key !== 'Escape' && !input.isAutoRepeat);
   });
   contents.on('before-mouse-event', (_event, mouse) => {
-    if (clicksTheTab(mouse) && !isAgentInput(contents)) yours(inputWhy(mouse));
+    if (clicksTheTab(mouse) && !isAgentInput(contents)) yours(inputWhy(mouse), true);
   });
 }
 

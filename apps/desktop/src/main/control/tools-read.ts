@@ -5,7 +5,7 @@ import { pageOf } from '../view-page';
 import { controlPage, type ControlPage } from './page';
 import { extractPdf, PdfError, pdfProblemCopy } from './pdf';
 import type { ToolOutput } from './scope';
-import { type Call, NEVER, PDFS_KEPT, READABLE_ADDRESS, blockedNow, crashedWhy, currentPage, isOutput, isPdf, loadedPage, markRead, readName, refuse, resolveTab, safeHost, sameId, tabName, unreadable } from './tool-call';
+import { type Call, NEVER, NEVER_FRAME, PDFS_KEPT, READABLE_ADDRESS, blockedNow, crashedWhy, currentPage, isOutput, isPdf, loadedPage, markRead, readName, refuse, resolveTab, safeHost, sameId, tabName, unreadable } from './tool-call';
 import { FIRST_LOOK_MS, NOTHING_SHOWN } from './tools-outline';
 
 /* ---------- Reading: list_tabs, searches, read_tab, read_selection, tab_screenshot ---------- */
@@ -62,11 +62,16 @@ export async function readTool(call: Call, tool: AssistantToolName, args: Record
       if (call.stopped()) return refuse(CONTROL_REFUSALS.stopped);
       return refuse(NOTHING_SHOWN('Take the picture'));
     }
-    const shot = await (reader ? controlPage(reader, browser.tabs) : page).screenshot();
+    const shot = await (reader ? controlPage(reader, browser.tabs) : page).screenshot(() => scope.neverSites());
     // Kept only once the picture is taken, and never after Stop (as diagnostics and read_form do).
     if (call.stopped()) return refuse(CONTROL_REFUSALS.stopped);
     const taken = blockedNow(call, node.id, page, 'Could not take the picture.');
     if (taken) return refuse(taken);
+    if (shot === 'never-frame') {
+      // Said in the chat too, or it would look as if it just didn't look.
+      await call.activity(tool, `Didn’t take a picture of “${readName(browser, node.id, { title: (reader ? controlPage(reader, browser.tabs) : page).title(), url: page.url() }, sameId(page, pageId) !== undefined)}”`, 'Part of the page is from a site on your Never read list', false);
+      return refuse(NEVER_FRAME);
+    }
     if (shot) markRead(scope.memory, node.id, page.url());
     await call.activity(tool, `Looked at “${readName(browser, node.id, { title: (reader ? controlPage(reader, browser.tabs) : page).title(), url: page.url() }, sameId(page, pageId) !== undefined)}”`, page.url(), Boolean(shot));
     return shot ? { image: shot } : refuse('Could not take the picture.');
@@ -215,6 +220,8 @@ export async function diagnosticsTool(call: Call, args: Record<string, unknown>)
     if (!scope.readable(now)) return unreadable(scope, now);
     const inspect = scope.mayInspect(now, 'page_diagnostics');
     if (inspect) return inspect;
+    // Its page waits for your answer (#240): asked now, it would say nothing till its time ran out.
+    if (browser.store.state.live?.[node.id]?.asking) return CONTROL_REFUSALS.asking;
     if (!page || page.gone()) return 'That tab could not be read.';
     // Its page crashed: said so (#336, Neon's NSF2).
     if (page.crashed?.()) return crashedWhy(call, node.id, false);
