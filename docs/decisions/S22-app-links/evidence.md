@@ -113,11 +113,30 @@ three systems. "By" is the event's `initiator`. The request came 0 to 3 ms after
   in 45.6, though Electron's typings say macOS and Windows only, and its path is the program's, which many apps can share.
 - **The app gone since:** Windows and macOS say so when it's opened. Linux doesn't. macOS then names it *Chord Probe.app*.
 
+## A link that wants a new tab
+
+`window.open`, with and without a size, and `target="_blank"`. Linux and Windows; macOS isn't measured.
+
+- **Chord's handler isn't told which frame asks.** The page Chromium makes is: its first `did-start-navigation` has the document that
+  started it as its `initiator`. Right for the page's own link, `noopener`, `noreferrer`, `about:blank` first and its address after,
+  another site's frame, a frame with limits (an opaque origin), and one removed at once (none).
+- **It comes soon:** after 15 to 24 ms on Linux, 15 to 511 ms on a slowed one.
+- **What the page that asked can do with it till it's closed** (Linux):
+
+| | Unprotected | As built |
+| --- | --- | --- |
+| `open` on it | a real window each time, closed with it within about 30 ms | `null`, no window |
+| `alert` on it | native windows on screen | none (`disableDialogs`) |
+| `print()` on it, at once | no dialog | no dialog |
+| The keyboard, after a real click on the link | not tried | stays with the page |
+
+- **`print()` from a timer in a popup that main closes just then** can crash the page that opened it, an ordinary popup's too. It's
+  Electron's, and its own process alone.
+
 ## Not measured
 
 - Packages that keep Chord from the system (Flatpak, Snap), where it may not see the apps.
 - A real click in a cross-site frame: the first probe's rows used a script with a user gesture.
-- `window.open` and `target="_blank"` as Chord handles them: the probe let a real window open, and Chord doesn't.
 - macOS taking the kinds of link of an app that was only unpacked in Downloads (published, not tried here).
 - Windows reading an unregistered `name.ext:x` as a file's path (from memory, not tried).
 - Real apps (Zoom, Slack, Teams): no runner has them.

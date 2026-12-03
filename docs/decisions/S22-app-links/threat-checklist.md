@@ -1,7 +1,7 @@
 # S22: threat checklist
 
 *Reviewed twice, before any code; the findings are in. Each row: what could go wrong, what stops it, and the test. "Measured" is in
-[evidence.md](evidence.md). Sections A to E and H are as slices 0 to 2a were built; *Always*, Peek and mini windows are still a design.*
+[evidence.md](evidence.md). Sections A to E and H are as slices 0 to 2a and 4 were built; *Always*, Peek and mini windows are still a design.*
 
 **Who we defend against:** a website, an ad's frame in it, a site it redirects to, an extension, and an agent or the
 assistant acting in a page. **What they'd want:** to open a program the person didn't choose, to open the right program with
@@ -29,7 +29,8 @@ an address that harms, or to wear the person down until they click.
 | B1a | A redirect that began with Chord's own load (a bookmark, a typed `https:` address, a restored tab) | Refused in the first release: nobody's page asked | unit |
 | B2 | **A frame of another origin** asks, or is redirected: named as the page (measured) | Refused in the first release. Who asked is the navigation event's **initiator**, never the frame that goes, and never the request's word | unit, E2E: the rows of *Each way in* |
 | B2b | **That frame sends the whole page** (`top.location = 'zoommtg:x'`): the frame that goes is the page. Or another tab does (`w.location`). It would have the page's name, click and *Always* | The same rule: the initiator isn't the page's origin, so it's refused. **No initiator** (the frame was removed at once, the other tab closed): refused | unit, E2E: the three rows |
-| B2a | `window.open` and `target="_blank"`: the handler gets no frame, and `noreferrer` takes the referrer | Refused as today. That's also before a real window is allowed: today `window.open('x:', '', 'width=1')` leaves an empty one | E2E |
+| B2a | `window.open` and `target="_blank"`: the handler gets no frame, and `noreferrer` takes the referrer | The page Chromium makes for it says who started it (its first navigation's initiator), and is closed, never shown. Then the same rules as any link. Before a real window is allowed, so none is left, with a size or not. From Peek, a mini window or a popup: refused | unit, E2E |
+| B2c | That hidden page is a way to something else: windows, dialogs, sound, or out of the assistant's sight | It opens nothing, shows no dialog and is muted. One at a time for a page, within the popup cap, only while the page itself could ask, and 2 s at most. It's of its opener's group for the assistant, whatever the page does to its `opener` | unit, E2E: the rows fail without each of the first two |
 | B3 | Chord loading an address for something else (an extension's `tabs.update`, a link route, a restored tab, a bookmark, sync, the assistant) is taken for the page's (measured) | **One gate in every loader** (tabs, history moves, extensions, Peek, mini windows, the command bar): only the web's addresses and Chord's own load. It lands before any request is honoured. And a request with no navigation event of a page's own right before it, in the same tab, is refused (another tab that sends this one off has its request in its own tab: measured) | a unit that finds every loader in the source (as the audit of page loads does), and one for each |
 | B4 | No site: `data:`, a frame with `sandbox` at A's own address, which the request names as A (measured) | **The origin, read from the frame, never from its address.** `null`, or not `http:` or `https:`: refused | unit, E2E: the sandboxed row |
 | B5 | A site's name that looks like another, or is long enough to hide its end | The same name as the permission card's, with the same rules | unit, with its cases |
@@ -116,6 +117,6 @@ Refused in the first release, and never asked about, on every system (a list for
 - Chord can't judge what a program does with its address. It shows whose link it is and which app would open.
 - After a yes, a page can guess from the lost focus that an app opened.
 - An extension's script in a page asks as that page's site.
-- A PDF's links, links in another site's frame, and links with `target="_blank"` do nothing at first, as today. Many mail links
-  have it.
+- A PDF's links and links in another site's frame do nothing at first, as today.
+- Another site's frame can keep the one hidden page a tab may have for 2 s, as often as the popup cap lets it.
 - On Linux, an app that's gone, or that fails to start, says nothing.
