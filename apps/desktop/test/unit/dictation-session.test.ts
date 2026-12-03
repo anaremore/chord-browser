@@ -244,6 +244,16 @@ describe('a dictation', () => {
       expect(t.sign()!.is).toBe(back ? 'listening' : 'off');
       t.dictation.cancel('w1');
     }
+    // Not back, and it ends in that second: the same, whatever ends it.
+    for (const end of [(d: Dictation) => d.done('w1'), (d: Dictation) => d.letGo('w1'), (d: Dictation) => d.blur('w1'), (d: Dictation) => d.lock()]) {
+      const t = setup();
+      t.dictation.start(A);
+      t.dictation.blur('w1');
+      t.microphone().heard.started();
+      t.microphone().heard.samples(sound());
+      end(t.dictation);
+      expect([t.sign()!.is, t.microphone().closed, t.given.length, kept()]).toEqual(['off', 1, 0, 0]);
+    }
     // Back before it opens: as if you'd never left.
     const t = setup();
     t.dictation.start(A);
@@ -405,6 +415,16 @@ describe('when it couldn’t be written down', () => {
     expect([kept(), t.sign(), vi.getTimerCount()]).toEqual([0, { is: 'off' }, 0]);
   });
 
+  it('a piece fails while you talk, and then it sleeps: nothing is kept', async () => {
+    const t = setup();
+    t.talk(12);
+    t.given[0]!.fails();
+    await settle();
+    expect(t.sign()!.is).toBe('listening');
+    t.dictation.sleep();
+    expect([t.microphone().closed, kept(), t.sign(), vi.getTimerCount()]).toEqual([1, 0, { is: 'off' }, 0]);
+  });
+
   it('kept for two minutes; a second try that fails has two of its own', async () => {
     const t = setup();
     t.talk();
@@ -559,6 +579,65 @@ describe('when what’s outside throws', () => {
     t.microphone().finish = () => void t.microphone().heard.finished();
     t.dictation.done('w1');
     expect(t.sign()).toEqual({ is: 'failed', why: 'nothing', kept: false });
+  });
+
+  it('the same with sound to write down: it says it’s being written down', () => {
+    const t = setup();
+    t.talk();
+    t.microphone().finish = () => void t.microphone().heard.finished();
+    t.dictation.done('w1');
+    expect([t.sign(), t.given.length, t.microphone().closed]).toEqual([{ is: 'working' }, 1, 1]);
+    // Or that ends it: nothing is shown after that.
+    const u = setup();
+    u.talk();
+    u.microphone().finish = () => void u.dictation.cancel('w1');
+    u.dictation.done('w1');
+    expect([u.sign(), u.dictation.busy]).toEqual([{ is: 'off' }, false]);
+  });
+
+  it('one that starts another in the same box as the last one ends: the new one’s sign stays', () => {
+    const t = setup();
+    t.talk();
+    let again = true;
+    t.writer.cancel.mockImplementation(() => {
+      if (!again) return;
+      again = false;
+      t.dictation.start(A);
+    });
+    t.dictation.cancel('w1');
+    expect([t.microphones.map((m) => m.closed), t.sign()]).toEqual([[1, 0], { is: 'asking' }]);
+    // And one that ends twice: the box that’s told it’s listening ends it, starts another there, and then throws.
+    const u = setup();
+    const show = u.deps.show;
+    u.dictation.start(A);
+    u.deps.show = (place, sign) => {
+      show(place, sign);
+      if (sign.is !== 'listening') return;
+      u.deps.show = show;
+      u.dictation.cancelAll();
+      u.dictation.start(A);
+      throw new Error('boom');
+    };
+    u.microphones[0]!.heard.started();
+    expect([u.microphones.map((m) => m.closed), u.sign(), u.writer.cancel.mock.calls.length]).toEqual([[1, 0], { is: 'asking' }, 1]);
+  });
+
+  it('Try again: the box can’t show it, or the writer can’t be told that was all', async () => {
+    for (const what of ['show', 'finish'] as const) {
+      const t = setup();
+      t.talk();
+      t.done();
+      t.given[0]!.fails();
+      await settle();
+      const show = t.deps.show;
+      if (what === 'show') t.deps.show = boom;
+      else t.writer.finish.mockImplementation(boom);
+      expect(t.dictation.again('w1'), what).toBe(what === 'finish');
+      t.deps.show = show;
+      t.given[1]?.says('words');
+      await settle();
+      expect([t.given.length, t.words.length, kept(), t.dictation.busy, vi.getTimerCount()], what).toEqual([what === 'finish' ? 2 : 1, what === 'finish' ? 1 : 0, 0, false, 0]);
+    }
   });
 
   it('the level can’t be shown any more, in the middle: closed and wiped', () => {

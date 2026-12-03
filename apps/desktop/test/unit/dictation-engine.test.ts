@@ -167,6 +167,32 @@ describe('the speech engine, from main', () => {
     expect([t.engines.length, t.engine.running]).toEqual([2, false]);
   });
 
+  it('it couldn’t start, or crashed, and memory is low once it has gone: that’s what’s said', async () => {
+    for (const how of ['cant', 'crash'] as const) {
+      for (const low of [true, false]) {
+        const t = setup();
+        const asked: boolean[] = [];
+        t.world.endsWhenTold = false;
+        // Its own gigabyte is still taken until it has gone.
+        let gone = false;
+        t.world.low = (loaded) => (asked.push(loaded), !gone || low);
+        const a = outcome(t.engine.write(piece(1, 0)));
+        if (how === 'cant') {
+          t.last().say({ says: 'cant' });
+          await settle();
+          expect([a.is, asked]).toEqual(['open', []]);
+        }
+        gone = true;
+        t.last().die();
+        await settle();
+        expect([a.is, asked], how).toEqual([low ? 'memory' : how === 'cant' ? 'cant' : 'open', [false]]);
+        expect(t.engines).toHaveLength(how === 'crash' && !low ? 2 : 1);
+        void t.engine.stop();
+        await settle();
+      }
+    }
+  });
+
   it('the same before it’s loaded, and with nothing to do', async () => {
     const t = setup();
     t.engine.warm(1);

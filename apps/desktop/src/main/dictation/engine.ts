@@ -65,6 +65,8 @@ export const mostTokens = (samples: number): number => Math.ceil((samples / DICT
 
 interface Job extends EnginePiece {
   tries: number;
+  /** The engine said it can't start: why is asked once it has gone. */
+  cant: boolean;
   cancelled: boolean;
   done(text: string): void;
   fail(error: EngineError): void;
@@ -131,7 +133,7 @@ export class DictationEngine implements Writer {
         tell(value);
         this.tidy(piece.session);
       };
-      this.waiting.push({ ...piece, tries: 0, cancelled: false, done: settled(done), fail: settled(fail) });
+      this.waiting.push({ ...piece, tries: 0, cant: false, cancelled: false, done: settled(done), fail: settled(fail) });
       this.next();
     });
   }
@@ -227,6 +229,8 @@ export class DictationEngine implements Writer {
       this.stuck = setTimeout(() => this.failed('slow'), LOAD_MS);
       return;
     }
+    // Too little memory says that too.
+    if (job.cant) return this.gaveUp(this.deps.lowMemory(false) ? 'memory' : 'cant');
     // Once more only if there's room, which is asked now: the one that failed has gone, with its gigabyte.
     if (!this.run && job.tries > 0 && this.deps.lowMemory(false)) return this.gaveUp('memory');
     if (!this.run && !this.start()) return this.failed('crashed');
@@ -299,7 +303,8 @@ export class DictationEngine implements Writer {
     if (!job) return;
     job.tries++;
     // (A cancelled one isn't given: `give`.)
-    if (problem === 'crashed' && job.tries < 2) return this.give();
+    job.cant = problem === 'cant';
+    if (job.cant || (problem === 'crashed' && job.tries < 2)) return this.give();
     this.gaveUp(problem);
   }
 

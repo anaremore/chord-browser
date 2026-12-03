@@ -208,7 +208,7 @@ async function run(sim: Sim): Promise<void> {
     ['Esc', () => void (rng.chance(0.5) && dictation.cancel(window()))],
     ['stop everything', () => void (rng.chance(0.2) && dictation.cancelAll())],
     ['the computer locks', () => void (rng.chance(0.3) && dictation.lock())],
-    ['the computer sleeps', () => { if (!rng.chance(0.3)) return; dictation.sleep(); invariant(!windows.some((w) => sign(w) === 'failed' && (signs.get(w)!.sign as { kept?: boolean }).kept && signs.get(w)!.since < Date.now()), 'nothing kept across a sleep'); }],
+    ['the computer sleeps', () => { if (!rng.chance(0.3)) return; dictation.sleep(); invariant(!windows.some((w) => sign(w) === 'failed' && (signs.get(w)!.sign as { kept?: boolean }).kept), 'nothing kept across a sleep'); }],
     ['again', () => void dictation.again(window())],
     ['again', () => void dictation.again(window())],
     ['quit', () => void (rng.chance(0.03) && ((quit = true), dictation.quit()))],

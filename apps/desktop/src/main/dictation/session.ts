@@ -90,8 +90,8 @@ export const LAST_MS = 250;
 export const KEPT_MS = 120_000;
 /**
  * Quieter than this, from 0 to 1, there's no sound at all: a muted or dead microphone, 80 dB under the loudest there can be. Only that
- * isn't given to the engine. Anything else is, and the engine says whether it's words: a level that's too high would lose what someone
- * said, and not say so.
+ * isn't given to the engine. Anything else is: a level that's too high would lose what someone said, and not say so. The engine then
+ * writes a word or two for some noise with nobody talking (42 of 252 clips, plan.md).
  */
 export const QUIET = 0.0001;
 
@@ -206,10 +206,14 @@ export class Dictation {
     else if (session) this.lost(session);
   }
 
-  /** It sleeps: the same, and audio kept for *Try again* goes now, since its two minutes may not run while it sleeps. */
+  /**
+   * It sleeps: the same, and audio kept for *Try again* goes now, since its two minutes may not run while it sleeps. Stated limit: a
+   * piece that fails after this and before it sleeps keeps its audio until it wakes.
+   */
   sleep(): void {
+    this.lock();
+    // Failed before, or just now: a piece that had failed while you talked is said as the computer sleeps.
     if (this.session?.is === 'failed') this.drop(this.session);
-    else this.lock();
   }
 
   /** Esc and ✕, or the failure's line closed, typed over or sent past: over, and nothing is kept. */
@@ -316,17 +320,20 @@ export class Dictation {
   /** Done: the sign changes now, and the last samples are waited for. */
   private finish(session: Session): void {
     if (session.is !== 'listening') return;
+    if (session.alone) return this.drop(session);
     session.is = 'working';
     this.clear(session);
     session.timer = setTimeout(() => this.drained(session), LAST_MS);
     // If that throws, the quarter of a second runs out.
     quietly(() => session.capture?.finish());
-    if (!session.closed) this.show(session, { is: 'working' });
+    // It may have said that was all as it was asked, and then there may be more to show already.
+    if (this.session === session && session.is === 'working') this.show(session, { is: 'working' });
   }
 
   /** The microphone is closed now, whatever was still on its way, and what was heard is written down. */
   private lost(session: Session): void {
     if (session.closed || session.is === 'failed') return;
+    if (session.alone) return this.drop(session);
     const listening = session.is === 'listening';
     session.is = 'working';
     this.shut(session);
@@ -407,11 +414,15 @@ export class Dictation {
 
   /** Over, with nothing left of it. */
   private drop(session: Session): void {
-    if (this.session === session) this.session = null;
+    // It's over already, and another may have the box by now.
+    if (this.session !== session) return;
+    this.session = null;
     this.clear(session);
     this.shut(session);
     this.wipe(session);
     quietly(() => session.writer.cancel(session.id));
+    // Someone told of it may have started another there: its sign stays.
+    if (this.of(session.place.window)) return;
     quietly(() => this.deps.show(session.place, { is: 'off' }));
   }
 
