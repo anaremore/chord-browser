@@ -18,9 +18,13 @@
   color: var(--color-fg);
 }
 
-/* Under a page's own card, even in part: it can't be used, and looks it (as a button that waits). */
+/* Under a page's own card, even in part: it can't be used, and what's in it looks it (as a button that waits). The
+   card itself stays solid: seen through it, a page's words would read as the card's. */
 .root[data-covered] > * {
   pointer-events: none;
+}
+
+.root[data-covered] > * > * {
   opacity: 0.45;
 }
 

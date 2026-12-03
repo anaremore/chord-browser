@@ -478,6 +478,10 @@ test('at 150% in a narrow pane, a permission prompt that a page’s card covers 
     await expect(prompt).toBeVisible();
     const card = await cardWith(app, 'Press Allow');
     await expect(popover.locator('[data-covered="yours"]')).toHaveCount(1);
+    // What's in it is dimmed, and the card stays solid: nothing of a page shows through Chord's words.
+    const opacity = (of: Locator) => of.evaluate((e) => getComputedStyle(e).opacity);
+    await expect.poll(() => opacity(prompt)).toBe('1');
+    expect(await opacity(prompt.locator('> *').first())).toBe('0.45');
     const allow = prompt.getByRole('button', { name: 'Allow' });
     // As a screen reader presses it, then a real click where it shows.
     await allow.dispatchEvent('click');
