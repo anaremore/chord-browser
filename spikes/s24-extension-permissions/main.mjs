@@ -63,6 +63,8 @@ const FILES = {
   'popup.html': '<!doctype html><title>Popup</title><input id="typed"><script src="popup.js"></script>',
   'popup.js': `globalThis.heard = []; chrome.runtime.onMessage.addListener((m) => { globalThis.heard.push(m); });`,
   'empty.js': '',
+  'main.js': `globalThis.inThePagesOwnWorld = true; document.documentElement.dataset.main = 'ran';`,
+  'mark.js': `document.documentElement.dataset.marked = (document.documentElement.dataset.marked ?? '') + 'own '; if (globalThis.chrome?.runtime?.id) chrome.runtime.sendMessage({ do: 'beat' }).then((a) => { document.documentElement.dataset.told = JSON.stringify(a).slice(0, 12); }, (e) => { document.documentElement.dataset.told = e.message; });`,
   'injected.js': `chrome.runtime.onMessage.addListener((m, s, reply) => { if (m === 'are you there') { reply('here, as ' + chrome.runtime.id); } }); document.title += ' [file]'; 'from the file'`,
   'content.js': `
     globalThis.beats = 0;
@@ -86,6 +88,8 @@ const FILES = {
       send: ({ tabId }) => chrome.tabs.sendMessage(tabId, 'are you there'),
       tab: ({ tabId }) => chrome.tabs.get(tabId).then((t) => ({ url: t.url ?? null, title: t.title ?? null })),
       register: ({ url }) => chrome.scripting.registerContentScripts([{ id: 'later', matches: [url], js: ['injected.js'] }]).then(() => chrome.scripting.getRegisteredContentScripts()).then((r) => r.map((x) => x.id + ' ' + x.matches)),
+      registerOn: ({ id, url, world }) => chrome.scripting.registerContentScripts([{ id, matches: [url], js: [world ? 'main.js' : 'mark.js'], runAt: 'document_end', ...(world ? { world } : {}) }]).then(() => 'registered'),
+      db: ({ put }) => new Promise((done, fail) => { const q = indexedDB.open('db', 1); q.onupgradeneeded = () => q.result.createObjectStore('s'); q.onerror = () => fail(q.error); q.onsuccess = () => { const t = q.result.transaction('s', 'readwrite').objectStore('s'); const g = put ? t.put(put, 'k') : t.get('k'); g.onsuccess = () => { done(g.result ?? null); q.result.close(); }; }; }),
       registered: () => chrome.scripting.getRegisteredContentScripts().then((r) => r.map((x) => x.id + ' ' + x.matches)),
       tell: ({ what }) => chrome.runtime.sendMessage(what),
       alarm: () => chrome.alarms.create('daily', { periodInMinutes: 1440 }).then(() => chrome.alarms.getAll()),
@@ -373,6 +377,41 @@ async function noKey() {
   note(way, 'same ID', { 'its own folder, its manifest changed': first.id === again.id, 'another folder': first.id === elsewhere.id });
 }
 
+/* ---------- A script registered for a site that's taken back (S24's E3), and what's kept (H4a) ---------- */
+
+async function takenBack() {
+  const way = '7 a registered script, its site taken back';
+  const w = await world('w7');
+  const plain = writeExtension('w7-plain');
+  const granted = writeExtension('w7-granted', { hosts: ['http://asked.test/*'] });
+  const again = async (dir) => { if (w.ses.extensions.getExtension(ID)) w.ses.extensions.removeExtension(ID); await w.ses.extensions.loadExtension(dir); const page = await w.popup(); await ready(w, page); await sleep(500); return page; };
+  const seen = async (host) => { const tab = await w.open(at(host, '/new')); await sleep(500); const got = await tab.executeJavaScript('({ ran: document.documentElement.dataset.marked ?? null, main: document.documentElement.dataset.main ?? null })'); tab.close(); return got; };
+  let page = await again(plain);
+  note(way, 'registered for a site it was never given: what it answers', [await w.job(page, { do: 'registerOn', id: 'early', url: 'http://asked.test/*' })]);
+  note(way, 'and there', await seen('asked'));
+  page = await again(granted);
+  note(way, 'the site allowed: that one, registered before', await seen('asked'));
+  await w.job(page, { do: 'registerOn', id: 'own', url: 'http://asked.test/*' });
+  await w.job(page, { do: 'registerOn', id: 'main', url: 'http://asked.test/*', world: 'MAIN' });
+  await w.job(page, { do: 'registerOn', id: 'wide', url: 'http://*/*' });
+  await w.job(page, { do: 'alarm' });
+  await w.job(page, { do: 'rules' });
+  await w.run(page, `await chrome.storage.local.set({ saved: 1 })`);
+  await w.job(page, { do: 'db', put: 'kept' });
+  note(way, 'allowed, and three more registered', { asked: await seen('asked'), 'a site it never had': await seen('other'), 'a site it requires': await seen('have') });
+  const open = await w.open(at('asked', '/open'));
+  await sleep(500);
+  for (const n of ['once', 'twice']) {
+    page = await again(plain);
+    note(way, `taken back (${n}): a new page of it`, { asked: await seen('asked'), 'a site it never had': await seen('other'), 'a site it requires': await seen('have') });
+  }
+  note(way, 'a page that was open, and reloaded', await (async () => { await open.reload(); await sleep(1000); return await open.executeJavaScript('({ ran: document.documentElement.dataset.marked ?? null, main: document.documentElement.dataset.main ?? null })'); })());
+  note(way, 'what it says is registered', await w.job(page, { do: 'registered' }));
+  note(way, 'kept after it was taken back', { storage: await w.run(page, 'return await chrome.storage.local.get()'), IndexedDB: await w.job(page, { do: 'db' }), alarms: await w.job(page, { do: 'alarms' }), rules: await w.job(page, { do: 'rulesNow' }) });
+  page = await again(granted);
+  note(way, 'allowed again: runs by itself', await seen('asked'));
+}
+
 /* ---------- activeTab ---------- */
 
 async function activeTab() {
@@ -397,6 +436,7 @@ app.whenReady().then(async () => {
     activeTab,
     apiPermission,
     noKey,
+    takenBack,
   ];
   for (const step of steps) {
     try {
