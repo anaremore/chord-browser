@@ -455,10 +455,11 @@ for (const how of ['alert', 'print'] as const) test(`${how}() on the page made f
 test('the page keeps the keyboard after a click on such a link, though another page is made and closed', async () => {
   test.skip(process.platform !== 'linux' || !systemPointerAvailable, 'needs a key a test can press: X11 with xdotool');
   const app = await launch(mkdtempSync(join(tmpdir(), 'chord-e2e-')), '/links');
-  const pointer = await systemPointer(app);
   try {
     const tab = await pageWhere(app, (url) => url === `${origin}/links`);
     await tab.waitForLoadState('load');
+    // Once there's a window to place it in.
+    const pointer = await systemPointer(app);
     const card = await cardsIn(app);
     await tab.evaluate(() => addEventListener('keydown', (e) => { document.title += e.key; }));
     const view = await app.evaluate(({ BaseWindow }, url) => {
@@ -481,7 +482,6 @@ test('the page keeps the keyboard after a click on such a link, though another p
       await expect(card, id).toHaveCount(0);
     }
   } finally {
-    pointer.close();
     await app.close();
   }
 });
