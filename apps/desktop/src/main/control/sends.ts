@@ -43,6 +43,7 @@
  */
 import { pageAddressWhy, type RiskWhy } from '@chord/core';
 import type { WebContents } from 'electron';
+import { dropsUnasked } from '../own-loads';
 import { frameSessionsOf, type FrameSessions } from './frame-sends';
 
 /** Each command's limit (those whose answer is waited on). */
@@ -260,6 +261,8 @@ export function holdSends(contents: WebContents): void {
     // The tab's own page going on to another site than the one the assistant asked to go to (an open redirect: B3).
     const leave: RiskWhy | null = !why && read && type === 'Document' && !sessionId && hold.deps?.leaving?.(url) ? 'leave' : null;
     const p: Paused = { requestId: at.requestId, sessionId: sessionId || undefined, url, type, why: why ?? leave, by: (sessionId && hold.deps?.by?.(sessionId)) || null };
+    // The page itself loading again, and neither Chord, you nor the page asked for it (own-loads.ts): dropped, the page stays.
+    if (type === 'Document' && !sessionId && frameSessionsOf(contents).isTop(at.frameId) && dropsUnasked(contents, url)) return hold.drop(p);
     // A document the agent already asked about (open_tab): its first load goes.
     if (read && type === 'Document' && hold.once.delete(normalUrl(url))) return hold.go(p);
     if (read && !p.why) return hold.go(p);

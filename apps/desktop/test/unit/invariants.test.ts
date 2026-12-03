@@ -443,6 +443,7 @@ const LOADS: Record<string, [string, string, string][]> = {
   'main/extensions/index.ts': [['loadURL', 'win', "an extension's own window (chrome.windows.create): after its session's wait (proxyReady), as a tab's first load"]],
   'main/extensions/popup.ts': [['loadURL', 'contents', "an extension's popup: after its session's wait (proxyReady), as a tab's first load"]],
   'main/load-gate.ts': [['loadURL', 'contents', 'every page’s own loadURL, wrapped as the page is made (#712): what’s listed here goes through it']],
+  'main/own-loads.ts': [['goToIndex', 'history', 'from a blank page nobody asked for, to the page before it: at once, as Back to safety is']],
   'main/safe-browsing/guard.ts': [
     ['goBack', 'contents.navigationHistory', 'Back to safety: leaves a flagged page at once, a load waiting dropped first (guard.ts says why it doesn’t wait, #323)'],
     ['loadURL', 'contents', 'Back to safety with nothing to go back to: about:blank, no request'],

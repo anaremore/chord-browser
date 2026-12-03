@@ -85,6 +85,11 @@ export class FrameSessions {
     this.top = frameId;
   }
 
+  /** Whether it's the page's own top frame. */
+  isTop(frameId: unknown): boolean {
+    return this.top !== null && frameId === this.top;
+  }
+
   /** Whether a frame session is going: what it sends now fails at once. */
   isGoing(session: string | undefined): boolean {
     return session !== undefined && this.goingNow.has(session);

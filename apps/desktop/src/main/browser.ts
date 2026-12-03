@@ -108,6 +108,7 @@ import { AppLinks, type AppLinksDeps } from './app-links/broker';
 import { handedOver } from './load-gate';
 import type { PermissionBroker } from './permissions';
 import { Previews } from './previews';
+import { unaskedLoad } from './own-loads';
 import { Readers, type ReaderLinkTarget } from './reader/service';
 import type { Verdict } from './safe-browsing/database';
 import { SafeBrowsingGuard } from './safe-browsing/guard';
@@ -580,7 +581,7 @@ export class Browser {
         contents.on('did-stop-loading', () => this.previews.loaded(nodeId));
         // Whatever a page asked for is denied once it's gone or replaced by another page.
         contents.on('did-start-navigation', (details) => {
-          if (!details.isMainFrame || details.isSameDocument) return;
+          if (!details.isMainFrame || details.isSameDocument || unaskedLoad(contents)) return;
           options.permissions.forgetTab(nodeId);
           options.httpAuth.forgetTab(nodeId);
           options.passkeys.forgetTab(nodeId);

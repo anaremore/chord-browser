@@ -26,6 +26,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { cp, readdir, rm } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { send } from '../ipc';
+import { onlyOwnLoads } from '../own-loads';
 import type { AppWindow } from '../window';
 import { extensionIdFrom } from './crx';
 import { ExtensionHost, within, WORKER_WAIT_MS, type HostCallbacks } from './host';
@@ -354,6 +355,7 @@ export class Extensions {
       show: details.focused !== false,
       webPreferences: { session: this.deps.profileSession(profileId), sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false },
     });
+    onlyOwnLoads(win.webContents, { on: () => !win.webContents.isDevToolsOpened() });
     this.popupWindows.add(win);
     win.on('closed', () => this.popupWindows.delete(win));
     win.webContents.setWindowOpenHandler(({ url: link }) => {

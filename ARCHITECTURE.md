@@ -1338,6 +1338,12 @@ Chrome extension support is a **Phase 1 requirement** (decided 2026-10-22), buil
 - **Context menus:** extensions' items join the page's native menu, before Inspect.
 - **Popups:** a view on the profile session inside the window, sized like Chrome's (25×25 to 800×600) beside its button. It closes on Esc, a click elsewhere in Chord, or a tab or layout change, and stays open when focus leaves Chord.
   - Electron 45's `enablePreferredSizeMode` doesn't survive the cross-process navigation into an extension's process. So a script in Chord's own isolated world reports the page's size instead (`main/extensions/sizer.ts`).
+- **Agents' tabs** (S18), and what Chord promises: **an extension with no access to the site an agent's tab is on can't move it.**
+  - The library lists an agent's tab nowhere, and gives no extension a way to act on it. Chord also refuses a load there that neither Chord, you, the agent nor the page itself asked for (`main/own-loads.ts`): nothing is sent, the page stays with what it's doing, and the agent is told, never where to.
+  - An extension's popup and pop-out window are kept from other extensions the same way.
+  - **An extension with that site** still runs its scripts there, as in any tab (Settings → Agents says so), and they can do what the page can.
+  - **What's refused with it,** as it can't be told apart: a link in a PDF, which Chromium's viewer follows as an extension would (measured; the agent's note says so).
+  - Only a session for agents with no extensions in it would hide the tab from them (#223).
 - **Toolbar:** pinned extensions' buttons sit in the sidebar's shelf, or in the title bar by choice (DESIGN.md §3). The puzzle piece lists them all.
 - **Web Store installer** (`main/extensions/crx.ts`, `webstore.ts`) is Chord's own, because electron-chrome-web-store verifies no signatures.
   - It asks Google's update service, downloads over HTTPS, and checks the announced SHA-256.

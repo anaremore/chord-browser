@@ -40,6 +40,7 @@ import { holdFilePickers, bypassServiceWorkers, firstLoadPending, holdFailed, se
 import { agentGuardUp } from './control/page';
 import { followFrames } from './control/pictured';
 import { heldFromFrame } from './agents/held';
+import { blankedOut, onlyOwnLoads, unaskedLoad } from './own-loads';
 
 const MAX_FAVICON_BYTES = 64 * 1024;
 /** Sites whose icon each session keeps (TabManager.siteIcons). */
@@ -447,10 +448,17 @@ export interface TabManagerDeps {
 }
 
 /** What an agent's tab held or refused: a page dialog, a file picker, a popup or new tab, a download. */
-export type AgentHeld = 'dialog' | 'file' | 'print' | 'popup' | 'download' | 'signin' | 'frame' | 'program';
+export type AgentHeld = 'dialog' | 'file' | 'print' | 'popup' | 'download' | 'signin' | 'frame' | 'program' | 'moved';
 
 /** A page made for a link to another program starts at once (within 20 ms, measured): one that doesn't is closed. */
 const PROGRAM_LINK_MS = 2000;
+
+/** What an agent hears of something else sending its tab elsewhere. Never where to: an extension chose that. */
+const MOVED = {
+  stayed: 'something other than the page itself tried to load this tab again or send it elsewhere (an extension of the user’s, or a link in a PDF); Chord kept the page. A load of yours in the tab may have been cut off: check its address',
+  back: 'something other than the page itself put a blank page in this tab (an extension of the user’s, most likely); Chord went back, so the page was loaded again. Take a new snapshot',
+  blank: 'something other than the page itself put a blank page in this tab (an extension of the user’s, most likely), and there was no page to go back to. If one was loading, it didn’t: open it again',
+};
 
 /** What an agent's tab's preload looks for in its arguments (preload/page.ts has the same). */
 const AGENT_TAB_ARG = '--chord-agent-tab';
@@ -485,6 +493,8 @@ export class TabManager {
    * when the tab is sent somewhere (`navigate`, round 1 of #537): only a page coming back where it was keeps it.
    */
   private readonly savedTitles = new WeakMap<WebContents, { url: string; title: string }>();
+  /** Pages that stopped working and show it, until another comes. */
+  private readonly stoppedWorking = new WeakSet<WebContents>();
   /** Tabs showing one of Chord's own pages, on Chord's UI session. */
   private readonly internal = new Set<NodeId>();
   /** Pages that aren't tabs yet, by the id they'll have as one. */
@@ -885,6 +895,21 @@ export class TabManager {
     // Only an agent's tab waits: any other loads at once, as before (a load asked for right after, an image search's
     // POST, must come after this one, never be overtaken by it).
     const armed = !internal && this.deps.agentTab?.(nodeId) ? holdFilePickers(view.webContents, (detail) => this.deps.onAgentRefused?.(nodeId, 'file', detail)) : null;
+    // Only Chord, you, the agent and the page itself send it anywhere, while it's an agent's (own-loads.ts). DevTools do too, while
+    // they're open on it.
+    if (armed) {
+      const page = view.webContents;
+      onlyOwnLoads(page, {
+        on: () => Boolean(this.deps.agentTab?.(nodeId)) && !page.isDevToolsOpened(),
+        told: (what) => {
+          this.deps.onAgentRefused?.(nodeId, 'moved', MOVED[what]);
+          // A page that stopped working still has: a refused load only gave it an empty renderer (did-start-loading cleared the mark).
+          if (this.stoppedWorking.has(page)) this.deps.dispatch({ t: 'tab.live', nodeId, live: { crashed: true, loading: false } });
+          // Its first page, if that was on its way, was cut off: nothing waits for it, and Reload loads it.
+          if (!this.waiting.has(page) && !this.priming.has(page)) setFirstLoadPending(page, false);
+        },
+      });
+    }
     view.setBorderRadius(frameRadius[platform]);
     this.views.set(nodeId, view);
     if (internal) this.internal.add(nodeId);
@@ -1267,8 +1292,9 @@ export class TabManager {
     contents.on('did-navigate', (_event, url, code) => {
       // Another document at the top: its copy report is heard again (#560 round 1, B1).
       userTabNewDocument(contents);
-      // An agent's tab's blank first page (createView): never its address.
-      if (this.priming.has(contents)) return;
+      // An agent's tab's blank first page (createView), or one nobody asked for (own-loads.ts): never its address.
+      if (this.priming.has(contents) || blankedOut(contents)) return;
+      this.stoppedWorking.delete(contents);
       // A new page: the last one's count goes with it.
       const had = this.badges.delete(nodeId);
       const shown = this.shownBadge(nodeId, url);
@@ -1307,7 +1333,8 @@ export class TabManager {
       visit(url);
     });
     contents.on('did-start-navigation', (details) => {
-      if (!details.isMainFrame || details.isSameDocument || this.priming.has(contents)) return;
+      // One that's refused (own-loads.ts) replaces nothing: what the tab says of its page stays.
+      if (!details.isMainFrame || details.isSameDocument || this.priming.has(contents) || unaskedLoad(contents)) return;
       // The icon waits for the page to commit (did-navigate): a navigation can still be cancelled, or download.
       live({ error: null });
     });
@@ -1376,6 +1403,7 @@ export class TabManager {
           this.reload(contents);
         }
       } else {
+        this.stoppedWorking.add(contents);
         live({ crashed: true, loading: false });
       }
       if (this.badges.delete(nodeId)) live({ badge: null });

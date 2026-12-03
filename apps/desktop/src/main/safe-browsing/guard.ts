@@ -16,6 +16,7 @@
  */
 import { hostOf, type Command, type NodeId, type PageThreat, type State } from '@chord/core';
 import type { Session, WebContents } from 'electron';
+import { unaskedLoad } from '../own-loads';
 import type { Verdict } from './database';
 
 export interface GuardDeps {
@@ -89,6 +90,8 @@ export class SafeBrowsingGuard {
       });
     };
     contents.on('did-start-navigation', (details) => {
+      // Refused before it goes anywhere (own-loads.ts): the page that stays is still the one being checked.
+      if (details.isMainFrame && unaskedLoad(contents)) return;
       if (details.isMainFrame && watch.own) {
         watch.own = false;
         // Chord leaving a flagged page. Back within the same document (an entry the page pushed) is still
