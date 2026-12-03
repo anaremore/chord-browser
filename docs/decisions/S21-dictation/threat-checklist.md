@@ -7,7 +7,7 @@ in a small app ([evidence.md](evidence.md)); Chord's own row is still to write. 
 
 | # | What could go wrong | What stops it | The row |
 |---|---|---|---|
-| M1 | A site gets the microphone through dictation's permission | Another session and handler; only the capture view, its main frame, at its address | A page asks while you dictate: its own prompt, and no before you answer |
+| M1 | A site, or another page of Chord's, gets the microphone through dictation's permission | A session of its own, used by nothing else; only the capture view, its main frame, at its address, once | A page asks while you dictate: its own prompt, and no before you answer |
 | M2 | An agent or the assistant starts dictation | A start takes the shell's role and a real press in that shell in the last second, never `isAgentInput`; no tool for it | Every other role; no press; an agent's press; an old press |
 | M3 | More than the microphone is asked for | Audio alone, exactly. **Seen:** video, both and the screen refused | Each refused |
 | M4 | **It goes on after you're done.** **Seen:** a spent permission stops nothing | Main closes the capture view at every end, and drops its port. **Seen:** stopped in 5 ms, 8 at most | The simulation: the view is closed after every end, in every order. Each end once, end to end |
@@ -18,6 +18,8 @@ in a small app ([evidence.md](evidence.md)); Chord's own row is still to write. 
 | M9 | A private window, or dictation not released | Main refuses it, whatever the renderer shows | Each refused, and no view made |
 | M10 | More than one at a time | One session in the app | Starts in two windows, in the same tick; while the first listens, works, and has failed |
 | M11 | A press from a screen reader is refused with no word | The box says so and names the shortcut | By hand: VoiceOver, Narrator |
+| M12 | It goes on as silence: muted, stalled, or a driver that never answers | A muted or ended track is *gone*; two seconds with no sound coming; two minutes to open | Each, in units; unplugged and muted by hand |
+| M13 | The view sends your voice somewhere | Its session's walls, as the engine page's. Its one script and its worklet are fixed, and nothing from outside reaches them but sound | A request from it refused. Stated: it has a document, so a name lookup is possible (E6), with nothing there to make one |
 
 **Stated limit:** main knows you pressed something in the shell, not which button. A shell taken over could start one at
 every click, and get the words, never the audio. Linux may show no recording light.

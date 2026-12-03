@@ -129,17 +129,19 @@ and Electron has no way to take it back. So the microphone is in a view that mai
   port with it.
 - **It starts in about 50 ms,** 81 ms at most, from making the view to the first sample (measured). So there's no view
   kept waiting.
-- **Chord's UI session allows one thing, once:** `media` with audio alone, asked by that view's main frame at that
-  address. Only the `chord-ui` session does. `configureUiSession` also sets up the developer tools' sessions (read), and
-  those go on refusing everything. The check handler goes on answering no, which works (measured).
+- **It has a sealed session of its own,** with the engine page's walls: no network, a fixed list of three files, nowhere to go. That session allows one thing, once: `media` with audio alone, asked by that view's
+  main frame at that address. So Chord's UI session goes on refusing everything, always, and the view that hears you can send it nowhere but to main. (The first plan had the UI session allow it
+  once. This is stricter, and slice 1 had already made the walls.) The check handler answers no, which works (measured).
+- **macOS and Windows are asked first,** before any view is made, so a no is said as one. macOS asks you the first time.
+- **Limits main keeps itself:** two minutes to open, the system's question included; two seconds without any sound coming, after which what was heard is written down; and two minutes in all. A microphone that's
+  muted or taken away by the system ends it at once.
 - **Refused, all measured:** the shell, while the view is allowed; a second request from the view; video; audio with
-  video; the screen; the same address on another session.
+  video; the screen; the same address on another session; and now a request, and where you are.
 - **Your key or click comes first.** Main takes a start only within a second of a real press in that shell, which it
   hears itself (`before-input-event`, `before-mouse-event`) and which isn't `isAgentInput`. The window must be focused
   and not private, with dictation on and released. For the shortcut, main matches the keys itself.
 - **macOS's question** takes the focus away, and by then you've let go: it goes on as after a tap, if you're back within a second (above). If you cancel while it's open, a late yes starts nothing (measured with a late
   answer in the container; macOS's own prompt isn't tested).
-- **Two minutes** is main's own limit, whatever the views do.
 - **A screen reader's press may send no key or click at all,** so main would refuse it. VoiceOver and Narrator are tried by
   hand in slice 2b. If a press is refused, the box says so and names the shortcut, which is always a real key.
 
