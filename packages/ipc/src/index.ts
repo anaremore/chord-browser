@@ -1372,6 +1372,7 @@ export const AssistantAction = z.discriminatedUnion('do', [
   z.object({ do: z.literal('signIn'), provider: AssistantProviderSchema }),
   z.object({ do: z.literal('refresh') }),
   // `threadId`: the chat it was written in. One that isn't shown any more never gets it, nor does the one that is.
+  /** `threadId`: the chat it was written in (the view's `chat`), whichever is shown by the time it comes. */
   z.object({ do: z.literal('send'), text: z.string().min(1).max(50_000), threadId: z.string().max(100).nullable().optional() }),
   z.object({ do: z.literal('stop') }),
   z.object({ do: z.literal('retry') }),
@@ -1452,6 +1453,10 @@ export interface AssistantView {
   localModels: boolean;
   /** `newer`: with an app this Chord doesn't know, so it's only shown (AssistantThread). */
   thread: { id: string | null; title: string; scope: AssistantScope; provider: AssistantProvider; model: string | null; newer: boolean } | null;
+  /** The chat the message box writes in, for `send` and `draft`: its id, or for a new one a name of its chord's own. Empty where there's none. */
+  chat: string;
+  /** What `chat` was before its first message, if it has just been given its id: the box goes on as it is. */
+  was: string | null;
   continueFrom: { id: string; title: string } | null;
   /** Over a new chat: why it's a new one (a cloud app picked in a chat that stayed on this computer). */
   note: string | null;

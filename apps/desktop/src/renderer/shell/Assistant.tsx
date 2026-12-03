@@ -859,37 +859,44 @@ function Composer({ view, provider, model, draftSeed }: { view: AssistantView; p
   const input = useRef<HTMLTextAreaElement>(null);
   const draftTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   // A different chat brings its own draft.
-  const threadKey = view.thread?.id ?? 'fresh';
-  const draft = view.draft;
-  const threadId = view.thread?.id ?? null;
+  const { chat, draft } = view;
   /** Typed and not saved yet, with the chat it was typed in: saved there, whichever chat is shown by then. */
-  const unsaved = useRef<{ text: string; threadId: string | null } | null>(null);
+  const unsaved = useRef<{ text: string; threadId: string } | null>(null);
+  /** The chat whose text the box has. */
+  const boxOf = useRef(chat);
   const save = () => {
     clearTimeout(draftTimer.current);
     if (unsaved.current) act({ do: 'draft', ...unsaved.current });
     unsaved.current = null;
   };
   useEffect(() => {
-    setText(draft);
+    // The first message gave a new chat its id: it's the same one, with what you've typed since.
+    if (view.was === null || view.was !== boxOf.current) setText(draft);
+    boxOf.current = chat;
     return save;
-  }, [threadKey]);
+  }, [chat]);
+  // As the panel starts to close, not once it has slid out: it may be open again by then.
+  const present = useIsPresent();
+  useEffect(() => {
+    if (!present) save();
+  }, [present]);
   useEffect(() => {
     // Another chat's text to edit (it was asked for before this one was shown) isn't this one's.
-    if (draftSeed.n === 0 || draftSeed.thread !== threadKey) return;
+    if (draftSeed.n === 0 || draftSeed.thread !== chat) return;
     setText(draftSeed.text);
     input.current?.focus();
   }, [draftSeed]);
   const update = (value: string) => {
     setText(value);
     clearTimeout(draftTimer.current);
-    unsaved.current = { text: value, threadId };
+    unsaved.current = { text: value, threadId: chat };
     draftTimer.current = setTimeout(save, 400);
   };
   const hasImages = view.pendingImages.length > 0;
   const send = () => {
     // An image alone is a question too.
     if (!text.trim() && !hasImages) return;
-    act({ do: 'send', text: text.trim() || (view.pendingImages.length > 1 ? 'What is in these images?' : 'What is in this image?'), threadId });
+    act({ do: 'send', text: text.trim() || (view.pendingImages.length > 1 ? 'What is in these images?' : 'What is in this image?'), threadId: chat });
     setText('');
     unsaved.current = null;
     clearTimeout(draftTimer.current);
@@ -1566,7 +1573,7 @@ export function AssistantPanel({ view, windowId, slide }: { view: AssistantView;
               onLink={openLink}
               onEdit={(message) => {
                 if (message.body.role !== 'user') return;
-                setSeed({ text: message.body.text, n: seed.n + 1, thread: view.thread?.id ?? 'fresh' });
+                setSeed({ text: message.body.text, n: seed.n + 1, thread: view.chat });
                 if (message.body.images?.length) act({ do: 'reuseImages', messageId: message.id });
               }}
             />
