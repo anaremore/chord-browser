@@ -7,6 +7,7 @@ import type { Plugin } from 'vite';
 import { compileLists } from './src/main/ad-blocking/compile';
 import { FILTER_LISTS, type ListId } from './src/main/ad-blocking/lists';
 import { engineFiles } from './src/main/dictation/build';
+import { asksWhereItIs } from './src/main/folders-hold';
 import { bundleAgent } from './src/passwords/build';
 
 const src = (path: string) => resolve(import.meta.dirname, 'src', path);
@@ -54,18 +55,13 @@ function speechEngine(): Plugin {
   };
 }
 
-/**
- * A module two of main's entries load goes in out/main/chunks, and one that finds the app's files from its own folder then looks
- * in the wrong place: once, every `chord://` page was missing, and the build said nothing. (The bundler's own assets are beside their chunk.)
- */
+/** No chunk of main's may look for files from where it is (main/folders-hold.ts). */
 function foldersHold(): Plugin {
   return {
     name: 'chord-folders-hold',
     generateBundle(_options, bundle) {
       for (const [name, file] of Object.entries(bundle)) {
-        if (file.type === 'chunk' && name.startsWith('chunks/') && /import\.meta\.dirname(?!, "\.\/)/.test(file.code)) {
-          this.error(`${name} uses import.meta.dirname: only out/main's own files may. Move what another entry needs out of that module (as main/schemes.ts).`);
-        }
+        if (file.type === 'chunk' && asksWhereItIs(name, file.code)) this.error(`${name} asks where it is (import.meta.dirname and the like): only out/main's own files may. Move what another entry needs out of that module, as main/schemes.ts is.`);
       }
     },
   };

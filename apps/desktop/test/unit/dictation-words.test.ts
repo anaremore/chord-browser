@@ -29,6 +29,7 @@ describe('what can be seen of a text', () => {
     ['variation selectors, fillers, joiners', 'a\uFE0F\u{E0100}\u3164\u115F\u034F\u180E\u2800b', 'ab'],
     ['private and unassigned ones', 'a\uE000\u{10FFFF}\uD800b', 'ab'],
     ['lines and tabs', ' one\r\n\n two\tthree\u2028four\u00A0five ', 'one two three four five'],
+    ['a space on each side of one', 'a \u200B b \u2060\u00A0\u2060 c', 'a b c'],
     ['accents, other scripts and signs', 'né, Ł, ž, Привет, ελλά, 10 €, «así»', 'né, Ł, ž, Привет, ελλά, 10 €, «así»'],
   ])('%s', (_what, text, seen) => expect(visible(text)).toBe(seen));
 });

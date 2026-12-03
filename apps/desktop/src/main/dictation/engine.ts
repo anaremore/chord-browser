@@ -197,16 +197,17 @@ export class DictationEngine {
   /** The piece in hand goes to the engine, started if there's none, once it's loaded. */
   private give(): void {
     const job = this.job!;
+    // The last piece's wait for an engine to go, if it had one: left running, it would end the next engine for nothing.
+    this.clearStuck();
     if (job.cancelled) {
       this.job = null;
       return this.next();
     }
     // The last engine first (its end comes back here).
     if (!this.run && this.leaving.size > 0) {
-      this.stuck ??= setTimeout(() => this.failed('slow'), LOAD_MS);
+      this.stuck = setTimeout(() => this.failed('slow'), LOAD_MS);
       return;
     }
-    this.clearStuck();
     if (!this.run && !this.start()) return this.failed('crashed');
     const run = this.run!;
     if (!run.ready) return;

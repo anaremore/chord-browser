@@ -3,7 +3,7 @@
  * cancels, warming, crashes, engines that are late, silent, slow to go or can't start, low memory, stopping.
  *
  * What must hold whatever the order: every piece settles exactly once, with its own words or a reason; one engine at a
- * time, and never a new one while the last is still going, however long that is; none left running once there's nothing to do.
+ * time, and never a new one while the last is still going, however long that is; none left running once there's nothing to do; and an engine is told to end only for a reason.
  */
 import { describe, it } from 'vitest';
 import { AFTER_MS, DictationEngine, EngineError, IDLE_MS, LOAD_MS, PIECE_MS, type EnginePiece } from '../../src/main/dictation/engine';
@@ -13,6 +13,10 @@ interface Fake {
   given: EnginePiece[];
   told: number | null;
   gone: boolean;
+  /** When it was started, loaded, last given a piece, and last had nothing to do. */
+  since: { started: number; given: number | null; idle: number | null; ready: boolean };
+  /** It said something it shouldn't have, or that it couldn't. */
+  broke: boolean;
   say(message: unknown): void;
   die(): void;
 }
@@ -35,6 +39,20 @@ async function run(sim: Sim): Promise<void> {
   // One in four worlds has engines that don't go when they're told to.
   const stubborn = rng.chance(0.25);
   const alive = () => engines.filter((e) => !e.gone);
+  /** When a session with something left was finished, and whether `stop` is being called. */
+  const finished: number[] = [];
+  let stopping = false;
+  let forNothing: string | null = null;
+  /** Why an engine may be told to end now; null for a healthy one. */
+  const reason = (e: Fake): string | null => {
+    const now = Date.now();
+    if (e.broke) return 'it broke';
+    if (stopping) return 'stop';
+    if (low) return 'memory';
+    if (!e.since.ready) return now - e.since.started >= LOAD_MS || finished.some((at) => now - at === AFTER_MS) ? 'slow to load' : null;
+    if (e.since.given !== null) return now - e.since.given >= PIECE_MS || finished.some((at) => now - at === AFTER_MS) ? 'slow' : null;
+    return now - (e.since.idle ?? now) >= IDLE_MS ? 'idle' : null;
+  };
 
   /** The test's own list of tokens: each letter is its character's number. */
   const tokens = (text: string) => Uint16Array.from(text, (c) => c.charCodeAt(0));
@@ -48,7 +66,16 @@ async function run(sim: Sim): Promise<void> {
         given: [],
         told: null,
         gone: false,
-        say: said,
+        since: { started: Date.now(), given: null, idle: null, ready: false },
+        broke: false,
+        say: (message) => {
+          const m = (message ?? {}) as Partial<EnginePiece> & { says?: string; tokens?: unknown };
+          const asked = fake.since.given !== null ? fake.given.at(-1) : undefined;
+          if (!fake.since.ready && m.says === 'ready') fake.since = { ...fake.since, ready: true, idle: Date.now() };
+          else if (asked && m.says === 'tokens' && m.session === asked.session && m.piece === asked.piece && m.tokens instanceof Uint16Array) fake.since = { ...fake.since, given: null, idle: Date.now() };
+          else fake.broke = true;
+          said(message);
+        },
         die: () => {
           if (fake.gone) return;
           fake.gone = true;
@@ -62,8 +89,11 @@ async function run(sim: Sim): Promise<void> {
           if (fake.gone) throw new Error('gone');
           invariant(fake.told === null, 'a piece given to an engine that was told to end');
           fake.given.push(p);
+          fake.since.given = Date.now();
         },
         end: () => {
+          // Said by `holds`: the engine catches what its end throws.
+          if (fake.told === null && !fake.gone && reason(fake) === null) forNothing = `engine ${engines.indexOf(fake) + 1} (${JSON.stringify(fake.since)} at ${Date.now()}) ended with nothing wrong with it`;
           fake.told ??= Date.now();
           if (!stubborn) setTimeout(fake.die, rng.latency(900));
         },
@@ -93,15 +123,21 @@ async function run(sim: Sim): Promise<void> {
     ['says it failed', () => void alive().at(-1)?.given.slice(-1).forEach((p) => alive().at(-1)!.say({ says: 'failed', session: p.session, piece: p.piece }))],
     ['nonsense', () => alive().at(-1)?.say(rng.pick([null, 1, {}, { says: 'tokens', session, piece: n, tokens: 5 }]))],
     ['says it can’t start', () => alive().at(-1)?.say({ says: 'cant' })],
-    ['finish', () => engine.finish(session)],
+    ['finish', () => (pieces.some((p) => p.session === session && p.is === null) && finished.push(Date.now()), engine.finish(session))],
     ['dies', () => (alive().length ? rng.pick(alive()).die() : undefined)],
     ['cancel', () => engine.cancel(session++)],
     ['memory', () => void (low = rng.chance(0.3))],
     ['can it start', () => void (cantStart = rng.chance(0.3))],
     ['time', () => sim.advance(rng.pick([10, 900, 5000, PIECE_MS, IDLE_MS, AFTER_MS]))],
-    ['stop', () => void (rng.chance(0.3) && engine.stop())],
+    ['stop', () => {
+      if (!rng.chance(0.3)) return;
+      stopping = true;
+      void engine.stop();
+      stopping = false;
+    }],
   ];
   const holds = () => {
+    invariant(forNothing === null, forNothing ?? '');
     invariant(engines.filter((e) => !e.gone && e.told === null).length <= 1, 'one engine at a time');
     for (const p of pieces) {
       invariant(p.times <= 1, `${p.name} settled once`);

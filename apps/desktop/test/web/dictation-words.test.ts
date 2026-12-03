@@ -1,14 +1,14 @@
 /**
  * The speech model's answers to the numbers of words' bits (S21). Once with what the real model answered for a public-domain clip, held to the
- * words the native engine wrote for it (fixtures/dictation/words.json), and then each rule by hand.
+ * words the native engine wrote for it (fixtures/dictation/words.mjs makes words.json), and then each rule by hand.
  */
 import { describe, expect, it } from 'vitest';
 import { findTokens, type WordModel } from '../../src/renderer/dictation-engine/words';
 import recorded from '../fixtures/dictation/words.json' with { type: 'json' };
 
-describe('a recorded clip', () => {
-  it('gives the words the native engine wrote', async () => {
-    const steps = recorded.steps.values();
+describe('recorded clips', () => {
+  it.each(recorded.clips)('at $speed times the speed: the words the native engine wrote', async (clip) => {
+    const steps = clip.steps.values();
     const model: WordModel<number> = {
       expect: (_token, state) => Promise.resolve(state === null ? 0 : state + 1),
       score(place, after) {
@@ -21,10 +21,16 @@ describe('a recorded clip', () => {
         return Promise.resolve(scores);
       },
     };
-    const said = await findTokens(model, recorded.places, recorded.blank);
+    const said = await findTokens(model, clip.places, recorded.blank);
     expect(steps.next().done).toBe(true);
-    const bits = recorded.tokens as Record<string, string>;
-    expect(said.map((token) => bits[token]).join('').replaceAll('▁', ' ').trim()).toBe(recorded.native);
+    const bits = clip.tokens as unknown as Record<string, string>;
+    expect(said.map((token) => bits[token]).join('').replaceAll('▁', ' ').trim()).toBe(clip.native);
+  });
+
+  it('one of them stays at a place for a second token, as fast speech does', () => {
+    const stays = recorded.clips.map(({ steps }) => steps.filter((step, i) => step.place === steps[i - 1]?.place).length);
+    expect(stays[0]).toBe(0);
+    expect(stays[1]).toBeGreaterThan(1);
   });
 });
 

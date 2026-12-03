@@ -16,7 +16,7 @@ import { readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { SPEECH_MODEL, SPEECH_TOKENS } from '@chord/core/speech-model';
-import { MessageChannelMain, session, WebContentsView, type Session } from 'electron';
+import { MessageChannelMain, session, webContents, WebContentsView, type Session, type WebContents } from 'electron';
 import { seal, type Proxies } from '../proxy';
 import { CHORD_SCHEME } from '../urls';
 import type { EngineRun } from './engine';
@@ -111,12 +111,34 @@ async function engineSession(options: EnginePageOptions): Promise<Session> {
 }
 
 /**
+ * Ends the page's own process, with a kill and never a crash: a crash can leave a copy of the memory on disk where the system keeps
+ * them, and your voice is in it. False when it has none (it never loaded), or shares one: then closing it has to do.
+ */
+function endProcess(contents: WebContents): boolean {
+  if (contents.isDestroyed()) return false;
+  const pid = contents.getOSProcessId();
+  // Its session is its own, so nothing shares it; but a kill is final, so it's looked at.
+  const shared = webContents.getAllWebContents().some((other) => other !== contents && !other.isDestroyed() && other.getOSProcessId() === pid);
+  if (pid <= 0 || pid === process.pid || shared) return false;
+  try {
+    process.kill(pid, 'SIGKILL');
+  } catch {
+    // Gone already: Electron is about to say so.
+  }
+  return true;
+}
+
+/**
  * Starts one. Everything its worker says goes to `said`, unchecked. `ended` is called once, when its process is gone,
  * whether it was told to end, crashed, or closed its port (which a worker does when something it didn't catch goes wrong).
  */
 export function startEnginePage(options: EnginePageOptions, said: (message: unknown) => void, ended: () => void): EngineRun {
   const { port1: port, port2: theirs } = new MessageChannelMain();
-  let view: WebContentsView | null = null;
+  /**
+   * Its page and session, kept from when they're made: a view whose page is destroyed has none (view-page.ts). And the view, which
+   * nothing else holds: let go of, it's collected, and its page goes with it.
+   */
+  let page: { view: WebContentsView; contents: WebContents; ses: Session } | null = null;
   let ending = false;
   let over = false;
 
@@ -124,17 +146,16 @@ export function startEnginePage(options: EnginePageOptions, said: (message: unkn
     if (over) return;
     over = true;
     port.close();
-    const ses = view?.webContents.session;
-    if (view && !view.webContents.isDestroyed()) view.webContents.close();
-    if (ses) void ses.clearStorageData().catch(() => undefined).finally(ended);
-    else ended();
+    if (!page) return ended();
+    if (!page.contents.isDestroyed()) page.contents.close();
+    void page.ses.clearStorageData().catch(() => undefined).finally(ended);
   };
   const end = () => {
-    if (ending) return;
+    // Over: its process is gone, and its number may be another program's by now.
+    if (ending || over) return;
     ending = true;
     // Closing a page doesn't promise that its process ends, and the next one waits for that. `render-process-gone` follows.
-    if (view && !view.webContents.isDestroyed() && view.webContents.getOSProcessId() > 0) view.webContents.forcefullyCrashRenderer();
-    else if (view) gone();
+    if (page && !endProcess(page.contents)) gone();
   };
   port.on('message', ({ data }) => {
     if (!ending) said(data);
@@ -144,7 +165,7 @@ export function startEnginePage(options: EnginePageOptions, said: (message: unkn
   const open = async () => {
     const ses = await engineSession(options);
     if (ending) return gone();
-    view = new WebContentsView({
+    const view = new WebContentsView({
       webPreferences: {
         session: ses,
         preload: join(options.app, '../../preload/dictation-engine.cjs'),
@@ -158,6 +179,7 @@ export function startEnginePage(options: EnginePageOptions, said: (message: unkn
       },
     });
     const contents = view.webContents;
+    page = { view, contents, ses };
     contents.setWebRTCIPHandlingPolicy('disable_non_proxied_udp');
     contents.on('will-navigate', (event) => event.preventDefault());
     contents.on('will-frame-navigate', (event) => event.preventDefault());
@@ -172,7 +194,7 @@ export function startEnginePage(options: EnginePageOptions, said: (message: unkn
     port.postMessage({ threads: options.threads, check: options.check ?? false });
   };
   open().catch(() => {
-    if (view) end();
+    if (page) end();
     else {
       ending = true;
       gone();

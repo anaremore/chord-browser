@@ -5,21 +5,26 @@
  * dictation off. The packaged tests run it on every build, so one with a file left out, or an Electron that stops threads,
  * is found before it ships.
  */
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { app } from 'electron';
+import { relayUserData, userCache } from '../agents/relay-folder';
 import { Proxies } from '../proxy';
 import { registerSchemes } from '../schemes';
 import { startEnginePage } from './page';
 
 const CHECK_MS = 60_000;
 
-// Never your profile: the folder it's given, or one of its own in the temporary folder, the same each time.
-app.setPath('userData', app.commandLine.getSwitchValue('user-data-dir') || join(tmpdir(), 'chord-dictation-check'));
+// A private folder of its own, as the relay's (agents/relay-folder.ts): never a profile, not even one it's given.
+const scratch = relayUserData(join(userCache(process.platform, process.env, app.getPath('home')), app.isPackaged ? 'Chord Dictation Check' : 'Chord Dev Dictation Check'));
+app.setPath('userData', scratch.path);
 app.enableSandbox();
 registerSchemes();
 
-const finish = (problem: string | null) => void process.stdout.write(`Dictation engine: ${problem ?? 'ok'}\n`, () => app.exit(problem === null ? 0 : 1));
+const finish = (problem: string | null) =>
+  void process.stdout.write(`Dictation engine: ${problem ?? 'ok'}\n`, () => {
+    scratch.dispose();
+    app.exit(problem === null ? 0 : 1);
+  });
 
 void app.whenReady().then(() => {
   let answer = 'it ended before it was ready';

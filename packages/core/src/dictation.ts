@@ -4,8 +4,8 @@
  */
 
 /**
- * Whether dictation ships in release builds. Off until slices 1 to 4 are in. While it's off, main refuses every
- * dictation call in a packaged build: no microphone, no engine, no download, and nothing of it shows.
+ * Whether dictation ships in release builds. Off until slices 1 to 4 are in. Nothing reads it yet, since nothing starts
+ * dictation: slice 2a adds the gate in main, which then refuses every dictation call in a packaged build while it's off.
  */
 export const DICTATION_RELEASED = false as boolean;
 

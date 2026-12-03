@@ -306,6 +306,23 @@ describe('the speech engine, from main', () => {
     expect(b.is).toBe('words: from the new one');
   });
 
+  it('a piece cancelled while it waits for the last one to go leaves no limit to end the next engine', async () => {
+    const t = setup({ endsWhenTold: false });
+    void outcome(t.engine.write(piece(1, 0)));
+    t.last().ready();
+    await vi.advanceTimersByTimeAsync(PIECE_MS);
+    void outcome(t.engine.write(piece(2, 0)));
+    t.engine.cancel(2);
+    t.engines[0]!.die();
+    const c = outcome(t.engine.write(piece(3, 0)));
+    t.last().ready();
+    // Busy or not, for longer than that limit was.
+    await vi.advanceTimersByTimeAsync(PIECE_MS - 1);
+    t.last().words('mine');
+    await vi.advanceTimersByTimeAsync(LOAD_MS - PIECE_MS + 1000);
+    expect([c.is, t.last().told, t.engine.running]).toEqual(['words: mine', false, true]);
+  });
+
   it('one that won’t go: pieces fail after as long as loading may take, and none is started beside it', async () => {
     const t = setup({ endsWhenTold: false });
     void outcome(t.engine.write(piece(1, 0)));
