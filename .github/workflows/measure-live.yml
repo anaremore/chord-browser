@@ -37,8 +37,8 @@ jobs:
           curl -sSfL -o m/speech.wav https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/resolve/ed5d745623472f97cfc2e6c2916ee248798fc5a8/test_wavs/en.wav
       - name: Measure
         run: |
-          export MEASURE="$(node -p 'process.cwd()')/m"; E="$(node -p 'require("./apps/desktop/node_modules/electron")')"
-          R=''; if [ "$RUNNER_OS" = Linux ]; then sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0; R='xvfb-run -a'; fi
+          export MEASURE="$(node -p 'process.cwd()')/m"; E="$(node -p 'require("./node_modules/electron")')"
+          R=''; if [ "$RUNNER_OS" = Linux ]; then command -v Xvfb >/dev/null || { sudo apt-get update -q >/dev/null; sudo apt-get install -y -q xvfb >/dev/null; }; sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0; R='xvfb-run -a'; fi
           $R "$E" m/main.mjs 2>&1 | grep -E 'RESULT|rror'
           # A computer with two processors: Chord gives the engine one thread there. And two, to see.
           if [ "$RUNNER_OS" = Linux ]; then HELD=2 THREADS=1,2 taskset -c 0,1 xvfb-run -a "$E" m/main.mjs 2>&1 | grep -E 'RESULT|rror'; fi
