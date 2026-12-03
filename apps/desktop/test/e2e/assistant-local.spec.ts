@@ -329,6 +329,9 @@ test('No Ollama yet, then no model in it: Setup and Settings each have the way t
     await runAction(shell, 'assistant.toggle');
     const panel = shell.getByRole('complementary', { name: 'Assistant' });
     await expect(panel.getByText('Not running')).toBeVisible();
+    // What can go wrong is as wide as the card, under the name and the button.
+    const [card, note] = await Promise.all([panel.getByRole('listitem').filter({ hasText: 'Ollama' }).boundingBox(), panel.getByText(WARNING).boundingBox()]);
+    expect(note!.width).toBeGreaterThan(card!.width * 0.85);
     await panel.screenshot({ path: join(capturesDir, 'assistant-local-none.png') });
     await runAction(shell, 'app.settings');
     const settings = await pageWhere(app, isSettings);

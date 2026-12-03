@@ -253,6 +253,11 @@
   box-shadow: 0 0 0 var(--size-hairline) var(--color-divider);
 }
 
+/* Ollama's: what can go wrong, under both, as wide as the card. */
+.provider[data-note] {
+  flex-wrap: wrap;
+}
+
 .providerText {
   display: flex;
   flex: 1;
@@ -261,7 +266,8 @@
 }
 
 .providerNote {
-  margin: var(--space-2) 0 0;
+  flex: 1 0 100%;
+  margin: 0;
   color: var(--color-fg-muted);
   font: var(--text-small);
 }
