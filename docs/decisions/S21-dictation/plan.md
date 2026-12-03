@@ -14,8 +14,8 @@ Claims are marked **measured** (see [evidence.md](evidence.md)), **read** (in co
 - API keys are allowed **for dictation only**. D8's rule against them in the assistant stands.
 - While it listens, the box itself is the sign (A in the mock).
 - The default downloads 670 MB once, and takes 1.1 to 1.2 GB of memory while you dictate, with a peak of 1.8 GB for about two seconds as it loads
-  (measured). They'd said yes to 670 MB and about 1 GB. **Parakeet is the default, if it
-  does well in [the owner's own try](#the-owners-try).**
+  (measured). They'd said yes to 670 MB and about 1 GB. **Parakeet is the default:** settled on
+  2026-12-02, after [the owner's own try](#the-owners-try).
 - Later, not here: voice typing into web pages.
 
 ## The engine
@@ -105,8 +105,13 @@ pull request, with a seeded simulation over every order of these.
   on their way came within 13 ms in the spike.
 - **While the system still asks for the microphone,** there's nothing to write down: ✓, the second tap, and locking the computer all end it.
 - **A piece that fails while you talk** doesn't stop you. No more are written down then, and once you're done it says so, with all of it kept. *Try again* writes down only what's missing.
-- **Nothing heard** is decided for each piece: one quieter than 1% of the loudest there can be (about 40 dB under it) isn't given to an engine, and if none was louder, nothing was heard. The number
-  isn't tried with a real microphone yet (slice 2b, by hand).
+- **Letting go of the shortcut while the system asks** isn't done: you have to let go to click Allow. It goes on as after a tap.
+- **It never listens in a window you've left.** If the window lost the keyboard while the system asked, and isn't back within a second after the microphone opens, it's over and nothing is written down.
+- **Closing the microphone and wiping the audio come first,** before anything else is told, and nothing that fails there can stop them. If the box can't show the sign, the dictation is over.
+- **Audio kept for *Try again* goes when the computer sleeps,** since the two minutes may not run meanwhile.
+- **Nothing heard:** only a piece with no sound at all (80 dB under the loudest there can be) isn't given to the engine. Anything else is, and if it writes no words for any of it, nothing was heard. A
+  higher limit would lose what someone said and not say so. **The engine does write words for noise:** a short one like *Yeah.* for about one in six clips of noise alone, however soft (42 of 252, measured).
+  What to do about that is open.
 - With a tap, moving to the page in the same window leaves it listening, so you can look something up as you talk. Held,
   it's letting go.
 
@@ -132,8 +137,7 @@ and Electron has no way to take it back. So the microphone is in a view that mai
 - **Your key or click comes first.** Main takes a start only within a second of a real press in that shell, which it
   hears itself (`before-input-event`, `before-mouse-event`) and which isn't `isAgentInput`. The window must be focused
   and not private, with dictation on and released. For the shortcut, main matches the keys itself.
-- **macOS's question** takes the focus away. Losing focus counts for nothing until capture starts; by then you've let
-  go, so it goes on as after a tap. If you cancel while it's open, a late yes starts nothing (measured with a late
+- **macOS's question** takes the focus away, and by then you've let go: it goes on as after a tap, if you're back within a second (above). If you cancel while it's open, a late yes starts nothing (measured with a late
   answer in the container; macOS's own prompt isn't tested).
 - **Two minutes** is main's own limit, whatever the views do.
 - **A screen reader's press may send no key or click at all,** so main would refuse it. VoiceOver and Narrator are tried by
@@ -224,7 +228,7 @@ Node on the test Mac). A part that doesn't match is *it couldn't start*, and mai
   one. What keeps Chord smooth is the free core. Typing was
   measured both ways, and so was the speed: no difference, on Windows or Linux.
 - It's closed a minute after the last dictation, and right away when memory is low. Never while you talk: the next piece is coming, and it would have to load again.
-- **Low memory,** on Windows and Linux: less than 1.6 GB available, with free swap counted, before it loads. In a container without swap, loading was killed with 0.7, 1.0 and
+- **Low memory,** on Windows and Linux: less than 1.6 GB free before it loads, swap included. (Windows says one number for both, what programs can still be given.) In a container without swap, loading was killed with 0.7, 1.0 and
   1.3 GB available, three times out of three each, and went well with 1.6 GB and more (measured). Then it isn't loaded early, and isn't tried again after a crash. macOS makes swap as it
   needs it, and loaded it with 1.7 GB available on an 8 GB Mac: there it's 0.5 GB (not measured). Once loaded: 0.3 GB, anywhere (not measured).
 
@@ -383,8 +387,7 @@ computer.*
 | The engine stopped twice, or took too long | Chord couldn't write that down. | Try again |
 | Memory is low | There isn't enough free memory to write that down. Close something, then try again. | Try again |
 
-*Nothing heard* is decided by how loud it was, before any engine runs: voices in the background made Parakeet write
-*Oh, yeah.* (measured).
+*Nothing heard* is for a microphone with no sound at all, and for when the engine wrote nothing.
 
 ## Packaging
 
@@ -441,6 +444,23 @@ The [threat checklist](threat-checklist.md) is reviewed before slice 1.
 | 6 | Cloud, and the key | **A** |
 
 The flag goes on when 1 to 4 are in, and ONNX Runtime's source has been looked for again (*Packaging*). 5 and 6 can ship with them or right after.
+
+**Before the flag goes on,** measured or tried, and not yet:
+- **Real microphones,** on macOS and on Windows: that soft speech comes through, and what a muted one gives.
+- **Memory:** the Mac's 0.5 GB before it loads, and 0.3 GB once it's loaded, anywhere.
+- **macOS's own question,** VoiceOver and Narrator, and the shortcut on real keyboards.
+- **An old laptop:** the wait after the last word.
+
+### Later: figures and web addresses
+
+The engine writes some prices and addresses as words: *five hundred dollars*, *example dot com*. Turning them into figures and addresses would be a slice of its own. **The owner hasn't been asked yet.**
+
+- **Where:** in main, on the finished words, before they go in the box. A pure function with a table of cases. No model, and it works with every engine.
+- **English first,** and only when the words are English. Another language's number words are another table.
+- **Only what it's sure of,** and otherwise the words stay as they were said:
+  - Amounts: a whole number in words with *dollars*, *euros*, *pounds* or *percent* right after it. Not *a couple of hundred dollars*, not *one of five dollars*, and not a number that could be read two ways (*twenty twenty*).
+  - Addresses: a word, *dot*, and an ending from the public suffix list, which Chord has. With *slash* and *at* only beside such an address. Not *the dot com boom*.
+- **What it takes:** about 200 lines with its table, and the test clips again to see that nothing else changed. The risk is in changing what was right: each change it makes on the 452 clips is looked at by hand.
 
 ## The owner's try
 
