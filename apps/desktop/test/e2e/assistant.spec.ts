@@ -294,6 +294,15 @@ test('what the assistant can read: "Ask every time" attaches nothing for you; "N
   }
 });
 
+/** Ends a process, if there's one: gone already is fine, any other failure isn't. */
+function killIfThere(pid: number): void {
+  try {
+    process.kill(pid, 'SIGKILL');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error;
+  }
+}
+
 test('quitting with a reply in flight: it’s kept as interrupted; and with chord-data frozen, Chord still quits (#684)', async () => {
   const setup = fresh();
   let app = await launch(setup, '/article');
@@ -328,8 +337,8 @@ test('quitting with a reply in flight: it’s kept as interrupted; and with chor
       const stuck = await quit();
       console.log(`quit with chord-data frozen: ${stuck} ms`);
     } finally {
-      // Frozen, it can't hear that Chord went.
-      process.kill(data, 'SIGKILL');
+      // Frozen, it can't hear that Chord went. On macOS it's gone by now all the same.
+      killIfThere(data);
     }
   } finally {
     await app.close().catch(() => undefined);
