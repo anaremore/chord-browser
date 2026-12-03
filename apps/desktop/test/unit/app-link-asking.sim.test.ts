@@ -195,7 +195,7 @@ it('whatever the order, nothing is opened without the person’s yes to it, and 
             invariant(answered && yes, 'opened only by a yes to the card that’s there, long enough to be meant');
             invariant(tab.onScreen, 'opened only from a tab on screen');
             invariant(answer.program !== '' && answer.program === PROGRAMS[answer.link.kind], 'opened only by the program on the card');
-            expect(answer.link, 'the card’s own link').toEqual(wait!.link);
+            invariant(answer.link === wait!.link, 'the card’s own link');
           }
           if (answered) {
             waits.delete(id);
@@ -249,7 +249,7 @@ it('whatever the order, nothing is opened without the person’s yes to it, and 
         invariant(card === null || there.onScreen, 'a card only over a tab on screen');
         invariant(!there.onScreen || (card !== null) === (wait !== undefined), 'a card where there’s one to show, and only there');
         if (!card) continue;
-        expect({ kind: card.kind, program: card.program, origin: card.asker?.origin ?? null }).toEqual({ kind: wait!.link.kind, program: wait!.program, origin: wait!.origin });
+        invariant(card.kind === wait!.link.kind && card.program === wait!.program && (card.asker?.origin ?? null) === wait!.origin, 'the card is what was asked');
         const known = seen.get(card.id);
         if (known) invariant(known === wait, 'the same card');
         else seen.set(card.id, wait!);
