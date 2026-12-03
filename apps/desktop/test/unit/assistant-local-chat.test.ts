@@ -589,6 +589,7 @@ describe('a tab with no page in it (#818)', () => {
   it.each([
     ['couldn’t be loaded', { error: { code: -105, url: 'https://on-screen.example/' } }, { error: null }],
     ['crashed', { crashed: true }, { crashed: false }],
+    ['can’t be opened with its sandbox', { sandboxBlocked: true }, { sandboxBlocked: false }],
   ])('one that %s isn’t read, offered or sent, on screen or added; it’s back as its page is', async (_what, gone, back) => {
     const t = setup();
     const app = t.start();
@@ -614,6 +615,8 @@ describe('a tab with no page in it (#818)', () => {
     expect(await offered()).toEqual([]);
     // What else changes in a tab all the time isn't the box's.
     expect(pushed({ loading: true }, onScreen)).toBe(false);
+    expect(pushed({ loading: false }, onScreen)).toBe(false);
+    expect(pushed({ audible: true }, onScreen)).toBe(false);
     await app.act({ do: 'send', text: 'What did you say before?' });
     await settle();
     expect(t.of('ollama')[0]!.sent.join()).toContain('What did you say before?');

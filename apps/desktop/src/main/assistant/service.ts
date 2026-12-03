@@ -377,7 +377,7 @@ export class AssistantService {
     browser.store.subscribe((change) => {
       if (change.patches.some((p) => p.path[0] === 'windows' || p.path[0] === 'settings' || p.path[0] === 'nodes' || p.path[0] === 'chords')) this.schedulePush();
       // A page that couldn't be loaded, or is there again: what the box says it reads (#818).
-      if (change.patches.some((p) => p.path[0] === 'live' && (p.path.length < 3 || p.path[2] === 'error' || p.path[2] === 'crashed'))) this.schedulePush();
+      if (change.patches.some((p) => p.path[0] === 'live' && (p.path.length < 3 || p.path[2] === 'error' || p.path[2] === 'crashed' || p.path[2] === 'sandboxBlocked'))) this.schedulePush();
       if (change.patches.some((p) => p.path[0] === 'chords' || p.path[0] === 'syncUndo')) this.dropChordless();
       // Codex starts with its image tool on or off: idle Codex sessions start again with the new choice.
       if (change.patches.some((p) => p.path[0] === 'settings' && p.path[1] === 'assistant' && p.path[2] === 'codexImages')) {
@@ -1023,12 +1023,12 @@ export class AssistantService {
   }
 
   /**
-   * Readable, and there's a page: not Chord's own saying it couldn't be loaded, or crashed (#818). Only for what a message
+   * Readable, and there's a page: not Chord's own saying it couldn't be loaded, crashed, or can't be opened with its sandbox (#818). Only for what a message
    * takes along; a tab like that is still one to act in (go somewhere else).
    */
   private attachableTab(node: TabNode): boolean {
     const live = this.browser.store.state.live[node.id];
-    return this.readable(node) && !live?.error && !live?.crashed;
+    return this.readable(node) && !live?.error && !live?.crashed && !live?.sandboxBlocked;
   }
 
   /** What the window's panel shows: its chord's chat's scope, or a new chat's. */
@@ -1679,6 +1679,8 @@ export class AssistantService {
   /** Saves the message and shows its reply as under way, then delivers it. */
   private async begin(windowId: WindowId, state: ThreadState, provider: AssistantProvider, trimmed: string, pending: readonly PendingImage[], reuse?: AssistantAttachment[], reuseImages?: readonly AssistantImage[], tab?: DuetChat['actTab']): Promise<void> {
     const now = Date.now();
+    // What the box showed as you sent it, whatever becomes of those pages while the chat is saved.
+    const shown = reuse ? [] : this.attachments(windowId);
     if (!state.thread) {
       const thread: AssistantThread = {
         id: uuidv7(),
@@ -1721,7 +1723,7 @@ export class AssistantService {
     this.acted.delete(state);
 
     const nothing = this.settings.readsNothing;
-    const attachments: AssistantAttachment[] = nothing ? [] : (reuse ?? this.attachments(windowId).map((node) => ({ ref: state.refs.refFor(node.id), url: node.url, title: node.title || node.url })));
+    const attachments: AssistantAttachment[] = nothing ? [] : (reuse ?? shown.map((node) => ({ ref: state.refs.refFor(node.id), url: node.url, title: node.title || node.url })));
     // What this message points at: an agent's tab is read only while a message of yours points at it (S18 M2e-1).
     state.pointed = new Set();
     for (const a of attachments) {
