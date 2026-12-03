@@ -18,7 +18,7 @@ in a small app ([evidence.md](evidence.md)); Chord's own row is still to write. 
 | M9 | A private window, or dictation not released | Main refuses it, whatever the renderer shows | Each refused, and no view made |
 | M10 | More than one at a time | One session in the app | Starts in two windows, in the same tick; while the first listens, works, and has failed |
 | M11 | A press from a screen reader is refused with no word | The box says so and names the shortcut | By hand: VoiceOver, Narrator |
-| M12 | It goes on as silence: muted, stalled, or a driver that never answers | A muted or ended track is *gone*; two seconds with no sound coming; two minutes to open | Each, in units; unplugged and muted by hand |
+| M12 | It goes on as silence: muted, stalled, or a driver that never answers | A track that's muted or ended, from the start too, is *gone*. So is one that has delivered nothing for two seconds, by its own count: the view goes on with zeros for it, and a quiet room can be zeros too. Two seconds without a word from the view; two minutes to open | Each, in units; unplugged and muted by hand |
 | M13 | The view sends your voice somewhere | Its session's walls, as the engine page's. Its one script and its worklet are fixed, and nothing from outside reaches them but sound | A request from it refused. Stated: it has a document, so a name lookup is possible (E6), with nothing there to make one |
 
 **Stated limit:** main knows you pressed something in the shell, not which button. A shell taken over could start one at
