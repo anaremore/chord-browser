@@ -1244,6 +1244,8 @@ test('the line above the message box makes it taller, a share of the panel, till
         await shell.mouse.move(now.x + 100, now.y + now.height / 2 + by, { steps: 4 });
         await shell.mouse.up();
       };
+      await app.evaluate(({ BaseWindow }) => { const [w] = BaseWindow.getAllWindows(); w!.setSize(w!.getSize()[0]!, 900); });
+      await expect.poll(tall).toBeGreaterThan(800);
       await drag(-2000);
       expect(Math.abs((await height()) - 0.6 * (await tall()))).toBeLessThan(1.5);
       await expect(edge).toHaveAttribute('aria-valuenow', '60');
@@ -1366,9 +1368,11 @@ test('a tall message box leaves room: a waiting card’s answers, what’s queue
     expect(await chat.evaluate((el) => el.scrollTop)).toBe(200);
 
     // At its limit, then a card waits, and messages queue.
+    await panel.getByRole('button', { name: 'Jump to latest' }).click();
     await pull(-2000);
     await send(panel, 'list my tabs');
     await expect(panel.getByRole('group', { name: 'Asking permission' })).toBeVisible();
+    await panel.screenshot({ path: resolve(capturesDir, 'assistant-edge-tall-card.png') });
     for (const name of ['Allow once', 'No', 'Stop']) await whole(name);
     for (let i = 0; i < 6; i++) await send(panel, `then this, ${i}`);
     await expect(panel.getByRole('list', { name: 'Waiting to send' }).getByRole('listitem')).toHaveCount(6);
