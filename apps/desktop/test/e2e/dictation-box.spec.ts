@@ -358,14 +358,20 @@ test('the keyboard stays the box’s after a click on the words; with some of th
 test('a long one as it ends: the cursor is in sight, at the end and in the middle; also with words that come all at once', async () => {
   const words = Array.from({ length: 300 }, (_, i) => `word${i}`).join(' ');
   for (const after of ['', ` ${words}`]) {
-    for (const atOnce of [false, true]) {
+    for (const atOnce of [false, true, 'and a moment later it’s over'] as const) {
       await box.fill(`start${after}`);
       await box.evaluate((el: HTMLTextAreaElement) => el.setSelectionRange(5, 5));
       await begin();
-      if (atOnce) await send(sign('working'), ['words', { text: words, how: 'all' }], sign('off'));
+      if (atOnce) await send(sign('working'), ['words', { text: words, how: 'all' }], ...(atOnce === true ? [sign('off')] : []));
       else await send(more(words), sign('working'), sign('off'));
+      // The box is drawn once in between.
+      if (atOnce && atOnce !== true) {
+        await shell.waitForTimeout(100);
+        await send(sign('off'));
+      }
+      await expect(panel.locator('[data-dictating]')).toHaveCount(0);
       await expect(box).toBeEditable();
-      await expect.poll(cursorInSight, `${after ? 'in the middle' : 'at the end'}${atOnce ? ', at once' : ''}`).toBe(true);
+      await expect.poll(cursorInSight, `${after ? 'in the middle' : 'at the end'}${atOnce ? `, at once${atOnce === true ? '' : ` ${atOnce}`}` : ''}`).toBe(true);
     }
   }
 });
