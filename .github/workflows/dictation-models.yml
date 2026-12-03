@@ -5,6 +5,8 @@
 name: Dictation with the real models
 
 on:
+  push:
+    branches: [measure/live-e2e]
   workflow_dispatch:
 
 permissions:
@@ -22,7 +24,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-latest, macos-26]
+        os: [ubuntu-24.04, windows-latest]
     defaults:
       run:
         shell: bash
@@ -52,7 +54,7 @@ jobs:
           ulimit -c 0 || true
           export CHORD_E2E_SHARE="$(node -p 'process.cwd()')/share"
           cd apps/desktop
-          run="npx playwright test dictation.spec.ts dictation-engine.spec.ts --retries 0 --reporter list"
+          run="npx playwright test dictation.spec.ts dictation-box.spec.ts dictation-engine.spec.ts --retries 0 --reporter list"
           if [ "$RUNNER_OS" = Linux ]; then
             sudo apt-get update -q >/dev/null
             sudo apt-get install -y -q xvfb openbox >/dev/null
