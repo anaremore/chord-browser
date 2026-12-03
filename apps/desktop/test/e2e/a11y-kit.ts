@@ -29,6 +29,12 @@ export const isShell = (url: string) => url.startsWith('chord://shell') || url.i
 export const isOverlay = (url: string) => url.startsWith('chord://overlay') || url.includes('/overlay/index.html');
 export const isPopover = (url: string) => url.startsWith('chord://popover') || url.includes('/popover/index.html');
 export const isPreview = (url: string) => url.startsWith('chord://preview') || url.includes('/preview/index.html');
+/**
+ * For something that may be gone as it's pressed or read, a card that was answered or went with its page: how long it's waited for. Without this it's 30 s
+ * each time before a `.catch` goes on, in an Electron window, which was more than half of one spec (#831).
+ */
+export const GONE = { timeout: 2000 } as const;
+
 export const isSettings = (url: string) => url.startsWith('chord://settings') || url.includes('/settings/index.html');
 export const isArchive = (url: string) => url.startsWith('chord://archive') || url.includes('/archive/index.html');
 export const isMini = (url: string) => url.startsWith('chord://mini') || url.includes('/mini/index.html');
