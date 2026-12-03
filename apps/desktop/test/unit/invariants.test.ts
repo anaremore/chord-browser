@@ -299,6 +299,7 @@ const AUDITED: Record<string, [Site['kind'], string, string][]> = {
   'security.ts': [['window-open', 'contents', "Chord's own UI views: denied"]],
   'suggestions.ts': [['fetch', 'ses', "the search engine's suggestions, through their own session, no credentials"]],
   'tabs.ts': [
+    ['window-open', 'guest', "a page that's about to be closed (one that can't be a tab, or was made to see whose link it is): denied"],
     ['window-open', 'contents', "a tab's window.open: an agent's tab opens nothing (openFrom, agentPage)"],
     ['window-open', 'contents', 'a popup opened by a tab of yours (agent tabs open none)'],
     ['fetch', 'contents.session', "a tab's favicon: an agent's page (latched) only its own origin's or data:, no credentials, no redirect, never on a Never site (favicon-pick.ts, #115); yours: another site's without cookies, its own site's with them but no redirect (#324)"],

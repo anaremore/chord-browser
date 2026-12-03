@@ -503,6 +503,8 @@ export class Browser {
       // Outside agents' tabs (S18): no dialogs, no popups, and what they held goes to the agent (main/agents).
       agentTab: (nodeId) => this.isAgentNode(nodeId),
       onAgentRefused: (nodeId, what, detail) => this.agentHeld?.(nodeId, what, detail),
+      mayProgramLink: (contents, url) => this.appLinks.mayAsk(contents, url),
+      onProgramLink: (contents, url, by) => this.appLinks.newTab(contents, url, by),
       // A private window's pages never reach history.
       onVisit: (url, title, nodeId) => {
         if (!this.isPrivateNode(nodeId)) options.history({ k: 'visit', url, title, at: Date.now() });

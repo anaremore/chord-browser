@@ -9,7 +9,7 @@
  */
 import type { NodeId } from '@chord/core';
 import type { AppLinkPrompt } from '@chord/ipc';
-import type { WebContents } from 'electron';
+import type { WebContents, WebFrameMain } from 'electron';
 import { appLink, LONGEST_ELSEWHERE, type AppLink } from './address';
 import { askerOf, websiteOf, type Navigation } from './asker';
 import { Asking, type Pending, type Yes } from './asking';
@@ -138,8 +138,23 @@ export class AppLinks {
 
   /** A page asked Electron to open a program. It's been refused already: this is whether the person is asked. */
   requested(contents: WebContents, url: string): void {
+    this.asked(contents, url, this.take(contents, url));
+  }
+
+  /** Whether anyone could be asked for one that wants a new tab: nothing's made to find out who wants it otherwise. */
+  mayAsk(contents: WebContents, url: string): boolean {
     const nodeId = this.deps.nodeFor(contents);
-    const going = this.take(contents, url);
+    const link = appLink(url, this.deps.platform);
+    return Boolean(nodeId && link && !this.deps.agentTab(nodeId) && this.asking.could(nodeId, link.kind));
+  }
+
+  /** A page, or a frame in it, wants one in a new tab: asked in its place, with no tab (tabs.ts' programLink). `by`: who started it, null when that's gone. */
+  newTab(contents: WebContents, url: string, by: WebFrameMain | null): void {
+    this.asked(contents, url, { by: originOf(by), main: true, through: [] });
+  }
+
+  private asked(contents: WebContents, url: string, going: Omit<Navigation, 'page'> | null): void {
+    const nodeId = this.deps.nodeFor(contents);
     const link = appLink(url, this.deps.platform);
     if (!nodeId || !link) return;
     if (this.deps.agentTab(nodeId)) return this.deps.tellAgent(nodeId, kindName(link.kind));

@@ -38,7 +38,9 @@ const CLEAN = { domain: CLEAN_MESSAGE, opaque: false, web: true };
  */
 function setup({ chord = 'c1', shows = ['c1', 'c2'], muted = false } = {}) {
   const agent = { on: false };
-  const session = { name: 'shared' } as unknown as Session;
+  const session = { name: 'shared', protocol: { isProtocolHandled: () => false } } as unknown as Session;
+  const onProgramLink = vi.fn();
+  const mayProgramLink = vi.fn(() => true);
   const opener: SidebarNode = { kind: 'tab', id: NODE, url: 'https://shop.example/', section: 'today', chordId: chord } as SidebarNode;
   const chordNamed = (id: string) => ({ id, profileId: 'default', name: id, icon: '✦', theme: {}, rank: id, createdAt: 0 });
   const state = { nodes: nodesFrom([opener]), live: {}, windows: { w1: { id: 'w1', activeChordId: 'c1' } }, chords: Object.fromEntries(shows.map((id) => [id, chordNamed(id)])), settings: { tabCounts: {} } } as unknown as State;
@@ -74,6 +76,8 @@ function setup({ chord = 'c1', shows = ['c1', 'c2'], muted = false } = {}) {
     windowFor: () => 'w1',
     agentTab: () => agent.on,
     onAgentRefused: vi.fn(),
+    onProgramLink,
+    mayProgramLink,
     onContentsCreated: vi.fn(),
     onVisit: vi.fn(),
     onTitle: vi.fn(),
@@ -82,6 +86,7 @@ function setup({ chord = 'c1', shows = ['c1', 'c2'], muted = false } = {}) {
     onPopupRefused: (_w: string, url: string) => void refused.push(url),
   } as never);
   const view = manager.ensure(NODE) as unknown as FakeView;
+  Object.assign(view.page, { session });
   const handler = view.page.setWindowOpenHandler.mock.calls[0]![0] as (d: HandlerDetails) => WindowOpenHandlerResponse;
   /** Asks for a popup with `details`; if it's allowed, Electron's guest for it (in `other` sign-ins, or with an opener). */
   const open = (details: Partial<HandlerDetails>, { otherSignIns = false, opener: hasOpener = false } = {}) => {
@@ -98,7 +103,7 @@ function setup({ chord = 'c1', shows = ['c1', 'c2'], muted = false } = {}) {
     rebuild();
     manager.destroy(id);
   };
-  return { manager, open, commands, refused, agent, made, rebuild, close, state };
+  return { manager, open, commands, refused, agent, made, rebuild, close, state, onProgramLink, mayProgramLink, page: view.page };
 }
 
 const settle = () => new Promise<void>((done) => setImmediate(done));
@@ -156,7 +161,7 @@ describe('A popup that becomes a tab is the page Chromium made (#598)', () => {
     expect(guest.close).toHaveBeenCalled();
   });
 
-  it('Alt-click’s save to disk (Electron says `save-to-disk`), and `other`: the popup Chromium made too, never a fresh unsandboxed page (#605 r1, Fable’s N2); a popup with features stays a window; another scheme, nothing', () => {
+  it('Alt-click’s save to disk (Electron says `save-to-disk`), and `other`: the popup Chromium made too, never a fresh unsandboxed page (#605 r1, Fable’s N2); a popup with features stays a window', () => {
     for (const disposition of ['save-to-disk', 'other']) {
       const t = setup();
       const { response, guest, opened } = t.open({ disposition: disposition as HandlerDetails['disposition'] });
@@ -166,8 +171,72 @@ describe('A popup that becomes a tab is the page Chromium made (#598)', () => {
     }
     const t = setup();
     expect(t.open({ disposition: 'new-window', features: 'width=300' }).response).toMatchObject({ action: 'allow', overrideBrowserWindowOptions: { webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false } } });
-    expect(t.open({ url: 'mailto:ada@example.com' }).response).toEqual({ action: 'deny' });
     expect(t.commands).toEqual([]);
+  });
+
+  describe('a link to another program that wants a new tab or window (#712)', () => {
+    const starts = (guest: FakeContents, url: string, initiator: object | null) => guest.emit('did-start-navigation', { url, initiator, isMainFrame: true });
+
+    it.each<[string, Partial<HandlerDetails>]>([
+      ['a tab', {}],
+      ['behind', { disposition: 'background-tab' }],
+      ['a window of its size', { disposition: 'new-window', features: 'width=1' }],
+    ])('%s: no tab and no window; who started it is told, once, and the page Chromium made is closed', async (_, details) => {
+      const t = setup();
+      const { response, guest, returned } = t.open({ url: 'mailto:ada@example.com', ...details });
+      expect(response).toMatchObject({ action: 'allow', outlivesOpener: true });
+      expect(returned).toBe(guest);
+      expect(t.onProgramLink).not.toHaveBeenCalled();
+      const frame = { origin: 'https://ads.example' };
+      starts(guest, 'mailto:ada@example.com', frame);
+      starts(guest, 'mailto:again@example.com', frame);
+      expect(t.onProgramLink.mock.calls).toEqual([[t.page, 'mailto:ada@example.com', frame]]);
+      await settle();
+      expect(guest.close).toHaveBeenCalledOnce();
+      expect(t.commands).toEqual([]);
+    });
+
+    it('whose frame went, or never starts: closed, and nobody’s', async () => {
+      const t = setup();
+      const first = t.open({ url: 'zoommtg:x' }).guest;
+      starts(first, 'zoommtg:x', null);
+      expect(t.onProgramLink.mock.calls).toEqual([[t.page, 'zoommtg:x', null]]);
+      await settle();
+      first.emit('destroyed');
+      vi.useFakeTimers();
+      try {
+        const { guest } = t.open({ url: 'zoommtg:x' });
+        await vi.advanceTimersByTimeAsync(1900);
+        expect(guest.close).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(200);
+        expect(guest.close).toHaveBeenCalledOnce();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('one at a time for a page, and it opens nothing itself and isn’t heard', () => {
+      const t = setup();
+      const { guest } = t.open({ url: 'zoommtg:x' });
+      expect(guest.setWindowOpenHandler.mock.calls[0]![0]({ url: 'https://news.example/' })).toEqual({ action: 'deny' });
+      expect(guest.setAudioMuted).toHaveBeenCalledWith(true);
+      expect(t.open({ url: 'zoommtg:y' }).response).toEqual({ action: 'deny' });
+      guest.emit('destroyed');
+      expect(t.open({ url: 'zoommtg:y' }).response).toMatchObject({ action: 'allow' });
+    });
+
+    it('nothing’s made when nobody could be asked, with a size or not, nor in an agent’s tab', () => {
+      const t = setup();
+      t.mayProgramLink.mockReturnValue(false);
+      for (const url of ['ssh://example.com', 'javascript:1', 'chord://shell/index.html']) {
+        expect(t.open({ url }).response, url).toEqual({ action: 'deny' });
+        expect(t.open({ url, disposition: 'new-window', features: 'width=1' }).response, url).toEqual({ action: 'deny' });
+      }
+      t.mayProgramLink.mockReturnValue(true);
+      t.agent.on = true;
+      expect(t.open({ url: 'mailto:ada@example.com' }).response).toEqual({ action: 'deny' });
+      expect(t.onProgramLink).not.toHaveBeenCalled();
+    });
   });
 
   it('marked never to sleep when its page answers sandboxed, or doesn’t answer; not when clean; for good once marked', async () => {

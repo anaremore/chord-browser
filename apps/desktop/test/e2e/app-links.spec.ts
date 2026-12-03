@@ -29,7 +29,7 @@ test.beforeAll(async () => {
     const pages: Record<string, string> = {
       '/': `<title>Page</title><a id="own" href="${KIND}:own">open</a>`,
       '/join': `<title>Join</title><button id="more">Join again</button><script>let n = 0; const go = () => { location.href = '${OPENS}:meeting?n=' + ++n; }; go(); more.onclick = go;</script>`,
-      '/links': `<title>Links</title><a id="link" href='${OPENS}:a b"c&d=$(e)'>open</a><a id="away" href="${other}/to?u=${OPENS}:sent">away</a><a id="none" href="${KIND}:x">none</a><a id="refused" href="ssh://example.com">ssh</a><a id="mail" href="mailto:a@example.com?subject=Hi,attachment=/etc/passwd&attach=/etc/passwd">mail</a><button id="where" onclick="navigator.geolocation.getCurrentPosition(() => {}, () => {})">where</button><button id="full" onclick="document.documentElement.requestFullscreen()">full</button>`,
+      '/links': `<title>Links</title><a id="link" href='${OPENS}:a b"c&d=$(e)'>open</a><a id="away" href="${other}/to?u=${OPENS}:sent">away</a><a id="none" href="${KIND}:x">none</a><a id="refused" href="ssh://example.com">ssh</a><a id="blank" target="_blank" rel="noreferrer" href="${OPENS}:blank">blank</a><button id="sized" onclick="window.open('${OPENS}:sized', 'n', 'width=200,height=200')">sized</button><a id="mail" href="mailto:a@example.com?subject=Hi,attachment=/etc/passwd&attach=/etc/passwd">mail</a><button id="where" onclick="navigator.geolocation.getCurrentPosition(() => {}, () => {})">where</button><button id="full" onclick="document.documentElement.requestFullscreen()">full</button>`,
       '/opens': `<title>Opens</title><button id="open" onclick="window.open('/join'); setTimeout(() => { location.href = '${OPENS}:opener'; }, 1500)">open</button>`,
       '/frames': `<title>Frames</title><iframe src="${other}/frame"></iframe>`,
       '/frame': `<a id="own" href="${OPENS}:frame">own</a><br><a id="top" target="_top" href="${OPENS}:top">top</a><br><a id="blank" target="_blank" href="${OPENS}:blank">blank</a>`,
@@ -358,6 +358,52 @@ test('a card waits for its window, goes as the person goes elsewhere, and a tab 
     await expect(card).toContainText('You entered this address.');
     await shell.getByRole('button', { name: 'Back', exact: true }).click();
     await expect(card).toHaveCount(0);
+  } finally {
+    await app.close();
+  }
+});
+
+test('a link that wants a new tab or a window, as many mail links do: asked about the same, and neither is made', async () => {
+  const app = await launch(mkdtempSync(join(tmpdir(), 'chord-e2e-')), '/links');
+  try {
+    const tab = await pageWhere(app, (url) => url === `${origin}/links`);
+    await tab.waitForLoadState('load');
+    const card = await cardsIn(app);
+    const before = program.got().length;
+    const pages = () => app.evaluate(({ webContents, BaseWindow }) => [webContents.getAllWebContents().length, BaseWindow.getAllWindows().length]);
+    const had = await pages();
+    for (const [i, id] of ['blank', 'sized'].entries()) {
+      await tab.locator(`#${id}`).click();
+      await expect(card, id).toContainText(`${new URL(origin).host} wants to open this app.`);
+      await expect.poll(pages, id).toEqual(had);
+      await card.page().waitForTimeout(MEANT_MS);
+      await card.getByRole('button', { name: `Open ${program.name}` }).click();
+      await expect.poll(() => program.got().slice(before).at(i), { timeout: 15_000 }).toBe(`${OPENS}:${id}`);
+    }
+    // A loop, and a page that uses the one made for its link as a way to another: no window and no page is left, and one card.
+    await tab.evaluate((url) => {
+      const go = document.createElement('button');
+      go.id = 'loop';
+      go.textContent = 'loop';
+      go.onclick = () => {
+        for (let i = 0; i < 20; i++) {
+          const made = window.open(`${url}:loop${i}`, '', i % 2 ? 'width=200' : '');
+          try {
+            made?.open('/second', '', 'width=200');
+            made?.document.write('<script>open("/second", "", "width=200")</' + 'script>');
+          } catch {
+            // None was made, or it's gone.
+          }
+        }
+      };
+      document.body.append(go);
+    }, OPENS);
+    const opened = app.waitForEvent('window', { predicate: (p) => p.url().endsWith('/second'), timeout: 3000 }).then(() => 'a window', () => 'none');
+    await tab.locator('#loop').click();
+    await expect(card).toHaveCount(1);
+    expect(await opened).toBe('none');
+    expect(await pages()).toEqual(had);
+    expect(tab.url()).toBe(`${origin}/links`);
   } finally {
     await app.close();
   }

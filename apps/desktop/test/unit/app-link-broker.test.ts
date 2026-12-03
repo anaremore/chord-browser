@@ -70,6 +70,37 @@ describe('whose link it is', () => {
     expect(asks('zoommtg:x', how)?.site ?? null).toBe(site);
   });
 
+  it.each<[string, { origin: string } | null, string | null]>([
+    ['the page itself, or a frame of its own', { origin: A }, 'a.example'],
+    ['another site’s frame', { origin: B }, null],
+    ['a limited frame', { origin: 'null' }, null],
+    ['a frame that’s gone', null, null],
+  ])('one that wants a new tab: %s', (_, by, site) => {
+    links.newTab(page as never, 'zoommtg:x', by as never);
+    expect(links.promptFor(T)?.site ?? null).toBe(site);
+    // Electron's own request for it comes after, with no navigation in this tab: not a second one.
+    links.requested(page as never, 'zoommtg:x');
+    expect(deps.nameOf).toHaveBeenCalledTimes(site ? 1 : 0);
+  });
+
+  it('one that wants a new tab: whether anyone could be asked, by the ask’s own rules', () => {
+    const may = (url = 'zoommtg:x') => links.mayAsk(page as never, url);
+    expect(may()).toBe(true);
+    expect(may('ssh://example.com')).toBe(false);
+    agent = true;
+    expect(may()).toBe(false);
+    agent = false;
+    links.newTab(page as never, 'zoommtg:x', { origin: A } as never);
+    expect(may('mailto:a')).toBe(false);
+    now += 1000;
+    links.respond(T, links.promptFor(T)!.id, false);
+    expect(may('mailto:a')).toBe(false);
+    links.pressed(T);
+    expect(may('mailto:a')).toBe(true);
+    pages.clear();
+    expect(may('mailto:a')).toBe(false);
+  });
+
   it('a request with no navigation in this tab is nobody’s: another tab’s doing, or long after one', () => {
     links.requested(page as never, 'zoommtg:x');
     expect(links.promptFor(T)).toBeNull();

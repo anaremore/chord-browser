@@ -137,13 +137,18 @@ export class Asking<Id> {
   /** A page asked: what to look up a program for, or null if it isn't asked about. In the request's own tick: whose it is is known only then. */
   request(id: Id, link: AppLink, asker: Asker): Pending | null {
     const tab = this.tabs.get(id);
-    if (!tab || !tab.ask.left || tab.pending || this.waitingIn(tab)) return null;
+    if (!tab || !this.could(id, link.kind)) return null;
     if (!asker.secure && (tab.gestureAt === null || this.now() - tab.gestureAt > GESTURE_MS)) return null;
-    if (tab.programs.has(link.kind)) {
-      const known = tab.programs.get(link.kind);
-      if (known === undefined || tab.quiet.has(known)) return null;
-    } else if (tab.programs.size >= KINDS_KEPT) return null;
     return (tab.pending = { link, asker });
+  }
+
+  /** Whether a page in the tab could be asked about for this kind now, whoever it is. */
+  could(id: Id, kind: string): boolean {
+    const tab = this.tabs.get(id);
+    if (!tab || !tab.ask.left || tab.pending || this.waitingIn(tab)) return false;
+    if (!tab.programs.has(kind)) return tab.programs.size < KINDS_KEPT;
+    const known = tab.programs.get(kind);
+    return known !== undefined && !tab.quiet.has(known);
   }
 
   /** The person entered the address: asked as a link is, in place of a page's own, and never counted as the page's. */

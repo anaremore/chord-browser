@@ -271,11 +271,20 @@ export function guardRelatedNavigations(contents: WebContents): void {
 }
 
 /**
+ * A page that's to be closed opens nothing till then: Electron lets one with no handler open real windows, with no cap, and its opener
+ * can call its `open` at once (#779).
+ */
+function opensNothing(guest: WebContents): void {
+  guest.setWindowOpenHandler(() => ({ action: 'deny' }));
+}
+
+/**
  * A popup Electron made that won't be a tab (#598): handed back, as Electron wants, and closed once it has it. Its first
  * request may have gone out by then, in its opener's session (with its opener's proxy and rules): a request the opener's
  * page could have made itself (#605 r1, N2).
  */
 function closeLater(guest: WebContents): WebContents {
+  opensNothing(guest);
   setImmediate(() => {
     if (!guest.isDestroyed()) guest.close();
   });
@@ -426,12 +435,19 @@ export interface TabManagerDeps {
   agentTab?(nodeId: NodeId): boolean;
   /** Something an agent's tab tried that Chord refused (a popup or a new tab), for the agent's next result. */
   onAgentRefused?(nodeId: NodeId, what: AgentHeld, detail: string): void;
+  /** Whether one that wants a new tab could be asked about now, for this tab's page. */
+  mayProgramLink?(contents: WebContents, url: string): boolean;
+  /** A tab's page, or a frame in it (`by`, null when it's gone), wants a link to another program in a new tab (#712). */
+  onProgramLink?(contents: WebContents, url: string, by: WebFrameMain | null): void;
   /** A navigation asked of a tab waits for its session (Safe Browsing's guard: Neon's NSF1b, round 1 of #323). */
   navigationQueued?(contents: WebContents): void;
 }
 
 /** What an agent's tab held or refused: a page dialog, a file picker, a popup or new tab, a download. */
 export type AgentHeld = 'dialog' | 'file' | 'print' | 'popup' | 'download' | 'signin' | 'frame' | 'program';
+
+/** A page made for a link to another program starts at once (within 20 ms, measured): one that doesn't is closed. */
+const PROGRAM_LINK_MS = 2000;
 
 /** What an agent's tab's preload looks for in its arguments (preload/page.ts has the same). */
 const AGENT_TAB_ARG = '--chord-agent-tab';
@@ -1425,6 +1441,41 @@ export class TabManager {
     return node?.kind === 'tab' && node.section === 'pinned' && !node.sandbox && this.views.get(nodeId)?.webContents === contents && isCrossSite(contents.getURL(), url);
   }
 
+  /** Pages with a page made for a link of theirs that's still there (programLink). */
+  private readonly linkPages = new WeakSet<WebContents>();
+
+  /**
+   * A link to another program that wants a new tab or window (`target=_blank`, `window.open`: many mail links). The handler isn't
+   * told which frame asks, and it can be another site's. So the page Chromium makes for it is let be made, never shown: its first
+   * navigation says who started it (measured on Linux and Windows, with `noopener` and `noreferrer` too), and it's closed then.
+   *
+   * One at a time for a page, within the popup cap (`capped`), and only while there's an ask left. Until it's closed its opener can
+   * write in it, as in any popup, but it can't open anything, and isn't heard.
+   */
+  private programLink(openerNodeId: NodeId, opener: WebContents, url: string): WindowOpenHandlerResponse {
+    if (this.floating.has(openerNodeId) || this.linkPages.has(opener) || !this.deps.mayProgramLink?.(opener, url)) return { action: 'deny' };
+    return {
+      action: 'allow',
+      outlivesOpener: true,
+      overrideBrowserWindowOptions: { webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false } },
+      createWindow: (options) => {
+        const guest = (options as { webContents: WebContents }).webContents;
+        this.linkPages.add(opener);
+        guest.once('destroyed', () => this.linkPages.delete(opener));
+        opensNothing(guest);
+        guest.setAudioMuted(true);
+        const done = () => void closeLater(guest);
+        const late = setTimeout(done, PROGRAM_LINK_MS);
+        guest.once('did-start-navigation', (details) => {
+          clearTimeout(late);
+          if (!opener.isDestroyed()) this.deps.onProgramLink?.(opener, details.url, details.initiator ?? null);
+          done();
+        });
+        return guest;
+      },
+    };
+  }
+
   /**
    * window.open from a tab, or from a popup it opened. Real popups (window
    * features given: OAuth, payments) stay windows at the size they asked for,
@@ -1453,6 +1504,8 @@ export class TabManager {
       noteUserTab(opener, 'popup', url.slice(0, 4096));
       return { action: 'deny' };
     }
+    // A link to another program (#712), with a size or not: no window and no tab, whatever comes of it.
+    if (opener !== undefined && handedOver(url, opener.session)) return from === opener ? this.programLink(openerNodeId, opener, url) : { action: 'deny' };
     if (!intent && disposition === 'new-window' && features) {
       return {
         action: 'allow',
