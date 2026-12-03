@@ -8,6 +8,7 @@ import {
   EFFECT_PRESET_IDS,
   EFFECTS_LIMITS,
   MAX_PROXY_BYPASS,
+  NEVER_ENTRY_MAX,
   PROXY_SCHEMES,
   READER_FONTS,
   READER_SIZES,
@@ -343,7 +344,6 @@ const SettingsPatch = z.strictObject({
       keep: z.enum(['forever', '90d', '30d']),
       scope: assistantScope,
       readsNothing: z.boolean(),
-      neverSites: z.array(z.string().max(300)).max(500),
       offChords: z.array(z.string().max(64)).max(500),
       codexImages: z.boolean(),
       acting: z.boolean(),
@@ -1265,10 +1265,18 @@ const ReaderSettingsPatch = z
  * Settings a Chord file brings (S15 §5), checked in main against the same
  * schema Settings' own changes pass: only the ones that travel (never the
  * interface's size or update checks, which are this computer's), with the
- * two no Settings row sets alone: Safe Browsing's notice answered, and reader
- * view's look.
+ * three no Settings row sets alone: Safe Browsing's notice answered, reader
+ * view's look, and the whole *Never read* list. That one at any length: two
+ * computers' lists make a longer one, and one refused is sites read again.
  */
-export const ImportedSettings = SettingsPatch.omit({ uiScale: true, checkForUpdates: true }).extend({ safeBrowsingAsked: z.boolean().optional(), reader: ReaderSettingsPatch.optional() });
+export const ImportedSettings = SettingsPatch.omit({ uiScale: true, checkForUpdates: true }).extend({
+  safeBrowsingAsked: z.boolean().optional(),
+  reader: ReaderSettingsPatch.optional(),
+  assistant: SettingsPatch.shape.assistant
+    .unwrap()
+    .extend({ neverSites: z.array(z.string().max(NEVER_ENTRY_MAX)).optional() })
+    .optional(),
+});
 
 /** The archive page's entries, newest first (chord-data's ArchivePage). */
 export interface ArchiveList {
@@ -2129,6 +2137,8 @@ export const invokeChannels = {
     request: z.strictObject({ origin: siteOrigin, permission: z.enum(SITE_PERMISSIONS), decision: z.enum(['allow', 'block']).nullable() }),
     response: z.void(),
   },
+  /** Settings → Assistant: one entry put on the *Never read* list, or taken off it. Never the whole list, which may have changed. */
+  'settings:neverSite': { roles: ['internal'], request: z.strictObject({ site: z.string().min(1).max(NEVER_ENTRY_MAX), on: z.boolean() }), response: z.void() },
   'settings:forgetSite': { roles: ['internal'], request: z.strictObject({ origin: siteOrigin }), response: z.void() },
   /** Settings → General → Link routes: send a site's links to a chord, or (null) stop. */
   'settings:linkRoute': { roles: ['internal'], request: z.strictObject({ host: z.string().min(1).max(1000), chordId: id.nullable() }), response: z.void() },
@@ -2527,6 +2537,7 @@ export interface SettingsApi {
     /** Whether Chord opens web links from other apps; `unavailable` in development builds. */
     /** Change one remembered decision for a site (null asks again), or forget the site entirely. */
     sitePermission(origin: string, permission: SitePermission, decision: 'allow' | 'block' | null): Promise<void>;
+    neverSite(site: string, on: boolean): Promise<void>;
     forgetSite(origin: string): Promise<void>;
     /** Send a site's links to a chord, or (null) stop. */
     linkRoute(host: string, chordId: string | null): Promise<void>;

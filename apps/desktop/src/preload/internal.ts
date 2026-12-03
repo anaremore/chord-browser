@@ -21,6 +21,7 @@ const api: SettingsApi = {
     chordSignIns: (chordId, separate) => invoke('settings:chordSignIns', { chordId, separate }),
     chordProxy: (chordId, proxy) => invoke('settings:chordProxy', { chordId, proxy }),
     sitePermission: (origin, permission, decision) => invoke('settings:sitePermission', { origin, permission, decision }),
+    neverSite: (site, on) => invoke('settings:neverSite', { site, on }),
     forgetSite: (origin) => invoke('settings:forgetSite', { origin }),
     linkRoute: (host, chordId) => invoke('settings:linkRoute', { host, chordId }),
     defaultBrowser: () => invoke('settings:defaultBrowser'),

@@ -132,7 +132,7 @@ test('a tab that can reach another window of a site it has: never acted in; whil
     // A site the user keeps private (pay.test), for the refusal that names nothing of it.
     await runAction(shell, 'app.settings');
     await expect.poll(() => app.windows().some((p) => isSettings(p.url()))).toBe(true);
-    await app.windows().find((p) => isSettings(p.url()))!.evaluate((sites) => (window as unknown as { chord: { settings: { set(s: unknown): Promise<void> } } }).chord.settings.set({ assistant: { neverSites: sites } }), ['pay.test']);
+    await app.windows().find((p) => isSettings(p.url()))!.evaluate((sites) => Promise.all(sites.map((site) => (window as unknown as { chord: { settings: { neverSite(site: string, on: boolean): Promise<void> } } }).chord.settings.neverSite(site, true))), ['pay.test']);
     await closeSettings(app);
     await shell.evaluate(() => (window as unknown as { chord: { action: { run(a: string): Promise<void> } } }).chord.action.run('assistant.toggle'));
     const panel: Locator = shell.getByRole('complementary', { name: 'Assistant' });

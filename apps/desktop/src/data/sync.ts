@@ -316,6 +316,8 @@ export class SyncController {
           this.scheduleWrite(WRITE_MS);
         }
       }
+      // The *Never read* list itself, for Chords that have only that (#736).
+      if (!kept && this.step(db, 'nevers', () => db.atomically(() => db.sync.nameNeverSites()))) this.scheduleWrite(WRITE_MS);
       if (!opts.idle && !kept) this.pushedAs.clear();
       // Joined with *Use the synced setup*: any of this computer's chords that hasn't made way yet, asked for again,
       // after what's found unapplied below (the chord they make way into among it, its apply lost with theirs); none
