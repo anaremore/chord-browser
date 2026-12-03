@@ -26,8 +26,20 @@ const CHANGES: Record<string, [string, string][]> = {
     um I think we should go → I think we should go
     Um I think we should go → I think we should go
     um uh I think so → I think so
+    um um um um I think so → I think so
+    um uh um um uh um I think so → I think so
+    We need to um um um um um go over the budget before they get here → We need to go over the budget before they get here
+    I think that was it um um um um. → I think that was it.
+    I think we should go there and uh. Um, we can see → I think we should go there and. We can see
+    If you can, um, please send that over to them → If you can, please send that over to them
+    I can, um, help them with that → I can help them with that
+    They said "I know what you want" and, um, left → They said "I know what you want" and left
+    It costs 10, um, or it did last week → It costs 10, or it did last week
+    They said it was ten uh or maybe more → They said it was ten or maybe more
     um, um we should go → we should go
     um I am late → I am late
+    um I guess so → I guess so
+    um I’m late → I’m late
     um we should go → we should go
     um the second one → the second one
     um it broke → it broke
@@ -66,7 +78,6 @@ const CHANGES: Record<string, [string, string][]> = {
     the domain is example dot dev → the domain is example.dev
     I found it on amazon dot com and it was cheap → I found it on amazon.com and it was cheap
     I got this from example dot com and it broke → I got this from example.com and it broke
-    Sign me up at example dot com → Sign me up at example.com
     I went to harvard dot edu and it was slow → I went to harvard.edu and it was slow
     visit nasa dot gov → visit nasa.gov
     You can visit example dot org or call them → You can visit example.org or call them
@@ -87,7 +98,6 @@ const CHANGES: Record<string, [string, string][]> = {
     we use slack dot com → we use slack.com
     the price on amazon dot com is lower → the price on amazon.com is lower
     I ordered from ikea dot com → I ordered from ikea.com
-    I work at example dot com → I work at example.com
     we use slack dot com at work → we use slack.com at work
     I will visit example dot com tomorrow → I will visit example.com tomorrow
     check amazon dot com and walmart dot com → check amazon.com and walmart.com
@@ -120,8 +130,13 @@ const CHANGES: Record<string, [string, string][]> = {
     I think that was about 1,200 euros → I think that was about €1,200
     five hundred dollars worth of gift cards → $500 worth of gift cards
     five dollars, and that’s it → $5, and that’s it
+    I think they paid 5 dollars for that → I think they paid $5 for that
+    I think they paid fifty dollars. With that card you save 5.5 dollars → I think they paid $50. With that card you save 5.5 dollars
+    They called it "great" and it cost fifty dollars → They called it "great" and it cost $50
+    It was five dollars’ worth. It cost twenty dollars → It was five dollars’ worth. It cost $20
   `),
   percentages: pairs(`
+    I think that was about 5.5 percent of them → I think that was about 5.5% of them
     twenty percent → 20%
     twenty-five percent off → 25% off
     a twenty percent chance of rain → a 20% chance of rain
@@ -279,6 +294,53 @@ const STAYS: Record<string, string[]> = {
     'twenty twenty five dollars',
   ],
   nothing: ['', ' ', '\n', 'Hello.', 'What is it for?', '  two  spaces  stay \n and lines\n\ntoo ', '— – …', '…'],
+  'between quotation marks': rows(`
+    They wrote "I, um, cannot recall" and that was it
+    They wrote “I, um, cannot recall” and that was it
+    She said "we should, um, go there" and then they left
+    She said 'we should, um, go there' and then they left
+    She said ‘we should, um, go there’ and then they left
+    She wrote „we should, um, go there“ and then they left
+    They say «we should, um, go there» and then they left
+    Er sagte „um, I think so“ and that was it
+    He said "they want twenty dollars for it" and left
+    The sign says “five dollars and ninety five cents” there
+    The sign says 'they want twenty dollars' and that was it
+    The sign says "twenty percent off" and it's there
+    They said "go to example dot com" and that was it
+    They said 'you can visit example dot com' and left
+    I think it says "it costs twenty dollars and that is what they want
+    He said "it costs twenty dollars" but it cost them fifty dollars
+    I really think he said "hello" um.
+    I really think he said “hello” um.
+    I really think they said so (yesterday) um.
+    I really think they said so — um.
+  `),
+  'a number’s unit': rows(`
+    The gap is 10 um or less
+    I think the gap there is 10 um or less
+    I think that the gap should be 2.5 um and not more
+    I think that the gap should be ten um and not more
+    They said it was twenty-five um thick
+  `),
+  'amounts in two ways': rows(`
+    I think they paid 5.5 dollars for that
+    I think they paid 5.500 euros for that
+    I think they paid 1,200.5 dollars for that
+    Save ten dollars when you spend fifty dollars
+    You save ten dollars when you spend fifty dollars there
+    You save ten euros when you spend fifty euros there
+    You save ten percent when you spend fifty percent there
+    It cost them fifty dollars and then they wanted 5.5 dollars more
+  `),
+  'what’s at a place': rows(`
+    Write work at example dot com
+    Please write work at example dot com
+    Sign me up at example dot com
+    I work at example dot com
+    It is available at example dot com
+    Write work at example dot com or google dot com
+  `),
   'more words that are meant': rows(`
     I had a meeting with Mr. Um, and he wants to see the plan
     We met Dr. Um, who was nice to them
@@ -396,6 +458,9 @@ const STAYS: Record<string, string[]> = {
     My initials are um and they know it
   `),
   'more of other languages': rows(`
+    Um I zu berechnen, teilen wir U durch R
+    Um I zu finden
+    um I grande
     Ça coûte twenty dollars
     Ich komme um acht Uhr
     So um acht
@@ -1218,6 +1283,7 @@ describe('the last period', () => {
         We gaan morgen met de trein
       `),
       nothing: ['', ' ', 'I went there with my brother '],
+      'somebody’s words, not over yet': ['I went there with "the kids and the dog'],
     }),
   )('none: %s', (_what, all) => {
     expect(all.filter((said) => tidyWhole(said).period)).toEqual([]);
@@ -1240,6 +1306,7 @@ describe('the whole', () => {
       const said = Array.from({ length: 1 + next(14) }, () => (next(5) === 0 ? kept[next(kept.length)]! : rest[next(rest.length)]!)).join(' ');
       const { text } = tidyWhole(said);
       if (text !== said) changed++;
+      expect(tidySpoken(text), said).toBe(text);
       // (An address's name is in small letters, and an um before a word gives it its capital.)
       expect(plain(text).join(' ').toLowerCase(), said).toBe(plain(said).join(' ').toLowerCase());
       expect(text.length, said).toBeLessThanOrEqual(said.length);

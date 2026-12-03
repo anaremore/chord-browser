@@ -12,25 +12,49 @@ interface Word {
   gap: string;
   core: string;
   close: string;
+  /** `core` in small letters, as the lists below have it. */
+  low: string;
+  /** Between quotation marks: somebody's own words, or the word itself. It stays, whatever it is. */
+  quoted: boolean;
 }
 
 const MARKS = new Set('.,;:!?…)"\'”’]—–-');
+/** Each opens or closes: which of them does which is another matter in each language. */
+const QUOTES = /["“”„«»]/gu;
 const set = (words: string): ReadonlySet<string> => new Set(words.split(' '));
 
 function wordsOf(text: string): Word[] {
   // The spaces are every other part: `\s+` and no more, so a long run of them takes no time.
   const parts = text.split(/(\s+)/u);
   const words: Word[] = [];
+  const quotes = text.search(QUOTES) >= 0;
+  let inside = false;
   for (let i = 0; i < parts.length; i += 2) {
     const part = parts[i]!;
     let end = part.length;
     while (end > 0 && MARKS.has(part[end - 1]!)) end--;
-    if (part) words.push({ gap: parts[i - 1] ?? '', core: part.slice(0, end), close: part.slice(end) });
+    const marks = quotes ? (part.match(QUOTES)?.length ?? 0) : 0;
+    const core = part.slice(0, end);
+    if (part) words.push({ gap: parts[i - 1] ?? '', core, close: part.slice(end), low: core.toLowerCase().replaceAll('’', "'"), quoted: inside });
+    // One that isn't closed goes on to the end.
+    if (marks % 2 === 1) inside = !inside;
   }
+  if (/(?:^|\s)['‘]/u.test(text)) inSingle(words);
   return words;
 }
 
-const low = (word: Word | undefined): string => word?.core.toLowerCase().replaceAll('’', "'") ?? '';
+/** The same in single ones, which are apostrophes too: only from a word that begins with one to the next that ends with one. */
+function inSingle(words: readonly Word[]): void {
+  let from = -1;
+  for (const [i, word] of words.entries()) {
+    if (from < 0 && /^['‘]/u.test(word.core)) from = i;
+    if (from < 0 || !/['’]/u.test(word.close)) continue;
+    for (let at = from; at <= i; at++) words[at]!.quoted = true;
+    from = -1;
+  }
+}
+
+const low = (word: Word | undefined): string => word?.low ?? '';
 const ends = (word: Word | undefined): boolean => !word || /[.!?…]/u.test(word.close);
 /** Nothing between it and the next word. */
 const open = (word: Word | undefined): boolean => word?.close === '';
@@ -43,9 +67,13 @@ const TENS = '- - twenty thirty forty fifty sixty seventy eighty ninety'.split('
 /** What may be part of a number, or makes one of what's beside it. */
 const NUMBERISH = new Set([...UNITS, ...TENS, ...'hundred thousand million billion trillion hundreds thousands millions point oh half quarter third dozen couple few several'.split(' ')]);
 const DIGITS = /^(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?$/u;
+/** Money has two decimals or none: *5.5 dollars* may be millions, and *5.500 euros* is five thousand five hundred. */
+const MONEY = /^[\d,]+(?:\.\d\d)?$/u;
 /** Those no other language has. */
 const ENGLISH_NUMBERS = new Set([...UNITS, ...TENS, 'hundred', 'thousand'].filter((word) => word !== 'six' && word !== 'ten'));
-const numberish = (word: Word | undefined): boolean => /\d/u.test(low(word)) || low(word).split('-').some((part) => NUMBERISH.has(part));
+/** *ninety-five* has two. */
+const partsOf = (text: string): readonly string[] => (text.includes('-') ? text.split('-') : [text]);
+const numberish = (word: Word | undefined): boolean => word !== undefined && (partsOf(word.low).some((part) => NUMBERISH.has(part)) || /\d/u.test(word.low));
 
 function spelled(n: number): string[] {
   if (n < 20) return n > 0 ? [UNITS[n]!] : [];
@@ -87,8 +115,8 @@ function english(words: readonly Word[]): number {
   for (const word of words) {
     const text = low(word);
     if (NAMES_UM.test(text)) continue;
-    if ((OTHERS.has(text) && word.core !== word.core.toUpperCase()) || /[^\p{ASCII}\p{P}\p{S}]/u.test(text)) return -1;
-    if (ENGLISH.has(text) || SHORTENED.test(text) || text.split('-').some((part) => ENGLISH_NUMBERS.has(part))) ours++;
+    if ((OTHERS.has(text) && word.core !== word.core.toUpperCase()) || (/[^\p{ASCII}]/u.test(text) && /[^\p{ASCII}\p{P}\p{S}]/u.test(text))) return -1;
+    if (ENGLISH.has(text) || (text.includes("'") && SHORTENED.test(text)) || partsOf(text).some((part) => ENGLISH_NUMBERS.has(part))) ours++;
   }
   return ours;
 }
@@ -119,48 +147,61 @@ const BEGINS = set("we the it so can could let's");
 /** *I*, *I'm*: never in small letters, which is *and* in Croatian and Polish. */
 const isI = (word: Word): boolean => /^I(?:['’]|$)/u.test(word.core);
 
-/** Whether it's one to leave out, with so many words that are only English around it. */
-function hesitates(words: readonly Word[], at: number, ours: number): boolean {
+/** Whether it's one to leave out, with so many words that are only English around it. `before`, and what's at `next`: past any others beside it (*um, um we should*). `close`: the first mark after it, with only others between (*um um.*). */
+function hesitates(words: readonly Word[], at: number, ours: number, before: Word | undefined, next: number, close: string): boolean {
   const word = words[at]!;
+  const after = words[next];
+  if (word.quoted) return false;
   // *uh huh*, *uh oh*, *nuh uh*, *uh uh*.
   if (low(word).startsWith('uh') && ((open(word) && /^(?:huh|oh|uh)$/u.test(low(words[at + 1]))) || (open(words[at - 1]) && /^n?uh$/u.test(low(words[at - 1]))))) return false;
-  // *um, um we should*: what's before and after them all, a few at most.
-  const past = (by: 1 | -1) => [1, 2, 3].map((i) => words[at + i * by]).find((one) => !HESITATION.test(one?.core ?? ''));
-  const [before, after] = [past(-1), past(1)];
   if (!HESITATION.test(word.core) && !(/^[Ee]r$/u.test(word.core) && word.close === ',' && (ends(before) || before!.close === ','))) return false;
   // With a quote, a dash or dots it says something.
-  if (!/^[,.]?$/u.test(word.close) || (word.close === '.' && ends(before))) return false;
+  if (!/^[,.]?$/u.test(close) || (close === '.' && ends(before))) return false;
+  // *10 um* is a thousandth of a millimeter.
+  if (low(word) === 'um' && open(before) && numberish(before)) return false;
   // *Mr. Um*, *Um Kulthum*.
-  if (capital(word) && (!ends(before) || TITLES.has(low(before)) || (open(word) && after && capital(after) && !isI(after)))) return false;
+  if (capital(word) && (!ends(before) || TITLES.has(low(before)) || (close === '' && after && capital(after) && !isI(after)))) return false;
   if (SAYS.has(low(before))) return false;
-  if (word.close === ',' && (ends(before) || before!.close === ',')) return ours > 0;
-  // *um I think so*, *um can you*. (*Um so besser* is German, and *um i* is a word and *and* in others.)
-  if (ends(before) && open(word) && after && (isI(after) || (ours > 0 && BEGINS.has(low(after))))) return true;
+  if (close === ',' && (ends(before) || before!.close === ',')) return ours > 0;
+  // *um I think so*, *um can you*. (*Um so besser* is German, *um i* is a word and *and* in others, and *um I* is *a capital I*.)
+  if (ends(before) && close === '' && after && (isI(after) ? ours >= (low(after) !== 'i' || known(words[next + 1]) || GOES_ON.has(low(words[next + 1])) ? 0 : 1) : ours > 0 && BEGINS.has(low(after)))) return true;
   if (ours < (low(word).startsWith('uh') ? 1 : CLEAR)) return false;
-  if (!open(word)) return true;
+  if (close !== '') return true;
   // Before a word it doesn't know it may be a name's or another language's: *um Kulthum*, *um acht*.
   return known(after) && !OF_IT.has(low(after)) && !(open(before) && MAY_BE.has(low(before)));
 }
 
-function withoutHesitations(words: readonly Word[]): Word[] {
-  const ours = english(words);
+function withoutHesitations(words: readonly Word[], ours: number): Word[] {
   const um = (word: Word | undefined) => HESITATION.test(word?.core ?? '');
   // It's about them: *type um*, *um and uh are*.
   if (words.some((word, i) => um(word) && ((open(words[i - 1]) && SAYS.has(low(words[i - 1])) && low(words[i - 1]) !== 'like') || (/^(?:and|or)$/u.test(low(words[i - 1])) && um(words[i - 2]))))) return [...words];
+  // Of each, where the next word is that isn't one, and the first mark on the way there.
+  const next: number[] = Array.from({ length: words.length });
+  const close: string[] = Array.from({ length: words.length });
+  for (let at = words.length - 1; at >= 0; at--) {
+    const more = um(words[at + 1]);
+    next[at] = more ? next[at + 1]! : at + 1;
+    close[at] = words[at]!.close || (more ? close[at + 1]! : '');
+  }
   const out: Word[] = [];
+  let before: Word | undefined;
   let gap: string | null = null;
   let raise = false;
   for (const [at, word] of words.entries()) {
     const last = out.at(-1);
-    if (hesitates(words, at, ours)) {
+    // (A mark the word before it has would go: *he said "hello" um.*)
+    const hesitation = hesitates(words, at, ours, before, next[at]!, close[at]!) && !(word.close === '.' && last && !/^,?$/u.test(last.close));
+    if (!um(word)) before = word;
+    if (hesitation) {
       gap ??= word.gap;
       raise ||= capital(word) && ends(last);
       // The end of a sentence is the word's before it.
-      if (last && word.close === '.') last.close = '.';
-      else if (last?.close === ',' && word.close === ',' && GOES_ON.has(low(last))) last.close = '';
+      if (last && word.close === '.') [last.close, before] = ['.', last];
+      else if (last?.close === ',' && word.close === ',' && GOES_ON.has(low(last)) && low(words[next[at]!]) !== 'please') last.close = '';
       continue;
     }
-    out.push({ ...word, gap: gap ?? word.gap, core: raise && /^[a-z]+(?:['’][a-z]+)?$/u.test(word.core) ? word.core[0]!.toUpperCase() + word.core.slice(1) : word.core });
+    const core = raise && /^[a-z]+(?:['’][a-z]+)?$/u.test(word.core) ? word.core[0]!.toUpperCase() + word.core.slice(1) : word.core;
+    out.push({ ...word, gap: gap ?? word.gap, core });
     gap = null;
     raise = false;
   }
@@ -186,7 +227,6 @@ const AFTER = set('and or for to is was if when because then please that which h
 const ASKED = set("and or then please you i we they just also now can could should let's to but");
 /** What's *on*, *at* or *from* a site, or is done there. */
 const THERE = set("it it's this that that's them these those one ones us me him her up is was are were be everything something things stuff log logged look looking bought buy get got found find saw see seen read watch watched order ordered post posted listed sold available book booked sign signed shop price prices review reviews account page");
-const AT = set("it it's this them us me up is was are were work works worked working look looking bought found saw see sold available sign signed shop");
 /** Who or what goes *to* one. */
 const GOES = set('log logged login switch switched link links linked point points pointed redirect redirects redirected moved move');
 const TAKES = set('take takes took send sends sent bring brings link links point redirect direct');
@@ -202,8 +242,7 @@ function setOff(words: readonly Word[], at: number, site: boolean): boolean {
   if (!site) return false;
   if (by === 'to') return GOES.has(earlier) || (/^(?:me|us|it|this|them)$/u.test(earlier) && TAKES.has(back(3)));
   if (by === 'on' || by === 'from') return THERE.has(earlier);
-  // Never *john at example dot com*.
-  if (by === 'at') return AT.has(earlier) && !/^(?:at|is|to|for|email)$/u.test(back(3));
+  // Never after *at*: *write john at example dot com*, *write work at example dot com* are somebody's.
   if (/^(?:open|search|check|try|use)$/u.test(by) && (ends(words[at - 2]) || ASKED.has(earlier))) return true;
   // *Amazon dot com or Google dot com*
   if (by === 'or' || by === 'and') return SITES.has(earlier) && back(3) === 'dot';
@@ -214,7 +253,7 @@ function setOff(words: readonly Word[], at: number, site: boolean): boolean {
 function addressAt(words: readonly Word[], at: number): { count: number; text: string; close: string } | null {
   const word = (text: string, pattern: RegExp) => pattern.test(text) && !COMMON.has(text);
   const label = (i: number) => words[i] !== undefined && word(low(words[i]), /^[a-z0-9][a-z0-9-]*[a-z0-9]$/u) && !numberish(words[i]);
-  const dots = (i: number) => open(words[i - 1]) && words[i]?.core === 'dot' && open(words[i]);
+  const dots = (i: number) => open(words[i - 1]) && words[i]?.core === 'dot' && open(words[i]) && !words[i]!.quoted;
   if (!dots(at + 1) || !(low(words[at]) === 'www' || label(at))) return null;
   let next = at + 1;
   while (dots(next) && label(next + 1)) next += 2;
@@ -234,6 +273,17 @@ function addressAt(words: readonly Word[], at: number): { count: number; text: s
   const alone = over && ends(words[at - 1]) && SITES.has(ending);
   if (low(words[at]) !== 'www' && !alone && !setOff(words, at, SITES.has(ending))) return null;
   return { count: next - at, text, close: words[next - 1]!.close };
+}
+
+function withAddresses(words: readonly Word[]): readonly Word[] {
+  const out: Word[] = [];
+  for (let at = 0; at < words.length; at++) {
+    const address = addressAt(words, at);
+    out.push(address ? { ...words[at]!, core: address.text, close: address.close, low: address.text } : words[at]!);
+    if (address) at += address.count - 1;
+  }
+  // Another that isn't plain: all of them as they were said (*example.com or dot org*).
+  return out.some((word) => low(word) === 'dot') ? words : out;
 }
 
 /* ---------- Prices and percentages ---------- */
@@ -261,7 +311,7 @@ function apart(words: readonly Word[], from: number, said: readonly string[]): b
 /** An amount whose unit is at `at`: from which word, to which, and how it's written. */
 function amountAt(words: readonly Word[], at: number, ours: number): { from: number; to: number; text: string } | null {
   const sign = { dollars: '$', euros: '€', percent: '%' }[words[at]!.core];
-  if (!sign) return null;
+  if (!sign || words[at]!.quoted) return null;
   const joins = (i: number) => words[i]?.core === 'and' && /^(?:hundred|thousand)$/u.test(words[i - 1]?.core ?? '');
   let from = at;
   while (open(words[from - 1]) && (numberish(words[from - 1]) || (from < at && joins(from - 1)))) from--;
@@ -276,7 +326,7 @@ function amountAt(words: readonly Word[], at: number, ours: number): { from: num
   if (digits.some((digit) => digit < 0 || digit > 9)) return null;
   const n = numberOf(digits.length > 0 ? said.slice(0, point) : said);
   const number = DIGITS.test(said[0]!) && said.length === 1 ? said[0]! : n === null ? null : n < 1000 ? String(n) : `${Math.floor(n / 1000)},${String(n % 1000).padStart(3, '0')}`;
-  if (!number) return null;
+  if (!number || (sign !== '%' && !MONEY.test(number))) return null;
   let to = at;
   let rest = digits.length > 0 ? `.${digits.join('')}` : '';
   if (sign !== '%' && open(words[at]) && words[at + 1]?.core === 'and' && open(words[at + 1]) && !number.includes('.')) {
@@ -289,6 +339,34 @@ function amountAt(words: readonly Word[], at: number, ours: number): { from: num
   // *five hundred dollars' worth*
   if (!/^[.,;:!?…]*$/u.test(words[to]!.close)) return null;
   return { from, to, text: sign === '%' ? `${number}${rest}%` : `${sign}${number}${rest}` };
+}
+
+function withAmounts(words: readonly Word[], ours: number): readonly Word[] {
+  const out: Word[] = [];
+  /** Where this sentence's begin, here and there, and whether one of its amounts stays in words: then they all do (*save ten dollars when you spend $50*). */
+  let [from, wrote, stays] = [0, 0, false];
+  let done = 0;
+  const upTo = (to: number) => {
+    for (; done < to; done++) out.push(words[done]!);
+  };
+  for (let at = 0; at < words.length; at++) {
+    const amount = amountAt(words, at, ours);
+    if (amount) {
+      upTo(amount.from);
+      const last = words[amount.to]!;
+      out.push({ ...words[amount.from]!, core: amount.text, close: last.close, low: amount.text });
+      at = amount.to;
+      done = at + 1;
+    } else if (/^(?:dollars|euros|percent)$/u.test(low(words[at]))) stays = true;
+    if (!ends(words[at]) && at < words.length - 1) continue;
+    if (stays) {
+      out.length = wrote;
+      done = from;
+    }
+    upTo(at + 1);
+    [from, wrote, stays] = [at + 1, out.length, false];
+  }
+  return out;
 }
 
 /* ---------- The last period ---------- */
@@ -321,12 +399,12 @@ function states(sentence: readonly Word[]): boolean {
 }
 
 /** Whether what was said last is plainly a statement with no mark at its end. `words` as they were said, before any became one. */
-function wantsPeriod(words: readonly Word[]): boolean {
+function wantsPeriod(words: readonly Word[], ours: number): boolean {
   let from = words.length - 1;
   while (from > 0 && !ends(words[from - 1])) from--;
   const sentence = words.slice(from);
   const last = sentence.at(-1)!;
-  if (sentence.length < SENTENCE || !open(last) || !/^[a-z'’-]+$/iu.test(last.core) || numberish(last) || OPEN_ENDS.has(low(last))) return false;
+  if (ours < CLEAR || sentence.length < SENTENCE || !open(last) || last.quoted || !/^[a-z'’-]+$/iu.test(last.core) || numberish(last) || OPEN_ENDS.has(low(last))) return false;
   const may = (word: Word, i: number): boolean => {
     const [text, next] = [low(word), low(sentence[i + 1])];
     if (ASKS.has(text) || (text === 'that' && next === 'work') || (/^your?$/u.test(next) && !TO_YOU.has(text))) return true;
@@ -339,7 +417,7 @@ function wantsPeriod(words: readonly Word[]): boolean {
     // After a comma something else may begin.
     return word !== last && !open(word) && !(word.close === ',' && /^(?:and|but|so|because)$/u.test(next));
   };
-  return states(sentence) && !sentence.some(may) && english(words) >= CLEAR;
+  return states(sentence) && !sentence.some(may);
 }
 
 /* ---------- The whole ---------- */
@@ -349,33 +427,13 @@ function wantsPeriod(words: readonly Word[]): boolean {
  * nothing comes after it, which is the box's to know.
  */
 export function tidySpoken(text: string): { text: string; period: boolean } {
-  const words = withoutHesitations(wordsOf(text));
-  if (words.length === 0) return { text, period: false };
+  const said = wordsOf(text);
+  if (said.length === 0) return { text, period: false };
+  // (What's left out is no sign of any language.)
+  const ours = english(said);
+  const words = withoutHesitations(said, ours);
   const end = text.slice(text.trimEnd().length);
-  const period = end === '' && wantsPeriod(words);
-  const ours = english(words);
-  let out: Word[] = [];
-  if (ours < 0) out.push(...words);
-  else {
-    for (let at = 0; at < words.length; at++) {
-      const address = addressAt(words, at);
-      out.push(address ? { gap: words[at]!.gap, core: address.text, close: address.close } : words[at]!);
-      if (address) at += address.count - 1;
-    }
-    // Another that isn't plain: all of them as they were said (*example.com or dot org*).
-    if (out.some((word) => low(word) === 'dot')) out = [...words];
-    const said = out;
-    out = [];
-    let done = 0;
-    for (let at = 0; at < said.length; at++) {
-      const amount = amountAt(said, at, ours);
-      if (!amount) continue;
-      for (; done < amount.from; done++) out.push(said[done]!);
-      out.push({ gap: said[amount.from]!.gap, core: amount.text, close: said[amount.to]!.close });
-      done = amount.to + 1;
-      at = amount.to;
-    }
-    for (; done < said.length; done++) out.push(said[done]!);
-  }
+  const period = end === '' && wantsPeriod(words, ours);
+  const out = ours < 0 ? words : withAmounts(withAddresses(words), ours);
   return { text: out.map((word) => word.gap + word.core + word.close).join('') + end, period };
 }
