@@ -38,6 +38,7 @@ class FakeWindow extends EventEmitter {
   readonly contentView = {
     children: [] as unknown[],
     addChildView: vi.fn((view: unknown, index?: number) => {
+      if ((view as SimView).page.destroyed) throw new Error("Can't add a destroyed child view to a parent view");
       this.moves++;
       const c = this.contentView.children;
       if (c.includes(view)) c.splice(c.indexOf(view), 1);
@@ -514,6 +515,31 @@ describe('where the keyboard is as things come and go over a card', () => {
     expect(lost).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['a click in it', false, 'card'],
+    ['it had the keyboard before it came out', true, 'shell'],
+  ] as const)('the sidebar slid out and in again: %s', (_what, before, after) => {
+    const s = world();
+    s.tab.page.focus();
+    const card = s.ask(s.tab);
+    if (before) s.own.shell.page.focus();
+    s.w.setPeek(true);
+    s.own.shell.page.focus();
+    vi.advanceTimersByTime(400);
+    s.w.setPeek(false);
+    vi.advanceTimersByTime(400);
+    expect(keys.now).toBe(after === 'card' ? card.view.page : s.own.shell.page);
+  });
+
+  it('docked while it’s out, the sidebar keeps the keyboard it has', () => {
+    const s = world();
+    s.tab.page.focus();
+    s.w.setPeek(true);
+    s.own.shell.page.focus();
+    s.w.setSidebar('docked', 240);
+    expect(keys.now).toBe(s.own.shell.page);
+  });
+
   it('a popup that goes gives it back to the card', () => {
     const s = world();
     s.tab.page.focus();
@@ -570,6 +596,22 @@ describe('where the keyboard is as things come and go over a card', () => {
     expect(keys.now).toBe(s.tab.page);
     vi.advanceTimersByTime(400);
     expect(other.waits()).toBe(false);
+  });
+});
+
+describe('a view whose page is gone', () => {
+  it.each([
+    ['a tab parked out of sight', (s: ReturnType<typeof world>, view: SimView) => s.w.park([view as unknown as WebContentsView])],
+    ['an extension’s popup', (s: ReturnType<typeof world>, view: SimView) => s.w.showFloating({ view: view as unknown as WebContentsView, close: vi.fn() })],
+  ])('%s: the window is laid out without it, and nothing throws', (_what, add) => {
+    const s = world();
+    const view = new SimView();
+    add(s, view);
+    expect(s.views).toContain(view);
+    view.page.destroy();
+    expect(() => s.window.emit('resize')).not.toThrow();
+    s.w.setHiddenPanes(new Set());
+    expect(s.views).not.toContain(view);
   });
 });
 

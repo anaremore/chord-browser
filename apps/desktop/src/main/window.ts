@@ -333,6 +333,8 @@ export class AppWindow {
   private snapshotPort: MessagePortMain | null = null;
   /** Minimal mode's peek: the shell sits above the page so the sidebar can float over it. */
   private peeking = false;
+  /** The shell had the keyboard as the sidebar came out, or has it to keep as it docks. */
+  private shellHadKeys = false;
   /** A tab is being dragged from the sidebar: the shell sits above the pages to show split drop zones. */
   private lifted = false;
   /** The page is in HTML fullscreen (a video): it covers the whole window, above Chord's own views. */
@@ -1623,7 +1625,11 @@ export class AppWindow {
     this.hidePreview();
     // A resize while the pictures glide: the pages come back and follow the pointer.
     if (!this.snapshots.inChange) this.snapshots.finish();
-    if (sidebar === 'docked') this.setPeek(false);
+    if (sidebar === 'docked') {
+      // It stays in view, with the keyboard if it has it.
+      this.shellHadKeys = true;
+      this.setPeek(false);
+    }
     this.origin = frameOrigin(sidebar, width);
     this.layout();
   }
@@ -1667,11 +1673,16 @@ export class AppWindow {
   setPeek(open: boolean): void {
     if (this.peeking === open || this.window.isDestroyed()) return;
     // A frame snapshot's pictures stand in for the pages, above the sidebar: the pages come back, under it.
-    if (open) this.snapshots.finish();
+    if (open) {
+      this.snapshots.finish();
+      this.shellHadKeys = Boolean(pageOf(this.shell)?.isFocused());
+    }
     const raised = this.shellRaised;
     this.peeking = open;
     this.hidePreview();
     if (raised !== this.shellRaised) this.placeShell();
+    // A click in the sidebar gave it the keyboard, and it's gone again: your keys don't stay in what you can't see.
+    if (!open && !this.shellRaised && !this.shellHadKeys && pageOf(this.shell)?.isFocused()) this.focusHome()?.focus();
   }
 
   /**
@@ -1887,7 +1898,9 @@ export class AppWindow {
       cards,
       boxOver: this.popoverOver,
       popupOver: this.popupOverCards,
-    });
+    })
+      // A view whose page is gone can't be put in a window (a tab closing as the window is laid out).
+      .filter((view) => pageOf(view as WebContentsView));
     applyOrder<View>(
       root,
       order,
