@@ -84,6 +84,12 @@ export type Started = 'started' | 'busy' | 'no';
 /** How long after the microphone opens the window may be without the keyboard: macOS's question has just given it back. */
 export const FOCUS_MS = 1000;
 
+/** The longest it asks for the microphone, the system's own question included. A driver that never answers would hold every window's dictation. */
+export const ASK_MS = 120_000;
+
+/** An open microphone that sends nothing for this long has stopped, whatever it says: samples come ten times a second. */
+export const STALL_MS = 2000;
+
 /** The longest the last samples are waited for, once you're done. In the spike they came within 13 ms. */
 export const LAST_MS = 250;
 /** How long the audio is kept for *Try again*, and a failure is shown. */
@@ -128,6 +134,8 @@ interface Session {
   focused: boolean;
   /** It opened in a window without it, and is over unless that comes back. */
   alone: ReturnType<typeof setTimeout> | null;
+  /** Nothing has come from the microphone since: STALL_MS after the last of it. */
+  stall: ReturnType<typeof setTimeout> | null;
   timer: ReturnType<typeof setTimeout> | null;
 }
 
@@ -161,7 +169,8 @@ export class Dictation {
     // Someone told that the last one is over may have started another.
     if (this.session) return 'no';
     // A copy: the words go where it was started, whatever the caller does with its own.
-    const session: Session = { place: { ...place }, writer, audio: new HeldAudio(), id: ++this.ids, is: 'asking', capture: null, closed: false, pieces: [], cut: 0, problem: null, focused: true, alone: null, timer: null };
+    const session: Session = { place: { ...place }, writer, audio: new HeldAudio(), id: ++this.ids, is: 'asking', capture: null, closed: false, pieces: [], cut: 0, problem: null, focused: true, alone: null, stall: null, timer: null };
+    session.timer = setTimeout(() => this.fail(session, 'missing', false), ASK_MS);
     this.session = session;
     // The sign first: the microphone never opens with nothing to show for it.
     if (!this.show(session, { is: 'asking' })) return 'no';
@@ -233,6 +242,11 @@ export class Dictation {
     this.cancelAll();
   }
 
+  /** It doesn't quit after all. */
+  stay(): void {
+    this.quitting = false;
+  }
+
   /** The same audio once more, after the writing failed. Only what hasn't been written down yet. */
   again(window: string): boolean {
     const session = this.of(window);
@@ -290,7 +304,9 @@ export class Dictation {
 
   private started(session: Session): void {
     if (session.is !== 'asking') return;
+    this.clear(session);
     session.is = 'listening';
+    this.heard(session);
     session.timer = setTimeout(() => this.finish(session), DICTATION_MAX_SECONDS * 1000);
     // You left while the system asked, and haven't come back: nothing listens in a window you aren't in. Nothing is written down.
     if (!session.focused) session.alone = setTimeout(() => this.drop(session), FOCUS_MS);
@@ -302,6 +318,7 @@ export class Dictation {
   private samples(session: Session, message: unknown): void {
     this.started(session);
     if (session.closed) return;
+    this.heard(session);
     const kept = session.audio.append(message);
     // Not a microphone's: the view is broken, or someone else's.
     if (kept === 'bad') return this.lost(session);
@@ -309,6 +326,12 @@ export class Dictation {
     if (session.is === 'listening' && !this.show(session, { is: 'listening', level: peak(message as Int16Array), seconds: session.audio.length / DICTATION_RATE })) return;
     // Two minutes of it: there's no more to wait for.
     if (kept === 'full') this.lost(session);
+  }
+
+  /** Something came from the microphone, or it has just opened. Once nothing has for a while, it's gone: what was heard is written down. */
+  private heard(session: Session): void {
+    if (session.stall) clearTimeout(session.stall);
+    session.stall = setTimeout(() => this.lost(session), STALL_MS);
   }
 
   /** The capture can't go on. */
@@ -441,7 +464,8 @@ export class Dictation {
   private clear(session: Session): void {
     if (session.timer) clearTimeout(session.timer);
     if (session.alone) clearTimeout(session.alone);
-    session.timer = session.alone = null;
+    if (session.stall) clearTimeout(session.stall);
+    session.timer = session.alone = session.stall = null;
   }
 }
 

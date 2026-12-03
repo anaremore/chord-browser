@@ -28,16 +28,19 @@ failOnMainErrors();
 const appDir = resolve(import.meta.dirname, '../..');
 const fixture = resolve(appDir, 'test/fixtures/engine-page');
 
-/** The built app's engine files beside its preload, as they are in the app, with some of them replaced. */
-function engineFolder(replaced: Record<string, string> = {}): string {
+/** The built app's files for one of dictation's pages beside its preload, as they are in the app, with some of them replaced. */
+function pageFolder(page: 'dictation-engine' | 'dictation-microphone', replaced: Record<string, string> = {}): string {
   const out = mkdtempSync(join(tmpdir(), 'chord-engine-'));
-  const folder = join(out, 'main/dictation-engine');
-  cpSync(join(appDir, 'out/main/dictation-engine'), folder, { recursive: true });
+  const folder = join(out, 'main', page);
+  cpSync(join(appDir, 'out/main', page), folder, { recursive: true });
   mkdirSync(join(out, 'preload'));
-  cpSync(join(appDir, 'out/preload/dictation-engine.cjs'), join(out, 'preload/dictation-engine.cjs'));
+  cpSync(join(appDir, 'out/preload/dictation-port.cjs'), join(out, 'preload/dictation-port.cjs'));
   for (const [name, source] of Object.entries(replaced)) writeFileSync(join(folder, name), source);
   return folder;
 }
+
+const engineFolder = (replaced: Record<string, string> = {}) => pageFolder('dictation-engine', replaced);
+const microphoneFolder = (replaced: Record<string, string> = {}) => pageFolder('dictation-microphone', replaced);
 
 /** The fixture's main, bundled. Without the content policy, so the session's own rules can be tried alone. */
 async function bundleMain(policy: boolean): Promise<string> {
@@ -50,9 +53,9 @@ async function bundleMain(policy: boolean): Promise<string> {
       {
         name: 'no-policy',
         transform(code, id) {
-          if (policy || !/dictation[\\/]page\.ts$/.test(id)) return null;
-          const line = "'content-security-policy': ENGINE_POLICY,";
-          if (!code.includes(line)) throw new Error('page.ts sets its policy another way now');
+          if (policy || !/dictation[\\/]walls\.ts$/.test(id)) return null;
+          const line = "'content-security-policy': policy,";
+          if (!code.includes(line)) throw new Error('walls.ts sets the policy another way now');
           return code.replace(line, '');
         },
       },
@@ -67,10 +70,10 @@ async function bundleMain(policy: boolean): Promise<string> {
 const mains = new Map<boolean, Promise<string>>();
 const main = (policy: boolean) => mains.get(policy) ?? mains.set(policy, bundleMain(policy)).get(policy)!;
 
-async function launch({ policy = true, log = '' } = {}): Promise<ElectronApplication> {
+async function launch({ policy = true, log = '', sound = '' } = {}): Promise<ElectronApplication> {
   const env: Record<string, string> = { ...(process.env as Record<string, string>), CHORD_USER_DATA: mkdtempSync(join(tmpdir(), 'chord-engine-profile-')) };
   delete env['ELECTRON_RUN_AS_NODE'];
-  const args = [await main(policy), '--use-fake-device-for-media-stream', ...(log ? [`--log-net-log=${log}`] : [])];
+  const args = [await main(policy), '--use-fake-device-for-media-stream', ...(sound ? [`--use-file-for-fake-audio-capture=${sound}`] : []), ...(log ? [`--log-net-log=${log}`] : [])];
   return electron.launch({ chromiumSandbox: true, args, env, cwd: appDir });
 }
 
@@ -301,6 +304,136 @@ test.describe('the walls', () => {
     expect(await gotOut('document', { walls: false })).toEqual([...ANYWHERE, ...DOCUMENT, ...LEAVING]);
     expect(await gotOut('document', { walls: true })).toEqual(['dns-prefetch']);
   });
+});
+
+/* ---------- The microphone ---------- */
+
+/** A tone of 440 Hz, two seconds of it, as Chromium's fake microphone plays it, over and over. */
+function tone(): string {
+  const samples = Int16Array.from({ length: 96_000 }, (_, i) => Math.sin((2 * Math.PI * 440 * i) / 48_000) * 12_000);
+  const header = Buffer.alloc(44);
+  header.write('RIFF', 0);
+  header.writeUInt32LE(36 + samples.byteLength, 4);
+  header.write('WAVEfmt ', 8);
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20);
+  header.writeUInt16LE(1, 22);
+  header.writeUInt32LE(48_000, 24);
+  header.writeUInt32LE(96_000, 28);
+  header.writeUInt16LE(2, 32);
+  header.writeUInt16LE(16, 34);
+  header.write('data', 36);
+  header.writeUInt32LE(samples.byteLength, 40);
+  const file = join(mkdtempSync(join(tmpdir(), 'chord-tone-')), 'tone.wav');
+  writeFileSync(file, Buffer.concat([header, Buffer.from(samples.buffer)]));
+  return file;
+}
+
+test.describe('the microphone', () => {
+  let app: ElectronApplication;
+  test.beforeEach(async () => void (app = await launch({ sound: tone() })));
+  test.afterEach(() => app.close());
+  const start = (folder = microphoneFolder(), window = 'w1') => app.evaluate((_electron, [f, w]) => (globalThis as unknown as { engine: EnginePageApi }).engine.start(f, w), [folder, window] as const);
+  const done = () => app.evaluate(() => (globalThis as unknown as { engine: EnginePageApi }).engine.done());
+  const cancel = () => app.evaluate(() => (globalThis as unknown as { engine: EnginePageApi }).engine.cancelTalk());
+  const talk = () => app.evaluate(() => (globalThis as unknown as { engine: EnginePageApi }).engine.talk());
+  const view = () => app.evaluate(() => (globalThis as unknown as { engine: EnginePageApi }).engine.microphone());
+  const ask = (script: string) => app.evaluate((_electron, s) => (globalThis as unknown as { engine: EnginePageApi }).engine.ask(s), script);
+  const sign = async () => (await talk()).signs.at(-1);
+  /** Listening, with more than `seconds` heard. What it showed and said instead is in the failure. */
+  const listening = async (seconds = 0) => {
+    const until = Date.now() + 15_000;
+    for (;;) {
+      const now = await talk();
+      if (now.kept?.is === 'listening' && now.kept.seconds > seconds) return;
+      if (Date.now() > until) throw new Error(`not listening: ${JSON.stringify(now)}`);
+      await new Promise((done) => setTimeout(done, 50));
+    }
+  };
+
+  test('what it hears is written down, the last of it too, and its view and process are gone once you’re done', async () => {
+    expect(await start()).toBe(true);
+    await listening(1);
+    const process = await view();
+    expect(process).toBeGreaterThan(0);
+    await done();
+    await expect.poll(sign).toBe('w1 off');
+    const { signs, words, given } = await talk();
+    expect(signs).toEqual(['w1 asking', 'w1 listening', 'w1 working', 'w1 off']);
+    expect(words).toEqual(['piece1']);
+    expect(given).toHaveLength(1);
+    // The tone, at the engine's rate: Chromium's own noise removal and leveling leave its pitch.
+    expect(given[0]!.hertz).toBeGreaterThan(400);
+    expect(given[0]!.hertz).toBeLessThan(480);
+    expect(given[0]!.loudest).toBeGreaterThan(1000);
+    expect(given[0]!.samples).toBeGreaterThan(16_000);
+    expect(await view()).toBe(0);
+    await expect.poll(() => alive(app, process)).toBe(false);
+    // And again, with a view of its own each time.
+    for (let i = 0; i < 5; i++) {
+      expect(await start()).toBe(true);
+      await listening();
+      await cancel();
+    }
+    // A tenth of a second of that is the first sound itself.
+    console.log(`[S21] from the press to the first tenth of a second of sound: ${(await talk()).opened.join(', ')} ms`);
+    expect([await sign(), await view()]).toEqual(['w1 off', 0]);
+  });
+
+  test('its session reaches nothing, and allows sound alone, once, to that view', async () => {
+    // A view that asks for nothing itself, so each of these is its first question.
+    const idle = microphoneFolder({ 'capture.js': '' });
+    const question = (constraints: string) => `navigator.mediaDevices.getUserMedia(${constraints}).then(() => 'allowed', (error) => error.name)`;
+    const answers: Record<string, string[]> = {};
+    for (const [what, scripts] of Object.entries({
+      'sound, and again': [question('{ audio: true }'), question('{ audio: true }')],
+      'the camera, then sound': [question('{ video: true }'), question('{ audio: true }')],
+      'both': [question('{ audio: true, video: true }')],
+      'the screen': ["navigator.mediaDevices.getDisplayMedia({ video: true }).then(() => 'allowed', (error) => error.name)"],
+      'where you are': ["new Promise((done) => navigator.geolocation.getCurrentPosition(() => done('allowed'), (error) => done('code ' + error.code)))"],
+      'a request': ["fetch('https://example.test/', { mode: 'no-cors' }).then(() => 'allowed', (error) => error.name)"],
+    })) {
+      expect(await start(idle)).toBe(true);
+      await expect.poll(view).toBeGreaterThan(0);
+      answers[what] = [];
+      for (const script of scripts) answers[what].push(await ask(script));
+      await cancel();
+    }
+    expect(answers).toEqual({
+      'sound, and again': ['allowed', 'NotAllowedError'],
+      'the camera, then sound': ['NotAllowedError', 'NotAllowedError'],
+      'both': ['NotAllowedError'],
+      'the screen': ['NotAllowedError'],
+      'where you are': ['code 1'],
+      'a request': ['TypeError'],
+    });
+  });
+
+  test('a view that crashes in the middle: what was heard is written down', async () => {
+    await start();
+    await listening(0.5);
+    await app.evaluate(() => (globalThis as unknown as { engine: EnginePageApi }).engine.killMicrophone());
+    await expect.poll(sign).toBe('w1 off');
+    expect((await talk()).words).toEqual(['piece1']);
+    expect(await view()).toBe(0);
+  });
+});
+
+test('Chord’s own pages still may not use the microphone', async () => {
+  const env: Record<string, string> = { ...(process.env as Record<string, string>), CHORD_USER_DATA: mkdtempSync(join(tmpdir(), 'chord-e2e-')) };
+  delete env['ELECTRON_RUN_AS_NODE'];
+  env['CHORD_IMPORT_ROOT'] = join(env['CHORD_USER_DATA']!, 'no-browsers');
+  const app = await watchForMainErrors(await electron.launch({ chromiumSandbox: true, args: [appDir, '--no-first-run', '--use-fake-device-for-media-stream'], env, cwd: appDir }));
+  try {
+    await expect.poll(() => app.windows().some((page) => page.url().startsWith('chord://shell')), { timeout: 20_000 }).toBe(true);
+    const said = await app.evaluate(async ({ webContents }) => {
+      const shell = webContents.getAllWebContents().find((contents) => contents.getURL().startsWith('chord://shell'))!;
+      return (await shell.executeJavaScript("navigator.mediaDevices.getUserMedia({ audio: true }).then(() => 'allowed', (error) => error.name)", true)) as string;
+    });
+    expect(said).toBe('NotAllowedError');
+  } finally {
+    await app.close();
+  }
 });
 
 const share = process.env['CHORD_E2E_SHARE'];

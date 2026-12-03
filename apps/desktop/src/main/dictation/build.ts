@@ -1,5 +1,5 @@
 /**
- * Builds the speech engine page's files (S21, page.ts has the list): its two scripts, ONNX Runtime's WebAssembly build as it
+ * Builds the microphone view's two scripts (S21, microphone.ts) and the speech engine page's files (page.ts has the list): its two scripts, ONNX Runtime's WebAssembly build as it
  * was published, and the check's tiny model. Used by the build (electron.vite.config.ts emits them in
  * out/main/dictation-engine, so they're in the app's archive) and by the E2E tests, which put their own worker in.
  */
@@ -23,6 +23,14 @@ export async function bundleEngineScript(input: string, minify = true): Promise<
   } finally {
     await bundle.close();
   }
+}
+
+/** The microphone view's two scripts, by name. `root` is its source (src/renderer/dictation-microphone). */
+export async function microphoneFiles(root: string, minify = true): Promise<Map<string, string>> {
+  return new Map([
+    ['capture.js', await bundleEngineScript(join(root, 'capture.ts'), minify)],
+    ['worklet.js', await bundleEngineScript(join(root, 'worklet.ts'), minify)],
+  ]);
 }
 
 /** Every file of the page, by name. `root` is the page's source (src/renderer/dictation-engine). */

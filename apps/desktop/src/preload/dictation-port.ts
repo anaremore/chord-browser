@@ -1,4 +1,7 @@
-/** The speech engine's page (S21, main/dictation/page.ts): hands main's port to the page, once, and nothing else. */
+/**
+ * Dictation's two pages of its own (S21, main/dictation/walls.ts), the speech engine's and the microphone's: hands main's port to the
+ * page, once, and nothing else.
+ */
 import { ipcRenderer } from 'electron';
 
 /** The page itself: preload is compiled without the DOM's types. */

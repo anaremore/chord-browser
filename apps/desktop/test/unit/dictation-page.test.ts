@@ -4,13 +4,15 @@
  */
 import { readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { DICTATION_RELEASED } from '@chord/core';
 import { SPEECH_BLANK, SPEECH_MODEL, SPEECH_MODEL_PART, SPEECH_TOKENS } from '@chord/core/speech-model';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
-import { engineFiles } from '../../src/main/dictation/build';
+import { engineFiles, microphoneFiles } from '../../src/main/dictation/build';
 import { code } from './source-code';
 
 vi.mock('electron', () => ({}));
 const { ENGINE_FILES, ENGINE_POLICY } = await import('../../src/main/dictation/page');
+const { MICROPHONE_FILES } = await import('../../src/main/dictation/microphone');
 
 const src = resolve(import.meta.dirname, '../../src');
 const main = readdirSync(join(src, 'main'), { recursive: true, encoding: 'utf8' })
@@ -22,12 +24,17 @@ const times = (text: string, word: string) => text.split(word).length - 1;
 describe('the engine page’s session', () => {
   it('is made in one place, outside Chord’s proxies, and sealed before anything opens in it', () => {
     expect(having('chord-dictation-engine')).toEqual(['dictation/page.ts']);
-    expect(having('proxies.exempt')).toEqual(['dictation/page.ts']);
-    expect(having('{ seal, ', 'function seal')).toEqual(['dictation/page.ts', 'proxy.ts']);
-    const page = main.find(({ name }) => name === 'dictation/page.ts')!.text;
-    expect(times(page, 'fromPartition')).toBe(1);
-    expect(page.indexOf('await seal')).toBeGreaterThan(0);
-    expect(page.indexOf('await seal')).toBeLessThan(page.indexOf('new WebContentsView'));
+    expect(having('chord-dictation-microphone')).toEqual(['dictation/microphone.ts']);
+    expect(having('proxies.exempt')).toEqual(['dictation/walls.ts']);
+    expect(having('{ seal, ', 'function seal')).toEqual(['dictation/walls.ts', 'proxy.ts']);
+    expect(having('new WalledSession')).toEqual(['dictation/microphone.ts', 'dictation/page.ts']);
+    expect(times(main.find(({ name }) => name === 'dictation/walls.ts')!.text, 'fromPartition')).toBe(1);
+    for (const name of ['dictation/page.ts', 'dictation/microphone.ts']) {
+      const page = main.find((file) => file.name === name)!.text;
+      expect(page.indexOf('await walled.ready'), name).toBeGreaterThan(0);
+      expect(page.indexOf('await walled.ready'), name).toBeLessThan(page.indexOf('new WebContentsView'));
+      expect(times(page, 'new WebContentsView'), name).toBe(1);
+    }
   });
 
   it('is the only one with compiled code and isolation', () => {
@@ -44,9 +51,19 @@ describe('the gate', () => {
     expect(having('extends Dictation')).toEqual([]);
     expect(having('new Dictation(')).toEqual(['dictation/session.ts']);
     expect(having('dictationBuilt')).toEqual(['dictation/session.ts']);
-    // Slice 2b puts the engine behind the session, and then it's here by name.
+    // Slice 4, which has the model's files, puts the engine behind the session, and then it's here by name.
     expect(having('startEnginePage(')).toEqual(['dictation/check-main.ts', 'dictation/page.ts']);
     expect(having('new DictationEngine(')).toEqual([]);
+    // The microphone: slice 3, which has the box, opens it.
+    expect(having('openMicrophone(')).toEqual(['dictation/microphone.ts']);
+  });
+});
+
+describe('what macOS says when it asks', () => {
+  it('speaks of dictating messages once dictation is released, and not before', () => {
+    const config = readFileSync(resolve(src, '../electron-builder.config.ts'), 'utf8');
+    const sites = 'Sites you allow can use your microphone, for calls and voice notes.';
+    expect(config).toContain(`NSMicrophoneUsageDescription: '${sites}${DICTATION_RELEASED ? ' So can you, to dictate messages.' : ''}'`);
   });
 });
 
@@ -63,6 +80,12 @@ describe('what’s in the page', () => {
 
   it('the app has exactly the files it may ask for', () => {
     expect([...files.keys()].sort()).toEqual(Object.keys(ENGINE_FILES).sort());
+  });
+
+  it('the same for the microphone’s view, which has no request in it but its own script’s', async () => {
+    const made = await microphoneFiles(join(src, 'renderer/dictation-microphone'));
+    expect([...made.keys()].sort()).toEqual([...MICROPHONE_FILES].sort());
+    for (const script of made.values()) expect(script).not.toMatch(/fetch|XMLHttp|WebSocket|RTC/);
   });
 
   it('ONNX Runtime’s CPU build alone, its two files as published', () => {

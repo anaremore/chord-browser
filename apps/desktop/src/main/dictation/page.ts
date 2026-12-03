@@ -16,10 +16,11 @@ import { readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { SPEECH_MODEL, SPEECH_TOKENS } from '@chord/core/speech-model';
-import { MessageChannelMain, session, webContents, WebContentsView, type Session, type WebContents } from 'electron';
-import { seal, type Proxies } from '../proxy';
+import { MessageChannelMain, webContents, WebContentsView, type Session, type WebContents } from 'electron';
+import type { Proxies } from '../proxy';
 import { CHORD_SCHEME } from '../urls';
 import type { EngineRun } from './engine';
+import { answer, headersWith, WALLED_PREFERENCES, WalledSession, wallIn, type Answers } from './walls';
 
 export const ENGINE_ORIGIN = `${CHORD_SCHEME}://dictation-engine`;
 
@@ -44,14 +45,8 @@ export const ENGINE_POLICY = [
   "frame-ancestors 'none'",
 ].join('; ');
 
-/** On every answer, so the workers have them too. Threads need the page to be cross-origin isolated; no other page of Chord's is. */
-const HEADERS = {
-  'content-security-policy': ENGINE_POLICY,
-  'cross-origin-opener-policy': 'same-origin',
-  'cross-origin-embedder-policy': 'require-corp',
-  'cross-origin-resource-policy': 'same-origin',
-  'x-content-type-options': 'nosniff',
-};
+/** Threads need the page to be cross-origin isolated; no other page of Chord's is. */
+const HEADERS = headersWith(ENGINE_POLICY, { 'cross-origin-opener-policy': 'same-origin', 'cross-origin-embedder-policy': 'require-corp' });
 
 export interface EnginePageOptions {
   /** The folder with ENGINE_FILES. */
@@ -64,13 +59,11 @@ export interface EnginePageOptions {
   proxies: Proxies;
 }
 
-/** What the page may ask for, by whole address, and how each is answered. */
-function answers({ app, model }: EnginePageOptions): Map<string, () => Promise<Response>> {
-  const answer = (body: ConstructorParameters<typeof Response>[0], type: string, size: number) => new Response(body, { headers: { ...HEADERS, 'content-type': type, 'content-length': String(size) } });
-  const list = new Map([[`${ENGINE_ORIGIN}/`, () => Promise.resolve(answer(PAGE, 'text/html', PAGE.length))]]);
+function answers({ app, model }: EnginePageOptions): Answers {
+  const list: Answers = new Map([[`${ENGINE_ORIGIN}/`, () => Promise.resolve(answer(HEADERS, PAGE, 'text/html', PAGE.length))]]);
   for (const [name, type] of Object.entries(ENGINE_FILES)) {
     // Read whole, so Electron checks them against the app's archive.
-    list.set(`${ENGINE_ORIGIN}/${name}`, () => readFile(join(app, name)).then((file) => answer(new Uint8Array(file), type, file.length)));
+    list.set(`${ENGINE_ORIGIN}/${name}`, () => readFile(join(app, name)).then((file) => answer(HEADERS, new Uint8Array(file), type, file.length)));
   }
   if (model === null) return list;
   for (const { name, size } of SPEECH_MODEL) {
@@ -79,36 +72,14 @@ function answers({ app, model }: EnginePageOptions): Map<string, () => Promise<R
     const path = join(model, name);
     list.set(`${ENGINE_ORIGIN}/${name}`, async () => {
       if ((await stat(path)).size !== size) return new Response(null, { status: 404, headers: HEADERS });
-      return answer(Readable.toWeb(createReadStream(path, { highWaterMark: 1024 * 1024 })) as ReadableStream<Uint8Array<ArrayBuffer>>, 'application/octet-stream', size);
+      return answer(HEADERS, Readable.toWeb(createReadStream(path, { highWaterMark: 1024 * 1024 })) as ReadableStream<Uint8Array<ArrayBuffer>>, 'application/octet-stream', size);
     });
   }
   return list;
 }
 
-/** The session's walls. One session for every engine, so what it may ask for is set each time. */
-let walled: Session | null = null;
-let allowed = new Map<string, () => Promise<Response>>();
-
-async function engineSession(options: EnginePageOptions): Promise<Session> {
-  if (!walled) {
-    const ses = options.proxies.exempt(() => session.fromPartition('chord-dictation-engine', { cache: false }));
-    ses.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
-    ses.setPermissionCheckHandler(() => false);
-    ses.setDevicePermissionHandler(() => false);
-    ses.setSpellCheckerEnabled(false);
-    ses.on('will-download', (event) => event.preventDefault());
-    ses.webRequest.onBeforeRequest(({ url }, callback) => callback({ cancel: !allowed.has(url) }));
-    ses.protocol.handle(CHORD_SCHEME, ({ url }) => {
-      const answer = allowed.get(url);
-      return answer ? answer().catch(() => new Response(null, { status: 404, headers: HEADERS })) : new Response(null, { status: 404, headers: HEADERS });
-    });
-    walled = ses;
-  }
-  allowed = answers(options);
-  // Again each time: cheap, and nothing opens before the session itself says so.
-  await seal(walled);
-  return walled;
-}
+/** One for every engine: there's one at a time. */
+const walled = new WalledSession('chord-dictation-engine');
 
 /**
  * Ends the page's own process, with a kill and never a crash: a crash can leave a copy of the memory on disk where the system keeps
@@ -168,28 +139,14 @@ export function startEnginePage(options: EnginePageOptions, said: (message: unkn
   port.on('close', end);
 
   const open = async () => {
-    const ses = await engineSession(options);
+    const ses = await walled.ready(options.proxies, answers(options));
     if (ending) return gone();
     const view = new WebContentsView({
-      webPreferences: {
-        session: ses,
-        preload: join(options.app, '../../preload/dictation-engine.cjs'),
-        sandbox: true,
-        contextIsolation: true,
-        nodeIntegration: false,
-        nodeIntegrationInWorker: false,
-        spellcheck: false,
-        // It's always hidden, and someone is waiting for its words.
-        backgroundThrottling: false,
-      },
+      webPreferences: { ...WALLED_PREFERENCES, session: ses, preload: join(options.app, '../../preload/dictation-port.cjs') },
     });
     const contents = view.webContents;
     page = { view, contents, ses };
-    contents.setWebRTCIPHandlingPolicy('disable_non_proxied_udp');
-    contents.on('will-navigate', (event) => event.preventDefault());
-    contents.on('will-frame-navigate', (event) => event.preventDefault());
-    contents.on('will-redirect', (event) => event.preventDefault());
-    contents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    wallIn(contents);
     contents.on('render-process-gone', gone);
     contents.on('destroyed', gone);
     await contents.loadURL(`${ENGINE_ORIGIN}/`);

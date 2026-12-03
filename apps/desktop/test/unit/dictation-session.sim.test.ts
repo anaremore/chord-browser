@@ -11,7 +11,7 @@ import { DICTATION_MAX_SECONDS, DICTATION_RATE } from '@chord/core';
 import { describe, it, vi } from 'vitest';
 import { HeldAudio } from '../../src/main/dictation/audio';
 import { EngineError, type EnginePiece } from '../../src/main/dictation/engine';
-import { Dictation, FOCUS_MS, KEPT_MS, LAST_MS, type DictationPlace, type DictationSign, type Heard } from '../../src/main/dictation/session';
+import { ASK_MS, Dictation, FOCUS_MS, KEPT_MS, LAST_MS, STALL_MS, type DictationPlace, type DictationSign, type Heard } from '../../src/main/dictation/session';
 import { forSeeds, invariant, type Sim } from './sim-kit';
 
 interface Microphone {
@@ -124,7 +124,7 @@ async function run(sim: Sim): Promise<void> {
         signs.delete(place.window);
         throw error;
       }
-      if (next.is === 'listening' && sign(place.window) !== 'listening') openedAt = Date.now();
+      if (next.is === 'listening' && sign(place.window) !== 'listening') openedAt = soundAt = Date.now();
       if (next.is !== 'off') signs.set(place.window, { sign: next, since: Date.now() });
     },
     put: (place, text) => {
@@ -179,10 +179,12 @@ async function run(sim: Sim): Promise<void> {
       else if (counts) microphone.silent.add(block);
     }
     if (counts) microphone.sent = Math.min(microphone.sent + message.length, DICTATION_MAX_SECONDS * DICTATION_RATE);
+    if (counts) soundAt = Date.now();
     microphone.heard.samples(message);
   };
-  /** When the box was first shown as listening. */
+  /** When the box was first shown as listening, and when sound last came. */
   let openedAt = 0;
+  let soundAt = 0;
   const latest = () => microphones.at(-1);
   const steps: [string, () => void | Promise<void>][] = [
     ['start', start],
@@ -212,7 +214,7 @@ async function run(sim: Sim): Promise<void> {
     ['again', () => void dictation.again(window())],
     ['again', () => void dictation.again(window())],
     ['quit', () => void (rng.chance(0.03) && ((quit = true), dictation.quit()))],
-    ['time', () => sim.advance(rng.pick([5, 100, LAST_MS, FOCUS_MS, 5_000, KEPT_MS, DICTATION_MAX_SECONDS * 1000]))],
+    ['time', () => sim.advance(rng.pick([5, 100, LAST_MS, FOCUS_MS, STALL_MS, 5_000, KEPT_MS, DICTATION_MAX_SECONDS * 1000]))],
   ];
 
   const holds = () => {
@@ -226,6 +228,8 @@ async function run(sim: Sim): Promise<void> {
       invariant(microphone.place.window === at, 'a microphone is open only where it’s shown');
       invariant(is === 'asking' || is === 'listening' || (is === 'working' && Date.now() - signs.get(at!)!.since < LAST_MS), `a microphone is open while it’s ${is}`);
     }
+    if (is === 'listening') invariant(Date.now() - soundAt < STALL_MS, 'it listens to a microphone that has stopped');
+    if (is === 'asking') invariant(Date.now() - signs.get(at!)!.since < ASK_MS, 'it asks for longer than it may');
     if (is === 'listening') invariant(!blurred.has(at!) || Date.now() - Math.max(blurred.get(at!)!, openedAt) < FOCUS_MS, 'it listens in a window you’ve left');
     if (is === 'listening' || (is === 'asking' && throws === 0)) invariant(open().length === 1, `shown as ${is}, with no microphone`);
     const held = [...audios].filter((audio) => audio.length > 0);
@@ -253,8 +257,7 @@ async function run(sim: Sim): Promise<void> {
     await sim.advance(KEPT_MS);
     holds();
     if (throws === 0) invariant(wrong === null, wrong ?? '');
-    // Only the system's own question can wait for longer.
-    if (sign('w1') !== 'asking' && sign('w2') !== 'asking') {
+    {
       invariant(open().length === 0 && [...audios].every((audio) => audio.length === 0), 'nothing left');
       invariant(vi.getTimerCount() === 0, 'no timer left');
     }

@@ -1,6 +1,6 @@
 /**
- * Electron with only the speech engine's page in it (S21): the real session, page and main's side of it, without the rest of
- * Chord, so a test can put its own scripts in the page. dictation-engine.spec.ts bundles this and drives it by `globalThis.engine`.
+ * Electron with only dictation's own pages in it (S21), the speech engine's and the microphone's: the real sessions, pages and main's
+ * side of them, without the rest of Chord, so a test can put its own scripts in the page. dictation-engine.spec.ts bundles this and drives it by `globalThis.engine`.
  * `plain` opens the same page in a session with no walls: what a probe does there is its control.
  */
 import { existsSync } from 'node:fs';
@@ -8,7 +8,9 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { app, MessageChannelMain, session, webContents, WebContentsView } from 'electron';
 import { DictationEngine } from '../../../src/main/dictation/engine';
+import { openMicrophone } from '../../../src/main/dictation/microphone';
 import { startEnginePage } from '../../../src/main/dictation/page';
+import { Dictation, type DictationSign } from '../../../src/main/dictation/session';
 import { readTokens, toWords } from '../../../src/main/dictation/words';
 import { registerSchemes } from '../../../src/main/schemes';
 import { Proxies } from '../../../src/main/proxy';
@@ -20,7 +22,12 @@ app.setPath('userData', process.env['CHORD_USER_DATA']!);
 
 const proxies = new Proxies();
 app.on('session-created', (ses) => proxies.created(ses));
-app.on('web-contents-created', (_event, contents) => proxies.contentsCreated(contents));
+/** What dictation's pages say on their consoles: for a test that fails. */
+const consoles: string[] = [];
+app.on('web-contents-created', (_event, contents) => {
+  proxies.contentsCreated(contents);
+  contents.on('console-message', ({ message }) => void consoles.push(message));
+});
 
 const ORIGIN = 'chord://dictation-engine';
 interface Open {
@@ -47,7 +54,7 @@ function plain(folder: string): Open {
     return existsSync(file) ? new Response(new Uint8Array(await readFile(file)), { headers: { ...headers, 'content-type': 'text/javascript' } }) : new Response('not on the list', { headers });
   });
   const { port1, port2 } = new MessageChannelMain();
-  const view = new WebContentsView({ webPreferences: { session: ses, sandbox: true, contextIsolation: true, preload: join(folder, '../../preload/dictation-engine.cjs') } });
+  const view = new WebContentsView({ webPreferences: { session: ses, sandbox: true, contextIsolation: true, preload: join(folder, '../../preload/dictation-port.cjs') } });
   view.webContents.setWindowOpenHandler(() => ({ action: 'allow', overrideBrowserWindowOptions: { show: false } }));
   const open: Open = { said: [], ended: 0, pid: 0, send: (m) => port1.postMessage(m), end: () => view.webContents.close() };
   port1.on('message', ({ data }) => open.said.push(data));
@@ -58,7 +65,55 @@ function plain(folder: string): Open {
   return open;
 }
 
+/** Dictation with the real microphone's view, and a writer that only looks at what it's given. */
+const talk = { signs: [] as string[], words: [] as string[], given: [] as { samples: number; hertz: number; loudest: number }[], kept: null as DictationSign | null, pressed: 0, opened: [] as number[] };
+let dictation: Dictation | null = null;
+const microphonePage = () => webContents.getAllWebContents().find((contents) => contents.getURL() === 'chord://dictation/');
+
 const api = {
+  /** Starts one in a window, with the view's scripts from `folder`. */
+  start(folder: string, window = 'w1') {
+    dictation ??= Dictation.make({
+      may: () => true,
+      capture: (heard) => openMicrophone({ app: folder, proxies }, heard),
+      writer: () => ({
+        pieces: true,
+        warm: () => undefined,
+        finish: () => undefined,
+        cancel: () => undefined,
+        write: ({ samples }) => {
+          let crossings = 0;
+          let loudest = 0;
+          for (let i = 1; i < samples.length; i++) {
+            if (samples[i - 1]! < 0 !== samples[i]! < 0) crossings++;
+            loudest = Math.max(loudest, Math.abs(samples[i]!));
+          }
+          talk.given.push({ samples: samples.length, hertz: Math.round((crossings / 2) * (16_000 / samples.length)), loudest });
+          return Promise.resolve(`piece${talk.given.length}`);
+        },
+      }),
+      show: (place, sign) => {
+        if (sign.is === 'asking') talk.pressed = performance.now();
+        // The first sound it's shown with.
+        if (sign.is === 'listening' && sign.seconds > 0 && talk.pressed) {
+          talk.opened.push(Math.round(performance.now() - talk.pressed));
+          talk.pressed = 0;
+        }
+        talk.kept = sign;
+        if (talk.signs.at(-1) !== `${place.window} ${sign.is}`) talk.signs.push(`${place.window} ${sign.is}`);
+      },
+      put: (_place, text) => void talk.words.push(text),
+    }, { packaged: false })!;
+    return dictation.start({ window, chat: 'c1' }) === 'started';
+  },
+  done: (window = 'w1') => dictation!.done(window),
+  cancelTalk: (window = 'w1') => dictation!.cancel(window),
+  talk: () => ({ ...talk, consoles }),
+  /** The microphone's view, while there is one: its process. */
+  microphone: () => microphonePage()?.getOSProcessId() ?? 0,
+  killMicrophone: () => microphonePage()?.forcefullyCrashRenderer(),
+  /** What the microphone's page is told when it asks for something. */
+  ask: (script: string) => microphonePage()!.executeJavaScript(script, true) as Promise<string>,
   open(folder: string, options: { walls: boolean; threads?: number; check?: boolean; model?: string }): number {
     if (!options.walls) return pages.push(plain(folder)) - 1;
     const open: Open = { said: [], ended: 0, pid: 0, send: () => undefined, end: () => undefined };

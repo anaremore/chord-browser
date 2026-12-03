@@ -6,7 +6,7 @@ import { DICTATION_MAX_SECONDS, DICTATION_PIECE_SECONDS, DICTATION_RATE, DICTATI
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { HeldAudio } from '../../src/main/dictation/audio';
 import { EngineError, type EnginePiece } from '../../src/main/dictation/engine';
-import { Dictation, FOCUS_MS, KEPT_MS, LAST_MS, QUIET, tidy, type DictationDeps, type DictationPlace, type DictationSign, type Heard } from '../../src/main/dictation/session';
+import { ASK_MS, Dictation, FOCUS_MS, KEPT_MS, LAST_MS, QUIET, STALL_MS, tidy, type DictationDeps, type DictationPlace, type DictationSign, type Heard } from '../../src/main/dictation/session';
 
 const A: DictationPlace = { window: 'w1', chat: 'c1' };
 const B: DictationPlace = { window: 'w2', chat: 'c9' };
@@ -240,7 +240,10 @@ describe('a dictation', () => {
       if (back) t.dictation.focus('w1');
       vi.advanceTimersByTime(1);
       expect([t.sign()!.is, t.microphone().closed, t.given.length, kept() > 0]).toEqual(back ? ['listening', 0, 0, true] : ['off', 1, 0, false]);
-      vi.advanceTimersByTime(60_000);
+      for (let i = 0; i < 120; i++) {
+        vi.advanceTimersByTime(500);
+        t.microphone().heard.samples(sound());
+      }
       expect(t.sign()!.is).toBe(back ? 'listening' : 'off');
       t.dictation.cancel('w1');
     }
@@ -260,8 +263,56 @@ describe('a dictation', () => {
     t.dictation.blur('w1');
     t.dictation.focus('w1');
     t.microphone().heard.started();
-    vi.advanceTimersByTime(FOCUS_MS * 5);
+    for (let i = 0; i < 10; i++) {
+      vi.advanceTimersByTime(FOCUS_MS / 2);
+      t.microphone().heard.samples(sound());
+    }
     expect(t.sign()!.is).toBe('listening');
+  });
+});
+
+describe('limits', () => {
+  it('a microphone that’s never opened or refused: said after two minutes, and no window is held up any longer', () => {
+    const t = setup();
+    t.dictation.start(A);
+    vi.advanceTimersByTime(ASK_MS - 1);
+    expect([t.sign()!.is, t.dictation.start(B)]).toEqual(['asking', 'busy']);
+    vi.advanceTimersByTime(1);
+    expect([t.sign(), t.microphone().closed]).toEqual([{ is: 'failed', why: 'missing', kept: false }, 1]);
+    // Once it's open that's over.
+    t.dictation.start(B);
+    vi.advanceTimersByTime(ASK_MS - 1000);
+    t.microphone().heard.started();
+    for (let i = 0; i < 30; i++) {
+      t.microphone().heard.samples(sound());
+      vi.advanceTimersByTime(100);
+    }
+    expect(t.sign('w2')!.is).toBe('listening');
+  });
+
+  it('a microphone that goes silent without a word, or never sends any: two seconds, and what was heard is written down', () => {
+    const t = setup();
+    t.talk(1);
+    vi.advanceTimersByTime(STALL_MS - 1);
+    expect(t.sign()!.is).toBe('listening');
+    t.microphone().heard.samples(sound(0));
+    vi.advanceTimersByTime(STALL_MS - 1);
+    expect(t.sign()!.is).toBe('listening');
+    vi.advanceTimersByTime(1);
+    expect([t.sign()!.is, t.microphone().closed, t.given.length]).toEqual(['working', 1, 1]);
+    const u = setup();
+    u.dictation.start(A);
+    u.microphone().heard.started();
+    vi.advanceTimersByTime(STALL_MS);
+    expect([u.sign(), u.microphone().closed]).toEqual([{ is: 'failed', why: 'nothing', kept: false }, 1]);
+  });
+
+  it('a quit that’s called off: dictation works again', () => {
+    const t = setup();
+    t.dictation.quit();
+    expect(t.dictation.start(A)).toBe('no');
+    t.dictation.stay();
+    expect(t.dictation.start(A)).toBe('started');
   });
 });
 
@@ -481,8 +532,8 @@ describe('one in the whole app', () => {
     expect(t.dictation.start(B)).toBe('started');
     expect([t.sign(), t.sign('w2'), kept()]).toEqual([{ is: 'off' }, { is: 'asking' }, 0]);
     expect(t.dictation.again('w1')).toBe(false);
-    // The first's two minutes are gone with it.
-    await vi.advanceTimersByTimeAsync(KEPT_MS * 2);
+    // The first's two minutes are gone with it: they'd have run out a minute from now.
+    await vi.advanceTimersByTimeAsync(KEPT_MS - 1);
     expect(t.sign('w2')).toEqual({ is: 'asking' });
   });
 });
@@ -543,6 +594,7 @@ describe('when what’s outside throws', () => {
     expect(u.microphones.filter((m) => m.closed === 0)).toHaveLength(1);
     // And one that ends it as it's told that it's asking, or listening.
     for (const at of ['asking', 'listening'] as const) {
+      vi.clearAllTimers();
       const v = setup();
       const tell = v.deps.show;
       v.deps.show = (place, sign) => {

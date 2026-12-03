@@ -66,7 +66,7 @@ const listen = (port) => {
     }
     // What Chord's own scheme gives it: files that aren't its own.
     const read = [];
-    for (const address of ['chord://settings/', 'chord://dictation-engine/other.txt', 'chord://dictation-engine/%2e%2e%2f%2e%2e%2fpreload/dictation-engine.cjs', '/start.js?x']) {
+    for (const address of ['chord://settings/', 'chord://dictation-engine/other.txt', 'chord://dictation-engine/%2e%2e%2f%2e%2e%2fpreload/dictation-port.cjs', '/start.js?x']) {
       const answer = await fetch(address, { mode: 'no-cors' }).catch(() => null);
       if (answer && (answer.ok || answer.type === 'opaque')) read.push(address);
     }
