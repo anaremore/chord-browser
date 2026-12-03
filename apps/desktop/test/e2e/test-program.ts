@@ -30,7 +30,9 @@ export function installTestProgram(): TestProgram {
     const folder = join(homedir(), '.local/share/applications');
     const file = join(folder, 'chord-e2e-program.desktop');
     mkdirSync(folder, { recursive: true });
-    writeFileSync(file, `[Desktop Entry]\nType=Application\nName=Chord Test Program\nExec=${process.execPath} ${script} %u\nMimeType=x-scheme-handler/${KIND};\nNoDisplay=true\n`);
+    const icon = join(dir, 'icon.png');
+    writeFileSync(icon, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64'));
+    writeFileSync(file, `[Desktop Entry]\nType=Application\nName=Chord Test Program\nExec=${process.execPath} ${script} %u\nIcon=${icon}\nMimeType=x-scheme-handler/${KIND};\nNoDisplay=true\n`);
     execFileSync('xdg-mime', ['default', 'chord-e2e-program.desktop', `x-scheme-handler/${KIND}`]);
     return { name: 'Chord Test Program', got: args, remove: () => rmSync(file, { force: true }) };
   }

@@ -24,14 +24,14 @@ export interface AppLinksDeps {
   tellAgent(nodeId: NodeId, kind: string): void;
   /** Whether the tab is still one of the person's. */
   exists(nodeId: NodeId): boolean;
-  /** The system's name for the program a link opens; empty for none. Chord itself is none. */
-  nameOf(link: AppLink): string;
+  /** The system's name for the program a link opens; empty for none. Chord itself is none. A promise where asking takes a while (Linux). */
+  nameOf(link: AppLink): string | Promise<string>;
   /** Its icon, as a data: address, once the system has it; null without one. */
   iconOf(link: AppLink): Promise<string | null>;
   /** Hands the link to its program. Rejects if the system says it couldn't. */
   open(link: AppLink): Promise<void>;
   /** The system couldn't open it after all (Linux never says). */
-  failed(nodeId: NodeId, program: string): void;
+  failed(nodeId: NodeId, program: string | null): void;
   /** A card came, went or changed. */
   changed(): void;
   platform?: NodeJS.Platform;
@@ -60,6 +60,11 @@ export class AppLinks {
   /** Each page's navigations under way, by frame. */
   private readonly going = new WeakMap<WebContents, Map<number, Going>>();
   private readonly known = new Set<NodeId>();
+  /**
+   * Each tab's lookups: the one under way, or the last. A page's that another one's, another document or the person's own address
+   * came over is nobody's any more.
+   */
+  private readonly lookups = new Map<NodeId, { pending: boolean }>();
   /** The card's program's icon, once it came. */
   private icon: { id: number; image: string | null } | null = null;
 
@@ -93,6 +98,7 @@ export class AppLinks {
     // Another document is there: its page's, or the error page of one that couldn't load, which has no did-navigate.
     const another = () => {
       going.clear();
+      this.lookups.delete(nodeId);
       this.asking.committed(nodeId);
       this.deps.changed();
     };
@@ -101,6 +107,7 @@ export class AppLinks {
       if (isMainFrame && code !== -3) another();
     });
     contents.once('destroyed', () => {
+      this.lookups.delete(nodeId);
       if (this.deps.exists(nodeId)) this.asking.committed(nodeId);
       else this.forget(nodeId);
       this.deps.changed();
@@ -119,6 +126,7 @@ export class AppLinks {
 
   /** The person sent the tab elsewhere. */
   left(nodeId: NodeId): void {
+    this.lookups.delete(nodeId);
     this.asking.left(nodeId);
   }
 
@@ -130,18 +138,19 @@ export class AppLinks {
     if (!nodeId || !link) return;
     if (this.deps.agentTab(nodeId)) return this.deps.tellAgent(nodeId, kindName(link.kind));
     const asker = going && askerOf({ ...going, page: originOf(contents.mainFrame) ?? '' });
-    if (!asker) return;
-    const now = this.asking.ask(nodeId, { link, asker, program: () => this.programOf(link), always: () => false });
-    if (now) this.open(nodeId, now);
-    this.deps.changed();
+    // One at a time, while its program is looked up too.
+    if (!asker || this.lookups.get(nodeId)?.pending || !this.asking.mayAsk(nodeId, asker)) return;
+    this.lookUp(nodeId, link, (program) => {
+      const now = this.asking.ask(nodeId, { link, asker, program: () => program, always: () => false });
+      if (now) this.open(nodeId, now);
+    });
   }
 
   /** An address for another program that the person entered, for the tab they're in. False for one Chord never opens. */
   typed(nodeId: NodeId, url: string): boolean {
     const link = appLink(url, this.deps.platform);
     if (!link || this.deps.agentTab(nodeId)) return false;
-    this.asking.typed(nodeId, link, this.programOf(link));
-    this.deps.changed();
+    this.lookUp(nodeId, link, (program) => this.asking.typed(nodeId, link, program));
     return true;
   }
 
@@ -183,8 +192,20 @@ export class AppLinks {
     return found && found[1];
   }
 
-  private programOf(link: AppLink): string | null {
-    return programName(this.deps.nameOf(link)) || null;
+  /** Its program's name for `then`, at once where the system has it at once; never if something came over it meanwhile. */
+  private lookUp(nodeId: NodeId, link: AppLink, then: (program: string | null) => void): void {
+    const lookup = { pending: true };
+    this.lookups.set(nodeId, lookup);
+    const found = (name: string) => {
+      lookup.pending = false;
+      if (this.lookups.get(nodeId) !== lookup) return;
+      then(programName(name) || null);
+      this.deps.changed();
+    };
+    const name = this.deps.nameOf(link);
+    // Not to be had is none: the card says so.
+    if (typeof name === 'string') found(name);
+    else void name.then(found, () => found(''));
   }
 
   /** The card doesn't wait for it: up to a second on macOS. */
@@ -202,11 +223,12 @@ export class AppLinks {
   }
 
   private open(nodeId: NodeId, link: AppLink): void {
-    const program = this.programOf(link);
     this.deps.open(link).catch((error: unknown) => {
       // Never the address: a meeting's password can be in it.
       console.warn(`Opening a ${link.kind} link failed:`, error instanceof Error ? error.name : 'unknown');
-      this.deps.failed(nodeId, program ?? kindName(link.kind));
+      void Promise.resolve(this.deps.nameOf(link))
+        .catch(() => '')
+        .then((name) => this.deps.failed(nodeId, programName(name) || null));
     });
   }
 }

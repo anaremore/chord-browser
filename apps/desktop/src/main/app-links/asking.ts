@@ -119,11 +119,17 @@ export class Asking<Id> {
     return waiting.link;
   }
 
+  /** Whether a page may ask now, before its program is looked up. It takes nothing: `ask` does. */
+  mayAsk(id: Id, asker: Asker): boolean {
+    const tab = this.tabs.get(id);
+    if (!tab || !tab.allowance.left || this.waitingIn(tab)) return false;
+    return asker.secure || (tab.gestureAt !== null && this.now() - tab.gestureAt <= GESTURE_MS);
+  }
+
   /** A page asked. The link to open now with *Always*; otherwise null, and `card` says whether there's one to show. */
   ask(id: Id, { link, asker, program: find, always: given }: Request): AppLink | null {
     const tab = this.tabs.get(id);
-    if (!tab || !tab.allowance.left || this.waitingIn(tab)) return null;
-    if (!asker.secure && (tab.gestureAt === null || this.now() - tab.gestureAt > GESTURE_MS)) return null;
+    if (!tab || !this.mayAsk(id, asker)) return null;
     const program = find();
     const what = about(asker.origin, program);
     if (tab.quiet.has(what)) return null;

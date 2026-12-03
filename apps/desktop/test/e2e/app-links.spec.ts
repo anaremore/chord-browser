@@ -29,7 +29,7 @@ test.beforeAll(async () => {
     const pages: Record<string, string> = {
       '/': `<title>Page</title><a id="own" href="${KIND}:own">open</a>`,
       '/join': `<title>Join</title><button id="more">Join again</button><script>let n = 0; const go = () => { location.href = '${OPENS}:meeting?n=' + ++n; }; go(); more.onclick = go;</script>`,
-      '/links': `<title>Links</title><a id="link" href='${OPENS}:a b"c&d=$(e)'>open</a><a id="away" href="${other}/to?u=${OPENS}:sent">away</a><a id="none" href="${KIND}:x">none</a><a id="refused" href="ssh://example.com">ssh</a><p>text</p>`,
+      '/links': `<title>Links</title><a id="link" href='${OPENS}:a b"c&d=$(e)'>open</a><a id="away" href="${other}/to?u=${OPENS}:sent">away</a><a id="none" href="${KIND}:x">none</a><a id="refused" href="ssh://example.com">ssh</a><button id="full" onclick="document.documentElement.requestFullscreen()">full</button>`,
       '/frames': `<title>Frames</title><iframe src="${other}/frame"></iframe>`,
       '/frame': `<a id="own" href="${OPENS}:frame">own</a><br><a id="top" target="_top" href="${OPENS}:top">top</a><br><a id="blank" target="_blank" href="${OPENS}:blank">blank</a>`,
     };
@@ -116,6 +116,8 @@ test('a join page: asked once by itself, then only for a click; the program gets
     await expect(card).toContainText(`Open ${program.name}?`);
     await expect(card).toContainText(`${new URL(origin).host} wants to open this app.`);
     await card.page().waitForTimeout(MEANT_MS);
+    // The system has an icon for it, on each (its own file's on Linux, where Chord finds it itself).
+    await expect(card.locator('img')).toHaveAttribute('src', /^data:image/, { timeout: 15_000 });
     await card.page().screenshot({ path: 'test-results/captures/app-link-card.png' }).catch(() => undefined);
     const before = program.got().length;
     await card.getByRole('button', { name: `Open ${program.name}` }).click();
@@ -180,6 +182,25 @@ test('whose link it is: a redirect’s own site; never another site’s frame, i
     }
     expect(program.got().length).toBe(before + 1);
     expect(frames.url()).toBe(`${origin}/frames`);
+  } finally {
+    await app.close();
+  }
+});
+
+test('a page that fills the screen has no card over it, which it could draw itself: the card comes as that ends', async () => {
+  const app = await launch(mkdtempSync(join(tmpdir(), 'chord-e2e-')), '/links');
+  try {
+    const tab = await pageWhere(app, (url) => url === `${origin}/links`);
+    await tab.waitForLoadState('load');
+    const card = await cardsIn(app);
+    await tab.locator('#full').click();
+    await expect.poll(() => tab.evaluate(() => document.fullscreenElement !== null)).toBe(true);
+    await tab.waitForTimeout(500);
+    await tab.locator('#link').click();
+    await tab.waitForTimeout(NONE_MS);
+    await expect(card).toHaveCount(0);
+    await tab.evaluate(() => document.exitFullscreen());
+    await expect(card).toContainText(`Open ${program.name}?`);
   } finally {
     await app.close();
   }

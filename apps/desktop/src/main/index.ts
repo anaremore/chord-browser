@@ -56,6 +56,7 @@ import { handle, send } from './ipc';
 import { DownloadManager } from './downloads';
 import { WebStore } from './extensions/webstore';
 import { observeContextMenusForTests, type ObservedItem } from './context-menu';
+import { linuxIcon, linuxProgram } from './app-links/linux-program';
 import { PermissionBroker } from './permissions';
 import { ScreenShareBroker, systemPickerFor } from './screen-share';
 import { AuthBroker } from './http-auth';
@@ -1120,10 +1121,12 @@ if (!app.requestSingleInstanceLock()) {
       programs: {
         // Chord itself is no other program: its own addresses, or the web's where it's the default browser.
         nameOf: ({ kind }) => {
-          const name = app.getApplicationNameForProtocol(`${kind}:x`);
-          return name === app.getName() ? '' : name;
+          const other = (name: string) => (name === app.getName() ? '' : name);
+          if (process.platform === 'linux') return linuxProgram(kind).then((program) => other(program?.name ?? ''));
+          return other(app.getApplicationNameForProtocol(`${kind}:x`));
         },
         iconOf: async ({ kind }) => {
+          if (process.platform === 'linux') return await linuxIcon((await linuxProgram(kind))?.icon ?? null);
           const { icon } = await app.getApplicationInfoForProtocol(`${kind}:x`);
           return icon.isEmpty() ? null : icon.toDataURL();
         },

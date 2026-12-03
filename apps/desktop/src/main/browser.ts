@@ -855,7 +855,7 @@ export class Browser {
       tellAgent: (nodeId, kind) => this.agentHeld?.(nodeId, 'program', `the page tried to open another program (a ${kind} link); it wasn’t opened`),
       // A floating page is one that may become a tab.
       exists: (nodeId) => nodeOf(this.store.state, nodeId) !== undefined || this.tabs.floatingAddress(nodeId) !== undefined,
-      failed: (nodeId, program) => this.windowOfId(this.windowShowing(nodeId))?.toast({ id: `program:${Date.now()}`, message: `Chord couldn’t open ${program}.` }),
+      failed: (nodeId, program) => this.windowOfId(this.windowShowing(nodeId))?.toast({ id: `program:${Date.now()}`, message: program ? `Chord couldn’t open ${program}.` : 'No app on this computer opens that link any more.' }),
       changed: () => this.syncPopovers(),
     });
     this.extensions = new Extensions({

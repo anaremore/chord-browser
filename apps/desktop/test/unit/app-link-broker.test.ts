@@ -189,6 +189,71 @@ describe('the opening', () => {
   });
 });
 
+// On Linux the name takes a while (linux-program.ts).
+describe('while its program is looked up', () => {
+  let found: (name: string) => void;
+  let lost: (error: Error) => void;
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+  beforeEach(() => void deps.nameOf.mockImplementation(() => new Promise((resolve, reject) => ([found, lost] = [resolve, reject]))));
+
+  it('there’s no card, then there is, and one ask was taken for it', async () => {
+    expect(asks('zoommtg:x')).toBeNull();
+    found('Zoom');
+    await settle();
+    expect(links.promptFor(T)).toMatchObject({ program: 'Zoom', site: 'a.example' });
+    yes();
+    asks('zoommtg:y');
+    expect(deps.nameOf).toHaveBeenCalledOnce();
+  });
+
+  it('another request doesn’t start one, nor take its place', async () => {
+    asks('zoommtg:x');
+    links.pressed(T);
+    asks('zoommtg:y');
+    expect(deps.nameOf).toHaveBeenCalledOnce();
+    found('Zoom');
+    await settle();
+    yes();
+    expect(deps.open.mock.calls[0]![0].address).toBe('zoommtg:x');
+  });
+
+  it.each<[string, () => void]>([
+    ['another document comes', () => page.emit('did-navigate')],
+    ['its page goes', () => page.emit('destroyed')],
+    ['the person goes elsewhere', () => links.left(T)],
+  ])('%s: there’s no card after all', async (_, happens) => {
+    asks('zoommtg:x');
+    happens();
+    found('Zoom');
+    await settle();
+    expect(links.promptFor(T)).toBeNull();
+  });
+
+  it('the person enters an address: that one’s card, whichever is found first', async () => {
+    asks('zoommtg:x');
+    const first = found;
+    links.typed(T, 'mailto:a@example.com');
+    found('Mail');
+    await settle();
+    first('Zoom');
+    await settle();
+    expect(links.promptFor(T)).toMatchObject({ program: 'Mail', site: null });
+  });
+
+  it('that can’t be done: none, as the card says; and the next is looked up again', async () => {
+    asks('zoommtg:x');
+    lost(new Error('no xdg-mime'));
+    await settle();
+    expect(links.promptFor(T)).toMatchObject({ program: null });
+    yes();
+    links.pressed(T);
+    asks('zoommtg:y');
+    found('Zoom');
+    await settle();
+    expect(links.promptFor(T)).toMatchObject({ program: 'Zoom' });
+  });
+});
+
 describe('what ends it', () => {
   it.each<[string, () => void]>([
     ['another document', () => page.emit('did-navigate')],

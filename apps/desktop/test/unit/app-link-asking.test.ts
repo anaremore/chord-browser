@@ -251,6 +251,18 @@ it('a tab a page opened by itself shares its one ask; one the person opened has 
   expect(asking.card('own')).not.toBeNull();
 });
 
+it('whether a page may ask takes nothing', () => {
+  expect(asking.mayAsk('t', A)).toBe(true);
+  expect(asking.mayAsk('t', PLAIN)).toBe(false);
+  expect(asking.mayAsk('never', A)).toBe(false);
+  asking.ask('t', request());
+  expect(asking.mayAsk('t', A)).toBe(false);
+  yes();
+  expect(asking.mayAsk('t', A)).toBe(false);
+  asking.pressed('t');
+  expect(asking.mayAsk('t', PLAIN)).toBe(true);
+});
+
 it('a program is looked up only once the page may ask', () => {
   const program = vi.fn(() => 'Zoom');
   asking.ask('t', request(ZOOM, { program }));
