@@ -10,11 +10,10 @@
  * - **A gesture is its document's,** for as long as Chromium's own, and goes with the document. On plain `http:` only with one.
  * - **One card for a tab,** shown only while the tab is on screen, its buttons dead for a moment so a click meant for the page
  *   isn't its. It goes with its document.
- * - ***Not now*** keeps that site and that program quiet for the document, whatever the kind of link. *No app opens this link*
- *   comes once for a site in a document.
+ * - ***Not now*** keeps that program quiet for the document, whatever the kind of link and whichever site it's sent through.
+ *   *No app opens this link* comes once in a document.
  *
- * *Always* (slice 6) isn't here: it needs the program's path, which can come a second later, and to be asked again as a link that
- * waited is about to open.
+ * *Always* (slice 6) isn't here.
  */
 import type { AppLink } from './address';
 import type { Asker } from './asker';
@@ -25,8 +24,8 @@ export const GESTURE_MS = 5000;
 export const DEAD_MS = 500;
 /** A card waits this long for its tab to be on screen. */
 export const WAIT_MS = 5 * 60_000;
-/** The kinds whose program is remembered for a document: a page that asks over and over has each looked up once. */
-const KINDS_KEPT = 16;
+/** Kinds looked up for a document between two clicks, each once: a page can make up kinds without end. */
+export const KINDS_KEPT = 16;
 
 /** A card, as it's drawn. Its address stays here: the one who answers says only its `id`. */
 export interface Card {
@@ -48,7 +47,6 @@ interface Waiting extends Card {
 export interface Yes {
   link: AppLink;
   program: string;
-  asker: Asker | null;
 }
 
 /** A link whose program is being looked up. */
@@ -62,18 +60,14 @@ interface Tab {
   ask: { left: boolean };
   /** When the person last clicked or typed in the document that's there. */
   gestureAt: number | null;
-  /** Site and program, or site alone for *no app*: not again in this document. */
-  quiet: Set<string>;
-  /** What opens each kind this document asked for, as it was looked up. */
-  programs: Map<string, string | null>;
+  /** Programs, and null for *no app*: not again in this document. */
+  quiet: Set<string | null>;
+  /** What opens each kind this document asked for, as it was looked up: null for none, undefined when that couldn't be told. */
+  programs: Map<string, string | null | undefined>;
   pending: Pending | null;
   waiting: Waiting | null;
-  /** The last yes, while its program is looked up once more. */
-  said: Yes | null;
   onScreen: boolean;
 }
-
-const about = (origin: string, program: string | null) => `${origin}\n${program ?? ''}`;
 
 export class Asking<Id> {
   private readonly tabs = new Map<Id, Tab>();
@@ -89,7 +83,7 @@ export class Asking<Id> {
   opened(id: Id, by?: Id | null): void {
     if (this.tabs.has(id)) return;
     const ask = by === undefined ? { left: true } : ((by !== null && this.tabs.get(by)?.ask) || { left: false });
-    this.tabs.set(id, { ask, gestureAt: null, quiet: new Set(), programs: new Map(), pending: null, waiting: null, said: null, onScreen: false });
+    this.tabs.set(id, { ask, gestureAt: null, quiet: new Set(), programs: new Map(), pending: null, waiting: null, onScreen: false });
   }
 
   closed(id: Id): void {
@@ -102,6 +96,7 @@ export class Asking<Id> {
     if (!tab) return;
     tab.ask = { left: true };
     tab.gestureAt = this.now();
+    tab.programs.clear();
   }
 
   /**
@@ -116,13 +111,12 @@ export class Asking<Id> {
     tab.programs.clear();
     if (tab.pending?.asker) tab.pending = null;
     if (tab.waiting?.asker) tab.waiting = null;
-    if (tab.said?.asker) tab.said = null;
   }
 
   /** The person went elsewhere in the tab (an address, a bookmark, back): the card goes, theirs too. */
   left(id: Id): void {
     const tab = this.tabs.get(id);
-    if (tab) tab.pending = tab.waiting = tab.said = null;
+    if (tab) tab.pending = tab.waiting = null;
   }
 
   /** The tab came on screen, or went off it (its window minimized too). */
@@ -145,8 +139,10 @@ export class Asking<Id> {
     const tab = this.tabs.get(id);
     if (!tab || !tab.ask.left || tab.pending || this.waitingIn(tab)) return null;
     if (!asker.secure && (tab.gestureAt === null || this.now() - tab.gestureAt > GESTURE_MS)) return null;
-    const known = tab.programs.get(link.kind);
-    if (known !== undefined && tab.quiet.has(about(asker.origin, known))) return null;
+    if (tab.programs.has(link.kind)) {
+      const known = tab.programs.get(link.kind);
+      if (known === undefined || tab.quiet.has(known)) return null;
+    } else if (tab.programs.size >= KINDS_KEPT) return null;
     return (tab.pending = { link, asker });
   }
 
@@ -164,28 +160,23 @@ export class Asking<Id> {
     const program = name || null;
     const { link, asker } = pending;
     if (asker) {
-      if (tab.programs.size < KINDS_KEPT) tab.programs.set(link.kind, program);
-      const what = about(asker.origin, program);
-      if (!tab.ask.left || tab.quiet.has(what)) return false;
+      tab.programs.set(link.kind, program);
+      if (!tab.ask.left || tab.quiet.has(program)) return false;
       tab.ask.left = false;
-      // Once for a site in a document: said, whatever is answered.
-      if (program === null) tab.quiet.add(what);
+      // Once in a document: said, whatever is answered.
+      if (program === null) tab.quiet.add(null);
     }
-    this.wait(tab, link, asker, program);
+    tab.waiting = { id: this.nextId++, kind: link.kind, program, asker, link, since: this.now() };
     return true;
   }
 
-  /**
-   * The program that has it is another one than the person said yes to: they're asked again, for that one, if
-   * what asked is still there. It's their ask still.
-   */
-  again(id: Id, yes: Yes, program: string | null): void {
+  /** Its program couldn't be looked up: whether there's one isn't known, so there's no card, and it isn't tried again until the person clicks. Whether it was still asked. */
+  unknown(id: Id, pending: Pending): boolean {
     const tab = this.tabs.get(id);
-    if (tab?.said === yes && !this.waitingIn(tab)) this.wait(tab, yes.link, yes.asker, program || null);
-  }
-
-  private wait(tab: Tab, link: AppLink, asker: Asker | null, program: string | null): void {
-    tab.waiting = { id: this.nextId++, kind: link.kind, program, asker, link, since: this.now() };
+    if (tab?.pending !== pending) return false;
+    tab.pending = null;
+    if (pending.asker) tab.programs.set(pending.link.kind, undefined);
+    return true;
   }
 
   /** The card to show over a tab, if it has one and is on screen. */
@@ -204,8 +195,8 @@ export class Asking<Id> {
     if (!tab?.waiting || this.card(id)?.id !== cardId || this.now() - tab.waiting.since < DEAD_MS) return null;
     const { link, program, asker } = tab.waiting;
     tab.waiting = null;
-    if (yes && program !== null) return (tab.said = { link, program, asker });
-    if (asker) tab.quiet.add(about(asker.origin, program));
+    if (yes && program !== null) return { link, program };
+    if (asker) tab.quiet.add(program);
     return null;
   }
 

@@ -18,6 +18,11 @@
   color: var(--color-fg);
 }
 
+/* A card came, went or moved: no clicks for a moment (Popover.tsx' useSettling). */
+.root[data-settling]:not(.menuRoot) > * {
+  pointer-events: none;
+}
+
 .card {
   box-sizing: border-box;
   inline-size: var(--size-popover-card);

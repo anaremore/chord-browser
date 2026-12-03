@@ -2,11 +2,11 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { AppLink } from '../../src/main/app-links/address';
 import type { Asker } from '../../src/main/app-links/asker';
-import { Asking, DEAD_MS, GESTURE_MS, WAIT_MS } from '../../src/main/app-links/asking';
+import { Asking, DEAD_MS, GESTURE_MS, KINDS_KEPT, WAIT_MS } from '../../src/main/app-links/asking';
 
-const A: Asker = { origin: 'https://a.example', secure: true, mayRemember: true };
+const A: Asker = { origin: 'https://a.example', secure: true };
 const B: Asker = { ...A, origin: 'https://b.example' };
-const PLAIN: Asker = { origin: 'http://a.example', secure: false, mayRemember: false };
+const PLAIN: Asker = { origin: 'http://a.example', secure: false };
 const ZOOM = { kind: 'zoommtg', address: 'zoommtg:join' };
 const ZOOM_TOO = { kind: 'zoomus', address: 'zoomus:join' };
 const MAIL = { kind: 'mailto', address: 'mailto:a@example.com' };
@@ -36,7 +36,7 @@ const no = (id = 't') => ((now += DEAD_MS), asking.answer(id, asking.card(id)!.i
 it('a join page: asked once with no click, and opened by the person’s yes alone', () => {
   expect(ask('t')).toBe(true);
   expect(asking.card('t')).toEqual({ id: 1, kind: 'zoommtg', program: 'Zoom', asker: A });
-  expect(yes()).toEqual({ link: ZOOM, program: 'Zoom', asker: A });
+  expect(yes()).toEqual({ link: ZOOM, program: 'Zoom' });
   expect(asking.card('t')).toBeNull();
   // Not again by itself, whatever it does; nor is anything looked up for it.
   expect(asking.request('t', MAIL, A)).toBeNull();
@@ -157,7 +157,7 @@ describe('while its program is looked up', () => {
 });
 
 describe('Not now', () => {
-  it('that site and that program stay quiet for the document, by any kind of link; another program asks, and another document', () => {
+  it('that program stays quiet for the document, by any kind of link; another program asks, and another document', () => {
     ask('t');
     expect(no()).toBeNull();
     for (const link of [ZOOM, ZOOM_TOO]) {
@@ -171,36 +171,70 @@ describe('Not now', () => {
     expect(ask('t')).toBe(true);
   });
 
-  it('another site in the same document (a redirect’s) is asked for by itself', () => {
+  // A page can send it through as many sites of its own as it likes (#765 r1, S2).
+  it('is for every site a link in that document goes through', () => {
     ask('t');
     no();
     asking.pressed('t');
-    expect(ask('t', ZOOM, B)).toBe(true);
+    expect(ask('t', ZOOM, B)).toBe(false);
   });
 
-  it('each kind is looked up once for a document, however often it asks', () => {
+  it('each kind is looked up once between two clicks, however often it asks', () => {
     ask('t');
     no();
     asking.pressed('t');
+    asking.found('t', asking.request('t', ZOOM, A)!, 'Zoom');
     expect(asking.request('t', ZOOM, A)).toBeNull();
-    const other = asking.request('t', ZOOM_TOO, A)!;
-    expect(other).not.toBeNull();
-    asking.found('t', other, 'Zoom');
-    expect(asking.request('t', ZOOM_TOO, A)).toBeNull();
-    const forB = asking.request('t', ZOOM, B)!;
-    expect(forB).not.toBeNull();
-    // What opens it can be another one for the next document.
-    asking.committed('t');
+    expect(asking.request('t', ZOOM, B)).toBeNull();
     asking.found('t', asking.request('t', ZOOM_TOO, A)!, 'Zoom');
-    expect(no()).toBeNull();
+    expect(asking.request('t', ZOOM_TOO, A)).toBeNull();
+    // What opens it can be another one by the next click, or document.
     asking.pressed('t');
-    asking.found('t', asking.request('t', ZOOM, A)!, 'Other');
-    expect(asking.card('t')!.program).toBe('Other');
+    expect(asking.found('t', asking.request('t', ZOOM, A)!, 'Other')).toBe(true);
+    no();
+    asking.pressed('t');
+    asking.committed('t');
+    expect(asking.found('t', asking.request('t', ZOOM, A)!, 'Zoom')).toBe(true);
+  });
+
+  it('kinds made up without end: so many are looked up, and more after the next click', () => {
+    ask('t', NONE);
+    yes();
+    for (const _ of [1, 2]) {
+      asking.pressed('t');
+      let lookups = 0;
+      for (let i = 0; i < 1000; i++) {
+        const pending = asking.request('t', { kind: `k${i}`, address: `k${i}:x` }, A);
+        if (pending) lookups++;
+        if (pending) expect(asking.found('t', pending, null)).toBe(false);
+      }
+      expect(lookups).toBe(KINDS_KEPT);
+    }
+  });
+});
+
+describe('a program that couldn’t be looked up', () => {
+  it('has no card and takes no ask; that kind isn’t tried again until a click', () => {
+    expect(asking.unknown('t', asking.request('t', ZOOM, A)!)).toBe(true);
+    expect(asking.card('t')).toBeNull();
+    expect(asking.request('t', ZOOM, A)).toBeNull();
+    expect(ask('t', MAIL)).toBe(true);
+    no();
+    asking.pressed('t');
+    expect(ask('t')).toBe(true);
+  });
+
+  it('nothing’s said once it isn’t asked any more; an entered address leaves the page’s as they were', () => {
+    const pending = asking.request('t', ZOOM, A)!;
+    asking.committed('t');
+    expect(asking.unknown('t', pending)).toBe(false);
+    expect(asking.unknown('t', asking.entered('t', ZOOM)!)).toBe(true);
+    expect(ask('t')).toBe(true);
   });
 });
 
 describe('no program for it', () => {
-  it('is said once for a site in a document, whatever the kind, and a yes opens nothing', () => {
+  it('is said once in a document, whatever the kind, and a yes opens nothing', () => {
     ask('t', NONE);
     expect(asking.card('t')).toMatchObject({ kind: 'aa', program: null });
     expect(yes()).toBeNull();
@@ -270,7 +304,7 @@ describe('an address the person entered', () => {
     expect(asking.card('t')).toBeNull();
   });
 
-  it('is never counted as the page’s, and a no to it quiets no site', () => {
+  it('is never counted as the page’s, and a no to it quiets nothing', () => {
     enter('t', ZOOM);
     no();
     expect(ask('t')).toBe(true);
@@ -318,31 +352,6 @@ it('a tab told of twice (its page made again) has what it had', () => {
   expect(ask('t')).toBe(false);
 });
 
-describe('the program isn’t the one the person said yes to', () => {
-  it('they’re asked for that one, with no ask taken', () => {
-    ask('t');
-    const said = yes()!;
-    asking.again('t', said, 'Other');
-    expect(asking.card('t')).toEqual({ id: 2, kind: 'zoommtg', program: 'Other', asker: A });
-    expect(yes()!.program).toBe('Other');
-    ask('t');
-    expect(asking.card('t')).toBeNull();
-  });
-
-  it.each<[string, () => void]>([
-    ['its document went meanwhile', () => asking.committed('t')],
-    ['the person went elsewhere', () => asking.left('t')],
-    ['there’s another card', () => ((asking.pressed('t'), ask('t', MAIL)), undefined)],
-  ])('%s: never over that', (_, happens) => {
-    ask('t');
-    const said = yes()!;
-    happens();
-    const there = asking.card('t');
-    asking.again('t', said, 'Other');
-    expect(asking.card('t')).toEqual(there);
-  });
-});
-
 it('a tab that’s gone, or never was, has nothing', () => {
   ask('t');
   asking.closed('t');
@@ -351,7 +360,7 @@ it('a tab that’s gone, or never was, has nothing', () => {
     expect(asking.entered(id, MAIL)).toBeNull();
     expect(asking.card(id)).toBeNull();
     expect(asking.answer(id, 1, true)).toBeNull();
-    asking.again(id, { link: ZOOM, program: 'Zoom', asker: A }, 'Other');
+    expect(asking.unknown(id, { link: ZOOM, asker: A })).toBe(false);
     asking.shown(id, true);
     asking.refocused(id);
     asking.pressed(id);

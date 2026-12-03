@@ -4,7 +4,7 @@
  * name is its desktop file's.
  */
 import { execFile } from 'node:child_process';
-import { readFile } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { promisify } from 'node:util';
@@ -43,25 +43,41 @@ export function readDesktopFile(text: string, locale = ''): LinuxProgram | null 
   return { name: name.replace(/\\([snt\\])/g, (_, c: string) => (c === '\\' ? '\\' : ' ')), icon: entry.get('Icon') || null };
 }
 
+/** A desktop file by its name, where a dash can also be a folder: `a-b-c.desktop` is `a/b/c.desktop` or `a/b-c.desktop` too. */
+async function desktopFile(folder: string, name: string): Promise<string | null> {
+  const text = await readFile(join(folder, name), 'utf8').catch(() => null);
+  if (text !== null) return text;
+  for (let at = name.indexOf('-', 1); at > 0; at = name.indexOf('-', at + 1)) {
+    const inside = join(folder, name.slice(0, at));
+    if (name.startsWith('.') || !(await stat(inside).catch(() => null))?.isDirectory()) continue;
+    const found = await desktopFile(inside, name.slice(at + 1));
+    if (found !== null) return found;
+  }
+  return null;
+}
+
+/** Null for none. Rejects when that can't be told: no `xdg-mime`, or one that takes too long. */
 export async function linuxProgram(kind: string, env: NodeJS.ProcessEnv = process.env): Promise<LinuxProgram | null> {
   const run = promisify(execFile);
   const { stdout } = await run('xdg-mime', ['query', 'default', `x-scheme-handler/${kind}`], { env, timeout: LOOKUP_MS });
   const file = stdout.trim().split('\n')[0]!.trim();
-  // A desktop file's name, never a path: `a-b.desktop` can also be `a/b.desktop`.
+  // A desktop file's name, never a path.
   if (!/^[^/]+\.desktop$/.test(file)) return null;
-  for (const folder of dataFolders(env))
-    for (const name of new Set([file, file.replace('-', '/')])) {
-      const text = await readFile(join(folder, 'applications', name), 'utf8').catch(() => null);
-      if (text !== null) return readDesktopFile(text, env['LC_ALL'] || env['LC_MESSAGES'] || env['LANG']);
-    }
+  for (const folder of dataFolders(env)) {
+    const text = await desktopFile(join(folder, 'applications'), file);
+    if (text !== null) return readDesktopFile(text, env['LC_ALL'] || env['LC_MESSAGES'] || env['LANG']);
+  }
   return null;
 }
 
 /** A program's icon as a data: address, as its file is; null for none, one too large for a card, or another format. */
 export async function linuxIcon(icon: string | null, env: NodeJS.ProcessEnv = process.env): Promise<string | null> {
   for (const file of icon ? iconFiles(icon, env) : []) {
+    // Its size first: the file is whatever a desktop file names.
+    const known = await stat(file).catch(() => null);
+    if (!known?.isFile() || known.size > LARGEST_ICON) continue;
     const image = await readFile(file).catch(() => null);
-    if (!image || image.length > LARGEST_ICON) continue;
+    if (!image) continue;
     if (image.subarray(0, 4).equals(PNG)) return `data:image/png;base64,${image.toString('base64')}`;
     if (/\.svg$/i.test(file)) return `data:image/svg+xml;base64,${image.toString('base64')}`;
   }

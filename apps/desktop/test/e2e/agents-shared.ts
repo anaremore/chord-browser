@@ -714,6 +714,8 @@ export async function startAgentSite(): Promise<{ server: Server; origin: string
       '};' +
       'document.getElementById("try").onclick = () => { try { run[c](); } catch (e) { log("threw " + e.name); } log("after " + c); };</script>',
     // Another site's frame (its own process) that prints as it loads.
+    // #712: a page that tries to open another program, over and over.
+    '/app-link': '<title>App link</title><main><p id=log>here</p></main><script>let n = 0; const go = () => { location.href = "zoommtg:secret" + ++n; if (n < 5) setTimeout(go, 100); else document.getElementById("log").textContent = "tried"; }; go();</script>',
     // #336 (Opus's NS1, round 2): a page's own print, declared (a function, then a var): its scripts run, and its own
     // print is what it calls.
     '/print-declare':

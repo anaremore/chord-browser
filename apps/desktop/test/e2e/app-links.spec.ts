@@ -29,10 +29,14 @@ test.beforeAll(async () => {
     const pages: Record<string, string> = {
       '/': `<title>Page</title><a id="own" href="${KIND}:own">open</a>`,
       '/join': `<title>Join</title><button id="more">Join again</button><script>let n = 0; const go = () => { location.href = '${OPENS}:meeting?n=' + ++n; }; go(); more.onclick = go;</script>`,
-      '/links': `<title>Links</title><a id="link" href='${OPENS}:a b"c&d=$(e)'>open</a><a id="away" href="${other}/to?u=${OPENS}:sent">away</a><a id="none" href="${KIND}:x">none</a><a id="refused" href="ssh://example.com">ssh</a><button id="full" onclick="document.documentElement.requestFullscreen()">full</button>`,
+      '/links': `<title>Links</title><a id="link" href='${OPENS}:a b"c&d=$(e)'>open</a><a id="away" href="${other}/to?u=${OPENS}:sent">away</a><a id="none" href="${KIND}:x">none</a><a id="refused" href="ssh://example.com">ssh</a><button id="where" onclick="navigator.geolocation.getCurrentPosition(() => {}, () => {})">where</button><button id="full" onclick="document.documentElement.requestFullscreen()">full</button>`,
+      '/opens': `<title>Opens</title><button id="open" onclick="window.open('/join'); setTimeout(() => { location.href = '${OPENS}:opener'; }, 1500)">open</button>`,
       '/frames': `<title>Frames</title><iframe src="${other}/frame"></iframe>`,
       '/frame': `<a id="own" href="${OPENS}:frame">own</a><br><a id="top" target="_top" href="${OPENS}:top">top</a><br><a id="blank" target="_blank" href="${OPENS}:blank">blank</a>`,
     };
+    // A navigation that never commits, and one that never ends.
+    if (url.pathname === '/nothing') return void res.writeHead(204).end();
+    if (url.pathname === '/hang') return;
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
     res.end(pages[url.pathname] ?? '<title>Other</title>');
   });
@@ -42,6 +46,7 @@ test.beforeAll(async () => {
   program = installTestProgram();
 });
 test.afterAll(() => {
+  server.closeAllConnections();
   server.close();
   program.remove();
 });
@@ -182,6 +187,125 @@ test('whose link it is: a redirect’s own site; never another site’s frame, i
     }
     expect(program.got().length).toBe(before + 1);
     expect(frames.url()).toBe(`${origin}/frames`);
+  } finally {
+    await app.close();
+  }
+});
+
+// The popover's own clock is the test's, so what's clicked is clicked before its cards take clicks, on a slow computer too.
+test('a card a page brings, or takes away, under a click: nothing’s answered till it has been there a moment (#765)', async () => {
+  const app = await launch(mkdtempSync(join(tmpdir(), 'chord-e2e-')), '/links');
+  try {
+    const tab = await pageWhere(app, (url) => url === `${origin}/links`);
+    await tab.waitForLoadState('load');
+    const cards = await cardsIn(app);
+    const popover = cards.page();
+    await popover.clock.install();
+    await popover.clock.resume();
+    const link = cards.filter({ hasText: `Open ${program.name}?` });
+    const permission = cards.filter({ hasText: 'wants to' }).filter({ has: popover.getByRole('button', { name: 'Allow', exact: true }) });
+    const button = (name: string) => popover.getByRole('button', { name, exact: true });
+    const settled = () => popover.locator('[data-settling]');
+    const hit = async (name: string) => {
+      const at = (await button(name).boundingBox())!;
+      await popover.mouse.click(at.x + at.width / 2, at.y + at.height / 2);
+    };
+    const pause = async () => popover.clock.pauseAt(await popover.evaluate(() => Date.now() + 1));
+    const before = program.got().length;
+
+    // The card comes as the person clicks, or presses Enter.
+    await pause();
+    await tab.locator('#link').focus();
+    await tab.keyboard.press('Enter');
+    await expect(link).toBeVisible();
+    await hit(`Open ${program.name}`);
+    await tab.keyboard.press('Enter');
+    await popover.waitForTimeout(MEANT_MS);
+    // Chord's own wait in main is over: it's the card that takes no click yet.
+    await hit(`Open ${program.name}`);
+    await popover.waitForTimeout(NONE_MS);
+    await expect(link).toBeVisible();
+    expect(program.got().length).toBe(before);
+    await popover.clock.runFor(1000);
+    await expect(settled()).toHaveCount(0);
+
+    // With it up, the page asks for something: *Allow* comes where it was.
+    await tab.evaluate(() => document.getElementById('where')!.click());
+    await expect(permission).toBeVisible();
+    await hit('Allow');
+    await popover.waitForTimeout(NONE_MS);
+    await expect(permission).toBeVisible();
+    await expect(link).toBeVisible();
+    await popover.clock.runFor(1000);
+    await expect(settled()).toHaveCount(0);
+
+    // Both up, the page takes the permission's away with a navigation that never commits: *Open* is where *Allow* was.
+    const allow = (await button('Allow').boundingBox())!;
+    await tab.evaluate(() => { location.href = '/nothing'; });
+    await expect(permission).toHaveCount(0);
+    await expect(link).toBeVisible();
+    await popover.mouse.click(allow.x + allow.width / 2, allow.y + allow.height / 2);
+    await hit(`Open ${program.name}`);
+    await popover.waitForTimeout(NONE_MS);
+    expect(program.got().length).toBe(before);
+    // And then it takes the person's.
+    await popover.clock.runFor(1000);
+    await hit(`Open ${program.name}`);
+    await expect.poll(() => program.got().slice(before), { timeout: 15_000 }).toEqual([`${OPENS}:a%20b%22c&d=$(e)`]);
+  } finally {
+    await app.close();
+  }
+});
+
+test('a card waits for its window, goes as the person goes elsewhere, and a tab its page opened has no ask of its own', async () => {
+  const app = await launch(mkdtempSync(join(tmpdir(), 'chord-e2e-')), '/opens');
+  try {
+    const shell = await pageWhere(app, isShell);
+    const tab = await pageWhere(app, (url) => url === `${origin}/opens`);
+    await tab.waitForLoadState('load');
+    const card = await cardsIn(app);
+    const active = () => shell.evaluate(async () => {
+      const { state, windowId } = (await (window as unknown as Chord).chord.state.snapshot()) as unknown as { state: { windows: Record<string, { activeChordId: string; activeTab: Record<string, string> }> }; windowId: string };
+      const w = state.windows[windowId]!;
+      return w.activeTab[w.activeChordId]!;
+    });
+    const first = await active();
+    // One click: a new tab, which asks by itself, and its opener, which asks after.
+    await tab.locator('#open').click();
+    await expect(card).toContainText(`Open ${program.name}?`);
+    const second = await active();
+    expect(second).not.toBe(first);
+    await tab.waitForTimeout(2000);
+    await dispatch(shell, { t: 'tab.activate', nodeId: first });
+    await tab.waitForTimeout(NONE_MS);
+    await expect(card).toHaveCount(0);
+    await dispatch(shell, { t: 'tab.activate', nodeId: second });
+    await expect(card).toBeVisible();
+
+    // Headless Weston has no minimizing.
+    if (!process.env['WAYLAND_DISPLAY']) {
+      const window = (how: 'minimize' | 'restore') => app.evaluate(({ BaseWindow }, how) => {
+        const all = BaseWindow.getAllWindows().filter((w) => w.isMinimized() || w.isVisible());
+        for (const w of all) w[how]();
+      }, how);
+      await window('minimize');
+      await expect(card).toHaveCount(0);
+      await window('restore');
+      await expect(card).toBeVisible();
+    }
+
+    // Another address, and Back: gone at once, though the page is still there.
+    await dispatch(shell, { t: 'tab.navigate', nodeId: second, url: `${origin}/hang` });
+    await expect(card).toHaveCount(0);
+    const join = await pageWhere(app, (url) => url === `${origin}/join`);
+    await join.evaluate(() => window.stop()).catch(() => undefined);
+    await dispatch(shell, { t: 'tab.navigate', nodeId: first, url: `${origin}/second` });
+    await dispatch(shell, { t: 'tab.activate', nodeId: first });
+    await pageWhere(app, (url) => url === `${origin}/second`);
+    await dispatch(shell, { t: 'tab.open', url: `${OPENS}:typed` });
+    await expect(card).toContainText('You entered this address.');
+    await shell.getByRole('button', { name: 'Back', exact: true }).click();
+    await expect(card).toHaveCount(0);
   } finally {
     await app.close();
   }

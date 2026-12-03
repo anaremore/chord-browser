@@ -232,6 +232,41 @@ test('an agent’s tab never prints: every way a page asks is refused, the page 
   }
 });
 
+test('a link that opens another program, in an agent’s tab: no card, nothing opened, and the agent hears the kind, once, never the address (#712, F1)', async () => {
+  const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
+  const app = await launch(profile, { CHORD_AGENTS: '1' });
+  try {
+    await expect.poll(async () => (await agents(app)).serving).toBeTruthy();
+    const mcp = relay(profile);
+    await mcp.request('initialize', CODEX);
+    const allowed = await allowing(app, mcp);
+    await app.evaluate(({ shell }) => {
+      const opened: string[] = ((globalThis as unknown as { opened712: string[] }).opened712 = []);
+      shell.openExternal = (url) => (opened.push(url), Promise.resolve());
+    });
+    const opened = await allowed('open_tab', { url: `${site.origin}/app-link` });
+    const tab = JSON.parse(opened.text) as { tab_id: string };
+    const held = [...opened.held];
+    await expect
+      .poll(async () => {
+        const read = await mcp.call('read_tab', { tab_id: tab.tab_id });
+        held.push(...read.held);
+        return (JSON.parse(read.text) as { content: string }).content;
+      })
+      .toContain('tried');
+    const said = held.join(' | ');
+    expect(said).toContain('the page tried to open another program (a zoommtg link); it wasn’t opened');
+    expect(said).not.toContain('secret');
+    await expect((await pageWhere(app, isPopover)).getByRole('alertdialog')).toHaveCount(0);
+    expect(await app.evaluate(() => (globalThis as unknown as { opened712: string[] }).opened712)).toEqual([]);
+    mcp.child.stdin!.end();
+    await mcp.exited;
+  } finally {
+    await app.close();
+    rmSync(profile, { recursive: true, force: true });
+  }
+});
+
 test('another site’s frame (its own process) in an agent’s tab never prints either; the agent hears a frame tried (#115 PR 2, B3)', async () => {
   test.setTimeout(120_000);
   const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));

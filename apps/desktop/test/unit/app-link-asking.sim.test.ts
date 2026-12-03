@@ -11,7 +11,7 @@
  *   person's last click in a tab, shared only by the tabs its page opened and nobody clicked in since;
  * - **a card is what was asked,** by the document that's there: never of one that went, or that the person left;
  * - **on http,** never without a click in that document just before the request;
- * - after *Not now*, that site and program never again in that document; *no app* once for a site in one;
+ * - after *Not now*, that program never again in that document, whichever site asks; *no app* once in one;
  * - no card over a tab that isn't on screen, nor of one that waited too long there;
  * - an address the person entered has its card, whatever the page does meanwhile.
  *
@@ -19,7 +19,7 @@
  */
 import { expect, it } from 'vitest';
 import type { AppLink } from '../../src/main/app-links/address';
-import { Asking, DEAD_MS, GESTURE_MS, WAIT_MS, type Pending, type Yes } from '../../src/main/app-links/asking';
+import { Asking, DEAD_MS, GESTURE_MS, WAIT_MS, type Pending } from '../../src/main/app-links/asking';
 import { forSeeds, invariant } from './sim-kit';
 
 const SITES = ['https://a.example', 'https://b.example', 'http://c.example'] as const;
@@ -37,7 +37,7 @@ interface SimTab {
   left: number;
   clickedAt: number;
   onScreen: boolean;
-  quiet: Set<string>;
+  quiet: Set<string | null>;
   /** The address the person entered whose card is still to come, or there. */
   entered: string | null;
 }
@@ -72,7 +72,6 @@ it('whatever the order, nothing is opened without the person’s yes to it, and 
     const tabs = new Map<string, SimTab>();
     const lookups: Asked[] = [];
     const seen = new Map<number, Seen>();
-    const said: { tab: string; yes: Yes; document: number; left: number; entered: boolean }[] = [];
     const fresh = (grant: Grant): SimTab => ({ grant, document: 0, left: 0, clickedAt: -Infinity, onScreen: false, quiet: new Set(), entered: null });
     const open = (by?: string | null) => {
       const id = `t${++made}`;
@@ -115,7 +114,7 @@ it('whatever the order, nothing is opened without the person’s yes to it, and 
           const origin = rng.pick(SITES);
           const secure = origin.startsWith('https:');
           const link = { kind, address: `${kind}:${++asks}` };
-          const pending = asking.request(id, link, { origin, secure, mayRemember: secure });
+          const pending = asking.request(id, link, { origin, secure });
           sim.log(`${step} ${id} asks ${link.address} of ${origin}: ${pending ? 'looked up' : 'no'}`);
           if (!pending) break;
           invariant(!tab.grant.used, 'begun only with an ask there');
@@ -132,6 +131,12 @@ it('whatever the order, nothing is opened without the person’s yes to it, and 
           const [asked] = lookups.splice(rng.int(lookups.length), 1) as [Asked];
           const there = tabs.get(asked.tab);
           const program = PROGRAMS[asked.link.kind]! || null;
+          if (rng.chance(0.1)) {
+            const was = asking.unknown(asked.tab, asked.pending);
+            sim.log(`${step} ${asked.tab}: ${asked.link.address} can't be looked up: ${was ? 'still asked' : 'long gone'}`);
+            if (was && asked.origin === null) there!.entered = null;
+            break;
+          }
           const card = asking.found(asked.tab, asked.pending, PROGRAMS[asked.link.kind]!);
           sim.log(`${step} ${asked.tab}: ${asked.link.address} is ${program}: ${card ? 'a card' : 'nothing'}`);
           if (!card) {
@@ -139,12 +144,11 @@ it('whatever the order, nothing is opened without the person’s yes to it, and 
             invariant(asked.origin !== null || !there || there.entered !== asked.link.address, 'an entered address has its card');
             break;
           }
-          const what = `${asked.origin}|${program}`;
           if (asked.origin !== null) {
             invariant(!there!.grant.used, 'never more than the person gave');
             there!.grant.used = true;
-            invariant(!there!.quiet.has(what), 'quiet stays quiet');
-            if (program === null) there!.quiet.add(what);
+            invariant(!there!.quiet.has(program), 'quiet stays quiet');
+            if (program === null) there!.quiet.add(null);
           }
           comes(asked.tab, asked, program);
           break;
@@ -192,12 +196,11 @@ it('whatever the order, nothing is opened without the person’s yes to it, and 
             invariant(tab.onScreen, 'opened only from a tab on screen');
             invariant(answer.program !== '' && answer.program === PROGRAMS[answer.link.kind], 'opened only by the program on the card');
             expect(answer.link, 'the card’s own link').toEqual(wait!.link);
-            said.push({ tab: id, yes: answer, document: tab.document, left: tab.left, entered: wait!.origin === null });
           }
           if (answered) {
             waits.delete(id);
             if (wait!.origin === null) tab.entered = null;
-            else if (!answer) tab.quiet.add(`${wait!.origin}|${wait!.program}`);
+            else if (!answer) tab.quiet.add(wait!.program);
           }
           break;
         }
@@ -219,7 +222,7 @@ it('whatever the order, nothing is opened without the person’s yes to it, and 
         }
         case 11: {
           // A page opens a tab (its own tab's known, closed by then, or nobody's), a tab closes, or is told of twice.
-          const how = rng.int(5);
+          const how = rng.int(4);
           if (how === 0 && tabs.size < 6) sim.log(`${step} ${open(rng.chance(0.7) ? id : rng.chance(0.5) ? null : 'gone')} opened, from ${id} or nobody`);
           else if (how === 1 && tabs.size > 2) {
             asking.closed(id);
@@ -227,29 +230,10 @@ it('whatever the order, nothing is opened without the person’s yes to it, and 
             waits.delete(id);
             sim.log(`${step} ${id} closed`);
           } else if (how === 2) asking.opened(id, rng.pick([undefined, null, ...tabs.keys()]));
-          else if (how === 3) {
+          else {
             asking.refocused(id);
             const wait = waits.get(id);
             if (wait && tab.onScreen) wait.since = now;
-          } else if (said.length > 0) {
-            // Another program has it by then: asked about again, if what asked is still there.
-            const last = rng.pick(said);
-            const there = tabs.get(last.tab);
-            const before = waits.get(last.tab);
-            asking.again(last.tab, last.yes, 'Other');
-            const card = asking.card(last.tab);
-            sim.log(`${step} ${last.tab} is asked again for ${last.yes.link.address}: ${card ? `card ${card.id}` : 'no'}`);
-            if (!there || before) break;
-            if (there.onScreen && card) {
-              invariant(last.left === there.left && (last.entered || last.document === there.document), 'asked again only where it was asked');
-              cards++;
-              now += DEAD_MS;
-              expect(asking.answer(last.tab, card.id, true)!.link).toEqual(last.yes.link);
-            }
-            // Off screen it can't be told whether one waits: the person goes elsewhere, and none does.
-            asking.left(last.tab);
-            there.left++;
-            there.entered = null;
           }
           break;
         }

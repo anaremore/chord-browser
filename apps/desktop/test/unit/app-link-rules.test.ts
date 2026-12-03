@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { appLink, escapeForProgram } from '../../src/main/app-links/address';
 import { askerOf, type Navigation } from '../../src/main/app-links/asker';
 import { CHROME_REFUSES, mayAsk } from '../../src/main/app-links/kinds';
-import { kindName, programName, rememberable } from '../../src/main/app-links/program';
+import { kindName, programName } from '../../src/main/app-links/program';
 
 describe('which kinds may be asked about (C)', () => {
   it.each(['zoommtg', 'zoomus', 'mailto', 'slack', 'msteams', 'ms-teams', 'vscode', 'discord', 'spotify', 'steam', 'figma', 'tg', 'web+tea', 'com.example.app'])('%s: yes', (kind) => {
@@ -69,18 +69,23 @@ describe('the address as it’s opened (D)', () => {
     ['mailto:a@example.com?attach=/etc/passwd', { kind: 'mailto', address: 'mailto:a@example.com' }],
     ['mailto:a@example.com?subject=x&ATTACH=/a&Attachment=/b&cc=c@example.com', { kind: 'mailto', address: 'mailto:a@example.com?subject=x&cc=c@example.com' }],
     ['mailto:?%61ttach=/a&%41%54tach%20=/b&to=c', { kind: 'mailto', address: 'mailto:?to=c' }],
-    ['mailto:a@example.com?subject=What?&body=a??b', { kind: 'mailto', address: 'mailto:a@example.com?subject=What?&body=a??b' }],
-    ['mailto:a?attach=/a&subject=What?', { kind: 'mailto', address: 'mailto:a?subject=What?' }],
-    ['mailto:?subject=x?attach=/a', { kind: 'mailto', address: 'mailto:?subject=x' }],
+    // A second question mark is the text's own: escaped, no program takes it for the first.
+    ['mailto:a@example.com?subject=What?&body=a??b', { kind: 'mailto', address: 'mailto:a@example.com?subject=What%3F&body=a%3F%3Fb' }],
+    ['mailto:a?attach=/a&subject=What?', { kind: 'mailto', address: 'mailto:a?subject=What%3F' }],
+    ['mailto:?subject=x?attach=/a', { kind: 'mailto', address: 'mailto:?subject=x%3Fattach=/a' }],
     // As Evolution reads `&amp;`, and with what ends a name for some programs, or is escaped twice (#754 r1, B1).
     ['mailto:a@x?subject=Hi&amp;attach=/etc/passwd', { kind: 'mailto', address: 'mailto:a@x?subject=Hi' }],
     ['mailto:a@x?attach%00=/a&cc=b', { kind: 'mailto', address: 'mailto:a@x?cc=b' }],
     ['mailto:a@x?attach%3D/a=b&cc=b', { kind: 'mailto', address: 'mailto:a@x?cc=b' }],
     ['mailto:a@x?%2561ttach=/a&cc=b', { kind: 'mailto', address: 'mailto:a@x?cc=b' }],
-    ['mailto:a@x?X-Evolution-attachment=/a', { kind: 'mailto', address: 'mailto:a@x' }],
-    // What's written is the person's, or the page's: only a field's name counts.
+    ['mailto:a@x?X-Evolution-attachment=/a&insert=/b&message=/c', { kind: 'mailto', address: 'mailto:a@x' }],
+    // As Thunderbird is started by some systems, `to='…',subject=…`: nothing ends a field but Chord's own (#765 r1, B1).
+    ['mailto:a@x?subject=Hi,attachment=/a&body=b,message=/c', { kind: 'mailto', address: 'mailto:a@x?subject=Hi%2Cattachment=/a&body=b%2Cmessage=/c' }],
+    ["mailto:a@x',attachment='/a',x='?cc=b',message='/c", { kind: 'mailto', address: 'mailto:a@x%27,attachment=%27/a%27,x=%27?cc=b%27,message=%27/c' }],
+    ["mailto:o'neil@x,attachment='/a", { kind: 'mailto', address: 'mailto:o%27neil@x,attachment=%27/a' }],
+    // Every field there is, however it's written; the commas between people stay.
+    ['mailto:a,b?To=c,d&CC=e&bcc=f&Subject=s&body=t&In-Reply-To=%3Cu%3E&references=v', { kind: 'mailto', address: 'mailto:a,b?To=c,d&CC=e&bcc=f&Subject=s&body=t&In-Reply-To=%3Cu%3E&references=v' }],
     ['mailto:a@x?subject=Please%20attach%20it&body=attach=me', { kind: 'mailto', address: 'mailto:a@x?subject=Please%20attach%20it&body=attach=me' }],
-    // A field's name that can't be read: gone with them.
     ['mailto:?%ff=/a&to=c', { kind: 'mailto', address: 'mailto:?to=c' }],
     // Another program's own field of that name is its own business.
     ['slack:open?attach=1', { kind: 'slack', address: 'slack:open?attach=1' }],
@@ -103,13 +108,14 @@ describe('the address as it’s opened (D)', () => {
 // Escaping took 100 ms for two megabytes, and a pattern seconds for a run of spaces (#754 r1, B2).
 it('megabytes from a page are refused before anything is done with them', () => {
   for (const rest of ['a', ' ', '%', '&attach=']) expect(appLink(`zoommtg:x${rest.repeat(3_000_000)}y`, 'linux')).toBeNull();
+  expect(appLink(`${'a'.repeat(3_000_000)}:x`, 'linux')).toBeNull();
 });
 
 describe('who asked (B)', () => {
   const A = 'https://a.example';
   const B = 'https://b.example';
-  const from = (more: Partial<Navigation>): Navigation => ({ by: A, page: A, above: [], main: true, through: [], ...more });
-  const own = { origin: A, secure: true, mayRemember: true };
+  const from = (more: Partial<Navigation>): Navigation => ({ by: A, page: A, main: true, through: [], ...more });
+  const own = { origin: A, secure: true };
 
   // The rows of evidence.md's *Each way in* and *Someone else sends the page*.
   it.each<[string, Navigation, ReturnType<typeof askerOf>]>([
@@ -117,8 +123,8 @@ describe('who asked (B)', () => {
     ['a frame of the page’s own, its src, or set later', from({ main: false }), own],
     ['a frame of B that A sends there', from({ main: false }), own],
     ['an about:blank frame that A wrote', from({ main: false }), own],
-    ['a frame of A’s own in a frame of A’s', from({ main: false, above: [A] }), own],
-    ['A’s own page in a frame of B’s, on A’s page: never remembered', from({ main: false, above: [A, B] }), { ...own, mayRemember: false }],
+    ['a frame of A’s own in a frame of A’s', from({ main: false }), own],
+    ['A’s own page in a frame of B’s, on A’s page', from({ main: false }), own],
     ['a frame of B, itself', from({ by: B, main: false }), null],
     ['a limited frame, at A’s own address', from({ by: 'null', main: false }), null],
     ['a limited page', from({ by: 'null', page: 'null' }), null],
@@ -126,9 +132,9 @@ describe('who asked (B)', () => {
     ['another tab, of B, sends this one', from({ by: B }), null],
     ['nobody there any more, or Chord’s own load', from({ by: null }), null],
     ['Chord’s own load of B, which redirects', from({ by: null, through: [`${B}/to`] }), null],
-    ['A to B, which redirects: B’s', from({ through: [`${B}/to?u=x`] }), { origin: B, secure: true, mayRemember: false }],
-    ['A to A to B, which redirects: B’s', from({ through: [`${A}/to`, `${B}/to`] }), { origin: B, secure: true, mayRemember: false }],
-    ['A to B to A, which redirects: A’s, never remembered', from({ through: [`${B}/to`, `${A}/to`] }), { origin: A, secure: true, mayRemember: false }],
+    ['A to B, which redirects: B’s', from({ through: [`${B}/to?u=x`] }), { origin: B, secure: true }],
+    ['A to A to B, which redirects: B’s', from({ through: [`${A}/to`, `${B}/to`] }), { origin: B, secure: true }],
+    ['A to B to A, which redirects: A’s', from({ through: [`${B}/to`, `${A}/to`] }), { origin: A, secure: true }],
     ['A’s own redirect', from({ through: [`${A}/join`] }), own],
     ['a frame of A’s whose address is B’s, which redirects', from({ main: false, through: [`${B}/to`] }), null],
     ['a frame of A’s through A’s own redirect', from({ main: false, through: [`${A}/to`] }), own],
@@ -153,7 +159,6 @@ describe('who asked (B)', () => {
   ])('%s: secure %s', (_, navigation, secure) => {
     const asker = askerOf(navigation)!;
     expect(asker.secure).toBe(secure);
-    expect(asker.mayRemember).toBe(secure);
   });
 });
 
@@ -176,20 +181,5 @@ describe('the program (A7, B6, B7)', () => {
   it('a kind on the card isn’t without end', () => {
     expect(kindName('zoommtg')).toBe('zoommtg');
     expect(kindName('a'.repeat(33))).toBe(`${'a'.repeat(31)}…`);
-  });
-  it.each<[string, NodeJS.Platform, boolean]>([
-    ['/Applications/zoom.us.app', 'darwin', true],
-    ['/System/Applications/Mail.app', 'darwin', true],
-    ['/Users/me/Applications/Slack.app', 'darwin', true],
-    ['/Users/me/Downloads/Zoom.app', 'darwin', false],
-    ['/Applications/../Users/me/Downloads/Zoom.app', 'darwin', false],
-    ['/ApplicationsX/Zoom.app', 'darwin', false],
-    ['/Users/other/Applications/Zoom.app', 'darwin', false],
-    ['', 'darwin', false],
-    ['C:\\Program Files\\Zoom\\Zoom.exe', 'win32', true],
-    ['/usr/bin/zoom', 'linux', true],
-    ['', 'linux', false],
-  ])('*Always* for %s on %s: %s', (path, platform, may) => {
-    expect(rememberable(path, platform, '/Users/me')).toBe(may);
   });
 });

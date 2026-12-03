@@ -55,6 +55,17 @@ describe.skipIf(process.platform === 'win32')('found', () => {
     expect((await linuxProgram('mailto', env))!.name).toBe('Mail');
   });
 
+  it.each(['a/b/c.desktop', 'a/b-c.desktop', 'a-b/c.desktop', 'a-b-c.desktop'])('any of its dashes: %s', async (file) => {
+    mime('echo a-b-c.desktop');
+    put(`a/applications/${file}`, desktop('Mail'));
+    expect((await linuxProgram('mailto', env))!.name).toBe('Mail');
+  });
+
+  it('an `xdg-mime` that takes too long can’t tell: never waited for without end', async () => {
+    mime('exec sleep 60');
+    await expect(linuxProgram('zoommtg', env)).rejects.toThrow();
+  }, 30_000);
+
   it.each([
     ['none', 'echo'],
     ['a path', 'echo ../../etc/x.desktop'],
@@ -81,5 +92,7 @@ describe.skipIf(process.platform === 'win32')('found', () => {
     put('own/large.png', Buffer.concat([png, Buffer.alloc(300 * 1024)]));
     expect(await linuxIcon(join(dir, 'own/large.png'), env)).toBeNull();
     expect(await linuxIcon('../prog', env)).toBeNull();
+    // One that never ends isn't read (a pipe, /dev/zero).
+    expect(await linuxIcon('/dev/zero', env)).toBeNull();
   });
 });

@@ -1119,12 +1119,8 @@ if (!app.requestSingleInstanceLock()) {
       profileSession,
       permissions,
       programs: {
-        // Chord itself is no other program: its own addresses, or the web's where it's the default browser.
-        nameOf: ({ kind }) => {
-          const other = (name: string) => (name === app.getName() ? '' : name);
-          if (process.platform === 'linux') return linuxProgram(kind).then((program) => other(program?.name ?? ''));
-          return other(app.getApplicationNameForProtocol(`${kind}:x`));
-        },
+        own: app.getName(),
+        nameOf: ({ kind }) => (process.platform === 'linux' ? linuxProgram(kind).then((program) => program?.name ?? '') : app.getApplicationNameForProtocol(`${kind}:x`)),
         iconOf: async ({ kind }) => {
           if (process.platform === 'linux') return await linuxIcon((await linuxProgram(kind))?.icon ?? null);
           const { icon } = await app.getApplicationInfoForProtocol(`${kind}:x`);

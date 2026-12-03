@@ -127,6 +127,17 @@ describe('A key Chord takes for itself is never your input in a page (#549)', ()
     }
   });
 
+  it('a key held down, or Escape, is your hands there, but asks for nothing (#712: a link to another program)', () => {
+    const contents = new EventEmitter() as unknown as WebContents;
+    attachShortcuts(contents, { run: () => false, onControlUp: () => undefined });
+    const heard: boolean[] = [];
+    watchYourHands(contents, (_why, asks) => heard.push(asks));
+    const event = { preventDefault: () => undefined };
+    for (const input of [key('a', 'KeyA'), { ...key('a', 'KeyA'), isAutoRepeat: true }, key('Escape', 'Escape')]) (contents as unknown as EventEmitter).emit('before-input-event', event, input);
+    (contents as unknown as EventEmitter).emit('before-mouse-event', event, { type: 'mouseDown', button: 'left' });
+    expect(heard).toEqual([true, false, false, true]);
+  });
+
   it('the keys are the reserved ones, your changes from Settings included', () => {
     expect(reservedShortcut(STOP)?.id).toBe('agents.stopAll');
     expect(reservedShortcut(key('a', 'KeyA'))).toBeUndefined();

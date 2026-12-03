@@ -48,7 +48,7 @@ import {
   TriangleAlert,
   X,
 } from 'lucide-react';
-import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type Ref } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type Ref, type RefObject } from 'react';
 import { AgentCardBody } from '../shared/AgentCard';
 import { Favicon } from '../shared/Favicon';
 import { EMPTY_PASSPHRASE, PassphraseStep, passphraseReady, type PassphraseValue } from '../shared/PassphraseStep';
@@ -157,13 +157,17 @@ function PermissionCard({ prompt }: { prompt: PermissionPrompt }) {
   );
 }
 
+/** What the card asks, in one line: its name, and what's announced. */
+const appLinkAsks = ({ program, site }: AppLinkPrompt): string =>
+  program === null ? 'No app opens this link' : site === null ? `Open ${program}?` : `Open ${program}? ${site} wants to open this app.`;
+
 /** A link that opens another program (#712): whose it is and what would open, or that nothing does. */
 function AppLinkCard({ prompt }: { prompt: AppLinkPrompt }) {
   const { program, site, kind } = prompt;
   const respond = (open: boolean) => void api.appLink.respond(prompt.id, open);
   if (program === null)
     return (
-      <div className={styles.card} role="alertdialog" aria-label="No app opens this link">
+      <div className={styles.card} role="alertdialog" aria-label={appLinkAsks(prompt)}>
         <div className={styles.appLinkText}>
           <h2 className={styles.appLinkTitle}>No app opens this link</h2>
           <p className={styles.appLinkWho}>
@@ -184,7 +188,7 @@ function AppLinkCard({ prompt }: { prompt: AppLinkPrompt }) {
       </div>
     );
   return (
-    <div className={styles.card} role="alertdialog" aria-label={site === null ? `Open ${program}?` : `Open ${program}? ${site} wants to open this app.`}>
+    <div className={styles.card} role="alertdialog" aria-label={appLinkAsks(prompt)}>
       <div className={styles.appLinkHead}>
         {prompt.icon ? (
           <img className={styles.appLinkIcon} src={prompt.icon} alt="" />
@@ -1341,6 +1345,70 @@ function DrmNoticeCard({ notice }: { notice: DrmNotice }) {
   );
 }
 
+/** Clicks do nothing this long after a card came, went or changed places. */
+const SETTLE_MS = 500;
+
+/** The cards there, in their order: a change of it is a card that came, went, or moved. */
+const cardsShown = (state: PopoverState): string =>
+  JSON.stringify([
+    state.find && 'find',
+    state.agentCard?.id,
+    state.permission?.id,
+    state.appLink?.id,
+    state.share?.id,
+    state.auth?.id,
+    state.passkey?.id,
+    state.passwordsUnlock?.id,
+    state.passwordSave?.id,
+    state.safeBrowsingOffer,
+    state.drm?.service,
+    state.effects && [state.effects.host, state.effects.opened],
+  ]);
+
+/**
+ * A page can bring a card, or take one away, as you click: what's under the pointer then is another card's button (#765). So
+ * the cards take no clicks for a moment once what's there changed, counted from when it's drawn. Keys are as ever: they go to
+ * what has the focus, which no card coming or going moves.
+ */
+function useSettling(root: RefObject<HTMLDivElement | null>, cards: string): void {
+  useLayoutEffect(() => {
+    const el = root.current;
+    if (!el) return;
+    el.dataset['settling'] = '';
+    let timer: number | undefined;
+    const frame = requestAnimationFrame(() => {
+      timer = window.setTimeout(() => delete el.dataset['settling'], SETTLE_MS);
+    });
+    return () => {
+      cancelAnimationFrame(frame);
+      window.clearTimeout(timer);
+    };
+  }, [root, cards]);
+}
+
+/**
+ * A card that never takes the keyboard is announced. A live region only speaks a change it saw while on screen, and the view is
+ * hidden while it has no cards: the text comes once main has answered the card's size, which it shows the view with, never with
+ * the card itself.
+ */
+function useAnnounced(root: RefObject<HTMLDivElement | null>, id: string | number | undefined, text: string): string {
+  const [announced, setAnnounced] = useState('');
+  useEffect(() => {
+    setAnnounced('');
+    const el = root.current;
+    if (!text || !el) return;
+    let current = true;
+    const { width, height } = el.getBoundingClientRect();
+    void api.popover.size(width, height).then(() => {
+      if (current) setAnnounced(text);
+    });
+    return () => {
+      current = false;
+    };
+  }, [root, id, text]);
+  return announced;
+}
+
 /**
  * `menuOnly`: the page in the menu's own view (loaded with `#menu`), which shows the menu under a sign-in field and
  * nothing else; main places it under the field. The popover's own page never shows the menu, so its cards stay put
@@ -1371,25 +1439,14 @@ export function Popover({ info: infoSource, state: stateSource, menuOnly = false
 
   const { style, appearance } = chordStyle(state.theme ? { theme: state.theme } : null, info, state.interface);
 
-  // The connect card never takes the keyboard, so it's announced. A live region only speaks a change it saw while on
-  // screen, and the view is hidden while it has no cards: the text comes once main has answered the card's size,
-  // which it shows the view with, never with the card itself.
+  useSettling(root, cardsShown(state));
+
+  // What the card asks, by its own title: a site card's and a step card's are their questions (#112).
   const card = menuOnly ? null : state.agentCard;
-  const [announced, setAnnounced] = useState('');
-  useEffect(() => {
-    setAnnounced('');
-    const el = root.current;
-    if (!card || !el) return;
-    let current = true;
-    const { width, height } = el.getBoundingClientRect();
-    void api.popover.size(width, height).then(() => {
-      // What the card asks, by its own title: a site card's and a step card's are their questions (#112).
-      if (current) setAnnounced(card.kind === 'step' ? card.title : card.kind === 'site' ? `Let ${card.name} click and type on ${card.site}?` : `${card.name} wants to use Chord`);
-    });
-    return () => {
-      current = false;
-    };
-  }, [card?.id, card?.name]);
+  const agentAsks = !card ? '' : card.kind === 'step' ? card.title : card.kind === 'site' ? `Let ${card.name} click and type on ${card.site}?` : `${card.name} wants to use Chord`;
+  const agentSaid = useAnnounced(root, card?.id, agentAsks);
+  const link = menuOnly ? null : state.appLink;
+  const linkSaid = useAnnounced(root, link?.id, link ? appLinkAsks(link) : '');
 
   useRootColorScheme(appearance);
   if (menuOnly)
@@ -1402,7 +1459,7 @@ export function Popover({ info: infoSource, state: stateSource, menuOnly = false
     <div ref={root} className={styles.root} style={style}>
       {/* Politely: the card waits for you. */}
       <p className="sr-only" role="status" aria-live="polite">
-        {announced}
+        {[agentSaid, linkSaid].filter(Boolean).join(' ')}
       </p>
       {state.find && <FindBar find={state.find} />}
       {state.agentCard &&

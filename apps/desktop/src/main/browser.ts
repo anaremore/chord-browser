@@ -145,7 +145,7 @@ export interface BrowserOptions {
   /** Answers permission requests; connected here once the store exists. */
   permissions: PermissionBroker;
   /** The programs links open (#712): the system's. */
-  programs: Pick<AppLinksDeps, 'nameOf' | 'iconOf' | 'open'>;
+  programs: Pick<AppLinksDeps, 'own' | 'nameOf' | 'iconOf' | 'open'>;
   /** Where visits, page titles and archived tabs go (chord-data). */
   history(event: HistoryEvent): void;
   /** Reads from chord-data's archive: one entry, or the newest archived for some reasons. */
@@ -562,8 +562,8 @@ export class Browser {
         // input Chord sends, and never a key Chord takes for itself (Stop's: #549).
         const maker = madeBy(contents);
         this.appLinks.attach(contents, nodeId, maker && (this.tabs.nodeFor(maker) ?? null));
-        watchYourHands(contents, (why) => {
-          this.appLinks.pressed(nodeId);
+        watchYourHands(contents, (why, asks) => {
+          if (asks) this.appLinks.pressed(nodeId);
           this.userInput?.(nodeId, why);
         });
         contents.on('input-event', (_event, input) => {
@@ -1279,6 +1279,9 @@ export class Browser {
       this.options.windowFocused?.();
     });
     w.window.on('blur', () => this.options.windowBlurred?.());
+    // A link's card waits while its window is minimized (syncAppLinks).
+    w.window.on('minimize', () => this.syncPopover(w));
+    w.window.on('restore', () => this.syncPopover(w));
     // Windows destroys a window's owned windows with it: Chord Player, docked in one of its tabs, lets go first.
     if (process.platform === 'win32') w.window.on('close', () => this.player.dock.ownerClosing(hwndOf(w.window)));
     for (const contents of [w.shell.webContents, w.overlay.webContents]) {
@@ -2021,7 +2024,13 @@ export class Browser {
   }
 
   private syncPopovers(): void {
-    for (const w of this.windows.values()) this.syncPopover(w);
+    this.syncAppLinks();
+    for (const w of this.windows.values()) this.drawPopover(w);
+  }
+
+  private syncPopover(w: AppWindow): void {
+    this.syncAppLinks();
+    this.drawPopover(w);
   }
 
   /**
@@ -2030,8 +2039,7 @@ export class Browser {
    * crashed is hidden behind the frame's explanation, and the popover gets
    * fresh state only when something it shows changed.
    */
-  private syncPopover(w: AppWindow): void {
-    this.syncAppLinks();
+  private drawPopover(w: AppWindow): void {
     const find = this.finders.get(w.id);
     // Find works on the focused pane, or Peek's page over it; it closes when focus moves elsewhere.
     if (find?.target && find.target !== (this.peeks.contents(w) ?? w.activeTabContents)) find.close(false);

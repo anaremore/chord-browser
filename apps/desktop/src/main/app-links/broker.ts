@@ -10,8 +10,8 @@
 import type { NodeId } from '@chord/core';
 import type { AppLinkPrompt } from '@chord/ipc';
 import type { WebContents } from 'electron';
-import { appLink, type AppLink } from './address';
-import { askerOf, type Navigation } from './asker';
+import { appLink, LONGEST_ELSEWHERE, type AppLink } from './address';
+import { askerOf, websiteOf, type Navigation } from './asker';
 import { Asking, type Pending, type Yes } from './asking';
 import { kindName, programName } from './program';
 
@@ -24,25 +24,32 @@ export interface AppLinksDeps {
   tellAgent(nodeId: NodeId, kind: string): void;
   /** Whether the tab is still one of the person's. */
   exists(nodeId: NodeId): boolean;
-  /** The system's name for the program a link opens; empty for none. Chord itself is none. A promise where asking takes a while (Linux). */
+  /** Chord's own name, as the system has it: its own kinds of link, or the web's where it's the default browser, open no other program. */
+  own: string;
+  /** The system's name for the program a link opens; empty for none. A promise where asking takes a while (Linux); one that rejects couldn't tell. */
   nameOf(link: AppLink): string | Promise<string>;
   /** Its icon, as a data: address, once the system has it; null without one. */
   iconOf(link: AppLink): Promise<string | null>;
   /** Hands the link to its program. Rejects if the system says it couldn't. */
   open(link: AppLink): Promise<void>;
-  /** The system couldn't open it after all (Linux never says). */
+  /** It couldn't be opened after all (Linux never says), or that program isn't there for it any more. */
   failed(nodeId: NodeId, program: string): void;
   /** A card came, went or changed. */
   changed(): void;
   platform?: NodeJS.Platform;
 }
 
-/** A navigation under way in one frame, and the last address it's for. */
+/** A navigation under way in one frame, and the last address it's for (empty for one too long to open anything: it isn't kept). */
 interface Going extends Omit<Navigation, 'page'> {
   through: string[];
   url: string;
+  site: string;
   at: number;
 }
+
+/** Frames a page has on their way at once: the oldest goes first. */
+const GOING_KEPT = 64;
+const where = (url: string): Pick<Going, 'url' | 'site'> => ({ url: url.length > LONGEST_ELSEWHERE ? '' : url, site: (/^https?:/i.test(url) && websiteOf(url)) || 'null' });
 
 /** A request comes within a moment of its navigation's last event (0 to 3 ms, measured): far longer is another one's. */
 const JUST_NOW_MS = 2000;
@@ -60,6 +67,8 @@ export class AppLinks {
   /** Each page's navigations under way, by frame. */
   private readonly going = new WeakMap<WebContents, Map<number, Going>>();
   private readonly known = new Set<NodeId>();
+  /** The last yes in each tab, while its program is looked up once more. */
+  private readonly opening = new Map<NodeId, Yes>();
   /** The card's program's icon, once it came. */
   private icon: { id: number; image: string | null } | null = null;
 
@@ -81,14 +90,16 @@ export class AppLinks {
     this.going.set(contents, going);
     contents.on('did-start-navigation', (details) => {
       if (details.isSameDocument) return;
-      going.set(frameIdOf(details), { by: originOf(details.initiator), above: aboveOf(details.initiator), main: details.isMainFrame, through: [], url: details.url, at: this.now() });
+      const frame = frameIdOf(details);
+      going.delete(frame);
+      if (going.size >= GOING_KEPT) going.delete(going.keys().next().value!);
+      going.set(frame, { by: originOf(details.initiator), main: details.isMainFrame, through: [], ...where(details.url), at: this.now() });
     });
     contents.on('will-redirect', (details) => {
       const one = going.get(frameIdOf(details));
       if (!one) return;
-      one.through.push(one.url);
-      one.url = details.url;
-      one.at = this.now();
+      one.through.push(one.site);
+      Object.assign(one, where(details.url), { at: this.now() });
     });
     // Another document is there: its page's, or the error page of one that couldn't load, which has no did-navigate.
     const another = () => {
@@ -110,6 +121,7 @@ export class AppLinks {
 
   private forget(nodeId: NodeId): void {
     this.known.delete(nodeId);
+    this.opening.delete(nodeId);
     this.asking.closed(nodeId);
   }
 
@@ -120,6 +132,7 @@ export class AppLinks {
 
   /** The person sent the tab elsewhere. */
   left(nodeId: NodeId): void {
+    this.opening.delete(nodeId);
     this.asking.left(nodeId);
   }
 
@@ -187,15 +200,19 @@ export class AppLinks {
   /** Its program's name, for its card; at once where the system has it at once. */
   private lookUp(nodeId: NodeId, pending: Pending): void {
     this.named(pending.link, (name) => {
-      if (this.asking.found(nodeId, pending, name)) this.deps.changed();
+      if (name === null) {
+        // Nothing true to say of a page's. An address the person entered is never without an answer.
+        if (this.asking.unknown(nodeId, pending) && !pending.asker) this.deps.failed(nodeId, `this “${kindName(pending.link.kind)}” link`);
+      } else if (this.asking.found(nodeId, pending, name)) this.deps.changed();
     });
   }
 
-  /** The name for a link's program, made fit for a card. Not to be had is none. */
-  private named(link: AppLink, then: (name: string) => void): void {
+  /** The name for a link's program, made fit for a card: empty for none, or Chord itself; null when it couldn't be told. */
+  private named(link: AppLink, then: (name: string | null) => void): void {
+    const other = (name: string) => (programName(name) === programName(this.deps.own) ? '' : programName(name));
     const name = this.deps.nameOf(link);
-    if (typeof name === 'string') then(programName(name));
-    else void name.catch(() => '').then((found) => then(programName(found)));
+    if (typeof name === 'string') then(other(name));
+    else void name.then(other, () => null).then(then);
   }
 
   /** The card doesn't wait for it: up to a second on macOS. */
@@ -212,17 +229,20 @@ export class AppLinks {
     );
   }
 
-  /** On a yes, by the program the person saw: one that took the kind of link since is asked about by itself. */
+  /**
+   * On a yes, by the program the person saw, and no other that took the kind of link since. Not once they've gone elsewhere or
+   * closed the tab; its page going on by itself, as many do once they've asked, takes nothing back.
+   */
   private open(nodeId: NodeId, answer: Yes): void {
+    this.opening.set(nodeId, answer);
     this.named(answer.link, (program) => {
-      if (program !== answer.program) {
-        this.asking.again(nodeId, answer, program);
-        return this.deps.changed();
-      }
+      if (this.opening.get(nodeId) !== answer) return;
+      this.opening.delete(nodeId);
+      if (program !== answer.program) return this.deps.failed(nodeId, answer.program);
       void this.handOver(answer.link).catch((error: unknown) => {
         // Never the address: a meeting's password can be in it.
         console.warn(`Opening a ${answer.link.kind} link failed:`, error instanceof Error ? error.name : 'unknown');
-        this.deps.failed(nodeId, program);
+        this.deps.failed(nodeId, answer.program);
       });
     });
   }
@@ -231,18 +251,6 @@ export class AppLinks {
   private async handOver(link: AppLink): Promise<void> {
     await this.deps.open(link);
   }
-}
-
-/** The documents around one in a frame, inside out: each could have put it there. */
-function aboveOf(frame: { parent: unknown } | null | undefined): string[] {
-  const found: string[] = [];
-  try {
-    for (let at = frame?.parent as { origin: string; parent: unknown } | null; at; at = at.parent as typeof at) found.push(at.origin);
-  } catch {
-    // Gone meanwhile: nobody's that can be told.
-    found.push('null');
-  }
-  return found;
 }
 
 /** Electron gives no frame for one that's gone: the tab's own can't be. */
