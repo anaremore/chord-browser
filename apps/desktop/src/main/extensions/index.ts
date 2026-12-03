@@ -35,6 +35,7 @@ import { writeRulesOnly } from './rules-only';
 import { putsScriptsInPages, ScriptsReady } from './scripts-ready';
 import { unpackInWorker } from './unpack';
 import { isNewerVersion, type WebStore } from './webstore';
+import { pageOf } from '../view-page';
 
 /**
  * One extension's update (download, unpack, load, the install step) fails if
@@ -56,6 +57,11 @@ export interface ExtensionsDeps {
   /** Do this once these commands may be done in this window: a Peek you've used there may ask first (#144), and it rejects if you stay. */
   onceMayDo<T>(commands: readonly Command[], work: () => T, w: AppWindow): Promise<T>;
   profileSession(profileId: string): Session;
+  /** An extension's popup's page is made, and a window of its own: what they ask is Chord's card over them (#750). */
+  popupMade(contents: WebContents): void;
+  ownWindowMade(window: BrowserWindow): void;
+  /** Whether the card over this page has the keyboard. */
+  cardHasKeys(contents: WebContents): boolean;
   /** What a page's first load waits for in its session (its proxy, its chord's ad-blocking rules; tabs.ts' whenProxied). */
   proxyReady?(session: Session): Promise<void> | null;
   /**
@@ -343,13 +349,15 @@ export class Extensions {
         this.pendingAnchor = null;
         const anchor = pending && pending.extensionId === extensionId && pending.windowId === w.id ? pending.anchor : null;
         this.popups.get(w.id)?.close();
-        const popup = new ExtensionPopup(w, {
+        const popup: ExtensionPopup = new ExtensionPopup(w, {
           extensionId,
           session: tab.session,
           url,
           anchor,
           proxyReady: this.deps.proxyReady ? (session) => this.deps.proxyReady!(session) : undefined,
           openTab: (link) => this.deps.dispatch({ t: 'tab.open', windowId: w.id, url: link }),
+          made: (contents) => this.deps.popupMade(contents),
+          cardHasKeys: () => this.deps.cardHasKeys(popup.view.webContents),
           onClosed: (reason) => {
             if (this.popups.get(w.id) === popup) this.popups.delete(w.id);
             if (reason === 'blur') this.lastBlurClose = { windowId: w.id, extensionId, at: Date.now() };
@@ -371,6 +379,7 @@ export class Extensions {
       webPreferences: { session: this.deps.profileSession(profileId), sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false },
     });
     this.popupWindows.add(win);
+    this.deps.ownWindowMade(win);
     win.on('closed', () => this.popupWindows.delete(win));
     win.webContents.setWindowOpenHandler(({ url: link }) => {
       const w = this.deps.lastWindow();
@@ -393,6 +402,12 @@ export class Extensions {
     };
     load();
     return win;
+  }
+
+  /** The popup whose page this is, and the window it's in. */
+  popupOf(contents: WebContents | undefined): { popup: ExtensionPopup; windowId: WindowId } | null {
+    for (const [windowId, popup] of this.popups) if (contents && pageOf(popup.view) === contents) return { popup, windowId };
+    return null;
   }
 
   /* ---------- Tabs and menus (called by Browser) ---------- */

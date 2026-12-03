@@ -356,6 +356,8 @@ export class Browser {
   private controlUps = 0;
   /** A popup window's page, and the tab it's from. */
   private readonly popupOpener = new WeakMap<WebContents, NodeId>();
+  /** Pages that are all of a window of their own: a website's popup, an extension's. */
+  private readonly ownWindows = new WeakMap<WebContents, BrowserWindow>();
   /** Tabs whose page waits for your answer, by that page (its view may be gone as it ends). */
   private readonly askingTabs = new WeakMap<WebContents, NodeId>();
   /** An outside agent's tab's page was made (S18): main/agents wires it (the typing pause, leaving without asking). */
@@ -540,6 +542,8 @@ export class Browser {
       stateFor: (contents) => this.dialogStateFor(contents),
       wire: (card) => {
         attachShortcuts(card, this.keyboard);
+        // An extension's popup goes as you look away from it, and from its card.
+        card.on('blur', () => this.extensions.popupOf(this.dialogCards.pageOf(card))?.popup.lostKeys());
         attachContextMenu(card, {
           surface: 'ui',
           inspect: !app.isPackaged,
@@ -554,7 +558,10 @@ export class Browser {
       card: (contents) => this.dialogCards.create(contents),
       // What the assistant's click sets off in a tab of yours (S18 A6): Cancel at once, and its chat says so.
       quiet: (contents) => userTabCatching(contents),
-      changed: (contents, asking) => this.markAsking(contents, asking),
+      changed: (contents, asking) => {
+        this.extensions.popupOf(contents)?.popup.asks(asking);
+        this.markAsking(contents, asking);
+      },
       frameHere: (processId, routingId) => Boolean(webFrameMain.fromId(processId, routingId)),
       run: (contents, code) => inDialogWorld(contents, code),
       address: (contents) => contents.mainFrame.url,
@@ -798,16 +805,7 @@ export class Browser {
         // round 3, B6). A popup's own popups count for the tab too (openerNodeId is the tab's).
         contents.once('destroyed', options.screenShare.popupOpened(openerNodeId));
         this.popupOpener.set(contents, openerNodeId);
-        this.pageDialogs.attach(contents);
-        this.leaveGuard.attach(contents);
-        // Its window asks its page as it closes, by itself (Electron's, not Chord's, as a tab's is).
-        const popup = BrowserWindow.fromWebContents(contents);
-        popup?.on('close', () => this.leaveGuard.windowCloses(contents, () => void (popup.isDestroyed() || popup.close())));
-        contents.on('did-start-navigation', (details) => {
-          if (details.isMainFrame) this.leaveGuard.started(contents, { byPage: Boolean(details.initiator), within: details.isSameDocument });
-          if (details.isMainFrame && !details.isSameDocument) this.leavingPage(contents, details.initiator);
-        });
-        contents.on('did-navigate', () => this.pageDialogs.arrived(contents));
+        this.asksInItsWindow(contents, BrowserWindow.fromWebContents(contents));
         this.safeBrowsing.attachPopup(contents, openerNodeId);
         options.adBlocking.attachPage(contents);
         this.effects.attachPage(contents);
@@ -981,6 +979,9 @@ export class Browser {
       dispatch: (command) => this.yours(command),
       onceMayDo: (commands, work, w) => this.onceMayDo(commands, work, w),
       profileSession: (profileId) => options.profileSession(profileId),
+      popupMade: (contents) => this.asksInCard(contents),
+      ownWindowMade: (window) => this.asksInItsWindow(window.webContents, window),
+      cardHasKeys: (contents) => Boolean(pageOf(this.dialogCards.over(contents) ?? undefined)?.isFocused()),
       proxyReady: (session) => options.proxyReady(session),
       tabMoves: this.tabs,
       root: options.extensions.root,
@@ -2293,7 +2294,7 @@ export class Browser {
     if (used.length === 0) return true;
     const peeks = new Map([...this.windows.values()].map((w) => [this.peeks.contents(w), w.id]));
     // A popup's own window stays as it is when its sign-ins' proxy changes.
-    const profileOf = (page: WebContents) => (this.popupOpener.has(page) ? undefined : this.options.adBlocking.profileOf(page));
+    const profileOf = (page: WebContents) => (this.ownWindows.has(page) ? undefined : this.options.adBlocking.profileOf(page));
     const pages = used.map((page): UsedPage<WebContents> => ({ page, nodeId: this.tabs.nodeFor(page), peekOf: peeks.get(page), profileId: profileOf(page) }));
     return this.leaveGuard.free(closedBy(this.store.state, commands, pages, () => uuidv7()), again, from, stayed);
   }
@@ -2385,8 +2386,7 @@ export class Browser {
   /** This page in front, with the keyboard: its tab, its window. False when it has no window to be in. */
   private bringUp(contents: WebContents, nodeId: NodeId | undefined, w: AppWindow | undefined): boolean {
     if (w && nodeId && !shownTabs(this.store.state, w.id).includes(nodeId)) this.store.dispatch({ t: 'tab.activate', windowId: w.id, nodeId });
-    const popup = this.popupOpener.has(contents) ? BrowserWindow.fromWebContents(contents) : null;
-    const window = w?.window ?? this.minis.windowFor(contents) ?? popup;
+    const window = w?.window ?? this.minis.windowFor(contents) ?? this.ownWindows.get(contents);
     if (!window || window.isDestroyed() || (w && w.peekContents !== contents && !w.paneContents.includes(contents))) return false;
     if (window.isMinimized()) window.restore();
     if (!window.isFocused()) window.focus();
@@ -2403,6 +2403,28 @@ export class Browser {
     if (node?.kind !== 'tab') return;
     const url = contents.mainFrame.url;
     if (node.url !== url) this.store.dispatch({ t: 'tab.updated', nodeId: node.id, url, title: contents.getTitle() });
+  }
+
+  /** What this page asks is Chord's card over it, for a page that's no tab's. (A tab's is told of its loads by tabs.ts.) */
+  private asksInCard(contents: WebContents): void {
+    this.pageDialogs.attach(contents);
+    contents.on('did-start-navigation', (details) => {
+      if (details.isMainFrame && !details.isSameDocument) this.leavingPage(contents, details.initiator);
+    });
+    contents.on('did-navigate', () => this.pageDialogs.arrived(contents));
+  }
+
+  /** The same for one that's all of its window, which asks before it goes. */
+  private asksInItsWindow(contents: WebContents, window: BrowserWindow | null): void {
+    this.leaveGuard.attach(contents);
+    contents.on('did-start-navigation', (details) => {
+      if (details.isMainFrame) this.leaveGuard.started(contents, { byPage: Boolean(details.initiator), within: details.isSameDocument });
+    });
+    this.asksInCard(contents);
+    if (!window) return;
+    this.ownWindows.set(contents, window);
+    // It asks its page as it closes, by itself (Electron's, not Chord's, as a tab's is).
+    window.on('close', () => this.leaveGuard.windowCloses(contents, () => void (window.isDestroyed() || window.close())));
   }
 
   /** A tab whose page waits for your answer, or doesn't any more: its row says so, it's kept awake, and the assistant is told. */
@@ -2423,15 +2445,17 @@ export class Browser {
   private placeDialogCard(contents: WebContents): void {
     for (const w of this.windows.values()) w.placeCards();
     this.minis.forContents(contents)?.placeCard();
-    const popup = this.popupOpener.has(contents) && !contents.isDestroyed() ? BrowserWindow.fromWebContents(contents) : null;
-    if (popup) placePopupCard(popup, this.dialogCards.over(contents));
+    const own = this.ownWindows.get(contents);
+    if (own && !own.isDestroyed()) placePopupCard(own, this.dialogCards.over(contents));
   }
 
   private dialogStateFor(contents: WebContents | undefined): Omit<PageDialogState, 'shown'> {
     const state = this.store.state;
     const nodeId = contents && (this.tabs.nodeFor(contents) ?? this.popupOpener.get(contents));
-    const w = contents && this.windowFor(contents);
-    const chordId = (nodeId ? nodeOf(state, nodeId)?.chordId : undefined) ?? (w ? state.windows[w.id]?.activeChordId : undefined);
+    const w = contents && this.windowFor(contents)?.id;
+    // An extension's popup: its window's chord. Its own window: that of the window you used last.
+    const windowId = w ?? this.extensions.popupOf(contents)?.windowId ?? this.lastNormalWindow()?.id;
+    const chordId = (nodeId ? nodeOf(state, nodeId)?.chordId : undefined) ?? (windowId ? state.windows[windowId]?.activeChordId : undefined);
     return {
       theme: (chordId ? state.chords[chordId]?.theme : undefined) ?? null,
       interface: state.settings.interface,

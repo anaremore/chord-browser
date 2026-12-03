@@ -1836,6 +1836,10 @@ export class AppWindow {
       const card = contents ? this.cardOver?.(contents) : null;
       return card && pageOf(card) ? [{ page, card, corners: page === peek ? radius.lg : frameRadius[platform] }] : [];
     });
+    // An extension's popup, over the pages.
+    const popup = this.floating?.view;
+    const asking = popup && pageOf(popup) ? this.cardOver(popup.webContents) : null;
+    if (popup && asking && pageOf(asking)) next.push({ page: popup, card: asking, corners: radius.md });
     if (next.length === 0 && this.cardsOn.length === 0) return;
     const root = this.window.contentView;
     for (const card of this.cardsOn) if (!next.some((n) => n.card === card)) takeCardOff(root, card);

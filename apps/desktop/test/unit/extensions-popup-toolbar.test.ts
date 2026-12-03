@@ -23,13 +23,15 @@ const tick = async () => {
 function open(waits: Array<ReturnType<typeof held>>) {
   const session = {};
   const asked: object[] = [];
-  const host = { showFloating: vi.fn(), hideFloating: vi.fn(), releaseFloating: vi.fn(), window: { isDestroyed: () => false, isFocused: () => true }, frameBounds: { x: 0, y: 0, width: 800, height: 600 } };
+  const host = { showFloating: vi.fn(), hideFloating: vi.fn(), releaseFloating: vi.fn(), placeCards: vi.fn(), window: { isDestroyed: () => false, isFocused: () => true }, frameBounds: { x: 0, y: 0, width: 800, height: 600 } };
   const popup = new ExtensionPopup(host as never, {
     extensionId: 'x',
     session: session as never,
     url: 'chrome-extension://x/popup.html',
     anchor: null,
     openTab: vi.fn(),
+    made: vi.fn(),
+    cardHasKeys: () => false,
     onClosed: vi.fn(),
     proxyReady: (s: object) => (asked.push(s), waits.find((w) => !w.over)?.promise ?? null),
   } as never);
@@ -60,8 +62,8 @@ describe('the toolbar’s extension popup waits for its session (#287)', () => {
   it('a wait that rejects (#299): over, it loads; the same rejected wait again doesn’t spin', async () => {
     const failed = Promise.reject(new Error('no'));
     failed.catch(() => {});
-    const host = { showFloating: vi.fn(), hideFloating: vi.fn(), releaseFloating: vi.fn(), window: { isDestroyed: () => false, isFocused: () => true }, frameBounds: { x: 0, y: 0, width: 800, height: 600 } };
-    const popup = new ExtensionPopup(host as never, { extensionId: 'x', session: {} as never, url: 'chrome-extension://x/popup.html', anchor: null, openTab: vi.fn(), onClosed: vi.fn(), proxyReady: () => failed } as never);
+    const host = { showFloating: vi.fn(), hideFloating: vi.fn(), releaseFloating: vi.fn(), placeCards: vi.fn(), window: { isDestroyed: () => false, isFocused: () => true }, frameBounds: { x: 0, y: 0, width: 800, height: 600 } };
+    const popup = new ExtensionPopup(host as never, { extensionId: 'x', session: {} as never, url: 'chrome-extension://x/popup.html', anchor: null, openTab: vi.fn(), made: vi.fn(), cardHasKeys: () => false, onClosed: vi.fn(), proxyReady: () => failed } as never);
     await tick();
     expect(((popup.view as unknown as FakeView).page as FakeContents).loadURL).toHaveBeenCalledOnce();
   });
@@ -73,5 +75,91 @@ describe('the toolbar’s extension popup waits for its session (#287)', () => {
     rules.resolve();
     await tick();
     expect(t.page.loadURL).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * What its page asks is a card over it (#750), which needs room. (extension-cards.spec.ts has the real thing; here is
+ * what it can't time.)
+ */
+describe('the toolbar’s extension popup while its page asks', () => {
+  function asker({ width = 1000, height = 700 } = {}) {
+    const keys = { page: false, card: false, window: true };
+    const made = vi.fn();
+    const onClosed = vi.fn();
+    const host = { showFloating: vi.fn(), releaseFloating: vi.fn(), placeCards: vi.fn(), window: { isDestroyed: () => false, isFocused: () => keys.window }, frameBounds: { width, height, frameTop: 0 } };
+    const popup = new ExtensionPopup(host as never, { extensionId: 'x', session: {} as never, url: 'chrome-extension://x/popup.html', anchor: null, openTab: vi.fn(), made, cardHasKeys: () => keys.card, onClosed } as never);
+    const view = popup.view as unknown as FakeView;
+    const page = view.page as FakeContents;
+    page.isFocused = () => keys.page;
+    const says = (size: string) => page.emit('console-message', { level: 'debug', frame: page.mainFrame, message: `chord-popup-size:${size}` });
+    const size = () => (({ width: w, height: h }) => [w, h])(view.setBounds.mock.lastCall![0] as { width: number; height: number });
+    return { popup, page, host, keys, made, onClosed, says, size };
+  }
+  const turn = () => new Promise((done) => setImmediate(done));
+
+  it('grows for it and is its own size after, though its page changes meanwhile', () => {
+    const t = asker();
+    expect(t.made).toHaveBeenCalledWith(t.page);
+    t.says('200x80');
+    expect(t.size()).toEqual([200, 80]);
+    t.popup.asks(true);
+    expect(t.size()).toEqual([340, 280]);
+    t.says('220x90');
+    expect(t.size()).toEqual([340, 280]);
+    t.popup.asks(false);
+    expect(t.size()).toEqual([220, 90]);
+  });
+
+  it('one with room stays as it is, and it’s never bigger than its window', () => {
+    const big = asker();
+    big.says('400x500');
+    big.popup.asks(true);
+    expect(big.size()).toEqual([400, 500]);
+    const tight = asker({ width: 320, height: 240 });
+    tight.says('100x100');
+    tight.popup.asks(true);
+    const [width, height] = tight.size();
+    expect([width! < 320, height! < 240]).toEqual([true, true]);
+  });
+
+  it('one that asks before it said its size: shown for that, and then it waits for its size where it is', () => {
+    const t = asker();
+    t.popup.asks(true);
+    expect(t.size()).toEqual([340, 280]);
+    expect(t.page.focus).toHaveBeenCalled();
+    t.popup.asks(false);
+    expect(t.size()).toEqual([340, 280]);
+    t.says('200x80');
+    expect(t.size()).toEqual([200, 80]);
+  });
+
+  it('goes as the keyboard leaves its page and its card, whichever had it; stays while one has it, or you’re in another app', async () => {
+    const t = asker();
+    t.says('200x80');
+    t.keys.card = true;
+    t.page.emit('blur');
+    await turn();
+    expect(t.popup.isClosed).toBe(false);
+    [t.keys.card, t.keys.window] = [false, false];
+    t.popup.lostKeys();
+    await turn();
+    expect(t.popup.isClosed).toBe(false);
+    t.keys.window = true;
+    t.popup.lostKeys();
+    await turn();
+    expect(t.onClosed.mock.calls).toEqual([['blur']]);
+    // Closed, its page is gone: its card's blur, and its last question's end, say nothing.
+    t.popup.lostKeys();
+    t.popup.asks(false);
+    await turn();
+    expect(t.onClosed).toHaveBeenCalledTimes(1);
+  });
+
+  it('asks nothing about leaving', () => {
+    const t = asker();
+    const event = { preventDefault: vi.fn() };
+    t.page.emit('will-prevent-unload', event);
+    expect(event.preventDefault).toHaveBeenCalled();
   });
 });

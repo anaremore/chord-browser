@@ -75,6 +75,7 @@ function setup() {
     lastWindowId: 'w1',
     minis: { count: 0, windowFor: () => undefined },
     popupOpener: new WeakMap(),
+    ownWindows: new WeakMap(),
     quitting: false,
     mayGoUntil: 0,
     controlUps: 0,
