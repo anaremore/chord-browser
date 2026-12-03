@@ -1009,8 +1009,11 @@ test('The assistant makes images with Codex: Claude says it can’t and offers C
     // Claude can't: it says so, and the reply offers Codex, which is asked again and makes it.
     await send(panel, 'draw a cartoon of this page');
     await expect(panel.getByText("Claude can't make images.")).toBeVisible();
+    expect(sessionFiles(setup)).toHaveLength(1);
     await panel.getByRole('button', { name: 'Make it with Codex' }).click();
     await expect(panel.getByText('Switched to Codex')).toBeVisible();
+    // Claude's copy of the chat goes with the switch: the chat won't have its id to delete it by (#735).
+    await expect.poll(() => sessionFiles(setup)).toEqual([]);
     await expect(panel.getByRole('status').filter({ hasText: 'Making an image…' })).toBeVisible();
     await expect(made(panel)).toBeVisible();
     await expect.poll(() => made(panel).evaluate((img) => (img as HTMLImageElement).naturalWidth)).toBe(64);
