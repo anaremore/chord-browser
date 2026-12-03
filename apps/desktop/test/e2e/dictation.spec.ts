@@ -55,8 +55,6 @@ async function open(microphone: boolean, { real, worker = WORKER, system = 'gran
     { profile: join(root, 'profile'), args: [...(microphone ? ['--use-fake-device-for-media-stream'] : []), ...(real ? [`--use-file-for-fake-audio-capture=${real.sound}%noloop`] : [])] },
   );
   if (process.platform !== 'linux') await app.evaluate(({ systemPreferences }, says) => void (systemPreferences.getMediaAccessStatus = () => says), system);
-  // Under headless Weston (CI's Wayland) no window ever says it has the keyboard, even after focus() (#340), and Chord listens only in one that has it.
-  if (process.env['XDG_SESSION_TYPE'] === 'wayland') await app.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows().forEach((w) => void (w.isFocused = () => true)));
   shell = await pageWhere(app, isShell);
   await runAction(shell, 'assistant.toggle');
   panel = shell.getByRole('complementary', { name: 'Assistant' });
@@ -65,6 +63,9 @@ async function open(microphone: boolean, { real, worker = WORKER, system = 'gran
   await panel.getByRole('button', { name: 'Got it' }).click();
   box = panel.getByRole('textbox', { name: 'Message' });
 }
+// Chord listens only in a window that has the keyboard, and under headless Weston none ever says so, even after focus() (#340). Its part
+// in saying yes is a unit's (press.ts); these rows come to Wayland before dictation is on (#803).
+test.skip(process.env['XDG_SESSION_TYPE'] === 'wayland', 'Headless Weston has no active window.');
 test.afterEach(async () => {
   // None yet, where a worker's first test is skipped.
   await app?.close();
