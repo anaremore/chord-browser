@@ -155,7 +155,8 @@ function AnswerTable({ columns, children }: { columns: number; children: ReactNo
     if (!el) return;
     const look = () => setScrolls(el.scrollWidth > el.clientWidth);
     look();
-    // The panel's width changes, and the table's own as it's written.
+    // The panel's width changes, and the table's own as it's written. (A page with nothing to watch with looks once.)
+    if (typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(look);
     observer.observe(el);
     observer.observe(el.firstElementChild!);

@@ -47,4 +47,9 @@ describe('a reply that’s being written', () => {
     show({ text: 'Before:\n---', images: false });
     expect(dividers()).toBe(1);
   });
+
+  it('draws a table where there’s nothing to watch its width with', () => {
+    show({ text: '| A |\n|---|\n| 1 |\n', images: false });
+    expect(container.querySelectorAll('td').length).toBe(1);
+  });
 });

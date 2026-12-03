@@ -7,13 +7,6 @@
  * never something else first.
  */
 
-/**
- * What's drawn inside a line, by its group: a citation (1, 2), code (3), bold (4), italics (5), a link with a name (6, 7) or
- * bare (8), a tab's handle (9, 10), the mark for Codex's button (11), and what begins with three stars (12): bold italics
- * (13) where three end it (14), and otherwise words as they are, so that half of it is never bold first.
- */
-export const INLINE = /\[\[(t\d{1,4}):"([^"\]\n]{1,300})"\]\]|(`[^`\n]+`)|(\*\*[^*\n]+\*\*)|(\*[^*\n]+\*)|!?\[([^\]\n]{0,200})\]\((https?:\/\/[^\s)]+)\)|(https?:\/\/[^\s<>()]+[^\s<>().,;:!?'"])|(?<![\w./-])((?:[Tt]ab )?(t\d{1,3}))(?![\w-]|\.\w)|(\[\[make-image\]\])|(\*\*\*([^*\n]+)(\*\*\*|\*{0,2}))/g;
-
 export type Align = 'start' | 'center' | 'end';
 export type Block =
   | { is: 'text' | 'heading' | 'code'; text: string }
@@ -31,18 +24,30 @@ export interface Point {
 /** Quotations and lists in others, at most: deeper ones show as they were written, or at the last one's level. */
 const DEEPEST = 4;
 
+// Every expression here is read over whatever a model wrote, 100,000 letters of it or so: none may take longer than its
+// length (reply-blocks.test.ts times each one).
+
+/**
+ * What's drawn inside a line, by its group: a citation (1, 2), code (3), bold (4), italics (5), a link with a name (6, 7) or
+ * bare (8), a tab's handle (9, 10), the mark for Codex's button (11), and what begins with three stars (12): bold italics
+ * (13) where three end it (14). Where one or two end what they began, it's all words as they are, so that half of it is
+ * never bold first; where nothing does, only the three stars are, and what follows is read as ever.
+ */
+export const INLINE =
+  /\[\[(t\d{1,4}):"([^"\]\n]{1,300})"\]\]|(`[^`\n]+`)|(\*\*[^*\n]+\*\*)|(\*[^*\n]+\*)|!?\[([^\]\n]{0,200})\]\((https?:\/\/[^\s)]{1,2048})\)|(https?:\/\/[^\s<>()]+[^\s<>().,;:!?'"])|(?<![\w./-])((?:[Tt]ab )?(t\d{1,3}))(?![\w-]|\.\w)|(\[\[make-image\]\])|(\*\*\*(?:(?=[^*\s])(?:([^*\n]*[^*\s])(\*\*\*)|(?:(?!:\/\/)[^*\n[`])*(?<![\s*])\*{1,2}(?![*\w])))?)/g;
+
 /**
  * Three ticks or more, and a language (with another tick behind them, it's code in a sentence), or three tildes or more and
  * a language of one word at most: more than that is something somebody said.
  */
-const FENCE = /^( *)(`{3,}(?=[^`]*$)|~{3,}(?=[ \t]*[^ \t]*[ \t]*$))/;
-const HEADING = /^ {0,3}#{1,6}\s+(.*)$/;
+const FENCE = /^( *)(`{3,}(?=[^`]*$)|~{3,}(?!~)(?=(?:[ \t]*[^ \t]+)?[ \t]*$))/;
+const HEADING = /^ {0,3}#{1,6}\s+([^]*)$/;
 /** Five digits or more are a number that a line begins with, not a point's. */
 const LIST = /^(\s*)(?:[-*]\s+|•\s*|(\d{1,4}[.)])\s+)/;
 const QUOTE = /^ {0,3}> ?/;
 const DIVIDER = /^ {0,3}([-*_])(?: *\1){2,} *$/;
 /** All there is of a last line, when it may still become a divider, a point, a table's line, a heading or code, or just words. */
-const UNDECIDED = /^(?:[-*_|: ]+|\d{1,4}[.)]|•|#{1,6}|`{1,2}|`{3,}[^`]*|~{1,2}|~{3,}.*)$/;
+const UNDECIDED = /^(?:[-*_|: ]+|\d{1,4}[.)]|•|#{1,6}|`{1,2}|`{3,}[^`]*|~{1,2}|~{3,}[^]*)$/;
 /** What the line under a table's head is made of. */
 const UNDER_HEAD = /^[-|: ]*$/;
 /**
@@ -51,6 +56,14 @@ const UNDER_HEAD = /^[-|: ]*$/;
  * a number, and neither begins nor ends with a space.
  */
 const CELL_PART = /\\\||\[\[t\d{1,4}:"[^"\]\n]{1,300}"\]\]|`(?:\\\||[^`|])+`|(?<![\p{L}\p{N}])`(?!\s)[^`]+(?<!\s)`|\||[^\\|`[]+|[^]/gu;
+/** A new line in a cell. */
+const BREAK = /<br ?\/?>/gi;
+/** A cell of the line under a table's head. */
+const ALIGNS = /^:?-+:?$/;
+const LINE_END = /\r\n?/g;
+
+/** Every expression here, for the test that times them. */
+export const EXPRESSIONS = { INLINE, FENCE, HEADING, LIST, QUOTE, DIVIDER, UNDECIDED, UNDER_HEAD, CELL_PART, BREAK, ALIGNS, LINE_END };
 
 /** A table row's cells. */
 function cellsOf(line: string): string[] {
@@ -62,7 +75,7 @@ function cellsOf(line: string): string[] {
     // A citation is as written, its words and all: it's numbered by them.
     else if (part.startsWith('[[')) cells[cells.length - 1] += part;
     // A new line in a cell can only be written as `<br>`: it's a new line here, and no other tag is anything.
-    else cells[cells.length - 1] += part === '\\|' ? '|' : part.replace(/<br ?\/?>/gi, '\n');
+    else cells[cells.length - 1] += part === '\\|' ? '|' : part.replace(BREAK, '\n');
   }
   // The bars at a row's ends are its edges.
   if (cells.length > 1 && !cells[0]!.trim()) cells.shift();
@@ -79,7 +92,7 @@ function cellsOf(line: string): string[] {
 function alignOf(line: string | undefined): Align[] | null {
   if (!line?.includes('|')) return null;
   const cells = cellsOf(line);
-  if (!cells.every((cell) => /^:?-+:?$/.test(cell))) return null;
+  if (!cells.every((cell) => ALIGNS.test(cell))) return null;
   return cells.map((cell) => (cell.endsWith(':') ? (cell.startsWith(':') ? 'center' : 'end') : 'start'));
 }
 
@@ -106,7 +119,7 @@ const closes = (fence: RegExpExecArray, line: string): boolean => isMark(fence, 
 export function replyBlocks(text: string, writing = false, depth = 0): Block[] {
   const blocks: Block[] = [];
   // A line ends the same however it's written; what's in a quotation or a point has been through here.
-  const lines = (depth === 0 ? text.replace(/\r\n?/g, '\n') : text).split('\n');
+  const lines = (depth === 0 ? text.replace(LINE_END, '\n') : text).split('\n');
   const last = lines.length - 1;
   const isQuote = (line: string) => depth < DEEPEST && QUOTE.test(line);
   const tableAt = (i: number): Align[] | null => (lines[i]!.includes('|') && !(writing && i + 1 === last) ? alignOf(lines[i + 1]) : null);
@@ -189,7 +202,8 @@ export function replyBlocks(text: string, writing = false, depth = 0): Block[] {
           if (next > last || indentOf(lines[next]!) < widthOf(first[1]!) + 2) break;
           while (i <= next) own.push(lines[i++]!);
           by ??= indentOf(lines[next]!);
-          open = FENCE.exec(lines[next]!);
+          // A fence is read where it stands in the point: tabs and all.
+          open = FENCE.exec(outdent(lines[next]!, by));
         }
         const column = by ?? widthOf(point[0]);
         const held = inner([said, ...own.map((l) => outdent(l, column))], i);
