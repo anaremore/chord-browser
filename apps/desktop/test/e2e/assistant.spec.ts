@@ -1280,7 +1280,8 @@ test('the line above the message box makes it taller, a share of the panel, till
         window!.setSize(was[0]!, 480);
         return was;
       });
-      await expect.poll(tall).toBeLessThan(460);
+      // The panel fills the window but for its edges; on macOS there's no title strip above it, so it's 472 there.
+      await expect.poll(tall).toBeLessThan(480);
       // What's between the reading choice and the line is the chat's: a quarter of the panel at least.
       const gap = async () => {
         const reads = (await panel.getByRole('button', { name: 'Reads this tab' }).boundingBox())!;

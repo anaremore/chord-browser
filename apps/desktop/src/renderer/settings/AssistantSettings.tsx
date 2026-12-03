@@ -166,7 +166,7 @@ export function AssistantSettings({ snapshot }: { snapshot: SettingsSnapshot }) 
       <div className={`${styles.group} ${styles.groupAfter}`}>
         <Row
           label="Never read"
-          description="Sites it can't read or have attached, whatever a chat allows. Private windows, Chord's pages and form fields are never read."
+          description="Sites it can't read or have attached, whatever a chat allows. Private windows, Chord's pages and form fields are never read. A picture of another site's page can still show their images and videos."
           control={
             <span className={styles.slider}>
               <input
