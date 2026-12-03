@@ -40,6 +40,7 @@
     "src/main/dictation/microphone.ts",
     "src/main/dictation/page.ts",
     "src/main/dictation/session.ts",
+    "src/main/dictation/steps.ts",
     "src/main/dictation/walls.ts",
     "src/main/dictation/words.ts",
     "src/main/schemes.ts",

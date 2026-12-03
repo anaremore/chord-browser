@@ -1,6 +1,6 @@
 /**
- * The one speech model Chord loads (S21): Parakeet TDT 0.6b v3 by NVIDIA (CC BY 4.0), int8, converted. Written by
- * scripts/speech-model/pins.mjs; never by hand. A module of its own, so only what loads the model carries the list.
+ * Parakeet TDT 0.6b v3 by NVIDIA (CC BY 4.0), int8, converted (S21): what Chord loads of it. Written by
+ * scripts/speech-model/pins.mjs; never by hand. A module of its own, so only what loads a model carries its list.
  */
 
 export interface SpeechModelFile {
@@ -94,7 +94,7 @@ export const SPEECH_MODEL: readonly SpeechModelFile[] = [
   },
 ];
 
-/** The model's list of words' bits: main's own, never the engine page's. */
+/** A model's list of words' bits: main's own, never the engine page's. */
 export const SPEECH_TOKENS = 'tokens.txt';
 
 /** The last token in it: nothing said. */
