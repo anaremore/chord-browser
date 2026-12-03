@@ -79,7 +79,7 @@ const draft = async () => (await view()).draft;
 const asked = () => app.evaluate(() => (globalThis as { asked?: unknown[] }).asked!.splice(0));
 const said = () => shell.getByTestId('announcer');
 const slow = { level: 0, seconds: 1, slow: true };
-/** Whether the cursor can be seen in the box: its line, by a copy of the text up to it. */
+/** True where the cursor can be seen in the box, or where it is instead: its line, by a copy of the text up to it. */
 const cursorInSight = () =>
   box.evaluate((el: HTMLTextAreaElement) => {
     const copy = el.cloneNode() as HTMLTextAreaElement;
@@ -88,7 +88,9 @@ const cursorInSight = () =>
     el.parentElement!.append(copy);
     const bottom = copy.scrollHeight;
     copy.remove();
-    return el.scrollHeight > el.clientHeight && bottom <= el.scrollTop + el.clientHeight + 1 && bottom > el.scrollTop;
+    const sees = el.scrollHeight > el.clientHeight && bottom <= el.scrollTop + el.clientHeight + 1 && bottom > el.scrollTop;
+    // (Seen once on GitHub's Windows, and not in 70 runs after: the numbers, should it be again.)
+    return sees || JSON.stringify({ bottom, top: el.scrollTop, shows: el.clientHeight, all: el.scrollHeight, at: el.selectionEnd, of: el.value.length, width: el.offsetWidth, focus: document.hasFocus(), readOnly: el.readOnly, scale: devicePixelRatio });
   });
 
 test('the words are over the box, and go in it once: one Undo takes them out, and what you’d typed before is still there for the next', async () => {
@@ -381,14 +383,20 @@ test('the keyboard stays the box’s after a click on the words; with some of th
 test('a long one as it ends: the cursor is in sight, at the end and in the middle; also with words that come all at once', async () => {
   const words = Array.from({ length: 300 }, (_, i) => `word${i}`).join(' ');
   for (const after of ['', ` ${words}`]) {
-    for (const atOnce of [false, true]) {
+    for (const atOnce of [false, true, 'and a moment later it’s over'] as const) {
       await box.fill(`start${after}`);
       await box.evaluate((el: HTMLTextAreaElement) => el.setSelectionRange(5, 5));
       await begin();
-      if (atOnce) await send(sign('working'), ['words', { text: words, how: 'all' }], sign('off'));
+      if (atOnce) await send(sign('working'), ['words', { text: words, how: 'all' }], ...(atOnce === true ? [sign('off')] : []));
       else await send(more(words), sign('working'), sign('off'));
+      // The box is drawn once in between.
+      if (atOnce && atOnce !== true) {
+        await shell.waitForTimeout(100);
+        await send(sign('off'));
+      }
+      await expect(panel.locator('[data-dictating]')).toHaveCount(0);
       await expect(box).toBeEditable();
-      await expect.poll(cursorInSight, `${after ? 'in the middle' : 'at the end'}${atOnce ? ', at once' : ''}`).toBe(true);
+      await expect.poll(cursorInSight, `${after ? 'in the middle' : 'at the end'}${atOnce ? `, at once${atOnce === true ? '' : ` ${atOnce}`}` : ''}`).toBe(true);
     }
   }
 });

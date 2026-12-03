@@ -94,7 +94,7 @@ async function run(sim: Sim): Promise<void> {
         }
         // However it ends: what came is as it was said it stays, and otherwise the box is as it was. (After a failure, its line alone goes.)
         if (sign.is === 'off' && talk && ['listening', 'working'].includes(is(place.window)) && talk.box.length > 0) {
-          const stays = !talk.alone && (talk.stays || !ending);
+          const stays = talk.stays || !ending;
           check((talk.ended === null) === stays, stays ? 'what came was taken out' : 'what came was left there');
         }
         if (sign.is === 'off') signs.delete(place.window);
@@ -108,6 +108,7 @@ async function run(sim: Sim): Promise<void> {
         if (is(place.window) === 'failed') return check(how === (talk.box.length > 0 ? 'more' : 'all'), 'what was left is put after the rest');
         check(['listening', 'working'].includes(is(place.window)), `put while it’s ${is(place.window)}`);
         check(how === 'more', 'step by step');
+        check(!talk.alone, 'shown, and you aren’t in its window');
         for (const word of text.trim().split(' ')) {
           const [who, n] = word.split('.').map(Number) as [number, number];
           check(who === talks.length - 1, `another’s words: ${word}`);
@@ -159,6 +160,7 @@ async function run(sim: Sim): Promise<void> {
   };
   const focus = (w: string) => {
     const now = talks.at(-1);
+    // (What waited comes with it.)
     if (now?.place.window === w) now.alone = false;
     dictation.focus(w);
   };

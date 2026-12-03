@@ -1044,20 +1044,37 @@ describe('words as you talk', () => {
     }
   });
 
-  it('you left while the system asked, and words came in that second: they’re taken back, whatever ends it', async () => {
-    for (const end of [() => void vi.advanceTimersByTime(FOCUS_MS), (d: Dictation) => d.done('w1'), (d: Dictation) => d.letGo('w1'), (d: Dictation) => d.blur('w1'), (d: Dictation) => d.lock(), (d: Dictation) => d.cancel('w1'), (d: Dictation) => d.cancelAll(), (d: Dictation) => d.moved('w1', null), (d: Dictation) => d.quit()]) {
+  it('you left while the system asked: what’s written in that second is nowhere, whatever ends it, and there as soon as you’re back', async () => {
+    const left = async () => {
       const t = steps();
       t.dictation.start(A);
       t.dictation.blur('w1');
       const { heard } = t.microphone();
       heard.started();
-      for (let left = stepEnd(0); left > 0; left -= 1600) heard.samples(new Int16Array(1600).fill(3000));
+      for (let more = stepEnd(0); more > 0; more -= 1600) heard.samples(new Int16Array(1600).fill(3000));
       t.given[0]!.says(' One');
       await settle();
-      expect(t.words).toEqual([[A, '+One']]);
+      expect(t.words).toEqual([]);
+      return t;
+    };
+    for (const end of [() => void vi.advanceTimersByTime(FOCUS_MS), (d: Dictation) => d.done('w1'), (d: Dictation) => d.letGo('w1'), (d: Dictation) => d.blur('w1'), (d: Dictation) => d.lock(), (d: Dictation) => d.cancel('w1'), (d: Dictation) => d.cancelAll(), (d: Dictation) => d.moved('w1', 'another'), (d: Dictation) => d.moved('w1', null), (d: Dictation) => d.quit()]) {
+      const t = await left();
       end(t.dictation);
-      expect([t.words, t.sign()!.is]).toEqual([[[A, '+One'], [A, '-']], 'off']);
+      expect([t.words, t.sign()]).toEqual([[], { is: 'off' }]);
     }
+    const t = await left();
+    t.dictation.focus('w1');
+    expect([t.words, t.sign()!.is]).toEqual([[[A, '+One']], 'listening']);
+  });
+
+  it('cancelled by the one who’s told of the words, as they’re put: they’re taken back', async () => {
+    const t = steps();
+    t.talk(seconds(2));
+    const { put } = t.deps;
+    t.deps.put = (...all) => (put(...all), t.dictation.cancel('w1'));
+    t.given[0]!.says(' One');
+    await settle();
+    expect([t.words, t.sign()]).toEqual([[[A, '+One'], [A, '-']], { is: 'off' }]);
   });
 
   it('with no speech in ten seconds its words wait, and are offered after; a word that comes a step late counts', async () => {
@@ -1219,7 +1236,7 @@ describe('words as you talk', () => {
     await settle();
     t.given[0]!.says(' One');
     await settle();
-    expect([t.words, t.sign()]).toEqual([[[A, '+One']], { is: 'off' }]);
+    expect([t.words, t.sign()]).toEqual([[[A, '+One']], { is: 'off', stopped: true }]);
 
     // The same as Try again puts them in: what was left out isn't offered for a dictation that's over.
     t.talk(seconds(2));
@@ -1246,7 +1263,7 @@ describe('words as you talk', () => {
     t.deps.put = () => t.dictation.cancelAll();
     t.dictation.again('w1');
     await settle();
-    expect(t.sign()).toEqual({ is: 'off' });
+    expect(t.sign()).toEqual({ is: 'off', stopped: true });
   });
 
   it.each([

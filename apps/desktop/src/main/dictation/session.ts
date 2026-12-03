@@ -226,8 +226,10 @@ export class Dictation {
     const session = this.of(window);
     if (!session) return;
     session.focused = true;
-    if (session.alone) clearTimeout(session.alone);
+    if (!session.alone) return;
+    clearTimeout(session.alone);
     session.alone = null;
+    if (session.writer.takes === 'steps') this.flow(session);
   }
 
   /** The computer locks: the microphone closes now, and what was heard is written down. */
@@ -490,6 +492,8 @@ export class Dictation {
 
   /** The words of the steps that are written down go in the box, in order, with nothing missing between them. */
   private flow(session: Session): void {
+    // You left its window while the system asked: till you're back they're nowhere, not in the chat's draft either, so there's nothing to take out again.
+    if (session.alone) return;
     const { pieces } = session;
     for (; session.seen < pieces.length; session.seen++) {
       const { text } = pieces[session.seen]!;
@@ -497,16 +501,18 @@ export class Dictation {
       if (!text || !pieces.slice(Math.max(0, session.seen - HEARD_STEPS), session.seen + 1).some((piece) => piece.speech)) continue;
       const words = follow(session.said, text);
       if (!words) continue;
+      const { said } = session;
+      // Before they're put: whoever is told of them may end it, and take them back.
+      session.said += words;
       try {
         this.deps.put(session.place, words, 'more', false);
       } catch {
         // Not in the box. They're written down, and Try again puts them there.
+        session.said = said;
         session.problem ??= 'engine';
         return;
       }
-      // Whoever was told of them may have ended it.
       if (this.session !== session) return;
-      session.said += words;
       pieces[session.seen]!.put = true;
     }
   }
@@ -571,17 +577,15 @@ export class Dictation {
     // It's over already, and another may have the box by now.
     if (this.session !== session) return;
     this.session = null;
-    // You're not in its window, and never were as it listened: nothing of that is anyone's.
-    const back = words === 'back' || session.alone !== null;
     this.clear(session);
     this.shut(session);
     this.wipe(session);
     quietly(() => session.writer.cancel(session.id));
     // After a failure they're in the box already, and what's closed is its line.
-    if (back && session.said !== '' && session.is !== 'failed') quietly(() => this.deps.takeBack(session.place));
+    if (words === 'back' && session.said !== '' && session.is !== 'failed') quietly(() => this.deps.takeBack(session.place));
     // Someone told of it may have started another there: its sign stays.
     if (this.of(session.place.window)) return;
-    quietly(() => this.deps.show(session.place, { is: 'off', ...slow(session), ...(words === 'stays' && !back && session.said !== '' && { stopped: true }) }));
+    quietly(() => this.deps.show(session.place, { is: 'off', ...slow(session), ...(words === 'stays' && session.said !== '' && { stopped: true }) }));
   }
 
   private shut(session: Session): void {

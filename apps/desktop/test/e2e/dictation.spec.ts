@@ -12,8 +12,6 @@ import { appDir, capturesDir, closeSettings, fakeClaude, isSettings, isShell, la
 import { failOnMainErrors } from './main-errors';
 
 failOnMainErrors();
-// Headless Weston never says that a window has the keyboard (#340), and something else is missing there too: #803 finds it, before dictation is on.
-test.skip(process.env['XDG_SESSION_TYPE'] === 'wayland', 'Listening needs a window with the keyboard.');
 
 /** The model's list of words, and a worker that writes them down for any sound. */
 const TOKENS = ['▁with', '▁the', '▁other', '▁one', '.', '▁I', '▁think', '▁um', '▁it', '▁costs', '▁five', '▁dollars', '<blk>'].map((token, i) => `${token} ${i}`).join('\n');
@@ -75,6 +73,9 @@ async function open(microphone: boolean, { real, live = false, worker = live ? L
   await panel.getByRole('button', { name: 'Got it' }).click();
   box = panel.getByRole('textbox', { name: 'Message' });
 }
+// Chord listens only in a window that has the keyboard, and under headless Weston none ever says so, even after focus() (#340). Its part
+// in saying yes is a unit's (press.ts); these rows come to Wayland before dictation is on (#803).
+test.skip(process.env['XDG_SESSION_TYPE'] === 'wayland', 'Headless Weston has no active window.');
 test.afterEach(async () => {
   // (A worker whose first test is skipped has none.)
   await app?.close();
