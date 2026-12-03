@@ -111,7 +111,7 @@ export function duetScope(chat: DuetChat, host: DuetHost, actions = false, goOut
   /** An agent's tab the user hasn't pointed at: left out of everything the chat sees. */
   const unpointed = (node: TabNode) => host.agentOf(node) !== null && !chat.pointed.has(node.id);
   const readable = (node: TabNode) => host.readable(node) && !unpointed(node);
-  /** What the last read's row says it read: its address, or a PDF's pages. */
+  /** The last read's row: what it was called, and its address or a PDF's pages. */
   let lastRead: string | null = null;
   return {
     agent: chat.control,
@@ -227,8 +227,9 @@ export function duetScope(chat: DuetChat, host: DuetHost, actions = false, goOut
     activity: async (tool, summary, detail, ok) => {
       // One page Chord reads on in by itself is one read, with the row it has (#819). Anything else it read shows.
       if (tool === 'read_tab' && ok) {
-        if (chat.readingOn && detail === lastRead) return;
-        lastRead = detail;
+        const row = `${summary}\n${detail}`;
+        if (chat.readingOn && row === lastRead) return;
+        lastRead = row;
       }
       await host.activity(chat, tool, summary, detail, ok);
     },

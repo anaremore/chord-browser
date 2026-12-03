@@ -83,6 +83,10 @@ describe('A long page’s row in the chat (#819)', () => {
     await read('https://mine.test/');
     await read('https://mine.test/');
     expect(rows).toEqual(['Read https://mine.test/']);
+    // Another PDF with as many pages came in its place.
+    await t.scope.activity('read_tab', 'Read “One”', 'PDF, 10 pages', true);
+    await t.scope.activity('read_tab', 'Read “Two”', 'PDF, 10 pages', true);
+    expect(rows.splice(1)).toEqual(['Read “One” PDF, 10 pages', 'Read “Two” PDF, 10 pages']);
     // It went somewhere else as a part was read, and a part that failed.
     await read('https://mine.test/next');
     await read('crashed', false);
