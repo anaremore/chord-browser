@@ -317,6 +317,38 @@ test('The assistant on a model on this computer: chosen in Settings, says it’s
   }
 });
 
+test('No Ollama yet, then no model in it: Setup and Settings each have the way to get what’s missing', async () => {
+  const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
+  const empty = createServer((_req, res) => res.end(JSON.stringify({ models: [] })));
+  await new Promise<void>((done) => empty.listen(0, '127.0.0.1', done));
+  const { port } = empty.address() as AddressInfo;
+  await new Promise((done) => empty.close(done));
+  const app = await launch(profile, { OLLAMA_HOST: `127.0.0.1:${port}` });
+  try {
+    const shell = await shellOf(app);
+    await runAction(shell, 'assistant.toggle');
+    const panel = shell.getByRole('complementary', { name: 'Assistant' });
+    await expect(panel.getByText('Not running')).toBeVisible();
+    await panel.screenshot({ path: join(capturesDir, 'assistant-local-none.png') });
+    await runAction(shell, 'app.settings');
+    const settings = await pageWhere(app, isSettings);
+    await settings.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: 'Assistant' }).click();
+    await expect(settings.getByText('Not running. Start it to use a model on this computer.')).toBeVisible();
+    await expect(settings.getByRole('button', { name: 'How to install Ollama' })).toBeVisible();
+    await settings.screenshot({ path: join(capturesDir, 'settings-assistant-local-none.png') });
+    // Started, with nothing in it.
+    await new Promise<void>((done) => empty.listen(port, '127.0.0.1', done));
+    await settings.getByRole('button', { name: 'Check again' }).click();
+    await expect(settings.getByText('Running, but it has no models yet.')).toBeVisible();
+    await expect(settings.getByRole('button', { name: 'Find a model' })).toBeVisible();
+    await expect(settings.getByRole('button', { name: 'How to install Ollama' })).toHaveCount(0);
+    await expect(panel.getByRole('button', { name: 'Find a model' })).toBeVisible();
+  } finally {
+    await app.close();
+    empty.close();
+  }
+});
+
 test('Someone who uses Claude Code, with Ollama running: Chord never contacts it, at launch, in a chat, in the model menu or after a relaunch, until they turn it on', async () => {
   const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
   const config = mkdtempSync(join(tmpdir(), 'chord-claude-'));

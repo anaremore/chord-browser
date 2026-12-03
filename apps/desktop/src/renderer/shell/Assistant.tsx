@@ -23,6 +23,8 @@ import {
   ASSISTANT_SCOPE_SHORT,
   ASSISTANT_SCOPES,
   LOCAL_WARNING,
+  OLLAMA_DOWNLOAD,
+  OLLAMA_MODELS,
   modelSize,
   runsHere,
   fieldCount,
@@ -1118,11 +1120,11 @@ function OllamaSetup({ view, windowId, models }: { view: AssistantView; windowId
         <p className={styles.providerNote}>{LOCAL_WARNING}</p>
       </div>
       {!models ? (
-        <button type="button" className={styles.quiet} onClick={() => open('https://ollama.com/download')}>
+        <button type="button" className={styles.quiet} onClick={() => open(OLLAMA_DOWNLOAD)}>
           How to install
         </button>
       ) : models.length === 0 ? (
-        <button type="button" className={styles.quiet} onClick={() => open('https://ollama.com/library')}>
+        <button type="button" className={styles.quiet} onClick={() => open(OLLAMA_MODELS)}>
           Find a model
         </button>
       ) : (
