@@ -64,10 +64,16 @@ it('only the published file is read, and only what’s right is put in place', a
   // It comes out otherwise than what's pinned: what was there stays.
   put(model);
   mkdirSync(to);
-  writeFileSync(join(to, 'old'), '');
+  writeFileSync(join(to, 'tokens'), 'the last one');
   const [, ...others] = files.ours;
   expect(await make(from, to, { ...files, ours: [pin('encoder.onnx', Buffer.from('x')), ...others] })).toBe('They didn’t come out right: encoder.onnx.');
-  expect([left(), readdirSync(to)]).toEqual([['to'], ['old']]);
+  expect([left(), readFileSync(join(to, 'tokens'), 'utf8')]).toEqual([['to'], 'the last one']);
+  // A folder of yours, named by mistake, or a file: refused before anything is read, and untouched.
+  const mine = join(folder, 'Documents');
+  mkdirSync(join(mine, 'letters'), { recursive: true });
+  writeFileSync(join(mine, 'tokens'), 'mine');
+  for (const wrong of [mine, join(mine, 'tokens')]) expect(await make(from, wrong, files)).toContain('Name another folder.');
+  expect([readdirSync(mine).sort(), readFileSync(join(mine, 'tokens'), 'utf8')]).toEqual([['letters', 'tokens'], 'mine']);
   expect(await make(from, to, files)).toBeNull();
   expect([left(), readdirSync(to).sort()]).toEqual([['to'], ['decoder', 'encoder.data', 'encoder.onnx', 'joiner', 'tokens']]);
   expect(existsSync(join(from, 'published'))).toBe(true);

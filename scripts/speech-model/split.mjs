@@ -9,7 +9,7 @@
  * until then they're in a folder of their own beside it.
  */
 import { createHash } from 'node:crypto';
-import { closeSync, copyFileSync, createReadStream, existsSync, fstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, renameSync, rmSync, statSync, writeSync } from 'node:fs';
+import { closeSync, copyFileSync, createReadStream, existsSync, fstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, writeSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -122,6 +122,9 @@ async function wrong(folder, files) {
 /** From the folder with the published files to Chord's. Null, or why not; then nothing is in `to` that wasn't before. */
 export async function make(from, to, { published = PUBLISHED, ours = pins() } = {}) {
   if (ours.length !== 5) return 'The list of files can’t be read.';
+  // It's replaced, so it has to be ours, or nothing: never a folder someone named by mistake.
+  const names = ours.map(({ name }) => name);
+  if (existsSync(to) && !(statSync(to).isDirectory() && readdirSync(to).every((name) => names.includes(name)))) return `${to} isn’t empty, and isn’t only the speech model. Name another folder.`;
   const copied = ours.filter(({ name }) => !SPLIT.includes(name));
   const bad = await wrong(from, [published, ...copied]);
   if (bad.length) return `Not the published files: ${bad.join(', ')}.`;
