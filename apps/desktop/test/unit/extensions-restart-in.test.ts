@@ -32,6 +32,7 @@ function setup() {
     loading: new Set(),
     unloadable: new Set(),
     starting: false,
+    scripts: { pending: () => null, hold: vi.fn() },
     restartAfterStart: new Set(),
     sync: vi.fn(),
     startLoading: () => new Promise<void>((r) => (finishLoading = r)),
