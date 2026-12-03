@@ -2523,9 +2523,11 @@ export class AssistantService {
     const gone = new Set(removed.map((t) => t.id));
     for (const [key, state] of [...this.threads]) {
       const removedHere = Boolean(state.thread && gone.has(state.thread.id));
-      // A chat answering now stays as it is, unless it's one that went.
-      if (state.streaming && !removedHere) continue;
+      // A chat with a message under way, on its way or waiting its turn stays as it is, unless it's one that went.
+      if (!removedHere && (state.streaming || state.sending || state.queue.length > 0)) continue;
+      // Its session answers into the chat as it was in memory, so it goes too (#772): the next message goes on with the saved one.
       if (removedHere) this.end(key);
+      else this.close(state);
       this.threads.delete(key);
     }
     for (const id of gone) {
