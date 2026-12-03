@@ -60,7 +60,7 @@ Queued work without fixed dates, grouped by what it unlocks.
 - **Share a tab and let an agent act in it.** Opt-in acting on a tab you explicitly share with an outside agent, extending today's read-only tab sharing ([S18](docs/decisions/S18-agent-mcp.md#owners-answers-2026-11-22)). ([#215](https://github.com/anaremore/chord-browser/issues/215), 0.17.0)
 - **WebMCP pass-through.** Expose sites' own structured page tools (`document.modelContext`) to outside agents and the assistant through Chord's approval gate once Chromium ships WebMCP on by default ([S18](docs/decisions/S18-agent-mcp.md#webmcp-later)). ([#222](https://github.com/anaremore/chord-browser/issues/222))
 - **Optional extension-free profile for agents.** An opt-in setting to run agent tabs in a dedicated profile (you sign in there once) without user extensions, closing Electron's current limit where extension content scripts still run inside agent tabs ([S18](docs/decisions/S18-agent-mcp.md#m2d-as-built-2026-11-23)). ([#223](https://github.com/anaremore/chord-browser/issues/223))
-- **Antigravity as a built-in assistant app (on hold).** Revisit when `agy acp` can disable or gate its built-in web search, timers, and subagents; Antigravity remains supported as an outside agent ([S19](docs/decisions/S19-antigravity-assistant.md)).
+- **Antigravity as a built-in assistant app (a decision to make).** Its terms now allow it and `agy acp` can be held to Chord's own tools; a real sign-in and the gate on Windows and macOS are still to be proved. Antigravity remains supported as an outside agent ([S19 again](docs/decisions/S19-antigravity-again/plan.md), [#728](https://github.com/anaremore/chord-browser/issues/728)).
 
 ### Browsing and passwords
 
