@@ -79,7 +79,7 @@ const draft = async () => (await view()).draft;
 const asked = () => app.evaluate(() => (globalThis as { asked?: unknown[] }).asked!.splice(0));
 const said = () => shell.getByTestId('announcer');
 const slow = { level: 0, seconds: 1, slow: true };
-/** Whether the cursor can be seen in the box: its line, by a copy of the text up to it. */
+/** True where the cursor can be seen in the box, or where it is instead: its line, by a copy of the text up to it. */
 const cursorInSight = () =>
   box.evaluate((el: HTMLTextAreaElement) => {
     const copy = el.cloneNode() as HTMLTextAreaElement;
@@ -88,7 +88,9 @@ const cursorInSight = () =>
     el.parentElement!.append(copy);
     const bottom = copy.scrollHeight;
     copy.remove();
-    return el.scrollHeight > el.clientHeight && bottom <= el.scrollTop + el.clientHeight + 1 && bottom > el.scrollTop;
+    const sees = el.scrollHeight > el.clientHeight && bottom <= el.scrollTop + el.clientHeight + 1 && bottom > el.scrollTop;
+    // (Seen once on GitHub's Windows, and not in 70 runs after: the numbers, should it be again.)
+    return sees || JSON.stringify({ bottom, top: el.scrollTop, shows: el.clientHeight, all: el.scrollHeight, at: el.selectionEnd, of: el.value.length, width: el.offsetWidth, focus: document.hasFocus(), readOnly: el.readOnly, scale: devicePixelRatio });
   });
 
 test('the words are over the box, and go in it once: one Undo takes them out, and what you’d typed before is still there for the next', async () => {
