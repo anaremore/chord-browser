@@ -1883,24 +1883,23 @@ export class AppWindow {
     // As they stand, new ones last: among themselves their order says nothing.
     const at = (view: View) => (now.indexOf(view) + 1 || Infinity) - 1;
     if (pages.length > 1) pages.sort((a, b) => at(a) - at(b));
-    const full = this.pageFullScreen ? this.tabView : null;
+    // A view whose page is gone can't be put in a window (a tab closing as the window is laid out). Chord's own four stay.
+    const there = (view: WebContentsView | null) => (view && pageOf(view) ? view : null);
     const order = stackOrder<View>({
       shell: this.shell,
       raised: this.shellRaised,
-      pages,
+      pages: pages.filter((view) => pageOf(view as WebContentsView)),
       popover: this.popover,
-      menu: this.menuView,
+      menu: there(this.menuView),
       preview: this.preview,
       overlay: this.overlay,
-      popup: this.floating?.view ?? null,
-      peek: this.peekOnScreen ? { page: this.peekIn } : null,
-      full,
+      popup: there(this.floating?.view ?? null),
+      peek: this.peekOnScreen ? { page: there(this.peekIn) } : null,
+      full: there(this.pageFullScreen ? this.tabView : null),
       cards,
       boxOver: this.popoverOver,
       popupOver: this.popupOverCards,
-    })
-      // A view whose page is gone can't be put in a window (a tab closing as the window is laid out).
-      .filter((view) => pageOf(view as WebContentsView));
+    });
     applyOrder<View>(
       root,
       order,
