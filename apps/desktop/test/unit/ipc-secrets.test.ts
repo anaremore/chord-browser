@@ -21,7 +21,42 @@ const settings = { id: 8, mainFrame: settingsFrame, once: () => undefined };
 registerCaller(settings as never, 'internal', ['chord://settings']);
 const callInternal = (channel: string, payload: unknown) => handlers.get(channel)!({ sender: settings, senderFrame: settingsFrame }, payload);
 
+/** The card over a page that asks (#240): what you type for a `prompt` goes through it. */
+const dialogFrame = { url: 'chord://dialog/index.html' };
+const dialog = { id: 9, mainFrame: dialogFrame, once: () => undefined };
+registerCaller(dialog as never, 'dialog', ['chord://dialog']);
+const callDialog = (payload: unknown) => handlers.get('dialog:answer')!({ sender: dialog, senderFrame: dialogFrame }, payload);
+
 const PASSWORD = 'Zq9-never-in-an-error';
+
+describe('what you type for a page’s prompt (#240)', () => {
+  it.each([
+    ['more than it takes', { id: 1, ok: true, text: PASSWORD.repeat(6000), stop: false }],
+    ['an extra field beside it', { id: 1, ok: true, text: PASSWORD, stop: false, again: PASSWORD }],
+    ['a wrong type', { id: 1, ok: PASSWORD, text: PASSWORD, stop: false }],
+  ])('dialog:answer with %s: refused, saying nothing of it', async (_name, payload) => {
+    const answer = vi.fn();
+    handle('dialog:answer', answer as never);
+    const error = await callDialog(payload).then(
+      () => null,
+      (e: Error) => e,
+    );
+    expect(answer).not.toHaveBeenCalled();
+    expect(error?.message).toBe('dialog:answer: invalid request');
+    expect(JSON.stringify({ message: error?.message, stack: error?.stack, cause: (error as { cause?: unknown }).cause })).not.toContain(PASSWORD);
+  });
+
+  it('only the card answers: the popover and Settings are refused, whatever they send', async () => {
+    const answer = vi.fn();
+    handle('dialog:answer', answer as never);
+    const good = { id: 1, ok: true, text: 'typed', stop: false };
+    await expect(call('dialog:answer', good)).rejects.toThrow();
+    await expect(callInternal('dialog:answer', good)).rejects.toThrow();
+    expect(answer).not.toHaveBeenCalled();
+    await callDialog(good);
+    expect(answer).toHaveBeenCalledExactlyOnceWith(good, dialog);
+  });
+});
 
 describe('a bad request on a channel that carries a password', () => {
   it.each([

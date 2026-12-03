@@ -414,4 +414,24 @@ export const MIGRATIONS: readonly string[] = [
   ALTER TABLE tab ADD COLUMN sandbox TEXT;
   ALTER TABLE archive_item ADD COLUMN sandbox TEXT;
   `,
+  // 27 (#686): the version of each extension whose rulesets Chord has set, and those still to turn on (core's InstalledExtension, as
+  // JSON). Null on every one added before.
+  `
+  ALTER TABLE extension ADD COLUMN rulesets TEXT;
+  `,
+  // 28: an assistant chat can be with a model on this computer (S21): provider 'ollama'. The table is made again for its
+  // CHECK, as migration 14 did. Its messages point at it by name, and the search index and its triggers are theirs.
+  `
+  CREATE TABLE assistant_thread_next (
+    id TEXT PRIMARY KEY, chord_id TEXT NOT NULL, title TEXT NOT NULL DEFAULT '',
+    provider TEXT NOT NULL CHECK (provider IN ('claude','codex','ollama')), model TEXT, provider_session_id TEXT,
+    scope TEXT NOT NULL DEFAULT 'ask' CHECK (scope IN ('every','ask','chord','all')),
+    created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, last_used_at INTEGER NOT NULL, imported_at INTEGER
+  ) STRICT;
+  INSERT INTO assistant_thread_next (id, chord_id, title, provider, model, provider_session_id, scope, created_at, updated_at, last_used_at, imported_at)
+    SELECT id, chord_id, title, provider, model, provider_session_id, scope, created_at, updated_at, last_used_at, imported_at FROM assistant_thread;
+  DROP TABLE assistant_thread;
+  ALTER TABLE assistant_thread_next RENAME TO assistant_thread;
+  CREATE INDEX assistant_thread_chord ON assistant_thread(chord_id, last_used_at DESC);
+  `,
 ];

@@ -13,7 +13,7 @@
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import type { AssistantProvider } from '@chord/core';
+import type { AssistantCli } from '@chord/core';
 
 /** A CLI installed only inside WSL, as Chord's probe found it. */
 export interface WslTarget {
@@ -164,7 +164,7 @@ export interface WslProbe {
   path: string;
   /** Set only when the user's shell sets it. */
   claudeConfigDir: string | null;
-  bins: Record<AssistantProvider, string | null>;
+  bins: Record<AssistantCli, string | null>;
 }
 
 /** WSL_PROBE's output → what was found; null if it's incomplete. */
@@ -181,7 +181,7 @@ export function parseWslProbe(out: string): WslProbe | null {
   if (!/^[\w.-]{1,64}$/.test(distro) || !/^\/(.*\/)?$/.test(mountRoot) || !absolute(home) || !path) return null;
   // A CLI under the drive mounts is a Windows install seen through interop: not a WSL one.
   const drive = new RegExp(`^${mountRoot.replace(/[.*+?^$|()[\]{}\\]/g, '\\$&')}[A-Za-z](/|$)`);
-  const bin = (name: AssistantProvider) => {
+  const bin = (name: AssistantCli) => {
     const p = absolute(tag(name));
     return p && !drive.test(p) ? p : null;
   };
@@ -239,9 +239,9 @@ export function wslClaudeSessionPaths(target: WslTarget, cwd: string, id: string
   return [`${folder}/${id}.jsonl`, `${folder}/${id}`];
 }
 
-/** Removes files inside the distro (`rm -rf -- …`, no shell). */
-export function removeInWsl(target: WslTarget, paths: readonly string[]): Promise<void> {
+/** Removes files inside the distro (`rm -rf -- …`, no shell). Whether it did: not if WSL doesn't answer in time, or `rm` fails. */
+export function removeInWsl(target: WslTarget, paths: readonly string[]): Promise<boolean> {
   return new Promise((done) => {
-    execFile(wslExe(), ['-d', target.distro, '-e', 'rm', '-rf', '--', ...paths], { windowsHide: true, timeout: WSL_PROBE_MS }, () => done());
+    execFile(wslExe(), ['-d', target.distro, '-e', 'rm', '-rf', '--', ...paths], { windowsHide: true, timeout: WSL_PROBE_MS }, (error) => done(!error));
   });
 }

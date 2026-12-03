@@ -123,3 +123,48 @@ describe('pageGate: one wait per session for its proxy and its ad-blocking rules
     expect(asks).toBeLessThanOrEqual(1);
   });
 });
+
+describe('the extensions’ content scripts (#714)', () => {
+  const gate = (proxy: Wait, rules: Wait, scripts: Wait) => pageGate<object>({ proxy: () => proxy, rules: () => rules, scripts: () => scripts });
+
+  it('alone, or with the others: the pages wait for all of them', async () => {
+    const [proxy, rules, scripts] = [held(), held(), held()];
+    const session = {};
+    expect(gate(null, null, null)(session)).toBeNull();
+    const only = gate(null, null, scripts.promise)(session);
+    expect(await settled(only)).toBe(false);
+    const all = gate(proxy.promise, rules.promise, scripts.promise)(session);
+    proxy.resolve();
+    rules.resolve();
+    expect(await settled(all)).toBe(false);
+    scripts.resolve();
+    expect(await settled(all)).toBe(true);
+    expect(await settled(only)).toBe(true);
+  });
+
+  it('the same wait while none of them changes, and a new one as one is over', async () => {
+    const [proxy, scripts] = [held(), held()];
+    const session = {};
+    const ready = gate(proxy.promise, null, scripts.promise);
+    const first = ready(session);
+    expect(ready(session)).toBe(first);
+    scripts.resolve();
+    await settled(scripts.promise);
+    const second = ready(session);
+    expect(second).not.toBe(first);
+    expect(await settled(second)).toBe(false);
+    proxy.resolve();
+    expect(await settled(second)).toBe(true);
+    expect(ready(session)).toBeNull();
+  });
+
+  it('one that fails lets the pages go: without a script, never without the proxy', async () => {
+    const session = {};
+    expect(await outcome(gate(null, null, rejected())(session))).toBe('resolved');
+    const proxy = held();
+    const both = gate(proxy.promise, null, rejected())(session);
+    expect(await outcome(both)).toBe('pending');
+    proxy.resolve();
+    expect(await outcome(both)).toBe('resolved');
+  });
+});

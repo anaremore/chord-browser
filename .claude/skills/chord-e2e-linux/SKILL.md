@@ -13,10 +13,22 @@ description: Run Chord's (anaremore/chord-browser) Playwright E2E in the Linux c
 From the worktree whose code you want tested (uncommitted changes included), in Git Bash:
 
 ```sh
-pnpm test:e2e:linux > "$TEMP/e2e.log" 2>&1; echo "EXIT=$?"                     # everything, X11 (about 9 min)
+pnpm test:e2e:linux > "$TEMP/e2e.log" 2>&1; echo "EXIT=$?"                     # everything, X11 (1.7 h: see below)
 pnpm test:e2e:linux --wayland agents.spec.ts > "$TEMP/e2e.log" 2>&1; echo "EXIT=$?"
 pnpm test:e2e:linux proxies.spec.ts -g "SOCKS5" --repeat-each 5 > "$TEMP/e2e.log" 2>&1; echo "EXIT=$?"
 ```
+
+- **Run what your change reaches, not everything.** The whole suite on X11 took 1.7 h (546 tests, one worker on a 4-CPU slot, other runs in other slots; measured 2026-12-03). CI splits it into 4 shards on every push of a ready pull request, so leave the whole of it to CI and name the spec files here. The minutes are CI's (`scripts/ci/e2e-shards.json`); that run took about one and a half times CI's total.
+
+  | You changed | Spec files | CI's minutes |
+  | --- | --- | --- |
+  | Settings, or how Chord's views look | `settings-layout interface-size a11y keyboard` | 4 |
+  | The sidebar and tabs | `sidebar.spec pinned.spec chords.spec split.spec today.spec` | 3 |
+  | Launch, pages, links | `launch.spec web.spec links.spec` | 3 |
+  | Passwords | `passwords` | 4 |
+  | Sync, import, export | `sync.spec your-data import.spec` | 1 |
+  | Agents | `agents` | 16 |
+  | The assistant | `assistant` | 21 |
 
 - **Arguments** go to Playwright (spec files, `-g`, `--repeat-each`, `--workers`, `--reporter`), apart from `--x11` / `--wayland`, `--rebuild` (a fresh image), `--cpus`, `--slow` and `--throttle` (below).
 - **CPUs of its own.** Each run gets a slot of 4 CPUs (as CI's runners; perf baselines are taken so: `docs/testing/performance.md`) that no other run has, never CPUs 0-3, which stay free for the owner. Runs from several worktrees at once don't slow each other. `--cpus 8` asks for a bigger slot; `--cpus all` runs on every CPU, shared, as before. With every slot taken, a run shares the least busy one and says so.

@@ -129,12 +129,14 @@
 
 .themesHead {
   display: flex;
-  gap: var(--space-1);
+  flex-wrap: wrap;
+  column-gap: var(--space-1);
   align-items: center;
 }
 
 .themesHead > h2 {
-  flex: 1;
+  flex: 1 1 auto;
+  min-inline-size: min(100%, var(--size-setting-text));
 }
 
 /* Header buttons sit on the group title's baseline. */
@@ -150,6 +152,7 @@
   background: transparent;
   color: var(--color-fg-muted);
   font: var(--text-small);
+  white-space: nowrap;
   transition:
     background-color var(--duration-fade-fast) var(--ease-standard),
     color var(--duration-fade-fast) var(--ease-standard);
@@ -280,6 +283,7 @@
 
 .editorHead {
   display: flex;
+  flex-wrap: wrap;
   gap: var(--space-4);
   align-items: center;
 }
@@ -287,7 +291,7 @@
 .nameInput,
 .codeInput {
   flex: 1;
-  min-inline-size: 0;
+  min-inline-size: min(100%, var(--size-setting-text));
   block-size: var(--size-url-pill);
   padding-inline: var(--space-3);
   border: 0;
@@ -407,6 +411,7 @@
 
 .picker {
   display: flex;
+  flex-wrap: wrap;
   gap: var(--space-5);
   align-items: flex-start;
 }
@@ -418,7 +423,7 @@
   flex-direction: column;
   gap: var(--space-3);
   align-items: flex-start;
-  min-inline-size: 0;
+  min-inline-size: min(100%, var(--size-slider-width));
 }
 
 .slider {
@@ -444,6 +449,7 @@
 
 .editorActions {
   display: flex;
+  flex-wrap: wrap;
   gap: var(--space-2);
   align-items: center;
 }
@@ -460,6 +466,7 @@
   border: 0;
   border-radius: var(--radius-sm);
   font: var(--text-label);
+  white-space: nowrap;
   transition:
     background-color var(--duration-fade-fast) var(--ease-standard),
     color var(--duration-fade-fast) var(--ease-standard),

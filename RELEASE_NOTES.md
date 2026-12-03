@@ -7,6 +7,7 @@ Newest first. Entries are only ever added, never rewritten. Each release's GitHu
 - **Security.** Extensions are held to the permissions they ask for, much as in Chrome. If you use extensions, update to 0.17.1. Details will follow in a security advisory.
   - Some extensions may stop working, or do less, until Chord can ask you for extra permissions.
   - Still on Electron 45.6.0 (Chromium 156.0.8078.114), as 0.17.0 was.
+  - The advisory is out: [GHSA-hq6q-2q2m-8xp9](https://github.com/anaremore/chord-browser/security/advisories/GHSA-hq6q-2q2m-8xp9). Before 0.17.1, an extension you had added could read and change websites' cookies without asking for permission to, and act as another extension.
 - **Sites stay quick after you say Don't to the assistant.** When the assistant worked on some sites and you answered *Don't* to what they tried to send, many pages then loaded slowly until Chord was restarted, and a new tab could stay blank. New in 0.17.0, and fixed.
 - **Adding an extension is quicker.** Chord says *Added* once the extension is loaded and its blocking rules are on. Before, many extensions showed *Adding…* for 15 seconds though they already worked.
 - **A tab you drag in a long list lands under the pointer.** On a slow computer, a tab let go at the edge of Pinned or Today could land far above, out of sight.

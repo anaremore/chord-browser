@@ -15,8 +15,14 @@ import {
   isNeverReadable,
   apply,
   cleanNeverSites,
+  DEFAULT_SETTINGS,
   emptyState,
   restoreSettings,
+  settingFields,
+  settingsFromFields,
+  localPart,
+  messageRecord,
+  newCloudChat,
   nameTabs,
   pageResult,
   pdfPageOf,
@@ -30,8 +36,53 @@ import {
   threadToShow,
   userTurnText,
   type AssistantMessage,
+  type AssistantProvider,
+  type LocalPart,
   type AssistantThread,
 } from '../src';
+
+describe('models on this computer', () => {
+  const asked = (local?: true): AssistantMessage => ({ id: 'm', threadId: 't', createdAt: 0, body: { role: 'user', text: 'Hi', attachments: [], ...(local ? { local } : {}) } });
+  const said: AssistantMessage = { id: 'a', threadId: 't', createdAt: 0, body: { role: 'assistant', text: 'Hello', citations: [], status: 'done' } };
+
+  it.each<[string, AssistantProvider, AssistantMessage[], LocalPart | null]>([
+    ['nothing asked yet', 'ollama', [], null],
+    ['with a cloud app all along', 'claude', [asked(), said], null],
+    ['here all along', 'ollama', [asked(true), said, asked(true)], 'all'],
+    ['a cloud app’s, then here', 'ollama', [asked(), said, asked(true)], 'part'],
+    ['no record of which (a chat from a file, or from before this)', 'ollama', [asked(), said], 'unknown'],
+    // Never happens by itself: a record says it was here, whatever app it names.
+    ['a cloud app’s name on one that was here', 'claude', [asked(true)], 'all'],
+    ['and on one that was partly', 'codex', [asked(), asked(true)], 'part'],
+  ])('how much of a chat was here: %s', (_what, provider, messages, part) => expect(localPart(provider, messages)).toBe(part));
+
+  it('says why a cloud app starts a new chat, as it is', () => {
+    expect(newCloudChat('all', 'Claude Code')).toBe('This chat stayed on this computer, so Claude Code starts a new one.');
+    expect(newCloudChat('part', 'Codex')).toBe('Part of this chat stayed on this computer, so Codex starts a new one.');
+    expect(newCloudChat('unknown', 'Codex')).toBe('This chat is with a model on this computer, so Codex starts a new one.');
+  });
+
+  it('the record of it isn’t in a file', () => expect(JSON.stringify(messageRecord(asked(true)))).not.toContain('local'));
+
+  const ctx = { now: 1, newId: () => 'x' };
+  const after = (...patches: Record<string, unknown>[]) => patches.reduce((state, assistant) => apply(state, { t: 'settings.set', settings: { assistant } }, ctx).state, emptyState()).settings.assistant;
+
+  it('are in use only while they’re on, whoever asks', () => {
+    expect(after({ provider: 'ollama', model: 'm:1b' })).toMatchObject({ localModels: false, provider: null, model: null });
+    expect(after({ localModels: true, provider: 'ollama', model: 'm:1b' })).toMatchObject({ localModels: true, provider: 'ollama', model: 'm:1b' });
+    // Off again: nothing local is left chosen. Another app in use isn't touched.
+    expect(after({ localModels: true, provider: 'ollama', model: 'm:1b' }, { localModels: false })).toMatchObject({ localModels: false, provider: null, model: null });
+    expect(after({ localModels: true, provider: 'claude', model: 'opus' }, { localModels: false })).toMatchObject({ provider: 'claude', model: 'opus' });
+  });
+
+  it('never come on from a file or another computer', () => {
+    const out = settingFields('assistant', { ...DEFAULT_SETTINGS.assistant, localModels: true, provider: 'ollama', model: 'm:1b' }, 'linux');
+    expect(JSON.stringify(out)).not.toMatch(/localModels|ollama|m:1b/);
+    // Nor from a file someone wrote them into.
+    const back = settingsFromFields({ 'assistant.enabled': true, 'assistant.localModels': true, 'assistant.provider': 'ollama', 'assistant.model': 'm:1b' }, 'linux');
+    expect(back['assistant']).toEqual({ enabled: true });
+  });
+});
 
 describe('Assistant: prompt-injection rules (research §6)', () => {
   it('names tools the Claude API and Codex both accept', () => {
