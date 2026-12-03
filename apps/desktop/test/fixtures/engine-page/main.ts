@@ -10,7 +10,7 @@ import { app, MessageChannelMain, session, webContents, WebContentsView } from '
 import { DictationEngine } from '../../../src/main/dictation/engine';
 import { startEnginePage } from '../../../src/main/dictation/page';
 import { readTokens, toWords } from '../../../src/main/dictation/words';
-import { registerSchemes } from '../../../src/main/protocol';
+import { registerSchemes } from '../../../src/main/schemes';
 import { Proxies } from '../../../src/main/proxy';
 
 app.enableSandbox();

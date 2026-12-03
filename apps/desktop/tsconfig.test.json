@@ -38,7 +38,7 @@
     "src/main/dictation/engine.ts",
     "src/main/dictation/page.ts",
     "src/main/dictation/words.ts",
-    "src/main/protocol.ts",
+    "src/main/schemes.ts",
     "src/main/proxy.ts",
     "src/main/requests.ts",
     "src/main/urls.ts",

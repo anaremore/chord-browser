@@ -54,6 +54,23 @@ function speechEngine(): Plugin {
   };
 }
 
+/**
+ * A module two of main's entries load goes in out/main/chunks, and one that finds the app's files from its own folder then looks
+ * in the wrong place: once, every `chord://` page was missing, and the build said nothing. (The bundler's own assets are beside their chunk.)
+ */
+function foldersHold(): Plugin {
+  return {
+    name: 'chord-folders-hold',
+    generateBundle(_options, bundle) {
+      for (const [name, file] of Object.entries(bundle)) {
+        if (file.type === 'chunk' && name.startsWith('chunks/') && /import\.meta\.dirname(?!, "\.\/)/.test(file.code)) {
+          this.error(`${name} uses import.meta.dirname: only out/main's own files may. Move what another entry needs out of that module (as main/schemes.ts).`);
+        }
+      }
+    },
+  };
+}
+
 export default defineConfig({
   main: {
     // Google's Safe Browsing API key (ARCHITECTURE.md §14.5), from the environment at build time: the
@@ -74,7 +91,7 @@ export default defineConfig({
     // articles (§9), the one that installs Chord Player (§9), Effects'
     // sanitizer (§9), the process that writes an export of your data, and the
     // one that reads a Chord file for an import (docs/decisions/S15-your-data.md §7).
-    plugins: [filterLists(), passwordsAgent(), speechEngine()],
+    plugins: [filterLists(), passwordsAgent(), speechEngine(), foldersHold()],
     build: {
       externalizeDeps: false,
       rolldownOptions: {

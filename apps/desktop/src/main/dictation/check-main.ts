@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { app } from 'electron';
 import { Proxies } from '../proxy';
-import { registerSchemes } from '../protocol';
+import { registerSchemes } from '../schemes';
 import { startEnginePage } from './page';
 
 const CHECK_MS = 60_000;
