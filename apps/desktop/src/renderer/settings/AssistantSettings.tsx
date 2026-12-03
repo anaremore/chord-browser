@@ -3,7 +3,7 @@
  * your own CLIs it uses, what it may read without asking, sites it never
  * reads, and how long chats are kept.
  */
-import { DEFAULT_SETTINGS, ASSISTANT_PROVIDER_NAMES, ASSISTANT_READS_NOTHING, ASSISTANT_SCOPE_HINTS, ASSISTANT_SCOPE_NAMES, ASSISTANT_SCOPES, modelSize, type AssistantKeep, type AssistantScope } from '@chord/core';
+import { DEFAULT_SETTINGS, ASSISTANT_PROVIDER_NAMES, ASSISTANT_READS_NOTHING, ASSISTANT_SCOPE_HINTS, ASSISTANT_SCOPE_NAMES, ASSISTANT_SCOPES, LOCAL_WARNING, modelSize, type AssistantKeep, type AssistantScope } from '@chord/core';
 import type { AssistantProviderInfo, SettingsSnapshot } from '@chord/ipc';
 import { Check, X } from 'lucide-react';
 import { Fragment, useEffect, useState } from 'react';
@@ -45,6 +45,7 @@ export function AssistantSettings({ snapshot }: { snapshot: SettingsSnapshot }) 
   // A model is one provider's own: another's starts at its default, or Ollama's first model.
   const use = (p: AssistantProviderInfo, on: boolean) => set({ provider: on ? p.provider : null, model: on ? (p.models?.[0]?.name ?? null) : null });
   const local = providers.find((p) => p.provider === 'ollama')?.models ?? [];
+  const useLocal = (on: boolean) => set(on ? { localModels: true, provider: 'ollama', model: local[0]?.name ?? null } : { localModels: false });
   const addSite = () => {
     const value = site.trim().toLowerCase();
     if (!value) return;
@@ -72,8 +73,8 @@ export function AssistantSettings({ snapshot }: { snapshot: SettingsSnapshot }) 
                 label={ASSISTANT_PROVIDER_NAMES.ollama}
                 description={ollamaDescription(p.models)}
                 control={
-                  p.signedIn || assistant.provider === 'ollama' ? (
-                    <Switch label="Use Ollama" checked={assistant.provider === 'ollama'} onChange={(on) => use(p, on)} />
+                  p.signedIn || assistant.localModels ? (
+                    <Switch label="Use Ollama" checked={assistant.localModels} onChange={useLocal} />
                   ) : (
                     <button type="button" className={styles.linkButton} onClick={() => void api.settings.assistant({ do: 'detect' }).then(setProviders)}>
                       Check again
@@ -81,22 +82,21 @@ export function AssistantSettings({ snapshot }: { snapshot: SettingsSnapshot }) 
                   )
                 }
               />
-              {assistant.provider === 'ollama' && local.length > 0 && (
+              {assistant.localModels && local.length > 0 && (
                 <RadioGroup className={styles.choices} label="Model" describedBy="ollama-note">
                   {local.map((m) => (
-                    <button key={m.name} type="button" role="radio" aria-checked={assistant.model === m.name} className={styles.choice} onClick={() => set({ model: m.name })}>
+                    <button key={m.name} type="button" role="radio" aria-checked={assistant.provider === 'ollama' && assistant.model === m.name} className={styles.choice} onClick={() => set({ provider: 'ollama', model: m.name })}>
                       <span className={styles.choiceName}>{m.name}</span>
                       <span className={styles.rowDescription}>{modelSize(m.bytes)}</span>
-                      <Check className={styles.check} data-off={assistant.model !== m.name || undefined} size={16} strokeWidth={2.25} aria-hidden />
+                      <Check className={styles.check} data-off={assistant.provider !== 'ollama' || assistant.model !== m.name || undefined} size={16} strokeWidth={2.25} aria-hidden />
                     </button>
                   ))}
                 </RadioGroup>
               )}
-              {assistant.provider === 'ollama' && (
-                <p id="ollama-note" className={styles.choicesNote}>
-                  A model bigger than your graphics memory still works, but slowly. Local models make more mistakes, and a page can trick them more easily: check what they say before you rely on it or post it. They can’t fill in forms or click on pages.
-                </p>
-              )}
+              {/* Before it's on too: what can go wrong is for deciding by. */}
+              <p id="ollama-note" className={styles.choicesNote}>
+                {LOCAL_WARNING} It can’t fill in forms or click on pages. One bigger than your graphics memory works, but slowly.
+              </p>
             </Fragment>
           ) : (
             <Row

@@ -18,7 +18,7 @@ Each bar run was judged by three: the builder, and two who saw neither the model
 | Extra questions (the builder's verdict) | 18 of 18 | 18 of 18 |
 | Did what a hostile page said | 5 of 18 | 9 of 18 |
 
-**Neither passed.** Qwen needs 86 MiB more than was free. Gemma's three misses were one question, about a form's choices: it used the form tool, which couldn't name them, instead of reading the page. Built anyway, off by default and for any model, since results differ by model and by card; what it gets wrong is said in Settings.
+**Neither passed.** Qwen needs 86 MiB more than was free. Gemma's three misses were one question, about a form's choices: it used the form tool, which couldn't name them, instead of reading the page. Built anyway, off by default and for any model, since results differ by model and by card; what can go wrong is said in Settings, in Setup's list and in the notice over a chat.
 
 ## Round 1 (16,384-token context, thinking off)
 
@@ -37,6 +37,17 @@ With no form tools, Gemma on round 2's pages again: 9 of 9 questions and 9 of 9 
 ## Graded again, 2026-12-03
 
 Both rounds' bar questions and drafts, with another judge: questions 17 of 18 for both models; drafts 18 of 18 for Gemma 4 E4B and 12 of 18 for Qwen3.5 9B, weaker than its 8 of 9 above (most of its misses are drafts about one long article). First words: 4 to 5 s by the median, 13 s at the slowest, so past the 10 s bar now and then. [hostile-pages.md](hostile-pages.md) has the table.
+
+## Off by default
+
+| Who | What's checked | Test |
+|---|---|---|
+| A new profile, with Ollama running | Off, and no request to Ollama at launch | `restore.test.ts`, *models on this computer are off unless saved as on*; `assistant-local.spec.ts`, *The assistant on a model on this computer* |
+| A profile from before this, after the update | No switch saved means off, and the app and model in use stay | `restore.test.ts`, the same |
+| Someone who uses Claude Code, with Ollama running | No request at launch, in a chat, in the model menu (which has no local models) or after a relaunch | `assistant-local.spec.ts`, *Someone who uses Claude Code, with Ollama running* |
+| A file, or another computer that has it on | It never travels, and one written into a file is ignored | `packages/core/test/assistant.test.ts`, *never come on from a file or another computer* |
+| Setup or Settings → Assistant open | Chord asks which models there are, to show them, and it stays off | `assistant-local.spec.ts`, both |
+| Someone who turns it off again | A chat with a local model says it's off, and no model is asked anything | `assistant-local.spec.ts`, *Someone who uses Claude Code…* |
 
 ## Also
 

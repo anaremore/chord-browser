@@ -257,6 +257,12 @@
   min-inline-size: 0;
 }
 
+.providerNote {
+  margin: var(--space-2) 0 0;
+  color: var(--color-fg-muted);
+  font: var(--text-small);
+}
+
 .providerName {
   font: var(--text-label);
 }

@@ -98,7 +98,7 @@ Each setting that travels is a field of the `settings` record. A group's parts a
 | `shortcuts.mac`, `shortcuts.other` | Your keyboard shortcuts, by action (`{"tab.new": ["Ctrl+Alt+T"]}`): a Mac writes `mac`, Windows and Linux write `other`, and each reads only its own. |
 | `proxy` | The proxy for every chord: `{"mode": "system" \| "none" \| "server" \| "pac", "server": {"scheme": "http" \| "https" \| "socks5", "host", "port", "bypass": [...]} \| null, "pac": <a PAC file's address> \| null}`. Never a password: one in a PAC file's address is taken out. Exported so a restore brings it back, but never synced: it's about the network a computer is on. A chord's own proxy, on its `chord` record, is the same shape. |
 
-Not in a file, because they're about one computer or happen once: the interface size, update checks, the mini window's size, developer tools' side and size, the assistant's app and model, when passwords lock, first run's flag. Themes you made are `theme` records.
+Not in a file, because they're about one computer or happen once: the interface size, update checks, the mini window's size, developer tools' side and size, the assistant's app and model, whether it may use models on this computer, when passwords lock, first run's flag. Themes you made are `theme` records.
 
 ### Passwords
 

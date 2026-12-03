@@ -661,6 +661,11 @@ interface AssistantSettings {
   provider: AssistantProvider | null;
   /** The provider's model alias or id; null uses its default. */
   model: string | null;
+  /**
+   * Models on this computer, with Ollama (S21): off until you turn it on, and never on from another computer or a file. Off,
+   * Chord doesn't ask Ollama anything but while Setup or Settings → Assistant shows what's here, and `provider` is never it.
+   */
+  localModels: boolean;
   keep: AssistantKeep;
   /** What new threads may read without asking. */
   scope: AssistantScope;
@@ -716,7 +721,7 @@ export const DEFAULT_SETTINGS: Settings = {
   safeBrowsingAsked: false,
   adBlocking: { enabled: true, offSites: [] },
   tabCounts: { enabled: true, offSites: [] },
-  assistant: { enabled: true, provider: null, model: null, keep: 'forever', scope: 'ask', readsNothing: false, neverSites: [], offChords: [], codexImages: true, acting: true, actSites: [] },
+  assistant: { enabled: true, provider: null, model: null, localModels: false, keep: 'forever', scope: 'ask', readsNothing: false, neverSites: [], offChords: [], codexImages: true, acting: true, actSites: [] },
   externalLinks: 'mini',
   miniWindowSize: null,
   reader: DEFAULT_READER,

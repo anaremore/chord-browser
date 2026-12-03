@@ -15,8 +15,11 @@ import {
   isNeverReadable,
   apply,
   cleanNeverSites,
+  DEFAULT_SETTINGS,
   emptyState,
   restoreSettings,
+  settingFields,
+  settingsFromFields,
   nameTabs,
   pageResult,
   pdfPageOf,
@@ -32,6 +35,27 @@ import {
   type AssistantMessage,
   type AssistantThread,
 } from '../src';
+
+describe('models on this computer', () => {
+  const ctx = { now: 1, newId: () => 'x' };
+  const after = (...patches: Record<string, unknown>[]) => patches.reduce((state, assistant) => apply(state, { t: 'settings.set', settings: { assistant } }, ctx).state, emptyState()).settings.assistant;
+
+  it('are in use only while they’re on, whoever asks', () => {
+    expect(after({ provider: 'ollama', model: 'm:1b' })).toMatchObject({ localModels: false, provider: null, model: null });
+    expect(after({ localModels: true, provider: 'ollama', model: 'm:1b' })).toMatchObject({ localModels: true, provider: 'ollama', model: 'm:1b' });
+    // Off again: nothing local is left chosen. Another app in use isn't touched.
+    expect(after({ localModels: true, provider: 'ollama', model: 'm:1b' }, { localModels: false })).toMatchObject({ localModels: false, provider: null, model: null });
+    expect(after({ localModels: true, provider: 'claude', model: 'opus' }, { localModels: false })).toMatchObject({ provider: 'claude', model: 'opus' });
+  });
+
+  it('never come on from a file or another computer', () => {
+    const out = settingFields('assistant', { ...DEFAULT_SETTINGS.assistant, localModels: true, provider: 'ollama', model: 'm:1b' }, 'linux');
+    expect(JSON.stringify(out)).not.toMatch(/localModels|ollama|m:1b/);
+    // Nor from a file someone wrote them into.
+    const back = settingsFromFields({ 'assistant.enabled': true, 'assistant.localModels': true, 'assistant.provider': 'ollama', 'assistant.model': 'm:1b' }, 'linux');
+    expect(back['assistant']).toEqual({ enabled: true });
+  });
+});
 
 describe('Assistant: prompt-injection rules (research §6)', () => {
   it('names tools the Claude API and Codex both accept', () => {

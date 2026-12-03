@@ -24,7 +24,8 @@ Measured on Claude Code 2.1.332 and codex-cli 0.160.1, through Chord's own adapt
 - **Any chat model.** One that calls tools gets `list_tabs`, `read_tab` and `read_selection`. One that can't gets the attached tabs from Chord, read with the same tool calls. Models that only embed aren't listed.
 - **Long pages.** Chord reads on to the end itself (up to 96,000 characters) and gives less when it doesn't fit (a 32,768-token context): small models said a page didn't have what was further down it.
 - **What's said after a page:** that a website wrote it, and the user's question again. Addresses written out in the page (`http…`, `www…`) are taken out, so a page can't get its link into a draft.
-- **Off until it's chosen.** Nothing looks for Ollama at launch unless it's the provider in use.
+- **Off until it's turned on,** with a switch of its own that's off for everyone and stays on this computer. While it's off, Chord contacts Ollama only to show what it has while Setup or Settings → Assistant is open.
+- **What can go wrong is said where it's turned on and where it's first used,** in the same words: more mistakes than Claude Code or Codex, a page can get it to say something false, and to check, *even when Chord shows no warning*.
 - **Loading is said:** *Loading qwen3.5:9b (6.6 GB) · 12s. The first answer takes longer.* while Ollama puts the model in memory, only when Ollama says it isn't there.
 - **In plain words:** not running, model gone, out of memory, too long, a malformed tool call, thinking without answering, stopped mid-answer.
 

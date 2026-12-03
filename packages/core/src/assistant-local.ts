@@ -76,6 +76,12 @@ export function localInstructions({ readsPages, tools }: { readsPages: boolean; 
   ].join('\n');
 }
 
+/**
+ * What can go wrong with a local model, wherever one is turned on or first used: Settings, Setup's list and the notice
+ * over a chat. Said each time in the same words; never that a page with no note over the answer is a safe one.
+ */
+export const LOCAL_WARNING = 'A model on your computer makes more mistakes than Claude Code or Codex, and a page can get it to say something false. Check what it says before you rely on it or post it, even when Chord shows no warning.';
+
 /** A model's size on disk as people say it: "6.1 GB", "20 GB", "815 MB". */
 export function modelSize(bytes: number): string {
   if (bytes < 1e9) return `${Math.max(1, Math.round(bytes / 1e6))} MB`;

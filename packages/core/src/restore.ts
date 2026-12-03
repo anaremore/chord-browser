@@ -255,6 +255,11 @@ export function restoreSettings(saved: Record<string, unknown>, platform?: Platf
     if (typeof assistant['enabled'] === 'boolean') settings.assistant.enabled = assistant['enabled'];
     if (isAssistantProvider(assistant['provider'])) settings.assistant.provider = assistant['provider'];
     if (typeof assistant['model'] === 'string' && assistant['model'].length <= ASSISTANT_MODEL_MAX) settings.assistant.model = assistant['model'];
+    settings.assistant.localModels = assistant['localModels'] === true;
+    if (settings.assistant.provider === 'ollama' && !settings.assistant.localModels) {
+      settings.assistant.provider = null;
+      settings.assistant.model = null;
+    }
     if (assistant['keep'] === 'forever' || assistant['keep'] === '90d' || assistant['keep'] === '30d') settings.assistant.keep = assistant['keep'];
     if (isAssistantScope(assistant['scope'])) settings.assistant.scope = assistant['scope'];
     if (typeof assistant['readsNothing'] === 'boolean') settings.assistant.readsNothing = assistant['readsNothing'];

@@ -22,6 +22,7 @@ import {
   ASSISTANT_SCOPE_NAMES,
   ASSISTANT_SCOPE_SHORT,
   ASSISTANT_SCOPES,
+  LOCAL_WARNING,
   modelSize,
   fieldCount,
   fillLeftOutNote,
@@ -1037,6 +1038,7 @@ function OllamaSetup({ view, windowId, models }: { view: AssistantView; windowId
         <span className={styles.muted}>
           {!models ? 'Not running' : models.length === 0 ? 'Running, but it has no models yet' : `Running · ${models.length} model${models.length === 1 ? '' : 's'} on this computer`}
         </span>
+        <p className={styles.providerNote}>{LOCAL_WARNING}</p>
       </div>
       {!models ? (
         <button type="button" className={styles.quiet} onClick={() => open('https://ollama.com/download')}>
@@ -1312,6 +1314,7 @@ export function AssistantPanel({ view, windowId, slide }: { view: AssistantView;
       {menu === 'model' && (
         <ul ref={modelMenu.ref} id="assistant-model" className={styles.menu} role="menu" aria-label="Model" onKeyDown={modelMenu.onKeyDown}>
           {ASSISTANT_PROVIDERS
+            .filter((p) => p !== 'ollama' || view.localModels)
             .filter((p) => view.providers.some((s) => s.provider === p && s.installed && s.signedIn))
             .map((p) => (
               <li key={p} role="group" aria-labelledby={`assistant-model-${p}`} className={styles.menuGroup}>
@@ -1431,8 +1434,8 @@ export function AssistantPanel({ view, windowId, slide }: { view: AssistantView;
             <div className={styles.firstUse} role="note">
               <p>
                 {view.readsNothing
-                  ? `What you type goes to ${through(provider, model)}. It’s set to read nothing, so it can’t see your tabs.`
-                  : `What you attach goes to ${through(provider, model)}. It reads only what’s attached to your message, unless you let it see more. It never sees what you type into forms.${provider === 'ollama' ? ' It can make mistakes, and a page can trick it: check what it says before you rely on it or post it.' : view.acting ? ' When you ask, it can also click and type in the tab on screen. It asks before acting on a new site, and you can turn this off in Settings.' : ''}`}
+                  ? `What you type goes to ${through(provider, model)}. It’s set to read nothing, so it can’t see your tabs.${provider === 'ollama' ? ' A model on your computer makes more mistakes than Claude Code or Codex. Check what it says before you rely on it or post it.' : ''}`
+                  : `What you attach goes to ${through(provider, model)}. It reads only what’s attached to your message, unless you let it see more. It never sees what you type into forms.${provider === 'ollama' ? ` ${LOCAL_WARNING}` : view.acting ? ' When you ask, it can also click and type in the tab on screen. It asks before acting on a new site, and you can turn this off in Settings.' : ''}`}
               </p>
               <button type="button" className={styles.secondary} data-autofocus onClick={() => act({ do: 'dismissFirstUse' })}>
                 Got it

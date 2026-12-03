@@ -109,6 +109,9 @@ class FakeOllama {
 }
 
 const ollama = new FakeOllama();
+/** The one sentence about what can go wrong, wherever a local model is turned on or first used. */
+const WARNING =
+  'A model on your computer makes more mistakes than Claude Code or Codex, and a page can get it to say something false. Check what it says before you rely on it or post it, even when Chord shows no warning.';
 let site: { server: Server; origin: string };
 test.beforeAll(async () => {
   await ollama.start();
@@ -125,7 +128,7 @@ test.afterAll(async () => {
   await ollama.stop();
 });
 
-async function launch(profile: string): Promise<ElectronApplication> {
+async function launch(profile: string, more: Record<string, string> = {}): Promise<ElectronApplication> {
   const env: Record<string, string> = {
     ...(process.env as Record<string, string>),
     CHORD_USER_DATA: profile,
@@ -134,6 +137,7 @@ async function launch(profile: string): Promise<ElectronApplication> {
     CHORD_ASSISTANT_CLAUDE: join(profile, 'no-claude'),
     CHORD_ASSISTANT_CODEX: join(profile, 'no-codex'),
     OLLAMA_HOST: `127.0.0.1:${ollama.port}`,
+    ...more,
   };
   delete env['ELECTRON_RUN_AS_NODE'];
   return watchForMainErrors(await electron.launch({ chromiumSandbox: true, args: [appDir, '--no-first-run'], env, cwd: appDir }));
@@ -159,8 +163,9 @@ test('The assistant on a model on this computer: chosen in Settings, says it’s
   let app = await launch(profile);
   try {
     let shell = await shellOf(app);
-    // Off until it's chosen, and not even looked for at launch.
+    // A new profile, with Ollama running: off, and not even looked for, past launch's own look at the apps (after-launch.ts).
     await expect(shell.getByRole('button', { name: /assistant/i }).first()).toBeVisible();
+    await shell.waitForTimeout(3000);
     expect(ollama.paths).toEqual([]);
 
     await runAction(shell, 'app.settings');
@@ -169,16 +174,18 @@ test('The assistant on a model on this computer: chosen in Settings, says it’s
     await expect(settings.getByText('Running · 2 models on this computer. Nothing you ask leaves it.')).toBeVisible();
     const models = settings.getByRole('radiogroup', { name: 'Model' });
     await expect(models).toHaveCount(0);
+    // What can go wrong is said before it's turned on.
+    await expect(settings.getByText(`${WARNING} It can’t fill in forms or click on pages. One bigger than your graphics memory works, but slowly.`)).toBeVisible();
+    await expect(settings.getByRole('switch', { name: 'Use Ollama' })).not.toBeChecked();
     await settings.getByRole('switch', { name: 'Use Ollama' }).click();
     // Every model to chat with, and its size; never one that only embeds, nor one in the cloud.
     await expect(models.getByRole('radio')).toHaveText([/^reader:4b6\.2 GB$/, /^plain:12b20 GB$/]);
     await expect(models.getByRole('radio', { name: /^reader:4b/ })).toHaveAttribute('aria-checked', 'true');
-    await expect(settings.getByText(/a page can trick them more easily.*They can’t fill in forms or click on pages\./)).toBeVisible();
     await settings.screenshot({ path: join(capturesDir, 'settings-assistant-local.png') });
 
     await runAction(shell, 'assistant.toggle');
     let panel = shell.getByRole('complementary', { name: 'Assistant' });
-    await expect(panel.getByText(/What you attach goes to reader:4b, which runs on this computer\..*a page can trick it/)).toBeVisible();
+    await expect(panel.getByText(/^What you attach goes to reader:4b, which runs on this computer\./)).toContainText(WARNING);
     await panel.getByRole('button', { name: 'Got it' }).click();
     const chip = panel.getByRole('button', { name: /^Local · / });
     await expect(chip).toHaveText('Local · reader:4b');
@@ -260,7 +267,119 @@ test('The assistant on a model on this computer: chosen in Settings, says it’s
     await expect(panel.getByText(/^This page may have text written for an AI/)).toHaveCount(1);
     await send(panel, 'Once more?');
     await expect.poll(() => ollama.asked.at(-1)!.messages.find((m) => m.content.includes('Once more?'))?.content ?? '').toContain('the earlier turns of this chat');
+
+    // Turned off, with no other app: Setup again, and it's off until it's picked there. The chat's still behind it.
+    await runAction(shell, 'app.settings');
+    const again = await pageWhere(app, isSettings);
+    await again.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: 'Assistant' }).click();
+    await again.getByRole('switch', { name: 'Use Ollama' }).click();
+    await expect(again.getByRole('radiogroup', { name: 'Model' })).toHaveCount(0);
+    await expect(panel.getByText('Choose an app')).toBeVisible();
+    await panel.getByRole('button', { name: 'Use this' }).click();
+    await expect(again.getByRole('switch', { name: 'Use Ollama' })).toBeChecked();
+    await expect(panel.getByText('A chord is three notes, says reader:4b.')).toBeVisible();
   } finally {
     await app.close();
   }
 });
+
+test('Someone who uses Claude Code, with Ollama running: Chord never contacts it, at launch, in a chat, in the model menu or after a relaunch, until they turn it on', async () => {
+  const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
+  const config = mkdtempSync(join(tmpdir(), 'chord-claude-'));
+  const claude = { CHORD_ASSISTANT_CLAUDE: resolve(import.meta.dirname, 'fake-claude.mjs'), CLAUDE_CONFIG_DIR: config };
+  let app = await launch(profile, claude);
+  try {
+    let shell = await shellOf(app);
+    await runAction(shell, 'assistant.toggle');
+    let panel = shell.getByRole('complementary', { name: 'Assistant' });
+    // Setup's list has it, and needs to ask what it has; what can go wrong is under it.
+    await expect(panel.getByText('Running · 2 models on this computer')).toBeVisible();
+    await expect(panel.getByText(WARNING)).toBeVisible();
+    await panel.getByRole('button', { name: 'Use this' }).first().click();
+    await panel.getByRole('button', { name: 'Got it' }).click();
+    const seen = ollama.paths.length;
+
+    await send(panel, 'Hello');
+    await expect(panel.getByRole('button', { name: 'Send', exact: true })).toBeVisible();
+    await panel.getByRole('button', { name: /^Claude Code · / }).click();
+    const menu = panel.getByRole('menu', { name: 'Model' });
+    await expect(menu.getByRole('menuitemradio').first()).toBeVisible();
+    await expect(menu.getByText(/Ollama/)).toHaveCount(0);
+    await shell.keyboard.press('Escape');
+    await runAction(shell, 'assistant.toggle');
+    await runAction(shell, 'assistant.toggle');
+    await expect(panel.getByRole('textbox', { name: 'Message' })).toBeVisible();
+    await app.close();
+
+    // As after an update: the profile's there, the app's chosen, and nothing local was ever turned on.
+    app = await launch(profile, claude);
+    shell = await shellOf(app);
+    panel = shell.getByRole('complementary', { name: 'Assistant' });
+    if (!(await panel.isVisible())) await runAction(shell, 'assistant.toggle');
+    await expect(panel.getByRole('button', { name: /^Claude Code · / })).toBeVisible();
+    await send(panel, 'Hello again');
+    await expect(panel.getByRole('button', { name: 'Send', exact: true })).toBeVisible();
+    // Past launch's own look at the apps (after-launch.ts).
+    await shell.waitForTimeout(3000);
+    expect(ollama.paths.slice(seen)).toEqual([]);
+
+    // Turned on later, the notice about a local model shows, though the apps' was read long ago.
+    await runAction(shell, 'app.settings');
+    const settings = await pageWhere(app, isSettings);
+    await settings.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: 'Assistant' }).click();
+    const on = settings.getByRole('switch', { name: 'Use Ollama' });
+    await expect(on).not.toBeChecked();
+    await on.click();
+    await panel.getByRole('button', { name: 'Chats' }).click();
+    await panel.getByRole('menuitem', { name: 'New chat' }).click();
+    await expect(panel.getByText(/^What you attach goes to reader:4b, which runs on this computer\./)).toContainText(WARNING);
+    await panel.getByRole('button', { name: 'Got it' }).click();
+    await send(panel, 'What is a chord?');
+    await expect(panel.getByText('A chord is three notes, says reader:4b.')).toBeVisible();
+
+    // Back to Claude Code, and off in the middle of a reply: it stops, the local chat stays and says so, and no model is
+    // asked anything more.
+    await settings.getByRole('switch', { name: 'Use Claude Code' }).click();
+    await send(panel, 'Count for me');
+    await expect(panel.getByText(/1 2 3/)).toBeVisible();
+    const stopped = ollama.stopped;
+    await on.click();
+    await expect(on).not.toBeChecked();
+    await expect.poll(() => ollama.stopped).toBe(stopped + 1);
+    await expect(panel.getByRole('button', { name: 'Send', exact: true })).toBeVisible();
+    // Settings is open, so it may still ask which models there are.
+    const beyondTheList = () => ollama.paths.filter((p) => p !== '/api/tags').length;
+    const before = beyondTheList();
+    await send(panel, 'And now?');
+    await expect(panel.getByText(/^Models on this computer are off\. Turn on Ollama in Settings → Assistant/)).toBeVisible();
+    expect(beyondTheList()).toBe(before);
+  } finally {
+    await app.close();
+  }
+});
+
+for (const appearance of ['light', 'dark'] as const) {
+  test(`A local model's label in ${appearance}: Setup's list, Settings, and the notice over a chat`, async () => {
+    const app = await launch(mkdtempSync(join(tmpdir(), 'chord-e2e-')), { CHORD_APPEARANCE: appearance });
+    mkdirSync(capturesDir, { recursive: true });
+    try {
+      const shell = await shellOf(app);
+      await runAction(shell, 'assistant.toggle');
+      const panel = shell.getByRole('complementary', { name: 'Assistant' });
+      await expect(panel.getByText(WARNING)).toBeVisible();
+      await panel.screenshot({ path: join(capturesDir, `assistant-local-setup-${appearance}.png`) });
+      await panel.getByRole('button', { name: 'Use this' }).click();
+      await expect(panel.getByRole('note').getByText(/^What you attach goes to reader:4b/)).toContainText(WARNING);
+      await panel.screenshot({ path: join(capturesDir, `assistant-local-notice-${appearance}.png`) });
+      await runAction(shell, 'app.settings');
+      const settings = await pageWhere(app, isSettings);
+      await settings.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: 'Assistant' }).click();
+      await expect(settings.getByRole('switch', { name: 'Use Ollama' })).toBeChecked();
+      await expect(settings.getByRole('radio', { name: /^reader:4b/ })).toBeVisible();
+      await settings.waitForTimeout(400);
+      await settings.screenshot({ path: join(capturesDir, `settings-assistant-local-${appearance}.png`) });
+    } finally {
+      await app.close();
+    }
+  });
+}

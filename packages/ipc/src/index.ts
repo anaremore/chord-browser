@@ -335,6 +335,7 @@ const SettingsPatch = z.strictObject({
       enabled: z.boolean(),
       provider: z.enum(ASSISTANT_PROVIDERS).nullable(),
       model: z.string().max(ASSISTANT_MODEL_MAX).nullable(),
+      localModels: z.boolean(),
       keep: z.enum(['forever', '90d', '30d']),
       scope: assistantScope,
       readsNothing: z.boolean(),
@@ -1444,8 +1445,10 @@ export interface AssistantView {
   chordOff: boolean;
   /** Settings → Assistant's "Nothing": no tabs, pages or images, and no scope to choose per chat. */
   readsNothing: boolean;
-  /** The transparency card hasn't been dismissed yet. */
+  /** The transparency card hasn't been dismissed yet: one for the apps, and one for a model on this computer. */
   firstUse: boolean;
+  /** Models on this computer are on (Settings → Assistant): the model menu has them. */
+  localModels: boolean;
   thread: { id: string | null; title: string; scope: AssistantScope; provider: AssistantProvider; model: string | null } | null;
   continueFrom: { id: string; title: string } | null;
   threads: { id: string; title: string; lastUsedAt: number }[];

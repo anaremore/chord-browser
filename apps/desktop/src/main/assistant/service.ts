@@ -266,6 +266,8 @@ export class AssistantService {
   /** Windows whose panel was just opened or closed: their next push slides it, and the page's frame glides. */
   private readonly toggled = new Set<WindowId>();
   private firstUseSeen = false;
+  /** Its own, for a model on this computer: someone who has used an app for months hasn't read it. */
+  private localFirstUseSeen = false;
   private readonly root: string;
   /** Images you've given the assistant, kept with their chats (images.ts). */
   private readonly images: AssistantImages;
@@ -296,6 +298,8 @@ export class AssistantService {
       if (change.patches.some((p) => p.path[0] === 'settings' && p.path[1] === 'assistant' && p.path[2] === 'codexImages')) {
         for (const [threadId, live] of [...this.live]) if (live.session.provider === 'codex' && !live.session.busy) this.drop(threadId);
       }
+      // Models on this computer turned off: a reply from one stops, and nothing more is asked of Ollama.
+      if (!this.localOn()) for (const [threadId, live] of [...this.live]) if (live.session.provider === 'ollama') this.drop(threadId);
       // "Nothing" turned on or off: every session starts again with its tools (or none) and instructions,
       // busy ones too, so a reply already under way can't read on with the tools it started with.
       // Click and type on pages (S18 M2e-2a): turned off, acting stops at once and the sessions start again without the
@@ -352,9 +356,10 @@ export class AssistantService {
     await mkdir(join(this.root, 'empty'), { recursive: true });
     await mkdir(join(this.root, 'instructions'), { recursive: true });
     try {
-      const saved = JSON.parse(await readFile(join(this.root, 'panel.json'), 'utf8')) as { drafts?: Record<string, string>; firstUseSeen?: boolean; wsl?: SavedWsl };
+      const saved = JSON.parse(await readFile(join(this.root, 'panel.json'), 'utf8')) as { drafts?: Record<string, string>; firstUseSeen?: boolean; localFirstUseSeen?: boolean; wsl?: SavedWsl };
       this.drafts = saved.drafts ?? {};
       this.firstUseSeen = Boolean(saved.firstUseSeen);
+      this.localFirstUseSeen = Boolean(saved.localFirstUseSeen);
       for (const provider of ASSISTANT_CLIS) {
         const entry = saved.wsl?.[provider];
         const target = asWslTarget(entry?.target);
@@ -895,7 +900,8 @@ export class AssistantService {
       chordOff: chordId ? settings.offChords.includes(chordId) : false,
       readsNothing: settings.readsNothing,
       codexImages: this.codexMakesImages(),
-      firstUse: !this.firstUseSeen,
+      firstUse: this.chatIsLocal(windowId) ? !this.localFirstUseSeen : !this.firstUseSeen,
+      localModels: this.localOn(),
       lookingInWsl: this.lookingInWsl,
       acting: this.acting(),
     };
@@ -1210,14 +1216,15 @@ export class AssistantService {
         break;
       }
       case 'dismissFirstUse':
-        this.firstUseSeen = true;
+        if (this.chatIsLocal(windowId)) this.localFirstUseSeen = true;
+        else this.firstUseSeen = true;
         void this.savePanel();
         break;
       case 'setup':
         // A model is one provider's own: another's starts at its default, or Ollama's newest model.
         if (action.provider !== this.settings.provider) {
           const model = action.provider === 'ollama' ? (this.statuses.ollama?.models?.[0]?.name ?? null) : null;
-          this.browser.store.dispatch({ t: 'settings.set', settings: { assistant: { provider: action.provider, model } } });
+          this.browser.store.dispatch({ t: 'settings.set', settings: { assistant: { provider: action.provider, model, ...(action.provider === 'ollama' ? { localModels: true } : {}) } } });
         }
         break;
       case 'chordOff':
@@ -1373,6 +1380,7 @@ export class AssistantService {
   }
 
   private async setModel(state: ThreadState, provider: AssistantProvider, model: string | null): Promise<void> {
+    if (provider === 'ollama' && !this.localOn()) return;
     this.leaveChat(state, true);
     if (!state.thread) {
       this.browser.store.dispatch({ t: 'settings.set', settings: { assistant: { provider, model } } });
@@ -1509,6 +1517,10 @@ export class AssistantService {
     if (existing?.session.alive) {
       this.touch(thread.id, existing);
       return existing.session;
+    }
+    if (thread.provider === 'ollama' && !this.localOn()) {
+      state.lastError = { kind: 'other', message: 'Models on this computer are off. Turn on Ollama in Settings → Assistant to go on with this chat, or pick another app in its menu.' };
+      return null;
     }
     // Ollama is asked at each message, by its session: nothing to find or start, and whether it's running can change.
     const launch = thread.provider === 'ollama' ? null : await this.launchFor(thread.provider);
@@ -2296,15 +2308,33 @@ export class AssistantService {
    * with a timeout, and Setup says it's looking meanwhile.
    */
   async refreshProviders(wsl: 'never' | 'if-needed' | 'always' = 'always'): Promise<ProviderStatus[]> {
-    // Ollama isn't looked for at launch unless it's the one in use: someone who doesn't use it sees no change.
-    const ollama = wsl !== 'never' || this.settings.provider === 'ollama' ? detectOllama() : null;
     const native = await Promise.all(ASSISTANT_CLIS.map((p) => detect(p)));
-    if (ollama) this.statuses.ollama = await ollama;
     for (const found of native) this.setDetected(found.status.installed ? found : (this.inWsl[found.status.provider] ?? found));
+    // Ollama is asked what it has only while models on this computer are on, or while Setup or Settings → Assistant shows
+    // what's here (`always`): for anyone else Chord never contacts it, running or not.
+    if (this.localOn() || wsl === 'always' || this.setupShows()) this.statuses.ollama = await detectOllama();
     this.schedulePush();
     const missing = ASSISTANT_CLIS.filter((p, i) => !native[i]!.status.installed && mayBeInWsl(p));
     if (missing.length && this.wantsWsl(wsl)) await this.lookInWsl(missing);
     return this.providerStatuses;
+  }
+
+  /** Models on this computer are on: Settings → Assistant's Ollama, with the assistant itself on. */
+  private localOn(): boolean {
+    return this.settings.enabled && this.settings.localModels;
+  }
+
+  /** A panel is open on Setup, with its list of what's on this computer: nothing chosen, or it isn't ready. */
+  private setupShows(): boolean {
+    if (!this.settings.enabled || ![...this.panels.values()].some((p) => p.open)) return false;
+    const chosen = this.settings.provider ? this.statuses[this.settings.provider] : undefined;
+    return !chosen?.installed || !chosen.signedIn;
+  }
+
+  /** Whether the chat this window shows (or a new one's app) is a model on this computer. */
+  private chatIsLocal(windowId: WindowId): boolean {
+    const chordId = this.chordOf(windowId);
+    return ((chordId ? this.shown(chordId)?.thread?.provider : undefined) ?? this.settings.provider) === 'ollama';
   }
 
   private wantsWsl(wsl: 'never' | 'if-needed' | 'always'): boolean {
@@ -2364,7 +2394,7 @@ export class AssistantService {
   private async savePanel(): Promise<void> {
     const wsl: SavedWsl = {};
     for (const [provider, found] of Object.entries(this.inWsl) as [AssistantProvider, Detected][]) if (found.launch?.wsl) wsl[provider] = { status: found.status, target: found.launch.wsl };
-    await writeFile(join(this.root, 'panel.json'), JSON.stringify({ drafts: this.drafts, firstUseSeen: this.firstUseSeen, wsl }), { encoding: 'utf8', mode: 0o600 }).catch(() => undefined);
+    await writeFile(join(this.root, 'panel.json'), JSON.stringify({ drafts: this.drafts, firstUseSeen: this.firstUseSeen, localFirstUseSeen: this.localFirstUseSeen, wsl }), { encoding: 'utf8', mode: 0o600 }).catch(() => undefined);
   }
 
   /** Ctrl+. / ⌘. (S18): every reply under way stops, as its panel's Stop would. */

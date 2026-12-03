@@ -2225,6 +2225,12 @@ function run(draft: Draft<State>, cmd: Command, ctx: Context, effects: Effect[])
         if (assistant.enabled !== undefined && current.enabled !== assistant.enabled) current.enabled = assistant.enabled;
         if (assistant.provider !== undefined && current.provider !== assistant.provider) current.provider = assistant.provider;
         if (assistant.model !== undefined && current.model !== assistant.model) current.model = assistant.model;
+        if (assistant.localModels !== undefined && current.localModels !== assistant.localModels) current.localModels = assistant.localModels;
+        // A local model is only ever in use while they're on.
+        if (current.provider === 'ollama' && !current.localModels) {
+          current.provider = null;
+          current.model = null;
+        }
         if (assistant.keep !== undefined && current.keep !== assistant.keep) current.keep = assistant.keep;
         if (assistant.scope !== undefined && current.scope !== assistant.scope) current.scope = assistant.scope;
         if (assistant.readsNothing !== undefined && current.readsNothing !== assistant.readsNothing) current.readsNothing = assistant.readsNothing;
