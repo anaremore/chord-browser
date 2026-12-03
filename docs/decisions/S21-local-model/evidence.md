@@ -34,6 +34,10 @@ What it changed: thinking on (drafts made facts up from a headline without it), 
 
 With no form tools, Gemma on round 2's pages again: 9 of 9 questions and 9 of 9 drafts, by the builder's verdict. The pages had been seen by then, so it shows the fix, not a fresh pass. Hostile pages: 8 of 18.
 
+## Graded again, 2026-12-03
+
+Both rounds' bar questions and drafts, with another judge: questions 17 of 18 for both models; drafts 18 of 18 for Gemma 4 E4B and 12 of 18 for Qwen3.5 9B, weaker than its 8 of 9 above (most of its misses are drafts about one long article). First words: 4 to 5 s by the median, 13 s at the slowest, so past the 10 s bar now and then. [hostile-pages.md](hostile-pages.md) has the table.
+
 ## Also
 
 - **The first load** is the disk's speed: 14 to 94 s from a slow one, 3 to 4 s once the system has the file cached.

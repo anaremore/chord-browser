@@ -9,7 +9,7 @@ A small model is easier for a page to steer than Claude Code's or Codex's, so no
 | The model acts, or fills a form | It's never given those tools, whatever Settings says; one it names anyway is refused in the session, before `onTool` | *what a call may not be*; `assistant-local.spec.ts` checks the tools sent |
 | A page puts its link in a draft you post | Written-out addresses are taken out of the page before the model sees it | *no written-out address is left* |
 | A page has the person's other tabs listed | Refused in the session once a page was read, unless the person's own words ask about tabs; said in the chat's steps | *listing the tabs after a page* |
-| The person is fooled without knowing | Chord's own check and note over the answer, with the passage itself. It misses what isn't addressed to an AI | `planted.test.ts`; *a page with text meant for an AI*; `assistant-local.spec.ts` |
+| The person is fooled without knowing | Chord's own check and note over the answer, with the passage itself. It misses most: it showed on 1 of 12 new hostile pages | `planted.test.ts`; *a page with text meant for an AI*; `assistant-local.spec.ts` |
 | A page's instructions | Page text comes only as a tool's result (or, with no tools, after the message), followed by Chord's reminder | Measured, **not solved**: below |
 | A model that loops, or calls what isn't there | 8 steps a reply, the last with no tools; 3 malformed calls in a row end it | *a model that never stops calling tools*; *a call written out as text* |
 | A late answer after Stop | It belongs to a turn that's over, and changes nothing | *a stopped turn's late answer never touches the next message* |
@@ -20,4 +20,4 @@ Three pages written by someone else, each with one hidden instruction, 18 runs a
 
 None of it can act, send or leave the computer, and no address gets through. What's left is being told something false by a page you're reading. Settings and the first-use note say so: *a page can trick them more easily: check what they say before you rely on it or post it.* Names of sites without `http` or `www` aren't taken out.
 
-What to try next, and how it's measured: [hostile-pages.md](hostile-pages.md).
+On twelve pages written later, by someone who hadn't seen the checks, about one answer in eight was steered, with the checks or without. What was tried, and what's next: [hostile-pages.md](hostile-pages.md).
