@@ -412,6 +412,7 @@ export class TabsAPI {
     // invalidate cache since 'active' has changed
     this.ctx.store.tabDetailsCache.forEach((tabInfo, cacheTabId) => {
       tabInfo.active = tabId === cacheTabId
+      tabInfo.highlighted = tabInfo.active
     })
 
     this.ctx.router.broadcastEvent('tabs.onActivated', {

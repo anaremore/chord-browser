@@ -33,7 +33,13 @@ function setup() {
     store.addTab(tab as never, window as never)
     return tab
   }
-  const active = async () => ((await handlers['tabs.query']!({ extension: { id: 'ext' } }, { active: true })) as { id: number }[]).map((tab) => tab.id)
+  const query = async (info: object) => ((await handlers['tabs.query']!({ extension: { id: 'ext' } }, info)) as { id: number }[]).map((tab) => tab.id)
+  /** `highlighted` is the same tab, always: Chord has no selection of several. */
+  const active = async () => {
+    const ids = await query({ active: true })
+    expect(await query({ highlighted: true })).toEqual(ids)
+    return ids
+  }
   return { api, store, add, active, selectTab, sent, call: (name: string, ...args: unknown[]) => handlers[name]!({ extension: { id: 'ext', url: 'chrome-extension://ext/' } }, ...args) }
 }
 
@@ -78,9 +84,25 @@ it.each([
 it('one it doesn’t ask to be shown isn’t', async () => {
   const t = setup()
   t.add(1)
+  t.api.onActivated(1)
   t.add(2)
   await t.call('tabs.update', 2, { active: false })
   await t.call('tabs.update', 2, {})
   expect(t.selectTab).not.toHaveBeenCalled()
   expect(await t.active()).toEqual([1])
+})
+
+it('the only tab closed, one opened behind: not the one shown until it is, and then it’s said', async () => {
+  const t = setup()
+  const one = t.add(1)
+  t.api.onActivated(1)
+  one.isDestroyed = () => true
+  one.emit('destroyed')
+  t.sent.length = 0
+  t.add(2)
+  expect(t.sent.map(([name, arg]) => [name, (arg as { active: boolean }).active])).toEqual([['tabs.onCreated', false]])
+  expect(await t.active()).toEqual([])
+  t.api.onActivated(2)
+  expect(t.sent.at(-1)).toEqual(['tabs.onActivated', { tabId: 2, windowId: 1 }])
+  expect(await t.active()).toEqual([2])
 })

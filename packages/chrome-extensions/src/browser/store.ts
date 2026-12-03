@@ -94,11 +94,6 @@ export class ExtensionStore extends EventEmitter {
     this.tabToWindow.set(tab, window)
     this.addWindow(window)
 
-    const activeTab = this.getActiveTabFromWebContents(tab)
-    if (!activeTab) {
-      this.setActiveTab(tab)
-    }
-
     this.emit('tab-added', tab)
   }
 

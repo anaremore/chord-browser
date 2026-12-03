@@ -13,6 +13,7 @@ import {
   openedTab,
   nodeOf,
   uuidv7,
+  windowsShowing,
   type Command,
   type InstalledExtension,
   type NodeId,
@@ -236,7 +237,9 @@ export class Extensions {
       },
       selectTab: (contents, base) => {
         const nodeId = this.deps.nodeFor(contents);
-        const w = this.windowForBase(base);
+        // The window that shows it, if one does: the library knows the one it was opened in, and would have it pulled out of yours.
+        const showing = nodeId ? windowsShowing(this.deps.state(), nodeId)[0] : undefined;
+        const w = (showing && this.deps.windowById(showing)) || this.windowForBase(base);
         if (!nodeId || !w || activeTabId(this.deps.state(), w.id) === nodeId) return;
         this.deps.dispatch({ t: 'tab.activate', windowId: w.id, nodeId });
       },
