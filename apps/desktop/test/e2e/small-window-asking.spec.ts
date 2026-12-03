@@ -1,6 +1,6 @@
 /**
- * The smallest window (#797). While a page asks (#240), its card, whose top line says who asks, is under nothing of
- * Chord's that lies on pages: only the command bar, which takes every key and click while it's open, goes over it. In a
+ * The smallest window (#797). While a page asks (#240), what you open yourself goes over its card, whose top line says
+ * who asks, and the card waits, taking no key or click; what of Chord's was there goes under it. In a
  * narrow split the card keeps its buttons inside it and three lines of the page's words. And the assistant's message box
  * and Send are whole under its first-use note.
  */
@@ -8,8 +8,9 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test, type ElectronApplication, type Locator, type Page } from '@playwright/test';
-import { closeSettings, dispatch, fakeClaude, fixtureExtension, isOverlay, isPopover, isSettings, isShell, launch, pageWhere, runAction, startSite, where, type Site } from './a11y-kit';
+import { closeSettings, dispatch, fakeClaude, fixtureExtension, isOverlay, isPopover, isSettings, isShell, launch, pageWhere, runAction, startSite, turnOnSidebarPeek, where, type Site } from './a11y-kit';
 import { failOnMainErrors } from './main-errors';
+import { systemPointer, systemPointerAvailable } from './system-pointer';
 
 failOnMainErrors();
 
@@ -92,13 +93,118 @@ const onCard = (app: ElectronApplication) =>
 
 const keysIn = (app: ElectronApplication) => app.evaluate(({ webContents }) => webContents.getFocusedWebContents()?.getURL() ?? 'nothing');
 
-test('while a page asks, at 150% in the smallest window, nothing of Chord’s lies on its card but the command bar', async () => {
+/** A key, as the keyboard sends it, to the card on screen: whatever has the keyboard, so a card that had it by any road. */
+const keyOnCard = (app: ElectronApplication, key: 'Enter' | 'Escape') =>
+  app.evaluate(({ BaseWindow }, keyCode) => {
+    const view = (BaseWindow.getAllWindows()[0]!.contentView.children as Electron.WebContentsView[]).find((v) => v.webContents?.getURL().includes('dialog') && v.getVisible())!;
+    view.webContents.sendInputEvent({ type: 'keyDown', keyCode });
+    if (keyCode === 'Enter') view.webContents.sendInputEvent({ type: 'char', keyCode: '\r' });
+    view.webContents.sendInputEvent({ type: 'keyUp', keyCode });
+  }, key);
+
+/** Where the card's OK is in the window. */
+async function okAt(app: ElectronApplication, card: Page): Promise<{ x: number; y: number }> {
+  const box = (await card.getByRole('button', { name: 'OK' }).boundingBox())!;
+  const view = await app.evaluate(({ BaseWindow }) => (BaseWindow.getAllWindows()[0]!.contentView.children as Electron.WebContentsView[]).find((v) => v.webContents?.getURL().includes('dialog') && v.getVisible())!.getBounds());
+  return { x: view.x + box.x + box.width / 2, y: view.y + box.y + box.height / 2 };
+}
+
+test('what you open goes over a page’s card and the card waits: the command bar, each list, an extension’s popup, the sidebar slid out; no Enter, Esc or click answers it, and each gives it back', async () => {
+  test.setTimeout(180_000);
+  const app = await launch({ CHORD_HOME_URL: `${site.origin}/`, CHORD_LOAD_EXTENSION: fixtureExtension, CHORD_E2E_HOOKS: '1' });
+  await pageWhere(app, isShell);
+  const pointer = systemPointerAvailable ? await systemPointer(app) : null;
+  const click = async (at: { x: number; y: number }) => {
+    if (!pointer) return;
+    await pointer.move(at.x, at.y);
+    await pointer.down();
+    await pointer.up();
+  };
+  try {
+    await leaveDialogs(app);
+    const shell = await pageWhere(app, isShell);
+    const overlay = await pageWhere(app, isOverlay);
+    const page = await pageWhere(app, (u) => u === `${site.origin}/`);
+    await expect(shell.getByRole('tree', { name: 'Unpinned tabs' })).toContainText('Notes');
+    await turnOnSidebarPeek(app, shell);
+
+    const openList = (mode: 'extensions' | 'downloads') => async () => {
+      await shell.evaluate((m) => (window as unknown as { chord: { overlay: { open(m: string): Promise<void> } } }).chord.overlay.open(m), mode);
+      await expect(overlay.getByRole('dialog', { name: mode === 'extensions' ? 'Extensions' : 'Downloads' })).toBeVisible();
+    };
+    const escape = () => overlay.keyboard.press('Escape');
+    const cases: { what: string; before?: () => Promise<unknown>; open: () => Promise<unknown>; close: () => Promise<unknown>; over: string }[] = [
+      { what: 'the command bar', open: async () => (await runAction(shell, 'tab.new'), await expect(overlay.getByRole('combobox')).toBeFocused()), close: escape, over: 'overlay' },
+      { what: 'the extensions list', open: openList('extensions'), close: escape, over: 'overlay' },
+      { what: 'the downloads list', open: openList('downloads'), close: escape, over: 'overlay' },
+      {
+        what: 'an extension’s popup',
+        open: async () => {
+          // By its button: the popup opens from where the list's was.
+          await shell.getByRole('button', { name: 'Extensions' }).first().click();
+          await overlay.getByRole('list', { name: 'Extensions' }).getByRole('button', { name: /^Chord Test/ }).click();
+          await pageWhere(app, (u) => u.endsWith('/popup.html'));
+        },
+        close: async () => (await pageWhere(app, (u) => u.endsWith('/popup.html'))).locator('#close').click(),
+        over: 'popup',
+      },
+      {
+        what: 'the sidebar slid out',
+        before: async () => {
+          await runAction(shell, 'view.toggleSidebar');
+          await expect(shell.getByRole('button', { name: 'Show sidebar' })).toBeVisible();
+        },
+        open: async () => {
+          await shell.mouse.move(700, 300);
+          await shell.mouse.move(1, 300, { steps: 6 });
+          await expect(shell.locator('[data-peek]')).toBeVisible();
+          await shell.mouse.move(60, 300, { steps: 4 });
+        },
+        close: async () => {
+          await shell.mouse.move(700, 400, { steps: 6 });
+          await expect(shell.locator('[data-peek]')).toHaveCount(0);
+        },
+        over: 'shell',
+      },
+    ];
+    for (const { what, before, open, close, over } of cases) {
+      await before?.();
+      let answer: unknown = 'waiting';
+      void page.evaluate((m) => confirm(m), `asked under ${what}`).then((said) => (answer = said));
+      const card = await cardSaying(app, `asked under ${what}`);
+      await expect.poll(() => keysIn(app), { message: `${what}: keys before` }).toContain('dialog');
+      await open();
+      const ok = card.getByRole('button', { name: 'OK' });
+      await expect.soft.poll(async () => (await onCard(app)).some((v) => v.includes(over)), { message: `${what} is over the card`, timeout: 5_000 }).toBe(true);
+      await expect.soft(ok, `${what}: OK is off under it`).toHaveAttribute('aria-disabled', 'true', { timeout: 3_000 });
+      await shell.waitForTimeout(700);
+      const at = await okAt(app, card);
+      await keyOnCard(app, 'Enter');
+      await keyOnCard(app, 'Escape');
+      await shell.waitForTimeout(400);
+      expect.soft(answer, `${what}: Enter and Esc on the card under it`).toBe('waiting');
+      await click(at);
+      await shell.waitForTimeout(400);
+      expect.soft(answer, `${what}: a click where OK is`).toBe('waiting');
+      // The click may have closed it already (it was a click outside).
+      if ((await onCard(app)).some((v) => v.includes(over))) await close();
+      await expect.soft.poll(() => keysIn(app), { message: `${what}: keys once it closed`, timeout: 5_000 }).toContain('dialog');
+      await expect(ok).not.toHaveAttribute('aria-disabled', 'true');
+      await keyOnCard(app, 'Enter');
+      await expect.poll(() => answer, { message: `${what}: answered once it closed` }).toBe(true);
+    }
+  } finally {
+    pointer?.close();
+    await app.close();
+  }
+});
+
+test('while a page asks, at 150% in the smallest window, what of Chord’s was there is under its card', async () => {
   test.setTimeout(240_000);
   const app = await launch({ CHORD_HOME_URL: `${site.origin}/`, CHORD_LOAD_EXTENSION: fixtureExtension, CHORD_E2E_HOOKS: '1', CHORD_E2E_NO_KEYRING: '1' });
   try {
     await leaveDialogs(app);
     const shell = await pageWhere(app, isShell);
-    const overlay = await pageWhere(app, isOverlay);
     const popover = await pageWhere(app, isPopover);
     const first = await pageWhere(app, (u) => u === `${site.origin}/`);
     await expect(shell.getByRole('tree', { name: 'Unpinned tabs' })).toContainText('Notes');
@@ -134,22 +240,9 @@ test('while a page asks, at 150% in the smallest window, nothing of Chord’s li
     await nothingOnIt('Effects');
     await effects.getByRole('button', { name: 'Close Effects' }).dispatchEvent('click');
     await expect(effects).toHaveCount(0);
-
-    await shell.getByRole('button', { name: 'Extensions' }).first().click();
-    await expect(overlay.getByRole('dialog', { name: 'Extensions' })).toBeVisible();
-    await nothingOnIt('the extensions list');
-    await overlay.keyboard.press('Escape');
-    await expect(overlay.getByRole('dialog', { name: 'Extensions' })).toHaveCount(0);
-
-    await shell.evaluate(() => (window as unknown as { chord: { overlay: { open(m: string): Promise<void> } } }).chord.overlay.open('downloads'));
-    await expect(overlay.getByRole('dialog', { name: 'Downloads' })).toBeVisible();
-    await nothingOnIt('the downloads list');
-    // Answered with a list open under the card: the list goes with it, so a second click lands on nothing of it.
     await answer(card);
-    const overlayUp = () => app.evaluate(({ BaseWindow }) => (BaseWindow.getAllWindows()[0]!.contentView.children as Electron.WebContentsView[]).some((v) => v.webContents?.getURL().includes('overlay') && v.getVisible()));
-    await expect.soft.poll(overlayUp, { message: 'the list under an answered card goes with it', timeout: 3_000 }).toBe(false);
-    if (await overlayUp()) await overlay.keyboard.press('Escape');
 
+    const overlayUp = () => app.evaluate(({ BaseWindow }) => (BaseWindow.getAllWindows()[0]!.contentView.children as Electron.WebContentsView[]).some((v) => v.webContents?.getURL().includes('overlay') && v.getVisible()));
     // A list that's open as a page starts to ask goes, so its keys act on nothing under the card.
     await shell.evaluate(() => (window as unknown as { chord: { overlay: { open(m: string): Promise<void> } } }).chord.overlay.open('downloads'));
     await expect.poll(overlayUp).toBe(true);
@@ -157,15 +250,6 @@ test('while a page asks, at 150% in the smallest window, nothing of Chord’s li
     card = await cardSaying(app, 'as the list is open');
     await expect.soft.poll(overlayUp, { message: 'a list open as the page asks goes', timeout: 3_000 }).toBe(false);
     await expect.soft.poll(() => keysIn(app), { message: 'keys once the list went', timeout: 3_000 }).not.toContain('overlay');
-    await answer(card);
-
-    ask(first, 'prompt', `two: ${words}`);
-    card = await cardSaying(app, 'two:');
-    await runAction(shell, 'tab.new');
-    await expect(overlay.getByRole('combobox')).toBeFocused();
-    await nothingOnIt('the command bar, which goes over it', ['overlay']);
-    await overlay.keyboard.press('Escape');
-    await nothingOnIt('once the command bar closed');
     await answer(card);
 
     // A permission prompt under the card, which takes no click as it comes out from under it.

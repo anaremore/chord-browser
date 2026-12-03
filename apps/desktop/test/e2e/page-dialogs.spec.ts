@@ -555,7 +555,8 @@ test('a tab behind waits: its row says so until you look, and the card is there 
     await shell.evaluate(() => (window as unknown as ChordGlobal).chord.overlay.open('new'));
     await expect.poll(() => focused(app)).toContain('overlay');
     question = ask(page, 'confirm', 'While you type');
-    await cardSaying(app, 'While you type');
+    // Not armed while it waits (#797).
+    await cardSayingAnywhere(app, 'While you type');
     await expect.poll(() => cardsUp(app)).toHaveLength(1);
     expect(await focused(app)).toContain('overlay');
     await pressReal(app, 'chord://overlay', 'Escape');
@@ -563,6 +564,7 @@ test('a tab behind waits: its row says so until you look, and the card is there 
     // The page is given the keyboard: the card has it.
     await giveKeys(app, page.url());
     await expect.poll(() => focused(app)).toContain('dialog');
+    await cardSaying(app, 'While you type');
     await card.keyboard.press('Enter');
     expect(await question.heard).toBe(true);
   } finally {
@@ -850,6 +852,9 @@ test('Peek, a popup and a private window: each has its own card, over its own pa
     const hiddenShell = app.windows().find((p) => isShell(p.url()) && p !== shell)!;
     await openTab(hiddenShell, `${site.origin}/second?private`);
     const hidden = await pageWhere(app, (u) => u.endsWith('/second?private'));
+    // A new private window starts with its command bar, still up over a tab opened this way: closed, or the card would
+    // wait under it (#797).
+    await app.windows().filter((p) => isOverlay(p.url())).at(-1)!.keyboard.press('Escape');
     question = ask(hidden, 'confirm', 'In private');
     card = await cardSaying(app, 'In private');
     await expect.poll(() => cardsUp(app)).toEqual([{ over: hidden.url(), whole: true }]);

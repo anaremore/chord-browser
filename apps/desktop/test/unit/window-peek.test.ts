@@ -518,33 +518,51 @@ describe('the card over a page that asks something (placeCards, #240)', () => {
     expect(card.getBounds()).toEqual(s.peek.getBounds());
   });
 
-  it('who asks stays in view (#797): the popover, a hover preview and an extension’s popup are under it, whenever they come', () => {
+  it('who asks stays in view (#797): the popover and a hover preview are under it, whenever they come', () => {
     const s = asking();
     s.w.setPopoverSize(360, 200);
     const card = s.ask(s.tab);
     expect(s.above(card, s.tab, s.own.popover, s.own.preview)).toBe(true);
-    const popup = new FakeView();
-    s.w.showFloating({ view: popup as unknown as WebContentsView, close: vi.fn() });
-    expect(s.above(card, popup)).toBe(true);
     s.w.showTabs([s.tab as unknown as WebContentsView], 0, null, []);
-    expect(s.above(card, popup, s.own.popover, s.own.preview)).toBe(true);
+    expect(s.above(card, s.tab, s.own.popover, s.own.preview)).toBe(true);
+    expect(s.w.cardWaits(s.tab.page as never)).toBe(false);
   });
 
-  it('under the command bar, which takes every key and click; over the extensions and downloads lists', () => {
+  it.each(['new', 'extensions', 'downloads'] as const)('what you open goes over it and it waits (%s); closed, it has the keyboard again, wherever that was opened from', (mode) => {
     const s = asking();
     s.w.markOverlayReady();
     const card = s.ask(s.tab);
-    s.w.openOverlay('new', '');
+    const waits = () => s.w.cardWaits(s.tab.page as never);
+    expect(waits()).toBe(false);
+    s.w.openOverlay(mode, '', null, 'shell');
     expect(s.above(s.overlay, card)).toBe(true);
     expect(s.above(card, s.tab, s.own.popover, s.own.preview)).toBe(true);
-    s.w.closeOverlay();
-    s.w.openOverlay('extensions', '');
-    expect(s.above(card, s.overlay)).toBe(true);
-    expect(s.overlay.getVisible()).toBe(true);
-    // Answered: the list that was under the card goes with it.
-    s.cards.clear();
-    s.w.placeCards();
-    expect(s.overlay.getVisible()).toBe(false);
+    expect(waits()).toBe(true);
+    card.page.focus.mockClear();
+    s.own.shell.page.focus.mockClear();
+    s.w.closeOverlay(undefined, true);
+    expect(waits()).toBe(false);
+    expect(card.page.focus).toHaveBeenCalled();
+    expect(s.own.shell.page.focus).not.toHaveBeenCalled();
+  });
+
+  it('an extension’s popup you open goes over it, and one that was there goes under it', () => {
+    const s = asking();
+    const earlier = new FakeView();
+    s.w.showFloating({ view: earlier as unknown as WebContentsView, close: vi.fn() });
+    const card = s.ask(s.tab);
+    expect(s.above(card, earlier)).toBe(true);
+    expect(s.w.cardWaits(s.tab.page as never)).toBe(false);
+    // No size yet: its page hasn't said how big it is.
+    const popup = new FakeView();
+    const floating = { view: popup as unknown as WebContentsView, close: vi.fn(() => s.w.releaseFloating(floating)) };
+    s.w.showFloating(floating);
+    expect(s.above(popup, card)).toBe(true);
+    expect(s.w.cardWaits(s.tab.page as never)).toBe(true);
+    s.w.pressedUnder();
+    expect(floating.close).toHaveBeenCalled();
+    expect(s.w.cardWaits(s.tab.page as never)).toBe(false);
+    expect(s.above(card, s.tab, s.own.popover, s.own.preview)).toBe(true);
   });
 
   it('a list open as a page starts to ask goes', () => {
@@ -561,7 +579,9 @@ describe('the card over a page that asks something (placeCards, #240)', () => {
     s.w.setPeek(true);
     expect(s.above(s.own.shell, card)).toBe(true);
     expect(s.above(card, s.tab)).toBe(true);
+    expect(s.w.cardWaits(s.tab.page as never)).toBe(true);
     s.w.setPeek(false);
+    expect(s.w.cardWaits(s.tab.page as never)).toBe(false);
     expect(s.above(card, s.tab, s.own.shell, s.own.popover, s.own.preview)).toBe(true);
   });
 

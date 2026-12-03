@@ -514,6 +514,8 @@ export class Browser {
       place: (contents) => this.placeDialogCard(contents),
       // The page has it, or (in a Chord window in front) nobody you see does.
       mayTakeKeys: (contents) => contents.isFocused() || Boolean(this.windowFor(contents)?.givesKeysTo(contents)),
+      waits: (contents) => Boolean(this.windowFor(contents)?.cardWaits(contents)),
+      pressed: (contents) => this.windowFor(contents)?.pressedUnder(),
       stateFor: (contents) => this.dialogStateFor(contents),
       wire: (card) => {
         attachShortcuts(card, this.keyboard);

@@ -27,6 +27,10 @@ export interface DialogCardDeps {
   place(contents: WebContents): void;
   /** Whether the card may take the keyboard: the page has it, or you're on that page and typing nowhere else. */
   mayTakeKeys(contents: WebContents): boolean;
+  /** Whether something is over this page's card (#797): it takes no key and no click, and isn't armed. */
+  waits(contents: WebContents): boolean;
+  /** A mouse button went down on a card that waits. */
+  pressed(contents: WebContents): void;
   stateFor(contents: WebContents | undefined): Omit<PageDialogState, 'shown'>;
   /** Keys and right-click, as Chord's other views have. */
   wire(card: WebContents): void;
@@ -62,6 +66,16 @@ export class PageDialogCards {
     const card = view.webContents;
     this.pages.set(card, contents);
     this.deps.wire(card);
+    // Nobody answers a card they can't see: with something over it, no key and no click reaches it, however it got the
+    // keyboard. Chord's shortcuts, which have a modifier or are function keys, go on.
+    card.on('before-input-event', (event, input) => {
+      if (this.deps.waits(contents) && !input.control && !input.meta && !input.alt && !/^F\d/.test(input.key)) event.preventDefault();
+    });
+    card.on('before-mouse-event', (event, mouse) => {
+      if (!this.deps.waits(contents)) return;
+      event.preventDefault();
+      if (mouse.type === 'mouseDown') this.deps.pressed(contents);
+    });
     view.setVisible(false);
     const shown = () => this.shown.get(contents) === view && Boolean(pageOf(view));
     const update = () => {
@@ -69,11 +83,11 @@ export class PageDialogCards {
     };
     let times = 0;
     /**
-     * It came on screen, or went (with its tab, by its window's own placing): told both, so OK is off as it goes, and waits
-     * its moment as it's back.
+     * It came on screen, or went (with its tab, by its window's own placing, or under something): told both, so OK is off
+     * as it goes, and waits its moment as it's back.
      */
     const look = () => {
-      const now = Boolean(pageOf(view)) && view.getVisible();
+      const now = Boolean(pageOf(view)) && view.getVisible() && !this.deps.waits(contents);
       if (now === this.onScreen.has(card)) return;
       if (now) this.onScreen.set(card, ++times);
       else this.onScreen.delete(card);
@@ -86,7 +100,7 @@ export class PageDialogCards {
     let watch: ReturnType<typeof setInterval> | undefined;
     const takeKeys = () => {
       look();
-      if (pageOf(view) && view.getVisible() && !contents.isDestroyed() && !card.isFocused() && this.deps.mayTakeKeys(contents)) card.focus();
+      if (pageOf(view) && view.getVisible() && !contents.isDestroyed() && !card.isFocused() && !this.deps.waits(contents) && this.deps.mayTakeKeys(contents)) card.focus();
     };
     const system = () => send(pageOf(view), 'system:changed', systemInfo());
     nativeTheme.on('updated', system);
@@ -112,7 +126,7 @@ export class PageDialogCards {
         this.shown.set(contents, view);
         this.deps.place(contents);
         look();
-        if (view.getVisible() && keys) card.focus();
+        if (view.getVisible() && keys && !this.deps.waits(contents)) card.focus();
         clearInterval(watch);
         watch = setInterval(takeKeys, KEYS_MS);
       },
