@@ -55,6 +55,8 @@ async function open(microphone: boolean, { real, worker = WORKER, system = 'gran
     { profile: join(root, 'profile'), args: [...(microphone ? ['--use-fake-device-for-media-stream'] : []), ...(real ? [`--use-file-for-fake-audio-capture=${real.sound}%noloop`] : [])] },
   );
   if (process.platform !== 'linux') await app.evaluate(({ systemPreferences }, says) => void (systemPreferences.getMediaAccessStatus = () => says), system);
+  // Under headless Weston (CI's Wayland) no window ever says it has the keyboard, even after focus() (#340), and Chord listens only in one that has it.
+  if (process.env['XDG_SESSION_TYPE'] === 'wayland') await app.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows().forEach((w) => void (w.isFocused = () => true)));
   shell = await pageWhere(app, isShell);
   await runAction(shell, 'assistant.toggle');
   panel = shell.getByRole('complementary', { name: 'Assistant' });
@@ -64,8 +66,9 @@ async function open(microphone: boolean, { real, worker = WORKER, system = 'gran
   box = panel.getByRole('textbox', { name: 'Message' });
 }
 test.afterEach(async () => {
-  await app.close();
-  rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  // None yet, where a worker's first test is skipped.
+  await app?.close();
+  if (root) rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 });
 
 /** A real key or click in the shell, the way main hears yours: Playwright's own never reach main. */
