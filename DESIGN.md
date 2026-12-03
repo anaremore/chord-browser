@@ -928,7 +928,9 @@ S21 (#695; the owner's yes to [the mock](docs/decisions/S21-dictation/mock.html)
 - Where there's little room, what's typed gives way: ✕ and ✓ are always whole. In a box you made taller, it stays as tall.
 - The spinner stands still with reduced motion. The bars have no motion of their own: they change as the loudness does, ten times a second. In forced colors the dot and bars are `CanvasText`.
 
-**Words as you talk** (the model that shows them). They go into the box itself, about every second, at the cursor or in place of what's selected, with a space on either side where one is missing. What has shown never changes. With the other model, the words come when you're done.
+**Words as you talk** (the model that shows them). They go into the box itself, about every second, at the cursor or in place of what's selected, with a space on either side where one is missing. What has shown never changes while you talk. With the other model, the words come when you're done.
+
+**Tidied as it ends** (#811). What you said is tidied once, in English, with either model: *um* and *uh* go, and prices, percentages and web addresses are written as people type them (*$5.95*, *20%*, *example.com/news*). A statement of five words or more with no mark at its end gets a period, if nothing comes after it in the box; never a question mark. Where it isn't sure, it changes nothing: *twenty or thirty dollars* stays. It's done here by rules alone (`packages/core/src/spoken.ts`, whose tests have more of what stays than of what changes), only ever to what you dictated, and it's the same one Undo. A dictation that's cut off (Ctrl+. / ⌘., another chat, the panel closed) stays as it showed. Settings' **Tidy up what I say** turns it off.
 
 **How it ends.**
 
@@ -990,6 +992,8 @@ What it says with too little room on the disk or too little memory comes with #8
 | **Writes when you stop** | *English and 24 other European languages.* · *670 MB. Takes 1.2 GB of memory while you dictate.* |
 
 Under them: *Nemotron Speech Streaming 0.6b by NVIDIA. Licensed by NVIDIA Corporation under the NVIDIA Open Model License. Parakeet TDT 0.6b v3 by NVIDIA, CC BY 4.0. Chord uses converted copies.* (NVIDIA's is the license's own sentence, here and on the card; the line built so far says *by NVIDIA, NVIDIA Open Model License*.) As built, the group is there once a model is on this computer, and a row whose model isn't is off. *(#803)* Above them a switch, **Dictate messages**, *A microphone in the message box. Hold ⌃⇧D to talk. Nothing is sent until you send it.* Each row has **Download** or **Remove**, and a download its progress and **Cancel**; before the first model's download its row adds *By downloading it you accept NVIDIA’s license.*, and afterwards it keeps a link, *NVIDIA’s license*. While you dictate, in any window, **Remove** is off, with *You're dictating.* beside it. While the other model downloads, the one you have goes on working; once it's here it's the one used. Which one you chose stays on this computer: it isn't synced or exported.
+
+Between the two rows and that line, in a card of its own, a switch, on by default: **Tidy up what I say**, *In English: leaves out “um” and “uh”, and writes prices, percentages and web addresses as you’d type them.* It's read as a dictation starts. It's synced and exported with your other settings, as it isn't about the computer.
 
 **Accessibility.** Screen readers hear *Listening*, *Writing it down*, *Done* and *Stops by itself in 10 seconds.* through the shell's live region. Problem lines are alerts. The box keeps the keyboard throughout. Not tried yet with VoiceOver or Narrator ([docs/testing/dictation.md](docs/testing/dictation.md)).
 
