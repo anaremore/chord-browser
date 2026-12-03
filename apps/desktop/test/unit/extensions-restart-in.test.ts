@@ -4,6 +4,7 @@
  * nothing is loaded a second time meanwhile; the session's restart runs once launch has loaded them.
  */
 import { describe, expect, it, vi } from 'vitest';
+import { ExtensionQueue } from '../../src/main/extensions/queue';
 
 vi.mock('electron', () => ({ BaseWindow: class {}, BrowserWindow: class {}, Menu: {}, nativeImage: {}, WebContentsView: class {} }));
 vi.mock('../../src/main/ipc', () => ({ send: () => {} }));
@@ -20,6 +21,7 @@ function setup() {
   const host = {
     session: ses,
     get: (id: string) => (loaded.has(id) ? {} : undefined),
+    loadedFrom: () => null,
     unload: vi.fn((id: string) => void loaded.delete(id)),
     load: vi.fn(async () => void loaded.add('ext')),
   };
@@ -31,6 +33,7 @@ function setup() {
     updating: new Set(),
     loading: new Set(),
     unloadable: new Set(),
+    turns: new ExtensionQueue(() => 60_000, () => undefined),
     starting: false,
     scripts: { pending: () => null, hold: vi.fn() },
     restartAfterStart: new Set(),

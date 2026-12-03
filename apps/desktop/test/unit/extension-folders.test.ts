@@ -58,6 +58,7 @@ vi.mock('../../src/main/extensions/host', () => ({
       return { id: path.split(/[\\/]/).at(-2)!, name: manifest.name, version: manifest.version, manifest };
     }
     unload() {}
+    loadedFrom = () => null;
     get() {
       return null;
     }

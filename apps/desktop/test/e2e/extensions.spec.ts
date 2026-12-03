@@ -469,6 +469,52 @@ test('a blocker that puts back the lists you chose as it starts keeps them throu
   }
 });
 
+test('an extension that loads itself again (chrome.runtime.reload): it’s back, its update wins over it, and removed it stays out (#776)', async () => {
+  test.setTimeout(150_000);
+  const manifest = { permissions: ['storage'], background: { service_worker: 'sw.js' } };
+  // Each start of its worker, and its version.
+  const files = { 'sw.js': "chrome.storage.local.get('runs').then(({ runs = 0 }) => chrome.storage.local.set({ runs: runs + 1, version: chrome.runtime.getManifest().version }));" };
+  const store = await storeWith(manifest, files);
+  const app = await store.start();
+  try {
+    await store.add(app);
+    const said = (): Promise<{ runs?: number; version?: string }> => asExtension(app, store.origin, store.id, "return chrome.storage.local.get(['runs', 'version']);").catch(() => ({})) as Promise<{ runs?: number; version?: string }>;
+    /** It asks to be loaded again, from a page of its own: which goes with it, so there's no answer to wait for. */
+    const reloads = () => asExtension(app, store.origin, store.id, 'setTimeout(() => chrome.runtime.reload(), 20); await new Promise((r) => setTimeout(r, 60));').catch(() => undefined);
+    const loaded = () => app.evaluate(({ webContents }, home) => webContents.getAllWebContents().find((c) => c.getURL() === `${home}/`)!.session.extensions.getAllExtensions().map((e) => `${e.name} ${e.version}`).sort(), store.origin);
+    await expect.poll(async () => (await said()).runs ?? 0).toBeGreaterThan(0);
+    // Chord's own ad blocking is in the session too, and nothing here is to touch it.
+    const others = (await loaded()).filter((e) => !e.startsWith('Only Rules'));
+    for (let i = 0; i < 3; i++) {
+      const before = (await said()).runs!;
+      await reloads();
+      await expect.poll(async () => (await said()).runs ?? 0, { timeout: 20_000 }).toBeGreaterThan(before);
+      expect(await loaded()).toEqual([...others, 'Only Rules 1.0'].sort());
+    }
+
+    // Over and over, as its update goes in.
+    let updating = true;
+    const meanwhile = (async () => {
+      while (updating) await reloads();
+    })();
+    await store.update(app, '2.0', manifest, files).finally(() => (updating = false));
+    await meanwhile;
+    await expect.poll(async () => (await said()).version, { timeout: 20_000 }).toBe('2.0');
+    // Longer than one that went out has to come back by itself.
+    await new Promise((resolve) => setTimeout(resolve, 4_000));
+    expect(await loaded()).toEqual([...others, 'Only Rules 2.0'].sort());
+    expect(readdirSync(join(store.profile, 'Extensions', 'default', store.id))).toEqual(['2.0_0']);
+
+    await reloads();
+    await store.remove(app);
+    await new Promise((resolve) => setTimeout(resolve, 4_000));
+    expect(await loaded()).toEqual(others);
+  } finally {
+    await app.close();
+    store.close();
+  }
+});
+
 test('turning an extension’s rulesets on shows it nothing: its worker answers no request for the page, no script of its own runs, and no tab appears (#686)', async () => {
   const store = await storeWith(
     {
