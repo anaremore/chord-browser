@@ -647,13 +647,14 @@ function registerIpc(): void {
     return presenting() ? [] : hits;
   });
   handle('assistant:openHit', ({ chordId, threadId }, sender) => assistant!.openHit(senderWindow(sender).id, chordId, threadId));
-  handle('settings:assistant', async (request) => {
+  handle('settings:assistant', async (request, sender) => {
     if (request.do === 'signIn') {
       await assistant!.signIn(request.provider);
       return assistant!.providerStatuses;
     }
     if (request.do === 'clearAll') {
-      await assistant!.clearAll();
+      // Never as if they were gone when they aren't.
+      if (!(await assistant!.clearAll())) senderWindow(sender).toast({ id: 'assistant-clear', message: 'Chord couldn’t delete your chats. Try again.' });
       return assistant!.providerStatuses;
     }
     return assistant!.refreshProviders();

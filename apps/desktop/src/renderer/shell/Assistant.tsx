@@ -944,6 +944,7 @@ function Composer({ view, provider, model, draftSeed, platform }: { view: Assist
     } else if (e.key === 'ArrowUp' && !text && lastUser?.body.role === 'user') {
       // ↑ in an empty composer brings back your last message to edit.
       e.preventDefault();
+      act({ do: 'reuse', messageId: lastUser.id, images: false });
       update(lastUser.body.text);
     } else if (e.key === 'Escape' && view.busy) {
       act({ do: 'stop' });
@@ -1616,7 +1617,7 @@ export function AssistantPanel({ view, windowId, info, slide }: { view: Assistan
               onEdit={(message) => {
                 if (message.body.role !== 'user') return;
                 setSeed({ text: message.body.text, n: seed.n + 1, thread: view.chat });
-                act({ do: 'reuseImages', messageId: message.id });
+                act({ do: 'reuse', messageId: message.id, images: true });
               }}
             />
           )}

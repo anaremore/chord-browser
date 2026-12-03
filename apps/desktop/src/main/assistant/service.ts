@@ -22,8 +22,10 @@ import { CONTROL_REFUSALS, ACT_REFUSALS,
   savedApps,
   sessionsOf,
   stayedHere,
+  withoutGiven,
   withApp,
   type AssistantFrom,
+  type AssistantSent,
   agentChords,
   barAddress,
   wholeAddress,
@@ -168,6 +170,8 @@ interface ThreadState extends DuetChat {
   queuedFrom: AssistantFrom[];
   /** What its app has been told, being saved: one at a time, each before the app is given it (`tell`). */
   telling: Promise<boolean>;
+  /** The message being given to an app, until it went or what it wrote down is taken back: the next one goes by what's left. */
+  giving: Promise<void>;
   /**
    * What each window's message box has for this chat, beside its text: images for the next message, and tabs added to it.
    * The chat's own, as its draft is: another chat's box never has them.
@@ -249,8 +253,6 @@ const FILL_PROBLEMS: Record<Exclude<FillOutcome, { ok: true }>['why'], string> =
   'no-answer': 'The page didn’t answer in time, so Chord can’t say what went in. Check the form.',
 };
 
-/** The box a chat's draft is in. */
-const draftKeyOf = (state: { thread: AssistantThread | null; chordId: string }): string => state.thread?.id ?? `fresh:${state.chordId}`;
 const listOrNull = (from: AssistantFrom): readonly string[] | null => (from === 'unknown' ? null : from);
 /** Nothing kept for a box: its words are the person's own. */
 const orUnknown = (from: readonly string[] | null | undefined): AssistantFrom => (from === undefined ? [] : (from ?? 'unknown'));
@@ -403,6 +405,8 @@ export class AssistantService {
   /** Something was run in WSL, or asked of it, since launch: it's up. Never started only to delete. */
   private wslUp = false;
   /** Chats that were deleted: what was on its way for one (its app starting, a reply's last words) doesn't save it again. */
+  /** Chats whose last save failed: once more as Chord quits, or nothing would know the id of an app's copy. */
+  private readonly unsaved = new Set<AssistantThread>();
   private readonly gone = new Set<string>();
   /** The last write of panel.json. */
   private panelSaved: Promise<void> = Promise.resolve();
@@ -488,7 +492,7 @@ export class AssistantService {
   private dropChordless(): void {
     const { chords, deletedChords, syncUndo } = this.browser.store.state;
     const kept = new Set([...Object.keys(chords), ...deletedChords.map((d) => d.chord.id), ...syncUndo.map((d) => d.chord.id)]);
-    this.dropDrafts(...Object.keys(this.drafts).filter((key) => key.startsWith('fresh:') && !kept.has(key.slice('fresh:'.length))));
+    this.dropDrafts(...Object.keys({ ...this.drafts, ...this.draftFrom }).filter((key) => key.startsWith('fresh:') && !kept.has(key.slice('fresh:'.length))));
   }
 
   private async init(): Promise<void> {
@@ -524,6 +528,7 @@ export class AssistantService {
     if (before !== null) {
       const { removed = [], images = [] } = await this.persistence.assistant({ op: 'prune', before }).catch(() => ({ removed: [], images: [] }));
       this.leaveChats(removed, false);
+      this.dropDrafts(...removed.map((t) => t.id));
       void this.images.remove(images, !this.launches.codex?.wsl);
     }
     // Launching never starts WSL: a WSL install found earlier stands until Setup or the panel looks again, and a copy in one
@@ -597,10 +602,13 @@ export class AssistantService {
     return this.became.get(chat) ?? chat.replace(/^(fresh:.+):\d+$/, '$1');
   }
 
-  /** These chats' drafts are over, on disk too: what was sent, or went with its chat, comes back nowhere. */
+  /** These chats' drafts are over, on disk too, with what's behind them: what was sent, or went with its chat, comes back nowhere. */
   private dropDrafts(...chats: string[]): void {
-    const had = chats.filter((chat) => chat in this.drafts);
-    for (const chat of had) delete this.drafts[chat];
+    const had = chats.filter((chat) => chat in this.drafts || chat in this.draftFrom);
+    for (const chat of had) {
+      delete this.drafts[chat];
+      delete this.draftFrom[chat];
+    }
     if (had.length) void this.savePanel();
   }
 
@@ -643,6 +651,7 @@ export class AssistantService {
       queuedImages: [],
       queuedFrom: [],
       telling: Promise.resolve(true),
+      giving: Promise.resolve(),
       box: new Map(),
       delivering: null,
       sending: false,
@@ -1505,8 +1514,13 @@ export class AssistantService {
       case 'send':
         // Written in a chat the panel has left since (Enter just as another app was picked): it stays that chat's draft.
         if (action.threadId && this.chatNow(action.threadId) !== this.chatKey(state)) return this.keepDraft(action.threadId, action.text);
-        // The box's own message: its text is no draft any more, from now on and not once it's on its way. What's typed next is.
-        if (action.threadId) this.dropDrafts(this.chatKey(state));
+        // The box's own message: its text is no draft any more, from now on and not once it's on its way. What's typed next is. What's
+        // behind it goes with it (S23). A suggestion's words are Chord's, and what's in the box stays there.
+        if (action.threadId) {
+          const from = orUnknown(this.draftFrom[this.chatKey(state)]);
+          this.dropDrafts(this.chatKey(state));
+          return this.send(windowId, this.canGoOn(state), action.text, undefined, undefined, undefined, undefined, from);
+        }
         return this.send(windowId, this.canGoOn(state), action.text);
       case 'stop':
         state.queue = [];
@@ -1519,15 +1533,15 @@ export class AssistantService {
         state.control.stop();
         this.stopTurn(state);
         return;
-      case 'reuseImages': {
+      case 'reuse': {
         const message = state.messages.find((m) => m.id === action.messageId);
         if (message?.body.role !== 'user') return;
         // Its words are back in the box too, with what's behind them (S23).
-        const key = draftKeyOf(state);
+        const key = this.chatKey(state);
         const from = marksOf(message).from;
         this.draftFrom[key] = listOrNull(joinFrom(orUnknown(this.draftFrom[key]), from));
         void this.savePanel();
-        if (!message.body.images?.length) return;
+        if (!action.images || !message.body.images?.length) return;
         // The same files: sending again writes the same bytes, and taking one out of the composer deletes nothing.
         const list: PendingImage[] = [];
         for (const image of message.body.images) {
@@ -1659,6 +1673,8 @@ export class AssistantService {
     const key = this.chatNow(chat);
     if (this.gone.has(key)) return;
     this.drafts[key] = text.slice(0, 20_000);
+    // An empty box: what's written next is the person's own (S23).
+    if (!text.trim() && ![...(this.threads.get(key)?.box.values() ?? [])].some((box) => box.images.length > 0)) delete this.draftFrom[key];
     void this.savePanel();
   }
 
@@ -1708,17 +1724,11 @@ export class AssistantService {
 
   /* ---------- Sending and sessions ---------- */
 
-  private async send(windowId: WindowId, state: ThreadState, text: string, reuse?: AssistantAttachment[], reuseImages?: readonly AssistantImage[], tab?: DuetChat['actTab'], queued?: PendingImage[], from?: AssistantFrom): Promise<void> {
+  private async send(windowId: WindowId, state: ThreadState, text: string, reuse?: AssistantAttachment[], reuseImages?: readonly AssistantImage[], tab?: DuetChat['actTab'], queued?: PendingImage[], from: AssistantFrom = []): Promise<void> {
     const trimmed = text.trim();
     if (!trimmed || state.thread?.newer || this.gone.has(state.thread?.id ?? '') || this.settings.offChords.includes(state.chordId)) return;
     /** The box's images, taken out as the message goes, whether now or when its turn comes. */
     const takeBox = (): PendingImage[] => this.boxOf(state, windowId).images.splice(0);
-    /** And what's behind its words, where Chord put them there. */
-    const takeFrom = (): AssistantFrom => {
-      const behind = orUnknown(this.draftFrom[draftKeyOf(state)]);
-      delete this.draftFrom[draftKeyOf(state)];
-      return behind;
-    };
     if (state.streaming || state.sending) {
       // Follow-ups wait their turn instead of being refused (they show as queued), with what was attached as they were
       // sent: a tab you look at while they wait (an agent's) is never theirs (S18 M2e-1).
@@ -1726,7 +1736,7 @@ export class AssistantService {
       state.queuedWith.push(reuse ?? (this.settings.readsNothing ? [] : this.attachments(windowId).map((node) => ({ ref: state.refs.refFor(node.id), url: node.url, title: node.title || node.url }))));
       state.queuedTab.push(this.acting() ? (tab !== undefined ? tab : this.tabOnScreen(windowId)) : null);
       state.queuedImages.push(reuseImages ? [] : takeBox());
-      state.queuedFrom.push(from ?? takeFrom());
+      state.queuedFrom.push(from);
       return;
     }
     // A new message lets the chat go on after Stop (the gate refused its tools until now).
@@ -1736,7 +1746,7 @@ export class AssistantService {
     // Its images: a queued one's own, or the box's, taken before anything is waited for.
     const took = queued ?? (reuseImages ? [] : takeBox());
     const pending = this.settings.readsNothing ? [] : took;
-    const behind = joinFrom(from ?? takeFrom(), ...pending.map((p) => p.from));
+    const behind = joinFrom(from, ...pending.map((p) => p.from));
     // Before anything is waited for: another app picked meanwhile finds it so.
     if (provider === 'ollama') state.local = state.messages.some((m) => m.body.role === 'user' && !m.body.local) ? 'part' : 'all';
     state.sending = true;
@@ -1778,6 +1788,8 @@ export class AssistantService {
       // Text that wasn't the message (a suggestion was pressed, say) is still this chat's.
       const left = this.drafts[`fresh:${state.chordId}`];
       if (left) this.drafts[thread.id] = left;
+      const behind = this.draftFrom[`fresh:${state.chordId}`];
+      if (left && behind !== undefined) this.draftFrom[thread.id] = behind;
       this.dropDrafts(`fresh:${state.chordId}`);
       this.continueFrom.set(state.chordId, null);
       await this.saveThread(thread);
@@ -1834,33 +1846,48 @@ export class AssistantService {
    * app the chat has then, or it's over. `pending`: its images, when they're still in memory.
    */
   private async deliver(state: ThreadState, message: AssistantMessage, pending: readonly PendingImage[]): Promise<void> {
-    const body = message.body;
     const reply = state.streaming?.id;
-    if (body.role !== 'user' || !reply) return;
+    if (message.body.role !== 'user' || !reply) return;
     const mine = Symbol('delivery');
     state.delivering = mine;
     // Stopped, or a newer delivery has it (its saved session was gone: fallBack).
     const over = () => state.streaming?.id !== reply || state.delivering !== mine;
+    // The one before has gone, or taken back what it wrote down: what this one sends goes by that.
+    const before = state.giving;
+    let given!: () => void;
+    state.giving = new Promise<void>((done) => (given = done));
+    const problem = await before.then(() => this.give(state, message, pending, reply, over)).finally(given);
+    if (problem === null || over()) return;
+    if (problem === 'not-started') return this.notStarted(state, "Couldn't start. Check Settings → Assistant.");
+    await this.finishTurn(state, { status: 'error', error: { kind: 'other', message: problem === 'not-saved' ? 'Chord couldn’t save this chat, so nothing was sent. Try again.' : "Couldn't start. Try again." } });
+  }
+
+  /** The delivery itself: what came in its way, or null when it went or is over. */
+  private async give(state: ThreadState, message: AssistantMessage, pending: readonly PendingImage[], reply: string, over: () => boolean): Promise<'not-started' | 'not-saved' | 'no-luck' | null> {
+    if (message.body.role !== 'user') return null;
+    const { images = [] } = message.body;
     for (let tries = 0; tries < DELIVERIES; tries++) {
+      if (over()) return null;
       const got = await this.sessionFor(state);
-      if (over()) return;
-      if (!got) return this.notStarted(state, "Couldn't start. Check Settings → Assistant.");
+      if (over()) return null;
+      if (!got) return 'not-started';
       const { session, turn } = got;
-      const toSend = await this.imagesToSend(body.images ?? [], pending);
-      if (over()) return;
+      const toSend = await this.imagesToSend(images, pending);
+      if (over()) return null;
       // Closed meanwhile: another app or model was picked, or it was turned off. Whichever the chat has now is asked for.
       if (turn.dropped || !session.alive || session.provider !== state.thread!.provider) continue;
       // A message on its way to a cloud app as a local model was picked: it's the local one's, and marked so.
-      if (session.provider === 'ollama' && !body.local) {
-        body.local = true;
-        void this.updateMessage(message, body);
-      }
+      if (session.provider === 'ollama' && !message.body.local) void this.updateMessage(message, { ...message.body, local: true });
       // A session that hasn't seen this chat (the other provider's after a switch, or a chat from a file): its earlier
       // turns go first, as untrusted data, never in the instructions: a file can say anything, and the assistant's own
       // replies can carry what pages said (S15 §5). Where it goes, and what's behind it, is saved before it's given (S23).
       const going = await (session.provider === 'ollama' ? this.giveLocal(state, message, turn, session, toSend) : this.giveCloud(state, message, turn, session, toSend));
-      if (over()) return;
-      if (going === null) return this.finishTurn(state, { status: 'error', error: { kind: 'other', message: 'Chord couldn’t save this chat, so nothing was sent. Try again.' } });
+      if (over()) {
+        // Stopped as it was saved: it never went, so it isn't written down as if it had.
+        going?.undo();
+        return null;
+      }
+      if (going === null) return 'not-saved';
       if (turn.dropped || !session.alive || session.provider !== state.thread!.provider) {
         going.undo();
         continue;
@@ -1874,9 +1901,9 @@ export class AssistantService {
       if (state.streaming?.body.role === 'assistant')
         state.streaming.body = { ...state.streaming.body, ...marks({ by: { app, model: state.thread!.model, here: app === 'ollama' }, from: appOf(state.thread!, app).told, sent: app === 'ollama' ? [] : [{ app, at: Date.now() }] }) };
       going.send();
-      return;
+      return null;
     }
-    await this.finishTurn(state, { status: 'error', error: { kind: 'other', message: "Couldn't start. Try again." } });
+    return 'no-luck';
   }
 
   /** Sites kept on this computer, which no cloud app is given anything of: none until they can be set (S23 slice 3b). */
@@ -1889,10 +1916,15 @@ export class AssistantService {
     const thread = state.thread!;
     const app = session.provider;
     const earlier = state.messages.filter((m) => m !== message);
-    const was = { left: thread.left, apps: thread.apps, bodies: state.messages.map((m) => [m, m.body] as const) };
+    const was = { left: thread.left, row: appOf(thread, app) };
+    const at = Date.now();
+    /** Each message that says it went, with what it said before. */
+    const said: { message: AssistantMessage; before: AssistantSent }[] = [];
+    /** Takes back what this call wrote, and nothing that came meanwhile: a newer message, another app's, or a session let go of. */
     const undo = () => {
-      thread.apps = withApp(was.apps, { ...appOf(thread, app), held: appOf({ apps: was.apps }, app).held, asked: appOf({ apps: was.apps }, app).asked });
-      for (const [m, body] of was.bodies) m.body = { ...m.body, ...marks({ sent: marksOf({ ...m, body }).sent }) } as AssistantMessageBody;
+      const row = appOf(thread, app);
+      if (row.asked === message.id) thread.apps = withApp(thread.apps, { ...row, held: was.row.held, asked: was.row.asked });
+      for (const { message: m, before } of said) m.body = { ...m.body, ...marks({ sent: withoutGiven(marksOf(m).sent, { app, at, ...(m === message ? { request: true } : {}) }, before) }) } as AssistantMessageBody;
     };
     const going = await toCloud({
       app,
@@ -1903,21 +1935,32 @@ export class AssistantService {
       ticked: everyTurn(earlier, appOf(thread, app), turn.seen),
       pages: 'every',
       kept: this.kept(),
-      now: Date.now(),
+      now: at,
       save: async (given) => {
-        if (this.gone.has(thread.id)) throw new Error('The chat was deleted');
         delete thread.left;
         thread.apps = given.thread.apps!;
-        for (const g of given.messages) for (const m of state.messages) if (m.id === g.id) m.body = g.body;
+        for (const g of given.messages) {
+          const m = state.messages.find((x) => x.id === g.id)!;
+          said.push({ message: m, before: marksOf(m).sent });
+          m.body = g.body;
+        }
         await this.persistence.assistant({ op: 'saveGiven', thread: given.thread, messages: given.messages });
       },
     }).catch(() => null);
     if (!going) {
       undo();
-      // Nothing was given: what hadn't left hasn't.
-      if (was.left === false) thread.left = false;
+      // Nothing was given: what hadn't left hasn't, unless something else has meanwhile.
+      if (was.left === false && stayedHere({ left: false }, state.messages)) thread.left = false;
+      return null;
     }
-    return going && { send: () => session.send(going), undo };
+    return {
+      send: () => session.send(going),
+      undo: () => {
+        undo();
+        // On the disk too: after a relaunch the app would never get what it was said to have. That something has left stays.
+        if (!this.gone.has(thread.id)) void this.persistence.assistant({ op: 'saveGiven', thread, messages: said.map((s) => s.message) }).catch(() => undefined);
+      },
+    };
   }
 
   /** The message for a model on this computer, which may have all of the chat: what's behind it is saved first, for its answers. */
@@ -1942,7 +1985,8 @@ export class AssistantService {
         thread.apps = withApp(thread.apps, { ...row, told });
         const saved = !this.gone.has(thread.id) && (await this.persistence.assistant({ op: 'saveThread', thread }).then(() => true, () => false));
         if (!saved) {
-          thread.apps = withApp(thread.apps, { ...appOf(thread, app), told: row.told });
+          // Only what this one put there: a message given meanwhile has written more.
+          if (sameFrom(appOf(thread, app).told, told)) thread.apps = withApp(thread.apps, { ...appOf(thread, app), told: row.told });
           return false;
         }
       }
@@ -2308,7 +2352,10 @@ export class AssistantService {
 
   private async saveThread(thread: AssistantThread): Promise<void> {
     if (this.gone.has(thread.id)) return;
-    await this.persistence.assistant({ op: 'saveThread', thread }).catch(() => undefined);
+    await this.persistence.assistant({ op: 'saveThread', thread }).then(
+      () => this.unsaved.delete(thread),
+      () => this.unsaved.add(thread),
+    );
   }
 
   private async refreshRecent(chordId: string): Promise<void> {
@@ -2818,7 +2865,8 @@ export class AssistantService {
     this.schedulePush();
   }
 
-  async clearAll(): Promise<void> {
+  /** Whether they're gone. */
+  async clearAll(): Promise<boolean> {
     for (const [key, state] of [...this.threads]) {
       if (state.thread) this.end(state.thread.id);
       else this.leaveChat(state, true);
@@ -2826,14 +2874,22 @@ export class AssistantService {
     }
     for (const id of [...this.live.keys()]) this.end(id);
     this.showing.clear();
-    const removed = (await this.persistence.assistant({ op: 'deleteAll' }).catch(() => ({ removed: [] }))).removed ?? [];
-    this.leaveChats(removed);
+    const result = await this.persistence.assistant({ op: 'deleteAll' }).catch(() => null);
+    if (!result) {
+      // They're all still there, and the panels show them again (`load` takes each back): never as if they were gone.
+      this.recent.clear();
+      this.schedulePush();
+      return false;
+    }
+    this.leaveChats(result.removed ?? []);
     await rm(join(this.root, 'images'), { recursive: true, force: true }).catch(() => {});
     this.thumbs.clear();
     this.recent.clear();
     this.drafts = {};
+    this.draftFrom = {};
     void this.savePanel();
     this.schedulePush();
+    return true;
   }
 
   /**
@@ -3110,6 +3166,7 @@ export class AssistantService {
       // The turn is over here: its process ending below never saves it as failed, nor sends what's queued after it.
       state.streaming = null;
     }
+    for (const thread of this.unsaved) saves.push(this.saveThread(thread));
     for (const id of [...this.live.keys()]) this.drop(id);
     this.deleter?.close();
     // What's still to be deleted is in panel.json before Chord goes.
