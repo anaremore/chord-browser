@@ -148,7 +148,8 @@ export interface AssistantActCard {
 }
 
 export type AssistantMessageBody =
-  | { role: 'user'; text: string; attachments: AssistantAttachment[]; images?: AssistantImage[] }
+  /** `local`: it was sent to a model on this computer (S21: `localPart`). Never in a file. */
+  | { role: 'user'; text: string; attachments: AssistantAttachment[]; images?: AssistantImage[]; local?: true }
   | {
       role: 'assistant';
       text: string;

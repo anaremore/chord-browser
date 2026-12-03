@@ -6,6 +6,7 @@
  * never given the form or acting tools, whatever Settings says: it isn't
  * reliable enough with them, and a page can trick it too easily.
  */
+import type { AssistantMessage, AssistantProvider } from './assistant';
 import { ASSISTANT_TOOLS, type AssistantToolName, type AssistantToolSpec } from './control-tools';
 
 /** The most of a page one answer reads: Chord reads on by itself, so a small model never has to think of it. */
@@ -90,6 +91,25 @@ export const namesCloud = (model: string): boolean => /[:-]\s*cloud\s*$/i.test(m
 
 /** Whether a chat's model is surely one on this computer: in the list Chord made of those. Not while there's no list. */
 export const runsHere = (model: string | null, models: readonly { name: string }[] | null | undefined): boolean => Boolean(models?.some((m) => m.name === model));
+
+/**
+ * How much of a chat was with a model on this computer: all of it, part of it, or it can't tell (one with such a model and
+ * no record of what was sent to it). Null for a chat that never was. Any but null never goes on with a cloud app.
+ */
+export type LocalPart = 'all' | 'part' | 'unknown';
+
+export function localPart(provider: AssistantProvider, messages: readonly AssistantMessage[]): LocalPart | null {
+  const asked = messages.flatMap((m) => (m.body.role === 'user' ? [m.body] : []));
+  const local = asked.filter((b) => b.local).length;
+  if (local > 0) return local === asked.length ? 'all' : 'part';
+  return provider === 'ollama' && asked.length > 0 ? 'unknown' : null;
+}
+
+/** Why a cloud app picked in such a chat starts a new one, over the new one. Each is true of the chat it's for. */
+export function newCloudChat(part: LocalPart, app: string): string {
+  const why = { all: 'This chat stayed on this computer', part: 'Part of this chat stayed on this computer', unknown: 'This chat is with a model on this computer' }[part];
+  return `${why}, so ${app} starts a new one.`;
+}
 
 /** A model's size on disk as people say it: "6.1 GB", "20 GB", "815 MB". */
 export function modelSize(bytes: number): string {

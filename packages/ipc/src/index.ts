@@ -1371,7 +1371,8 @@ export const AssistantAction = z.discriminatedUnion('do', [
   z.object({ do: z.literal('chordOff'), off: z.boolean() }),
   z.object({ do: z.literal('signIn'), provider: AssistantProviderSchema }),
   z.object({ do: z.literal('refresh') }),
-  z.object({ do: z.literal('send'), text: z.string().min(1).max(50_000) }),
+  // `threadId`: the chat it was written in. One that isn't shown any more never gets it, nor does the one that is.
+  z.object({ do: z.literal('send'), text: z.string().min(1).max(50_000), threadId: z.string().max(100).nullable().optional() }),
   z.object({ do: z.literal('stop') }),
   z.object({ do: z.literal('retry') }),
   z.object({ do: z.literal('unqueue'), index: z.number().int().min(0).max(100) }),
@@ -1390,7 +1391,7 @@ export const AssistantAction = z.discriminatedUnion('do', [
   z.object({ do: z.literal('unattachImage'), id: z.string().regex(/^[0-9a-f]{24}$/) }),
   /** Edit and send again: that message's images go back in the composer. */
   z.object({ do: z.literal('reuseImages'), messageId: id }),
-  z.object({ do: z.literal('draft'), text: z.string().max(20_000) }),
+  z.object({ do: z.literal('draft'), text: z.string().max(20_000), threadId: z.string().max(100).nullable().optional() }),
   z.object({ do: z.literal('citation'), messageId: id, n: z.number().int().min(1).max(500) }),
   /** An image in the chat: copy it, or save it to Downloads. */
   z.object({ do: z.literal('image'), id: z.string().regex(/^[0-9a-f]{24}$/), what: z.enum(['copy', 'save']) }),
@@ -1451,6 +1452,8 @@ export interface AssistantView {
   localModels: boolean;
   thread: { id: string | null; title: string; scope: AssistantScope; provider: AssistantProvider; model: string | null } | null;
   continueFrom: { id: string; title: string } | null;
+  /** Over a new chat: why it's a new one (a cloud app picked in a chat that stayed on this computer). */
+  note: string | null;
   threads: { id: string; title: string; lastUsedAt: number }[];
   messages: AssistantMessage[];
   busy: boolean;

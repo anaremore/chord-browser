@@ -841,7 +841,7 @@ function Timeline({ view, onLink, onEdit }: { view: AssistantView; onLink(url: s
 
 /* ---------- Composer ---------- */
 
-function Composer({ view, provider, model, draftSeed }: { view: AssistantView; provider: AssistantProvider; model: string | null; draftSeed: { text: string; n: number } }) {
+function Composer({ view, provider, model, draftSeed }: { view: AssistantView; provider: AssistantProvider; model: string | null; draftSeed: { text: string; n: number; thread: string } }) {
   const [text, setText] = useState(view.draft);
   const [picking, setPicking] = useState(false);
   const picker = useMenu(picking, () => setPicking(false));
@@ -850,23 +850,37 @@ function Composer({ view, provider, model, draftSeed }: { view: AssistantView; p
   // A different chat brings its own draft.
   const threadKey = view.thread?.id ?? 'fresh';
   const draft = view.draft;
-  useEffect(() => setText(draft), [threadKey]);
+  const threadId = view.thread?.id ?? null;
+  /** Typed and not saved yet, with the chat it was typed in: saved there, whichever chat is shown by then. */
+  const unsaved = useRef<{ text: string; threadId: string | null } | null>(null);
+  const save = () => {
+    clearTimeout(draftTimer.current);
+    if (unsaved.current) act({ do: 'draft', ...unsaved.current });
+    unsaved.current = null;
+  };
   useEffect(() => {
-    if (draftSeed.n === 0) return;
+    setText(draft);
+    return save;
+  }, [threadKey]);
+  useEffect(() => {
+    // Another chat's text to edit (it was asked for before this one was shown) isn't this one's.
+    if (draftSeed.n === 0 || draftSeed.thread !== threadKey) return;
     setText(draftSeed.text);
     input.current?.focus();
   }, [draftSeed]);
   const update = (value: string) => {
     setText(value);
     clearTimeout(draftTimer.current);
-    draftTimer.current = setTimeout(() => act({ do: 'draft', text: value }), 400);
+    unsaved.current = { text: value, threadId };
+    draftTimer.current = setTimeout(save, 400);
   };
   const hasImages = view.pendingImages.length > 0;
   const send = () => {
     // An image alone is a question too.
     if (!text.trim() && !hasImages) return;
-    act({ do: 'send', text: text.trim() || (view.pendingImages.length > 1 ? 'What is in these images?' : 'What is in this image?') });
+    act({ do: 'send', text: text.trim() || (view.pendingImages.length > 1 ? 'What is in these images?' : 'What is in this image?'), threadId });
     setText('');
+    unsaved.current = null;
     clearTimeout(draftTimer.current);
   };
   const lastUser = [...view.messages].reverse().find((m) => m.body.role === 'user');
@@ -1244,7 +1258,7 @@ export function AssistantPanel({ view, windowId, slide }: { view: AssistantView;
   const ready = view.provider !== null && ((view.thread?.provider ?? view.provider) === 'ollama' ? Boolean(view.thread?.model) : view.providers.some((p) => p.provider === (view.thread?.provider ?? view.provider) && p.installed && p.signedIn));
   usePanelFocus(panel, view.chordOff ? 'off' : !view.provider ? 'intro' : !ready ? 'setup' : view.firstUse ? 'first-use' : 'ready', present);
   const [renaming, setRenaming] = useState(false);
-  const [seed, setSeed] = useState({ text: '', n: 0 });
+  const [seed, setSeed] = useState({ text: '', n: 0, thread: '' });
   const provider = view.thread?.provider ?? view.provider ?? 'claude';
   const model = view.thread?.model ?? null;
   const openLink = (url: string) => void api.state.dispatch({ t: 'tab.open', windowId, url });
@@ -1500,6 +1514,11 @@ export function AssistantPanel({ view, windowId, slide }: { view: AssistantView;
           </div>
           {empty ? (
             <div className={styles.empty}>
+              {view.note && (
+                <p className={styles.muted} role="status">
+                  {view.note}
+                </p>
+              )}
               <p className={styles.emptyTitle}>
                 {view.readsNothing ? 'Ask anything. It can’t see your tabs: paste in what you’d like it to read.' : 'Ask about this page, your tabs, or anything you’re working on.'}
               </p>
@@ -1525,7 +1544,7 @@ export function AssistantPanel({ view, windowId, slide }: { view: AssistantView;
               onLink={openLink}
               onEdit={(message) => {
                 if (message.body.role !== 'user') return;
-                setSeed({ text: message.body.text, n: seed.n + 1 });
+                setSeed({ text: message.body.text, n: seed.n + 1, thread: view.thread?.id ?? 'fresh' });
                 if (message.body.images?.length) act({ do: 'reuseImages', messageId: message.id });
               }}
             />

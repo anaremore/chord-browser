@@ -2,7 +2,7 @@
  * The assistant on a model on this computer (S21), end to end against a small
  * server that speaks Ollama's API: no Ollama, no model, no GPU, no network.
  */
-import { mkdirSync, mkdtempSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
 import { createServer, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -100,7 +100,8 @@ class FakeOllama {
       res.end();
     };
     const last = body.messages.at(-1)!;
-    if (last.content.startsWith('Count')) {
+    // After a chat's earlier turns too, when they go first.
+    if (/(^|\n)Count/.test(last.content)) {
       let n = 0;
       const timer = setInterval(() => line({ message: { content: `${++n} ` } }), 30);
       res.on('close', () => {
@@ -369,6 +370,38 @@ test('Someone who uses Claude Code, with Ollama running: Chord never contacts it
     await send(panel, 'What is a chord?');
     await expect(panel.getByText('A chord is three notes, says reader:4b.')).toBeVisible();
 
+    // Claude Code picked in that chat: a new one starts and says why, and it's given nothing of the local one, not even
+    // what's in the box (typed there a moment ago, so not saved yet).
+    const heard = join(config, 'fake-heard.jsonl');
+    const before0 = readFileSync(heard, 'utf8').length;
+    const box = panel.getByRole('textbox', { name: 'Message' });
+    await panel.getByRole('button', { name: 'Edit and send again' }).click();
+    await expect(box).toHaveValue('What is a chord?');
+    await box.pressSequentially(' I live on Elm Street.');
+    await panel.getByRole('button', { name: /^Local · / }).click();
+    await panel.getByRole('menu', { name: 'Model' }).getByRole('group', { name: 'Claude Code' }).getByRole('menuitemradio').first().click();
+    const why = panel.getByText('This chat stayed on this computer, so Claude Code starts a new one.');
+    await expect(why).toBeVisible();
+    await expect(panel.getByRole('button', { name: /^Claude Code · / })).toBeVisible();
+    await expect(box).toHaveValue('');
+    await expect(panel.getByText('A chord is three notes, says reader:4b.')).toHaveCount(0);
+    // Past the box's own delay before it saves: still nothing in the new chat.
+    await shell.waitForTimeout(700);
+    await expect(box).toHaveValue('');
+    await send(panel, 'Hello there');
+    await expect(panel.getByText('Hello from the fake.').last()).toBeVisible();
+    await expect(why).toBeVisible();
+    const given = readFileSync(heard, 'utf8').slice(before0);
+    expect(given).toContain('Hello there');
+    expect(given).not.toMatch(/Elm Street|What is a chord|three notes|reader:4b/);
+    expect(existsSync(join(config, 'fake-earlier.jsonl')) ? readFileSync(join(config, 'fake-earlier.jsonl'), 'utf8') : '').not.toMatch(/What is a chord|three notes/);
+    // The local chat is where it was, with its own draft.
+    await panel.getByRole('button', { name: 'Chats' }).click();
+    await panel.getByRole('menuitem', { name: /What is a chord/ }).click();
+    await expect(panel.getByRole('button', { name: /^Local · / })).toBeVisible();
+    await expect(box).toHaveValue('What is a chord? I live on Elm Street.');
+    await box.fill('');
+
     // Back to Claude Code, and off in the middle of a reply: it stops, the local chat stays and says so, and no model is
     // asked anything more.
     await settings.getByRole('switch', { name: 'Use Claude Code' }).click();
@@ -392,7 +425,7 @@ test('Someone who uses Claude Code, with Ollama running: Chord never contacts it
 
 for (const appearance of ['light', 'dark'] as const) {
   test(`A local model's label in ${appearance}: Setup's list, Settings, and the notice over a chat`, async () => {
-    const app = await launch(mkdtempSync(join(tmpdir(), 'chord-e2e-')), { CHORD_APPEARANCE: appearance });
+    const app = await launch(mkdtempSync(join(tmpdir(), 'chord-e2e-')), { CHORD_APPEARANCE: appearance, CHORD_ASSISTANT_CLAUDE: resolve(import.meta.dirname, 'fake-claude.mjs'), CLAUDE_CONFIG_DIR: mkdtempSync(join(tmpdir(), 'chord-claude-')) });
     mkdirSync(capturesDir, { recursive: true });
     try {
       const shell = await shellOf(app);
@@ -400,9 +433,18 @@ for (const appearance of ['light', 'dark'] as const) {
       const panel = shell.getByRole('complementary', { name: 'Assistant' });
       await expect(panel.getByText(WARNING)).toBeVisible();
       await panel.screenshot({ path: join(capturesDir, `assistant-local-setup-${appearance}.png`) });
-      await panel.getByRole('button', { name: 'Use this' }).click();
+      await panel.getByRole('listitem').filter({ hasText: 'Ollama' }).getByRole('button', { name: 'Use this' }).click();
       await expect(panel.getByRole('note').getByText(/^What you attach goes to reader:4b/)).toContainText(WARNING);
       await panel.screenshot({ path: join(capturesDir, `assistant-local-notice-${appearance}.png`) });
+      // Claude Code picked in a chat that was on this computer.
+      await panel.getByRole('button', { name: 'Got it' }).click();
+      await send(panel, 'What is a chord?');
+      await expect(panel.getByText('A chord is three notes, says reader:4b.')).toBeVisible();
+      await panel.getByRole('button', { name: /^Local · / }).click();
+      await panel.getByRole('menu', { name: 'Model' }).getByRole('group', { name: 'Claude Code' }).getByRole('menuitemradio').first().click();
+      await expect(panel.getByText('This chat stayed on this computer, so Claude Code starts a new one.')).toBeVisible();
+      if (await panel.getByRole('button', { name: 'Got it' }).isVisible()) await panel.getByRole('button', { name: 'Got it' }).click();
+      await panel.screenshot({ path: join(capturesDir, `assistant-local-new-chat-${appearance}.png`) });
       await runAction(shell, 'app.settings');
       const settings = await pageWhere(app, isSettings);
       await settings.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: 'Assistant' }).click();

@@ -37,6 +37,9 @@ import { CONTROL_REFUSALS, ACT_REFUSALS,
   fillChangedNote,
   fillWrites,
   isNeverReadable,
+  localPart,
+  newCloudChat,
+  type LocalPart,
   samePage,
   nameTabs,
   pdfPageOf,
@@ -172,6 +175,10 @@ interface ThreadState extends DuetChat {
   pending: Map<string, (decision: Decision) => void>;
   /** Shown between messages after a resume fell back to a summary, or the provider changed. */
   pendingDivider: string | null;
+  /** It was with a model on this computer, all of it or part (S21: core's localPart): never goes on with a cloud app. */
+  local: LocalPart | null;
+  /** A new chat begun by picking a cloud app in one that was local: that app, for this chat alone, and how much was local. */
+  picked: { provider: AssistantProvider; model: string | null; after: LocalPart } | null;
   lastError: ProviderError | null;
   /** How full the provider's context is, as its CLI last reported (the panel's meter). */
   context: AssistantContextUsage | null;
@@ -471,6 +478,8 @@ export class AssistantService {
       windowId: null,
       pending: new Map(),
       pendingDivider: null,
+      local: null,
+      picked: null,
       lastError: null,
       context: null,
       pdfs: new Map(),
@@ -493,6 +502,7 @@ export class AssistantService {
     const result = await this.persistence.assistant({ op: 'thread', threadId });
     const state = this.blank(chordId, result.thread ?? null);
     state.messages = result.messages ?? [];
+    if (state.thread) state.local = localPart(state.thread.provider, state.messages);
     // Turns from before this session (resumed, continued, imported) may have read anything: what it types, and where it
     // goes, are shown first (failing closed: Neon's B3 on #151).
     state.elsewhere = state.messages.some((m) => m.body.role === 'user' || m.body.role === 'assistant');
@@ -906,7 +916,7 @@ export class AssistantService {
       acting: this.acting(),
     };
     if (!chordId || privateWindow)
-      return { ...base, thread: null, continueFrom: null, threads: [], messages: [], busy: false, startedAt: null, loading: null, queue: [], attachments: [], attachable: [], readTabIds: [], error: null, draft: '', context: null, pendingImages: [], imageThumbs: {}, tabNames: {} };
+      return { ...base, thread: null, continueFrom: null, note: null, threads: [], messages: [], busy: false, startedAt: null, loading: null, queue: [], attachments: [], attachable: [], readTabIds: [], error: null, draft: '', context: null, pendingImages: [], imageThumbs: {}, tabNames: {} };
     const state = await this.stateFor(chordId);
     const store = this.browser.store.state;
     const attachable = settings.readsNothing
@@ -928,8 +938,9 @@ export class AssistantService {
       ...base,
       thread: state.thread
         ? { id: state.thread.id, title: state.thread.title, scope: state.thread.scope, provider: state.thread.provider, model: state.thread.model }
-        : { id: null, title: '', scope: settings.scope, provider: settings.provider ?? 'claude', model: settings.model },
+        : { id: null, title: '', scope: settings.scope, provider: state.picked?.provider ?? settings.provider ?? 'claude', model: state.picked ? state.picked.model : settings.model },
       continueFrom: state.thread ? null : (this.continueFrom.get(chordId) ?? null),
+      note: state.thread ? null : this.newNote(state),
       threads: this.recent.get(chordId) ?? [],
       messages: state.streaming ? [...state.messages.filter((m) => m.id !== state.streaming!.id), state.streaming] : state.messages,
       busy: Boolean(state.streaming),
@@ -1253,6 +1264,8 @@ export class AssistantService {
     const panel = this.panel(windowId);
     switch (action.do) {
       case 'send':
+        // Written in a chat the panel has left since (Enter just as another app was picked): it stays that chat's draft.
+        if (action.threadId && action.threadId !== state.thread?.id) return this.keepDraft(action.threadId, action.text);
         return this.send(windowId, state, action.text);
       case 'stop':
         state.queue = [];
@@ -1272,6 +1285,8 @@ export class AssistantService {
           const [bytes, thumb] = await Promise.all([this.images.read(image), this.images.thumb(image.id)]);
           if (bytes && thumb) list.push({ image, bytes, thumb });
         }
+        // Read from the disk meanwhile: never for another chat than theirs.
+        if (this.shown(chordId) !== state) return;
         this.pending.set(windowId, list);
         return;
       }
@@ -1296,10 +1311,7 @@ export class AssistantService {
         return;
       }
       case 'new':
-        this.leaveChat(state, true);
-        this.close(state);
-        this.continueFrom.set(chordId, state.thread ? { id: state.thread.id, title: state.thread.title } : (this.continueFrom.get(chordId) ?? null));
-        this.fresh(chordId);
+        this.newChat(state);
         return;
       case 'open':
         this.leaveChat(state, true);
@@ -1341,6 +1353,7 @@ export class AssistantService {
         return;
       }
       case 'draft':
+        if (action.threadId && action.threadId !== state.thread?.id) return this.keepDraft(action.threadId, action.text);
         this.drafts[state.thread?.id ?? `fresh:${chordId}`] = action.text.slice(0, 20_000);
         void this.savePanel();
         return;
@@ -1353,6 +1366,8 @@ export class AssistantService {
         const lastUser = [...state.messages].reverse().find((m) => m.body.role === 'user');
         if (lastUser?.body.role !== 'user' || !this.codexMakesImages() || state.streaming) return;
         await this.setModel(state, 'codex', null);
+        // Codex started a new chat (this one was local): nothing of this one is sent for it.
+        if (state.local) return;
         return this.send(windowId, state, lastUser.body.text, lastUser.body.attachments, lastUser.body.images ?? [], state.sentTabs.get(lastUser.id) ?? null);
       }
       case 'showTab': {
@@ -1379,9 +1394,45 @@ export class AssistantService {
     }
   }
 
+  /** A fresh chat in the panel; the one before can be gone back to. */
+  private newChat(state: ThreadState): ThreadState {
+    const { chordId } = state;
+    this.leaveChat(state, true);
+    this.close(state);
+    this.continueFrom.set(chordId, state.thread ? { id: state.thread.id, title: state.thread.title } : (this.continueFrom.get(chordId) ?? null));
+    return this.fresh(chordId);
+  }
+
+  /** Text for a chat that isn't the one shown: its own draft, never the shown one's. */
+  private keepDraft(threadId: string, text: string): void {
+    if (!this.threads.has(threadId)) return;
+    this.drafts[threadId] = text.slice(0, 20_000);
+    void this.savePanel();
+  }
+
+  private newNote(state: ThreadState): string | null {
+    return state.picked ? newCloudChat(state.picked.after, ASSISTANT_PROVIDER_NAMES[state.picked.provider]) : null;
+  }
+
   private async setModel(state: ThreadState, provider: AssistantProvider, model: string | null): Promise<void> {
     if (provider === 'ollama' && !this.localOn()) return;
+    if (provider !== 'ollama' && state.local) {
+      // A chat that was on this computer never goes on in the cloud (#710; #725 will ask what may go). A new one starts
+      // with nothing of it: not its turns, its draft, its queue, its images, its tabs, or what it was let read.
+      this.newChat(state).picked = { provider, model, after: state.local };
+      for (const w of this.browser.allWindows) {
+        if (this.chordOf(w.id) !== state.chordId) continue;
+        this.pending.delete(w.id);
+        this.panel(w.id).extra = [];
+      }
+      return;
+    }
     this.leaveChat(state, true);
+    if (!state.thread && state.picked) {
+      // Another pick in that new chat: still this chat's alone, not the choice for every new one.
+      state.picked = provider === 'ollama' ? null : { ...state.picked, provider, model };
+      if (provider !== 'ollama') return;
+    }
     if (!state.thread) {
       this.browser.store.dispatch({ t: 'settings.set', settings: { assistant: { provider, model } } });
       return;
@@ -1416,8 +1467,10 @@ export class AssistantService {
     }
     // A new message lets the chat go on after Stop (the gate refused its tools until now).
     state.control.resume();
-    const provider = state.thread?.provider ?? this.settings.provider;
+    const provider = state.thread?.provider ?? state.picked?.provider ?? this.settings.provider;
     if (!provider) return;
+    // Before anything is waited for: another app picked meanwhile finds it so.
+    if (provider === 'ollama') state.local = state.messages.some((m) => m.body.role === 'user' && !m.body.local) ? 'part' : 'all';
     const now = Date.now();
     if (!state.thread) {
       const thread: AssistantThread = {
@@ -1425,13 +1478,15 @@ export class AssistantService {
         chordId: state.chordId,
         title: threadTitle(trimmed),
         provider,
-        model: this.settings.model,
+        model: state.picked ? state.picked.model : this.settings.model,
         providerSessionId: null,
         scope: this.settings.scope,
         createdAt: now,
         updatedAt: now,
         lastUsedAt: now,
       };
+      state.pendingDivider ??= this.newNote(state);
+      state.picked = null;
       state.thread = thread;
       this.threads.delete(`fresh:${state.chordId}`);
       this.threads.set(thread.id, state);
@@ -1475,7 +1530,7 @@ export class AssistantService {
     const images = nothing ? [] : (reuseImages ?? pending.map((p) => p.image));
     // What's in an image came from elsewhere (Neon's B3 on #151).
     if (images.length > 0) state.elsewhere = true;
-    const sent = await this.addMessage(state, images.length > 0 ? { role: 'user', text: trimmed, attachments, images: [...images] } : { role: 'user', text: trimmed, attachments });
+    const sent = await this.addMessage(state, { role: 'user', text: trimmed, attachments, ...(images.length > 0 ? { images: [...images] } : {}), ...(provider === 'ollama' ? { local: true } : {}) });
     state.sentTabs.set(sent.id, state.actTab);
     delete this.drafts[thread.id];
     thread.lastUsedAt = now;
@@ -1513,6 +1568,13 @@ export class AssistantService {
 
   private async sessionFor(state: ThreadState): Promise<AssistantSession | null> {
     const thread = state.thread!;
+    // A message on its way as a local model was picked goes to that one too: the chat has been local from here.
+    if (thread.provider === 'ollama') state.local ??= 'part';
+    // Where every session with a cloud app starts or goes on: never one for a chat that was on this computer.
+    if (thread.provider !== 'ollama' && state.local) {
+      state.lastError = { kind: 'other', message: newCloudChat(state.local, ASSISTANT_PROVIDER_NAMES[thread.provider]).replace(/ starts a new one\.$/, ' can’t go on with it. Start a new chat.') };
+      return null;
+    }
     const existing = this.live.get(thread.id);
     if (existing?.session.alive) {
       this.touch(thread.id, existing);
@@ -2336,7 +2398,8 @@ export class AssistantService {
   /** Whether the chat this window shows (or a new one's app) is a model on this computer. */
   private chatIsLocal(windowId: WindowId): boolean {
     const chordId = this.chordOf(windowId);
-    return ((chordId ? this.shown(chordId)?.thread?.provider : undefined) ?? this.settings.provider) === 'ollama';
+    const shown = chordId ? this.shown(chordId) : undefined;
+    return (shown?.thread?.provider ?? shown?.picked?.provider ?? this.settings.provider) === 'ollama';
   }
 
   private wantsWsl(wsl: 'never' | 'if-needed' | 'always'): boolean {
