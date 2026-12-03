@@ -1568,6 +1568,7 @@ export class AssistantService {
         afterTool = true;
         return this.runTool(state, name, args);
       },
+      onNotAllowed: () => void this.activity(state, 'list_tabs', 'Didn’t list your tabs, because it had read a page. Ask about your tabs and it can.', '', false),
       onLoading: (on: boolean) => {
         const name = thread.model ?? '';
         state.loading = on && state.streaming ? { model: name, bytes: this.statuses.ollama?.models?.find((m) => m.name === name)?.bytes ?? null } : null;

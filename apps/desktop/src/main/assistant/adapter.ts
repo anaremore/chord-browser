@@ -30,6 +30,8 @@ export interface SessionEvents {
   onTurnEnd(outcome: { status: 'done' | 'interrupted' | 'error'; error?: ProviderError }): void;
   /** A model on this computer started loading into memory, or is done (Ollama). Never after the turn it was for ends. */
   onLoading?(on: boolean): void;
+  /** A tool call Chord didn't run, said in the chat's steps so it doesn't look broken (a local model's, S21). */
+  onNotAllowed?(name: string): void;
   /** How full the model's context is, when the CLI reports both the tokens and the window. */
   onUsage?(usage: AssistantContextUsage): void;
   /** Codex started making an image (its image tool); `onImage` follows with it, or without one if it failed. */

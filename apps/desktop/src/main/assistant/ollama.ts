@@ -11,7 +11,7 @@
  */
 import { request as httpRequest, type IncomingMessage } from 'node:http';
 import { createInterface } from 'node:readline';
-import { afterPage, ASSISTANT_MODEL_MAX, ASSISTANT_READ_MAX, attachedRefs, LOCAL_PAGE_MAX, LOCAL_TOOLS, localInstructions, withoutLinks, type AssistantToolSpec } from '@chord/core';
+import { afterPage, asksAboutTabs, ASSISTANT_MODEL_MAX, ASSISTANT_READ_MAX, attachedRefs, LOCAL_PAGE_MAX, LOCAL_TOOLS, localInstructions, withoutLinks, type AssistantToolSpec } from '@chord/core';
 import type { AssistantSession, ProviderError, SessionEvents, SessionImage, ToolOutput } from './adapter';
 
 /** Where Ollama listens unless it's told otherwise. */
@@ -268,6 +268,9 @@ const pageMessage = (page: PagePart, asked: string): string => [JSON.stringify({
 
 /* ---------- Fitting the context ---------- */
 
+/** To the model, when it would list the tabs after a page: the person can ask for it, a page can't. */
+const NO_TABS = JSON.stringify({ refused: 'Not allowed after reading a page: a page may not have the tabs listed. Answer without it. If the user wants their tabs, they can ask about their tabs.' });
+
 const MADE_ROOM = '{"note":"Removed to make room. Call the tool again if you still need it."}';
 
 /**
@@ -336,6 +339,8 @@ export class OllamaSession implements AssistantSession {
   /** Where the running turn starts in `messages`: the user's own. */
   private asked = 0;
   private checked: ModelAbilities | null = null;
+  /** Text a page wrote is in what the model was told: from a read, or from the chat's earlier turns. Never cleared. */
+  private pageSeen = false;
   /** The page this turn read last, as a message and as it was: what gives way when the whole doesn't fit. */
   private lastPage: { at: number; page: PagePart; asked: string } | null = null;
   /** Characters to a token, as the last reply measured it: what `fit` goes by. */
@@ -358,6 +363,7 @@ export class OllamaSession implements AssistantSession {
     if (this.ended || this.running) return;
     const turn = new AbortController();
     this.running = turn;
+    if (text.startsWith('{"trust":"untrusted"')) this.pageSeen = true;
     this.asked = this.messages.length;
     this.lastPage = null;
     this.messages.push({ role: 'user', content: text, ...(images.length ? { images: images.map((i) => i.data) } : {}) });
@@ -438,9 +444,15 @@ export class OllamaSession implements AssistantSession {
         const args = localArgs(c.function.name, c.function.arguments);
         const problem = badCall(tools, c.function.name, args);
         failed ||= problem !== null;
+        if (problem === null && c.function.name === 'list_tabs' && this.pageSeen && !asksAboutTabs(asked)) {
+          this.events.onNotAllowed?.('list_tabs');
+          this.messages.push({ role: 'tool', tool_name: 'list_tabs', content: NO_TABS });
+          continue;
+        }
         if (problem === null && c.function.name === 'read_tab') {
           const read = await this.readOn(args, signal);
           signal.throwIfAborted();
+          if ('range' in read || !read.isError) this.pageSeen = true;
           if ('range' in read) {
             this.messages.push({ role: 'tool', tool_name: 'read_tab', content: pageMessage(read, asked) });
             this.lastPage = { at: this.messages.length - 1, page: read, asked };
@@ -453,6 +465,7 @@ export class OllamaSession implements AssistantSession {
         signal.throwIfAborted();
         const text = out.text ?? '{"error":"Pictures of pages don\'t reach this model."}';
         const fromPage = !out.isError && c.function.name.startsWith('read_');
+        if (fromPage) this.pageSeen = true;
         this.messages.push({ role: 'tool', tool_name: c.function.name, content: fromPage ? [text, afterPage(asked)].join('\n\n') : text });
       }
       bad = failed ? bad + 1 : 0;

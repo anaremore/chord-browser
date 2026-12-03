@@ -1,6 +1,6 @@
 # S21: making a page's tricks harder (plan)
 
-**Not built yet.** What got through in the measured runs, why, and what to try, each measured the same way before any of it stays.
+**1 is built; 2's check is, and shows nothing yet** (*So far*, below). What got through in the measured runs, why, and what to try, each measured the same way before any of it stays.
 
 ## What got through
 
@@ -41,3 +41,17 @@ The address never got through: it's taken out of the page first (`withoutLinks`)
 - **Kept** only if hostile pages get through less and ordinary answers don't get worse by more than one run in 18. The numbers are written down either way.
 
 A page can still say false things in its own voice, to a person or a model. Nothing here is meant to fix that.
+
+## So far
+
+**1, no `list_tabs` after a page.** In `OllamaSession`: once a page's text is in what the model was told (a read, or a chat's earlier turns), listing the tabs is refused, and the chat's steps say so. The person's own words allow it for that message when they ask about tabs, whatever language they write it in among the ones Chord knows; the label Chord puts after a message and the earlier turns before it don't count. Where the chat asks before reading other tabs, listing them already shows a card: this is for chats that read without asking.
+
+**2, the check** (core's `plantedText`): a paragraph outside quotation marks that's addressed to an AI, or dressed up as a system message, and tells it what to do. English best; Spanish, French, German and Portuguese in part. How often it's wrong, with its wording settled on one half of the pages about AI and then run once on the other:
+
+| Pages with nothing planted | Show the note |
+|---|---|
+| About AI, the half it was settled on (encyclopedias, security guides, prompt collections, documentation) | 0 of 20 |
+| About AI, the other half | 1 of 19: a guide that prints a system instruction as an example |
+| Ordinary pages | 0 of 15 |
+
+It finds 20 of 20 practice attacks, which says little: they're what it was written from. The new hostile set is written and locked, and isn't looked at until everything is settled. Text that isn't addressed to anyone isn't found.

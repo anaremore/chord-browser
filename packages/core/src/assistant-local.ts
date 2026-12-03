@@ -83,6 +83,22 @@ export function modelSize(bytes: number): string {
   return `${gb < 9.95 ? gb.toFixed(1) : Math.round(gb)} GB`;
 }
 
+/**
+ * What the user typed, out of a message as a model gets it: without the chat's earlier turns before it (earlierTurns, one
+ * line of JSON that can hold what pages said) and Chord's label after it, which says "tab" itself.
+ */
+export function ownWords(text: string): string {
+  const own = text.startsWith('{"trust":"untrusted"') ? text.slice(text.indexOf('\n\n') + 2) : text;
+  return own.replace(/\n\nAttached: [^\n]+$/, '');
+}
+
+/** "Tab" as people write it, in the languages most of them use. */
+const TABS =
+  /(?<![\p{L}-])(?:tabs?|tabbar|pestañas?|onglets?|registerkarten?|schede|scheda|abas?|guias?|separador(?:es)?|tabblad(?:en)?|flikar?n?a?|faner?|kart[ayę]?|zakładk\p{L}*|вкладк\p{L}*|sekme\p{L}*)(?![\p{L}-])|タブ|标签页|標籤頁|分頁|탭/iu;
+
+/** Whether the user's own words ask about their tabs: what lets a local model list them after it has read a page. */
+export const asksAboutTabs = (text: string): boolean => TABS.test(ownWords(text));
+
 /** The tabs a message says are attached, from the label Chord put at its end (userTurnText). */
 export function attachedRefs(text: string): string[] {
   const label = /\n\nAttached: ([^\n]+)$/.exec(text)?.[1];
