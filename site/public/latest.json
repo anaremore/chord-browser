@@ -1,48 +1,48 @@
 {
-  "version": "0.17.0",
-  "tag": "v0.17.0",
-  "url": "https://github.com/anaremore/chord-browser/releases/tag/v0.17.0",
-  "published": "2026-12-03T00:35:57Z",
+  "version": "0.17.1",
+  "tag": "v0.17.1",
+  "url": "https://github.com/anaremore/chord-browser/releases/tag/v0.17.1",
+  "published": "2026-12-03T06:12:31Z",
   "files": {
     "win-x64": {
-      "name": "Chord-0.17.0-win-x64-setup.exe",
-      "size": 139939232
+      "name": "Chord-0.17.1-win-x64-setup.exe",
+      "size": 139958992
     },
     "win-arm64": {
-      "name": "Chord-0.17.0-win-arm64-setup.exe",
-      "size": 134135168
+      "name": "Chord-0.17.1-win-arm64-setup.exe",
+      "size": 134155448
     },
     "mac-arm64": {
-      "name": "Chord-0.17.0-mac-arm64.dmg",
-      "size": 126608896
+      "name": "Chord-0.17.1-mac-arm64.dmg",
+      "size": 126622808
     },
     "mac-x64": {
-      "name": "Chord-0.17.0-mac-x64.dmg",
-      "size": 134079355
+      "name": "Chord-0.17.1-mac-x64.dmg",
+      "size": 134097260
     },
     "deb-amd64": {
-      "name": "Chord-0.17.0-linux-amd64.deb",
-      "size": 106862912
+      "name": "Chord-0.17.1-linux-amd64.deb",
+      "size": 106872340
     },
     "deb-arm64": {
-      "name": "Chord-0.17.0-linux-arm64.deb",
-      "size": 101660512
+      "name": "Chord-0.17.1-linux-arm64.deb",
+      "size": 101665820
     },
     "rpm-x86_64": {
-      "name": "Chord-0.17.0-linux-x86_64.rpm",
-      "size": 95345557
+      "name": "Chord-0.17.1-linux-x86_64.rpm",
+      "size": 95354537
     },
     "rpm-aarch64": {
-      "name": "Chord-0.17.0-linux-aarch64.rpm",
-      "size": 90312221
+      "name": "Chord-0.17.1-linux-aarch64.rpm",
+      "size": 90298889
     },
     "appimage-x86_64": {
-      "name": "Chord-0.17.0-linux-x86_64.AppImage",
-      "size": 124067081
+      "name": "Chord-0.17.1-linux-x86_64.AppImage",
+      "size": 124071187
     },
     "appimage-arm64": {
-      "name": "Chord-0.17.0-linux-arm64.AppImage",
-      "size": 124132436
+      "name": "Chord-0.17.1-linux-arm64.AppImage",
+      "size": 124136522
     },
     "checksums": {
       "name": "SHA256SUMS.txt",

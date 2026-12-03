@@ -86,6 +86,8 @@ export const QUEUED_MAX = 32;
 export class AgentService {
   private endpoint: Endpoint | null = null;
   private starting: Promise<void> | null = null;
+  /** Chord is quitting: nothing starts, and no agent is let in or acts again. */
+  private quitting = false;
   readonly connections = new Set<HeldConnection>();
   /**
    * Bridge PIDs claimed by live connections, from each one's hello on (M2a), so even an idle relay that hasn't been
@@ -110,7 +112,7 @@ export class AgentService {
 
   /** One pipe and one token file; nothing else until a connection comes. */
   start(): Promise<void> {
-    if (this.endpoint) return Promise.resolve();
+    if (this.endpoint || this.quitting) return Promise.resolve();
     this.starting ??= (async () => {
       const endpoint = await startEndpoint({
         userData: this.deps.userData,
@@ -136,6 +138,8 @@ export class AgentService {
           // finished, however it ended: its messages wait meanwhile, as they do for the connection's code. A failed one
           // (logged, and tried twice) doesn't hold connections back: the token still gates every one.
           void Promise.all([import('./connection'), this.deps.chords && !this.chords ? import('./chords') : null, this.restricted?.catch(() => -1)]).then(([{ agentConnection }, chordsModule]) => {
+            // Quitting began while its code loaded: it's hung up on, never let in.
+            if (this.quitting) return void socket.destroy();
             if (chordsModule && this.deps.chords && !this.chords) {
               this.chords = new chordsModule.AgentChords({ ...this.deps.chords, ...(this.deps.waitMs !== undefined ? { waitMs: this.deps.waitMs } : {}) });
               // A tab you took over (to a site you keep private) is closed, as far as any agent knows.
@@ -261,11 +265,22 @@ export class AgentService {
 
   /**
    * Agents off, or quitting: every connection ends, and the pipe and the file go. Off, each agent's chord asks
-   * whether to keep its tabs; quitting, nothing asks (the chords, in memory only, go with Chord).
+   * whether to keep its tabs; quitting, nothing asks (the chords, in memory only, go with Chord). Quitting, all of it
+   * happens as this is called, a start under way or not (#684); then again once that start is over, for what it made.
    */
   async stop(quitting = false): Promise<void> {
-    await this.starting?.catch(() => undefined);
     if (quitting) {
+      this.quitting = true;
+      this.endAll(true);
+    }
+    await this.starting?.catch(() => undefined);
+    this.endAll(quitting);
+  }
+
+  private endAll(quitting: boolean): void {
+    if (quitting) {
+      // Each one stopped first, as its Stop does: a call under way answers now, and does nothing more.
+      for (const held of this.connections) held.connection.agent.stop();
       this.chords?.dispose();
       this.chords = null;
       this.shares?.dispose();

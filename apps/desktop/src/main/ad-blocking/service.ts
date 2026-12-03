@@ -687,12 +687,11 @@ export class AdBlocking {
     const compiler = this.compiler;
     this.compiler = null;
     this.stopWorker();
-    await Promise.all([
-      compiler?.terminate(),
-      // The state those changes saved too (a save is queued as each one lands).
-      Promise.race([this.settled().then(() => this.saving), new Promise<void>((resolve) => setTimeout(resolve, 2000).unref?.())]),
-    ]);
-    // Whatever didn't finish in time: its control page closes before Electron tears down.
+    const compiled = compiler?.terminate();
+    // The state those changes saved too (a save is queued as each one lands).
+    await Promise.race([this.settled().then(() => this.saving), new Promise<void>((resolve) => setTimeout(resolve, 2000).unref?.())]);
+    // Whatever didn't finish in time: its control page closes before Electron tears down, whether or not the compiler has ended (#684).
     for (const profile of this.profiles.values()) profile.blocker?.closeControls();
+    await compiled;
   }
 }
