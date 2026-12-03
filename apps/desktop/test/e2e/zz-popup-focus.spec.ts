@@ -1,6 +1,7 @@
 /** Outside agents acting (S18 M2c–d), end to end: typing, clicking and choosing in its own tab, the cards for a site, a risky step and what a page sends, and what a page does meanwhile. Split from agents.spec.ts (#213). */
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { spawn, type ChildProcess } from 'node:child_process';
+import { cpus, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { expect, test, type ElectronApplication } from '@playwright/test';
 import { ACT_REFUSALS, ACT_SENDS_WAITING, CONTROL_REFUSALS, sendsLater } from '@chord/core';
@@ -88,8 +89,13 @@ const watchFocus = (app: ElectronApplication) =>
   });
 const focusLog = (app: ElectronApplication) => app.evaluate(() => (globalThis as unknown as { focusLog: string[] }).focusLog.join('\n'));
 
-interface Variant { name: string; nopage?: boolean; norules?: boolean; noagent?: boolean }
-const VARIANTS: Variant[] = [{ name: 'asis' }, { name: 'nopage', nopage: true }, { name: 'norules', norules: true }, { name: 'noagent', noagent: true }];
+// A busy machine: more spinning processes than it has CPUs, for as long as the tests run.
+const busy: ChildProcess[] = [];
+const loaded = () => { if (busy.length === 0) for (let i = 0; i < cpus().length * 2; i++) busy.push(spawn(process.execPath, ['-e', 'for(;;);'], { stdio: 'ignore' })); };
+test.afterAll(() => busy.forEach((b) => b.kill('SIGKILL')));
+
+interface Variant { late?: boolean; load?: boolean; name: string; nopage?: boolean; norules?: boolean; noagent?: boolean }
+const VARIANTS: Variant[] = [{ name: 'asis' }, { name: 'nopage', nopage: true }, { name: 'norules', norules: true }, { name: 'noagent', noagent: true }].flatMap((v) => [v, { ...v, name: `${v.name} late`, late: true }, { ...v, name: `${v.name} loaded`, load: true }, { ...v, name: `${v.name} late loaded`, late: true, load: true }]);
 const withoutRules = (): string => {
   const dir = join(mkdtempSync(join(tmpdir(), 'chord-norules-')), 'extension');
   cpSync(resolve(appDir, 'test/fixtures/extension'), dir, { recursive: true });
@@ -101,13 +107,15 @@ const withoutRules = (): string => {
 
 for (const v of VARIANTS) test(`variant ${v.name}:`, async () => {
   test.setTimeout(240_000);
+  if (v.load) loaded();
   const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
   const app = await launch(profile, { CHORD_AGENTS: '1', CHORD_HOME_URL: `${site.origin}/notes`, CHORD_LOAD_EXTENSION: v.norules ? withoutRules() : resolve(appDir, 'test/fixtures/extension'), ...(v.nopage ? { CHORD_PROBE_NO_RULES: '1' } : {}) });
-  await watchFocus(app);
+  if (!v.late) await watchFocus(app);
   try {
     const shell = await pageWhere(app, isShell);
     await pageWhere(app, (url) => url === `${site.origin}/notes`);
     await expect.poll(async () => (await agents(app)).serving).toBeTruthy();
+    if (v.late) await watchFocus(app);
     const mcp = v.noagent ? null : relay(profile);
     if (mcp) {
     await mcp.request('initialize', CODEX);
@@ -117,16 +125,30 @@ for (const v of VARIANTS) test(`variant ${v.name}:`, async () => {
     }
     // The extension's own view of the tabs, from its popup.
     const button = shell.locator('[data-placement="sidebar"]').getByRole('button', { name: /^Chord Test/ });
-    await expect(button).toBeVisible({ timeout: 20_000 });
+    await expect(button).toBeVisible({ timeout: 60_000 });
     await app.evaluate(() => void (globalThis as unknown as { focusLog: string[] }).focusLog.push('--- the click'));
     await button.click();
     await app.evaluate(() => void (globalThis as unknown as { focusLog: string[] }).focusLog.push('--- clicked'));
     const seen = await pageWhere(app, (url) => url.startsWith('chrome-extension://') && url.endsWith('/popup.html')).then(() => true, () => false);
-    if (!seen) await app.evaluate(async ({ webContents, BrowserWindow }) => {
+    if (!seen) await app.evaluate(async ({ app, webContents, BrowserWindow }) => {
       const log = (globalThis as unknown as { focusLog: string[] }).focusLog;
       const t = performance.now();
       await new Promise((r) => setTimeout(r, 1));
       const say = (w: string) => void log.push(`AFTER +${(performance.now() - t).toFixed(0)} ${w}`);
+      const { execFileSync } = process.getBuiltinModule('node:child_process');
+      const pids = new Map<number, string>();
+      for (const c of webContents.getAllWebContents()) {
+        pids.set(c.getOSProcessId(), `${pids.get(c.getOSProcessId()) ?? ''} ${c.id}:${c.getURL().slice(0, 50) || '(new)'}`);
+        say(`contents ${c.id} ${c.getType()} pid ${c.getOSProcessId()} loading ${c.isLoading()} waiting ${c.isWaitingForResponse()} ${c.getURL().slice(0, 70)}`);
+      }
+      for (const m of app.getAppMetrics()) say(`process ${m.pid} ${m.type} ${m.name ?? ''} ${m.serviceName ?? ''} cpu ${m.cpu.percentCPUUsage.toFixed(1)} made ${new Date(m.creationTime).toISOString().slice(17)} |${pids.get(m.pid) ?? ''}`);
+      if (process.platform === 'darwin')
+        for (const m of app.getAppMetrics().filter((m) => m.type === 'Tab' || m.type === 'Browser')) {
+          try {
+            const out = execFileSync('sample', [String(m.pid), '1', '-mayDie'], { encoding: 'utf8', timeout: 20_000, maxBuffer: 1 << 26 });
+            say(`SAMPLE ${m.pid} ${m.type}${pids.get(m.pid) ?? ''}\n${out.slice(out.indexOf('Call graph'), out.indexOf('Binary Images')).slice(0, 7000)}\nSAMPLE END`);
+          } catch (e) { say(`no sample ${String(e).slice(0, 100)}`); }
+        }
       for (let i = 0; i < 60; i++) {
         const back = webContents.getAllWebContents().find((c) => c.getURL().endsWith('/popup.html'));
         if (back) { say('the popup CAME BACK by itself'); break; }
