@@ -1,0 +1,64 @@
+# Dictation with its two real speech models (S21): the rows no other CI runs, since they need 1.3 GB of models. By hand, before a release that
+# touches dictation, ONNX Runtime or the models (.claude/skills/chord-release):
+#
+#     gh workflow run dictation-models.yml --ref <branch>
+name: Dictation with the real models
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dictation-models-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  e2e:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest, macos-26]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+
+      - name: Cache the models
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: share
+          enableCrossOsArchive: true
+          key: speech-models-${{ hashFiles('packages/core/src/speech-model*.ts', 'scripts/speech-model/share.mjs', 'scripts/speech-model/split.mjs') }}
+      - run: node scripts/speech-model/share.mjs share
+
+      - name: E2E
+        run: |
+          # No core dumps: the tests crash pages on purpose.
+          ulimit -c 0 || true
+          export CHORD_E2E_SHARE="$(node -p 'process.cwd()')/share"
+          cd apps/desktop
+          run="npx playwright test dictation.spec.ts dictation-engine.spec.ts --retries 0 --reporter list"
+          if [ "$RUNNER_OS" = Linux ]; then
+            sudo apt-get update -q >/dev/null
+            sudo apt-get install -y -q xvfb openbox >/dev/null
+            # As ci.yml does, so the sandbox stays on.
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 kernel.core_pattern=core
+            xvfb-run -a sh -c "openbox & sleep 3; $run"
+          else
+            $run
+          fi
