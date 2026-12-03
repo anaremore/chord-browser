@@ -343,6 +343,9 @@
   inset-inline-start: 50%;
   inline-size: clamp(var(--size-command-bar-min), 56%, var(--size-command-bar-max));
   translate: -50% 0;
+
+  /* From there to the frame area's foot at most: past that, the results scroll (#770). */
+  max-block-size: calc(82% - var(--space-2));
 }
 
 /* Anchored: the input sits exactly where the URL pill is, so editing feels in place. */
@@ -352,6 +355,7 @@
 
 .inputRow {
   display: flex;
+  flex: none;
   gap: var(--space-3);
   align-items: center;
   block-size: var(--size-input-row);
@@ -416,6 +420,12 @@
 .results {
   display: flex;
   flex-direction: column;
+
+  /* What room the bar has; the rest scrolls. */
+  min-block-size: 0;
+  overflow: hidden auto;
+  scrollbar-color: var(--color-divider) transparent;
+  scrollbar-width: thin;
   margin: 0;
   padding: var(--space-1) 0 0;
   border-block-start: var(--size-hairline) solid var(--color-divider);
@@ -424,6 +434,7 @@
 
 .result {
   display: flex;
+  flex: none;
   gap: var(--space-3);
   align-items: center;
   block-size: var(--size-result-row);
