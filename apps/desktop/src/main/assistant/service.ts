@@ -258,7 +258,7 @@ interface Turn {
   sessionId: string | null;
   /** The id of the copy the app may have of it, known before the app says it (Claude Code is told which to use). */
   copy: string | null;
-  /** The chat has been saved with that id. Never worked out from the chat in memory: an import reads it again while its session goes on. */
+  /** The chat has been saved with that id. Never worked out from the chat in memory: it can be read again while its session goes on. */
   kept: boolean;
   /** Its app has ended, and writes nothing more. */
   readonly exited: Promise<void>;
@@ -288,6 +288,8 @@ const EXIT_MS = 10_000;
 
 interface Live {
   session: AssistantSession;
+  /** The chat as it was in memory when it began, which is where it answers. */
+  state: ThreadState;
   turn: Turn;
   lastUsed: number;
   idle: ReturnType<typeof setTimeout> | undefined;
@@ -500,6 +502,9 @@ export class AssistantService {
     const key = this.showing.get(chordId);
     if (key && this.threads.has(key)) return this.threads.get(key)!;
     const result = await this.persistence.assistant({ op: 'threads', chordId, limit: THREADS_IN_MENU }).catch(() => ({ threads: [] as AssistantThread[] }));
+    // Another look at the panel got there first: that chat may have a message on its way by now.
+    const since = this.shown(chordId);
+    if (since) return since;
     const threads = result.threads ?? [];
     this.recent.set(chordId, threads.map((t) => ({ id: t.id, title: t.title, lastUsedAt: t.lastUsedAt })));
     const { current, continueFrom } = threadToShow(threads, Date.now(), IDLE_MS);
@@ -578,6 +583,12 @@ export class AssistantService {
       return existing;
     }
     const result = await this.persistence.assistant({ op: 'thread', threadId });
+    // Read twice at once: the first is the chat, and may have a message on its way by now (#772).
+    const since = this.threads.get(threadId);
+    if (since) {
+      this.showing.set(chordId, threadId);
+      return since;
+    }
     // Deleted, and back (an import's Undo).
     if (result.thread) this.gone.delete(threadId);
     const state = this.blank(chordId, result.thread ?? null);
@@ -1744,11 +1755,11 @@ export class AssistantService {
         return null;
       }
       const existing = this.live.get(thread.id);
-      if (existing?.session.alive && existing.session.provider === provider) {
+      if (existing?.session.alive && existing.session.provider === provider && existing.state === state) {
         this.touch(thread.id, existing);
         return { session: existing.session, turn: existing.turn };
       }
-      // Another app's, or one that ended: never answers for this one.
+      // Another app's, one that ended, or one that answers into this chat as it was before it was read again: never for this one.
       this.drop(thread.id);
       // Settings' "Nothing": no tools at all, so the model has no way to ask for a page (ARCHITECTURE.md §11.3).
       const readsPages = !this.settings.readsNothing;
@@ -1763,7 +1774,7 @@ export class AssistantService {
         const planted = plantedWith([], state.messages.flatMap((m) => (m.body.role === 'assistant' ? (m.body.planted ?? []) : [])));
         const turn = newTurn(null, false, null);
         const session = new OllamaSession({ base: ollamaBase(), model, readsPages, planted }, this.eventsFor(state, thread, turn));
-        this.keepLive(thread, session, turn);
+        this.keepLive(state, thread, session, turn);
         return { session, turn };
       }
       const wants = () => JSON.stringify([thread.provider, thread.model, this.settings.readsNothing, this.acting(), this.settings.codexImages]);
@@ -1793,7 +1804,7 @@ export class AssistantService {
       const events = this.eventsFor(state, thread, turn, failed);
       const session = provider === 'claude' ? new ClaudeSession(options, events) : new CodexSession(options, events);
       if (failed.resume) return null;
-      this.keepLive(thread, session, turn);
+      this.keepLive(state, thread, session, turn);
       return { session, turn };
     }
   }
@@ -1812,8 +1823,8 @@ export class AssistantService {
     if (idle) this.drop(idle[0]);
   }
 
-  private keepLive(thread: AssistantThread, session: AssistantSession, turn: Turn): void {
-    const live: Live = { session, turn, lastUsed: Date.now(), idle: undefined };
+  private keepLive(state: ThreadState, thread: AssistantThread, session: AssistantSession, turn: Turn): void {
+    const live: Live = { session, state, turn, lastUsed: Date.now(), idle: undefined };
     this.live.set(thread.id, live);
     this.touch(thread.id, live);
   }
@@ -1936,7 +1947,7 @@ export class AssistantService {
     const { busy } = live.session;
     live.session.close();
     // Its reply under way ends as interrupted, now; what it says after that is nobody's.
-    const state = this.threads.get(threadId);
+    const { state } = live;
     const reply = live.turn.reply;
     live.turn.dropped = true;
     live.turn.reply = null;
@@ -1944,7 +1955,7 @@ export class AssistantService {
       this.endingOf(threadId, live.turn.exited);
       this.leaveUnsaved(threadId, live.session.provider, live.turn);
     }
-    if (busy && reply !== null && state?.streaming?.id === reply) void this.finishTurn(state, { status: 'interrupted' });
+    if (busy && reply !== null && state.streaming?.id === reply) void this.finishTurn(state, { status: 'interrupted' });
   }
 
   private close(state: ThreadState): void {
@@ -2517,17 +2528,21 @@ export class AssistantService {
 
   /**
    * Chats a Chord file brought in, or its Undo took away (S15 §5): each
-   * panel's list of recent chats follows, and what's loaded is read again, so
-   * messages that came or went show as they are. Ones taken away end their
+   * panel's list of recent chats follows, and one from a file that's open is
+   * read again, so messages that came meanwhile show. Ones taken away end their
    * sessions first, and the providers' copies go, as Delete does.
    */
   async importChanged(removed: readonly AssistantThread[] = []): Promise<void> {
     const gone = new Set(removed.map((t) => t.id));
     for (const [key, state] of [...this.threads]) {
       const removedHere = Boolean(state.thread && gone.has(state.thread.id));
-      // A chat answering now stays as it is, unless it's one that went.
-      if (state.streaming && !removedHere) continue;
+      // Only a chat that came from a file can have more of it now: an import adds nothing to one that was here.
+      if (!removedHere && !state.thread?.importedAt) continue;
+      // One with a message under way, on its way or waiting its turn stays as it is, unless it went.
+      if (!removedHere && (state.streaming || state.sending || state.queue.length > 0)) continue;
+      // Its session answers into the chat as it was in memory, so it goes too (#772): the next message goes on with the saved one.
       if (removedHere) this.end(key);
+      else this.close(state);
       this.threads.delete(key);
     }
     for (const id of gone) {
@@ -2535,6 +2550,7 @@ export class AssistantService {
       delete this.drafts[id];
     }
     this.leaveChats(removed);
+    for (const [chordId, from] of [...this.continueFrom]) if (from && gone.has(from.id)) this.continueFrom.set(chordId, null);
     for (const [chordId, key] of [...this.showing]) if (gone.has(key) || !this.threads.has(key)) this.showing.delete(chordId);
     for (const chordId of [...this.recent.keys()]) await this.refreshRecent(chordId);
     this.schedulePush();
