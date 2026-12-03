@@ -175,8 +175,8 @@ runs by itself on a site it was just given works at once (measured).
 - **Only what you allowed while using it.** What its manifest requires goes with the extension.
 - **If it asks again, you're asked again.** Chrome doesn't ask again for what the extension gave back itself.
 - **Removing the extension** forgets what you allowed. Undo brings it back with the rest.
-- **A script it registered** for a site that was taken back: whether Chromium still runs it isn't known yet. It's measured before the manifest
-  slice is written, which then says what Chord does about it (E3).
+- **A script it registered** for a site that was taken back doesn't run there any more (measured, in both worlds), so Chord does nothing about
+  it. It stays registered, and runs again by itself if you allow the site again.
 
 ## Updates
 

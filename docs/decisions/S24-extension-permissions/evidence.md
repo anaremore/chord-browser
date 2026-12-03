@@ -28,6 +28,21 @@ any other `http` site.
 | Loaded over itself, from another folder | failed, then worked after 0.2 to 0.9 s | 262 to 1034 ms |
 | Loaded over itself, its own folder's manifest changed | failed, then worked after 0.9 s | 274 to 1042 ms |
 
+### A registered script, and its site taken back
+
+Three runs more, taken out and then loaded each time. The extension registered a script for the site in its own world, one in the page's own
+world, and one for every site.
+
+| | In the site it was given | In one it never had | In one it requires |
+| --- | --- | --- | --- |
+| Registered before the site was allowed | doesn't run | | |
+| Allowed | all run, the early one too | none | the one for every site |
+| **Taken back,** a new page and a reloaded one | **none run, in either world** | none | the one for every site |
+| Allowed again | run by themselves | | |
+
+- `getRegisteredContentScripts()` goes on listing them all.
+- **Kept after it was taken back:** `storage.local`, IndexedDB, the alarm, the dynamic and the session rule.
+
 ### What was open
 
 | | Measured |
