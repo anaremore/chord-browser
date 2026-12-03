@@ -23,13 +23,14 @@ it.each<[DictationKind | null, DictationKind[], DictationKind, DictationKind | n
 ])('chosen %s, here %j, %s suits: %s', (chosen, here, suits, used) => expect(modelInUse(chosen, { here, suits })).toBe(used));
 
 it.each([
-  [4, 8, 'live'],
+  [4, 8, 'live', false],
   // What a computer sold with 8 GB says it has.
-  [8, 7.7, 'live'],
-  [2, 16, 'after'],
-  [3, 32, 'after'],
-  [8, 5.9, 'after'],
-])('%d processors and %d GB: %s', (cores, memoryGB, kind) => expect(dictationDefault({ cores, memoryGB })).toBe(kind));
+  [8, 7.7, 'live', false],
+  [8, 16, 'after', true],
+  [2, 16, 'after', false],
+  [3, 32, 'after', false],
+  [8, 5.9, 'after', false],
+])('%d processors and %d GB: %s (an Intel Mac: %s)', (cores, memoryGB, kind, intelMac) => expect(dictationDefault({ cores, memoryGB, intelMac })).toBe(kind));
 
 it('a model is here once the last of its files and its words are', () => {
   const root = mkdtempSync(join(tmpdir(), 'chord-models-'));
