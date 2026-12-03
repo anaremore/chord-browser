@@ -106,6 +106,8 @@ export interface ExtensionsDeps {
   /** This window in front, and the keyboard in its cards. */
   showCard(windowId: WindowId): void;
   openSettings(section: string): void;
+  /** What's been dispatched so far is on the disk: false if it can't be written now. */
+  saved(): Promise<boolean>;
   /** The installed list changed in a way state doesn't show (loaded or not): Settings refreshes. */
   changed(): void;
 }
@@ -1340,8 +1342,9 @@ export class Extensions {
     const current = this.deps.state().extensions[extensionKey(e.profileId, e.id)]!;
     const record: InstalledExtension = { ...current, version, path, rulesets, access: agreedNow(current.access, asks), updatedAt: Date.now() };
     this.deps.dispatch({ t: 'extension.record', extension: record });
-    // The old version's folder, unless another extension uses it too (a twin's, #319).
-    if (!samePath(e.path, path) && this.usedBy(e.path, extensionKey(e.profileId, e.id)) === null) await this.removeFolder(e.path);
+    // The old version's folder, unless another extension uses it too (a twin's, #319), and only once the new record is on the disk: Chord
+    // killed before that starts with the old one. If it can't be written now, the folder goes as Chord starts, as any that nothing uses.
+    if (!samePath(e.path, path) && (await this.deps.saved()) && this.usedBy(e.path, extensionKey(e.profileId, e.id)) === null) await this.removeFolder(e.path);
     return record;
   }
 

@@ -187,6 +187,8 @@ export interface BrowserOptions {
   histories?: Record<string, NavState>;
   /** Save an open tab's back/forward history (never a private window's). */
   saveHistory(nodeId: NodeId, nav: NavState | null): void;
+  /** What's been dispatched so far is on the disk: false if it can't be written now. */
+  saved(): Promise<boolean>;
   /** A private window closed: drop its session (cookies, storage, cache) and anything kept for it. */
   releaseProfile(profileId: string): void;
   /**
@@ -958,6 +960,7 @@ export class Browser {
         w.focusPopover();
       },
       openSettings: (section) => this.openSettings(section),
+      saved: () => options.saved(),
       changed: () => this.settingsWindow?.update(this.settingsSnapshot()),
     });
     this.histories = new HistorySaver({

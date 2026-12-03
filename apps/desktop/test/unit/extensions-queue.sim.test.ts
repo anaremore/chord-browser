@@ -284,6 +284,9 @@ function world(sim: Sim) {
     wrong: () => [...t.engines.values()].flatMap((e) => [...e.wrong, ...e.overlaps.map((l) => `Chord loaded it while it was loading it, or over one it loaded: ${l}`)]).join('; '),
     /** Nothing fails any more: the network, the store and the loads all work. */
     calm: false,
+    /** What's on the disk of what's installed, with what you'd said yes to by then: Chord killed starts with that. */
+    written: { extensions: {} as Record<string, InstalledExtension>, yes: new Map<string, ExtensionAccess>() },
+    write: () => void (t.written = { extensions: state.extensions, yes: new Map(t.yes) }),
     /** What each version has, whoever gets it. */
     packages: new Map<string, { rules: boolean; asks: object }>(),
     publish: () => ++served,
@@ -327,6 +330,7 @@ function world(sim: Sim) {
             state.extensions = others;
             if (gone) state.removedExtensions = [...state.removedExtensions.filter((e) => e.id !== gone.id || e.profileId !== gone.profileId), gone];
           }
+          setTimeout(() => t.write(), 250);
           // Browser calls it as the store changes.
           queueMicrotask(() => extensions.reconcile());
         },
@@ -363,6 +367,12 @@ function world(sim: Sim) {
         toast: () => sim.rng.chance(0.9),
         cardsChanged: () => undefined,
         showCard: () => undefined,
+        saved: async () => {
+          await wait(400);
+          if (!t.calm && sim.rng.chance(0.1)) return false;
+          t.write();
+          return true;
+        },
         changed: () => undefined,
       } as never);
       Object.assign(t, { extensions });
@@ -381,6 +391,11 @@ function world(sim: Sim) {
       vi.setSystemTime(now);
       proxy.taking = null;
       state.removedExtensions = [];
+      // Quit, everything's written. Killed, it isn't.
+      if (sim.rng.chance(0.5)) t.write();
+      else sim.log('  killed');
+      state.extensions = t.written.extensions;
+      t.yes = new Map(t.written.yes);
       t.launch();
     },
   };
@@ -392,6 +407,7 @@ function world(sim: Sim) {
     t.yes.set(key, requiredAccess(disk.folders.get(path)!.manifest));
     state.extensions[key] = { id, profileId, name: 'Fixture', version: '1.0', source: 'store', path, notifiedVersion: '1.0', access: { ...agreedTo(NONE), before: true }, pinned: true, installedAt: 1, updatedAt: 1 };
   }
+  t.write();
   t.launch();
   return t;
 }

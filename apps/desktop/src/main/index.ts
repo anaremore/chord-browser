@@ -1194,6 +1194,7 @@ if (!app.requestSingleInstanceLock()) {
       screenshots,
       histories: opened.navs,
       saveHistory: (nodeId, nav) => persistence?.nav(nodeId, nav),
+      saved: async () => (await persistence?.written()) ?? false,
       effects: {
         saved: opened.effects,
         persist: (host, site, fromSync) => persistence?.effect(host, site, fromSync),

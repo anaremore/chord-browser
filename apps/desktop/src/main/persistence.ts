@@ -656,6 +656,12 @@ export class Persistence {
     return this.chain;
   }
 
+  /** Writes everything queued so far, and says whether it's on the disk: not if it's refused for now, or the process died. */
+  async written(): Promise<boolean> {
+    await this.flush();
+    return this.pending.size === 0 && this.retry === undefined && !this.closed;
+  }
+
   /** A batch refused for now: the queue goes again later and later, and past a few tries the app says so. */
   private refused(error: string | undefined): void {
     this.refusals++;

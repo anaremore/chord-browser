@@ -74,7 +74,7 @@ describe('around an extension’s load (#471 r1)', () => {
     };
     const e = { profileId: 'p1', id: 'ext', name: 'Ext', version: '1.0', path: '/x/ext/1_0' };
     const self = Object.assign(Object.create(Extensions.prototype) as object, {
-      deps: { state: () => ({ extensions: { 'p1:ext': e } }), dispatch: vi.fn(), changed: vi.fn() },
+      deps: { state: () => ({ extensions: { 'p1:ext': e } }), dispatch: vi.fn(), changed: vi.fn(), saved: async () => true },
       host: () => host,
       unpackFromStore: vi.fn(async () => '/x/ext/2_0'),
       removeFolder: vi.fn(async () => {}),

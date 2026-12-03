@@ -134,6 +134,8 @@ let downloads: number;
 /** Resolves a download that's waiting (when a test holds it). */
 let release: (() => void) | null;
 let holdDownload: boolean;
+/** Whether what's recorded is on the disk yet (persistence.ts). */
+let saved: () => Promise<boolean>;
 let announced: string;
 /** What the store serves as 2.0. */
 let served: Buffer;
@@ -173,6 +175,7 @@ function setup({ updateDeadlineMs = 30_000 } = {}) {
     cardsChanged: () => {},
     showCard: () => {},
     openSettings: () => {},
+    saved: () => saved(),
     changed: () => {},
   });
   // The profile's engine, with version 1.0 loaded, as after launch.
@@ -192,6 +195,7 @@ beforeEach(async () => {
   downloads = 0;
   release = null;
   holdDownload = false;
+  saved = async () => true;
   announced = sha256Hex(v2);
   engine.loaded.clear();
   engine.beforeLoad = null;
@@ -220,6 +224,22 @@ beforeEach(async () => {
 const downloading = () => vi.waitFor(() => expect(release).not.toBeNull());
 
 describe('updating extensions with the unpacking in a worker', () => {
+  it('the old version’s folder goes only once the new one is written down: Chord killed before that starts with the old one', async () => {
+    const at: [string | undefined, boolean, boolean][] = [];
+    saved = async () => {
+      at.push([record()?.version, existsSync(folder('1.0')), existsSync(folder('2.0'))]);
+      return true;
+    };
+    expect(await setup().checkForUpdates()).toBe(1);
+    expect([at, existsSync(folder('1.0'))]).toEqual([[['2.0', true, true]], false]);
+  });
+
+  it('it can’t be written down now (a full disk): the old folder stays, until Chord starts', async () => {
+    saved = async () => false;
+    expect(await setup().checkForUpdates()).toBe(1);
+    expect([record()!.version, existsSync(folder('1.0')), existsSync(folder('2.0'))]).toEqual(['2.0', true, true]);
+  });
+
   it('updates, and removes the old version’s folder', async () => {
     expect(await setup().checkForUpdates()).toBe(1);
     expect(record()).toMatchObject({ version: '2.0', path: folder('2.0'), notifiedVersion: '2.0' });
