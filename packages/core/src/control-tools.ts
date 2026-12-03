@@ -295,21 +295,22 @@ function normalHost(host: string): string {
  * address's is read as an address (`https://me:pass@bank.example/` is bank.example's). Empty for an entry that has none.
  */
 function neverHostOf(entry: string): string {
-  const s = entry.trim();
-  let host: string | null = null;
-  if (/^https?:\/\//i.test(s)) {
-    try {
-      host = new URL(s).hostname;
-    } catch {
-      // Not an address: cut where one would end, below.
-    }
+  // With a scheme or without, and as people write *with everything under it* (`*.bank.example`), which an entry always means.
+  const s = entry.trim().replace(/^[a-z][a-z0-9+.-]*:\/\//i, '').replace(/^(?:\*?\.)+/, '');
+  let host: string;
+  try {
+    host = new URL(`http://${s}`).hostname.replace(/\.+$/, '');
+  } catch {
+    // Not an address: cut where one would end.
+    host = normalHost(s.replace(/[/:].*$/, ''));
   }
-  return normalHost(host ?? s.replace(/^https?:\/\//i, '').replace(/[/:].*$/, '')).replace(/^www\./, '');
+  return host.replace(/^www\./, '');
 }
 
 /**
  * Which site an entry of the *Never read* list is for: the same for every way of writing it, since each covers the same pages.
- * Its record's id in sync, so that one taken off is taken off however it was written elsewhere (#736).
+ * Its record's id in sync, so that one taken off is taken off however it was written elsewhere (#736). **Frozen:** computers
+ * with different Chords have to give a site the same id (docs/data-format.md says the rule).
  */
 export const neverSiteKey = (entry: string): string => neverHostOf(entry) || entry.trim().toLowerCase();
 

@@ -68,7 +68,7 @@ export interface SyncThing {
 export type SyncValues = Record<string, unknown>;
 
 /** What sync carries (S15 §1's table): setup, the icons it uses, and each computer's `device` record. */
-const SYNC_TYPES: ReadonlySet<string> = new Set(['chord', 'folder', 'tab', 'split', 'favorite', 'theme', 'never', 'settings', 'route', 'effects', 'icon', 'device']);
+const SYNC_TYPES: ReadonlySet<string> = new Set(['chord', 'folder', 'tab', 'split', 'favorite', 'theme', 'never-read', 'settings', 'route', 'effects', 'icon', 'device']);
 /** Facts: an icon's id is its content, so it has no stamp and never changes. */
 const FACTS: ReadonlySet<string> = new Set(['icon']);
 export const NODE_TYPES: ReadonlySet<string> = new Set(['folder', 'tab', 'split']);
@@ -112,8 +112,8 @@ export const SYNC_LIMITS = {
     split: 4_000,
     favorite: 500,
     theme: 200,
-    /** Taken off ones too, which stay as that: far more than the 500 sites Settings takes. */
-    never: 10_000,
+    /** Taken off ones too, which stay as that: far more than anyone has put on. */
+    'never-read': 10_000,
     settings: 1,
     route: 10_000,
     effects: 2_000,
@@ -143,7 +143,7 @@ function goodId(type: string, id: string): boolean {
     case 'favorite':
     case 'theme':
       return isId(id);
-    case 'never':
+    case 'never-read':
       // The site as `neverSiteKey` has it: any text Settings takes, when it isn't a host.
       return id.length > 0 && id.length <= 1000;
     case 'settings':
@@ -600,7 +600,7 @@ export function planApply(changed: Iterable<SyncChange>, ctx: ApplyContext): Syn
       for (const name of names) settings.names.add(name);
       continue;
     }
-    if (thing.type === 'never') {
+    if (thing.type === 'never-read') {
       never = true;
       continue;
     }

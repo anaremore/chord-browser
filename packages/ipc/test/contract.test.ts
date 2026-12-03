@@ -85,6 +85,11 @@ describe('IPC contract', () => {
     const run = invokeChannels['importFile:run'].request;
     expect(run.safeParse({ fileId: 'f1', choices: { history: true, assistant: false, effects: true, settings: false } }).success).toBe(true);
     expect(run.safeParse({ fileId: 'f1', choices: { history: true, assistant: false, effects: true, settings: false, permissions: 'allow' } }).success).toBe(false);
+    // The whole Never read list comes by sync or a file, at any length; Settings only puts one on or takes one off (#736).
+    const neverSites = Array.from({ length: 3000 }, (_, i) => `site-${i}.example`);
+    expect(ImportedSettings.safeParse({ assistant: { neverSites, keep: '30d' } })).toMatchObject({ success: true, data: { assistant: { neverSites } } });
+    expect(invokeChannels['settings:set'].request.safeParse({ assistant: { neverSites: ['a.example'] } }).success).toBe(false);
+    expect(invokeChannels['settings:neverSite'].request.safeParse({ site: 'a.example', on: true }).success).toBe(true);
     expect(ImportedSettings.safeParse({ searchEngine: 'kagi', safeBrowsingAsked: true, reader: { font: 'serif' } }).success).toBe(true);
     for (const bad of [{ searchEngine: 'evil.example' }, { uiScale: 1.25 }, { checkForUpdates: false }, { onboarded: false }, { reader: { font: 'comic' } }]) expect(ImportedSettings.safeParse(bad).success).toBe(false);
   });

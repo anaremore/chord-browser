@@ -7,6 +7,7 @@
  */
 import { isAssistantScope } from './assistant';
 import { cleanActSites, cleanNeverSites } from './control-tools';
+import { NEVER_ENTRY_MAX } from './never-sites';
 import {
   DEFAULT_PROFILE,
   defaultSettings,
@@ -259,7 +260,9 @@ export function restoreSettings(saved: Record<string, unknown>, platform?: Platf
     if (isAssistantScope(assistant['scope'])) settings.assistant.scope = assistant['scope'];
     if (typeof assistant['readsNothing'] === 'boolean') settings.assistant.readsNothing = assistant['readsNothing'];
     const strings = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string' && x.length <= 300).slice(0, 500) : []);
-    settings.assistant.neverSites = cleanNeverSites(strings(assistant['neverSites']));
+    // Every one that sync can have made, however many: one that's left out is read again without anyone asking for it (#736).
+    const sites: unknown[] = Array.isArray(assistant['neverSites']) ? assistant['neverSites'] : [];
+    settings.assistant.neverSites = cleanNeverSites(sites.filter((x): x is string => typeof x === 'string' && x.length <= NEVER_ENTRY_MAX));
     settings.assistant.offChords = strings(assistant['offChords']);
     if (typeof assistant['codexImages'] === 'boolean') settings.assistant.codexImages = assistant['codexImages'];
     if (typeof assistant['acting'] === 'boolean') settings.assistant.acting = assistant['acting'];
