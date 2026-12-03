@@ -24,12 +24,12 @@ export interface Dictating {
   moveOn(): void;
 }
 
-export function useDictation(has: boolean, input: RefObject<HTMLTextAreaElement | null>, update: (text: string) => void): Dictating {
+export function useDictation(has: boolean, input: RefObject<HTMLTextAreaElement | null>, put: (text: string) => void): Dictating {
   const [shown, setShown] = useState<Shown>({ is: 'off' });
   const held = useRef<HeldKey>({ letter: false, since: null });
-  const latest = useRef(update);
+  const latest = useRef(put);
   useEffect(() => {
-    latest.current = update;
+    latest.current = put;
   });
   useEffect(() => {
     let last = '';
@@ -57,8 +57,9 @@ export function useDictation(has: boolean, input: RefObject<HTMLTextAreaElement 
         box.readOnly = false;
         box.focus();
         box.setSelectionRange(from, to);
-        if (!document.execCommand('insertText', false, words)) latest.current(value.slice(0, from) + words + value.slice(to));
-      } else latest.current(value.slice(0, from) + words + value.slice(to));
+        document.execCommand('insertText', false, words);
+      }
+      latest.current(value.slice(0, from) + words + value.slice(to));
       announce('Done');
     });
     return () => {

@@ -105,8 +105,14 @@ test('the button, Enter, and the words in the box: yours to check, and to undo',
   // Some of it heard.
   await expect(panel.getByText('0:01')).toBeVisible();
   await panel.screenshot({ path: join(capturesDir, 'dictation-listening.png') });
+  // Kept in the moment they're put, not a while after: the panel may close right then.
+  await shell.evaluate(() => {
+    const { chord } = window as unknown as { chord: { dictation: { onWords(f: () => void): void }; assistant: { view(): Promise<{ draft: string }> } } };
+    chord.dictation.onWords(() => setTimeout(() => void chord.assistant.view().then(({ draft }) => Object.assign(window, { kept: draft })), 50));
+  });
   await press('Enter');
   await expect(box).toHaveValue('Compare this with the other one.');
+  await expect.poll(() => shell.evaluate(() => (window as unknown as { kept: unknown }).kept)).toBe('Compare this with the other one.');
   await expect(box).toBeEditable();
   await expect(box).toBeFocused();
   expect(await microphones()).toBe(0);

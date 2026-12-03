@@ -816,7 +816,13 @@ function Composer({ view, providerName, draftSeed, platform }: { view: Assistant
     clearTimeout(draftTimer.current);
     draftTimer.current = setTimeout(() => act({ do: 'draft', text: value }), 400);
   };
-  const dictating = useDictation(view.dictation, input, update);
+  // Words you said are kept at once: the panel may close the next moment, and come back with the last text that was.
+  const dictated = (value: string) => {
+    update(value);
+    clearTimeout(draftTimer.current);
+    act({ do: 'draft', text: value });
+  };
+  const dictating = useDictation(view.dictation, input, dictated);
   const hasImages = view.pendingImages.length > 0;
   const send = () => {
     // An image alone is a question too.
