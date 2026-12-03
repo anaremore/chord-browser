@@ -1,0 +1,95 @@
+/**
+ * Dictation in the assistant's message box (S21; docs/decisions/S21-dictation/plan.md): what main, the engine and the
+ * shell all know about it.
+ */
+
+/**
+ * Whether dictation ships in release builds. Off until slices 1 to 4 are in. While it's off, a packaged build has no dictation
+ * session at all (`Dictation.make`, main/dictation/session.ts), so nothing can open the microphone, start the engine or download.
+ */
+export const DICTATION_RELEASED = false as boolean;
+
+/** Whether this build has dictation (DICTATION_RELEASED, or any build that isn't packaged). */
+export const dictationBuilt = (build: { packaged: boolean }, released = DICTATION_RELEASED): boolean => !build.packaged || released;
+
+/** Samples a second: one channel, 16 bits each. What the engine wants, and all a voice needs. */
+export const DICTATION_RATE = 16_000;
+
+/** The longest one dictation can be, in seconds. Main's own limit, whatever the views do. */
+export const DICTATION_MAX_SECONDS = 120;
+
+/**
+ * The longest piece the engine is given, in seconds. The wait after the last word is for the last piece alone, and on a
+ * slow computer 20 s ones waited about twice as long (webassembly.md).
+ */
+export const DICTATION_PIECE_SECONDS = 10;
+
+/**
+ * The engine's threads, for the logical cores the system reports: three at most, and one fewer than there are, so one stays
+ * free for Chord. There's always one to work with. More than four were slower on eight cores (webassembly.md).
+ */
+export const dictationThreads = (cores: number): number => Math.min(3, Math.max(1, Math.floor(cores) - 1 || 1));
+
+/**
+ * Why it stopped with nothing written: the system refuses the microphone, there's none, nothing was heard, it couldn't be written
+ * down, or memory was low. `part`: the words are in the box, and something was left out for having no speech in it.
+ */
+export type DictationProblem = 'refused' | 'missing' | 'nothing' | 'part' | 'engine' | 'memory';
+
+/** What the box shows. `level` is how loud it is now, from 0 to 1. `kept`: Try again can write the same audio down. `left`: words with no speech behind them, which go in the box only if you say so; empty when there are none. */
+export type DictationSign =
+  | { is: 'off' }
+  | { is: 'asking' }
+  | { is: 'listening'; level: number; seconds: number }
+  | { is: 'working' }
+  | { is: 'failed'; why: DictationProblem; kept: boolean; left: string };
+
+/** What the box asks main for. `settings` opens the system's own, about the microphone. */
+export const DICTATION_ACTIONS = ['start', 'done', 'letGo', 'cancel', 'again', 'settings'] as const;
+export type DictationAction = (typeof DICTATION_ACTIONS)[number];
+
+/** Where each system lets you allow the microphone. Linux has no such place. */
+export const DICTATION_SETTINGS: Readonly<Record<string, string>> = {
+  darwin: 'x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone',
+  win32: 'ms-settings:privacy-microphone',
+};
+
+/** Held for longer than this, letting go of the shortcut is Done. A quick tap leaves it on, and another is Done. */
+export const DICTATION_TAP_MS = 300;
+
+/** What the shortcut's keys do: hold to talk, or tap to start and tap to stop. */
+export interface HeldKey {
+  /** The letter is down: whatever it types is swallowed until it's up. */
+  letter: boolean;
+  /** When the press that started it came, while it's held. */
+  since: number | null;
+}
+
+export type HeldKeyEvent = { type: 'down' | 'up'; code: string; ctrl: boolean; shift: boolean; alt: boolean; meta: boolean; repeat: boolean; at: number };
+
+/**
+ * ⌃⇧D on macOS, Ctrl+Shift+D elsewhere, by where the key is. Pure. `on`: it's listening, or about to. `swallow`: the box mustn't see
+ * this key.
+ */
+export function heldKey(held: HeldKey, event: HeldKeyEvent, on: boolean): { held: HeldKey; say: 'start' | 'done' | 'letGo' | null; swallow: boolean } {
+  const letter = event.code === 'KeyD';
+  if (event.type === 'down') {
+    if (letter && !event.repeat && event.ctrl && event.shift && !event.alt && !event.meta) {
+      return on ? { held: { letter: true, since: null }, say: 'done', swallow: true } : { held: { letter: true, since: event.at }, say: 'start', swallow: true };
+    }
+    // Still down after the others were let go of: it would type.
+    return { held, say: null, swallow: letter && held.letter && event.repeat };
+  }
+  const part = letter || /^(Control|Shift)/.test(event.code);
+  if (!part) return { held, say: null, swallow: false };
+  const after = { letter: held.letter && !letter, since: null };
+  return { held: after, say: held.since !== null && event.at - held.since > DICTATION_TAP_MS ? 'letGo' : null, swallow: false };
+}
+
+/** Words into a message at the cursor, with a space on either side where one is missing. */
+export function wordsAt(before: string, words: string, after: string): string {
+  // A straight quote opens after a space, and closes before one.
+  const lead = before && !/(?:^|[\s([{“‘/-])["']*$/u.test(before) ? ' ' : '';
+  const trail = after && !/^["']*(?:$|[\s.,;:!?)\]}”’])/u.test(after) ? ' ' : '';
+  return lead + words + trail;
+}
