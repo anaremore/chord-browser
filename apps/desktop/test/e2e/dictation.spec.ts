@@ -16,6 +16,7 @@ failOnMainErrors();
 /** The model's list of words, and a worker that writes them down for any sound. */
 const TOKENS = ['▁with', '▁the', '▁other', '▁one', '.', '<blk>'].map((token, i) => `${token} ${i}`).join('\n');
 const WORKER = `postMessage('up'); addEventListener('message', (e) => { const port = e.ports[0]; port.onmessage = ({ data }) => {
+  if (data.forget) return;
   if (!data.samples) return port.postMessage({ says: 'ready' });
   port.postMessage({ says: 'tokens', session: data.session, piece: data.piece, tokens: Uint16Array.from(data.piece === 0 ? [0, 1, 2, 3, 4] : []), speech: true });
 }; }, { once: true });`;
