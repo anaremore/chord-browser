@@ -13,6 +13,7 @@ import type { NavState } from '@chord/data';
 import { frameRadius } from '@chord/tokens';
 import { WebContentsView, webContents as electronContents, type BrowserWindow, type BrowserWindowConstructorOptions, type HandlerDetails, type Session, type WebContents, type WebFrameMain, type WindowOpenHandlerResponse } from 'electron';
 import { windowIcon } from './app-icon';
+import { handedOver } from './load-gate';
 import { trimNavState } from './nav';
 import { platform } from './platform';
 import { pageCall } from './page-call';
@@ -576,7 +577,20 @@ export class TabManager {
   load(contents: WebContents, url: string, yours = false): void {
     this.queueLoad(contents, () => {
       if (yours) yourLoadStarts(contents);
-      void contents.loadURL(url).catch(() => {});
+      this.start(contents, url);
+    });
+  }
+
+  /**
+   * An address loaded now, its session ready. Load failures surface through did-fail-load; one that was refused before it
+   * started (load-gate.ts) has no events, so the tab is told what its page is really doing: never loading for good, and a
+   * newer load's spinner stays (#749 r1, Opus's S1).
+   */
+  private start(contents: WebContents, url: string): void {
+    void contents.loadURL(url).catch(() => {
+      if (contents.isDestroyed() || !handedOver(url, contents.session)) return;
+      const nodeId = this.nodeFor(contents);
+      if (nodeId) this.deps.dispatch({ t: 'tab.live', nodeId, live: { loading: this.waiting.has(contents) || contents.isLoading() } });
     });
   }
 
@@ -884,9 +898,7 @@ export class TabManager {
       if (nav) {
         this.restoreInto(contents, nav, url);
       } else {
-        void contents.loadURL(url).catch(() => {
-          // Load failures surface through did-fail-load; nothing to do here.
-        });
+        this.start(contents, url);
       }
     };
     // An agent's tab: a blank page first, for a renderer to bypass service workers in (agents/pickers.ts), then its
@@ -961,7 +973,9 @@ export class TabManager {
   /** Back where it was: same page, same back/forward list, same scroll position; its address if that fails. */
   private restoreInto(contents: WebContents, nav: NavState, url: string): void {
     const turn = this.loadTurns.get(contents);
-    contents.navigationHistory.restore({ entries: nav.entries, index: nav.index }).catch(() => {
+    // A history with an address no page shows was never Chord's to save (load-gate.ts): as one that can't be restored.
+    const never = nav.entries.some((entry) => handedOver(entry.url, contents.session));
+    (never ? Promise.reject(new Error('Not restored')) : contents.navigationHistory.restore({ entries: nav.entries, index: nav.index })).catch(() => {
       // Its address instead, once the session is ready (Neon's NN2, round 1 of #323); never over a load asked for
       // since, waiting or already loading (round 2).
       if (contents.isDestroyed() || contents.navigationHistory.length() > 0 || this.loadTurns.get(contents) !== turn) return;
@@ -970,7 +984,7 @@ export class TabManager {
         const nodeId = this.nodeFor(contents);
         return nodeId ? this.tripped(nodeId, contents) : undefined;
       }
-      this.whenProxied(contents, () => void contents.loadURL(url).catch(() => {}));
+      this.whenProxied(contents, () => this.start(contents, url));
     });
   }
 
