@@ -508,6 +508,20 @@ describe('a page’s load waiting for its session (#189)', () => {
     expect(page.loadURL.mock.calls.map(([url]) => url)).toEqual([FIRST]);
   });
 
+  it('a saved history with an address for another program in it (#712): never restored, the tab’s own address loads', async () => {
+    const t = setup([]);
+    t.manager.destroy(NODE);
+    t.manager.restoreHistoryOnLoad(NODE, { entries: [{ url: FIRST, title: '' }, { url: 'zoommtg:x', title: '' }], index: 1 } as never);
+    const rules = held();
+    t.proxyReady.mockImplementation(() => (rules.over ? null : rules.promise));
+    const page = (t.manager.ensure(NODE) as unknown as FakeView).page as FakeContents;
+    (page as unknown as { session: unknown }).session = { protocol: { isProtocolHandled: () => false } };
+    rules.resolve();
+    await tick();
+    expect(page.navigationHistory.restore).not.toHaveBeenCalled();
+    expect(page.loadURL.mock.calls.map(([url]) => url)).toEqual([FIRST]);
+  });
+
   it('a navigation while a restored history is on its way, then the restore failing (Neon’s round 2 of #323): the navigation stays', async () => {
     const waits: Array<ReturnType<typeof held>> = [];
     const t = setup(waits);

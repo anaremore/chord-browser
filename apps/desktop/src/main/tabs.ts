@@ -13,6 +13,7 @@ import type { NavState } from '@chord/data';
 import { frameRadius } from '@chord/tokens';
 import { WebContentsView, webContents as electronContents, type BrowserWindow, type BrowserWindowConstructorOptions, type HandlerDetails, type Session, type WebContents, type WebFrameMain, type WindowOpenHandlerResponse } from 'electron';
 import { windowIcon } from './app-icon';
+import { handedOver } from './load-gate';
 import { trimNavState } from './nav';
 import { platform } from './platform';
 import { pageCall } from './page-call';
@@ -884,7 +885,8 @@ export class TabManager {
         this.restoreInto(contents, nav, url);
       } else {
         void contents.loadURL(url).catch(() => {
-          // Load failures surface through did-fail-load; nothing to do here.
+          // Load failures surface through did-fail-load. One that never started (load-gate.ts) has no events: not loading.
+          if (!contents.isDestroyed() && handedOver(url, contents.session)) this.deps.dispatch({ t: 'tab.live', nodeId, live: { loading: false } });
         });
       }
     };
@@ -960,7 +962,9 @@ export class TabManager {
   /** Back where it was: same page, same back/forward list, same scroll position; its address if that fails. */
   private restoreInto(contents: WebContents, nav: NavState, url: string): void {
     const turn = this.loadTurns.get(contents);
-    contents.navigationHistory.restore({ entries: nav.entries, index: nav.index }).catch(() => {
+    // A history with an address no page shows was never Chord's to save (load-gate.ts): as one that can't be restored.
+    const never = nav.entries.some((entry) => handedOver(entry.url, contents.session));
+    (never ? Promise.reject(new Error('Not restored')) : contents.navigationHistory.restore({ entries: nav.entries, index: nav.index })).catch(() => {
       // Its address instead, once the session is ready (Neon's NN2, round 1 of #323); never over a load asked for
       // since, waiting or already loading (round 2).
       if (contents.isDestroyed() || contents.navigationHistory.length() > 0 || this.loadTurns.get(contents) !== turn) return;
