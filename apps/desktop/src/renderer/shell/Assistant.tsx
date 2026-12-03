@@ -23,6 +23,8 @@ import {
   ASSISTANT_SCOPE_SHORT,
   ASSISTANT_SCOPES,
   LOCAL_WARNING,
+  OLLAMA_DOWNLOAD,
+  OLLAMA_MODELS,
   modelSize,
   runsHere,
   fieldCount,
@@ -1125,20 +1127,19 @@ function OllamaSetup({ view, windowId, models }: { view: AssistantView; windowId
   const using = view.provider === 'ollama';
   const open = (url: string) => void api.state.dispatch({ t: 'tab.open', windowId, url });
   return (
-    <li className={styles.provider}>
+    <li className={styles.provider} data-note>
       <div className={styles.providerText}>
         <span className={styles.providerName}>{ASSISTANT_PROVIDER_NAMES.ollama}</span>
         <span className={styles.muted}>
           {!models ? 'Not running' : models.length === 0 ? 'Running, but it has no models yet' : `Running · ${models.length} model${models.length === 1 ? '' : 's'} on this computer`}
         </span>
-        <p className={styles.providerNote}>{LOCAL_WARNING}</p>
       </div>
       {!models ? (
-        <button type="button" className={styles.quiet} onClick={() => open('https://ollama.com/download')}>
+        <button type="button" className={styles.quiet} onClick={() => open(OLLAMA_DOWNLOAD)}>
           How to install
         </button>
       ) : models.length === 0 ? (
-        <button type="button" className={styles.quiet} onClick={() => open('https://ollama.com/library')}>
+        <button type="button" className={styles.quiet} onClick={() => open(OLLAMA_MODELS)}>
           Find a model
         </button>
       ) : (
@@ -1146,6 +1147,7 @@ function OllamaSetup({ view, windowId, models }: { view: AssistantView; windowId
           {using ? 'Using this' : 'Use this'}
         </button>
       )}
+      <p className={styles.providerNote}>{LOCAL_WARNING}</p>
     </li>
   );
 }
