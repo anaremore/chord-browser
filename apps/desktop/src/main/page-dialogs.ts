@@ -13,9 +13,13 @@
  * **Who asks** is read from the frame, in main. Nothing the page says names it.
  *
  * **Letting go.** A question ends without you when its tab goes elsewhere, closes, crashes or sleeps, when Electron
- * takes it back, or when the frame that asked goes. Only the first and the last need care:
+ * takes it back, or when the frame that asked goes:
  *
  * - A navigation waits for the page's own question, which nothing cancels, so it's answered *Cancel* as one starts.
+ * - **A page that closes is answered first** (`close`, which Electron emits on the page before it goes, whoever closes it:
+ *   Chord as its tab closes, sleeps or is archived, its window, its opener). Chromium counts a page's process as blocked
+ *   while it asks, and only an answer takes that back: left without one, every other page of that process (a site's tabs
+ *   share one) took no click or key till all of them were closed.
  * - **A frame that went is never answered** (#738): with a debugger on the tab (the assistant's, DevTools), Chromium
  *   reads the frame it can't find, and Chord's main process ends with it. Electron says nothing when such a frame goes,
  *   so Chord looks, with the same lookup Chromium makes (`frameHere`), while a card is up and before every answer.
@@ -23,8 +27,8 @@
  *   load. Any other question's answer clears that. With none waiting, Chord asks one of its own (dialog-release.ts).
  *   If the page won't run it, the tab is made again and says why (`stuck`).
  *
- * **A page that keeps asking.** From its second question since it loaded, the card offers to stop it; then its questions
- * are answered Cancel, unseen, until its tab loads another page. Answers nobody sees are paced (`unseen`): a page that
+ * **A page that keeps asking.** From its second question since you came to it, the card offers to stop it; then its
+ * questions are answered Cancel, unseen, until you load it again or go elsewhere (`leaving`): its own reload changes nothing. Answers nobody sees are paced (`unseen`): a page that
  * loops on `alert` asked main 3,700 times a second, 82% of a core, when each was answered at once.
  */
 import type { PageDialog } from '@chord/ipc';
@@ -95,10 +99,14 @@ interface Page {
   asks: Ask[];
   /** To be answered unseen, each waiting its turn. */
   unseen: Set<Ask>;
-  /** Questions since its tab loaded this page. */
+  /** Questions since a load of yours brought it here. */
   count: number;
-  /** You stopped it, until then. */
+  /** You stopped it, until the next. */
   stopped: boolean;
+  /** When it last asked, or you last answered. */
+  lastAsked: number;
+  /** The navigation under way is yours. */
+  yours: boolean;
   /** How many unseen answers can go at once now, and since when. */
   budget: number;
   budgetAt: number;
@@ -111,8 +119,10 @@ interface Page {
   releasing: object | null;
 }
 
-/** More than anyone reads in a card; Chromium stops at 10,240. A `prompt`'s suggested answer keeps those, as it's the page's to have back. */
+/** More than anyone reads in a card; Chromium stops at 10,240. */
 export const MESSAGE_MAX = 2000;
+/** A `prompt`'s suggested answer: as long as Chromium lets a message be, which it doesn't hold a suggestion to. What you type has room beyond it. */
+export const SUGGESTED_MAX = 10_240;
 /** How often Chord looks whether a frame that asks is still there. */
 export const LOOK_MS = 400;
 /** A card's view waits this long for the page's next question before it goes. */
@@ -129,7 +139,12 @@ const KINDS = new Set(['alert', 'confirm', 'prompt']);
 export function readable(message: string, max = MESSAGE_MAX): string {
   // eslint-disable-next-line no-control-regex
   const plain = message.replace(/\r\n?/g, '\n').replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, '');
-  return plain.length > max ? `${plain.slice(0, /[\ud800-\udbff]/.test(plain[max - 1]!) ? max - 1 : max).trimEnd()}…` : plain;
+  return plain.length > max ? `${cut(plain, max).trimEnd()}…` : plain;
+}
+
+/** The first `max` of it, never half a character. */
+function cut(text: string, max: number): string {
+  return text.length > max ? text.slice(0, /[\ud800-\udbff]/.test(text[max - 1]!) ? max - 1 : max) : text;
 }
 
 /** Who asks, from the frame's origin as Chromium has it. */
@@ -162,11 +177,13 @@ export class PageDialogs {
     events.on('-run-dialog', (info: RunDialog, answer: Answer) => this.asked(contents, info, answer));
     events.on('-cancel-dialogs', () => this.letGo(contents));
     contents.on('render-process-gone', () => this.letGo(contents));
+    // Before it's destroyed, with its frames still there to answer (above). Undocumented, as tabs.ts' closeTabWithPage has it.
+    events.on('close', () => this.letGo(contents));
     contents.once('destroyed', () => {
       const page = this.pages.get(contents);
       this.pages.delete(contents);
       if (!page) return;
-      // Its answers went with it: nothing is sent to a page that's gone.
+      // Answered as it closed (`close`), or its process is gone: nothing is sent to a page that's gone.
       clearInterval(page.look);
       clearTimeout(page.cardTimer);
       page.card?.close();
@@ -174,17 +191,26 @@ export class PageDialogs {
     });
   }
 
-  /** The page's tab starts to go elsewhere. The navigation waits for the page's own question, so that's Cancel (above). */
-  leaving(contents: WebContents): void {
+  /**
+   * The page's tab starts to go elsewhere. The navigation waits for the page's own question, so that's Cancel (above).
+   * `yours`: a load you asked for (the address bar, Reload, Back, Forward), or one after your own click or key in the page
+   * since it last asked. A page that moves or reloads itself doesn't start afresh by it.
+   */
+  leaving(contents: WebContents, yours: (lastAsked: number) => boolean): void {
     this.letGo(contents);
+    const page = this.pages.get(contents);
+    if (page) page.yours = yours(page.lastAsked);
   }
 
-  /** Its tab has another page (or the same one again), which may ask. */
+  /** Its tab has another page (or the same one again). Yours, it may ask as any page does. */
   arrived(contents: WebContents): void {
     const page = this.pages.get(contents);
     if (!page) return;
-    page.count = 0;
-    page.stopped = false;
+    if (page.yours) {
+      page.count = 0;
+      page.stopped = false;
+    }
+    page.yours = false;
     // One that went with the last page, and couldn't be seen to there (a page that crashed never answers).
     page.releasing = null;
     this.release(page);
@@ -208,6 +234,7 @@ export class PageDialogs {
     const ask = page?.asks[0];
     if (!page || ask?.id !== id) return;
     page.asks.shift();
+    page.lastAsked = Date.now();
     this.settle(page, ask, answer.ok, answer.ok && ask.dialog.kind === 'prompt' ? answer.text : '');
     if (answer.stop && ask.again) {
       page.stopped = true;
@@ -225,6 +252,8 @@ export class PageDialogs {
         unseen: new Set(),
         count: 0,
         stopped: false,
+        lastAsked: 0,
+        yours: false,
         budget: QUIET_BURST,
         budgetAt: Date.now(),
         card: null,
@@ -256,7 +285,7 @@ export class PageDialogs {
         kind,
         who: askerOf(frame, (id) => this.deps.extensionName(contents, id)),
         message: readable(info.messageText),
-        text: kind === 'prompt' ? info.defaultPromptText : '',
+        text: kind === 'prompt' ? cut(info.defaultPromptText, SUGGESTED_MAX) : '',
       },
       processId: frame.processId,
       routingId: frame.routingId,
@@ -267,6 +296,7 @@ export class PageDialogs {
     page.card ??= this.deps.card(contents);
     clearTimeout(page.cardTimer);
     page.count++;
+    page.lastAsked = Date.now();
     page.asks.push(ask);
     page.look ??= setInterval(() => this.lookFor(page), LOOK_MS);
     if (page.asks.length > 1) return;

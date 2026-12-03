@@ -210,6 +210,8 @@ export async function diagnosticsTool(call: Call, args: Record<string, unknown>)
     if (!scope.readable(now)) return unreadable(scope, now);
     const inspect = scope.mayInspect(now, 'page_diagnostics');
     if (inspect) return inspect;
+    // Its page waits for your answer (#240): asked now, it would say nothing till its time ran out.
+    if (browser.store.state.live?.[node.id]?.asking) return CONTROL_REFUSALS.asking;
     if (!page || page.gone()) return 'That tab could not be read.';
     // Its page crashed: said so (#336, Neon's NSF2).
     if (page.crashed?.()) return crashedWhy(call, node.id, false);

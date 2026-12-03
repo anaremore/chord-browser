@@ -158,7 +158,7 @@
   transform: scale(0.97);
 }
 
-.primary:disabled {
+.primary[aria-disabled='true'] {
   opacity: 0.45;
 }
 

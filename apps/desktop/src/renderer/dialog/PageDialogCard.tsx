@@ -6,7 +6,7 @@
 import type { PageDialog, PageDialogState, SystemInfo } from '@chord/ipc';
 import { DIALOG_TEXT_MAX } from '@chord/ipc';
 import { durations } from '@chord/tokens';
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { PromptKeys } from '../popover/prompt-keys';
 import { useLive, type Live } from '../shared/live';
 import { chordStyle, useRootColorScheme } from '../shared/theme';
@@ -20,6 +20,7 @@ function Who({ who, kind }: Pick<PageDialog, 'who' | 'kind'>) {
   if (who === 'part') return <>Part of this page {verb}</>;
   return (
     <>
+      {'extension' in who && 'The extension '}
       <bdi className={styles.host}>{'site' in who ? who.site : who.extension}</bdi> {verb}
     </>
   );
@@ -28,7 +29,7 @@ function Who({ who, kind }: Pick<PageDialog, 'who' | 'kind'>) {
 const isCancel = (target: EventTarget) => target instanceof HTMLElement && target.hasAttribute('data-cancel');
 const isField = (target: EventTarget) => target instanceof HTMLInputElement && target.type === 'text';
 
-function Card({ dialog }: { dialog: PageDialog }) {
+function Card({ dialog, shown }: { dialog: PageDialog; shown: number }) {
   const ids = useId();
   const form = useRef<HTMLFormElement>(null);
   const field = useRef<HTMLInputElement>(null);
@@ -38,10 +39,13 @@ function Card({ dialog }: { dialog: PageDialog }) {
   const [stop, setStop] = useState(false);
   const [sent, setSent] = useState(false);
   const [scrolls, setScrolls] = useState(false);
-  // OK waits a moment after the card appears, and its keys must be pressed afresh then: a page can't time its question
-  // to land under a click or a key meant for itself (prompt-keys.ts). Cancel and Esc always work.
+  // OK waits a moment each time the card comes on screen (its tab may have been behind), and its keys must be pressed
+  // afresh then: a page can't time its question to land under a click or a key meant for itself (prompt-keys.ts). Cancel
+  // and Esc always work.
   const [keys] = useState(() => new PromptKeys());
-  const [armed, setArmed] = useState(false);
+  /** The time on screen it was armed for. */
+  const [armedFor, setArmedFor] = useState(0);
+  const armed = shown > 0 && armedFor === shown;
 
   useLayoutEffect(() => {
     const el = message.current;
@@ -50,30 +54,28 @@ function Card({ dialog }: { dialog: PageDialog }) {
     void api.dialog.drawn(dialog.id);
   }, [dialog.id]);
 
+  // At once, and it stays there: a screen reader reads the card from where the keyboard is, and a move would cut it off.
   useEffect(() => {
-    (field.current ?? form.current)?.focus();
+    (field.current ?? ok.current)?.focus();
     field.current?.select();
-    let timer: ReturnType<typeof setTimeout>;
-    // Counted from when it's on screen: a tab behind asks long before you look.
-    const start = () => {
-      clearTimeout(timer);
-      if (document.visibilityState !== 'visible') return;
-      timer = setTimeout(() => {
-        keys.arm();
-        setArmed(true);
-      }, durations.promptInputDelay);
-    };
-    start();
-    document.addEventListener('visibilitychange', start);
-    return () => {
-      clearTimeout(timer);
-      document.removeEventListener('visibilitychange', start);
-    };
-  }, [keys]);
-  // A question with no field: OK has the keyboard once it can take it, unless you've moved on (Cancel, the box).
+  }, []);
   useEffect(() => {
-    if (armed && !field.current && document.activeElement === form.current) ok.current?.focus();
-  }, [armed]);
+    keys.disarm();
+    if (shown === 0) return;
+    const timer = setTimeout(() => {
+      keys.arm();
+      setArmedFor(shown);
+    }, durations.promptInputDelay);
+    return () => clearTimeout(timer);
+  }, [keys, shown]);
+
+  /** Tab goes round inside the card: what's behind it waits. */
+  const tab = (event: KeyboardEvent<HTMLFormElement>) => {
+    const stops = [...event.currentTarget.querySelectorAll<HTMLElement>('input, button, [tabindex="0"]')];
+    const at = stops.indexOf(document.activeElement as HTMLElement);
+    event.preventDefault();
+    stops.at(event.shiftKey ? (at < 0 ? -1 : at - 1) : (at + 1) % stops.length)?.focus();
+  };
 
   // The page didn't have the keyboard, so nor does the card: a screen reader hears of it all the same.
   const [announced, setAnnounced] = useState(false);
@@ -85,7 +87,8 @@ function Card({ dialog }: { dialog: PageDialog }) {
   const answer = (yes: boolean) => {
     if (sent) return;
     setSent(true);
-    void api.dialog.answer(dialog.id, { ok: yes, text, stop });
+    // Main didn't take it: the card is yours to answer again.
+    api.dialog.answer(dialog.id, { ok: yes, text: yes && dialog.kind === 'prompt' ? text : '', stop }).catch(() => setSent(false));
   };
 
   return (
@@ -104,6 +107,7 @@ function Card({ dialog }: { dialog: PageDialog }) {
         if (!keys.keyup({ key: e.key, field: isField(e.target), cancel: isCancel(e.target) })) e.preventDefault();
       }}
       onKeyDown={(e) => {
+        if (e.key === 'Tab') return tab(e);
         if (e.key !== 'Escape' || e.nativeEvent.isComposing) return;
         e.preventDefault();
         answer(dialog.kind === 'alert');
@@ -149,7 +153,8 @@ function Card({ dialog }: { dialog: PageDialog }) {
             Cancel
           </button>
         )}
-        <button ref={ok} type="submit" className={styles.primary} disabled={sent || !armed}>
+        {/* Never `disabled`, which would drop the keyboard: `submit` refuses a press before its moment. */}
+        <button ref={ok} type="submit" className={styles.primary} aria-disabled={sent || !armed || undefined}>
           OK
         </button>
       </div>
@@ -162,9 +167,10 @@ export function PageDialogCard({ info: infoSource, state: stateSource }: { info:
   const state = useLive(stateSource);
   const { style, appearance } = chordStyle(state.theme ? { theme: state.theme } : null, info, state.interface);
   useRootColorScheme(appearance);
+  useLayoutEffect(() => void document.documentElement.toggleAttribute('data-reduced-motion', state.reducedMotion), [state.reducedMotion]);
   return (
     <div className={styles.root} style={style} data-scrim={Boolean(state.dialog) || undefined}>
-      {state.dialog && <Card key={state.dialog.id} dialog={state.dialog} />}
+      {state.dialog && <Card key={state.dialog.id} dialog={state.dialog} shown={state.shown} />}
     </div>
   );
 }

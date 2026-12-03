@@ -954,8 +954,12 @@ export interface PageDialog {
 export interface PageDialogState {
   theme: ChordThemeSpec | null;
   interface: InterfaceSettings;
+  /** The OS asks for less motion, and Settings → Motion follows it. */
+  reducedMotion: boolean;
   /** Null once it's answered: the view goes. */
   dialog: PageDialog | null;
+  /** Its time on screen, by its number: OK waits its moment from each. 0 while it's off (its tab is behind). */
+  shown: number;
 }
 
 export interface PopoverState {

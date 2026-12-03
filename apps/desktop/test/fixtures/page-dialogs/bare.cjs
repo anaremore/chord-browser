@@ -1,6 +1,6 @@
 // A bare Electron, with nothing of Chord's (page-dialogs.spec.ts): what Chord's page dialogs rest on, as this Electron has it.
 /* oxlint-disable typescript/no-require-imports -- Electron loads it as it is, with nothing built. */
-const { app, BaseWindow, WebContentsView } = require('electron');
+const { app, BaseWindow, WebContentsView, webFrameMain } = require('electron');
 const http = require('node:http');
 
 app.enableSandbox();
@@ -50,6 +50,20 @@ app.whenReady().then(async () => {
   void page.mainFrame.frames[0].executeJavaScript('confirm("Answered with one part")').catch(() => undefined);
   for (let i = 0; i < 50 && asked.length < 2; i++) await new Promise((done) => setTimeout(done, 100));
   asked.pop();
-  process.stdout.write(`RESULT ${JSON.stringify({ listeners, runsInAWorld, topPrompt, topPromptIs, framePrompt, asked, onePartAnswer })}\n`);
+  // A page closed while it asks: told before it's gone, with its frame still there to be answered.
+  const other = new WebContentsView({ webPreferences: { sandbox: true } }).webContents;
+  let open;
+  other.removeAllListeners('-run-dialog');
+  other.on('-run-dialog', (info) => (open = { processId: info.frame.processId, routingId: info.frame.routingId }));
+  let closing = 'never told';
+  other.once('close', () => (closing = webFrameMain.fromId(open.processId, open.routingId) ? 'told, its frame there' : 'told, its frame gone'));
+  await other.loadURL(`${origin}/frame`);
+  void other.executeJavaScript('confirm("Closing")').catch(() => undefined);
+  for (let i = 0; i < 50 && !open; i++) await new Promise((done) => setTimeout(done, 100));
+  await new Promise((done) => {
+    other.once('destroyed', done);
+    other.close();
+  });
+  process.stdout.write(`RESULT ${JSON.stringify({ listeners, runsInAWorld, topPrompt, topPromptIs, framePrompt, asked, onePartAnswer, closing })}\n`);
   app.exit(0);
 });

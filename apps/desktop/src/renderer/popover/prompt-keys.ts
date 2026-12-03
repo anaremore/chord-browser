@@ -30,6 +30,12 @@ export class PromptKeys {
     this.fresh.clear();
   }
 
+  /** It's off screen, or only just back: it waits its moment again. */
+  disarm(): void {
+    this.armed = false;
+    this.fresh.clear();
+  }
+
   /**
    * The box moved the focus to Sign in by itself (filled late, after *Unlock passwords*): a key held on what had it
    * before presses nothing there, on its repeats or its release.

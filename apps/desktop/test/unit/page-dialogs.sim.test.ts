@@ -123,16 +123,19 @@ async function run(sim: Sim) {
     dialogs.attach(contentsOf(page));
     return page;
   });
+  const waiting = (page: Page) => page.questions.filter((q) => q.answers.length === 0 && q.frame.here && !q.said.startsWith('chord-release-'));
   /** The page goes elsewhere: every frame of it goes, the new one's come. */
   const navigate = (page: Page) => {
-    dialogs.leaving(contentsOf(page));
+    const open = waiting(page);
+    dialogs.leaving(contentsOf(page), () => rng.chance(0.5));
+    // The navigation waits for them: each heard Cancel as it started.
+    for (const q of open) expect(q.answers, `${q.said}: its tab goes elsewhere`).toEqual([{ ok: false, text: '' }]);
     page.emit('-cancel-dialogs');
     page.frames.forEach(gone);
     const top = make(null);
     page.frames = [top, make(top), make(top)];
     dialogs.arrived(contentsOf(page));
   };
-  const waiting = (page: Page) => page.questions.filter((q) => q.answers.length === 0 && q.frame.here && !q.said.startsWith('chord-release-'));
 
   const invariants = () => {
     for (const page of pages) {
@@ -176,6 +179,11 @@ async function run(sim: Sim) {
       } else if (op === 'catch') {
         if (!catching.delete(page)) catching.add(page);
       } else if (op === 'close' && rng.chance(0.3)) {
+        // Told as it closes, with its frames still there; then it's gone. Each question heard Cancel, or Chromium would
+        // count its process as blocked for good.
+        const open = waiting(page);
+        page.emit('close');
+        for (const q of open) expect(q.answers, `${q.said}: its page closes`).toEqual([{ ok: false, text: '' }]);
         page.destroyed = true;
         page.frames.forEach(gone);
         page.emit('destroyed');
@@ -192,6 +200,7 @@ async function run(sim: Sim) {
     await sim.advance(LOOK_MS * 3);
     for (const page of pages) {
       const now = page.destroyed ? null : dialogs.current(contentsOf(page));
+      if (now) expect(page.questions.find((q) => q.said === now.message)?.frame.here, `${now.message}: its frame went, and its card stays`).toBe(true);
       if (now) dialogs.respond(contentsOf(page), now.id, { ok: true, text: '', stop: false });
     }
     invariants();

@@ -43,7 +43,7 @@ const cardGone = async () => !card() || card().executeJavaScript(`!document.quer
 const pressOk = () =>
   card()?.executeJavaScript(`(() => {
     const ok = [...document.querySelectorAll('button')].find((b) => b.textContent === 'OK');
-    if (!ok || ok.disabled) return false;
+    if (!ok || ok.getAttribute('aria-disabled') === 'true') return false;
     ok.click();
     return true;
   })()`);
@@ -82,7 +82,7 @@ app.whenReady().then(async () => {
     page.focus();
     await until('the keyboard on the card', () => card().isFocused());
     if (process.env.CHORD_ALONE_KEYS) {
-      await until('OK ready', () => card().executeJavaScript(`[...document.querySelectorAll('button')].some((b) => b.textContent === 'OK' && b === document.activeElement)`));
+      await until('OK ready', () => card().executeJavaScript(`[...document.querySelectorAll('button')].some((b) => b.textContent === 'OK' && b === document.activeElement && b.getAttribute('aria-disabled') !== 'true')`));
       execFileSync('xdotool', ['key', 'Return']);
     } else await until('OK', pressOk);
     const answered = await Promise.race([heard, wait(5000)]);

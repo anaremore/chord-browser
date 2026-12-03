@@ -27,7 +27,7 @@ export interface DialogCardDeps {
   place(contents: WebContents): void;
   /** Whether the card may take the keyboard: the page has it, or you're on that page and typing nowhere else. */
   mayTakeKeys(contents: WebContents): boolean;
-  stateFor(contents: WebContents): PageDialogState;
+  stateFor(contents: WebContents | undefined): Omit<PageDialogState, 'shown'>;
   /** Keys and right-click, as Chord's other views have. */
   wire(card: WebContents): void;
 }
@@ -35,6 +35,8 @@ export interface DialogCardDeps {
 export class PageDialogCards {
   /** Each card's own page: what it may see and answer. */
   private readonly pages = new WeakMap<WebContents, WebContents>();
+  /** Each card's time on screen, by its number (the first is 1); none while it's off. OK waits its moment from each. */
+  private readonly onScreen = new WeakMap<WebContents, number>();
   /** The cards that show, by their page. */
   private readonly shown = new Map<WebContents, WebContentsView>();
 
@@ -50,6 +52,11 @@ export class PageDialogCards {
     return this.shown.get(contents) ?? null;
   }
 
+  /** What this card shows: its own page's question. */
+  stateOf(card: WebContents): PageDialogState {
+    return { ...this.deps.stateFor(this.pages.get(card)), shown: this.onScreen.get(card) ?? 0 };
+  }
+
   create(contents: WebContents): DialogCard {
     const view = createUiView(this.deps.uiSession, 'dialog');
     const card = view.webContents;
@@ -57,13 +64,29 @@ export class PageDialogCards {
     this.deps.wire(card);
     view.setVisible(false);
     const shown = () => this.shown.get(contents) === view && Boolean(pageOf(view));
+    const update = () => {
+      if (pageOf(view)) send(card, 'dialog:state', this.stateOf(card));
+    };
+    let times = 0;
     /**
-     * The page is given the keyboard while its card is up (its tab comes back, its window, the command bar closes): the
-     * card takes it. Looked at, not heard: a page whose script waits never says `focus` (measured, Electron 45.6, X11).
+     * It came on screen, or went (with its tab, by its window's own placing): told both, so OK is off as it goes, and waits
+     * its moment as it's back.
+     */
+    const look = () => {
+      const now = Boolean(pageOf(view)) && view.getVisible();
+      if (now === this.onScreen.has(card)) return;
+      if (now) this.onScreen.set(card, ++times);
+      else this.onScreen.delete(card);
+      update();
+    };
+    /**
+     * The page is given the keyboard while its card is up (its tab comes back, its window, the command bar closes), or
+     * nobody you see has it (a view of Chord's out of sight, as the window starts): the card takes it. Looked at, not heard: a page whose script waits never says `focus` (measured, Electron 45.6, X11).
      */
     let watch: ReturnType<typeof setInterval> | undefined;
     const takeKeys = () => {
-      if (pageOf(view) && view.getVisible() && !contents.isDestroyed() && contents.isFocused()) card.focus();
+      look();
+      if (pageOf(view) && view.getVisible() && !contents.isDestroyed() && !card.isFocused() && this.deps.mayTakeKeys(contents)) card.focus();
     };
     const system = () => send(pageOf(view), 'system:changed', systemInfo());
     nativeTheme.on('updated', system);
@@ -78,14 +101,18 @@ export class PageDialogCards {
       if (had) contents.focus();
       this.deps.place(contents);
       if (had && !contents.isDestroyed()) contents.focus();
+      look();
     };
     return {
-      update: () => send(pageOf(view), 'dialog:state', this.deps.stateFor(contents)),
+      update,
       show: () => {
         if (shown() || !pageOf(view) || contents.isDestroyed()) return;
+        // Asked first: a popup's page view moves as its first card is placed, and the keyboard leaves it.
+        const keys = this.deps.mayTakeKeys(contents);
         this.shown.set(contents, view);
         this.deps.place(contents);
-        if (view.getVisible() && this.deps.mayTakeKeys(contents)) card.focus();
+        look();
+        if (view.getVisible() && keys) card.focus();
         clearInterval(watch);
         watch = setInterval(takeKeys, KEYS_MS);
       },

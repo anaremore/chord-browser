@@ -195,6 +195,8 @@ function reachOpenRefused(contents: WebContents, url: string): boolean {
 const YOURS_MS = 1000;
 /** Pages' last real input of yours (never one Chord sends for the assistant). */
 const yourInput = new WeakMap<WebContents, number>();
+/** When you last clicked, typed or touched in this page itself (never what Chord sends for the assistant, nor a card over it). */
+export const lastInputIn = (contents: WebContents): number => yourInput.get(contents) ?? 0;
 /** Pages loading a navigation no page started (you typed an address, Back, Reload): their frames' loads are theirs. */
 const yourLoad = new WeakSet<WebContents>();
 

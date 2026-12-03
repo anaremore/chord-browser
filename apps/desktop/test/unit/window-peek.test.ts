@@ -65,7 +65,7 @@ vi.mock('../../src/main/platform', () => ({
   windowChromeOptions: () => ({}),
 }));
 
-const { AppWindow, toWindowRect } = await import('../../src/main/window');
+const { AppWindow, takeCardOff, toWindowRect } = await import('../../src/main/window');
 const { PEEK_MIN } = await import('@chord/core');
 
 const { send } = await import('../../src/main/ipc');
@@ -444,5 +444,87 @@ describe('Peek moved and resized', () => {
     open(s, new FakeView() as unknown as WebContentsView);
     expect(told(s).card).toEqual(left);
     expect(s.w.movePeek({ x: 320, y: 120, width: 500, height: 400 })).toEqual({ x: 320, y: 120, width: 500, height: 400 });
+  });
+});
+
+describe('the card over a page that asks something (placeCards, #240)', () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  /** A window whose `asks` pages have cards that show. */
+  function asking() {
+    const s = newWindow();
+    const cards = new Map<unknown, FakeView>();
+    s.w.cardOver = (contents) => (cards.get(contents) as unknown as WebContentsView | undefined) ?? null;
+    const ask = (page: FakeView) => {
+      const card = new FakeView();
+      card.setVisible(false);
+      cards.set(page.page, card);
+      s.w.placeCards();
+      return card;
+    };
+    const views = s.window.contentView.children;
+    const over = (page: FakeView) => views[views.indexOf(page) + 1];
+    return { ...s, cards, ask, views, over };
+  }
+
+  it('is just above its page and exactly its size, and follows the window; answered, it’s off', () => {
+    const s = asking();
+    const card = s.ask(s.tab);
+    expect(s.over(s.tab)).toBe(card);
+    expect(card.getVisible()).toBe(true);
+    expect(card.getBounds()).toEqual(s.tab.getBounds());
+    s.window.content = { x: 0, y: 0, width: 900, height: 600 };
+    s.window.emit('resize');
+    expect(s.tab.getBounds().width).toBeLessThan(900);
+    expect(card.getBounds()).toEqual(s.tab.getBounds());
+    s.cards.clear();
+    s.w.placeCards();
+    expect(s.views).not.toContain(card);
+    expect(card.getVisible()).toBe(false);
+  });
+
+  it('a split has one over the pane that asks, and no other', () => {
+    const s = asking();
+    const beside = new FakeView();
+    s.w.showTabs([s.tab, beside] as unknown as WebContentsView[], 0, { direction: 'row', sizes: [0.5, 0.5] }, []);
+    const card = s.ask(beside);
+    expect(s.over(beside)).toBe(card);
+    expect(card.getBounds()).toEqual(beside.getBounds());
+    expect(s.over(s.tab)).not.toBe(card);
+  });
+
+  it('goes off screen with its tab, and comes back with it', () => {
+    const s = asking();
+    const card = s.ask(s.tab);
+    const other = new FakeView();
+    s.w.showTabs([other as unknown as WebContentsView], 0, null, []);
+    expect(s.views).not.toContain(card);
+    expect(card.getVisible()).toBe(false);
+    s.w.showTabs([s.tab as unknown as WebContentsView], 0, null, []);
+    expect(s.over(s.tab)).toBe(card);
+    expect(card.getVisible()).toBe(true);
+  });
+
+  it('Peek’s is over Peek’s page, in its card', () => {
+    const s = asking();
+    s.w.markOverlayReady();
+    s.w.openPeek(s.view, info, 0);
+    vi.runAllTimers();
+    const card = s.ask(s.peek);
+    expect(s.over(s.peek)).toBe(card);
+    expect(card.getBounds()).toEqual(s.peek.getBounds());
+  });
+
+  it('one that moved on to another window with its page is left there (takeCardOff)', () => {
+    const s = asking();
+    const card = new FakeView();
+    const elsewhere = { children: [card] as unknown[], addChildView: vi.fn(), removeChildView: vi.fn() };
+    card.setVisible(true);
+    takeCardOff(s.window.contentView as never, card as never);
+    expect(card.getVisible()).toBe(true);
+    takeCardOff(elsewhere as never, card as never);
+    expect(card.getVisible()).toBe(false);
+    expect(elsewhere.removeChildView).toHaveBeenCalledWith(card);
   });
 });

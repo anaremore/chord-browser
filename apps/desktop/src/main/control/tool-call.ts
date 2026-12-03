@@ -94,6 +94,9 @@ export function blockedAfter(call: Call, nodeId: NodeId, page: ControlPage | nul
   if (now?.kind !== 'tab') return CONTROL_REFUSALS.closed;
   if (!call.scope.readable(now)) return unreadable(call.scope, now);
   if (page?.gone()) return unread;
+  // Its page waits for your answer (#240): nothing in it answers till then, so that's said at once, never a read that
+  // times out. After a step that went in, the step's own result stands.
+  if (!went && call.browser.store.state.live?.[nodeId]?.asking) return CONTROL_REFUSALS.asking;
   // Its page crashed: said so, at once, for every read and act (#336, Fable's S1).
   if (page?.crashed?.()) return crashedWhy(call, nodeId, went);
   const addresses = [...(page ? [page.url()] : []), ...urls];

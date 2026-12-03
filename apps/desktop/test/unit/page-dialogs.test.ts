@@ -6,7 +6,7 @@
 import { EventEmitter } from 'node:events';
 import { describe, expect, it, vi } from 'vitest';
 import { isReleaseAlert, releaseToken } from '../../src/main/dialog-release';
-import { askerOf, MESSAGE_MAX, PageDialogs, QUIET_BURST, QUIET_MS, readable } from '../../src/main/page-dialogs';
+import { askerOf, LOOK_MS, MESSAGE_MAX, SUGGESTED_MAX, PageDialogs, QUIET_BURST, QUIET_MS, readable } from '../../src/main/page-dialogs';
 
 const top = null;
 const within = {};
@@ -65,7 +65,7 @@ describe('Chord’s own alert (dialog-release.ts)', () => {
 });
 
 /** A page of yours whose questions are Chord's, and what it heard. */
-function page({ run = () => Promise.resolve() as Promise<unknown>, quiet = false } = {}) {
+function page({ run = () => Promise.resolve() as Promise<unknown>, quiet = false, kind = 'confirm', suggested = '' } = {}) {
   const contents = Object.assign(new EventEmitter(), { isDestroyed: () => false });
   const frames = new Set([1, 2]);
   const stuck = vi.fn();
@@ -76,7 +76,7 @@ function page({ run = () => Promise.resolve() as Promise<unknown>, quiet = false
   dialogs.attach(contents as never);
   const ask = (frame = 1) => {
     const answer = vi.fn();
-    contents.emit('-run-dialog', { frame: { origin: 'https://a.example', processId: 1, routingId: frame, parent: frame === 1 ? null : {} }, dialogType: 'confirm', messageText: 'Yes?', defaultPromptText: '' }, answer);
+    contents.emit('-run-dialog', { frame: { origin: 'https://a.example', processId: 1, routingId: frame, parent: frame === 1 ? null : {} }, dialogType: kind, messageText: 'Yes?', defaultPromptText: suggested }, answer);
     return answer;
   };
   return { contents: contents as never, dialogs, frames, stuck, card, electrons, ask };
@@ -112,7 +112,108 @@ describe('the hook', () => {
   });
 });
 
+describe('the card', () => {
+  const now = (t: ReturnType<typeof page>) => t.dialogs.current(t.contents)!;
+  const answer = (t: ReturnType<typeof page>, how: { ok?: boolean; text?: string; stop?: boolean } = {}) => t.dialogs.respond(t.contents, now(t).id, { ok: true, text: '', stop: false, ...how });
+
+  it('shows once its question is drawn, not before, and never for one that’s gone', () => {
+    const t = page();
+    t.ask();
+    const { id } = now(t);
+    expect(t.card.update).toHaveBeenCalledTimes(1);
+    expect(t.card.show).not.toHaveBeenCalled();
+    t.dialogs.drawn(t.contents, id + 1);
+    expect(t.card.show).not.toHaveBeenCalled();
+    t.dialogs.drawn(t.contents, id);
+    expect(t.card.show).toHaveBeenCalledTimes(1);
+    answer(t);
+    t.dialogs.drawn(t.contents, id);
+    expect(t.card.show).toHaveBeenCalledTimes(1);
+    expect(t.card.hide).toHaveBeenCalledTimes(1);
+  });
+
+  it('a prompt comes with the page’s suggested answer, and hears what was typed; only a prompt hears any', () => {
+    const t = page({ kind: 'prompt', suggested: 'Untitled' });
+    const heard = t.ask();
+    expect(now(t)).toMatchObject({ kind: 'prompt', text: 'Untitled' });
+    answer(t, { text: 'Mine' });
+    expect(heard).toHaveBeenCalledExactlyOnceWith(true, 'Mine');
+    const cancelled = t.ask();
+    answer(t, { ok: false, text: 'Mine' });
+    expect(cancelled).toHaveBeenCalledExactlyOnceWith(false, '');
+    const confirm = page({ suggested: 'x' });
+    const yes = confirm.ask();
+    expect(now(confirm).text).toBe('');
+    answer(confirm, { text: 'Mine' });
+    expect(yes).toHaveBeenCalledExactlyOnceWith(true, '');
+  });
+
+  it('a suggested answer is cut to what can go back, never half a character', () => {
+    const t = page({ kind: 'prompt', suggested: `${'y'.repeat(SUGGESTED_MAX - 1)}😀${'y'.repeat(200_000)}` });
+    t.ask();
+    expect(now(t).text).toBe('y'.repeat(SUGGESTED_MAX - 1));
+  });
+
+  it('offers to stop the page from its second question; stopped, the rest are Cancel, unseen, waiting ones too, until its tab has another page', () => {
+    const t = page();
+    t.ask();
+    expect(now(t).again).toBe(false);
+    // Not offered, so not taken.
+    answer(t, { stop: true });
+    const second = t.ask();
+    const waiting = t.ask(2);
+    expect(now(t).again).toBe(true);
+    answer(t, { stop: true });
+    expect(second).toHaveBeenCalledExactlyOnceWith(true, '');
+    expect(waiting).toHaveBeenCalledExactlyOnceWith(false, '');
+    expect(t.ask()).toHaveBeenCalledExactlyOnceWith(false, '');
+    expect(t.dialogs.current(t.contents)).toBeNull();
+    // The page's own reload changes nothing.
+    t.dialogs.leaving(t.contents, () => false);
+    t.dialogs.arrived(t.contents);
+    expect(t.ask()).toHaveBeenCalledExactlyOnceWith(false, '');
+    // Yours does, once it's there; told by when the page last asked.
+    const asked = vi.fn(() => true);
+    t.dialogs.leaving(t.contents, asked);
+    expect(asked).toHaveBeenCalledExactlyOnceWith(expect.any(Number));
+    expect(t.ask()).toHaveBeenCalledExactlyOnceWith(false, '');
+    t.dialogs.arrived(t.contents);
+    const fresh = t.ask();
+    expect(fresh).not.toHaveBeenCalled();
+    expect(now(t).again).toBe(false);
+  });
+
+  it.each([
+    ['its tab starts to go elsewhere', (t: ReturnType<typeof page>) => t.dialogs.leaving(t.contents, () => true)],
+    ['it closes, before it’s gone', (t: ReturnType<typeof page>) => void (t.contents as EventEmitter).emit('close')],
+    ['Electron takes its questions back', (t: ReturnType<typeof page>) => void (t.contents as EventEmitter).emit('-cancel-dialogs')],
+    ['its process goes', (t: ReturnType<typeof page>) => void (t.contents as EventEmitter).emit('render-process-gone')],
+  ])('%s: everything it asks hears Cancel at once, and the card goes', (_what, end) => {
+    const t = page();
+    const answers = [t.ask(1), t.ask(2)];
+    end(t);
+    for (const heard of answers) expect(heard).toHaveBeenCalledExactlyOnceWith(false, '');
+    expect(t.dialogs.current(t.contents)).toBeNull();
+    expect(t.card.hide).toHaveBeenCalled();
+  });
+});
+
 describe('a frame that went while it asked (#738)', () => {
+  it('is looked for while its card is up: the card goes by itself, with no answer', () => {
+    vi.useFakeTimers();
+    try {
+      const t = page();
+      const heard = t.ask(2);
+      t.frames.delete(2);
+      vi.advanceTimersByTime(LOOK_MS);
+      expect(t.dialogs.current(t.contents)).toBeNull();
+      expect(t.card.hide).toHaveBeenCalled();
+      expect(heard).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('a page that runs Chord’s alert and asks nothing (it isn’t allowed dialogs) has its tab made again, once', async () => {
     const run = vi.fn(() => Promise.resolve() as Promise<unknown>);
     const t = page({ run });

@@ -45,6 +45,9 @@ export function mendPrompt(refusal: string): void {
     apply(append, (apply(root, document, []) as object | null) ?? document, [frame]);
     try {
       return (apply(windowOf, frame, []) as { prompt?: Fn } | null)?.prompt;
+    } catch {
+      // A page with no site of its own (served sandboxed): its frame's another, and can't be looked into.
+      return undefined;
     } finally {
       apply(remove, frame, []);
     }
@@ -58,7 +61,7 @@ export function mendPrompt(refusal: string): void {
           if (!(error instanceof PageError) || error.message !== refusal) throw error;
         }
         chromiums = borrow();
-        // No frame to be had (the page is on its way out): as if you'd cancelled.
+        // None to be had (the page is on its way out, or was served sandboxed): as if you'd cancelled.
         if (typeof chromiums !== 'function') return null;
       }
       // Called with no receiver, it's the page's window's, as Chromium's own is.

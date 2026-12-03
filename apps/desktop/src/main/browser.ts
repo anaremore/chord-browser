@@ -93,6 +93,7 @@ import { send } from './ipc';
 import { PageDialogCards, placePopupCard } from './page-dialog-card';
 import { PageDialogs } from './page-dialogs';
 import { userTabCatching } from './control/user-watch';
+import { yourLoadStarting } from './control/frame-sends';
 import { attachShortcuts, watchYourHands, type KeyboardHandlers } from './keyboard';
 import { setShortcutOverrides, shortcutOverrides } from './shortcut-overrides';
 import { IdleKeeper, keptAwake, type IdleTiming } from './idle';
@@ -121,7 +122,7 @@ import { spellcheckLanguages } from './spellcheck';
 import { platform, setUiScale, systemInfo } from './platform';
 import { SettingsWindow } from './settings-window';
 import { Store, type Change } from './store';
-import { TabManager, type AgentHeld } from './tabs';
+import { lastInputIn, TabManager, type AgentHeld } from './tabs';
 import { pageOf } from './view-page';
 import { AppWindow, createUiView, hwndOf } from './window';
 
@@ -518,13 +519,7 @@ export class Browser {
       card: (contents) => this.dialogCards.create(contents),
       // What the assistant's click sets off in a tab of yours (S18 A6): Cancel at once, and its chat says so.
       quiet: (contents) => userTabCatching(contents),
-      changed: (contents, asking) => {
-        const nodeId = asking ? this.tabs.nodeFor(contents) : this.askingTabs.get(contents);
-        if (!nodeId) return;
-        if (asking) this.askingTabs.set(contents, nodeId);
-        else this.askingTabs.delete(contents);
-        if (this.store.state.live[nodeId]) this.store.dispatch({ t: 'tab.live', nodeId, live: { asking } });
-      },
+      changed: (contents, asking) => this.markAsking(contents, asking),
       frameHere: (processId, routingId) => Boolean(webFrameMain.fromId(processId, routingId)),
       // Electron's own step under executeJavaScriptInIsolatedWorld (45.6, private): that one first waits for the page to
       // stop loading, and a page whose frames wait on this never does (page-dialogs.spec.ts, the crashed tab).
@@ -574,7 +569,7 @@ export class Browser {
           options.permissions.forgetTab(nodeId);
           options.httpAuth.forgetTab(nodeId);
           options.passkeys.forgetTab(nodeId);
-          this.pageDialogs.leaving(contents);
+          this.leavingPage(contents, details.initiator);
         });
         // A share ends once another page has replaced it, never when a navigation only starts: one that never commits (a
         // 204, a download) leaves the page, and its capture, where they were (#517 round 1, B4); those fire no
@@ -732,7 +727,7 @@ export class Browser {
         this.popupOpener.set(contents, openerNodeId);
         this.pageDialogs.attach(contents);
         contents.on('did-start-navigation', (details) => {
-          if (details.isMainFrame && !details.isSameDocument) this.pageDialogs.leaving(contents);
+          if (details.isMainFrame && !details.isSameDocument) this.leavingPage(contents, details.initiator);
         });
         contents.on('did-navigate', () => this.pageDialogs.arrived(contents));
         this.safeBrowsing.attachPopup(contents, openerNodeId);
@@ -801,6 +796,7 @@ export class Browser {
       adopted: (contents, nodeId) => {
         this.extensions.tabCreated(contents, nodeId);
         this.readers.detect(nodeId);
+        this.adoptedAsking(contents);
       },
       changed: () => {
         this.syncPopovers();
@@ -2091,8 +2087,7 @@ export class Browser {
 
   /** What the card over a page shows (#240): that page's question, in its chord's colors. */
   pageDialogState(card: WebContents): PageDialogState {
-    const contents = this.dialogCards.pageOf(card);
-    return this.dialogStateFor(contents);
+    return this.dialogCards.stateOf(card);
   }
 
   pageDialogDrawn(card: WebContents, id: number): void {
@@ -2106,6 +2101,25 @@ export class Browser {
     if (contents) this.pageDialogs.respond(contents, id, answer);
   }
 
+  /** A page's tab starts to go elsewhere: whether that's yours (page-dialogs.ts' `leaving`). */
+  private leavingPage(contents: WebContents, initiator: unknown): void {
+    this.pageDialogs.leaving(contents, (lastAsked) => (initiator ? lastInputIn(contents) > lastAsked : yourLoadStarting(contents)));
+  }
+
+  /** A tab whose page waits for your answer, or doesn't any more: its row says so, it's kept awake, and the assistant is told. */
+  private markAsking(contents: WebContents, asking: boolean): void {
+    const nodeId = asking ? this.tabs.nodeFor(contents) : this.askingTabs.get(contents);
+    if (!nodeId) return;
+    if (asking) this.askingTabs.set(contents, nodeId);
+    else this.askingTabs.delete(contents);
+    if (this.store.state.live[nodeId]) this.store.dispatch({ t: 'tab.live', nodeId, live: { asking } });
+  }
+
+  /** Peek's or a mini window's page is a tab now: if it was asking as it became one, its tab is. */
+  private adoptedAsking(contents: WebContents): void {
+    if (this.pageDialogs.current(contents)) this.markAsking(contents, true);
+  }
+
   /** The window that shows this page has its card placed, or taken off: a Chord window's, a mini window's, a popup's own. */
   private placeDialogCard(contents: WebContents): void {
     for (const w of this.windows.values()) w.placeCards();
@@ -2114,7 +2128,7 @@ export class Browser {
     if (popup) placePopupCard(popup, this.dialogCards.over(contents));
   }
 
-  private dialogStateFor(contents: WebContents | undefined): PageDialogState {
+  private dialogStateFor(contents: WebContents | undefined): Omit<PageDialogState, 'shown'> {
     const state = this.store.state;
     const nodeId = contents && (this.tabs.nodeFor(contents) ?? this.popupOpener.get(contents));
     const w = contents && this.windowFor(contents);
@@ -2122,6 +2136,7 @@ export class Browser {
     return {
       theme: (chordId ? state.chords[chordId]?.theme : undefined) ?? null,
       interface: state.settings.interface,
+      reducedMotion: state.settings.motion.followSystem && systemInfo().prefersReducedMotion,
       dialog: contents ? this.pageDialogs.current(contents) : null,
     };
   }
@@ -2502,6 +2517,7 @@ export class Browser {
         this.store.dispatch({ t: 'tab.adopt', windowId: w.id, nodeId, chordId, url, title: page.getTitle(), live: liveOf(page), ...(sandbox ? { sandbox } : {}) });
         this.extensions.tabCreated(page, nodeId);
         this.readers.detect(nodeId);
+        this.adoptedAsking(page);
       }
     } else {
       this.tabs.closeFloating(nodeId);

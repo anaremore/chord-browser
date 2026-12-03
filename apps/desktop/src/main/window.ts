@@ -160,9 +160,11 @@ export function putCardOn(root: View, page: View, card: WebContentsView, corners
   if (!card.getVisible()) card.setVisible(true);
 }
 
+/** Off this root, if it's on it: one that moved on with its page (a mini window's to a tab) is the other window's now. */
 export function takeCardOff(root: View, card: WebContentsView): void {
+  if (!root.children.includes(card)) return;
   if (pageOf(card)) card.setVisible(false);
-  if (root.children.includes(card)) root.removeChildView(card);
+  root.removeChildView(card);
 }
 
 /** Peek's card at home (its default box): up to 88% of the focused pane, at most 1200 × 900, centered in it (DESIGN.md §7.9). */

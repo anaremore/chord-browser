@@ -16,7 +16,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { expect, test, type ElectronApplication, type Frame, type Page } from '@playwright/test';
-import { appDir, audit, clickLink, dispatch, expectClean, isMini, isShell, launch, pageWhere, pressReal, runAction, startSite, where, type ChordGlobal, type Site } from './a11y-kit';
+import { appDir, audit, clickLink, dispatch, expectClean, fixtureExtension, isMini, isOverlay, isShell, launch, pageWhere, pressReal, runAction, startSite, where, type ChordGlobal, type Site } from './a11y-kit';
 import { failOnMainErrors } from './main-errors';
 import { systemPointer, systemPointerAvailable } from './system-pointer';
 
@@ -26,6 +26,11 @@ let site: Site;
 test.beforeAll(async () => {
   site = await startSite({
     '/': '<title>Notes</title><h1>Notes</h1><button id=b onclick="document.title = `clicked`">Click</button> <a id=out href="http://localhost:{port}/other">out</a>',
+    // Opens pages of its own site, which share its process: a tab, or a window of its own.
+    '/family':
+      '<title>Family</title><h1>Family</h1><button id=b onclick="document.title = `clicked`">Click</button> <button id=tab onclick="window.kid = window.open(`/second?kid`)">tab</button>' +
+      ' <button id=window onclick="window.kid = window.open(`/second?kid`, `kid`, `width=420,height=320`)">window</button>' +
+      ' <button id=far onclick="window.kid = window.open(`http://localhost:{port}/family?far`)">far</button>',
     '/second': '<title>Second</title><h1>Second</h1><button id=b onclick="document.title = `clicked second`">Click</button>',
     '/other': '<title>Other</title><h1>Other</h1>',
     '/inner': '<title>Inner</title><p>inner</p>',
@@ -34,6 +39,9 @@ test.beforeAll(async () => {
       '<iframe id=boxed sandbox="allow-scripts allow-modals" src="/inner?boxed"></iframe>',
     '/popper': '<title>Popper</title><button id=b onclick="window.open(`/inner?popup`, `p`, `width=480,height=360`)">open</button>',
     '/loop': '<title>Loop</title><script>var n = 0; function go() { setTimeout(() => { for (;;) { alert("Again"); n++; } }, 0); }</script>',
+    // Asks, then loads itself again: ten times at most.
+    '/reloads':
+      '<title>Reloads</title><script>const k = location.search; const n = Number(sessionStorage[k] ?? 0) + 1; sessionStorage[k] = n; document.title = `Load ${n}`; alert(`Load ${n}`); if (n < 10) setTimeout(() => location.reload(), 50);</script>',
     '/own-prompt': '<title>Own</title><script>window.prompt = (q) => `mine: ${q}`;</script>',
     '/on-load': '<title>Asked</title><script>document.title = "got " + prompt("Who is it?", "");</script>',
   });
@@ -93,6 +101,28 @@ async function cardSaying(app: ElectronApplication, words: string): Promise<Page
     .toBe(true);
   await expect(found!.getByRole('button', { name: 'OK' })).toBeEnabled();
   return found!;
+}
+
+/** A page in a tab of its own, in front. */
+async function openAndFind(app: ElectronApplication, shell: Page, url: string): Promise<Page> {
+  await openTab(shell, url);
+  return pageWhere(app, (u) => u === url);
+}
+
+/** Ask, and the card for it. */
+async function cardSayingAfter(app: ElectronApplication, page: Page, kind: 'alert' | 'confirm' | 'prompt', message: string): Promise<Page> {
+  void ask(page, kind, message);
+  return cardSaying(app, message);
+}
+
+/** The card that says this, whether or not it's on screen. */
+async function cardSayingAnywhere(app: ElectronApplication, words: string): Promise<void> {
+  await expect
+    .poll(async () => {
+      const said = await Promise.all(app.windows().filter((p) => !p.isClosed() && isCard(p.url())).map((p) => p.evaluate(() => document.querySelector('[role=alertdialog]')?.textContent ?? '').catch(() => '')));
+      return said.some((text) => text.includes(words));
+    })
+    .toBe(true);
 }
 
 /** Every card that shows: the address of the page whose view is just under it, and whether its place is exactly that page's. */
@@ -201,6 +231,12 @@ test('confirm, alert and prompt: Chord’s card says who asks, your answer goes 
     await cardSaying(app, 'None:');
     await card.getByRole('button', { name: 'Cancel' }).click();
     expect(await question.heard).toBe('nothing');
+    // A suggested answer as long as the page likes: cut to what can go back, and the card still answers.
+    question = ask(page, 'prompt', 'Long:', 'y'.repeat(300_000));
+    await cardSaying(app, 'Long:');
+    await expect(card.getByRole('textbox')).toHaveValue('y'.repeat(10_240));
+    await card.getByRole('button', { name: 'OK' }).click();
+    expect(await question.heard).toBe('y'.repeat(10_240));
     expect(await nativeBoxes(app)).toEqual([]);
   } finally {
     await app.close();
@@ -226,6 +262,53 @@ test('a key meant for the page doesn’t answer: one held from before presses no
     await expect(card.getByRole('alertdialog')).toContainText('Send it?');
     await pressReal(app, 'chord://dialog', 'Escape');
     expect(await question.heard).toBe(false);
+  } finally {
+    await app.close();
+  }
+});
+
+test('Tab goes round inside the card, both ways; OK waits its moment again each time the card comes back on screen', async () => {
+  const { app, shell, page } = await open('/');
+  try {
+    await giveKeys(app, page.url());
+    await (await cardSayingAfter(app, page, 'confirm', 'First')).keyboard.press('Enter');
+    void ask(page, 'prompt', 'Name it:', 'x');
+    const card = await cardSaying(app, 'Name it:');
+    const at = () => card.evaluate(() => (document.activeElement as HTMLInputElement).type || document.activeElement!.tagName);
+    const name = () => card.evaluate(() => document.activeElement!.textContent || (document.activeElement as HTMLInputElement).type);
+    await expect.poll(at).toBe('text');
+    const round: string[] = [];
+    for (let i = 0; i < 9; i++) {
+      await card.keyboard.press('Tab');
+      round.push(await name());
+      expect(await focused(app)).toContain('dialog');
+    }
+    expect(round).toEqual(['checkbox', 'Cancel', 'OK', 'text', 'checkbox', 'Cancel', 'OK', 'text', 'checkbox']);
+    for (const before of ['text', 'OK', 'Cancel']) {
+      await card.keyboard.press('Shift+Tab');
+      expect(await name()).toBe(before);
+    }
+    // You leave, and come back: OK counts its moment from then, not from when the page asked.
+    const { windowId, tabId } = await where(shell);
+    await openTab(shell, `${site.origin}/second`);
+    await expect.poll(() => cardsUp(app)).toEqual([]);
+    // Off as it goes, whatever it waited before.
+    await expect(card.getByRole('button', { name: 'OK' })).toBeDisabled();
+    await card.waitForTimeout(800);
+    await expect(card.getByRole('button', { name: 'OK' })).toBeDisabled();
+    const watched = card.evaluate(
+      () =>
+        new Promise<number>((done) => {
+          const ok = [...document.querySelectorAll('button')].find((b) => b.textContent === 'OK')!;
+          const back = performance.now();
+          new MutationObserver(() => {
+            if (ok.getAttribute('aria-disabled') !== 'true') done(performance.now() - back);
+          }).observe(ok, { attributes: true });
+        }),
+    );
+    await dispatch(shell, { t: 'tab.activate', windowId, nodeId: tabId });
+    expect(await watched).toBeGreaterThan(450);
+    await card.keyboard.press('Escape');
   } finally {
     await app.close();
   }
@@ -266,6 +349,23 @@ test('who asks: a site’s frame by its own site, a sandboxed frame as part of t
   }
 });
 
+test('an extension’s page in a tab: named as an extension, never as a site its name looks like; its prompt works too', async () => {
+  const url = 'chrome-extension://ofclpclncfjjgjdhlgdfpcfolkjfpiag/popup.html';
+  const { app, shell } = await open('/', { CHORD_LOAD_EXTENSION: fixtureExtension });
+  try {
+    await openTab(shell, url);
+    const page = await pageWhere(app, (u) => u === url);
+    const question = ask(page, 'prompt', 'From the extension', 'x');
+    const card = await cardSaying(app, 'From the extension');
+    await expect(card.getByRole('alertdialog', { name: "The extension Chord Test Extension asks", exact: true })).toBeVisible();
+    await card.getByRole('textbox').fill('typed');
+    await card.getByRole('button', { name: 'OK' }).click();
+    expect(await question.heard).toBe('typed');
+  } finally {
+    await app.close();
+  }
+});
+
 test('a page that keeps asking: from its second, the card offers to stop it; stopped, an endless loop is answered unseen and Chord stays quick, until it loads again', async () => {
   const { app, shell, page } = await open('/loop');
   try {
@@ -301,6 +401,31 @@ test('a page that keeps asking: from its second, the card offers to stop it; sto
     await openTab(shell, `${site.origin}/second`);
     await dispatch(shell, { t: 'tab.close', windowId, nodeId: tabId });
     await expect.poll(() => app.evaluate(({ webContents }) => webContents.getAllWebContents().some((c) => c.getURL().endsWith('/loop')))).toBe(false);
+
+    const secondId = (await where(shell)).tabId;
+    // A page that loads itself again starts nothing afresh: not its count, and not what you stopped.
+    const selfish = await openAndFind(app, shell, `${site.origin}/reloads`);
+    const first = await cardSaying(app, 'Load 1');
+    await expect(first.getByRole('checkbox')).toHaveCount(0);
+    await first.getByRole('button', { name: 'OK' }).click();
+    const next = await cardSaying(app, 'Load 2');
+    await next.getByRole('checkbox').check();
+    await next.getByRole('button', { name: 'OK' }).click();
+    // It has stopped loading itself, or its next reload would take the place of the load asked for below.
+    await expect.poll(() => selfish.title().catch(() => '')).toBe('Load 10');
+    await expect.poll(() => app.evaluate(({ webContents }, u) => webContents.getAllWebContents().find((c) => c.getURL() === u)?.isLoading(), selfish.url())).toBe(false);
+    expect(await cardsUp(app)).toEqual([]);
+    // Yours does: the address bar.
+    await dispatch(shell, { t: 'tab.navigate', nodeId: (await where(shell)).tabId, url: `${site.origin}/reloads?yours` });
+    const yours = await cardSaying(app, 'Load 1');
+    await expect(yours.getByRole('checkbox')).toHaveCount(0);
+    await yours.getByRole('button', { name: 'OK' }).click();
+    const again2 = await cardSaying(app, 'Load 2');
+    await again2.getByRole('checkbox').check();
+    await again2.getByRole('button', { name: 'OK' }).click();
+    const loader = (await where(shell)).tabId;
+    await dispatch(shell, { t: 'tab.activate', windowId, nodeId: secondId });
+    await dispatch(shell, { t: 'tab.close', windowId, nodeId: loader });
 
     // Loaded again, a page may ask again, from the start.
     const second = await pageWhere(app, (u) => u.endsWith('/second'));
@@ -423,6 +548,63 @@ for (const what of ['sent elsewhere', 'reloaded', 'closed', 'crashed'] as const)
       }
     });
   }
+}
+
+for (const how of ['its tab is closed', 'Today is cleared', 'its own window is closed', 'the page that opened it closes it'] as const) {
+  test(`a page that goes while it asks leaves its site’s other pages working: ${how}`, async () => {
+    const { app, shell, page } = await open('/family');
+    // From main: Playwright doesn't list a page Chromium made and Chord took as a tab.
+    const ofPage = (u: string) =>
+      app.evaluate(({ webContents }, url) => {
+        const c = webContents.getAllWebContents().find((x) => x.getURL() === url);
+        return c ? { pid: c.getOSProcessId(), title: c.getTitle() } : null;
+      }, u);
+    const runIn = (u: string, code: string) =>
+      app.evaluate(
+        ({ webContents }, [url, js]) => {
+          void webContents
+            .getAllWebContents()
+            .find((x) => x.getURL() === url)!
+            .mainFrame.executeJavaScript(js!, true)
+            .catch(() => undefined);
+        },
+        [u, code],
+      );
+    const kid = `${site.origin}/second?kid`;
+    try {
+      const first = (await where(shell)).tabId;
+      if (how === 'Today is cleared') await runAction(shell, 'tab.pin');
+      // The page that asks, and one that must go on working, in one process.
+      let [asks, stays] = [kid, page.url()];
+      if (how === 'the page that opened it closes it') {
+        // The opener is another site's, in a process of its own, so it isn't waiting too; the one that asks opened a third.
+        asks = `${site.other}/family?far`;
+        stays = `${site.other}/second?kid`;
+        await clickLink(app, page.url(), '#far');
+        await expect.poll(() => ofPage(asks)).toMatchObject({ title: 'Family' });
+        await clickLink(app, asks, '#tab');
+      } else await clickLink(app, page.url(), how === 'its own window is closed' ? '#window' : '#tab');
+      await expect.poll(async () => [(await ofPage(asks))?.title, (await ofPage(stays))?.title].sort()).toEqual(['Family', 'Second']);
+      expect((await ofPage(asks))!.pid).toBe((await ofPage(stays))!.pid);
+      const { windowId, tabId } = await where(shell);
+      await runIn(asks, 'confirm("Going")');
+      await cardSayingAnywhere(app, 'Going');
+      if (how === 'its tab is closed') await dispatch(shell, { t: 'tab.close', windowId, nodeId: tabId });
+      else if (how === 'Today is cleared') {
+        // The one that stays is pinned, and on screen: Today goes without it.
+        await dispatch(shell, { t: 'tab.activate', windowId, nodeId: first });
+        await runAction(shell, 'today.clear');
+      } else if (how === 'its own window is closed') await app.evaluate(({ BrowserWindow }, u) => BrowserWindow.getAllWindows().find((w) => w.webContents.getURL() === u)!.close(), asks);
+      else await runIn(page.url(), 'kid.close()');
+      await expect.poll(() => ofPage(asks)).toBeNull();
+      await expect.poll(() => cardsUp(app)).toEqual([]);
+      // A click, as main hands it to the page: Chromium drops it for a page whose process it counts as blocked.
+      await clickLink(app, stays, '#b');
+      await expect.poll(async () => (await ofPage(stays))?.title).toMatch(/^clicked/);
+    } finally {
+      await app.close();
+    }
+  });
 }
 
 test('a frame that goes while it asks (#738): its card goes, the page hears nothing of it, and can go on and ask again', async () => {
@@ -558,18 +740,22 @@ test('Peek, a popup and a private window: each has its own card, over its own pa
     await cardSaying(app, 'Peek again');
     await runAction(shell, 'tab.close');
     await expect.poll(() => cardsUp(app)).toEqual([]);
-    expect(await question.heard).toContain('gone');
+    expect(await question.heard).not.toBe(true);
 
     // A popup window.
     await openTab(shell, `${site.origin}/popper`);
     const popper = await pageWhere(app, (u) => u.endsWith('/popper'));
     await popper.locator('#b').click();
     const popup = await pageWhere(app, (u) => u.endsWith('/inner?popup'));
+    await giveKeys(app, popup.url());
+    await expect.poll(() => focused(app)).toBe(popup.url());
     question = ask(popup, 'prompt', 'In a popup', 'yes');
     card = await cardSaying(app, 'In a popup');
     await expect.poll(() => cardsUp(app)).toEqual([{ over: popup.url(), whole: true }]);
     if (seesScreen) await expect.poll(() => lightAt(app, popup.url())).toBeLessThan(240);
-    await card.getByRole('button', { name: 'OK' }).click();
+    // Its first card has the keyboard, though the page's view moved for it: a key answers, with no click.
+    await expect.poll(() => focused(app)).toContain('dialog');
+    await card.keyboard.press('Enter');
     expect(await question.heard).toBe('yes');
     // Its page is still its own, whole, and closes with it.
     if (seesScreen) await expect.poll(() => lightAt(app, popup.url())).toBe(255);
@@ -607,6 +793,41 @@ test('a mini window has its own card; “Open in” takes a page that’s asking
     await bar.getByRole('button', { name: /^Open in/ }).first().click();
     await expect.poll(() => app.windows().filter((p) => !p.isClosed() && isMini(p.url())).length).toBe(0);
     await expect.poll(() => cardsUp(app)).toEqual([{ over: page.url(), whole: true }]);
+    // A tab now, and it was asking as it became one: its row says so from another tab (so it never sleeps meanwhile).
+    const shell = await pageWhere(app, isShell);
+    const { windowId, tabId } = await where(shell);
+    await openTab(shell, `${site.origin}/second`);
+    await expect(row(shell, /^Other/).locator('[data-asks]')).toBeVisible();
+    expect(await cardsUp(app)).toEqual([]);
+    await dispatch(shell, { t: 'tab.activate', windowId, nodeId: tabId });
+    await expect.poll(() => cardsUp(app)).toEqual([{ over: page.url(), whole: true }]);
+    await card.getByRole('button', { name: 'OK' }).click();
+    expect(await question.heard).toBe(true);
+    await openTab(shell, `${site.origin}/second`);
+    await expect(shell.locator('[data-asks]')).toHaveCount(0);
+  } finally {
+    await app.close();
+  }
+});
+
+test('Open as tab takes a Peek that’s asking with it, and its tab’s row says so', async () => {
+  const { app, shell, page } = await open('/');
+  try {
+    await runAction(shell, 'tab.pin');
+    await clickLink(app, page.url(), '#out');
+    const peek = await pageWhere(app, (u) => u === `${site.other}/other`);
+    const question = ask(peek, 'confirm', 'Asked in Peek');
+    const card = await cardSaying(app, 'Asked in Peek');
+    const overlay = await pageWhere(app, isOverlay);
+    await overlay.getByRole('button', { name: /Open as tab/ }).click();
+    await expect(row(shell, /^Other/)).toBeVisible();
+    await expect.poll(() => cardsUp(app)).toEqual([{ over: peek.url(), whole: true }]);
+    const { windowId, tabId } = await where(shell);
+    await openTab(shell, `${site.origin}/second`);
+    await expect(row(shell, /^Other/).locator('[data-asks]')).toBeVisible();
+    await dispatch(shell, { t: 'tab.activate', windowId, nodeId: tabId });
+    await expect.poll(() => cardsUp(app)).toEqual([{ over: peek.url(), whole: true }]);
+    await expect(card.getByRole('button', { name: 'OK' })).toBeEnabled();
     await card.getByRole('button', { name: 'OK' }).click();
     expect(await question.heard).toBe(true);
   } finally {
@@ -687,6 +908,16 @@ test('prompt() in the top page: as Chromium’s to a page that looks, its own le
     expect(await page.evaluate(() => [(window as unknown as { made: string[] }).made, window.length])).toEqual([['IFRAME'], 0]);
     expect(await page.evaluate(() => Object.getOwnPropertyNames(window).filter((n) => /chord|electron|refus|mend/i.test(n)))).toEqual([]);
 
+    // A page served with no site of its own can't look into its frame: as if you'd cancelled, never a throw.
+    const boxed = createServer((_request, response) => {
+      response.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'content-security-policy': 'sandbox allow-scripts allow-modals' });
+      response.end('<title>Boxed</title><script>let r; try { r = String(prompt("?")); } catch (e) { r = String(e); } document.title = r;</script>');
+    });
+    await new Promise<void>((done) => boxed.listen(0, '127.0.0.1', () => done()));
+    await page.goto(`http://127.0.0.1:${(boxed.address() as AddressInfo).port}/`);
+    await expect(page).toHaveTitle('null');
+    boxed.close();
+
     await page.goto(`${site.origin}/own-prompt`);
     expect(await page.evaluate(() => prompt('hello'))).toBe('mine: hello');
     // Asked by a script in the head, as the page loads.
@@ -762,5 +993,6 @@ test('Electron still replaces prompt(), still has its two listeners, and still h
     framePrompt: 'typed',
     asked: [{ type: 'prompt', message: 'In a frame', text: 'before', origin: 'ours', ids: true, parts: ['frame', 'dialogType', 'messageText', 'defaultPromptText'] }],
     onePartAnswer: 'TypeError: Insufficient number of arguments.',
+    closing: 'told, its frame there',
   });
 });

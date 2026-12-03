@@ -204,7 +204,7 @@ if ((protocol === 'https:' || protocol === 'http:') && isTop) {
   contextBridge.executeInMainWorld({ func: compatibility, args: [report] });
 }
 // `prompt()`, which Electron takes away from a tab's top page (#240); an agent's tab has its own, which refuses.
-if (!agentTab && isTop && protocol !== 'chrome-extension:' && protocol !== 'devtools:' && protocol !== 'chrome:') {
+if (!agentTab && isTop && protocol !== 'devtools:' && protocol !== 'chrome:') {
   contextBridge.executeInMainWorld({ func: mendPrompt, args: [ELECTRON_REFUSES] });
 }
 // A tab of yours: the same typing guard as an agent's tab's, dormant until the assistant types or presses a key here

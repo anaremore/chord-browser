@@ -4,7 +4,7 @@
  * the chat's scope (Settings → Assistant, or the panel's menu), the tabs
  * attached to its messages, and readNeedsApproval, as they always were.
  */
-import { nodeList, nodeOf, readNeedsApproval, splitOf, type AssistantScope, type AssistantThread, type AssistantToolName, type NodeId, type TabNode, type TabRefs, type WindowId } from '@chord/core';
+import { CONTROL_REFUSALS, nodeList, nodeOf, readNeedsApproval, splitOf, type AssistantScope, type AssistantThread, type AssistantToolName, type NodeId, type TabNode, type TabRefs, type WindowId } from '@chord/core';
 import type { ControlAgent } from '../control/gate';
 import type { ActHost, ControlScope, FillProposals, ToolMemory } from '../control/scope';
 import type { ControlBrowser } from '../control/tools';
@@ -91,7 +91,7 @@ export const USER_TAB_REFUSALS = {
   switched: (seen: string) =>
     `That tab left the screen while you were working on this message (${seen}), so acting stopped for it. Stop, and tell the user that: they switched away while you were working, what you did and what’s left, and that if they ask again with the tab on screen you’ll pick up from there.`,
   /** #240: a page's question, in Chord's card over it: yours to answer, and the page waits. */
-  asking: 'The page is showing a message and waits for the user’s answer. Ask them to answer it, then try again.',
+  asking: CONTROL_REFUSALS.asking,
   split: 'Acting works on a tab shown alone, not in a split. Ask the user to show the tab on its own.',
   tookOver: 'The user took over the tab. Stop, and tell them what you did and what’s left.',
   /** #635 and #652's one rule: your input in a window of the acted tab's group: this message's acting ends, the hold kept. */
