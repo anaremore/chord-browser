@@ -77,7 +77,9 @@ describe('held audio', () => {
 
   it('keeps what it was given as it grows, whatever the messages’ sizes', () => {
     const samples = speech(47);
-    for (const size of [1, 160, 4096, RATE].slice(1)) expect(held(samples, size).copy(0, samples.length), String(size)).toEqual(samples);
+    // As bytes: a minute of samples one by one took seconds on CI.
+    const bytes = (s: Int16Array) => Buffer.from(s.buffer, s.byteOffset, s.byteLength);
+    for (const size of [160, 4096, RATE]) expect(bytes(held(samples, size).copy(0, samples.length)).equals(bytes(samples)), String(size)).toBe(true);
   });
 
   it('hands out copies: an engine’s can’t change it, and wiping doesn’t reach one that’s out', () => {

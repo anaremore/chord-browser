@@ -14,7 +14,7 @@ import { createSocket } from 'node:dgram';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { createServer as createTcpServer, type AddressInfo } from 'node:net';
-import { tmpdir } from 'node:os';
+import { networkInterfaces, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { _electron as electron, expect, test, type ElectronApplication } from '@playwright/test';
 import electronPath from 'electron';
@@ -232,10 +232,13 @@ async function servers() {
   for (const server of [http, tcp]) await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
   const udp = createSocket('udp4').on('message', () => seen.add('webrtc by udp'));
   const quic = createSocket('udp4').on('message', () => seen.add('webtransport'));
-  for (const socket of [udp, quic]) await new Promise<void>((done) => socket.bind(0, '127.0.0.1', done));
+  // WebRTC sends from a network's address, and on Windows that can't reach 127.0.0.1: the computer's own address on its network.
+  const own = Object.values(networkInterfaces()).flat().find((address) => address?.family === 'IPv4' && !address.internal)?.address ?? '127.0.0.1';
+  await new Promise<void>((done) => udp.bind(0, own, done));
+  await new Promise<void>((done) => quic.bind(0, '127.0.0.1', done));
   return {
     seen,
-    to: { http: (http.address() as AddressInfo).port, tcp: (tcp.address() as AddressInfo).port, udp: udp.address().port, quic: quic.address().port },
+    to: { http: (http.address() as AddressInfo).port, tcp: (tcp.address() as AddressInfo).port, udp: `${own}:${udp.address().port}`, quic: quic.address().port },
     close: () => {
       http.closeAllConnections();
       for (const server of [http, tcp, udp, quic]) server.close();
