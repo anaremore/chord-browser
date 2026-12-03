@@ -33,6 +33,8 @@ export function useDictation(has: boolean, input: RefObject<HTMLTextAreaElement 
   });
   useEffect(() => {
     let last = '';
+    // What came as you talk: where in the box, how much of it, and the text that was selected there.
+    let live: { from: number; length: number; space: number; was: string } | null = null;
     const offSign = api.dictation.onSign((sign) => {
       // Ten a second while it listens: only what changes what's shown here.
       const soon = sign.is === 'listening' && DICTATION_MAX_SECONDS - sign.seconds <= SOON;
@@ -44,23 +46,52 @@ export function useDictation(has: boolean, input: RefObject<HTMLTextAreaElement 
       else if (sign.is === 'working') announce('Writing it down');
       // Nothing went wrong, so it's said when it's quiet. (A problem's line is an alert of its own.)
       else if (sign.is === 'failed' && sign.left) announce(`${lineFor(sign, 'linux')!.text} Put it in?`);
+      if (sign.is === 'asking' || sign.is === 'off') {
+        if (live && sign.is === 'off') announce('Done');
+        live = null;
+      }
       setShown(sign.is === 'failed' ? sign : sign.is === 'listening' ? { is: 'listening', soon } : { is: sign.is });
     });
-    const offWords = api.dictation.onWords(({ text }) => {
-      const box = input.current;
-      if (!box) return;
-      const { selectionStart: from, selectionEnd: to, value } = box;
-      const words = wordsAt(value.slice(0, from), text, value.slice(to));
+    /** `text` in place of what's from `from` to `to` in the box. The cursor goes after it, or after `then` of it. */
+    const write = (box: HTMLTextAreaElement, from: number, to: number, text: string, then = text.length) => {
+      const { value } = box;
       // As typed text is, so Undo takes them out. Not while you're typing somewhere else by now: that keeps the keyboard, and the words are put in the box's text.
       const { activeElement } = document;
       if (activeElement === document.body || box.parentElement!.contains(activeElement)) {
+        const { readOnly } = box;
         box.readOnly = false;
         box.focus();
         box.setSelectionRange(from, to);
-        document.execCommand('insertText', false, words);
+        document.execCommand(text ? 'insertText' : 'delete', false, text);
+        box.setSelectionRange(from + then, from + then);
+        box.readOnly = readOnly;
       }
-      latest.current(value.slice(0, from) + words + value.slice(to));
-      announce('Done');
+      latest.current(value.slice(0, from) + text + value.slice(to));
+    };
+    const offWords = api.dictation.onWords(({ text, how }) => {
+      const box = input.current;
+      if (!box) return;
+      const { selectionStart: from, selectionEnd: to, value } = box;
+      if (how === 'back') {
+        if (live) write(box, live.from, live.from + live.length + live.space, live.was);
+        live = null;
+        return;
+      }
+      if (how === 'more' && live) {
+        write(box, live.from + live.length, live.from + live.length, text);
+        live.length += text.length;
+        return;
+      }
+      const words = wordsAt(value.slice(0, from), text, value.slice(to));
+      if (how === 'all') {
+        write(box, from, to, words);
+        announce('Done');
+        return;
+      }
+      // The space before what's after the cursor stays there.
+      const length = wordsAt(value.slice(0, from), text, '').length;
+      live = { from, length, space: words.length - length, was: value.slice(from, to) };
+      write(box, from, to, words);
     });
     return () => {
       offSign();

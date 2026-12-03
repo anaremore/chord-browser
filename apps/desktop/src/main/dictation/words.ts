@@ -22,7 +22,10 @@ const SPACE = /[\t-\r\u0085\u2028\u2029\p{Zs}]/gu;
 /** Text someone else wrote, as what can be seen of it, on one line: it goes in a message box. */
 export const visible = (text: string): string => text.replace(SPACE, ' ').replace(UNSEEN, '').replace(/ +/g, ' ').trim();
 
-/** Token numbers as words. Null when one isn't in the list. The model's own marks (`<unk>`, `<|en|>`) aren't words, so they're never written. */
+/**
+ * Token numbers as words. Null when one isn't in the list. The model's own marks (`<unk>`, `<|en|>`) aren't words, so they're never written.
+ * A space at either end stays: words that come step by step may begin, or go on, in the middle of one.
+ */
 export function toWords(said: ArrayLike<number>, tokens: readonly string[]): string | null {
   let text = '';
   for (let i = 0; i < said.length; i++) {
@@ -30,5 +33,8 @@ export function toWords(said: ArrayLike<number>, tokens: readonly string[]): str
     if (bit === undefined) return null;
     if (!/^<.+>$/.test(bit)) text += bit;
   }
-  return visible(text.replaceAll('▁', ' '));
+  const words = text.replaceAll('▁', ' ');
+  const seen = visible(words);
+  if (!seen) return words && ' ';
+  return `${words.startsWith(' ') ? ' ' : ''}${seen}${words.endsWith(' ') ? ' ' : ''}`;
 }

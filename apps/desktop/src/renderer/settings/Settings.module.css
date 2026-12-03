@@ -407,6 +407,25 @@
   background: var(--color-item-hover);
 }
 
+/* How dictation writes: a dot before the words, since a button of its own comes after them. */
+.way {
+  flex-wrap: nowrap;
+  padding-block: var(--space-3);
+}
+
+.radio {
+  flex: none;
+  box-sizing: border-box;
+  inline-size: var(--size-icon);
+  block-size: var(--size-icon);
+  border: calc(var(--size-hairline) * 1.5) solid var(--color-fg-subtle);
+  border-radius: var(--radius-full);
+}
+
+.radio[data-on] {
+  border: var(--space-1) solid var(--color-accent);
+}
+
 /* Choices inside a card of rows (Ollama's models under its row): a little in, so they read as its own. */
 .choices {
   display: flex;

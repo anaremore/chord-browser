@@ -7,12 +7,14 @@ import type { DictationSign } from '@chord/core';
 import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { NEMOTRON, PARAKEET } from '@chord/core/speech-models';
 import { app, MessageChannelMain, session, webContents, WebContentsView } from 'electron';
 import { DictationEngine } from '../../../src/main/dictation/engine';
 import { openMicrophone } from '../../../src/main/dictation/microphone';
 import { startEnginePage } from '../../../src/main/dictation/page';
 import { Dictation } from '../../../src/main/dictation/session';
 import { readTokens, toWords } from '../../../src/main/dictation/words';
+import { stepCame, stepSound } from '../../../src/main/dictation/steps';
 import { registerSchemes } from '../../../src/main/schemes';
 import { Proxies } from '../../../src/main/proxy';
 
@@ -78,7 +80,7 @@ const api = {
       may: () => true,
       capture: (heard) => openMicrophone({ app: folder, proxies, allows: () => Promise.resolve(true) }, heard),
       writer: () => ({
-        pieces: true,
+        takes: 'pieces',
         warm: () => undefined,
         finish: () => undefined,
         cancel: () => undefined,
@@ -104,6 +106,7 @@ const api = {
         if (talk.signs.at(-1) !== `${place.window} ${sign.is}`) talk.signs.push(`${place.window} ${sign.is}`);
       },
       put: (_place, text) => void talk.words.push(text),
+      takeBack: () => undefined,
     }, { packaged: false })!;
     return dictation.start({ window, chat: 'c1' }) === 'started';
   },
@@ -119,7 +122,7 @@ const api = {
     if (!options.walls) return pages.push(plain(folder)) - 1;
     const open: Open = { said: [], ended: 0, pid: 0, send: () => undefined, end: () => undefined };
     const run = startEnginePage(
-      { app: folder, model: options.model ?? null, threads: options.threads ?? 2, check: options.check ?? false, proxies },
+      { app: folder, model: options.model ? { pinned: PARAKEET, folder: options.model } : null, threads: options.threads ?? 2, check: options.check ?? false, proxies },
       (message) => open.said.push(message),
       () => open.ended++,
     );
@@ -155,10 +158,11 @@ const api = {
     proxies.sync();
   },
   /** The whole engine with the real model: what it writes for each WAV at 16 kHz, in pieces of `seconds` at most, and how long each took. */
-  async write(folder: string, model: string, wavs: string[], { threads = 3, seconds = 10 } = {}) {
+  async write(folder: string, model: string, wavs: string[], { threads = 3, seconds = 10, live = false } = {}) {
+    const pinned = live ? NEMOTRON : PARAKEET;
     const tokens = readTokens(await readFile(join(model, 'tokens.txt'), 'utf8'));
     const engine = new DictationEngine({
-      start: (said, ended) => startEnginePage({ app: folder, model, threads, proxies }, said, ended),
+      start: (said, ended) => startEnginePage({ app: folder, model: { pinned, folder: model }, threads, proxies }, said, ended),
       lowMemory: () => false,
       words: (said) => toWords(said, tokens),
     });
@@ -168,6 +172,22 @@ const api = {
       const file = await readFile(wav);
       const sound = file.subarray(file.indexOf('data') + 8);
       const samples = new Int16Array(sound.buffer.slice(sound.byteOffset, sound.byteOffset + (sound.length & ~1)));
+      if (live) {
+        const copy = (from: number, to: number) => samples.slice(from, to);
+        let text = '';
+        let heard = false;
+        const took: number[] = [];
+        for (let n = 0; stepCame(n, samples.length, true) && !problem; n++) {
+          const from = performance.now();
+          await engine.write({ session, piece: n, ...stepSound(n, samples.length, copy) }).then(
+            (written) => void ((text += written.text), (heard ||= written.speech)),
+            (error: unknown) => (problem = String((error as { problem?: string }).problem)),
+          );
+          took.push(Math.round(performance.now() - from));
+        }
+        wrote.push({ words: text.trim(), speech: heard, times: took });
+        continue;
+      }
       const size = seconds * 16_000;
       const words: string[] = [];
       let speech = false;

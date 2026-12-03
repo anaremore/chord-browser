@@ -26,7 +26,9 @@ import {
   ASSISTANT_PROVIDERS,
   ASSISTANT_SCOPES,
   DICTATION_ACTIONS,
+  DICTATION_KINDS,
   type DictationAction,
+  type DictationKind,
   type DictationSign,
   type ActionId as CoreActionId,
   type ArchiveAfter,
@@ -348,6 +350,7 @@ const SettingsPatch = z.strictObject({
       codexImages: z.boolean(),
       acting: z.boolean(),
       actSites: z.array(z.string().max(253)).max(100),
+      dictation: z.enum(DICTATION_KINDS).nullable(),
     })
     .partial()
     .optional(),
@@ -416,6 +419,8 @@ export interface SettingsSnapshot {
   effects: EffectsSite[];
   /** Whether this build lets the assistant click and type (S18 M2e): Settings → Assistant's *Acting on pages* shows. */
   assistantActing: boolean;
+  /** The speech models that are here, and the one used until you choose; null in a build without dictation. */
+  dictation: { here: DictationKind[]; suits: DictationKind } | null;
 }
 
 /** A site with Effects, as Settings → Effects lists it. */
@@ -2297,8 +2302,8 @@ interface EventPayloads {
   'assistant:state': AssistantView;
   /** What the message box shows of a dictation started in it, ten times a second while it listens. */
   'dictation:sign': DictationSign;
-  /** The words, for the box at the cursor. */
-  'dictation:words': { text: string };
+  /** Words for the box: all of them at the cursor, more after the last ones as you talk, or those taken out again (you cancelled). */
+  'dictation:words': { text: string; how: 'all' | 'more' | 'back' };
   /** The frame changes size by its snapshot (ARCHITECTURE.md §5): pictures of the pages to show, move, then drop. */
   'frame:snapshot': FrameSnapshotEvent;
   /** An import from another browser, to the view that started it. */
@@ -2446,7 +2451,7 @@ export interface ShellApi {
   dictation: {
     act(action: DictationAction): Promise<'started' | 'busy' | 'no' | null>;
     onSign(listener: (sign: DictationSign) => void): () => void;
-    onWords(listener: (words: { text: string }) => void): () => void;
+    onWords(listener: (words: { text: string; how: 'all' | 'more' | 'back' }) => void): () => void;
   };
   /** Stop a tab's share (its sidebar row shows it's sharing), or the shares of a tab that's being shared. */
   share: { stop(nodeId: string): Promise<void> };
