@@ -37,9 +37,11 @@ export declare class StorageArea extends EventEmitter {
     getKeys(): Promise<string[]>;
     remove(keys: string | string[]): Promise<void>;
     set(items: Record<string, any>): Promise<void>;
-    setAccessLevel(_accessOptions: {
-        accessLevel: chrome.storage.AccessLevel;
-    }): Promise<void>;
 }
-export declare function registerStorageAreaHandlers(areaName: string, router: ExtensionRouter, getArea: (event: ExtensionEvent) => StorageArea): void;
+export declare function registerStorageAreaHandlers(areaName: string, router: ExtensionRouter, getArea: (event: ExtensionEvent) => StorageArea, 
+/** Chord: whether an extension has opened the area to its content scripts, and its own say on that. */
+access: {
+    isOpen(extensionId: string): boolean;
+    set(event: ExtensionEvent, options: unknown): void;
+}): void;
 export {};

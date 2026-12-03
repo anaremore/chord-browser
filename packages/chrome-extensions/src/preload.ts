@@ -1,27 +1,30 @@
-// Modified by Chord contributors, 2026-10-22: no debug logging into web pages' consoles, and no printIsolatedWorlds debug global. See CHORD-CHANGES.md in this package.
-import { webFrame } from 'electron'
-import { injectExtensionAPIs } from './renderer'
+// Modified by Chord contributors, 2026-10-22: no debug logging into web pages' consoles, and no printIsolatedWorlds debug global. 2026-12-03: only an extension's own pages and service worker, and content scripts' worlds, get the APIs. See CHORD-CHANGES.md in this package.
+import { contextBridge, webFrame } from 'electron'
+import { injectIntoContentScripts, injectIntoExtension } from './renderer'
 
-let injectInMainWorld = false
+/** An extension's ID, from an origin that is its own. A sandboxed page of its has an opaque one. */
+const extensionIdOf = (origin: unknown) =>
+  typeof origin === 'string' ? /^chrome-extension:\/\/([a-p]{32})$/.exec(origin)?.[1] : undefined
 
-// Only load within extension page context
-if (process.type === 'service-worker' || location.href.startsWith('chrome-extension://')) {
-  injectInMainWorld = true
-}
-
-// Create injector function & inject into main world if needed
-const injectInIsolatedWorld = injectExtensionAPIs(injectInMainWorld)
-
-// Scan for extensions isolated worlds and inject into them
-// Requires Electron 41+ (TBD)
-if (injectInIsolatedWorld && webFrame && 'getIsolatedWorlds' in webFrame) {
+if (process.type === 'service-worker') {
+  // Every service worker in the session comes through here, websites' too.
+  const origin: unknown = (contextBridge as any).executeInMainWorld({ func: () => globalThis.location.origin })
+  const extensionId = extensionIdOf(origin)
+  if (extensionId) injectIntoExtension(extensionId)
+} else if (location.protocol === 'chrome-extension:') {
+  // The document's own origin, not its address's: a sandboxed page's is opaque, and it gets nothing.
+  const extensionId = extensionIdOf(globalThis.origin)
+  if (extensionId) injectIntoExtension(extensionId)
+} else if (webFrame && 'getIsolatedWorlds' in webFrame) {
+  // Scan for extensions isolated worlds and inject into them
+  // Requires Electron 41+ (TBD)
   const injectIntoExtensionIsolatedWorld = (worldId: number) => {
     const EXTENSION_WORLD_START = 1 << 20
     const EXTENSION_WORLD_END = 1 << 29
     if (worldId < EXTENSION_WORLD_START || worldId >= EXTENSION_WORLD_END) {
       return
     }
-    injectInIsolatedWorld(worldId)
+    injectIntoContentScripts(worldId)
   }
 
   // @ts-ignore - APIs may not be available yet

@@ -28,6 +28,7 @@ import { send } from '../ipc';
 import type { AppWindow } from '../window';
 import { extensionIdFrom } from './crx';
 import { ExtensionHost, within, WORKER_WAIT_MS, type HostCallbacks } from './host';
+import { openableFrom } from './links';
 import { ExtensionPopup } from './popup';
 import { unpackInWorker } from './unpack';
 import { isNewerVersion, type WebStore } from './webstore';
@@ -308,7 +309,8 @@ export class Extensions {
     win.on('closed', () => this.popupWindows.delete(win));
     win.webContents.setWindowOpenHandler(({ url: link }) => {
       const w = this.deps.lastWindow();
-      if (w && /^(https?|chrome-extension):/i.test(link)) this.deps.dispatch({ t: 'tab.open', windowId: w.id, url: link });
+      const openable = openableFrom(win.webContents, link);
+      if (w && openable) this.deps.dispatch({ t: 'tab.open', windowId: w.id, url: openable });
       return { action: 'deny' };
     });
     // Its session's pages wait until it's ready (#189); so does this one, asked again as each wait ends (#277).

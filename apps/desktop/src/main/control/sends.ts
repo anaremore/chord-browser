@@ -191,6 +191,9 @@ const countDropped = (contents: object, n: number) => {
 /** What a card covers for an address: its origin (the chord's deps say how; until then, the address's own). */
 const siteBy = (hold: Hold, url: string) => hold.deps?.siteOf(url) ?? originOf(url);
 
+/** No request has this id. */
+const NO_REQUEST = 'none';
+
 /**
  * Starts the tab's send hold (agents/pickers.ts, as it starts the tab's picker hold): every request it makes from now
  * on is answered here. Until `sendHoldDeps` gives it its chord, what it sends waits.
@@ -213,10 +216,15 @@ export function holdSends(contents: WebContents): void {
     once: new Set(),
     stop: () => undefined,
     go: (p) => answer('Fetch.continueRequest', { requestId: p.requestId }, p.sessionId),
-    drop: (p) =>
-      p.type === 'Document'
-        ? answer('Fetch.fulfillRequest', { requestId: p.requestId, responseCode: 204, responseHeaders: [] }, p.sessionId)
-        : answer('Fetch.failRequest', { requestId: p.requestId, errorReason: 'BlockedByClient' }, p.sessionId),
+    drop: (p) => {
+      if (p.type === 'Document') answer('Fetch.fulfillRequest', { requestId: p.requestId, responseCode: 204, responseHeaders: [] }, p.sessionId);
+      else answer('Fetch.failRequest', { requestId: p.requestId, errorReason: 'BlockedByClient' }, p.sessionId);
+      // A worker's session (#608). Once one that refused a request ends, Chromium has every page load in the chord install its site's
+      // service worker anew, and wait for it: from then on, and as long as a busy one is busy (fetch_handler.cc, `did_modifications_`; a
+      // tab that never loaded, in 0.17.0). It forgets that with the next request let go unchanged, one that isn't there too. Said now,
+      // not as the hold ends: a closed tab's sessions end at once.
+      if (p.sessionId) answer('Fetch.continueRequest', { requestId: NO_REQUEST }, p.sessionId);
+    },
   };
   holds.set(contents, hold);
   const onMessage = (_event: unknown, method: string, params: unknown, sessionId?: string) => {

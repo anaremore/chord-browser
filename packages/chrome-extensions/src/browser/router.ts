@@ -1,9 +1,9 @@
-// Modified by Chord contributors, 2026-10-22: queueAndSendEvent() waits for the target extension's listener. See CHORD-CHANGES.md in this package.
+// Modified by Chord contributors, 2026-10-22: queueAndSendEvent() waits for the target extension's listener. 2026-12-03: who a message is from comes from its sender, every handler and event says what it needs, and listeners are a document's own. See CHORD-CHANGES.md in this package.
 import { app, ipcMain, Session } from 'electron'
 import debug from 'debug'
 import { EventEmitter } from 'node:events'
 
-import { resolvePartition } from './partition'
+import { senderOf, type Sender, type SenderEvent } from './sender'
 
 // Shorten base64 encoded icons
 const shortenValues = (k: string, v: any) =>
@@ -25,28 +25,19 @@ const getSessionFromEvent = (event: IpcAnyEvent): Electron.Session => {
   }
 }
 
-const getHostFromEvent = (event: IpcAnyEvent) => {
-  if (event.type === 'service-worker') {
-    return event.serviceWorker
-  } else {
-    return event.sender
-  }
-}
-
 const d = debug('electron-chrome-extensions:router')
-
-const DEFAULT_SESSION = '_self'
 
 interface RoutingDelegateObserver {
   session: Electron.Session
   onExtensionMessage(
-    event: Electron.IpcMainInvokeEvent,
-    extensionId: string | undefined,
+    event: IpcInvokeEvent,
+    from: Sender,
+    claimedId: unknown,
     handlerName: string,
     ...args: any[]
-  ): Promise<void>
-  addListener(listener: EventListener, extensionId: string, eventName: string): void
-  removeListener(listener: EventListener, extensionId: string, eventName: string): void
+  ): Promise<unknown>
+  addListener(event: IpcAnyEvent, from: Sender, claimedId: unknown, eventName: string): void
+  removeListener(event: IpcAnyEvent, from: Sender, claimedId: unknown, eventName: string): void
 }
 
 let gRoutingDelegate: RoutingDelegate
@@ -54,6 +45,9 @@ let gRoutingDelegate: RoutingDelegate
 /**
  * Handles event routing IPCs and delivers them to the observer with the
  * associated session.
+ *
+ * Chord: each first asks who sent it (`senderOf`), before anything else of the sender's is read and before any `await`.
+ * Anyone who isn't an extension, or a website's frame, gets nothing.
  */
 class RoutingDelegate {
   static get() {
@@ -65,7 +59,6 @@ class RoutingDelegate {
 
   private constructor() {
     ipcMain.handle('crx-msg', this.onRouterMessage)
-    ipcMain.handle('crx-msg-remote', this.onRemoteMessage)
     ipcMain.on('crx-add-listener', this.onAddListener)
     ipcMain.on('crx-remove-listener', this.onRemoveListener)
   }
@@ -89,7 +82,6 @@ class RoutingDelegate {
         d(`listening to service worker [versionId:${versionId}, scope:${serviceWorker.scope}]`)
         this.workers.add(serviceWorker)
         serviceWorker.ipc.handle('crx-msg', this.onRouterMessage)
-        serviceWorker.ipc.handle('crx-msg-remote', this.onRemoteMessage)
         serviceWorker.ipc.on('crx-add-listener', this.onAddListener)
         serviceWorker.ipc.on('crx-remove-listener', this.onRemoveListener)
       }
@@ -98,101 +90,59 @@ class RoutingDelegate {
   }
 
   private onRouterMessage = async (
-    event: Electron.IpcMainInvokeEvent,
-    extensionId: string,
+    event: IpcInvokeEvent,
+    claimedId: unknown,
     handlerName: string,
     ...args: any[]
   ) => {
+    const from = senderOf(event as SenderEvent)
+    const observer = from && this.sessionMap.get(getSessionFromEvent(event))
+    if (!observer) throw new Error('Not an extension')
     d(`received '${handlerName}'`, args)
-
-    const observer = this.sessionMap.get(getSessionFromEvent(event))
-
-    return observer?.onExtensionMessage(event, extensionId, handlerName, ...args)
+    return observer.onExtensionMessage(event, from, claimedId, handlerName, ...args)
   }
 
-  private onRemoteMessage = async (
-    event: Electron.IpcMainInvokeEvent,
-    sessionPartition: string,
-    handlerName: string,
-    ...args: any[]
-  ) => {
-    d(`received remote '${handlerName}' for '${sessionPartition}'`, args)
-
-    const ses =
-      sessionPartition === DEFAULT_SESSION
-        ? getSessionFromEvent(event)
-        : resolvePartition(sessionPartition)
-
-    const observer = this.sessionMap.get(ses)
-
-    return observer?.onExtensionMessage(event, undefined, handlerName, ...args)
+  // Chord: these have no answer, so one that's refused is ignored: thrown here, it would be an error in main.
+  private onAddListener = (event: IpcAnyEvent, claimedId: unknown, eventName: string) => {
+    const from = senderOf(event as SenderEvent)
+    if (from) this.sessionMap.get(getSessionFromEvent(event))?.addListener(event, from, claimedId, eventName)
   }
 
-  private onAddListener = (event: IpcAnyEvent, extensionId: string, eventName: string) => {
-    const observer = this.sessionMap.get(getSessionFromEvent(event))
-    const listener: EventListener =
-      event.type === 'frame'
-        ? {
-            type: event.type,
-            extensionId,
-            host: event.sender,
-          }
-        : {
-            type: event.type,
-            extensionId,
-          }
-    return observer?.addListener(listener, extensionId, eventName)
-  }
-
-  private onRemoveListener = (
-    event: Electron.IpcMainInvokeEvent,
-    extensionId: string,
-    eventName: string,
-  ) => {
-    const observer = this.sessionMap.get(getSessionFromEvent(event))
-    const listener: EventListener =
-      event.type === 'frame'
-        ? {
-            type: event.type,
-            extensionId,
-            host: event.sender,
-          }
-        : {
-            type: event.type,
-            extensionId,
-          }
-    return observer?.removeListener(listener, extensionId, eventName)
+  private onRemoveListener = (event: IpcAnyEvent, claimedId: unknown, eventName: string) => {
+    const from = senderOf(event as SenderEvent)
+    if (from) this.sessionMap.get(getSessionFromEvent(event))?.removeListener(event, from, claimedId, eventName)
   }
 }
 
 export type ExtensionSender = Electron.WebContents | Electron.ServiceWorkerMain
-// export interface ExtensionSender {
-//   id?: number
-//   ipc: Electron.IpcMain | Electron.IpcMainServiceWorker
-//   send: Electron.WebFrameMain['send']
-// }
 
 type ExtendedExtension = Omit<Electron.Extension, 'manifest'> & {
   manifest: chrome.runtime.Manifest
 }
 
 export type ExtensionEvent =
-  | { type: 'frame'; sender: Electron.WebContents; extension: ExtendedExtension }
+  | { type: 'frame'; sender: Electron.WebContents; frame: Electron.WebFrameMain; extension: ExtendedExtension }
   | { type: 'service-worker'; sender: Electron.ServiceWorkerMain; extension: ExtendedExtension }
 
 export type HandlerCallback = (event: ExtensionEvent, ...args: any[]) => any
 
-export interface HandlerOptions {
-  /** Whether the handler can be invoked on behalf of a different session. */
-  allowRemote?: boolean
-  /** Whether an extension context is required to invoke the handler. */
-  extensionContext: boolean
-  /** Required extension permission to run the handler. */
-  permission?: chrome.runtime.ManifestPermissions
+/**
+ * Chord: what a handler, or an event, needs of an extension. Each says it, and one that doesn't can't be made: `none` is an
+ * answer, never a default.
+ */
+export interface Rule {
+  /** The permission its manifest needs, or one it was given since. */
+  permission: chrome.runtime.ManifestPermissions | 'none'
+  /**
+   * Whether the extension's content scripts may too. Asked each time. Without it, only its own pages and service worker.
+   * Which extension a content script is of is its word alone, so this is for what an extension has opened to them.
+   */
+  content?: (extensionId: string) => boolean
 }
 
-interface Handler extends HandlerOptions {
+interface Handler {
   callback: HandlerCallback
+  rule: Rule
 }
 
 /** e.g. 'tabs.query' */
@@ -200,8 +150,16 @@ type EventName = string
 
 type HandlerMap = Map<EventName, Handler>
 
-type FrameEventListener = { type: 'frame'; host: Electron.WebContents; extensionId: string }
-type SWEventListener = { type: 'service-worker'; extensionId: string }
+/** A listener: an extension's, in one document (its frame, with the origin it had) or in its service worker. */
+type FrameEventListener = {
+  type: 'frame'
+  extensionId: string
+  context: Sender['context']
+  host: Electron.WebContents
+  frame: Electron.WebFrameMain
+  origin: string
+}
+type SWEventListener = { type: 'service-worker'; extensionId: string; context: 'extension' }
 type EventListener = FrameEventListener | SWEventListener
 
 const getHostId = (host: FrameEventListener['host']) => host.id
@@ -212,16 +170,34 @@ const eventListenerEquals = (a: EventListener) => (b: EventListener) => {
   if (a.extensionId !== b.extensionId) return false
   if (a.type !== b.type) return false
   if (a.type === 'frame' && b.type === 'frame') {
-    return a.host === b.host
+    return a.host === b.host && a.frame === b.frame && a.origin === b.origin
   }
   return true
+}
+
+/** Whether a listener's document is still there. A service worker is started to hear its events. */
+const isThere = (listener: EventListener) => {
+  if (listener.type === 'service-worker') return true
+  try {
+    const { host, frame, origin } = listener
+    return !host.isDestroyed() && !frame.isDestroyed() && !frame.detached && frame.origin === origin
+  } catch {
+    return false
+  }
 }
 
 export class ExtensionRouter {
   private internalEmitter: EventEmitter
 
   private handlers: HandlerMap = new Map()
+  /** Chord: what each event needs of an extension to hear it. */
+  private events: Map<EventName, Rule> = new Map()
   private listeners: Map<EventName, EventListener[]> = new Map()
+  /** Pages whose end is watched for their listeners. */
+  private observedHosts: WeakSet<Electron.WebContents> = new WeakSet()
+
+  /** Chord: what each extension was given. Nothing, until it's there. */
+  permissions?: { has(extensionId: string, permission: chrome.runtime.ManifestPermissions): boolean }
 
   /**
    * Collection of all extension hosts in the session.
@@ -295,6 +271,8 @@ export class ExtensionRouter {
   }
 
   private observeListenerHost(host: FrameEventListener['host']) {
+    if (this.observedHosts.has(host)) return
+    this.observedHosts.add(host)
     const hostId = getHostId(host)
     d(`observing listener [id:${hostId}, url:'${getHostUrl(host)}']`)
     host.once('destroyed', () => {
@@ -303,15 +281,43 @@ export class ExtensionRouter {
     })
   }
 
-  addListener(listener: EventListener, extensionId: string, eventName: string) {
-    const { listeners, session } = this
+  /**
+   * Chord: the extension a message is for: its sender's own. A content script's is the one it says, as nothing else tells,
+   * which is why so little is open to them (`Rule.content`). Null for none loaded, or a page that says another's.
+   */
+  private extensionFor(from: Sender, claimedId: unknown): ExtendedExtension | null {
+    if (from.context === 'extension' && claimedId !== from.extensionId) return null
+    if (typeof claimedId !== 'string') return null
+    const sessionExtensions = this.session.extensions || this.session
+    return (sessionExtensions.getExtension(claimedId) as ExtendedExtension | null) ?? null
+  }
 
-    const sessionExtensions = session.extensions || session
-    const extension = sessionExtensions.getExtension(extensionId)
-    if (!extension) {
-      throw new Error(`extension not registered in session [extensionId:${extensionId}]`)
-    }
+  /** Chord: whether an extension, in this context, has what a rule asks. */
+  private allows(rule: Rule, extensionId: string, context: Sender['context']) {
+    if (context === 'content' && !rule.content?.(extensionId)) return false
+    return rule.permission === 'none' || Boolean(this.permissions?.has(extensionId, rule.permission))
+  }
 
+  private listenerOf(event: IpcAnyEvent, from: Sender, extensionId: string): EventListener | null {
+    if (event.type === 'service-worker') return { type: 'service-worker', extensionId, context: 'extension' }
+    const frame = event.senderFrame
+    if (!frame) return null
+    return { type: 'frame', extensionId, context: from.context, host: event.sender, frame, origin: frame.origin }
+  }
+
+  /**
+   * Chord: one it has no right to is kept all the same if it may have it later, and asked again at each send: a content
+   * script can listen for changes before its extension opens them to it. One nothing sends is ignored.
+   */
+  addListener(event: IpcAnyEvent, from: Sender, claimedId: unknown, eventName: string) {
+    const extension = this.extensionFor(from, claimedId)
+    const rule = this.events.get(eventName)
+    if (!extension || !rule || (from.context === 'content' && !rule.content)) return
+    const extensionId = extension.id
+    const listener = this.listenerOf(event, from, extensionId)
+    if (!listener) return
+
+    const { listeners } = this
     if (!listeners.has(eventName)) {
       listeners.set(eventName, [])
     }
@@ -324,31 +330,28 @@ export class ExtensionRouter {
     } else {
       d(`adding '${eventName}' event listener for ${extensionId}`)
       eventListeners.push(listener)
-      if (listener.type === 'frame' && listener.host) {
+      if (listener.type === 'frame') {
         this.observeListenerHost(listener.host)
       }
       this.internalEmitter.emit('new-listener', extensionId, eventName)
     }
   }
 
-  removeListener(listener: EventListener, extensionId: string, eventName: string) {
-    const { listeners } = this
-
-    const eventListeners = listeners.get(eventName)
-    if (!eventListeners) {
-      console.error(`event listener not registered for '${eventName}'`)
-      return
-    }
+  removeListener(event: IpcAnyEvent, from: Sender, claimedId: unknown, eventName: string) {
+    const extension = this.extensionFor(from, claimedId)
+    const eventListeners = this.listeners.get(eventName)
+    const listener = extension && this.listenerOf(event, from, extension.id)
+    if (!listener || !eventListeners) return
 
     const index = eventListeners.findIndex(eventListenerEquals(listener))
 
     if (index >= 0) {
-      d(`removing '${eventName}' event listener for ${extensionId}`)
+      d(`removing '${eventName}' event listener for ${extension.id}`)
       eventListeners.splice(index, 1)
     }
 
     if (eventListeners.length === 0) {
-      listeners.delete(eventName)
+      this.listeners.delete(eventName)
     }
   }
 
@@ -363,58 +366,65 @@ export class ExtensionRouter {
 
   async onExtensionMessage(
     event: IpcInvokeEvent,
-    extensionId: string | undefined,
+    from: Sender,
+    claimedId: unknown,
     handlerName: string,
     ...args: any[]
   ) {
-    const { session } = this
-    const eventSession = getSessionFromEvent(event)
-    const eventSessionExtensions = eventSession.extensions || eventSession
-    const handler = this.getHandler(handlerName)
-
-    if (eventSession !== session && !handler.allowRemote) {
-      throw new Error(`${handlerName} does not support calling from a remote session`)
-    }
-
-    const extension = extensionId ? eventSessionExtensions.getExtension(extensionId) : undefined
-    if (!extension && handler.extensionContext) {
+    const extension = this.extensionFor(from, claimedId)
+    if (!extension) {
       throw new Error(`${handlerName} was sent from an unknown extension context`)
     }
 
-    if (handler.permission) {
-      const manifest: chrome.runtime.Manifest = extension?.manifest
-      if (!extension || !manifest.permissions?.includes(handler.permission)) {
-        throw new Error(
-          `${handlerName} requires an extension with ${handler.permission} permissions`,
-        )
-      }
+    const { rule, callback } = this.getHandler(handlerName)
+    if (from.context === 'content' && !rule.content?.(extension.id)) {
+      throw new Error(
+        rule.content
+          ? 'Access to storage is not allowed from this context.'
+          : `${handlerName} isn't available to content scripts`,
+      )
+    }
+    if (!this.allows(rule, extension.id, from.context)) {
+      throw new Error(`${handlerName} requires an extension with ${rule.permission} permissions`)
     }
 
+    const frame = event.type === 'frame' ? event.senderFrame : null
+    if (event.type === 'frame' && !frame) throw new Error(`${handlerName}: its page is gone`)
     const extEvent: ExtensionEvent =
       event.type === 'frame'
-        ? { type: event.type, sender: event.sender, extension: extension! }
-        : { type: event.type, sender: event.serviceWorker, extension: extension! }
+        ? { type: event.type, sender: event.sender, frame: frame!, extension }
+        : { type: event.type, sender: event.serviceWorker, extension }
 
-    const result = await handler.callback(extEvent, ...args)
+    const result = await callback(extEvent, ...args)
 
     d(`${handlerName} result: %r`, result)
 
     return result
   }
 
-  private handle(name: string, callback: HandlerCallback, opts?: Partial<HandlerOptions>): void {
-    this.handlers.set(name, {
-      callback,
-      extensionContext: typeof opts?.extensionContext === 'boolean' ? opts.extensionContext : true,
-      allowRemote: typeof opts?.allowRemote === 'boolean' ? opts.allowRemote : false,
-      permission: typeof opts?.permission === 'string' ? opts.permission : undefined,
-    })
+  /** Returns a callback to register API handlers for the given context. Chord: each with what it needs. */
+  apiHandler() {
+    return (name: string, callback: HandlerCallback, rule: Rule) => {
+      if (!rule?.permission) throw new Error(`${name} doesn't say which permission it needs`)
+      this.handlers.set(name, { callback, rule })
+    }
   }
 
-  /** Returns a callback to register API handlers for the given context. */
-  apiHandler() {
-    return (name: string, callback: HandlerCallback, opts?: Partial<HandlerOptions>) => {
-      this.handle(name, callback, opts)
+  /** Chord: as `apiHandler`, for events: one that isn't declared is never sent. */
+  apiEvents() {
+    return (names: string | readonly string[], rule: Rule) => {
+      for (const name of typeof names === 'string' ? [names] : names) {
+        if (!rule?.permission) throw new Error(`${name} doesn't say which permission it needs`)
+        this.events.set(name, rule)
+      }
+    }
+  }
+
+  /** Chord: every handler and event, with what it needs (for the test that each says it). */
+  rules(): { handlers: Record<string, Rule>; events: Record<string, Rule> } {
+    return {
+      handlers: Object.fromEntries([...this.handlers].map(([name, { rule }]) => [name, rule])),
+      events: Object.fromEntries(this.events),
     }
   }
 
@@ -460,7 +470,8 @@ export class ExtensionRouter {
     // the same event used to end the wait, and the event was then sent to no one.
     const hasTargetListener = () =>
       (listeners.get(eventName) ?? []).some(
-        (listener) => targetExtensionId === undefined || listener.extensionId === targetExtensionId,
+        (listener) =>
+          (targetExtensionId === undefined || listener.extensionId === targetExtensionId) && isThere(listener),
       )
 
     if (!hasTargetListener()) {
@@ -496,9 +507,19 @@ export class ExtensionRouter {
     this.sendEventAsync(targetExtensionId, eventName, ...args)
   }
 
+  /**
+   * Chord: to each listener's own document, if it's still there, and only if its extension may hear it now. The extension's
+   * ID goes first: two extensions' content scripts in one page hear on the same channel.
+   */
   async sendEventAsync(targetExtensionId: string | undefined, eventName: string, ...args: any[]) {
-    const { listeners } = this
-    let eventListeners = listeners.get(eventName)
+    const rule = this.events.get(eventName)
+    if (!rule) {
+      console.error(`The extension event '${eventName}' doesn't say what it needs, so it isn't sent`)
+      return false
+    }
+
+    if (this.listeners.get(eventName)?.some((listener) => !isThere(listener))) this.filterListeners(isThere)
+    const eventListeners = this.listeners.get(eventName)
     const ipcName = `crx-${eventName}`
 
     if (!eventListeners || eventListeners.length === 0) {
@@ -509,19 +530,20 @@ export class ExtensionRouter {
     let sentCount = 0
     let allListenersSuccessful = true
     const promises: Promise<void>[] = []
-    for (const listener of eventListeners) {
-      const { type, extensionId } = listener
+    for (const listener of [...eventListeners]) {
+      const { type, extensionId, context } = listener
 
       if (targetExtensionId && targetExtensionId !== extensionId) {
         continue
       }
+      if (!this.allows(rule, extensionId, context)) continue
 
       if (type === 'service-worker') {
         const scope = `chrome-extension://${extensionId}/`
         const promise = this.session.serviceWorkers
           .startWorkerForScope(scope)
           .then((serviceWorker) => {
-            serviceWorker.send(ipcName, ...args)
+            serviceWorker.send(ipcName, extensionId, ...args)
           })
           .catch((error) => {
             d('failed to send %s to %s', eventName, extensionId)
@@ -530,11 +552,11 @@ export class ExtensionRouter {
           })
         promises.push(promise)
       } else {
-        if (listener.host.isDestroyed()) {
-          console.error(`Unable to send '${eventName}' to extension host for ${extensionId}`)
+        try {
+          listener.frame.send(ipcName, extensionId, ...args)
+        } catch (error) {
+          d('failed to send %s to %s', eventName, extensionId, error)
           allListenersSuccessful = false
-        } else {
-          listener.host.send(ipcName, ...args)
         }
       }
 

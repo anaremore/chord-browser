@@ -10,6 +10,7 @@ import {
   validateExtensionUrl,
 } from './common'
 import { WindowsAPI } from './windows'
+import { siteAddress } from './site-access'
 import debug from 'debug'
 
 const d = debug('electron-chrome-extensions:tabs')
@@ -21,17 +22,18 @@ export class TabsAPI {
 
   constructor(private ctx: ExtensionContext) {
     const handle = this.ctx.router.apiHandler()
-    handle('tabs.get', this.get.bind(this))
-    handle('tabs.getAllInWindow', this.getAllInWindow.bind(this))
-    handle('tabs.getCurrent', this.getCurrent.bind(this))
-    handle('tabs.create', this.create.bind(this))
-    handle('tabs.insertCSS', this.insertCSS.bind(this))
-    handle('tabs.query', this.query.bind(this))
-    handle('tabs.reload', this.reload.bind(this))
-    handle('tabs.update', this.update.bind(this))
-    handle('tabs.remove', this.remove.bind(this))
-    handle('tabs.goForward', this.goForward.bind(this))
-    handle('tabs.goBack', this.goBack.bind(this))
+    this.ctx.router.apiEvents()(['tabs.onCreated', 'tabs.onUpdated', 'tabs.onRemoved', 'tabs.onActivated'], { permission: 'none' })
+    handle('tabs.get', this.get.bind(this), { permission: 'none' })
+    handle('tabs.getAllInWindow', this.getAllInWindow.bind(this), { permission: 'none' })
+    handle('tabs.getCurrent', this.getCurrent.bind(this), { permission: 'none' })
+    handle('tabs.create', this.create.bind(this), { permission: 'none' })
+    handle('tabs.insertCSS', this.insertCSS.bind(this), { permission: 'none' })
+    handle('tabs.query', this.query.bind(this), { permission: 'none' })
+    handle('tabs.reload', this.reload.bind(this), { permission: 'none' })
+    handle('tabs.update', this.update.bind(this), { permission: 'none' })
+    handle('tabs.remove', this.remove.bind(this), { permission: 'none' })
+    handle('tabs.goForward', this.goForward.bind(this), { permission: 'none' })
+    handle('tabs.goBack', this.goBack.bind(this), { permission: 'none' })
 
     this.ctx.store.on('tab-added', this.observeTab.bind(this))
   }
@@ -176,6 +178,11 @@ export class TabsAPI {
     const tab = this.ctx.store.getTabById(tabId)
     if (!tab) return
 
+    // Chord: only a site it can reach, as Chrome.
+    if (!this.ctx.permissions.canReach(event.extension.id, siteAddress(tab.getURL()))) {
+      throw new Error('Cannot access contents of the page. Extension manifest must request permission to access the respective host.')
+    }
+
     // TODO: move to webFrame in renderer?
     if (details.code) {
       tab.insertCSS(details.code)
@@ -290,7 +297,9 @@ export class TabsAPI {
 
     ids.forEach((tabId) => {
       const tab = this.ctx.store.getTabById(tabId)
-      if (tab) this.ctx.store.removeTab(tab)
+      // Chord: one that isn't there is no news to anyone.
+      if (!tab) return
+      this.ctx.store.removeTab(tab)
       this.onRemoved(tabId)
     })
   }

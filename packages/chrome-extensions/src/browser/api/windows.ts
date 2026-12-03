@@ -18,14 +18,15 @@ export class WindowsAPI {
 
   constructor(private ctx: ExtensionContext) {
     const handle = this.ctx.router.apiHandler()
-    handle('windows.get', this.get.bind(this))
+    this.ctx.router.apiEvents()(['windows.onCreated', 'windows.onRemoved', 'windows.onFocusChanged', 'windows.onBoundsChanged'], { permission: 'none' })
+    handle('windows.get', this.get.bind(this), { permission: 'none' })
     // TODO: how does getCurrent differ from getLastFocused?
-    handle('windows.getCurrent', this.getLastFocused.bind(this))
-    handle('windows.getLastFocused', this.getLastFocused.bind(this))
-    handle('windows.getAll', this.getAll.bind(this))
-    handle('windows.create', this.create.bind(this))
-    handle('windows.update', this.update.bind(this))
-    handle('windows.remove', this.remove.bind(this))
+    handle('windows.getCurrent', this.getLastFocused.bind(this), { permission: 'none' })
+    handle('windows.getLastFocused', this.getLastFocused.bind(this), { permission: 'none' })
+    handle('windows.getAll', this.getAll.bind(this), { permission: 'none' })
+    handle('windows.create', this.create.bind(this), { permission: 'none' })
+    handle('windows.update', this.update.bind(this), { permission: 'none' })
+    handle('windows.remove', this.remove.bind(this), { permission: 'none' })
 
     this.ctx.store.on('window-added', this.observeWindow.bind(this))
   }

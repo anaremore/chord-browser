@@ -75,6 +75,9 @@
 
   <!-- Newest first; one entry per release (docs/releasing/patch-runbook.md). -->
   <releases>
+    <release version="0.17.1" date="2026-12-03" type="development">
+      <url type="details">https://github.com/anaremore/chord-browser/blob/main/RELEASE_NOTES.md</url>
+    </release>
     <release version="0.17.0" date="2026-12-02" type="development">
       <url type="details">https://github.com/anaremore/chord-browser/blob/main/RELEASE_NOTES.md</url>
     </release>
