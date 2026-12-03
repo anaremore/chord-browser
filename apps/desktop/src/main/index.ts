@@ -885,7 +885,6 @@ if (!app.requestSingleInstanceLock()) {
   app.on('before-quit', (event) => {
     // Every window open now comes back next launch, so their closing isn't forgetting them.
     browser?.prepareToQuit();
-    tellDictation((d) => d.quit());
     // Downloads Safe Browsing held, never kept: their unfinished files go.
     downloads.discardHeld();
     // A password copied less than a minute ago leaves the clipboard.
@@ -907,6 +906,8 @@ if (!app.requestSingleInstanceLock()) {
         assistant: () => assistant?.quit(),
         'ad blocking': () => adBlocking.stop(),
         agents: () => agents?.quit(),
+        // Over as this is called, its microphone first, and none is made from here on; then the engine's process is waited for.
+        dictation: async () => (await (dictation ??= Promise.resolve(null)))?.quit(),
         import: () => importer?.quit(),
         export: () => exporter?.quit(),
         'file import': () => fileImporter?.quit(),

@@ -12,6 +12,7 @@ import { SPEECH_TOKENS } from '@chord/core/speech-model';
 import { app, powerMonitor, shell } from 'electron';
 import { send } from '../ipc';
 import type { Proxies } from '../proxy';
+import { QUIT_LIMIT_MS } from '../quit';
 import type { AppWindow } from '../window';
 import { DictationEngine } from './engine';
 import { lowMemory, memoryNow } from './memory';
@@ -135,13 +136,14 @@ export class DictationService {
     this.session.cancelAll();
   }
 
-  quit(): void {
+  /** Over at once: the microphone closed, the sound wiped, nothing written down, and none starts. Resolves once the engine's process is gone. */
+  quit(): Promise<unknown> {
     this.session.quit();
-    void this.engine.stop();
     // A page may have kept Chord open after all.
     setTimeout(() => this.session.stay(), QUIT_MS).unref();
+    return this.engine.stop();
   }
 }
 
-/** Longer than a quit takes (index.ts flushes for two seconds at most). */
-const QUIT_MS = 5000;
+/** Longer than a quit takes: its parts' limit (quit.ts), then chord-data's own 2 s. */
+const QUIT_MS = QUIT_LIMIT_MS + 2500;

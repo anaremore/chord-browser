@@ -28,8 +28,11 @@ let box: Locator;
 /** A worker that finds no speech in any sound, and writes words for it all the same. */
 const HEARS_NONE = WORKER.replace('speech: true', 'speech: false');
 
-/** `real`: the real engine and model, and this recording as the microphone. */
-async function open(microphone: boolean, real?: { model: string; sound: string }, worker = WORKER): Promise<void> {
+/**
+ * `real`: the real engine and model, and this recording as the microphone. `system`: what Windows or macOS says of Chord's using the
+ * microphone. It's the test's, as the microphone is: GitHub's Windows runners are set to let no program use one (`denied`, read there).
+ */
+async function open(microphone: boolean, { real, worker = WORKER, system = 'granted' }: { real?: { model: string; sound: string }; worker?: string; system?: 'granted' | 'denied' } = {}): Promise<void> {
   root = mkdtempSync(join(tmpdir(), 'chord-dictation-'));
   const engine = join(root, 'main/dictation-engine');
   cpSync(join(appDir, 'out/main/dictation-engine'), engine, { recursive: true });
@@ -51,6 +54,7 @@ async function open(microphone: boolean, real?: { model: string; sound: string }
     },
     { profile: join(root, 'profile'), args: [...(microphone ? ['--use-fake-device-for-media-stream'] : []), ...(real ? [`--use-file-for-fake-audio-capture=${real.sound}%noloop`] : [])] },
   );
+  if (process.platform !== 'linux') await app.evaluate(({ systemPreferences }, says) => void (systemPreferences.getMediaAccessStatus = () => says), system);
   shell = await pageWhere(app, isShell);
   await runAction(shell, 'assistant.toggle');
   panel = shell.getByRole('complementary', { name: 'Assistant' });
@@ -217,7 +221,7 @@ test('another chat and Ctrl+. end it, and nothing is written down; ✕ and ✓ l
 });
 
 test('words with no speech behind them aren’t put in the box, and are if you say so', async () => {
-  await open(true, undefined, HEARS_NONE);
+  await open(true, { worker: HEARS_NONE });
   await box.fill('Compare this');
   await click(panel.getByRole('button', { name: 'Dictate' }));
   await expect(panel.getByText('0:01')).toBeVisible();
@@ -236,7 +240,7 @@ test('words with no speech behind them aren’t put in the box, and are if you s
 });
 
 test('words that are offered go with Esc, and a waiting card and the reply stay for the next one', async () => {
-  await open(true, undefined, HEARS_NONE);
+  await open(true, { worker: HEARS_NONE });
   await box.fill('list my tabs');
   await press('Enter');
   const card = panel.getByRole('group', { name: 'Asking permission' });
@@ -252,6 +256,28 @@ test('words that are offered go with Esc, and a waiting card and the reply stay 
   await expect(box).toHaveValue('');
   await press('Escape');
   await expect(card).toHaveCount(0);
+});
+
+test('the system’s no: it says so, and where to change it', async () => {
+  test.skip(process.platform === 'linux', 'Linux has no such setting.');
+  await open(true, { system: 'denied' });
+  await click(panel.getByRole('button', { name: 'Dictate' }));
+  await expect(panel.getByRole('alert')).toContainText('Chord can’t use your microphone.');
+  await expect(panel.getByRole('button', { name: 'Open Settings' })).toBeVisible();
+  expect(await microphones()).toBe(0);
+});
+
+test('quitting while it listens: Chord quits, and nothing holds it up', async () => {
+  await open(true);
+  await click(panel.getByRole('button', { name: 'Dictate' }));
+  await expect(panel.getByText('0:01')).toBeVisible();
+  const process = app.process();
+  let said = '';
+  process.stderr!.on('data', (chunk: Buffer) => (said += chunk.toString()));
+  const exited = new Promise<number | null>((done) => process.once('exit', done));
+  await app.evaluate(({ app: chord }) => void setImmediate(() => chord.quit()));
+  expect(await exited).toBe(0);
+  expect(said).not.toContain('quitting without waiting longer');
 });
 
 test('no microphone: it says so, and typing puts that away', async () => {
@@ -270,7 +296,7 @@ test('with the real model, when it’s here: what a recording says is in the box
   const real = { model: join(share, 'speech-model'), sound: join(share, 'speech.wav') };
   test.skip(!share || !existsSync(real.model) || !existsSync(real.sound), 'Needs the speech model and a recording (CHORD_E2E_SHARE).');
   test.setTimeout(120_000);
-  await open(true, real);
+  await open(true, { real });
   await click(panel.getByRole('button', { name: 'Dictate' }));
   await expect(panel.getByText('0:08')).toBeVisible({ timeout: 20_000 });
   await press('Enter');

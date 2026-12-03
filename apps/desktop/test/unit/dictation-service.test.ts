@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Heard } from '../../src/main/dictation/session';
+import { quitInOrder, QUIT_LIMIT_MS } from '../../src/main/quit';
 
 const made = vi.hoisted(() => ({ packaged: false, opened: [] as string[], power: null as unknown, microphones: [] as { heard: unknown; options: unknown; closed: number; finished: number }[], engines: [] as { options: unknown; said: (message: unknown) => void; ended: () => void; sent: { session: number; piece: number }[]; told: number }[] }));
 vi.mock('electron', async () => {
@@ -205,8 +206,49 @@ it('quitting ends the engine and lets none start; a quit that was called off doe
   t.talk();
   t.service.quit();
   expect([made.engines[0]!.told, t.start()]).toEqual([1, 'no']);
-  vi.advanceTimersByTime(5000);
+  vi.advanceTimersByTime(QUIT_LIMIT_MS + 2499);
+  expect(t.start(), 'a quit may still be under way').toBe('no');
+  vi.advanceTimersByTime(1);
   expect(t.start()).toBe('started');
+});
+
+describe('quitting while you dictate (#684: quit.ts)', () => {
+  const quitting = (service: { quit(): Promise<unknown> }) => {
+    const order: string[] = [];
+    void quitInOrder({ parts: { dictation: () => service.quit() }, close: async () => void order.push('close'), quit: () => void order.push('quit') });
+    return order;
+  };
+
+  it('the microphone is closed before anything is waited for; Chord quits as the engine’s process goes, and nothing is written down', async () => {
+    const t = setup();
+    t.talk();
+    const order = quitting(t.service);
+    expect([t.microphone().closed, t.signs().at(-1), made.engines[0]!.told]).toEqual([1, 'off', 1]);
+    await vi.advanceTimersByTimeAsync(300);
+    expect(order).toEqual([]);
+    made.engines[0]!.ended();
+    await vi.advanceTimersByTimeAsync(0);
+    expect([order, t.words()]).toEqual([['close', 'quit'], []]);
+  });
+
+  it('an engine whose process never goes holds nothing up for longer than the limit', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const t = setup();
+    t.talk();
+    const order = quitting(t.service);
+    await vi.advanceTimersByTimeAsync(QUIT_LIMIT_MS - 1);
+    expect(order).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(order).toEqual(['close', 'quit']);
+    expect(warn.mock.calls).toEqual([['[chord] quitting without waiting longer for: dictation']]);
+    warn.mockRestore();
+  });
+
+  it('with no engine loaded, nothing is waited for', async () => {
+    const order = quitting(setup().service);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(order).toEqual(['close', 'quit']);
+  });
 });
 
 it.each([
