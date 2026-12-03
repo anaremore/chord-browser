@@ -52,6 +52,19 @@ describe('the idle check', () => {
     expect(t.dispatched).toEqual([{ t: 'tab.sleep', nodeId: 't1' }]);
   });
 
+  it('keeps a tab awake while its page waits for your answer (#240): asleep, the question would be gone', async () => {
+    const t = setup();
+    t.run({ t: 'tab.live', nodeId: 't1', live: { asking: true } });
+    await t.keeper.check(10_000);
+    expect(t.dispatched).toEqual([]);
+    // Answered, it may sleep again.
+    t.run({ t: 'tab.live', nodeId: 't1', live: { asking: false } });
+    const checked = t.keeper.check(10_000);
+    await t.answer(false);
+    await checked;
+    expect(t.dispatched).toEqual([{ t: 'tab.sleep', nodeId: 't1' }]);
+  });
+
   it('leaves it be when a page starts sharing it while the check asks about picture-in-picture', async () => {
     const t = setup();
     const checked = t.keeper.check(10_000);

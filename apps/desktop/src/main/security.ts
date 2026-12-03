@@ -3,11 +3,13 @@
  * plus navigation locks for Chord's own UI views.
  */
 import { app, type Session, type WebContents } from 'electron';
+import { gateLoads } from './load-gate';
 import { originOf } from './urls';
 
 export function hardenAllWebContents(): void {
   app.on('web-contents-created', (_event, contents) => {
     contents.on('will-attach-webview', (event) => event.preventDefault());
+    gateLoads(contents);
   });
 }
 

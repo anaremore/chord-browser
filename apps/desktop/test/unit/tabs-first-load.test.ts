@@ -26,6 +26,7 @@ vi.mock('../../src/main/platform', () => ({ platform: 'linux', applyMaterial: vi
 const { TabManager } = await import('../../src/main/tabs');
 const { pageGate } = await import('../../src/main/page-gate');
 const { SafeBrowsingGuard } = await import('../../src/main/safe-browsing/guard');
+const { gateLoads } = await import('../../src/main/load-gate');
 const { firstLoadPending } = await import('../../src/main/agents/pickers');
 const NODE = 'n1' as NodeId;
 const FIRST = 'https://first.test/';
@@ -505,6 +506,90 @@ describe('a page’s load waiting for its session (#189)', () => {
     expect(page.loadURL).not.toHaveBeenCalled();
     proxy.resolve();
     await tick();
+    expect(page.loadURL.mock.calls.map(([url]) => url)).toEqual([FIRST]);
+  });
+
+  // #749 r1 (Opus's S1): a load refused before it started (load-gate.ts) has no events to take the tab's loading off.
+  describe('an address for another program, refused', () => {
+    const OTHER = 'zoommtg:x';
+    const loadings = (commands: Command[]) => commands.flatMap((c) => (c.t === 'tab.live' && 'loading' in c.live ? [c.live.loading] : [])); // prettier-ignore
+    const gate = (page: FakeContents) => {
+      (page as unknown as { session: unknown }).session = { protocol: { isProtocolHandled: () => false } };
+      const native = page.loadURL;
+      gateLoads(page as never);
+      return native;
+    };
+    /** The tab again, with that address as its own, its session not ready yet. */
+    const again = (nav?: { url: string; title: string }[]) => {
+      const t = setup([]);
+      t.manager.destroy(NODE);
+      if (nav) t.manager.restoreHistoryOnLoad(NODE, { entries: nav, index: 0 } as never);
+      const state = (t.manager as unknown as { deps: { state(): State } }).deps.state();
+      state.nodes = nodesFrom([{ kind: 'tab', id: NODE, url: OTHER, title: '', section: 'today', chordId: 'c1' } as SidebarNode]);
+      const rules = held();
+      t.proxyReady.mockImplementation(() => (rules.over ? null : rules.promise));
+      return { ...t, rules, page: (t.manager.ensure(NODE) as unknown as FakeView).page as FakeContents };
+    };
+
+    it('sent there while its session waits: the tab isn’t loading for good', async () => {
+      const waits: Array<ReturnType<typeof held>> = [];
+      const t = setup(waits);
+      const native = gate(t.page);
+      const rules = held();
+      waits.push(rules);
+      t.manager.navigate(NODE, OTHER);
+      expect(loadings(t.commands).at(-1)).toBe(true);
+      rules.resolve();
+      await tick();
+      expect(native.mock.calls.map(([url]) => url)).toEqual([FIRST]);
+      expect(loadings(t.commands).at(-1)).toBe(false);
+    });
+
+    it.each([
+      ['its own address, from the first', undefined],
+      ['its own address, after a history that’s never restored', [{ url: OTHER, title: '' }]],
+    ])('%s: the same', async (_, nav) => {
+      const t = again(nav);
+      const native = gate(t.page);
+      t.rules.resolve();
+      await tick();
+      await tick();
+      expect(native).not.toHaveBeenCalled();
+      expect(loadings(t.commands).at(-1)).toBe(false);
+    });
+
+    it('with a newer load on its way: that one’s loading stays', async () => {
+      const t = setup([]);
+      gate(t.page);
+      t.page.isLoading = () => true;
+      t.manager.navigate(NODE, OTHER);
+      await tick();
+      expect(loadings(t.commands).at(-1)).toBe(true);
+    });
+
+    it('with a newer load waiting for the session: the same', async () => {
+      const waits: Array<ReturnType<typeof held>> = [];
+      const t = setup(waits);
+      gate(t.page);
+      t.manager.navigate(NODE, OTHER);
+      waits.push(held());
+      t.manager.navigate(NODE, SECOND);
+      await tick();
+      expect(loadings(t.commands).at(-1)).toBe(true);
+    });
+  });
+
+  it('a saved history with an address for another program in it (#712): never restored, the tab’s own address loads', async () => {
+    const t = setup([]);
+    t.manager.destroy(NODE);
+    t.manager.restoreHistoryOnLoad(NODE, { entries: [{ url: FIRST, title: '' }, { url: 'zoommtg:x', title: '' }], index: 1 } as never);
+    const rules = held();
+    t.proxyReady.mockImplementation(() => (rules.over ? null : rules.promise));
+    const page = (t.manager.ensure(NODE) as unknown as FakeView).page as FakeContents;
+    (page as unknown as { session: unknown }).session = { protocol: { isProtocolHandled: () => false } };
+    rules.resolve();
+    await tick();
+    expect(page.navigationHistory.restore).not.toHaveBeenCalled();
     expect(page.loadURL.mock.calls.map(([url]) => url)).toEqual([FIRST]);
   });
 

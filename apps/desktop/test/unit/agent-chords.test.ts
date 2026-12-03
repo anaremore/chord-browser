@@ -251,6 +251,10 @@ describe('Your hand on an agent’s tab (S18 M2e-1)', () => {
     t.chords.note('a1', 'print', exec);
     t.chords.note('a2', 'print', top);
     expect(t.chords.drain(t.agent).map((n) => `${n.nodeId} ${n.detail}`)).toEqual([`a1 ${top}`, `a1 ${exec}`, `a2 ${top}`]);
+    // Another program, the same (#712): it never pushes the others out.
+    t.chords.note('a1', 'download', 'a.pdf');
+    for (let i = 0; i < 500; i++) t.chords.note('a1', 'program', 'a zoommtg link');
+    expect(t.chords.drain(t.agent).map((n) => n.what)).toEqual(['download', 'program']);
     // Heard: the next print says it again.
     t.chords.note('a1', 'print', top);
     expect(t.chords.drain(t.agent)).toHaveLength(1);

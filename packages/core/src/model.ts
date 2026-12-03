@@ -348,6 +348,8 @@ export interface LiveTab {
   devtools: DevtoolsPlace | null;
   /** #601: a sandboxed popup's tab Chord won't make a fresh page for: the frame says why instead. */
   sandboxBlocked?: boolean;
+  /** Its page waits for your answer to an `alert`, a `confirm` or a `prompt` (#240): its row says so until you look, and it never sleeps. */
+  asking?: boolean;
 }
 
 type DownloadState = 'progressing' | 'paused' | 'completed' | 'cancelled' | 'interrupted';
@@ -397,6 +399,15 @@ export interface InstalledExtension {
    * Chrome's install step, so Chord does this itself.
    */
   notifiedVersion: string | null;
+  /**
+   * The version whose declarativeNetRequest rulesets Chord has set, as its manifest says (#686: Electron skips that step of
+   * Chrome's too). Set once a version: within one, which are on is the extension's own, but for
+   * - `owed`: still to turn on, as Chromium refused them, or setting them didn't finish;
+   * - `restore`: an update of this version is under way, and changes what's on by the extension's ID. Should this version load
+   *   again (the update failed, or Chord was killed), exactly these go back on, and any `owed`;
+   * - `unasked`: update checks in a row that couldn't find out what's on, and left the update for the next.
+   */
+  rulesets?: { version: string; owed: string[]; restore?: string[]; unasked?: number };
   /** Its button shows in the sidebar's extensions shelf (or the title bar); every install starts pinned. */
   pinned: boolean;
   installedAt: number;
@@ -661,6 +672,11 @@ interface AssistantSettings {
   provider: AssistantProvider | null;
   /** The provider's model alias or id; null uses its default. */
   model: string | null;
+  /**
+   * Models on this computer, with Ollama (S21): off until you turn it on, and never on from another computer or a file. Off,
+   * Chord doesn't ask Ollama anything but while Setup or Settings → Assistant shows what's here, and `provider` is never it.
+   */
+  localModels: boolean;
   keep: AssistantKeep;
   /** What new threads may read without asking. */
   scope: AssistantScope;
@@ -716,7 +732,7 @@ export const DEFAULT_SETTINGS: Settings = {
   safeBrowsingAsked: false,
   adBlocking: { enabled: true, offSites: [] },
   tabCounts: { enabled: true, offSites: [] },
-  assistant: { enabled: true, provider: null, model: null, keep: 'forever', scope: 'ask', readsNothing: false, neverSites: [], offChords: [], codexImages: true, acting: true, actSites: [] },
+  assistant: { enabled: true, provider: null, model: null, localModels: false, keep: 'forever', scope: 'ask', readsNothing: false, neverSites: [], offChords: [], codexImages: true, acting: true, actSites: [] },
   externalLinks: 'mini',
   miniWindowSize: null,
   reader: DEFAULT_READER,

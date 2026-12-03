@@ -80,13 +80,13 @@ const look = (app: ElectronApplication, url: string) =>
     return answer;
   }, url);
 
-/** Opens each frame's popup as you would (a click), and waits for its tab to be marked. */
+/** Opens each frame's popup as you would (a click), and waits for its tab's whole mark: whether its scripts ran comes after the rest, once main has asked the page. */
 async function openAll(app: ElectronApplication) {
   const opener = `${origin}/opener`;
   const page = await pageWhere(app, (u) => u === opener);
   for (const name of Object.keys(FRAMES)) {
     await page.frameLocator(`iframe[name="${name}"]`).locator('#go').click();
-    await expect.poll(async () => (await nodes(app)).find((n) => n.url === `${origin}/landed?${name}`)?.sandbox?.state, { timeout: 15_000 }).toBe('marked');
+    await expect.poll(async () => (await nodes(app)).find((n) => n.url === `${origin}/landed?${name}`)?.sandbox, { timeout: 15_000 }).toMatchObject({ state: 'marked', scripts: name !== 'noscript' });
     await (await pageWhere(app, isShell)).evaluate(async (u) => {
       const { windowId, state } = await (window as unknown as Api).chord.state.snapshot();
       const id = Object.values(state.nodes).flatMap((b) => Object.values(b)).find((n) => n.kind === 'tab' && n.url === u)!.id;
@@ -147,7 +147,7 @@ test('#601 PR 2, B1: a host whose frame isn’t sandboxed makes nothing: the fra
   try {
     const page = await pageWhere(app, (u) => u === opener);
     await page.frameLocator('iframe[name="opaque"]').locator('#go').click();
-    await expect.poll(async () => (await nodes(app)).find((n) => n.url === url)?.sandbox?.state, { timeout: 15_000 }).toBe('marked');
+    await expect.poll(async () => (await nodes(app)).find((n) => n.url === url)?.sandbox, { timeout: 15_000 }).toEqual({ state: 'marked', opaque: true, scripts: true });
     // The opener in front at quit, so nothing is made for the marked tab till the test asks.
     await show(app, opener);
   } finally {
@@ -218,7 +218,7 @@ test('#617 r1, B1: a remade no-scripts page’s own popup runs no scripts either
     const shell = await pageWhere(app, isShell);
     await shell.evaluate(async ([id, u]) => (window as unknown as Api).chord.state.dispatch({ t: 'tab.navigate', nodeId: id, url: u }), [childId, `${origin}/child?typed`] as const);
     await expect.poll(() => look(app, `${origin}/child?typed`), { timeout: 15_000 }).toMatchObject({ domain: SANDBOXED, title: 'Child' });
-    expect((await nodes(app)).find((n) => n.id === childId)?.sandbox).toEqual({ state: 'marked', opaque: true, scripts: false });
+    await expect.poll(async () => (await nodes(app)).find((n) => n.id === childId)?.sandbox).toEqual({ state: 'marked', opaque: true, scripts: false });
     // A colour-scheme change (a preference recompute), then a reload of the remade page: still nothing runs.
     await app.evaluate(({ nativeTheme }) => void (nativeTheme.themeSource = 'dark'));
     await show(app, url);

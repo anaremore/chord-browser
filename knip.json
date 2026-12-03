@@ -30,7 +30,7 @@
         "src/main/effects/worker.ts",
         "src/export/worker.ts",
         "src/import-file/worker.ts",
-        "src/preload/{shell,overlay,popover,preview,internal,archive,mini,reader,devtools,page,passwords,service-worker}.ts",
+        "src/preload/{shell,overlay,popover,preview,internal,archive,mini,reader,devtools,dialog,page,passwords,service-worker}.ts",
         "src/renderer/*/main.tsx",
         "src/passwords/agent/index.ts",
         "scripts/*.mjs",

@@ -341,6 +341,9 @@ export function yourLoadStarts(contents: WebContents): void {
   timer.unref?.();
 }
 
+/** Whether the main-frame navigation starting now, with no initiator, is one you asked for: asked as it starts (`did-start-navigation`). */
+export const yourLoadStarting = (contents: WebContents): boolean => yourStarts.has(contents);
+
 /**
  * The tab tripped: acting refused until its main frame commits a load you asked for (`yourLoadStarts`), or it closes.
  * The page's own loads never clear it.

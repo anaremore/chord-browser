@@ -175,6 +175,12 @@ function writeParts(ops: readonly WriteOp[], events: readonly HistoryEvent[]): W
   return parts;
 }
 
+/** An extension's `rulesets` column (#686), or nothing: junk reads as never set, and they're set again. */
+function rulesetsOf(value: Row[string]): Pick<InstalledExtension, 'rulesets'> {
+  const r = parseJson<InstalledExtension['rulesets'] | null>(value, null);
+  return r && typeof r.version === 'string' && Array.isArray(r.owed) ? { rulesets: r } : {};
+}
+
 export class ChordDatabase {
   private readonly db: DatabaseSync;
   private readonly statements = new Map<string, StatementSync>();
@@ -403,6 +409,7 @@ export class ChordDatabase {
         source: r['source'] === 'unpacked' ? 'unpacked' : 'store',
         path: str(r['path']),
         notifiedVersion: strOrNull(r['notified_version']),
+        ...rulesetsOf(r['rulesets']),
         pinned: num(r['pinned']) !== 0,
         installedAt: num(r['installed_at']),
         updatedAt: num(r['updated_at']),
@@ -1233,11 +1240,11 @@ export class ChordDatabase {
       return;
     }
     this.sql(
-      `INSERT INTO extension (profile_id, id, name, version, source, path, notified_version, pinned, installed_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `INSERT INTO extension (profile_id, id, name, version, source, path, notified_version, rulesets, pinned, installed_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(profile_id, id) DO UPDATE SET name = excluded.name, version = excluded.version, source = excluded.source,
-         path = excluded.path, notified_version = excluded.notified_version, pinned = excluded.pinned, updated_at = excluded.updated_at`,
-    ).run(e.profileId, e.id, e.name, e.version, e.source, e.path, e.notifiedVersion, e.pinned ? 1 : 0, e.installedAt, e.updatedAt);
+         path = excluded.path, notified_version = excluded.notified_version, rulesets = excluded.rulesets, pinned = excluded.pinned, updated_at = excluded.updated_at`,
+    ).run(e.profileId, e.id, e.name, e.version, e.source, e.path, e.notifiedVersion, e.rulesets ? JSON.stringify(e.rulesets) : null, e.pinned ? 1 : 0, e.installedAt, e.updatedAt);
   }
 
   private writeWindow(id: string, win: WindowModel | null): void {

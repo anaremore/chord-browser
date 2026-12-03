@@ -39,12 +39,14 @@ export function ExtensionsPanel({ anchor, transition, onClose }: { anchor: Rect 
 
   // Above the button in the sidebar's shelf; below it in a top bar; kept on screen.
   const below = anchor ? anchor.y < window.innerHeight / 2 : true;
+  // As far from a side as the button is, but never so far that the panel runs past the other one (a narrow window, #737).
+  const from = (distance: number) => `min(${Math.max(EDGE, distance)}px, calc(100% - var(--size-popover-card) - ${EDGE}px))`;
   let style: CSSProperties = { top: EDGE * 6, right: EDGE };
   if (anchor && below) {
     const top = anchor.y + anchor.height + EDGE;
-    style = anchor.x > window.innerWidth / 2 ? { top, right: Math.max(EDGE, window.innerWidth - anchor.x - anchor.width) } : { top, left: Math.max(EDGE, anchor.x) };
+    style = anchor.x > window.innerWidth / 2 ? { top, right: from(window.innerWidth - anchor.x - anchor.width) } : { top, left: from(anchor.x) };
   } else if (anchor) {
-    style = { bottom: window.innerHeight - anchor.y + EDGE, left: Math.max(EDGE, anchor.x) };
+    style = { bottom: window.innerHeight - anchor.y + EDGE, left: from(anchor.x) };
   }
 
   const run = (action: ExtensionAction) => {

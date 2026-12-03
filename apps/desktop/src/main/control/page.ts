@@ -12,6 +12,7 @@
 import { BaseWindow, webContents as allContents, webFrameMain, type WebContents } from 'electron';
 import { readDiagnostics, type DiagnosticsRead } from './diagnostics';
 import { readPage, screenshot, type PageRead } from './extract';
+import { pictureWithoutNever } from './pictured';
 import { fillFormPage, readFormPage, undoFillPage, type FillHighlight, type FillOutcome, type FormPage } from './forms';
 import { fetchPdf } from './pdf';
 import { ACT_LOAD_MS, type FillWrite, type SnapshotRead } from '@chord/core';
@@ -40,7 +41,8 @@ export interface ControlPage {
   /** The page went (its tab closed, slept or crashed). */
   gone(): boolean;
   read(): Promise<PageRead | null>;
-  screenshot(): Promise<{ data: string; mimeType: string; width: number; height: number } | null>;
+  /** What the tab shows; `'never-frame'` if part of it is a *Never read* site's frame (`never`, as it is at each look: #734). */
+  screenshot(never: () => readonly string[]): Promise<{ data: string; mimeType: string; width: number; height: number } | 'never-frame' | null>;
   diagnostics(): Promise<DiagnosticsRead>;
   readForm(token: string): Promise<FormPage | null>;
   /** The page's accessibility outline (S18 M2b), its acted-on elements kept in the page as `owner`'s latest, under `token`. */
@@ -367,7 +369,7 @@ export function controlPage(contents: WebContents, gate: LoadGate): ControlPage 
     url: () => (contents.isDestroyed() ? '' : contents.getURL()),
     gone: () => contents.isDestroyed(),
     read: () => readPage(contents),
-    screenshot: () => screenshot(contents),
+    screenshot: (never) => pictureWithoutNever(contents, never, () => screenshot(contents)),
     diagnostics: () => readDiagnostics(contents),
     readForm: (token) => readFormPage(contents, token),
     snapshot: (owner, token, pinned, boxes, frameRefs, others) => snapshotPage(contents, owner, token, pinned, boxes, {}, frameRefs, others),

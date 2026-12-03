@@ -94,7 +94,8 @@ if (process.argv[1] && import.meta.filename === process.argv[1]) {
     }
     return jobs.map(([id, name]) => {
       console.log(`Reading ${run}: ${name}`);
-      return gh(['api', `repos/{owner}/{repo}/actions/jobs/${id}/logs`]);
+      // The logs are colored; gh refuses to print those without the flag. They're only read here, never shown.
+      return gh(['api', '--allow-escape-sequences', `repos/{owner}/{repo}/actions/jobs/${id}/logs`]);
     });
   });
   const weights = medianWeights(perRun);

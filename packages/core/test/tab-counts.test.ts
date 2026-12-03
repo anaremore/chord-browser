@@ -12,6 +12,8 @@ import {
   emptyState,
   IDLE_LIVE,
   pageBadge,
+  rowMark,
+  sumMarks,
   restoreState,
   sumCounts,
   nodesFrom,
@@ -76,6 +78,7 @@ describe('adding up counts', () => {
     [99, '99', '99 unread'],
     [250, '99+', 'more than 99 unread'],
     ['dot', '', 'unread'],
+    ['asks', '', 'waiting for your answer'],
     [null, '', ''],
   ] as const)('%j reads "%s", heard as "%s"', (count, text, words) => {
     expect(countText(count)).toBe(text);
@@ -110,6 +113,21 @@ describe('counts in the sidebar', () => {
     // Telegram's 3 and 2 count once, as 3: 3 + 250 (the dot adds no number).
     expect(appCount(s)).toBe(253);
     expect([...chordsWithCounts(s)]).toEqual(['c1']);
+  });
+
+  it('a page waiting for your answer marks its row before its count, until you look; its closed folder and its chord say so; the icon never does (#240)', () => {
+    const s = state();
+    s.live['whatsapp']!.asking = true;
+    expect(rowMark(s.live['whatsapp'])).toBe('asks');
+    expect(rowMark(s.live['whatsapp'], true)).toBe('dot');
+    expect(rowMark(undefined)).toBeNull();
+    expect(sumMarks([3, null, 'asks'])).toBe('asks');
+    expect(sumMarks([3, 'dot'])).toBe(3);
+    expect(countWithin(s, 'f1')).toBe('asks');
+    expect(appCount(s)).toBe(253);
+    s.live = { slack: { ...IDLE_LIVE, asking: true } };
+    expect([...chordsWithCounts(s)]).toEqual(['c2']);
+    expect(appCount(s)).toBeNull();
   });
 
   it('hides and shows a site’s count from its tab, and keeps the list across a restart', () => {

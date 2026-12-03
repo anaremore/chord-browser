@@ -24,7 +24,7 @@ function stateWith(sandbox?: object) {
   return state;
 }
 
-function browser({ sandbox, agent = false, mini = false, peek = false, mark }: { sandbox?: object; agent?: boolean; mini?: boolean; peek?: boolean; mark?: object } = {}) {
+function browser({ sandbox, agent = false, mini = false, peek = false, mark, asking = false }: { sandbox?: object; agent?: boolean; mini?: boolean; peek?: boolean; mark?: object; asking?: boolean } = {}) {
   const state = stateWith(sandbox);
   const dispatch = vi.fn();
   const toasts: { message: string; action?: unknown }[] = [];
@@ -41,7 +41,9 @@ function browser({ sandbox, agent = false, mini = false, peek = false, mark }: {
     minis: { has: () => mini },
     peeks,
     options: { profileSession: () => session },
-    tabs: { floatingAddress: () => 'https://mini.test/', floatingSandbox: () => mark, adopt: vi.fn(() => ({})), closeFloating: vi.fn() },
+    pageDialogs: { current: () => (asking ? { id: 1 } : null) },
+    askingTabs: new WeakMap(),
+    tabs: { nodeFor: () => 'm1', floatingAddress: () => 'https://mini.test/', floatingSandbox: () => mark, adopt: vi.fn(() => ({})), closeFloating: vi.fn() },
     extensions: { tabCreated: vi.fn() },
     readers: { detect: vi.fn() },
     routeOffer: () => null,
@@ -62,6 +64,17 @@ describe('a mini window’s page moving to a chord carries its mark (promoteMini
       const [c] = opened(b.dispatch);
       expect(c?.sandbox, `${JSON.stringify(mark)} ${same}`).toEqual(mark);
     }
+  });
+});
+
+describe('a mini window’s page that’s asking something as it moves to a chord (#240)', () => {
+  it.each([true, false])('asking: %s; its tab says so, or nothing is said', (asking) => {
+    const b = browser({ asking });
+    b.state.live = { m1: {} } as never;
+    const page = { session: b.session, isDestroyed: () => false, getURL: () => 'https://mini.test/', getTitle: () => '', isLoading: () => false, navigationHistory: { canGoBack: () => false, canGoForward: () => false } };
+    call(b.self, 'promoteMini', 'm1', 'c1', page);
+    const said = b.dispatch.mock.calls.map(([c]) => c as { t: string }).filter((c) => c.t === 'tab.live');
+    expect(said).toEqual(asking ? [{ t: 'tab.live', nodeId: 'm1', live: { asking: true } }] : []);
   });
 });
 
