@@ -1567,7 +1567,7 @@ export function AssistantPanel({ view, windowId, slide }: { view: AssistantView;
               onEdit={(message) => {
                 if (message.body.role !== 'user') return;
                 setSeed({ text: message.body.text, n: seed.n + 1, thread: view.thread?.id ?? 'fresh' });
-                if (message.body.images?.length) act({ do: 'reuseImages', messageId: message.id });
+                act({ do: 'reuseImages', messageId: message.id });
               }}
             />
           )}

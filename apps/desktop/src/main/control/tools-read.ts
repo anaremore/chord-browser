@@ -1,6 +1,6 @@
 /** The control layer's reading tools (split from tools.ts, #213): list_tabs, the searches, read_tab, read_selection, tab_screenshot, page_diagnostics, read_form and propose_fill. */
 import { randomBytes } from 'node:crypto';
-import { ASSISTANT_PDF_MAX_PAGES, CONTROL_REFUSALS, diagnosticsEntries, diagnosticsResult, diagnosticsSummary, fieldCount, formRead, formResult, isNeverReadable, nodeOf, pageResult, pdfText, proposedFill, PROPOSED_FILL_NOTE, toolResult, type AssistantFillCard, type AssistantToolName, type TabNode } from '@chord/core';
+import { addressesOf, ASSISTANT_PDF_MAX_PAGES, CONTROL_REFUSALS, diagnosticsEntries, diagnosticsResult, diagnosticsSummary, fieldCount, formRead, formResult, isNeverReadable, nodeOf, pageResult, pdfText, proposedFill, PROPOSED_FILL_NOTE, toolResult, type AssistantFillCard, type AssistantToolName, type TabNode } from '@chord/core';
 import { pageOf } from '../view-page';
 import { controlPage, type ControlPage } from './page';
 import { extractPdf, PdfError, pdfProblemCopy } from './pdf';
@@ -13,7 +13,7 @@ import { FIRST_LOOK_MS, NOTHING_SHOWN } from './tools-outline';
 export async function readTool(call: Call, tool: AssistantToolName, args: Record<string, unknown>): Promise<ToolOutput> {
   const { scope, browser } = call;
   if (tool === 'list_tabs' || tool === 'search_history' || tool === 'search_archive') {
-    if (tool !== 'list_tabs' && !scope.search) return { text: toolResult({ error: `Unknown tool ${tool}` }, false), isError: true };
+    if (tool !== 'list_tabs' && !scope.search) return { text: toolResult({ error: `Unknown tool ${tool}` }, false), isError: true, from: [] };
     const what = tool === 'list_tabs' ? 'See the list of your tabs' : tool === 'search_history' ? `Search your history for “${String(args['query'] ?? '')}”` : `Search your archive for “${String(args['query'] ?? '')}”`;
     const refused = await call.card(tool, null, what, [], 'The user said no to this. Carry on without it, or ask them.');
     if (refused) return refused;
@@ -23,12 +23,13 @@ export async function readTool(call: Call, tool: AssistantToolName, args: Record
       for (const { node } of listed) scope.memory.listed?.add(node.id);
       const tabs = listed.map(({ node, given }) => ({ tab_id: scope.refs.refFor(node.id), title: node.title, site: safeHost(node.url), attached: given }));
       await call.activity(tool, `Listed ${tabs.length} tab${tabs.length === 1 ? '' : 's'}`);
-      return { text: toolResult({ tabs }) };
+      // Each one's title is its page's text.
+      return { text: toolResult({ tabs }), from: addressesOf(listed.map(({ node }) => node.url)) };
     }
     const query = String(args['query'] ?? '').slice(0, 200);
     const hits = await scope.search!(tool, query);
     await call.activity(tool, tool === 'search_history' ? `Searched history for “${query}”` : `Searched the archive for “${query}”`, `${hits.length} found`);
-    return { text: toolResult({ results: hits }) };
+    return { text: toolResult({ results: hits }), from: addressesOf(hits.map((h) => h['url'] ?? '')) };
   }
 
   // read_tab, read_selection, tab_screenshot
@@ -84,7 +85,7 @@ export async function readTool(call: Call, tool: AssistantToolName, args: Record
   if (!read) return refuse('That page could not be read.');
   if (tool === 'read_selection') {
     await call.activity(tool, `Read your selection in “${readName(browser, node.id, read, sameId(page, pageId) !== undefined)}”`, read.url);
-    return { text: pageResult({ ref, url: read.url, text: read.selection, retrievedAt: Date.now(), pageId: sameId(page, pageId) }) };
+    return { text: pageResult({ ref, url: read.url, text: read.selection, retrievedAt: Date.now(), pageId: sameId(page, pageId) }), from: addressesOf([node.url, read.url, page.url()]) };
   }
   // Whole numbers only (round 1 of #252, SF-1): a length that isn't one is none asked for, never a way past the
   // scope's default (#206: outside agents read 20000 at a time) or the one-character minimum.
@@ -92,7 +93,8 @@ export async function readTool(call: Call, tool: AssistantToolName, args: Record
   const length = wholeArg(args['length']) ?? call.scope.readDefault;
   const text = pageResult({ ref, url: read.url, text: read.text, start, ...(length !== undefined ? { length } : {}), retrievedAt: Date.now(), pageId: sameId(page, pageId) });
   await call.activity(tool, `Read “${readName(browser, node.id, read, sameId(page, pageId) !== undefined)}”`, read.url);
-  return { text };
+  // The page's own text: a frame's never is.
+  return { text, from: addressesOf([node.url, read.url, page.url()]) };
 }
 
 /** A number argument as a whole number, or none (NaN, Infinity, anything else): round 1 of #252, SF-1. */
@@ -131,7 +133,7 @@ async function readPart(call: Call, node: TabNode, page: ControlPage, pageId: st
   const text = pageResult({ ref: tabRef, url: answer.url, text: answer.text, start, ...(length !== undefined ? { length } : {}), retrievedAt: Date.now(), pageId, part: { ref: String(args['ref']), role: answer.role, name: answer.name } });
   // The same page as began (checked above): the page's own title as it is now.
   await call.activity('read_tab', `Read a part of “${readName(call.browser, node.id, { title: page.title(), url: answer.url }, true)}”`, answer.url);
-  return { text };
+  return { text, from: addressesOf([node.url, answer.url, page.url()]) };
 }
 
 /**
@@ -154,9 +156,12 @@ async function readPdf(call: Call, node: TabNode, page: ControlPage, ref: string
   if (!pdf || pdf.url !== url || start === 0) {
     /** The download ended up somewhere the scope won't read it (a shared tab's PDF on another site): its words, not *never*. */
     let offSite = false;
+    /** The tab's address, and where the download ended up. */
+    const went = [url];
     try {
       // The address the tab shows now, and where the download ends up, must both be readable.
       const readable = (address: string) => {
+        went.push(address);
         if (isNeverReadable(address, call.scope.neverSites())) return false;
         if (call.scope.siteOk && !call.scope.siteOk(node, address)) return !(offSite = true);
         return true;
@@ -164,12 +169,12 @@ async function readPdf(call: Call, node: TabNode, page: ControlPage, ref: string
       if (!readable(url)) throw new PdfError('never');
       const bytes = await page.fetchPdf(url, readable);
       const { pages, totalPages } = await extractPdf(bytes, ASSISTANT_PDF_MAX_PAGES);
-      pdf = { url, pages, totalPages, text: pdfText(pages) };
+      pdf = { url, pages, totalPages, text: pdfText(pages), from: addressesOf(went) };
     } catch (error) {
       if (offSite) return refuse(unreadable(call.scope, node));
       const why = error instanceof PdfError ? pdfProblemCopy(error.problem, error.detail) : pdfProblemCopy('crashed');
       await call.activity('read_tab', `Couldn’t read “${named()}”`, why, false);
-      return { text: toolResult({ refused: `Couldn’t read this PDF: ${why}.` }, false), isError: true };
+      return { text: toolResult({ refused: `Couldn’t read this PDF: ${why}.` }, false), isError: true, from: addressesOf(went) };
     }
     if (call.stopped()) return refuse(CONTROL_REFUSALS.stopped);
     memory.pdfs.delete(node.id);
@@ -183,7 +188,7 @@ async function readPdf(call: Call, node: TabNode, page: ControlPage, ref: string
   ].filter(Boolean);
   const text = pageResult({ ref, url, text: pdf.text, start, ...(length !== undefined ? { length } : {}), retrievedAt: Date.now(), pdf: { pages: pdf.totalPages, read }, ...(notes.length ? { note: notes.join(' ') } : {}), pageId: sameId(page, pageId) });
   await call.activity('read_tab', `Read “${named()}”`, pdf.totalPages > read ? `PDF, pages 1–${read} of ${pdf.totalPages}` : `PDF, ${pdf.totalPages} page${pdf.totalPages === 1 ? '' : 's'}`);
-  return { text };
+  return { text, from: pdf.from };
 }
 
 /* ---------- page_diagnostics (ARCHITECTURE.md §11.3) ---------- */
@@ -262,7 +267,7 @@ export async function diagnosticsTool(call: Call, args: Record<string, unknown>)
  */
 export async function formTool(call: Call, tool: 'read_form' | 'propose_fill', args: Record<string, unknown>): Promise<ToolOutput> {
   const { scope, browser } = call;
-  if (tool === 'propose_fill' && !scope.fills) return { text: toolResult({ error: `Unknown tool ${tool}` }, false), isError: true };
+  if (tool === 'propose_fill' && !scope.fills) return { text: toolResult({ error: `Unknown tool ${tool}` }, false), isError: true, from: [] };
   const found = resolveTab(call, args['tab_id'], 'No such tab. Use the tab id from "Attached:".');
   if (isOutput(found)) return found;
   const node = found;
@@ -300,7 +305,8 @@ export async function formTool(call: Call, tool: 'read_form' | 'propose_fill', a
     markRead(memory, node.id, read.url);
     // Named by the page read (#415, B1), never by the tab as it was before the card.
     await call.activity(tool, `Read the form on “${readName(browser, node.id, { title: titleRead, url: read.url }, sameId(page, pageId) !== undefined)}”`, `${fieldCount(form.fields.length)}${form.leftOut.length ? ` · ${form.leftOut.length} left out` : ''}`);
-    return { text: formResult(form, { ref: scope.refs.refFor(node.id), retrievedAt: Date.now(), ...(sameId(page, pageId) ? { pageId } : {}) }) };
+    // The main frame's fields, never a frame's.
+    return { text: formResult(form, { ref: scope.refs.refFor(node.id), retrievedAt: Date.now(), ...(sameId(page, pageId) ? { pageId } : {}) }), from: addressesOf([node.url, read.url, page.url()]) };
   }
   const fills = scope.fills!;
   const form = memory.form;
@@ -326,5 +332,6 @@ export async function formTool(call: Call, tool: 'read_form' | 'propose_fill', a
       },
       false,
     ),
+    from: [],
   };
 }

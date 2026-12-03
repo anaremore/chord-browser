@@ -9,6 +9,7 @@ import { execFile } from 'node:child_process';
 import type { AssistantCli, AssistantContextUsage, AssistantProvider, AssistantToolSpec } from '@chord/core';
 import type { ToolOutput } from '../control/scope';
 import type { Launch } from './detect';
+import type { CloudMessage } from './to-cloud';
 
 /** A tool's answer: the control layer's (main/control/scope.ts). */
 export type { ToolOutput } from '../control/scope';
@@ -19,9 +20,12 @@ export interface ProviderError {
   kind: ProviderErrorKind;
   /** Plain cause plus fix, as DESIGN.md §7.8's Provider error state says it. */
   message: string;
+  /** What was asked has left this computer, though its app runs here: a model in Ollama's list that answered from elsewhere. */
+  left?: true;
 }
 
-export interface SessionEvents {
+/** `R`: what a tool answers with. A cloud app's is made by to-cloud.ts alone. */
+export interface SessionEvents<R = ToolOutput> {
   /** The provider's session id: Claude's (Chord picks it) or Codex's thread id. Stored to resume. */
   onSessionId(id: string): void;
   onText(delta: string): void;
@@ -29,7 +33,7 @@ export interface SessionEvents {
    * A tool call. Resolves when Chord has an answer, which may wait on an approval card. `goingOn`: not the model's, but Chord
    * reading on in the page the model was just let read (a local model's: S21).
    */
-  onTool(name: string, args: Record<string, unknown>, goingOn?: boolean): Promise<ToolOutput>;
+  onTool(name: string, args: Record<string, unknown>, goingOn?: boolean): Promise<R>;
   onTurnEnd(outcome: { status: 'done' | 'interrupted' | 'error'; error?: ProviderError }): void;
   /** A model on this computer started loading into memory, or is done (Ollama). Never after the turn it was for ends. */
   onLoading?(on: boolean): void;
@@ -81,12 +85,23 @@ export interface AssistantSession {
   /** A turn is running. */
   readonly busy: boolean;
   readonly alive: boolean;
-  /** A message, with any images you gave it (sent before the text, as the model reads them best). */
-  send(text: string, images?: readonly SessionImage[]): void;
   /** Stop the current turn; the session stays for the next message. */
   stop(): void;
   /** End the process (idle, quit, thread deleted). */
   close(): void;
+}
+
+/** One whose app sends what it's given to its maker: it takes only what to-cloud.ts made. */
+export interface CloudSession extends AssistantSession {
+  readonly provider: AssistantCli;
+  /** A message, with any images you gave it (sent before the text, as the model reads them best). */
+  send(message: CloudMessage): void;
+}
+
+/** One with a model on this computer, which may have everything. */
+export interface LocalSession extends AssistantSession {
+  readonly provider: 'ollama';
+  send(text: string, images?: readonly SessionImage[]): void;
 }
 
 /** DESIGN.md §7.8's error copy, per provider. */

@@ -5,7 +5,7 @@
  * readNeedsApproval); outside agents' comes in M1's later slices (their Agent
  * chord and the tabs shared with them).
  */
-import type { ApprovalKind, AssistantFillCard, AssistantFormRead, AssistantToolName, BarDoing, ElementRefs, NodeId, SendsLater, TabNode, TabRefs } from '@chord/core';
+import type { ApprovalKind, AssistantFillCard, AssistantFormRead, AssistantFrom, AssistantToolName, BarDoing, ElementRefs, NodeId, SendsLater, TabNode, TabRefs } from '@chord/core';
 import type { ControlAgent } from './gate';
 
 /** A tool's answer to the model. */
@@ -14,6 +14,13 @@ export interface ToolOutput {
   /** Screenshots, for providers that take images through their CLI. */
   image?: { data: string; mimeType: string; width?: number; height?: number };
   isError?: boolean;
+  /**
+   * Every address whose text is in it (S23: what a chat's answer came from, and what a cloud app may be given): the tab's as
+   * Chord knows it, the page's before and after the read, and the read's own. Chord's words alone: none. **Absent is unknown,**
+   * the worst case wherever it's asked, so a tool that forgets it never passes for one that read nothing. An outline, a picture
+   * and what an action says are unknown until the frames in them are listed (S23 slice 3).
+   */
+  from?: AssistantFrom;
 }
 
 /** A PDF read for an agent: later ranges reuse it, and the assistant's citations find their page in it. */
@@ -22,6 +29,8 @@ interface PdfRead {
   pages: string[];
   totalPages: number;
   text: string;
+  /** Where it was downloaded from: the tab's address, and where that led. */
+  from: AssistantFrom;
 }
 
 /** What an agent's tools remember between calls. */
@@ -118,6 +127,8 @@ export interface ControlScope {
   readonly actions?: boolean;
   readonly refs: TabRefs<NodeId>;
   readonly memory: ToolMemory;
+  /** Addresses a refusal may name that aren't the tab's it's about (the assistant's: the tab it may act in). */
+  names?(): readonly string[];
   /** Every tool refused, and why (the assistant reading nothing), or null. */
   off(): string | null;
   /** The tabs it can see (list_tabs), and whether each was given to it (attached, shared). */

@@ -1,7 +1,7 @@
 /** The control layer's acting tools (split from tools.ts, #213): click, type, press_key, select_option, hover, navigate and back. */
 import { phaseClock } from './phases';
 import { createHash, randomBytes } from 'node:crypto';
-import { type NodeId, ACT_SENDS_WAITING, addressWhy, BOX_REF, VALUE_TYPES, valueFits, sentLabels, stepFields, type RiskClass, type RiskWhy, CONTROL_REFUSALS, ACT_REFUSALS, actDone, actPhrase, barAddress, wholeAddress, ELEMENT_REFUSALS, sensitiveField, isPressKey, CONTROL_WAIT_MS, NAVIGATE_URL_MAX, pressKeyEvents, TYPE_TEXT_MAX, type ActDescription, type ActTool, type ElementTool, type PressKey, isNeverReadable, toolResult, nodeOf, type TabNode } from '@chord/core';
+import { addressesOf, type NodeId, ACT_SENDS_WAITING, addressWhy, BOX_REF, VALUE_TYPES, valueFits, sentLabels, stepFields, type RiskClass, type RiskWhy, CONTROL_REFUSALS, ACT_REFUSALS, actDone, actPhrase, barAddress, wholeAddress, ELEMENT_REFUSALS, sensitiveField, isPressKey, CONTROL_WAIT_MS, NAVIGATE_URL_MAX, pressKeyEvents, TYPE_TEXT_MAX, type ActDescription, type ActTool, type ElementTool, type PressKey, isNeverReadable, toolResult, nodeOf, type TabNode } from '@chord/core';
 import type { ActAnswer, ActOp } from './act';
 import type { DeepSession } from './deep';
 import { normalUrl, type SendWatch } from './sends';
@@ -74,7 +74,8 @@ function withNotes(call: Call, tool: ActTool, leased: Leased, out: ToolOutput): 
   if (!into) return out;
   const fields = noteFields(host.caught(leased.tab, leased.started));
   if (!Object.keys(fields).length) return out;
-  if (out.isError) return { ...out, text: toolResult({ ...parsed.data, ...fields }) };
+  // They can name any site the page went to or opened.
+  if (out.isError) return { ...out, text: toolResult({ ...parsed.data, ...fields }), from: 'unknown' };
   Object.assign(into, fields);
   return { ...out, text: JSON.stringify(parsed) };
 }
@@ -296,12 +297,12 @@ async function actOn(call: Call, tool: ActTool, args: Record<string, unknown>, l
     const leavesSite = host.leaving?.(page.url(), goingTo) ?? false;
     // The site it goes to asks first, as any action on a site does (Neon's review of #112): the site card, once.
     const remembered = leavesSite ? null : scope.agent.granted('site', goingSite);
-    if (remembered === 'deny') return refuse(ACT_REFUSALS.siteDenied(goingSite));
+    if (remembered === 'deny') return refuse(ACT_REFUSALS.siteDenied(goingSite), undefined, addressesOf([goingTo]));
     if (!leavesSite && !remembered && !host.siteAllowed(goingSite)) {
       const released = scope.agent.releases(node.id);
       const answer = await scope.agent.ask({ kind: 'site', tool, description: `go to ${barAddress(goingTo)}`, target: [page.url()], tab: node.id, subject: goingSite }, call.signal, scope.cardWaitMs);
       if (answer === 'waiting') return refuse(CONTROL_REFUSALS.waiting);
-      if (answer === 'deny') return refuse(notTheirNo(call, scope.agent, node.id, released) ?? ACT_REFUSALS.siteDenied(goingSite));
+      if (answer === 'deny') return refuse(notTheirNo(call, scope.agent, node.id, released) ?? ACT_REFUSALS.siteDenied(goingSite), undefined, addressesOf([goingTo]));
       if (call.stopped()) return refuse(CONTROL_REFUSALS.stopped);
       if (scope.agent.state(node.id).paused) return refuse(CONTROL_REFUSALS.paused);
       scope.agent.keep('site', goingSite, answer);

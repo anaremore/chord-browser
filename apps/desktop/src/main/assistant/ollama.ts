@@ -13,7 +13,7 @@
  */
 import { request as httpRequest, type IncomingMessage } from 'node:http';
 import { afterPage, afterTabs, asksAboutTabs, ASSISTANT_MODEL_MAX, ASSISTANT_READ_MAX, attachedRefs, LOCAL_PAGE_MAX, LOCAL_TOOLS, localInstructions, namesCloud, plantedText, plantedWith, withoutLinks, type AssistantToolSpec } from '@chord/core';
-import type { AssistantSession, ProviderError, SessionEvents, SessionImage, ToolOutput } from './adapter';
+import type { LocalSession, ProviderError, SessionEvents, SessionImage, ToolOutput } from './adapter';
 
 /** Where Ollama listens unless it's told otherwise. */
 export const OLLAMA_URL = 'http://127.0.0.1:11434';
@@ -99,7 +99,7 @@ export function ollamaErrorCopy(error: OllamaError, model: string): ProviderErro
     'no-chat': `${model} isn't a model you can chat with. Pick another one.`,
     other: error.detail ? `Ollama couldn't answer: ${error.detail.replaceAll(`${model}:local`, model).slice(0, 300)}` : "Ollama couldn't answer. Try again.",
   }[error.kind];
-  return { kind: error.kind === 'model-missing' || error.kind === 'no-chat' || error.kind === 'cloud' || error.kind === 'sent' ? 'model' : 'other', message };
+  return { kind: error.kind === 'model-missing' || error.kind === 'no-chat' || error.kind === 'cloud' || error.kind === 'sent' ? 'model' : 'other', message, ...(error.kind === 'sent' ? { left: true as const } : {}) };
 }
 
 /** Ollama's answer to a failed request → what went wrong. Its errors are a sentence in `error`, with no code. */
@@ -444,7 +444,7 @@ export interface OllamaOptions {
   waits?: { first: number; next: number };
 }
 
-export class OllamaSession implements AssistantSession {
+export class OllamaSession implements LocalSession {
   readonly provider = 'ollama' as const;
   /** The first is the instructions, written once the model's abilities are known (`check`). */
   private readonly messages: OllamaMessage[] = [{ role: 'system', content: '' }];

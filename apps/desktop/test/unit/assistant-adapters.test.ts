@@ -9,6 +9,7 @@ import { join, resolve } from 'node:path';
 import { ASSISTANT_TOOLS, type AssistantContextUsage } from '@chord/core';
 import { afterAll, describe, expect, it } from 'vitest';
 import type { MadeImage, ProviderError, SessionEvents, SessionOptions, ToolOutput } from '../../src/main/assistant/adapter';
+import { cloudEvents, cloudMessage } from './cloud';
 import { ClaudeSession, claudeArgs, claudeContextUsage, claudeError, mcpReply } from '../../src/main/assistant/claude';
 import { CodexSession, codexArgs, codexContextUsage, codexError, imageLimitError } from '../../src/main/assistant/codex';
 
@@ -91,9 +92,9 @@ describe('Claude Code adapter', () => {
 
   it('answers Chord’s tools on the control channel and streams the reply', async () => {
     const { seen, events, turnEnded } = recorder((name) => (name === 'read_tab' ? { text: JSON.stringify({ content: 'Chords are three notes' }) } : {}));
-    const session = new ClaudeSession(options(fakeClaude), events);
+    const session = new ClaudeSession(options(fakeClaude), cloudEvents(events));
     const ended = turnEnded();
-    session.send('Summarize this page\n\nAttached: tab t1 · example.com');
+    session.send(await cloudMessage('Summarize this page\n\nAttached: tab t1 · example.com'));
     await ended;
     expect(seen.tools).toEqual([{ name: 'read_tab', args: { tab_id: 't1' } }]);
     expect(seen.text).toBe('Here is the gist. [[t1:"Chords are three notes"]]');
@@ -106,11 +107,11 @@ describe('Claude Code adapter', () => {
 
   it('sends an image as a base64 block, before the words', async () => {
     const { seen, events, turnEnded } = recorder(() => ({}));
-    const session = new ClaudeSession(options(fakeClaude), events);
+    const session = new ClaudeSession(options(fakeClaude), cloudEvents(events));
     const ended = turnEnded();
     // A 2 × 1 JPEG's header is enough for the fake to read its size.
     const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xc0, 0x00, 0x11, 0x08, 0x00, 0x01, 0x00, 0x02, 0x03, 0x01, 0x22, 0x00, 0x02, 0x11, 0x01, 0x03, 0x11, 0x01, 0xff, 0xd9]).toString('base64');
-    session.send('What is this?', [{ mime: 'image/jpeg', data: jpeg }]);
+    session.send(await cloudMessage('What is this?', [{ mime: 'image/jpeg', data: jpeg }]));
     await ended;
     expect(seen.text).toBe('I see one image: image/jpeg 2×1. You asked: What is this?');
     session.close();
@@ -150,9 +151,9 @@ describe('Claude Code adapter', () => {
 
   it('stops a reply with the control-channel interrupt', async () => {
     const { seen, events, turnEnded } = recorder();
-    const session = new ClaudeSession(options(fakeClaude), events);
+    const session = new ClaudeSession(options(fakeClaude), cloudEvents(events));
     const ended = turnEnded();
-    session.send('write something long');
+    session.send(await cloudMessage('write something long'));
     await new Promise((r) => setTimeout(r, 150));
     session.stop();
     await ended;
@@ -164,7 +165,7 @@ describe('Claude Code adapter', () => {
   it('reports a session it can’t resume, so the assistant can start over from a summary', async () => {
     const { seen, events, turnEnded } = recorder();
     const ended = turnEnded();
-    new ClaudeSession(options(fakeClaude, { resumeId: '99999999-0000-4000-8000-000000000000' }), events);
+    new ClaudeSession(options(fakeClaude, { resumeId: '99999999-0000-4000-8000-000000000000' }), cloudEvents(events));
     await ended;
     expect(seen.exits[0]?.kind).toBe('resume-failed');
   });
@@ -189,9 +190,9 @@ describe('Codex adapter', () => {
   it('makes an image when allowed: the assistant gets its bytes, what it was made from, and where Codex saved its copy', async () => {
     const { seen, events, turnEnded } = recorder();
     const opts = options(fakeCodex, { images: true });
-    const session = new CodexSession(opts, events);
+    const session = new CodexSession(opts, cloudEvents(events));
     const ended = turnEnded();
-    session.send('draw a cartoon of this');
+    session.send(await cloudMessage('draw a cartoon of this'));
     await ended;
     expect(seen.ends).toEqual([{ status: 'done' }]);
     expect(seen.imageStarts).toBe(1);
@@ -205,18 +206,18 @@ describe('Codex adapter', () => {
 
   it('keeps the image tool off, and its item a tripwire, unless allowed; a plan’s image limit is the turn’s error', async () => {
     let { seen, events, turnEnded } = recorder();
-    let session = new CodexSession(options(fakeCodex), events);
+    let session = new CodexSession(options(fakeCodex), cloudEvents(events));
     let ended = turnEnded();
-    session.send('draw a cartoon of this');
+    session.send(await cloudMessage('draw a cartoon of this'));
     await ended;
     expect(seen.text).toBe('images:off');
     expect(seen.images).toEqual([]);
     session.close();
 
     ({ seen, events, turnEnded } = recorder());
-    session = new CodexSession(options(fakeCodex, { images: true }), events);
+    session = new CodexSession(options(fakeCodex, { images: true }), cloudEvents(events));
     ended = turnEnded();
-    session.send('draw one past the limit');
+    session.send(await cloudMessage('draw one past the limit'));
     await ended;
     expect(seen.images).toEqual([null]);
     expect(seen.ends[0]).toMatchObject({ status: 'error', error: { kind: 'usage-limit', message: expect.stringMatching(/^Codex has reached your plan's limit for making images\. It resets /) } });
@@ -226,9 +227,9 @@ describe('Codex adapter', () => {
 
   it('calls Chord’s dynamic tools and declines file changes without asking', async () => {
     const { seen, events, turnEnded } = recorder(() => ({ text: 'page text' }));
-    const session = new CodexSession(options(fakeCodex), events);
+    const session = new CodexSession(options(fakeCodex), cloudEvents(events));
     const ended = turnEnded();
-    session.send('summarize');
+    session.send(await cloudMessage('summarize'));
     await ended;
     expect(seen.tools).toEqual([{ name: 'read_tab', args: { tab_id: 't1' } }]);
     expect(seen.text).toBe('tool:page text file:decline');
@@ -240,9 +241,9 @@ describe('Codex adapter', () => {
 
   it('sends an image as a data URL, before the words', async () => {
     const { seen, events, turnEnded } = recorder(() => ({}));
-    const session = new CodexSession(options(fakeCodex), events);
+    const session = new CodexSession(options(fakeCodex), cloudEvents(events));
     const ended = turnEnded();
-    session.send('What is this?', [{ mime: 'image/jpeg', data: '/9j/4AAQ' }]);
+    session.send(await cloudMessage('What is this?', [{ mime: 'image/jpeg', data: '/9j/4AAQ' }]));
     await ended;
     expect(seen.text).toBe('images:data:image/jpeg first:image');
     session.close();
@@ -259,9 +260,9 @@ describe('Codex adapter', () => {
 
   it('stops a turn that produces anything outside browse mode (the tripwire)', async () => {
     const { seen, events, turnEnded } = recorder();
-    const session = new CodexSession(options(fakeCodex), events);
+    const session = new CodexSession(options(fakeCodex), cloudEvents(events));
     const ended = turnEnded();
-    session.send('run dir');
+    session.send(await cloudMessage('run dir'));
     await ended;
     expect(seen.ends.at(-1)).toMatchObject({ status: 'error', error: { kind: 'tripwire' } });
     session.close();
@@ -288,7 +289,7 @@ describe('Claude’s tool list over MCP (security review)', () => {
     ['page_diagnostics', true],
   ];
   it('says read-only from each tool’s spec: propose_fill isn’t', async () => {
-    const reply = (await mcpReply({ id: 1, method: 'tools/list' }, ASSISTANT_TOOLS, async () => ({ text: '' }))) as { result: { tools: { name: string; annotations: { readOnlyHint: boolean } }[] } };
+    const reply = (await mcpReply({ id: 1, method: 'tools/list' }, ASSISTANT_TOOLS, cloudEvents(recorder(() => ({ text: '' })).events).onTool)) as { result: { tools: { name: string; annotations: { readOnlyHint: boolean } }[] } };
     expect(reply.result.tools.map((t) => [t.name, t.annotations.readOnlyHint])).toEqual(table);
   });
 });

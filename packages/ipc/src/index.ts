@@ -1389,7 +1389,7 @@ export const AssistantAction = z.discriminatedUnion('do', [
   z.object({ do: z.literal('attach'), nodeId: id }),
   z.object({ do: z.literal('detach'), nodeId: id }),
   z.object({ do: z.literal('unattachImage'), id: z.string().regex(/^[0-9a-f]{24}$/) }),
-  /** Edit and send again: that message's images go back in the composer. */
+  /** Edit and send again: that message's images go back in the composer, and what's known of where its words came from goes with them (S23). */
   z.object({ do: z.literal('reuseImages'), messageId: id }),
   z.object({ do: z.literal('draft'), text: z.string().max(20_000), threadId: z.string().max(100).nullable().optional() }),
   z.object({ do: z.literal('citation'), messageId: id, n: z.number().int().min(1).max(500) }),

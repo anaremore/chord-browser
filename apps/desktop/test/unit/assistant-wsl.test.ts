@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { ASSISTANT_TOOLS } from '@chord/core';
 import { describe, expect, it } from 'vitest';
+import { cloudEvents, cloudMessage } from './cloud';
 import type { SessionEvents } from '../../src/main/assistant/adapter';
 import { ClaudeSession, claudeArgs } from '../../src/main/assistant/claude';
 import { codexArgs } from '../../src/main/assistant/codex';
@@ -227,8 +228,8 @@ describe.runIf(realWsl)('Through real WSL (opt-in)', () => {
           exited();
         },
       };
-      const session = new ClaudeSession({ ...options, resumeId }, events);
-      session.send(text);
+      const session = new ClaudeSession({ ...options, resumeId }, cloudEvents(events));
+      session.send(await cloudMessage(text));
       await done;
       session.close();
       await gone;
