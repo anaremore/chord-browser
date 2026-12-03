@@ -325,6 +325,16 @@ describe('the speech engine, from main', () => {
       expect([a.is, b.is]).toEqual(['words: a', 'open']);
       await vi.advanceTimersByTimeAsync(1);
       expect(b.is).toBe('slow');
+      // One that has heard an earlier step, and not the last, has all to hear too.
+      const gap = outcome(t.engine.write(step(9)));
+      await settle();
+      t.last().ready();
+      t.last().words('x');
+      const later = outcome(t.engine.write(step(12)));
+      await vi.advanceTimersByTimeAsync(6 * PIECE_MS - 1);
+      expect([gap.is, later.is]).toEqual(['words: x', 'open']);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(later.is).toBe('slow');
       // The next engine has heard nothing.
       const c = outcome(t.engine.write(step(8)));
       await settle();

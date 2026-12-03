@@ -1049,11 +1049,12 @@ describe('words as you talk', () => {
   it('what stays is tidied as it ends, once: what showed as you talked is as it came', async () => {
     const t = steps();
     t.talk(1);
-    t.given[0]!.says(' It costs less  than$6 ');
+    // A price in two steps: nobody could know at the first.
+    t.given[0]!.says(' It costs less than$');
     t.done();
-    for (const given of t.given.slice(1)) given.says('', false);
+    for (const given of t.given.slice(1)) given.says(given.piece === 1 ? '6.' : '', given.piece === 1);
     await settle();
-    expect(t.words.map(([, text]) => text)).toEqual(['+It costs less  than $6 ']);
+    expect([t.words.map(([, text]) => text), t.sign()]).toEqual([['+It costs less than$', '+6.', '=It costs less than $6.'], { is: 'off' }]);
   });
 
   it('nothing but noise: nothing in the box, and its words are offered', async () => {
@@ -1145,6 +1146,8 @@ describe('the steps', () => {
     const all = Int16Array.from({ length }, (_, i) => (i % 30_000) + 1);
     return (from: number, to: number) => all.slice(from, to);
   };
+  it('half a second of silence on either side: the first word and the last are whole', () => expect([LEAD, TAIL]).toEqual([8000, 8000]));
+
   it('together they’re all of the sound, once, after half a second of silence and with at least that after it', () => {
     for (const length of [1, 1600, stepEnd(0) - 1, stepEnd(0), stepEnd(0) + 1, stepEnd(3) - TAIL, stepEnd(3) - TAIL + 1, stepEnd(3), 8 * DICTATION_RATE]) {
       const parts: Int16Array[] = [];
