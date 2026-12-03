@@ -73,4 +73,5 @@ ${text}];
 export const LIVE_BLANK = ${tokens - 1};
 `;
 writeFileSync(resolve(import.meta.dirname, '../../packages/core/src', live ? 'speech-model-live.ts' : 'speech-model.ts'), live ? second : first);
+console.log(`Its folder's name (DICTATION_MODEL_IDS): ${createHash('sha256').update(files.map((f) => `${f.name} ${f.sha256}`).join('\n')).digest('hex').slice(0, 16)}`);
 console.log(files.map((f) => `${f.name}: ${f.size} bytes, ${f.parts.length} parts`).join('\n'));

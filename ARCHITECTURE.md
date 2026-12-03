@@ -152,7 +152,7 @@ chord-browser/
 ├─ flatpak/                     Flatpak manifest (built from source), metainfo, .desktop, build.sh (§15.1)
 ├─ scripts/                     asset generators (grain, icon); later release, manifest signing, Electron release watcher
 ├─ docs/                        releasing/ (patch runbook, Flathub, apt/dnf), decision records, design QA captures
-└─ .github/workflows/           ci.yml · release.yml · electron-watch.yml · linux-repos.yml · player.yml · player-release.yml · ecs-bump.yml
+└─ .github/workflows/           ci.yml · release.yml · electron-watch.yml · linux-repos.yml · player.yml · player-release.yml · ecs-bump.yml · dictation-models.yml
 ```
 
 ---
