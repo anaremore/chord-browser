@@ -47,6 +47,7 @@ import {
   type SyncChange,
   type SyncThing,
   type TabNode,
+  neverSiteOf,
 } from '../src';
 
 const A = '00000000000000aa';
@@ -388,6 +389,7 @@ function context(records: DataRecord[], local: Record<string, unknown> = {}): { 
   const ctx: ApplyContext = {
     get: (type, id) => things.get(thingKey(type, id)),
     panes: (splitId) => [...things.values()].filter((t) => t.type === 'tab' && !isGone(t) && (t.fields['pos']?.v as { parent?: string } | undefined)?.parent === splitId),
+    nevers: () => [...things.values()].filter((t) => t.type === 'never').map((t) => neverSiteOf(t.id, t.fields['entry']?.v, isGone(t), t.fields['deleted']?.at ?? [0, 0, ''])),
     localSettings: local,
     platform: 'linux',
     now: NOW,

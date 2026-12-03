@@ -15,7 +15,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { apply, DEFAULT_SETTINGS, MAX_FAVORITES, restoreState, seedState, settingFields, passwordChordField, nodeOf, nodeList, type Command, type DataRecord, type Repaired, type SegmentCursor, type State } from '@chord/core';
+import { apply, localSettingFields, neverSiteKey, DEFAULT_SETTINGS, MAX_FAVORITES, restoreState, seedState, settingFields, passwordChordField, nodeOf, nodeList, type Command, type DataRecord, type Repaired, type SegmentCursor, type State } from '@chord/core';
 import { ChordDatabase } from '@chord/data/db';
 import { opKey, opOrigin, opsForState, opsFromPatches, originOf, repairWrites, type DataPush, type WriteOp, type WriteSeq } from '@chord/data';
 import { SyncController, type WorkerLike } from '../../src/data/sync';
@@ -641,8 +641,8 @@ describe('per-chord switches merge chord by chord', { timeout: 20_000 }, () => {
   });
 });
 
-// #736: the assistant's Never read list merges site by site. A change to the list on one computer never drops a site put on it
-// on another: that site would be read again without anyone asking for it.
+// #736: the assistant's Never read list merges site by site, through main's own sync: what's pushed, applied, and left alone at the
+// next launches. The rules are tested in packages/data (sync.test.ts, and never-sites.sim.test.ts across computers).
 describe('the Never read list merges site by site', { timeout: 20_000 }, () => {
   const sites = () => [...state.settings.assistant.neverSites].sort();
   /** The list as you change it in this computer's Settings. */
@@ -654,17 +654,13 @@ describe('the Never read list merges site by site', { timeout: 20_000 }, () => {
     controller.afterWrite();
     await quiet(300);
   };
-  /** Another computer's settings record, as its sync writes it: its list, and the sites it took off. */
-  const theirs = (neverSites: string[], off: string[] = [], stamp = at(A)): DataRecord => ({
-    type: 'settings',
-    id: 'settings',
-    at: stamp,
-    set: { ...settingFields('assistant', { ...DEFAULT_SETTINGS.assistant, neverSites }, 'linux')!, ...Object.fromEntries(off.map((site) => [`assistant.neverSite.${site}`, null])) },
-  });
-  /** One from a Chord before this, which has the list as a whole and nothing else. */
-  const older = (neverSites: string[]): DataRecord => ({ type: 'settings', id: 'settings', at: at(B), set: { 'assistant.neverSites': neverSites } });
-  /** What this computer sends of the list. */
-  const sent = () => Object.assign({}, ...db.sync.outbox().records.filter((r) => r.type === 'settings').map((r) => r.set)) as Record<string, unknown>;
+  /** Another computer's records, as its sync writes them: the sites it put on and took off, then its list. */
+  const theirs = (neverSites: string[], off: string[] = []): DataRecord[] => [
+    ...neverSites.map((entry): DataRecord => ({ type: 'never', id: neverSiteKey(entry), at: at(A), set: { entry, deleted: false } })),
+    ...off.map((id): DataRecord => ({ type: 'never', id, at: at(A), set: { deleted: true } })),
+    { type: 'settings', id: 'settings', at: at(A), set: localSettingFields('assistant', { ...DEFAULT_SETTINGS.assistant, neverSites }, 'linux')! },
+  ];
+  const older = (neverSites: string[]): DataRecord[] => [{ type: 'settings', id: 'settings', at: at(B), set: { 'assistant.neverSites': neverSites } }];
   const relaunchedTwice = async (expected: string[]) => {
     for (let i = 0; i < 2; i++) {
       const before = writes;
@@ -679,8 +675,7 @@ describe('the Never read list merges site by site', { timeout: 20_000 }, () => {
   it('a site put on it on each of two computers: both stay, here and after a relaunch', async () => {
     const first = await launch();
     await yours(first.controller, ['bank.example']);
-    // Made there before this computer's was seen, and later than it.
-    await read(first.worker, A, [theirs(['mail.example'])]);
+    await read(first.worker, A, theirs(['mail.example']));
     await vi.waitFor(() => expect(sites()).toEqual(['bank.example', 'mail.example']), { timeout: 6_000 });
     await relaunchedTwice(['bank.example', 'mail.example']);
   });
@@ -688,64 +683,40 @@ describe('the Never read list merges site by site', { timeout: 20_000 }, () => {
   it('a site taken off there goes here too, however it’s written here, and the others stay', async () => {
     const first = await launch();
     await yours(first.controller, ['https://www.Bank.example/', 'mail.example']);
-    await read(first.worker, A, [theirs([], ['bank.example'])]);
+    await read(first.worker, A, theirs([], ['bank.example']));
     await vi.waitFor(() => expect(sites()).toEqual(['mail.example']), { timeout: 6_000 });
     await relaunchedTwice(['mail.example']);
   });
 
-  it('a site taken off here is sent as taken off, and the copy never puts it back', async () => {
+  it('a site taken off here: the copy never puts it back', async () => {
     const first = await launch();
     await yours(first.controller, ['bank.example', 'mail.example']);
     await yours(first.controller, ['mail.example']);
-    expect(sent()).toMatchObject({ 'assistant.neverSites': ['mail.example'], 'assistant.neverSite.mail.example': 'mail.example', 'assistant.neverSite.bank.example': null });
     await relaunchedTwice(['mail.example']);
   });
 
-  it('taken off here and put on again there, later: it’s on', async () => {
+  it('an older Chord’s list adds its sites, and takes off none', async () => {
     const first = await launch();
     await yours(first.controller, ['bank.example']);
-    await yours(first.controller, []);
-    await read(first.worker, A, [theirs(['bank.example'])]);
-    await vi.waitFor(() => expect(sites()).toEqual(['bank.example']), { timeout: 6_000 });
-  });
-
-  it('an older Chord’s list adds its sites, and doesn’t take off one put on here', async () => {
-    const first = await launch();
-    await yours(first.controller, ['bank.example']);
-    await read(first.worker, B, [older(['mail.example'])]);
+    await read(first.worker, B, older(['mail.example']));
     await vi.waitFor(() => expect(sites()).toEqual(['bank.example', 'mail.example']), { timeout: 6_000 });
+    await read(first.worker, B, older([]));
+    await quiet(600);
+    expect(sites()).toEqual(['bank.example', 'mail.example']);
     await relaunchedTwice(['bank.example', 'mail.example']);
+    // Off on an updated one: off, with that Chord's list still naming it when it's read again.
+    await yours(running!.controller, ['bank.example']);
+    await relaunchedTwice(['bank.example']);
   });
 
-  it('a site only older Chords had, taken off there: it goes here', async () => {
-    const first = await launch();
-    await yours(first.controller, ['bank.example']);
-    await read(first.worker, B, [older(['mail.example'])]);
-    await vi.waitFor(() => expect(sites()).toEqual(['bank.example', 'mail.example']), { timeout: 6_000 });
-    await read(first.worker, B, [older([])]);
-    await vi.waitFor(() => expect(sites()).toEqual(['bank.example']), { timeout: 6_000 });
-  });
-
-  it('a site an older Chord lost, with its own field in the copy it kept: back once that Chord is updated', async () => {
+  it('a profile from an older Chord: what it lost while others kept it is back, and its own sites have their records', async () => {
     await launch();
-    // As the older one left it: the copy has both records; its own list is the newest, as a whole.
-    db.atomically(() => db.sync.merge([theirs(['bank.example'])], Date.now()));
-    db.atomically(() => db.sync.merge([older(['mail.example'])], Date.now()));
-    const left = { ...state.settings.assistant, neverSites: ['mail.example'] };
-    db.write([{ k: 'setting', id: 'assistant', value: left, origin: 'sync' } as WriteOp]);
+    db.atomically(() => db.sync.merge(theirs(['bank.example']), Date.now()));
+    db.atomically(() => db.sync.merge(older(['mail.example']), Date.now()));
+    db.write([{ k: 'setting', id: 'assistant', value: { ...state.settings.assistant, neverSites: ['mail.example'] }, origin: 'sync' } as WriteOp]);
+    db.sync.setMeta({ projection: 2 });
     await launch({ fromDisk: true });
     await vi.waitFor(() => expect(sites()).toEqual(['bank.example', 'mail.example']), { timeout: 6_000 });
-  });
-
-  it('a site that only an older Chord’s list had, taken off here: it stays off, with that list still in the copy', async () => {
-    const first = await launch();
-    await read(first.worker, B, [older(['mail.example', 'bank.example'])]);
-    await vi.waitFor(() => expect(sites()).toEqual(['bank.example', 'mail.example']), { timeout: 6_000 });
-    await yours(first.controller, ['bank.example']);
-    expect(sent()['assistant.neverSite.mail.example']).toBeNull();
-    await read(first.worker, B, [older(['mail.example', 'bank.example'])]);
-    await quiet(600);
-    expect(sites()).toEqual(['bank.example']);
-    await relaunchedTwice(['bank.example']);
+    await relaunchedTwice(['bank.example', 'mail.example']);
   });
 });

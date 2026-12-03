@@ -22,6 +22,7 @@
 import { effectsFromRecord, effectsRecord, hasEffects, type SiteEffects } from './effects';
 import { routeKey } from './links';
 import { settingPath, valueAt, same, stable } from './merge';
+import { NEVER_LIST, NEVER_MARK, neverMark, neverSitesOf, sameNeverSites, type NeverSite } from './never-sites';
 import { DEFAULT_SETTINGS, type Chord, type ChordId, type CustomTheme, type Favorite, type LinkRoute, type NodeId, type Settings, type SettingsPatch, type SidebarNode } from './model';
 import {
   chordFromRecord,
@@ -38,7 +39,6 @@ import {
   settingFields,
   settingsFromFields,
   isChordSwitchField,
-  isNeverSiteField,
   SETTING_TRAVEL,
   shortcutFamily,
   themeFromRecord,
@@ -68,7 +68,7 @@ export interface SyncThing {
 export type SyncValues = Record<string, unknown>;
 
 /** What sync carries (S15 §1's table): setup, the icons it uses, and each computer's `device` record. */
-const SYNC_TYPES: ReadonlySet<string> = new Set(['chord', 'folder', 'tab', 'split', 'favorite', 'theme', 'settings', 'route', 'effects', 'icon', 'device']);
+const SYNC_TYPES: ReadonlySet<string> = new Set(['chord', 'folder', 'tab', 'split', 'favorite', 'theme', 'never', 'settings', 'route', 'effects', 'icon', 'device']);
 /** Facts: an icon's id is its content, so it has no stamp and never changes. */
 const FACTS: ReadonlySet<string> = new Set(['icon']);
 export const NODE_TYPES: ReadonlySet<string> = new Set(['folder', 'tab', 'split']);
@@ -112,6 +112,8 @@ export const SYNC_LIMITS = {
     split: 4_000,
     favorite: 500,
     theme: 200,
+    /** Taken off ones too, which stay as that: far more than the 500 sites Settings takes. */
+    never: 10_000,
     settings: 1,
     route: 10_000,
     effects: 2_000,
@@ -141,6 +143,9 @@ function goodId(type: string, id: string): boolean {
     case 'favorite':
     case 'theme':
       return isId(id);
+    case 'never':
+      // The site as `neverSiteKey` has it: any text Settings takes, when it isn't a host.
+      return id.length > 0 && id.length <= 1000;
     case 'settings':
       return id === 'settings';
     case 'route':
@@ -278,8 +283,13 @@ const syncsSetting = (key: string): boolean => SETTING_TRAVEL[key as keyof Setti
 
 /** One saved setting as the settings thing's fields (dotted for a group's parts); null for one that doesn't sync. */
 export function localSettingFields(key: string, value: unknown, platform: Platform): SyncValues | null {
-  return syncsSetting(key) ? settingFields(key, value, platform) : null;
+  const fields = syncsSetting(key) ? settingFields(key, value, platform) : null;
+  // This Chord keeps a record for each *Never read* site (#736): said beside the list, which an older one writes alone.
+  return fields && NEVER_LIST in fields ? { ...fields, [NEVER_MARK]: neverMark(fields[NEVER_LIST]) } : fields;
 }
+
+/** A *Never read* site as its record has it (#736): the entry as it's written in the list. */
+export const localNeverFields = (entry: string): SyncValues => ({ entry });
 
 /** A computer's `device` record: its name, its system and its Chord. `removed` once another computer (or itself) takes it off. */
 export interface SyncDevice {
@@ -468,6 +478,8 @@ export interface SyncChange {
 
 /** What `planApply` reads of the merged copy. */
 export interface ApplyContext {
+  /** Every *Never read* site's record. */
+  nevers(): NeverSite[];
   get(type: string, id: string): SyncThing | undefined;
   /** The live tabs a split holds in the merged copy (their `pos.parent` is it). */
   panes(splitId: string): SyncThing[];
@@ -542,17 +554,13 @@ function syncSettingsPatch(merged: SyncThing, changed: readonly string[], local:
   const restored = restoreSettings(settingsFromFields(values, platform), platform);
   const patch: Record<string, unknown> = {};
   for (const name of changed) {
-    if (!allowed(name) || !(name in values)) continue;
+    // The *Never read* list isn't the list's field alone: planApply reads it with the sites' records.
+    if (!allowed(name) || !(name in values) || name === NEVER_LIST || name === NEVER_MARK) continue;
     // A chord's switch (#495): the lists it's in, whole, as the merged copy has them all.
     if (isChordSwitchField(name)) {
       const group = name.startsWith('passwords.') ? 'passwords' : 'assistant';
       const lists = group === 'passwords' ? (['onChords', 'offChords'] as const) : (['offChords'] as const);
       for (const list of lists) ((patch[group] ??= {}) as Record<string, unknown>)[list] = valueAt(restored, [group, list]);
-      continue;
-    }
-    // A Never read site (#736): the list, whole, as the merged copy's fields have it.
-    if (isNeverSiteField(name)) {
-      ((patch['assistant'] ??= {}) as Record<string, unknown>)['neverSites'] = valueAt(restored, ['assistant', 'neverSites']);
       continue;
     }
     const path = settingPath(name);
@@ -584,11 +592,16 @@ export function planApply(changed: Iterable<SyncChange>, ctx: ApplyContext): Syn
   const out = emptyApply();
   const nodes = new Map<string, SyncThing>();
   let settings: { thing: SyncThing; names: Set<string> } | null = null;
+  let never = false;
   for (const { thing, names } of changed) {
     if (thing.type === 'settings') {
       settings ??= { thing, names: new Set() };
       settings.thing = thing;
       for (const name of names) settings.names.add(name);
+      continue;
+    }
+    if (thing.type === 'never') {
+      never = true;
       continue;
     }
     if (NODE_TYPES.has(thing.type)) {
@@ -644,6 +657,12 @@ export function planApply(changed: Iterable<SyncChange>, ctx: ApplyContext): Syn
     }
   }
   if (settings && !isGone(settings.thing)) out.settings = syncSettingsPatch(settings.thing, [...settings.names], ctx.localSettings, ctx.platform);
+
+  if (never || settings?.names.has(NEVER_LIST)) {
+    const sites = neverSitesOf((settings?.thing ?? ctx.get('settings', 'settings'))?.fields[NEVER_LIST]?.v, ctx.nevers());
+    // The same sites, written or ordered otherwise: the list stays as it's here.
+    if (!sameNeverSites(sites, ctx.localSettings[NEVER_LIST])) out.settings = { ...out.settings, assistant: { ...out.settings?.assistant, neverSites: sites } };
+  }
 
   // A tab in a split brings its split, and a split all its panes: they go together, or the split waits.
   for (const thing of [...nodes.values()]) {

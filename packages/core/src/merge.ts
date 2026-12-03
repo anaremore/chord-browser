@@ -37,6 +37,7 @@ import {
   type SitePermission,
   type SitePermissions,
 } from './model';
+import { NEVER_LIST, neverKeys } from './never-sites';
 import { isPasswordLockAfter, lockAfterText } from './passwords';
 import { cleanProxy, proxyLabel, sameProxy, type ProxySettings } from './proxy';
 import {
@@ -50,7 +51,6 @@ import {
   settingFields,
   settingsFromFields,
   isChordSwitchField,
-  isNeverSiteField,
   chordOfSwitchField,
   SETTING_TRAVEL,
   shortcutFamily,
@@ -436,8 +436,17 @@ function settingsMerge(file: Thing, mine: Thing | undefined, restore: boolean, p
   // A setting still at its default here counts as never set: the file's comes in, whatever the stamps say.
   const won = winners(file, mine, restore, (name) => same(mine?.fields.get(name)?.value, defaults.get(name)));
   for (const name of [...won.keys()]) {
-    const known = defaults.has(name) || name === family || isChordSwitchField(name) || isNeverSiteField(name);
+    const known = defaults.has(name) || name === family || isChordSwitchField(name);
     if (!known || (name.startsWith('shortcuts.') && name !== family)) won.delete(name);
+  }
+  // A file only ever adds to the *Never read* list (#736): one that lacks a site, newer or not, may never have had it.
+  const sites = file.fields.get(NEVER_LIST);
+  won.delete(NEVER_LIST);
+  if (sites) {
+    const ours = mine?.fields.get(NEVER_LIST)?.value;
+    const had = neverKeys(ours);
+    const more = [...neverKeys(sites.value)].filter(([key]) => !had.has(key)).map(([, entry]) => entry);
+    if (more.length > 0) won.set(NEVER_LIST, { ...sites, value: [...(Array.isArray(ours) ? ours : []), ...more] });
   }
   const fieldsOf = (fields: Iterable<[string, Field]>) => Object.fromEntries([...fields].map(([name, f]) => [name, f.value]));
   const ours = settingsFromFields(fieldsOf(mine?.fields ?? []), platform);
@@ -530,12 +539,12 @@ export function setupRecord(r: DataRecord, platform: Platform): DataRecord | nul
   if (!names) return null;
   const set: Record<string, unknown> = {};
   for (const name of names) if (Object.hasOwn(r.set, name)) set[name] = r.set[name];
-  // A chord's switch, one field each, and the lists an older Chord wrote (#495); a Never read site, the same (#736).
+  // A chord's switch, one field each, and the lists an older Chord wrote (#495).
   if (r.type === 'settings') {
     for (const name of Object.keys(r.set)) {
       const chord = chordOfSwitchField(name);
       // A chord's id as Settings keeps them: not empty, at most 100 characters (#507 r1).
-      if (isNeverSiteField(name) || (isChordSwitchField(name) && (chord === null || chord.length <= 100))) set[name] = r.set[name];
+      if (isChordSwitchField(name) && (chord === null || chord.length <= 100)) set[name] = r.set[name];
     }
   }
   return r.at ? { type: r.type, id: r.id, at: r.at, set } : { type: r.type, id: r.id, set };

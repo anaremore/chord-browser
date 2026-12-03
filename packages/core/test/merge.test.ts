@@ -512,9 +512,6 @@ describe('the merge planner', () => {
     // characters isn't a chord's.
     const switches = { 'passwords.chord.work': 'off', 'assistant.chordOff.home': true, 'passwords.offChords': ['a'], 'passwords.onChords': ['b'], 'assistant.offChords': ['c'] };
     expect(setupRecord({ type: 'settings', id: 'settings', set: { ...switches, [`passwords.chord.${'x'.repeat(101)}`]: 'off' } }, 'linux')!.set).toEqual(switches);
-    // #736: a Never read site's field, and the list.
-    const never = { 'assistant.neverSites': ['a.example'], 'assistant.neverSite.b.example': 'b.example', 'assistant.neverSite.c.example': null };
-    expect(setupRecord({ type: 'settings', id: 'settings', set: { ...never, [`assistant.neverSite.${'x'.repeat(101)}`]: 'x', 'assistant.neverSite.': 'x' } }, 'linux')!.set).toEqual(never);
   });
 
   it('brings a page’s newest visits, a batch’s worth at a time, however many a line holds', () => {
@@ -626,17 +623,18 @@ describe('data.merge and its Undo', () => {
     check(applyPlan(before, plan(recordsOf(before, mid), [...recordsOf(before, mid), ...file])));
   });
 
-  // #736: the Never read list combines site by site: a file never takes off one that's here, unless the site was taken off there.
-  it.each<[string, string[], Record<string, unknown>, string[]]>([
-    ['a file’s own site: added to the ones here', ['here.example'], { 'assistant.neverSites': ['there.example'], 'assistant.neverSite.there.example': 'there.example' }, ['here.example', 'there.example']],
-    ['an older file’s list: added to the ones here', ['here.example'], { 'assistant.neverSites': ['there.example'] }, ['here.example', 'there.example']],
-    ['a file with none: the ones here stay', ['here.example'], { 'assistant.neverSites': [] }, ['here.example']],
-    ['taken off there: off here', ['here.example', 'both.example'], { 'assistant.neverSite.both.example': null }, ['here.example']],
-  ])('Never read sites in a file (#736): %s', (_what, here, set, sites) => {
+  // #736: a file only ever adds to the Never read list: one that lacks a site, newer or not, may never have had it.
+  it.each<[string, string[], Record<string, unknown>, 'late' | 'old', string[]]>([
+    ['a newer file’s sites: added to the ones here', ['here.example'], { 'assistant.neverSites': ['there.example'] }, 'late', ['here.example', 'there.example']],
+    ['an older file’s: added too', ['here.example'], { 'assistant.neverSites': ['there.example'] }, 'old', ['here.example', 'there.example']],
+    ['a newer file with none: the ones here stay', ['here.example'], { 'assistant.neverSites': [] }, 'late', ['here.example']],
+    ['the same site written otherwise: as it is here', ['here.example'], { 'assistant.neverSites': ['https://www.Here.example/'] }, 'late', ['here.example']],
+    ['a list that isn’t one', ['here.example'], { 'assistant.neverSites': 'there.example' }, 'late', ['here.example']],
+  ])('the Never read list in a file: %s', (_what, here, set, when, sites) => {
     const before = used();
     before.settings.assistant = { ...before.settings.assistant, neverSites: here };
-    const after = applyPlan(before, plan(recordsOf(before, mid), [...recordsOf(before, mid), { type: 'settings', id: 'settings', at: late, set }]));
-    expect([...after.settings.assistant.neverSites].sort()).toEqual([...sites].sort());
+    const after = applyPlan(before, plan(recordsOf(before, mid), [...recordsOf(before, mid).filter((r) => r.type !== 'settings'), { type: 'settings', id: 'settings', at: when === 'late' ? late : old, set }]));
+    expect(after.settings.assistant.neverSites).toEqual(sites);
   });
 
   it('Undo leaves a setting you changed since as you set it', () => {

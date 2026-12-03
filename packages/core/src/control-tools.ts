@@ -290,12 +290,26 @@ function normalHost(host: string): string {
   }
 }
 
-/** An entry's host as `isNeverReadable` matches it (with its subdomains), however it's written. Empty for one that has none. */
-const neverHostOf = (entry: string): string => normalHost(entry.trim().replace(/^https?:\/\//i, '').replace(/[/:].*$/, '')).replace(/^www\./, '');
+/**
+ * The host of an entry in the *Never read* list, as `isNeverReadable` matches it (with its subdomains), however it's written. An
+ * address's is read as an address (`https://me:pass@bank.example/` is bank.example's). Empty for an entry that has none.
+ */
+function neverHostOf(entry: string): string {
+  const s = entry.trim();
+  let host: string | null = null;
+  if (/^https?:\/\//i.test(s)) {
+    try {
+      host = new URL(s).hostname;
+    } catch {
+      // Not an address: cut where one would end, below.
+    }
+  }
+  return normalHost(host ?? s.replace(/^https?:\/\//i, '').replace(/[/:].*$/, '')).replace(/^www\./, '');
+}
 
 /**
- * Which site an entry of the *Never read* list is for: the same for every way of writing it, since each covers the same
- * pages. What it travels under, so that one taken off is taken off however it was written elsewhere (#736).
+ * Which site an entry of the *Never read* list is for: the same for every way of writing it, since each covers the same pages.
+ * Its record's id in sync, so that one taken off is taken off however it was written elsewhere (#736).
  */
 export const neverSiteKey = (entry: string): string => neverHostOf(entry) || entry.trim().toLowerCase();
 

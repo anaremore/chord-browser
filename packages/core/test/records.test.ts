@@ -328,36 +328,6 @@ describe('which settings travel', () => {
     expect(mixed['assistant']).toEqual({ offChords: [] });
   });
 
-  // #736: a site of the assistant's Never read list is a field of its own, and the whole list goes along for an older Chord.
-  it('Never read sites: one field per site, and the list as it always was', () => {
-    const list = ['bank.example', 'https://www.Mail.example/inbox'];
-    const fields = settingFields('assistant', { ...DEFAULT_SETTINGS.assistant, neverSites: list }, 'linux')!;
-    expect(fields).toMatchObject({ 'assistant.neverSites': list, 'assistant.neverSite.bank.example': 'bank.example', 'assistant.neverSite.mail.example': 'https://www.Mail.example/inbox' });
-    expect(settingsFromFields(fields, 'linux')['assistant']).toMatchObject({ neverSites: list });
-  });
-
-  const long = `${'a'.repeat(60)}.${'b'.repeat(40)}.example`;
-  it.each<[string, Record<string, unknown>, string[]]>([
-    ['a site only the list has (an older Chord’s)', { 'assistant.neverSites': ['bank.example'] }, ['bank.example']],
-    ['a site only its own field has', { 'assistant.neverSite.bank.example': 'bank.example' }, ['bank.example']],
-    ['one the list lacks: an older Chord changed the list and never had it', { 'assistant.neverSites': ['a.example'], 'assistant.neverSite.b.example': 'b.example' }, ['a.example', 'b.example']],
-    ['one taken off, with the list still having it', { 'assistant.neverSites': ['a.example', 'b.example'], 'assistant.neverSite.b.example': null }, ['a.example']],
-    ['one taken off, written another way in the list', { 'assistant.neverSites': ['https://www.B.example/'], 'assistant.neverSite.b.example': null }, []],
-    ['the same site written two ways: once, by its own field', { 'assistant.neverSites': ['www.b.example'], 'assistant.neverSite.b.example': 'b.example' }, ['b.example']],
-    ['a field with another site in it: its own site is kept', { 'assistant.neverSite.b.example': 'else.example' }, ['b.example']],
-    ['a field that isn’t text: kept, since it isn’t taken off', { 'assistant.neverSite.b.example': 7 }, ['b.example']],
-    ['a list with what isn’t a site in it', { 'assistant.neverSites': ['a.example', 7, '', null, 'x'.repeat(501)] }, ['a.example']],
-    ['a site too long for a field of its own: the list has it', { 'assistant.neverSites': [long] }, [long]],
-    ['none', { 'assistant.neverSites': [] }, []],
-  ])('Never read sites: %s', (_what, fields, sites) => {
-    expect(settingsFromFields(fields, 'linux')['assistant']).toEqual({ neverSites: sites });
-  });
-
-  it('Never read sites: a site too long for a field of its own has none, and nothing said of the list leaves it alone', () => {
-    expect(Object.keys(settingFields('assistant', { ...DEFAULT_SETTINGS.assistant, neverSites: [long] }, 'linux')!).filter((name) => name.startsWith('assistant.neverSite.'))).toEqual([]);
-    expect(settingsFromFields({ 'assistant.enabled': true }, 'linux')['assistant']).toEqual({ enabled: true });
-  });
-
   it('fields that aren’t settings, or don’t travel, aren’t read', () => {
     expect(settingsFromFields({ uiScale: 1.5, 'motion.nothing': true, 'searchEngine.x': 1, unknown: 2, 'assistant.provider': 'claude' }, 'win32')).toEqual({});
     expect(settingFields('nothing', 1, 'win32')).toBeNull();
