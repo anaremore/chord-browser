@@ -295,6 +295,11 @@ export function SidebarDnd({
     const held: ListOrder = { chordId: c, section, ids: moveId(ids, id, ids[place]!), moved: id, hiding: d.active?.type === 'folder' ? id : null };
     const draw = () => {
       list.style.overflowAnchor = 'none';
+      // Chromium keeps the row it was already following, and would make up for all of this the moment anchoring is back on
+      // (a row's scroll, half a second later; seen on Wayland). A scroll by script makes it forget: there and back, never drawn.
+      const top = list.scrollTop;
+      list.scrollTop = top - 1;
+      list.scrollTop = top;
       flushSync(() => hold(held));
       // Until dnd-kit is done with the drop (its placeholder holds the new place while the row flies there), and that's laid out.
       const settle = () => {
