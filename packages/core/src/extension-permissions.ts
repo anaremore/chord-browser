@@ -19,7 +19,7 @@ export interface PermissionLine {
 }
 export type Meaning = PermissionLine | 'quiet' | 'nothing' | 'unknown';
 
-const ADDRESSES: PermissionLine = { icon: 'tab', text: 'See the addresses and titles of your tabs', lot: false, withEverySite: true };
+const ADDRESSES: PermissionLine = { icon: 'tab', text: 'See every page you open', lot: false, withEverySite: true };
 
 const each = (names: string, meaning: Meaning): Record<string, Meaning> => Object.fromEntries(names.split(' ').map((name) => [name, meaning]));
 
@@ -32,8 +32,9 @@ export const NAMES: Readonly<Record<string, Meaning>> = {
   tabs: ADDRESSES,
   webNavigation: ADDRESSES,
   // Chord's extensions are unpacked ones to Electron, so it also has `onRuleMatchedDebug`: the address of all a tab loads, with a rule for everything (measured).
-  declarativeNetRequestFeedback: ADDRESSES,
-  declarativeNetRequest: { icon: 'block', text: 'Block parts of any page', lot: false, withEverySite: true },
+  // More than `tabs`: not only the pages.
+  declarativeNetRequestFeedback: { icon: 'tab', text: 'See the address of everything your pages load', lot: false, withEverySite: true },
+  declarativeNetRequest: { icon: 'block', text: 'Block pages, or parts of them, on any site', lot: false, withEverySite: true },
   'system.storage': { icon: 'drive', text: 'See the drives you connect, and eject them', lot: false },
   // With a site it can run scripts there, and without one nothing: the site's own line says it.
   ...each('scripting webRequest webRequestBlocking webRequestAuthProvider declarativeNetRequestWithHostAccess', 'quiet'),

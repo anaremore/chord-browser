@@ -5,8 +5,8 @@
  * Each pattern is read into its parts and written out again from them, and that one text is what's shown, compared and given. One that
  * can't be read is kept as it's written, and is never dropped: it counts as a lot, and as new unless the very same text was agreed to.
  */
-import { parse as parseDomain } from 'tldts';
 import { NAMES, type Meaning } from './extension-permissions';
+import { hasOthersUnder } from './public-suffix';
 
 declare const URL: new (url: string) => { hostname: string };
 
@@ -108,14 +108,16 @@ const permissionNames = (value: unknown): string[] =>
     const keys = typeof v === 'object' && v !== null && !Array.isArray(v) ? Object.keys(v) : [];
     if (keys.length !== 1) return texts([v]);
     const children = texts((v as Record<string, unknown>)[keys[0]!]);
-    // A site has none, and a name that only holds others (`system`) says nothing by itself.
-    return looksLikePattern(keys[0]!) || children.length === 0 ? [keys[0]!] : children.map((child) => `${keys[0]}.${child}`);
+    const named = children.map((child) => `${keys[0]}.${child}`);
+    // A site has none. The name itself is given too, if there's one (`downloads`): `system` only holds others.
+    return looksLikePattern(keys[0]!) ? [keys[0]!] : named.length === 0 || Object.hasOwn(NAMES, keys[0]!) ? [keys[0]!, ...named] : named;
   });
 const looksLikePattern = (text: string) => text === '<all_urls>' || text.includes('://');
 
 /** What its manifest requires. The whole of it: with a list that isn't one, it won't load (measured). */
 export function requiredAccess(manifest: Readonly<Record<string, unknown>>): ExtensionAccess {
-  const permissions = permissionNames(manifest['permissions']);
+  // With an `app` key it's a Chrome app, whose permissions mean other things: not one that can be read.
+  const permissions = [...permissionNames(manifest['permissions']), ...('app' in manifest ? ['app'] : [])];
   const scripts = Array.isArray(manifest['content_scripts']) ? (manifest['content_scripts'] as unknown[]) : [];
   return accessOf({
     // V2 has its sites among the permissions. V3's would be an unknown permission to Chromium: read as a site here, so it's never less than it looks.
@@ -177,12 +179,6 @@ export function savedAccess(value: unknown): ExtensionAccess | null {
   return { sites: sorted(sites), unread: sorted(unread), permissions: sorted(permissions), devtools: v['devtools'] };
 }
 
-/**
- * What an extension has been agreed to. `saved` is undefined for one from before Chord asked: what it has now is. One that's saved and can't be read is
- * *nothing*, never that: the extension runs on as it is, and its next update is held, with a card that lists all it asks for.
- */
-export const agreedAccess = (saved: unknown, manifest: Readonly<Record<string, unknown>>): ExtensionAccess => (saved === undefined ? requiredAccess(manifest) : (savedAccess(saved) ?? NONE));
-
 /* ---------- Words ---------- */
 
 export type AccessIcon = 'site' | 'sign-in' | 'app' | 'bell' | 'tab' | 'extension' | 'block' | 'drive' | 'tools' | 'unknown';
@@ -230,9 +226,8 @@ function unreadPattern(text: string): string {
 /** A site's name: as Chromium has it, so one with other letters shows as `xn--…`. A long one is cut in its middle, never at its end, which says whose it is. */
 const siteName = (p: SitePattern): string => `${shortened(p.host, 48, 32)}${p.port === '*' ? '' : `:${p.port}`}${p.subdomains && !isAddress(p.host) ? ' and its subdomains' : ''}`;
 
-const isSuffix = (host: string) => parseDomain(host, { allowPrivateDomains: true }).publicSuffix === host;
-/** `*://*.com/*`, `*://*.co.uk/*`: every site with that ending. `github.io` too, where each name is someone else's, and `kawasaki.jp`, where each name's names are. */
-const isEnding = (p: SitePattern) => p.subdomains && p.host !== '' && !isAddress(p.host) && (isSuffix(p.host) || isSuffix(`x.${p.host}`));
+/** `*://*.com/*`, `*://*.co.uk/*`: every site with that ending. `github.io` too, where each name is someone else's, and `amazonaws.com`, where names further down are. */
+const isEnding = (p: SitePattern) => p.subdomains && p.host !== '' && !isAddress(p.host) && hasOthersUnder(p.host);
 
 const ONLY_OPEN = 'only over connections that aren’t secure';
 const ALSO_OPEN = 'also over connections that aren’t secure';
@@ -273,10 +268,10 @@ export function accessLines(access: ExtensionAccess, had: ExtensionAccess = NONE
   for (const { p, note } of left.filter((n) => isEnding(n.p))) add({ icon: 'site', text: `Read and change every site ending in .${p.host}`, lot: true, detail: asSentence(note) });
   const names = left.filter((n) => !isEnding(n.p));
   if (access.devtools) add({ icon: 'tools', text: 'Read and change every site you open DevTools on', lot: true });
-  for (const text of access.unread) add({ icon: 'unknown', text: 'Read and change sites Chord can’t name', lot: true, theirs: unreadPattern(text) });
+  for (const text of access.unread) add({ icon: 'unknown', text: 'Read and change sites Chord can’t name', lot: true, theirs: unreadPattern(text) || null });
   for (const name of access.permissions) {
     const meaning = meaningOf(name);
-    if (meaning === 'unknown') add({ icon: 'unknown', text: 'Use something Chord doesn’t know', lot: true, theirs: shortened(cleaned(name), 45, 12) });
+    if (meaning === 'unknown') add({ icon: 'unknown', text: 'Use something Chord doesn’t know', lot: true, theirs: shortened(cleaned(name), 45, 12) || null });
     else if (typeof meaning !== 'string' && !lines.some((line) => line.text === meaning.text)) add({ icon: meaning.icon, text: meaning.text, lot: meaning.lot, detail: meaning.detail ?? null });
   }
   if (names.length > 0) {

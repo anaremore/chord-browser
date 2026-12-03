@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { accessLines, accessOf, agreedAccess, cleaned, isALot, isNothing, moreThan, parsePattern, requiredAccess, savedAccess, writePattern, type ExtensionAccess } from '../src/extension-access';
+import { accessLines, accessOf, cleaned, isALot, isNothing, moreThan, parsePattern, requiredAccess, savedAccess, writePattern, type ExtensionAccess } from '../src/extension-access';
 import { NAMES } from '../src/extension-permissions';
+import { hasOthersUnder } from '../src/public-suffix';
 import listed from '../src/extension-permission-names.json';
 import { PATTERNS } from '../../../apps/desktop/test/fixtures/extension-patterns';
 
@@ -45,7 +46,10 @@ describe('what a manifest asks for', () => {
     [[{ '<all_urls>': [] }], { sites: ['*://*/*'] }],
     [[{ 'http://localhost/*': 1 }], { sites: ['http://localhost/*'] }],
     [[{ '*://*/*': ['x'] }], { sites: ['*://*/*'] }],
+    [[{ '<all_urls>': ['x'] }], { sites: ['*://*/*'] }],
     [[{ system: ['storage'] }], { permissions: ['system.storage'] }],
+    // The name itself too, where it's one.
+    [[{ cookies: ['new'] }], { permissions: ['cookies', 'cookies.new'] }],
     [[{ system: ['cpu', 'storage', 'new'] }], { permissions: ['system.new', 'system.storage'] }],
     [[{ cookies: { a: 1 } }], { permissions: ['cookies'] }],
     [[{ tabs: 1, cookies: 1 }, 1, null, ['tabs'], {}], { permissions: ['1', '["tabs"]', 'null', '{"tabs":1,"cookies":1}', '{}'] }],
@@ -64,10 +68,22 @@ describe('what a manifest asks for', () => {
   it('what works by itself or not at all isn’t asked about (C8)', () => {
     expect(isNothing(requiredAccess({ permissions: ['storage', 'alarms', 'scripting', 'activeTab', 'debugger', 'downloads', 'bookmarks', 'proxy', 'clipboardRead', 'clipboardWrite'] }))).toBe(true);
   });
+  it('a Chrome app isn’t an extension that can be read', () => {
+    expect(says(requiredAccess({ app: { launch: {} } }))).toEqual(['! Use something Chord doesn’t know: “app”']);
+  });
+  it('with no name, or one that shows as nothing: the line alone', () => {
+    for (const name of ['', '\u3164']) expect(says(accessOf({ patterns: [name], permissions: [name] }))).toEqual(['! Read and change sites Chord can’t name', '! Use something Chord doesn’t know']);
+  });
   it('names that are every object’s aren’t known ones', () => {
     const access = requiredAccess({ permissions: ['constructor', '__proto__', 'toString'] });
     expect(says(access)).toEqual(['! Use something Chord doesn’t know: “__proto__”', '! Use something Chord doesn’t know: “constructor”', '! Use something Chord doesn’t know: “toString”']);
   });
+});
+
+it('nothing is none of it: one of each is something, and so is any one', () => {
+  const some = { sites: ['https://a.example/*'], unread: ['https://a@b/*'], permissions: ['cookies'], devtools: true };
+  const parts = Object.keys(some) as (keyof ExtensionAccess)[];
+  for (let has = 0; has < 16; has++) expect(isNothing({ ...may(), ...Object.fromEntries(parts.filter((_, i) => has & (1 << i)).map((k) => [k, some[k]])) }), String(has)).toBe(has === 0);
 });
 
 describe('what’s new (F2, F3, F6)', () => {
@@ -93,6 +109,9 @@ describe('what’s new (F2, F3, F6)', () => {
     ['what every site gives, with every one from two', sites('http://*/*', 'https://*/*'), accessOf({ patterns: [], permissions: ['tabs'], devtools: true }), {}],
     ['one that isn’t known, as before', may('somethingNew'), may('somethingNew'), {}],
     ['one that says the same', may('tabs'), may('tabs', 'webNavigation'), {}],
+    ['one whose line is another, though you’d see the pages already', may('tabs'), may('tabs', 'declarativeNetRequestFeedback'), { permissions: ['declarativeNetRequestFeedback'] }],
+    ['one more that can’t be read', sites('https://a@b/*'), sites('https://a@b/*', 'https://a@c/*'), { unread: ['https://a@c/*'] }],
+    ['only a DevTools page', may(), accessOf({ patterns: [], permissions: [], devtools: true }), { devtools: true }],
     ['one that isn’t known', may(), may('somethingNew'), { permissions: ['somethingNew'] }],
     ['the DevTools page it had', accessOf({ patterns: [], permissions: [], devtools: true }), accessOf({ patterns: ['https://a.example/*'], permissions: [], devtools: true }), { sites: ['https://a.example/*'] }],
     ['a DevTools page', sites('https://a.example/*'), accessOf({ patterns: ['https://a.example/*'], permissions: [], devtools: true }), { devtools: true }],
@@ -105,6 +124,11 @@ describe('what’s new (F2, F3, F6)', () => {
   it('an address with numbers has nothing under it', () => {
     expect(moreThan(sites('http://*.0.0.1/*'), sites('http://127.0.0.1/*')).sites).toEqual(['http://127.0.0.1/*']);
   });
+});
+
+describe('others’ names under a host (C2)', () => {
+  it.each(['com', 'uk', 'co.uk', 'github.io', 'amazonaws.com', 'compute.amazonaws.com', 'x.compute.amazonaws.com', 'windows.net', 'kawasaki.jp', 'blogspot.com', 'localhost'].map((h) => [h]))('%s', (host) => expect(hasOthersUnder(host)).toBe(true));
+  it.each(['notes.com', 'aaa.com', 'zzz.com', 'zzz.uk', 'www.amazonaws.com', 'a.b.windows.net', 'city.kawasaki.jp', 'notes.github.io', 'notes.co.uk', 'zzz.co', 'zzz.pl', 'zzz.zzz.zzz', 'a.example'].map((h) => [h]))('none under %s', (host) => expect(hasOthersUnder(host)).toBe(false));
 });
 
 describe('the words', () => {
@@ -128,15 +152,16 @@ describe('the words', () => {
     ['every open one, and a secure one by name', sites('http://*/*', 'https://bank.example/*', 'http://a.example/*'), ['! Read and change everything on every site (Only over connections that aren’t secure)', 'Read and change bank.example']],
     ['a whole ending (C2)', sites('https://*.com/*', '*://*.co.uk/*', 'http://*.github.io/*'), ['! Read and change every site ending in .com', '! Read and change every site ending in .co.uk (Also over connections that aren’t secure)', '! Read and change every site ending in .github.io (Only over connections that aren’t secure)']],
     ['one whose names each have their own (C2)', sites('https://*.kawasaki.jp/*', 'https://*.compute.amazonaws.com/*'), ['! Read and change every site ending in .kawasaki.jp', '! Read and change every site ending in .compute.amazonaws.com']],
+    ['one with others’ names further down (C2)', sites('https://*.amazonaws.com/*', 'https://*.windows.net/*'), ['! Read and change every site ending in .amazonaws.com', '! Read and change every site ending in .windows.net']],
     ['…and one that’s under it, and a city’s own', sites('https://*.a.b.kawasaki.jp/*', 'https://*.city.kawasaki.jp/*'), ['Read and change city.kawasaki.jp and its subdomains and a.b.kawasaki.jp and its subdomains']],
     ['one in an ending', sites('https://*.com/*', 'https://notes.com/*'), ['! Read and change every site ending in .com']],
     ['sign-ins, with a site (C9)', accessOf({ patterns: ['https://bank.example/*'], permissions: ['cookies', 'scripting'] }), ['! Use your sign-ins (The cookies that keep you signed in to sites)', 'Read and change bank.example']],
     ['what can’t be read', sites('https://good.example@evil.example/*'), ['! Read and change sites Chord can’t name: “https://good.example@evil.example/*”']],
     ['its other extensions', may('management'), ['See your other extensions']],
     ['the drives', may('system.storage'), ['See the drives you connect, and eject them']],
-    ['what its rules matched, which is every address', may('declarativeNetRequestFeedback'), ['See the addresses and titles of your tabs']],
+    ['what its rules matched, which is every address', may('declarativeNetRequestFeedback'), ['See the address of everything your pages load']],
     ['what isn’t known (C7)', may('somethingNew'), ['! Use something Chord doesn’t know: “somethingNew”']],
-    ['one line for what says the same', may('tabs', 'webNavigation'), ['See the addresses and titles of your tabs']],
+    ['one line for what says the same', may('tabs', 'webNavigation'), ['See every page you open']],
     ['DevTools (C6a)', accessOf({ patterns: [], permissions: [], devtools: true }), ['! Read and change every site you open DevTools on']],
   ])('%s', (_what, access, lines) => {
     expect(says(access)).toEqual(lines);
@@ -150,7 +175,7 @@ describe('the words', () => {
   });
   it('what’s a lot is first, and hides in no list', () => {
     const access = accessOf({ patterns: ['https://a.example/*', '*://*.com/*'], permissions: ['declarativeNetRequest', 'notifications', 'nativeMessaging', 'tabs'] });
-    expect(says(access)).toEqual(['! Read and change every site ending in .com (Also over connections that aren’t secure)', '! Work with apps on this computer', 'Block parts of any page', 'Show notifications', 'See the addresses and titles of your tabs', 'Read and change a.example']);
+    expect(says(access)).toEqual(['! Read and change every site ending in .com (Also over connections that aren’t secure)', '! Work with apps on this computer', 'Block pages, or parts of them, on any site', 'Show notifications', 'See every page you open', 'Read and change a.example']);
     expect(isALot(access)).toBe(true);
     expect(isALot(may('notifications'))).toBe(false);
   });
@@ -199,16 +224,28 @@ describe('saved, and read again', () => {
   it.each([null, 3, 'x', [], {}, { sites: [], unread: [], permissions: [] }, { sites: 'x', unread: [], permissions: [], devtools: false }, { sites: [1], unread: [], permissions: [], devtools: false }, { sites: [], unread: [1], permissions: [], devtools: false }, { sites: [], unread: [], permissions: 'x', devtools: false }, { sites: ['*://*.．/*'], unread: [], permissions: [], devtools: false }, { sites: ['https://a.example/path'], unread: [], permissions: [], devtools: false }])('%j isn’t one', (value) => {
     expect(savedAccess(value)).toBeNull();
   });
-  it('agreed to: what’s saved; what it has, for one from before Chord asked; and nothing, if what’s saved can’t be read', () => {
-    const manifest = { permissions: ['tabs'], host_permissions: ['https://a.example/*'] };
-    const had = may('cookies');
-    expect(agreedAccess(had, manifest)).toEqual(had);
-    expect(agreedAccess(undefined, manifest)).toEqual(requiredAccess(manifest));
-    for (const junk of [null, 'x', { ...had, sites: ['*://*.．/*'] }]) expect(isNothing(agreedAccess(junk, manifest)), JSON.stringify(junk)).toBe(true);
-  });
 });
 
 describe('the names', () => {
+  it('what each means in Chord: changed only on purpose', () => {
+    const lines = Object.entries(NAMES).flatMap(([name, m]) => (typeof m === 'string' ? [] : [`${name}: ${m.lot ? '! ' : ''}${m.text}${m.detail ? ` (${m.detail})` : ''}${m.withEverySite ? ', and with every site' : ''}`]));
+    const only = (meaning: string) => Object.keys(NAMES).filter((name) => NAMES[name] === meaning).sort().join(' ');
+    expect(lines.sort()).toMatchInlineSnapshot(`
+      [
+        "cookies: ! Use your sign-ins (The cookies that keep you signed in to sites)",
+        "declarativeNetRequest: Block pages, or parts of them, on any site, and with every site",
+        "declarativeNetRequestFeedback: See the address of everything your pages load, and with every site",
+        "management: See your other extensions",
+        "nativeMessaging: ! Work with apps on this computer",
+        "notifications: Show notifications",
+        "system.storage: See the drives you connect, and eject them",
+        "tabs: See every page you open, and with every site",
+        "webNavigation: See every page you open, and with every site",
+      ]
+    `);
+    expect(only('quiet')).toMatchInlineSnapshot(`"activeTab alarms clipboardWrite contextMenus declarativeNetRequestWithHostAccess dns idle offscreen power publicSuffix runtime scripting storage system.cpu system.display system.memory system.network unlimitedStorage webRequest webRequestAuthProvider webRequestBlocking"`);
+    expect(only('nothing')).toMatchInlineSnapshot(`"accessibilityFeatures.modify accessibilityFeatures.read app.window.alpha app.window.ime audio audioCapture background bluetoothPrivate bookmarks browsingData clipboardRead contentSettings debugger declarativeContent declarativeWebRequest desktopCapture devtools downloads downloads.open downloads.shelf downloads.ui experimental experimentalAiData externally_connectable.all_urls favicon feedbackPrivate fileSystem fileSystem.write fontSettings gcm geolocation hid history identity identity.email metricsPrivate networking.onc networkingPrivate odfsConfigPrivate omnibox.directInput pageCapture pdfViewerPrivate plugin printerProvider privacy proxy readingList resourcesPrivate search sessions sidePanel tabCapture tabGroups topSites transientBackground tts ttsEngine u2fDevices usbDevices userScripts videoCapture virtualKeyboardPrivate vpnProvider webAuthenticationProxy"`);
+  });
   it('each has a meaning, and nothing else has', () => {
     expect(Object.keys(NAMES).sort()).toEqual(expect.arrayContaining(listed.names));
     // Those that aren't in the list are for apps or Chromium's own parts, kept as nothing.
