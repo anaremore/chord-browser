@@ -1037,6 +1037,32 @@ describe('words as you talk', () => {
     expect([t.sign(), t.words.length]).toEqual([at === null ? { is: 'off' } : { is: 'off', slow: true }, times.length]);
   });
 
+  it('you’ve chosen what to do about it: it isn’t said any more, however slow the rest is', async () => {
+    const t = steps();
+    t.talk(seconds(6));
+    for (const given of t.given.slice(0, 4)) given.says(' a', true, 2000);
+    await settle();
+    t.microphone().heard.samples(sound());
+    expect(t.sign()).toMatchObject({ is: 'listening', slow: true });
+    t.dictation.chose('w2');
+    t.dictation.chose('w1');
+    t.microphone().heard.samples(sound());
+    expect('slow' in t.sign()!).toBe(false);
+    t.done();
+    for (const given of t.given.slice(4)) given.says('', false, 9000);
+    await settle();
+    expect(t.sign()).toEqual({ is: 'off' });
+    // While it’s written to its end.
+    t.talk(seconds(6));
+    t.done();
+    for (const given of t.given.slice(-5, -3)) given.says(' a', true, 9000);
+    for (const given of t.given.filter((g) => g.session === 2).slice(0, 4)) given.says(' a', true, 2000);
+    await settle();
+    expect(t.sign()).toEqual({ is: 'working', slow: true });
+    t.dictation.chose('w1');
+    expect(t.sign()).toEqual({ is: 'working' });
+  });
+
   it('it’s found out only as it’s written to its end', async () => {
     const t = steps();
     t.talk(seconds(4));

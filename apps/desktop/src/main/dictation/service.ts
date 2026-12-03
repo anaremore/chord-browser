@@ -7,7 +7,7 @@
 import { readFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { join } from 'node:path';
-import { DICTATION_SETTINGS, dictationThreads, type DictationAction, type DictationKind } from '@chord/core';
+import { DICTATION_SETTINGS, dictationThreads, type DictationAction, type DictationKind, type DictationSign } from '@chord/core';
 import { SPEECH_TOKENS } from '@chord/core/speech-model';
 import { speechModelFor } from '@chord/core/speech-models';
 import { app, powerMonitor, shell } from 'electron';
@@ -111,8 +111,8 @@ class Engines {
 }
 
 export class DictationService {
-  /** *Write when I stop instead*: this dictation is written to its end first. */
-  private letsFinish = false;
+  /** Something of a dictation is shown: it's going on, or has failed and can be tried again. */
+  private open = false;
 
   private constructor(
     private readonly session: Dictation,
@@ -126,7 +126,7 @@ export class DictationService {
   /** Null in a build without dictation (`Dictation.make`). */
   static make(deps: DictationServiceDeps): DictationService | null {
     const engines = new Engines(deps);
-    let ended = () => {};
+    let shown = (_sign: DictationSign) => {};
     const shellOf = (place: DictationPlace) => {
       const contents = deps.window(place.window)?.shell.webContents;
       // The session ends a dictation whose sign can't be shown.
@@ -150,7 +150,7 @@ export class DictationService {
         writer: () => engines.get(deps.model()!),
         show: (place, sign) => {
           send(shellOf(place), 'dictation:sign', sign);
-          if (sign.is === 'off' || sign.is === 'failed') ended();
+          shown(sign);
         },
         put: (place, text, how) => {
           const contents = shellOf(place);
@@ -165,12 +165,11 @@ export class DictationService {
     );
     if (!session) return null;
     const service = new DictationService(session, engines, deps);
-    ended = () =>
-      queueMicrotask(() => {
-        if (!service.letsFinish) return;
-        service.letsFinish = false;
-        service.modelChanged();
-      });
+    shown = ({ is }) => {
+      service.open = is !== 'off';
+      // Another model was chosen meanwhile: now.
+      if (!service.open) queueMicrotask(() => service.modelChanged());
+    };
     return service;
   }
 
@@ -194,8 +193,8 @@ export class DictationService {
         break;
       case 'after':
         // What you've said so far is written all the same.
+        this.session.chose(windowId);
         this.session.done(windowId);
-        this.letsFinish = this.session.busy;
         this.deps.after();
         break;
       case 'settings': {
@@ -224,11 +223,9 @@ export class DictationService {
     this.session.cancel(windowId);
   }
 
-  /** You may have chosen another model. If it's another than the one that writes, what's under way is over and the engine goes; with *Write when I stop instead* once it's over. */
+  /** Another model may be used from now on. A dictation that's under way is written to its end first with the engine it has, and one that failed can still be tried again. */
   modelChanged(): void {
-    if (this.engines.kind === null || this.engines.kind === this.deps.model()) return;
-    if (this.letsFinish && this.session.busy) return;
-    this.session.cancelAll();
+    if (this.open || this.engines.kind === null || this.engines.kind === this.deps.model()) return;
     void this.engines.stop();
   }
 
