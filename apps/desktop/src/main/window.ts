@@ -12,14 +12,15 @@
  */
 import { join } from 'node:path';
 import { cardsYours, registerWindowShown, shownIn, unregisterWindowShown, type ShownParts } from './window-shown';
-import { AGENT_BAR_HEIGHT, clampPeekCard, DEFAULT_DEVTOOLS, devtoolsLayout, devtoolsSize, paneRects, type Bounds, type DevtoolsLayout, type DevtoolsSettings, type SplitDirection, type WindowId, type WindowModel } from '@chord/core';
+import { AGENT_BAR_HEIGHT, clampPeekCard, DEFAULT_DEVTOOLS, devtoolsLayout, devtoolsSize, paneRects, peekArea, type Bounds, type DevtoolsLayout, type DevtoolsSettings, type SplitDirection, type WindowId, type WindowModel } from '@chord/core';
 import type { OverlayOpenEvent, PeekState, Rect, Role, Toast } from '@chord/ipc';
 import type { DockWindow } from './player/dock';
 import { frameRadius, radius, size, space, springCurve, springs } from '@chord/tokens';
-import { BaseWindow, MessageChannelMain, app, WebContentsView, nativeTheme, webContents, type Menu, type MessagePortMain, type Session, type WebContents } from 'electron';
+import { BaseWindow, MessageChannelMain, app, WebContentsView, nativeTheme, screen, webContents, type Menu, type MessagePortMain, type Session, type WebContents, type View } from 'electron';
 import { FrameSnapshots, offscreen } from './frame-snapshot';
 import { registerCaller, send } from './ipc';
 import { epochNow, markLaunch } from './perf';
+import { atLeastTall, browserMinSize, keptInside } from './bounds';
 import { applyMaterial, onUiScale, platform, systemInfo, titleBarOverlay, trafficLightPosition, uiScale, windowChromeOptions } from './platform';
 import { lockToOrigins } from './security';
 import { originOf } from './urls';
@@ -105,7 +106,7 @@ export interface PaneLayout {
   sizes: number[];
 }
 
-export type UiSurface = 'shell' | 'overlay' | 'popover' | 'preview' | 'settings' | 'archive' | 'mini' | 'reader' | 'devtools';
+export type UiSurface = 'shell' | 'overlay' | 'popover' | 'preview' | 'settings' | 'archive' | 'mini' | 'reader' | 'devtools' | 'dialog';
 
 /** A pane's developer tools, docked beside its page (DESIGN.md §7.16): their view, and the tab they inspect. */
 export interface DockedDevtools {
@@ -134,6 +135,7 @@ const SURFACES: Record<UiSurface, { preload: string; role: Role }> = {
   mini: { preload: 'mini', role: 'mini' },
   reader: { preload: 'reader', role: 'reader' },
   devtools: { preload: 'devtools', role: 'devtools' },
+  dialog: { preload: 'dialog', role: 'dialog' },
 };
 
 /**
@@ -144,6 +146,26 @@ function place(view: WebContentsView, rect: Rect): void {
   const to = { x: Math.round(rect.x), y: Math.round(rect.y), width: Math.round(rect.width), height: Math.round(rect.height) };
   const now = view.getBounds();
   if (now.x !== to.x || now.y !== to.y || now.width !== to.width || now.height !== to.height) view.setBounds(to);
+}
+
+/** A page's card (#240), just above the page's view and exactly its size. Moved in the stack only when it isn't there already. */
+export function putCardOn(root: View, page: View, card: WebContentsView, corners: number): void {
+  place(card, page.getBounds());
+  const at = root.children.indexOf(page);
+  if (at < 0) return takeCardOff(root, card);
+  if (root.children[at + 1] !== card) {
+    if (root.children.includes(card)) root.removeChildView(card);
+    root.addChildView(card, root.children.indexOf(page) + 1);
+  }
+  card.setBorderRadius(corners);
+  if (!card.getVisible()) card.setVisible(true);
+}
+
+/** Off this root, if it's on it: one that moved on with its page (a mini window's to a tab) is the other window's now. */
+export function takeCardOff(root: View, card: WebContentsView): void {
+  if (!root.children.includes(card)) return;
+  if (pageOf(card)) card.setVisible(false);
+  root.removeChildView(card);
 }
 
 /** Peek's card at home (its default box): up to 88% of the focused pane, at most 1200 × 900, centered in it (DESIGN.md §7.9). */
@@ -273,6 +295,10 @@ export class AppWindow {
    * over the pages came or went. Chord Player, docked in a tab, follows (player/dock.ts).
    */
   onPlacement: (() => void) | null = null;
+  /** How often the popover's cards moved, or came out from under something: a click meant for what was there isn't theirs (#765). */
+  popoverMoves = 0;
+  onPopoverMoved: (() => void) | null = null;
+  private popoverWas = '';
   /** Where the keyboard was when the overlay opened: Esc gives it back there. */
   private overlayFrom: 'shell' | 'page' = 'page';
   private overlaySeq = 0;
@@ -328,10 +354,14 @@ export class AppWindow {
     this.presenting = presenting;
     this.origin = frameOrigin(sidebar, sidebarWidth);
     const forced = isPrivate ? 'dark' : null;
+    const area = (bounds ? screen.getDisplayMatching(bounds) : screen.getPrimaryDisplay()).workArea;
+    const min = browserMinSize(uiScale(), area);
+    // A size saved at a smaller interface size grows to this one's smallest.
+    const saved = bounds && atLeastTall(bounds, min.height, area);
     this.window = new BaseWindow({
-      ...(bounds ? { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height } : { width: 1280, height: 820 }),
-      minWidth: 720,
-      minHeight: 480,
+      ...(saved ? { x: saved.x, y: saved.y, width: saved.width, height: saved.height } : { width: 1280, height: 820 }),
+      minWidth: min.width,
+      minHeight: min.height,
       title: isPrivate ? 'Chord (private window)' : 'Chord',
       show: false,
       ...windowChromeOptions(forced),
@@ -427,6 +457,7 @@ export class AppWindow {
     const stopScale = onUiScale(() => {
       if (this.window.isDestroyed()) return;
       if (platform === 'darwin') this.window.setWindowButtonPosition(trafficLightPosition(size.header, 16));
+      this.fitSmallestSize();
       onTheme();
       this.closeFloating();
       this.hidePreview();
@@ -819,8 +850,9 @@ export class AppWindow {
    */
   movePeek(card: Rect | null): Rect | null {
     if (!this.peekOnScreen || this.peekGrowing || this.window.isDestroyed()) return null;
-    this.peekBox = card && clampPeekCard(card, this.frameRect());
+    this.peekBox = card && clampPeekCard(card, this.peekArea());
     this.placePeek();
+    this.placeCards();
     return this.peekCard();
   }
 
@@ -828,7 +860,7 @@ export class AppWindow {
   private placePeek(): void {
     const page = this.peekPageRect();
     const { width: pw, height: ph } = this.popoverSize;
-    place(this.popover, toWindowRect({ x: Math.max(page.x, page.x + page.width - pw), y: page.y, width: pw, height: ph }));
+    this.hangPopover(keptInside({ x: Math.max(page.x, page.x + page.width - pw), y: page.y, width: pw, height: ph }, this.contentSize()));
     // Growing into the frame, the page is the glide's to place.
     if (this.peekView && !this.peekGrowing && this.window.contentView.children.includes(this.peekView)) place(this.peekView, toWindowRect(page));
   }
@@ -866,6 +898,7 @@ export class AppWindow {
     if (!view || !this.peek || this.window.isDestroyed()) return done();
     clearTimeout(this.peekTimer);
     this.peekGrowing = true;
+    this.placeCards();
     // The overlay's card stops too: a glide home or a drag no longer moves its header as the page grows (#80).
     send(this.overlay.webContents, 'peek:state', this.peekState());
     const root = this.window.contentView;
@@ -901,7 +934,7 @@ export class AppWindow {
   }
 
   private peekState(): PeekState {
-    return { ...this.peek!, card: this.peekCard(), home: this.peekHome(), area: this.frameRect(), ...(this.peekGrowing ? { growing: true } : {}) };
+    return { ...this.peek!, card: this.peekCard(), home: this.peekHome(), area: this.peekArea(), ...(this.peekGrowing ? { growing: true } : {}) };
   }
 
   /** The window's content area in UI units. */
@@ -954,16 +987,25 @@ export class AppWindow {
    * may have changed since), or at home. Peek's page, the popover, screenshots and Open in Today all go by it.
    */
   private peekCard(): Rect {
-    return this.peekBox ? clampPeekCard(this.peekBox, this.frameRect()) : this.peekHome();
+    return this.peekBox ? clampPeekCard(this.peekBox, this.peekArea()) : this.peekHome();
   }
 
   /** Peek's card at home: it floats over the focused pane's page, centered. */
   private peekHome(): Rect {
     const whole = this.frameRect();
+    const area = this.peekArea();
     const frame = this.pageRectsIn(whole)[this.focusedPane] ?? whole;
     const width = Math.round(Math.min(frame.width * PEEK_SHARE, PEEK_MAX.width));
     const height = Math.round(Math.min(frame.height * PEEK_SHARE, PEEK_MAX.height));
-    return { x: Math.round(frame.x + (frame.width - width) / 2), y: Math.round(frame.y + (frame.height - height) / 2), width, height };
+    const y = Math.round(frame.y + (frame.height - height) / 2);
+    // A page area too narrow for a card: it takes the window's width (peekArea).
+    if (area.width > whole.width) return clampPeekCard({ x: area.x, y, width: area.width, height }, area);
+    return { x: Math.round(frame.x + (frame.width - width) / 2), y, width, height };
+  }
+
+  /** Where Peek's card may be (core's peekArea). */
+  private peekArea(): Rect {
+    return peekArea(this.frameRect(), this.contentSize().width, size.frameInset);
   }
 
   /** Peek's page: the card below its 40 px header. */
@@ -1004,6 +1046,10 @@ export class AppWindow {
    * fullscreen itself; Chord lifts the page above its own views and lets it
    * fill the window, square-cornered, then puts the frame back.
    */
+  get inPageFullScreen(): boolean {
+    return this.pageFullScreen;
+  }
+
   setPageFullScreen(on: boolean): void {
     if (this.pageFullScreen === on || this.window.isDestroyed() || !this.tabView) return;
     this.snapshots.finish();
@@ -1053,6 +1099,7 @@ export class AppWindow {
     if (next.size !== this.hiddenPanes.size || [...next].some((v) => !this.hiddenPanes.has(v))) this.snapshots.finish();
     this.hiddenPanes = next;
     for (const view of this.panes) view.setVisible(!this.hiddenPanes.has(view));
+    this.placeCards();
   }
 
   /** Why this window's last frame change that wanted pictures happened at once (FrameSnapshots.lastFallback). */
@@ -1155,6 +1202,18 @@ export class AppWindow {
    * The popover shows while it has cards, except while a frame snapshot moves
    * (it hangs from a page that's out of sight). Shown, a card waiting for the keyboard takes it.
    */
+  private hangPopover(rect: { x: number; y: number; width: number; height: number }): void {
+    place(this.popover, toWindowRect(rect));
+    // By the corner it hangs from, or its middle: it grows from there with its cards, which settle by themselves.
+    const at = this.popoverCentered ? rect.x + Math.round(rect.width / 2) : rect.x + rect.width;
+    const is = `${at} ${rect.y} ${this.pageFullScreen} ${this.snapshots.active}`;
+    if (is === this.popoverWas) return;
+    this.popoverWas = is;
+    if (rect.width === 0 || rect.height === 0) return;
+    this.popoverMoves++;
+    this.onPopoverMoved?.();
+  }
+
   private showPopover(): void {
     const visible = this.popoverSize.width > 0 && this.popoverSize.height > 0 && !this.snapshots.active;
     if (this.popover.getVisible() !== visible) {
@@ -1275,6 +1334,17 @@ export class AppWindow {
    */
   private shownHere(contents: WebContents): boolean {
     return shownIn(contents, this.shownParts());
+  }
+
+  /**
+   * Whether a card over this page may take the keyboard (#240): this window is in front, the page is the one you're on,
+   * and you aren't typing anywhere else in it (the sidebar, the command bar, another pane, a card of Chord's).
+   */
+  givesKeysTo(contents: WebContents): boolean {
+    if (this.window.isDestroyed() || BaseWindow.getFocusedWindow?.() !== this.window) return false;
+    if (contents !== (this.peekOnScreen ? this.peekContents : this.activeTabContents) || (this.overlayVisible && !this.peekOnScreen)) return false;
+    const now = webContents.getFocusedWebContents();
+    return !now || now === contents || !(this.shownHere(now) || (now === pageOf(this.popover) && this.popover.getVisible()));
   }
 
   /** This window's pages as `shownIn` reads them (window-shown.ts). */
@@ -1583,6 +1653,8 @@ export class AppWindow {
    */
   private canSnapshot(): boolean {
     if (this.window.isDestroyed() || !this.window.isVisible() || this.window.isMinimized()) return false;
+    // Nor while a page asks something: its card (#240) isn't in the page's picture.
+    if (this.cardsOn.length > 0) return false;
     return this.shellPainted && this.panes.length > 0 && !this.pageFullScreen && this.hiddenPanes.size === 0;
   }
 
@@ -1679,6 +1751,16 @@ export class AppWindow {
     }, animate);
   }
 
+  /** The smallest size for the interface size, on the screen the window is on; a window now under it grows. */
+  private fitSmallestSize(): void {
+    const now = this.window.getBounds();
+    const area = screen.getDisplayMatching(now).workArea;
+    const min = browserMinSize(uiScale(), area);
+    this.window.setMinimumSize(min.width, min.height);
+    // Filling the screen, it's as tall as it goes.
+    if (now.height < min.height && !this.window.isMaximized() && !this.window.isFullScreen()) this.window.setBounds(atLeastTall(now, min.height, area));
+  }
+
   /** The content frame: inset from the window, right of the sidebar (if docked), below the strip on Windows/Linux. */
   private layout(): void {
     if (this.window.isDestroyed()) return;
@@ -1713,11 +1795,13 @@ export class AppWindow {
     // The menu under a field: its own view, under its field, and out of sight while the field is (or Peek covers it,
     // or a frame snapshot moves the pages).
     this.placeMenu();
+    if (!this.peekOnScreen) this.placeCards();
     const { width: pw, height: ph } = this.popoverSize;
     // With Peek open, the popover (find) hangs from its card's corner, below its header, over Peek's page.
     // Placed first, then shown: it never appears where it was last.
     if (this.peekOnScreen) {
       this.placePeek();
+      this.placeCards();
       this.showPopover();
       // Its chrome, unless that's waiting for the overlay to listen again.
       if (this.peek) send(this.overlay.webContents, 'peek:state', this.peekState());
@@ -1728,8 +1812,35 @@ export class AppWindow {
     // An agent's connect card (S18) is centered at the page's top, as its mock draws it.
     const pane = this.pageRectsIn(frame)[this.focusedPane] ?? frame;
     const x = this.popoverCentered ? pane.x + Math.max(0, Math.round((pane.width - pw) / 2)) : Math.max(pane.x, pane.x + pane.width - pw);
-    place(this.popover, toWindowRect({ x, y: pane.y, width: pw, height: ph }));
+    this.hangPopover(keptInside({ x, y: pane.y, width: pw, height: ph }, this.contentSize()));
     this.showPopover();
+    this.placementChanged();
+  }
+
+  /** The card over a page that asks something (#240), while it shows: Browser's word. */
+  cardOver: ((page: WebContents) => WebContentsView | null) | null = null;
+  /** The cards on this window's pages now. */
+  private cardsOn: WebContentsView[] = [];
+
+  /**
+   * Each shown page that asks something has its card over it: just above its view, exactly its size, so it dims that page
+   * alone and nothing the page draws is over it. A page off screen has none, nor one the frame explains, nor one whose
+   * picture moves or that grows out of Peek: it's back with its page.
+   */
+  placeCards(): void {
+    if (this.window.isDestroyed() || !this.cardOver) return;
+    const peek = this.peekOnScreen && !this.peekGrowing ? this.peekView : null;
+    const pages = this.snapshots.active ? [] : [...this.panes.filter((v) => !this.hiddenPanes.has(v)), ...(peek ? [peek] : [])];
+    const next = pages.flatMap((page) => {
+      const contents = pageOf(page);
+      const card = contents ? this.cardOver?.(contents) : null;
+      return card && pageOf(card) ? [{ page, card, corners: page === peek ? radius.lg : frameRadius[platform] }] : [];
+    });
+    if (next.length === 0 && this.cardsOn.length === 0) return;
+    const root = this.window.contentView;
+    for (const card of this.cardsOn) if (!next.some((n) => n.card === card)) takeCardOff(root, card);
+    for (const { page, card, corners } of next) putCardOn(root, page, card, corners);
+    this.cardsOn = next.map((n) => n.card);
     this.placementChanged();
   }
 

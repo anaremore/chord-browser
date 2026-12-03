@@ -56,6 +56,8 @@ import { handle, send } from './ipc';
 import { DownloadManager } from './downloads';
 import { WebStore } from './extensions/webstore';
 import { observeContextMenusForTests, type ObservedItem } from './context-menu';
+import { linuxIcon, linuxProgram } from './app-links/linux-program';
+import { openLink } from './app-links/open';
 import { PermissionBroker } from './permissions';
 import { ScreenShareBroker, systemPickerFor } from './screen-share';
 import { AuthBroker } from './http-auth';
@@ -233,8 +235,11 @@ const safeBrowsing = new SafeBrowsing(
  * they never need the network, and otherwise keep the lists they were built with.
  */
 const adBlockingServer = app.isPackaged ? undefined : process.env['CHORD_AD_BLOCKING_URL']?.replace(/\/+$/, '') || undefined;
-/** What a page's first load waits for in its session: its proxy being set, and its chord's ad-blocking rules being on (#189). */
-const pageReady = pageGate<Session>({ proxy: (ses) => proxies.ready(ses), rules: (ses) => adBlocking.pending(ses) });
+/**
+ * What a page's first load waits for in its session: its proxy being set, its chord's ad-blocking rules being on (#189), and
+ * its extensions having their content scripts (#714).
+ */
+const pageReady = pageGate<Session>({ proxy: (ses) => proxies.ready(ses), rules: (ses) => adBlocking.pending(ses), scripts: (ses) => browser?.extensions.scriptsPending(ses) ?? null });
 const adBlocking = new AdBlocking(
   {
     bundledDir: join(import.meta.dirname, 'ad-blocking'),
@@ -390,9 +395,12 @@ function registerIpc(): void {
     if (command.t === 'agents.closeAll') return agents?.service?.chords?.closeAll(command.chordId);
     if (command.t === 'agents.undoClose') return agents?.service?.chords?.undoClose(command.token);
     if (command.t === 'agents.unshare') return agents?.service?.shares?.unshare(command.nodeId);
+    // An address that opens another program (#712): a card asks, and nothing is loaded.
+    if ((command.t === 'tab.navigate' || command.t === 'tab.open') && browser!.enteredProgram(w, command.url)) return;
     // An address you typed for an agent's tab: where it goes is yours (a site you keep private makes it a tab of yours),
     // and you take the tab over (S18 M2e-1), as a reload of yours does.
     if (command.t === 'tab.navigate') {
+      browser!.appLinks.left(command.nodeId);
       agents?.service?.chords?.takeOver(command.nodeId, undefined, { url: command.url });
       assistant?.userUsedTab(command.nodeId, 'an address you typed');
     }
@@ -571,6 +579,9 @@ function registerIpc(): void {
     await makeDefaultBrowser();
     return defaultBrowserStatus();
   });
+  handle('dialog:state', (_request, sender) => browser!.pageDialogState(sender));
+  handle('dialog:drawn', ({ id }, sender) => browser!.pageDialogDrawn(sender, id));
+  handle('dialog:answer', ({ id, ...answer }, sender) => browser!.answerPageDialog(sender, id, answer));
   handle('popover:state', (_request, sender) => browser!.popoverStateFor(sender, senderWindow(sender)));
   handle('popover:size', ({ width, height }, sender) => {
     const w = senderWindow(sender);
@@ -583,6 +594,7 @@ function registerIpc(): void {
   handle('find:query', ({ text, forward }, sender) => browser!.findFor(sender)?.query(text, forward));
   handle('find:close', (_request, sender) => browser!.findFor(sender)?.close());
   handle('permission:respond', ({ id, decision }) => permissions.respond(id, decision));
+  handle('appLink:respond', ({ id, open }, sender) => browser!.answerAppLink(sender, id, open));
   handle('assistant:view', (_request, sender) => assistant!.view(senderWindow(sender).id, true));
   handle('assistant:ask', ({ text, image }, sender) => assistant!.askAboutImage(senderWindow(sender).id, text, { mime: 'image/jpeg', ...image }));
   handle('assistant:do', (action, sender) => assistant!.act(senderWindow(sender).id, action));
@@ -800,8 +812,10 @@ if (!app.requestSingleInstanceLock()) {
 } else {
   // Links from other apps (Chord as the default browser) can arrive before the window does.
   const pendingUrls = urlsFromArgv(process.argv);
+  let windowsOpen = false;
   const openUrls = (urls: string[]) => {
-    if (browser) browser.openExternalUrls(urls);
+    // Not while its extensions load: the page would be without their content scripts (#721 r1, N1).
+    if (browser && windowsOpen) browser.openExternalUrls(urls);
     else pendingUrls.push(...urls);
   };
   app.on('second-instance', (_event, argv) => {
@@ -1058,8 +1072,9 @@ if (!app.requestSingleInstanceLock()) {
         // Its pages close and come back from their history on the new route (round 1 of #525: a reload left a page
         // with a beforeunload handler, or a POST's answer, on the old one), and its extensions' running workers start
         // again on it.
-        browser?.reroutePages(ses);
+        // First, so that the pages coming back wait for their content scripts (#714).
         void browser?.extensions.restartIn(ses);
+        browser?.reroutePages(ses);
       },
       failed: (ses) => {
         browser?.holdPages(ses);
@@ -1114,6 +1129,16 @@ if (!app.requestSingleInstanceLock()) {
       uiSession: ui,
       profileSession,
       permissions,
+      programs: {
+        own: app.getName(),
+        nameOf: ({ kind }) => (process.platform === 'linux' ? linuxProgram(kind).then((program) => program?.name ?? '') : app.getApplicationNameForProtocol(`${kind}:x`)),
+        iconOf: async ({ kind }) => {
+          if (process.platform === 'linux') return await linuxIcon((await linuxProgram(kind))?.icon ?? null);
+          const { icon } = await app.getApplicationInfoForProtocol(`${kind}:x`);
+          return icon.isEmpty() ? null : icon.toDataURL();
+        },
+        open: (link) => openLink(link, shell),
+      },
       screenShare,
       httpAuth,
       passkeys,
@@ -1202,6 +1227,8 @@ if (!app.requestSingleInstanceLock()) {
       },
       extensions: {
         root: join(app.getPath('userData'), 'Extensions'),
+        // A test is of the order, never of how fast the machine is (#721 r1, S2).
+        scriptsLimitMs: dev('CHORD_E2E_HOOKS') ? 60_000 : undefined,
         preloadPath: join(import.meta.dirname, '../preload/extensions.cjs'),
         unpackWorkerPath: join(import.meta.dirname, 'extension-unpack.js'),
         webStore: new WebStore({
@@ -1362,6 +1389,8 @@ if (!app.requestSingleInstanceLock()) {
     browser.agentContents = (contents, nodeId) => agents?.service?.chords?.wire(contents, nodeId);
     browser.agentHeld = (nodeId, what, detail, from) => agents?.service?.chords?.note(nodeId, what, detail, from);
     browser.userNavigates = (contents, going) => {
+      const nodeId = browser!.tabs.nodeFor(contents);
+      if (nodeId) browser!.appLinks.left(nodeId);
       agents?.service?.chords?.takeOverPage(contents, going);
       assistant?.userMovedPage(contents, going === 'back' ? 'Back' : going === 'forward' ? 'Forward' : typeof going === 'object' ? 'a page you opened' : going === 'stay' ? 'your answer to a warning' : 'a reload');
     };
@@ -1774,6 +1803,8 @@ if (!app.requestSingleInstanceLock()) {
         safeBrowsingCheck: (urls: string[]) => safeBrowsing.check(urls, 'frame'),
         /** Effects: the saved sites, what each page has, and how long applying and checking took (ms). */
         effects: () => browser!.effects.inspect(),
+        /** An extension's rulesets turned on again, while its worker answers for its pages (#686). */
+        extensionRulesets: (id: string, rulesets: string[]) => browser!.extensions.turnOnForTests('default', id, rulesets),
         /** Sync: write what's waiting now (not 3 s after the last change), and look at the folder now (not at the next watch or poll). */
         syncWrite: async () => {
           await store.flush();
@@ -1838,6 +1869,7 @@ if (!app.requestSingleInstanceLock()) {
       browser.extensions.start((dev('CHORD_LOAD_EXTENSION') ?? '').split(delimiter).filter(Boolean)).then(() => mark('extensions loaded')),
       adBlocking.loaded().then(() => mark('ad blocking loaded (or its 3 s cap)')),
     ]);
+    windowsOpen = true;
     // Launched to open a link: just its mini window, quickly; your windows come back when you want them.
     if (pendingUrls.length > 0) browser.openExternalUrls(pendingUrls.splice(0));
     else browser.start();

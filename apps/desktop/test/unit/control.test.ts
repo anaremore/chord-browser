@@ -919,6 +919,40 @@ describe('Never read, through a redirect (security review)', () => {
   });
 });
 
+describe('a Never read site’s frame in a page (#734)', () => {
+  it('no picture, nothing kept as read, and the chat says why; the site’s name is in neither', async () => {
+    const t = setup();
+    const contents = t.browser.tabs.get('n1')!.webContents as unknown as { mainFrame?: unknown };
+    const main = { url: 'https://news.test/a', origin: 'https://news.test' };
+    contents.mainFrame = Object.assign(main, { framesInSubtree: [main, { url: 'https://private.test/widget', origin: 'https://private.test' }] });
+    const out = await t.call('tab_screenshot', { tab_id: t.scope.refs.refFor('n1') });
+    expect([out.isError, out.image]).toEqual([true, undefined]);
+    expect(refusal(out).refused).toBe('No picture was taken: part of this page is from a site the user keeps private, and the picture would show it. Read the page as text instead, which leaves that part out.');
+    expect([...t.scope.memory.read]).toEqual([]);
+    expect(t.activity).toEqual(['Didn’t take a picture of “Article”']);
+    expect(t.details).toEqual(['Part of the page is from a site on your Never read list']);
+    expect(JSON.stringify([out, t.activity, t.details])).not.toContain('private.test');
+  });
+
+  it('the list is the one in Settings at each look: a site put on it as the picture is taken counts', async () => {
+    let never: readonly string[] = [];
+    const t = setup({ onCapture: () => void (never = ['ads.test']) });
+    (t.scope as { neverSites: () => readonly string[] }).neverSites = () => never;
+    const contents = t.browser.tabs.get('n1')!.webContents as unknown as { mainFrame?: unknown };
+    const main = { url: 'https://news.test/a', origin: 'https://news.test' };
+    contents.mainFrame = Object.assign(main, { framesInSubtree: [main, { url: 'https://ads.test/', origin: 'https://ads.test' }] });
+    const out = await t.call('tab_screenshot', { tab_id: t.scope.refs.refFor('n1') });
+    expect([out.image, String(refusal(out).refused).slice(0, 21)]).toEqual([undefined, 'No picture was taken:']);
+  });
+
+  it('the tab went to another page as it was taken: no picture, in the usual words', async () => {
+    const t = setup({ onCapture: () => void t.pages.get('n1')!.events.emit('did-frame-navigate', {}, 'https://news.test/b', 200, 'OK', true) });
+    const out = await t.call('tab_screenshot', { tab_id: t.scope.refs.refFor('n1') });
+    expect([out.image, refusal(out).refused]).toEqual([undefined, 'Could not take the picture.']);
+    expect([...t.scope.memory.read]).toEqual([]);
+  });
+});
+
 describe('A shared tab is read only on its site (S18 M1e, review 1 of #96)', () => {
   const ELSEWHERE = 'https://elsewhere.test/page';
   const formAt = (url: string) => async () => ({ url, forms: [], controls: [], truncated: false });
@@ -3463,6 +3497,20 @@ describe('acting through the gate (S18 M2c)', () => {
           const said = json ? (json.data?.refused ?? json.data?.error ?? json.refused ?? json.error) : out.text;
           expect(said, `${whose}: ${tool}`).toBe(crashedWords);
         }
+      }
+    });
+
+    it('a page waiting for your answer to its own question (#240): every tool says so at once, and once you’ve answered it reads as ever', async () => {
+      for (const [tool, args] of [['read_tab', {}], ['snapshot', {}], ['tab_screenshot', {}], ['click', { ref: 'e1' }], ['navigate', { url: 'https://news.test/b' }], ['read_form', {}], ['page_diagnostics', {}]] as [string, Record<string, unknown>][]) {
+        const t = await acting({ act: { siteAllowed: () => true } });
+        const state = t.browser.store.state;
+        let asking = true;
+        Object.defineProperty(t.browser.store, 'state', { configurable: true, get: () => ({ ...state, live: { n1: { asking } } }) });
+        const out = await t.call(tool, { tab_id: t.tab, ...args });
+        const json = out.text?.startsWith('{') ? (JSON.parse(out.text) as { data?: { refused?: string; error?: string }; error?: string; refused?: string }) : null;
+        expect(json ? (json.data?.refused ?? json.data?.error ?? json.refused ?? json.error) : out.text, tool).toBe(CONTROL_REFUSALS.asking);
+        asking = false;
+        expect((await t.call('read_tab', { tab_id: t.tab })).text ?? '', `${tool}, then read`).not.toContain(CONTROL_REFUSALS.asking);
       }
     });
 

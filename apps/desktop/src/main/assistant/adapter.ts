@@ -6,7 +6,7 @@
  * server and no token to leak; the process is the thread's scope.
  */
 import { execFile } from 'node:child_process';
-import type { AssistantContextUsage, AssistantProvider, AssistantToolSpec } from '@chord/core';
+import type { AssistantCli, AssistantContextUsage, AssistantProvider, AssistantToolSpec } from '@chord/core';
 import type { ToolOutput } from '../control/scope';
 import type { Launch } from './detect';
 
@@ -25,9 +25,18 @@ export interface SessionEvents {
   /** The provider's session id: Claude's (Chord picks it) or Codex's thread id. Stored to resume. */
   onSessionId(id: string): void;
   onText(delta: string): void;
-  /** A tool call. Resolves when Chord has an answer, which may wait on an approval card. */
-  onTool(name: string, args: Record<string, unknown>): Promise<ToolOutput>;
+  /**
+   * A tool call. Resolves when Chord has an answer, which may wait on an approval card. `goingOn`: not the model's, but Chord
+   * reading on in the page the model was just let read (a local model's: S21).
+   */
+  onTool(name: string, args: Record<string, unknown>, goingOn?: boolean): Promise<ToolOutput>;
   onTurnEnd(outcome: { status: 'done' | 'interrupted' | 'error'; error?: ProviderError }): void;
+  /** A model on this computer started loading into memory, or is done (Ollama). Never after the turn it was for ends. */
+  onLoading?(on: boolean): void;
+  /** A tool call Chord didn't run, said in the chat's steps so it doesn't look broken (a local model's, S21). */
+  onNotAllowed?(name: string): void;
+  /** What this reply is from has text that may be written for an AI (plantedText): its passages, for the note beside it. */
+  onPlanted?(passages: readonly string[]): void;
   /** How full the model's context is, when the CLI reports both the tokens and the window. */
   onUsage?(usage: AssistantContextUsage): void;
   /** Codex started making an image (its image tool); `onImage` follows with it, or without one if it failed. */
@@ -81,7 +90,7 @@ export interface AssistantSession {
 }
 
 /** DESIGN.md §7.8's error copy, per provider. */
-export function errorCopy(provider: AssistantProvider, kind: ProviderErrorKind, detail = ''): string {
+export function errorCopy(provider: AssistantCli, kind: ProviderErrorKind, detail = ''): string {
   const name = provider === 'claude' ? 'Claude Code' : 'Codex';
   const login = provider === 'claude' ? 'claude auth login' : 'codex login';
   switch (kind) {

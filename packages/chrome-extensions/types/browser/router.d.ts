@@ -52,6 +52,11 @@ export interface Rule {
      * Which extension a content script is of is its word alone, so this is for what an extension has opened to them.
      */
     content?: (extensionId: string) => boolean;
+    /**
+     * Its answer, or what it sends, has tabs in it, each as the extension may see it (`permissions.tabFor`). Said for the test
+     * that runs each as an extension with no permissions (`test/tab-access.test.ts`).
+     */
+    tabs?: true;
 }
 export declare class ExtensionRouter {
     session: Electron.Session;
@@ -119,6 +124,8 @@ export declare class ExtensionRouter {
      * ID goes first: two extensions' content scripts in one page hear on the same channel.
      */
     sendEventAsync(targetExtensionId: string | undefined, eventName: string, ...args: any[]): Promise<boolean>;
+    /** Chord: to each extension that listens, what `argsFor` gives it; nothing for null. For what not every extension may see. */
+    sendToEach(eventName: string, argsFor: (extensionId: string) => any[] | null): void;
     /** Broadcasts extension event to all extension hosts listening for it. */
     broadcastEvent(eventName: string, ...args: any[]): void;
 }

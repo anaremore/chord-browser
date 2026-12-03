@@ -120,6 +120,12 @@ describe('IPC contract', () => {
     expect(RendererCommand.safeParse({ t: 'chord.delete', chordId: 'c' }).success).toBe(false);
   });
 
+  it('a page’s question is its own card’s: no other view of Chord’s sees or answers one, and the card has nothing else (#240)', () => {
+    for (const channel of ['dialog:state', 'dialog:drawn', 'dialog:answer'] as const) expect(invokeChannels[channel].roles).toEqual(['dialog']);
+    const its = Object.entries(invokeChannels).filter(([, c]) => (c.roles as readonly string[]).includes('dialog'));
+    expect(its.map(([name]) => name).sort()).toEqual(['dialog:answer', 'dialog:drawn', 'dialog:state', 'system:info']);
+  });
+
   it('keeps privileged channels away from the wrong roles', () => {
     expect(invokeChannels['nav:command'].roles).not.toContain('popover');
     expect(invokeChannels['overlay:open'].roles).toEqual(['shell']);
