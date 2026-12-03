@@ -76,20 +76,33 @@ Extensions are told apart, and given what they ask for, as in Chrome.
   - `crx-msg-remote` is gone, with the option to call for another session.
 - **`src/browser/api/site-access.ts`** *(new)*: whether host permissions cover a site, by the address's own parts (http and https).
 - **`src/browser/api/cookies.ts`**: the `cookies` permission and access to the cookie's site, for each call and each change. There's one
-  store, and partitioned cookies can't be told apart: any other store, or a `partitionKey`, is refused.
-- **`src/browser/api/permissions.ts`**: `has()` and `canReach()`, for the other APIs.
+  store, and partitioned cookies can't be told apart: any other store, or a `partitionKey` with a site in it, is refused. `getAll()` leaves
+  out what the extension can't reach; the others fail, as in Chrome.
+- **`src/browser/api/permissions.ts`**: `has()` and `canReach()`, for the other APIs. In Manifest V3, sites are `host_permissions` alone.
 - **`src/browser/api/web-navigation.ts`, `notifications.ts`, `context-menus.ts`**: need their permission. Context menu items are kept by
   extension and ID, so two extensions can use the same one.
 - **`src/browser/api/browser-action.ts`**: a popup is a page of the extension's own. The parts for the library's own toolbar element are
   gone: `activate`, the observers, `activateContextMenu` and the `crx://` protocol (Chord draws its own buttons).
 - **`src/browser/api/tabs.ts`**: `insertCSS` needs access to the site; removing a tab that isn't there sends nothing.
-- **`src/browser/api/common.ts`**: tabs and windows open websites, the extension's own pages, and `data:`, `about:` and `blob:` addresses.
+- **`src/browser/api/common.ts`**: tabs and windows open websites, their source (`view-source:` with http or https), the extension's own
+  pages, and `data:`, `about:` and `blob:` addresses. Not files, nor a file's source, nor `mailto:` and other apps' addresses
+  (Chord has no prompt for opening another app, and refuses them in every tab).
 - **`src/browser/api/storage.ts`**, **`lib/storage-area/index.ts`**: `storage.session.setAccessLevel` works.
 - **`src/browser/api/lib/native-messaging-host.ts`**, **`runtime.ts`**: a native host is its page's or service worker's: it hears only from
-  it, and stops when that goes or its extension unloads, also while still starting. A service worker is kept running while a port is
+  it, and stops when that goes or its extension unloads, also while still starting: its input is closed, so it still reads
+  what was said last, and it's made to stop after 2 s. Its manifest has to be of the name asked for, and on Windows its path can be from
+  the manifest's folder. What it wrote as
+  it exited is still heard, and at most 64 MB waits for one that doesn't read. A service worker is kept running while a port is
   open. `sendNativeMessage` fails when its host exits without an answer; before, it waited for good. Chrome's own messages say why.
 - **`src/preload.ts`**, **`src/renderer/index.ts`**, **`event.ts`**: only an extension's own pages and service worker, and content scripts'
   worlds, get the APIs, each tied to its extension, with nothing of the library's left for the extension's script. An API that isn't
   granted isn't there. Content scripts no longer get `action`, `commands`, `runtime.openOptionsPage` or native messaging. A call that
   fails with a callback sets `chrome.runtime.lastError`. Two extensions' content scripts in one page each hear their own events.
 - **Removed:** `src/browser-action.ts` (`<browser-action-list>`) and `src/browser/partition.ts`: Chord used neither.
+
+**Limits, until Chord can ask for more permissions.** Chord refuses every `permissions.request`, and gives nothing for `activeTab`
+(Chrome lets an extension at the tab you click it on). So some extensions do less than in Chrome:
+
+- one with `cookies` whose sites are optional, or that has only `activeTab`, can't reach any cookies;
+- a Manifest V2 one with only `activeTab` can't use `tabs.insertCSS`;
+- an API behind an optional permission (`contextMenus`, `notifications`, `webNavigation`, `cookies`, native messaging) isn't there.

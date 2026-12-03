@@ -113,14 +113,18 @@ const scriptableOriginContains = (granted: string, requested: string) => {
   )
 }
 
+// Chord: in Manifest V3, sites are `host_permissions` alone: one among the permissions is nothing, as in Chrome.
+const sitesAmong = (manifest: chrome.runtime.Manifest, permissions: string[] | undefined) =>
+  manifest.manifest_version === 3 ? [] : (permissions || []).filter(isOriginPermission)
+
 const getRequiredExplicitOrigins = (manifest: chrome.runtime.Manifest) => [
   ...(manifest.host_permissions || []),
-  ...((manifest.permissions || []).filter(isOriginPermission) as string[]),
+  ...sitesAmong(manifest, manifest.permissions),
 ]
 
 const getOptionalExplicitOrigins = (manifest: chrome.runtime.Manifest) => [
   ...(manifest.optional_host_permissions || []),
-  ...((manifest.optional_permissions || []).filter(isOriginPermission) as string[]),
+  ...sitesAmong(manifest, manifest.optional_permissions),
 ]
 
 const normalizeOrigins = (origins: string[]) =>

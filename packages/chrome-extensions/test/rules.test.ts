@@ -77,6 +77,6 @@ it('each call the extension side makes has a handler', () => {
 })
 
 it('the channels main listens on are these alone', () => {
-  const channels = [...sources('browser').matchAll(/(?:ipcMain|\.ipc)\.(?:handle|on)\(\s*([^,]+),/g)].map((m) => m[1]!.trim())
+  const channels = [...sources('browser').matchAll(/(?:ipcMain|\bipc)\.(?:handle|on)\(\s*([^,]+),/g)].map((m) => m[1]!.trim())
   expect([...new Set(channels)].sort()).toEqual(["'crx-add-listener'", "'crx-msg'", "'crx-remove-listener'", 'channel'])
 })

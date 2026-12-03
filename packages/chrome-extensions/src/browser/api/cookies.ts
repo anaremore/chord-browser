@@ -60,7 +60,9 @@ export class CookiesAPI {
     if (storeId !== undefined && storeId !== null && storeId !== CookieStoreID.Default) {
       throw new Error(`Invalid cookie store id: "${String(storeId)}".`)
     }
-    if (partitionKey !== undefined && partitionKey !== null) throw new Error('Partitioned cookies are not supported.')
+    // One with no site in it names no partition.
+    const { topLevelSite } = (partitionKey ?? {}) as { topLevelSite?: unknown }
+    if (topLevelSite !== undefined && topLevelSite !== null) throw new Error('Partitioned cookies are not supported.')
   }
 
   /** Chord: whether an extension may see a cookie: by the cookie's own site. */
@@ -87,9 +89,11 @@ export class CookiesAPI {
   ): Promise<chrome.cookies.Cookie[]> {
     const asked = details ?? {}
     this.checkStore(asked)
-    const url = asked.url === undefined || asked.url === null ? undefined : this.siteOf(event, asked)
+    // Of a site it can't reach, none, rather than refused: as Chrome, which only leaves out what's out of reach here.
+    const url = asked.url === undefined || asked.url === null ? undefined : siteAddress(asked.url)
+    if (url === null) throw new Error(`Invalid url: "${String(asked.url)}".`)
     const cookies = await this.cookies.get({
-      ...(url ? { url } : {}),
+      ...(url ? { url: url.href } : {}),
       name: asked.name,
       domain: asked.domain,
       path: asked.path,

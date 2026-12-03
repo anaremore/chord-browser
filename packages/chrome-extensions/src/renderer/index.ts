@@ -101,7 +101,11 @@ function mainWorldScript(isContentScript: boolean, given?: Bridge, claim?: strin
   const manifest: chrome.runtime.Manifest =
     (chrome.runtime?.id && chrome.runtime.getManifest?.()) || ({} as any)
 
-  /** Chord: whether its manifest has a permission. An API it wasn't granted isn't there, as in Chrome. */
+  /**
+   * Chord: whether its manifest has a permission. An API it wasn't granted isn't there, as in Chrome.
+   * Optional ones aren't looked at, as Chord gives none yet (ExtensionHost's `requestPermissions`). Once it asks for them, an
+   * API has to come with the answer, and after a relaunch: main's `permissions.has()` knows what was given, and this doesn't.
+   */
   const granted = (permission: string) =>
     ((manifest.permissions as string[] | undefined) ?? []).includes(permission)
 

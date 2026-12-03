@@ -12,6 +12,7 @@ import { radius } from '@chord/tokens';
 import { WebContentsView, type Session } from 'electron';
 import { toWindowRect, type AppWindow, type FloatingView } from '../window';
 import { POPUP_MAX, popupPosition, popupSize } from './geometry';
+import { openableFrom } from './links';
 import { parseSizeMessage, SIZER_SCRIPT, SIZER_WORLD } from './sizer';
 import { pageOf } from '../view-page';
 
@@ -100,7 +101,8 @@ export class ExtensionPopup implements FloatingView {
     contents.once('destroyed', () => this.close());
     // Links open as tabs; the popup itself stays on the extension's own pages.
     contents.setWindowOpenHandler(({ url }) => {
-      if (/^(https?|chrome-extension):/i.test(url)) options.openTab(url);
+      const openable = openableFrom(contents, url);
+      if (openable) options.openTab(openable);
       return { action: 'deny' };
     });
     contents.on('will-navigate', (event, url) => {

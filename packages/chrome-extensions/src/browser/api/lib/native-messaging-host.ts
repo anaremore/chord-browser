@@ -83,7 +83,10 @@ async function readNativeMessagingHostConfig(
     try {
       const data = await fs.readFile(filePath)
       const config = JSON.parse(data.toString())
-      if (isValidConfig(config)) {
+      // Chord: the one asked for, by its own name too; and its app's whole path, but on Windows, where it can be from here.
+      if (isValidConfig(config) && config.name === application) {
+        if (process.platform === 'win32') config.path = path.resolve(path.dirname(filePath), config.path)
+        else if (!path.isAbsolute(config.path)) continue
         d('read config in %s', filePath, config)
         return config
       } else {
@@ -112,94 +115,89 @@ const NATIVE_ERRORS = {
   badMessage: 'Error when communicating with the native messaging host.',
 }
 
+/** The most that waits for a host that doesn't read (Chrome's own largest message to one). */
+const MAX_WAITING_BYTES = 64 * 1024 * 1024
+/** After a host has exited, how long what it wrote is waited for: a process it started can hold its output open. */
+const LAST_OUTPUT_MS = 500
+/** A host whose input is closed, how long before it's made to stop. */
+const GRACE_MS = 2000
+
 /**
- * Chord: the page or service worker a host was opened by. Messages come from it alone and go to it alone, and it's told of
- * as gone once its document or worker is.
+ * Chord: the page or service worker a host was opened by. Messages come from it alone and go to it alone, and the host ends
+ * once it's gone.
  */
 interface Owner {
   listen(channel: string, callback: (message: unknown) => void): () => void
-  send(channel: string, ...args: unknown[]): void
+  /** False once it's gone: nothing was sent. */
+  send(channel: string, ...args: unknown[]): boolean
   /** Kept running while a host is open: an idle service worker is stopped, and an app's messages would end with it. */
   keep(): () => void
-  onGone(callback: () => void): () => void
+  isThere(): boolean
+  /** Its tab, for a page; its version, for a service worker. */
+  contents?: Electron.WebContents
+  versionId?: number
+  frameTreeNodeId?: number
 }
 
+/** Runs it, for one whose page or worker can have gone: false if it threw. */
 const attempt = (act: () => void) => {
   try {
     act()
+    return true
   } catch (error) {
     d('its page or worker is gone: %s', error)
+    return false
   }
 }
 
-const ownerOf = (event: ExtensionEvent, session: Electron.Session): Owner => {
+const ownerOf = (event: ExtensionEvent): Owner => {
+  const listenOn = (ipc: { on(c: string, f: any): unknown; off(c: string, f: any): unknown }, channel: string, callback: (message: unknown) => void) => {
+    const heard = (_event: unknown, message: unknown) => callback(message)
+    ipc.on(channel, heard)
+    return () => void attempt(() => void ipc.off(channel, heard))
+  }
+
   if (event.type === 'service-worker') {
     const worker = event.sender
-    const { versionId } = worker
+    const isThere = () => attempt(() => void worker.scope) && !worker.isDestroyed()
     return {
-      listen(channel, callback) {
-        const heard = (_event: unknown, message: unknown) => callback(message)
-        worker.ipc.on(channel, heard)
-        return () => attempt(() => void worker.ipc.off(channel, heard))
-      },
-      send: (channel, ...args) => attempt(() => !worker.isDestroyed() && worker.send(channel, ...args)),
+      versionId: worker.versionId,
+      isThere,
+      listen: (channel, callback) => listenOn(worker.ipc, channel, callback),
+      send: (channel, ...args) => isThere() && attempt(() => worker.send(channel, ...args)),
       keep() {
         let task: { end(): void } | undefined
-        attempt(() => (task = worker.startTask()))
-        return () => attempt(() => task?.end())
-      },
-      onGone(callback) {
-        const changed = (details: { versionId: number; runningStatus: string }) => {
-          if (details.versionId === versionId && details.runningStatus === 'stopped') callback()
-        }
-        session.serviceWorkers.on('running-status-changed', changed as never)
-        return () => void session.serviceWorkers.off('running-status-changed', changed as never)
+        attempt(() => void (task = worker.startTask()))
+        return () => void attempt(() => task?.end())
       },
     }
   }
 
   const { sender: contents, frame } = event
   const { origin, frameTreeNodeId } = frame
+  const isThere = () => {
+    try {
+      return !frame.isDestroyed() && !frame.detached && frame.origin === origin
+    } catch {
+      return false
+    }
+  }
   return {
-    listen(channel, callback) {
-      const heard = (_event: unknown, message: unknown) => callback(message)
-      frame.ipc.on(channel, heard)
-      return () => attempt(() => void frame.ipc.off(channel, heard))
-    },
-    send: (channel, ...args) =>
-      attempt(() => {
-        if (!frame.isDestroyed() && !frame.detached && frame.origin === origin) frame.send(channel, ...args)
-      }),
+    contents,
+    frameTreeNodeId,
+    isThere,
+    listen: (channel, callback) => listenOn(frame.ipc, channel, callback),
+    send: (channel, ...args) => isThere() && attempt(() => frame.send(channel, ...args)),
     keep: () => () => undefined,
-    onGone(callback) {
-      // A new document in its frame, or in one it's inside.
-      const navigated = (_e: unknown, _url: string, _code: number, _text: string, isMainFrame: boolean, processId: number, routingId: number) => {
-        let same = isMainFrame
-        try {
-          same ||= frame.isDestroyed() || frame.detached
-          same ||= webFrameMain.fromId(processId, routingId)?.frameTreeNodeId === frameTreeNodeId
-        } catch {
-          same = true
-        }
-        if (same) callback()
-      }
-      contents.on('did-frame-navigate', navigated)
-      contents.once('destroyed', callback)
-      contents.once('render-process-gone', callback)
-      return () =>
-        attempt(() => {
-          contents.off('did-frame-navigate', navigated)
-          contents.off('destroyed', callback)
-          contents.off('render-process-gone', callback)
-        })
-    },
   }
 }
 
 /** One native host's process, from its launch to its end. `ended` is called once, whatever ends it. */
 export class NativeMessagingHost {
   private process?: ReturnType<typeof spawn>
-  private pending: unknown[] = []
+  /** What's waiting for it to start. */
+  private pending: Buffer[] = []
+  private pendingBytes = 0
   private over = false
   private reader = new NativeMessageReader()
 
@@ -215,13 +213,21 @@ export class NativeMessagingHost {
     })
   }
 
-  /** Stops it, and any launch still under way: nothing starts after. */
+  /**
+   * Stops it, and any launch still under way: nothing starts after. Its input is closed, which is how a host hears that it's
+   * over, after what was last said to it; one still there after that is made to stop. As Chrome does.
+   */
   end(error?: string) {
     if (this.over) return
     this.over = true
     this.pending = []
-    this.process?.kill()
+    const host = this.process
     this.process = undefined
+    if (host && host.exitCode === null && host.signalCode === null) {
+      host.stdin!.end()
+      const made = setTimeout(() => host.kill('SIGKILL'), GRACE_MS)
+      host.once('exit', () => clearTimeout(made))
+    }
     this.ended(error)
   }
 
@@ -259,26 +265,39 @@ export class NativeMessagingHost {
       d('error: %s', error)
       this.end(NATIVE_ERRORS.failed)
     })
+    // Over once its output is: an answer it wrote as it exited can come after the exit.
+    host.on('close', () => this.end(NATIVE_ERRORS.exited))
     host.on('exit', (code) => {
       d('exited %d', code)
-      this.end(NATIVE_ERRORS.exited)
+      setTimeout(() => this.end(NATIVE_ERRORS.exited), LAST_OUTPUT_MS)
     })
 
-    for (const message of this.pending.splice(0)) this.send(message)
+    for (const frame of this.pending.splice(0)) this.write(frame)
+    this.pendingBytes = 0
   }
 
   send(message: unknown) {
     if (this.over) return
-    if (!this.process) {
-      this.pending.push(message)
-      return
-    }
-    // Chord: the length is in bytes, not characters.
+    let frame: Buffer
     try {
-      this.process.stdin!.write(encodeNativeMessage(message))
+      // Chord: the length is in bytes, not characters.
+      frame = encodeNativeMessage(message)
     } catch (error) {
       d('send: not a message: %s', error)
-      this.end(NATIVE_ERRORS.badMessage)
+      return this.end(NATIVE_ERRORS.badMessage)
+    }
+    this.write(frame)
+  }
+
+  private write(frame: Buffer) {
+    if (this.over) return
+    const waiting = this.process ? this.process.stdin!.writableLength : this.pendingBytes
+    if (waiting + frame.length > MAX_WAITING_BYTES) return this.end(NATIVE_ERRORS.badMessage)
+    if (this.process) {
+      this.process.stdin!.write(frame)
+    } else {
+      this.pending.push(frame)
+      this.pendingBytes += frame.length
     }
   }
 
@@ -300,84 +319,122 @@ export class NativeMessagingHost {
   }
 }
 
+interface Open {
+  extensionId: string
+  /** None for a host of one message. */
+  connectionId?: string
+  owner: Owner
+  host: NativeMessagingHost
+}
+
 /**
  * Chord: a session's native hosts. Each is its extension's, and the page's or service worker's that opened it: it ends when
- * that goes, when its extension unloads, or when it's closed.
+ * that goes, when its extension unloads, or when it's closed. One listener watches for all of them.
  */
 export class NativeMessagingHosts {
-  private hosts = new Map</* extensionId */ string, Map</* connectionId */ string, NativeMessagingHost>>()
-  /** Those for one message each. */
-  private once = new Map</* extensionId */ string, Set<NativeMessagingHost>>()
+  private open = new Set<Open>()
+  private watched = new WeakSet<Electron.WebContents>()
 
-  constructor(private session: Electron.Session) {
+  constructor(session: Electron.Session) {
     const sessionExtensions = session.extensions || session
-    sessionExtensions.on('extension-unloaded', (_event, { id }) => {
-      for (const host of [...(this.hosts.get(id)?.values() ?? []), ...(this.once.get(id) ?? [])]) host.end()
+    sessionExtensions.on('extension-unloaded', (_event, { id }) => this.endWhere((o) => o.extensionId === id))
+    session.serviceWorkers.on('running-status-changed', ({ versionId, runningStatus }) => {
+      if (runningStatus === 'stopped') this.endWhere((o) => o.owner.versionId === versionId)
     })
+  }
+
+  private endWhere(which: (open: Open) => boolean) {
+    for (const open of [...this.open].filter(which)) open.host.end()
+  }
+
+  /** A page's tab, watched once for all its hosts: a new document in a host's frame or in one it's inside, or the tab's end. */
+  private watch(contents: Electron.WebContents) {
+    if (this.watched.has(contents)) return
+    this.watched.add(contents)
+    const all = () => this.endWhere((o) => o.owner.contents === contents)
+    contents.on('did-frame-navigate', (_e, _url, _code, _text, isMainFrame, processId, routingId) => {
+      let navigated: number | undefined
+      attempt(() => void (navigated = webFrameMain.fromId(processId, routingId)?.frameTreeNodeId))
+      this.endWhere(({ owner }) => owner.contents === contents && (isMainFrame || !owner.isThere() || owner.frameTreeNodeId === navigated))
+    })
+    contents.on('render-process-gone', all)
+    contents.once('destroyed', all)
+  }
+
+  private start(
+    event: ExtensionEvent,
+    application: unknown,
+    connectionId: string | undefined,
+    received: (message: unknown, open: Open) => void,
+    ended: (error: string | undefined, owner: Owner) => void,
+  ): Open {
+    const owner = ownerOf(event)
+    const done = owner.keep()
+    const open: Open = {
+      extensionId: event.extension.id,
+      connectionId,
+      owner,
+      host: new NativeMessagingHost(
+        event.extension.id,
+        application,
+        (message) => received(message, open),
+        (error) => {
+          this.open.delete(open)
+          done()
+          ended(error, owner)
+        },
+      ),
+    }
+    this.open.add(open)
+    if (owner.contents) this.watch(owner.contents)
+    return open
+  }
+
+  private find(extensionId: string, connectionId: unknown) {
+    return [...this.open].find((o) => o.extensionId === extensionId && o.connectionId !== undefined && o.connectionId === connectionId)
   }
 
   /** All of it at once, with no `await`: the page's first message can be right behind. */
   connect(event: ExtensionEvent, connectionId: unknown, application: unknown) {
-    const { id } = event.extension
-    if (typeof connectionId !== 'string' || !CONNECTION_ID.test(connectionId)) throw new Error('Invalid connection')
-    const own = this.hosts.get(id) ?? new Map<string, NativeMessagingHost>()
-    if (own.has(connectionId)) throw new Error('Invalid connection')
-
-    const owner = ownerOf(event, this.session)
+    if (typeof connectionId !== 'string' || !CONNECTION_ID.test(connectionId) || this.find(event.extension.id, connectionId)) {
+      throw new Error('Invalid connection')
+    }
     const channel = `crx-native-msg-${connectionId}`
-    const off: (() => void)[] = []
-    const host = new NativeMessagingHost(
-      id,
+    let off = () => undefined as void
+    const { owner, host } = this.start(
+      event,
       application,
-      (message) => owner.send(channel, message),
-      (error) => {
-        for (const undo of off) undo()
-        own.delete(connectionId)
-        if (own.size === 0) this.hosts.delete(id)
-        owner.send(`${channel}-disconnect`, error)
+      connectionId,
+      // Its page found gone as it's told something: so is the host.
+      (message, open) => {
+        if (!open.owner.send(channel, message)) open.host.end()
+      },
+      (error, to) => {
+        off()
+        to.send(`${channel}-disconnect`, error)
       },
     )
-    own.set(connectionId, host)
-    this.hosts.set(id, own)
-    off.push(
-      owner.listen(channel, (message) => host.send(message)),
-      owner.keep(),
-      owner.onGone(() => host.end()),
-    )
+    off = owner.listen(channel, (message) => host.send(message))
   }
 
   /** One of the extension's own: another's, or one that's gone, is none. */
   disconnect(extensionId: string, connectionId: unknown) {
-    if (typeof connectionId === 'string') this.hosts.get(extensionId)?.get(connectionId)?.end()
+    this.find(extensionId, connectionId)?.host.end()
   }
 
   /** One message to a host of its own, and its first answer. */
   sendOnce(event: ExtensionEvent, application: unknown, message: unknown): Promise<unknown> {
-    const { id } = event.extension
-    const owner = ownerOf(event, this.session)
-    const own = this.once.get(id) ?? new Set<NativeMessagingHost>()
-    this.once.set(id, own)
     return new Promise((resolve, reject) => {
-      const off: (() => void)[] = []
-      const host: NativeMessagingHost = new NativeMessagingHost(
-        id,
+      const { host } = this.start(
+        event,
         application,
-        (answer) => {
+        undefined,
+        (answer, open) => {
           resolve(answer)
-          host.end()
+          open.host.end()
         },
-        (error) => {
-          for (const undo of off) undo()
-          own.delete(host)
-          if (own.size === 0) this.once.delete(id)
-          // Nothing, if it was answered.
-          reject(new Error(error ?? NATIVE_ERRORS.exited))
-        },
-      )
-      own.add(host)
-      off.push(
-        owner.keep(),
-        owner.onGone(() => host.end()),
+        // Nothing, if it was answered.
+        (error) => reject(new Error(error ?? NATIVE_ERRORS.exited)),
       )
       host.send(message)
     })

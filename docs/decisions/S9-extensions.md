@@ -183,9 +183,13 @@ Option (b), the Patron License, costs a recurring sponsorship and doesn't cover 
 - **`chrome.windows`** maps onto Chord windows (`BaseWindow`). `create({type: 'popup'})` (password-manager "pop out") opens a child popup window like OAuth popups (§9).
 - **Context menus:** append `getContextMenuItems(contents, params)` to Chord's native `Menu.popup()` in `context-menu.ts`.
 - **Options pages:** open as a normal tab (`runtime.openOptionsPage`, `options_ui`).
-- **Permission prompt at install:**
+- **Permission prompt at install** (planned; *not built as of 2026-12-03*: an extension is added without one):
   - The popover lists Chrome's warning strings. Electron supports `chrome.management.getPermissionWarningsByManifest` ✅ (docs); whether main can reach it is ⚠ untested.
-  - Optional-permission requests (`permissions.request`) use the same prompt through the library's `requestPermissions` hook.
+  - Optional-permission requests (`permissions.request`) would use the same prompt through the library's `requestPermissions` hook.
+    *As built:* that hook refuses every request, without asking.
+  - **Limits until then** *(2026-12-03)*: an extension has what its manifest requires, and no more. One whose sites or APIs are optional, or
+    that counts on `activeTab`, does less than in Chrome: no cookies of those sites, no `tabs.insertCSS`, no API it would have asked for. See
+    `packages/chrome-extensions/CHORD-CHANGES.md`.
 - **Keyboard:**
   - Extension `commands` register in Chord's shortcut registry as page-first keys, unassigned unless `suggested_key` is set.
   - `_execute_action` opens the popup.
