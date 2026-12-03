@@ -39,7 +39,7 @@ class FakeOllama {
   private readonly parts = [
     'A page said it like this:\n\n> Three notes make a chord.\n> Two',
     ' don’t:\n> - **root**\n> - *third*\n\n---\n\n| Kind | How it’s made | Instruments | Pronunciation | Abbreviation | How it sounds |\n|:--',
-    '-|---|---|---|:-:|---:|\n| Major | root, major third, fifth | everything | MAY-jer | `C` | bright |\n| Minor | root, minor third, fifth | slow songs<br>and sad ones | MY-ner | `Cm` | <b>dark</b> |\n\n1. Play the root.\n   - It names the chord.\n\n2. Add the others.',
+    '-|---|---|---|:-:|---:|\n| Major | root, major third, fifth | everything | MAY-jer | `C` | bright |\n| Minor | root, minor third, fifth | slow songs<br>and sad ones | MY-ner | `Cm` | <b>dark</b> |\n\n1. Play the root.\n   - It names the chord.\n\n2. Add the others.\n\n2025. The last chord of the year.',
   ];
   goOn = () => {};
   /** A model's name now stands for one on another computer. */
@@ -529,12 +529,13 @@ for (const appearance of ['light', 'dark'] as const) {
       ollama.goOn();
       await expect(quote.getByRole('listitem')).toHaveText(['root', 'third']);
       await expect(panel.locator('hr')).toHaveCount(1);
-      // Its head is there before the line under it is.
+      // It isn't known to be a table before the line under its head is there: nothing shows of it, and no bar ever.
       const table = panel.getByRole('table');
-      await expect(table.getByRole('columnheader')).toHaveText(['Kind', 'How it’s made', 'Instruments', 'Pronunciation', 'Abbreviation', 'How it sounds']);
-      await expect(panel.getByText(/\|/)).toHaveCount(0);
+      await expect(table).toHaveCount(0);
+      await expect(panel.getByText(/\||Kind/)).toHaveCount(0);
       await panel.screenshot({ path: join(capturesDir, `assistant-blocks-writing-${appearance}.png`) });
       ollama.goOn();
+      await expect(table.getByRole('columnheader')).toHaveText(['Kind', 'How it’s made', 'Instruments', 'Pronunciation', 'Abbreviation', 'How it sounds']);
       await expect(table.getByRole('row')).toHaveCount(3);
       await expect(table.getByRole('row').last().getByRole('cell')).toHaveText(['Minor', 'root, minor third, fifth', /^slow songs\s+and sad ones$/, 'MY-ner', 'Cm', '<b>dark</b>']);
       await expect(table.locator('b')).toHaveCount(0);
@@ -542,9 +543,19 @@ for (const appearance of ['light', 'dark'] as const) {
       await expect(panel.getByRole('button', { name: 'Send', exact: true })).toBeVisible();
       await expect(panel.getByText(/(^|\s)(>|---)|\|/)).toHaveCount(0);
 
-      // A point's bullets are in it, and the next point is the second.
+      // A point's bullets are in it, and each number is the one that was written, with room for all of it.
       await expect(panel.getByRole('listitem').filter({ hasText: 'Play the root.' }).getByRole('listitem')).toHaveText('It names the chord.');
-      await expect(panel.getByRole('list').filter({ hasText: 'Add the others.' })).toHaveJSProperty('start', 2);
+      await expect(panel.getByRole('listitem').filter({ hasText: 'Add the others.' })).toHaveCSS('list-style-type', '"2. "');
+      const year = panel.getByRole('listitem').filter({ hasText: 'The last chord of the year.' });
+      await expect(year).toHaveCSS('list-style-type', '"2025. "');
+      const room = await year.evaluate((el) => {
+        const words = document.createRange();
+        const pen = document.createElement('canvas').getContext('2d')!;
+        pen.font = getComputedStyle(el).font;
+        words.selectNodeContents(el);
+        return { has: words.getBoundingClientRect().left - el.parentElement!.getBoundingClientRect().left, needs: pen.measureText('2025. ').width };
+      });
+      expect(room.has).toBeGreaterThanOrEqual(room.needs);
 
       // It's wider than the panel: it scrolls, and nothing around it does.
       const scrolls = await table.evaluate((el) => {

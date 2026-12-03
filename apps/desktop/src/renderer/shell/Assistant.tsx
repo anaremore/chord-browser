@@ -178,18 +178,24 @@ function Blocks({ blocks, onLink, marks }: { blocks: readonly Block[]; onLink(ur
             </div>
           );
         if (block.is === 'list') {
-          const items = block.items.map((item, m) => (
-            <li key={m}>
-              {inline(item.text)}
-              {item.within.length > 0 && <Blocks blocks={item.within} onLink={onLink} marks={marks} />}
-            </li>
-          ));
-          return block.ordered ? (
-            <ol key={n} start={block.start}>
-              {items}
+          const points = block.items.map(({ mark, blocks: own }, m) => {
+            const [first] = own;
+            const said = first?.is === 'text' ? first.text : null;
+            return (
+              // A number shows as it was written, whatever came before it.
+              <li key={m} {...(mark === null ? {} : { value: Number.parseInt(mark, 10), style: { listStyleType: `"${mark} "` } })}>
+                {said !== null && inline(said)}
+                <Blocks blocks={said === null ? own : own.slice(1)} onLink={onLink} marks={marks} />
+              </li>
+            );
+          });
+          const longest = block.items.reduce((most, { mark }) => Math.max(most, mark?.length ?? 0), 0);
+          if (longest === 0) return <ul key={n}>{points}</ul>;
+          return (
+            // Room for the longest, or the first digit of a year is outside the panel.
+            <ol key={n} style={{ paddingInlineStart: `max(var(--space-5), calc(${longest}ch + var(--space-2)))` }}>
+              {points}
             </ol>
-          ) : (
-            <ul key={n}>{items}</ul>
           );
         }
         return (
