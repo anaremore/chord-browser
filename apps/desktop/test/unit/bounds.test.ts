@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { atLeastTall, browserMinSize, placeOnDisplays } from '../../src/main/bounds';
+import { atLeastTall, browserMinSize, keptInside, placeOnDisplays } from '../../src/main/bounds';
 
 const laptop = { x: 0, y: 0, width: 1440, height: 860 };
 const monitor = { x: 1440, y: -200, width: 2560, height: 1400 };
@@ -57,5 +57,17 @@ describe('atLeastTall', () => {
   it('never moves above its screen', () => {
     const second = { x: 1440, y: -200, width: 2560, height: 700 };
     expect(atLeastTall({ ...small, x: 1500, y: 100 }, 700, second).y).toBe(-200);
+  });
+});
+
+describe('keptInside', () => {
+  const window = { width: 480, height: 480 };
+  it.each([
+    ['a card that fits stays where it is', { x: 100, y: 40, width: 344, height: 300 }, { x: 100, y: 40 }],
+    ['past the right edge, it moves left', { x: 248, y: 40, width: 344, height: 300 }, { x: 136, y: 40 }],
+    ['past the bottom, it moves up', { x: 100, y: 40, width: 344, height: 450 }, { x: 100, y: 30 }],
+    ['wider than the window, it starts at its edge', { x: 248, y: 40, width: 600, height: 300 }, { x: 0, y: 40 }],
+  ])('%s', (_name, card, at) => {
+    expect(keptInside(card, window)).toEqual({ ...card, ...at });
   });
 });

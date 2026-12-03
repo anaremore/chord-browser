@@ -25,6 +25,15 @@ export function atLeastTall<T extends Area>(bounds: T, height: number, area: Are
   return { ...bounds, y: Math.max(area.y, Math.min(bounds.y, area.y + area.height - height)), height };
 }
 
+/**
+ * A card's view moved back inside a window of `size`, where it would run past an edge: in a small window at a large
+ * interface size, a card is wider than the page it hangs from (#737). One that fits stays where it is.
+ */
+export function keptInside<T extends Area>(card: T, size: { width: number; height: number }): T {
+  const within = (at: number, length: number, room: number) => Math.max(0, Math.min(at, room - length));
+  return { ...card, x: within(card.x, card.width, size.width), y: within(card.y, card.height, size.height) };
+}
+
 /** Enough of the window's top edge to grab and drag it back. */
 const GRAB_WIDTH = 120;
 const GRAB_HEIGHT = 24;
