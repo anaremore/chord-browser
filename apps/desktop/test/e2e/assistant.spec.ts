@@ -1413,6 +1413,91 @@ test('a tall message box leaves room: a waiting card’s answers, what’s queue
   }
 });
 
+test('what you type belongs to the chat you typed it in, also when you leave it at once (#775)', async () => {
+  const app = await launch(fresh(), '/article');
+  try {
+    const shell = await shellOf(app);
+    const panel = await openAssistant(shell);
+    await setUp(panel);
+    const box = panel.getByRole('textbox', { name: 'Message' });
+    type Act = { do: string; threadId?: string };
+    /** Typed, and then these, all in one task: sooner than any save that waits. */
+    const typeAnd = (text: string, ...then: Act[]) =>
+      box.evaluate(
+        (el: HTMLTextAreaElement, [value, acts]) => {
+          Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(el, value);
+          el.dispatchEvent(new InputEvent('input', { bubbles: true }));
+          for (const act of acts) void (window as unknown as { chord: { assistant: { act(a: unknown): Promise<void> } } }).chord.assistant.act(act);
+        },
+        [text, then] as const,
+      );
+    const chat = () => shell.evaluate(() => (window as unknown as { chord: { assistant: { view(): Promise<{ thread: { id: string | null } | null }> } } }).chord.assistant.view().then((v) => v.thread?.id ?? ''));
+    const open = async (threadId: string) => {
+      await typeAnd(await box.inputValue(), { do: 'open', threadId });
+      await expect.poll(chat).toBe(threadId);
+    };
+    const ids: string[] = [];
+    for (const text of ['First chat', 'Second chat']) {
+      await typeAnd('', { do: 'new' });
+      // On screen, not only in main: what's written before that is the last one's.
+      await expect(panel.getByRole('button', { name: 'Summarize this page' })).toBeVisible();
+      await send(panel, text);
+      await expect(panel.getByText('Hello from the fake.')).toBeVisible();
+      await expect(panel.getByRole('button', { name: 'Send', exact: true })).toBeVisible();
+      ids.push(await chat());
+    }
+    const [first, second] = ids as [string, string];
+
+    // From one chat to another, and back.
+    await typeAnd('for the second', { do: 'open', threadId: first });
+    await expect(panel.getByText('First chat').first()).toBeVisible();
+    await expect(box).toHaveValue('');
+    await typeAnd('for the first', { do: 'open', threadId: second });
+    await expect(box).toHaveValue('for the second');
+    await open(first);
+    await expect(box).toHaveValue('for the first');
+
+    // From a new one, which has no id yet.
+    await typeAnd('for the first', { do: 'new' });
+    await expect(box).toHaveValue('');
+    await typeAnd('for a new one', { do: 'open', threadId: second });
+    await expect(box).toHaveValue('for the second');
+    await open(first);
+    await expect(box).toHaveValue('for the first');
+    await typeAnd('for the first', { do: 'new' });
+    await expect(box).toHaveValue('for a new one');
+
+    // The panel closed and open again: at once, and after it has slid out.
+    await typeAnd('for a new one, and more', { do: 'toggle' }, { do: 'toggle' });
+    await expect(box).toHaveValue('for a new one, and more');
+    await typeAnd('for a new one, and still more', { do: 'toggle' });
+    await expect(panel).toHaveCount(0);
+    await runAction(shell, 'assistant.toggle');
+    await expect(box).toHaveValue('for a new one, and still more');
+
+    // Sent, and typed on before the new chat has its id: it stays in the box.
+    await box.press('Enter');
+    await box.pressSequentially('and then');
+    await expect.poll(chat).not.toBe('');
+    await expect(panel.getByRole('button', { name: 'Send', exact: true })).toBeVisible();
+    await expect(box).toHaveValue('and then');
+    const third = await chat();
+    await open(first);
+    await expect(box).toHaveValue('for the first');
+    await open(third);
+    await expect(box).toHaveValue('and then');
+
+    // A chat that's deleted takes its text along.
+    await typeAnd('gone with it', { do: 'delete', threadId: third });
+    await expect.poll(chat).toBe('');
+    await expect(box).toHaveValue('');
+    await open(second);
+    await expect(box).toHaveValue('for the second');
+  } finally {
+    await app.close();
+  }
+});
+
 /**
  * The window as the user sees it. The shell and each tab are separate views,
  * so the shell's own screenshot has a hole where the tab sits: the tab's own

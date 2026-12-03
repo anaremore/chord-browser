@@ -273,6 +273,53 @@ test('the system’s no: it says so, and where to change it', async () => {
   expect(await microphones()).toBe(0);
 });
 
+test('in a box you made taller: it stays as tall while it listens, its buttons are whole where there’s little room, and it’s yours again after', async () => {
+  await open(true);
+  const edge = panel.getByRole('separator', { name: 'Message box height' });
+  const row = () => box.evaluate((el) => el.parentElement!.offsetHeight);
+  const resize = (height: number) => app.evaluate(({ BaseWindow }, h) => { const [w] = BaseWindow.getAllWindows(); w!.setSize(w!.getSize()[0]!, h); }, height);
+  /** Nothing of it is cut off by the panel, or by what's around it. */
+  const whole = (name: string) =>
+    expect.poll(() => panel.getByRole('button', { name, exact: true }).evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      return [r.top + 2, r.bottom - 2].every((y) => el.contains(document.elementFromPoint(r.left + r.width / 2, y)));
+    }), { message: name }).toBe(true);
+  for (let i = 0; i < 3; i++) await edge.press('Shift+ArrowUp');
+  const tall = await row();
+  for (const [text, words] of [['', 'with the other one.'], ['Compare this', 'Compare this with the other one.']] as const) {
+    await box.fill(text);
+    await click(panel.getByRole('button', { name: 'Dictate' }));
+    await expect(panel.getByText('0:01')).toBeVisible();
+    expect(Math.abs((await row()) - tall)).toBeLessThanOrEqual(1);
+    await expect(edge).toHaveCount(0);
+    if (!text) await panel.screenshot({ path: join(capturesDir, 'dictation-tall.png') });
+    await press('Enter');
+    await expect(box).toHaveValue(words);
+    await expect(edge).toBeVisible();
+    expect(Math.abs((await row()) - tall)).toBeLessThanOrEqual(1);
+  }
+  // As tall as it goes, in the shortest window.
+  for (let i = 0; i < 10; i++) await edge.press('Shift+ArrowUp');
+  await resize(480);
+  await click(panel.getByRole('button', { name: 'Dictate' }));
+  await expect(panel.getByText('Listening')).toBeVisible();
+  for (const name of ['Cancel dictation', 'Done dictating']) await whole(name);
+  await panel.screenshot({ path: join(capturesDir, 'dictation-tall-short.png') });
+  await press('Escape');
+  await expect(box).toBeEditable();
+});
+
+test('Enter in a new chat, and you talk on at once: it’s the same chat as it gets its id, and the words are in its box', async () => {
+  await open(true);
+  await box.fill('hello');
+  await press('Enter');
+  await press('D', HOLD);
+  await expect(panel.getByText('Hello from the fake.')).toBeVisible();
+  await expect(panel.getByText('0:01')).toBeVisible();
+  await press('D', HOLD);
+  await expect(box).toHaveValue('with the other one.');
+});
+
 test('quitting while it listens: Chord quits, and nothing holds it up', async () => {
   await open(true);
   await click(panel.getByRole('button', { name: 'Dictate' }));

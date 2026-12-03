@@ -1155,3 +1155,150 @@ describe('an import (or its Undo) while chats are open (#772)', () => {
     expect((await app.view()).messages.at(-1)!.body).toMatchObject({ text: 'Two.' });
   });
 });
+
+describe('what’s typed belongs to the chat it was typed in (#775), also when it’s saved or sent a moment after another is shown', () => {
+  /** Two chats in one chord, `a` before `b`, and the box's own save of a text: the view's `chat` with it. */
+  async function chats() {
+    const t = setup();
+    const app = t.start();
+    await app.inner.opened;
+    const ids: string[] = [];
+    for (const text of ['One', 'Two']) {
+      await app.act({ do: 'new' });
+      await app.act({ do: 'send', text, threadId: (await app.view()).chat });
+      await settle();
+      await t.answer('ollama', 'Yes.');
+      ids.push((await app.view()).thread!.id!);
+    }
+    const save = (text: string, threadId: string) => app.act({ do: 'draft', text, threadId });
+    const open = async (threadId: string) => {
+      await app.act({ do: 'open', threadId });
+      return (await app.view()).draft;
+    };
+    return { ...t, ...app, a: ids[0]!, b: ids[1]!, save, open };
+  }
+
+  it('typed in a chat, saved as another is open: the first’s draft, and none of the other’s', async () => {
+    const t = await chats();
+    await t.save('for b', t.b);
+    await t.open(t.a);
+    await t.save('for b, and more', t.b);
+    expect((await t.view()).draft).toBe('');
+    expect(await t.open(t.b)).toBe('for b, and more');
+  });
+
+  it('typed in a new chat, saved as another is open: the new chat’s, and the other’s is as it was', async () => {
+    const t = await chats();
+    await t.save('for a', t.a);
+    await t.act({ do: 'new' });
+    const { chat } = await t.view();
+    await t.open(t.a);
+    await t.save('for a new one', chat);
+    expect((await t.view()).draft).toBe('for a');
+    // Sent a moment late, it's kept, and goes nowhere.
+    await t.act({ do: 'send', text: 'for a new one, sent', threadId: chat });
+    await settle();
+    expect(t.of('ollama').flatMap((s) => s.sent).join()).not.toContain('a new one');
+    expect((await t.view()).draft).toBe('for a');
+    await t.act({ do: 'new' });
+    expect(await t.view()).toMatchObject({ chat, was: null, draft: 'for a new one, sent', messages: [] });
+  });
+
+  it('a new chat’s is its chord’s: not another chord’s new chat’s; also saved with a private one, or none, in view', async () => {
+    const t = await chats();
+    await t.act({ do: 'new' });
+    const { chat } = await t.view();
+    const show = (chordId: string) => t.store.dispatch({ t: 'chord.activate', windowId: 'w1', chordId });
+    t.store.dispatch({ t: 'chord.create', windowId: 'w1', name: 'Work', icon: '✦', theme });
+    const work = Object.keys(t.store.state.chords).find((id) => id !== 'c1')!;
+    show(work);
+    const there = await t.view();
+    expect(there.chat).not.toBe(chat);
+    await t.save('for the first chord', chat);
+    expect((await t.view()).draft).toBe('');
+    // In a private chord there's no chat, and nothing of its box is kept.
+    const state = t.store.state;
+    const inner = t.store as unknown as { current: State };
+    inner.current = { ...state, chords: { ...state.chords, [work]: { ...state.chords[work]!, private: true } } };
+    expect((await t.view()).chat).toBe('');
+    await t.save('for the first chord, more', chat);
+    await t.save('the private one’s', '');
+    inner.current = state;
+    show('c1');
+    expect((await t.view()).draft).toBe('for the first chord, more');
+    expect(JSON.stringify((t.service as unknown as { drafts: object }).drafts)).not.toContain('the private one');
+  });
+
+  it('a new chat gets its id with its first message: what’s saved or sent in its old name is its own, and the view says it’s the same', async () => {
+    const t = await chats();
+    await t.act({ do: 'new' });
+    const { chat } = await t.view();
+    await t.act({ do: 'send', text: 'Three', threadId: chat });
+    const after = await t.view();
+    expect([after.was, after.chat === after.thread!.id]).toEqual([chat, true]);
+    await t.save('and then', chat);
+    expect((await t.view()).draft).toBe('and then');
+    await t.act({ do: 'send', text: 'Four', threadId: chat });
+    expect((await t.view()).queue).toEqual(['Four']);
+    // Another chat, or the next new one, was never this one.
+    await t.open(t.a);
+    expect((await t.view()).was).toBeNull();
+    await t.act({ do: 'new' });
+    expect(await t.view()).toMatchObject({ chat, was: null, draft: '' });
+    await t.save('the next one’s', chat);
+    expect(await t.open(after.chat)).toBe('and then');
+    expect((await t.view()).was).toBeNull();
+  });
+
+  it('a chat that’s deleted takes its text along, also what’s saved after', async () => {
+    const t = await chats();
+    await t.save('for b', t.b);
+    const { persistence } = t.service as unknown as { persistence: { assistant(op: { op: string }): Promise<unknown> } };
+    const real = persistence.assistant;
+    const during: (string | null)[] = [];
+    persistence.assistant = async (op) => {
+      if (op.op === 'deleteThread') {
+        // Asked while it's going: a new chat, never the one that's going or the one before it.
+        during.push((await t.view()).thread!.id);
+        await t.save('for b, late', t.b);
+      }
+      return real(op);
+    };
+    await t.act({ do: 'delete', threadId: t.b });
+    expect(during).toEqual([null]);
+    expect(await t.view()).toMatchObject({ thread: { id: null }, messages: [] });
+    await t.save('for b, later', t.b);
+    expect(JSON.stringify((t.service as unknown as { drafts: object }).drafts)).not.toContain('for b');
+    expect((await t.view()).draft).toBe('');
+  });
+});
+
+describe('the chat a window’s box writes to, for dictation (S21: `chatIn`)', () => {
+  it('keeps its name as it gets its id; another chat, the next new one, and one of a newer Chord’s never have it', async () => {
+    const t = setup([{ thread: { id: 'later', chordId: 'c1', title: 'Later', provider: 'ollama', model: 'm:1b', providerSessionId: null, scope: 'ask', createdAt: 1, updatedAt: 1, lastUsedAt: 1, newer: true } as AssistantThread, messages: [] }]);
+    const app = t.start();
+    await app.inner.opened;
+    const chat = () => app.service.chatIn('w1' as never);
+    expect(chat(), 'its panel is closed').toBeNull();
+    await app.act({ do: 'toggle' });
+    await app.act({ do: 'new' });
+    const fresh = chat();
+    expect(fresh).not.toBeNull();
+    await app.act({ do: 'send', text: 'One' });
+    await settle();
+    expect((await app.view()).thread!.id).not.toBeNull();
+    expect(chat(), 'the same, with its id').toBe(fresh);
+    await t.answer('ollama', 'Yes.');
+    const first = (await app.view()).thread!.id!;
+    await app.act({ do: 'new' });
+    const next = chat();
+    expect([next === fresh, next === null]).toEqual([false, false]);
+    await app.act({ do: 'open', threadId: 'later' });
+    expect(chat(), 'only shown').toBeNull();
+    await app.act({ do: 'open', threadId: first });
+    expect(chat(), 'and back').toBe(fresh);
+    // A cloud app picked in a chat that's on this computer is another chat: what's being said goes nowhere.
+    await app.act(pickClaude);
+    expect([fresh, next]).not.toContain(chat());
+  });
+});

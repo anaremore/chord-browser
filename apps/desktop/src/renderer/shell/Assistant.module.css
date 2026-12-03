@@ -1254,17 +1254,33 @@
 
 /* ---------- Dictation (S21) ---------- */
 
-/* While it listens the box is the sign: what's typed above, and what it's doing below. */
+/* While it listens the box is the sign: what's typed above, and what it's doing below. Where there's little room what's typed gives way. */
 .inputRow[data-dictating] {
   position: relative;
   flex-direction: column;
   align-items: stretch;
 }
 
+.inputRow[data-dictating]:has(.input:not([data-empty]), .input[data-sized]) {
+  min-block-size: calc(1lh + 2 * var(--space-1) + var(--size-icon-button) + 3 * var(--space-2));
+}
+
+.inputRow[data-dictating] .input {
+  flex: 0 1 auto;
+  min-block-size: calc(1lh + 2 * var(--space-1));
+}
+
+/* Made taller, the box stays as tall, with that row in it. */
+.inputRow[data-dictating] .input[data-sized] {
+  block-size: max(calc(1lh + 2 * var(--space-1)), calc(var(--box-share) * 100cqb - var(--size-icon-button) - var(--space-2)));
+  max-block-size: calc(60cqb - var(--size-icon-button) - var(--space-2));
+}
+
 /* Nothing typed: no empty line, but the box keeps the keyboard. */
-.inputRow[data-dictating] .input[data-empty] {
+.inputRow[data-dictating] .input[data-empty]:not([data-sized]) {
   position: absolute;
   inline-size: var(--size-hairline);
+  min-block-size: 0;
   block-size: var(--size-hairline);
   padding: 0;
   opacity: 0;
@@ -1272,6 +1288,7 @@
 
 .live {
   display: flex;
+  flex: none;
   gap: var(--space-2);
   align-items: center;
 }

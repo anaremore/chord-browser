@@ -179,7 +179,7 @@ const makeDictation = () =>
       proxies,
       presses,
       window: (id) => browser?.allWindows.find((w) => w.id === id),
-      chat: (windowId) => assistant?.boxOf(windowId) ?? null,
+      chat: (windowId) => assistant?.chatIn(windowId) ?? null,
       model: speechModel(),
       engine: devEnv('CHORD_DICTATION_ENGINE') ?? join(app.getAppPath(), 'out/main/dictation-engine'),
       microphone: join(app.getAppPath(), 'out/main/dictation-microphone'),
