@@ -122,7 +122,9 @@ class Engine extends EventEmitter {
   }
   private async read(path: string, by: string) {
     const at = disk.norm(path);
-    await new Promise((done) => setTimeout(done, this.sim.rng.latency(400)));
+    // Itself again takes 2 to 5 ms in Electron (measured, 25,000 rules in it); on a busy disk, longer.
+    const max = by === 'reload' && this.sim.rng.chance(0.8) ? 6 : 400;
+    await new Promise((done) => setTimeout(done, this.sim.rng.latency(max)));
     const folder = disk.folders.get(at);
     if (!folder || folder.going) {
       this.torn.push(`${by} ${at}${folder ? ' as it was deleted' : ' gone'}`);
