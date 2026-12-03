@@ -141,7 +141,7 @@ and Electron has no way to take it back. So the microphone is in a view that mai
   video; the screen; the same address on another session; and now a request, and where you are.
 - **Your key or click comes first.** Main takes a start only within a second of a real press in that shell, which it
   hears itself (`before-input-event`, `before-mouse-event`) and which isn't `isAgentInput`. The window must be focused
-  and not private, with dictation on and released. For the shortcut, main matches the keys itself.
+  and not private, with dictation on and released. The shell matches the shortcut's keys, in the message box, and main only knows that some key was pressed there.
 - **macOS's question** takes the focus away, and by then you've let go: it goes on as after a tap, if you're back within a second (above). If you cancel while it's open, a late yes starts nothing (measured with a late
   answer in the container; macOS's own prompt isn't tested).
 - **A screen reader's press may send no key or click at all,** so main would refuse it. VoiceOver and Narrator are tried by
@@ -272,6 +272,8 @@ Node on the test Mac). A part that doesn't match is *it couldn't start*, and mai
   with the platform, and fall back to the default.
 - **Repeats:** only the first press starts it. Letting go of any part of the combination ends it. The letter is then
   swallowed until it's released, or it would type into the box.
+- **Ctrl+Shift+Esc opens Task Manager on Windows,** so Esc while the keys are held can't cancel there. Let go first, or click ✕.
+- **Held down, Enter and Esc count once.** What the first press did (Done, Cancel) never becomes Send, Stop or a card's answer as it repeats.
 - **Hold or tap:** held for more than 0.3 s, letting go is Done. A quick tap starts it and leaves it on, and another
   tap is Done. So nobody has to hold keys down to dictate.
 - Losing focus while it's held counts as letting go.
@@ -305,6 +307,8 @@ Wayland.
 - **Who deletes it:** *Remove* in Settings, once the engine page has closed. When a Chord update brings another
   model, main deletes the old folder after the new one has been checked. At launch it deletes folders it doesn't know
   there.
+- **The first-use card** says where it comes from (*It comes from Hugging Face.*) and what it takes (*While you dictate it takes about 1.2 GB of memory.*). If there's less free than dictating
+  needs as the card opens, it says that there, before the 670 MB: *This computer doesn't have enough free memory to dictate right now. It needs 1.6 GB.* *Download* still works: that may pass.
 - **Google-free mode** changes nothing: none of it comes from Google.
 - **Credit:** *Parakeet TDT 0.6b v3 by NVIDIA, CC BY 4.0. Chord uses a converted copy.* in Settings and in the notices, with
   ONNX Runtime beside it. What's converted: to ONNX and int8 by the sherpa-onnx project, and here the encoder's weights go in a file of their own, none of them changed.
@@ -447,7 +451,8 @@ no view is ever made, nothing is downloaded, and the engine page opens only for 
 
 ## Slices
 
-The [threat checklist](threat-checklist.md) is reviewed before slice 1.
+The [threat checklist](threat-checklist.md) is reviewed before slice 1. After 3, and with the guard against invented words: the words as you talk
+([#724](https://github.com/anaremore/chord-browser/issues/724)), once its numbers are in and the owner has seen its look.
 
 | | What | Tier |
 |---|---|---|
