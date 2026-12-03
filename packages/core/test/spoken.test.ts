@@ -25,6 +25,8 @@ const CHANGES: Record<string, [string, string][]> = {
     I'm um not sure about that one → I'm not sure about that one
     um I think we should go → I think we should go
     Um I think we should go → I think we should go
+    um uh I think so → I think so
+    um, um we should go → we should go
     um I am late → I am late
     um we should go → we should go
     um the second one → the second one
@@ -433,6 +435,7 @@ const STAYS: Record<string, string[]> = {
     veinte por ciento de descuento
     zwanzig Prozent Rabatt und 5 percent
     Kup to za 5 dollars i tyle
+    kost over 5 dollars
     Hola what's up how are you doing today my friend
     Wir gehen um zwei los
     Das ist um die Ecke
@@ -522,6 +525,17 @@ const STAYS: Record<string, string[]> = {
     Um poco tarde
   `),
   'more dots that aren’t addresses': rows(`
+    open secrets dot org
+    open library dot org
+    open Echo Dot com
+    search party dot com
+    try harder dot com
+    it is on loan to bread and wine dot com
+    the contact is up at example dot com
+    she lives on nantucket dot com
+    the connect dot com
+    is it open dot com
+    amazon dot com please go to example dot
     example dot co
     example dot io
     example dot app
@@ -619,6 +633,8 @@ const STAYS: Record<string, string[]> = {
     we moved to a dot com
     I want to register dot com
     I want to drop dot com
+    I told them to launch dot com
+    maybe weather dot com
     I want it to prefer dot com
     listen to npr dot org
     listen to music dot com
@@ -1030,6 +1046,9 @@ describe('the last period', () => {
       I hope you are well and they are too
       I'm sure that would be fine with them
       I need to do this again with them
+      I do not have it with them
+      They should have it there by noon
+      I will do it there tomorrow
       What is it? I think it is the one they want
       We can do it on Monday. I will be there with them
     `),
@@ -1130,6 +1149,10 @@ describe('the last period', () => {
         I will call them tomorrow okay
         That is the one innit
         I'm heading out you need anything
+        I'm heading out you coming with them
+        I left is someone home with them
+        the question is do they know
+        I think that it is can they come
         I'm making tea you want some
         I'm making tea who wants some
         I'm sorry could you repeat that for me
@@ -1184,6 +1207,7 @@ describe('the last period', () => {
         I think the server is at 10.0.0.1
         my phone number is five five five one two three four
         I think that the total came to 42
+        I think it is one two three four
         I think that it's called foo_bar
       `),
       'another language': rows(`

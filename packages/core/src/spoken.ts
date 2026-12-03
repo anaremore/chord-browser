@@ -121,9 +121,12 @@ const isI = (word: Word): boolean => /^I(?:['’]|$)/u.test(word.core);
 
 /** Whether it's one to leave out, with so many words that are only English around it. */
 function hesitates(words: readonly Word[], at: number, ours: number): boolean {
-  const [before, word, after] = [words[at - 1], words[at]!, words[at + 1]];
+  const word = words[at]!;
   // *uh huh*, *uh oh*, *nuh uh*, *uh uh*.
-  if (low(word).startsWith('uh') && ((open(word) && /^(?:huh|oh|uh)$/u.test(low(after))) || (open(before) && /^n?uh$/u.test(low(before))))) return false;
+  if (low(word).startsWith('uh') && ((open(word) && /^(?:huh|oh|uh)$/u.test(low(words[at + 1]))) || (open(words[at - 1]) && /^n?uh$/u.test(low(words[at - 1]))))) return false;
+  // *um, um we should*: what's before and after them all, a few at most.
+  const past = (by: 1 | -1) => [1, 2, 3].map((i) => words[at + i * by]).find((one) => !HESITATION.test(one?.core ?? ''));
+  const [before, after] = [past(-1), past(1)];
   if (!HESITATION.test(word.core) && !(/^[Ee]r$/u.test(word.core) && word.close === ',' && (ends(before) || before!.close === ','))) return false;
   // With a quote, a dash or dots it says something.
   if (!/^[,.]?$/u.test(word.close) || (word.close === '.' && ends(before))) return false;
@@ -173,7 +176,7 @@ const ENDINGS = set('com org edu gov io ai app dev co uk');
 const SITES = set('com org edu gov uk');
 /** Never a site's name here: *is it dot com*, *go to buy dot com names*. */
 const COMMON = set(
-  "a an the this that these those it its he she him her his they them their theirs we us our ours you your yours i me my mine one ones some any all both each every no none not who whose what which when where why how if then than is isn't are was were be been am do does did have has had can could will would shall should may might must to of in on at by for from with as or and but so just only also too very even still yet now here there maybe perhaps probably definitely actually really usually mostly always never already either neither ending called spelled using under over buy buys bought sell sells sold own owns get gets got pick choose prefer register registered take try use used want need make makes keep put see go went going come say said type like site website page domain address link url web internet company business name names work home cheap free sale tv top time new old early whole other another same good bad best better big more most less first last next right wrong regular normal standard classic different cheaper shorter longer whether getting buying making selling ai source table sea street engine plain pure noon bed fire purpose dot slash www http https um uh er erm",
+  "a an the this that these those it its he she him her his they them their theirs we us our ours you your yours i me my mine one ones some any all both each every no none not who whose what which when where why how if then than is isn't are was were be been am do does did have has had can could will would shall should may might must to of in on at by for from with as or and but so just only also too very even still yet now here there maybe perhaps probably definitely actually really usually mostly always never already either neither ending called spelled using under over buy buys bought sell sells sold own owns get gets got pick choose prefer register registered take try use used want need make makes keep put see go went going come say said type like site website page domain address link url web internet company business name names work home cheap free sale tv top time new old early whole other another same good bad best better big more most less first last next right wrong regular normal standard classic different cheaper shorter longer whether getting buying making selling ai source table sea street engine plain pure noon bed fire purpose track hold credit life heart door mic bar house office secrets library party history mate hard harder again dot slash www http https um uh er erm",
 );
 const DAYS = set('monday tuesday wednesday thursday friday saturday sunday january february march april may june july august september october november december');
 /** What comes right after an address that's over. */
@@ -300,7 +303,7 @@ const ASKS = set("what which who whom whose how why where when what's who's wher
 const TO_YOU = set('to for with from about of like want need tell told ask asked give gave send show see help thank fetch think hope know that if');
 const TURNS = /^(?:(?:do|does|did|is|are|am|was|were|has|have|had|can|could|will|would|shall|should|may|might|must)(?:n't)?|can't|won't|ain't)$/u;
 /** After these *it is* and *that would* are told, and not asked. */
-const TELLS = set('think thought know knew said say says hope guess believe sure mean means told because if but and so feel wish');
+const TELLS = set('think thought know knew said say says hope guess believe sure mean means told because if but and so that feel wish');
 /** One that ends so asks (*…, right*), or isn't over. */
 const OPEN_ENDS = set(
   "right huh eh correct yeah yes no and or but so because if the a an to of for with at in on from by as than that my his her our their i is are was were um uh erm like then not don't didn't doesn't can't couldn't won't wouldn't isn't wasn't very really just already maybe absolutely actually something he she we they going gonna wanna",
@@ -314,7 +317,7 @@ function states(sentence: readonly Word[]): boolean {
   if (/^i(?:'|$)/u.test(first!) || SHORT_FOR.test(first!)) return true;
   if (WHO.has(first!)) return DOES.has(second!);
   // *The server is*. Not *the way it was*, nor *my phone died can somebody*.
-  return /^(?:the|my|our)$/u.test(first!) && !WHO.has(second!) && TURNS.test(third!);
+  return /^(?:the|my|our)$/u.test(first!) && TURNS.test(third!);
 }
 
 /** Whether what was said last is plainly a statement with no mark at its end. `words` as they were said, before any became one. */
@@ -327,12 +330,11 @@ function wantsPeriod(words: readonly Word[]): boolean {
   const may = (word: Word, i: number): boolean => {
     const [text, next] = [low(word), low(sentence[i + 1])];
     if (ASKS.has(text) || (text === 'that' && next === 'work') || (/^your?$/u.test(next) && !TO_YOU.has(text))) return true;
-    // Turned round, it asks: *do they know*, *wasn't it*. With nobody before it who does it, it may: *I sent it did John get it*.
-    if (i > 0 && TURNS.test(text) && WHO.has(next) && low(sentence[i - 1]) !== 'to') return true;
+    // With nobody before it who does it, it may ask: *I sent it did John get it*, *it was great wasn't it*.
     if (i > (/^(?:the|my|our)$/u.test(low(sentence[0])) ? 2 : 1) && (TURNS.test(text) || text === 'want' || text === 'need')) {
       const [by, earlier] = [low(sentence[i - 1]), low(sentence[i - 2])];
       const told = /^(?:i|we|he|she|they)$/u.test(by) || (/^(?:it|this|that|there|you)$/u.test(by) && TELLS.has(earlier));
-      if (!told && by !== 'to' && by !== 'not' && !TURNS.test(by)) return true;
+      if (!told && by !== 'to' && by !== 'not' && !/^(?:can|could|will|would|should|might|must|may)$/u.test(by)) return true;
     }
     // After a comma something else may begin.
     return word !== last && !open(word) && !(word.close === ',' && /^(?:and|but|so|because)$/u.test(next));
