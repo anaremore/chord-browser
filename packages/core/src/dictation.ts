@@ -24,6 +24,10 @@ export const DICTATION_MAX_SECONDS = 120;
  */
 export const DICTATION_PIECE_SECONDS = 10;
 
+/** The model that writes as you talk hears this many frames of 10 ms at once, and moves on by so many (renderer/dictation-engine/live.ts). */
+export const LIVE_FRAMES = 121;
+export const LIVE_SHIFT = 112;
+
 /**
  * The engine's threads, for the logical cores the system reports: three at most, and one fewer than there are, so one stays
  * free for Chord. There's always one to work with. More than four were slower on eight cores (webassembly.md).

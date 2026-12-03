@@ -15,7 +15,8 @@ import { createReadStream } from 'node:fs';
 import { readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
-import { SPEECH_MODEL, SPEECH_TOKENS } from '@chord/core/speech-model';
+import { SPEECH_TOKENS } from '@chord/core/speech-model';
+import type { SpeechModel } from '@chord/core/speech-models';
 import { MessageChannelMain, webContents, WebContentsView, type Session, type WebContents } from 'electron';
 import type { Proxies } from '../proxy';
 import { CHORD_SCHEME } from '../urls';
@@ -52,8 +53,8 @@ const HEADERS = headersWith(ENGINE_POLICY, { 'cross-origin-opener-policy': 'same
 export interface EnginePageOptions {
   /** The folder with ENGINE_FILES. */
   app: string;
-  /** The folder with the model's files; null for the check, which needs none. */
-  model: string | null;
+  /** The model, and the folder with its files; null for the check, which needs none. */
+  model: { pinned: SpeechModel; folder: string } | null;
   threads: number;
   /** Only whether it starts, with a model of a few hundred bytes (the packaged builds' check). */
   check?: boolean;
@@ -67,10 +68,10 @@ function answers({ app, model }: EnginePageOptions): Answers {
     list.set(`${ENGINE_ORIGIN}/${name}`, () => readFile(join(app, name)).then((file) => answer(HEADERS, new Uint8Array(file), type, file.length)));
   }
   if (model === null) return list;
-  for (const { name, size } of SPEECH_MODEL) {
+  for (const { name, size } of model.pinned.files) {
     // Main reads the list of words itself.
     if (name === SPEECH_TOKENS) continue;
-    const path = join(model, name);
+    const path = join(model.folder, name);
     list.set(`${ENGINE_ORIGIN}/${name}`, async () => {
       if ((await stat(path)).size !== size) return new Response(null, { status: 404, headers: HEADERS });
       return answer(HEADERS, Readable.toWeb(createReadStream(path, { highWaterMark: 1024 * 1024 })) as ReadableStream<Uint8Array<ArrayBuffer>>, 'application/octet-stream', size);
@@ -155,7 +156,7 @@ export function startEnginePage(options: EnginePageOptions, said: (message: unkn
     if (ending || over) return close();
     contents.postMessage('port', null, [theirs]);
     port.start();
-    port.postMessage({ threads: options.threads, check: options.check ?? false });
+    port.postMessage({ threads: options.threads, check: options.check ?? false, model: options.model?.pinned.id ?? '' });
   };
   open().catch(close);
 

@@ -5,9 +5,12 @@
  * It says four things, and main ends it for anything else (main/dictation/engine.ts): it's ready, it couldn't start, a piece's
  * numbers, it couldn't do a piece. Nothing here says why: main wouldn't believe it.
  */
-import { SPEECH_BLANK, SPEECH_MODEL, SPEECH_MODEL_PART } from '@chord/core/speech-model';
+import { SPEECH_MODEL_PART } from '@chord/core/speech-model';
+import { SPEECH_MODELS, type SpeechModel } from '@chord/core/speech-models';
 import * as ort from 'onnxruntime-web/wasm';
+import { LIVE_FRAMES } from '@chord/core';
 import { features, MELS } from './features';
+import { writer, type Step } from './live';
 import { hasSpeech, speechIn, type Detect } from './speech';
 import { detectorFrom } from './detector';
 import { aVoice } from './voice';
@@ -16,12 +19,11 @@ import { findTokens, type WordModel } from './words';
 interface Start {
   threads: number;
   check: boolean;
+  /** Which model, by its id. */
+  model: string;
 }
-interface Piece {
-  session: number;
-  piece: number;
-  samples: Int16Array;
-}
+/** What a model that writes piece by piece hears is each by itself. */
+type Piece = Omit<Step, 'before'> & Partial<Step>;
 
 /** How many numbers the model remembers of what's been said: two layers of 640. */
 const MEMORY = [2, 1, 640] as const;
@@ -29,8 +31,8 @@ const MEMORY = [2, 1, 640] as const;
 const sameBytes = (digest: ArrayBuffer, pinned: string): boolean => Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('') === pinned;
 
 /** A file of the model: the very bytes that go to ONNX Runtime, each part checked against its pinned hash. Throws if any isn't it. */
-async function modelFile(name: string): Promise<Uint8Array> {
-  const { size, parts } = SPEECH_MODEL.find((file) => file.name === name)!;
+async function modelFile({ files }: SpeechModel, name: string): Promise<Uint8Array> {
+  const { size, parts } = files.find((file) => file.name === name)!;
   const response = await fetch(`/${name}`);
   if (!response.ok || !response.body) throw new Error(name);
   const bytes = new Uint8Array(size);
@@ -53,7 +55,7 @@ async function modelFile(name: string): Promise<Uint8Array> {
 
 const OPTIONS: ort.InferenceSession.SessionOptions = { executionProviders: ['wasm'], graphOptimizationLevel: 'all', enableCpuMemArena: false };
 
-type Write = (samples: Int16Array) => Promise<{ tokens: Uint16Array; speech: boolean }>;
+type Write = (piece: Piece) => Promise<{ tokens: Uint16Array; speech: boolean }>;
 
 /** The speech detector (speech.ts), a small model of its own, in the app. */
 async function detector(): Promise<Detect> {
@@ -62,25 +64,79 @@ async function detector(): Promise<Detect> {
   return detectorFrom(ort, new Uint8Array(await response.arrayBuffer()), OPTIONS);
 }
 
+/** What the decoder expects after what's been said, and what it remembers of it. */
+interface Said {
+  expected: ort.Tensor;
+  memory: ort.Tensor[];
+}
+
 /** Loads the model. What comes back turns one piece of sound into tokens. */
-async function load(): Promise<Write> {
+async function load(pinned: SpeechModel): Promise<Write> {
   // Without it all words count, as they did before there was one.
   const detect = await detector().catch(() => null);
-  const encoder = await ort.InferenceSession.create(await modelFile('encoder.onnx'), {
+  const encoder = await ort.InferenceSession.create(await modelFile(pinned, 'encoder.onnx'), {
     ...OPTIONS,
-    externalData: [{ path: 'encoder.data', data: await modelFile('encoder.data') }],
+    externalData: [{ path: 'encoder.data', data: await modelFile(pinned, 'encoder.data') }],
     // Without it the weights are in memory twice, for good (webassembly.md).
     extra: { session: { disable_prepacking: '1' } },
   });
-  const decoder = await ort.InferenceSession.create(await modelFile('decoder.int8.onnx'), OPTIONS);
-  const joiner = await ort.InferenceSession.create(await modelFile('joiner.int8.onnx'), OPTIONS);
+  const decoder = await ort.InferenceSession.create(await modelFile(pinned, 'decoder.int8.onnx'), OPTIONS);
+  const joiner = await ort.InferenceSession.create(await modelFile(pinned, 'joiner.int8.onnx'), OPTIONS);
   const input = (session: ort.InferenceSession, i: number) => session.inputNames[i]!;
   const output = (session: ort.InferenceSession, i: number) => session.outputNames[i]!;
   // The decoder's inputs and outputs from the third on are what it remembers.
   const memoryIn = decoder.inputNames.slice(2);
   const memoryOut = decoder.outputNames.slice(2);
+  const expect = async (token: number, state: Said | null): Promise<Said> => {
+    const memory = state?.memory ?? memoryIn.map(() => new ort.Tensor('float32', new Float32Array(MEMORY[0] * MEMORY[2]), MEMORY));
+    const out = await decoder.run({
+      [input(decoder, 0)]: new ort.Tensor('int32', Int32Array.of(token), [1, 1]),
+      [input(decoder, 1)]: new ort.Tensor('int32', Int32Array.of(1), [1]),
+      ...Object.fromEntries(memoryIn.map((name, i) => [name, memory[i]!])),
+    });
+    return { expected: out[output(decoder, 0)]!, memory: memoryOut.map((name) => out[name]!) };
+  };
+  /** The joiner at one place of what the encoder made of the sound, [1, width, steps]. */
+  const scoreIn = ({ dims, data }: ort.Tensor) => {
+    const [, width, steps] = dims as readonly [number, number, number];
+    const at = new Float32Array(width);
+    return async (place: number, { expected }: Said): Promise<Float32Array> => {
+      for (let i = 0; i < width; i++) at[i] = (data as Float32Array)[i * steps + place]!;
+      const out = await joiner.run({ [input(joiner, 0)]: new ort.Tensor('float32', at, [1, width, 1]), [input(joiner, 1)]: expected });
+      return out[output(joiner, 0)]!.data as Float32Array;
+    };
+  };
+  const placesIn = (sound: ort.Tensor, lengths: ort.Tensor) => Math.min(sound.dims[2]!, Number((lengths.data as BigInt64Array)[0]));
 
-  return async (samples) => {
+  if (pinned.live) {
+    let score: ReturnType<typeof scoreIn>;
+    const write = writer<ort.Tensor[], Said>(
+      {
+        async hear(data, memory) {
+          const [channel, time, length] = memory ?? [
+            new ort.Tensor('float32', new Float32Array(24 * 70 * 1024), [1, 24, 70, 1024]),
+            new ort.Tensor('float32', new Float32Array(24 * 1024 * 8), [1, 24, 1024, 8]),
+            new ort.Tensor('int64', BigInt64Array.of(0n), [1]),
+          ];
+          const out = await encoder.run({
+            audio_signal: new ort.Tensor('float32', data, [1, MELS, LIVE_FRAMES]),
+            length: new ort.Tensor('int64', BigInt64Array.of(BigInt(LIVE_FRAMES)), [1]),
+            cache_last_channel: channel!,
+            cache_last_time: time!,
+            cache_last_channel_len: length!,
+          });
+          score = scoreIn(out['outputs']!);
+          return { places: placesIn(out['outputs']!, out['encoded_lengths']!), memory: [out['cache_last_channel_next']!, out['cache_last_time_next']!, out['cache_last_channel_next_len']!] };
+        },
+        expect,
+        score: (place, said) => score(place, said),
+      },
+      pinned.blank,
+    );
+    return async ({ session, piece, samples, before = new Int16Array() }) => ({ speech: await speechIn(samples, detect), tokens: Uint16Array.from(await write({ session, piece, samples, before })) });
+  }
+
+  return async ({ samples }) => {
     const speech = await speechIn(samples, detect);
     const heard = features(samples);
     if (!heard) return { tokens: new Uint16Array(), speech };
@@ -88,28 +144,9 @@ async function load(): Promise<Write> {
       [input(encoder, 0)]: new ort.Tensor('float32', heard.data, [1, MELS, heard.frames]),
       [input(encoder, 1)]: new ort.Tensor('int64', BigInt64Array.of(BigInt(heard.used)), [1]),
     });
-    const { dims, data } = sound[output(encoder, 0)]!;
-    const [, width, steps] = dims as readonly [number, number, number];
-    const values = data as Float32Array;
-    const places = Math.min(steps, Number((sound[output(encoder, 1)]!.data as BigInt64Array)[0]));
-    const at = new Float32Array(width);
-    const model: WordModel<{ expected: ort.Tensor; memory: ort.Tensor[] }> = {
-      async expect(token, state) {
-        const memory = state?.memory ?? memoryIn.map(() => new ort.Tensor('float32', new Float32Array(MEMORY[0] * MEMORY[2]), MEMORY));
-        const out = await decoder.run({
-          [input(decoder, 0)]: new ort.Tensor('int32', Int32Array.of(token), [1, 1]),
-          [input(decoder, 1)]: new ort.Tensor('int32', Int32Array.of(1), [1]),
-          ...Object.fromEntries(memoryIn.map((name, i) => [name, memory[i]!])),
-        });
-        return { expected: out[output(decoder, 0)]!, memory: memoryOut.map((name) => out[name]!) };
-      },
-      async score(place, { expected }) {
-        for (let i = 0; i < width; i++) at[i] = values[i * steps + place]!;
-        const out = await joiner.run({ [input(joiner, 0)]: new ort.Tensor('float32', at, [1, width, 1]), [input(joiner, 1)]: expected });
-        return out[output(joiner, 0)]!.data as Float32Array;
-      },
-    };
-    return { tokens: Uint16Array.from(await findTokens(model, places, SPEECH_BLANK)), speech };
+    const made = sound[output(encoder, 0)]!;
+    const model: WordModel<Said> = { expect, score: scoreIn(made) };
+    return { tokens: Uint16Array.from(await findTokens(model, placesIn(made, sound[output(encoder, 1)]!), pinned.blank)), speech };
   };
 }
 
@@ -128,7 +165,7 @@ async function start(options: Start): Promise<Write> {
   if (!crossOriginIsolated) throw new Error('not isolated');
   ort.env.wasm.numThreads = options.threads;
   ort.env.wasm.wasmPaths = { mjs: new URL('/ort-wasm-simd-threaded.mjs', location.href), wasm: new URL('/ort-wasm-simd-threaded.wasm', location.href) };
-  if (!options.check) return load();
+  if (!options.check) return load(SPEECH_MODELS.find(({ id }) => id === options.model)!);
   await check();
   return () => Promise.reject(new Error('only checked'));
 }
@@ -150,7 +187,7 @@ self.addEventListener(
       }
       const { session, piece } = data;
       try {
-        port.postMessage({ says: 'tokens', session, piece, ...(await write!(data.samples)) });
+        port.postMessage({ says: 'tokens', session, piece, ...(await write!(data)) });
       } catch {
         port.postMessage({ says: 'failed', session, piece });
       }
