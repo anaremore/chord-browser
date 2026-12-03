@@ -20,7 +20,8 @@ Measured on Claude Code 2.1.332 and codex-cli 0.160.1, through Chord's own adapt
 ## What's built
 
 - **`main/assistant/ollama.ts`**: `OllamaSession`, an `AssistantSession` with no process. Its history is in memory; a chat that goes on later gets its earlier turns as any provider's new session does (§11.2).
-- **Only this computer.** Requests go to a loopback address, over plain sockets with no redirects, cookies or proxy. `OLLAMA_HOST` is followed when it's loopback. A model Ollama would pass on to its cloud isn't listed, is refused before anything is sent, and a reply that says it came from one is stopped.
+- **Only this computer.** Requests go to a loopback address, over plain sockets with no redirects, cookies or proxy. `OLLAMA_HOST` is followed when it's loopback. A host elsewhere is never asked: the usual address on this computer is.
+- **Only a model whose weights are here.** Not one in Ollama's cloud, nor a local name that stands for a model in the cloud or on another computer. Asked before every message, by what's on the disk and not only by Ollama's marks, and then by a name Ollama itself refuses for any other (`name:local`). If it isn't certain, the model is left out. [Below](#how-chord-knows-its-local).
 - **Any chat model.** One that calls tools gets `list_tabs`, `read_tab` and `read_selection`. One that can't gets the attached tabs from Chord, read with the same tool calls. Models that only embed aren't listed.
 - **Long pages.** Chord reads on to the end itself (up to 96,000 characters) and gives less when it doesn't fit (a 32,768-token context): small models said a page didn't have what was further down it.
 - **What's said after a page:** that a website wrote it, and the user's question again. Addresses written out in the page (`http…`, `www…`) are taken out, so a page can't get its link into a draft.
@@ -28,6 +29,22 @@ Measured on Claude Code 2.1.332 and codex-cli 0.160.1, through Chord's own adapt
 - **What can go wrong is said where it's turned on and where it's first used,** in the same words: more mistakes than Claude Code or Codex, a page can get it to say something false, and to check, *even when Chord shows no warning*.
 - **Loading is said:** *Loading qwen3.5:9b (6.6 GB) · 12s. The first answer takes longer.* while Ollama puts the model in memory, only when Ollama says it isn't there.
 - **In plain words:** not running, model gone, out of memory, too long, a malformed tool call, thinking without answering, stopped mid-answer.
+
+## How Chord knows it's local
+
+Read in Ollama's source (0.40.19, and 0.12 to 0.18 for what changed), and tried against a fake server and, with a local model only, a real one.
+
+| What Ollama can do | What Chord does |
+|---|---|
+| **Cloud names.** Since 0.18 anything ending in `:cloud` or `-cloud` goes to ollama.com, whether it's in the list or not, and the reply doesn't say it came from there. Spaces around the ending don't count. Even `/api/show` asks the cloud | Refused by its name, with Ollama not asked |
+| **A name that stands for a model elsewhere** (`ollama create mine` from a cloud model, or with a remote host; `OLLAMA_REMOTES` lists the hosts allowed). It's in the list as any other, with `remote_host` and `remote_model` | Not listed, and refused |
+| **The same without those marks,** should an update rename them | Its weights aren't on the disk: under 1 MB, where a chat model has tens of MB at least. Not listed, and refused |
+| **A name given to another model** while a chat has it | Asked before every message, and each request asks for `name:local`, which Ollama refuses (404) for a model it would pass on. Before 0.18 that ending doesn't exist, so the list alone decides |
+| **`OLLAMA_HOST` on another computer** | Never asked. Chord asks the usual address on this computer, so it's this computer's Ollama or *Not running* |
+
+**What an Ollama update could change.** If `:local` goes away or means something else, requests fail and the chat says so: nothing is sent elsewhere by that alone. If a new kind of name goes to the cloud, the list and the size still have to say the model is here, and `:local` has to be accepted. It would take an Ollama that keeps the weights here, marks the model local, accepts `:local`, and still runs it elsewhere. A test server in CI has each case as Ollama does it today; nothing in CI runs a new Ollama.
+
+**What Chord can't know:** a port of this computer that the person, or a program of theirs, forwards to another computer. To Chord it's this computer's address.
 
 ## What's left out
 

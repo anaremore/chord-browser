@@ -1719,6 +1719,8 @@ export class AssistantService {
     const images = streaming.body.images ?? [];
     const body: AssistantMessageBody = { role: 'assistant', text, citations, status: outcome.status, ...(outcome.error ? { error: outcome.error.message } : {}), ...(images.length ? { images } : {}), ...(streaming.body.blocks?.length ? { blocks: streaming.body.blocks } : {}), ...(streaming.body.planted?.length ? { planted: streaming.body.planted } : {}) };
     if (outcome.status === 'error') state.lastError = outcome.error ?? null;
+    // The model isn't on this computer (any more): what the panel says about it, and its menu, are asked for again.
+    if (outcome.error?.kind === 'model' && state.thread?.provider === 'ollama') void this.refreshProviders('never');
     if (text.trim() || images.length || outcome.status !== 'done') {
       const message = { ...streaming, body };
       state.messages.push(message);

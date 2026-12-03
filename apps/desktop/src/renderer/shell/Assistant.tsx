@@ -24,6 +24,7 @@ import {
   ASSISTANT_SCOPES,
   LOCAL_WARNING,
   modelSize,
+  runsHere,
   fieldCount,
   fillLeftOutNote,
   nameTabs,
@@ -73,9 +74,12 @@ const MODELS: Record<AssistantCli, { value: string | null; label: string }[]> = 
 const modelsOf = (view: AssistantView, provider: AssistantProvider): { value: string | null; label: string; size?: string }[] =>
   provider === 'ollama' ? (view.providers.find((p) => p.provider === 'ollama')?.models ?? []).map((m) => ({ value: m.name, label: m.name, size: modelSize(m.bytes) })) : MODELS[provider];
 
+/** The chat's model is surely one on this computer. */
+const localHere = (view: AssistantView, model: string | null): boolean => runsHere(model, view.providers.find((p) => p.provider === 'ollama')?.models);
+
 /** What answers, as the panel's notes say it: the app and your account, or the model on this computer. */
-const through = (provider: AssistantProvider, model: string | null): string =>
-  provider === 'ollama' ? `${model ?? 'the model'}, which runs on this computer` : `${ASSISTANT_PROVIDER_NAMES[provider]} through your own account`;
+const through = (view: AssistantView, provider: AssistantProvider, model: string | null): string =>
+  provider !== 'ollama' ? `${ASSISTANT_PROVIDER_NAMES[provider]} through your own account` : localHere(view, model) ? `${model ?? 'the model'}, which runs on this computer` : `${model ?? 'the model'}, but only if it runs on this computer`;
 
 const host = (url: string) => {
   try {
@@ -886,7 +890,7 @@ function Composer({ view, provider, model, draftSeed }: { view: AssistantView; p
       act({ do: 'stop' });
     }
   };
-  const chipNote = `This tab is read when you send, by ${through(provider, model)}. Remove it, and you’re asked before it’s read.`;
+  const chipNote = `This tab is read when you send, by ${through(view, provider, model)}. Remove it, and you’re asked before it’s read.`;
   return (
     <div className={styles.composer}>
       {view.queue.length > 0 && (
@@ -1245,7 +1249,9 @@ export function AssistantPanel({ view, windowId, slide }: { view: AssistantView;
   const model = view.thread?.model ?? null;
   const openLink = (url: string) => void api.state.dispatch({ t: 'tab.open', windowId, url });
   // A local model is said to be one first: a narrow panel cuts the name, never that.
-  const answering = provider === 'ollama' ? `Local · ${model ?? ''}` : `${ASSISTANT_PROVIDER_NAMES[provider]} · ${MODELS[provider].find((m) => m.value === model)?.label ?? model ?? 'Default'}`;
+  // One that isn't surely on this computer is never called local: it isn't answered by either.
+  const here = provider === 'ollama' && localHere(view, model);
+  const answering = provider === 'ollama' ? `${here ? 'Local' : ASSISTANT_PROVIDER_NAMES.ollama} · ${model ?? ''}` : `${ASSISTANT_PROVIDER_NAMES[provider]} · ${MODELS[provider].find((m) => m.value === model)?.label ?? model ?? 'Default'}`;
   const empty = view.messages.length === 0;
 
   return (
@@ -1284,7 +1290,7 @@ export function AssistantPanel({ view, windowId, slide }: { view: AssistantView;
           <button
             type="button"
             className={styles.chip}
-            title={provider === 'ollama' ? `${model ?? ''}, on this computer with Ollama` : undefined}
+            title={provider === 'ollama' ? `${model ?? ''}${here ? ', on this computer with Ollama' : ''}` : undefined}
             aria-haspopup="menu"
             aria-expanded={menu === 'model'}
             aria-controls={menu === 'model' ? 'assistant-model' : undefined}
@@ -1434,8 +1440,8 @@ export function AssistantPanel({ view, windowId, slide }: { view: AssistantView;
             <div className={styles.firstUse} role="note">
               <p>
                 {view.readsNothing
-                  ? `What you type goes to ${through(provider, model)}. It’s set to read nothing, so it can’t see your tabs.${provider === 'ollama' ? ' A model on your computer makes more mistakes than Claude Code or Codex. Check what it says before you rely on it or post it.' : ''}`
-                  : `What you attach goes to ${through(provider, model)}. It reads only what’s attached to your message, unless you let it see more. It never sees what you type into forms.${provider === 'ollama' ? ` ${LOCAL_WARNING}` : view.acting ? ' When you ask, it can also click and type in the tab on screen. It asks before acting on a new site, and you can turn this off in Settings.' : ''}`}
+                  ? `What you type goes to ${through(view, provider, model)}. It’s set to read nothing, so it can’t see your tabs.${provider === 'ollama' ? ' A model on your computer makes more mistakes than Claude Code or Codex. Check what it says before you rely on it or post it.' : ''}`
+                  : `What you attach goes to ${through(view, provider, model)}. It reads only what’s attached to your message, unless you let it see more. It never sees what you type into forms.${provider === 'ollama' ? ` ${LOCAL_WARNING}` : view.acting ? ' When you ask, it can also click and type in the tab on screen. It asks before acting on a new site, and you can turn this off in Settings.' : ''}`}
               </p>
               <button type="button" className={styles.secondary} data-autofocus onClick={() => act({ do: 'dismissFirstUse' })}>
                 Got it

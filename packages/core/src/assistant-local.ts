@@ -82,6 +82,15 @@ export function localInstructions({ readsPages, tools }: { readsPages: boolean; 
  */
 export const LOCAL_WARNING = 'A model on your computer makes more mistakes than Claude Code or Codex, and a page can get it to say something false. Check what it says before you rely on it or post it, even when Chord shows no warning.';
 
+/**
+ * A name Ollama takes for a model in its cloud, even one it doesn't have, with or without the spaces it ignores. Any other
+ * name can stand for one too: only Ollama's list says (main/assistant/ollama.ts).
+ */
+export const namesCloud = (model: string): boolean => /[:-]\s*cloud\s*$/i.test(model);
+
+/** Whether a chat's model is surely one on this computer: in the list Chord made of those. Not while there's no list. */
+export const runsHere = (model: string | null, models: readonly { name: string }[] | null | undefined): boolean => Boolean(models?.some((m) => m.name === model));
+
 /** A model's size on disk as people say it: "6.1 GB", "20 GB", "815 MB". */
 export function modelSize(bytes: number): string {
   if (bytes < 1e9) return `${Math.max(1, Math.round(bytes / 1e6))} MB`;

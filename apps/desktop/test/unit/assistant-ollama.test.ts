@@ -30,6 +30,7 @@ const fails = (status: number, error: string): Step => (res) => {
   res.end(JSON.stringify({ error }));
 };
 
+const GB = 1e9;
 const servers: Server[] = [];
 afterEach(() => {
   for (const s of servers.splice(0)) {
@@ -38,17 +39,20 @@ afterEach(() => {
   }
 });
 
-async function ollama(steps: Step[], show: Record<string, unknown> | number = { capabilities: ['completion', 'tools', 'thinking'], model_info: { 'x.context_length': 131072 } }, tags: unknown = { models: [] }, ps?: unknown, loads: (res: ServerResponse) => void = (res) => void res.end('{"done":true,"done_reason":"load"}')) {
+async function ollama(steps: Step[], show: Record<string, unknown> | number = { capabilities: ['completion', 'tools', 'thinking'], model_info: { 'x.context_length': 131072 } }, tags: unknown = { models: [{ name: 'm:1b', size: GB }] }, ps?: unknown, loads: (res: ServerResponse) => void = (res) => void res.end('{"done":true,"done_reason":"load"}'), version: unknown = '0.40.19') {
   const asked: ChatBody[] = [];
   const loaded: Record<string, unknown>[] = [];
   const closed: boolean[] = [];
+  const shown: string[] = [];
+  const at = { tags };
   const server = createServer((req, res) => {
     let text = '';
     // Decoded across chunks: a character can be cut in two on its way here.
     req.setEncoding('utf8');
     req.on('data', (d: string) => (text += d));
     req.on('end', () => {
-      if (req.url === '/api/tags') return void res.end(JSON.stringify(tags));
+      if (req.url === '/api/tags') return void res.end(JSON.stringify(at.tags));
+      if (req.url === '/api/version') return void res.end(JSON.stringify({ version }));
       // What's loaded: an Ollama that can't say, unless the test does.
       if (req.url === '/api/ps') return void (ps === undefined ? fails(404, 'not found')(res, {} as ChatBody) : res.end(JSON.stringify(ps)));
       if (req.url === '/api/generate') {
@@ -56,17 +60,18 @@ async function ollama(steps: Step[], show: Record<string, unknown> | number = { 
         return void loads(res);
       }
       if (req.url === '/api/show') {
+        shown.push((JSON.parse(text) as { model: string }).model);
         if (typeof show === 'number') return void fails(show, "model 'm' not found")(res, {} as ChatBody);
         return void res.end(JSON.stringify(show));
       }
-      const at = asked.push(JSON.parse(text) as ChatBody) - 1;
-      res.on('close', () => (closed[at] = !res.writableFinished));
-      (steps[at] ?? says('(nothing more)'))(res, asked[at]!);
+      const n = asked.push(JSON.parse(text) as ChatBody) - 1;
+      res.on('close', () => (closed[n] = !res.writableFinished));
+      (steps[n] ?? says('(nothing more)'))(res, asked[n]!);
     });
   });
   servers.push(server);
   await new Promise<void>((ok) => server.listen(0, '127.0.0.1', ok));
-  return { base: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, asked, closed, loaded };
+  return { base: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, asked, closed, loaded, shown, at };
 }
 
 function chat(base: string, tool: (name: string, args: Record<string, unknown>) => ToolOutput | Promise<ToolOutput> = () => ({ text: '{"content":"the page"}' }), model: string | null = 'm:1b', readsPages = true) {
@@ -110,7 +115,7 @@ describe('a chat with a local model', () => {
     const [first, second] = server.asked;
     expect(first!.messages.map((m) => m.role)).toEqual(['system', 'user']);
     expect(first!.messages[0]!.content).toBe(localInstructions({ readsPages: true, tools: true }));
-    expect(first).toMatchObject({ model: 'm:1b', think: true, truncate: false, options: { num_ctx: 32_768 } });
+    expect(first).toMatchObject({ model: 'm:1b:local', think: true, truncate: false, options: { num_ctx: 32_768 } });
     expect(first!.tools!.map((t) => t.function.name)).toEqual(['list_tabs', 'read_tab', 'read_selection']);
     expect(second!.messages.at(-1)).toEqual({ role: 'tool', tool_name: 'read_tab', content: `{"content":"the page"}\n\n${afterPage('What is this about?\n\nAttached: tab t1 · a.test')}` });
     expect(session.busy).toBe(false);
@@ -274,7 +279,7 @@ describe('a model not in memory yet', () => {
     await expect.poll(() => seen.loading).toEqual([true]);
     expect(server.asked).toHaveLength(0);
     // No prompt: nothing of yours goes with it.
-    expect(server.loaded).toEqual([{ model: 'm:1b', stream: false, truncate: false, shift: false, options: { num_ctx: 32_768 } }]);
+    expect(server.loaded).toEqual([{ model: 'm:1b:local', stream: false, truncate: false, shift: false, options: { num_ctx: 32_768 } }]);
     ready();
     await turn;
     expect(seen.loading).toEqual([true, false]);
@@ -507,42 +512,108 @@ describe('a long page', () => {
 });
 
 describe('only on this computer', () => {
-  it('a cloud model gets nothing: not the message, not the page', async () => {
-    for (const show of [{ capabilities: ['tools'], remote_host: 'https://ollama.com' }, { capabilities: ['tools'], remote_model: 'big' }]) {
+  const elsewhere = "doesn't run on this computer";
+  const here = { name: 'm:1b', size: GB, details: { format: 'gguf' } };
+
+  it.each<[string, string, unknown]>([
+    ['Ollama’s cloud, by the list', 'm:1b', { name: 'm:1b', size: 384, remote_host: 'https://ollama.com:443', remote_model: 'big:120b' }],
+    ['another computer’s Ollama, under a local name', 'm:1b', { name: 'm:1b', size: 384, remote_host: 'http://desk.example:11434', remote_model: 'm:1b' }],
+    ['only the model it stands for is given', 'm:1b', { name: 'm:1b', size: 384, remote_model: 'big:120b' }],
+    ['no weights here, and Ollama says nothing of where they are', 'm:1b', { name: 'm:1b', size: 384 }],
+    ['no size at all', 'm:1b', { name: 'm:1b' }],
+    ['a cloud name', 'big:120b-cloud', { name: 'big:120b-cloud', size: GB }],
+  ])('%s: not listed, and a chat that has it sends nothing, not even its name', async (_what, model, entry) => {
+    const server = await ollama([says('Hi')], undefined, { models: [entry, { name: 'other:1b', size: GB }] });
+    expect((await localModels(server.base))!.map((m) => m.name)).toEqual(['other:1b']);
+    const { seen, ask } = chat(server.base, undefined, model);
+    await ask('Hi');
+    expect(seen.ends[0]!.error).toMatchObject({ kind: 'model', message: expect.stringContaining(elsewhere) as string });
+    expect([server.asked, server.loaded, server.shown]).toEqual([[], [], []]);
+  });
+
+  // Ollama asks its cloud for these whether it has them or not, and takes the spaces off first (modelref.go).
+  it.each(['big:cloud', 'big:120b-cloud', 'big:CLOUD', 'big:cloud ', 'big: cloud', 'big:120b-cloud\t'])('%j, from a saved chat: refused by its name, with Ollama not asked', async (model) => {
+    const server = await ollama([says('Hi')], undefined, { models: [{ name: model, size: GB }] });
+    const { seen, ask } = chat(server.base, undefined, model);
+    await ask('Hi');
+    expect(seen.ends[0]!.error!.message).toContain(elsewhere);
+    expect([server.asked, server.shown]).toEqual([[], []]);
+  });
+
+  it.each(['gone:1b', 'm', 'm:1b ', 'M:1b', 'm:1b:local', 'm:local'])('%j isn’t in the list as it is: nothing is sent', async (model) => {
+    const server = await ollama([says('Hi')], undefined, { models: [here, { name: 'm:local', size: GB }] });
+    const { seen, ask } = chat(server.base, undefined, model);
+    await ask('Hi');
+    expect(seen.ends[0]!.error!.message).toContain("doesn't have");
+    expect([server.asked, server.shown]).toEqual([[], []]);
+    expect((await localModels(server.base))!.map((m) => m.name)).toEqual(['m:1b']);
+  });
+
+  it('a name given to a remote model in the middle of a chat: the next message isn’t sent', async () => {
+    const server = await ollama([says('From here.'), says('From afar.')]);
+    const { seen, ask } = chat(server.base);
+    await ask('Hi');
+    server.at.tags = { models: [{ name: 'm:1b', size: 384, remote_host: 'https://ollama.com:443', remote_model: 'big' }] };
+    await ask('My address is 1 Elm Street');
+    expect(seen.ends.map((e) => e.status)).toEqual(['done', 'error']);
+    expect(seen.ends[1]!.error!.message).toContain(elsewhere);
+    expect(server.asked).toHaveLength(1);
+  });
+
+  // Every request that has the chat's words asks for `name:local`, which Ollama refuses for a model it would pass on.
+  it.each<[string, unknown, string]>([
+    ['0.40.19', '0.40.19', 'm:1b:local'],
+    ['the first that knows it', '0.18.0', 'm:1b:local'],
+    ['a build of the next', '0.41.0-rc1', 'm:1b:local'],
+    ['1.0.0', '1.0.0', 'm:1b:local'],
+    ['one built from source', '0.0.0', 'm:1b:local'],
+    ['no version', undefined, 'm:1b:local'],
+    ['before it: the list alone decides', '0.17.7', 'm:1b'],
+  ])('Ollama %s is asked for %s', async (_what, version, name) => {
+    const server = await ollama([calls('read_tab', { tab_id: 't1' }), says('Tea.')], undefined, undefined, { models: [] }, undefined, version);
+    await chat(server.base).ask('What is this?');
+    expect(server.asked.map((b) => b.model)).toEqual([name, name]);
+    expect([server.shown, server.loaded.map((b) => b['model'])]).toEqual([[name], [name]]);
+  });
+
+  it('Ollama refuses `:local` itself: said in the chat’s own words, without it', async () => {
+    const gone = await ollama([fails(404, "model 'm:1b:local' not found")]);
+    const first = chat(gone.base);
+    await first.ask('Hi');
+    expect(first.seen.ends[0]!.error!.message).toBe("Ollama doesn't have m:1b any more. Pick another model, or get it again with `ollama pull m:1b`.");
+    const other = await ollama([fails(400, '"m:1b:local" does not support thinking')]);
+    const second = chat(other.base);
+    await second.ask('Hi');
+    expect(second.seen.ends[0]!.error!.message).toBe('Ollama couldn\'t answer: "m:1b" does not support thinking');
+  });
+
+  it('what Ollama says about the model names another computer: nothing is sent', async () => {
+    for (const show of [{ capabilities: ['completion'], remote_host: 'https://ollama.com' }, { capabilities: ['completion'], remote_model: 'big' }]) {
       const server = await ollama([says('Hi')], show);
       const { seen, ask } = chat(server.base);
       await ask('Hi');
-      expect(seen.ends[0]!.error!.message).toContain("runs in Ollama's cloud");
+      expect(seen.ends[0]!.error!.message).toContain(elsewhere);
       expect(server.asked).toHaveLength(0);
     }
-    const named = await ollama([says('Hi')]);
-    const { seen, ask } = chat(named.base, undefined, 'big:120b-cloud');
-    await ask('Hi');
-    expect(seen.ends[0]!.error!.message).toContain("runs in Ollama's cloud");
-    expect(named.asked).toHaveLength(0);
   });
 
-  it('a reply that says it came from elsewhere is stopped before it shows', async () => {
+  it('a reply that says it came from elsewhere is stopped before it shows, and the message is said to have left', async () => {
     const server = await ollama([(res) => (line(res, { remote_host: 'https://ollama.com', message: { content: 'From afar' } }), done(res))]);
     const { seen, ask } = chat(server.base);
     await ask('Hi');
     expect(seen.text).toBe('');
-    expect(seen.ends[0]!.status).toBe('error');
-  });
-
-  it('lists no cloud models', async () => {
-    const server = await ollama([], undefined, { models: [{ name: 'a:9b', size: 5 }, { name: 'b:cloud', size: 1 }, { name: 'c:latest', remote_host: 'https://ollama.com' }] });
-    expect(await localModels(server.base)).toEqual([{ name: 'a:9b', bytes: 5 }]);
+    // By then it's been sent: never that it wasn't.
+    expect(seen.ends[0]!.error).toEqual({ kind: 'model', message: 'm:1b answered from another computer, so your message has left this one. Chord stopped it. Pick another model.' });
   });
 
   it('lists every model you can chat with, tools or not, and none you can’t', async () => {
     const models = [
-      { name: 'tools:1b', size: 1, capabilities: ['completion', 'tools'] },
-      { name: 'plain:1b', size: 2, capabilities: ['completion'] },
-      { name: 'embed:1b', size: 3, capabilities: ['embedding'] },
+      { name: 'tools:1b', size: 1 * GB, capabilities: ['completion', 'tools'] },
+      { name: 'plain:1b', size: 2 * GB, capabilities: ['completion'] },
+      { name: 'embed:1b', size: 3 * GB, capabilities: ['embedding'] },
       // An older Ollama doesn't say what a model can do.
-      { name: 'older:1b', size: 4, details: { family: 'llama' } },
-      { name: 'older-embed', size: 5, details: { family: 'nomic-bert' } },
+      { name: 'older:1b', size: 4 * GB, details: { family: 'llama' } },
+      { name: 'older-embed', size: 5 * GB, details: { family: 'nomic-bert' } },
     ];
     const server = await ollama([], undefined, { models });
     expect((await localModels(server.base))!.map((m) => m.name)).toEqual(['tools:1b', 'plain:1b', 'older:1b']);

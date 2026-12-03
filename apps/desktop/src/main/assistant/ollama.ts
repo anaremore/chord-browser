@@ -6,12 +6,14 @@
  * scope, approval cards and refusals are the ones Claude Code and Codex get.
  *
  * Nothing here may leave the computer. Requests go only to a loopback address,
- * redirects aren't followed, and a model Ollama would pass on to its cloud is
- * refused before anything is sent, and again if a reply says it came from one.
+ * and redirects aren't followed. Ollama can pass a model on to its cloud, or to
+ * another computer's Ollama, so before every message Chord makes sure the model
+ * is one whose weights are here (`here`), and then asks for it by a name that
+ * Ollama itself refuses for any other (`:local`).
  */
 import { request as httpRequest, type IncomingMessage } from 'node:http';
 import { createInterface } from 'node:readline';
-import { afterPage, asksAboutTabs, ASSISTANT_MODEL_MAX, ASSISTANT_READ_MAX, attachedRefs, LOCAL_PAGE_MAX, LOCAL_TOOLS, localInstructions, plantedText, plantedWith, withoutLinks, type AssistantToolSpec } from '@chord/core';
+import { afterPage, asksAboutTabs, ASSISTANT_MODEL_MAX, ASSISTANT_READ_MAX, attachedRefs, LOCAL_PAGE_MAX, LOCAL_TOOLS, localInstructions, namesCloud, plantedText, plantedWith, withoutLinks, type AssistantToolSpec } from '@chord/core';
 import type { AssistantSession, ProviderError, SessionEvents, SessionImage, ToolOutput } from './adapter';
 
 /** Where Ollama listens unless it's told otherwise. */
@@ -69,7 +71,7 @@ export interface OllamaMessage {
 /** What went wrong with Ollama; `detail` is Ollama's own words. */
 export class OllamaError extends Error {
   constructor(
-    readonly kind: 'not-running' | 'model-missing' | 'cloud' | 'memory' | 'too-long' | 'no-chat' | 'other',
+    readonly kind: 'not-running' | 'model-missing' | 'cloud' | 'sent' | 'memory' | 'too-long' | 'no-chat' | 'other',
     readonly detail = '',
   ) {
     super(detail || kind);
@@ -80,13 +82,15 @@ export function ollamaErrorCopy(error: OllamaError, model: string): ProviderErro
   const message = {
     'not-running': "Ollama isn't running on this computer. Start it, then try again.",
     'model-missing': `Ollama doesn't have ${model} any more. Pick another model, or get it again with \`ollama pull ${model}\`.`,
-    cloud: `${model} runs in Ollama's cloud, not on this computer, so Chord didn't use it. Pick a model that runs here.`,
+    cloud: `${model} doesn't run on this computer, so Chord didn't send it anything. Pick a model that runs here.`,
+    // Only if Ollama gave no sign of it before: what was asked is gone, and that's said.
+    sent: `${model} answered from another computer, so your message has left this one. Chord stopped it. Pick another model.`,
     memory: `There isn't enough free memory to run ${model}. Close something that uses the graphics card, or pick a smaller model.`,
     'too-long': `That's more than ${model} can read at once. Start a new chat, or ask about one part of the page.`,
     'no-chat': `${model} isn't a model you can chat with. Pick another one.`,
-    other: error.detail ? `Ollama couldn't answer: ${error.detail.slice(0, 300)}` : "Ollama couldn't answer. Try again.",
+    other: error.detail ? `Ollama couldn't answer: ${error.detail.replaceAll(`${model}:local`, model).slice(0, 300)}` : "Ollama couldn't answer. Try again.",
   }[error.kind];
-  return { kind: error.kind === 'model-missing' || error.kind === 'no-chat' || error.kind === 'cloud' ? 'model' : 'other', message };
+  return { kind: error.kind === 'model-missing' || error.kind === 'no-chat' || error.kind === 'cloud' || error.kind === 'sent' ? 'model' : 'other', message };
 }
 
 /** Ollama's answer to a failed request → what went wrong. Its errors are a sentence in `error`, with no code. */
@@ -162,8 +166,48 @@ export interface LocalModel {
   bytes: number;
 }
 
-/** A model Ollama passes on to its cloud: it says where, and its name says so too. */
-const isCloud = (m: Record<string, unknown>, name: string): boolean => Boolean(m['remote_host'] || m['remote_model']) || /[:-]cloud$/i.test(name);
+/** A model Ollama passes on, to its cloud or another computer: it says where, whatever the model's name is here. */
+const isRemote = (m: Record<string, unknown>): boolean => Boolean(m['remote_host'] || m['remote_model']);
+
+/**
+ * No model you can chat with is this small. One Ollama passes on is a few hundred bytes here, its weights being
+ * elsewhere: so a model counts as here by what's on the disk, not only by Ollama not saying otherwise.
+ */
+const WEIGHTS_MIN = 1_000_000;
+
+/** A model from Ollama's list that surely runs on this computer. */
+const isHere = (m: Record<string, unknown>, name: string): boolean => !isRemote(m) && !namesCloud(name) && Number(m['size']) >= WEIGHTS_MIN;
+
+/** Ollama reads `:local` at a name's end as "only if it's on this computer" (below), so it can't ask for a model tagged that. */
+const takenTag = (name: string): boolean => /:\s*local\s*$/i.test(name);
+
+async function listed(base: string, signal?: AbortSignal): Promise<Record<string, unknown>[]> {
+  const tags = await json(base, 'GET', '/api/tags', undefined, QUICK_MS, signal);
+  return Array.isArray(tags['models']) ? (tags['models'] as Record<string, unknown>[]) : [];
+}
+
+/**
+ * Whether this Ollama knows `name:local`, as it has since 0.18: it then refuses one it would pass on, at the very
+ * request that has your words in it. A version it can't read counts as new: if it isn't, the request fails.
+ */
+async function knowsLocal(base: string, signal?: AbortSignal): Promise<boolean> {
+  const v = /^(\d+)\.(\d+)\./.exec(String((await json(base, 'GET', '/api/version', undefined, QUICK_MS, signal))['version'] ?? ''));
+  // 0.0.0 is one built from source.
+  return !v || Number(v[1]) > 0 || Number(v[2]) >= 18 || Number(v[2]) === 0;
+}
+
+/**
+ * What to call a model in a request, once it's sure that it runs on this computer; anything else is refused. Asked
+ * before every message, since a name can be given to another model at any time.
+ */
+export async function here(base: string, model: string, signal?: AbortSignal): Promise<string> {
+  // By name alone Ollama would ask its cloud, for one it has never seen too: so not even asked about.
+  if (namesCloud(model)) throw new OllamaError('cloud');
+  const found = (await listed(base, signal)).find((m) => m['name'] === model);
+  if (!found || takenTag(model)) throw new OllamaError('model-missing');
+  if (!isHere(found, model)) throw new OllamaError('cloud');
+  return (await knowsLocal(base, signal)) ? `${model}:local` : model;
+}
 
 /** A model that only turns text into numbers (for search): its abilities say so, or with an older Ollama its family. */
 const isChat = (m: Record<string, unknown>): boolean => {
@@ -175,12 +219,11 @@ const isChat = (m: Record<string, unknown>): boolean => {
 /** The chat models that run on this computer, the newest first as Ollama lists them, or null when it isn't answering. */
 export async function localModels(base = OLLAMA_URL): Promise<LocalModel[] | null> {
   try {
-    const tags = await json(base, 'GET', '/api/tags');
     const out: LocalModel[] = [];
-    for (const m of Array.isArray(tags['models']) ? (tags['models'] as Record<string, unknown>[]) : []) {
+    for (const m of await listed(base)) {
       const name = typeof m['name'] === 'string' ? m['name'] : '';
-      if (!name || name.length > ASSISTANT_MODEL_MAX || isCloud(m, name) || !isChat(m)) continue;
-      out.push({ name, bytes: Number(m['size']) || 0 });
+      if (!name || name.length > ASSISTANT_MODEL_MAX || takenTag(name) || !isHere(m, name) || !isChat(m)) continue;
+      out.push({ name, bytes: Number(m['size']) });
     }
     return out;
   } catch {
@@ -339,6 +382,8 @@ export class OllamaSession implements AssistantSession {
   /** Where the running turn starts in `messages`: the user's own. */
   private asked = 0;
   private checked: ModelAbilities | null = null;
+  /** What this message's requests call the model (`here`). */
+  private asLocal = '';
   /** Text a page wrote is in what the model was told: from a read, or from the chat's earlier turns. Never cleared. */
   private pageSeen = false;
   /** Passages that may be written for an AI in the pages this chat read: a later answer comes from them too. */
@@ -400,13 +445,14 @@ export class OllamaSession implements AssistantSession {
     this.events.onTurnEnd(outcome);
   }
 
-  /** That the model is here, runs on this computer and can do what a chat needs: asked once, before the first message. */
+  /** That the model runs on this computer, asked before every message, and what it can do, asked once. */
   private async check(signal: AbortSignal): Promise<ModelAbilities> {
-    if (this.checked) return this.checked;
     const model = this.options.model;
     if (!model) throw new OllamaError('other', 'choose a model first.');
-    const show = await json(this.options.base, 'POST', '/api/show', { model }, QUICK_MS * 2, signal);
-    if (isCloud(show, model)) throw new OllamaError('cloud');
+    this.asLocal = await here(this.options.base, model, signal);
+    if (this.checked) return this.checked;
+    const show = await json(this.options.base, 'POST', '/api/show', { model: this.asLocal }, QUICK_MS * 2, signal);
+    if (isRemote(show)) throw new OllamaError('cloud');
     const can = Array.isArray(show['capabilities']) ? (show['capabilities'] as unknown[]) : [];
     if (can.length > 0 && !can.includes('completion')) throw new OllamaError('no-chat');
     const info = (show['model_info'] ?? {}) as Record<string, unknown>;
@@ -515,7 +561,7 @@ export class OllamaSession implements AssistantSession {
       this.events.onLoading?.(true);
     }, LOAD_SHOWN_MS);
     try {
-      await json(this.options.base, 'POST', '/api/generate', { model, stream: false, truncate: false, shift: false, options: { num_ctx: context } }, LOAD_MS, signal);
+      await json(this.options.base, 'POST', '/api/generate', { model: this.asLocal, stream: false, truncate: false, shift: false, options: { num_ctx: context } }, LOAD_MS, signal);
     } finally {
       clearTimeout(timer);
       if (shown && !signal.aborted) this.events.onLoading?.(false);
@@ -562,7 +608,7 @@ export class OllamaSession implements AssistantSession {
       'POST',
       '/api/chat',
       {
-        model: this.options.model,
+        model: this.asLocal,
         messages: messages.map(({ page: _page, ...m }) => m),
         ...(tools.length ? { tools } : {}),
         stream: true,
@@ -587,7 +633,7 @@ export class OllamaSession implements AssistantSession {
       if (!line.trim()) continue;
       const chunk = JSON.parse(line) as Chunk;
       if (chunk.error) throw ollamaError(500, chunk.error);
-      if (chunk.remote_host || chunk.remote_model) throw new OllamaError('cloud');
+      if (isRemote(chunk as Record<string, unknown>)) throw new OllamaError('sent');
       thinking += chunk.message?.thinking ?? '';
       for (const c of chunk.message?.tool_calls ?? []) {
         const args = c.function?.arguments;
