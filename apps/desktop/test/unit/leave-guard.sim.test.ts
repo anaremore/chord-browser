@@ -107,6 +107,7 @@ async function run(sim: Sim) {
     hidden: () => false,
     stopped: () => false,
     peeked: () => false,
+    opensProgram: () => false,
     leavingAll: () => quitting,
     run: (contents, js) =>
       new Promise((ran, failed) => {

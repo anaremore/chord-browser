@@ -71,6 +71,8 @@ export interface LeaveGuardDeps {
    * the front for it. `from`: the window you did it in. `answered` once, unless another takes its place. False: nobody could see it, so nothing is asked.
    */
   ask(pages: WebContents[], byPage: boolean, answered: (leave: boolean) => void, from?: unknown): boolean;
+  /** It opens another program (a `zoommtg:` link): no page goes anywhere for it, and Chord's own card asks about it (#712). */
+  opensProgram(contents: WebContents, url: string): boolean;
   /** A link of a pinned tab's that goes to another site opens in Peek, with the page where it was. True: it did. */
   peeked(contents: WebContents, url: string, at: number): boolean;
   /** Whether the leave card is up over this page. */
@@ -311,8 +313,11 @@ export class LeaveGuard {
     const what = (await this.deps.run(contents, leaveTake(at)).catch(() => null)) as LeaveTaken | null;
     if (contents.isDestroyed() || !page.touched) return;
     if (what) {
+      const again = () => void this.deps.run(contents, LEAVE_AGAIN).catch(() => undefined);
+      // Let through, for the page itself to ask: who asked is read from its own navigation (app-links/broker.ts).
+      if (what.moves && this.deps.opensProgram(contents, what.url)) return this.through(contents, page, again);
       if (what.moves && this.deps.peeked(contents, what.url, at)) return;
-      return this.ask(contents, page, true, () => void this.deps.run(contents, LEAVE_AGAIN).catch(() => undefined));
+      return this.ask(contents, page, true, again);
     }
     // Nothing heard: the page's own `history.back()`, which Chromium tells no listener of, or a frame of it going by itself.
     // Back is what a click there nearly always means, and with no frames it can't be one of them.
@@ -321,13 +326,16 @@ export class LeaveGuard {
   }
 
   private ask(contents: WebContents, page: Page, byPage: boolean, again: () => void): void {
-    const go = () => {
-      if (contents.isDestroyed()) return;
-      page.pass = Date.now() + PASS_MS;
-      again();
-    };
+    const go = () => this.through(contents, page, again);
     const seen = this.deps.ask([contents], byPage, (leave) => (leave ? go() : this.stay(contents)));
     if (!seen) go();
+  }
+
+  /** The same once more, whatever the page says this time. */
+  private through(contents: WebContents, page: Page, again: () => void): void {
+    if (contents.isDestroyed()) return;
+    page.pass = Date.now() + PASS_MS;
+    again();
   }
 
   private stay(contents: WebContents): void {

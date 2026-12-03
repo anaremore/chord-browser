@@ -259,6 +259,8 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     return resolve?.(m.response.response);
   }
   if (m.type === 'user') {
+    // Every message it's given, whole: what a chat on this computer must never be in (S21).
+    appendFileSync(join(config, 'fake-heard.jsonl'), `${line}\n`);
     if (!inited) {
       inited = true;
       write({ type: 'system', subtype: 'init', session_id: session, model: MODEL, tools: ['mcp__chord__read_tab'], capabilities: ['interrupt_receipt_v1'], claude_code_version: '2.1.309' });

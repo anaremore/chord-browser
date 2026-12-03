@@ -377,11 +377,17 @@ describe('Safe Browsing flags a popup’s page in Peek or a mini window (#606, S
       tabs: { floatingSandbox: (id: string) => (id === 'f1' ? mark : undefined), get: () => undefined },
       peeks: { windowOf: (id: string) => (where === 'peek' && id === 'f1' ? 'w1' : undefined), close: vi.fn() },
       minis: { forContents: (c: object) => (where === 'mini' && c === page ? mini : undefined) },
+      leaveGuard: { letGo: vi.fn() },
       windows: new Map([['w1', { id: 'w1', window: { focus: vi.fn() } }]]),
       store: { state: { windows: {}, nodes: {} }, dispatch },
       normalWindowForLinks: () => ({ id: 'w1', window: { focus: vi.fn() } }),
     });
     (Browser.prototype as unknown as { openFlaggedAsTab(c: object, n: string, u: string): void }).openFlaggedAsTab.call(self, page, 'f1', 'https://flagged.test/');
+    // A mini window closes by itself, asked as it does: this one goes whatever its page says (#144).
+    if (where === 'mini') {
+      expect(self.leaveGuard.letGo).toHaveBeenCalledExactlyOnceWith(page);
+      expect(self.leaveGuard.letGo.mock.invocationCallOrder[0]).toBeLessThan(mini.window.close.mock.invocationCallOrder[0]!);
+    }
     return dispatch.mock.calls.map(([c]) => c);
   }
 

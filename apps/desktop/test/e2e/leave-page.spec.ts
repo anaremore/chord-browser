@@ -11,11 +11,13 @@ import { spawn } from 'node:child_process';
 import { createServer, type IncomingMessage, type Server } from 'node:http';
 import { createRequire } from 'node:module';
 import type { AddressInfo } from 'node:net';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { expect, test, type ElectronApplication, type Page } from '@playwright/test';
 import { appDir, audit, capturesDir, clickLink, dispatch, expectClean, isMini, isShell, launch, pageWhere, pressReal, runAction, tabIdByTitle, where, type ChordGlobal } from './a11y-kit';
 import { failOnMainErrors } from './main-errors';
+import { systemPointerAvailable } from './system-pointer';
+import { installTestProgram, KIND } from './test-program';
 
 failOnMainErrors();
 
@@ -59,7 +61,8 @@ const FORMS = `<title>Forms</title>${DIRTY}
 </script>`;
 const LINKS = `<title>Links</title>${DIRTY}
 <p><a id=plain href="http://localhost:{port}/next?plain">plain</a> <a id=quiet rel=noreferrer href="http://localhost:{port}/next?quiet">quiet</a>
-<a id=whole referrerpolicy=unsafe-url href="http://localhost:{port}/next?whole">whole</a> <a id=same referrerpolicy=no-referrer href="/next?same">same</a></p>`;
+<a id=whole referrerpolicy=unsafe-url href="http://localhost:{port}/next?whole">whole</a> <a id=same referrerpolicy=no-referrer href="/next?same">same</a>
+<a id=program href="${KIND}:join">program</a></p>`;
 
 let server: Server;
 let origin: string;
@@ -171,6 +174,20 @@ const noCard = (app: ElectronApplication) => expect.poll(() => cards(app)).toEqu
 const aMoment = (page: Page) => page.waitForTimeout(700);
 
 const openTab = async (shell: Page, url: string, background = false) => dispatch(shell, { t: 'tab.open', windowId: (await where(shell)).windowId, url, background });
+/** The window as it is on the screen (X11 and Windows). */
+async function shot(app: ElectronApplication, name: string): Promise<void> {
+  if (!systemPointerAvailable) return;
+  const png = await app.evaluate(async ({ desktopCapturer, screen, BaseWindow }) => {
+    const b = BaseWindow.getAllWindows()[0]!.getBounds();
+    const { size } = screen.getDisplayMatching(b);
+    const [source] = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: size });
+    const x = Math.max(0, b.x);
+    const y = Math.max(0, b.y);
+    return source!.thumbnail.crop({ x, y, width: Math.min(b.width, size.width - x), height: Math.min(b.height, size.height - y) }).toPNG().toString('base64');
+  });
+  mkdirSync(capturesDir, { recursive: true });
+  writeFileSync(join(capturesDir, name), Buffer.from(png, 'base64'));
+}
 /** The tab on screen: its address as the sidebar has it, and whether it shows loading. */
 const tabNow = (shell: Page) =>
   shell.evaluate(async () => {
@@ -324,6 +341,36 @@ test('in a pinned tab, a link to another site opens in Peek, with nothing to ask
     expect(await typed(app, url)).toBe('hi');
   } finally {
     await end(app);
+  }
+});
+
+test('a link to another program leaves no page: only its own card asks, both cards can be up, and what you typed stays', async () => {
+  const program = installTestProgram();
+  const { app, shell } = await open('/links');
+  const url = `${origin}/links`;
+  const isPopover = (u: string) => (u.startsWith('chord://popover') || u.includes('/popover/index.html')) && !u.includes('#menu');
+  try {
+    await edit(app, url);
+    await clickLink(app, url, '#program');
+    const popover = await pageWhere(app, isPopover);
+    const asks = popover.getByRole('alertdialog').filter({ hasText: program.name });
+    await expect(asks).toBeVisible();
+    expect(await cards(app)).toEqual([]);
+    expect(await typed(app, url)).toBe('hi');
+    // You close the tab with it up: that's asked about, over the page, and the link's card is still yours to answer.
+    await runAction(shell, 'tab.close');
+    const card = await leaveCard(app);
+    await card.waitForTimeout(700);
+    await shot(app, 'leave-and-program.png');
+    await card.keyboard.press('Enter');
+    await noCard(app);
+    await expect(asks).toBeVisible();
+    await asks.getByRole('button', { name: /^Open/ }).click();
+    await expect.poll(() => program.got()).toEqual([`${KIND}:join`]);
+    expect(await typed(app, url)).toBe('hi');
+  } finally {
+    await end(app);
+    program.remove();
   }
 });
 
@@ -941,8 +988,7 @@ for (const mode of ['light', 'dark'] as const) {
       await expect(dialog).toHaveAccessibleDescription(`What you changed on ${host()} may not be saved.`);
       await expect(card.getByRole('button', { name: 'Leave' })).toBeEnabled();
       expectClean(await audit(card, `leave one, ${mode}`, { appearance: mode } as never));
-      mkdirSync(capturesDir, { recursive: true });
-      await card.screenshot({ path: join(capturesDir, `leave-one-${mode}.png`) });
+      await shot(app, `leave-one-${mode}.png`);
       await card.keyboard.press('Enter');
       await noCard(app);
       for (const [i, at] of [origin, other].entries()) {
@@ -954,7 +1000,7 @@ for (const mode of ['light', 'dark'] as const) {
       const many = await leaveCard(app, 'Leave 3 pages?', `on ${new URL(other).host} and ${host()}`);
       await expect(many.getByRole('button', { name: 'Leave' })).toBeEnabled();
       expectClean(await audit(many, `leave three, ${mode}`, { appearance: mode } as never));
-      await many.screenshot({ path: join(capturesDir, `leave-many-${mode}.png`) });
+      await shot(app, `leave-many-${mode}.png`);
     } finally {
       await end(app);
     }

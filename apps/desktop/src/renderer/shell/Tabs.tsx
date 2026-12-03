@@ -49,6 +49,7 @@ import {
   type TabNode,
 } from '@chord/core';
 import { CollisionPriority } from '@dnd-kit/abstract';
+import { pointerIntersection } from '@dnd-kit/collision';
 import { Accessibility, AutoScroller, type Draggable, KeyboardSensor, PointerActivationConstraints, PointerSensor } from '@dnd-kit/dom';
 import { DragDropProvider, useDraggable, useDragDropMonitor, useDroppable } from '@dnd-kit/react';
 import { isSortable, useSortable } from '@dnd-kit/react/sortable';
@@ -148,6 +149,12 @@ interface ListOrder {
  */
 function orderOf(order: ListOrder | null, section: Section, chordId: string, base: readonly string[]): readonly string[] {
   return order?.chordId === chordId && order.section === section ? reconcile(order.ids, base, order.moved) : base;
+}
+
+/** Whether an element, as it's drawn now, has this point in it. */
+function holds(element: Element | undefined, at: { x: number; y: number }): boolean {
+  const box = element?.getBoundingClientRect();
+  return Boolean(box && at.x >= box.left && at.x < box.right && at.y >= box.top && at.y < box.bottom);
 }
 
 const DragContext = createContext<DragState>({ active: null, projected: null, order: null });
@@ -411,7 +418,11 @@ export function SidebarDnd({
           const { source, target, position } = event.operation;
           if (!source) return;
           const { state: s, chordId: c, windowId: w } = latest.current;
-          const targetId = target ? String(target.id) : '';
+          // On the page or a chord only if the pointer's last move left it there, as it's drawn now. dnd-kit's own target can be
+          // an older move's: on a slow computer it can still be the one before. Seen in #699's test, where the system's pointer,
+          // at rest over the page, is heard between the test's moves.
+          const seen = !(target?.type === 'frame' || target?.type === 'chord') || holds(target.element, position.current);
+          const targetId = target && seen ? String(target.id) : '';
           const below = () => {
             const box = target?.shape?.boundingRectangle;
             return box ? position.current.y > box.top + box.height / 2 : false;
@@ -430,7 +441,8 @@ export function SidebarDnd({
 
           // Onto the page: beside the tab shown there, in a split (or to another place in the split shown).
           if (targetId === SPLIT_DROP) {
-            const box = target?.shape?.boundingRectangle;
+            // As it's drawn, as its highlight is (SplitDropZone).
+            const box = target?.element?.getBoundingClientRect();
             const drop = box
               ? splitDropFor(s, w, nodeId, { x: position.current.x - box.left, y: position.current.y - box.top }, { width: box.width, height: box.height })
               : null;
@@ -529,7 +541,9 @@ export function SidebarDnd({
  * go fills with the accent at 12%, ringed at 50%.
  */
 function SplitDropZone({ state, windowId, host }: { state: State; windowId: string; host: HTMLElement }) {
-  const { ref, isDropTarget } = useDroppable({ id: SPLIT_DROP, type: 'frame', accept: FRAME_ACCEPTS });
+  // Only with the pointer over the page. By dnd-kit's default the row's own shape touching it is enough when the pointer is on
+  // no target, and a tab grabbed by its left end sticks out over the page.
+  const { ref, isDropTarget } = useDroppable({ id: SPLIT_DROP, type: 'frame', accept: FRAME_ACCEPTS, collisionDetector: pointerIntersection });
   const [drop, setDrop] = useState<SplitDrop | null>(null);
   const latest = useRef(state);
   latest.current = state;
@@ -538,7 +552,10 @@ function SplitDropZone({ state, windowId, host }: { state: State; windowId: stri
       const { source, position } = event.operation;
       if (!source) return;
       const box = host.getBoundingClientRect();
-      const point = { x: position.current.x - box.left, y: position.current.y - box.top };
+      // Where this move goes, as the drop will have it: position.current is one move behind (as in SidebarDnd's onDragMove).
+      const x = event.to?.x ?? position.current.x + (event.by?.x ?? 0);
+      const y = event.to?.y ?? position.current.y + (event.by?.y ?? 0);
+      const point = { x: x - box.left, y: y - box.top };
       const inside = point.x >= 0 && point.y >= 0 && point.x <= box.width && point.y <= box.height;
       const next = inside ? splitDropFor(latest.current, windowId, String(source.id), point, { width: box.width, height: box.height }) : null;
       setDrop((d) => (JSON.stringify(d?.rect) === JSON.stringify(next?.rect) ? d : next));

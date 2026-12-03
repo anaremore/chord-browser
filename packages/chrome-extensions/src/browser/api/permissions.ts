@@ -1,6 +1,8 @@
 import { ExtensionContext } from '../context'
 import { ExtensionEvent } from '../router'
-import { hasHostAccess } from './site-access'
+import type { TabContents } from './common'
+import { hasHostAccess, siteAddress } from './site-access'
+import { ClickedTabs, tabFor } from './tab-access'
 
 type StoredPermissions = {
   permissions: chrome.runtime.ManifestPermissions[]
@@ -194,6 +196,7 @@ const hasOriginAccess = (permissions: StoredPermissions, origin: string) => {
  */
 export class PermissionsAPI {
   private permissionMap = new Map</* extensionId */ string, StoredPermissions>()
+  private clicked = new ClickedTabs()
 
   constructor(private ctx: Omit<ExtensionContext, 'permissions'>) {
     const handle = this.ctx.router.apiHandler()
@@ -211,6 +214,7 @@ export class PermissionsAPI {
 
     sessionExtensions.on('extension-unloaded', (_event, extension) => {
       this.permissionMap.delete(extension.id)
+      this.clicked.forget(extension.id)
     })
   }
 
@@ -230,6 +234,24 @@ export class PermissionsAPI {
    */
   canReach(extensionId: string, url: URL | null) {
     return hasHostAccess(this.permissionMap.get(extensionId)?.explicitOrigins ?? [], url)
+  }
+
+  /**
+   * Chord: a tab as an extension may see it. Its address, title and icon are for one with `tabs`, with access to that site, or
+   * whose own page it is, and for one with `activeTab` that was clicked there. The rest is every extension's.
+   */
+  tabFor(extensionId: string, tab: Partial<chrome.tabs.Tab>): chrome.tabs.Tab {
+    const sees = (address: string | undefined) => {
+      if (this.has(extensionId, 'tabs') || address?.startsWith(`chrome-extension://${extensionId}/`)) return true
+      const site = siteAddress(address)
+      return this.canReach(extensionId, site) || this.clicked.has(extensionId, tab.id, site)
+    }
+    return tabFor(tab, sees) as chrome.tabs.Tab
+  }
+
+  /** Chord: you clicked an extension's button, or its menu item, with this tab in front. Only `activeTab` makes anything of it. */
+  clickedOn(extensionId: string, tab: TabContents) {
+    if (this.has(extensionId, 'activeTab')) this.clicked.add(extensionId, tab)
   }
 
   private contains = (

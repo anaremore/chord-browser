@@ -67,7 +67,7 @@ UTF-8 [JSON Lines](https://jsonlines.org): one JSON value per line, each line en
 | `zoom` | host | `factor` (0.25–5) |
 | `permission` | origin (`https://meet.example`) | One field per permission (`camera`, `microphone`, `location`, `notifications`, `clipboard-read`): `"allow"` or `"block"`. Chord imports only blocks. |
 | `page` | its address | `title`; `visits` (each visit's time in ms, oldest first); `typed` (how many times you typed it) |
-| `thread` | UUIDv7 | An assistant chat: `chord`; `title`; `provider` (`"claude"` or `"codex"`); `model` (or `null`); `scope` (`"every"`, `"ask"`, `"chord"`, `"all"`: what it may read); `created`; `updated`; `lastUsed` |
+| `thread` | UUIDv7 | An assistant chat: `chord`; `title`; `provider` (`"claude"`, `"codex"` or `"ollama"`: a model on the computer it was made on); `model` (or `null`); `scope` (`"every"`, `"ask"`, `"chord"`, `"all"`: what it may read); `created`; `updated`; `lastUsed` |
 | `message` | UUIDv7 | `thread`; `created`; `body`, as Chord keeps it, by its `role`: `user` (`text`, `attachments` `[{"ref","url","title"}]`, `images`?), `assistant` (`text`, `citations` `[{"n","ref","url","title","quote","tabId": null,"page"?}]`, `status`, `error`?, `images`?), `tool` (`tool`, `summary`, `detail`, `ok`), `approval` (`tool`, `description`, `target`, `decision`), `divider` (`text`). An image there is `{"id","mime","width","height","prompt"?}`. |
 | `image` | its id (24 hex digits) | An image in a chat: `mime` (PNG, JPEG or WebP); `width`; `height`; `data` (base64); `thumb` (the small JPEG the assistant's panel shows, base64, or `null`); `prompt` (what Codex made it from, or `null`) |
 | `login` | UUID | **An encrypted file's only** ([below](#passwords)). A saved sign-in: `origin` (scheme, host and port, `https://example.com`); `username`; `password`; `note`; `realm` (the browser's own sign-in box's realm, or `null` for a page's form); `created` and `changed` (ms: when it was saved, and when its password last changed) |
@@ -98,7 +98,7 @@ Each setting that travels is a field of the `settings` record. A group's parts a
 | `shortcuts.mac`, `shortcuts.other` | Your keyboard shortcuts, by action (`{"tab.new": ["Ctrl+Alt+T"]}`): a Mac writes `mac`, Windows and Linux write `other`, and each reads only its own. |
 | `proxy` | The proxy for every chord: `{"mode": "system" \| "none" \| "server" \| "pac", "server": {"scheme": "http" \| "https" \| "socks5", "host", "port", "bypass": [...]} \| null, "pac": <a PAC file's address> \| null}`. Never a password: one in a PAC file's address is taken out. Exported so a restore brings it back, but never synced: it's about the network a computer is on. A chord's own proxy, on its `chord` record, is the same shape. |
 
-Not in a file, because they're about one computer or happen once: the interface size, update checks, the mini window's size, developer tools' side and size, the assistant's app and model, when passwords lock, first run's flag. Themes you made are `theme` records.
+Not in a file, because they're about one computer or happen once: the interface size, update checks, the mini window's size, developer tools' side and size, the assistant's app and model, whether it may use models on this computer, when passwords lock, first run's flag. Themes you made are `theme` records.
 
 ### Passwords
 

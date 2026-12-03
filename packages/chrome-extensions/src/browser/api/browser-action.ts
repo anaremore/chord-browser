@@ -72,7 +72,7 @@ export class BrowserActionAPI {
   constructor(private ctx: ExtensionContext) {
     const handle = this.ctx.router.apiHandler()
     const none = { permission: 'none' } as const
-    this.ctx.router.apiEvents()('browserAction.onClicked', none)
+    this.ctx.router.apiEvents()('browserAction.onClicked', { ...none, tabs: true })
 
     const getter =
       (propName: ExtensionActionKey) =>
@@ -325,7 +325,8 @@ export class BrowserActionAPI {
     return { activeTabId: activeTab?.id, actions }
   }
 
-  activateClick(details: ActivateDetails) {
+  /** Chord: `yours`: you clicked it, rather than the extension opening its own popup. */
+  activateClick(details: ActivateDetails, yours = false) {
     const { extensionId, tabId, anchorRect } = details
 
     if (this.popup) {
@@ -343,6 +344,8 @@ export class BrowserActionAPI {
     if (!tab) {
       throw new Error(`Unable to get active tab`)
     }
+
+    if (yours) this.ctx.permissions.clickedOn(extensionId, tab)
 
     const popupUrl = this.getPopupUrl(extensionId, tab.id)
 
@@ -373,7 +376,7 @@ export class BrowserActionAPI {
       d(`dispatching onClicked for ${extensionId}`)
 
       const tabDetails = this.ctx.store.tabDetailsCache.get(tab.id)
-      this.ctx.router.sendEvent(extensionId, 'browserAction.onClicked', tabDetails)
+      this.ctx.router.sendEvent(extensionId, 'browserAction.onClicked', tabDetails && this.ctx.permissions.tabFor(extensionId, tabDetails))
     }
   }
 

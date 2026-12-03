@@ -103,12 +103,6 @@ export declare class ElectronChromeExtensions extends EventEmitter {
     /** Chord: the extension's own items for its action button's context menu. */
     getActionMenuItems(extensionId: string): Electron.MenuItem[];
     /**
-     * Chord: turn on static declarativeNetRequest rulesets from the extension's
-     * service worker, as Chrome does at install (Electron skips that step).
-     * Resolves once the worker has been sent the request.
-     */
-    enableStaticRulesets(extensionId: string, rulesetIds: string[]): Promise<boolean>;
-    /**
      * Add extensions to be visible as an extension action button.
      *
      * @deprecated Not needed in Electron >=12.

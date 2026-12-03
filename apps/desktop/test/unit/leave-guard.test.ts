@@ -67,6 +67,7 @@ function setup(over: Partial<LeaveGuardDeps> = {}) {
     hidden: () => false,
     stopped: () => false,
     peeked: () => false,
+    opensProgram: () => false,
     leavingAll: () => false,
     run: (contents, js) => {
       const page = contents as unknown as Page;
@@ -567,6 +568,23 @@ describe('what else it can’t do', () => {
     t.guard.free(of(page), vi.fn());
     await t.settle();
     expect(t.asks).toHaveLength(2);
+  });
+
+  it('a link to another program leaves no page: let through at once, for its own card to ask', async () => {
+    const t = setup({ opensProgram: (_c, url) => url.startsWith('zoom') });
+    const page = t.page();
+    t.heard.own = { url: 'zoommtg:join', moves: true };
+    expect(page.unload()).toBe('stays');
+    await t.settle();
+    expect(t.asks).toEqual([]);
+    expect(t.ran.at(-1)).toBe(LEAVE_AGAIN);
+    expect(page.unload()).toBe('goes');
+    // That's all it lets through: its next one is asked about.
+    t.guard.started(page as never, { byPage: true, within: false });
+    t.heard.own = OWN;
+    page.unload();
+    await t.settle();
+    expect(t.asks).toHaveLength(1);
   });
 
   it('a link that opens in Peek asks nothing: the page isn’t going; a reload isn’t one', async () => {

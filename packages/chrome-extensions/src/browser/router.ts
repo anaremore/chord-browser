@@ -138,6 +138,11 @@ export interface Rule {
    * Which extension a content script is of is its word alone, so this is for what an extension has opened to them.
    */
   content?: (extensionId: string) => boolean
+  /**
+   * Its answer, or what it sends, has tabs in it, each as the extension may see it (`permissions.tabFor`). Said for the test
+   * that runs each as an extension with no permissions (`test/tab-access.test.ts`).
+   */
+  tabs?: true
 }
 
 interface Handler {
@@ -567,6 +572,14 @@ export class ExtensionRouter {
 
     d(`sent '${eventName}' event to ${sentCount} listeners`)
     return allListenersSuccessful
+  }
+
+  /** Chord: to each extension that listens, what `argsFor` gives it; nothing for null. For what not every extension may see. */
+  sendToEach(eventName: string, argsFor: (extensionId: string) => any[] | null) {
+    for (const id of new Set((this.listeners.get(eventName) ?? []).map((listener) => listener.extensionId))) {
+      const args = argsFor(id)
+      if (args) this.sendEvent(id, eventName, ...args)
+    }
   }
 
   /** Broadcasts extension event to all extension hosts listening for it. */
