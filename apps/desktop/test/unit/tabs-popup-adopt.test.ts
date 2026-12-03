@@ -137,6 +137,8 @@ describe('A popup that becomes a tab is the page Chromium made (#598)', () => {
     const t = setup();
     const { guest, returned, opened } = t.open({}, { otherSignIns: true });
     expect(returned).toBe(guest);
+    // Nor does it open anything till it's closed.
+    expect(guest.setWindowOpenHandler.mock.lastCall![0]({ url: 'https://news.example/' })).toEqual({ action: 'deny' });
     await settle();
     expect(guest.close).toHaveBeenCalled();
     expect(opened).toEqual([]);
@@ -184,7 +186,7 @@ describe('A popup that becomes a tab is the page Chromium made (#598)', () => {
     ])('%s: no tab and no window; who started it is told, once, and the page Chromium made is closed', async (_, details) => {
       const t = setup();
       const { response, guest, returned } = t.open({ url: 'mailto:ada@example.com', ...details });
-      expect(response).toMatchObject({ action: 'allow', outlivesOpener: true });
+      expect(response).toMatchObject({ action: 'allow', outlivesOpener: true, overrideBrowserWindowOptions: { webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, disableDialogs: true } } });
       expect(returned).toBe(guest);
       expect(t.onProgramLink).not.toHaveBeenCalled();
       const frame = { origin: 'https://ads.example' };
@@ -213,6 +215,30 @@ describe('A popup that becomes a tab is the page Chromium made (#598)', () => {
       } finally {
         vi.useRealTimers();
       }
+    });
+
+    it('closed, and the next one made, though the asking threw', async () => {
+      const t = setup();
+      const { guest } = t.open({ url: 'zoommtg:x' });
+      t.onProgramLink.mockImplementation(() => {
+        throw new Error('no');
+      });
+      expect(() => starts(guest, 'zoommtg:x', null)).toThrow('no');
+      await settle();
+      expect(guest.close).toHaveBeenCalledOnce();
+    });
+
+    it('from a popup window of the tab’s, or a page in Peek or a mini window: refused, with a size or not', () => {
+      const t = setup();
+      const popup = Object.assign(new FakeContents(), { session: t.page.session, opener: null });
+      t.page.emit('did-create-window', Object.assign(new EventEmitter(), { webContents: popup, removeMenu: () => undefined, isDestroyed: () => false }));
+      const floating = t.manager.createFloating('peeked' as NodeId, { session: t.page.session as Session, url: 'https://news.example/a', private: false }) as unknown as FakeView;
+      Object.assign(floating.page, { session: t.page.session });
+      for (const page of [popup, floating.page]) {
+        const handler = page.setWindowOpenHandler.mock.calls[0]![0] as (d: object) => unknown;
+        for (const size of [{ disposition: 'foreground-tab', features: '' }, { disposition: 'new-window', features: 'width=200,height=200' }]) expect(handler({ url: 'zoommtg:x', frameName: '', referrer: { url: '', policy: 'default' }, ...size })).toEqual({ action: 'deny' });
+      }
+      expect(t.onProgramLink).not.toHaveBeenCalled();
     });
 
     it('one at a time for a page, and it opens nothing itself and isn’t heard', () => {

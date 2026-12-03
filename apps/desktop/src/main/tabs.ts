@@ -1449,15 +1449,16 @@ export class TabManager {
    * told which frame asks, and it can be another site's. So the page Chromium makes for it is let be made, never shown: its first
    * navigation says who started it (measured on Linux and Windows, with `noopener` and `noreferrer` too), and it's closed then.
    *
-   * One at a time for a page, within the popup cap (`capped`), and only while there's an ask left. Until it's closed its opener can
-   * write in it, as in any popup, but it can't open anything, and isn't heard.
+   * One at a time for a page, within the popup cap (`capped`), and only while the page itself could ask. Until it's closed its
+   * opener can write in it, as in any popup, but it opens nothing, shows no dialog, and isn't heard. A limit: another site's frame
+   * can keep that one place for PROGRAM_LINK_MS, by a navigation it calls off, as often as the cap lets it.
    */
-  private programLink(openerNodeId: NodeId, opener: WebContents, url: string): WindowOpenHandlerResponse {
-    if (this.floating.has(openerNodeId) || this.linkPages.has(opener) || !this.deps.mayProgramLink?.(opener, url)) return { action: 'deny' };
+  private programLink(opener: WebContents, url: string): WindowOpenHandlerResponse {
+    if (this.linkPages.has(opener) || !this.deps.mayProgramLink?.(opener, url)) return { action: 'deny' };
     return {
       action: 'allow',
       outlivesOpener: true,
-      overrideBrowserWindowOptions: { webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false } },
+      overrideBrowserWindowOptions: { webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false, disableDialogs: true } },
       createWindow: (options) => {
         const guest = (options as { webContents: WebContents }).webContents;
         this.linkPages.add(opener);
@@ -1468,8 +1469,9 @@ export class TabManager {
         const late = setTimeout(done, PROGRAM_LINK_MS);
         guest.once('did-start-navigation', (details) => {
           clearTimeout(late);
-          if (!opener.isDestroyed()) this.deps.onProgramLink?.(opener, details.url, details.initiator ?? null);
+          // First: it goes whatever comes of the asking, and only once this event is over.
           done();
+          if (!opener.isDestroyed()) this.deps.onProgramLink?.(opener, details.url, details.initiator ?? null);
         });
         return guest;
       },
@@ -1505,7 +1507,8 @@ export class TabManager {
       return { action: 'deny' };
     }
     // A link to another program (#712), with a size or not: no window and no tab, whatever comes of it.
-    if (opener !== undefined && handedOver(url, opener.session)) return from === opener ? this.programLink(openerNodeId, opener, url) : { action: 'deny' };
+    // By the page that asks: a floating page's and a popup's are refused, with a size too (Electron would show an empty window).
+    if (from && handedOver(url, from.session)) return from === opener ? this.programLink(opener, url) : { action: 'deny' };
     if (!intent && disposition === 'new-window' && features) {
       return {
         action: 'allow',

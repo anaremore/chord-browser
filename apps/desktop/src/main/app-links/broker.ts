@@ -141,11 +141,13 @@ export class AppLinks {
     this.asked(contents, url, this.take(contents, url));
   }
 
-  /** Whether anyone could be asked for one that wants a new tab: nothing's made to find out who wants it otherwise. */
+  /** Whether the page itself could ask for one that wants a new tab: nothing's made to find out who wants it otherwise. */
   mayAsk(contents: WebContents, url: string): boolean {
     const nodeId = this.deps.nodeFor(contents);
     const link = appLink(url, this.deps.platform);
-    return Boolean(nodeId && link && !this.deps.agentTab(nodeId) && this.asking.could(nodeId, link.kind));
+    const page = originOf(contents.mainFrame);
+    const asker = askerOf({ by: page, page: page ?? '', main: true, through: [] });
+    return Boolean(nodeId && link && asker && !this.deps.agentTab(nodeId) && this.asking.could(nodeId, link.kind, asker.secure));
   }
 
   /** A page, or a frame in it, wants one in a new tab: asked in its place, with no tab (tabs.ts' programLink). `by`: who started it, null when that's gone. */

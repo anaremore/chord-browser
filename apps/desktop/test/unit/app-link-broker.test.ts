@@ -97,6 +97,15 @@ describe('whose link it is', () => {
     expect(may('mailto:a')).toBe(false);
     links.pressed(T);
     expect(may('mailto:a')).toBe(true);
+    // On plain http only with a click; never a page that isn't a website's.
+    page.mainFrame.origin = 'http://a.example';
+    expect(may('mailto:a')).toBe(true);
+    now += 6000;
+    expect(may('mailto:a')).toBe(false);
+    page.mainFrame.origin = 'null';
+    expect(may('mailto:a')).toBe(false);
+    page.mainFrame.origin = A;
+    expect(may('mailto:a')).toBe(true);
     pages.clear();
     expect(may('mailto:a')).toBe(false);
   });

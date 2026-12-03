@@ -137,15 +137,15 @@ export class Asking<Id> {
   /** A page asked: what to look up a program for, or null if it isn't asked about. In the request's own tick: whose it is is known only then. */
   request(id: Id, link: AppLink, asker: Asker): Pending | null {
     const tab = this.tabs.get(id);
-    if (!tab || !this.could(id, link.kind)) return null;
-    if (!asker.secure && (tab.gestureAt === null || this.now() - tab.gestureAt > GESTURE_MS)) return null;
+    if (!tab || !this.could(id, link.kind, asker.secure)) return null;
     return (tab.pending = { link, asker });
   }
 
-  /** Whether a page in the tab could be asked about for this kind now, whoever it is. */
-  could(id: Id, kind: string): boolean {
+  /** Whether a page in the tab could be asked about for this kind now. `secure`: as Asker's. */
+  could(id: Id, kind: string, secure: boolean): boolean {
     const tab = this.tabs.get(id);
     if (!tab || !tab.ask.left || tab.pending || this.waitingIn(tab)) return false;
+    if (!secure && (tab.gestureAt === null || this.now() - tab.gestureAt > GESTURE_MS)) return false;
     if (!tab.programs.has(kind)) return tab.programs.size < KINDS_KEPT;
     const known = tab.programs.get(kind);
     return known !== undefined && !tab.quiet.has(known);
