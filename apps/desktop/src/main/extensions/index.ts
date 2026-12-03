@@ -29,8 +29,8 @@ import type { AppWindow } from '../window';
 import { extensionIdFrom } from './crx';
 import { ExtensionHost, within, WORKER_WAIT_MS, type HostCallbacks } from './host';
 import { openableFrom } from './links';
-import { writeRulesOnly } from './rules-only';
 import { ExtensionPopup } from './popup';
+import { writeRulesOnly } from './rules-only';
 import { unpackInWorker } from './unpack';
 import { isNewerVersion, type WebStore } from './webstore';
 
