@@ -386,6 +386,9 @@ in §16, with the numbers, and with native as the fallback and what would bring 
 - **One set of files, the same in all six builds:** ONNX Runtime's web build (`onnxruntime-web`, MIT, its version pinned and its hash in the lockfile), 14.8 MB of WebAssembly and
   about 80 KB of script, unpacked. They go in `out/`, so they're **inside `app.asar`**, where its integrity check covers them, and never beside it. What it adds to each installer is measured in slice 1.
 - **Only the CPU build's files.** The package also has WebGPU and WebGL builds. They're left out, and a test lists what's in.
+- **ONNX Runtime's repository isn't there today** (404 since 2026-11-17, reported). The package is, pinned by its hash. **Before the flag goes on:** is the repository
+  back, or is there another home that's kept up? If neither, the engine is decided again (D17 in `ARCHITECTURE.md` says what it means for a security fix).
+  The exact package file is kept in `speech-model-1` beside the model, so a build never depends on npm still having it.
 - **Nothing to sign or match to a processor,** and no rebuilding for a new Electron.
 - **Flatpak has the same files as the rest,** so dictation on this computer isn't left out there any more. A Flatpak running it is still to be tried, with the others before release.
 - **Every build shows that it loads, while the flag is still off.** A start-up switch (`--check-dictation-engine`) makes the
@@ -429,7 +432,7 @@ The [threat checklist](threat-checklist.md) is reviewed before slice 1.
 | 5 | Your own server: the two clients and the address rules | **A** |
 | 6 | Cloud, and the key | **A** |
 
-The flag goes on when 1 to 4 are in. 5 and 6 can ship with them or right after.
+The flag goes on when 1 to 4 are in, and ONNX Runtime's source has been looked for again (*Packaging*). 5 and 6 can ship with them or right after.
 
 ## The owner's try
 
