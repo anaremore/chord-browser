@@ -9,10 +9,11 @@
  * - Loading, each piece and everything after the last word have a time limit. Past it, the engine is ended.
  * - An engine that crashed has the same piece once more in a new one. Never one that was too slow or couldn't start: the next
  *   would be too. Never when memory is low: the next would end the same way.
- * - It ends by itself a minute after its last piece, and at once when memory is low.
+ * - It ends by itself a minute after its last piece, and at once when memory is low. Never while you talk: the next piece is coming.
  * - One at a time: none is started before the last one's process has gone, since each takes over a gigabyte.
  */
 import { DICTATION_RATE } from '@chord/core';
+import type { Writer } from './session';
 
 /** What main says to an engine. The samples are a copy: main keeps its own. */
 export interface EnginePiece {
@@ -34,7 +35,8 @@ export interface EngineRun {
 export interface EngineDeps {
   /** Starts one. Everything it says goes to `said`, unchecked; `ended` is called once, when it's gone. Throws if it can't. */
   start(said: (message: unknown) => void, ended: () => void): EngineRun;
-  lowMemory(): boolean;
+  /** Too low to load it, or, once it's `loaded`, to keep it (memory.ts). */
+  lowMemory(loaded: boolean): boolean;
   /** Token numbers as words; null when one isn't in the model's list. */
   words(tokens: Uint16Array): string | null;
 }
@@ -88,7 +90,9 @@ export function engineSays(message: unknown): EngineSays | null {
   return { says: 'tokens', session: session as number, piece: piece as number, tokens };
 }
 
-export class DictationEngine {
+export class DictationEngine implements Writer {
+  /** It takes pieces while you talk (session.ts, `Writer`). */
+  readonly pieces = true;
   private run: Run | null = null;
   private job: Job | null = null;
   private readonly waiting: Job[] = [];
@@ -99,6 +103,10 @@ export class DictationEngine {
   private stuck: ReturnType<typeof setTimeout> | null = null;
   /** Sessions with no more to come, and when they're over. */
   private readonly over = new Map<number, ReturnType<typeof setTimeout>>();
+  /** `warm` was asked while the last engine was still going: once it has, the next loads, if someone's still talking. */
+  private wanted = false;
+  /** Sessions you're still talking in. */
+  private readonly talking = new Set<number>();
 
   constructor(private readonly deps: EngineDeps) {}
 
@@ -107,10 +115,13 @@ export class DictationEngine {
     return this.run !== null;
   }
 
-  /** Starts loading now, so it's done while you talk. One that can't start is found out by the first piece. */
-  warm(): void {
-    if (!this.run && this.leaving.size === 0 && !this.deps.lowMemory()) this.start();
-    if (!this.job) this.rest();
+  /** You've started to talk: it loads now, so it's done by the first piece, and stays until `finish` or `cancel`. One that can't start is found out by that piece. */
+  warm(session: number): void {
+    this.talking.add(session);
+    this.clearIdle();
+    if (this.run || this.deps.lowMemory(false)) return;
+    if (this.leaving.size > 0) this.wanted = true;
+    else this.start();
   }
 
   /** A piece's words. Pieces are done in the order they're given, one at a time. Rejects with an EngineError. */
@@ -127,6 +138,7 @@ export class DictationEngine {
 
   /** You've stopped talking, and the session's last piece has been given: what's left of it has a minute, whatever goes wrong. */
   finish(session: number): void {
+    this.talked(session);
     if (!this.has(session) || this.over.has(session)) return;
     this.over.set(
       session,
@@ -138,6 +150,11 @@ export class DictationEngine {
         if (this.job?.session === session && !this.job.cancelled) this.failed('slow');
       }, AFTER_MS),
     );
+  }
+
+  private talked(session: number): void {
+    this.talking.delete(session);
+    if (!this.job) this.rest();
   }
 
   private has(session: number): boolean {
@@ -164,12 +181,14 @@ export class DictationEngine {
       this.job.cancelled = true;
       this.job.fail(new EngineError('cancelled'));
     }
+    this.talked(session);
   }
 
   /** Ends it, whatever it's doing. Resolves once it's gone (its files may be removed then), or after five seconds. */
   stop(): Promise<boolean> {
     const left = [...(this.job && !this.job.cancelled ? [this.job] : []), ...this.waiting.splice(0)];
     this.job = null;
+    this.talking.clear();
     this.clearStuck();
     for (const job of left) job.fail(new EngineError('ended'));
     if (this.run) this.letGo(this.run);
@@ -277,7 +296,7 @@ export class DictationEngine {
     const job = this.job;
     if (!job) return;
     job.tries++;
-    const low = this.deps.lowMemory();
+    const low = this.deps.lowMemory(false);
     // (A cancelled one isn't given: `give`.)
     if (problem === 'crashed' && job.tries < 2 && !low) return this.give();
     this.job = null;
@@ -302,7 +321,10 @@ export class DictationEngine {
 
   /** One that was told to end is gone: the piece that waited for it goes on. */
   private left(run: Run): void {
-    if (this.leaving.delete(run) && this.job && !this.run) this.give();
+    if (!this.leaving.delete(run) || this.run) return;
+    if (this.job) this.give();
+    else if (this.wanted && this.talking.size > 0) this.start();
+    this.wanted = false;
   }
 
   private clearStuck(): void {
@@ -325,8 +347,8 @@ export class DictationEngine {
   /** Nothing to do: ended in a minute, or now when memory is low. */
   private rest(): void {
     this.clearIdle();
-    if (!this.run) return;
-    if (this.deps.lowMemory()) return this.letGo(this.run);
+    if (!this.run || this.talking.size > 0) return;
+    if (this.deps.lowMemory(true)) return this.letGo(this.run);
     this.idle = setTimeout(() => {
       this.idle = null;
       if (this.run && !this.job) this.letGo(this.run);

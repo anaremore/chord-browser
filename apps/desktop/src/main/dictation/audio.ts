@@ -67,10 +67,10 @@ export class HeldAudio {
     return end;
   }
 
-  /** The loudest sample, from 0 to 1: whether anything was heard at all. */
-  peak(): number {
+  /** The loudest sample from `from` up to `to`, from 0 to 1: whether anything was heard there at all. */
+  peak(from = 0, to = this.used): number {
     let peak = 0;
-    for (let i = 0; i < this.used; i++) peak = Math.max(peak, Math.abs(this.samples[i]!));
+    for (let i = from; i < Math.min(to, this.used); i++) peak = Math.max(peak, Math.abs(this.samples[i]!));
     return peak / 32768;
   }
 

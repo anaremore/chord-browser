@@ -37,6 +37,16 @@ describe('the engine page’s session', () => {
   });
 });
 
+describe('the gate', () => {
+  it('a dictation is made in one place, which looks at the release switch; the engine’s page only by that and the builds’ check', () => {
+    expect(having('new Dictation(')).toEqual(['dictation/session.ts']);
+    expect(having('dictationBuilt')).toEqual(['dictation/session.ts']);
+    // Slice 2b puts the engine behind the session, and then it's here by name.
+    expect(having('startEnginePage(')).toEqual(['dictation/check-main.ts', 'dictation/page.ts']);
+    expect(having('new DictationEngine(')).toEqual([]);
+  });
+});
+
 describe('what’s in the page', () => {
   it('its document has one script, which only starts the worker and passes the port on', () => {
     expect(times(main.find(({ name }) => name === 'dictation/page.ts')!.text, '<script')).toBe(1);

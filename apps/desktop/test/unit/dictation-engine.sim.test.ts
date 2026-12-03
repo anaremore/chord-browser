@@ -42,16 +42,18 @@ async function run(sim: Sim): Promise<void> {
   /** When a session with something left was finished, and whether `stop` is being called. */
   const finished: number[] = [];
   let stopping = false;
+  /** Sessions still being talked in: an engine with nothing to do stays for them. */
+  const talking = new Set<number>();
   let forNothing: string | null = null;
   /** Why an engine may be told to end now; null for a healthy one. */
   const reason = (e: Fake): string | null => {
     const now = Date.now();
     if (e.broke) return 'it broke';
     if (stopping) return 'stop';
-    if (low) return 'memory';
+    if (low && (e.since.given !== null || talking.size === 0)) return 'memory';
     if (!e.since.ready) return now - e.since.started >= LOAD_MS || finished.some((at) => now - at === AFTER_MS) ? 'slow to load' : null;
     if (e.since.given !== null) return now - e.since.given >= PIECE_MS || finished.some((at) => now - at === AFTER_MS) ? 'slow' : null;
-    return now - e.since.idle >= IDLE_MS ? 'idle' : null;
+    return talking.size === 0 && now - e.since.idle >= IDLE_MS ? 'idle' : null;
   };
 
   /** The test's own list of tokens: each letter is its character's number. */
@@ -114,7 +116,7 @@ async function run(sim: Sim): Promise<void> {
   const steps: [string, () => void | Promise<void>][] = [
     ['write', write],
     ['write', write],
-    ['warm', () => engine.warm()],
+    ['warm', () => (talking.add(session), engine.warm(session))],
     ['ready', () => alive().at(-1)?.say({ says: 'ready' })],
     ['ready', () => alive().at(-1)?.say({ says: 'ready' })],
     ['words', () => answer(alive().at(-1), alive().at(-1)?.given.at(-1))],
@@ -123,15 +125,16 @@ async function run(sim: Sim): Promise<void> {
     ['says it failed', () => void alive().at(-1)?.given.slice(-1).forEach((p) => alive().at(-1)!.say({ says: 'failed', session: p.session, piece: p.piece }))],
     ['nonsense', () => alive().at(-1)?.say(rng.pick([null, 1, {}, { says: 'tokens', session, piece: n, tokens: 5 }]))],
     ['says it can’t start', () => alive().at(-1)?.say({ says: 'cant' })],
-    ['finish', () => (pieces.some((p) => p.session === session && p.is === null) && finished.push(Date.now()), engine.finish(session))],
+    ['finish', () => (pieces.some((p) => p.session === session && p.is === null) && finished.push(Date.now()), talking.delete(session), engine.finish(session))],
     ['dies', () => (alive().length ? rng.pick(alive()).die() : undefined)],
-    ['cancel', () => engine.cancel(session++)],
+    ['cancel', () => (talking.delete(session), engine.cancel(session++))],
     ['memory', () => void (low = rng.chance(0.3))],
     ['can it start', () => void (cantStart = rng.chance(0.3))],
     ['time', () => sim.advance(rng.pick([10, 900, 5000, PIECE_MS, IDLE_MS, AFTER_MS]))],
     ['stop', () => {
       if (!rng.chance(0.3)) return;
       stopping = true;
+      talking.clear();
       void engine.stop();
       stopping = false;
     }],
@@ -153,7 +156,12 @@ async function run(sim: Sim): Promise<void> {
     holds();
   }
 
-  // Left alone, it all comes to an end: what's left never answers.
+  // Left alone, it all comes to an end: what's left never answers, and nobody talks for ever.
+  for (const s of [...talking]) {
+    talking.delete(s);
+    if (pieces.some((p) => p.session === s && p.is === null)) finished.push(Date.now());
+    engine.finish(s);
+  }
   log('left alone');
   await sim.advance((LOAD_MS + PIECE_MS + 5000) * 2 * (pieces.length + 1) + IDLE_MS + 5000);
   holds();

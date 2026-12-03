@@ -4,8 +4,8 @@
  */
 
 /**
- * Whether dictation ships in release builds. Off until slices 1 to 4 are in. Nothing reads it yet, since nothing starts
- * dictation: slice 2a adds the gate in main, which then refuses every dictation call in a packaged build while it's off.
+ * Whether dictation ships in release builds. Off until slices 1 to 4 are in. While it's off, a packaged build has no dictation
+ * session at all (`makeDictation`, main/dictation/session.ts), so nothing can open the microphone, start the engine or download.
  */
 export const DICTATION_RELEASED = false as boolean;
 

@@ -88,8 +88,8 @@ describe('the speech engine, from main', () => {
 
   it('warmed while you talk: loaded before the first piece, and never two', async () => {
     const t = setup();
-    t.engine.warm();
-    t.engine.warm();
+    t.engine.warm(1);
+    t.engine.warm(1);
     expect(t.engines).toHaveLength(1);
     t.last().ready();
     void outcome(t.engine.write(piece(1, 0)));
@@ -161,7 +161,7 @@ describe('the speech engine, from main', () => {
     await settle();
     expect([a.is, t.engines.length]).toEqual(['cant', 1]);
     // Warmed, with nothing to do yet: the first piece has a try of its own.
-    t.engine.warm();
+    t.engine.warm(2);
     t.last().say({ says: 'cant' });
     await settle();
     expect([t.engines.length, t.engine.running]).toEqual([2, false]);
@@ -169,12 +169,12 @@ describe('the speech engine, from main', () => {
 
   it('the same before it’s loaded, and with nothing to do', async () => {
     const t = setup();
-    t.engine.warm();
+    t.engine.warm(1);
     t.last().say({ says: 'hello' });
     expect(t.last().told).toBe(true);
     await settle();
     expect(t.engine.running).toBe(false);
-    t.engine.warm();
+    t.engine.warm(1);
     t.last().ready();
     t.last().say(1);
     expect(t.last().told).toBe(true);
@@ -289,7 +289,7 @@ describe('the speech engine, from main', () => {
     t.last().ready();
     await vi.advanceTimersByTimeAsync(PIECE_MS);
     expect([a.is, t.last().told, t.engines.length]).toEqual(['slow', true, 1]);
-    t.engine.warm();
+    t.engine.warm(1);
     await vi.advanceTimersByTimeAsync(LOAD_MS - 1);
     expect([b.is, t.engines.length]).toEqual(['open', 1]);
     const old = t.engines[0]!;
@@ -345,13 +345,16 @@ describe('the speech engine, from main', () => {
     await settle();
     expect(a.is).toBe('memory');
     expect(t.engines).toHaveLength(1);
-    t.engine.warm();
+    t.engine.warm(1);
     expect(t.engines).toHaveLength(1);
     const b = outcome(t.engine.write(piece(1, 1)));
     t.last().ready();
     t.last().words('it still tries once');
     await settle();
     expect(b.is).toBe('words: it still tries once');
+    // You're still talking, and the next piece would have to load it again.
+    expect(t.engine.running).toBe(true);
+    t.engine.finish(1);
     expect(t.engine.running).toBe(false);
     expect(t.last().told).toBe(true);
   });
@@ -403,10 +406,37 @@ describe('the speech engine, from main', () => {
     expect(t.engine.running).toBe(false);
     expect(t.last().told).toBe(true);
     expect(a.is).toBe('words: one');
-    // Warmed, and nothing said.
-    t.engine.warm();
-    t.last().ready();
-    await vi.advanceTimersByTimeAsync(IDLE_MS);
+    // Warmed, and nothing said: it stays as long as you may still talk, and then a minute.
+    for (const over of ['finish', 'cancel'] as const) {
+      t.engine.warm(2);
+      t.last().ready();
+      await vi.advanceTimersByTimeAsync(IDLE_MS * 3);
+      expect(t.engine.running, over).toBe(true);
+      t.engine[over](2);
+      await vi.advanceTimersByTimeAsync(IDLE_MS - 1);
+      expect(t.engine.running, over).toBe(true);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(t.engine.running, over).toBe(false);
+    }
+  });
+
+  it('warmed while the last one is still going: the next loads once it has, if you’re still talking', async () => {
+    const t = setup({ endsWhenTold: false });
+    const going = async () => {
+      t.engine.warm(1);
+      void t.engine.stop();
+      expect(t.last().told).toBe(true);
+    };
+    await going();
+    t.engine.warm(2);
+    expect(t.engines).toHaveLength(1);
+    t.last().die();
+    expect(t.engines).toHaveLength(2);
+    await going();
+    t.engine.warm(3);
+    t.engine.cancel(3);
+    t.last().die();
+    expect(t.engines).toHaveLength(2);
     expect(t.engine.running).toBe(false);
   });
 
