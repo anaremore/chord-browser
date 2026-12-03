@@ -1,8 +1,7 @@
 # S24: threat checklist
 
-*Reviewed once, before any code (3 blockers, 14 should-fix, 6 nits): the findings are in. The new text is for one more review. Each
-row: what could go wrong, what stops it, and the test. "Measured" is in [evidence.md](evidence.md). Everything else is a design, not
-built.*
+*Reviewed twice, before any code (4 blockers, 24 should-fix, 18 nits): the findings are in. Each row: what could go wrong, what stops
+it, and the test. "Measured" is in [evidence.md](evidence.md). Everything else is a design, not built.*
 
 **Who we defend against:** an extension you added that wants more than you'd give if you understood; one that was sold or taken
 over, and updates; a website; an agent or the assistant acting in a page. **What they'd want:** a yes you didn't mean, a card that
@@ -19,17 +18,19 @@ says less than it gives, a yes that gives more than the card said, or one that c
 | A3 | The page says there was a click | Nothing the page sends counts. `navigator.userActivation` isn't read | unit |
 | A4 | The assistant's or an agent's click counts as yours | The listener asks `isAgentInput`. And while the assistant's click sets things off in a tab of yours, every ask is refused | unit: the listener is in the invariants' list; E2E: an agent's click in an options page |
 | A5 | One click, many cards | A click is used up by one ask. It's the extension's, not each page's, so two pages can't share one | sim |
+| A5a | Two cards of one extension, in two windows | One for each extension, anywhere | sim |
 | A6 | A click on a website shown in the extension's page counts for the extension | It does, as in Chrome: it can show you anything in its own page anyway | a stated limit |
 | A6a | The other way: a website, or another extension's page, frames this extension's page, and leads you to click in it | A click and an ask count only where the **top** page is that extension's. From a framed page, refused | unit; E2E: its page in a website's frame, clicked, asks |
 | A7 | A click is kept for later: you press its button, and 4 s on it asks for something else | A stated limit: the card says what it asks, and who. 5 s is Chromium's own measure | none |
+| A7a | A keyboard shortcut of the extension's, or a click in a website where its content script runs, isn't taken as yours | They don't count. Chrome counts the shortcut. A stated limit | none |
 | A8 | It asks in a window it made, with no place for the card | The card is in the Chord window in front. If there's none, refused | E2E |
-| A9 | It asks from a tab in the background | Only for a page that's on screen. A worker's ask needs a Chord window of that profile on screen | E2E |
+| A9 | It asks from a tab in the background, or its page stops being the one shown while the card is up | Only for a page that's shown. The card goes, as a no, when its page no longer is. A worker's ask needs a Chord window of that profile on screen | E2E |
 
 ## B. A yes you didn't mean
 
 | | What could go wrong | What stops it | Test |
 | --- | --- | --- | --- |
-| B1 | A click or Enter meant for the page lands on the card as it appears | Its buttons do nothing for the first 500 ms. It never takes the focus by itself, and Enter outside it isn't its | E2E: a click and Enter right as it comes |
+| B1 | A click, a double click or Enter meant for the page lands on the card as it appears | Its buttons do nothing for 500 ms, and that time starts again at every click or key in that window while they're dead. It never takes the focus by itself, and Enter outside it isn't its | unit; E2E: clicks and Enter right as it comes, and for a second after |
 | B2 | The popup is moved or sized under the pointer so that a double click lands on *Allow* | As B1, and the 500 ms start again if the card moves | E2E |
 | B3 | The extension draws a card that looks like Chord's, or over it | The card is a view of Chord's own above the popup. A fake one gives nothing. The popup can't grow over it | E2E: the popup at its full size, the card on top |
 | B4 | The page is fullscreen, and the card is missed or faked | It waits until that ends, or goes after its 5 minutes | E2E |
@@ -43,16 +44,19 @@ says less than it gives, a yes that gives more than the card said, or one that c
 
 | | What could go wrong | What stops it | Test |
 | --- | --- | --- | --- |
-| C1 | A pattern reads as one site to us and as another to Chromium (`https://good.example@evil.example/*`, a port, a tab inside, `*` in the middle) | Read into a scheme, a host, a port and a path, then written out again from those. The card, the check and the manifest have that one text. Asked for while in use, anything that doesn't come out the same is refused. After the load, Chromium's own `permissions.getAll()` is compared with what was wanted. `extension.manifest` is only the file's text and proves nothing | unit: a table from Chromium's own pattern tests; E2E: the same table loaded by Electron |
-| C1a | A **required** pattern Chord can't read is left out, so an update slips through, or the card says *It doesn't ask to see your sites* | It's never dropped. It's shown as it's written, counts as a lot, and is new in every comparison | unit: each junk pattern, as required, as optional, and in an update; with ports |
+| C1 | A pattern reads as one site to us and as another to Chromium (`https://good.example@evil.example/*`, a port, a tab inside, `*` in the middle) | Read into a scheme, a host, a port and a path, then written out again from those. The card, the check and the manifest have that one text. Asked for while in use, anything that doesn't come out the same is refused. Chromium isn't asked after a load: the library stands in for `chrome.permissions` in every page of an extension, and Chromium's own list has other things in it | unit: a table from Chromium's own pattern tests. **E2E in CI: each pattern of that table is loaded by Electron,** and a site it covers and one it doesn't are tried |
+| C1a | A **required** pattern Chord can't read is left out, so an update slips through, or the card says *It doesn't ask to see your sites* | It's never dropped. A host with letters outside ASCII is turned into `xn--…` first. What still can't be read is shown as it's written and counts as a lot. It's new in every comparison, unless the very same text was agreed to | unit: each junk pattern, as required, as optional, and in an update; with ports; the same text twice |
+| C1b | `file:` and other schemes | `file:` gives nothing in Chord: not listed, and refused when asked for. Any scheme but `http`, `https`, `*` and `file` can't be read (C1a) | unit |
+| C1c | A manifest Chromium reads and Chord doesn't: one with comments | Refused as you add it, held at an update | unit, E2E |
 | C2 | Wide, but doesn't look it: `*://*.com/*`, `*://*.co.uk/*`, `https://*/*`, `*://*/wp-admin/*` | Endings come from the public suffix list. `https` alone is *every site*. A path is ignored, because Chromium gives the whole site | unit |
-| C3 | Hidden in a long list: fifty small sites and one that matters | Anything that's a lot is its own line, first. *and 47 more* opens all of them. The whole list is always reachable | unit, E2E |
+| C3 | Hidden in a long list: fifty small sites and one that matters | Anything that's a lot is its own line, first. The three sites that are named are in Chord's order (the widest, then by name), never the manifest's. *and 47 more* opens all of them | unit, E2E |
 | C4 | A site's name that looks like another, with letters from another alphabet | The same name as the permission card's: the host as Chromium has it, so `xn--…`. A long one is cut in the middle, never at its end | unit |
 | C5 | Asked for in parts, each small, until it's everything | Each card lists what's new. When the new part is most of what it has, the line says the whole. Settings shows it all together | unit |
 | C6 | Sites that come in through `content_scripts`, not `host_permissions` | They count as the same (measured: they give `fetch` with your cookies) | unit |
 | C6a | Sites that come in through `devtools_page`: its page runs a script in the page you inspect | *Read and change every site you open DevTools on*, and it's a lot | unit |
-| C7 | A permission our table doesn't know, in a later Electron | Said as unknown, by name, and it counts as a lot. The name is the extension's text: cleaned and cut as its own name is. A unit test fails on an Electron whose list has one | unit |
-| C8 | One that does nothing today and works in a later Chord | It isn't agreed to. When the table says it works, it's *more*, and Chord asks | unit |
+| C7 | A permission our table doesn't know, in a later Electron | Said as unknown, by name, and it counts as a lot. The name is the extension's text: cleaned and cut as its own name is. The names come from a copy in the repo, made by a script from Electron's and Chromium's sources at that version | unit: fails when the copy isn't `package.json`'s Electron, or has a name the table doesn't |
+| C8 | One that does nothing today starts to work in a later Chord, with nobody asked | Chord writes it **out** of the manifest until you agree to it. When the table says it works, it's *more*, and Chord asks | unit; E2E: one that lists `debugger` is loaded without it |
+| C8a | Asked for while in use, with one that Chord can't give among others | All of it is refused, with no card and an error that says Chord can't give it. Never half a yes | unit, E2E |
 | C9 | Two small ones that are a lot together (`cookies` with one bank; `scripting` alone, then a site) | `cookies` is *Use your sign-ins*, with the sites it has. A permission with no meaning of its own gets it as a site is given, and the card for the site says *Read and change* | unit |
 | C10 | The extension's name: long, with a line break, turned around, or written as a sentence (*Nothing. Press Allow*) or as a site's | One line, cut to 45 characters, control and direction characters taken out, in its own direction, and in the name's style. The card always says under it *You clicked something in it that needs this*. The buttons don't contain it | unit, E2E |
 | C11 | Its name or icon is a copy of a known extension's | *From the Chrome Web Store* opens its page there. Chord can't know which is the real one. A stated limit | none |
@@ -66,27 +70,30 @@ says less than it gives, a yes that gives more than the card said, or one that c
 | D2 | It asks for one site and gets all the optional ones | The manifest gets the patterns that were asked for, and no others (measured: another optional site is still refused) | E2E |
 | D3 | **A crash during a yes** leaves access that nobody recorded: the manifest is loaded before the record, and the record reaches the disk later (about 250 ms, read) | The extension's own manifest is kept before the first write, on the disk. Whenever it exists, the file is written again from it and the record before each load. The record is last, and is on the disk before the answer | sim: killed at each step; E2E: killed right after the load, then launched |
 | D3a | A crash during a *Remove* leaves what was removed | The other order: the record first, on the disk, then the load | sim; E2E |
-| D3b | **Two changes to one extension cross:** an update, a yes, a *Remove*, a new proxy, Undo | One queue for each extension in each profile, for every load, unload and manifest write. The manifest is made from the record as it is when its turn comes, and compared again after the load | a seeded simulation in slice 2: all of these in every order |
-| D3c | A full disk, or a write that fails, leaves it broken or out | The new manifest is written to another file first, while the old one is loaded. Only then is it taken out and the file renamed | unit: each write failing; E2E: a folder that can't be written |
+| D3b | **Two changes to one extension cross:** an update, a yes, a *Remove*, a new proxy, Undo | One queue for each extension in each profile, for every load, unload and manifest write. The manifest is made from the record as it is when its turn comes | a seeded simulation from the first slice on: all of these in every order |
+| D3b1 | The extension loads itself again (`chrome.runtime.reload()`), which Electron does from the folder without Chord: in the middle of a change, or with its pages cut off | The queue listens for loads and unloads it didn't make, and takes one as an outside event. What's loaded is what Chord last wrote there, and a write is never in the folder before its turn | sim: at every step; E2E |
+| D3c | A full disk, or a write that fails, leaves it broken or out | The new manifest is written **beside** the folder first, while the old one is loaded. Only then is it taken out and the file moved in | unit: each write failing; E2E: a folder that can't be written |
 | D4 | The folder is another profile's too (two profiles that differ only in case, #319, whose copy failed) | Nothing is written in a folder another extension uses. The answer is *no* | unit |
 | D5 | The folder's manifest was changed by something else | Chord writes it whole at each load. A program that can change Chord's files can do worse: not defended against | unit |
-| D6 | The kept manifest is missing or junk, and something was allowed | What's the extension's own isn't known, so it isn't loaded until that version is downloaded again (or a newer one, as an update). Settings says it didn't load | unit, E2E |
+| D6 | The kept manifest is missing or junk, and something was allowed | It's never deleted while its folder is there. If it's gone all the same, what's the extension's own isn't known, so it isn't loaded until that version is downloaded again (or a newer one, as an update). Settings says it didn't load | unit, E2E |
+| D6a | An older Chord updated the extension, so the record is of another folder | The record names the folder it was written for. For another, what you allowed is kept only if the new version lists it | unit |
 | D7 | It isn't loaded, or is another extension, after a yes | The old manifest is written back and loaded. The answer is *no* | E2E: a manifest that won't load |
-| D8 | The hidden frame gives a page something it shouldn't have | It's the same extension, with the same origin. Only the extension's own top pages get it: never a website's page, a content script, a sandboxed page or another extension's page. Manifest V3 only: in V2 the empty page runs its background scripts a second time | E2E |
+| D8 | The hidden frame gives a page something it shouldn't have | It's the same extension, with the same origin. Only the extension's own top pages get it, and only of a V3 extension that lists something optional: never a website's page, a content script, a sandboxed page or another extension's page | E2E |
 | D9 | The frame passes on calls that Chord's library guards | The library's own APIs aren't in the frame, and go to main as before, with the same checks | unit |
 | D9a | After a yes, the page's messages have the hidden frame's address as `sender.url`, and an extension that checks it refuses its own page | Slice 2 measures it. The library puts the page's address there, or it's a stated limit | E2E |
 | D10 | `storage.session`, menus or what it listened for are kept for something other than this load | Only for a load that begins and ends in one function, by extension and load number. A removal or an update meanwhile clears them | sim |
-| D11 | A page that stayed open from before a *Remove* goes on with the old rights | Chromium cuts off its calls as it's taken out (measured). Only then is it brought back, with what's left | E2E: `executeScript` and `fetch` from a page that was open |
-| D12 | The proxy's or the ad blocker's wait is skipped for the moment it loads | The proxy is waited for before the extension is taken out, and the load goes through the host's own `load()`. The ad blocker's wait is checked in slice 2 | unit |
-| D13 | A yes for `*://` also works on `http`, where anyone on the network can be the site | The pattern asked for is what's given. When it covers `http`, the card says *also over connections that aren't secure* (new copy, for the mock) | unit |
+| D11 | A page that stayed open from before a *Remove* in Settings goes on with the old rights | Chromium cuts off its calls as it's taken out (measured). Only then is it brought back, with what's left | E2E: `executeScript` and `fetch` from a page that was open |
+| D12 | The proxy's or the ad blocker's wait is skipped for the moment it loads | The proxy is waited for before the extension is taken out, and the load goes through the host's own `load()`. The ad blocker's wait is checked in the queue's slice | unit |
+| D13 | A yes for `*://` also works on `http`, where anyone on the network can be the site | The pattern asked for is what's given. When it covers both, its line says *also over connections that aren't secure*. For `http:` alone, *only over connections that aren't secure* | unit |
 
 ## E. Taking it back
 
 | | What could go wrong | What stops it | Test |
 | --- | --- | --- | --- |
-| E1 | It's gone from Settings and still works | The record is first, then the same load. Until the load is done, its line says so. If the load fails, the extension is out, and its row says it didn't load | E2E |
+| E1 | It's gone from Settings and still works | *Remove* in Settings: the record is first, then the same load. Until the load is done, its line says so. If the load fails, the extension is out, and its row says it didn't load | E2E |
+| E1a | The extension gave something back itself, and still has it for a while | The record and the library's checks are at once. Chromium's part goes at its next load, at the latest when Chord starts. It's what the extension chose to give up | unit; E2E: `contains` says no at once, and after a relaunch `executeScript` is refused |
 | E2 | What it already put in a page stays | It does, until the page reloads, as in Chrome. Its calls are dead at once (measured) | E2E |
-| E3 | A script it registered for that site still runs | Chromium should check the site at each run. Not measured | E2E: registered, allowed, taken back, loaded |
+| E3 | A script it registered for that site still runs after the site was taken back | **Not known. Measured before the manifest slice is written,** which then says what Chord does. Chromium should check the site at each run | spike; then E2E: registered, allowed, taken back, loaded |
 | E4 | *Undo* of a *Remove* gives back more than there was | The old record comes back as it was, never a new list | unit |
 | E5 | It removes something its manifest requires, and Chord asks for it again as if it were new | Refused, with Chrome's error | unit |
 | E6 | It removes nothing, again and again, and is loaded again each time | One that changes nothing is answered with no load | unit |
@@ -103,7 +110,7 @@ says less than it gives, a yes that gives more than the card said, or one that c
 | F6 | A version that says the same list in other words | Compared by meaning: the same, or less, isn't new | unit |
 | F7 | A site that moves from optional to required | New, unless you've allowed it | unit |
 | F8 | A held version keeps you without a fix | Said on the card and in Settings: *It won't get updates, including security fixes, until you allow this*, and since when. The old version stays for good unless you choose | unit: the row and its day |
-| F9 | Going back to an older Chord, which installs updates without asking | A stated limit. Back on this one, what the older Chord let in is compared with what you'd agreed to, and you're asked | unit |
+| F9 | Going back to an older Chord, which installs updates without asking | A stated limit while you're there. Back on this one, the record is of another folder (D6a): what that version requires beyond what you'd agreed to is asked about, and it's left running meanwhile | unit |
 
 ## G. Profiles, private windows, agents
 
@@ -112,7 +119,7 @@ says less than it gives, a yes that gives more than the card said, or one that c
 | G1 | A yes in Work counts in Personal | One record for each extension in each profile. Each has its own folder, and its own session | E2E: the same extension in two |
 | G2 | The card doesn't say which profile | Adding says *to Work*. The others are shown in a window of that profile | E2E |
 | G3 | A private window's sites | Extensions don't run there, and a card is never shown there | unit |
-| G4 | An extension allowed on a site runs in an agent's tab there | Its content scripts already do, and Settings → Agents says so. Its calls never list an agent's tab (#647). Whether `executeScript` can reach one by a guessed ID is checked in slice 2 | E2E |
+| G4 | An extension allowed on a site runs in an agent's tab there | Its content scripts already do, and Settings → Agents says so. Its calls never list an agent's tab (#647). Whether `executeScript` can reach one by a guessed ID is checked in the manifest's slice | E2E |
 | G5 | An agent presses *Allow* | The card is Chord's own view, which no agent's tool reaches | E2E |
 | G6 | A yes goes to your other computers, or comes in with a file | Extensions aren't exported or synced | unit: the export has no `access` |
 
@@ -120,24 +127,29 @@ says less than it gives, a yes that gives more than the card said, or one that c
 
 | | What could go wrong | What stops it | Test |
 | --- | --- | --- | --- |
-| H1 | The yes works, but the click that asked does nothing | Its page is brought back before the answer is given (measured in the prototype: 20 of 20, on Linux). The answer waits for the worker to be up and for Chromium to have read its scripts (#721), at most 3 s | E2E **on Linux, macOS and Windows**: the same click asks, then runs a script and sends a message |
+| H1 | The yes works, but the click that asked does nothing | Its page is brought back before the answer is given (measured in the prototype: 20 of 20, on Linux). The answer waits for the worker to be up and for Chromium to have read its scripts (#721), at most 3 s | E2E **on Linux, macOS and Windows**: the same click asks for a site, then runs a script there and sends a message |
+| H1a | The yes was to an API (`cookies`, `notifications`, `webNavigation`, `contextMenus`, native messaging), and the page that asked still has no such `chrome.…` | The library adds it to the pages it brings back, before the answer | E2E, on the three systems: the same click asks for `cookies` and reads one |
+| H1b | A script or polyfill kept `chrome.tabs` from the start, and it's dead | The same objects stay, with their insides changed | E2E: a page that keeps them as it loads |
 | H2 | The page's first `fetch` after a yes fails | Taken out first, then loaded (measured: no gap in 3 runs). The test asks at once | E2E, `--repeat-each` |
 | H3 | It's told *installed* or *updated* again | Neither is sent by this load | E2E |
 | H4 | Its menus, badge or `storage.session` are gone | Kept (D10) | E2E |
-| H5 | Loading it again in the middle of its install step, or #690's | Not while it's being added, updated or loaded (rule 3 of *When it may ask*). A step its load cut short is done by the next one (#571) | sim |
+| H4a | What Chromium keeps for it is gone: Electron takes an extension out as if it were uninstalled | Kept, as far as was measured (`storage.local`, an alarm, a registered script, a dynamic and a session rule) | E2E, after a yes and after a *Remove*: `storage.local`, IndexedDB, an alarm, a registered script and a dynamic rule |
+| H5 | Loading it again in the middle of its install step, or #690's | Not while it's being added, updated or loaded (rule 4 of *When it may ask*; an update that's held is at rest, and doesn't count). A step its load cut short is done by the next one (#571) | sim |
 | H6 | An extension with thousands of files takes long | Only the manifest is written. Nothing is copied | E2E: timed with a large one |
 | H7 | Every launch takes longer | A file is read and written only for an extension that was given something. Measured before and after | `perf.spec.ts` |
-| H8 | A half-written note in an extension's page is lost | Chord never reloads an extension's page by itself. One that can't be brought back (V2, its own rules allow no frames, no answer in 3 s) is left as it is, and a toast offers *Reload* | E2E |
+| H8 | A half-written note in an extension's page is lost | Chord never reloads an extension's page by itself. One that can't be brought back (its own rules allow no frames, or no answer in 3 s) is left as it is, and a toast offers *Reload* | E2E |
 | H9 | It quietly stops in tabs you have open | A toast whenever it had scripts in any open tab. It names the site, or how many tabs, and has *Reload* if there's one | E2E: none, one and three tabs |
 | H10 | The worker asked, goes idle and is stopped, and the card goes with it | The card is the extension's, not that worker's. It's then loaded again and hears `onAdded` | E2E |
-| H11 | Launch's cleaning deletes the kept manifest, or a folder split in two (#319) has none | `removeOrphanFolders` and `splitShared` know it: it goes with its folder, and is copied with it | unit |
+| H11 | Launch's cleaning deletes the kept manifest, or a folder split in two (#319) has none | `removeOrphanFolders` and `splitShared` know it: it's never deleted while its folder is there, and is copied with it | unit |
+| H12 | Every extension's page pays for what only some need | Listeners are wrapped only in pages of a V3 extension that lists something optional | unit; `perf.spec.ts` |
 
 ## Where to look hardest
 
 1. **D3 to D3c:** the queue, the kept manifest and the two orders. Is there a load, unload or write that doesn't go through the queue?
-   `restartIn`, `reconcile`, `start`, `updateFromStore`, `installFromStore`, `remove`, and #690's stand-in are the ones there are.
+   `start`, `restartIn`, `reconcile`, `installFromStore`, `updateFromStore`, `remove`, `loadUnpacked`, `splitShared`, `removeOrphanFolders`,
+   #690's stand-in, and the extension's own `chrome.runtime.reload()`, which Electron does without Chord.
 2. **C1 and C1a:** one text for the card, the check and the manifest, and nothing dropped.
 3. **D8 to D11:** bringing an open page back is the newest idea here. Can anything but the extension's own page get that frame?
 4. **A2, A4 and A6a:** whose click it was, and on what.
 5. **Another way to a site than the lists we read:** `externally_connectable`, `web_accessible_resources`, `chrome_url_overrides` and
-   `declarative_net_request` haven't been gone through. Slice 1 does it, with a row for each.
+   `declarative_net_request` haven't been gone through. The words' slice does it, with a row for each.
