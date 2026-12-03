@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 /** Whether a worker hears that it was installed. */
 const hears = vi.hoisted(() => ({ answer: async () => true }));
-vi.mock('node:fs', async (original) => ({ ...(await original<object>()), existsSync: () => true }));
+vi.mock('node:fs', async (original) => ({ ...(await original<object>()), existsSync: () => true, readFileSync: () => '{}' }));
 vi.mock('electron', () => ({ app: { isPackaged: true }, BaseWindow: class {}, BrowserWindow: class {}, Menu: {}, nativeImage: {}, WebContentsView: class {} }));
 vi.mock('@chord/chrome-extensions', () => ({ ElectronChromeExtensions: class extends EventEmitter { getActionState = () => ({ actions: [] }); dispatchRuntimeInstalled = () => hears.answer(); } }));
 vi.mock('../../src/main/ipc', () => ({ send: () => {} }));

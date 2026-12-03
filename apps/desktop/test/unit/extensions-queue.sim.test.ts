@@ -2,10 +2,11 @@
  * Two extensions' loads, unloads and folders (main/extensions/index.ts, host.ts) through hundreds of random orders of what can
  * happen to them: added, updated, removed, Undo, their session's proxy changed, one loaded again by itself
  * (`chrome.runtime.reload()`, which Electron does without Chord, and which can fail), a proxy that's slow to take, downloads and
- * loads that are slow or fail, and Chord quit in the middle of any of it and launched again. The real Extensions and
- * ExtensionHost, over a stand-in Electron and a disk in memory. The template: sim-kit.ts.
+ * loads that are slow or fail, versions that ask for more (#591), with a yes or a no to them, and Chord quit in the middle of any
+ * of it and launched again. The real Extensions and ExtensionHost, over a stand-in Electron and a disk in memory. The template: sim-kit.ts.
  */
 import type { Command, InstalledExtension, State } from '@chord/core';
+import { agreedTo, isNothing, moreThan, NONE, requiredAccess, together, type ExtensionAccess } from '@chord/core/extension-access';
 import { EventEmitter } from 'node:events';
 import { describe, it, vi } from 'vitest';
 import { forSeeds, invariant, type Sim } from './sim-kit';
@@ -42,9 +43,9 @@ vi.mock('node:fs/promises', async (original) => ({
   },
 }));
 vi.mock('../../src/main/extensions/unpack', () => ({
-  unpackInWorker: async (_worker: string, { id, dest, version, crx }: { id: string; dest: string; version: string; crx: { rules: boolean } }) => {
+  unpackInWorker: async (_worker: string, { id, dest, version, crx }: { id: string; dest: string; version: string; crx: { rules: boolean; asks: object } }) => {
     await disk.slow();
-    disk.folders.set(disk.norm(dest), { manifest: manifest(id, version, crx.rules), going: false });
+    disk.folders.set(disk.norm(dest), { manifest: manifest(id, version, crx.rules, crx.asks), going: false });
   },
 }));
 vi.mock('../../src/main/extensions/rules-only', () => ({
@@ -90,8 +91,10 @@ vi.mock('../../src/main/proxy', () => ({ proxies: { takenOrHeld: () => proxy.tak
 
 const IDS = ['a'.repeat(32), 'b'.repeat(32)] as const;
 const keyOf = (id: string) => `default:${id}`;
-function manifest(id: string, version: string, rules: boolean): Record<string, unknown> {
-  return { id, manifest_version: 3, name: 'Fixture', version, background: { service_worker: 'sw.js' }, ...(rules ? { declarative_net_request: { rule_resources: [{ id: 'ads', enabled: true, path: 'r.json' }] } } : {}) };
+/** What a version can ask for: in no order, so each can be less, more, or the same in other words. */
+const ASKS = [{}, { host_permissions: ['https://a.example/*'] }, { host_permissions: ['https://a.example/x', 'https://b.example/*'] }, { permissions: ['cookies'] }, { host_permissions: ['<all_urls>'], permissions: ['tabs'] }] as const;
+function manifest(id: string, version: string, rules: boolean, asks: object): Record<string, unknown> {
+  return { ...asks, id, manifest_version: 3, name: 'Fixture', version, background: { service_worker: 'sw.js' }, ...(rules ? { declarative_net_request: { rule_resources: [{ id: 'ads', enabled: true, path: 'r.json' }] } } : {}) };
 }
 
 const { Extensions } = await import('../../src/main/extensions/index');
@@ -137,7 +140,10 @@ class Engine extends EventEmitter {
   }
   getExtension = (id: string) => (id === this.ads.id ? (this.adsIn ? this.ads : null) : (this.loaded.get(id) ?? this.out.get(id) ?? null));
   getAllExtensions = () => [...this.loaded.values(), ...this.out.values()];
+  /** What you've said yes to, by the test's own count: nothing else of an extension's is ever loaded. */
+  mayLoad: (id: string, asks: ExtensionAccess) => boolean = () => true;
   private put(path: string, { manifest }: { manifest: Record<string, unknown> }, itself = false) {
+    if (manifest['name'] !== 'Rules') invariant(this.mayLoad(String(manifest['id']), requiredAccess(manifest)), `nothing runs that asks for what you haven't said yes to: ${path}`);
     const ext: Loaded = { id: String(manifest['id']), path, name: String(manifest['name']), version: String(manifest['version']), manifest, at: Date.now(), itself, worker: false };
     this.take(ext.id);
     this.out.delete(ext.id);
@@ -220,6 +226,8 @@ class Engine extends EventEmitter {
   };
 }
 
+const WINDOW = { id: 'w1', isPrivate: false };
+
 function world(sim: Sim) {
   disk.folders.clear();
   proxy.taking = null;
@@ -243,6 +251,11 @@ function world(sim: Sim) {
     routed: 0,
     record: (id: string) => state.extensions[keyOf(id)],
     publish: () => ++served,
+    /** What you've said yes to having, for each: as it was added, or on a card. */
+    yes: new Map<string, ExtensionAccess>(),
+    adding: (id: string) => (t.extensions as unknown as { installing: Map<string, unknown> }).installing.has(keyOf(id)),
+    card: () => (t.extensions.held as unknown as { cards: Map<string, { id: number; key: string; asks: ExtensionAccess }> }).cards.get(WINDOW.id),
+    going: (id: string) => (t.extensions.held as unknown as { going: Set<string> }).going.has(keyOf(id)),
     undo(id: string) {
       const removed = state.removedExtensions.find((e) => e.id === id);
       if (!removed || t.record(id)) return;
@@ -252,11 +265,21 @@ function world(sim: Sim) {
     },
     launch() {
       const engine = new Engine(sim);
+      engine.mayLoad = (id, asks) => t.adding(id) || isNothing(moreThan(t.yes.get(id)!, asks));
       const session = { extensions: engine, serviceWorkers: { startWorkerForScope: engine.startWorker }, isPersistent: () => true };
       const extensions: InstanceType<typeof Extensions> = new Extensions({
         state: () => state as unknown as State,
         dispatch: (command: Command) => {
           sim.log(`  store: ${command.t} ${command.t === 'extension.record' ? `${command.extension.version} in ${disk.norm(command.extension.path)}` : ''}`);
+          if (command.t === 'extension.record') {
+            const { id, version, path } = command.extension;
+            // What's agreed to is what the version that's in asks for: less than before, too.
+            if (t.record(id)?.version !== version || t.adding(id)) {
+              const asks = requiredAccess(disk.folders.get(disk.norm(path))!.manifest);
+              if (!t.adding(id)) invariant(isNothing(moreThan(t.yes.get(id)!, asks)), `put in without a yes: ${version}`);
+              t.yes.set(id, asks);
+            }
+          }
           if (command.t === 'extension.record') state.extensions = { ...state.extensions, [keyOf(command.extension.id)]: command.extension };
           else if (command.t === 'extension.forget') {
             const { [keyOf(command.id)]: gone, ...others } = state.extensions;
@@ -275,21 +298,26 @@ function world(sim: Sim) {
             await wait();
             return asked.map(({ id }) => ({ id, status: 'ok', version: `${served}.0`, codebase: 'x', sha256: null }));
           },
-          download: async () => {
+          download: async ({ id, version }: { id: string; version: string }) => {
+            invariant(t.record(id)?.access?.held?.version !== version || t.adding(id) || t.going(id), 'one that waits for you isn’t downloaded again');
             const rules = sim.rng.chance(0.4);
+            const asks = sim.rng.pick(ASKS);
             await wait(sim.rng.chance(0.1) ? 5_000 : 600);
             if (sim.rng.chance(0.1)) throw new Error('no network');
-            return { rules };
+            return { rules, asks };
           },
         },
         windows: () => [],
-        windowById: () => undefined,
-        lastWindow: () => undefined,
+        windowById: () => WINDOW,
+        lastWindow: () => WINDOW,
         liveTabs: () => [],
-        toast: () => undefined,
+        toast: () => sim.rng.chance(0.9),
+        cardsChanged: () => undefined,
+        showCard: () => undefined,
         changed: () => undefined,
       } as never);
-      Object.assign(t, { engine, session, extensions, running: [extensions.start()] });
+      Object.assign(t, { engine, session, extensions });
+      t.running = [extensions.start()];
     },
     /** Chord's gone in the middle of whatever it was doing, and what was still to Undo with it; it's launched again. */
     async quit() {
@@ -310,14 +338,15 @@ function world(sim: Sim) {
   for (const id of IDS) {
     if (sim.rng.chance(0.5)) continue;
     const path = `/ext/default/${id}/1.0_0`;
-    disk.folders.set(path, { manifest: manifest(id, '1.0', sim.rng.chance(0.4)), going: false });
-    state.extensions[keyOf(id)] = { id, profileId: 'default', name: 'Fixture', version: '1.0', source: 'store', path, notifiedVersion: '1.0', pinned: true, installedAt: 1, updatedAt: 1 };
+    disk.folders.set(path, { manifest: manifest(id, '1.0', sim.rng.chance(0.4), sim.rng.pick(ASKS)), going: false });
+    t.yes.set(id, requiredAccess(disk.folders.get(path)!.manifest));
+    state.extensions[keyOf(id)] = { id, profileId: 'default', name: 'Fixture', version: '1.0', source: 'store', path, notifiedVersion: '1.0', access: { ...agreedTo(NONE), before: true }, pinned: true, installedAt: 1, updatedAt: 1 };
   }
   t.launch();
   return t;
 }
 
-const OPS = ['install', 'check', 'remove', 'undo', 'proxy', 'reload', 'advance', 'pin', 'ads', 'quit'] as const;
+const OPS = ['install', 'check', 'remove', 'undo', 'proxy', 'reload', 'advance', 'pin', 'ads', 'quit', 'review', 'yes', 'yes', 'no'] as const;
 
 describe('extensions’ loads, unloads and folders, in any order', () => {
   it('one at a time, and what’s loaded in the end is what’s installed, from a folder that’s whole', { timeout: 600_000 }, async () => {
@@ -352,6 +381,18 @@ describe('extensions’ loads, unloads and folders, in any order', () => {
             for (const i of idle) invariant(!t.engine.loaded.has(i), `a new route: ${i[0]} is out at once, whatever the other is doing`);
           } else if (op === 'ads') t.engine.turnAds(!t.engine.adsIn);
           else if (op === 'reload') t.engine.reload(id);
+          else if (op === 'review') t.extensions.held.review('default', id);
+          else if (op === 'yes' || op === 'no') {
+            if (!t.card()) t.extensions.held.review('default', id);
+            // As it's drawn before it's answered.
+            const shown = t.extensions.held.cardFor(WINDOW.id);
+            const card = t.card();
+            if (shown && card) {
+              const about = card.key.slice('default:'.length);
+              if (op === 'yes') t.yes.set(about, together(t.yes.get(about)!, card.asks));
+              t.running.push(t.extensions.held.answer(WINDOW.id, shown.id, op === 'yes'));
+            }
+          }
           else if (op === 'pin' && t.record(id)) t.state.extensions = { ...t.state.extensions, [keyOf(id)]: { ...t.record(id)!, pinned: !t.record(id)!.pinned } };
           else if (op === 'quit' && sim.rng.chance(0.5)) await t.quit();
           await sim.advance(sim.rng.chance(0.15) ? sim.rng.int(6_000) : sim.rng.int(120));
@@ -380,6 +421,10 @@ describe('extensions’ loads, unloads and folders, in any order', () => {
           invariant(loaded.path === disk.norm(now.path), `what's loaded is the installed version: ${loaded.path}, not ${now.path}`);
           invariant(loaded.at >= t.routed, 'it runs by the route there is now: loaded since it changed');
           invariant(loaded.worker, 'its worker was started, however it came in');
+          const held = now.access?.held;
+          invariant(!isNothing(now.access!.agreed) || isNothing(requiredAccess(loaded.manifest)), 'what it has is what was agreed to');
+          invariant(isNothing(moreThan(now.access!.agreed, requiredAccess(loaded.manifest))), 'nothing it has wasn’t agreed to');
+          if (held) invariant(!isNothing(moreThan(now.access!.agreed, held.asks)) && Number(held.version) > Number(now.version), `what waits is newer, and asks for more: ${held.version}`);
           invariant(now.notifiedVersion === now.version, `it heard that it was installed or updated: ${now.notifiedVersion}, not ${now.version}`);
         }
       });

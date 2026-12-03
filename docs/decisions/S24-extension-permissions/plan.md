@@ -186,7 +186,8 @@ runs by itself on a site it was just given works at once (measured).
   up, a later one has to ask for.
 - **More: it's held.** The old version runs on untouched. Chord keeps the new version's number and list, and deletes its files. That
   version isn't downloaded again at each check.
-- **A manifest Chord can't read** (Chromium allows comments in one, `JSON.parse` doesn't): refused as you add it, and held at an update.
+- **A manifest Chord can't read** (Chromium allows comments in one, `JSON.parse` doesn't): refused as you add it, and as it updates. The old
+  version runs on. There's no card for it, since there's no list to say yes to.
 - **Where you're told:** a toast with *Review*, once for each new list, and a row in Settings. Never a card by itself while you're
   doing something else.
 - ***Update*:** downloaded and checked again. If the store has a newer one by then, the card is for that one.
@@ -200,10 +201,13 @@ runs by itself on a site it was just given works at once (measured).
 
 ## What's kept
 
-- **`extension.access`,** one JSON column in chord-data (a migration after 28): what you agreed to, what you allowed since, the folder that
-  was written for, and the held version with its list and its day. None yet (an extension
-  from before this) reads as agreed to what it requires now. **Junk reads as agreed to nothing:** the extension runs on as it is, and its
-  next update is held, with a card that lists all it asks for. Only its own record is lost, and nobody is asked until there's an update.
+- **`extension.access`,** one JSON column in chord-data (migration 29): what you agreed to, and the held version with its list and its day,
+  and what you've been told of. With the manifest's slice, what you allowed since and the folder that was written for. An extension from before
+  this is marked so by the migration, and agreed to what it requires the first time Chord starts with it. **Without that mark, what isn't
+  written wasn't agreed to:** a row an older Chord makes, a key that's forgotten, and what can't be read of a record (one site, say, and
+  not the rest). The extension runs on as it is, and its next update is held. Nobody is asked until then. Its card then has words of its
+  own, *Note Clipper's update needs your OK*, and lists what it has already apart from what would be new.
+- **Only keys are added to that column,** and none changes its meaning, so a Chord a version back reads what a later one wrote.
 - **The extension's own manifest,** beside its version folder. It's never deleted while that folder is there. `removeOrphanFolders` and
   `splitShared` know it: it goes with its folder, and is copied with it.
 - **The kept manifest is missing or junk, and something was allowed:** Chord doesn't know what's the extension's own, so it isn't

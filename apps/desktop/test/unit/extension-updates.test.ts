@@ -4,6 +4,7 @@
  * extension removed partway through its update stays removed. The packages
  * go through the real worker; Electron's extension engine is a stand-in.
  */
+import { accessOf, agreedTo } from '@chord/core/extension-access';
 import type { InstalledExtension, State } from '@chord/core';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -168,7 +169,9 @@ function setup({ updateDeadlineMs = 30_000 } = {}) {
     nodeFor: () => undefined,
     liveTabs: () => [],
     ensureTab: () => undefined,
-    toast: () => {},
+    toast: () => true,
+    cardsChanged: () => {},
+    showCard: () => {},
     openSettings: () => {},
     changed: () => {},
   });
@@ -177,6 +180,8 @@ function setup({ updateDeadlineMs = 30_000 } = {}) {
   return extensions;
 }
 
+/** All that any of the versions here asks for: what one asks beyond it is extensions-held.test.ts's. */
+const agreed = accessOf({ patterns: ['<all_urls>'], permissions: ['declarativeNetRequest', 'tabs'] });
 const record = () => state.extensions[`default:${id}`];
 /** The install step's finish for the record as it is now, as a launch runs it (private: finishInstall). */
 const finish = (extensions: ReturnType<typeof setup>) => (extensions as unknown as { finishInstall(r: InstalledExtension): Promise<void> }).finishInstall(record()!);
@@ -207,7 +212,7 @@ beforeEach(async () => {
   const { unpackInWorker } = await import('../../src/main/extensions/unpack');
   await unpackInWorker(workerPath, { crx: Buffer.from(v1), id, version: '1.0', dest: folder('1.0'), publisherKeyHash });
   engine.loaded.set(id, folder('1.0'));
-  const installed: InstalledExtension = { id, profileId: 'default', name: 'Fixture', version: '1.0', source: 'store', path: folder('1.0'), notifiedVersion: '1.0', pinned: true, installedAt: 1, updatedAt: 1 };
+  const installed: InstalledExtension = { id, profileId: 'default', name: 'Fixture', version: '1.0', source: 'store', path: folder('1.0'), notifiedVersion: '1.0', access: agreedTo(agreed), pinned: true, installedAt: 1, updatedAt: 1 };
   state = { extensions: { [`default:${id}`]: installed }, settings: {} } as unknown as State;
 });
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { accessLines, accessOf, cleaned, isALot, isNothing, moreThan, parsePattern, requiredAccess, savedAccess, writePattern, type ExtensionAccess } from '../src/extension-access';
+import { accessLines, accessOf, agreedTo, cleaned, extensionName, heldLines, heldUpdate, isALot, isNews, isNothing, moreThan, parsePattern, requiredAccess, savedAccess, savedAgreement, together, toldOf, writePattern, type ExtensionAccess, type ExtensionAgreement } from '../src/extension-access';
 import { NAMES } from '../src/extension-permissions';
 import { hasOthersUnder } from '../src/public-suffix';
 import listed from '../src/extension-permission-names.json';
@@ -126,6 +126,7 @@ describe('what’s new (F2, F3, F6)', () => {
   });
 });
 
+/** These read tldts's own tree of suffixes, which isn't part of what it promises: an update of it that changes the tree has to fail here. */
 describe('others’ names under a host (C2)', () => {
   it.each(['com', 'uk', 'co.uk', 'github.io', 'amazonaws.com', 'compute.amazonaws.com', 'x.compute.amazonaws.com', 'windows.net', 'kawasaki.jp', 'blogspot.com', 'localhost'].map((h) => [h]))('%s', (host) => expect(hasOthersUnder(host)).toBe(true));
   it.each(['notes.com', 'aaa.com', 'zzz.com', 'zzz.uk', 'www.amazonaws.com', 'a.b.windows.net', 'city.kawasaki.jp', 'notes.github.io', 'notes.co.uk', 'zzz.co', 'zzz.pl', 'zzz.zzz.zzz', 'a.example'].map((h) => [h]))('none under %s', (host) => expect(hasOthersUnder(host)).toBe(false));
@@ -223,6 +224,82 @@ describe('saved, and read again', () => {
   });
   it.each([null, 3, 'x', [], {}, { sites: [], unread: [], permissions: [] }, { sites: 'x', unread: [], permissions: [], devtools: false }, { sites: [1], unread: [], permissions: [], devtools: false }, { sites: [], unread: [1], permissions: [], devtools: false }, { sites: [], unread: [], permissions: 'x', devtools: false }, { sites: ['*://*.．/*'], unread: [], permissions: [], devtools: false }, { sites: ['https://a.example/path'], unread: [], permissions: [], devtools: false }])('%j isn’t one', (value) => {
     expect(savedAccess(value)).toBeNull();
+  });
+});
+
+describe('an update that asks for more (F)', () => {
+  const agreed = accessOf({ patterns: ['https://a.example/*'], permissions: ['tabs'] });
+  const more = accessOf({ patterns: ['https://a.example/*', 'https://b.example/*'], permissions: ['tabs'] });
+  const most = accessOf({ patterns: ['<all_urls>'], permissions: ['tabs', 'cookies'] });
+  const NONE = may();
+  const held = (asks: ExtensionAccess, told = NONE) => ({ version: '2', asks, since: 5, told });
+
+  it.each<[string, ExtensionAccess, ExtensionAccess | null, boolean]>([
+    ['the same', agreed, null, false],
+    ['less', sites('https://a.example/*'), null, false],
+    ['more', more, null, true],
+    ['more, and you said yes to it', more, more, false],
+    ['more than you said yes to (F13)', most, more, true],
+    ['only what you said yes to, and nothing it had', sites('https://b.example/*'), more, false],
+  ])('%s', (_what, asks, allowed, waits) => {
+    expect(heldUpdate(agreedTo(agreed), '2', asks, allowed, 5)).toEqual(waits ? held(asks) : null);
+  });
+  it('the next version, held too: since the first of them, and what you’ve been told of', () => {
+    expect(heldUpdate({ ...agreedTo(agreed), held: { ...held(more, more), version: '1.5', since: 3 } }, '2', most, null, 9)).toEqual({ version: '2', asks: most, since: 3, told: more });
+  });
+  it('news: what no toast or card has shown, so back and forth between two lists is told twice, not at each version (F14)', () => {
+    const c = accessOf({ patterns: ['https://a.example/*', 'https://c.example/*'], permissions: ['tabs'] });
+    let access = agreedTo(agreed);
+    const told = ['2', '3', '4', '5'].map((version, i) => {
+      access = { ...agreedTo(agreed), held: heldUpdate(access, version, i % 2 ? c : more, null, 5)! };
+      const news = isNews(access);
+      if (news) access = toldOf(access);
+      return news;
+    });
+    expect(told).toEqual([true, true, false, false]);
+    expect(isNews(agreedTo(agreed))).toBe(false);
+    expect(toldOf(agreedTo(agreed))).toEqual(agreedTo(agreed));
+  });
+  it('saved and read again, with what a later Chord may add passed over (D6c)', () => {
+    const access: ExtensionAgreement = { ...agreedTo(agreed), held: held(more, agreed) };
+    expect(savedAgreement(JSON.parse(JSON.stringify(access)))).toEqual(access);
+    expect(savedAgreement({ ...access, v: 2, allowed: ['x'], agreed: { ...agreed, new: 1 }, held: { ...access.held, new: 1 } })).toEqual(access);
+    expect(savedAgreement({ v: 1, before: true })).toEqual({ ...agreedTo(NONE), before: true });
+  });
+  it.each<[string, unknown, ExtensionAccess]>([
+    ['none', null, NONE],
+    ['not one', 'x', NONE],
+    ['an empty one', {}, NONE],
+    // Only the migration says it's from before: never a thing like it.
+    ['one that only looks like it’s from before', { before: 1 }, NONE],
+    ['one site that can’t be read', { agreed: { ...agreed, sites: ['*://*.．/*', 'https://b.example/path', 3, 'https://a.example/*'] } }, agreed],
+    ['a list that isn’t one', { agreed: { ...agreed, permissions: 'tabs' } }, { ...agreed, permissions: [] }],
+    ['a page in DevTools that isn’t a yes', { agreed: { ...agreed, devtools: 'yes' } }, agreed],
+  ])('what can’t be read of it wasn’t agreed to, and the rest was: %s (D6b)', (_what, saved, rest) => {
+    expect(savedAgreement(saved)).toEqual(agreedTo(rest));
+  });
+  it('a held one that can’t be read whole is none, and told of what can’t be read is told of nothing', () => {
+    for (const odd of [3, null, { ...held(more), version: 2 }, { ...held(more), since: 'x' }, { ...held(more), asks: {} }, { ...held(more), asks: { ...more, sites: ['*://*.．/*'] } }]) expect(savedAgreement({ agreed, held: odd }), JSON.stringify(odd)).toEqual(agreedTo(agreed));
+    expect(savedAgreement({ agreed, held: { ...held(more), told: 'x' } })).toEqual({ ...agreedTo(agreed), held: held(more) });
+  });
+  it.each<[string, ExtensionAccess, ExtensionAccess, ExtensionAccess, string[], string[]]>([
+    ['the record is whole: only what’s new', agreed, agreed, more, [], ['Read and change b.example']],
+    ['it’s lost, and the update asks for the same', NONE, agreed, agreed, ['See every page you open', 'Read and change a.example'], []],
+    ['it’s lost, and the update asks for more', NONE, agreed, more, ['See every page you open', 'Read and change a.example'], ['Read and change b.example']],
+    ['some of it is, and the update asks for everything', sites('https://a.example/*'), agreed, most, ['See every page you open'], ['Read and change everything on every site', 'Use your sign-ins']],
+    ['what’s lost isn’t asked for any more', NONE, agreed, sites('https://b.example/*'), [], ['Read and change b.example']],
+    ['a page in DevTools that it has', NONE, { ...NONE, devtools: true }, { ...NONE, devtools: true }, ['Read and change every site you open DevTools on'], []],
+    ['one that can’t be read, that it has', NONE, sites('https://a@b/*'), sites('https://a@b/*', 'https://a@c/*'), ['https://a@b/*'], ['https://a@c/*']],
+  ])('%s', (_what, was, has, asks, already, fresh) => {
+    const lines = heldLines({ ...agreedTo(was), held: held(asks) }, has);
+    expect([lines.already, lines.fresh].map((list) => list.map((l) => l.theirs ?? l.text))).toEqual([already, fresh]);
+    expect(heldLines(agreedTo(was), has)).toEqual({ already: [], fresh: [] });
+  });
+  it('together: all of both, once', () => {
+    expect(together(accessOf({ patterns: ['https://a.example/*', 'https://a@b/*'], permissions: ['tabs'] }), accessOf({ patterns: ['https://b.example/*', 'https://a.example/*'], permissions: ['cookies'], devtools: true }))).toEqual({ sites: ['https://a.example/*', 'https://b.example/*'], unread: ['https://a@b/*'], permissions: ['cookies', 'tabs'], devtools: true });
+  });
+  it('its name, in a line of Chord’s', () => {
+    expect([extensionName('Note Clipper'), extensionName('x'.repeat(46)), extensionName('\u3164\n'), extensionName('x'.repeat(45))]).toEqual(['Note Clipper', `${'x'.repeat(44)}…`, 'An extension', 'x'.repeat(45)]);
   });
 });
 

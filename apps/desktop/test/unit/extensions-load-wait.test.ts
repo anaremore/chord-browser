@@ -6,6 +6,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { ExtensionQueue } from '../../src/main/extensions/queue';
 
+/** What a version asks for is read from its folder: nothing, here. */
+vi.mock('node:fs', async (original) => ({ ...(await original<object>()), readFileSync: () => '{}' }));
 vi.mock('electron', () => ({ BaseWindow: class {}, BrowserWindow: class {}, Menu: {}, nativeImage: {}, WebContentsView: class {} }));
 vi.mock('../../src/main/ipc', () => ({ send: () => {} }));
 vi.mock('../../src/main/extensions/popup', () => ({ ExtensionPopup: class {} }));

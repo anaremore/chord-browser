@@ -20,6 +20,7 @@ import {
   type State,
   type WindowId,
 } from '@chord/core';
+import { agreedTo, heldUpdate, NONE, requiredAccess, type ExtensionAccess } from '@chord/core/extension-access';
 import type { ExtensionAction, ExtensionInfo, ExtensionsBarState, InstallResult, Rect, Toast } from '@chord/ipc';
 import { BaseWindow, BrowserWindow, Menu, nativeImage, type ContextMenuParams, type MenuItemConstructorOptions, type Session, type WebContents } from 'electron';
 import { existsSync, readFileSync } from 'node:fs';
@@ -28,6 +29,7 @@ import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { send } from '../ipc';
 import type { AppWindow } from '../window';
 import { extensionIdFrom } from './crx';
+import { HeldUpdates } from './held';
 import { ExtensionHost, within, WORKER_WAIT_MS, type HostCallbacks } from './host';
 import { openableFrom } from './links';
 import { ExtensionPopup } from './popup';
@@ -35,7 +37,7 @@ import { ExtensionQueue } from './queue';
 import { writeRulesOnly } from './rules-only';
 import { putsScriptsInPages, ScriptsReady } from './scripts-ready';
 import { unpackInWorker } from './unpack';
-import { isNewerVersion, type WebStore } from './webstore';
+import { isNewerVersion, type UpdateInfo, type WebStore } from './webstore';
 
 /**
  * One extension's update (download, unpack, load, the install step) fails if
@@ -96,7 +98,12 @@ export interface ExtensionsDeps {
    */
   agentPage?(contents: WebContents): boolean;
   ensureTab(nodeId: NodeId): WebContents | undefined;
-  toast(windowId: WindowId, message: string, action?: Toast['action']): void;
+  /** False when nobody can see it now. With an `id`, it takes the place of the last with that one. */
+  toast(windowId: WindowId, message: string, action?: Toast['action'], id?: string): boolean;
+  /** The windows' cards may have changed (a held update's). */
+  cardsChanged(): void;
+  /** This window in front, and the keyboard in its cards. */
+  showCard(windowId: WindowId): void;
   openSettings(section: string): void;
   /** The installed list changed in a way state doesn't show (loaded or not): Settings refreshes. */
   changed(): void;
@@ -116,6 +123,9 @@ interface ManifestShape {
 }
 
 const hasRulesets = (m: ManifestShape | undefined): boolean => m?.manifest_version === 3 && (m.declarative_net_request?.rule_resources?.length ?? 0) > 0;
+
+/** Whether the store's answer is a version newer than the one that's installed. */
+const newerThan = (e: InstalledExtension, info: UpdateInfo | undefined): info is UpdateInfo & { version: string } => info?.status === 'ok' && Boolean(info.version) && isNewerVersion(info.version!, e.version);
 
 /** What the version before an update had on, of the rulesets it had (but for those still owed: off, and nobody's choice). */
 interface Before {
@@ -218,11 +228,26 @@ export class Extensions {
   private updateTimer: ReturnType<typeof setTimeout> | undefined;
   private syncQueued = false;
 
+  /** Updates that ask for more than you agreed to (#591). */
+  readonly held: HeldUpdates;
+
   /** When each session's extensions have their content scripts: what its pages wait for (#714). */
   private readonly scripts: ScriptsReady;
 
   constructor(private readonly deps: ExtensionsDeps) {
     this.scripts = new ScriptsReady(deps.scriptsLimitMs);
+    this.held = new HeldUpdates({
+      installed: () => Object.values(deps.state().extensions),
+      record: (extension) => deps.dispatch({ t: 'extension.record', extension }),
+      has: (e) => this.requires(e),
+      icon: (e) => this.infoIcon(e),
+      windowFor: (profileId) => this.windowOfProfile(profileId),
+      isNormal: (windowId) => deps.windowById(windowId)?.isPrivate === false,
+      toast: (windowId, id, message, action) => deps.toast(windowId, message, action, id),
+      cardsChanged: () => deps.cardsChanged(),
+      show: (windowId) => deps.showCard(windowId),
+      update: (e, allowed) => this.updateHeld(e, allowed),
+    });
   }
 
   /** What a session's pages wait for, for its extensions' content scripts to be in them; null once they are, or with none. */
@@ -537,7 +562,46 @@ export class Extensions {
     }
   }
 
+  /** A normal window that shows a chord of this profile, the last used first; else the last used one. */
+  private windowOfProfile(profileId: string): WindowId | undefined {
+    const { windows, chords } = this.deps.state();
+    const last = this.deps.lastWindow();
+    const shows = (w: AppWindow) => chords[windows[w.id]?.activeChordId ?? '']?.profileId === profileId;
+    return (last && shows(last) ? last : ([...this.deps.windows()].find(shows) ?? last))?.id;
+  }
+
   /* ---------- Installed list (Settings) ---------- */
+
+  /** What each installed version requires, read once. Added again, one can be in the same folder. */
+  private readonly required = new Map<string, ExtensionAccess>();
+  private requires(e: InstalledExtension): ExtensionAccess {
+    const key = `${e.path}@${e.updatedAt}`;
+    let access = this.required.get(key);
+    if (!access) {
+      try {
+        access = requiredAccess(readManifest(e.path));
+      } catch {
+        return NONE; // Its folder can't be read now.
+      }
+      this.required.set(key, access);
+    }
+    return access;
+  }
+
+  /** Its icon in Settings and on a card, read once for each version. */
+  private infoIcon(e: InstalledExtension, manifest?: ManifestShape): string | null {
+    const key = `info/${e.profileId}/${e.id}/${e.version}`;
+    if (!this.iconCache.has(key)) {
+      let icon: string | null = null;
+      try {
+        icon = manifestIcon(e.path, manifest ?? readManifest(e.path), ACTION_ICON_PX);
+      } catch {
+        // Its folder is gone.
+      }
+      this.iconCache.set(key, icon);
+    }
+    return this.iconCache.get(key) ?? null;
+  }
 
   infos(): ExtensionInfo[] {
     return Object.values(this.deps.state().extensions)
@@ -550,8 +614,6 @@ export class Extensions {
         } catch {
           // A missing folder lists as not loaded.
         }
-        const key = `info/${e.profileId}/${e.id}/${e.version}`;
-        if (!this.iconCache.has(key)) this.iconCache.set(key, existsSync(e.path) ? manifestIcon(e.path, manifest, ACTION_ICON_PX) : null);
         return {
           id: e.id,
           profileId: e.profileId,
@@ -559,10 +621,11 @@ export class Extensions {
           version: e.version,
           source: e.source,
           description: typeof manifest.description === 'string' && !manifest.description.startsWith('__MSG_') ? manifest.description : '',
-          icon: this.iconCache.get(key) ?? null,
+          icon: this.infoIcon(e, manifest),
           hasOptions: Boolean(manifest.options_ui?.page ?? manifest.options_page),
           // Out for a moment as it updates: that isn't one that didn't load.
           loaded: Boolean(loaded) || this.updating.has(extensionKey(e.profileId, e.id)),
+          held: e.access?.held ? { since: e.access.held.since, already: this.held.already(e) } : null,
         };
       });
   }
@@ -623,6 +686,7 @@ export class Extensions {
     // Launch loads everything itself, once: a store change meanwhile (the split moving a record) never has reconcile()
     // load from a folder that's about to change, or a second time (Neon's B1 on #334).
     this.starting = true;
+    this.writeDownAgreed();
     try {
       await this.startLoading(devFolders);
     } finally {
@@ -639,6 +703,34 @@ export class Extensions {
     this.deps.changed();
     this.updateTimer = setTimeout(() => void this.scheduledUpdateCheck().finally(() => this.scheduleUpdates()), FIRST_UPDATE_CHECK_MS);
     this.updateTimer.unref?.();
+  }
+
+  /**
+   * An extension from before #591 (the migration says which) is agreed to with what it has the first time Chord starts with this:
+   * written down then, by what the names mean that day. And an update that was held, and went in all the same with an older Chord,
+   * is held no more.
+   */
+  private writeDownAgreed(): void {
+    for (const e of Object.values(this.deps.state().extensions)) {
+      if (e.source !== 'store') continue;
+      const held = e.access?.held;
+      if (e.access?.before) {
+        let manifest;
+        try {
+          manifest = readManifest(e.path);
+        } catch {
+          continue; // Its folder can't be read now: the next start. An update until then waits for you, with all it asks for.
+        }
+        this.deps.dispatch({ t: 'extension.record', extension: { ...e, access: agreedTo(requiredAccess(manifest)) } });
+      } else if (held && !isNewerVersion(held.version, e.version)) this.dropHeld(e, 'noupdate');
+    }
+  }
+
+  /** The store has nothing newer for it by now (what it said), so nothing waits for you. An error says nothing of that. */
+  private dropHeld(e: InstalledExtension, status: string | undefined): void {
+    if (status !== 'ok' && status !== 'noupdate') return;
+    const now = this.deps.state().extensions[extensionKey(e.profileId, e.id)];
+    if (now?.access?.held) this.deps.dispatch({ t: 'extension.record', extension: { ...now, access: agreedTo(now.access.agreed) } });
   }
 
   /** Launch's part that nothing else may load during: the split, the cleanup's start, and every extension's load. */
@@ -777,7 +869,7 @@ export class Extensions {
         throw error;
       }
       const now = Date.now();
-      const added: InstalledExtension = { id, profileId, name: ext.name, version: ext.version, source: 'store', path, notifiedVersion: null, ...(rulesets ? { rulesets } : {}), pinned: true, installedAt: now, updatedAt: now };
+      const added: InstalledExtension = { id, profileId, name: ext.name, version: ext.version, source: 'store', path, notifiedVersion: null, ...(rulesets ? { rulesets } : {}), access: agreedTo(requiredAccess(readManifest(path))), pinned: true, installedAt: now, updatedAt: now };
       this.deps.dispatch({ t: 'extension.record', extension: added });
       return added;
     });
@@ -1041,24 +1133,17 @@ export class Extensions {
     let updated = 0;
     for (const e of store) {
       const info = infos.find((i) => i.id === e.id);
-      if (!info || info.status !== 'ok' || !info.version || !isNewerVersion(info.version, e.version)) continue;
+      if (!newerThan(e, info)) {
+        this.dropHeld(e, info?.status);
+        continue;
+      }
+      // It waits for you: not downloaded again. Another version is, since it can ask for something else, or for nothing.
+      if (e.access?.held?.version === info.version) continue;
       const key = extensionKey(e.profileId, e.id);
       // Removed (or changed) since the check began, being installed again, or an earlier update of it still running: skip it.
       if (!this.stillCurrent(e) || this.installing.has(key) || this.updating.has(key)) continue;
-      const version = info.version;
-      const task = this.deps.webStore.download(info).then((crx) => this.updateFromStore(e, version, crx, info.sha256));
-      // Tracked until it really settles, even past its deadline, so nothing else unpacks into its folder meanwhile.
-      this.updating.set(key, task);
-      const over = () => {
-        this.updating.delete(key);
-        // Removed while it was being updated, then Undo: reconcile left it to this, which is over.
-        this.reconcile();
-      };
-      void task.then(over, over);
       try {
-        const done = await within(task, this.deps.updateDeadlineMs ?? UPDATE_DEADLINE_MS);
-        if (done === undefined) throw new Error('It took too long, and was given up on.');
-        if (done) updated++;
+        if (await this.getUpdate(e, info, null)) updated++;
       } catch (error) {
         console.error(`Updating ${e.name} failed:`, error);
       }
@@ -1067,7 +1152,45 @@ export class Extensions {
       this.sync();
       this.deps.changed();
     }
+    this.held.tell();
     return updated;
+  }
+
+  /** Download an update and put it in, if it asks for nothing beyond what was agreed to and `allowed`. False when it isn't in: held, or the extension was removed. */
+  private async getUpdate(e: InstalledExtension, info: UpdateInfo & { version: string }, allowed: ExtensionAccess | null): Promise<boolean> {
+    const key = extensionKey(e.profileId, e.id);
+    const task = this.deps.webStore.download(info).then((crx) => this.updateFromStore(e, info.version, crx, info.sha256, allowed));
+    // Tracked until it really settles, even past its deadline, so nothing else unpacks into its folder meanwhile.
+    this.updating.set(key, task);
+    const over = () => {
+      this.updating.delete(key);
+      // Removed while it was being updated, then Undo: reconcile left it to this, which is over.
+      this.reconcile();
+    };
+    void task.then(over, over);
+    const done = await within(task, this.deps.updateDeadlineMs ?? UPDATE_DEADLINE_MS);
+    if (done === undefined) throw new Error('It took too long, and was given up on.');
+    return done;
+  }
+
+  /** You said yes to a held update, and to `allowed`: what its card showed. The store's newest, which can be another by now. */
+  private async updateHeld(e: InstalledExtension, allowed: ExtensionAccess): Promise<void> {
+    const key = extensionKey(e.profileId, e.id);
+    let info: UpdateInfo | undefined;
+    // A check may be getting another version of it, or begin to as the store is asked: what that leaves is what there is.
+    do {
+      await this.updating.get(key)?.catch(() => false);
+      [info] = await this.deps.webStore.check([{ id: e.id, version: e.version }]);
+    } while (this.updating.has(key));
+    const now = this.deps.state().extensions[key];
+    if (!now) return;
+    if (!newerThan(now, info)) {
+      this.dropHeld(now, info?.status);
+      throw new Error('The Chrome Web Store doesn’t have it.');
+    }
+    if (!(await this.getUpdate(now, info, allowed))) return;
+    this.sync();
+    this.deps.changed();
   }
 
   /** Is `e` still the installed record, as it was when its update began? Removing it, or a newer version, changes that. */
@@ -1077,21 +1200,31 @@ export class Extensions {
   }
 
   /** Update one extension. False when it was removed partway, so there was nothing to update. */
-  private async updateFromStore(e: InstalledExtension, version: string, crx: Buffer, sha256: string | null): Promise<boolean> {
+  private async updateFromStore(e: InstalledExtension, version: string, crx: Buffer, sha256: string | null, allowed: ExtensionAccess | null = null): Promise<boolean> {
     const path = await this.unpackFromStore(e.profileId, e.id, version, crx, sha256);
-    const record = await this.turns.run(extensionKey(e.profileId, e.id), () => this.putUpdateIn(e, version, path));
+    const record = await this.turns.run(extensionKey(e.profileId, e.id), () => this.putUpdateIn(e, version, path, allowed));
     if (!record) return false;
     await this.finishInstall(record);
     return true;
   }
 
-  /** An update's turn, its new version unpacked at `path`: the old one out, the new one in, and its record. Null when it was removed partway, or the update waits for the next check. */
-  private async putUpdateIn(e: InstalledExtension, version: string, path: string): Promise<InstalledExtension | null> {
+  /** An update's turn, its new version unpacked at `path`: the old one out, the new one in, and its record. Null when it was removed partway, or the update waits: for you (it asks for more), or for the next check. */
+  private async putUpdateIn(e: InstalledExtension, version: string, path: string, allowed: ExtensionAccess | null = null): Promise<InstalledExtension | null> {
     const host = this.host(e.profileId, true)!;
     // The session's proxy first (#468), then the old version out: it isn't off for the whole wait (#471 r1, Fable's N2).
     const waiting = host.ready();
     if (waiting) await waiting;
     if (!this.stillCurrent(e)) {
+      await this.removeFolder(path);
+      return null;
+    }
+    // Before anything's touched, and with no wait since: what it asks for, against what you've agreed to as it is now (#591).
+    const asks = requiredAccess(readManifest(path));
+    const asked = this.deps.state().extensions[extensionKey(e.profileId, e.id)]!;
+    const access = asked.access ?? agreedTo(NONE);
+    const held = heldUpdate(access, version, asks, allowed, Date.now());
+    if (held) {
+      this.deps.dispatch({ t: 'extension.record', extension: { ...asked, access: { ...agreedTo(access.agreed), held } } });
       await this.removeFolder(path);
       return null;
     }
@@ -1172,7 +1305,7 @@ export class Extensions {
     // From the record as it is now, not as the update began: its button may have been pinned or unpinned meanwhile, or the old
     // version heard that it was installed.
     const current = this.deps.state().extensions[extensionKey(e.profileId, e.id)]!;
-    const record: InstalledExtension = { ...current, version, path, rulesets, updatedAt: Date.now() };
+    const record: InstalledExtension = { ...current, version, path, rulesets, access: agreedTo(asks), updatedAt: Date.now() };
     this.deps.dispatch({ t: 'extension.record', extension: record });
     // The old version's folder, unless another extension uses it too (a twin's, #319).
     if (!samePath(e.path, path) && this.usedBy(e.path, extensionKey(e.profileId, e.id)) === null) await this.removeFolder(e.path);
