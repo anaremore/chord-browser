@@ -222,7 +222,7 @@ function Reply({ message, onLink, names, offerCodex, text: part, images: withIma
     return map;
   }, [whole]);
   if (message.body.role !== 'assistant') return null;
-  // One update of a long turn (`part`), or the whole reply.
+  // One update of a long turn (`part`), or the whole reply. Only its last update is still being written, which has the images.
   const shown = part ?? message.body.text;
   const citations = message.body.citations;
   const cite: Marks['cite'] = (ref, quote, quoted) => {
@@ -272,7 +272,7 @@ function Reply({ message, onLink, names, offerCodex, text: part, images: withIma
   return (
     <div className={styles.reply}>
       {/* Once there's no offer, its mark goes with the line it took. */}
-      <Markdown text={offerCodex ? shown : shown.replace(/\s*\[\[make-image\]\]/g, '')} writing={message.body.status === 'streaming'} onLink={onLink} marks={{ cite, tab, makeImage }} />
+      <Markdown text={offerCodex ? shown : shown.replace(/\s*\[\[make-image\]\]/g, '')} writing={withImages && message.body.status === 'streaming'} onLink={onLink} marks={{ cite, tab, makeImage }} />
       {(images.length > 0 || making > 0) && (
         <div className={styles.madeImages}>
           {images.map((image) => (
