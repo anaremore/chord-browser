@@ -1219,7 +1219,7 @@ test('the line above the message box makes it taller, a share of the panel, till
       await shell.mouse.move(x, y - 120);
       await capture('3-dragged');
       await shell.mouse.up();
-      expect(await height()).toBe(one + 120);
+      await expect.poll(height).toBe(one + 120);
       // Its text changes nothing now; and it's the same when the panel comes back, as a share.
       await box.fill(Array.from({ length: 40 }, (_, i) => `line ${i}`).join('\n'));
       expect(await height()).toBe(one + 120);
@@ -1255,11 +1255,18 @@ test('the line above the message box makes it taller, a share of the panel, till
         window!.setSize(was[0]!, 480);
         return was;
       });
-      const above = panel.getByText('Ask about this page, your tabs');
       await expect.poll(tall).toBeLessThan(460);
-      const gap = async () => (await edge.boundingBox())!.y - (await panel.getByRole('button', { name: 'Reads this tab' }).boundingBox())!.y;
-      expect(await gap()).toBeGreaterThan(60);
-      await expect(above).toBeAttached();
+      // What's between the reading choice and the line is the chat's: a quarter of the panel at least.
+      const gap = async () => {
+        const reads = (await panel.getByRole('button', { name: 'Reads this tab' }).boundingBox())!;
+        return (await edge.boundingBox())!.y - (reads.y + reads.height);
+      };
+      expect(await gap()).toBeGreaterThan(0.24 * (await tall()));
+      // A screen reader hears the limit there is now; and asking for more takes nothing away.
+      const limit = Number(await edge.getAttribute('aria-valuemax'));
+      expect(limit).toBeLessThan(60);
+      await expect(edge).toHaveAttribute('aria-valuenow', String(limit));
+      await edge.press('ArrowUp');
       // All of the box is there, Send too.
       const send = (await panel.getByRole('button', { name: 'Send' }).boundingBox())!;
       const whole = (await panel.boundingBox())!;
@@ -1267,25 +1274,111 @@ test('the line above the message box makes it taller, a share of the panel, till
       await capture('5-short');
       await app.evaluate(({ BaseWindow }, [width, height]) => BaseWindow.getAllWindows()[0]!.setSize(width!, height!), size);
       await expect.poll(async () => Math.abs((await height()) - 0.6 * (await tall())) < 1.5).toBe(true);
+      // Dragged down to one line it grows by itself again, as it does after a double-click.
+      const grows = async () => {
+        await expect(edge).toHaveAttribute('aria-valuetext', 'As tall as its text');
+        expect(await height()).toBe(one);
+        await box.fill(Array.from({ length: 5 }, (_, i) => `line ${i}`).join('\n'));
+        expect(await height()).toBeGreaterThan(one * 3);
+        await box.fill('');
+      };
       await drag(2000);
-      expect(await height()).toBe(one);
+      await grows();
+      await drag(-60);
+      await expect.poll(height).toBe(one + 60);
       await edge.dblclick();
-      await expect(edge).toHaveAttribute('aria-valuetext', 'As tall as its text');
+      await grows();
 
-      // The keyboard: it's there by Tab, after the chat.
-      await edge.focus();
+      // The keyboard: it's there by Tab, before what's in the message's own part.
+      await box.focus();
+      for (let i = 0; i < 4 && !(await edge.evaluate((el) => el === document.activeElement)); i++) await shell.keyboard.press('Shift+Tab');
+      await expect(edge).toBeFocused();
       await edge.press('ArrowUp');
       expect(await height()).toBe(one + 16);
       await edge.press('Shift+ArrowUp');
       expect(await height()).toBe(one + 80);
       await edge.press('ArrowDown');
       expect(await height()).toBe(one + 64);
+      for (const modifier of ['Control', 'Alt', 'Meta']) await edge.press(`${modifier}+ArrowUp`);
+      expect(await height()).toBe(one + 64);
       await capture('4-keyboard');
       await edge.press('Enter');
-      expect(await height()).toBe(one);
+      await grows();
+      // One press on a box of one line changes nothing, and it still grows.
+      await edge.press('ArrowDown');
+      await grows();
     } finally {
       await app.close();
     }
+  }
+});
+
+test('a tall message box leaves room: a waiting card’s answers, what’s queued, Send and Stop, and the chat where it was', async () => {
+  const app = await launch(fresh(), '/article');
+  try {
+    const shell = await shellOf(app);
+    const panel = await openAssistant(shell);
+    await panel.getByRole('button', { name: 'Use this' }).first().click();
+    const edge = panel.getByRole('separator', { name: 'Message box height' });
+    const chat = panel.getByRole('log', { name: 'Conversation' });
+    const size = (height: number) => app.evaluate(({ BaseWindow }, h) => { const [w] = BaseWindow.getAllWindows(); w!.setSize(w!.getSize()[0]!, h); }, height);
+    const pull = async (by: number) => {
+      const at = (await edge.boundingBox())!;
+      await shell.mouse.move(at.x + 100, at.y + at.height / 2);
+      await shell.mouse.down();
+      await shell.mouse.move(at.x + 100, at.y + at.height / 2 + by, { steps: 5 });
+      await shell.mouse.up();
+    };
+    /** Nothing of it is cut off by the panel, or by what's around it. */
+    const whole = (name: string) =>
+      expect
+        .poll(async () => {
+          const button = panel.getByRole('button', { name, exact: true }).last();
+          const at = await button.boundingBox();
+          if (!at) return 'not there';
+          return button.evaluate((el) => {
+            const r = el.getBoundingClientRect();
+            return [r.top + 2, r.bottom - 2].every((y) => el.contains(document.elementFromPoint(r.left + r.width / 2, y))) ? 'whole' : 'cut off';
+          });
+        }, { message: name })
+        .toBe('whole');
+    // With the first-use note above: the least room there is.
+    await pull(-2000);
+    for (const height of [820, 700]) {
+      await size(height);
+      await whole('Send');
+    }
+    await panel.screenshot({ path: resolve(capturesDir, 'assistant-edge-tall-first-use.png') });
+    await panel.getByRole('button', { name: 'Got it' }).click();
+    await size(820);
+
+    // A chat with messages: at its end it stays there as the box is dragged, and otherwise where it was.
+    await edge.dblclick();
+    await send(panel, Array.from({ length: 80 }, (_, i) => `line ${i}`).join('\n'));
+    await expect(panel.getByRole('button', { name: 'Send' })).toBeVisible();
+    const fromEnd = () => chat.evaluate((el) => Math.round(el.scrollHeight - el.scrollTop - el.clientHeight));
+    await expect.poll(fromEnd).toBeLessThanOrEqual(1);
+    await pull(-200);
+    await expect.poll(fromEnd).toBeLessThanOrEqual(1);
+    await chat.evaluate((el) => void (el.scrollTop = 200));
+    await expect(panel.getByRole('button', { name: 'Jump to latest' })).toBeVisible();
+    await pull(-100);
+    expect(await chat.evaluate((el) => el.scrollTop)).toBe(200);
+
+    // At its limit, then a card waits, and messages queue.
+    await pull(-2000);
+    await send(panel, 'list my tabs');
+    await expect(panel.getByRole('group', { name: 'Asking permission' })).toBeVisible();
+    for (const name of ['Allow once', 'No', 'Stop']) await whole(name);
+    for (let i = 0; i < 6; i++) await send(panel, `then this, ${i}`);
+    await expect(panel.getByRole('list', { name: 'Waiting to send' }).getByRole('listitem')).toHaveCount(6);
+    for (const height of [820, 700]) {
+      await size(height);
+      for (const name of ['Allow once', 'Stop']) await whole(name);
+    }
+    await panel.screenshot({ path: resolve(capturesDir, 'assistant-edge-tall-queue.png') });
+  } finally {
+    await app.close();
   }
 });
 

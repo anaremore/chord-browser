@@ -327,8 +327,9 @@
 }
 
 .empty {
-  /* The message box keeps its place: this scrolls in what's left. */
-  min-block-size: 0;
+  /* This scrolls in what the message box leaves, some of it always (as .timelineWrap). */
+  box-sizing: border-box;
+  min-block-size: min(calc(var(--space-16) + var(--space-12)), 25cqb);
   overflow: hidden auto;
   scrollbar-color: var(--color-divider) transparent;
   scrollbar-width: thin;
@@ -375,7 +376,10 @@
   position: relative;
   display: flex;
   flex: 1;
-  min-block-size: 0;
+  box-sizing: border-box;
+
+  /* A waiting card's answers show, however tall the message box was made. */
+  min-block-size: min(calc(var(--space-16) + var(--space-12)), 25cqb);
 }
 
 .timeline {
@@ -937,10 +941,12 @@
 
 /* ---------- Composer ---------- */
 
+/* When there's no room for all of it, its queue gives way first, then the box: Send and Stop are always whole. */
 .composer {
   position: relative;
   display: flex;
-  flex: none;
+  flex: 0 1 auto;
+  min-block-size: 0;
   flex-direction: column;
   gap: var(--space-2);
   padding: var(--space-2) var(--space-3) var(--space-3);
@@ -949,7 +955,12 @@
 
 .queue {
   display: flex;
+  flex: 0 100 auto;
   flex-direction: column;
+  min-block-size: var(--size-icon-button);
+  overflow: hidden auto;
+  scrollbar-color: var(--color-divider) transparent;
+  scrollbar-width: thin;
   gap: var(--space-1);
   margin: 0;
   padding: 0;
@@ -958,6 +969,7 @@
 
 .queued {
   display: flex;
+  flex: none;
   gap: var(--space-1);
   align-items: center;
   padding-inline: var(--space-2) var(--space-0);
@@ -969,6 +981,7 @@
 
 .chips {
   display: flex;
+  flex: none;
   flex-wrap: wrap;
   gap: var(--space-1);
 }
@@ -1039,6 +1052,9 @@
   display: flex;
   gap: var(--space-2);
   align-items: flex-end;
+
+  /* One line of the box, or Send. */
+  min-block-size: calc(var(--size-icon-button) + 2 * var(--space-2));
   padding: var(--space-2);
   border-radius: var(--radius-md);
   background: var(--color-item-hover);
@@ -1048,7 +1064,7 @@
   flex: 1;
   min-inline-size: 0;
   box-sizing: border-box;
-  max-block-size: 40cqb;
+  max-block-size: min(40cqb, 100%);
   padding: var(--space-1);
   border: 0;
   outline: 0;
@@ -1061,13 +1077,10 @@
   field-sizing: content;
 }
 
-/*
- * As tall as you made it, by a share of the panel: one line at least, and at most 60% (BoxEdge.tsx's MOST). In a short window less, so
- * the header, the chips and some of the chat still have room.
- */
+/* As tall as you made it, by a share of the panel: one line at least, and at most 60% (BoxEdge.tsx's MOST), or what there's room for. */
 .input[data-sized] {
-  block-size: clamp(calc(1lh + 2 * var(--space-1)), calc(var(--box-share) * 100cqb), min(60cqb, calc(100cqb - 3 * var(--space-16))));
-  max-block-size: none;
+  block-size: max(calc(1lh + 2 * var(--space-1)), calc(var(--box-share) * 100cqb));
+  max-block-size: min(60cqb, 100%);
   field-sizing: fixed;
 }
 
@@ -1113,7 +1126,8 @@
 }
 
 @media (forced-colors: active) {
-  .boxEdge::after {
+  .boxEdge::after,
+  .boxEdge[data-active]::after {
     background: CanvasText;
   }
 
