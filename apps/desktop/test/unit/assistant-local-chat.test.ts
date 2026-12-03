@@ -164,14 +164,18 @@ function setup(saved: { thread: AssistantThread; messages: AssistantMessage[] }[
   const of = (p: string) => (made as Fake[]).filter((s) => s.provider === p);
   /** Everything a cloud app was ever given. */
   const cloud = () => [...of('claude'), ...of('codex')].flatMap((s) => [...s.sent, s.resumeId ?? '']).join('\n');
-  const answer = async (p: string, text: string, status = 'done') => {
+  /** The app's answer and the end of its turn, with no wait for what Chord then does. */
+  const say = (p: string, text: string, status = 'done') => {
     const s = of(p).at(-1)!;
     s.events.onText(text);
     s.busy = false;
     s.events.onTurnEnd({ status, ...(status === 'error' ? { error: { kind: 'other', message: 'no' } } : {}) });
+  };
+  const answer = async (p: string, text: string, status = 'done') => {
+    say(p, text, status);
     await settle();
   };
-  return { store, threads, extra, start, of, cloud, answer };
+  return { store, threads, extra, start, of, cloud, say, answer };
 }
 /** Every service a test started, for `settle` to ask. */
 const started: { threads: Map<string, { thread: { id: string } | null; sending: boolean; streaming: unknown; queue: string[] }>; live: Map<string, { session: { busy: boolean } }> }[] = [];
@@ -1035,11 +1039,18 @@ describe('an import (or its Undo) while chats are open (#772)', () => {
     // The second's answer is being saved as another import lands: the third waits its turn, and is sent.
     let next = () => {};
     const saving = new Promise<void>((r) => (next = r));
+    let asked = () => {};
+    const underWay = new Promise<void>((r) => (asked = r));
     own.persistence.assistant = async (op) => {
-      if (op.op === 'saveMessage' && op.message!.body.role === 'assistant') await saving;
+      if (op.op === 'saveMessage' && op.message!.body.role === 'assistant') {
+        asked();
+        await saving;
+      }
       return real(op);
     };
-    await t.answer(provider, 'Two.');
+    // Not `answer`: its wait for rest can't end while the save is held, and so ran to its cap, 4.6 s on Windows.
+    t.say(provider, 'Two.');
+    await underWay;
     await app.service.importChanged();
     next();
     own.persistence.assistant = real;
