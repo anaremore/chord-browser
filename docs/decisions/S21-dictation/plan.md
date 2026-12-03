@@ -103,6 +103,10 @@ pull request, with a seeded simulation over every order of these.
 
 - **The last samples:** without the short wait in Done, the last word would be clipped. 250 ms is a limit, not a delay: samples
   on their way came within 13 ms in the spike.
+- **While the system still asks for the microphone,** there's nothing to write down: ✓, the second tap, and locking the computer all end it.
+- **A piece that fails while you talk** doesn't stop you. No more are written down then, and once you're done it says so, with all of it kept. *Try again* writes down only what's missing.
+- **Nothing heard** is decided for each piece: one quieter than 1% of the loudest there can be (about 40 dB under it) isn't given to an engine, and if none was louder, nothing was heard. The number
+  isn't tried with a real microphone yet (slice 2b, by hand).
 - With a tap, moving to the page in the same window leaves it listening, so you can look something up as you talk. Held,
   it's letting go.
 
@@ -219,7 +223,10 @@ Node on the test Mac). A part that doesn't match is *it couldn't start*, and mai
 - **It isn't slowed for being hidden** (`backgroundThrottling: false`). Chromium gives hidden pages less of the processor, and someone is waiting for this
   one. What keeps Chord smooth is the free core. Typing was
   measured both ways, and so was the speed: no difference, on Windows or Linux.
-- It's closed a minute after the last dictation, and right away when memory is low. What counts as low is measured in slice 2a, where it's first asked: it isn't the same before loading as after.
+- It's closed a minute after the last dictation, and right away when memory is low. Never while you talk: the next piece is coming, and it would have to load again.
+- **Low memory,** on Windows and Linux: less than 1.6 GB available, with free swap counted, before it loads. In a container without swap, loading was killed with 0.7, 1.0 and
+  1.3 GB available, three times out of three each, and went well with 1.6 GB and more (measured). Then it isn't loaded early, and isn't tried again after a crash. macOS makes swap as it
+  needs it, and loaded it with 1.7 GB available on an 8 GB Mac: there it's 0.5 GB (not measured). Once loaded: 0.3 GB, anywhere (not measured).
 
 **Stated limits:**
 
