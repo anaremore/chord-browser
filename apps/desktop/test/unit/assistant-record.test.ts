@@ -2,7 +2,7 @@
  * What the assistant's service writes down of where a chat's contents came from and where they went (S23 slice 1a; the threat
  * checklist's rows in brackets), against what each app was really given.
  */
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { addressesOf, appOf, localPart, marksOf, sessionsOf, stayedHere, type AssistantMessage, type AssistantProvider, type AssistantThread } from '@chord/core';
 import { describe, expect, it, vi } from 'vitest';
@@ -249,6 +249,18 @@ describe('a chat with a cloud app', () => {
     await next.act({ do: 'send', text: 'Two' });
     await settle();
     expect(t.chat().thread).not.toHaveProperty('left');
+  });
+
+  it('nothing of the chat is in what an app is started with: its options, its instructions, its folder (A12)', async () => {
+    const t = await started('claude');
+    await t.ask('MARKER of a question');
+    await t.answer('claude', 'MARKER of an answer');
+    await t.act(codex);
+    await t.ask('And now?');
+    for (const s of [...t.of('claude'), ...t.of('codex')]) expect(JSON.stringify(s.options)).not.toMatch(/MARKER|on-screen/);
+    for (const folder of ['instructions', 'empty']) for (const file of readdirSync(join(t.own.root, folder))) expect(readFileSync(join(t.own.root, folder, file), 'utf8'), file).not.toMatch(/MARKER|on-screen/);
+    // It's in the message, and only there.
+    expect(t.of('codex')[0]!.sent[0]).toContain('MARKER of an answer');
   });
 
   it('a local model picked in it: no cloud app goes on with it, so both copies go', async () => {

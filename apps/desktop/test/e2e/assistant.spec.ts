@@ -1012,8 +1012,8 @@ test('The assistant makes images with Codex: Claude says it can’t and offers C
     expect(sessionFiles(setup)).toHaveLength(1);
     await panel.getByRole('button', { name: 'Make it with Codex' }).click();
     await expect(panel.getByText('Switched to Codex')).toBeVisible();
-    // Claude's copy of the chat goes with the switch: the chat won't have its id to delete it by (#735).
-    await expect.poll(() => sessionFiles(setup)).toEqual([]);
+    // Each app has its own session in the chat (S23): Claude's stays, for the chat to go back to.
+    expect(sessionFiles(setup)).toHaveLength(1);
     await expect(panel.getByRole('status').filter({ hasText: 'Making an image…' })).toBeVisible();
     await expect(made(panel)).toBeVisible();
     await expect.poll(() => made(panel).evaluate((img) => (img as HTMLImageElement).naturalWidth)).toBe(64);
@@ -1049,6 +1049,8 @@ test('The assistant makes images with Codex: Claude says it can’t and offers C
     await panel.getByRole('button', { name: 'Chats' }).click();
     await panel.getByRole('menuitem', { name: 'Delete this chat' }).click();
     await expect(made(panel)).toHaveCount(0);
+    // Claude's copy goes with it, though the chat was with Codex by now, and launched since.
+    await expect.poll(() => sessionFiles(setup)).toEqual([]);
     await expect.poll(() => readdirSync(images).length).toBe(0);
     expect(readdirSync(join(codexHome, 'generated_images', 'thr_fake'))).toHaveLength(0);
 

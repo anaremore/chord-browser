@@ -21,6 +21,8 @@ export interface Fake {
   planted: readonly string[];
   resumeId: string | null;
   newSessionId: string;
+  /** All it was started with. */
+  options: Record<string, unknown>;
   close(): void;
   events: { onTool(name: string, args: Record<string, unknown>, goingOn?: boolean): Promise<{ text?: string; isError?: boolean }>; onPlanted(passages: string[]): void; onText(text: string): void; onTurnEnd(outcome: unknown): void; onExit(error: unknown): void; onSessionId(id: string): void };
 }
@@ -36,7 +38,7 @@ const session = vi.hoisted(() => (provider: string) =>
     readonly resumeId: string | null;
     readonly newSessionId: string;
     constructor(
-      options: { newSessionId?: string; resumeId?: string | null; planted?: readonly string[] },
+      readonly options: { newSessionId?: string; resumeId?: string | null; planted?: readonly string[] },
       readonly events: Fake['events'],
     ) {
       this.resumeId = options.resumeId ?? null;
