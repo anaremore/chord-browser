@@ -5,24 +5,20 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
-const engine = vi.hoisted(() => ({ manifests: {} as Record<string, unknown>, loaded: [] as string[], held: [] as [unknown, string[]][], asked: 0 }));
+const engine = vi.hoisted(() => ({ manifests: {} as Record<string, unknown>, loaded: [] as string[], held: [] as [unknown, string[]][], loadedAgain: [] as number[], beforeLoad: null as null | (() => Promise<void>) }));
 vi.mock('electron', () => ({ BaseWindow: class {}, BrowserWindow: class {}, Menu: {}, nativeImage: {}, WebContentsView: class {} }));
 vi.mock('../../src/main/ipc', () => ({ send: () => {} }));
 vi.mock('../../src/main/extensions/popup', () => ({ ExtensionPopup: class {} }));
 vi.mock('../../src/main/extensions/scripts-ready', async (original) => ({
   ...(await original<object>()),
   ScriptsReady: class {
-    constructor() {
-      engine.asked++;
-    }
-    hold(session: unknown) {
+    hold(session: unknown, loaded: Promise<unknown> = Promise.resolve()) {
       engine.held.push([session, [...engine.loaded]]);
-      return Promise.resolve();
+      return loaded.then(() => void engine.loadedAgain.push(engine.loaded.length));
     }
     pending(session: unknown) {
       return engine.held.some(([s]) => s === session) ? Promise.resolve() : null;
     }
-    stop() {}
   },
 }));
 vi.mock('../../src/main/extensions/host', () => ({
@@ -36,6 +32,7 @@ vi.mock('../../src/main/extensions/host', () => ({
     ) {}
     async load(path: string) {
       const id = path.split(/[\\/]/).at(-2)!;
+      await engine.beforeLoad?.();
       if (!engine.manifests[id]) throw new Error('no manifest');
       this.mine.add(id);
       engine.loaded.push(id);
@@ -83,7 +80,7 @@ function setup(installed: [profile: string, id: string][]) {
 
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), 'chord-hold-'));
-  Object.assign(engine, { manifests: {}, loaded: [], held: [], asked: 0 });
+  Object.assign(engine, { manifests: {}, loaded: [], held: [], loadedAgain: [], beforeLoad: null });
 });
 afterEach(() => {
   rmSync(root, { recursive: true, force: true });
@@ -114,18 +111,37 @@ it('none with scripts, or the one that has some won’t load: nothing is asked',
   ]);
   await extensions.start();
   expect(engine.loaded).toEqual(['plain']);
-  expect(engine.asked).toBe(0);
+  expect(engine.held).toEqual([]);
   expect(extensions.scriptsPending(sessions['work'] as never)).toBeNull();
 });
 
-it('taken out and loaded again for its session’s route: that session’s pages wait again', async () => {
+it('taken out and loaded again for its session’s route: that session’s pages wait from that moment, until it’s loaded again', async () => {
   engine.manifests = { scripts: SCRIPTS };
   const extensions = setup([
     ['work', 'scripts'],
     ['home', 'scripts'],
   ]);
   await extensions.start();
-  engine.held = [];
-  await extensions.restartIn(sessions['work'] as never);
+  Object.assign(engine, { held: [], loaded: [], loadedAgain: [] });
+  let go: () => void = () => undefined;
+  engine.beforeLoad = () => new Promise((resolve) => (go = resolve));
+  const restarted = extensions.restartIn(sessions['work'] as never);
+  // At once, before it has awaited anything: the caller opens that session's pages again next (#721 r1, B2).
   expect(engine.held.map(([session]) => (session as { id: string }).id)).toEqual(['work']);
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  expect(engine.loadedAgain).toEqual([]);
+  go();
+  await restarted;
+  await vi.waitFor(() => expect(engine.loadedAgain).toEqual([1]));
+  expect(engine.held).toHaveLength(1);
+});
+
+it('that comes while Chord starts: waited for once more, after the second load', async () => {
+  engine.manifests = { scripts: SCRIPTS };
+  const extensions = setup([['work', 'scripts']]);
+  const started = extensions.start();
+  void extensions.restartIn((sessions['work'] ??= { id: 'work' }) as never);
+  await started;
+  expect(engine.loaded).toHaveLength(2);
+  await vi.waitFor(() => expect(engine.loadedAgain).toEqual([2]));
 });

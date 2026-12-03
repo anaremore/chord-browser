@@ -268,7 +268,6 @@ const AUDITED: Record<string, [Site['kind'], string, string][]> = {
   'devtools.ts': [['window-open', 'contents', 'DevTools: denied']],
   'extensions/index.ts': [['window-open', 'win.webContents', "an extension's own window: links become tabs of yours"]],
   'extensions/popup.ts': [['window-open', 'contents', "an extension's popup: links become tabs of yours"]],
-  'extensions/scripts-ready.ts': [['window-open', 'contents', 'an empty page of Chord’s, out of sight: opens nothing']],
   'extensions/webstore.ts': [
     ['fetch', 'this.options', "the Web Store's update check, with the injected fetch: no page's session"],
     ['fetch', 'this.options', "an extension's package download, with the injected fetch: no page's session"],
@@ -433,7 +432,6 @@ const LOADS: Record<string, [string, string, string][]> = {
   ],
   'main/extensions/index.ts': [['loadURL', 'win', "an extension's own window (chrome.windows.create): after its session's wait (proxyReady), as a tab's first load"]],
   'main/extensions/popup.ts': [['loadURL', 'contents', "an extension's popup: after its session's wait (proxyReady), as a tab's first load"]],
-  'main/extensions/scripts-ready.ts': [['loadURL', 'contents', 'an empty page of Chord’s, out of sight, from a data: address: no request (what the gate itself waits for, #714)']],
   'main/safe-browsing/guard.ts': [
     ['goBack', 'contents.navigationHistory', 'Back to safety: leaves a flagged page at once, a load waiting dropped first (guard.ts says why it doesn’t wait, #323)'],
     ['loadURL', 'contents', 'Back to safety with nothing to go back to: about:blank, no request'],
