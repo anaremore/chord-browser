@@ -108,7 +108,7 @@ pull request, with a seeded simulation over every order of these.
 | **Esc, ✕, Ctrl+. / ⌘.** while asking or listening | Closed at once | Ended; a late answer is ignored | Wiped | Off |
 | The same while working | (closed already) | The request is aborted, or the piece's answer ignored | Wiped | Off |
 | **Another chat** opened or started; the panel closed; the assistant or dictation turned off; the engine, address, model or key changed | Closed at once | Ended, as with Esc | Wiped | Off |
-| The window closed, its shell crashed or reloaded; **quitting** | Closed at once; never holds up a quit | Ended | Wiped | Gone |
+| The window closed, its shell crashed or reloaded; **quitting** | Closed at once. The quit then waits for the engine's process, under the limit all its parts share (quit.ts) | Ended | Wiped | Gone |
 | The window loses focus while listening | As Done | As Done | Kept | *Writing it down…* |
 | The computer locks or sleeps; **the microphone is unplugged;** the capture view crashes | Closed at once, with no wait for last samples | Goes on with what was heard | Kept | *Writing it down…*, or why, if nothing was heard |
 | The microphone is refused, missing, or there was no sound | Closed at once | None | Wiped | The reason, and *Try again* |
@@ -490,6 +490,28 @@ The flag goes on when 1 to 4 are in, and ONNX Runtime's source has been looked f
 - **Memory:** the Mac's 0.5 GB before it loads, and 0.3 GB once it's loaded, anywhere.
 - **macOS's own question,** VoiceOver and Narrator, and the shortcut on real keyboards.
 - **An old laptop:** the wait after the last word.
+
+### Later: words while you talk
+
+**Nothing is decided: the owner has the question (#724).** Parakeet can't do it well, and NVIDIA's English streaming model can ([evidence.md](evidence.md), *Words while you talk*). It made fewer mistakes than Parakeet on the same clips, except with
+strong accents, and wrote nothing when nobody talked.
+
+If it's a yes, as its own plan and review, after slice 4:
+- **English only.** Parakeet stays for its other languages, and for anyone whose English it does better with. You choose a language, never a model.
+- **1.12 s steps,** with two threads on x64 and three on Arm. It's fed as you talk, so it needs no pieces, and no cutting at pauses (#757).
+- **First, before any of it is built:** the real engine page on Windows and a Mac, a slow laptop, and the owner's own voice.
+- **Its look:** a mock for the owner. Words that have shown don't change.
+- **Its license** is on the card before the download, with a link.
+
+### Later: other languages
+
+**Nothing is decided, and nothing is downloaded or built before the owner has chosen.** The table is in [evidence.md](evidence.md), *Other languages*. The advice from it:
+- **You choose by language,** never by model. Each one is a download of its own, after slice 4.
+- **Arabic and Hindi:** Nemotron 3.5, which brings Korean, Turkish and Vietnamese too.
+- **Japanese:** the same clips through Nemotron 3.5 and Haas-ja, and the better one.
+- **Chinese:** X-ASR zh-en, a quarter of the size.
+- **Before any is offered:** its speed and memory in the engine's page, clips shorter than a second, and the same clips judged by someone who reads the language.
+- **Until then** people who speak them can use their own server or the cloud (slices 5 and 6).
 
 ### Later: figures and web addresses
 
