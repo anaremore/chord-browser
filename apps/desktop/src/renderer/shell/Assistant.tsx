@@ -740,9 +740,18 @@ function Timeline({ view, onLink, onEdit }: { view: AssistantView; onLink(url: s
     resized.observe(el);
     return () => resized.disconnect();
   }, []);
+  // Up is always you, and known at once: the box may grow in this same frame, and the observer above comes after this. Not at the end
+  // and not up: the chat got shorter, and the observer is about to put it right.
+  const top = useRef(0);
   const onScroll = () => {
     const el = scroller.current;
-    if (el) setFollowing(el.scrollHeight - el.scrollTop - el.clientHeight <= FOLLOW_PX);
+    if (!el) return;
+    const atEnd = el.scrollHeight - el.scrollTop - el.clientHeight <= FOLLOW_PX;
+    if (atEnd || el.scrollTop < top.current) {
+      follows.current = atEnd;
+      setFollowing(atEnd);
+    }
+    top.current = el.scrollTop;
   };
   return (
     <div className={styles.timelineWrap}>

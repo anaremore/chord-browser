@@ -1186,6 +1186,13 @@ test('the message box grows with its text, wrapped lines too, up to 40% of the p
   }
 });
 
+/** Where it is once it's still: a window resized moves it over a few frames. */
+async function still(what: Locator): Promise<{ x: number; y: number; width: number; height: number }> {
+  let last = '';
+  await expect.poll(async () => (last === (last = JSON.stringify(await what.boundingBox())) ? 'still' : 'moving'), { intervals: [100] }).toBe('still');
+  return JSON.parse(last);
+}
+
 test('the line above the message box makes it taller, a share of the panel, till you put it back; by keyboard too', async () => {
   for (const appearance of ['light', 'dark']) {
     const setup = fresh();
@@ -1238,7 +1245,7 @@ test('the line above the message box makes it taller, a share of the panel, till
 
       // No further than 60% of the panel, nor less than one line.
       const drag = async (by: number) => {
-        const now = (await edge.boundingBox())!;
+        const now = await still(edge);
         await shell.mouse.move(now.x + 100, now.y + now.height / 2);
         await shell.mouse.down();
         await shell.mouse.move(now.x + 100, now.y + now.height / 2 + by, { steps: 4 });
@@ -1247,7 +1254,7 @@ test('the line above the message box makes it taller, a share of the panel, till
       await app.evaluate(({ BaseWindow }) => { const [w] = BaseWindow.getAllWindows(); w!.setSize(w!.getSize()[0]!, 900); });
       await expect.poll(tall).toBeGreaterThan(800);
       await drag(-2000);
-      expect(Math.abs((await height()) - 0.6 * (await tall()))).toBeLessThan(1.5);
+      await expect.poll(async () => Math.abs((await height()) - 0.6 * (await tall()))).toBeLessThan(1.5);
       await expect(edge).toHaveAttribute('aria-valuenow', '60');
       await expect(edge).toHaveAttribute('aria-valuetext', '60% of the panel');
       // As short as a window can be: the chat keeps some of it.
@@ -1265,9 +1272,8 @@ test('the line above the message box makes it taller, a share of the panel, till
       };
       expect(await gap()).toBeGreaterThan(0.24 * (await tall()));
       // A screen reader hears the limit there is now; and asking for more takes nothing away.
-      const limit = Number(await edge.getAttribute('aria-valuemax'));
-      expect(limit).toBeLessThan(60);
-      await expect(edge).toHaveAttribute('aria-valuenow', String(limit));
+      const values = async () => Promise.all(['aria-valuenow', 'aria-valuemax'].map(async (name) => Number(await edge.getAttribute(name))));
+      await expect.poll(async () => { const [now, most] = await values(); return now === most && most! < 60; }).toBe(true);
       await edge.press('ArrowUp');
       // All of the box is there, Send too.
       const send = (await panel.getByRole('button', { name: 'Send' }).boundingBox())!;
@@ -1325,7 +1331,7 @@ test('a tall message box leaves room: a waiting card’s answers, what’s queue
     const chat = panel.getByRole('log', { name: 'Conversation' });
     const size = (height: number) => app.evaluate(({ BaseWindow }, h) => { const [w] = BaseWindow.getAllWindows(); w!.setSize(w!.getSize()[0]!, h); }, height);
     const pull = async (by: number) => {
-      const at = (await edge.boundingBox())!;
+      const at = await still(edge);
       await shell.mouse.move(at.x + 100, at.y + at.height / 2);
       await shell.mouse.down();
       await shell.mouse.move(at.x + 100, at.y + at.height / 2 + by, { steps: 5 });
@@ -1362,8 +1368,13 @@ test('a tall message box leaves room: a waiting card’s answers, what’s queue
     await expect.poll(fromEnd).toBeLessThanOrEqual(1);
     await pull(-200);
     await expect.poll(fromEnd).toBeLessThanOrEqual(1);
-    await chat.evaluate((el) => void (el.scrollTop = 200));
+    // You scroll up in the very frame the box changes: it's yours.
+    await edge.evaluate((el) => {
+      el.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true, cancelable: true }));
+      document.querySelector('[role=log]')!.scrollTop = 200;
+    });
     await expect(panel.getByRole('button', { name: 'Jump to latest' })).toBeVisible();
+    expect(await chat.evaluate((el) => el.scrollTop)).toBe(200);
     await pull(-100);
     expect(await chat.evaluate((el) => el.scrollTop)).toBe(200);
 
