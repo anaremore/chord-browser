@@ -71,7 +71,8 @@ describe('Codex’s copies of chats', { timeout: 30_000 }, () => {
   ])('%s: each is kept for the next launch', async (_what, codex) => {
     const t = await service(codex, THREE);
     await vi.waitFor(() => expect(t.inner.clearing).toBe(false), { timeout: 20_000 });
-    expect(t.saved()).toEqual(THREE.map((c) => c.id));
+    // Written while they were tried, which takes no time when there's nothing to start.
+    await vi.waitFor(() => expect(t.saved()).toEqual(THREE.map((c) => c.id)));
   });
 
   it('quitting right after every chat was cleared: the list is in panel.json, whole, before Chord goes', async () => {
