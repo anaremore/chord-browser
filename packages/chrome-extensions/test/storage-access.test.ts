@@ -1,0 +1,39 @@
+// Chord: storage.session's changes are for who may hear them as they're made, not as they're said a moment later (registerStorageAreaHandlers).
+import { describe, expect, it } from 'vitest'
+import { registerStorageAreaHandlers } from '../src/browser/api/lib/storage-area'
+import { SessionStorageArea } from '../src/browser/api/lib/storage-area/session'
+
+function setup() {
+  const handlers = new Map<string, (event: unknown, arg?: unknown) => unknown>()
+  const heard: string[] = []
+  const area = new SessionStorageArea()
+  let open = false
+  const router = {
+    apiHandler: () => (name: string, handler: (event: unknown, arg?: unknown) => unknown) => void handlers.set(name, handler),
+    apiEvents: () => () => undefined,
+    sendEvent: (_id: string, _name: string, changes: Record<string, { newValue: unknown }>) => void heard.push(`${String(changes['k']!.newValue)} while ${open ? 'open' : 'closed'}`),
+  }
+  registerStorageAreaHandlers('session', router as never, () => area, { isOpen: () => open, set: (_event, options) => void (open = options === 'open') })
+  const call = (name: string, arg: unknown) => handlers.get(`storage.session.${name}`)!({ extension: { id: 'a' } }, arg)
+  return { heard, call, later: () => new Promise((done) => setTimeout(done, 5)) }
+}
+
+describe('storage.session.setAccessLevel', () => {
+  it('a change made just before is said before it, whichever way; one after, after', async () => {
+    const { heard, call, later } = setup()
+    await call('set', { k: 'before' })
+    call('setAccessLevel', 'open')
+    await call('set', { k: 'after' })
+    call('setAccessLevel', 'closed')
+    await call('set', { k: 'last' })
+    await later()
+    expect(heard).toEqual(['before while closed', 'after while open', 'last while closed'])
+  })
+
+  it('with nothing changed, says nothing', async () => {
+    const { heard, call, later } = setup()
+    call('setAccessLevel', 'open')
+    await later()
+    expect(heard).toEqual([])
+  })
+})
