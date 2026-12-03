@@ -1251,12 +1251,23 @@ test('the line above the message box makes it taller, a share of the panel, till
         await shell.mouse.move(now.x + 100, now.y + now.height / 2 + by, { steps: 4 });
         await shell.mouse.up();
       };
+      // As tall as the screen lets it: macOS keeps a window on its screen, and CI's is too small for 900 px.
       await app.evaluate(({ BaseWindow }) => { const [w] = BaseWindow.getAllWindows(); w!.setSize(w!.getSize()[0]!, 900); });
-      await expect.poll(tall).toBeGreaterThan(800);
+      // So on Linux and Windows there's always room for the 60%.
+      if (process.platform !== 'darwin') await expect.poll(tall).toBeGreaterThan(800);
+      await still(panel);
+      const roomy = (await tall()) > 800;
       await drag(-2000);
-      await expect.poll(async () => Math.abs((await height()) - 0.6 * (await tall()))).toBeLessThan(1.5);
-      await expect(edge).toHaveAttribute('aria-valuenow', '60');
-      await expect(edge).toHaveAttribute('aria-valuetext', '60% of the panel');
+      // 60%, where there's room for it; otherwise what a screen reader hears is the most.
+      const values = async () => Promise.all(['aria-valuenow', 'aria-valuemax'].map(async (name) => Number(await edge.getAttribute(name))));
+      await expect.poll(async () => { const [now, limit] = await values(); return now === limit; }).toBe(true);
+      const [most] = await values();
+      if (roomy) expect(most).toBe(60);
+      else expect(most).toBeLessThanOrEqual(60);
+      await expect(edge).toHaveAttribute('aria-valuetext', `${most}% of the panel`);
+      const full = await height();
+      // To the pixel where it's 60%; a screen reader's number is a whole one.
+      expect(Math.abs(full - (most! / 100) * (await tall()))).toBeLessThan(roomy ? 1.5 : 0.005 * (await tall()) + 1.5);
       // As short as a window can be: the chat keeps some of it.
       const size = await app.evaluate(({ BaseWindow }) => {
         const [window] = BaseWindow.getAllWindows();
@@ -1272,8 +1283,7 @@ test('the line above the message box makes it taller, a share of the panel, till
       };
       expect(await gap()).toBeGreaterThan(0.24 * (await tall()));
       // A screen reader hears the limit there is now; and asking for more takes nothing away.
-      const values = async () => Promise.all(['aria-valuenow', 'aria-valuemax'].map(async (name) => Number(await edge.getAttribute(name))));
-      await expect.poll(async () => { const [now, most] = await values(); return now === most && most! < 60; }).toBe(true);
+      await expect.poll(async () => { const [now, least] = await values(); return now === least && least! < most!; }).toBe(true);
       await edge.press('ArrowUp');
       // All of the box is there, Send too.
       const send = (await panel.getByRole('button', { name: 'Send' }).boundingBox())!;
@@ -1281,7 +1291,7 @@ test('the line above the message box makes it taller, a share of the panel, till
       expect(send.y + send.height).toBeLessThan(whole.y + whole.height);
       await capture('5-short');
       await app.evaluate(({ BaseWindow }, [width, height]) => BaseWindow.getAllWindows()[0]!.setSize(width!, height!), size);
-      await expect.poll(async () => Math.abs((await height()) - 0.6 * (await tall())) < 1.5).toBe(true);
+      await expect.poll(async () => Math.abs((await height()) - full) < 1.5).toBe(true);
       // Dragged down to one line it grows by itself again, as it does after a double-click.
       const grows = async () => {
         await expect(edge).toHaveAttribute('aria-valuetext', 'As tall as its text');
@@ -1352,6 +1362,7 @@ test('a tall message box leaves room: a waiting card’s answers, what’s queue
         .toBe('whole');
     // With the first-use note above: the least room there is.
     await pull(-2000);
+    // (On a small screen macOS gives less than 820: then it's that much harder.)
     for (const height of [820, 700]) {
       await size(height);
       await whole('Send');
