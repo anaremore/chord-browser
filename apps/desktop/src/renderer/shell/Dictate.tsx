@@ -162,7 +162,8 @@ export function useDictation({ has, input, chat, was, put, keep }: DictationBox)
       else if (sign.is === 'working') announce('Writing it down');
       // Nothing went wrong, so it's said when it's quiet. (A problem's line is an alert of its own.)
       else if (sign.is === 'failed' && sign.left) announce(`${lineFor(sign, 'linux')!.text} Put it in?`);
-      if (sign.is === 'off' && settle()) announce('Done');
+      // Stopped isn't done, and it isn't said twice: whoever stopped it knows.
+      if (sign.is === 'off' && settle() && !sign.stopped) announce('Done');
       if (sign.is === 'failed') settle();
       if (sign.is === 'asking' || sign.is === 'off') goesOn.current = null;
       setShown(sign.is === 'failed' ? sign : sign.is === 'listening' ? { is: 'listening', soon, slow } : sign.is === 'working' ? { is: 'working', slow } : { is: sign.is === 'off' && slow ? 'slow' : sign.is });
