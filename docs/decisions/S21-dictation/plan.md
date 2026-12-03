@@ -292,12 +292,14 @@ Wayland.
 
 ## The model download
 
-- **Pinned:** each file's address, size and SHA-256 are in Chord's code.
+- **Pinned:** each file's address, size and SHA-256 are in Chord's code: the four that are published, and the five Chord loads.
+- **Split here:** once the published encoder file has arrived and its hash is right, Chord makes its own two from it, byte for byte (`scripts/speech-model/split.mjs`, which
+  moves into Chord). Their hashes are checked as well, and then the published file is deleted. The other three files are used as they are.
 - **Checked before it's loaded:** the hash, after the download, again when a file's size or modified time has changed,
   and again after the engine page has crashed. One that doesn't match is deleted and never loaded.
 - **It picks up where it stopped** only on a `206` whose range starts where we stopped and whose total is the pinned
   size. Anything else starts that file over. It stops at the pinned size, however much is sent.
-- It needs 1 GB free, and says so first if there isn't.
+- It needs 1.5 GB free while it's made, since the encoder is there twice, and 0.7 GB after. It says so first if there isn't.
 - **Its folder** is in the profile folder, named by the model's hash. It's shared by every chord, and left out of exports, sync
   and backups.
 - **Who deletes it:** *Remove* in Settings, once the engine page has closed. When a Chord update brings another
@@ -305,11 +307,21 @@ Wayland.
   there.
 - **Google-free mode** changes nothing: none of it comes from Google.
 - **Credit:** *Parakeet TDT 0.6b v3 by NVIDIA, CC BY 4.0. Chord uses a converted copy.* in Settings and in the notices, with
-  ONNX Runtime beside it. What's converted: the encoder's weights are in a file of their own, none of them changed.
+  ONNX Runtime beside it. What's converted: to ONNX and int8 by the sherpa-onnx project, and here the encoder's weights go in a file of their own, none of them changed.
 
 ### Where it comes from
 
-Chord's own GitHub releases: five files, 671 MB together, and the script that converted them, under the tag `speech-model-1`. Then `-2` for another model; a
+**First, the place where it's published:** `csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8` on Hugging Face, at one exact revision (`ed5d7456…`). Four files, 671 MB together. The owner would like it from there.
+
+- **No upload of ours is needed for it,** so dictation can ship without a release of the model.
+- **The published file works as it is, split here** (measured): all its weights are there in one piece each, and Chord's two files come out with the hashes that were already pinned. It took about a second on the test Mac,
+  with 0.3 GB of memory. An older disk will take longer (not measured). So neither the engine nor its hashes change.
+- **It answers with a redirect** to another address of theirs (`*.hf.co`; seen: `us.aws.cdn.hf.co`), with a new link each time. So redirects are followed here, only to https and only to `huggingface.co` and
+  `hf.co` addresses, and the hash is what decides. It picks up from the middle: a `206` with the right range and total (measured).
+- **They see your IP address,** as any download does, and the screen names them: *From Hugging Face*. No account, no cookie kept, and nothing of yours is sent.
+- **It can go away or change hands.** The revision and the hashes mean that it can't become something else, only be missing.
+
+**Then, if it isn't there:** Chord's own GitHub releases, with the same four files and the script, under the tag `speech-model-1`. Then `-2` for another model; a
 release is never changed. It's published as a pre-release and never as *Latest*. **Nothing is uploaded before slice 4 needs it
 and the owner has been asked.** What reads our releases, and what each does with that tag:
 
@@ -383,7 +395,7 @@ computer.*
 | No microphone | No microphone found. | Try again |
 | Nothing heard | Nothing heard. Is the right microphone on? | Try again |
 | The download stopped | The download stopped. Chord has 240 of 670 MB and picks up from there. | Continue, Remove it |
-| No room for it | There isn't room for the speech model. It needs 1 GB. | (none) |
+| No room for it | There isn't room for the speech model. It needs 1.5 GB. | (none) |
 | Your server isn't answering | Your speech server isn't answering. | Try again |
 | The address isn't local | Use https for this address. Plain http only works on your own network. | Open Settings |
 | The key is refused | The service didn't take your key. | Check it (opens Settings) |
@@ -403,7 +415,7 @@ in §16, with the numbers, and with native as the fallback and what would bring 
 - **Only the CPU build's files.** The package also has WebGPU and WebGL builds. They're left out, and a test lists what's in.
 - **ONNX Runtime's repository isn't there today** (404 since 2026-11-17, reported). The package is, pinned by its hash. **Before the flag goes on:** is the repository
   back, or is there another home that's kept up? If neither, the engine is decided again (D17 in `ARCHITECTURE.md` says what it means for a security fix).
-  The exact package file is kept in `speech-model-1` beside the model, so a build never depends on npm still having it.
+  The exact package file is to be kept in `speech-model-1` beside the model, so a build never depends on npm still having it.
 - **Nothing to sign or match to a processor,** and no rebuilding for a new Electron.
 - **Flatpak has the same files as the rest,** so dictation on this computer isn't left out there any more. A Flatpak running it is still to be tried, with the others before release.
 - **Every build shows that it loads, while the flag is still off.** A start-up switch (`--check-dictation-engine`) makes the
