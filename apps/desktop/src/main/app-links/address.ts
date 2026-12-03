@@ -42,19 +42,22 @@ const PEOPLE = new Set(['to', 'cc', 'bcc']);
 
 /**
  * A mail link with those fields alone, and nothing in them a mail program could take for another: some are started with
- * `to='…',subject=…`, where a quote or a comma ends one, and some read a second `?` as the first. Escaped, they say the same.
+ * `to='…',subject=…`, where a quote or a comma ends one, and some read a second `?` as the first, or a `;` as `&`. Escaped, they
+ * say the same. Xfce reads the people's escapes first (`xfce4-compose-mail`): a quote that would end there, before a comma or at
+ * the end, is left out of them. No address has one.
  */
 function mailAddress(address: string): string {
-  const escape = (text: string) => text.replaceAll("'", '%27').replaceAll('?', '%3F');
+  const escape = (text: string) => text.replaceAll("'", '%27').replaceAll('?', '%3F').replaceAll(';', '%3B');
+  const people = (text: string) => escape(text).replace(/(?:%27)+(?=,|%2C|$)/gi, '');
   const at = address.indexOf('?');
-  if (at < 0) return escape(address);
+  if (at < 0) return people(address);
   const fields: string[] = [];
   for (const field of address.slice(at + 1).split('&')) {
     const name = field.split('=', 1)[0]!.toLowerCase();
     // The commas between people are the link's own.
-    if (MAIL_FIELDS.has(name)) fields.push(PEOPLE.has(name) ? escape(field) : escape(field).replaceAll(',', '%2C'));
+    if (MAIL_FIELDS.has(name)) fields.push(PEOPLE.has(name) ? people(field) : escape(field).replaceAll(',', '%2C'));
   }
-  return escape(address.slice(0, at)) + (fields.length > 0 ? `?${fields.join('&')}` : '');
+  return people(address.slice(0, at)) + (fields.length > 0 ? `?${fields.join('&')}` : '');
 }
 
 /** The link as it would be opened, or null for one that never is. `url`: a request's, or what was typed; its kind is read as load-gate.ts reads it. */

@@ -6,6 +6,7 @@ import { askerOf, type Navigation } from '../../src/main/app-links/asker';
 import { CHROME_REFUSES, mayAsk } from '../../src/main/app-links/kinds';
 import { openLink } from '../../src/main/app-links/open';
 import { kindName, programName } from '../../src/main/app-links/program';
+import { forSeeds } from './sim-kit';
 
 describe('which kinds may be asked about (C)', () => {
   it.each(['zoommtg', 'zoomus', 'mailto', 'slack', 'msteams', 'ms-teams', 'vscode', 'discord', 'spotify', 'steam', 'figma', 'tg', 'web+tea', 'com.example.app'])('%s: yes', (kind) => {
@@ -83,8 +84,9 @@ describe('the address as it’s opened (D)', () => {
     ['mailto:a@x?X-Evolution-attachment=/a&insert=/b&message=/c', { kind: 'mailto', address: 'mailto:a@x' }],
     // As Thunderbird is started by some systems, `to='…',subject=…`: nothing ends a field but Chord's own (#765 r1, B1).
     ['mailto:a@x?subject=Hi,attachment=/a&body=b,message=/c', { kind: 'mailto', address: 'mailto:a@x?subject=Hi%2Cattachment=/a&body=b%2Cmessage=/c' }],
-    ["mailto:a@x',attachment='/a',x='?cc=b',message='/c", { kind: 'mailto', address: 'mailto:a@x%27,attachment=%27/a%27,x=%27?cc=b%27,message=%27/c' }],
+    ["mailto:a@x',attachment='/a',x='?cc=b',message='/c", { kind: 'mailto', address: 'mailto:a@x,attachment=%27/a,x=?cc=b,message=%27/c' }],
     ["mailto:o'neil@x,attachment='/a", { kind: 'mailto', address: 'mailto:o%27neil@x,attachment=%27/a' }],
+    ['mailto:?to=a@x%27%27&to=attachment=%27/a;bcc=b', { kind: 'mailto', address: 'mailto:?to=a@x&to=attachment=%27/a%3Bbcc=b' }],
     // Every field there is, however it's written; the commas between people stay.
     ['mailto:a,b?To=c,d&CC=e&bcc=f&Subject=s&body=t&In-Reply-To=%3Cu%3E&references=v', { kind: 'mailto', address: 'mailto:a,b?To=c,d&CC=e&bcc=f&Subject=s&body=t&In-Reply-To=%3Cu%3E&references=v' }],
     ['mailto:a@x?subject=Please%20attach%20it&body=attach=me', { kind: 'mailto', address: 'mailto:a@x?subject=Please%20attach%20it&body=attach=me' }],
@@ -183,6 +185,48 @@ describe('the program (A7, B6, B7)', () => {
   it('a kind on the card isn’t without end', () => {
     expect(kindName('zoommtg')).toBe('zoommtg');
     expect(kindName('a'.repeat(33))).toBe(`${'a'.repeat(31)}…`);
+  });
+});
+
+/**
+ * A mail link as Xfce gives it to Thunderbird (`xfce4-compose-mail`): the people read out of their escapes and put in quotes, the
+ * rest escaped again; and as Thunderbird reads that (its `GetArgs`): a quote after `=` opens, one before a comma or at the end
+ * closes, a comma outside ends a field. Both from their source, tried against it in #765's review.
+ */
+function thunderbirdOnXfce(address: string): Map<string, string> {
+  const read = (text: string) => Buffer.from(text.replace(/%([0-9a-f]{2})/gi, (_, hex: string) => String.fromCharCode(parseInt(hex, 16))), 'latin1').toString();
+  const [, path = '', query = ''] = /^mailto:([^?#]*)\??([^#]*)/.exec(address)!;
+  const of = new Map<string, string[]>([['to', path ? [read(path)] : []]]);
+  // `;` as `&`: Python before 2021.
+  for (const field of query.split(/[&;]/)) {
+    const at = field.indexOf('=');
+    if (at >= 0) of.set(read(field.slice(0, at)), [...(of.get(read(field.slice(0, at))) ?? []), read(field.slice(at + 1))]);
+  }
+  const text = ['to', 'cc', 'bcc'].map((name) => `${name}='${(of.get(name) ?? []).join()}'`).join();
+  const fields: string[] = [''];
+  let quote = '';
+  for (let i = 0; i < text.length; i++) {
+    const char = text[i]!;
+    if (char === quote && (i + 1 === text.length || text[i + 1] === ',')) quote = '';
+    else if (/['"]/.test(char) && text[i - 1] === '=' && !quote) quote = char;
+    if (char === ',' && !quote) fields.push('');
+    else fields[fields.length - 1] += char;
+  }
+  return new Map([...fields, ...[...of.keys()].filter((name) => /attach/.test(name)).map((name) => `${name}=`)].map((field) => [field.split('=', 1)[0]!, field]));
+}
+
+it('no mail link names a file to Thunderbird on Xfce, whatever is in it (D3)', async () => {
+  const parts = ['%27', "'", '%2527', '%2C', ',', ';', '%3B', '?', '&', '%26', '=', '%3D', '#', '%0A', '%22', '"', 'attachment', 'message', 'to', 'cc', 'subject', '/a', 'x', '%', ' ', '&to=', '&cc=', "',", "attachment='"];
+  const names = (address: string) => [...thunderbirdOnXfce(address).keys()].filter((name) => /^(attachment|message|originalMsgURI)$/.test(name));
+  // What it would catch is caught.
+  expect(names('mailto:a@x%27,attachment=%27/a')).toEqual(['attachment']);
+  await forSeeds(200, async ({ rng }) => {
+    for (let i = 0; i < 100; i++) {
+      const url = `mailto:a@x${Array.from({ length: 1 + rng.int(12) }, () => rng.pick(parts)).join('')}`;
+      const { address } = appLink(url, 'linux')!;
+      expect(names(address), url).toEqual([]);
+      expect(appLink(address, 'linux')!.address, url).toBe(address);
+    }
   });
 });
 

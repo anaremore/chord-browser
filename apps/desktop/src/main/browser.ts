@@ -1233,6 +1233,13 @@ export class Browser {
       // Minimized, hidden: the assistant's acting there ends at once (Neon's S1, round 2 of #147).
       this.screenChanged?.();
     };
+    // Told in the middle of the window's layout: its cards hear once that's done.
+    w.onPopoverMoved = () =>
+      queueMicrotask(() => {
+        if (this.windows.get(windowId) !== w || w.window.isDestroyed()) return;
+        this.appLinks.refocused(activeTabId(this.store.state, w.id));
+        this.syncPopover(w);
+      });
     this.finders.set(windowId, new FindInPage(() => this.syncPopover(w)));
     // A load can finish after its window has closed (quitting right after launch): only an open window syncs.
     w.popover.webContents.on('did-finish-load', () => {
@@ -1756,6 +1763,7 @@ export class Browser {
     const find = this.finders.get(w.id);
     const shown = this.peeks.contents(w) ?? w.activeTabContents;
     return {
+      moves: w.popoverMoves,
       theme: model ? (state.chords[model.activeChordId]?.theme ?? null) : null,
       interface: state.settings.interface,
       find: find && find.target === shown ? find.state : null,
@@ -2071,7 +2079,7 @@ export class Browser {
     const popover = this.popoverState(w);
     // Centered only while the connect card is all it shows: find and the page's prompts keep their corner.
     // The password menu counts as something else it shows (it hangs from its field, not the page's top).
-    const { agentCard, theme: _theme, interface: _interface, ...others } = popover;
+    const { agentCard, moves: _moves, theme: _theme, interface: _interface, ...others } = popover;
     w.setPopoverCentered(Boolean(agentCard) && Object.values(others).every((v) => !v));
     // Whether it has a card at all, from here, not from the size the popover reports late (#245, Neon's B1). The
     // password menu is the menu's own view, not a card.
@@ -2234,6 +2242,7 @@ export class Browser {
     const state = this.store.state;
     const model = state.windows[w.id];
     return {
+      moves: 0,
       theme: model ? (state.chords[model.activeChordId]?.theme ?? null) : null,
       interface: state.settings.interface,
       find: null,

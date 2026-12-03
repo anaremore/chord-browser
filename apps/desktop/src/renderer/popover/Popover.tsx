@@ -1348,15 +1348,17 @@ function DrmNoticeCard({ notice }: { notice: DrmNotice }) {
 /** Clicks do nothing this long after a card came, went or changed places. */
 const SETTLE_MS = 500;
 
-/** The cards there, in their order: a change of it is a card that came, went, or moved. */
+/** The cards there, in their order, and where: a change of it is a card that came, went, or moved. */
 const cardsShown = (state: PopoverState): string =>
   JSON.stringify([
+    state.moves,
     state.find && 'find',
     state.agentCard?.id,
     state.permission?.id,
     state.appLink?.id,
     state.share?.id,
-    state.auth?.id,
+    // Without its *Remember* it's shorter, and what's under it moves up.
+    state.auth && [state.auth.id, state.auth.remember === null],
     state.passkey?.id,
     state.passwordsUnlock?.id,
     state.passwordSave?.id,
@@ -1369,6 +1371,9 @@ const cardsShown = (state: PopoverState): string =>
  * A page can bring a card, or take one away, as you click: what's under the pointer then is another card's button (#765). So
  * the cards take no clicks for a moment once what's there changed, counted from when it's drawn. Keys are as ever: they go to
  * what has the focus, which no card coming or going moves.
+ *
+ * Limits: a page that keeps cards coming keeps them from being clicked (nothing is allowed meanwhile, and keys work); and one
+ * frame is no proof that it was shown, should a page hold up the graphics process.
  */
 function useSettling(root: RefObject<HTMLDivElement | null>, cards: string): void {
   useLayoutEffect(() => {
@@ -1456,7 +1461,8 @@ export function Popover({ info: infoSource, state: stateSource, menuOnly = false
       </div>
     );
   return (
-    <div ref={root} className={styles.root} style={style}>
+    // A click while they settle doesn't take the keyboard from a field either.
+    <div ref={root} className={styles.root} style={style} onMouseDown={(e) => 'settling' in e.currentTarget.dataset && e.preventDefault()}>
       {/* Politely: the card waits for you. */}
       <p className="sr-only" role="status" aria-live="polite">
         {[agentSaid, linkSaid].filter(Boolean).join(' ')}

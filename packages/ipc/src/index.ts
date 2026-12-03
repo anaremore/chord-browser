@@ -943,6 +943,8 @@ export interface PasswordSaveCard {
 }
 
 export interface PopoverState {
+  /** Goes up as the cards are moved or come out from under something: they take no clicks for a moment, as when one comes or goes (#765). */
+  moves: number;
   theme: ChordThemeSpec | null;
   interface: InterfaceSettings;
   find: FindState | null;

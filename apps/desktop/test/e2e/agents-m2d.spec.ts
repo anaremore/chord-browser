@@ -244,7 +244,7 @@ test('a link that opens another program, in an agent’s tab: no card, nothing o
       const opened: string[] = ((globalThis as unknown as { opened712: string[] }).opened712 = []);
       shell.openExternal = (url) => (opened.push(url), Promise.resolve());
     });
-    const opened = await allowed('open_tab', { url: `${site.origin}/app-link` });
+    const opened = await allowed('open_tab', { url: `${site.origin}/app-link`, snapshot: true });
     const tab = JSON.parse(opened.text) as { tab_id: string };
     const held = [...opened.held];
     await expect
