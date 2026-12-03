@@ -1,0 +1,43 @@
+# #724, by hand, once: the live model's words for the test clips, in Chord's real engine page. On a throwaway branch only, never merged.
+name: Measure live clips
+on:
+  push:
+    branches: [measure/live-clips]
+permissions:
+  contents: read
+concurrency:
+  group: measure-clips
+  cancel-in-progress: true
+jobs:
+  clips:
+    name: clips ${{ matrix.part }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - run: |
+          mkdir e; for f in encoder.int8.onnx decoder.int8.onnx joiner.int8.onnx tokens.txt; do curl -sSfL -o e/$f https://huggingface.co/csukuangfj2/sherpa-onnx-nemotron-speech-streaming-en-0.6b-1120ms-int8-2026-04-25/resolve/b0b6bae3da99ea3d81b315ba018e951501850c2c/$f; done
+          mkdir m; node measure/make.mjs m e clips.ts; rm -r e
+          python3 -m pip install --quiet --break-system-packages numpy soundfile
+          python3 measure/q/fetch.py; python3 measure/q/mix.py; python3 measure/noise/make.py; python3 measure/long.py
+      - run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          MEASURE="$PWD/m" CLIPS="$PWD/measure" PART=${{ matrix.part }}/3 xvfb-run -a "$(node -p 'require("./apps/desktop/node_modules/electron")')" m/main.mjs 2>&1 | grep -E 'RESULT|rror'
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: clips-${{ matrix.part }}
+          path: m/clips.json
