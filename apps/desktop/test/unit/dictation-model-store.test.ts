@@ -1,6 +1,6 @@
 /** The speech model on this computer (S21 slice 4, main/dictation/model-store.ts): a made-up model of a few thousand bytes, real files, and a real server on this computer. */
 import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer, get, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -489,6 +489,19 @@ describe('taking it away', () => {
     expect([s.own.state, here(), asked]).toEqual([{ is: 'none' }, [], []]);
   });
 
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('out of the way at once, also where a file in it can’t be deleted: never half of a model', async () => {
+    const s = store();
+    s.own.start();
+    await s.until('ready');
+    chmodSync(s.own.folder, 0o500);
+    expect([await s.own.remove(), s.own.state]).toEqual([true, { is: 'none' }]);
+    const [left, ...more] = here();
+    expect([left?.startsWith(SMALL_MODEL.id), left?.endsWith('.gone'), more]).toEqual([true, true, []]);
+    chmodSync(join(root, left!), 0o700);
+    await tidyModels(root);
+    expect(here()).toEqual([]);
+  });
+
   // (A folder that can't be written in: root may all the same, and Windows has no such thing.)
   it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('it can’t be taken away: all of it stays, and that’s said; later it can', { timeout: 20_000 }, async () => {
     const s = store();
@@ -563,6 +576,8 @@ describe('taking it away', () => {
     // What it says changes once it's gone.
     await new Promise((done) => setTimeout(done, 50));
     s.own.start();
+    // And nothing behind it, either.
+    await new Promise((done) => setTimeout(done, 150));
     expect([s.own.state.is, asked.length, here()]).toEqual(['fetching', 1, [part]]);
     go();
     expect(await first).toBe(true);
@@ -609,6 +624,35 @@ describe('the engine couldn’t load it', () => {
     await other.own.cancel();
     look();
     expect([await damaged, stopped]).toEqual([true, false]);
+  });
+
+  it('its folder is a link of yours, and a file there was changed: that isn’t Chord’s to take away, and it isn’t said to be gone', async () => {
+    const s = store();
+    s.own.start();
+    await s.until('ready');
+    const mine = join(root, '..', 'mine');
+    renameSync(s.own.folder, mine);
+    symlinkSync(mine, s.own.folder, 'junction');
+    writeFileSync(join(mine, 'tokens.txt'), 'another list');
+    expect([await s.own.suspect(), s.own.state, readdirSync(mine).length]).toEqual([false, { is: 'ready' }, 5]);
+    expect([await s.own.remove(), s.own.state]).toEqual([false, { is: 'ready', stays: true }]);
+  });
+
+  it('it’s being removed: it isn’t looked at; removed while it’s looked at: gone, and not damaged', async () => {
+    let look = () => undefined as void;
+    let go = () => undefined as void;
+    const s = store();
+    s.own.start();
+    await s.until('ready');
+    const jobs: string[] = [];
+    const other = store({ work: (_job, signal) => new Promise((done) => (jobs.push('looked'), (look = () => done({ wrong: ['x'] })), signal.addEventListener('abort', () => done({ wrong: ['x'] })))), endEngine: () => new Promise((done) => (go = () => done(true))) });
+    const looked = other.own.suspect();
+    const removed = other.own.remove();
+    look();
+    await new Promise((done) => setTimeout(done, 20));
+    expect(await other.own.suspect()).toBe(false);
+    go();
+    expect([await looked, await removed, other.own.state, jobs.length]).toEqual([false, true, { is: 'none' }, 1]);
   });
 
   it('one of its files is gone by now: that’s damage too', async () => {

@@ -20,13 +20,13 @@ export interface Memory {
   swap: number;
 }
 
-/** Free memory it takes to load one, in bytes. */
-export const toLoad = ({ platform }: Pick<Memory, 'platform'>): number => (platform === 'darwin' ? MAC_TO_LOAD_MB : TO_LOAD_MB) * 1_000_000;
+/** What one takes as it loads, in bytes: what's said when there's too little. (A Mac makes room as it goes, so it's only low with far less.) */
+export const TO_LOAD = TO_LOAD_MB * 1_000_000;
 
 export function lowMemory({ platform, available, swap }: Memory, loaded: boolean): boolean {
-  const needed = loaded ? LOADED_MB * 1_000_000 : toLoad({ platform });
+  const needed = loaded ? LOADED_MB : platform === 'darwin' ? MAC_TO_LOAD_MB : TO_LOAD_MB;
   const free = platform === 'win32' ? swap || available : available + swap;
-  return free < needed;
+  return free / 1_000_000 < needed;
 }
 
 /** This computer's, now. Electron says swap in KB. */

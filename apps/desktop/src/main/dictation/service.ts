@@ -17,7 +17,7 @@ import type { Proxies } from '../proxy';
 import { QUIT_LIMIT_MS } from '../quit';
 import type { AppWindow } from '../window';
 import { DictationEngine, type EngineRun } from './engine';
-import { lowMemory, memoryNow, toLoad } from './memory';
+import { lowMemory, memoryNow, TO_LOAD } from './memory';
 import { openMicrophone } from './microphone';
 import { modelFolder } from './model';
 import { SpeechModels, speechSource } from './models';
@@ -238,7 +238,7 @@ export class DictationService {
       case 'start': {
         const chat = this.deps.chat(windowId);
         if (chat !== null && this.deps.model() === null) {
-          // Used up: it opened the card, and downloads nothing.
+          // Used up, here and in the preload: it opened the card, and downloads nothing.
           const shell = this.deps.window(windowId)?.shell.webContents;
           if (shell) this.deps.presses.take(shell);
           return 'model';
@@ -285,8 +285,7 @@ export class DictationService {
 
   /** How much memory loading one takes, when there isn't that much free. */
   get short(): number | null {
-    const now = memoryNow();
-    return this.engines.kind === null && lowMemory(now, false) ? toLoad(now) : null;
+    return this.engines.kind === null && lowMemory(memoryNow(), false) ? TO_LOAD : null;
   }
 
   /** The card or Settings is opened: a model's folder may have been deleted by hand, or put there. */
@@ -294,12 +293,13 @@ export class DictationService {
     this.models.lookAgain();
   }
 
-  /** The card or Settings asked for something to be done with a model. Fetching one takes a press of yours there (`yours`: Chromium's word for it, for one main didn't hear). Whether it counted. */
+  /** The card or Settings asked for something to be done with a model. Fetching one takes a press of yours there, and so does removing one, which costs that again (`yours`: the preload's, for one main didn't hear). Whether it counted. */
   async model(asker: WebContents, isPrivate: boolean, kind: DictationKind, action: SpeechModelAction, yours = false): Promise<boolean> {
-    if (action === 'download') {
+    if (action !== 'cancel') {
       const heard = this.deps.presses.take(asker);
-      if (isPrivate || !this.deps.on() || !(heard || yours)) return false;
+      if (!heard && !yours) return false;
     }
+    if (action === 'download' && (isPrivate || !this.deps.on())) return false;
     await this.models.act(kind, action);
     return true;
   }

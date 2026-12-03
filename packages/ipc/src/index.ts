@@ -1935,7 +1935,7 @@ export const invokeChannels = {
   'dictation:do': { roles: ['shell'], request: z.enum(DICTATION_ACTIONS), response: z.enum(['started', 'busy', 'no', 'model']).nullable() },
   /** The speech models, for the box's card and Settings. Null in a build without dictation. */
   'dictation:models': { roles: ['shell', 'internal'], request: z.void(), response: z.custom<SpeechModelsView | null>() },
-  /** One of them: fetched, stopped and taken away, or removed. Fetching takes a press of yours: one that main heard, or `yours`, Chromium's word for it (the preload's, which no script in the page can say: a screen reader's press makes no input of its own). Whether it counted. */
+  /** One of them: fetched, stopped and taken away, or removed. Fetching and removing take a press of yours: one that main heard, or `yours`, the preload's, which no script in the page can make or use twice (preload/press.ts). Whether it counted. */
   'dictation:model': { roles: ['shell', 'internal'], request: z.strictObject({ kind: z.enum(DICTATION_KINDS), action: z.enum(SPEECH_MODEL_ACTIONS), yours: z.boolean() }), response: z.boolean() },
   /** The command bar's @chats. */
   'assistant:search': { roles: ['overlay'], request: z.strictObject({ query: z.string().max(200) }), response: z.custom<AssistantHit[]>() },

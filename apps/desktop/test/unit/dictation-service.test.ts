@@ -491,7 +491,7 @@ describe('the speech models', () => {
     suspect.mockRestore();
   });
 
-  it('fetching takes a press of yours in that window, with dictation on, and never in a private one; stopping and removing don’t', async () => {
+  it('fetching takes a press of yours in that window, with dictation on, and never in a private one; so does removing, and stopping doesn’t', async () => {
     const t = setup();
     const act = vi.spyOn(SpeechModels.prototype, 'act').mockResolvedValue();
     const shell = t.windows['w1']!.shell.webContents as never;
@@ -510,7 +510,10 @@ describe('the speech models', () => {
     // The same press again.
     await t.service.model(shell, false, 'live', 'download');
     await t.service.model(shell, true, 'live', 'cancel');
-    await t.service.model(shell, true, 'after', 'remove');
+    await t.service.model(shell, false, 'after', 'remove');
+    t.press();
+    await t.service.model(shell, false, 'after', 'remove');
+    await t.service.model(shell, false, 'after', 'remove');
     expect(act.mock.calls).toEqual([['live', 'download'], ['live', 'cancel'], ['after', 'remove']]);
     act.mockRestore();
   });
@@ -550,15 +553,23 @@ describe('the speech models', () => {
     expect([t.service.writing, t.world.changes > changes]).toEqual([null, true]);
   });
 
+  it('while one writes a dictation down, the other can be removed, and that one can’t', async () => {
+    const t = setup();
+    t.talk();
+    await t.service.model({} as never, false, 'live', 'remove', true);
+    await t.service.model({} as never, false, 'after', 'remove', true);
+    expect([t.service.modelStates.live.is, t.service.modelStates.after.is, made.engines.at(-1)!.told]).toEqual(['none', 'ready', 0]);
+  });
+
   it('one is removed: its own engine goes first, and the other’s stays', async () => {
     const t = setup();
     t.talk();
     t.service.act('w1', 'cancel');
     const engine = made.engines.at(-1)!;
     vi.useRealTimers();
-    await t.service.model({} as never, false, 'live', 'remove');
+    await t.service.model({} as never, false, 'live', 'remove', true);
     expect([engine.told, t.service.modelStates.live.is, t.service.modelStates.after.is]).toEqual([0, 'none', 'ready']);
-    const removed = t.service.model({} as never, false, 'after', 'remove');
+    const removed = t.service.model({} as never, false, 'after', 'remove', true);
     await vi.waitFor(() => expect(engine.told).toBe(1));
     expect(t.service.modelStates.after.is).toBe('ready');
     engine.ended();
@@ -572,12 +583,12 @@ describe('the speech models', () => {
     t.service.act('w1', 'cancel');
     await vi.advanceTimersByTimeAsync(0);
     const first = made.engines.at(-1)!;
-    const removed = t.service.model({} as never, false, 'after', 'remove');
+    const removed = t.service.model({} as never, false, 'after', 'remove', true);
     await vi.advanceTimersByTimeAsync(5000);
     await removed;
     expect([first.told, t.service.modelStates.after.is]).toEqual([1, 'ready']);
     // Asked again while it’s still there, and the other model, whose files it hasn’t.
-    const again = t.service.model({} as never, false, 'after', 'remove');
+    const again = t.service.model({} as never, false, 'after', 'remove', true);
     await vi.advanceTimersByTimeAsync(5000);
     await again;
     expect(t.service.modelStates.after.is).toBe('ready');

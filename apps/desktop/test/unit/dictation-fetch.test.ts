@@ -1,5 +1,5 @@
 /** One file of a speech model, fetched (S21 slice 4, main/dictation/fetch-file.ts): against a real server on this computer, through Node's own client. */
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer, get, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -55,6 +55,15 @@ it('all of it, and how much is there as it comes', async () => {
   const { how, got } = await fetched();
   expect([how, there().equals(FILE), got[0], got.at(-1)]).toEqual(['done', true, 0, FILE.length]);
   expect(asked).toEqual([{ url: '/file', range: undefined }]);
+});
+
+it.skipIf(process.platform === 'win32')('a link was put where it goes: what that leads to isn’t written', async () => {
+  answers = whole;
+  const letter = join(folder, 'letter');
+  writeFileSync(letter, 'mine');
+  symlinkSync(letter, path);
+  for (const have of [0, 10]) expect((await fetched({ have })).how).toBe('broke');
+  expect(readFileSync(letter, 'utf8')).toBe('mine');
 });
 
 describe('going on where it was', () => {

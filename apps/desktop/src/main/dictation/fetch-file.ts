@@ -8,6 +8,7 @@
  *   it starts over.
  * - **Never more than the pinned size,** whatever is sent.
  */
+import { constants } from 'node:fs';
 import { open } from 'node:fs/promises';
 
 /** An answer to one request, its redirect not followed. */
@@ -40,6 +41,8 @@ export interface FetchFile {
   got(have: number): void;
 }
 
+/** The file itself, never what a link there leads to. (Windows has no such way to open one.) */
+const OWN = constants.O_NOFOLLOW ?? 0;
 const REDIRECTS = 5;
 /** Nothing for this long: it broke. */
 export const SILENT_MS = 30_000;
@@ -99,7 +102,7 @@ export async function fetchFile({ url, path, size, have, ask, allowed, signal, g
     if (status !== 200 && !(have > 0 && status === 206)) return 'no';
     if (status === 206 && answer.header('content-range') !== `bytes ${have}-${size - 1}/${size}`) return 'no';
     const from = status === 206 ? have : 0;
-    const file = await open(path, from > 0 ? 'r+' : 'w');
+    const file = await open(path, OWN | (from > 0 ? constants.O_RDWR : constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC));
     try {
       let at = from;
       got(at);

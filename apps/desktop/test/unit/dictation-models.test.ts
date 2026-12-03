@@ -120,6 +120,20 @@ it('Chord quits: it stops with what there is, and none starts; it stays open aft
   await vi.waitFor(() => expect(t.is()[0]).toBe('ready'));
 });
 
+it('removed while it’s fetched: it isn’t your choice, whatever comes of it', async () => {
+  const t = setup();
+  t.world.held = true;
+  await t.models.act('live', 'download');
+  await vi.waitFor(() => expect(t.world.asked).toHaveLength(1));
+  await t.models.act('live', 'remove');
+  // Put there by hand.
+  mkdirSync(join(root, DICTATION_MODEL_IDS.live));
+  for (const [name, bytes] of Object.entries(SMALL.files)) writeFileSync(join(root, DICTATION_MODEL_IDS.live, name), bytes);
+  t.models.lookAgain();
+  await t.models.act('live', 'remove');
+  expect([t.is()[0], t.world.here]).toEqual(['none', []]);
+});
+
 it('what’s left of a removed one goes as dictation is first used', async () => {
   const left = join(root, `${DICTATION_MODEL_IDS.live}-0123abcd.gone`);
   mkdirSync(left);

@@ -4,7 +4,8 @@
  */
 import type { SettingsApi } from '@chord/ipc';
 import { contextBridge } from 'electron';
-import { invoke, pressedByYou, subscribe, systemApi } from './bridge';
+import { invoke, subscribe, systemApi } from './bridge';
+import { pressedByYou } from './pressed';
 
 const api: SettingsApi = {
   system: systemApi,

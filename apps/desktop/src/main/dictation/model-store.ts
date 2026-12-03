@@ -55,6 +55,12 @@ export interface ModelStoreDeps {
   changed(): void;
 }
 
+/** Nothing of what's written goes through a link: one that's there, or anything else that isn't Chord's own, makes way. */
+async function ours(path: string, kind: 'folder' | 'file'): Promise<void> {
+  const is = kindOf(path);
+  if (is !== null && is !== kind) await rm(path, { recursive: true, force: true });
+}
+
 export class ModelStore {
   private now: ModelState | null = null;
   private job: AbortController | null = null;
@@ -147,14 +153,8 @@ export class ModelStore {
   private async run(signal: AbortSignal): Promise<ModelState> {
     const { model, work, gentle } = this.deps;
     const { source, split, files } = model;
-    // Nothing of what's written here goes through a link.
-    const ours = async (path: string, kind: 'folder' | 'file') => {
-      const is = kindOf(path);
-      if (is !== null && is !== kind) await rm(path, { recursive: true, force: true });
-    };
     await ours(this.part, 'folder');
     await mkdir(this.part, { recursive: true });
-    for (const { name } of source.files) await ours(join(this.part, name), 'file');
     const made = join(this.part, 'made');
     // What's made is there beside what it's made of, for a moment.
     const result = split ? files.filter(({ name }) => name === split.graph || name === split.data) : [];
@@ -227,6 +227,7 @@ export class ModelStore {
   private async fetched({ name, size }: { name: string; size: number }, signal: AbortSignal): Promise<Fetched | 'proxy'> {
     const { deps } = this;
     for (let tries = 0; ; tries++) {
+      await ours(join(this.part, name), 'file');
       const have = this.sizeOf(name);
       if (have === size) return 'done';
       const before = this.have() - Math.min(have, size);
@@ -326,7 +327,8 @@ export class ModelStore {
       if (job.signal.aborted || 'failed' in answer || answer.wrong.length === 0) return;
       if (!(await this.deps.endEngine())) return;
       await this.away(this.deps.model.id);
-      damaged = true;
+      // (A link isn't Chord's to take away.)
+      damaged = !hasModel(this.folder);
     })().catch(() => undefined);
     await this.busy;
     if (this.job === job) this.job = null;
