@@ -17,7 +17,7 @@ Chord **ships** an engine and a speech detector. It ships **no speech model**: t
 
 It's met: every build ships `LICENSES` in its `licenses` folder (`electron-builder.config.ts`, `extraResources`), and Settings → About links the notices. **Nothing to add for what's shipped.**
 
-- ONNX Runtime's own repository, `github.com/microsoft/onnxruntime`, still answered 404 on 2026-12-03 (ARCHITECTURE.md D17), so the link here is to the package.
+- ONNX Runtime's own repository, `github.com/microsoft/onnxruntime`, still answered 404 on 2026-12-03, so the link here is to the package. Dictation ships on the pinned package all the same; look again before each release that touches it (ARCHITECTURE.md D17).
 - The sound features and the decoding are Chord's own TypeScript, following the recipe of NVIDIA's [NeMo](https://github.com/NVIDIA/NeMo/blob/main/LICENSE) and the greedy search of [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx/blob/master/LICENSE) (both Apache-2.0). Read in the code's comments: a recipe followed, not lines copied. If any were copied, they'd need Apache-2.0's notice.
 
 ## What the person downloads
@@ -54,10 +54,9 @@ Chord doesn't share the model: the person fetches it. Chord credits it all the s
 - The person covers NVIDIA: *You will indemnify and hold harmless NVIDIA from and against any claim by any third party arising out of or related to your use or distribution of the Model, Derivative Models or outputs.*
 - Names: *This Agreement does not grant permission to use the trade names, trademarks, service marks, or product names of NVIDIA, except as required for reasonable and customary use in describing the origin of the Model and reproducing the content of the “Notice” text file.*
 
-**For the planner and the owner:**
+**The copy Chord downloads carries neither the agreement nor a Notice file.** At `b0b6bae3` the repository holds the three model files, `tokens.txt`, test sounds and a three-line card that points to NVIDIA's page; no license text, no Notice file, no license tag. **Accepted (2026-12-03):** Chord says the license in its own words, with the link, on the card and in Settings.
 
-1. **The copy Chord downloads carries neither the agreement nor a Notice file.** At `b0b6bae3` the repository holds the three model files, `tokens.txt`, test sounds and a three-line card that points to NVIDIA's page; no license text, no Notice file, no license tag. Passing it on without those is the converter's matter, but Chord sends people there. Choices: ask its author to add them, or accept it with Chord's own words and link on the card.
-2. **If Chord ever hosts either model** (the plan's second source, a `speech-model-1` release, which isn't built): the NVIDIA one needs a copy of the agreement and a `Notice` file with the exact line above, and Parakeet its attribution, the license's link, and that it was converted.
+**If Chord ever hosts either model** (the plan's second source, a `speech-model-1` release, which isn't built): the NVIDIA one needs a copy of the agreement and a `Notice` file with the exact line above, and Parakeet its attribution, the license's link, and that it was converted.
 
 ## What the card, Settings and the notices have to say
 
@@ -67,12 +66,13 @@ Decided in the plan and the approved mocks; the card and Settings' links come wi
 |---|---|---|
 | The first-use card, before *Download* | The size, the memory, that it comes from Hugging Face. | The same, and *The model is made by NVIDIA. By downloading it you accept NVIDIA’s license.* with the agreement's link |
 | Settings → Assistant → Dictation, the row | | Before its first download, *By downloading it you accept NVIDIA’s license.*; afterwards the link *NVIDIA’s license* |
-| Settings, under the rows (built) | *Parakeet TDT 0.6b v3 by NVIDIA, CC BY 4.0.* | *Nemotron Speech Streaming 0.6b by NVIDIA, NVIDIA Open Model License.* Then *Chord uses converted copies.* |
+| The card and Settings, the credit | *Parakeet TDT 0.6b v3 by NVIDIA, CC BY 4.0.* | *Nemotron Speech Streaming 0.6b by NVIDIA. Licensed by NVIDIA Corporation under the NVIDIA Open Model License.* In Settings, then *Chord uses converted copies.* |
 | `THIRD-PARTY-NOTICES.md` | The text below | The text below |
 
-Two things to settle:
+**One wording for NVIDIA's (decided 2026-12-03):** *Licensed by NVIDIA Corporation under the NVIDIA Open Model License*, the agreement's own sentence, in Settings and on the card. The line built into Settings still says *by NVIDIA, NVIDIA Open Model License*; the code changes.
 
-- **Two wordings for NVIDIA's.** `speech-models.ts` has the credit *Licensed by NVIDIA Corporation under the NVIDIA Open Model License*; the line built into Settings (and the mock) says *by NVIDIA, NVIDIA Open Model License*. The first is the agreement's own sentence for a Notice file. It's the safer one to show.
+One thing still open:
+
 - **Parakeet's line has no link.** A link to its page and to CC BY 4.0 would meet Section 3(a) whoever is held to be sharing it.
 
 ## To add to `LICENSES/THIRD-PARTY-NOTICES.md`, with #803

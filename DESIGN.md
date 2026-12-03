@@ -963,13 +963,24 @@ S21 (#695; the owner's yes to [the mock](docs/decisions/S21-dictation/mock.html)
 
 **The first time** *(#803)*. The first press opens a card in the panel, *Talk instead of typing*, for the model that suits this computer:
 
-- Words as you talk: *Your words show as you talk, in English. It all happens on this computer: your voice never leaves it, and nothing is kept.* · *It needs a speech model first: a 660 MB download from Hugging Face, once. While you dictate it takes about 1 GB of memory.* · *The model is made by NVIDIA. By downloading it you accept NVIDIA’s license.* (the last two words a link)
+- Words as you talk: *Your words show as you talk, in English. It all happens on this computer: your voice never leaves it, and nothing is kept.* · *It needs a speech model first: a 660 MB download from Hugging Face, once. While you dictate it takes about 1 GB of memory.* · *The model is made by NVIDIA. By downloading it you accept NVIDIA’s license.* (the last two words a link) · the license's own credit, *Licensed by NVIDIA Corporation under the NVIDIA Open Model License*
 - Writes when you stop: *Your words are written down when you stop talking, in English and 24 other European languages. It all happens on this computer: your voice never leaves it, and nothing is kept.* · *It needs a speech model first: a 670 MB download from Hugging Face, once. While you dictate it takes about 1.2 GB of memory.*
 - **Other choices** (opens Settings) · **Not now** · **Download**. Nothing downloads before *Download*.
 
-Then, in the same place: *Getting the speech model*, *240 of 670 MB. You can keep browsing.*, **Cancel**. Stopped: *The download stopped*, *Chord has 240 of 670 MB and picks up from there.*, **Remove it** · **Continue**.
+Then, in the same place:
 
-**Which model suits a computer.** Words as you talk with four processors or more and 8 GB of memory or more, and not on a Mac with an Intel processor; the other one elsewhere. You never choose a model by its name, and one you chose is never swapped for the other: while it isn't here, there's none *(#803: the microphone then asks, as the first time)*.
+| State | The card |
+|---|---|
+| Downloading | *Getting the speech model*, *240 of 670 MB. You can keep browsing.*, **Cancel** |
+| Stopped | *The download stopped*, *Chord has 240 of 670 MB and picks up from there.*, **Remove it** · **Continue** |
+| Checking and preparing it, after the last byte (it can take more than ten seconds) | *Getting the speech model ready*, a progress bar, **Cancel** |
+| The model was changed or damaged on disk | *The speech model was damaged, so Chord removed it.*, **Download again** |
+
+What it says with too little room on the disk or too little memory comes with #803.
+
+**Which model suits a computer.** Words as you talk with four processors or more and 8 GB of memory or more; on a Mac, with 16 GB or more, until an 8 GB one has been measured, and not with an Intel processor. The other one elsewhere. It's what Chord suggests, not a limit. You never choose a model by its name, and one you chose is never swapped for the other: while it isn't here, there's none *(#803: the microphone then asks, as the first time)*. *(Decided 2026-12-03, not built yet: the Mac's 16 GB, which the code still has at 8, and the next paragraph.)*
+
+**A computer that falls behind** with words as you talk is told *This computer is too slow to show words as you talk.*, with **Write when I stop instead**.
 
 **Settings → Assistant → Dictation.** Two rows, a radio group:
 
@@ -978,7 +989,7 @@ Then, in the same place: *Getting the speech model*, *240 of 670 MB. You can kee
 | **Shows words as you talk** | *English. Better where it’s noisy.* · *660 MB. Takes 1 GB of memory while you dictate.* |
 | **Writes when you stop** | *English and 24 other European languages.* · *670 MB. Takes 1.2 GB of memory while you dictate.* |
 
-Under them: *Nemotron Speech Streaming 0.6b by NVIDIA, NVIDIA Open Model License. Parakeet TDT 0.6b v3 by NVIDIA, CC BY 4.0. Chord uses converted copies.* As built, the group is there once a model is on this computer, and a row whose model isn't is off. *(#803)* Above them a switch, **Dictate messages**, *A microphone in the message box. Hold ⌃⇧D to talk. Nothing is sent until you send it.* Each row has **Download** or **Remove**, and a download its progress and **Cancel**; before the first model's download its row adds *By downloading it you accept NVIDIA’s license.*, and afterwards it keeps a link, *NVIDIA’s license*. While the other model downloads, the one you have goes on working; once it's here it's the one used. Which one you chose stays on this computer: it isn't synced or exported.
+Under them: *Nemotron Speech Streaming 0.6b by NVIDIA. Licensed by NVIDIA Corporation under the NVIDIA Open Model License. Parakeet TDT 0.6b v3 by NVIDIA, CC BY 4.0. Chord uses converted copies.* (NVIDIA's is the license's own sentence, here and on the card; the line built so far says *by NVIDIA, NVIDIA Open Model License*.) As built, the group is there once a model is on this computer, and a row whose model isn't is off. *(#803)* Above them a switch, **Dictate messages**, *A microphone in the message box. Hold ⌃⇧D to talk. Nothing is sent until you send it.* Each row has **Download** or **Remove**, and a download its progress and **Cancel**; before the first model's download its row adds *By downloading it you accept NVIDIA’s license.*, and afterwards it keeps a link, *NVIDIA’s license*. While you dictate, in any window, **Remove** is off, with *You're dictating.* beside it. While the other model downloads, the one you have goes on working; once it's here it's the one used. Which one you chose stays on this computer: it isn't synced or exported.
 
 **Accessibility.** Screen readers hear *Listening*, *Writing it down*, *Done* and *Stops by itself in 10 seconds.* through the shell's live region. Problem lines are alerts. The box keeps the keyboard throughout. Not tried yet with VoiceOver or Narrator ([docs/testing/dictation.md](docs/testing/dictation.md)).
 
