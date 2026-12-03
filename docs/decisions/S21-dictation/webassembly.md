@@ -75,8 +75,8 @@ Sound to features (NeMo's log-mel), and the model's output to words (the TDT dec
 ## The model's files and their license
 
 The encoder is converted: its weights are moved to a file of their own, and no weight is changed. The model is CC BY 4.0, which allows
-that and asks us to say so: *Parakeet TDT 0.6b v3 by NVIDIA, CC BY 4.0. Chord uses a converted copy.* The converted files are the
-ones that go under `speech-model-1`, with the script that made them, so anyone can make the same ones.
+that and asks us to say so: *Parakeet TDT 0.6b v3 by NVIDIA, CC BY 4.0. Chord uses a converted copy.* It's converted on the
+person's own computer, from the published file (plan.md, *Where it comes from*).
 
 ## What decides it
 

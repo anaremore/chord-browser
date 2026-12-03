@@ -73,8 +73,8 @@ not overwritten, and the system can swap memory to disk.
 
 | # | What could go wrong | What stops it | The row |
 |---|---|---|---|
-| E1 | A changed model file reaches the engine | Pinned SHA-256, after the download, when its size or time changes, and after a crash | One byte changed; changed with its time put back, then a crash |
-| E2 | A resumed download is a mix of two files | Only a `206` from where we stopped, with the pinned total; capped at the pinned size; the hash at the end | 200, a wrong start, a wrong total, more than asked |
+| E1 | A changed model file reaches the engine | Pinned SHA-256, of the published files before they're split and of Chord's after, after the download, when its size or time changes, and after a crash | One byte changed; changed with its time put back, then a crash |
+| E2 | A resumed download is a mix of two files, or a redirect leads elsewhere | Redirects only to https at `huggingface.co` and `hf.co`, or GitHub's for the fallback. Only a `206` from where we stopped, with the pinned total; capped at the pinned size; the hash at the end | A redirect to http and to another host; 200, a wrong start, a wrong total, more than asked |
 | E3 | A file is removed or replaced while it's in use | The page closes first | Remove while it works, on Windows too |
 | E4 | Someone chooses the model's path, or the page reads another file | A fixed list by whole name; main has the paths. **Seen:** `/secret.txt`, `%2e%2e%2f`, `file:` and `chord://shell` refused | Each, from the worker |
 | E5 | **The page sends words out, or the sound** | The filter, the dead proxy, WebRTC kept to it, the policy, nowhere to go, and the engine in a worker. **Seen:** nothing reached a server or the name server | Every way out that was tried: requests, sockets, WebTransport, WebRTC, workers (`blob:`, `data:` and shared ones too), imports, navigation, windows, forms, downloads, and lookups by each. Each has its own control that gets out with no walls. The worker again with the policy off |
