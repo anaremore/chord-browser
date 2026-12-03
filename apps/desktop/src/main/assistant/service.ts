@@ -181,6 +181,10 @@ interface ThreadState extends DuetChat {
   delivering: symbol | null;
   /** A message is on its way to being answered, its reply not showing yet: the next one waits its turn. */
   sending: boolean;
+  /** Deleted, or cleared with the others (`end`): also when that failed, and the chat is read again as another of these. */
+  over: boolean;
+  /** Over a new chat: that the one before couldn't be deleted. */
+  undeleted: string | null;
   /** The page Chord itself may read on in, with no card of its own for each part (a local model's long pages: S21). */
   readingOn: { nodeId: NodeId; url: string } | null;
   streaming: AssistantMessage | null;
@@ -673,6 +677,8 @@ export class AssistantService {
       local: null,
       picked: null,
       lastError: null,
+      over: false,
+      undeleted: null,
       context: null,
       pdfs: new Map(),
       saving: new Set(),
@@ -1161,7 +1167,7 @@ export class AssistantService {
       chat: state.thread?.id ?? this.newName(chordId),
       was: (state.thread && this.was.get(state.thread.id)) ?? null,
       continueFrom: state.thread ? null : (this.continueFrom.get(chordId) ?? null),
-      note: state.thread ? null : this.newNote(state),
+      note: state.thread ? null : (state.undeleted ?? this.newNote(state)),
       threads: this.recent.get(chordId) ?? [],
       messages: (state.streaming ? [...state.messages.filter((m) => m.id !== state.streaming!.id), state.streaming] : state.messages).map(forPanel),
       busy: Boolean(state.streaming),
@@ -1827,6 +1833,8 @@ export class AssistantService {
     }
     // The composer's images go with this message, kept with the chat; a retry sends its own again.
     for (const p of pending) await this.images.save(p.image, p.bytes, p.thumb);
+    // Deleted meanwhile, or that was tried: it isn't this chat's any more.
+    if (state.over) return this.images.remove(pending.map((p) => p.image));
     const images = nothing ? [] : (reuseImages ?? pending.map((p) => p.image));
     // What's in an image came from elsewhere (Neon's B3 on #151).
     if (images.length > 0) state.elsewhere = true;
@@ -1836,6 +1844,7 @@ export class AssistantService {
     thread.updatedAt = now;
     await this.saveThread(thread);
     void this.refreshRecent(state.chordId);
+    if (state.over) return;
 
     state.streaming = { id: uuidv7(), threadId: thread.id, createdAt: Date.now(), body: { role: 'assistant', text: '', citations: [], status: 'streaming' } };
     state.sending = false;
@@ -2820,6 +2829,7 @@ export class AssistantService {
     this.gone.add(threadId);
     const state = this.threads.get(threadId);
     if (!state) return this.drop(threadId);
+    state.over = true;
     state.queue = [];
     state.queuedWith = [];
     state.queuedTab = [];
@@ -2834,10 +2844,14 @@ export class AssistantService {
   private async deleteThread(chordId: string, threadId: string): Promise<void> {
     this.end(threadId);
     // A new one shows at once: asked for a view meanwhile, this would find the one that's going, or another, and show that.
-    if (this.showing.get(chordId) === threadId) this.fresh(chordId);
+    const next = this.showing.get(chordId) === threadId ? this.fresh(chordId) : null;
     const result = await this.persistence.assistant({ op: 'deleteThread', threadId }).catch(() => null);
-    // It's still there, and in the list of chats.
-    if (!result) return void this.gone.delete(threadId);
+    if (!result) {
+      if (!(await this.stillThere([threadId])).length) return;
+      // It says so where Delete was pressed.
+      if (next) next.undeleted = 'Chord couldn’t delete that chat, so it’s still in the list. Try again.';
+      return this.schedulePush();
+    }
     const { removed = [], images = [] } = result;
     this.leaveChats(removed);
     await this.images.remove(images, !this.launches.codex?.wsl);
@@ -2873,6 +2887,17 @@ export class AssistantService {
     this.schedulePush();
   }
 
+  /** Deleting these failed: the ones on the disk are chats again, and one that never got there stays gone. */
+  private async stillThere(ids: readonly string[]): Promise<string[]> {
+    const there: string[] = [];
+    for (const threadId of ids) {
+      const known = !this.unsaved.has(threadId) || (await this.persistence.assistant({ op: 'thread', threadId }).then((r) => Boolean(r.thread), () => true));
+      if (known) there.push(threadId);
+    }
+    for (const id of there) this.gone.delete(id);
+    return there;
+  }
+
   /** Whether they're gone. */
   async clearAll(): Promise<boolean> {
     const goneBefore = new Set(this.gone);
@@ -2886,7 +2911,7 @@ export class AssistantService {
     const result = await this.persistence.assistant({ op: 'deleteAll' }).catch(() => null);
     if (!result) {
       // They're all still there, and the panels show them again: never as if they were gone.
-      for (const id of [...this.gone]) if (!goneBefore.has(id)) this.gone.delete(id);
+      await this.stillThere([...this.gone].filter((id) => !goneBefore.has(id)));
       this.recent.clear();
       this.schedulePush();
       return false;

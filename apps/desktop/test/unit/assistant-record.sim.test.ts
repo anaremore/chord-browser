@@ -1,7 +1,8 @@
 /**
  * Random turns in one chat, from a seed (S23 slice 1a), through the real service and the real database: asking, answering, reading,
  * stopping, switching between Claude Code, Codex and a model here, queueing, retrying, editing an earlier question, sessions
- * dropped and gone, saves that fail anywhere, a relaunch, an import, a chat from a file, and an older Chord that went on with it.
+ * dropped and gone, saves that fail anywhere, a picture that's still being written as other things happen, *Delete* and *Clear all
+ * chats* (which mostly fail), a relaunch, an import, a chat from a file, and an older Chord that went on with it.
  * The apps are faked. Beside it, a plain model of what each app was really given and told.
  *
  * After every step:
@@ -10,6 +11,7 @@
  * - **A cloud app has everything else of the chat** by the time it's asked something: its session was given it, or wrote it.
  * - **No answer, and no app's row, is missing an address behind what that app was told:** unknown counts as all of them.
  * - **The chat never says that nothing has left when something has.**
+ * - **A chat that was deleted isn't there again,** nor one whose deleting failed but that was never on the disk.
  *
  * And at the end, deleting the chats gives back every copy an app ever made of them, but for those an older Chord forgot.
  */
@@ -19,7 +21,7 @@ import { join } from 'node:path';
 import { appOf, marksOf, siteBehind, sitesBehind, stayedHere, type AssistantMessage, type AssistantProvider, type AssistantThread } from '@chord/core';
 import { ChordDatabase } from '@chord/data/db';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { atRestSoon as settle, made, setup, started, tool, type Fake } from './assistant-chat-kit';
+import { atRestSoon, made, setup, started, tool, type Fake } from './assistant-chat-kit';
 
 class Rng {
   constructor(private state: number) {}
@@ -66,7 +68,7 @@ async function run(seed: number, steps: number): Promise<{ problems: string[]; t
   let clearFails = false;
   const store = {
     assistant: async (op: { op: string }) => {
-      if (op.op === 'deleteAll' && clearFails) throw new Error('disk full');
+      if ((op.op === 'deleteAll' || op.op === 'deleteThread') && clearFails) throw new Error('disk full');
       if (SAVES.has(op.op) && failing > 0 && rng.chance(failing)) throw new Error('disk full');
       return structuredClone(db.assistant(op as never));
     },
@@ -99,6 +101,27 @@ async function run(seed: number, steps: number): Promise<{ problems: string[]; t
   const deleted = new Set<string>();
   const ready = (a: typeof app) => ((a.service as unknown as { deleteProviderCopy(c: { providerSessionId: string }): Promise<boolean> }).deleteProviderCopy = async (c) => Boolean(deleted.add(c.providerSessionId)));
   ready(app);
+
+  /** A message whose picture is still being written, and what ends that. */
+  let late: { sent: Promise<unknown>; written: () => void } | null = null;
+  let written: Promise<void> | null = null;
+  /** At rest; with a message on its way that waits for its picture, some turns of the loop. */
+  const settle = async () => {
+    if (!late) return atRestSoon();
+    for (let i = 0; i < 25; i++) await new Promise((r) => setImmediate(r));
+  };
+  const pictures = (a: typeof app) => Object.assign((a.service as unknown as { images: object }).images, { save: () => written ?? Promise.resolve(), remove: async () => undefined });
+  pictures(app);
+  const finish = async () => {
+    const now = late;
+    late = written = null;
+    now?.written();
+    await now?.sent;
+    await settle();
+  };
+  /** Every chat that was ever on screen, and the ones that are gone for good. */
+  const shown = new Set<string>();
+  const buried = new Set<string>();
 
   const shownChat = async () => (await app.view()).thread?.id ?? null;
   const saved = (id: string) => db.assistant({ op: 'thread', threadId: id }) as { thread: AssistantThread | null; messages: AssistantMessage[] };
@@ -149,6 +172,9 @@ async function run(seed: number, steps: number): Promise<{ problems: string[]; t
   const chats = () => (db.assistant({ op: 'threads', chordId: 'c1', limit: 100 }).threads ?? []).map((x) => x.id);
   const check = async () => {
     await look();
+    const now = await shownChat();
+    if (now) shown.add(now);
+    for (const id of chats()) if (buried.has(id)) problems.push(`${id} was deleted, and is there again`);
     for (const id of chats()) {
       const { thread: chat, messages } = saved(id);
       const gone = id === 'file' || [...words.values()].some((w) => w.chat === id && [...w.given].some((p) => p !== 'ollama'));
@@ -173,6 +199,7 @@ async function run(seed: number, steps: number): Promise<{ problems: string[]; t
     return s?.busy ? s : undefined;
   };
   const restart = async () => {
+    await finish();
     await settle();
     await app.service.quit();
     // What was queued in the one before goes with it.
@@ -181,6 +208,7 @@ async function run(seed: number, steps: number): Promise<{ problems: string[]; t
   const start = async () => {
     app = t.start();
     ready(app);
+    pictures(app);
     await app.inner.opened;
   };
 
@@ -199,7 +227,26 @@ async function run(seed: number, steps: number): Promise<{ problems: string[]; t
       name(busy, id);
       busy.events.onSessionId(id);
     }
-    if (roll < 0.28 && busy) {
+    // What's rare is done more often where it can go wrong: a chat that isn't on the disk, or a message on its way.
+    const at = await shownChat();
+    const ends = (late || (at && !chats().includes(at))) && rng.chance(0.3);
+    if (ends || (roll >= 0.945 && roll < 0.965)) {
+      clearFails = rng.chance(0.75);
+      const one = rng.chance(0.5) ? at : null;
+      if (at) shown.add(at);
+      say(`${one ? 'Delete' : 'Clear all chats'}${clearFails ? ', which fails' : ''}`);
+      const there = new Set(chats());
+      if (one) await app.act({ do: 'delete', threadId: one });
+      else if ((await app.service.clearAll()) === clearFails) problems.push('Clear all chats said otherwise');
+      for (const x of one ? [one] : shown) if (!clearFails || !there.has(x)) buried.add(x);
+      clearFails = false;
+      // Mostly it's gone on with, as the message is still on its way.
+      const back = late && one && there.has(one) && !buried.has(one) && rng.chance(0.8);
+      if (back) await app.act({ do: 'open', threadId: one });
+    } else if (late && rng.chance(0.3)) {
+      say('the picture is written');
+      await finish();
+    } else if (roll < 0.28 && busy) {
       const word = `answer-${++n}-`;
       const id = (await shownChat())!;
       say(`${busy.provider} answers`);
@@ -225,6 +272,16 @@ async function run(seed: number, steps: number): Promise<{ problems: string[]; t
       await app.act({ do: 'stop' });
       await asking;
       await settle();
+    } else if (roll < 0.6 && !busy && !late) {
+      say('asks with a picture, which is written later');
+      const word = `asked-${++n}-`;
+      words.set(word, { chat: (await shownChat()) ?? '', here: (await provider()) === 'ollama', by: '', given: new Set(), behind: new Set(['what’s in a picture']) });
+      await app.service.attachImage('w1', { mime: 'image/jpeg', width: 1, height: 1, bytes: Buffer.from('x'), thumb: Buffer.from('t') });
+      let end = () => undefined as void;
+      written = new Promise<void>((r) => (end = r));
+      late = { sent: app.act({ do: 'send', text: word }), written: end };
+      await settle();
+      words.get(word)!.chat ||= (await shownChat()) ?? '';
     } else if (roll < 0.72) {
       say(busy ? 'queues' : 'asks');
       await ask();
@@ -259,12 +316,6 @@ async function run(seed: number, steps: number): Promise<{ problems: string[]; t
     } else if (roll < 0.945) {
       say('an import lands');
       await app.service.importChanged();
-    } else if (roll < 0.965) {
-      clearFails = rng.chance(0.75);
-      say(clearFails ? 'a Clear all chats that fails' : 'Clear all chats');
-      const cleared = await app.service.clearAll();
-      if (cleared === clearFails) problems.push(`Clear all chats said ${cleared}`);
-      clearFails = false;
     } else if (roll < 0.98) {
       failing = 0;
       say('relaunches');
@@ -325,6 +376,7 @@ async function run(seed: number, steps: number): Promise<{ problems: string[]; t
     for (const s of made as Fake[]) console.log(s.provider, s.newSessionId, 'goes on with', s.resumeId, JSON.stringify(s.sent));
   };
   if (problems.length > 0) dump();
+  await finish();
   if (problems.length === 0) {
     failing = 0;
     await restart();

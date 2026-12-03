@@ -29,6 +29,8 @@ const started = async (provider: AssistantProvider, saved: Parameters<typeof set
 /** A page's text, from there. */
 const reads = (...urls: string[]) => (tool.answer = () => ({ text: `{"content":"words of ${urls[0]}"}`, from: sitesBehind(urls) }));
 
+const picture = { mime: 'image/jpeg' as const, width: 1, height: 1, bytes: Buffer.from('a picture'), thumb: Buffer.from('t') };
+
 describe('a chat with a model on this computer', () => {
   it('nothing of it has left, its question went to nobody, and each answer has every page that session was told of (B1, B2)', async () => {
     const t = await started('ollama');
@@ -567,7 +569,6 @@ describe('a chat with a cloud app', () => {
 
 // B8: the person's own words aren't marked. What Chord puts back in the box is, until the box is empty.
 describe('an earlier question, edited and sent again', () => {
-  const picture = { mime: 'image/jpeg' as const, width: 1, height: 1, bytes: Buffer.from('a picture'), thumb: Buffer.from('t') };
   const asked = async () => {
     const t = await started('ollama');
     /** As the box does it: with the chat it's written in. */
@@ -912,6 +913,86 @@ describe('a chat whose save failed, and is read again', () => {
     expect(t.threads.size).toBe(0);
   });
 
+  // S1 of the second verify: it went on with the chat as it was before, and saved that over the newer one.
+  it.each<[string, (t: Awaited<ReturnType<typeof started>>) => Promise<unknown>, string]>([
+    ['Delete', (t) => t.act({ do: 'delete', threadId: t.chat().thread.id }), 'deleteThread'],
+    ['Clear all chats', (t) => t.service.clearAll(), 'deleteAll'],
+  ])('a %s that fails as a message’s picture is being written: that message doesn’t go, and the chat goes on from the disk', async (_what, going, op) => {
+    const t = await started('claude');
+    await t.ask('One');
+    await t.answer('claude', 'First.');
+    const images = (t.service as unknown as { images: { save(...x: unknown[]): Promise<void>; remove(x: { id: string }[]): Promise<void> } }).images;
+    const save = images.save.bind(images);
+    const removed = vi.spyOn(images, 'remove');
+    let write: (() => void) | null = null;
+    images.save = async (...x) => {
+      await new Promise<void>((r) => (write = r));
+      await save(...x);
+    };
+    await t.service.attachImage('w1', picture);
+    const sending = t.act({ do: 'send', text: 'With a picture' });
+    await vi.waitFor(() => expect(write).not.toBeNull());
+    const room = diskFull(t, op);
+    await going(t);
+    room();
+    images.save = save;
+    // It's gone on with, and its app is told of another site.
+    await t.act({ do: 'open', threadId: t.chat().thread.id });
+    await t.ask('Two');
+    const session = t.of('claude').at(-1)!;
+    reads('https://bank.example/');
+    await session.events.onTool('read_tab', { tab_id: 't1' });
+    write!();
+    await sending;
+    await settle();
+    expect(t.of('claude').flatMap((s) => s.sent).join()).not.toContain('With a picture');
+    expect(t.texts().map((m) => (m.body as { text: string }).text)).not.toContain('With a picture');
+    expect(removed.mock.calls.at(-1)![0]).toHaveLength(1);
+    expect(toldClaude(t)).toContain('bank.example');
+    await t.service.quit();
+    expect(toldClaude(t)).toContain('bank.example');
+  });
+
+  it('a Delete that fails as a message is being saved: it’s in the chat, and doesn’t go', async () => {
+    const t = await started('claude');
+    await t.ask('One');
+    await t.answer('claude', 'First.');
+    const real = t.own.persistence.assistant;
+    let held: (() => void) | null = null;
+    t.own.persistence.assistant = async (op) => {
+      if (op.op === 'deleteThread') throw new Error('disk full');
+      const out = await real(op);
+      if (op.op === 'saveMessage' && !held) await new Promise<void>((r) => (held = r));
+      return out;
+    };
+    const sending = t.act({ do: 'send', text: 'Two' });
+    await vi.waitFor(() => expect(held).not.toBeNull());
+    await t.act({ do: 'delete', threadId: t.chat().thread.id });
+    const before = structuredClone(t.chat().thread);
+    held!();
+    await sending;
+    await settle();
+    expect(t.of('claude').flatMap((s) => s.sent).join()).not.toContain('Two');
+    expect(t.texts().map((m) => (m.body as { text: string }).text)).toContain('Two');
+    expect(t.chat().thread.apps).toEqual(before.apps);
+  });
+
+  it.each<[string, (t: Awaited<ReturnType<typeof started>>, id: string) => Promise<unknown>]>([
+    ['Delete', (t, threadId) => t.act({ do: 'delete', threadId })],
+    ['Clear all chats', (t) => t.service.clearAll()],
+  ])('a chat that never got to the disk, and a %s that fails: it isn’t there after a relaunch', async (_what, going) => {
+    const t = await started('claude');
+    const room = diskFull(t, 'saveThread', 'saveGiven', 'saveMessage', 'deleteThread', 'deleteAll');
+    await t.act({ do: 'send', text: 'One' });
+    const { thread } = await t.view();
+    expect(t.threads.size).toBe(0);
+    await going(t, thread!.id!);
+    expect((await t.view()).note).toBeNull();
+    room();
+    await t.service.quit();
+    expect(t.threads.size).toBe(0);
+  });
+
   it('a chat that couldn’t be deleted is there again, and what’s new in it is saved', async () => {
     const t = await started('claude');
     await t.ask('One');
@@ -922,7 +1003,8 @@ describe('a chat whose save failed, and is read again', () => {
     await t.act({ do: 'delete', threadId: id });
     t.own.persistence.assistant = real;
     expect(t.threads.has(id)).toBe(true);
-    const { threads } = await t.view();
+    const { threads, note } = await t.view();
+    expect(note).toBe('Chord couldn’t delete that chat, so it’s still in the list. Try again.');
     expect(threads.map((r) => r.id)).toContain(id);
     await t.act({ do: 'open', threadId: id });
     await t.ask('Two');
