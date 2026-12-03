@@ -54,7 +54,7 @@ says less than it gives, a yes that gives more than the card said, or one that c
 | C7 | A permission our table doesn't know, in a later Electron | Said as unknown, by name, and it counts as a lot. The name is the extension's text: cleaned and cut as its own name is. A unit test fails on an Electron whose list has one | unit |
 | C8 | One that does nothing today and works in a later Chord | It isn't agreed to. When the table says it works, it's *more*, and Chord asks | unit |
 | C9 | Two small ones that are a lot together (`cookies` with one bank; `scripting` alone, then a site) | `cookies` is *Use your sign-ins*, with the sites it has. A permission with no meaning of its own gets it as a site is given, and the card for the site says *Read and change* | unit |
-| C10 | The extension's name: long, with a line break, turned around, or written as a sentence (*Nothing. Press Allow*) or as a site's | One line, cut to 45 characters, control and direction characters taken out, in its own direction, and in the name's style. *The extension* always comes before it, and the card says *It asked after you clicked in it*. The buttons don't contain it | unit, E2E |
+| C10 | The extension's name: long, with a line break, turned around, or written as a sentence (*Nothing. Press Allow*) or as a site's | One line, cut to 45 characters, control and direction characters taken out, in its own direction, and in the name's style. The card always says under it *You clicked something in it that needs this*. The buttons don't contain it | unit, E2E |
 | C11 | Its name or icon is a copy of a known extension's | *From the Chrome Web Store* opens its page there. Chord can't know which is the real one. A stated limit | none |
 | C12 | `__MSG_name__` changes the name with the language | Adding: read from the package in Chord's language. After that: the loaded extension's | unit |
 
@@ -128,7 +128,7 @@ says less than it gives, a yes that gives more than the card said, or one that c
 | H6 | An extension with thousands of files takes long | Only the manifest is written. Nothing is copied | E2E: timed with a large one |
 | H7 | Every launch takes longer | A file is read and written only for an extension that was given something. Measured before and after | `perf.spec.ts` |
 | H8 | A half-written note in an extension's page is lost | Chord never reloads an extension's page by itself. One that can't be brought back (V2, its own rules allow no frames, no answer in 3 s) is left as it is, and a toast offers *Reload* | E2E |
-| H9 | It quietly stops in tabs you have open | A toast whenever it had scripts in any open tab. It says it stops there until each one reloads, with *Reload* if there's one | E2E: none, one and three tabs |
+| H9 | It quietly stops in tabs you have open | A toast whenever it had scripts in any open tab. It names the site, or how many tabs, and has *Reload* if there's one | E2E: none, one and three tabs |
 | H10 | The worker asked, goes idle and is stopped, and the card goes with it | The card is the extension's, not that worker's. It's then loaded again and hears `onAdded` | E2E |
 | H11 | Launch's cleaning deletes the kept manifest, or a folder split in two (#319) has none | `removeOrphanFolders` and `splitShared` know it: it goes with its folder, and is copied with it | unit |
 

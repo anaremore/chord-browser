@@ -35,20 +35,15 @@ What was measured is in [evidence.md](evidence.md). What could go wrong is in [t
 | Adding one that asks for a lot | *Add Page Helper to Work?* · *From the Chrome Web Store* · *It will be able to:* and the list | *Cancel* |
 | Adding one that asks for little | the same, with *Read and change notes.example* | *Add* |
 | Adding one that asks for nothing special | *It doesn't ask to see your sites or sign-ins.* | *Add* |
-| An update that asks for more | *Note Clipper's update asks for more* · *It keeps working as it is until you choose* · what's new | *Keep the old version* |
-| It asks while in use | *Note Clipper wants more* · *It will be able to:* and what's new · *Not now*, *Allow* | *Not now* if it's a lot, else *Allow* |
+| An update that asks for more | *Note Clipper's update asks for more* · *It keeps working as it is until you choose* · *It would also be able to:* and what's new, in the same lines as at install · *Keep the old version*, *Update* | *Keep the old version* |
+| It asks while in use | *Note Clipper asks for more* · *You clicked something in it that needs this* · what's new · *Not now*, *Allow* | *Not now* if it's a lot, else *Allow* |
+| After *Allow*, a toast | *Note Clipper works on charts.example after a reload* · *Reload* | |
 
-**Words the review asks for that the approved cards may not have.** The look doesn't change. The owner is asked about these alone,
-before a slice shows them:
+**These words are the mocks', as approved.** Added to them:
 
-| Where | Words | Why |
-| --- | --- | --- |
-| While in use | *The extension Note Clipper wants more*, and *It asked after you clicked in it* | So a name written as a sentence, or as a site's, still reads as an extension's, and you know where it came from |
-| An update | *It won't get updates, including security fixes, until you allow this* | *Keep the old version* has a price |
-| A site over `http:` | *also over connections that aren't secure* | Anyone on the network could be that site |
-| A long list | *and 12 more*, which opens the rest | Nothing is out of reach |
-| One Chord can't name or read | *Use something Chord doesn't know: "name"* | Never left out |
-| `devtools_page` | *Read and change every site you open DevTools on* | It's access to a site by another way |
+- **On the update card,** a second quiet line: *It won't get updates, including security fixes, until you allow this*.
+- **Ordinary lines of the list,** where they apply: *also over connections that aren't secure* (a site over `http:`), *and 12 more*
+  (it opens the rest), *Use something Chord doesn't know: "name"*, and *Read and change every site you open DevTools on*.
 
 - **Only what's new** is listed on the last two cards. If the new part makes the rest wider, the line says the whole: *every site*,
   not *every other site*.
@@ -139,8 +134,11 @@ an idle worker by itself too, so an extension has to cope with most of that. If 
 doesn't go on. It hears `onAdded`.
 
 **Its scripts in open tabs stop** until each tab reloads. That already happens at every update, unseen. After a yes you're right
-there, so **a toast comes whenever it had scripts in any open tab**, and says that it stops there until each one reloads. If there's
-one such tab, the toast has *Reload*.
+there, so **a toast comes whenever it had scripts in any open tab**. With one such tab it's the approved one, with that tab's site:
+*Note Clipper works on charts.example after a reload* · *Reload*. With several, it says how many, and has no *Reload*.
+
+**Not for a site that was only just allowed:** what it runs there by itself works at once (measured), so a reload isn't needed. The
+toast comes for that site only if the extension has a script registered for it, which Chromium runs as a page loads.
 
 ## Taking it back
 
@@ -218,4 +216,4 @@ files, so 2 starts after both. 5 waits for #743, since the card says what an ext
 | Say that its scripts in open tabs stop? | Yes, a toast, for any open tab that had them |
 | *Keep the old version* for good? | Yes, until an update asks for something else. Settings shows that one is waiting |
 | `activeTab` here? | No: #744 |
-| The look of the cards | Approved by the owner, 2026-12-03. The words in the second table above are still to be asked about |
+| The look of the cards | Approved by the owner, 2026-12-03, with their words |
