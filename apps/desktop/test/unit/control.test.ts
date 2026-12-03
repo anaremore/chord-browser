@@ -3500,6 +3500,20 @@ describe('acting through the gate (S18 M2c)', () => {
       }
     });
 
+    it('a page waiting for your answer to its own question (#240): every tool says so at once, and once you’ve answered it reads as ever', async () => {
+      for (const [tool, args] of [['read_tab', {}], ['snapshot', {}], ['tab_screenshot', {}], ['click', { ref: 'e1' }], ['navigate', { url: 'https://news.test/b' }], ['read_form', {}], ['page_diagnostics', {}]] as [string, Record<string, unknown>][]) {
+        const t = await acting({ act: { siteAllowed: () => true } });
+        const state = t.browser.store.state;
+        let asking = true;
+        Object.defineProperty(t.browser.store, 'state', { configurable: true, get: () => ({ ...state, live: { n1: { asking } } }) });
+        const out = await t.call(tool, { tab_id: t.tab, ...args });
+        const json = out.text?.startsWith('{') ? (JSON.parse(out.text) as { data?: { refused?: string; error?: string }; error?: string; refused?: string }) : null;
+        expect(json ? (json.data?.refused ?? json.data?.error ?? json.refused ?? json.error) : out.text, tool).toBe(CONTROL_REFUSALS.asking);
+        asking = false;
+        expect((await t.call('read_tab', { tab_id: t.tab })).text ?? '', `${tool}, then read`).not.toContain(CONTROL_REFUSALS.asking);
+      }
+    });
+
     it('what the page’s response to an action was caught doing (a dialog, a picker, unload) goes in the next result, so the model never says done when the page said no (Claude’s S1, round 2 of #150)', async () => {
       const caught = ['The page showed a dialog (confirm: “Delete?”); it was answered Cancel'];
       const t = await acting({ act: { siteAllowed: () => true, caught: () => ({ caught: caught.splice(0), earlier: [] }) } });

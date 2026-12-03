@@ -574,6 +574,9 @@ function registerIpc(): void {
     await makeDefaultBrowser();
     return defaultBrowserStatus();
   });
+  handle('dialog:state', (_request, sender) => browser!.pageDialogState(sender));
+  handle('dialog:drawn', ({ id }, sender) => browser!.pageDialogDrawn(sender, id));
+  handle('dialog:answer', ({ id, ...answer }, sender) => browser!.answerPageDialog(sender, id, answer));
   handle('popover:state', (_request, sender) => browser!.popoverStateFor(sender, senderWindow(sender)));
   handle('popover:size', ({ width, height }, sender) => {
     const w = senderWindow(sender);

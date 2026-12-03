@@ -1,7 +1,7 @@
 /**
  * Web pages' preload (ARCHITECTURE.md §9, "Page compatibility"): runs in
  * every web page's frame before the page's own scripts, and gives the page
- * nothing of Chord's. It changes two things in the page's own world, where
+ * nothing of Chord's. It changes a few things in the page's own world, where
  * Electron differs from every Chromium browser in ways sites act on:
  *
  * - `window.chrome.app`. Chromium has it; Electron leaves `window.chrome`
@@ -15,6 +15,7 @@
  *   every time (Windows Security, on Windows). Chord says autofill isn't
  *   available, and such a request just waits, as Chrome's does until you pick
  *   a passkey. A passkey you ask for (the site's "Use a passkey") works as before.
+ * - `prompt()`, which throws in Electron's top pages (page-prompt.ts).
  * - The app badge (`navigator.setAppBadge`), which Electron puts on Chord's
  *   own icon, one page's over another's. The tab's page reports it to Chord
  *   instead, which shows it on the tab and adds them up for its icon
@@ -28,6 +29,7 @@ import { installAgentGuard, installFrameGuard } from './agent-guard';
 import { installCopyReport } from './copy-report';
 import { holdForAgent } from './agent-hold';
 import { keepListening } from './keep-listening';
+import { ELECTRON_REFUSES, mendPrompt } from './page-prompt';
 import { shareHook, watchShares } from './share-hook';
 
 /** The page's globals this touches (the preload's project has no DOM types; this runs in the page's own world). */
@@ -200,6 +202,10 @@ if ((protocol === 'https:' || protocol === 'http:') && isTop) {
   // The page calls this through the bridge: only the value crosses, and main takes only the top frame's.
   const report = (badge: Badge) => ipcRenderer.send('page:badge', badge);
   contextBridge.executeInMainWorld({ func: compatibility, args: [report] });
+}
+// `prompt()`, which Electron takes away from a tab's top page (#240); an agent's tab has its own, which refuses.
+if (!agentTab && isTop && protocol !== 'devtools:' && protocol !== 'chrome:') {
+  contextBridge.executeInMainWorld({ func: mendPrompt, args: [ELECTRON_REFUSES] });
 }
 // A tab of yours: the same typing guard as an agent's tab's, dormant until the assistant types or presses a key here
 // (S18 M2e-2a, F4), in the top frame only (your tabs' frames get no preload: focus that ends in one is refused).

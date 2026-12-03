@@ -68,7 +68,7 @@ import {
 import type { ArchiveEntry, HistoryEvent, NavState } from '@chord/data';
 import { GesturePhases } from './gesture-phases';
 import type { MenuRefusal } from './menu-open';
-import type { AgentConnectCard, AgentSiteCard, AgentStepCard, ArchiveSnapshot, DevtoolsAction, DrmNotice, GesturePhase, MediaAction, NowPlaying, OtherBrowserId, PopoverState, PreviewTarget, ReaderLook, Rect, SettingsSnapshot, SyncView, Toast } from '@chord/ipc';
+import type { AgentConnectCard, AgentSiteCard, AgentStepCard, ArchiveSnapshot, DevtoolsAction, DrmNotice, GesturePhase, MediaAction, NowPlaying, OtherBrowserId, PageDialogState, PopoverState, PreviewTarget, ReaderLook, Rect, SettingsSnapshot, SyncView, Toast } from '@chord/ipc';
 import { THEME_VARS, type KeyReport, type Theme } from '@chord/player-protocol';
 import { createChordTheme, durations, hexToRgb, rgbToOklch, size } from '@chord/tokens';
 import { homedir } from 'node:os';
@@ -90,6 +90,11 @@ import { Extensions } from './extensions';
 import type { WebStore } from './extensions/webstore';
 import { FindInPage } from './find';
 import { send } from './ipc';
+import { PageDialogCards, placePopupCard } from './page-dialog-card';
+import { PageDialogs, startsAfresh } from './page-dialogs';
+import { lastGestureIn } from './popup-cap';
+import { userTabCatching } from './control/user-watch';
+import { yourLoadStarting } from './control/frame-sends';
 import { attachShortcuts, watchYourHands, type KeyboardHandlers } from './keyboard';
 import { setShortcutOverrides, shortcutOverrides } from './shortcut-overrides';
 import { IdleKeeper, keptAwake, type IdleTiming } from './idle';
@@ -126,6 +131,8 @@ import { AppWindow, createUiView, hwndOf } from './window';
 const MAX_REMEMBERED_HISTORIES = 100;
 /** The command bar connects to the same server ahead of Enter at most this often (`preconnect`). */
 const PRECONNECT_EVERY_MS = 10_000;
+/** The world of a page's that Chord lets it go on in, after a question whose frame went (page-dialogs.ts). */
+const DIALOG_WORLD = 4460;
 
 /** Whether two addresses share an origin (a pinned tab that left its site shows ↩). Unparseable counts as the same. */
 function sameOrigin(a: string, b: string): boolean {
@@ -317,6 +324,13 @@ export class Browser {
 
   /** Ctrl+. / ⌘. (S18): stop every outside agent and every assistant reply. Set by main. */
   stopAll: (() => void) | null = null;
+  /** What pages of yours ask (`alert`, `confirm`, `prompt`), and the card over each (#240). */
+  private readonly dialogCards: PageDialogCards;
+  private readonly pageDialogs: PageDialogs;
+  /** A popup window's page, and the tab it's from. */
+  private readonly popupOpener = new WeakMap<WebContents, NodeId>();
+  /** Tabs whose page waits for your answer, by that page (its view may be gone as it ends). */
+  private readonly askingTabs = new WeakMap<WebContents, NodeId>();
   /** An outside agent's tab's page was made (S18): main/agents wires it (the typing pause, leaving without asking). */
   agentContents: ((contents: WebContents, nodeId: NodeId) => void) | null = null;
   /** Something an agent's tab held or refused (a dialog, a file picker, a popup, a download), for the agent. */
@@ -487,6 +501,37 @@ export class Browser {
         },
       },
     });
+    this.dialogCards = new PageDialogCards({
+      uiSession: options.uiSession,
+      place: (contents) => this.placeDialogCard(contents),
+      // The page has it, or (in a Chord window in front) nobody you see does.
+      mayTakeKeys: (contents) => contents.isFocused() || Boolean(this.windowFor(contents)?.givesKeysTo(contents)),
+      stateFor: (contents) => this.dialogStateFor(contents),
+      wire: (card) => {
+        attachShortcuts(card, this.keyboard);
+        attachContextMenu(card, {
+          surface: 'ui',
+          inspect: !app.isPackaged,
+          searchEngine: () => this.store.state.settings.searchEngine,
+          openTab: (url) => this.openUrlInLastWindow(url),
+          // At the pointer, in the window in front.
+          placement: () => undefined,
+        });
+      },
+    });
+    this.pageDialogs = new PageDialogs({
+      card: (contents) => this.dialogCards.create(contents),
+      // What the assistant's click sets off in a tab of yours (S18 A6): Cancel at once, and its chat says so.
+      quiet: (contents) => userTabCatching(contents),
+      changed: (contents, asking) => this.markAsking(contents, asking),
+      frameHere: (processId, routingId) => Boolean(webFrameMain.fromId(processId, routingId)),
+      // Electron's own step under executeJavaScriptInIsolatedWorld (45.6, private): that one first waits for the page to
+      // stop loading, and a page whose frames wait on this never does (page-dialogs.spec.ts, the crashed tab).
+      run: (contents, code) => (contents as unknown as { _executeJavaScript(world: number, scripts: { code: string }[], gesture: boolean): Promise<unknown> })._executeJavaScript(DIALOG_WORLD, [{ code }], false),
+      address: (contents) => contents.mainFrame.url,
+      extensionName: (contents, id) => contents.session.extensions.getExtension(id)?.name ?? null,
+      stuck: (contents) => this.remakeStuck(contents),
+    });
     this.tabs = new TabManager({
       state: () => this.store.state,
       dispatch: (command) => this.store.dispatch(command),
@@ -509,6 +554,8 @@ export class Browser {
       onContentsCreated: (contents, nodeId) => {
         attachShortcuts(contents, this.keyboard);
         if (this.isAgentNode(nodeId)) this.agentContents?.(contents, nodeId);
+        // What a page of yours asks is Chord's card over it (#240). An agent's tab asks no one: refused and held (S18).
+        else this.pageDialogs.attach(contents);
         options.passwordDetector.attachPage(contents);
         this.tabOfPage.set(contents, nodeId);
         this.passwordAssist.attachPage(contents);
@@ -527,6 +574,7 @@ export class Browser {
           options.permissions.forgetTab(nodeId);
           options.httpAuth.forgetTab(nodeId);
           options.passkeys.forgetTab(nodeId);
+          this.leavingPage(contents, details.initiator);
         });
         // A share ends once another page has replaced it, never when a navigation only starts: one that never commits (a
         // 204, a download) leaves the page, and its capture, where they were (#517 round 1, B4); those fire no
@@ -564,6 +612,7 @@ export class Browser {
           if (input.type === 'mouseWheel' || input.type === 'keyDown' || input.type === 'mouseUp') this.histories.touch(nodeId);
         });
         contents.on('did-navigate', (_event, url) => {
+          this.pageDialogs.arrived(contents);
           this.histories.touch(nodeId, true);
           // The tab left its service: it shows its own page again (the player plays on, still on the card).
           if (nodeId === this.player.nodeId && !drmServiceFor(url)) this.player.release(nodeId);
@@ -680,6 +729,12 @@ export class Browser {
         // Open until it closes: the tab's share is never shown ended on a check meanwhile, whatever page it's on (#517
         // round 3, B6). A popup's own popups count for the tab too (openerNodeId is the tab's).
         contents.once('destroyed', options.screenShare.popupOpened(openerNodeId));
+        this.popupOpener.set(contents, openerNodeId);
+        this.pageDialogs.attach(contents);
+        contents.on('did-start-navigation', (details) => {
+          if (details.isMainFrame && !details.isSameDocument) this.leavingPage(contents, details.initiator);
+        });
+        contents.on('did-navigate', () => this.pageDialogs.arrived(contents));
         this.safeBrowsing.attachPopup(contents, openerNodeId);
         options.adBlocking.attachPage(contents);
         this.effects.attachPage(contents);
@@ -746,6 +801,7 @@ export class Browser {
       adopted: (contents, nodeId) => {
         this.extensions.tabCreated(contents, nodeId);
         this.readers.detect(nodeId);
+        this.adoptedAsking(contents);
       },
       changed: () => {
         this.syncPopovers();
@@ -812,6 +868,7 @@ export class Browser {
       this.player.themeChanged();
     });
     this.minis = new MiniWindows({
+      cardOver: (page) => this.dialogCards.over(page),
       state: () => this.store.state,
       tabs: this.tabs,
       uiSession: options.uiSession,
@@ -1150,6 +1207,9 @@ export class Browser {
   }
 
   windowFor(contents: WebContents): AppWindow | undefined {
+    // The card over a page that asks is where its page is.
+    const asker = this.dialogCards.pageOf(contents);
+    if (asker) return this.windowFor(asker);
     for (const w of this.windows.values()) {
       if ([w.shell.webContents, w.overlay.webContents, w.popover.webContents, w.preview.webContents, w.peekContents, w.menuPage, ...w.paneContents].includes(contents)) return w;
     }
@@ -1202,6 +1262,7 @@ export class Browser {
       deferViews,
     });
     this.windows.set(windowId, w);
+    w.cardOver = (page) => this.dialogCards.over(page);
     // Chord Player docked in a tab follows the window and whatever covers its pages (player/dock.ts).
     w.onPlacement = () => {
       this.player?.placementChanged();
@@ -2030,8 +2091,85 @@ export class Browser {
     this.authFocused.set(w.id, asking);
   }
 
+  /** What the card over a page shows (#240): that page's question, in its chord's colors. */
+  pageDialogState(card: WebContents): PageDialogState {
+    return this.dialogCards.stateOf(card);
+  }
+
+  pageDialogDrawn(card: WebContents, id: number): void {
+    const contents = this.dialogCards.pageOf(card);
+    if (contents) this.pageDialogs.drawn(contents, id);
+  }
+
+  /** Your answer, in that page's own card: it reaches no other page's question. */
+  answerPageDialog(card: WebContents, id: number, answer: { ok: boolean; text: string; stop: boolean }): void {
+    const contents = this.dialogCards.pageOf(card);
+    if (contents) this.pageDialogs.respond(contents, id, answer);
+  }
+
+  /** A page's tab starts to go elsewhere: whether that's yours (page-dialogs.ts' `leaving`). */
+  private leavingPage(contents: WebContents, initiator: unknown): void {
+    this.pageDialogs.leaving(contents, (lastAsked) =>
+      startsAfresh({ byPage: Boolean(initiator), called: yourLoadStarting(contents), lastInput: lastGestureIn(contents), lastAsked, now: Date.now() }),
+    );
+  }
+
+  /** A tab whose page waits for your answer, or doesn't any more: its row says so, it's kept awake, and the assistant is told. */
+  private markAsking(contents: WebContents, asking: boolean): void {
+    const nodeId = asking ? this.tabs.nodeFor(contents) : this.askingTabs.get(contents);
+    if (!nodeId) return;
+    if (asking) this.askingTabs.set(contents, nodeId);
+    else this.askingTabs.delete(contents);
+    if (this.store.state.live[nodeId]) this.store.dispatch({ t: 'tab.live', nodeId, live: { asking } });
+  }
+
+  /** Peek's or a mini window's page is a tab now: if it was asking as it became one, its tab is. */
+  private adoptedAsking(contents: WebContents): void {
+    if (this.pageDialogs.current(contents)) this.markAsking(contents, true);
+  }
+
+  /** The window that shows this page has its card placed, or taken off: a Chord window's, a mini window's, a popup's own. */
+  private placeDialogCard(contents: WebContents): void {
+    for (const w of this.windows.values()) w.placeCards();
+    this.minis.forContents(contents)?.placeCard();
+    const popup = this.popupOpener.has(contents) && !contents.isDestroyed() ? BrowserWindow.fromWebContents(contents) : null;
+    if (popup) placePopupCard(popup, this.dialogCards.over(contents));
+  }
+
+  private dialogStateFor(contents: WebContents | undefined): Omit<PageDialogState, 'shown'> {
+    const state = this.store.state;
+    const nodeId = contents && (this.tabs.nodeFor(contents) ?? this.popupOpener.get(contents));
+    const w = contents && this.windowFor(contents);
+    const chordId = (nodeId ? nodeOf(state, nodeId)?.chordId : undefined) ?? (w ? state.windows[w.id]?.activeChordId : undefined);
+    return {
+      theme: (chordId ? state.chords[chordId]?.theme : undefined) ?? null,
+      interface: state.settings.interface,
+      reducedMotion: state.settings.motion.followSystem && systemInfo().prefersReducedMotion,
+      dialog: contents ? this.pageDialogs.current(contents) : null,
+    };
+  }
+
+  /**
+   * A page whose question's frame went, and that can't be let go on (page-dialogs.ts): its tab is made again, as it is
+   * when its session changes (holdTabs), and says why.
+   */
+  private remakeStuck(contents: WebContents): void {
+    const nodeId = this.tabs.nodeFor(contents);
+    if (!nodeId) return;
+    const windows = [...this.windows.values()].filter((w) => shownTabs(this.store.state, w.id).includes(nodeId));
+    if (windows.length === 0) return void this.store.dispatch({ t: 'tab.sleep', nodeId });
+    this.tabs.sleep(nodeId);
+    this.histories.touch(nodeId, true);
+    for (const w of windows) {
+      this.showPanes(w);
+      w.toast({ id: `dialog-stuck:${nodeId}`, message: 'Chord loaded this page again. Part of it went away while it was asking you something.' });
+    }
+  }
+
   /** Run an action for the window that owns this contents (keys, the shell's buttons, the command bar). */
-  run(action: ActionId, contents: WebContents): boolean {
+  run(action: ActionId, from: WebContents): boolean {
+    // A key in the card over a page that asks (#240) acts for that page: closing its tab, switching, reloading.
+    const contents = this.dialogCards.pageOf(from) ?? from;
     // A key in a tab's developer tools (or their window's bar) acts for that tab.
     const devtoolsOf = this.devtools.nodeOf(contents);
     if (devtoolsOf) return this.runInDevtools(action, devtoolsOf, contents);
@@ -2387,6 +2525,7 @@ export class Browser {
         this.store.dispatch({ t: 'tab.adopt', windowId: w.id, nodeId, chordId, url, title: page.getTitle(), live: liveOf(page), ...(sandbox ? { sandbox } : {}) });
         this.extensions.tabCreated(page, nodeId);
         this.readers.detect(nodeId);
+        this.adoptedAsking(page);
       }
     } else {
       this.tabs.closeFloating(nodeId);

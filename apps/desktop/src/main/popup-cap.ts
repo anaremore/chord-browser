@@ -41,6 +41,9 @@ export function watchGestures(contents: WebContents): void {
   });
 }
 
+/** When you last clicked or pressed a key in this page: a click in any frame of it, a key in its own site's (never Chord's for the assistant). */
+export const lastGestureIn = (contents: WebContents): number => gestures.get(contents)?.at ?? 0;
+
 /**
  * Whether this page may open one more popup now: yours (a gesture just before, up to POPUPS_PER_GESTURE of them)
  * always; else while what it belongs to (`root`: the page that opened it, and so on up: #632 r1, B1, so popups that
