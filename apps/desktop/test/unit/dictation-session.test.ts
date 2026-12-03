@@ -1191,12 +1191,16 @@ describe('the steps', () => {
   it('each is there once all of it has come, and what came before goes back five steps', () => {
     expect([stepCame(0, stepEnd(0) - 1, false), stepCame(0, stepEnd(0), false), stepCame(1, stepEnd(0), false)]).toEqual([false, true, false]);
     const length = 20 * DICTATION_RATE;
-    for (let n = 1; n < 12; n++) {
-      const { before } = stepSound(n, length, copy(length));
-      const whole = Array.from({ length: n }, (_, i) => [...stepSound(i, length, copy(length)).samples]).flat();
+    const sound = copy(length);
+    // All the steps' own sound, one after the other.
+    const whole = new Int16Array(length);
+    let to = 0;
+    for (let n = 0; n < 12; n++) {
+      const { samples, before } = stepSound(n, length, sound);
       // The frames of a step start before its own sound, so it goes back to where the fifth last one's do.
-      const from = Math.max(0, n - 5) * STEP;
-      expect(Buffer.compare(Buffer.from(before.buffer), Buffer.from(Int16Array.from(whole.slice(from)).buffer)), String(n)).toBe(0);
+      expect(Buffer.compare(Buffer.from(before.buffer), Buffer.from(whole.slice(Math.max(0, n - 5) * STEP, to).buffer)), String(n)).toBe(0);
+      whole.set(samples, to);
+      to += samples.length;
     }
   });
 });

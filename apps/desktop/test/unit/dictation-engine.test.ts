@@ -347,11 +347,12 @@ describe('the speech engine, from main', () => {
 
     it('more words than a step can hold, as from one that won’t move on: it’s ended', async () => {
       const t = setup();
-      const a = outcome(t.engine.write(step(0)));
+      // What came before it makes no room for more: those words are in the box.
+      const a = outcome(t.engine.write(step(7)));
       for (let tries = 0; tries < 2; tries++) {
         await settle();
         t.last().ready();
-        t.last().say({ says: 'tokens', session: 1, piece: 0, tokens: new Uint16Array(mostTokens(8000) + 1).fill(65), speech: true });
+        t.last().say({ says: 'tokens', session: 1, piece: 7, tokens: new Uint16Array(mostTokens(8000) + 1).fill(65), speech: true });
         expect(t.last().told).toBe(true);
       }
       await settle();
@@ -370,7 +371,32 @@ describe('the speech engine, from main', () => {
         await settle();
       }
       expect(took.map(Math.round)).toEqual([300, 900]);
+      // One that has the five before it to hear as well, as after a crash: how long for each.
+      void t.engine.write(step(7)).then((written) => took.push(written.took));
+      await vi.advanceTimersByTimeAsync(4800);
+      t.last().words('x');
+      await settle();
+      expect(Math.round(took[2]!)).toBe(800);
       await t.engine.stop();
+    });
+
+    it('*Try again* with the ones before it to hear has the time for each, also after Done; what waits behind it has no more', async () => {
+      const t = setup();
+      const a = outcome(t.engine.write(step(7)));
+      t.engine.finish(1);
+      t.last().ready();
+      await vi.advanceTimersByTimeAsync(6 * PIECE_MS - 1);
+      expect(a.is).toBe('open');
+      t.last().words('a');
+      await settle();
+      expect(a.is).toBe('words: a');
+      const b = outcome(t.engine.write(step(17)));
+      const c = outcome(t.engine.write(step(18)));
+      t.engine.finish(1);
+      await vi.advanceTimersByTimeAsync(6 * PIECE_MS - 1);
+      expect([b.is, c.is]).toEqual(['open', 'open']);
+      await vi.advanceTimersByTimeAsync(1);
+      expect([b.is, c.is]).toEqual(['slow', 'slow']);
     });
 
     it('what it remembers of a dictation goes as it’s over, and not before', async () => {

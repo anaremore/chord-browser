@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Dictation, type Heard } from '../../src/main/dictation/session';
 import { quitInOrder, QUIT_LIMIT_MS } from '../../src/main/quit';
 
-const made = vi.hoisted(() => ({ packaged: false, opened: [] as string[], power: null as unknown, microphones: [] as { heard: unknown; options: unknown; closed: number; finished: number }[], engines: [] as { options: unknown; said: (message: unknown) => void; ended: () => void; sent: { session: number; piece: number }[]; told: number }[] }));
+const made = vi.hoisted(() => ({ packaged: false, opened: [] as string[], power: null as unknown, microphones: [] as { heard: unknown; options: unknown; closed: number; finished: number }[], engines: [] as { options: unknown; said: (message: unknown) => void; ended: () => void; sent: { session: number; piece: number }[]; told: number; forgot: number }[] }));
 vi.mock('electron', async () => {
   const { EventEmitter: Emitter } = await import('node:events');
   made.power = new Emitter();
@@ -24,9 +24,9 @@ vi.mock('../../src/main/dictation/microphone', () => ({
 }));
 vi.mock('../../src/main/dictation/page', () => ({
   startEnginePage: (options: unknown, said: (message: unknown) => void, ended: () => void) => {
-    const engine = { options, said, ended, sent: [] as { session: number; piece: number }[], told: 0 };
+    const engine = { options, said, ended, sent: [] as { session: number; piece: number }[], told: 0, forgot: 0 };
     made.engines.push(engine);
-    return { send: (piece: { session: number; piece: number }) => void engine.sent.push(piece), forget: () => undefined, end: () => void engine.told++ };
+    return { send: (piece: { session: number; piece: number }) => void engine.sent.push(piece), forget: () => void engine.forgot++, end: () => void engine.told++ };
   },
 }));
 vi.mock('../../src/main/dictation/memory', () => ({ lowMemory: () => false, memoryNow: () => ({}) }));
@@ -307,7 +307,9 @@ it('another model is chosen: a dictation is written to its end first, one that f
   await vi.advanceTimersByTimeAsync(0);
   expect((made.engines.at(-1)!.options as { model: { pinned: unknown } }).model.pinned).toBe(NEMOTRON);
   // And back, told to end before it ever started: it doesn't.
+  expect(made.engines.at(-1)!.forgot).toBe(0);
   t.service.act('w1', 'cancel');
+  expect(made.engines.at(-1)!.forgot).toBe(1);
   await vi.advanceTimersByTimeAsync(0);
   t.world.kind = 'after';
   t.service.modelChanged();
