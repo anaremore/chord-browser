@@ -178,6 +178,42 @@ describe('The acted tab’s sites’ background workers (#608)', () => {
     }
   });
 
+  it('a worker’s sends after one that was refused are held all the same: at once, between the refusal and what follows it, and later', async () => {
+    vi.useFakeTimers();
+    const asked: string[][] = [];
+    let answered: (a: 'deny') => void = () => undefined;
+    const t = yourTab({ targets: [worker('sw', 'service_worker', 'https://game.example/sw.js')] });
+    const action = await watch.beginUserAction(t.contents, 'chat:1', { ...t.deps, ask: (sites: string[]) => (asked.push(sites), new Promise<'deny'>((done) => (answered = done))) });
+    const sw = t.sessionOf('sw')!;
+    t.paused(sw, 'r1');
+    t.paused(sw, 'r2');
+    await vi.advanceTimersByTimeAsync(0);
+    // A send that comes in the middle: as Chord has asked for the first's refusal, before it lets the one that isn't there through.
+    const push = t.sent.push.bind(t.sent);
+    t.sent.push = (command) => {
+      const n = push(command);
+      if (command.method === 'Fetch.failRequest' && command.params['requestId'] === 'r1') t.paused(sw, 'between');
+      return n;
+    };
+    answered('deny');
+    await vi.advanceTimersByTimeAsync(0);
+    expect([t.answer('r1'), t.answer('r2')]).toEqual(['Fetch.failRequest', 'Fetch.failRequest']);
+    expect(t.answer('between')).not.toBe('Fetch.continueRequest');
+    t.paused(sw, 'r3');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(t.answer('r3')).not.toBe('Fetch.continueRequest');
+    expect(asked.length).toBeGreaterThan(1);
+    answered('deny');
+    await vi.advanceTimersByTimeAsync(0);
+    answered('deny');
+    await vi.advanceTimersByTimeAsync(0);
+    expect([t.answer('between'), t.answer('r3')]).toEqual(['Fetch.failRequest', 'Fetch.failRequest']);
+    // Nothing was ever let through there but the one that isn't.
+    expect(t.sent.filter((c) => c.method === 'Fetch.continueRequest' && c.session === sw).every((c) => c.params['requestId'] === 'none')).toBe(true);
+    action.end();
+    endUserLease(t.contents);
+  });
+
   it('a service worker’s send is held and asked about as the tab’s during the action and its tail; after, it goes', async () => {
     vi.useFakeTimers();
     const asked: string[][] = [];
@@ -193,6 +229,13 @@ describe('The acted tab’s sites’ background workers (#608)', () => {
     answered('deny');
     await vi.advanceTimersByTimeAsync(0);
     expect(t.answer('r1')).toBe('Fetch.failRequest');
+    // Then at once a request let go unchanged there, one that isn't: else Chromium installs each site's worker anew at every page
+    // load once this session ends (sends.ts, `drop`; assistant-workers.spec.ts has it for real).
+    const after = t.sent.slice(t.sent.findIndex((c) => c.method === 'Fetch.failRequest'));
+    expect(after.slice(0, 2)).toEqual([
+      { method: 'Fetch.failRequest', params: { requestId: 'r1', errorReason: 'BlockedByClient' }, session: sw },
+      { method: 'Fetch.continueRequest', params: { requestId: 'none' }, session: sw },
+    ]);
     await vi.advanceTimersByTimeAsync(TAIL_MS + 10);
     t.paused(sw, 'r2');
     await vi.advanceTimersByTimeAsync(0);

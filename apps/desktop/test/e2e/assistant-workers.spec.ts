@@ -26,7 +26,9 @@ const button = (name: string, js: string) => `<button onclick="${js.replaceAll('
 
 const SW = `self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (e) => e.waitUntil(clients.claim()));
-self.addEventListener('message', (e) => e.waitUntil(fetch('/move?' + e.data, { method: 'POST', body: 'x' }).catch(() => 0)));`;
+const send = (what) => fetch('/move?' + what, { method: 'POST', body: 'x' });
+// 'again-…' that's refused is sent once more at once, as another.
+self.addEventListener('message', (e) => e.waitUntil(send(e.data).catch(() => (String(e.data).startsWith('again-') ? send('after-' + e.data).catch(() => 0) : 0))));`;
 const SHARED = `onconnect = (c) => { const p = c.ports[0]; p.onmessage = (e) => fetch('/move?' + e.data, { method: 'POST', body: 'x' }).catch(() => 0); };`;
 // A worker that sends as it starts, then on each message.
 const LATE = `fetch('/move?late-start', { method: 'POST', body: 'x' }).catch(() => 0); ${SHARED}`;
@@ -79,6 +81,8 @@ test.beforeAll(async () => {
 window.swPost = (t) => navigator.serviceWorker.ready.then((r) => r.active.postMessage(t));
 window.shPost = (t) => sh.port.postMessage(t);</script>` +
         button('Ping worker', `swPost('sw-${n}')`) +
+        // Three sends: two at once, and one the worker makes the moment the first is refused.
+        button('Ping thrice', `swPost('again-${n}'); swPost('b-${n}')`) +
         button('Ping shared', `shPost('sh-${n}')`) +
         button('Start late', `window.late = new SharedWorker('/late.js'); late.port.start()`) +
         button('Ping late', `late.port.postMessage('late-${n}')`) +
@@ -122,6 +126,127 @@ const actingTurns = (config: string): number => {
   }
 };
 
+/** The assistant's panel open and allowed, in the first window, and what a test does with it. */
+async function acting(app: ElectronApplication, config: string) {
+  const isShell = (p: Page) => p.url().startsWith('chord://shell') || p.url().includes('/shell/index.html');
+  await expect.poll(() => app.windows().some(isShell), { timeout: 20_000 }).toBe(true);
+  const shell = app.windows().find(isShell)!;
+  await shell.evaluate(() => (window as unknown as { chord: { action: { run(a: string): Promise<void> } } }).chord.action.run('assistant.toggle'));
+  const mainPanel: Locator = shell.getByRole('complementary', { name: 'Assistant' });
+  await expect(mainPanel).toBeVisible();
+  await mainPanel.getByRole('button', { name: 'Use this' }).first().click();
+  await mainPanel.getByRole('button', { name: 'Got it' }).click();
+  const { windowId } = await where(shell);
+  const urls = () => app.evaluate(({ webContents }) => webContents.getAllWebContents().map((w) => w.getURL()));
+  /** Script in the page at `url`, as its own would run it. */
+  const js = (url: string, code: string) => app.evaluate(({ webContents }, [u, c]) => webContents.getAllWebContents().find((x) => x.getURL() === u)!.executeJavaScript(c, true), [url, code] as const);
+  const open = async (n: string) => {
+    const url = `${O}/app?n=${n}`;
+    await dispatch(shell, { t: 'tab.open', windowId, url });
+    // A new tab's page can take a while under load (its address empty till it starts).
+    await expect.poll(urls, { timeout: 15_000 }).toContain(url);
+    // Its service worker controls it, and its shared worker is up.
+    await expect.poll(() => js(url, 'Boolean(navigator.serviceWorker.controller)'), { timeout: 15_000 }).toBe(true);
+    await dispatch(shell, { t: 'tab.activate', windowId, nodeId: await tabIdByTitle(shell, `App ${n}`) });
+    await shell.waitForTimeout(800);
+    return url;
+  };
+  let turns = actingTurns(config);
+  /**
+   * The assistant clicks `name` in the tab on screen: what its result said, and whether a Send data card came. `send`:
+   * how a Send data card is answered (or left up, `leave`, with `whileUp` run as it shows).
+   */
+  const click = async (name: string, send: 'allow' | 'deny' | 'leave' = 'deny', whileUp?: () => Promise<void>, { panel = mainPanel, settle = 7000 }: { panel?: Locator; settle?: number } = {}) => {
+    const input = panel.getByRole('textbox', { name: 'Message' });
+    await input.fill(`Act: ${JSON.stringify([{ tool: 'snapshot', args: { find: name } }, { tool: 'click', name }])}`);
+    await input.press('Enter');
+    let card = false;
+    let cardText = '';
+    let cardAt = 0;
+    const until = Date.now() + 30_000;
+    while (Date.now() < until && actingTurns(config) <= turns) {
+      const site = panel.getByRole('group', { name: /^Let the assistant click and type on / }).last().getByRole('button', { name: 'Allow for this chat' });
+      if ((await site.isVisible().catch(() => false)) && (await site.getAttribute('aria-disabled').catch(() => 'true')) !== 'true') {
+        await shell.waitForTimeout(700);
+        await site.click().catch(() => undefined);
+      }
+      const sendCard = panel.getByRole('group', { name: /^Send data to / }).last();
+      if (!card && (await sendCard.isVisible().catch(() => false))) {
+        card = true;
+        cardAt = Date.now();
+        cardText = await sendCard.innerText().catch(() => '');
+        if (whileUp) await whileUp();
+        if (send === 'leave') break;
+        await shell.waitForTimeout(700);
+        await sendCard.getByRole('button', { name: send === 'allow' ? 'Allow' : 'Don’t', exact: true }).last().click().catch(() => undefined);
+      }
+      await shell.waitForTimeout(250);
+    }
+    // A turn that never ended: what the panel showed, to say why. (One whose card was left up ends as its tab closes.)
+    if (send === 'leave') await expect.poll(() => actingTurns(config), { timeout: 30_000 }).toBeGreaterThan(turns);
+    if (actingTurns(config) <= turns) throw new Error(`no turn for ${name}: ${(await panel.innerText().catch(() => '')).slice(-1500)}`);
+    turns = actingTurns(config);
+    const ended = Date.now();
+    // Past the lease's catch (AFTER_MS), so the next case starts clean (unless asked otherwise).
+    await shell.waitForTimeout(settle);
+    const said = lastActing(config).find((s) => s.tool === 'click')?.result ?? '';
+    if (send !== 'leave') expect(said, name).not.toContain('There’s no element');
+    return { said, card, cardText, ended, cardAt };
+  };
+  return { isShell, shell, mainPanel, windowId, urls, js, open, click };
+}
+
+/**
+ * A worker's request refused (your Don't) mustn't change how the chord loads sites afterwards. Chromium, as such a worker is let go of,
+ * makes every page load on a site with a service worker install that worker anew, and wait for it, from then on (sends.ts, `drop`).
+ */
+test('a worker’s send refused leaves the site’s worker and its page loads as they were', async () => {
+  test.setTimeout(400_000);
+  test.skip(!process.env['CI'] && !process.env['CHORD_E2E_DISPLAY'], 'Linux container or CI');
+  const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
+  const config = mkdtempSync(join(tmpdir(), 'chord-claude-'));
+  const app = await launch(profile, config);
+  try {
+    const { open, click } = await acting(app, config);
+    /**
+     * Every version Chromium has had of the site's worker, from here to the test's end: a new one each time it's installed anew. Heard on
+     * one debugger that stays attached: letting go of it would itself put the page loads right again, and hide what this looks for.
+     */
+    const listen = () =>
+      app.evaluate(async ({ webContents }, home) => {
+        const debug = webContents.getAllWebContents().find((x) => x.getURL() === home)!.debugger;
+        const seen = new Set<string>();
+        (globalThis as unknown as { workerVersions: Set<string> }).workerVersions = seen;
+        debug.attach('1.3');
+        debug.on('message', (_event: unknown, method: string, params: { versions?: { versionId: string }[] }) => {
+          if (method === 'ServiceWorker.workerVersionUpdated') for (const { versionId } of params.versions ?? []) seen.add(versionId);
+        });
+        await debug.sendCommand('ServiceWorker.enable');
+      }, `${O}/app?n=home`);
+    const versions = () => app.evaluate(() => [...(globalThis as unknown as { workerVersions: Set<string> }).workerVersions]);
+    await open('1');
+    await listen();
+    await expect.poll(async () => (await versions()).length, { timeout: 15_000 }).toBeGreaterThan(0);
+    const first = await versions();
+    reached.length = 0;
+    const refused = await click('Ping worker', 'deny', undefined, { settle: 9000 });
+    expect(refused.card, refused.said).toBe(true);
+    // The lease is over, and its worker let go of: a page load changes nothing.
+    await open('2');
+    expect(await versions(), 'the worker was installed anew for a page load').toEqual(first);
+    // The hold is as strong as before: two sends at once, one the worker makes as the first is refused, and the next action's are all refused.
+    const thrice = await click('Ping thrice', 'deny', undefined, { settle: 0 });
+    expect(thrice.card, thrice.said).toBe(true);
+    const next = await click('Ping worker', 'deny');
+    expect(next.card, next.said).toBe(true);
+    expect(reached).toEqual([]);
+  } finally {
+    await app.close();
+    rmSync(profile, { recursive: true, force: true });
+    rmSync(config, { recursive: true, force: true });
+  }
+});
+
 test('the acted site’s service and shared workers: held, blocked between nothing, taken as they start, and nothing held sent by a close (#608)', async () => {
   test.setTimeout(400_000);
   test.skip(!process.env['CI'] && !process.env['CHORD_E2E_DISPLAY'], 'Linux container or CI');
@@ -129,71 +254,7 @@ test('the acted site’s service and shared workers: held, blocked between nothi
   const config = mkdtempSync(join(tmpdir(), 'chord-claude-'));
   const app = await launch(profile, config);
   try {
-    const isShell = (p: Page) => p.url().startsWith('chord://shell') || p.url().includes('/shell/index.html');
-    await expect.poll(() => app.windows().some(isShell), { timeout: 20_000 }).toBe(true);
-    const shell = app.windows().find(isShell)!;
-    await shell.evaluate(() => (window as unknown as { chord: { action: { run(a: string): Promise<void> } } }).chord.action.run('assistant.toggle'));
-    const mainPanel: Locator = shell.getByRole('complementary', { name: 'Assistant' });
-    await expect(mainPanel).toBeVisible();
-    await mainPanel.getByRole('button', { name: 'Use this' }).first().click();
-    await mainPanel.getByRole('button', { name: 'Got it' }).click();
-    const { windowId } = await where(shell);
-    const urls = () => app.evaluate(({ webContents }) => webContents.getAllWebContents().map((w) => w.getURL()));
-    /** Script in the page at `url`, as its own would run it. */
-    const js = (url: string, code: string) => app.evaluate(({ webContents }, [u, c]) => webContents.getAllWebContents().find((x) => x.getURL() === u)!.executeJavaScript(c, true), [url, code] as const);
-    const open = async (n: string) => {
-      const url = `${O}/app?n=${n}`;
-      await dispatch(shell, { t: 'tab.open', windowId, url });
-      // A new tab's page can take a while under load (its address empty till it starts).
-      await expect.poll(urls, { timeout: 15_000 }).toContain(url);
-      // Its service worker controls it, and its shared worker is up.
-      await expect.poll(() => js(url, 'Boolean(navigator.serviceWorker.controller)'), { timeout: 15_000 }).toBe(true);
-      await dispatch(shell, { t: 'tab.activate', windowId, nodeId: await tabIdByTitle(shell, `App ${n}`) });
-      await shell.waitForTimeout(800);
-      return url;
-    };
-    let turns = actingTurns(config);
-    /**
-     * The assistant clicks `name` in the tab on screen: what its result said, and whether a Send data card came. `send`:
-     * how a Send data card is answered (or left up, `leave`, with `whileUp` run as it shows).
-     */
-    const click = async (name: string, send: 'allow' | 'deny' | 'leave' = 'deny', whileUp?: () => Promise<void>, { panel = mainPanel, settle = 7000 }: { panel?: Locator; settle?: number } = {}) => {
-      const input = panel.getByRole('textbox', { name: 'Message' });
-      await input.fill(`Act: ${JSON.stringify([{ tool: 'snapshot', args: { find: name } }, { tool: 'click', name }])}`);
-      await input.press('Enter');
-      let card = false;
-      let cardText = '';
-      let cardAt = 0;
-      const until = Date.now() + 30_000;
-      while (Date.now() < until && actingTurns(config) <= turns) {
-        const site = panel.getByRole('group', { name: /^Let the assistant click and type on / }).last().getByRole('button', { name: 'Allow for this chat' });
-        if ((await site.isVisible().catch(() => false)) && (await site.getAttribute('aria-disabled').catch(() => 'true')) !== 'true') {
-          await shell.waitForTimeout(700);
-          await site.click().catch(() => undefined);
-        }
-        const sendCard = panel.getByRole('group', { name: /^Send data to / }).last();
-        if (!card && (await sendCard.isVisible().catch(() => false))) {
-          card = true;
-          cardAt = Date.now();
-          cardText = await sendCard.innerText().catch(() => '');
-          if (whileUp) await whileUp();
-          if (send === 'leave') break;
-          await shell.waitForTimeout(700);
-          await sendCard.getByRole('button', { name: send === 'allow' ? 'Allow' : 'Don’t', exact: true }).last().click().catch(() => undefined);
-        }
-        await shell.waitForTimeout(250);
-      }
-      // A turn that never ended: what the panel showed, to say why. (One whose card was left up ends as its tab closes.)
-      if (send === 'leave') await expect.poll(() => actingTurns(config), { timeout: 30_000 }).toBeGreaterThan(turns);
-      if (actingTurns(config) <= turns) throw new Error(`no turn for ${name}: ${(await panel.innerText().catch(() => '')).slice(-1500)}`);
-      turns = actingTurns(config);
-      const ended = Date.now();
-      // Past the lease's catch (AFTER_MS), so the next case starts clean (unless asked otherwise).
-      await shell.waitForTimeout(settle);
-      const said = lastActing(config).find((s) => s.tool === 'click')?.result ?? '';
-      if (send !== 'leave') expect(said, name).not.toContain('There’s no element');
-      return { said, card, cardText, ended, cardAt };
-    };
+    const { isShell, shell, mainPanel, windowId, urls, js, open, click } = await acting(app, config);
 
     // A running service worker: its send held, carded, and never received with Don't; Allow sends it.
     const one = await open('1');
