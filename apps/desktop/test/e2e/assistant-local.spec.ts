@@ -177,7 +177,7 @@ test('The assistant on a model on this computer: chosen in Settings, says it’s
   try {
     let shell = await shellOf(app);
     // A new profile, with Ollama running: off, and not even looked for, past launch's own look at the apps (after-launch.ts).
-    await expect(shell.getByRole('button', { name: /assistant/i }).first()).toBeVisible();
+    await expect(shell.getByRole('button', { name: 'New tab' }).first()).toBeVisible();
     await shell.waitForTimeout(3000);
     expect(ollama.paths).toEqual([]);
 
