@@ -86,10 +86,9 @@ const setProxy = (app: ElectronApplication, on: boolean) => app.evaluate((_elect
 
 test('`--check-dictation-engine`: says ok and quits; a missing file fails it', async () => {
   const check = (folder: string) => {
-    const profile = mkdtempSync(join(tmpdir(), 'chord-engine-check-'));
     const env: Record<string, string> = { ...(process.env as Record<string, string>) };
     delete env['ELECTRON_RUN_AS_NODE'];
-    const run = spawnSync(electronPath as unknown as string, [folder, '--check-dictation-engine', `--user-data-dir=${profile}`], { env, encoding: 'utf8', timeout: 60_000 });
+    const run = spawnSync(electronPath as unknown as string, [folder, '--check-dictation-engine'], { env, encoding: 'utf8', timeout: 60_000 });
     return { code: run.status, said: run.stdout };
   };
   expect(check(appDir)).toEqual({ code: 0, said: expect.stringContaining('Dictation engine: ok') });
@@ -149,7 +148,7 @@ test.describe('starting and ending', () => {
   });
 
   test('nothing it stores is there the next time, and it’s given nothing of Chord’s', async () => {
-    // What's in its database and cache, then something put in both. And every name in its global scope that a plain worker hasn't.
+    // What's in its database, then something put there. And every name in its global scope that a plain worker hasn't.
     const worker = `
       const open = () => new Promise((done, fail) => { const r = indexedDB.open('kept', 1); r.onupgradeneeded = () => r.result.createObjectStore('words'); r.onsuccess = () => done(r.result); r.onerror = fail; });
       const asked = (r) => new Promise((done, fail) => { r.onsuccess = () => done(r.result); r.onerror = fail; });
@@ -181,7 +180,7 @@ test.describe('starting and ending', () => {
   });
 });
 
-test('every channel of Chord’s refuses a page at the engine’s address; the passwords agent’s answers null', async () => {
+test('every channel of Chord’s refuses a page at the engine’s address, and none listens to it; the passwords agent’s answers null', async () => {
   const env: Record<string, string> = { ...(process.env as Record<string, string>), CHORD_USER_DATA: mkdtempSync(join(tmpdir(), 'chord-e2e-')) };
   delete env['ELECTRON_RUN_AS_NODE'];
   env['CHORD_IMPORT_ROOT'] = join(env['CHORD_USER_DATA']!, 'no-browsers');
@@ -190,7 +189,7 @@ test('every channel of Chord’s refuses a page at the engine’s address; the p
   writeFileSync(preload, "const { contextBridge, ipcRenderer } = require('electron'); contextBridge.exposeInMainWorld('ask', (channel) => ipcRenderer.invoke(channel, {}).then((answer) => 'answered ' + JSON.stringify(answer), (error) => String(error)));");
   const app = await watchForMainErrors(await electron.launch({ chromiumSandbox: true, args: [appDir, '--no-first-run'], env, cwd: appDir }));
   try {
-    const answers = await app.evaluate(async ({ ipcMain, session, WebContentsView }, path) => {
+    const { answers, listened } = await app.evaluate(async ({ ipcMain, session, WebContentsView }, path) => {
       const ses = session.fromPartition('a-taken-over-engine');
       ses.protocol.handle('chord', () => new Response('<!doctype html>', { headers: { 'content-type': 'text/html' } }));
       const view = new WebContentsView({ webPreferences: { session: ses, sandbox: true, contextIsolation: true, preload: path } });
@@ -199,9 +198,13 @@ test('every channel of Chord’s refuses a page at the engine’s address; the p
       const channels = [...(ipcMain as unknown as { _invokeHandlers: Map<string, unknown> })._invokeHandlers.keys(), ...(view.webContents.ipc as unknown as { _invokeHandlers: Map<string, unknown> })._invokeHandlers.keys()];
       const said: [string, string][] = [];
       for (const channel of channels) said.push([channel, (await view.webContents.executeJavaScript(`ask(${JSON.stringify(channel)})`)) as string]);
+      // And the ones that answer nothing: listeners on every page's channel, and on this one's.
+      const listened = [...ipcMain.eventNames(), ...view.webContents.ipc.eventNames()].map(String);
       view.webContents.close();
-      return said;
+      return { answers: said, listened };
     }, preload);
+    // Electron's own two, so an `error` event throws nowhere.
+    expect(listened.filter((name) => name !== 'error')).toEqual([]);
     expect(answers.length).toBeGreaterThan(100);
     // Not Chord's: Electron's own, for textures shared between processes, which finds none.
     const chords = answers.filter(([channel]) => !channel.startsWith('IMPORT_SHARED_TEXTURE_'));

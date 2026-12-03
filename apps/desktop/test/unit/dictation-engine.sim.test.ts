@@ -13,8 +13,8 @@ interface Fake {
   given: EnginePiece[];
   told: number | null;
   gone: boolean;
-  /** When it was started, loaded, last given a piece, and last had nothing to do. */
-  since: { started: number; given: number | null; idle: number | null; ready: boolean };
+  /** When it was started, whether it's loaded, when it was given the piece it has, and since when it's had nothing to do (from its start: a minute's rest runs from `warm`). */
+  since: { started: number; given: number | null; idle: number; ready: boolean };
   /** It said something it shouldn't have, or that it couldn't. */
   broke: boolean;
   say(message: unknown): void;
@@ -51,7 +51,7 @@ async function run(sim: Sim): Promise<void> {
     if (low) return 'memory';
     if (!e.since.ready) return now - e.since.started >= LOAD_MS || finished.some((at) => now - at === AFTER_MS) ? 'slow to load' : null;
     if (e.since.given !== null) return now - e.since.given >= PIECE_MS || finished.some((at) => now - at === AFTER_MS) ? 'slow' : null;
-    return now - (e.since.idle ?? now) >= IDLE_MS ? 'idle' : null;
+    return now - e.since.idle >= IDLE_MS ? 'idle' : null;
   };
 
   /** The test's own list of tokens: each letter is its character's number. */
@@ -66,12 +66,12 @@ async function run(sim: Sim): Promise<void> {
         given: [],
         told: null,
         gone: false,
-        since: { started: Date.now(), given: null, idle: null, ready: false },
+        since: { started: Date.now(), given: null, idle: Date.now(), ready: false },
         broke: false,
         say: (message) => {
           const m = (message ?? {}) as Partial<EnginePiece> & { says?: string; tokens?: unknown };
           const asked = fake.since.given !== null ? fake.given.at(-1) : undefined;
-          if (!fake.since.ready && m.says === 'ready') fake.since = { ...fake.since, ready: true, idle: Date.now() };
+          if (!fake.since.ready && m.says === 'ready') fake.since.ready = true;
           else if (asked && m.says === 'tokens' && m.session === asked.session && m.piece === asked.piece && m.tokens instanceof Uint16Array) fake.since = { ...fake.since, given: null, idle: Date.now() };
           else fake.broke = true;
           said(message);

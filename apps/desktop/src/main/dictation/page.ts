@@ -150,12 +150,17 @@ export function startEnginePage(options: EnginePageOptions, said: (message: unkn
     if (!page.contents.isDestroyed()) page.contents.close();
     void page.ses.clearStorageData().catch(() => undefined).finally(ended);
   };
-  const end = () => {
+  /** Its process now, whichever it has: closing a page doesn't promise that it ends, and the next one waits for that. `render-process-gone` follows. */
+  const close = () => {
+    ending = true;
     // Over: its process is gone, and its number may be another program's by now.
+    if (!over && !(page && endProcess(page.contents))) gone();
+  };
+  const end = () => {
     if (ending || over) return;
     ending = true;
-    // Closing a page doesn't promise that its process ends, and the next one waits for that. `render-process-gone` follows.
-    if (page && !endProcess(page.contents)) gone();
+    // No page yet: `open` sees that it's ending.
+    if (page) close();
   };
   port.on('message', ({ data }) => {
     if (!ending) said(data);
@@ -188,18 +193,13 @@ export function startEnginePage(options: EnginePageOptions, said: (message: unkn
     contents.on('render-process-gone', gone);
     contents.on('destroyed', gone);
     await contents.loadURL(`${ENGINE_ORIGIN}/`);
-    if (ending || over) return;
+    // Told to end while it loaded: the kill may have hit the process it was leaving for this one, and then nobody says it's gone.
+    if (ending || over) return close();
     contents.postMessage('port', null, [theirs]);
     port.start();
     port.postMessage({ threads: options.threads, check: options.check ?? false });
   };
-  open().catch(() => {
-    if (page) end();
-    else {
-      ending = true;
-      gone();
-    }
-  });
+  open().catch(close);
 
   return { send: (piece) => port.postMessage(piece), end };
 }

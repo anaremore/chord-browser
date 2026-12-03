@@ -7,7 +7,7 @@ import { EventEmitter } from 'node:events';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { FakeContents, FakeView } from './fake-view';
 
-const made = vi.hoisted(() => ({ views: [] as { page: unknown }[], pages: [] as unknown[], loads: true }));
+const made = vi.hoisted(() => ({ views: [] as { page: unknown }[], pages: [] as unknown[], loads: true as boolean | Promise<void>, pid: 4242 }));
 
 vi.mock('electron', async () => {
   const { EventEmitter: Emitter } = await import('node:events');
@@ -26,8 +26,9 @@ vi.mock('electron', async () => {
     WebContentsView: class extends View {
       constructor(options: ConstructorParameters<typeof View>[0]) {
         super(options);
-        Object.assign(this.page, { session: options?.webPreferences?.['session'], getOSProcessId: () => 4242, setWebRTCIPHandlingPolicy: v.fn(), forcefullyCrashRenderer: v.fn() });
+        Object.assign(this.page, { session: options?.webPreferences?.['session'], getOSProcessId: () => made.pid, setWebRTCIPHandlingPolicy: v.fn(), forcefullyCrashRenderer: v.fn() });
         if (!made.loads) this.page.loadURL.mockRejectedValue(new Error('ERR_FAILED'));
+        else if (made.loads !== true) this.page.loadURL.mockReturnValue(made.loads);
         made.views.push(this);
         made.pages.push(this.page);
       }
@@ -67,6 +68,7 @@ beforeEach(() => {
   made.views.length = 0;
   made.pages.length = 0;
   made.loads = true;
+  made.pid = 4242;
   vi.clearAllMocks();
   kill?.mockRestore();
   kill = vi.spyOn(process, 'kill').mockReturnValue(true);
@@ -127,6 +129,50 @@ describe('the engine page’s end', () => {
     expect(kill).toHaveBeenCalledTimes(1);
     t.page().emit('render-process-gone');
     await settle();
+    expect(t.ended).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['loads', 'fails to'])('told to end while it loads, as it moves to another process, and then it %s: that one is ended too', async (how) => {
+    let settled!: { loads(): void; fails(): void };
+    made.loads = new Promise<void>((resolve, reject) => (settled = { loads: resolve, fails: () => reject(new Error('ERR_ABORTED')) }));
+    const t = start();
+    await settle();
+    t.run.end();
+    // The kill hit the process it was leaving, so nobody says that this page's is gone.
+    made.pid = 4343;
+    if (how === 'loads') settled.loads();
+    else settled.fails();
+    await settle();
+    expect(kill.mock.calls).toEqual([[4242, 'SIGKILL'], [4343, 'SIGKILL']]);
+    expect(t.ended).not.toHaveBeenCalled();
+    t.page().emit('render-process-gone');
+    await settle();
+    expect(t.ended).toHaveBeenCalledTimes(1);
+  });
+
+  it('a crash while it loads, and the load then fails: ended once, and the number it had isn’t killed', async () => {
+    let fails!: () => void;
+    made.loads = new Promise<void>((_resolve, reject) => (fails = () => reject(new Error('ERR_FAILED'))));
+    const t = start();
+    await settle();
+    // Electron takes a moment to destroy a page that's closed.
+    t.page().close.mockImplementation(() => undefined);
+    t.page().emit('render-process-gone');
+    fails();
+    await settle();
+    expect(t.ended).toHaveBeenCalledTimes(1);
+    expect(kill).not.toHaveBeenCalled();
+  });
+
+  // On macOS and Linux `kill(0)` ends every process of Chord's own group, and a number below 0 another's.
+  it.each([['none', 0], ['a wrong one', -1], ['main’s own', process.pid]])('a page whose process number is %s: nothing is killed, and it’s closed', async (_what, pid) => {
+    made.pid = pid;
+    const t = start();
+    await settle();
+    t.run.end();
+    await settle();
+    expect(kill).not.toHaveBeenCalled();
+    expect(t.page().close).toHaveBeenCalled();
     expect(t.ended).toHaveBeenCalledTimes(1);
   });
 
