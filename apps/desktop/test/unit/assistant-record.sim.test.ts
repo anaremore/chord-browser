@@ -1,17 +1,24 @@
 /**
- * Random turns in one chat, from a seed (S23 slice 1a), through the real service: asking, answering, reading, stopping, switching
- * between Claude Code, Codex and a model here, queueing, retrying, editing an earlier question, sessions dropped and gone, saves
- * that fail, a relaunch, an import, a chat from a file, and turns an older Chord wrote. Beside it, a plain model of what each app was really given and told.
+ * Random turns in one chat, from a seed (S23 slice 1a), through the real service and the real database: asking, answering, reading,
+ * stopping, switching between Claude Code, Codex and a model here, queueing, retrying, editing an earlier question, sessions
+ * dropped and gone, saves that fail anywhere, a relaunch, an import, a chat from a file, and an older Chord that went on with it.
+ * The apps are faked. Beside it, a plain model of what each app was really given and told.
  *
  * After every step:
  * - **No cloud app has anything that was asked or answered on this computer** (#711's stopgap, which stays on until there's a
  *   card), nor anything the chat doesn't say it was given.
+ * - **A cloud app has everything else of the chat** by the time it's asked something: its session was given it, or wrote it.
  * - **No answer, and no app's row, is missing an address behind what that app was told:** unknown counts as all of them.
- * - **The chat never says that nothing has left when something has,** and no item says it went to fewer than it did.
- * - What's on the disk says the same as what's in memory: a relaunch reads it back.
+ * - **The chat never says that nothing has left when something has.**
+ *
+ * And at the end, deleting the chats gives back every copy an app ever made of them, but for those an older Chord forgot.
  */
-import { addressesOf, appOf, marksOf, savedApps, stayedHere, type AssistantMessage, type AssistantProvider, type AssistantThread } from '@chord/core';
-import { describe, expect, it } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { appOf, marksOf, siteBehind, sitesBehind, stayedHere, type AssistantMessage, type AssistantProvider, type AssistantThread } from '@chord/core';
+import { ChordDatabase } from '@chord/data/db';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { atRestSoon as settle, made, setup, started, tool, type Fake } from './assistant-chat-kit';
 
 class Rng {
@@ -39,72 +46,117 @@ const PICK: Record<AssistantProvider, Record<string, unknown>> = {
   codex: { do: 'model', provider: 'codex', model: null },
   ollama: { do: 'model', provider: 'ollama', model: 'm:1b' },
 };
+/** Saves that can fail: a full disk. */
+const SAVES = new Set(['saveGiven', 'saveThread', 'saveMessage']);
+
+let dir = '';
+let file = 0;
+beforeAll(() => void (dir = mkdtempSync(join(process.env['CHORD_TEST_TEMP'] ?? tmpdir(), 'chord-record-sim-'))));
+afterAll(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
 
 async function run(seed: number, steps: number): Promise<{ problems: string[]; trace: string[]; did: Set<string> }> {
   const rng = new Rng(seed);
   const trace: string[] = [];
   const problems: string[] = [];
   const did = new Set<string>();
+  const db = new ChordDatabase(join(dir, `${++file}.db`));
+  const raw = (text: string, ...values: (string | number | null)[]) => (db as unknown as { sql(t: string): { run(...v: unknown[]): void } }).sql(text).run(...values);
+  /** The chance that a save fails, while one may. */
+  let failing = 0;
+  const store = {
+    assistant: async (op: { op: string }) => {
+      if (SAVES.has(op.op) && failing > 0 && rng.chance(failing)) throw new Error('disk full');
+      return structuredClone(db.assistant(op as never));
+    },
+  };
   const first = rng.pick(['claude', 'codex', 'ollama'] as const);
   // Some begin with a chat from a file, whose turns say nothing of themselves (G8).
   const fromFile = rng.chance(0.25);
   const turns = (['user', 'assistant'] as const).map((role, i): AssistantMessage => ({ id: `f${i}`, threadId: 'file', createdAt: i, body: role === 'user' ? { role, text: 'file-user-', attachments: [] } : { role, text: 'file-answer-', citations: [], status: 'done' } }));
-  const file: AssistantThread = { id: 'file', chordId: 'c1', title: 'From a file', provider: first, model: first === 'ollama' ? 'm:1b' : null, providerSessionId: null, scope: 'ask', createdAt: 1, updatedAt: 1, lastUsedAt: Date.now(), importedAt: 5 };
-  const t = setup(fromFile ? [{ thread: file, messages: turns }] : [], first);
+  const thread: AssistantThread = { id: 'file', chordId: 'c1', title: 'From a file', provider: first, model: first === 'ollama' ? 'm:1b' : null, providerSessionId: null, scope: 'ask', createdAt: 1, updatedAt: 1, lastUsedAt: Date.now(), importedAt: 5 };
+  if (fromFile) db.importAssistant('i1', [thread], turns);
+  const t = setup([], first, store as never);
   let app = t.start();
   await app.inner.opened;
   let n = 0;
-  /** Each session's id, as its app says it once. */
-  const named = new Set<Fake>();
+
   /** Every address a session's model was really told of, also what it goes on with from its app's earlier sessions. */
   const told = new Map<string, Set<string>>();
   const toldOf = (chat: string, p: string) => told.get(`${chat} ${p}`) ?? told.set(`${chat} ${p}`, new Set()).get(`${chat} ${p}`)!;
   /** What was asked and answered where: a word of its own for each, the chat's it's in, and who was given it. */
   const words = new Map<string, { chat: string; here: boolean; by: string; given: Set<string>; behind: Set<string> }>();
   // Nobody knows where they were made, so a file's chat with a local model never goes to a cloud app (core's localPart).
-  if (fromFile) for (const m of turns) words.set((m.body as { text: string }).text, { chat: 'file', here: first === 'ollama', by: first, given: new Set(), behind: new Set(['https://file.example/']) });
+  if (fromFile) for (const m of turns) words.set((m.body as { text: string }).text, { chat: 'file', here: first === 'ollama', by: first, given: new Set(), behind: new Set(['file.example']) });
+  /** What each saved session has in it, by its id, and each running one. */
+  const inSession = new Map<string, Set<string>>();
+  const of = new Map<Fake, Set<string>>();
+  const wordsOf = (s: Fake) => of.get(s) ?? of.set(s, (s.resumeId ? inSession.get(s.resumeId) : undefined) ?? new Set()).get(s)!;
+  /** Every copy of a chat that an app made, until it's deleted, and those an older Chord put another's id in place of. */
+  const copies = new Set<string>();
+  const forgotten = new Set<string>();
+  const deleted = new Set<string>();
+  const ready = (a: typeof app) => ((a.service as unknown as { deleteProviderCopy(c: { providerSessionId: string }): Promise<boolean> }).deleteProviderCopy = async (c) => Boolean(deleted.add(c.providerSessionId)));
+  ready(app);
+
   const shownChat = async () => (await app.view()).thread?.id ?? null;
-  const saved = (id: string) => t.threads.get(id)!;
-  /** A retry is another message with the same words. */
-  const messagesOf = (id: string, word: string) => (saved(id)?.messages ?? []).filter((m) => (m.body.role === 'user' || m.body.role === 'assistant') && m.body.text.includes(word));
+  const saved = (id: string) => db.assistant({ op: 'thread', threadId: id }) as { thread: AssistantThread | null; messages: AssistantMessage[] };
+  const has = (m: AssistantMessage, word: string) => (m.body.role === 'user' || m.body.role === 'assistant') && m.body.text.includes(word);
   const seen = new Map<Fake, number>();
-  let failing = false;
-  const store = () => (app.service as unknown as { persistence: { assistant(op: { op: string }): Promise<unknown> } }).persistence;
-  const real = store().assistant;
-  store().assistant = async (op) => (failing && (op.op === 'saveGiven' || op.op === 'saveThread') ? Promise.reject(new Error('disk full')) : real(op));
 
   /** Whatever the sessions were given since last looked: noted, and checked against what the chat says. */
   const look = async () => {
     const chat = await shownChat();
     for (const s of made as Fake[]) {
+      if (s.provider === 'claude') name(s, s.newSessionId);
       for (const text of s.sent.slice(seen.get(s) ?? 0)) {
-        const of = [...words].filter(([word]) => text.includes(word));
-        const where = of.at(-1)?.[1].chat ?? chat!;
-        for (const [word, w] of of) {
+        const said = [...words].filter(([word]) => text.includes(word));
+        const where = said.at(-1)?.[1].chat || chat!;
+        const { messages } = saved(where);
+        for (const [word, w] of said) {
           // A question that waited is where it went, not where it was asked.
-          if (!w.by && w.chat !== 'file') w.here = messagesOf(w.chat, word).some((m) => m.body.role === 'user' && m.body.local);
+          if (!w.by && w.chat !== 'file') w.here = messages.some((m) => has(m, word) && m.body.role === 'user' && m.body.local);
           if (s.provider !== 'ollama' && w.here) problems.push(`${s.provider} was given ${word}, which stayed here`);
           w.given.add(s.provider);
+          wordsOf(s).add(word);
           for (const a of w.behind) toldOf(where, s.provider).add(a);
-          const sent = messagesOf(w.chat, word).map((m) => marksOf(m).sent);
+          // (A retry is another message with the same words.)
+          const sent = messages.filter((m) => has(m, word)).map((m) => marksOf(m).sent);
           if (s.provider !== 'ollama' && !sent.some((x) => x === 'unknown' || x.some((g) => g.app === s.provider))) problems.push(`${word} went to ${s.provider}, and says ${JSON.stringify(sent)}`);
         }
-        if (/Attached: /.test(text)) toldOf(where, s.provider).add('https://on-screen.example/');
+        if (/Attached: /.test(text)) toldOf(where, s.provider).add('on-screen.example');
+        // All of the chat before it that any cloud app has, or that an older Chord or a file brought, it has by now.
+        const request = messages.findLast((m) => m.body.role === 'user' && text.includes((m.body as { text: string }).text));
+        if (s.provider !== 'ollama' && request)
+          for (const m of messages.slice(0, messages.indexOf(request))) {
+            const word = [...words].find(([x]) => has(m, x));
+            if (!word || word[1].here || wordsOf(s).has(word[0])) continue;
+            // A question that never went (it couldn't be saved) isn't sent later by itself.
+            const { sent } = marksOf(m);
+            if (m.body.role === 'user' && sent !== 'unknown' && !sent.some((g) => g.request)) continue;
+            if ([...word[1].given].some((p) => p !== 'ollama') || word[1].chat === 'file') problems.push(`${s.provider} was asked something, and never got ${word[0]}`);
+          }
       }
       seen.set(s, s.sent.length);
     }
   };
+  const name = (s: Fake, id: string) => {
+    if (s.resumeId) return;
+    if (!inSession.has(id)) inSession.set(id, wordsOf(s));
+    copies.add(id);
+  };
+  const chats = () => (db.assistant({ op: 'threads', chordId: 'c1', limit: 100 }).threads ?? []).map((x) => x.id);
   const check = async () => {
     await look();
-    for (const [id, { thread, messages }] of t.threads) {
-      const gone = [...words.values()].some((w) => w.chat === id && [...w.given].some((p) => p !== 'ollama'));
-      if ((gone || id === 'file') && stayedHere(thread, messages)) problems.push(`${id} says that nothing has left`);
+    for (const id of chats()) {
+      const { thread: chat, messages } = saved(id);
+      const gone = id === 'file' || [...words.values()].some((w) => w.chat === id && [...w.given].some((p) => p !== 'ollama'));
+      if (gone && stayedHere(chat, messages)) problems.push(`${id} says that nothing has left`);
       for (const p of ['claude', 'codex', 'ollama'] as const) {
-        const row = appOf(thread, p);
+        const row = appOf(chat!, p);
         for (const a of toldOf(id, p)) if (row.told !== 'unknown' && !row.told.includes(a)) problems.push(`${p} was told of ${a}, and its row has ${JSON.stringify(row.told)}`);
       }
       for (const m of messages) {
-        const word = m.body.role === 'assistant' ? [...words].find(([w]) => (m.body as { text: string }).text.includes(w)) : undefined;
+        const word = m.body.role === 'assistant' ? [...words].find(([w]) => has(m, w)) : undefined;
         if (!word) continue;
         const { by, from } = marksOf(m);
         for (const a of word[1].behind) if (from !== 'unknown' && !from.includes(a)) problems.push(`${word[0]} has ${a} behind it, and says ${JSON.stringify(from)}`);
@@ -118,35 +170,39 @@ async function run(seed: number, steps: number): Promise<{ problems: string[]; t
     const s = id ? (app.inner.live.get(id)?.session as Fake | undefined) : undefined;
     return s?.busy ? s : undefined;
   };
-  const ask = async () => {
-    const word = `asked-${++n}-`;
-    const before = await shownChat();
-    const p = await provider();
-    words.set(word, { chat: before ?? '', here: p === 'ollama', by: '', given: new Set(), behind: new Set() });
-    await app.act({ do: 'send', text: word });
+  const restart = async () => {
     await settle();
-    const w = words.get(word)!;
-    w.chat = (await shownChat())!;
+    await app.service.quit();
+    // What was queued in the one before goes with it.
+    started.length = 0;
+  };
+  const start = async () => {
+    app = t.start();
+    ready(app);
+    await app.inner.opened;
   };
 
   for (let i = 0; i < steps && problems.length === 0; i++) {
     const busy = await live();
     const roll = rng.next();
-    failing = rng.chance(0.06);
-    if (failing) did.add('a save that fails');
+    failing = rng.chance(0.12) ? rng.pick([0.2, 0.5, 1]) : 0;
+    if (failing) did.add('saves that fail');
     const say = (what: string) => {
       did.add(what);
-      trace.push(`${what}${failing ? ', and nothing can be saved' : ''}`);
+      trace.push(`${what}${failing ? `, and ${failing * 100}% of saves fail` : ''}`);
     };
-    if (busy && !named.has(busy) && busy.provider !== 'ollama') {
-      named.add(busy);
-      busy.events.onSessionId(busy.resumeId ?? `${busy.provider}-session-${named.size}`);
+    if (busy && busy.provider !== 'ollama' && rng.chance(0.8)) {
+      // Claude Code is told which id to use; Codex says its own, the same each time it goes on with one.
+      const id = busy.resumeId ?? (busy.provider === 'claude' ? busy.newSessionId : ((busy as Fake & { id?: string }).id ??= `codex-session-${seed}-${++n}`));
+      name(busy, id);
+      busy.events.onSessionId(id);
     }
     if (roll < 0.28 && busy) {
       const word = `answer-${++n}-`;
       const id = (await shownChat())!;
-      say(`${busy.provider} answers ${word}`.replace(/ answer-.*/, ' answers'));
+      say(`${busy.provider} answers`);
       words.set(word, { chat: id, here: busy.provider === 'ollama', by: busy.provider, given: new Set([busy.provider]), behind: new Set(toldOf(id, busy.provider)) });
+      wordsOf(busy).add(word);
       busy.events.onText(word);
       busy.busy = false;
       busy.events.onTurnEnd(rng.chance(0.85) ? { status: 'done' } : { status: 'error', error: { kind: 'other', message: 'no' } });
@@ -155,17 +211,22 @@ async function run(seed: number, steps: number): Promise<{ problems: string[]; t
       say('reads');
       const urls = Array.from({ length: 1 + rng.int(2) }, () => `https://site-${rng.int(6)}.example/`);
       const known = rng.chance(0.9);
-      tool.answer = () => ({ text: `words of ${urls.join(' ')}`, ...(known ? { from: addressesOf(urls) } : {}) });
+      tool.answer = () => ({ text: `words of ${urls.join(' ')}`, ...(known ? { from: sitesBehind(urls) } : {}) });
       const id = (await shownChat())!;
       const out = await busy.events.onTool('read_tab', { tab_id: 't1' });
-      if (out.text?.includes('words of')) for (const a of urls) toldOf(id, busy.provider).add(a);
-    } else if (roll < 0.56 && busy) {
+      if (out.text?.includes('words of')) for (const a of urls) toldOf(id, busy.provider).add(siteBehind(a)!);
+    } else if (roll < 0.56) {
       say('stops');
+      const asking = rng.chance(0.5) && !busy ? ask() : null;
+      // Also as a message is on its way.
+      if (asking) for (let k = rng.int(12); k > 0; k--) await Promise.resolve();
       await app.act({ do: 'stop' });
+      await asking;
       await settle();
     } else if (roll < 0.72) {
       say(busy ? 'queues' : 'asks');
       await ask();
+      await settle();
     } else if (roll < 0.8) {
       const to = rng.pick(['claude', 'codex', 'ollama'] as const);
       say(`picks ${to}`);
@@ -178,6 +239,8 @@ async function run(seed: number, steps: number): Promise<{ problems: string[]; t
       await settle();
     } else if (roll < 0.88 && busy?.resumeId) {
       say('a saved session is gone');
+      // The app's copy is gone with it.
+      inSession.delete(busy.resumeId);
       busy.alive = false;
       busy.events.onExit({ kind: 'resume-failed', message: 'gone' });
       await settle();
@@ -187,55 +250,90 @@ async function run(seed: number, steps: number): Promise<{ problems: string[]; t
       await settle();
     } else if (roll < 0.94) {
       const id = await shownChat();
-      const asked = id ? saved(id)?.messages.filter((m) => m.body.role === 'user') : [];
-      if (!asked?.length) continue;
+      const asked = id ? saved(id).messages.filter((m) => m.body.role === 'user') : [];
+      if (!asked.length) continue;
       say('edits an earlier question');
-      await app.act({ do: 'reuseImages', messageId: rng.pick(asked).id });
+      await app.act({ do: 'reuse', messageId: rng.pick(asked).id, images: rng.chance(0.5) });
     } else if (roll < 0.95) {
       say('an import lands');
       await app.service.importChanged();
     } else if (roll < 0.97) {
-      failing = false;
+      failing = 0;
       say('relaunches');
-      await settle();
-      await app.service.quit();
-      // What was queued in the one before goes with it.
-      started.length = 0;
-      app = t.start();
-      store().assistant = async (op) => (failing && (op.op === 'saveGiven' || op.op === 'saveThread') ? Promise.reject(new Error('disk full')) : real(op));
-      await app.inner.opened;
+      await restart();
+      await start();
     } else {
-      // The profile was opened in an older Chord meanwhile: turns with no marks, and it may have sent them anywhere.
+      // The profile was opened in an older Chord meanwhile (it knows of no marks, and goes on with the one session it sees).
       const id = await shownChat();
-      // (Nor one whose own save failed: there's nothing on the disk to go on with.)
-      if (!id || busy || !saved(id) || (await provider()) === 'ollama') continue;
-      failing = false;
+      const chat = id ? saved(id).thread : null;
+      if (!id || !chat || busy || chat.provider === 'ollama') continue;
+      failing = 0;
       say('an older Chord goes on with it');
-      await app.service.quit();
-      const { messages } = saved(id);
-      const old = (role: 'user' | 'assistant'): AssistantMessage => {
+      await restart();
+      const now = saved(id).thread!;
+      // What couldn't be saved before was, as it quit: with a local model now, which an older Chord doesn't go on with.
+      if (now.provider === 'ollama') {
+        await start();
+        continue;
+      }
+      const olds = (['user', 'assistant'] as const).map((role) => {
         const word = `${role}-${++n}-`;
-        words.set(word, { chat: id, here: false, by: saved(id).thread.provider, given: new Set([saved(id).thread.provider]), behind: new Set(['https://older.example/']) });
-        return { id: `z${String(n).padStart(6, '0')}`, threadId: id, createdAt: Date.now(), body: role === 'user' ? { role, text: word, attachments: [] } : { role, text: word, citations: [], status: 'done' } };
-      };
-      messages.push(old('user'), old('assistant'));
-      // It resumed that app's session, and wrote its id as it does: another one.
-      const thread = saved(id).thread as AssistantThread;
-      thread.providerSessionId = `older-session-${n}`;
-      // As chord-data reads such a row back: nothing is known of that session.
-      thread.apps = savedApps(thread, thread.apps ?? [], false);
-      // What was queued in the one before goes with it.
-      started.length = 0;
-      app = t.start();
-      store().assistant = async (op) => (failing && (op.op === 'saveGiven' || op.op === 'saveThread') ? Promise.reject(new Error('disk full')) : real(op));
-      await app.inner.opened;
+        words.set(word, { chat: id, here: false, by: now.provider, given: new Set([now.provider]), behind: new Set(['older.example']) });
+        raw('INSERT INTO assistant_message (id, thread_id, role, text, body, created_at) VALUES (?, ?, ?, ?, ?, ?)', `z${String(n).padStart(6, '0')}`, id, role, word, JSON.stringify(role === 'user' ? { role, text: word, attachments: [] } : { role, text: word, citations: [], status: 'done' }), Date.now());
+        return word;
+      });
+      for (const a of ['older.example']) toldOf(id, now.provider).add(a);
+      const was = now.providerSessionId;
+      if (was && inSession.has(was) && rng.chance(0.6)) {
+        // It went on with it, under the same id.
+        for (const word of olds) inSession.get(was)!.add(word);
+      } else {
+        // Or began another, with the chat's turns, and wrote its id over the one before.
+        const another = `older-session-${seed}-${n}`;
+        if (was) forgotten.add(was);
+        inSession.set(another, new Set([...words].filter(([, w]) => w.chat === id && !w.here).map(([word]) => word)));
+        copies.add(another);
+        raw('UPDATE assistant_thread SET provider_session_id = ? WHERE id = ?', another, id);
+      }
+      await start();
     }
-    failing = false;
+    failing = 0;
     await settle();
     await check();
   }
+  async function ask(): Promise<void> {
+    const word = `asked-${++n}-`;
+    words.set(word, { chat: (await shownChat()) ?? '', here: (await provider()) === 'ollama', by: '', given: new Set(), behind: new Set() });
+    await app.act({ do: 'send', text: word });
+    words.get(word)!.chat ||= (await shownChat()) ?? '';
+  }
+  const dump = () => {
+    if (!process.env['RECORD_TRACE']) return;
+    for (const id of chats()) {
+      const { thread: chat, messages } = saved(id);
+      console.log(JSON.stringify(chat));
+      for (const m of messages) console.log(m.id.slice(-6), m.body.role, 'text' in m.body ? m.body.text : '', JSON.stringify(marksOf(m)), m.body.role === 'assistant' ? m.body.status : '');
+    }
+    for (const s of made as Fake[]) console.log(s.provider, s.newSessionId, 'goes on with', s.resumeId, JSON.stringify(s.sent));
+  };
+  if (problems.length > 0) dump();
+  if (problems.length === 0) {
+    failing = 0;
+    await restart();
+    await start();
+    dump();
+    // What's left from before is deleted some time after launch.
+    (app.service as unknown as { refreshProviders(): Promise<unknown> }).refreshProviders = async () => [];
+    await app.service.afterLaunch();
+    await app.service.clearAll();
+    // One at a time, and the file is written after each.
+    for (let i = 0; i < 2_000 && [...copies].some((id) => !deleted.has(id) && !forgotten.has(id)); i++) await new Promise((r) => setTimeout(r, i < 20 ? 1 : i < 100 ? 5 : 0));
+    for (const id of copies) if (!deleted.has(id) && !forgotten.has(id)) problems.push(`the copy ${id} is left behind`);
+    if (chats().length > 0) problems.push('chats are left behind');
+  }
   // Nothing of this one goes on into the next.
   await app.service.quit();
+  db.close();
   return { problems, trace, did };
 }
 

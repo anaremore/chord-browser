@@ -29,7 +29,7 @@ On each message and answer, in the body Chord already saves:
 | | What | Example |
 | --- | --- | --- |
 | `by` | Who answered, and where that ran | `ollama`, `gemma4:e4b`, here |
-| `from` | Every address whose text was in what the model had been told by then, or **unknown** | `mail.example.com`, `news.example.com` |
+| `from` | Every site whose text was in what the model had been told by then, or **unknown** | `mail.example.com`, `news.example.com` |
 | `sent` | Each cloud app that was given it, and when; or **unknown**; or an empty list, which says *nobody* | `claude`, 3 December |
 
 And on the chat:
@@ -48,7 +48,7 @@ And on the chat:
 | **May Chord say *Nothing was sent*, or show green?** | Yes | **No,** as if it was sent. It says only *Made on this computer.* |
 | **Refuse it in the cloud, once any site is kept?** (`from`) | No | **Yes,** as if it came from that site |
 
-A chat from before this, one from a file, a record that can't be read, and a list over 200 addresses are unknown in all of it,
+A chat from before this, one from a file, a record that can't be read, and a list over 200 sites are unknown in all of it,
 and have `left` set. `by` can be unknown too: such an answer is called nothing at all, neither *Made on this computer* nor an app's.
 
 **An item** is a question or an answer, as text. Never a step, a card, a divider, a passage shown in a note, or a quote's source: what
@@ -56,10 +56,10 @@ they hold is in the answers' `from`. An earlier one goes without its *Attached:*
 images, and **each attached tab has a row of its own.**
 
 **`from` grows and never shrinks within a session.** A model has one stream of text, so an answer can hold anything the model was
-told before it. A session starts with what its earlier turns hold, each read adds its addresses, and each answer gets the whole
+told before it. A session starts with what its earlier turns hold, each read adds its sites, and each answer gets the whole
 list. So a summary of a kept page is marked, and so is the joke told three messages later.
 
-**It's addresses, not a yes or no.** Whether a site is kept is asked when something is about to be sent, by Settings as they are
+**It's sites, not a yes or no,** and not addresses ([as-built.md](as-built.md) says why). Whether a site is kept is asked when something is about to be sent, by Settings as they are
 then. So a site kept tomorrow covers what was read today.
 
 **It's saved before it's used.** `from` is saved **before** the model is given the text it's about, and so is it for a reply that
@@ -122,10 +122,9 @@ card, instead of going on as if the chat were short.
 - **Each has its own permissions and memory:** attached tabs, *Allow for this chat*, PDFs already read, element references. **After a
   restart too:** today the tabs of every message go back into one `attached` set for the chat. Each app gets back **the tabs of messages
   sent to it as its own request,** never of an earlier question that was ticked on a card: that gave it the words, not the tab.
-- **What the chat has read isn't the app's to read again.** When a chat first goes to a cloud app, `held` for that app is **every address
+- **What the chat has read isn't the app's to read again.** When a chat first goes to a cloud app, `held` for that app is **every site
   in the chat's `from` that it hasn't been given,** and every tab if any of that is unknown. A page is refused while it's held, **at
-  every scope,** in the next message as in this one, after a restart, and in any tab with that address; a tab stays held for as long
-  as it's on that site. Ticking its row on a card takes one off. Nothing else does.
+  every scope,** in the next message as in this one, after a restart, and in any tab on that site. Ticking its row on a card takes one off. Nothing else does.
   - *Why not only the pages that were on a card:* the tab on screen attaches by itself, the local model may have read others, and
     both would reach the app unasked.
   - *Why not "ask every time" instead:* people are asked once, and again only for something new.
@@ -219,7 +218,7 @@ Each is true by itself: nothing it says needs a later one.
 | --- | --- | --- | --- |
 | **1a** | **The record and the two ways out, with nothing new to see.** `by`, `from`, `sent`, `left`, each with *unknown*. `toCloud()` and `resultForCloud()` with their types, and an address list on every tool result. Each app's own session, permissions and `held`, also after a restart. **#711's stopgap stays on,** so nothing of a local chat goes to the cloud yet, and between two cloud apps all is as today. A seeded simulation (below). **Two pull requests:** the record, the table and the ways out; then each app's own permissions and `held` | main, data, control | 700 lines |
 | **1b** | **The card and the labels, in the stopgap's place.** The request, its tabs and the earlier items on the card, the box's line for a held page, the header's label, the queue, retry, edit and *Make it with Codex* through it. Every page the chat has read stays held: there's no row that gives one yet | the panel, main | 450 |
-| **1c** | The whole page on the card, which takes it off `held`; the line under an answer; *Draft a reply* and *Ask more* | the panel, main | 300 |
+| **1c** | The whole page on the card, which takes its site off `held`. **The card names the site,** since that's what it frees: another page there can be asked for again, by the usual card for a tab. Once `held` is unknown, no tick can take a page off, so the card has to say that instead of offering it; the line under an answer; *Draft a reply* and *Ask more* | the panel, main | 300 |
 | **2** | **The kinds of work:** four rows in Settings, each button's kind, its name when it goes elsewhere | core, Settings, the panel | 350 |
 | **3a** | **One list for each audience,** one signal, and the test of every use. Nothing changes for anyone | core, main, control, agents | 250 |
 | **3b** | **Sites kept here:** the fifth row, the refusals, old chats and saved sessions, pictures and frames, agents and Effects | core, main, control, Settings | 500 |
