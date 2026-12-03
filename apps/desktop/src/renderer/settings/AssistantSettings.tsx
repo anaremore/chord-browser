@@ -247,7 +247,7 @@ export function AssistantSettings({ snapshot }: { snapshot: SettingsSnapshot }) 
               </button>
             ))}
           </RadioGroup>
-          <div className={styles.group}>
+          <div className={`${styles.group} ${styles.groupAfter}`}>
             <Row
               label="Tidy up what I say"
               description="In English: leaves out “um” and “uh”, and writes prices, percentages and web addresses as you’d type them."
