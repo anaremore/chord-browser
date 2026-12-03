@@ -53,25 +53,26 @@ function features(x) {
   }
   return { out, frames };
 }
-const dir = process.argv[2], [WINDOW_FRAMES, SHIFT] = [65, 56], read = (f) => fs.readFileSync(`${dir}/${f}`);
+const dir = process.argv[2], [WINDOW_FRAMES, SHIFT] = dir.includes('1120') ? [121, 112] : [65, 56], read = (f) => fs.readFileSync(`${dir}/${f}`);
 fs.mkdirSync('split', { recursive: true }); const t0 = performance.now(); split(`${dir}/encoder.int8.onnx`, 'split/encoder.onnx', 'split/encoder.data'); console.log('split ms', Math.round(performance.now() - t0));
 const b = fs.readFileSync(process.argv[3]), rate = b.readUInt32LE(24), pcm = b.subarray(b.indexOf('data') + 8), n = pcm.length >> 1, at = (i) => (i < n ? pcm.readInt16LE(i * 2) : 0) / 32768;
 const one = Float32Array.from({ length: Math.floor((n * 16000) / rate) }, (_, i) => { const p = (i * rate) / 16000, k = Math.floor(p); return at(k) * (1 - p + k) + at(k + 1) * (p - k); });
 const x = new Float32Array(one.length + 16000 * 1.5); x.set(one, 8000);
 const vocab = []; for (const line of read('tokens.txt').toString('utf8').split('\n')) { const i = line.lastIndexOf(' '); if (i > 0) vocab[Number(line.slice(i + 1))] = line.slice(0, i); }
-const blank = 13087, T = (type, data, dims) => new ort.Tensor(type, data, dims), mid = (v) => [...v].sort((p, q) => p - q)[v.length >> 1];
+const blank = vocab.length - 1, T = (type, data, dims) => new ort.Tensor(type, data, dims), mid = (v) => [...v].sort((p, q) => p - q)[v.length >> 1];
 const threads = Number(process.argv[4]); ort.env.wasm.numThreads = threads;
 const options = { executionProviders: ['wasm'], graphOptimizationLevel: 'all', enableCpuMemArena: false }; const l0 = performance.now();
 const enc = await ort.InferenceSession.create(fs.readFileSync('split/encoder.onnx'), { ...options, externalData: [{ path: 'encoder.data', data: fs.readFileSync('split/encoder.data') }], extra: { session: { disable_prepacking: '1' } } });
 const dec = await ort.InferenceSession.create(read('decoder.int8.onnx'), options), join = await ort.InferenceSession.create(read('joiner.int8.onnx'), options); const load = Math.round(performance.now() - l0);
-const decode = async (token, states) => { const r = await dec.run({ targets: T('int32', Int32Array.of(token), [1, 1]), target_length: T('int32', Int32Array.of(1), [1]), 'states.1': states[0], 'onnx::Slice_3': states[1] }); return { out: r[dec.outputNames[0]], states: [r[dec.outputNames[2]], r[dec.outputNames[3]]] }; };
+console.log('blank', blank, vocab[blank], enc.inputNames.join(), dec.inputNames.join(), dec.outputNames.join(), join.inputNames.join()); const PAST = enc.inputNames.includes('prompt_index') ? 56 : 70;
+const decode = async (token, states) => { const [, , one, two] = dec.inputNames; const r = await dec.run({ targets: T('int32', Int32Array.of(token), [1, 1]), target_length: T('int32', Int32Array.of(1), [1]), [one]: states[0], [two]: states[1] }); return { out: r[dec.outputNames[0]], states: [r[dec.outputNames[2]], r[dec.outputNames[3]]] }; };
 const { out, frames } = features(x); const times = [], decoding = [], cpu = [], said = [];
-let channel = T('float32', new Float32Array(24 * 56 * 1024), [1, 24, 56, 1024]), time = T('float32', new Float32Array(24 * 1024 * 8), [1, 24, 1024, 8]), len = T('int64', BigInt64Array.of(0n), [1]);
+let channel = T('float32', new Float32Array(24 * PAST * 1024), [1, 24, PAST, 1024]), time = T('float32', new Float32Array(24 * 1024 * 8), [1, 24, 1024, 8]), len = T('int64', BigInt64Array.of(0n), [1]);
 const zero = () => T('float32', new Float32Array(2 * 640), [2, 1, 640]); let state = await decode(blank, [zero(), zero()]);
 for (let round = 0; round < 3; round++) for (let f = 0; f + WINDOW_FRAMES <= frames; f += SHIFT) {
   const chunk = new Float32Array(MELS * WINDOW_FRAMES); for (let m = 0; m < MELS; m++) chunk.set(out.subarray(m * frames + f, m * frames + f + WINDOW_FRAMES), m * WINDOW_FRAMES);
   const c = process.cpuUsage(), s = performance.now();
-  const r = await enc.run({ audio_signal: T('float32', chunk, [1, MELS, WINDOW_FRAMES]), length: T('int64', BigInt64Array.of(BigInt(WINDOW_FRAMES)), [1]), cache_last_channel: channel, cache_last_time: time, cache_last_channel_len: len, prompt_index: T('int64', BigInt64Array.of(0n), [1]) });
+  const r = await enc.run({ audio_signal: T('float32', chunk, [1, MELS, WINDOW_FRAMES]), length: T('int64', BigInt64Array.of(BigInt(WINDOW_FRAMES)), [1]), cache_last_channel: channel, cache_last_time: time, cache_last_channel_len: len, ...(PAST === 56 ? { prompt_index: T('int64', BigInt64Array.of(0n), [1]) } : {}) });
   const e = performance.now(); channel = r.cache_last_channel_next; time = r.cache_last_time_next; len = r.cache_last_channel_next_len;
   const [, dim, steps] = r.outputs.dims, places = Math.min(steps, Number(r.encoded_lengths.data[0])), frame = new Float32Array(dim);
   for (let p = 0; p < places; p++) { for (let d = 0; d < dim; d++) frame[d] = r.outputs.data[d * steps + p];
