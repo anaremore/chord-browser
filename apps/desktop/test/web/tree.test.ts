@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { apply, seedState, type Command, type Context, type State } from '@chord/core';
 import { flattenPinned, projectDrop, type FlatRow } from '../../src/renderer/shell/tree';
+import { landsAt } from '../../src/renderer/shell/virtual';
 
 let n = 0;
 const ctx: Context = { now: 1_000, newId: () => `n${++n}` };
@@ -73,5 +74,21 @@ describe('projectDrop', () => {
   it('puts the first row at the top level', () => {
     const { state, chordId } = tree();
     expect(projectDrop(flattenPinned(state, chordId), 0, 3, 3)).toEqual({ parentId: null, index: 0, depth: 0 });
+  });
+
+  it('from the row under the pointer, dragged up with its own place out of view (#699): at the depth of the rows there', () => {
+    const { state, chordId, id } = tree();
+    const all = flattenPinned(state, chordId);
+    const at = all.findIndex((r) => r.id === id['d']);
+    const rows = all.filter((r) => r.id !== id['d']);
+    const drop = (first: number, slot: number, offset = 0) => projectDrop(rows, landsAt(at, all.length, 32, { top: first * 32, height: 64 }, (slot + 0.5) * 32), 0, offset);
+    // Two rows showing, b and G: over b, it's the first in F. Over G, after b; a step to the right changes nothing.
+    expect(drop(2, 0)).toEqual({ parentId: 'F', index: 0, depth: 1 });
+    expect(drop(2, 1)).toEqual({ parentId: 'F', index: 1, depth: 1 });
+    expect(drop(2, 1, 1)).toEqual({ parentId: 'F', index: 1, depth: 1 });
+    // G and c showing, over c: in G.
+    expect(drop(3, 1)).toEqual({ parentId: 'G', index: 0, depth: 2 });
+    // a and F, over a: at the top, in no folder.
+    expect(drop(0, 0)).toEqual({ parentId: null, index: 0, depth: 0 });
   });
 });
