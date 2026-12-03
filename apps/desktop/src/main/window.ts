@@ -16,10 +16,11 @@ import { AGENT_BAR_HEIGHT, clampPeekCard, DEFAULT_DEVTOOLS, devtoolsLayout, devt
 import type { OverlayOpenEvent, PeekState, Rect, Role, Toast } from '@chord/ipc';
 import type { DockWindow } from './player/dock';
 import { frameRadius, radius, size, space, springCurve, springs } from '@chord/tokens';
-import { BaseWindow, MessageChannelMain, app, WebContentsView, nativeTheme, webContents, type Menu, type MessagePortMain, type Session, type WebContents } from 'electron';
+import { BaseWindow, MessageChannelMain, app, WebContentsView, nativeTheme, screen, webContents, type Menu, type MessagePortMain, type Session, type WebContents } from 'electron';
 import { FrameSnapshots, offscreen } from './frame-snapshot';
 import { registerCaller, send } from './ipc';
 import { epochNow, markLaunch } from './perf';
+import { atLeastTall, browserMinSize } from './bounds';
 import { applyMaterial, onUiScale, platform, systemInfo, titleBarOverlay, trafficLightPosition, uiScale, windowChromeOptions } from './platform';
 import { lockToOrigins } from './security';
 import { originOf } from './urls';
@@ -328,10 +329,14 @@ export class AppWindow {
     this.presenting = presenting;
     this.origin = frameOrigin(sidebar, sidebarWidth);
     const forced = isPrivate ? 'dark' : null;
+    const area = (bounds ? screen.getDisplayMatching(bounds) : screen.getPrimaryDisplay()).workArea;
+    const min = browserMinSize(uiScale(), area);
+    // A size saved at a smaller interface size grows to this one's smallest.
+    const saved = bounds && atLeastTall(bounds, min.height, area);
     this.window = new BaseWindow({
-      ...(bounds ? { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height } : { width: 1280, height: 820 }),
-      minWidth: 720,
-      minHeight: 480,
+      ...(saved ? { x: saved.x, y: saved.y, width: saved.width, height: saved.height } : { width: 1280, height: 820 }),
+      minWidth: min.width,
+      minHeight: min.height,
       title: isPrivate ? 'Chord (private window)' : 'Chord',
       show: false,
       ...windowChromeOptions(forced),
@@ -427,6 +432,7 @@ export class AppWindow {
     const stopScale = onUiScale(() => {
       if (this.window.isDestroyed()) return;
       if (platform === 'darwin') this.window.setWindowButtonPosition(trafficLightPosition(size.header, 16));
+      this.fitSmallestSize();
       onTheme();
       this.closeFloating();
       this.hidePreview();
@@ -1677,6 +1683,16 @@ export class AppWindow {
       this.closeFloating();
       next.publish();
     }, animate);
+  }
+
+  /** The smallest size for the interface size, on the screen the window is on; a window now under it grows. */
+  private fitSmallestSize(): void {
+    const now = this.window.getBounds();
+    const area = screen.getDisplayMatching(now).workArea;
+    const min = browserMinSize(uiScale(), area);
+    this.window.setMinimumSize(min.width, min.height);
+    // Filling the screen, it's as tall as it goes.
+    if (now.height < min.height && !this.window.isMaximized() && !this.window.isFullScreen()) this.window.setBounds(atLeastTall(now, min.height, area));
   }
 
   /** The content frame: inset from the window, right of the sidebar (if docked), below the strip on Windows/Linux. */

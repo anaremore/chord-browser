@@ -52,7 +52,7 @@ vi.mock('electron', async () => ({
   },
   MessageChannelMain: class {},
   nativeTheme: { on: vi.fn(), off: vi.fn(), shouldUseDarkColors: false },
-  screen: {},
+  screen: { getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1440, height: 860 } }), getDisplayMatching: () => ({ workArea: { x: 0, y: 0, width: 1440, height: 860 } }) },
   systemPreferences: {},
   ipcMain: { handle: vi.fn(), on: vi.fn() },
 }));

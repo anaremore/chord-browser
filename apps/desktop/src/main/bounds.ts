@@ -8,6 +8,23 @@ export interface Area {
   height: number;
 }
 
+/** The browser window's smallest size at 100% (DESIGN.md §10). */
+export const BROWSER_MIN = { width: 720, height: 480 };
+
+/**
+ * Its smallest size at an interface size (#737): the height grows with it, up to the screen, so the sidebar keeps the
+ * room for its tabs. The width stays, so two windows still sit side by side.
+ */
+export function browserMinSize(scale: number, area: Area): { width: number; height: number } {
+  return { width: BROWSER_MIN.width, height: Math.min(Math.round(BROWSER_MIN.height * scale), area.height) };
+}
+
+/** `bounds` at least `height` tall, moved up as far as it takes not to hang below the screen. */
+export function atLeastTall<T extends Area>(bounds: T, height: number, area: Area): T {
+  if (bounds.height >= height) return bounds;
+  return { ...bounds, y: Math.max(area.y, Math.min(bounds.y, area.y + area.height - height)), height };
+}
+
 /** Enough of the window's top edge to grab and drag it back. */
 const GRAB_WIDTH = 120;
 const GRAB_HEIGHT = 24;

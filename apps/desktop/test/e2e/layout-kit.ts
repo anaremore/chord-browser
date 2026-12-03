@@ -15,8 +15,10 @@ export interface LayoutFinding {
 /** Text that wraps needs room for about this many letters. */
 const LETTERS = 12;
 
-export const layoutFindings = (page: Page): Promise<LayoutFinding[]> =>
-  page.evaluate((letters) => {
+/** `within`: a selector for the part of the page to measure (all of it when not given). */
+export const layoutFindings = (page: Page, within?: string): Promise<LayoutFinding[]> =>
+  page.evaluate(({ letters, within }) => {
+    const root = within ? document.querySelector(within)! : document.body;
     const findings: LayoutFinding[] = [];
     const canvas = document.createElement('canvas').getContext('2d')!;
     /** The width of about `letters` letters in an element's font. */
@@ -62,7 +64,7 @@ export const layoutFindings = (page: Page): Promise<LayoutFinding[]> =>
     };
 
     // Text.
-    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
       const text = (node.textContent ?? '').replace(/\s+/g, ' ').trim();
       const parent = node.parentElement;
@@ -94,7 +96,7 @@ export const layoutFindings = (page: Page): Promise<LayoutFinding[]> =>
     }
 
     // Controls.
-    for (const el of document.querySelectorAll('button, a[href], input, select, textarea, canvas, img')) {
+    for (const el of root.querySelectorAll('button, a[href], input, select, textarea, canvas, img')) {
       const rect = el.getBoundingClientRect();
       if (!shown(el) || rect.width <= 1 || rect.height <= 1) continue;
       const cut = cutBy(rect, el.parentElement);
@@ -105,7 +107,7 @@ export const layoutFindings = (page: Page): Promise<LayoutFinding[]> =>
     }
 
     // Sideways scrolling, or more width than shows.
-    for (const el of [document.documentElement, ...document.body.querySelectorAll('*')]) {
+    for (const el of [within ? root : document.documentElement, ...root.querySelectorAll('*')]) {
       if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement || el.closest('svg, [aria-hidden="true"]')) continue;
       const s = getComputedStyle(el);
       if (el !== document.documentElement && (s.overflowX === 'visible' || s.textOverflow === 'ellipsis' || !shown(el))) continue;
@@ -113,4 +115,4 @@ export const layoutFindings = (page: Page): Promise<LayoutFinding[]> =>
       if (el.clientWidth > 1 && over > 1) add('sideways', el, `${px(over)} more than its ${px(el.clientWidth)}`);
     }
     return findings;
-  }, LETTERS);
+  }, { letters: LETTERS, within });
