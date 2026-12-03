@@ -68,14 +68,18 @@ shell (the box) ── "start", after your key or click ──→ main ── ma
 ### Invented words
 
 The engine writes a word or two for some sound with nobody talking: *Yeah.*, *Mm-hmm.*, *Yes.* It did for 15 of 252 clips of noise, and for 42 of 252 in an earlier set. Its own confidence doesn't tell them
-from soft real words. So a small **speech detector listens to each piece first,** and a piece with no speech in it isn't written down.
+from soft real words. So a small **speech detector listens to each piece too.** Words with no speech behind them aren't put in the box. They're shown under it, and go in if you say so.
 
-- **Silero VAD v6.0** (`silero_vad_16k_op15.onnx`, 1.3 MB, MIT), inside Chord, with its hash in a test and its license in the notices. It runs in the engine's own sealed worker, on the same runtime.
-  It takes about 0.6 to 1% of the sound's own length on the test Mac, and stops at the first speech it finds.
-- **The limit is low:** 0.15 of 1, once in a piece, is enough. Measured on 252 clips of noise and 776 of speech, 324 of them made 20 or 30 dB softer: all 15 invented ones were left out, and no speech was. The least
-  sure piece of speech was 0.24. **The noise and the soft speech were made by computer:** a real soft voice in a real room is still to be tried.
-- **Losing real speech is the worse mistake.** If the detector isn't there, fails or gives no answer, the piece goes to the engine. And nothing that's left out is deleted before the dictation ends: when that was all of
-  it, the box says *Nothing heard* and offers **Write it down anyway,** for two minutes.
+- **Silero VAD v6.0** (`silero_vad_16k_op15.onnx`, 1.3 MB, MIT), inside Chord, with its hash in a test and its license in the notices. It runs in the engine's own sealed worker, on the same runtime,
+  and takes about 1% of the sound's own length.
+- **The engine writes every piece all the same.** The detector only adds whether there's speech in it. So nothing is lost that the engine could write, and a pause that gave no words shows nothing.
+- **The limit is low:** 0.15 of 1, once in a piece, is enough. The [numbers](evidence.md#the-speech-detector): none of 776 clips of speech was under it, and all 15 invented ones were.
+- **What's shown:** *Left out: “No.”* with **Put it in,** or *Maybe heard: “Yeah.”* when that's all there was. You see at a glance whether you said it. In 120 long dictations with pauses in them, it showed in 3.
+- **Those words are text you may not have said,** so they're treated as dictated text: only in that window and chat, in main, two minutes at most. Esc, typing, sending, a new dictation, another chat, the window, sleep and
+  quitting end them. No log has them, and the assistant doesn't before you put them in and send. The sound is wiped at once.
+- **They go in at the cursor,** not back in the middle.
+- **If the detector can't say** (it isn't there, fails, or never answers), it counts as speech.
+- **What can still be lost:** a word the engine itself doesn't write. It wrote about three quarters of whispered words right. A left-out piece with several words is offered whole or not at all.
 - **What it doesn't do:** other people talking, and a TV, are speech.
 
 ### Who holds the audio
@@ -86,7 +90,7 @@ cancelled.** Then it's overwritten and let go of.
 - Samples go from the view to main over a port, and nowhere else. Main can always drop that port.
 - **On this computer,** main cuts the pieces and sends the page one at a time, each tagged with its session and number.
   An answer with another tag is ignored. So when the page crashes, main still has the piece and sends it again, once.
-- **After a failure** main keeps it for *Try again*, for two minutes at most. So it does when no speech was found in it, for *Write it down anyway*.
+- **After a failure** main keeps it for *Try again*, for two minutes at most.
 - **Never on disk.** Main logs lengths and outcomes, never words, audio, addresses or keys.
 
 **Stated limit:** overwriting reaches main's own copy. Copies made on the way (messages between processes, the
@@ -108,7 +112,7 @@ pull request, with a seeded simulation over every order of these.
 | The window loses focus while listening | As Done | As Done | Kept | *Writing it down…* |
 | The computer locks or sleeps; **the microphone is unplugged;** the capture view crashes | Closed at once, with no wait for last samples | Goes on with what was heard | Kept | *Writing it down…*, or why, if nothing was heard |
 | The microphone is refused, missing, or there was no sound | Closed at once | None | Wiped | The reason, and *Try again* |
-| There was sound, and no speech was found in it | (closed already) | Over | Kept, two minutes at most | *Nothing heard*, and *Write it down anyway* |
+| Words with no speech behind them | (closed already) | Over | Wiped. The words are kept, two minutes at most | *Left out* or *Maybe heard*, and *Put it in* |
 | The engine page crashes, or takes too long | (as it was) | The same piece once more in a new page; then failed | Kept | The reason, and *Try again* |
 | The server fails | (closed already) | Over | Kept, two minutes at most | The reason, and *Try again* |
 | **After a failure:** typing, sending, closing the line, two minutes | | | Wiped | Off |
@@ -410,7 +414,9 @@ computer.*
 |---|---|---|
 | The system refuses the microphone | Chord can't use your microphone. macOS is set not to let it. | Open Settings (the system's own) |
 | No microphone | No microphone found. | Try again |
-| Nothing heard | Nothing heard. Is the right microphone on? | Try again; or Write it down anyway, if there was any sound |
+| Nothing heard | Nothing heard. Is the right microphone on? | Try again |
+| Words, and no speech behind any of them | Maybe heard: “Yeah.” | Put it in |
+| The same for a part of it | Left out: “No.” | Put it in |
 | The download stopped | The download stopped. Chord has 240 of 670 MB and picks up from there. | Continue, Remove it |
 | No room for it | There isn't room for the speech model. It needs 1.5 GB. | (none) |
 | Your server isn't answering | Your speech server isn't answering. | Try again |

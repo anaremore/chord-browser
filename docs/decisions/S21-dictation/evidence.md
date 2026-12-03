@@ -68,6 +68,39 @@ clearer than people are.
 | My order number is 7492-AB6. | as wanted | as wanted |
 | Call it version 45.6.0, not 45.5. | as wanted | as wanted |
 
+## The speech detector
+
+Silero VAD v6.0 (the 16 kHz file, at fba061dc), frame by frame as Silero's own code does, on ONNX Runtime's WebAssembly build. Two reviewers ran it too, and one held it to Silero's own answers (within 2.4e-6 on 130 clips).
+**All the noise, the soft speech and the whispers were made by computer** ([noise.py](detector/noise.py), [whisper.py](detector/whisper.py); [listen.mjs](detector/listen.mjs) runs the detector). `noise.py` also softens the
+accuracy test's clips, which aren't in the repository.
+
+| Nobody talking, 36 clips each: 1, 3 and 8 s, −60 to −30 dB | The engine wrote words for | The highest the detector says | Clips over 0.15 |
+|---|---|---|---|
+| White noise | 3 | 0.34 | 3 |
+| A room | 3 | 0.14 | 0 |
+| A fan | 3 | 0.10 | 0 |
+| A hum | 3 | 0.19 | 4 |
+| Keys | 0 | 0.11 | 0 |
+| Breath | 2 | 0.13 | 0 |
+| Thumps | 1 | 0.82 | 16 |
+
+The 15 clips with words are between 0.046 and 0.132. So a limit of 0.15 leaves out all of them.
+
+| Speech | Clips | Under 0.15 | The lowest |
+|---|---|---|---|
+| The accuracy test's clips, whole | 452 | 0 | 0.88 |
+| 162 of them, 20 and 30 dB softer with a little hiss | 324 | 0 | 0.24 |
+| The same 776, cut as Chord cuts them | 904 pieces | 3, all the last quarter second of one sentence | 0.09 |
+| Whispered sentences, at full level and 20 dB softer | 140 | 0 | 0.28 |
+| Short sentences in macOS's *Whisper* voice | 8 | 0 | 0.21 |
+| Single words in that voice, at two levels | 72 | 11 | 0.08 |
+| Single words of two other voices, whispered by computer | 144 | 0 | 0.20 |
+
+- **The engine's own confidence** is no use for it: with an average of at least 0.5, 13 of the 15 were left and 5 real clips lost; with 0.7, 4 were left and 55 lost.
+- **The engine on whispers:** 26% word errors against what it wrote for the same sentences voiced. Of the 11 single words under the limit it had *Stop.* and *Tomorrow.* right.
+- **How often the line shows:** 120 dictations of 20 to 90 s, sentences with pauses of 1 to 8 s, cut and judged as Chord does. Pieces with no speech: 65 of 987. With words: 3, each in a dictation of its own (two with a
+  louder room, one with typing in the pauses).
+
 ## Electron
 
 - **Long audio crashes it.** Clips of 5, 15 and 60 s in turn ended the process (signal 5) in all three runs, at most 30
