@@ -1,6 +1,6 @@
 # S23: what stays on this computer, and what may go to the cloud
 
-*2026-12-03 · [#725](https://github.com/anaremore/chord-browser/issues/725), 0.18.0 · a plan: nothing is built. It stands on [#711](https://github.com/anaremore/chord-browser/pull/711), a model on this computer. Third version, after two design reviews: what changed is at the end.*
+*2026-12-03 · [#725](https://github.com/anaremore/chord-browser/issues/725), 0.18.0 · a plan. What's built, and where it differs: [as-built.md](as-built.md). It stands on [#711](https://github.com/anaremore/chord-browser/pull/711), a model on this computer. Third version, after two design reviews: what changed is at the end.*
 
 **The question.** With a local model beside Claude Code and Codex, how does Chord keep its word about what stays here, when
 one chat can use both?

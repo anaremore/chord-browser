@@ -194,11 +194,16 @@ export const settle = async () => {
   await ticks(3);
 };
 
-/** The same, for a simulation's thousands of waits: at rest for a few turns of the loop, no timers. */
+/**
+ * The same, for a simulation's thousands of waits: nothing under way for some turns of the loop, with timers only while a disk is
+ * slow. (What's queued doesn't count: a reply that fails can leave one there, with nothing running, until #786 is fixed.)
+ */
 export const atRestSoon = async () => {
-  for (let i = 0, still = 0; i < 3000 && still < 8; i++) {
-    still = atRest() ? still + 1 : 0;
-    await new Promise((r) => setImmediate(r));
+  const quiet = () => started.every((s) => [...s.threads.values()].every((t) => !t.sending && (!t.streaming || s.live.get(t.thread?.id ?? '')?.session.busy)));
+  for (let i = 0, still = 0; still < 12; i++) {
+    still = quiet() ? still + 1 : 0;
+    if (i > 20_000) throw new Error('A chat never came to rest');
+    await new Promise((r) => (i < 500 ? setImmediate(r) : setTimeout(r, 1)));
   }
 };
 

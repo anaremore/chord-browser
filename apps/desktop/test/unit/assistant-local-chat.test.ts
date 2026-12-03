@@ -6,7 +6,7 @@ import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { AssistantAttachment, AssistantMessage, AssistantProvider, AssistantThread } from '@chord/core';
 import { describe, expect, it, vi } from 'vitest';
-import { claudeProjectFolder, made, ran, SECRET, settle, setup, started, wsl, type Fake } from './assistant-chat-kit';
+import { claudeProjectFolder, made, ran, SECRET, settle, setup, started, wsl } from './assistant-chat-kit';
 
 const NOTE = 'This chat stayed on this computer, so Claude Code starts a new one.';
 const pickClaude = { do: 'model', provider: 'claude', model: 'opus' };

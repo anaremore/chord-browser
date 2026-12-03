@@ -933,6 +933,7 @@ describe('the addresses behind each result', () => {
     ['one that went elsewhere as it was read', 'read_tab', { read: readAt('https://shop.test/x') }, {}, [A, 'https://shop.test/x']],
     ['one whose page is ahead of its tab', 'read_selection', { onEnsure: ({ go }) => go('n1', 'https://shop.test/x', true), read: readAt('https://shop.test/x') }, {}, [A, 'https://shop.test/x']],
     ['a refusal, about that tab', 'read_tab', { needsCard: true, answer: 'deny' }, {}, [A]],
+    ['a refusal, about a tab that moved on as it was asked', 'read_tab', { needsCard: true, answer: 'deny', onCard: ({ go }) => go('n1', 'https://shop.test/x') }, {}, [A, 'https://shop.test/x']],
     ['a tab that’s a file', 'read_tab', { onEnsure: ({ go }) => go('n1', 'file:///home/me/saved.html'), read: readAt('file:///home/me/saved.html') }, {}, 'unknown'],
     // Until the frames in them are listed (slice 3), an outline and a picture can have any site's.
     ['a picture', 'tab_screenshot', {}, {}, undefined],

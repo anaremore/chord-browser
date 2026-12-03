@@ -10,7 +10,7 @@
  * - **The chat never says that nothing has left when something has,** and no item says it went to fewer than it did.
  * - What's on the disk says the same as what's in memory: a relaunch reads it back.
  */
-import { addressesOf, appOf, marksOf, stayedHere, type AssistantMessage, type AssistantProvider, type AssistantThread } from '@chord/core';
+import { addressesOf, appOf, marksOf, savedApps, stayedHere, type AssistantMessage, type AssistantProvider, type AssistantThread } from '@chord/core';
 import { describe, expect, it } from 'vitest';
 import { atRestSoon as settle, made, setup, started, tool, type Fake } from './assistant-chat-kit';
 
@@ -199,7 +199,6 @@ async function run(seed: number, steps: number): Promise<{ problems: string[]; t
       say('relaunches');
       await settle();
       await app.service.quit();
-      await settle();
       // What was queued in the one before goes with it.
       started.length = 0;
       app = t.start();
@@ -223,9 +222,8 @@ async function run(seed: number, steps: number): Promise<{ problems: string[]; t
       // It resumed that app's session, and wrote its id as it does: another one.
       const thread = saved(id).thread as AssistantThread;
       thread.providerSessionId = `older-session-${n}`;
-      const p = thread.provider;
-      // As chord-data reads such a row back (core's savedApps): nothing is known of that session.
-      thread.apps = (thread.apps ?? []).map((a) => (a.app === p ? { ...a, sessionId: thread.providerSessionId, told: 'unknown', asked: null } : a));
+      // As chord-data reads such a row back: nothing is known of that session.
+      thread.apps = savedApps(thread, thread.apps ?? [], false);
       // What was queued in the one before goes with it.
       started.length = 0;
       app = t.start();
@@ -236,6 +234,8 @@ async function run(seed: number, steps: number): Promise<{ problems: string[]; t
     await settle();
     await check();
   }
+  // Nothing of this one goes on into the next.
+  await app.service.quit();
   return { problems, trace, did };
 }
 

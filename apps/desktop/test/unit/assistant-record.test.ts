@@ -108,6 +108,21 @@ describe('a chat with a model on this computer', () => {
     tool.answer = (_name, args) => ({ text: String(args['tab_id']), from: [`https://${String(args['tab_id'])}.example/`] });
     const seen = await Promise.all(['a', 'b', 'a'].map(async (id) => [(await session.events.onTool('read_tab', { tab_id: id })).text, appOf(t.chat().thread, 'ollama').told]));
     for (const [id, told] of seen) expect(told).toContain(`https://${String(id)}.example/`);
+    // The same page twice, its save still on its way: neither is given before it has landed.
+    const real = t.own.persistence.assistant;
+    let land = () => {};
+    const slow = new Promise<void>((r) => (land = r));
+    t.own.persistence.assistant = async (op) => {
+      if (op.op === 'saveThread') await slow;
+      return real(op);
+    };
+    const given: string[] = [];
+    const both = ['c', 'c'].map(async (id) => given.push((await session.events.onTool('read_tab', { tab_id: id })).text!));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(given).toEqual([]);
+    land();
+    await Promise.all(both);
+    expect(given).toEqual(['c', 'c']);
   });
 
   it('a page that moved on while it was read: all of its addresses; a tool that says none: unknown, from then on (C2, B11)', async () => {
@@ -202,6 +217,38 @@ describe('a chat with a cloud app', () => {
     (next.service as unknown as { deleteProviderCopy(c: { providerSessionId: string }): Promise<boolean> }).deleteProviderCopy = async (c) => Boolean(deleted.push(c.providerSessionId));
     await next.act({ do: 'delete', threadId: t.chat().thread.id });
     await vi.waitFor(() => expect(deleted.sort()).toEqual(['claude-session-1', 'codex-session-1']));
+  });
+
+  it('a message whose save failed takes nothing with it: the next one brings what the app hasn’t seen', async () => {
+    const t = await started('claude');
+    await t.ask('One');
+    t.of('claude')[0]!.events.onSessionId('claude-session-1');
+    await t.answer('claude', 'First.');
+    await t.act(codex);
+    await t.ask('Two');
+    await t.answer('codex', 'Second.');
+    await t.act(claude);
+    const real = t.own.persistence.assistant;
+    t.own.persistence.assistant = async (op) => (op.op === 'saveGiven' ? Promise.reject(new Error('disk full')) : real(op));
+    await t.ask('Three');
+    t.own.persistence.assistant = real;
+    await t.ask('Four');
+    expect(JSON.parse(t.of('claude').at(-1)!.sent[0]!.split('\n\n')[0]!)).toMatchObject({ turns: [{ text: 'Two' }, { text: 'Second.' }] });
+    expect(t.chat().messages.map((m) => [(m.body as { text: string }).text, marksOf(m).sent]).find(([text]) => text === 'Three')![1]).toEqual([]);
+  });
+
+  it('a chat this Chord knew had stayed here, gone on with in an older one: something may have left, for good', async () => {
+    const t = await started('ollama');
+    await t.ask('One');
+    await t.answer('ollama', 'First.');
+    expect(t.chat().thread.left).toBe(false);
+    // 0.17.1 writes turns with no marks, and leaves the rest of the chat's row as it is.
+    t.chat().messages.push({ id: 'z', threadId: t.chat().thread.id, createdAt: Date.now(), body: { role: 'user', text: 'Asked elsewhere', attachments: [] } });
+    const next = t.start();
+    await next.inner.opened;
+    await next.act({ do: 'send', text: 'Two' });
+    await settle();
+    expect(t.chat().thread).not.toHaveProperty('left');
   });
 
   it('a local model picked in it: no cloud app goes on with it, so both copies go', async () => {
@@ -326,9 +373,15 @@ describe('an earlier question, edited and sent again', () => {
     await settle();
     await t.answer('ollama', 'One.');
     expect(t.texts().filter((m) => m.body.role === 'user').map((m) => marksOf(m).from)).toEqual(['unknown', 'unknown', []]);
+    // The other way round: the edited one waits, its words alone.
+    await t.edit();
+    await t.act({ do: 'unattachImage', id: (await t.view()).pendingImages[0]!.id });
+    await t.act({ do: 'send', text: 'Edited, waiting' });
+    await t.answer('ollama', 'Two.');
+    expect(t.marks().at(-1)!.from).toBe('unknown');
     await t.answer('ollama', '', 'error');
     await t.act({ do: 'retry' });
     await settle();
-    expect(t.marks().at(-1)!.from).toEqual([]);
+    expect(t.marks().at(-1)!.from).toBe('unknown');
   });
 });
