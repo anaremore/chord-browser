@@ -280,9 +280,22 @@ test('the card is the one that’s being got, also when that’s the other; in a
   const settings = await pageWhere(app, isSettings);
   await settings.getByRole('navigation').getByText('Assistant', { exact: true }).click();
   await settings.getByRole('radio', { name: 'Shows words as you talk' }).click();
+  holds = 20_000;
+  // Wherever NVIDIA's can be fetched, what that accepts is there.
+  const way = settings.locator('[role="radiogroup"] > div').filter({ has: settings.getByRole('radio', { name: 'Shows words as you talk' }) });
+  const agree = way.getByText('By downloading it you accept');
+  await way.getByRole('button', { name: /^Download/ }).scrollIntoViewIfNeeded();
+  await expect(agree).toBeVisible();
+  await click(way.getByRole('button', { name: /^Download/ }), 'settings');
+  await expect(way.getByRole('progressbar')).toBeVisible();
+  await expect.poll(() => asked.length).toBe(2);
+  await settings.getByRole('switch', { name: 'Dictate messages' }).click();
+  await settings.getByRole('switch', { name: 'Dictate messages' }).click();
+  await expect(way.getByRole('button', { name: /^Continue/ })).toBeVisible();
+  await expect(agree).toBeVisible();
+  await way.getByRole('button', { name: /^Remove it/ }).click();
   const button = (label: string) => settings.getByRole('button', { name: `${label}: Writes when you stop` });
   await button('Download').scrollIntoViewIfNeeded();
-  holds = 20_000;
   await click(button('Download'), 'settings');
   await expect(button('Cancel')).toBeVisible();
   // The assistant off: nothing to download for, and it says why.
@@ -302,9 +315,34 @@ test('the card is the one that’s being got, also when that’s the other; in a
   const ask = card('Talk instead of typing');
   // The one you chose.
   await expect(ask).toContainText('Your words show as you talk');
-  const [whole, box, download] = await Promise.all([panel.boundingBox(), panel.getByRole('textbox', { name: 'Message' }).boundingBox(), ask.getByRole('button', { name: 'Download' }).boundingBox()]);
-  expect(box!.y + box!.height).toBeLessThanOrEqual(whole!.y + whole!.height);
-  expect(download!.y + download!.height).toBeLessThanOrEqual(box!.y);
+  /** The box is whole, and over it the card has *Download* with what it accepts and how much it is, all of them in sight. */
+  const fits = async () => {
+    const at = async (what: Locator) => (await what.boundingBox())!;
+    const [whole, own, box] = [await at(panel), await at(ask), await at(panel.getByRole('textbox', { name: 'Message' }))];
+    expect(box.y + box.height).toBeLessThanOrEqual(whole.y + whole.height);
+    expect(own.y + own.height).toBeLessThanOrEqual(box.y);
+    for (const part of [ask.getByRole('button', { name: 'Download' }), ask.getByRole('button', { name: 'NVIDIA’s license' }), ask.getByText('660 MB download.')]) {
+      await expect(part).toBeVisible();
+      const { y, height } = await at(part);
+      expect([y >= own.y, y + height <= own.y + own.height]).toEqual([true, true]);
+    }
+  };
+  await fits();
+  // And with the interface at 150%.
+  await runAction(shell, 'app.settings');
+  const sized = await pageWhere(app, isSettings);
+  await sized.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: 'Appearance' }).click();
+  await sized.getByRole('radio', { name: '150%' }).click();
+  await closeSettings(app);
+  await app.evaluate(({ BaseWindow }) => {
+    const [w] = BaseWindow.getAllWindows();
+    w!.setMinimumSize(400, 300);
+    w!.setContentSize(1200, 620);
+  });
+  await expect.poll(async () => (await panel.boundingBox())!.height).toBeLessThan(420);
+  if (!(await ask.isVisible())) await click(microphone());
+  await ask.screenshot({ path: join(capturesDir, 'dictation-card-150.png') });
+  await fits();
 });
 
 test('Settings: each model by itself, one download at a time, the one you asked for is used, and off takes the microphone away', async () => {

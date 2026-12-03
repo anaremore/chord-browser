@@ -47,6 +47,7 @@ export function DictationCard({ open, go, close, onLink }: { open: boolean; go: 
   const view = useModels(open);
   const card = useRef<HTMLDivElement>(null);
   const what = useId();
+  const agree = useId();
   const here = view !== null && view.used !== null;
   // It's here: the microphone is what you wanted. What you're typing meanwhile isn't interrupted.
   const arrivedNow = useEffectEvent(() => {
@@ -100,12 +101,33 @@ export function DictationCard({ open, go, close, onLink }: { open: boolean; go: 
   );
   const notNow = button('Not now', styles.secondary, () => close());
   const download = (label: string) => (
-    <button type="button" className={styles.primary} data-waiting={!ready || undefined} aria-disabled={!ready || undefined} aria-describedby={what} onClick={(e) => ready && once(e) && act('download')}>
+    <button type="button" className={styles.primary} data-waiting={!ready || undefined} aria-disabled={!ready || undefined} aria-describedby={`${what} ${agree}`} onClick={(e) => ready && once(e) && act('download')}>
       {label}
     </button>
   );
+  /** What *Download* takes you into: beside the buttons, and never scrolled away from them. */
+  const terms = (size: boolean) =>
+    (size || way.accepts) && (
+      <p id={agree} className={styles.speechTerms} data-low={!way.accepts || undefined}>
+        {/* In a low panel, where the words above scroll away. */}
+        {size && (
+          <span data-low>
+            A <b>{way.size}</b> download.{' '}
+          </span>
+        )}
+        {way.accepts && (
+          <>
+            The model is made by NVIDIA. By downloading it you accept{' '}
+            <button type="button" className={styles.link} onClick={() => onLink(NVIDIA_LICENSE)}>
+              NVIDIA’s license
+            </button>
+            .
+          </>
+        )}
+      </p>
+    );
   /** `away`: a ✕, where no other button puts it away. */
-  const part = (title: string, body: ReactNode, actions: ReactNode, away = false) => (
+  const part = (title: string, body: ReactNode, actions: ReactNode, { away = false, under = null }: { away?: boolean; under?: ReactNode } = {}) => (
     <div
       ref={card}
       className={styles.speechCard}
@@ -133,6 +155,7 @@ export function DictationCard({ open, go, close, onLink }: { open: boolean; go: 
         {body}
         {unheardAt === state.is && <p role="alert">{UNHEARD}</p>}
       </div>
+      {under}
       <div className={styles.speechActions}>{actions}</div>
     </div>
   );
@@ -147,7 +170,7 @@ export function DictationCard({ open, go, close, onLink }: { open: boolean; go: 
         {state.is === 'fetching' && <p>{arrived(kind, state.have)}. You can keep browsing.</p>}
       </>,
       button('Cancel', styles.secondary, () => act('cancel')),
-      true,
+      { away: true },
     );
   if (state.is === 'stopped')
     return part(
@@ -157,7 +180,7 @@ export function DictationCard({ open, go, close, onLink }: { open: boolean; go: 
         {button('Remove it', `${styles.quiet} ${styles.speechLeft}`, () => act('cancel'))}
         {download(picksUp(state) ? 'Continue' : 'Try again')}
       </>,
-      true,
+      { away: true, under: terms(false) },
     );
   const wrong = wrongWith(kind, state);
   if (wrong)
@@ -168,30 +191,22 @@ export function DictationCard({ open, go, close, onLink }: { open: boolean; go: 
         {notNow}
         {download(state.is === 'room' ? 'Try again' : 'Download again')}
       </>,
+      { under: terms(state.is === 'damaged') },
     );
   return part(
     'Talk instead of typing',
     <>
       <p>{way.card} It all happens on this computer: your voice never leaves it, and nothing is kept.</p>
-      {/* Not its children: a link in it isn't read with the button. */}
       <p id={what}>
         It needs a speech model first: a <b>{way.size}</b> download from Hugging Face, once. While you dictate it takes about {way.memory} of memory.
       </p>
       {view.short !== null && <p>{shortOfMemory(view.short)}</p>}
-      {way.accepts && (
-        <p>
-          The model is made by NVIDIA. By downloading it you accept{' '}
-          <button type="button" className={styles.link} onClick={() => onLink(NVIDIA_LICENSE)}>
-            NVIDIA’s license
-          </button>
-          .
-        </p>
-      )}
     </>,
     <>
       {button('Other choices', `${styles.quiet} ${styles.speechLeft}`, () => void api.dictation.act('choices'))}
       {notNow}
       {download('Download')}
     </>,
+    { under: terms(true) },
   );
 }

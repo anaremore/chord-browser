@@ -1430,6 +1430,10 @@
   min-block-size: 0;
 }
 
+.panel:has(.speechCard) .empty {
+  padding-block: 0;
+}
+
 /* Where there's little room its words scroll, between its title and its buttons, and the box under it stays whole. */
 .speechCard {
   display: flex;
@@ -1474,6 +1478,16 @@
   gap: var(--space-2);
   min-block-size: 2lh;
   overflow-y: auto;
+}
+
+.speechCard .speechTerms {
+  flex: none;
+}
+
+@container (height > 560px) {
+  .speechCard [data-low] {
+    display: none;
+  }
 }
 
 .speechActions {
