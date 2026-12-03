@@ -19,6 +19,7 @@ export * from './import';
 export * from './bindings';
 export * from './data-file';
 export * from './devtools';
+export * from './dictation';
 export * from './input';
 export * from './keywords';
 export * from './links';

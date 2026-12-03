@@ -26,7 +26,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { expect, test, type ElectronApplication, type Page } from '@playwright/test';
 import { artworkPng, watchPage } from '../../../player/scripts/test-page.mjs';
-import { capturesDir, dispatch, isOverlay, isPopover, isSettings, isShell, launch, newPage, pageWhere, runAction, where } from './a11y-kit';
+import { capturesDir, closeSettings, dispatch, isOverlay, isPopover, isSettings, isShell, launch, newPage, pageWhere, runAction, where } from './a11y-kit';
 import { failOnMainErrors } from './main-errors';
 
 failOnMainErrors();
@@ -143,11 +143,20 @@ interface PlayerDebug {
   muted: boolean;
   cdm: string;
   focusRequests: number;
+  bar: { controls: { width: number } };
+  drawn: { zoom: number; height: number; width: number; smallest: number[]; pageZoom: number };
 }
 type Hooks = { chordTestHooks: { player(): Record<string, unknown>; playerDebug(): Promise<PlayerDebug | null>; playerTest(body: Record<string, unknown>): Promise<unknown> } };
 const debug = (app: ElectronApplication) => app.evaluate(() => (globalThis as unknown as Hooks).chordTestHooks.playerDebug());
 const playerTest = (app: ElectronApplication, body: Record<string, unknown>) => app.evaluate((_e, b) => (globalThis as unknown as Hooks).chordTestHooks.playerTest(b), body);
 const inspect = (app: ElectronApplication) => app.evaluate(() => (globalThis as unknown as Hooks).chordTestHooks.player());
+
+async function setInterfaceSize(app: ElectronApplication, shell: Page, uiScale: number): Promise<void> {
+  await runAction(shell, 'app.settings');
+  const settings = await pageWhere(app, isSettings);
+  await settings.evaluate((s) => (window as unknown as { chord: { settings: { set(s: unknown): Promise<void> } } }).chord.settings.set({ uiScale: s }), uiScale);
+  await closeSettings(app);
+}
 
 const notice = (popover: Page, service = 'Netflix') => popover.getByRole('dialog', { name: `${service} won’t play in Chord yet` });
 
@@ -186,6 +195,16 @@ test('installs Chord Player from the notice, plays a Widevine stream in it, and 
     expect(state.url).toBe(`${netflix()}/watch`);
     expect(state.cdm).toBe('ready');
     writeFileSync(join(capturesDir, 'player-window.png'), Buffer.from((await playerTest(app, { do: 'capture' })) as string, 'base64'));
+
+    // The interface size (DESIGN.md §7.14, §10): the bar takes it, while the player's open; the video's page never.
+    expect(state.drawn).toMatchObject({ zoom: 1, height: 40, pageZoom: 1, smallest: [480, 320] });
+    const controls = state.bar.controls.width;
+    await setInterfaceSize(app, shell, 1.5);
+    await expect.poll(async () => (await debug(app))!.drawn, { timeout: 15_000 }).toMatchObject({ zoom: 1.5, height: 60, pageZoom: 1, smallest: [720, 340] });
+    // The window's own controls keep their size: in the bar's pixels they take less room.
+    expect((await debug(app))!.bar.controls.width).toBe(Math.ceil(controls / 1.5));
+    expect(await playerTest(app, { do: 'bar-at-smallest' })).toEqual({ back: true, name: true });
+    writeFileSync(join(capturesDir, 'player-window-150.png'), Buffer.from((await playerTest(app, { do: 'capture' })) as string, 'base64'));
     await shell.screenshot({ path: join(capturesDir, 'player-tab.png') });
 
     // Away from the tab, the Now playing card has the player, as a tab would be, with Back to the player.
@@ -229,6 +248,14 @@ test('installs Chord Player from the notice, plays a Widevine stream in it, and 
     await expect(playing).toHaveCount(0, { timeout: 20_000 });
     await expect(card.getByRole('button', { name: 'Open in Chord Player' })).toBeVisible({ timeout: 20_000 });
     await expect(nowPlaying).toHaveCount(0);
+
+    // And one opened at the size starts that way.
+    await card.getByRole('button', { name: 'Open in Chord Player' }).click();
+    await expect(playing).toBeVisible({ timeout: 120_000 });
+    await expect.poll(async () => (await debug(app))?.drawn, { timeout: 60_000 }).toMatchObject({ zoom: 1.5, height: 60, pageZoom: 1, smallest: [720, 340] });
+    await playerTest(app, { do: 'close-window' });
+    await expect(playing).toHaveCount(0, { timeout: 20_000 });
+    await expect(card.getByRole('button', { name: 'Open in Chord Player' })).toBeVisible({ timeout: 20_000 });
 
     // Settings → General → Chord Player: Remove (asked twice) takes it, and its sign-ins, away.
     await runAction(shell, 'app.settings');

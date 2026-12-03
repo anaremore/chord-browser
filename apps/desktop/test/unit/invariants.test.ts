@@ -106,6 +106,8 @@ const INPUT_LISTENERS: Record<string, (typeof CHECKS | Exempt | Gap)[]> = {
     "reader view (Chord's own page for a tab): never an agent's page",
   ],
   'devtools.ts': ["the DevTools window's bar (Chord's UI): never an agent's page", CHECKS],
+  // A press of yours in the shell, which may start dictation (S21).
+  'dictation/press.ts': [CHECKS, CHECKS, CHECKS],
   'extensions/popup.ts': ["an extension's popup: never an agent's page"],
   'frame-snapshot.ts': ["typing ends a chord switch's motion early: harmless for an agent's key, it only shows the page sooner"],
   'index.ts': [
@@ -273,6 +275,7 @@ const AUDITED: Record<string, [Site['kind'], string, string][]> = {
   ],
   'control/pdf.ts': [['fetch', 'contents.session', "the PDF a tab shows, for a read tool: `readable` (isNeverReadable) is asked about the final address, after redirects"]],
   'devtools.ts': [['window-open', 'contents', 'DevTools: denied']],
+  'dictation/walls.ts': [['window-open', 'contents', "dictation's own pages, the speech engine's and the microphone's (S21): denied"]],
   'extensions/index.ts': [['window-open', 'win.webContents', "an extension's own window: links become tabs of yours"]],
   'extensions/popup.ts': [['window-open', 'contents', "an extension's popup: links become tabs of yours"]],
   'extensions/webstore.ts': [
@@ -441,6 +444,8 @@ const LOADS: Record<string, [string, string, string][]> = {
     ['loadURL', 'contents', "the agent's navigate: started by the gate (gatedLoad, the tab manager's queueLoad)"],
     ['goToIndex', 'contents.navigationHistory', "the agent's back: started by the gate, and only if the entry is still the one just before"],
   ],
+  'main/dictation/microphone.ts': [['loadURL', 'contents', "the microphone's own page (S21): its own session, sealed first (seal): no site, and no proxy of yours"]],
+  'main/dictation/page.ts': [['loadURL', 'contents', "the speech engine's own page (S21): its own session, sealed first (seal): no site, and no proxy of yours"]],
   'main/extensions/index.ts': [['loadURL', 'win', "an extension's own window (chrome.windows.create): after its session's wait (proxyReady), as a tab's first load"]],
   'main/extensions/popup.ts': [['loadURL', 'contents', "an extension's popup: after its session's wait (proxyReady), as a tab's first load"]],
   'main/leave-again.ts': [['reload', 'location', "in the page (#144): what it set off itself, done again on Leave, as its own script would; no load of Chord's"]],

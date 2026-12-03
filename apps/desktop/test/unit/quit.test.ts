@@ -1,7 +1,8 @@
 /**
  * Quitting in order (main/quit.ts, #684): every part ends together under one limit, then chord-data closes, then the app
  * quits. Each part that could keep Chord from quitting has a row with the real service beside its other tests:
- * the assistant (assistant-acting-service), ad blocking's compiler (ad-blocking-pending), agents (agents).
+ * the assistant (assistant-acting-service), ad blocking's compiler (ad-blocking-pending), agents (agents), dictation
+ * (dictation-service).
  */
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -99,6 +100,7 @@ describe('quitInOrder', () => {
     // Every service with a quit of its own is one of its parts, and nothing else in main calls one.
     const quits = [...source.matchAll(/(\w+)\??\.quit\(\)/g)].map((m) => m[1]).filter((name) => name !== 'app');
     expect(quits.sort()).toEqual(['agents', 'assistant', 'exporter', 'fileImporter', 'importer', 'syncService']);
-    for (const name of [...quits, 'adBlocking']) expect(handler.slice(call)).toContain(name!);
+    // The message box's dictation is loaded at its first use, so it's reached through a promise.
+    for (const name of [...quits, 'adBlocking', 'dictation ??=']) expect(handler.slice(call)).toContain(name!);
   });
 });

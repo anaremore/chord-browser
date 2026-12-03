@@ -1,0 +1,268 @@
+/** Dictation joined to Chord's windows (S21, main/dictation/service.ts): the real session, with the microphone, the engine's page, Electron and the windows faked. */
+import { EventEmitter } from 'node:events';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Heard } from '../../src/main/dictation/session';
+import { quitInOrder, QUIT_LIMIT_MS } from '../../src/main/quit';
+
+const made = vi.hoisted(() => ({ packaged: false, opened: [] as string[], power: null as unknown, microphones: [] as { heard: unknown; options: unknown; closed: number; finished: number }[], engines: [] as { options: unknown; said: (message: unknown) => void; ended: () => void; sent: { session: number; piece: number }[]; told: number }[] }));
+vi.mock('electron', async () => {
+  const { EventEmitter: Emitter } = await import('node:events');
+  made.power = new Emitter();
+  return { app: { get isPackaged() { return made.packaged; } }, powerMonitor: made.power, shell: { openExternal: (address: string) => void made.opened.push(address) } };
+});
+vi.mock('../../src/main/dictation/microphone', () => ({
+  openMicrophone: (options: unknown, heard: unknown) => {
+    const microphone = { heard, options, closed: 0, finished: 0 };
+    made.microphones.push(microphone);
+    return { finish: () => void microphone.finished++, close: () => void microphone.closed++ };
+  },
+}));
+vi.mock('../../src/main/dictation/page', () => ({
+  startEnginePage: (options: unknown, said: (message: unknown) => void, ended: () => void) => {
+    const engine = { options, said, ended, sent: [] as { session: number; piece: number }[], told: 0 };
+    made.engines.push(engine);
+    return { send: (piece: { session: number; piece: number }) => void engine.sent.push(piece), end: () => void engine.told++ };
+  },
+}));
+vi.mock('../../src/main/dictation/memory', () => ({ lowMemory: () => false, memoryNow: () => ({}) }));
+vi.mock('../../src/main/ipc', () => ({ send: (contents: { sent: unknown[] }, channel: string, payload: unknown) => void contents.sent.push([channel, payload]) }));
+
+const { DictationService } = await import('../../src/main/dictation/service');
+const { Presses } = await import('../../src/main/dictation/press');
+
+let model: string;
+beforeEach(() => {
+  vi.useFakeTimers();
+  model = mkdtempSync(join(tmpdir(), 'chord-model-'));
+  writeFileSync(join(model, 'tokens.txt'), '▁hello 0\n▁there 1\n<blk> 2');
+  writeFileSync(join(model, 'encoder.data'), '');
+  made.packaged = false;
+  made.opened.length = made.microphones.length = made.engines.length = 0;
+  (made.power as EventEmitter).removeAllListeners();
+});
+afterEach(() => {
+  vi.useRealTimers();
+  rmSync(model, { recursive: true, force: true });
+});
+
+function setup() {
+  const world = { chats: { w1: 'c1', w2: 'c2' } as Record<string, string | null>, focused: true, shellFocused: true, private: false, destroyed: false };
+  const presses = new Presses();
+  const windows = Object.fromEntries(
+    ['w1', 'w2'].map((id) => {
+      const webContents = Object.assign(new EventEmitter(), { sent: [] as [string, { is?: string; text?: string }][], isDestroyed: () => world.destroyed, isFocused: () => world.shellFocused });
+      presses.watch(webContents as never);
+      return [id, { id, shell: { webContents }, window: { isFocused: () => world.focused }, get isPrivate() { return world.private; } }];
+    }),
+  );
+  const deps = { proxies: 'the proxies' as never, presses, window: (id: string) => windows[id] as never, chat: (id: string) => world.chats[id] ?? null, model, engine: '/engine', microphone: '/microphone' };
+  const service = DictationService.make(deps)!;
+  const press = (id = 'w1') => windows[id]!.shell.webContents.emit('before-mouse-event', {}, { type: 'mouseDown' });
+  const signs = (id = 'w1') => windows[id]!.shell.webContents.sent.filter(([channel]) => channel === 'dictation:sign').map(([, sign]) => sign.is);
+  const words = (id = 'w1') => windows[id]!.shell.webContents.sent.filter(([channel]) => channel === 'dictation:words').map(([, { text }]) => text);
+  const start = (id = 'w1') => {
+    press(id);
+    return service.act(id, 'start');
+  };
+  const microphone = () => made.microphones.at(-1)!;
+  const heard = () => microphone().heard as Heard;
+  const talk = () => {
+    expect(start()).toBe('started');
+    heard().started();
+    heard().samples(new Int16Array(1600).fill(3000));
+  };
+  /** The engine is ready, and writes the piece down. */
+  const write = async (tokens = Uint16Array.of(0, 1), speech = true) => {
+    const engine = made.engines.at(-1)!;
+    engine.said({ says: 'ready' });
+    for (const { session, piece } of engine.sent) engine.said({ says: 'tokens', session, piece, tokens, speech });
+    await vi.advanceTimersByTimeAsync(0);
+  };
+  return { service, world, windows, press, start, talk, write, heard, microphone, signs, words };
+}
+
+it('a start, the words and the pages each is done in', async () => {
+  const t = setup();
+  t.talk();
+  expect(t.microphone().options).toEqual({ app: '/microphone', proxies: 'the proxies' });
+  expect(made.engines.map(({ options }) => options)).toEqual([{ app: '/engine', model, threads: expect.any(Number) as number, proxies: 'the proxies' }]);
+  t.service.act('w1', 'done');
+  expect(t.microphone().finished).toBe(1);
+  t.heard().finished();
+  await t.write();
+  expect([t.signs(), t.words(), t.words('w2')]).toEqual([['asking', 'listening', 'listening', 'working', 'off'], ['hello there'], []]);
+});
+
+describe('it may not start', () => {
+  it.each<[string, (t: ReturnType<typeof setup>) => void]>([
+    ['with no box', (t) => void (t.world.chats['w1'] = null)],
+    ['in a window behind', (t) => void (t.world.focused = false)],
+    ['with the keyboard in the page', (t) => void (t.world.shellFocused = false)],
+    ['in a private window', (t) => void (t.world.private = true)],
+    ['with the list of words gone', () => rmSync(join(model, 'tokens.txt'))],
+    ['with the model gone', () => rmSync(join(model, 'encoder.data'))],
+    ['in a window that’s gone', (t) => void (t.world.destroyed = true)],
+  ])('%s', (_what, change) => {
+    const t = setup();
+    change(t);
+    expect([t.start(), made.microphones.length]).toEqual(['no', 0]);
+  });
+
+  it('with no press, with one in another window, or with the same press again', () => {
+    const t = setup();
+    expect(t.service.act('w1', 'start')).toBe('no');
+    t.press('w2');
+    expect(t.service.act('w1', 'start')).toBe('no');
+    expect(t.start()).toBe('started');
+    t.service.act('w1', 'cancel');
+    expect(t.service.act('w1', 'start')).toBe('no');
+    expect(made.microphones).toHaveLength(1);
+  });
+
+  it('in a packaged build that has no dictation, there’s none at all', () => {
+    made.packaged = true;
+    expect(DictationService.make({} as never)).toBeNull();
+  });
+});
+
+describe('what ends it', () => {
+  it.each<[string, (t: ReturnType<typeof setup>) => void, 'off' | 'working']>([
+    ['Esc', (t) => void t.service.act('w1', 'cancel'), 'off'],
+    ['another chat', (t) => ((t.world.chats['w1'] = 'c9'), t.service.shown('w1')), 'off'],
+    ['the panel closed', (t) => ((t.world.chats['w1'] = null), t.service.shown('w1')), 'off'],
+    ['its window gone', (t) => t.service.gone('w1'), 'off'],
+    ['Ctrl+.', (t) => t.service.stopAll(), 'off'],
+    ['quitting', (t) => t.service.quit(), 'off'],
+    ['letting go', (t) => void t.service.act('w1', 'letGo'), 'working'],
+    ['the window left', (t) => t.service.blur('w1'), 'working'],
+    ['the computer locked', () => void (made.power as EventEmitter).emit('lock-screen'), 'working'],
+    ['the computer asleep', () => void (made.power as EventEmitter).emit('suspend'), 'working'],
+  ])('%s: %s', (_what, end, is) => {
+    const t = setup();
+    t.talk();
+    end(t);
+    expect(t.signs().at(-1)).toBe(is);
+    expect(t.microphone().closed + t.microphone().finished).toBeGreaterThan(0);
+  });
+
+  it('nothing of another window’s, or of the same chat', () => {
+    const t = setup();
+    t.talk();
+    t.service.shown('w1');
+    t.service.shown('w2');
+    t.service.gone('w2');
+    t.service.blur('w2');
+    t.service.act('w2', 'done');
+    t.service.act('w2', 'cancel');
+    expect([t.signs().at(-1), t.microphone().closed]).toEqual(['listening', 0]);
+    expect(t.start('w2')).toBe('busy');
+  });
+});
+
+it('the chat changed without a word of it: the words go nowhere, and are kept for Try again in the right one', async () => {
+  const t = setup();
+  t.talk();
+  t.service.act('w1', 'done');
+  t.heard().finished();
+  t.world.chats['w1'] = 'c9';
+  await t.write();
+  expect([t.words(), t.signs().at(-1)]).toEqual([[], 'failed']);
+  t.world.chats['w1'] = 'c1';
+  t.service.act('w1', 'again');
+  await vi.advanceTimersByTimeAsync(0);
+  expect([t.words(), t.signs().at(-1)]).toEqual([['hello there'], 'off']);
+});
+
+it('words with no speech behind them: offered, and put by *Put it in*', async () => {
+  for (const [tokens, left, words] of [[Uint16Array.of(0, 1), 'hello there', ['hello there']], [new Uint16Array(), '', []]] as const) {
+    const t = setup();
+    t.talk();
+    t.service.act('w1', 'done');
+    t.heard().finished();
+    await t.write(tokens, false);
+    expect(t.windows['w1']!.shell.webContents.sent.at(-1)).toEqual(['dictation:sign', { is: 'failed', why: 'nothing', kept: false, left }]);
+    expect(t.words()).toEqual([]);
+    t.service.act('w1', 'again');
+    expect(t.words()).toEqual(words);
+    t.service.act('w1', 'cancel');
+  }
+});
+
+it('you came back as the system asked: it goes on', () => {
+  const t = setup();
+  t.start();
+  t.service.blur('w1');
+  t.heard().started();
+  t.service.focus('w1');
+  vi.advanceTimersByTime(1900);
+  expect(t.signs().at(-1)).toBe('listening');
+});
+
+it('quitting ends the engine and lets none start; a quit that was called off does again', () => {
+  const t = setup();
+  t.talk();
+  t.service.quit();
+  expect([made.engines[0]!.told, t.start()]).toEqual([1, 'no']);
+  vi.advanceTimersByTime(QUIT_LIMIT_MS + 2499);
+  expect(t.start(), 'a quit may still be under way').toBe('no');
+  vi.advanceTimersByTime(1);
+  expect(t.start()).toBe('started');
+});
+
+describe('quitting while you dictate (#684: quit.ts)', () => {
+  const quitting = (service: { quit(): Promise<unknown> }) => {
+    const order: string[] = [];
+    void quitInOrder({ parts: { dictation: () => service.quit() }, close: async () => void order.push('close'), quit: () => void order.push('quit') });
+    return order;
+  };
+
+  it('the microphone is closed before anything is waited for; Chord quits as the engine’s process goes, and nothing is written down', async () => {
+    const t = setup();
+    t.talk();
+    const order = quitting(t.service);
+    expect([t.microphone().closed, t.signs().at(-1), made.engines[0]!.told]).toEqual([1, 'off', 1]);
+    await vi.advanceTimersByTimeAsync(300);
+    expect(order).toEqual([]);
+    made.engines[0]!.ended();
+    await vi.advanceTimersByTimeAsync(0);
+    expect([order, t.words()]).toEqual([['close', 'quit'], []]);
+  });
+
+  it('an engine whose process never goes holds nothing up for longer than the limit', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const t = setup();
+    t.talk();
+    const order = quitting(t.service);
+    await vi.advanceTimersByTimeAsync(QUIT_LIMIT_MS - 1);
+    expect(order).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(order).toEqual(['close', 'quit']);
+    expect(warn.mock.calls).toEqual([['[chord] quitting without waiting longer for: dictation']]);
+    warn.mockRestore();
+  });
+
+  it('with no engine loaded, nothing is waited for', async () => {
+    const order = quitting(setup().service);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(order).toEqual(['close', 'quit']);
+  });
+});
+
+it.each([
+  ['darwin', ['x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone']],
+  ['win32', ['ms-settings:privacy-microphone']],
+  ['linux', []],
+])('the system’s own settings on %s', (platform, opened) => {
+  const is = Object.getOwnPropertyDescriptor(process, 'platform')!;
+  const t = setup();
+  Object.defineProperty(process, 'platform', { value: platform });
+  try {
+    t.service.act('w1', 'settings');
+  } finally {
+    Object.defineProperty(process, 'platform', is);
+  }
+  expect(made.opened).toEqual(opened);
+});

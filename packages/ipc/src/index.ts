@@ -24,6 +24,9 @@ import {
   ASSISTANT_MODEL_MAX,
   ASSISTANT_PROVIDERS,
   ASSISTANT_SCOPES,
+  DICTATION_ACTIONS,
+  type DictationAction,
+  type DictationSign,
   type ActionId as CoreActionId,
   type ArchiveAfter,
   type ArchivedTab,
@@ -1435,6 +1438,7 @@ export const AssistantAction = z.discriminatedUnion('do', [
   z.object({ do: z.literal('signIn'), provider: AssistantProviderSchema }),
   z.object({ do: z.literal('refresh') }),
   // `threadId`: the chat it was written in. One that isn't shown any more never gets it, nor does the one that is.
+  /** `threadId`: the chat it was written in (the view's `chat`), whichever is shown by the time it comes. */
   z.object({ do: z.literal('send'), text: z.string().min(1).max(50_000), threadId: z.string().max(100).nullable().optional() }),
   z.object({ do: z.literal('stop') }),
   z.object({ do: z.literal('retry') }),
@@ -1515,6 +1519,10 @@ export interface AssistantView {
   localModels: boolean;
   /** `newer`: with an app this Chord doesn't know, so it's only shown (AssistantThread). */
   thread: { id: string | null; title: string; scope: AssistantScope; provider: AssistantProvider; model: string | null; newer: boolean } | null;
+  /** The chat the message box writes in, for `send` and `draft`: its id, or for a new one a name of its chord's own. Empty where there's none. */
+  chat: string;
+  /** What `chat` was before its first message, if it has just been given its id: the box goes on as it is. */
+  was: string | null;
   continueFrom: { id: string; title: string } | null;
   /** Over a new chat: why it's a new one (a cloud app picked in a chat that stayed on this computer). */
   note: string | null;
@@ -1545,6 +1553,8 @@ export interface AssistantView {
   tabNames: Record<string, AssistantTabName>;
   /** Providers Setup is still looking for inside WSL (Windows). */
   lookingInWsl: AssistantProvider[];
+  /** The message box has a microphone: this build has dictation, and the speech model is here. */
+  dictation: boolean;
   /** It clicks and types when asked (S18 M2e: a build with it, Settings' switch on, not *Nothing*): the first-use note says so. */
   acting: boolean;
 }
@@ -1910,6 +1920,8 @@ export const invokeChannels = {
   'importFile:undo': { roles: ['internal'], request: z.strictObject({ importId: id }), response: z.void() },
   'assistant:view': { roles: ['shell'], request: z.void(), response: z.custom<AssistantView>() },
   'assistant:do': { roles: ['shell'], request: AssistantAction, response: z.void() },
+  /** The message box's microphone (S21, main/dictation). Starting one takes a press of yours that main heard itself. */
+  'dictation:do': { roles: ['shell'], request: z.enum(DICTATION_ACTIONS), response: z.enum(['started', 'busy', 'no']).nullable() },
   /** The command bar's @chats. */
   'assistant:search': { roles: ['overlay'], request: z.strictObject({ query: z.string().max(200) }), response: z.custom<AssistantHit[]>() },
   'assistant:openHit': { roles: ['overlay'], request: z.strictObject({ chordId: id, threadId: id }), response: z.void() },
@@ -2287,6 +2299,10 @@ interface EventPayloads {
   /** Peek's page moved on (title, address), or its card or page area changed (the window resized, the sidebar docked). */
   'peek:state': PeekState;
   'assistant:state': AssistantView;
+  /** What the message box shows of a dictation started in it, ten times a second while it listens. */
+  'dictation:sign': DictationSign;
+  /** The words, for the box at the cursor. */
+  'dictation:words': { text: string };
   /** The frame changes size by its snapshot (ARCHITECTURE.md §5): pictures of the pages to show, move, then drop. */
   'frame:snapshot': FrameSnapshotEvent;
   /** An import from another browser, to the view that started it. */
@@ -2430,6 +2446,12 @@ export interface ShellApi {
   defaultBrowser: { status(): Promise<DefaultBrowserStatus>; make(): Promise<DefaultBrowserStatus> };
   /** The assistant's panel in this window (ARCHITECTURE.md §11). */
   assistant: { view(): Promise<AssistantView>; act(action: AssistantAction): Promise<void>; onState(listener: (view: AssistantView) => void): () => void };
+  /** The message box's microphone. */
+  dictation: {
+    act(action: DictationAction): Promise<'started' | 'busy' | 'no' | null>;
+    onSign(listener: (sign: DictationSign) => void): () => void;
+    onWords(listener: (words: { text: string }) => void): () => void;
+  };
   /** Stop a tab's share (its sidebar row shows it's sharing), or the shares of a tab that's being shared. */
   share: { stop(nodeId: string): Promise<void> };
   /** Reload a tab's page from its sidebar row. */
