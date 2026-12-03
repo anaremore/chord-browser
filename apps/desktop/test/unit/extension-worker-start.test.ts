@@ -8,7 +8,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('electron', () => ({}));
+vi.mock('electron', () => ({app: { isPackaged: true }, }));
 vi.mock('@chord/chrome-extensions', () => ({ ElectronChromeExtensions: class { on() {} } }));
 vi.mock('../../src/main/proxy', () => ({ proxies: { takenOrHeld: () => null } }));
 const { deliver, ExtensionHost, startWorker, WORKER_WAIT_MS } = await import('../../src/main/extensions/host');

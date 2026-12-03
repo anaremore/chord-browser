@@ -13,8 +13,7 @@ export class RuntimeAPI extends EventEmitter {
 
     this.hosts = new NativeMessagingHosts(ctx.session)
     const handle = this.ctx.router.apiHandler()
-    // Chord: the second is Chord's own, to a service worker's own script here (src/renderer/index.ts).
-    this.ctx.router.apiEvents()(['runtime.onInstalled', 'chord.enableStaticRulesets'], { permission: 'none' })
+    this.ctx.router.apiEvents()(['runtime.onInstalled'], { permission: 'none' })
     handle('runtime.connectNative', this.connectNative, { permission: 'nativeMessaging' })
     handle('runtime.disconnectNative', this.disconnectNative, { permission: 'nativeMessaging' })
     handle('runtime.openOptionsPage', this.openOptionsPage, { permission: 'none' })

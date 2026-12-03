@@ -110,3 +110,9 @@ Extensions are told apart, and given what they ask for, as in Chrome.
   - a page another extension lists for websites only (`matches`) isn't opened, nor any extension's from a website shown there;
   - a website framed inside the extension's own page can have that extension's own pages opened: which frame asked isn't known;
 - an API behind an optional permission (`contextMenus`, `notifications`, `webNavigation`, `cookies`, native messaging) isn't there.
+
+**Later that day:**
+
+- **`src/browser/index.ts`, `src/renderer/index.ts`** (#686): `enableStaticRulesets()` and the service workers'
+  `chord.enableStaticRulesets` listener, both Chord's own (2026-10-22, above), are gone. They needed a service worker, and
+  answered before Chromium had. Chord turns the rulesets on from a page of the extension instead (`main/extension-page.ts`).

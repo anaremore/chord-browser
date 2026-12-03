@@ -62,6 +62,7 @@ describe('around an extension’s load (#471 r1)', () => {
     const host = {
       session: {},
       ready: vi.fn(() => gate.promise),
+      get: () => null,
       unload: vi.fn(),
       load: vi.fn(async () => ({ id: 'ext' })),
     };
@@ -72,6 +73,7 @@ describe('around an extension’s load (#471 r1)', () => {
       unpackFromStore: vi.fn(async () => '/x/ext/2_0'),
       removeFolder: vi.fn(async () => {}),
       usedBy: () => null,
+      rulesetsTried: new Set(),
       finishInstall: vi.fn(async () => {}),
     }) as unknown as { updateFromStore(e: object, v: string, crx: Buffer, sha: string | null): Promise<boolean> };
     const updating = self.updateFromStore(e, '2.0', Buffer.from(''), null);

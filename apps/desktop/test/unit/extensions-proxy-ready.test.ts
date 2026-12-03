@@ -8,7 +8,7 @@ import type { ProxySettings } from '@chord/core';
 import type { Session } from 'electron';
 import { describe, expect, it, vi } from 'vitest';
 
-vi.mock('electron', () => ({ BaseWindow: class {}, BrowserWindow: class {}, Menu: {}, nativeImage: {}, WebContentsView: class {} }));
+vi.mock('electron', () => ({ app: { isPackaged: true }, BaseWindow: class {}, BrowserWindow: class {}, Menu: {}, nativeImage: {}, WebContentsView: class {} }));
 vi.mock('@chord/chrome-extensions', () => ({ ElectronChromeExtensions: class {} }));
 
 const { Proxies, proxies } = await import('../../src/main/proxy');

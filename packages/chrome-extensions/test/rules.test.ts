@@ -50,7 +50,7 @@ it('every handler', () => {
 
 it('every event', () => {
   expect(said(events)).toEqual({
-    ...all(['browserAction.onClicked', 'chord.enableStaticRulesets', 'runtime.onInstalled'], 'none'),
+    ...all(['browserAction.onClicked', 'runtime.onInstalled'], 'none'),
     'contextMenus.onClicked': 'contextMenus',
     'cookies.onChanged': 'cookies',
     ...all(['notifications.onClicked', 'notifications.onClosed'], 'notifications'),
