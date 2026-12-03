@@ -784,6 +784,7 @@ function registerIpc(): void {
   handle('settings:sitePermission', ({ origin, permission, decision }) =>
     browser!.store.dispatch({ t: 'permission.set', origin, permissions: [permission], decision }),
   );
+  handle('settings:neverSite', ({ site, on }) => browser!.store.dispatch({ t: 'assistant.neverSite', site, on }));
   handle('settings:forgetSite', ({ origin }) => browser!.store.dispatch({ t: 'permission.forget', origin }));
   handle('settings:linkRoute', ({ host, chordId }) => browser!.setLinkRoute(host, chordId));
   // A reader view: only its own tab's article and look; closing it brings the page back.

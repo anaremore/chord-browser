@@ -55,7 +55,7 @@ async function agentOn(run: (ctx: { app: ElectronApplication; mcp: ReturnType<ty
       const shell = await pageWhere(app, isShell);
       await runAction(shell, 'app.settings');
       const settings = await pageWhere(app, isSettings);
-      await settings.evaluate((sites) => (window as unknown as { chord: { settings: { set(s: unknown): Promise<void> } } }).chord.settings.set({ assistant: { neverSites: sites } }), never);
+      await settings.evaluate((sites) => Promise.all(sites.map((site) => (window as unknown as { chord: { settings: { neverSite(site: string, on: boolean): Promise<void> } } }).chord.settings.neverSite(site, true))), never);
       await closeSettings(app);
     }
     await expect.poll(async () => (await agents(app)).serving).toBeTruthy();

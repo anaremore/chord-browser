@@ -7,7 +7,7 @@
  * cut to its origin and path. Requests' headers, cookies and bodies are never
  * asked for (no Network domain), so they can't be here.
  */
-import { cleanPageText, isNeverReadable, pageIdField } from './control-tools';
+import { cleanPageText, isNeverReadable, neverSiteKey, pageIdField } from './control-tools';
 import { hostOf, siteOf } from './links';
 
 /** Core runs without DOM types. */
@@ -380,15 +380,6 @@ export interface NeverFrames {
   page: string;
 }
 
-/** A *Never read* entry's host, as `isNeverReadable` matches it (`https://www.mail.example.com/x` → `mail.example.com`). */
-const neverHost = (site: string) =>
-  site
-    .trim()
-    .toLowerCase()
-    .replace(/^https?:\/\//, '')
-    .replace(/^www\./, '')
-    .replace(/[/:].*$/, '');
-
 /** Origins a frame of the web, or an extension, has; not an opaque one (`null`, or none). */
 const SITE_ORIGIN = /^(https?|file|chrome-extension):\/\//i;
 
@@ -403,13 +394,13 @@ function onNeverSite(address: string | undefined, sites: readonly string[]): boo
 /** Which events NeverFrames leaves out. */
 function neverJudge({ sites: all, contexts, page }: NeverFrames): (e: DiagnosticsEvent) => boolean {
   // A blank entry names no site.
-  const sites = all.filter((s) => neverHost(s));
+  const sites = all.filter((s) => s.trim());
   if (!sites.length) return () => false;
   const pageHost = hostOf(page);
   const pageSite = pageHost ? siteOf(pageHost) : null;
   const known = Object.values(contexts);
   const neverFrames = new Set(known.filter((c) => c.frameId !== undefined && onNeverSite(c.origin, sites)).map((c) => c.frameId));
-  const logsMixed = (pageSite !== null && sites.some((s) => siteOf(neverHost(s)) === pageSite)) || known.some((c) => onNeverSite(c.origin, sites));
+  const logsMixed = (pageSite !== null && sites.some((s) => siteOf(neverSiteKey(s)) === pageSite)) || known.some((c) => onNeverSite(c.origin, sites));
   const allowedContext = (id: number | undefined) => {
     const c = id ? contexts[id] : undefined;
     return Boolean(c && SITE_ORIGIN.test(c.origin) && !onNeverSite(c.origin, sites) && !(c.frameId !== undefined && neverFrames.has(c.frameId)));

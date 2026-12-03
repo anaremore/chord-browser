@@ -52,6 +52,8 @@ export type RecordType =
   | 'split'
   | 'favorite'
   | 'theme'
+  /** A site on the assistant's *Never read* list (#736), in sync only: a file has the whole list. */
+  | 'never-read'
   | 'settings'
   | 'route'
   | 'effects'
@@ -65,7 +67,7 @@ export type RecordType =
   /** Sync's: a computer's name, system and Chord (S15 §6). Never in an export. */
   | 'device';
 
-export const RECORD_TYPES: readonly RecordType[] = ['chord', 'folder', 'tab', 'split', 'favorite', 'theme', 'settings', 'route', 'effects', 'icon', 'zoom', 'permission', 'page', 'thread', 'message', 'image', 'device'];
+export const RECORD_TYPES: readonly RecordType[] = ['chord', 'folder', 'tab', 'split', 'favorite', 'theme', 'never-read', 'settings', 'route', 'effects', 'icon', 'zoom', 'permission', 'page', 'thread', 'message', 'image', 'device'];
 
 /** One line of a file: one thing, the fields this line sets, and (setup only) their stamp. Fields it doesn't list keep their values. */
 export interface DataRecord {
