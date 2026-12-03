@@ -332,7 +332,8 @@ export class ExtensionHost {
     if (waiting) await waiting;
     const ext = await this.electronLoads(path);
     if (id !== undefined && ext.id !== id) {
-      this.electronUnloads(ext.id);
+      this.unload(ext.id);
+      this.mine.delete(ext.id);
       throw new Error('The extension in its folder has another ID.');
     }
     // Its worker started now, however it was loaded (the store's, unpacked, at launch): one that doesn't come up by
