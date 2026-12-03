@@ -501,7 +501,7 @@ measurements: Parakeet isn't better with accents any more.
 - **The same page, walls and worker.** Main sends one step of sound at a time, 1.12 s, and gets token numbers (`main/dictation/steps.ts`, `renderer/dictation-engine/live.ts`). The first step takes 0.7 s of talk, after half a second of silence.
 - **What has shown doesn't change while you talk.** Each step's words are shown over the box, in order, once. They go in it as it ends, as one thing to undo. An engine that's started again hears the five steps before first, which is all the model remembers.
 - **The detector:** a step's words count if there was speech in it or in the nine before it.
-- **It ends as before.** ✕ and Esc leave the box as it was. The key that stops everything, another chat and a closed panel keep what you said.
+- **It ends as before.** ✕ and Esc leave the box as it was. The key that stops everything, another chat, a closed panel and a quit keep what you said. If you left the window while the system asked for the microphone, nothing stays, whatever ends it.
 - **On a computer that's too slow for it,** the line says so, with *Write when I stop instead*. (The words are the planner's, 2026-12-03.)
 - **No cutting at pauses** (#757) is needed for it.
 
