@@ -25,6 +25,7 @@ vi.mock('electron-updater/out/providers/Provider', () => ({ Provider: class {}, 
 vi.mock('../../src/main/proxy', () => ({ proxies: { ready: async () => undefined } }));
 vi.mock('node:fs', async (original) => ({ ...(await original<object>()), existsSync: () => true }));
 const { UpdateInstaller } = await import('../../src/main/update-installer');
+const { UpdateChecker } = await import('../../src/main/updates');
 
 const platform = process.platform;
 afterEach(() => {
@@ -45,6 +46,10 @@ it('no update: the same file, or the AppImage’s own', async () => {
   expect((await installer('win32', { ready: false })).startAgain()).toEqual({});
   expect((await installer('linux', { ready: false })).startAgain()).toEqual({ execPath: '/apps/Chord-1.0.0.AppImage' });
   expect(updater.quitAndInstall).not.toHaveBeenCalled();
+});
+
+it('a copy that installs nothing by itself (a Mac, a package): Chord starts itself', () => {
+  expect(new UpdateChecker({} as never).startAgain()).toEqual({});
 });
 
 it('Windows: the installer opens the new one, told to as Chord goes if you hadn’t restarted to update; one that can’t be started leaves it to Chord', async () => {

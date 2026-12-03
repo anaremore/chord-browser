@@ -142,34 +142,32 @@ test('New window, New private window and Settings pressed as it quits: none open
   await again.close();
 });
 
-test('Chord started again as it quits: that one opens no window, and a new one does once it has gone, with the link', async () => {
+// As Electron tells each: a second start (with a link, or none) and, on a Mac, the Dock's click or Spotlight's.
+for (const how of ['a second start, with a link', 'a second start', 'the Dock'] as const) test(`Chord started again as it quits (${how}): that one opens no window, and a new one does once it has gone`, async () => {
   const { app } = await open();
   const said = join(mkdtempSync(join(tmpdir(), 'chord-e2e-')), 'said.json');
   const over = ending(app);
-  const at = `${site.origin}/last`;
+  const links = how === 'a second start, with a link' ? [`${site.origin}/last`] : [];
   await app.evaluate(
-    ({ app: a, BaseWindow }, [file, url]) => {
+    ({ app: a, BaseWindow }, { file, dock, urls }) => {
       const { writeFileSync: write } = process.getBuiltinModule('node:fs');
-      const opened: string[] = [];
-      const relaunched: unknown[] = [];
-      const keep = () => write(file!, JSON.stringify({ opened, relaunched }));
+      const told = { opened: 0, relaunched: [] as unknown[] };
+      const keep = () => write(file, JSON.stringify(told));
       // (The real thing is the next test's: here nothing is to be left running.)
-      a.relaunch = (options) => (relaunched.push(options?.args?.filter((arg) => arg.startsWith('http'))), keep());
+      a.relaunch = (options) => (told.relaunched.push(options?.args?.filter((arg) => arg.startsWith('http'))), keep());
       setTimeout(() => {
         a.quit();
         const before = BaseWindow.getAllWindows().length;
-        // As Electron tells it: a second start, the Dock's click, a link and a second start with one.
-        a.emit('second-instance', {}, ['chord'], '/');
-        a.emit('activate', {}, false);
-        a.emit('second-instance', {}, ['chord', url!], '/');
-        if (BaseWindow.getAllWindows().length > before) opened.push('a window');
+        if (dock) a.emit('activate', {}, false);
+        else a.emit('second-instance', {}, ['chord', ...urls], '/');
+        told.opened = BaseWindow.getAllWindows().length - before;
         keep();
       }, 0);
     },
-    [said, at] as const,
+    { file: said, dock: how === 'the Dock', urls: links },
   ).catch(() => undefined);
   expect(await within(over)).toEqual({ code: 0, byLimit: false });
-  expect(JSON.parse(readFileSync(said, 'utf8'))).toEqual({ opened: [], relaunched: [[at]] });
+  expect(JSON.parse(readFileSync(said, 'utf8'))).toEqual({ opened: 0, relaunched: [links] });
 });
 
 test('and for real, with no Playwright: started again with a link as it quits, Chord ends, and one new Chord opens that link', async () => {

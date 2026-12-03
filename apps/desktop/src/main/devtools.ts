@@ -232,6 +232,7 @@ export class DevTools {
       this.focus(existing);
       return true;
     }
+    if (place === 'window' && this.deps.quitting?.()) return false;
     const page = this.deps.page(nodeId);
     if (!page || page.isDestroyed()) return false;
     // Electron's own DevTools (opened while the page was Peek's): DevTools can only show in one place.

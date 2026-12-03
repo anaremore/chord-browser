@@ -242,11 +242,20 @@ describe('Quitting: once it has begun, it ends (#826)', () => {
       ['mini-window.ts', 'if (this.deps.quitting?.()) return; this.make(url);'],
       ['mini-window.ts', 'if (this.deps.quitting?.() || !from || from.promoted'],
       ['devtools.ts', 'popOut(nodeId: NodeId): void { if (this.deps.quitting?.()) return;'],
+      ['devtools.ts', "if (place === 'window' && this.deps.quitting?.()) return false;"],
       ['index.ts', 'if (quitting.startedAgain(urls)) return;'],
       // A website's popup window, and whatever else Electron makes by itself.
       ['index.ts', 'if (quitting.begun) setImmediate(() => void (window.isDestroyed() || window.destroy()));'],
     ];
     for (const [file, guard] of behind) expect(text(file).split(guard).length, `${file}: ${guard}`).toBe(2);
+    // And what makes one is called only there.
+    const calls: [string, string, number][] = [
+      ['browser.ts', 'this.openWindow(', 2],
+      ['mini-window.ts', 'this.make(', 2],
+      ['devtools.ts', 'this.windowFor(', 2],
+      ['extensions/index.ts', 'this.openPopupWindow(', 1],
+    ];
+    for (const [file, call, times] of calls) expect(text(file).split(call).length - 1, `${file}: ${call}`).toBe(times);
   });
 
   it('nothing open yet (it quits as it starts): it goes at once, with the same limit', () => {

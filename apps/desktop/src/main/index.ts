@@ -891,8 +891,9 @@ if (!app.requestSingleInstanceLock()) {
     if (target) openUrls([target]);
   });
 
-  // macOS keeps running with no windows; the Dock icon brings the last one back.
+  // macOS keeps running with no windows; the Dock icon brings the last one back. (It tells a second start this way too.)
   app.on('activate', () => {
+    if (quitting.startedAgain([])) return;
     if (browser?.windowCount === 0) browser.start();
   });
 

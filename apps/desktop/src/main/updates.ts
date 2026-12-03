@@ -83,7 +83,7 @@ export class UpdateChecker {
 
   /** Chord was started again as it quits (#826): which file to start, if it isn't this one. Null when an update's installer does it. */
   startAgain(): { execPath?: string } | null {
-    return this.options.installer?.startAgain() ?? null;
+    return this.options.installer ? this.options.installer.startAgain() : {};
   }
 
   /** Download a release in the background where this copy can install it; otherwise just say it's out. */

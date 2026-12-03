@@ -47,10 +47,12 @@ export function urlsFromArgv(argv: readonly string[]): string[] {
 
 /**
  * How Chord starts itself again once it's gone (#826): as it was started, with these links in place of its own.
+ * What came after `--single-argument` is another app's word, and no switch while it's there: none of it is passed on.
  * `execPath`: another file than the one that runs (an AppImage's, as what it unpacked goes with it).
  */
 export function relaunchWith(argv: readonly string[], urls: readonly string[], execPath?: string): { args: string[]; execPath?: string } {
-  const own = argv.slice(1).filter((arg) => arg !== '--single-argument' && (arg.startsWith('-') || !openable(arg)));
+  const single = argv.indexOf('--single-argument');
+  const own = argv.slice(1, single < 0 ? undefined : single).filter((arg) => !openable(arg));
   return { args: [...own, ...urls.slice(0, MAX_URLS)], ...(execPath ? { execPath } : {}) };
 }
 

@@ -59,6 +59,8 @@ describe('relaunchWith: Chord started again once it has gone (#826)', () => {
   it.each([
     ['as it was started, with the new link', ['/opt/chord', '--ozone-platform=wayland'], ['https://a.example/'], ['--ozone-platform=wayland', 'https://a.example/']],
     ['never the links of its own start', ['C:\\Chord.exe', '--single-argument', 'https://old.example/'], [], []],
+    ['what another app put after --single-argument was no switch, and doesn’t become one', ['C:\\Chord.exe', '--user-data-dir=D:\\mine', '--single-argument', '--inspect=9229', '--no-sandbox', '/no-sandbox', 'x'], ['https://a.example/'], ['--user-data-dir=D:\\mine', 'https://a.example/']],
+    ['nor a link that holds one', ['C:\\Chord.exe', '--single-argument', 'https://old.example/', '--inspect=9229'], [], []],
     ['a folder it runs from stays (a development build)', ['electron', '/work/apps/desktop', '--no-first-run'], ['https://a.example/'], ['/work/apps/desktop', '--no-first-run', 'https://a.example/']],
   ])('%s', (_what, argv, urls, args) => {
     expect(relaunchWith(argv, urls)).toEqual({ args });
