@@ -101,6 +101,75 @@ The 15 clips with words are between 0.046 and 0.132. So a limit of 0.15 leaves o
 - **How often the line shows:** 120 dictations of 20 to 90 s, sentences with pauses of 1 to 8 s, cut and judged as Chord does. Pieces with no speech: 65 of 987. With words: 3, each in a dictation of its own (two with a
   louder room, one with typing in the pauses).
 
+## Words while you talk (#724)
+
+Measured on 2026-12-03 on GitHub's runners. The scripts are on the throwaway branch `measure/streaming-model` at d7dcc522 and `measure/dictation-live`.
+
+**Parakeet can't do it well:** it writes whole pieces, so a piece has to be written again and again as it grows. The table is in #724.
+
+**Two models made for it,** NVIDIA's Nemotron Speech Streaming: one for English (the March 2026 checkpoint) and Nemotron 3.5 for many languages. Both have 600 million parameters. The int8 ONNX files are by `csukuangfj2`
+on Hugging Face, at 52056fdc and b0b6bae3 (English, 0.56 and 1.12 s steps), ab43d895 and cba1c96c (3.5, the same). They ran in sherpa-onnx 2.0.3, native, on Linux x64.
+
+Word errors, after the same clean-up as above. Parakeet's first six columns are from Chord's own page. Its last three are sherpa-onnx's, cut as Chord cuts.
+
+| | All 440 | Read | Fan | Voices, 10 dB | Voices, 5 dB | Accents | Commands | Long, with pauses | 20 dB softer | 30 dB softer |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Parakeet | 15.8% | 5.1 | 8.9 | 14.3 | 36.7 | **13.0** | 21.3 | 16.2 | 15.8 | **19.9** |
+| English, 0.56 s steps | 12.0% | **4.4** | **6.9** | 9.4 | **15.9** | 16.2 | **15.3** | 12.0 | 15.3 | 20.5 |
+| English, 1.12 s steps | **11.8%** | 5.0 | 7.2 | **7.7** | **15.9** | 16.0 | 16.0 | **11.1** | **14.3** | 21.1 |
+| 3.5, 0.56 s steps | 19.8% | 6.6 | 15.5 | 16.4 | 33.4 | 21.6 | 24.5 | 16.3 | 21.7 | 29.8 |
+| 3.5, 1.12 s steps | 18.5% | 7.0 | 12.6 | 14.4 | 31.1 | 20.9 | 23.6 | 15.2 | 19.6 | 27.2 |
+
+- **Sizes:** 60 clips in each of the first four sets, 80 accents, 120 commands, 25 long ones (five sentences with pauses of 1 to 8 s), 150 in each of the soft ones.
+- **How sure:** the English one with 1.12 s steps against Parakeet, drawing the clips again 2,000 times, 95% of the results: all, 2.4 to 5.8 points better. Commands, 1.0 to 10.2 better. Long, 2.5 to 7.8 better. Accents, 1.4 to 4.8
+  **worse**. Read aloud and the two soft sets could be chance.
+- **Nobody talking,** 252 clips of noise: no words from any of the four. Parakeet wrote some for 17 in sherpa-onnx, and for 15 in Chord's own page.
+- **Nothing written for speech,** of the 440: Parakeet 8, the English one 1 and 2, 3.5 10 and 9.
+- **Words that have shown never changed,** in any clip, with either model.
+- **The English one may have heard some of these clips before.** The card's list of what it was trained on has LibriSpeech's training part, not the test part the read clips are from, and neither the accents' set nor the commands'. But most of it is 250,000 hours of NVIDIA's own, which aren't listed.
+
+**What each step takes,** the English one in ONNX Runtime's WebAssembly build in Node, not yet in Chord's engine page. The middle of three rounds over one clip. A step has to take less than its own length.
+
+| Machine, four logical processors | 0.56 s: 2 / 3 / 4 threads | 1.12 s: 2 / 3 / 4 threads |
+|---|---|---|
+| Windows, AMD EPYC 9V74 (two runs) | 0.32, 0.31 / 0.33, 0.33 / 0.27, 0.30 s | 0.40, 0.38 / 0.41, 0.42 / 0.35, 0.38 s |
+| Linux, Intel Xeon 6975P-C | 0.27 / 0.31 / 0.27 s | 0.35 / 0.40 / 0.34 s |
+| Windows, Arm Cobalt 100 | **0.72** / 0.51 / 0.40 s | 0.96 / 0.68 / 0.53 s |
+
+- **Busy while you talk,** 1.12 s steps: about a third of the time on x64 with two threads, 60% on Arm with three. With two, Arm only just keeps up.
+- **Loading:** 2.5 to 2.8 s on x64, 3.7 s on Arm. **Memory:** 0.8 to 1.1 GB.
+- **From letting go to the last word:** one or two steps, however long you talked. So 0.4 to 0.8 s on x64 with 1.12 s steps. **Reckoned from the steps, not timed.** Parakeet on the same two kinds of processor with two threads, timed: 0.2 to 0.3 s after
+  1 s of speech, 0.5 s after 3 s, 0.8 s after 5 s, 1.5 to 1.6 s after 10 s.
+- **Not measured:** an old laptop, a Mac, the engine's page, a person's voice, typing while it works.
+
+**The files** are about 662 MB for the English one: the encoder 653, the decoder 7, the joiner 2.
+
+**Licenses** (texts read, 2026-12-03):
+- **English: the NVIDIA Open Model License** of October 2025. Free, for business too, and nothing on what it writes. It ends if you sue someone over the model's patents or copyright, or take out its safety limits. NVIDIA may change it
+  *to comply with legal and regulatory requirements*. You cover NVIDIA against claims from your use or distribution. Passed on, it needs its text and a notice with it.
+- **3.5: OpenMDW-1.1.** Free to use and pass on with the license and its notices. It ends if you sue over the model's patents or copyright. Nothing on what it writes.
+
+## Other languages
+
+Parakeet has 25 European languages, and none of Japanese, Chinese, Arabic or Hindi. This is from the models' cards, papers and licenses (2026-12-03). **Nothing of it was run here.**
+
+Percent wrong on FLEURS, lower is better. Arabic and Hindi count words, Japanese and Chinese characters, so compare down a column only. Makers' own numbers, but for those marked *o*, which are someone else's.
+
+| Model | Arabic | Hindi | Japanese | Chinese | In Chord's engine | Download | License |
+|---|---|---|---|---|---|---|---|
+| Nemotron 3.5, 0.6B | 12.0 | 6.8 | 11.5 | 19.3 | Near it, with some new code | 683 MB | OpenMDW-1.1 |
+| Qwen3-ASR 0.6B | 25.5 | 19.1 | 8.3 | 2.9 | Runs, probably much slower | 985 MB | Apache-2.0 |
+| Whisper medium | 20.4 | 26.8 | 7.1 | 12.1 | About three times small's work | 0.8 GB or more | MIT |
+| Haas-ja v1.0 | | | 3.7 | | The nearest of all | 659 MB | Apache-2.0 |
+| Parakeet 0.6B ja | | | 5.5 *o* | | Only its simpler decoder | 656 MB | CC BY 4.0 |
+| X-ASR zh-en | | | | 5.8, on web recordings | Another encoder, easy decoding | 176 MB | Apache-2.0 |
+| FastConformer 115M | 8.2 | | | | Parakeet's family | 132 MB | CC BY 4.0 |
+| IndicConformer 600M | | 13.2 *o* | | | Parakeet's family | 659 MB | MIT |
+
+- **What Nemotron 3.5 can't do,** as others report it: in another app's test, 704 of 1,214 clips shorter than a second came back empty. In conversational Hindi the first word was missing in 45% of the clips, and a second of silence in front mostly cured that.
+  Its Chinese is far behind models made for it. In English it's worse than Parakeet (above, measured).
+- **Left out:** Whisper small (it makes words up in silence), SenseVoice (its license is unclear), and several that are too big.
+
 ## Electron
 
 - **Long audio crashes it.** Clips of 5, 15 and 60 s in turn ended the process (signal 5) in all three runs, at most 30
@@ -165,7 +234,7 @@ ours it had that one, and one Electron adds on Linux (`DBUS_SESSION_BUS_ADDRESS`
 
 ## Not tested
 
-Windows and Intel speed · languages other than English · a real microphone · the owner's voice · macOS's prompt after
+an old laptop · languages other than English · a real microphone · the owner's voice · macOS's prompt after
 an update · any cloud service.
 
 The clips and models were on the test computer only, and are deleted. Nothing from them is in the repo.
