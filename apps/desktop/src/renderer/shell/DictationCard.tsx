@@ -66,6 +66,9 @@ export function DictationCard({ go, close, onLink }: { go: number; close(focus?:
   useEffect(() => {
     if (shown && go > 0) card.current?.focus();
   }, [shown, go]);
+  const is = state?.is;
+  // Another model's is another card too.
+  const which = `${kind} ${is}`;
   // Its first moment, and each time it changes: no press counts (still.ts), and *Download* looks it.
   const [ready, setReady] = useState(false);
   useEffect(() => {
@@ -75,13 +78,10 @@ export function DictationCard({ go, close, onLink }: { go: number; close(focus?:
       clearTimeout(timer);
       setReady(false);
     };
-  }, [shown, doing, kind]);
-  // The button you pressed is gone with what it was for: the keys go to the card, and not to what's there now.
-  const is = state?.is;
-  // Another model's is another card too.
-  const which = `${kind} ${is}`;
+  }, [shown, doing, which]);
   /** What it was at a press that didn't count. */
   const [unheardAt, setUnheardAt] = useState<string | null>(null);
+  // The button you pressed is gone with what it was for: the keys go to the card, and not to what's there now.
   const before = useRef({ which, is });
   const changed = useEffectEvent(() => {
     still(card.current);
@@ -93,7 +93,7 @@ export function DictationCard({ go, close, onLink }: { go: number; close(focus?:
   useEffect(() => changed(), [which, shown]);
   if (!view || !kind || !state || here) return null;
   const way = WAYS[kind];
-  const act = (action: 'download' | 'cancel') => void api.dictation.models.act(kind, action).then((heard) => setUnheardAt(heard ? null : state.is));
+  const act = (action: 'download' | 'cancel') => void api.dictation.models.act(kind, action).then((heard) => setUnheardAt(heard ? null : which));
   const button = (label: string, look: string | undefined, press: () => void) => (
     <button
       type="button"
@@ -171,7 +171,7 @@ export function DictationCard({ go, close, onLink }: { go: number; close(focus?:
       </div>
       <div className={styles.speechText}>
         {body}
-        {unheardAt === state.is && <p role="alert">{UNHEARD}</p>}
+        {unheardAt === which && <p role="alert">{UNHEARD}</p>}
       </div>
       {under}
       {/* New ones each time: none of them has the keyboard because another had. */}
