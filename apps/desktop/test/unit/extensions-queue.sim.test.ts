@@ -85,6 +85,14 @@ class Engine extends EventEmitter {
   /** Chord's calls under way, and the most there were at once. */
   inFlight = 0;
   overlaps: string[] = [];
+  /** Chord's own ad blocking, in the same session and not of the host's: loaded and taken out by others. */
+  ads = { id: 'p'.repeat(32), name: 'Blocking', version: '1', path: '/ads', url: '', manifest: {} };
+  adsIn = false;
+  /** It goes in or out, as ad blocking is turned on and off. */
+  turnAds(on: boolean) {
+    this.adsIn = on;
+    this.emit(on ? 'extension-loaded' : 'extension-unloaded', {}, this.ads);
+  }
   /** Loads from a folder that was being deleted, or wasn't there. */
   torn: string[] = [];
   constructor(private readonly sim: Sim) {
@@ -93,7 +101,7 @@ class Engine extends EventEmitter {
   private details() {
     return this.loaded && { id: ID, name: this.loaded.name, version: this.loaded.version, path: this.loaded.path, url: `chrome-extension://${ID}/`, manifest: disk.folders.get(this.loaded.path)?.manifest ?? {} };
   }
-  getExtension = () => this.details();
+  getExtension = (id: string) => (id === ID ? this.details() : id === this.ads.id && this.adsIn ? this.ads : null);
   getAllExtensions = () => [this.details()].filter(Boolean);
   private put(path: string, folder: { manifest: Record<string, unknown> }) {
     if (this.loaded) this.take();
@@ -132,6 +140,7 @@ class Engine extends EventEmitter {
     }
   };
   removeExtension = (id: string) => {
+    invariant(id !== this.ads.id, 'Chord’s ad blocking is never taken out by this');
     if (id !== ID || !this.loaded) return;
     this.sim.log(`  engine: out ${this.loaded.path}`);
     this.take();
@@ -210,7 +219,7 @@ function world(sim: Sim) {
   return { engine, extensions, session, record, state, said, publish: () => ++served };
 }
 
-const OPS = ['install', 'check', 'remove', 'undo', 'proxy', 'reload', 'advance', 'advance', 'advance', 'pin'] as const;
+const OPS = ['install', 'check', 'remove', 'undo', 'proxy', 'reload', 'advance', 'advance', 'advance', 'pin', 'ads'] as const;
 
 describe('an extension’s loads, unloads and folders, in any order', () => {
   it('one at a time, and what’s loaded in the end is what’s installed, from a folder that’s whole', { timeout: 60_000 }, async () => {
@@ -237,7 +246,8 @@ describe('an extension’s loads, unloads and folders, in any order', () => {
             });
             proxy.taking = taking;
             running.push(t.extensions.restartIn(t.session as never));
-          } else if (op === 'reload') t.engine.reload();
+          } else if (op === 'ads') t.engine.turnAds(!t.engine.adsIn);
+          else if (op === 'reload') t.engine.reload();
           else if (op === 'pin' && t.record()) t.state.extensions = { [KEY]: { ...t.record()!, pinned: !t.record()!.pinned } };
           await sim.advance(sim.rng.latency(op === 'advance' ? 3_000 : 60));
           invariant(t.engine.overlaps.length === 0, `Chord never loads it while it's loading it: ${t.engine.overlaps.join(', ')}`);

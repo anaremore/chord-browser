@@ -236,11 +236,12 @@ export class ExtensionHost {
     this.lib.on('browser-action-updated', () => callbacks.actionsChanged());
     // After the library's own listeners: they've made what's loaded theirs by now.
     session.extensions.on('extension-loaded', (_event, ext) => {
+      // Its own only: Chord's ad blocking is an extension in this session too, and it's loaded elsewhere.
       if (this.loadsUnderWay > 0) this.cameMeanwhile.push(ext);
       else this.cameByItself(ext);
     });
     session.extensions.on('extension-unloaded', (_event, ext) => {
-      if (this.unloading === ext.id) return;
+      if (this.unloading === ext.id || !this.mine.has(ext.id)) return;
       this.went(ext.id);
       callbacks.outside(ext.id, 'unloaded');
     });
@@ -251,6 +252,8 @@ export class ExtensionHost {
   private cameMeanwhile: Electron.Extension[] = [];
   /** The one Chord is taking out now. */
   private unloading: string | null = null;
+  /** Extensions this host has loaded. The session can have others. */
+  private readonly mine = new Set<string>();
   /** The folder Chord asked for, by the path Electron made of it (a link followed, say). */
   private readonly asked = new Map<string, string>();
 
@@ -260,6 +263,7 @@ export class ExtensionHost {
     try {
       const ext = await this.session.extensions.loadExtension(path, { allowFileAccess: false });
       this.asked.set(ext.path, path);
+      this.mine.add(ext.id);
       const own = this.cameMeanwhile.findIndex((e) => e.id === ext.id && e.path === ext.path);
       if (own >= 0) this.cameMeanwhile.splice(own, 1);
       return ext;
@@ -270,6 +274,7 @@ export class ExtensionHost {
 
   /** In again, and it wasn't Chord's doing. */
   private cameByItself(ext: Electron.Extension): void {
+    if (!this.mine.has(ext.id)) return;
     this.came(ext);
     this.callbacks.outside(ext.id, 'loaded');
   }
