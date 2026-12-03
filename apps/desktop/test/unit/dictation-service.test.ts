@@ -274,3 +274,27 @@ it.each([
   }
   expect(made.opened).toEqual(opened);
 });
+
+it('another model is chosen: what’s under way is over, and the next one’s engine starts once the last one’s has gone', async () => {
+  const t = setup();
+  t.talk();
+  const first = made.engines.at(-1)!;
+  t.world.kind = 'live';
+  t.service.modelChanged();
+  expect([t.signs().at(-1), first.told]).toEqual(['off', 1]);
+  // At once, while that one's process is still there.
+  t.talk();
+  expect(made.engines).toHaveLength(1);
+  first.ended();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(made.engines.map(({ options }) => (options as { model: { pinned: unknown } }).model.pinned)).toEqual([PARAKEET, NEMOTRON]);
+  // And back, told to end before it ever started: it doesn't.
+  t.world.kind = 'after';
+  t.service.modelChanged();
+  t.talk();
+  t.world.kind = 'live';
+  t.service.modelChanged();
+  made.engines.at(-1)!.ended();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(made.engines).toHaveLength(2);
+});
