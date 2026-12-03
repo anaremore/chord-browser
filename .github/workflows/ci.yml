@@ -598,7 +598,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true' && needs.changes.outputs.tier == 'full'
     runs-on: windows-latest
-    timeout-minutes: 40
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -638,7 +638,7 @@ jobs:
     if: needs.changes.outputs.code == 'true' && needs.changes.outputs.tier != 'repro'
     runs-on: ${{ matrix.os }}
     # A Linux shard took up to 18 minutes. The limit only has to catch a hung job.
-    timeout-minutes: 40
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
@@ -893,7 +893,7 @@ jobs:
     # once gave a macOS Intel shard 28 minutes (2026-11-22). Shards are balanced by time now, and the weights are
     # Linux's, so other platforms are only roughly even. A macOS shard took 56 minutes on arm64 and more than 60 on Intel
     # (2026-12-03). These limits only have to catch a hung job.
-    timeout-minutes: ${{ startsWith(matrix.os, 'macos') && 100 || 40 }}
+    timeout-minutes: ${{ startsWith(matrix.os, 'macos') && 120 || 120 }}
     strategy:
       fail-fast: false
       matrix:
