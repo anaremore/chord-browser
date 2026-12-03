@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { LEAVE_AGAIN, LEAVE_WATCH } from '../../src/main/leave-again';
 import { ANSWER_MS, ASKED_MS, CLICKED_MS, LeaveGuard, MOVING_MS, PASS_MS, type LeaveGuardDeps } from '../../src/main/leave-guard';
 import { attachShortcuts } from '../../src/main/keyboard';
-import { leavingPages } from '../../src/main/page-dialogs';
+import { extensionAmong, leavingPages } from '../../src/main/page-dialogs';
 
 beforeEach(() => void vi.useFakeTimers({ now: 1_000_000 }));
 afterEach(() => void vi.useRealTimers());
@@ -238,13 +238,14 @@ describe('a page that’s closing (free)', () => {
     expect(t.asks).toHaveLength(1);
   });
 
-  it('whose next page comes just as it’s asked: that one has no listener, and asking would close it', async () => {
+  it.each([false, true])('whose next page comes just as it’s asked: that one has no listener, and asking would close it (you use it already: %s)', async (used) => {
     let ran = () => undefined as void;
     const t = setup({ run: (_c, js) => (js.startsWith('addEventListener') ? new Promise((done) => (ran = () => done(1))) : Promise.resolve(1)) });
     const page = t.page();
     const again = vi.fn();
     t.guard.free(of(page), again);
     page.emit('did-navigate');
+    if (used) page.use();
     ran();
     await t.settle();
     expect(page.probes).toBe(0);
@@ -582,6 +583,45 @@ describe('what else it can’t do', () => {
     expect(page.unload()).toBe('goes');
   });
 
+  it('its next page comes while it’s read what it set off, and you use that one already: what the last one wanted is nothing to it', async () => {
+    let read = () => undefined as void;
+    const opensProgram = vi.fn(() => false);
+    const peeked = vi.fn(() => false);
+    const t = setup({ opensProgram, peeked, run: (_c, js) => (js.startsWith('globalThis.chordLeave?.take(') ? new Promise((done) => (read = () => done(OWN))) : Promise.resolve(1)) });
+    const page = t.page();
+    t.heard.gesture = Date.now();
+    expect(page.unload()).toBe('stays');
+    page.emit('did-navigate');
+    page.use();
+    read();
+    await t.settle();
+    expect([t.asks, opensProgram.mock.calls, peeked.mock.calls]).toEqual([[], [], []]);
+    // And it's kept as any.
+    expect(page.unload()).toBe('stays');
+  });
+
+  it('its next page comes while the card is up: the *Stay* that makes isn’t that one’s', async () => {
+    for (const closing of [true, false]) {
+      const t = setup();
+      const page = t.page();
+      t.heard.own = OWN;
+      t.heard.gesture = Date.now();
+      if (closing) t.guard.free(of(page), vi.fn());
+      else page.unload();
+      await t.settle();
+      expect(t.asks).toHaveLength(1);
+      page.emit('did-navigate');
+      page.use();
+      // The card goes with its page: that's *Stay* (page-dialogs.ts).
+      t.asks[0]!.answer(false);
+      expect(t.guard.knownUnsaved(page as never)).toBe(false);
+      // It may ask, though you've clicked nothing since that Stay.
+      expect(page.unload()).toBe('stays');
+      await t.settle();
+      expect(t.asks).toHaveLength(2);
+    }
+  });
+
   it('a site whose messages you stopped brings no card by going by itself; what you click there, and your own going, ask as ever', async () => {
     const peeked = vi.fn(() => false);
     const t = setup({ stopped: () => true, peeked, opensProgram: (_c, url) => url.startsWith('zoom') });
@@ -713,6 +753,12 @@ describe('what else it can’t do', () => {
 });
 
 describe('what the card names (leavingPages)', () => {
+  it('an extension that only another of the pages’ profiles has', () => {
+    const page = (names: Record<string, string>) => ({ session: { extensions: { getExtension: (id: string) => (names[id] ? { name: names[id] } : null) } } });
+    const pages = [page({}), page({ a: 'Notes' }), page({ b: 'Clock' })] as never;
+    expect(['a', 'b', 'c'].map((id) => extensionAmong(pages, id))).toEqual(['Notes', 'Clock', null]);
+  });
+
   const name = (id: string) => (id.startsWith('abc') ? 'Notes' : null);
   it.each([
     [['https://a.example'], { pages: 1, names: ['a.example'], more: 0 }],

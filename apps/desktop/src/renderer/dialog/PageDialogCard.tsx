@@ -214,7 +214,8 @@ export function PageDialogCard({ info: infoSource, state: stateSource }: { info:
   useRootColorScheme(appearance);
   useLayoutEffect(() => void document.documentElement.toggleAttribute('data-reduced-motion', state.reducedMotion), [state.reducedMotion]);
   return (
-    <div className={styles.root} style={style} data-scrim={Boolean(state.dialog) || undefined}>
+    // A click beside the card is nothing to it, and leaves the keyboard where it is: Esc still answers.
+    <div className={styles.root} style={style} data-scrim={Boolean(state.dialog) || undefined} onMouseDown={(e) => e.target === e.currentTarget && e.preventDefault()}>
       {state.dialog && <Card key={state.dialog.id} dialog={state.dialog} shown={state.shown} />}
     </div>
   );

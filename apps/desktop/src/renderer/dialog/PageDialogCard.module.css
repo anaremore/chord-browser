@@ -82,14 +82,14 @@
   cursor: auto;
 }
 
-.message:empty {
-  display: none;
-}
-
 .message:focus-visible {
   outline: var(--size-focus-ring) solid var(--color-focus-ring);
   outline-offset: var(--size-focus-ring);
   border-radius: var(--radius-xs);
+}
+
+.message:has(> span:empty) {
+  display: none;
 }
 
 .field {

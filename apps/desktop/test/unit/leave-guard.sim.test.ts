@@ -65,17 +65,18 @@ class Page extends EventEmitter {
   close(how?: { waitForBeforeUnload: boolean }) {
     expect(how).toEqual({ waitForBeforeUnload: true });
     expect(this.listens.size, 'one with no listener would close').toBeGreaterThan(0);
-    setTimeout(
-      () => {
-        if (this.destroyed) return;
-        const minds = !this.hangs && !this.crashed && this.minds;
-        if (minds) this.unload();
-        let stopped = false;
-        this.emit('-before-unload-fired', { preventDefault: () => (stopped = true) }, !minds);
-        expect(stopped, 'asking closes nothing').toBe(true);
-      },
-      this.hangs ? 500 : this.sim.rng.latency(20),
-    );
+    const until = Date.now() + 500;
+    const answers = () => {
+      if (this.destroyed) return;
+      // It hangs now: it says so once it's free, and Chromium waits half a second for that.
+      if (this.hangs && !this.crashed && Date.now() < until) return void setTimeout(answers, 10);
+      const minds = !this.hangs && !this.crashed && this.minds;
+      if (minds) this.unload();
+      let stopped = false;
+      this.emit('-before-unload-fired', { preventDefault: () => (stopped = true) }, !minds);
+      expect(stopped, 'asking closes nothing').toBe(true);
+    };
+    setTimeout(answers, this.sim.rng.latency(20));
   }
 }
 
@@ -120,7 +121,9 @@ async function run(sim: Sim) {
           if (js.startsWith('addEventListener')) page.listens.add(listener);
           if (js.startsWith('removeEventListener')) page.listens.delete(listener);
           if (js === LEAVE_AGAIN) page.own?.();
-          ran(js.includes('take(') ? page.own && { url: 'https://b.example/', moves: true } : 1);
+          // What it said is heard a moment later: its next page may be there by then, and used.
+          const said = js.includes('take(') ? page.own && { url: 'https://b.example/', moves: true } : 1;
+          setTimeout(() => ran(said), rng.latency(20));
         };
         setTimeout(runs, rng.latency(20));
       }),
@@ -140,6 +143,12 @@ async function run(sim: Sim) {
     back: () => undefined,
     stayed: () => undefined,
   });
+  const click = (page: Page) => {
+    if (page.destroyed || page.crashed) return;
+    if (!page.used) page.changedAt = Date.now();
+    page.used = true;
+    page.emit('before-mouse-event', {}, { type: 'mouseDown', button: 'left' });
+  };
   const make = () => {
     const page = new Page(pages.length, sim);
     pages.push(page);
@@ -160,6 +169,8 @@ async function run(sim: Sim) {
     Object.assign(page, { used: false, changed: false, hangs: false, crashed: false, mayGo: false, own: null, listens: new Set(), waiting: [] });
     page.emit('did-navigate');
     dialogs.arrived(page as never);
+    // You were about to click there anyway.
+    if (rng.chance(0.4)) setTimeout(() => click(page), rng.latency(5));
   };
   /** A load, yours or its own: asked first, then there after a while. */
   const load = (page: Page, how: string) => {
@@ -200,11 +211,8 @@ async function run(sim: Sim) {
     const page = rng.pick(open());
     const op = rng.pick(['use', 'use', 'change', 'change', 'save', 'load', 'own', 'close', 'closeAll', 'stay', 'leave', 'leave', 'hang', 'crash', 'open'] as const);
     sim.log(`${step} ${op} page ${page.n}`);
-    if (op === 'use' && !page.crashed) {
-      if (!page.used) page.changedAt = Date.now();
-      page.used = true;
-      page.emit('before-mouse-event', {}, { type: 'mouseDown', button: 'left' });
-    } else if (op === 'change' && !page.hangs) {
+    if (op === 'use') click(page);
+    else if (op === 'change' && !page.hangs) {
       page.changedAt = Date.now();
       page.changed = true;
       // What you said before was about less, unless what you were doing then still goes on (another page's card).

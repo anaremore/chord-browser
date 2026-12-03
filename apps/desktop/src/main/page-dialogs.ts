@@ -190,6 +190,15 @@ export function askerOf(frame: Pick<AskingFrame, 'origin' | 'parent'>, extension
   return other;
 }
 
+/** An extension's name, as one of these pages' profiles has it: each profile has its own. */
+export function extensionAmong(pages: readonly Pick<WebContents, 'session'>[], id: string): string | null {
+  for (const { session } of pages) {
+    const name = session.extensions.getExtension(id)?.name;
+    if (name) return name;
+  }
+  return null;
+}
+
 /** Places a card names before it counts the rest. */
 export const NAMED_MAX = 2;
 

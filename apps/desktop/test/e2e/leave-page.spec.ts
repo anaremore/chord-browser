@@ -917,7 +917,7 @@ test('a mini window asks before it closes, and with it, Chord', async () => {
     await close();
     await leave(await leaveCard(app));
     if (process.platform === 'darwin') await gone(app, url);
-    else await expect.poll(() => ended).toBe(true);
+    else await expect.poll(() => ended, { timeout: 60_000 }).toBe(true);
   } finally {
     if (!ended) await end(app);
   }

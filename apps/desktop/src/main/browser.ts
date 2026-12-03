@@ -94,7 +94,7 @@ import { send } from './ipc';
 import { PageDialogCards, placePopupCard } from './page-dialog-card';
 import { closedBy, type UsedPage } from './closed-by';
 import { LeaveGuard } from './leave-guard';
-import { leavingPages, PageDialogs, startsAfresh } from './page-dialogs';
+import { extensionAmong, leavingPages, PageDialogs, startsAfresh } from './page-dialogs';
 import { lastGestureIn } from './popup-cap';
 import { userTabCatching } from './control/user-watch';
 import { yourLoadStarting } from './control/frame-sends';
@@ -2366,7 +2366,7 @@ export class Browser {
       }
     }
     const frames = [over, ...pages.filter((contents) => contents !== over)].map((contents) => contents.mainFrame);
-    this.pageDialogs.askToLeave(over, leavingPages(frames, (id) => over.session.extensions.getExtension(id)?.name ?? null), answered);
+    this.pageDialogs.askToLeave(over, leavingPages(frames, (id) => extensionAmong(pages, id)), answered);
     return true;
   }
 

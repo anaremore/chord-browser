@@ -243,7 +243,7 @@ export class LeaveGuard {
     const unsaved = asked.filter((contents, i) => minds[i] && !contents.isDestroyed() && this.pages.get(contents)?.doc === docs.get(contents));
     for (const [i, contents] of asked.entries()) {
       const page = this.pages.get(contents);
-      if (page && !minds[i]) page.unsaved = false;
+      if (page && !minds[i] && page.doc === docs.get(contents)) page.unsaved = false;
     }
     if (unsaved.length === 0) return go('itself', asked);
     // A load on its way there is off: Chromium drops it as the page minds.
@@ -251,7 +251,7 @@ export class LeaveGuard {
     const answered = (leave: boolean | null) => {
       // Only the ones the card was about: you may have changed another since, so those are asked once more.
       if (leave) return go('you', unsaved);
-      if (leave === false) for (const contents of unsaved) this.stay(contents);
+      if (leave === false) for (const contents of unsaved) this.stay(contents, docs.get(contents)!);
       stayed?.();
     };
     const seen = this.deps.ask(unsaved, false, answered, from);
@@ -272,9 +272,12 @@ export class LeaveGuard {
 
   private async probe(contents: WebContents, page: Page): Promise<boolean> {
     const n = ++this.probes;
+    const { doc } = page;
+    // (Not whether it's been used: its next page may be by now.)
+    const here = () => !contents.isDestroyed() && page.doc === doc;
     const ran = await within(this.run(contents, listen(n)), ANSWER_MS);
     // Too busy to say, or another page came meanwhile: that one has no listener of Chord's, and asking would close it.
-    if (!ran || contents.isDestroyed() || !page.touched) {
+    if (!ran || !here()) {
       void this.run(contents, unlisten(n));
       return false;
     }
@@ -289,7 +292,7 @@ export class LeaveGuard {
       });
       contents.close({ waitForBeforeUnload: true });
     });
-    if (!contents.isDestroyed() && page.touched) void this.run(contents, unlisten(n));
+    if (here()) void this.run(contents, unlisten(n));
     return minds;
   }
 
@@ -333,8 +336,10 @@ export class LeaveGuard {
     if ((page.stayed > 0 && gesture <= page.stayed) || this.deps.asked(contents)) return;
     // You stopped its messages: it brings no card by going by itself. What you click there is yours, and asks as ever.
     if (at - gesture > CLICKED_MS && this.deps.stopped(contents)) return;
+    const { doc } = page;
     const what = (await this.deps.run(contents, leaveTake(at)).catch(() => null)) as LeaveTaken | null;
-    if (contents.isDestroyed() || !page.touched) return;
+    // What that page wanted is nothing to the one that's there now.
+    if (contents.isDestroyed() || page.doc !== doc) return;
     if (what) {
       const again = () => void this.deps.run(contents, LEAVE_AGAIN).catch(() => undefined);
       // Let through, for the page itself to ask: who asked is read from its own navigation (app-links/broker.ts).
@@ -349,8 +354,9 @@ export class LeaveGuard {
   }
 
   private ask(contents: WebContents, page: Page, byPage: boolean, again: () => void): void {
+    const { doc } = page;
     const go = () => this.through(contents, page, again);
-    const seen = this.deps.ask([contents], byPage, (leave) => (leave ? go() : leave === false && this.stay(contents)));
+    const seen = this.deps.ask([contents], byPage, (leave) => (leave ? go() : leave === false && this.stay(contents, doc)));
     if (!seen) go();
   }
 
@@ -361,9 +367,10 @@ export class LeaveGuard {
     again();
   }
 
-  private stay(contents: WebContents): void {
+  /** You chose *Stay*, or its card went with the page it was about: that page alone has been stayed on. */
+  private stay(contents: WebContents, doc: number): void {
     const page = this.pages.get(contents);
-    if (page) Object.assign(page, { stayed: Date.now(), unsaved: true });
+    if (page?.doc === doc) Object.assign(page, { stayed: Date.now(), unsaved: true });
   }
 
   /**
