@@ -625,7 +625,7 @@ Opened from chord ⋯ → *Edit theme*, and inline in onboarding.
 As built in Phase 2. The assistant chats and reads. It fills a form only when you ask, after you check its values (D16, `FillCard` below). Since S18 M2e it also clicks and types in the tab on screen when your message asks, with its cards in the chat (§7.17, *The assistant acting in your tab*). It never moves, closes or groups your tabs (ARCHITECTURE.md §11).
 
 - **Frame:** a `surface` frame (`radius-frame`, `shadow-frame`), 380 px, right of the page with an 8 px gap. The page's frame narrows to make room.
-- **Header (40 px):** the chat's title (click *Rename* to edit it in place), the context meter, a *provider · model* chip ("Claude Code · Default") that opens the model menu, the **Chats** menu (New chat, Rename, Export as Markdown, Delete this chat, recent chats, Turn off in this chord), and close.
+- **Header (40 px):** the chat's title (click *Rename* to edit it in place), the context meter, a *provider · model* chip ("Claude Code · Default"; with a model on this computer, "Local · gemma4:e4b", so a narrow panel cuts the name and never that it's local) that opens the model menu (local models under *Local, on this computer · Ollama*, each with its size), the **Chats** menu (New chat, Rename, Export as Markdown, Delete this chat, recent chats, Turn off in this chord), and close.
 - **`ContextMeter`:** a 16 px pie in a 24 px hit area, `fg-subtle` (the `accent` from 80%), filling clockwise from the top as the chat uses the model's context. A pie, not a ring: a partly drawn ring reads as a spinner. Its tooltip and accessible value say "62% of context used. When it fills up, Claude Code compacts the conversation automatically and carries on." ("Under 1%" while some is used but it rounds to 0, as with a 1,000,000-token window.) It's a focusable `meter`. It appears after the first answer, and only when the CLI reports its context window (ARCHITECTURE.md §11.2); it's never estimated.
 - **Reading line:** "It can read:" with *What you attach (asks for more)* · *Tabs in this chord* · *All my tabs*, for this chat (the default is set in Settings → Assistant).
 - **Messages:** `text-body`, max width 64ch.
@@ -654,7 +654,7 @@ As built in Phase 2. The assistant chats and reads. It fills a form only when yo
   - **Undo after the page moved on:** the toast *Couldn’t undo: the page has moved on*.
   - **Accessibility:** a group named by its head, described by its first line; screen readers hear *The assistant suggests values for 5 fields on example.com. Check them, then Fill or Not now.* Only the card's own keys fill: the message field's ⌘↵ never writes into a page.
   - After a relaunch it's an activity line (*Filled 5 fields in “Sign up”*): Chord never keeps the values.
-- **Working:** a dot and *Working… 12s* while a reply streams; text renders as it arrives, with no typing animation.
+- **Working:** a dot and *Working… 12s* while a reply streams (with a local model that isn't in memory yet, *Loading qwen3.5:9b (6.6 GB) · 12s. The first answer takes longer.* in its place until it is, said once to screen readers; only when Ollama says so, never a guess); text renders as it arrives, with no typing animation.
 - **Follow:** the list follows new text until you scroll up more than 40 px; then a **Jump to latest** pill appears.
 - **Composer:**
   - `ContextChips` above the input. The current tab is attached by default as a removable chip (*Reading example.com*; "This tab · example.com" before 2026-10-25), except under *Ask every time*; sites the assistant can never read are never offered. The chip's tooltip says what's sent where, and that removing it means you're asked first.
@@ -952,14 +952,15 @@ A link clicked inside a pinned tab opens in Peek instead of replacing the pinned
 ### 8.6 The assistant: first use
 
 1. The user clicks the assistant's button (its icon) in the top bar or presses ⌘E / Ctrl+E. The panel opens with **Intro**:
-   > **Chat about your pages.** Ask about this page and your tabs, using your own Claude Code or Codex app. Chord never sees your sign-in, and nothing is sent until you press Send.
+   > **Chat about your pages.** Ask about this page and your tabs, using your own Claude Code or Codex app, or a model on this computer. Chord never sees your sign-in, and nothing is sent until you press Send.
 2. **Setup** (under the intro) lists what's on this computer:
    - Claude Code: *Installed 2.1.309 · Signed in* with **Use this**, or **Sign in** (opens a terminal running `claude auth login`). *Using your API key* shows when that's what pays.
    - Codex: *Not installed* · **How to install**.
    - On Windows, one installed only inside WSL is named for it: **Claude Code in WSL (Ubuntu)**, with the same line and buttons. While Chord looks there, the line says *Looking in WSL…*. With no WSL, nothing about it shows.
    - A version too old to say whether it's signed in: *Installed 1.0.34 · Needs an update* · **How to update**.
+   - Ollama (S21): *Running · 4 models on this computer* with **Use this**; *Not running* · **How to install**; *Running, but it has no models yet* · **Find a model**. In Settings → Assistant it's a row with a switch; on, its models are listed under it with their sizes, one chosen, and a note: *A model bigger than your graphics memory still works, but slowly. Local models make more mistakes, and a page can trick them more easily: check what they say before you rely on it or post it. They can't fill in forms or click on pages.*
    - **Check again** re-detects. The user picks one and is done; it can be changed any time from the model chip or Settings.
-3. **First-use note**, once: "What you attach goes to Claude Code through your own account. It reads only what's attached to your message, unless you let it see more. It never sees what you type into forms." **Got it**.
+3. **First-use note**, once: "What you attach goes to Claude Code through your own account. It reads only what's attached to your message, unless you let it see more. It never sees what you type into forms." **Got it**. With a local model: "What you attach goes to gemma4:e4b, which runs on this computer.", and at its end "It can make mistakes, and a page can trick it: check what it says before you rely on it or post it."
 4. **Ready, empty:** "Ask about this page, your tabs, or anything you're working on." Chips: *Summarize this page* · *What should I know before I decide?* · *Compare with my other tabs*.
 5. **First answer:** citations link back into the page; tool activity is visible; reading beyond what's attached asks first (by default).
 6. **Turning it off:** Settings → Assistant → *Show the assistant* removes the panel, the button and the shortcut. *Turn off in this chord* (Chats menu) does it for one chord.
