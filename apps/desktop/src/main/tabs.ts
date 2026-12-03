@@ -37,6 +37,7 @@ import { defaultHost, remakeGuest } from './sandbox-remake';
 import { iconOn, TabIconIndex } from './site-icons';
 import { holdFilePickers, bypassServiceWorkers, firstLoadPending, holdFailed, setFirstLoadPending } from './agents/pickers';
 import { agentGuardUp } from './control/page';
+import { followFrames } from './control/pictured';
 import { heldFromFrame } from './agents/held';
 
 const MAX_FAVICON_BYTES = 64 * 1024;
@@ -1215,6 +1216,9 @@ export class TabManager {
       contents.on('page-title-updated', (_event, title) => dispatch({ t: 'tab.updated', nodeId, title }));
       return;
     }
+
+    // Which sites' frames came in it, from its start: what a picture of it may have in it (#734).
+    followFrames(contents);
 
     // History: one visit per page a tab shows. In-page navigations count when they reach a
     // different place (pushState routing), not when only the fragment changes.
