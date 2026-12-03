@@ -13,16 +13,18 @@ app.on('window-all-closed', () => {});
 function register() {
   const node = process.env.PROBE_NODE, script = path.join(OUT, 'handler.cjs');
   fs.writeFileSync(script, `require('fs').appendFileSync(${JSON.stringify(LOG)}, JSON.stringify(process.argv.slice(2)) + '\\n')`);
+  fs.writeFileSync(path.join(OUT, 'icon.png'), Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64'));
   if (process.platform === 'linux') {
     const dir = path.join(os.homedir(), '.local/share/applications'); fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(path.join(dir, 'chordprobe.desktop'), `[Desktop Entry]\nType=Application\nName=Chord Probe\nIcon=chord-probe\nExec=${node} ${script} %u\nMimeType=x-scheme-handler/${SCHEME};\nNoDisplay=true\n`);
+    fs.writeFileSync(path.join(dir, 'chordprobe.desktop'), `[Desktop Entry]\nType=Application\nName=Chord Probe\nIcon=${path.join(OUT, 'icon.png')}\nExec=${node} ${script} %u\nMimeType=x-scheme-handler/${SCHEME};\nNoDisplay=true\n`);
     cp.execFileSync('xdg-mime', ['default', 'chordprobe.desktop', `x-scheme-handler/${SCHEME}`]);
   } else if (process.platform === 'win32') {
     const k = `HKCU\\Software\\Classes\\${SCHEME}`; const add = (...a) => cp.execFileSync('reg', ['add', ...a, '/f']);
     add(k, '/ve', '/d', 'URL:Chord Probe'); add(k, '/v', 'URL Protocol', '/d', '');
     add(`${k}\\shell\\open\\command`, '/ve', '/d', `"${node}" "${script}" "%1"`);
   } else {
-    const a = path.join(OUT, 'Chord Probe.app');
+    const a = path.join(os.homedir(), 'Applications', 'Chord Probe.app');
+    fs.mkdirSync(path.join(os.homedir(), 'Applications'), { recursive: true });
     cp.execFileSync('osacompile', ['-o', a, '-e', `on open location u\ndo shell script "printf '%s\\\\n' " & quoted form of u & " >> " & quoted form of ${JSON.stringify(LOG)}\nend open location`]);
     const pl = path.join(a, 'Contents/Info.plist');
     const pb = (c) => cp.execFileSync('/usr/libexec/PlistBuddy', ['-c', c, pl]);
@@ -36,7 +38,7 @@ function unregister() {
   try {
     if (process.platform === 'linux') fs.rmSync(path.join(os.homedir(), '.local/share/applications/chordprobe.desktop'), { force: true });
     else if (process.platform === 'win32') cp.execFileSync('reg', ['delete', `HKCU\\Software\\Classes\\${SCHEME}`, '/f']);
-    else cp.execFileSync('/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister', ['-u', path.join(OUT, 'Chord Probe.app')]);
+    else cp.execFileSync('/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister', ['-u', path.join(os.homedir(), 'Applications', 'Chord Probe.app')]);
   } catch (e) { say('unregister', String(e)); }
 }
 const handled = () => { try { return fs.readFileSync(LOG, 'utf8').trim().split('\n'); } catch { return []; } };
@@ -49,6 +51,7 @@ async function main() {
   const pages = {};
   const server = createServer((q, r) => {
     const u = new URL(q.url, 'http://x');
+    if (u.pathname === '/to') { r.writeHead(302, { location: u.searchParams.get('u') }); return r.end(); }
     if (u.pathname === '/302') { r.writeHead(302, { location: `${SCHEME}:redirected` }); return r.end(); }
     r.setHeader('content-type', 'text/html'); r.end(pages[u.pathname] ?? '<p>empty');
   });
@@ -56,36 +59,25 @@ async function main() {
   const port = server.address().port, A = `http://a.localhost:${port}`, B = `http://b.localhost:${port}`;
   const S = SCHEME;
   // [name, page, click the middle?, frame page served at /f on B]
+
+  const G = 'GESTURE ';
   const cases = [
-    ['by itself, at load', `<script>location.href='${S}:auto'</script>`],
-    ['by itself, three times in a row', `<script>for (let i=0;i<3;i++) location.href='${S}:t'+i</script>`],
-    ['by itself, three times, 300 ms apart', `<script>let i=0;setInterval(()=>{if(i<3)location.href='${S}:s'+i++},300)</script>`],
-    ['a click on a link', `<a style="position:fixed;inset:0" href="${S}:link">x</a>`, true],
-    ['a click on a link, target=_blank', `<a style="position:fixed;inset:0" target=_blank href="${S}:blank">x</a>`, true],
-    ['a click, then location 1 s later', `<body style="height:100vh" onclick="setTimeout(()=>location.href='${S}:later',1000)">x`, true],
-    ['a click, then location 7 s later', `<body style="height:100vh" onclick="setTimeout(()=>location.href='${S}:late7',7000)">x`, true, null, 8000],
-    ['window.open on a click', `<body style="height:100vh" onclick="window.open('${S}:opened')">x`, true],
-    ['window.open by itself', `<script>window.open('${S}:openedauto')</script>`],
-    ['meta refresh', `<meta http-equiv=refresh content="0;url=${S}:meta">`],
-    ['a server redirect (302)', `<script>location.href='/302'</script>`],
-    ['a form', `<form action="${S}:form" method=get><input name=q value=1></form><script>document.forms[0].submit()</script>`],
-    ['fetch and an image', `<img src="${S}:img"><script>fetch('${S}:fetch').catch(()=>{})</script>`],
-    ['same-site frame, its src', `<iframe src="${S}:framesrc"></iframe>`],
-    ['same-site frame, by itself', `<iframe src="/f"></iframe>`, false, `<script>location.href='${S}:frame'</script>`],
-    ['cross-site frame, by itself', `<iframe src="${B}/f"></iframe>`, false, `<script>location.href='${S}:xframe'</script>`],
-    ['cross-site frame, on a click in it', `<iframe style="position:fixed;inset:0;width:100%;height:100%" src="${B}/f"></iframe>`, true, `<a style="position:fixed;inset:0" href="${S}:xframeclick">x</a>`],
-    ['cross-site frame, top.location on a click', `<iframe style="position:fixed;inset:0;width:100%;height:100%" src="${B}/f"></iframe>`, true, `<body style="height:100vh" onclick="top.location.href='${S}:xtop'">x`],
-    ['sandboxed frame (scripts), by itself', `<iframe sandbox="allow-scripts" src="/f"></iframe>`, false, `<script>location.href='${S}:sandbox'</script>`],
-    ['sandboxed frame (scripts), on a click', `<iframe sandbox="allow-scripts" style="position:fixed;inset:0;width:100%;height:100%" src="/f"></iframe>`, true, `<a style="position:fixed;inset:0" href="${S}:sandboxclick">x</a>`],
-    ['a srcdoc frame', `<iframe srcdoc="<script>location.href='${S}:srcdoc'<\/script>"></iframe>`],
-    ['an about:blank window it opened on a click', `<body style="height:100vh" onclick="const w=window.open('about:blank');setTimeout(()=>{try{w.location.href='${S}:viablank'}catch(e){}},300)">x`, true],
-    ['pushState first, then by itself', `<script>history.pushState({},'','/other');location.href='${S}:pushed'</script>`],
-    ['odd characters', `<a style="position:fixed;inset:0" id=a>x</a><script>a.href='${S}:a b"c\\'d&e|f%20g%22h^i$(j)\`k\`\\u00e9<z>'</script>`, true],
-    ['very long (40,000)', `<a style="position:fixed;inset:0" id=a>x</a><script>a.href='${S}:'+'x'.repeat(40000)</script>`, true],
-    ['upper case scheme', `<a style="position:fixed;inset:0" href="ChordProbe:upper">x</a>`, true],
-    ['no app has it', `<a style="position:fixed;inset:0" href="nosuchapp712:x">x</a>`, true],
-    ...['mailto:a@example.com', 'tel:123', 'file:///etc/passwd', 'shell:startup', 'ms-msdt:x', 'search-ms:x', 'ms-settings:x', 'javascript:void 0', 'data:text/html,x', 'view-source:http://a.localhost', 'blob:x', 'chrome://version', 'devtools://x', 'chrome-extension://x/y', 'about:blank#x', 'ftp://x/y', 'ssh://x', 'smb://x/y', 'afp://x', 'vbscript:x', 'res://x', 'hcp://x', 'intent://x', 'steam://x', 'ws://x', 'filesystem:http://x/y', 'jar:x', 'nfs://x', 'telnet://x', 'ldap://x', 'x-apple.systempreferences:x', 'ms-word:ofe|u|http://x', 'chord://shell', 'a:b', 'x1+y.z-w:q']
-      .map((u) => [`scheme ${u}`, `<a style="position:fixed;inset:0" href="${u}">x</a>`, true]),
+    ['frame, cross-site, with a click', `<iframe src="${B}/f"></iframe>`, G + `location.href='${S}:x1'`, 'x'],
+    ['frame, cross-site, a link followed with a click', `<iframe src="${B}/f"></iframe>`, G + `const a=document.createElement('a');a.href='${S}:x2';document.body.append(a);a.click()`, 'x'],
+    ['frame, cross-site, top.location with a click', `<iframe src="${B}/f"></iframe>`, G + `top.location.href='${S}:x3'`, 'x'],
+    ['frame, cross-site, top.location with no click', `<iframe src="${B}/f"></iframe>`, `try{top.location.href='${S}:x4'}catch(e){String(e)}`, 'x'],
+    ['frame, cross-site, window.open with a click', `<iframe src="${B}/f"></iframe>`, G + `window.open('${S}:x5');1`, 'x'],
+    ['frame, sandbox=allow-scripts, with a click', `<iframe sandbox="allow-scripts" src="${B}/f"></iframe>`, G + `location.href='${S}:x6'`, 'x'],
+    ['frame, sandbox=allow-scripts allow-popups, by itself', `<iframe sandbox="allow-scripts allow-popups" src="${B}/f"></iframe>`, `location.href='${S}:x7'`, 'x'],
+    ['frame, sandbox=allow-scripts allow-top-navigation-by-user-activation, with a click', `<iframe sandbox="allow-scripts allow-top-navigation-by-user-activation" src="${B}/f"></iframe>`, G + `location.href='${S}:x8'`, 'x'],
+    ['A goes to B, which redirects (302)', `x`, `location.href='${B}/to?u=${S}:r1'`],
+    ['A goes to A, which redirects to B, which redirects', `x`, `location.href='${A}/to?u='+encodeURIComponent('${B}/to?u=${S}:r2')`],
+    ['a frame from B, its address redirects', `<iframe src="${B}/to?u=${S}:r3"></iframe>`, '1'],
+    ['Chord itself loads B, which redirects', `x`, 'LOAD ' + `${B}/to?u=${S}:r4`],
+    ['Chord itself loads the link', `x`, 'LOAD ' + `${S}:r5`],
+    ['data: page, by itself', `x`, 'LOAD ' + `data:text/html,<script>location.href='${S}:d1'<\/script>`],
+    ['two in one go, two kinds', `x`, `location.href='${S}:m1';setTimeout(()=>location.href='mailto:m2',50);1`],
+    ['page gone as it asks', `x`, `location.href='${S}:g1';location.href='/other';1`],
   ];
   let n = 0;
   for (const [name, page, click, frame, ms] of cases) {
@@ -107,7 +99,10 @@ async function main() {
     const wins = []; hook(w.webContents, '');
     pages['/p'] = page; pages['/f'] = frame ?? '';
     await within(w.loadURL(`${A}/p`), 5000).catch((e) => ev.push(`load ${String(e).slice(0, 90)}`));
-    if (click) { await wait(250); for (const type of ['mouseDown', 'mouseUp']) w.webContents.sendInputEvent({ type, x: 100, y: 100, button: 'left', clickCount: 1 }); }
+    await wait(300);
+    if (click.startsWith('LOAD ')) await within(w.loadURL(click.slice(5)), 3000).catch((e) => ev.push(`loadURL rejected ${short(e.message)}`));
+    else { const f = frame ? w.webContents.mainFrame.frames[0] : w.webContents.mainFrame; const g = click.startsWith(G);
+      ev.push('script: ' + await within(f.executeJavaScript(g ? click.slice(G.length) : click, g), 3000).then(short, (e) => short(e.message))); }
     await wait(ms ?? (click ? 1400 : 1300));
     ev.push(`after: page at ${short(w.webContents.getURL())}`);
     say(`CASE ${name}`, '\n    ' + ev.join('\n    '));
@@ -130,6 +125,15 @@ async function main() {
     await within(w.loadURL(`${A}/p`), 5000).catch(() => {}); await wait(3000);
     say('OPEN callback(true)', { asked: u.slice(0, 90), externalURL: ext?.slice(0, 130), got: handled().map((g) => g.slice(0, 150)), gotLength: handled().map((g) => g.length) }); w.destroy();
   }
+  for (const how of ['the page went on', 'the window closed']) {
+    fs.rmSync(LOG, { force: true }); const ses = session.fromPartition(`h${n++}`); let answer;
+    ses.setPermissionRequestHandler((_c, _p, cb) => { answer = cb; });
+    const w = new BrowserWindow({ show: false, webPreferences: { session: ses } });
+    pages['/p'] = `<script>location.href='${S}:held'</script>`; await within(w.loadURL(`${A}/p`), 5000).catch(() => {}); await wait(500);
+    if (how === 'the page went on') await within(w.loadURL(`${A}/q`), 5000).catch(() => {}); else w.destroy();
+    let r = 'never asked'; try { if (answer) { answer(true); r = 'answered'; } } catch (e) { r = String(e); } await wait(2500);
+    say('HELD', { how, r, got: handled() }); if (!w.isDestroyed()) w.destroy();
+  }
   for (const u of ['nosuchapp712:x']) { const t = performance.now(); say('OPEN none', { u, r: await within(shell.openExternal(u), 8000).then(() => 'resolved', (e) => String(e).slice(0, 200)), took: Math.round(performance.now() - t) }); }
   for (const u of [`${S}:x`, 'nosuchapp712:x', 'mailto:x', 'https://example.com', 'zoommtg:x']) {
     let t = performance.now(); let name; try { name = app.getApplicationNameForProtocol(u); } catch (e) { name = `threw ${e.message}`; } const a = Math.round((performance.now() - t) * 10) / 10;
@@ -140,7 +144,7 @@ async function main() {
   const bad = process.env.PROBE_NODE + '-gone';
   if (process.platform === 'linux') { const f = path.join(os.homedir(), '.local/share/applications/chordprobe.desktop'); fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replace(/Exec=\S+/, `Exec=${bad}`)); }
   if (process.platform === 'win32') cp.execFileSync('reg', ['add', `HKCU\\Software\\Classes\\${S}\\shell\\open\\command`, '/ve', '/d', `"${bad}" "%1"`, '/f']);
-  if (process.platform === 'darwin') fs.rmSync(path.join(OUT, 'Chord Probe.app'), { recursive: true });
+  if (process.platform === 'darwin') fs.rmSync(path.join(os.homedir(), 'Applications', 'Chord Probe.app'), { recursive: true });
   say('GONE', { name: (() => { try { return app.getApplicationNameForProtocol(`${S}:x`); } catch (e) { return String(e); } })(), open: await within(shell.openExternal(`${S}:x`), 8000).then(() => 'resolved', (e) => String(e).slice(0, 200)) });
   unregister(); server.close(); say('DONE', ''); app.exit(0);
 }
