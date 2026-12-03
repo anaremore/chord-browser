@@ -45,6 +45,7 @@ const { AssistantService } = await import('../../src/main/assistant/service');
 const { USER_TAB_REFUSALS } = await import('../../src/main/assistant/scope');
 const { actCard } = await import('../../src/main/assistant/service');
 const { Store } = await import('../../src/main/store');
+const { quitInOrder, QUIT_LIMIT_MS } = await import('../../src/main/quit');
 
 const theme = { stops: [{ l: 0.72, c: 0.12, h: 270 }], grain: 0.2, appearance: 'auto' as const };
 const dirs: string[] = [];
@@ -1263,5 +1264,128 @@ describe('The service’s side of acting (S18 M2e-2a; the reviews of #147)', () 
     expect(host.caught({ id: t.mine }, Infinity).earlier).toEqual([print, 'The page tried to open a file picker; it wasn’t shown']);
     leases.deps!.note('print', '');
     expect(host.caught({ id: t.mine }, Infinity).earlier).toEqual([print]);
+  });
+});
+
+describe('Quitting with replies in flight (#684)', () => {
+  /** Two chats, each with a reply in flight and a provider process; `save` answers chord-data's side of a save. */
+  const replying = async (save: () => Promise<unknown>) => {
+    const t = setup(true, { c2: {} });
+    const order: string[] = [];
+    const inner = t.service as unknown as { persistence: { assistant(op: { op: string; message?: { id: string; body: { status?: string; text: string } } }): Promise<unknown> }; live: Map<string, unknown>; finishTurn(s: unknown, o: unknown): Promise<void> };
+    const states = [await t.inner.stateFor('c1'), await t.inner.stateFor('c2')] as unknown as { streaming: unknown; thread: unknown; messages: { id: string }[]; queue: string[] }[];
+    inner.persistence = {
+      assistant: (op) => {
+        if (op.op !== 'saveMessage') return Promise.resolve({ threads: [] });
+        order.push(`save ${op.message!.id} ${op.message!.body.status}`);
+        return save().then((r) => (order.push(`saved ${op.message!.id}`), r));
+      },
+    };
+    states.forEach((s, i) => {
+      s.thread = { id: `th${i}`, provider: 'codex' };
+      s.streaming = { id: `reply${i}`, threadId: `th${i}`, createdAt: 0, body: { role: 'assistant', text: 'Half an ans', status: 'streaming' } };
+      inner.live.set(`th${i}`, {
+        idle: undefined,
+        // A process killed says so as a failed exit, as Codex's does.
+        session: { close: () => (order.push(`ended th${i}`), void inner.finishTurn(s, { status: 'error', error: { kind: 'other', message: 'exited' } })) },
+      });
+    });
+    const quit = () => quitInOrder({ parts: { assistant: () => t.service.quit() }, close: async () => void order.push('close'), quit: () => void order.push('quit') });
+    return { order, states, quit };
+  };
+  const asked = ['save reply0 interrupted', 'save reply1 interrupted', 'ended th0', 'ended th1'];
+
+  it('chord-data answers: each reply is saved as interrupted, once, before it closes', async () => {
+    const t = await replying(async () => ({}));
+    await t.quit();
+    expect(t.order).toEqual([...asked, 'saved reply0', 'saved reply1', 'close', 'quit']);
+    // On screen as it was until the window goes.
+    expect(t.states[0]!.messages.at(-1)!.id).toBe('reply0');
+  });
+
+  it('a provider being started as quitting begins is never run: no process outlives Chord', async () => {
+    const t = setup();
+    const s = (await t.inner.stateFor('c1')) as unknown as { thread: unknown };
+    s.thread = { id: 'th', provider: 'codex', model: null, providerSessionId: null };
+    const inner = t.service as unknown as { statuses: unknown; launches: unknown; live: Map<string, unknown>; opened: Promise<void>; sessionFor(s: unknown): Promise<unknown> };
+    await inner.opened;
+    inner.statuses = { codex: { installed: true } };
+    inner.launches = { codex: { command: process.execPath, args: ['-e', ''], env: {} } };
+    const starting = inner.sessionFor(s);
+    await t.service.quit();
+    expect(await starting).toBeNull();
+    expect(inner.live.size).toBe(0);
+  });
+
+  /** A chat whose provider could start, and every message saved, by role and status; `hold` keeps one save unanswered until it's let go. */
+  const chatting = async (hold: (body: { role: string; status?: string }) => boolean) => {
+    const t = setup();
+    const state = (await t.inner.stateFor('c1')) as unknown as { thread: unknown; windowId: string | null; streaming: unknown; queue: string[]; messages: { body: { role: string; status?: string; error?: string } }[] };
+    state.thread = { id: 'th', provider: 'codex', model: null, providerSessionId: null };
+    const inner = t.service as unknown as { persistence: unknown; statuses: unknown; launches: unknown; opened: Promise<void>; finishTurn(s: unknown, o: unknown): Promise<void> };
+    await inner.opened;
+    inner.statuses = { codex: { installed: true } };
+    inner.launches = { codex: { command: process.execPath, prefix: [], args: [], env: {} } };
+    const saves: string[] = [];
+    let letGo: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => (letGo = resolve));
+    let holding = false;
+    inner.persistence = {
+      assistant: async (op: { op: string; message?: { body: { role: string; status?: string; error?: string } } }) => {
+        if (op.op !== 'saveMessage') return { threads: [] };
+        const { role, status, error } = op.message!.body;
+        saves.push([role, status, error].filter(Boolean).join(' '));
+        if (!holding && hold(op.message!.body)) {
+          holding = true;
+          await held;
+        }
+        return {};
+      },
+    };
+    return { t, state, inner, saves, letGo, holding: () => holding };
+  };
+
+  it('a message sent as quitting begins, still being saved: its reply is interrupted, never saved as a provider that couldn’t start', async () => {
+    const c = await chatting((body) => body.role === 'user');
+    const sending = c.t.inner.send('w1', c.state, 'Hello');
+    await vi.waitFor(() => expect(c.holding()).toBe(true));
+    await c.t.service.quit();
+    c.letGo();
+    await sending;
+    expect(c.saves).toEqual(['user', 'assistant interrupted']);
+    expect(c.state.messages.at(-1)!.body).toMatchObject({ role: 'assistant', status: 'interrupted' });
+  });
+
+  it('a reply being saved as quitting begins, with a follow-up queued: the follow-up isn’t sent', async () => {
+    const c = await chatting((body) => body.role === 'assistant');
+    c.state.windowId = 'w1';
+    c.state.queue.push('And then?');
+    c.state.streaming = { id: 'reply', threadId: 'th', createdAt: 0, body: { role: 'assistant', text: 'Done.', status: 'streaming' } };
+    const finishing = c.inner.finishTurn(c.state, { status: 'done' });
+    await vi.waitFor(() => expect(c.holding()).toBe(true));
+    await c.t.service.quit();
+    c.letGo();
+    await finishing;
+    // A send not awaited would have saved its message by now.
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(c.saves).toEqual(['assistant done']);
+    expect(c.state.messages.map((m) => m.body.role)).toEqual(['assistant']);
+  });
+
+  it('chord-data never answers: every save is asked for and every process ended at once, and Chord still closes it and quits, at the limit', async () => {
+    const t = await replying(() => new Promise(() => undefined));
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      void t.quit();
+      expect(t.order).toEqual(asked);
+      await vi.advanceTimersByTimeAsync(QUIT_LIMIT_MS - 1);
+      expect(t.order).toEqual(asked);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(t.order).toEqual([...asked, 'close', 'quit']);
+    } finally {
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    }
   });
 });

@@ -1470,7 +1470,7 @@ export class AssistantService {
     const unseen = !thread.providerSessionId && !this.live.get(thread.id)?.session.alive;
     const session = await this.sessionFor(state);
     if (!session) {
-      await this.finishTurn(state, { status: 'error', error: state.lastError ?? { kind: 'other', message: "Couldn't start. Check Settings → Assistant." } });
+      await this.notStarted(state, "Couldn't start. Check Settings → Assistant.");
       return;
     }
     const earlier = unseen ? earlierTurns(state.messages.filter((m) => m !== sent)) : '';
@@ -1488,6 +1488,11 @@ export class AssistantService {
       if (bytes) out.push({ mime: image.mime, data: bytes.toString('base64') });
     }
     return out;
+  }
+
+  /** No provider for this reply: it failed, saying why; or, as Chord quits, it's interrupted (with Retry), as any other in flight (#684). */
+  private notStarted(state: ThreadState, message: string): Promise<void> {
+    return this.finishTurn(state, this.quitting ? { status: 'interrupted' } : { status: 'error', error: state.lastError ?? { kind: 'other', message } });
   }
 
   private async sessionFor(state: ThreadState): Promise<AssistantSession | null> {
@@ -1580,6 +1585,8 @@ export class AssistantService {
         if (error && state.streaming) void this.finishTurn(state, { status: 'error', error });
       },
     };
+    // Quitting began meanwhile: no process that would outlive it.
+    if (this.quitting) return null;
     const session = thread.provider === 'claude' ? new ClaudeSession(options, events) : new CodexSession(options, events);
     if (resumeFailed) return null;
     const live: Live = { session, lastUsed: Date.now(), idle: undefined };
@@ -1607,7 +1614,7 @@ export class AssistantService {
     // and the assistant's own replies can carry what pages said (S15 §5).
     const session = await this.sessionFor(state);
     if (session && lastUser?.body.role === 'user') session.send(earlierTurns(earlier) + userTurnText(lastUser.body.text, lastUser.body.attachments), await this.imagesToSend(lastUser.body.images ?? [], []));
-    else if (!session) await this.finishTurn(state, { status: 'error', error: state.lastError ?? { kind: 'other', message: "Couldn't start." } });
+    else if (!session) await this.notStarted(state, "Couldn't start.");
   }
 
   private touch(threadId: string, live: Live): void {
@@ -1687,6 +1694,8 @@ export class AssistantService {
       if (live) this.touch(state.thread.id, live);
     }
     this.schedulePush();
+    // Quitting: what's queued isn't sent, to a provider that's never started (#684).
+    if (this.quitting) return;
     const next = state.queue.shift();
     const with_ = state.queuedWith.shift();
     const tab = state.queuedTab.shift() ?? null;
@@ -2342,18 +2351,31 @@ export class AssistantService {
     this.schedulePush();
   }
 
-  /** Quitting: replies in flight are kept as interrupted, and every provider process ends. */
+  /** Quitting has begun: no provider is started again. */
+  private quitting = false;
+
+  /**
+   * Quitting: replies in flight are kept as interrupted, and every provider process is told to end (Codex's is killed;
+   * Claude Code's, and Codex's inside WSL, has its stdin closed). All of it at once, before anything is waited for (#684):
+   * the saves are in chord-data's queue ahead of its close, and a chord-data that doesn't answer keeps no process going.
+   */
   async quit(): Promise<void> {
+    this.quitting = true;
     this.saveDirtyRows();
     for (const state of this.threads.values()) this.leaveChat(state, true);
     this.offLeaseEnd();
+    const saves: Promise<unknown>[] = [];
     for (const state of this.threads.values()) {
       if (state.streaming && state.streaming.body.role === 'assistant' && state.thread) {
         const message = { ...state.streaming, body: { ...state.streaming.body, status: 'interrupted' as const } };
-        await this.persistence.assistant({ op: 'saveMessage', message }).catch(() => undefined);
+        saves.push(this.persistence.assistant({ op: 'saveMessage', message }).catch(() => undefined));
+        state.messages.push(message);
       }
+      // The turn is over here: its process ending below never saves it as failed, nor sends what's queued after it.
+      state.streaming = null;
     }
     for (const id of [...this.live.keys()]) this.drop(id);
+    await Promise.all(saves);
   }
 
   /** Command bar @chats. */

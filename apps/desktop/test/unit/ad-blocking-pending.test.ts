@@ -15,6 +15,7 @@ const { AdBlocking, RULES_WAIT_MS } = await import('../../src/main/ad-blocking/s
 const { BlockerExtension } = await import('../../src/main/ad-blocking/extension');
 const { FILTER_LISTS, setVersion } = await import('../../src/main/ad-blocking/lists');
 const { mark } = await import('../../src/main/launch-timeline');
+const { quitInOrder, QUIT_LIMIT_MS } = await import('../../src/main/quit');
 
 const dirs: string[] = [];
 const services: Array<InstanceType<typeof AdBlocking>> = [];
@@ -262,5 +263,26 @@ describe('ad blocking: what a page waits for (#189)', () => {
     blocking.attach('private-1', priv, true);
     expect(blocking.pending(priv)).toBeNull();
     expect(blocking.pending(chromium().session)).toBeNull();
+  });
+});
+
+describe('ad blocking: quitting (#684)', () => {
+  it('the lists’ compiler never ends: Chord still closes chord-data and quits, at the limit, and the control pages are closed first', async () => {
+    const blocking = service();
+    const { session, loads } = chromium();
+    blocking.attach('Work', session, false);
+    await until(() => loads.length === 1);
+    (blocking as unknown as { compiler: unknown }).compiler = { terminate: () => new Promise(() => undefined) };
+    const order: string[] = [];
+    vi.spyOn(BlockerExtension.prototype, 'closeControls').mockImplementation(() => void order.push('control pages'));
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      void quitInOrder({ parts: { 'ad blocking': () => blocking.stop() }, close: async () => void order.push('close'), quit: () => void order.push('quit') });
+      await vi.advanceTimersByTimeAsync(QUIT_LIMIT_MS);
+      expect(order).toEqual(['control pages', 'close', 'quit']);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

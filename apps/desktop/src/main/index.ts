@@ -82,6 +82,7 @@ import { PasswordService } from './passwords/service';
 import { PasswordTransfers } from './passwords/transfer';
 import { createPasswordDetector } from './passwords/detector';
 import { proxies } from './proxy';
+import { quitInOrder } from './quit';
 import { pageGate } from './page-gate';
 import { followSessions } from './sessions-follow';
 import { Screenshots } from './screenshots/service';
@@ -836,7 +837,7 @@ if (!app.requestSingleInstanceLock()) {
     if (browser?.windowCount === 0) browser.start();
   });
 
-  // Flush unsaved changes before quitting (capped at 2 s inside close()).
+  // Every part of Chord ends, then unsaved changes are written, before quitting (each with a limit: quit.ts, and close()).
   let flushed = false;
   app.on('before-quit', (event) => {
     // Every window open now comes back next launch, so their closing isn't forgetting them.
@@ -850,19 +851,26 @@ if (!app.requestSingleInstanceLock()) {
     if (flushed || !persistence) return;
     event.preventDefault();
     flushed = true;
-    // An import stops, and its copies of another browser's files go; an export stops, and its unfinished file goes (at most 2 s, like the rest).
-    // Sync writes what's waiting to its folder.
-    const imports = Promise.race([Promise.all([importer?.quit(), exporter?.quit(), fileImporter?.quit(), syncService?.quit()]).catch(() => undefined), new Promise((resolve) => setTimeout(resolve, 2000))]);
-    // The assistant first: replies in flight are kept as interrupted, and provider processes end. Ad blocking
-    // finishes a change under way (no control page may be open as Electron tears down) and ends its workers.
     // Chord Player quits by itself once Chord's channel closes: nothing to wait for.
     browser?.player.stopUpdates();
     browser?.effects.stop();
-    void Promise.all([assistant?.quit(), adBlocking.stop(), agents?.quit()])
-      .catch(() => undefined)
-      .then(() => imports)
-      .then(() => persistence!.close())
-      .finally(() => app.quit());
+    // The assistant's replies in flight are kept as interrupted, and its provider processes end. Ad blocking finishes a
+    // change under way (no control page may be open as Electron tears down) and ends its workers. Agents can act no more
+    // from here. An import stops, and its copies of another browser's files go; an export stops, and its unfinished file
+    // goes. Sync writes what's waiting to its folder. One limit for all of them, then chord-data's close (quit.ts).
+    void quitInOrder({
+      parts: {
+        assistant: () => assistant?.quit(),
+        'ad blocking': () => adBlocking.stop(),
+        agents: () => agents?.quit(),
+        import: () => importer?.quit(),
+        export: () => exporter?.quit(),
+        'file import': () => fileImporter?.quit(),
+        sync: () => syncService?.quit(),
+      },
+      close: () => persistence!.close(),
+      quit: () => app.quit(),
+    });
   });
 
   watchLaunch();
