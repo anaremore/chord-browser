@@ -1074,8 +1074,11 @@ describe('what’s typed belongs to the chat it was typed in (#775), also when i
     const t = await chats();
     await t.save('for b', t.b);
     const deleting = t.act({ do: 'delete', threadId: t.b });
+    // Asked while it's going: a new chat, never the one that's going or the one before it.
+    expect(await t.view()).toMatchObject({ thread: { id: null }, messages: [] });
     await t.save('for b, late', t.b);
     await deleting;
+    expect(await t.view()).toMatchObject({ thread: { id: null }, messages: [] });
     await t.save('for b, later', t.b);
     expect(JSON.stringify((t.service as unknown as { drafts: object }).drafts)).not.toContain('for b');
     expect((await t.view()).draft).toBe('');

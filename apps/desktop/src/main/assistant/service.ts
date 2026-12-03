@@ -2521,11 +2521,12 @@ export class AssistantService {
 
   private async deleteThread(chordId: string, threadId: string): Promise<void> {
     this.end(threadId);
+    // A new one shows at once: asked for a view meanwhile, this would find the one that's going, or another, and show that.
+    if (this.showing.get(chordId) === threadId) this.fresh(chordId);
     const { removed = [], images = [] } = await this.persistence.assistant({ op: 'deleteThread', threadId }).catch(() => ({ removed: [], images: [] }));
     this.leaveChats(removed);
     await this.images.remove(images, !this.launches.codex?.wsl);
     delete this.drafts[threadId];
-    if (this.showing.get(chordId) === threadId) this.fresh(chordId);
     await this.refreshRecent(chordId);
   }
 

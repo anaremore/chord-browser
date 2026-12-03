@@ -1220,8 +1220,8 @@ test('what you type belongs to the chat you typed it in, also when you leave it 
       // On screen, not only in main: what's written before that is the last one's.
       await expect(panel.getByRole('button', { name: 'Summarize this page' })).toBeVisible();
       await send(panel, text);
-      await expect(panel.getByRole('button', { name: 'Send' })).toBeVisible();
-      await expect.poll(chat).not.toBe('');
+      await expect(panel.getByText('Hello from the fake.')).toBeVisible();
+      await expect(panel.getByRole('button', { name: 'Send', exact: true })).toBeVisible();
       ids.push(await chat());
     }
     const [first, second] = ids as [string, string];
@@ -1257,7 +1257,7 @@ test('what you type belongs to the chat you typed it in, also when you leave it 
     await box.press('Enter');
     await box.pressSequentially('and then');
     await expect.poll(chat).not.toBe('');
-    await expect(panel.getByRole('button', { name: 'Send' })).toBeVisible();
+    await expect(panel.getByRole('button', { name: 'Send', exact: true })).toBeVisible();
     await expect(box).toHaveValue('and then');
     const third = await chat();
     await open(first);
