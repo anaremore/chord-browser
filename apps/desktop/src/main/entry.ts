@@ -14,4 +14,5 @@ import './first-pages-gate';
 const args = process.argv.slice(1).filter((arg) => app.isPackaged || arg.startsWith('-') || resolve(arg) !== app.getAppPath());
 if (isMcpArgv(args)) void import('./agents/mcp-main');
 else if (args.includes('--check-dictation-engine')) void import('./dictation/check-main');
+else if (args.includes('--measure-dictation')) void import('./dictation/measure-main');
 else void import('./index');
