@@ -214,20 +214,16 @@ const config: Configuration = {
   },
 
   mac: {
-    target: ['dmg', 'zip'],
+    target: 'dir',
     icon: 'build/icon.icns',
     category: 'public.app-category.productivity',
     ...macSigning(process.env),
     // Web links and pages, so macOS lists Chord as a possible default browser.
     extendInfo: {
-      CFBundleURLTypes: [{ CFBundleURLName: 'Web site URL', CFBundleURLSchemes: ['http', 'https'], CFBundleTypeRole: 'Viewer' }],
-      CFBundleDocumentTypes: [
-        { CFBundleTypeName: 'HTML document', CFBundleTypeRole: 'Viewer', LSHandlerRank: 'Alternate', LSItemContentTypes: ['public.html', 'public.xhtml'] },
-      ],
       // What macOS shows when a site you allowed asks for these. Electron's own strings name "this app"
       // and it has none for location, so sites asking where you are would get nothing.
       NSCameraUsageDescription: 'Sites you allow can use your camera, for video calls and the like.',
-      NSMicrophoneUsageDescription: 'Sites you allow can use your microphone, for calls and voice notes.',
+      NSMicrophoneUsageDescription: 'Sites you allow can use your microphone, for calls and voice notes. So can you, to dictate messages.',
       NSLocationUsageDescription: 'Sites you allow can see roughly where you are, for maps and local results.',
       NSLocationWhenInUseUsageDescription: 'Sites you allow can see roughly where you are, for maps and local results.',
     },

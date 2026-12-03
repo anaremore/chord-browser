@@ -174,7 +174,7 @@ const presses = new Presses();
 /** The message box's dictation, once it has been used; null in a build without it. */
 let dictation: Promise<DictationService | null> | undefined;
 /** The speech models' folder. A development build can be given another, and other pages for its engine and microphone (the tests' own). */
-const speechModels = () => devEnv('CHORD_SPEECH_MODELS') ?? (app.commandLine.getSwitchValue('speech-models') || join(dirname(app.getPath('exe')), 'speech-models'));
+const speechModels = () => devEnv('CHORD_SPEECH_MODELS') ?? (app.commandLine.getSwitchValue('speech-models') || join(dirname(app.getPath('exe')), process.platform === 'darwin' ? '../../../speech-models' : 'speech-models'));
 const modelNow = () => modelInUse(browser?.store.state.settings.assistant.dictation ?? null, modelsHere(speechModels()));
 const dictationOn = () => {
   const settings = browser?.store.state.settings.assistant;

@@ -362,7 +362,7 @@ export class AppWindow {
       ...(saved ? { x: saved.x, y: saved.y, width: saved.width, height: saved.height } : { width: 1280, height: 820 }),
       minWidth: min.width,
       minHeight: min.height,
-      title: isPrivate ? 'Chord Dictation Test (private window)' : 'Chord Dictation Test',
+      title: isPrivate ? 'Chord Dictation Test 5 (private window)' : 'Chord Dictation Test 5',
       show: false,
       ...windowChromeOptions(forced),
     });

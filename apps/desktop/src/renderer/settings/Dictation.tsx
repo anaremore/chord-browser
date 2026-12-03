@@ -60,7 +60,7 @@ export function Dictation({ settings, platform }: { settings: SettingsSnapshot['
               </div>
             ))}
           </RadioGroup>
-          <p className={styles.groupNote}>Nemotron Speech Streaming 0.6b: Licensed by NVIDIA Corporation under the NVIDIA Open Model License. Parakeet TDT 0.6b v3 by NVIDIA, CC BY 4.0. Chord uses converted copies.</p>
+          <p className={styles.groupNote}>Test build 5. Nemotron Speech Streaming 0.6b: Licensed by NVIDIA Corporation under the NVIDIA Open Model License. Parakeet TDT 0.6b v3 by NVIDIA, CC BY 4.0. Chord uses converted copies.</p>
         </>
       )}
     </>
