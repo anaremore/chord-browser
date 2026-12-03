@@ -16,7 +16,7 @@ vi.mock('node:child_process', () => ({
   execFile: (command: string, args: string[], options: unknown, callback?: Done) => {
     const done = (callback ?? options) as Done;
     runs.push({ command, args });
-    if (args[0] === 'chain') return done(null, { stdout: helperAnswer.stdout, stderr: '' });
+    if (args[0] === 'chain') return (done as unknown as (error: null, stdout: string) => void)(null, helperAnswer.stdout);
     const pid = Number(args[args.indexOf('-p') + 1]);
     const answer = answers.get(pid);
     if (!answer) return done(new Error('no such process'));

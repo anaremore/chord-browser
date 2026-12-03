@@ -13,6 +13,7 @@ import { execFile } from 'node:child_process';
 import { readFileSync, readlinkSync, realpathSync } from 'node:fs';
 import { basename } from 'node:path';
 import { promisify } from 'node:util';
+import { runHelper } from './helper';
 
 const run = promisify(execFile);
 
@@ -96,8 +97,7 @@ export async function ancestry(pid: number, depth = 3, helper: string | null = n
   // Windows' own processes (System Idle, System) are no one's parent to name.
   if (process.platform === 'win32' && pid <= 4) return [];
   if (process.platform === 'win32' && helper) {
-    const { stdout } = await run(helper, ['chain', String(pid), String(Math.min(depth, 4))], { windowsHide: true, timeout: 10_000 }).catch(() => ({ stdout: '[]' }));
-    const chain = parseChain(stdout);
+    const chain = parseChain(await runHelper(helper, ['chain', String(pid), String(Math.min(depth, 4))]).catch(() => '[]'));
     // The helper's chain starts with the process asked about, or it's no answer.
     return chain[0]?.pid === pid ? chain : [];
   }

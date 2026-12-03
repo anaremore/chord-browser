@@ -245,8 +245,9 @@ describe('chord mcp and the endpoint: M0’s paths', () => {
       ['fails, then works', [5, 0], 0, 1],
       ['fails twice', [5, 7], 7, 2],
       ['doesn’t start, twice', [new Error('spawn window-owner.exe ENOENT'), new Error('spawn window-owner.exe ENOENT')], -1, 2],
-      // A timeout already took 10 s: not tried again.
-      ['times out', [RESTRICT_TIMED_OUT, 0], RESTRICT_TIMED_OUT, 1],
+      // That took 10 s already: the connection goes on, and the second try is behind it.
+      ['times out, then works', [RESTRICT_TIMED_OUT, 0], RESTRICT_TIMED_OUT, 1],
+      ['times out twice', [RESTRICT_TIMED_OUT, RESTRICT_TIMED_OUT], RESTRICT_TIMED_OUT, 2],
     ];
     for (const [what, tries, outcome, warnings] of table) {
       const logged: string[] = [];
@@ -257,11 +258,23 @@ describe('chord mcp and the endpoint: M0’s paths', () => {
         return next;
       };
       expect(await restrictWithRetry(restrict, 'pipe', (...a: unknown[]) => void logged.push(a.join(' '))), what).toBe(outcome);
-      expect(logged, what).toHaveLength(warnings);
+      await new Promise((done) => setImmediate(done));
+      expect([logged.length, n], what).toEqual([warnings, tries.length]);
       if (what.startsWith('doesn’t start')) expect(logged[0]).toContain('ENOENT');
       if (what === 'fails twice') expect(logged[1]).toContain('the token still gates every connection');
-      if (what === 'times out') expect(logged[0]).toMatch(/it timed out.*the token still gates every connection/);
-      if (what === 'times out') expect(n).toBe(1);
+      if (what === 'times out twice') expect(logged[1]).toMatch(/try 2 of 2: it timed out.*the token still gates every connection/);
+    }
+    // The second try is never waited for; and turned off, or quitting, there's none, and nothing to say.
+    let second = () => undefined as void;
+    const codes: Promise<number>[] = [Promise.resolve(RESTRICT_TIMED_OUT), new Promise((done) => (second = () => done(0)))];
+    expect(await restrictWithRetry(() => codes.shift()!, 'pipe', () => undefined)).toBe(RESTRICT_TIMED_OUT);
+    expect(codes).toHaveLength(0);
+    second();
+    for (const code of [RESTRICT_TIMED_OUT, 5]) {
+      const logged: unknown[] = [];
+      let n = 0;
+      expect(await restrictWithRetry(async () => (n++, code), 'pipe', (...a: unknown[]) => void logged.push(a), () => false)).toBe(code);
+      expect([n, logged]).toEqual([1, []]);
     }
   });
 
