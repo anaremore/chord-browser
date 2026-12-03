@@ -390,9 +390,12 @@ function registerIpc(): void {
     if (command.t === 'agents.closeAll') return agents?.service?.chords?.closeAll(command.chordId);
     if (command.t === 'agents.undoClose') return agents?.service?.chords?.undoClose(command.token);
     if (command.t === 'agents.unshare') return agents?.service?.shares?.unshare(command.nodeId);
+    // An address that opens another program (#712): a card asks, and nothing is loaded.
+    if ((command.t === 'tab.navigate' || command.t === 'tab.open') && browser!.enteredProgram(w, command.url)) return;
     // An address you typed for an agent's tab: where it goes is yours (a site you keep private makes it a tab of yours),
     // and you take the tab over (S18 M2e-1), as a reload of yours does.
     if (command.t === 'tab.navigate') {
+      browser!.appLinks.left(command.nodeId);
       agents?.service?.chords?.takeOver(command.nodeId, undefined, { url: command.url });
       assistant?.userUsedTab(command.nodeId, 'an address you typed');
     }
@@ -583,6 +586,7 @@ function registerIpc(): void {
   handle('find:query', ({ text, forward }, sender) => browser!.findFor(sender)?.query(text, forward));
   handle('find:close', (_request, sender) => browser!.findFor(sender)?.close());
   handle('permission:respond', ({ id, decision }) => permissions.respond(id, decision));
+  handle('appLink:respond', ({ id, open }, sender) => browser!.answerAppLink(sender, id, open));
   handle('assistant:view', (_request, sender) => assistant!.view(senderWindow(sender).id, true));
   handle('assistant:ask', ({ text, image }, sender) => assistant!.askAboutImage(senderWindow(sender).id, text, { mime: 'image/jpeg', ...image }));
   handle('assistant:do', (action, sender) => assistant!.act(senderWindow(sender).id, action));
@@ -1113,6 +1117,18 @@ if (!app.requestSingleInstanceLock()) {
       uiSession: ui,
       profileSession,
       permissions,
+      programs: {
+        // Chord itself is no other program: its own addresses, or the web's where it's the default browser.
+        nameOf: ({ kind }) => {
+          const name = app.getApplicationNameForProtocol(`${kind}:x`);
+          return name === app.getName() ? '' : name;
+        },
+        iconOf: async ({ kind }) => {
+          const { icon } = await app.getApplicationInfoForProtocol(`${kind}:x`);
+          return icon.isEmpty() ? null : icon.toDataURL();
+        },
+        open: ({ address }) => shell.openExternal(address),
+      },
       screenShare,
       httpAuth,
       passkeys,
@@ -1361,6 +1377,8 @@ if (!app.requestSingleInstanceLock()) {
     browser.agentContents = (contents, nodeId) => agents?.service?.chords?.wire(contents, nodeId);
     browser.agentHeld = (nodeId, what, detail, from) => agents?.service?.chords?.note(nodeId, what, detail, from);
     browser.userNavigates = (contents, going) => {
+      const nodeId = browser!.tabs.nodeFor(contents);
+      if (nodeId) browser!.appLinks.left(nodeId);
       agents?.service?.chords?.takeOverPage(contents, going);
       assistant?.userMovedPage(contents, going === 'back' ? 'Back' : going === 'forward' ? 'Forward' : typeof going === 'object' ? 'a page you opened' : going === 'stay' ? 'your answer to a warning' : 'a reload');
     };

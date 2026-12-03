@@ -1004,6 +1004,10 @@ export class AppWindow {
    * fullscreen itself; Chord lifts the page above its own views and lets it
    * fill the window, square-cornered, then puts the frame back.
    */
+  get inPageFullScreen(): boolean {
+    return this.pageFullScreen;
+  }
+
   setPageFullScreen(on: boolean): void {
     if (this.pageFullScreen === on || this.window.isDestroyed() || !this.tabView) return;
     this.snapshots.finish();

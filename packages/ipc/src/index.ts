@@ -591,6 +591,19 @@ export interface PermissionPrompt {
   permissions: SitePermission[];
 }
 
+/** A link that opens another program (#712): the card that asks, or says there's none. Its address stays in main. */
+export interface AppLinkPrompt {
+  id: number;
+  /** The program's own name, or null: nothing on this computer opens it. */
+  program: string | null;
+  /** The kind of link (`zoommtg`). */
+  kind: string;
+  /** The site that asks, with `http://` when it isn't secure; null for an address you entered. */
+  site: string | null;
+  /** The program's icon, as a data: address, once there is one. */
+  icon: string | null;
+}
+
 /**
  * A site (or a proxy) asking for a username and password in the browser's own
  * box: HTTP Basic, Digest or NTLM (ARCHITECTURE.md §9).
@@ -934,6 +947,7 @@ export interface PopoverState {
   interface: InterfaceSettings;
   find: FindState | null;
   permission: PermissionPrompt | null;
+  appLink: AppLinkPrompt | null;
   share: SharePrompt | null;
   auth: AuthPrompt | null;
   passkey: PasskeyPrompt | null;
@@ -2102,6 +2116,8 @@ export const invokeChannels = {
     request: z.object({ id: z.number().int().min(1), decision: z.enum(['allow', 'block', 'dismiss']) }),
     response: z.void(),
   },
+  /** A link to another program: open it, or not now (or just OK, with no program for it). Main has its address. */
+  'appLink:respond': { roles: ['popover'], request: z.strictObject({ id: z.number().int().min(1), open: z.boolean() }), response: z.void() },
   /**
    * A sign-in box's answer: what was typed, a saved sign-in by its place in the box's `accounts` (main sends its
    * password), or null to cancel (the site then shows its own "unauthorized" page). `remember`: save what was typed
@@ -2648,6 +2664,7 @@ export interface PopoverApi {
     close(): Promise<void>;
   };
   permission: { respond(id: number, decision: 'allow' | 'block' | 'dismiss'): Promise<void> };
+  appLink: { respond(id: number, open: boolean): Promise<void> };
   /** The screen-share picker: a source to share (or SYSTEM_SHARE_SOURCE, the system's picker), or null to cancel. */
   share: { respond(id: number, sourceId: string | null, audio: boolean): Promise<void> };
   /** A sign-in box: a username and password, or null to cancel. */

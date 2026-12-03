@@ -9,6 +9,7 @@ import {
   type AgentConnectCard,
   type AgentSiteCard,
   type AgentStepCard,
+  type AppLinkPrompt,
   type AuthPrompt,
   type DrmNotice,
   type FindState,
@@ -150,6 +151,71 @@ function PermissionCard({ prompt }: { prompt: PermissionPrompt }) {
         </button>
         <button type="button" className={styles.primary} onClick={() => respond('allow')}>
           Allow
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/** A link that opens another program (#712): whose it is and what would open, or that nothing does. */
+function AppLinkCard({ prompt }: { prompt: AppLinkPrompt }) {
+  const { program, site, kind } = prompt;
+  const respond = (open: boolean) => void api.appLink.respond(prompt.id, open);
+  if (program === null)
+    return (
+      <div className={styles.card} role="alertdialog" aria-label="No app opens this link">
+        <div className={styles.appLinkText}>
+          <h2 className={styles.appLinkTitle}>No app opens this link</h2>
+          <p className={styles.appLinkWho}>
+            {site === null ? (
+              <>No app on this computer handles “{kind}” links.</>
+            ) : (
+              <>
+                <span className={styles.host}>{site}</span> tried to open a “{kind}” link, and no app on this computer handles those.
+              </>
+            )}
+          </p>
+        </div>
+        <div className={styles.actions}>
+          <button type="button" className={styles.primary} onClick={() => respond(false)}>
+            OK
+          </button>
+        </div>
+      </div>
+    );
+  return (
+    <div className={styles.card} role="alertdialog" aria-label={site === null ? `Open ${program}?` : `Open ${program}? ${site} wants to open this app.`}>
+      <div className={styles.appLinkHead}>
+        {prompt.icon ? (
+          <img className={styles.appLinkIcon} src={prompt.icon} alt="" />
+        ) : (
+          <span className={`${styles.appLinkIcon} ${styles.appLinkLetter}`} aria-hidden>
+            {[...program][0]!.toLocaleUpperCase()}
+          </span>
+        )}
+        <div>
+          <h2 className={styles.appLinkTitle}>
+            Open <bdi>{program}</bdi>?
+          </h2>
+          <p className={styles.appLinkWho}>
+            {site === null ? (
+              'You entered this address.'
+            ) : (
+              <>
+                <span className={styles.host}>{site}</span> wants to open this app.
+              </>
+            )}
+          </p>
+        </div>
+      </div>
+      <div className={styles.actions}>
+        <button type="button" className={styles.secondary} onClick={() => respond(false)}>
+          Not now
+        </button>
+        <button type="button" className={styles.primary} onClick={() => respond(true)}>
+          <span className={styles.appLinkName}>
+            Open <bdi>{program}</bdi>
+          </span>
         </button>
       </div>
     </div>
@@ -1287,7 +1353,7 @@ export function Popover({ info: infoSource, state: stateSource, menuOnly = false
   const menu = menuOnly ? state.passwordMenu : null;
   const hasCards = menuOnly
     ? Boolean(menu)
-    : Boolean(state.find || state.agentCard || state.permission || state.share || state.auth || state.passkey || state.passwordsUnlock || state.passwordSave || state.safeBrowsingOffer || state.drm || state.effects);
+    : Boolean(state.find || state.agentCard || state.permission || state.appLink || state.share || state.auth || state.passkey || state.passwordsUnlock || state.passwordSave || state.safeBrowsingOffer || state.drm || state.effects);
 
   // Main fits the view to the cards; with none, the view hides.
   useLayoutEffect(() => {
@@ -1348,6 +1414,7 @@ export function Popover({ info: infoSource, state: stateSource, menuOnly = false
           <AgentConnectCardView key={state.agentCard.id} card={state.agentCard} />
         ))}
       {state.permission && <PermissionCard key={state.permission.id} prompt={state.permission} />}
+      {state.appLink && <AppLinkCard key={state.appLink.id} prompt={state.appLink} />}
       {state.share && <ShareCard key={state.share.id} prompt={state.share} appearance={appearance} platform={info.platform} />}
       {state.auth && <AuthCard key={state.auth.id} prompt={state.auth} />}
       {state.passkey && <PasskeyCard key={state.passkey.id} prompt={state.passkey} />}

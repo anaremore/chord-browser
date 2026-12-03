@@ -16,6 +16,8 @@ import type { Asker } from './asker';
 
 /** A click or key counts this long: Chromium's own activation. */
 export const GESTURE_MS = 5000;
+/** A tab a page opens this soon after a click or key is the person's (as a popup is theirs, popup-cap.ts): it has an ask of its own. */
+export const OPENED_MS = 1500;
 /** A card's buttons do nothing this long after it shows. */
 export const DEAD_MS = 500;
 /** A card waits this long for its tab to be on screen. */
@@ -70,9 +72,10 @@ export class Asking<Id> {
 
   constructor(private readonly now: () => number = Date.now) {}
 
-  /** A tab there is. `by`: the tab whose page opened it by itself, with no click or key of the person's. */
+  /** A tab there is. `by`: the tab whose page opened it. With no click or key of the person's just before, it has no ask of its own. */
   opened(id: Id, by?: Id): void {
-    const opener = by === undefined ? undefined : this.tabs.get(by);
+    const from = by === undefined ? undefined : this.tabs.get(by);
+    const opener = from?.gestureAt != null && this.now() - from.gestureAt <= OPENED_MS ? undefined : from;
     this.tabs.set(id, { allowance: opener?.allowance ?? { left: true }, gestureAt: null, quiet: new Set(), waiting: null, onScreen: false });
   }
 

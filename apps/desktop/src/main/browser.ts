@@ -99,6 +99,8 @@ import { liveOf, Peeks } from './peek';
 import type { Going } from './agents/chords';
 import { noLongerShared, sharesEnded } from './agents/shares';
 import { buildAgentTabMenu, buildAppMenu, buildChordMenu, buildFavoriteMenu, buildFolderMenu, buildSplitMenu, buildTabMenu, OPTIONS_MENU_WIDTH, type AgentShareMenu } from './menu';
+import { AppLinks, type AppLinksDeps } from './app-links/broker';
+import { handedOver } from './load-gate';
 import type { PermissionBroker } from './permissions';
 import { Previews } from './previews';
 import { Readers, type ReaderLinkTarget } from './reader/service';
@@ -118,7 +120,7 @@ import { spellcheckLanguages } from './spellcheck';
 import { platform, setUiScale, systemInfo } from './platform';
 import { SettingsWindow } from './settings-window';
 import { Store, type Change } from './store';
-import { TabManager, type AgentHeld } from './tabs';
+import { openerRoot, TabManager, type AgentHeld } from './tabs';
 import { pageOf } from './view-page';
 import { AppWindow, createUiView, hwndOf } from './window';
 
@@ -142,6 +144,8 @@ export interface BrowserOptions {
   profileSession(profileId: string): Session;
   /** Answers permission requests; connected here once the store exists. */
   permissions: PermissionBroker;
+  /** The programs links open (#712): the system's. */
+  programs: Pick<AppLinksDeps, 'nameOf' | 'iconOf' | 'open'>;
   /** Where visits, page titles and archived tabs go (chord-data). */
   history(event: HistoryEvent): void;
   /** Reads from chord-data's archive: one entry, or the newest archived for some reasons. */
@@ -239,6 +243,8 @@ export class Browser {
   readonly extensions: Extensions;
   /** Safe Browsing's warnings: which pages show one, "Back to safety" and "Visit anyway". */
   readonly safeBrowsing: SafeBrowsingGuard;
+  /** Links that open another program: who asked, the card, and the opening (#712). */
+  readonly appLinks: AppLinks;
 
   get screenshots(): Screenshots {
     return this.options.screenshots;
@@ -554,7 +560,11 @@ export class Browser {
         });
         // Your key or click in a tab of yours: the assistant stops acting there for this message (S18 M2e-2a, F1). Never
         // input Chord sends, and never a key Chord takes for itself (Stop's: #549).
-        watchYourHands(contents, (why) => this.userInput?.(nodeId, why));
+        this.appLinks.attach(contents, nodeId, this.tabs.nodeFor(openerRoot(contents)));
+        watchYourHands(contents, (why) => {
+          this.appLinks.pressed(nodeId);
+          this.userInput?.(nodeId, why);
+        });
         contents.on('input-event', (_event, input) => {
           // A click Chord sends for an agent (control/input.ts) doesn't move your focus to its pane.
           if (input.type === 'mouseDown' && !isAgentInput(contents)) this.paneFocused(nodeId);
@@ -570,8 +580,14 @@ export class Browser {
           if (isMainFrame) this.histories.touch(nodeId, true);
         });
         // A page going fullscreen (a video) covers the whole window; Esc, or the page, brings Chord back.
-        contents.on('enter-html-full-screen', () => this.windowFor(contents)?.setPageFullScreen(true));
-        contents.on('leave-html-full-screen', () => this.windowFor(contents)?.setPageFullScreen(false));
+        contents.on('enter-html-full-screen', () => {
+          this.windowFor(contents)?.setPageFullScreen(true);
+          this.syncPopovers();
+        });
+        contents.on('leave-html-full-screen', () => {
+          this.windowFor(contents)?.setPageFullScreen(false);
+          this.syncPopovers();
+        });
         attachContextMenu(contents, {
           surface: 'web',
           // Every web page; the archive (Chord's own page) only in development builds, as Chord's other views.
@@ -832,6 +848,16 @@ export class Browser {
       },
       rememberSize: (width, height) => this.store.dispatch({ t: 'settings.set', settings: { miniWindowSize: { width, height } } }),
     });
+    this.appLinks = new AppLinks({
+      ...options.programs,
+      nodeFor: (contents) => this.tabs.nodeFor(contents),
+      agentTab: (nodeId) => this.isAgentNode(nodeId),
+      tellAgent: (nodeId, kind) => this.agentHeld?.(nodeId, 'program', `the page tried to open another program (a ${kind} link); it wasn’t opened`),
+      // A floating page is one that may become a tab.
+      exists: (nodeId) => nodeOf(this.store.state, nodeId) !== undefined || this.tabs.floatingAddress(nodeId) !== undefined,
+      failed: (nodeId, program) => this.windowOfId(this.windowShowing(nodeId))?.toast({ id: `program:${Date.now()}`, message: `Chord couldn’t open ${program}.` }),
+      changed: () => this.syncPopovers(),
+    });
     this.extensions = new Extensions({
       state: () => this.store.state,
       dispatch: (command) => this.store.dispatch(command),
@@ -882,6 +908,7 @@ export class Browser {
       onChange: () => this.syncPopovers(),
       // Outside agents' tabs (S18): only the harmless permissions, never a prompt.
       agentTab: (nodeId) => this.isAgentNode(nodeId),
+      programAsked: (contents, url) => this.appLinks.requested(contents, url),
     });
     this.previews = new Previews(join(app.getPath('userData'), 'Captures'), {
       state: () => this.store.state,
@@ -1727,6 +1754,7 @@ export class Browser {
       interface: state.settings.interface,
       find: find && find.target === shown ? find.state : null,
       permission: this.options.permissions.promptFor(activeTabId(state, w.id)),
+      appLink: this.appLinks.promptFor(activeTabId(state, w.id)),
       share: this.options.screenShare.promptFor(activeTabId(state, w.id)),
       // Peek's page is in front while it's open: its sign-in box first.
       auth: this.options.httpAuth.promptFor(this.peeks.nodeOf(w) ?? activeTabId(state, w.id)),
@@ -1961,6 +1989,34 @@ export class Browser {
     this.syncPopover(w);
   }
 
+  /** The tabs a link's card can show over: each window's own, but not under a page that fills the screen, which could draw one. */
+  private syncAppLinks(): void {
+    const shown = new Set<NodeId>();
+    for (const w of this.windows.values()) {
+      const nodeId = activeTabId(this.store.state, w.id);
+      if (nodeId && !w.inPageFullScreen) shown.add(nodeId);
+    }
+    this.appLinks.onScreen(shown);
+  }
+
+  /**
+   * An address the person entered that opens another program: asked about over the tab they're in, whatever tab it was for, and
+   * never loaded (load-gate.ts), so no tab is left with it. True if it was one.
+   */
+  enteredProgram(w: AppWindow, url: string): boolean {
+    const contents = w.activeTabContents;
+    if (isInternalUrl(url) || !handedOver(url, contents?.session ?? this.options.profileSession('default'))) return false;
+    const nodeId = activeTabId(this.store.state, w.id);
+    if (nodeId) this.appLinks.typed(nodeId, url);
+    return true;
+  }
+
+  /** The answer to a link's card: for the tab its window shows, from that window's own cards. */
+  answerAppLink(sender: WebContents, id: number, open: boolean): void {
+    const windowId = this.popoverWindow(sender, 'cards');
+    if (windowId) this.appLinks.respond(activeTabId(this.store.state, windowId), id, open);
+  }
+
   private syncPopovers(): void {
     for (const w of this.windows.values()) this.syncPopover(w);
   }
@@ -1972,6 +2028,7 @@ export class Browser {
    * fresh state only when something it shows changed.
    */
   private syncPopover(w: AppWindow): void {
+    this.syncAppLinks();
     const find = this.finders.get(w.id);
     // Find works on the focused pane, or Peek's page over it; it closes when focus moves elsewhere.
     if (find?.target && find.target !== (this.peeks.contents(w) ?? w.activeTabContents)) find.close(false);
@@ -2168,6 +2225,7 @@ export class Browser {
       interface: state.settings.interface,
       find: null,
       permission: null,
+      appLink: null,
       share: null,
       auth: null,
       passkey: null,

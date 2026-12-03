@@ -100,6 +100,8 @@ export interface PermissionDeps {
   onChange(): void;
   /** An outside agent's tab (S18): it never asks, and never gets what you allowed a site. */
   agentTab?(nodeId: NodeId): boolean;
+  /** A page asked to open another program: refused already (app-links/broker.ts asks the person). */
+  programAsked?(contents: WebContents, url: string): void;
 }
 
 const CAPTURE: readonly SitePermission[] = ['camera', 'microphone'];
@@ -135,12 +137,18 @@ export class PermissionBroker {
         noteUserTab(contents, 'asked', notNow);
         return callback(false);
       }
-      // Another program (mailto:, an app's link): never, as in every tab; while the assistant's click is setting things
-      // off, said in the chat too (Neon's S4 on #150).
+      // Another program (mailto:, an app's link), while the assistant's click is setting things off: never asked, and said
+      // in the chat (Neon's S4 on #150).
       if (permission === 'openExternal' && contents && userTabCatching(contents)) {
         // Whole (to 4096): the note judges it by its site, then cuts it (#374, Neon's SF1).
         noteUserTab(contents, 'external', String((details as { externalURL?: string }).externalURL ?? '').slice(0, 4096));
         return callback(false);
+      }
+      // Always no, at once, whatever comes of it (#712): the person is asked by Chord's own card, and Chord opens the link.
+      if (permission === 'openExternal') {
+        callback(false);
+        if (contents) this.deps?.programAsked?.(contents, String((details as { externalURL?: string }).externalURL ?? ''));
+        return;
       }
       if (HARMLESS.has(permission)) return callback(true);
       if (this.isAgent(contents)) return callback(false);

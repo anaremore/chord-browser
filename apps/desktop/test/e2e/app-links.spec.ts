@@ -1,7 +1,7 @@
 /**
- * Links that open another program (#712, docs/decisions/S22-app-links). Chord hands none over yet. What's here so far: an
- * address like that is never loaded in a page by Chord itself, which Electron would ask about in the name of the page
- * that's there (main/load-gate.ts).
+ * Links that open another program (#712, docs/decisions/S22-app-links): Chord's own card asks, names the site that really asked,
+ * and only the person's yes opens the link, in a program of the test's own (test-program.ts). And an address like that is never
+ * loaded in a page by Chord itself, which Electron would ask about in the name of the page that's there (main/load-gate.ts).
  */
 import { mkdtempSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
@@ -10,27 +10,44 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test';
 import { failOnMainErrors, watchForMainErrors } from './main-errors';
+import { installTestProgram, KIND as OPENS, type TestProgram } from './test-program';
 
 const appDir = resolve(import.meta.dirname, '../..');
 /** A kind no program has: were one asked for after all, nothing could open. */
-const KIND = 'chorde2e-nothing';
+const KIND = 'testnothing';
 
 failOnMainErrors();
 
 let server: Server;
 let origin: string;
+let other: string;
+let program: TestProgram;
 test.beforeAll(async () => {
-  server = createServer((_req, res) => {
+  server = createServer((req, res) => {
+    const url = new URL(req.url ?? '/', 'http://x');
+    if (url.pathname === '/to') return void res.writeHead(302, { location: url.searchParams.get('u')! }).end();
+    const pages: Record<string, string> = {
+      '/': `<title>Page</title><a id="own" href="${KIND}:own">open</a>`,
+      '/join': `<title>Join</title><button id="more">Join again</button><script>let n = 0; const go = () => { location.href = '${OPENS}:meeting?n=' + ++n; }; go(); more.onclick = go;</script>`,
+      '/links': `<title>Links</title><a id="link" href='${OPENS}:a b"c&d=$(e)'>open</a><a id="away" href="${other}/to?u=${OPENS}:sent">away</a><a id="none" href="${KIND}:x">none</a><a id="refused" href="ssh://example.com">ssh</a><p>text</p>`,
+      '/frames': `<title>Frames</title><iframe src="${other}/frame"></iframe>`,
+      '/frame': `<a id="own" href="${OPENS}:frame">own</a><br><a id="top" target="_top" href="${OPENS}:top">top</a><br><a id="blank" target="_blank" href="${OPENS}:blank">blank</a>`,
+    };
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
-    res.end(`<title>Page</title><a id="own" href="${KIND}:own">open</a>`);
+    res.end(pages[url.pathname] ?? '<title>Other</title>');
   });
   await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
   origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  other = `http://other.localhost:${(server.address() as AddressInfo).port}`;
+  program = installTestProgram();
 });
-test.afterAll(() => server.close());
+test.afterAll(() => {
+  server.close();
+  program.remove();
+});
 
-async function launch(profile: string): Promise<ElectronApplication> {
-  const env: Record<string, string> = { ...(process.env as Record<string, string>), CHORD_USER_DATA: profile, CHORD_E2E_HOOKS: '1', CHORD_HOME_URL: `${origin}/` };
+async function launch(profile: string, home = '/'): Promise<ElectronApplication> {
+  const env: Record<string, string> = { ...(process.env as Record<string, string>), CHORD_USER_DATA: profile, CHORD_E2E_HOOKS: '1', CHORD_HOME_URL: `${origin}${home}` };
   delete env['ELECTRON_RUN_AS_NODE'];
   return watchForMainErrors(await electron.launch({ chromiumSandbox: true, args: [appDir], env, cwd: appDir }));
 }
@@ -41,8 +58,7 @@ async function pageWhere(app: ElectronApplication, match: (url: string) => boole
 }
 const isShell = (url: string) => url.startsWith('chord://shell') || url.includes('/shell/index.html');
 
-type Tab = { id: string; kind: string; url: string };
-type State = { nodes: Record<string, Record<string, Tab>> | Record<string, Tab>; live: Record<string, { loading: boolean }> };
+type State = object;
 type Chord = { chord: { state: { snapshot(): Promise<{ state: State; windowId: string }>; dispatch(command: unknown): Promise<void> } } };
 const dispatch = (shell: Page, command: object) => shell.evaluate(async (c) => {
   const { state } = (window as unknown as Chord).chord;
@@ -53,7 +69,6 @@ const dispatch = (shell: Page, command: object) => shell.evaluate(async (c) => {
 test('an address for another program is never loaded by Chord itself: the page there is never said to have asked', async () => {
   const app = await launch(mkdtempSync(join(tmpdir(), 'chord-e2e-')));
   try {
-    const shell = await pageWhere(app, isShell);
     const tab = await pageWhere(app, (url) => url === `${origin}/`);
     await tab.waitForLoadState('load');
     // What Electron asks, in the tabs' session, in place of Chord's own answer (no, always).
@@ -66,14 +81,7 @@ test('an address for another program is never loaded by Chord itself: the page t
     }, `${origin}/`);
     const asked = () => app.evaluate(() => (globalThis as unknown as { asked712: string[] }).asked712);
 
-    // A new tab, this tab sent there, and a load from anywhere in main, with Chord's own kind too (it isn't one in a page's session).
-    await dispatch(shell, { t: 'tab.open', url: `${KIND}:new`, background: true });
-    const nodeId = await shell.evaluate(async () => {
-      const { state, windowId } = (await (window as unknown as Chord).chord.state.snapshot()) as unknown as { state: { windows: Record<string, { activeChordId: string; activeTab: Record<string, string> }> }; windowId: string };
-      const w = state.windows[windowId]!;
-      return w.activeTab[w.activeChordId]!;
-    });
-    await dispatch(shell, { t: 'tab.navigate', nodeId, url: `${KIND}:sent` });
+    // A load from anywhere in main, with Chord's own kind too (it isn't one in a page's session).
     const refused = await app.evaluate(
       async ({ webContents }, { at, kind }) => {
         const page = webContents.getAllWebContents().find((c) => c.getURL() === at)!;
@@ -88,15 +96,138 @@ test('an address for another program is never loaded by Chord itself: the page t
     await tab.locator('#own').click();
     await expect.poll(asked).toContain(`openExternal ${KIND}:own`);
     expect(await asked()).toEqual([`openExternal ${KIND}:own`]);
-    // The new tab has nothing to show, and isn't loading for good.
-    await expect
-      .poll(async () => await shell.evaluate(async (url) => {
-        const { state } = await (window as unknown as Chord).chord.state.snapshot();
-        const tabs = Object.values(state.nodes).flatMap((n) => ('kind' in n ? [n as Tab] : Object.values(n as Record<string, Tab>)));
-        const id = tabs.find((n) => n.url === url)?.id;
-        return id ? state.live[id]?.loading : 'no tab';
-      }, `${KIND}:new`))
-      .toBe(false);
+  } finally {
+    await app.close();
+  }
+});
+
+const isPopover = (url: string) => url.startsWith('chord://popover') || (url.includes('/popover/index.html') && !url.includes('#menu'));
+const cardsIn = async (app: ElectronApplication) => (await pageWhere(app, (url) => isPopover(url) && !url.includes('#menu'))).getByRole('alertdialog');
+/** A card's buttons do nothing for its first moment (asking.ts' DEAD_MS). */
+const MEANT_MS = 700;
+/** Long enough for a card that were to come. */
+const NONE_MS = 600;
+
+test('a join page: asked once by itself, then only for a click; the program gets the link on a yes, whole and safe', async () => {
+  const app = await launch(mkdtempSync(join(tmpdir(), 'chord-e2e-')), '/join');
+  try {
+    const tab = await pageWhere(app, (url) => url === `${origin}/join`);
+    const card = await cardsIn(app);
+    await expect(card).toContainText(`Open ${program.name}?`);
+    await expect(card).toContainText(`${new URL(origin).host} wants to open this app.`);
+    await card.page().waitForTimeout(MEANT_MS);
+    await card.page().screenshot({ path: 'test-results/captures/app-link-card.png' }).catch(() => undefined);
+    const before = program.got().length;
+    await card.getByRole('button', { name: `Open ${program.name}` }).click();
+    await expect(card).toHaveCount(0);
+    await expect.poll(() => program.got().slice(before), { timeout: 15_000 }).toEqual([`${OPENS}:meeting?n=1`]);
+    // It reloads, and asks again: the person gave nothing for that.
+    await tab.evaluate(() => void (document.title = 'Old'));
+    await tab.evaluate(() => location.reload());
+    // Not its load event: the page is on its way again by then.
+    await expect(tab).toHaveTitle('Join');
+    await tab.waitForTimeout(NONE_MS);
+    await expect(card).toHaveCount(0);
+    // A click does. Not now, and that program is quiet for the page, however often it's clicked.
+    await tab.locator('#more').click();
+    await expect(card).toBeVisible();
+    await card.page().waitForTimeout(MEANT_MS);
+    await card.getByRole('button', { name: 'Not now' }).click();
+    await expect(card).toHaveCount(0);
+    await tab.locator('#more').click();
+    await tab.waitForTimeout(NONE_MS);
+    await expect(card).toHaveCount(0);
+    expect(program.got().length).toBe(before + 1);
+    expect(tab.url()).toBe(`${origin}/join`);
+  } finally {
+    await app.close();
+  }
+});
+
+test('whose link it is: a redirect’s own site; never another site’s frame, its page sent off, or a new tab; and what’s refused does nothing', async () => {
+  const app = await launch(mkdtempSync(join(tmpdir(), 'chord-e2e-')), '/links');
+  try {
+    const shell = await pageWhere(app, isShell);
+    const tab = await pageWhere(app, (url) => url === `${origin}/links`);
+    await tab.waitForLoadState('load');
+    const card = await cardsIn(app);
+    const before = program.got().length;
+    // The other site sent the person there: it's the one named.
+    await tab.locator('#away').click();
+    await expect(card).toContainText(`${new URL(other).host} wants to open this app.`);
+    // A click right as the card comes isn't an answer to it.
+    await card.page().waitForTimeout(MEANT_MS);
+    await card.getByRole('button', { name: 'Not now' }).click();
+    // The page's own, as the program gets it.
+    await tab.locator('#link').click();
+    await expect(card).toContainText(`${new URL(origin).host} wants to open this app.`);
+    await card.page().waitForTimeout(MEANT_MS);
+    await card.getByRole('button', { name: `Open ${program.name}` }).click();
+    await expect.poll(() => program.got().slice(before), { timeout: 15_000 }).toEqual([`${OPENS}:a%20b%22c&d=$(e)`]);
+    // A kind that's never opened: nothing at all.
+    await tab.locator('#refused').click();
+    await tab.waitForTimeout(NONE_MS);
+    await expect(card).toHaveCount(0);
+
+    const windowId = await shell.evaluate(async () => (await (window as unknown as Chord).chord.state.snapshot()).windowId);
+    await shell.evaluate((c) => (window as unknown as Chord).chord.state.dispatch(c), { t: 'tab.open', windowId, url: `${origin}/frames` });
+    const frames = await pageWhere(app, (url) => url === `${origin}/frames`);
+    const frame = frames.frameLocator('iframe');
+    for (const id of ['own', 'top', 'blank']) {
+      await frame.locator(`#${id}`).click();
+      await frames.waitForTimeout(NONE_MS);
+      await expect(card, id).toHaveCount(0);
+    }
+    expect(program.got().length).toBe(before + 1);
+    expect(frames.url()).toBe(`${origin}/frames`);
+  } finally {
+    await app.close();
+  }
+});
+
+test('no app for a link; a card that goes with its page and waits for its tab; an address the person enters', async () => {
+  const app = await launch(mkdtempSync(join(tmpdir(), 'chord-e2e-')), '/links');
+  try {
+    const shell = await pageWhere(app, isShell);
+    const tab = await pageWhere(app, (url) => url === `${origin}/links`);
+    await tab.waitForLoadState('load');
+    const card = await cardsIn(app);
+    const before = program.got().length;
+    await tab.locator('#none').click();
+    await expect(card).toContainText('No app opens this link');
+    await expect(card).toContainText(`tried to open a “${KIND}” link`);
+    await card.page().waitForTimeout(MEANT_MS);
+    await card.page().screenshot({ path: 'test-results/captures/app-link-none.png' }).catch(() => undefined);
+    await card.getByRole('button', { name: 'OK' }).click();
+    await expect(card).toHaveCount(0);
+
+    // Off with its tab, back with it, and gone with its page.
+    await tab.locator('#link').click();
+    await expect(card).toBeVisible();
+    const open = (url: string) => dispatch(shell, { t: 'tab.open', url });
+    const ids = () => shell.evaluate(async () => {
+      const { state, windowId } = (await (window as unknown as Chord).chord.state.snapshot()) as unknown as { state: { windows: Record<string, { activeChordId: string; activeTab: Record<string, string> }> }; windowId: string };
+      const w = state.windows[windowId]!;
+      return { active: w.activeTab[w.activeChordId]!, windowId };
+    });
+    const first = (await ids()).active;
+    await open(`${origin}/second`);
+    await expect(card).toHaveCount(0);
+    await dispatch(shell, { t: 'tab.activate', nodeId: first });
+    await expect(card).toBeVisible();
+    await tab.evaluate((url) => { location.href = url; }, `${origin}/elsewhere`);
+    await expect(card).toHaveCount(0);
+
+    // Typed for a new tab: asked over this one, and no tab is left with it.
+    const tabs = () => app.windows().length;
+    const had = tabs();
+    await open(`${OPENS}:typed`);
+    await expect(card).toContainText('You entered this address.');
+    expect((await ids()).active).toBe(first);
+    expect(tabs()).toBe(had);
+    await card.page().waitForTimeout(MEANT_MS);
+    await card.getByRole('button', { name: `Open ${program.name}` }).click();
+    await expect.poll(() => program.got().slice(before), { timeout: 15_000 }).toEqual([`${OPENS}:typed`]);
   } finally {
     await app.close();
   }
