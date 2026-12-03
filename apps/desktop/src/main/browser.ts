@@ -1999,6 +1999,8 @@ export class Browser {
   private syncAppLinks(): void {
     const shown = new Set<NodeId>();
     for (const w of this.windows.values()) {
+      // Its pages go a moment after it.
+      if (w.window.isDestroyed()) continue;
       const nodeId = activeTabId(this.store.state, w.id);
       if (nodeId && !w.inPageFullScreen && !w.window.isMinimized()) shown.add(nodeId);
     }
@@ -2025,7 +2027,7 @@ export class Browser {
 
   private syncPopovers(): void {
     this.syncAppLinks();
-    for (const w of this.windows.values()) this.drawPopover(w);
+    for (const w of this.windows.values()) if (!w.window.isDestroyed()) this.drawPopover(w);
   }
 
   private syncPopover(w: AppWindow): void {

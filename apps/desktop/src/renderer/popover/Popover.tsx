@@ -1461,25 +1461,26 @@ export function Popover({ info: infoSource, state: stateSource, menuOnly = false
       <p className="sr-only" role="status" aria-live="polite">
         {[agentSaid, linkSaid].filter(Boolean).join(' ')}
       </p>
+      {/* A key says which kind of card: two of them can have the same number, and React then loses one, which stays up. */}
       {state.find && <FindBar find={state.find} />}
       {state.agentCard &&
         (state.agentCard.kind === 'site' ? (
-          <AgentSiteCardView key={state.agentCard.id} card={state.agentCard} />
+          <AgentSiteCardView key={`agent:${state.agentCard.id}`} card={state.agentCard} />
         ) : state.agentCard.kind === 'step' ? (
-          <AgentStepCardView key={state.agentCard.id} card={state.agentCard} />
+          <AgentStepCardView key={`agent:${state.agentCard.id}`} card={state.agentCard} />
         ) : (
-          <AgentConnectCardView key={state.agentCard.id} card={state.agentCard} />
+          <AgentConnectCardView key={`agent:${state.agentCard.id}`} card={state.agentCard} />
         ))}
-      {state.permission && <PermissionCard key={state.permission.id} prompt={state.permission} />}
-      {state.appLink && <AppLinkCard key={state.appLink.id} prompt={state.appLink} />}
-      {state.share && <ShareCard key={state.share.id} prompt={state.share} appearance={appearance} platform={info.platform} />}
-      {state.auth && <AuthCard key={state.auth.id} prompt={state.auth} />}
-      {state.passkey && <PasskeyCard key={state.passkey.id} prompt={state.passkey} />}
-      {state.passwordsUnlock && <UnlockPasswordsCard key={state.passwordsUnlock.id} prompt={state.passwordsUnlock} />}
-      {state.passwordSave && <SavePasswordCardView key={state.passwordSave.id} card={state.passwordSave} />}
+      {state.permission && <PermissionCard key={`permission:${state.permission.id}`} prompt={state.permission} />}
+      {state.appLink && <AppLinkCard key={`appLink:${state.appLink.id}`} prompt={state.appLink} />}
+      {state.share && <ShareCard key={`share:${state.share.id}`} prompt={state.share} appearance={appearance} platform={info.platform} />}
+      {state.auth && <AuthCard key={`auth:${state.auth.id}`} prompt={state.auth} />}
+      {state.passkey && <PasskeyCard key={`passkey:${state.passkey.id}`} prompt={state.passkey} />}
+      {state.passwordsUnlock && <UnlockPasswordsCard key={`unlock:${state.passwordsUnlock.id}`} prompt={state.passwordsUnlock} />}
+      {state.passwordSave && <SavePasswordCardView key={`save:${state.passwordSave.id}`} card={state.passwordSave} />}
       {state.safeBrowsingOffer && <SafeBrowsingOffer />}
-      {state.drm && <DrmNoticeCard key={state.drm.service} notice={state.drm} />}
-      {state.effects && <EffectsCard key={state.effects.host} opened={state.effects.opened} />}
+      {state.drm && <DrmNoticeCard key={`drm:${state.drm.service}`} notice={state.drm} />}
+      {state.effects && <EffectsCard key={`effects:${state.effects.host}`} opened={state.effects.opened} />}
     </div>
   );
 }

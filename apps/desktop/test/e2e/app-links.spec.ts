@@ -165,7 +165,8 @@ test('whose link it is: a redirect’s own site; never another site’s frame, i
     // A click right as the card comes isn't an answer to it.
     await card.page().waitForTimeout(MEANT_MS);
     await card.getByRole('button', { name: 'Not now' }).click();
-    // The page's own, as the program gets it.
+    // The page's own, as the program gets it. Another document: that *Not now* was for this one, whichever site it's sent through.
+    await tab.reload();
     await tab.locator('#link').click();
     await expect(card).toContainText(`${new URL(origin).host} wants to open this app.`);
     await card.page().waitForTimeout(MEANT_MS);
@@ -201,7 +202,7 @@ test('whose link it is: a redirect’s own site; never another site’s frame, i
   }
 });
 
-// The popover's own clock is the test's, so what's clicked is clicked before its cards take clicks, on a slow computer too.
+// The cards' wait (Popover.tsx' SETTLE_MS) ends when the test says, so what's clicked early is early on a slow computer too.
 test('a card a page brings, or takes away, under a click: nothing’s answered till it has been there a moment (#765)', async () => {
   const app = await launch(mkdtempSync(join(tmpdir(), 'chord-e2e-')), '/links');
   try {
@@ -209,21 +210,28 @@ test('a card a page brings, or takes away, under a click: nothing’s answered t
     await tab.waitForLoadState('load');
     const cards = await cardsIn(app);
     const popover = cards.page();
-    await popover.clock.install();
-    await popover.clock.resume();
+    await popover.evaluate(() => {
+      const held = new Map<number, () => void>();
+      const { setTimeout: later, clearTimeout: never } = window;
+      Object.assign(window, {
+        settle: () => [...held.values()].forEach((done) => done()),
+        setTimeout: (done: () => void, ms?: number) => (ms === 500 ? (held.set(-1 - held.size, done), -held.size) : later(done, ms)),
+        clearTimeout: (id: number) => void (held.delete(id) || never(id)),
+      });
+    });
+    const settle = async () => {
+      await expect.poll(() => popover.evaluate(() => ((window as unknown as { settle(): void }).settle(), document.querySelectorAll('[data-settling]').length))).toBe(0);
+    };
     const link = cards.filter({ hasText: `Open ${program.name}?` });
     const permission = cards.filter({ hasText: 'wants to' }).filter({ has: popover.getByRole('button', { name: 'Allow', exact: true }) });
     const button = (name: string) => popover.getByRole('button', { name, exact: true });
-    const settled = () => popover.locator('[data-settling]');
     const hit = async (name: string) => {
       const at = (await button(name).boundingBox())!;
       await popover.mouse.click(at.x + at.width / 2, at.y + at.height / 2);
     };
-    const pause = async () => popover.clock.pauseAt(await popover.evaluate(() => Date.now() + 1));
     const before = program.got().length;
 
     // The card comes as the person clicks, or presses Enter.
-    await pause();
     await tab.locator('#link').focus();
     await tab.keyboard.press('Enter');
     await expect(link).toBeVisible();
@@ -235,8 +243,7 @@ test('a card a page brings, or takes away, under a click: nothing’s answered t
     await popover.waitForTimeout(NONE_MS);
     await expect(link).toBeVisible();
     expect(program.got().length).toBe(before);
-    await popover.clock.runFor(1000);
-    await expect(settled()).toHaveCount(0);
+    await settle();
 
     // With it up, the page asks for something: *Allow* comes where it was.
     await tab.evaluate(() => document.getElementById('where')!.click());
@@ -245,8 +252,7 @@ test('a card a page brings, or takes away, under a click: nothing’s answered t
     await popover.waitForTimeout(NONE_MS);
     await expect(permission).toBeVisible();
     await expect(link).toBeVisible();
-    await popover.clock.runFor(1000);
-    await expect(settled()).toHaveCount(0);
+    await settle();
 
     // Both up, the page takes the permission's away with a navigation that never commits: *Open* is where *Allow* was.
     const allow = (await button('Allow').boundingBox())!;
@@ -258,7 +264,7 @@ test('a card a page brings, or takes away, under a click: nothing’s answered t
     await popover.waitForTimeout(NONE_MS);
     expect(program.got().length).toBe(before);
     // And then it takes the person's.
-    await popover.clock.runFor(1000);
+    await settle();
     await hit(`Open ${program.name}`);
     await expect.poll(() => program.got().slice(before), { timeout: 15_000 }).toEqual([`${OPENS}:a%20b%22c&d=$(e)`]);
   } finally {
@@ -306,8 +312,7 @@ test('a card waits for its window, goes as the person goes elsewhere, and a tab 
     // Another address, and Back: gone at once, though the page is still there.
     await dispatch(shell, { t: 'tab.navigate', nodeId: second, url: `${origin}/hang` });
     await expect(card).toHaveCount(0);
-    const join = await pageWhere(app, (url) => url === `${origin}/join`);
-    await join.evaluate(() => window.stop()).catch(() => undefined);
+    expect(app.windows().some((p) => p.url() === `${origin}/join`)).toBe(true);
     await dispatch(shell, { t: 'tab.navigate', nodeId: first, url: `${origin}/second` });
     await dispatch(shell, { t: 'tab.activate', nodeId: first });
     await pageWhere(app, (url) => url === `${origin}/second`);
