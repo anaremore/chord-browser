@@ -501,7 +501,8 @@ export class Browser {
     this.dialogCards = new PageDialogCards({
       uiSession: options.uiSession,
       place: (contents) => this.placeDialogCard(contents),
-      mayTakeKeys: (contents) => this.windowFor(contents)?.givesKeysTo(contents) ?? contents.isFocused(),
+      // The page has it, or (in a Chord window in front) nobody you see does.
+      mayTakeKeys: (contents) => contents.isFocused() || Boolean(this.windowFor(contents)?.givesKeysTo(contents)),
       stateFor: (contents) => this.dialogStateFor(contents),
       wire: (card) => {
         attachShortcuts(card, this.keyboard);
