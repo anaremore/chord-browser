@@ -410,6 +410,10 @@ for (const section of ['pinned', 'today'] as const)
       await frames(shell);
       await frames(shell);
       expect(await list.evaluate((ul) => (ul as HTMLElement & { above699?: number }).above699), 'px above the list it was drawn').toBe(0);
+      // And once Chromium's scroll anchoring is back on, when it made up for all of it: a row's slip, half a second on.
+      await expect.poll(() => list.evaluate((ul) => (ul as HTMLElement).style.overflowAnchor)).toBe('');
+      await frames(shell);
+      await frames(shell);
       expect(Math.abs((await list.evaluate((ul) => ul.scrollTop)) - top), 'px the list scrolled after the drop').toBeLessThan(2);
       await expect(row).toBeInViewport();
     } finally {
