@@ -434,12 +434,13 @@ test.describe('words as you talk', () => {
   test('a computer that’s too slow for it: it says so and goes on, and writes when you stop from then on, if you say so', async () => {
     // Each step takes a little longer than it lasts.
     await open(true, { live: true, worker: LIVE_WORKER.replace("return port.postMessage({ says: 'ready' });\n  port.postMessage(", "return port.postMessage({ says: 'ready' });\n  const answer = (said) => setTimeout(() => port.postMessage(said), 1300);\n  answer(") });
-    cpSync(join(root, 'models', DICTATION_MODEL_IDS.live), join(root, 'models', DICTATION_MODEL_IDS.after), { recursive: true });
     await start();
     const line = panel.getByRole('alert');
     await expect(line).toContainText('This computer is too slow to show words as you talk.', { timeout: 15_000 });
     await expect(panel.getByText('Listening')).toBeVisible();
     await panel.screenshot({ path: join(capturesDir, 'dictation-slow.png') });
+    // The other model comes now: on a small computer it would have been the one that’s used.
+    cpSync(join(root, 'models', DICTATION_MODEL_IDS.live), join(root, 'models', DICTATION_MODEL_IDS.after), { recursive: true });
     await click(line.getByRole('button', { name: 'Write when I stop instead' }));
     await expect(box).toBeEditable({ timeout: 20_000 });
     await expect(box).toHaveValue('with the other one.');
