@@ -5,7 +5,7 @@
 import http from 'node:http';
 import { createServer, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { afterPage, afterTabs, asksAboutTabs, attachedRefs, earlierTurns, LOCAL_PAGE_MAX, LOCAL_TOOLS, localInstructions, pageResult, userTurnText, withoutLinks, type AssistantContextUsage } from '@chord/core';
+import { afterPage, afterTabs, asksAboutTabs, attachedRef, attachedRefs, earlierTurns, LOCAL_PAGE_MAX, LOCAL_TOOLS, localInstructions, pageResult, userTurnText, withoutLinks, type AssistantContextUsage } from '@chord/core';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { ProviderError, SessionEvents, ToolOutput } from '../../src/main/assistant/adapter';
 import { badCall, fit, isWrittenCall, localArgs, localModels, isLoaded, looksLikeCall, loopback, ollamaError, OllamaSession, ollamaUrl, type OllamaMessage } from '../../src/main/assistant/ollama';
@@ -859,11 +859,58 @@ describe('only on this computer', () => {
   ])('%s: %s', (base, ok) => expect(loopback(base) !== null).toBe(ok));
 });
 
+describe('an id that isn’t quite one', () => {
+  const ATTACHED = [
+    { ref: 't1', url: 'file:///C:/notes/review.html' },
+    { ref: 't11', url: 'https://a.example/' },
+    { ref: 't2', url: 'https://a.example/other' },
+  ];
+  const message = userTurnText('What is tab t3 · b.example about?', ATTACHED);
+
+  it.each([
+    ['t1', 't1'],
+    ['tab t1', 't1'],
+    ['t1 · page', 't1'],
+    ['tab t1 · page', 't1'],
+    ['Tab T1', 't1'],
+    [' "tab  t1" ', 't1'],
+    ['[t1]', 't1'],
+    ['t11', 't11'],
+    ['tab t11', 't11'],
+    ['tab t11 · a.example', 't11'],
+    ['t2 · a.example', 't2'],
+  ])('%s is %s', (id, ref) => expect(attachedRef(id, message)).toBe(ref));
+
+  it.each([
+    ['another tab’s site', 't1 · a.example'],
+    ['the site alone, which two tabs have', 'a.example'],
+    ['one tab with that site, and still no name of it', 'page'],
+    ['a tab that isn’t attached', 'tab t3'],
+    ['one that only the question names', 'tab t3 · b.example'],
+    ['a number', '1'],
+    ['two at once', 'tab t1, tab t2'],
+    ['more than its label', 'tab t1 · page and the others'],
+    ['longer', 't111'],
+    ['nothing', ''],
+  ])('%s: refused as before', (_what, id) => {
+    expect(attachedRef(id, message)).toBeNull();
+    expect(localArgs('read_tab', { tab_id: id }, message)).toEqual({ tab_id: id });
+  });
+
+  it('the page is read by it, and nothing is for a message with nothing attached', async () => {
+    const server = await ollama([calls('read_tab', { tab_id: 'tab t1' }), says('Tea.'), calls('read_tab', { tab_id: 'tab t1' }), says('No.')]);
+    const { seen, ask } = chat(server.base);
+    await ask(userTurnText('What is this?', ATTACHED));
+    await ask('And this?');
+    expect(seen.tools.map((t) => t.args)).toEqual([{ tab_id: 't1' }, { tab_id: 'tab t1' }]);
+  });
+});
+
 describe('the pieces', () => {
   it('a number given as a string is taken as the number', () => {
-    expect(localArgs('read_tab', { tab_id: 't1', start: '10' })).toEqual({ tab_id: 't1', start: 10 });
-    expect(localArgs('read_tab', { tab_id: 't1', start: 'x' })).toEqual({ tab_id: 't1', start: 'x' });
-    expect(localArgs('list_tabs', {})).toEqual({});
+    expect(localArgs('read_tab', { tab_id: 't1', start: '10' }, '')).toEqual({ tab_id: 't1', start: 10 });
+    expect(localArgs('read_tab', { tab_id: 't1', start: 'x' }, '')).toEqual({ tab_id: 't1', start: 'x' });
+    expect(localArgs('list_tabs', {}, '')).toEqual({});
   });
 
   it.each([

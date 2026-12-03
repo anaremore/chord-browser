@@ -59,6 +59,7 @@ import styles from './Assistant.module.css';
 import { BoxEdge, useBoxShare } from './BoxEdge';
 import { DictateButton, DictationLive, DictationLine, useDictation } from './Dictate';
 import { cardWait, forgetCard } from '../shared/card-guard';
+import { readingName } from '../shared/site';
 import { INLINE, replyBlocks, type Block } from './reply-blocks';
 
 const act = (action: AssistantAction) => void api.assistant.act(action);
@@ -1039,7 +1040,7 @@ function Composer({ view, provider, model, draftSeed, platform }: { view: Assist
         ))}
         {view.attachments.map((a) => (
           <span key={a.nodeId} className={styles.chip} title={chipNote}>
-            <span className={styles.ellipsis}>{a.current ? `Reading ${host(a.url)}` : a.title}</span>
+            <span className={styles.ellipsis}>{a.current ? `Reading ${readingName(a)}` : a.title}</span>
             <button type="button" className={styles.chipX} aria-label={`Don't attach ${a.title}`} onClick={() => act({ do: 'detach', nodeId: a.nodeId })}>
               <X size={11} strokeWidth={2.25} />
             </button>

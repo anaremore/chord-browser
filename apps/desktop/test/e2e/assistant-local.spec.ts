@@ -2,12 +2,13 @@
  * The assistant on a model on this computer (S21), end to end against a small
  * server that speaks Ollama's API: no Ollama, no model, no GPU, no network.
  */
-import { existsSync, mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { pathToFileURL } from 'node:url';
 import { _electron as electron, expect, test, type ElectronApplication, type Locator, type Page } from '@playwright/test';
 import { dispatch, isSettings, pageWhere, where } from './a11y-kit';
 import { failOnMainErrors, watchForMainErrors } from './main-errors';
@@ -581,6 +582,27 @@ for (const appearance of ['light', 'dark'] as const) {
     }
   });
 }
+
+test('A page from this computer: the box says its title, and nothing in the panel says where it is on the disk', async () => {
+  const folder = join(mkdtempSync(join(tmpdir(), 'chord-e2e-')), 'somebodys-own-folder');
+  mkdirSync(folder);
+  writeFileSync(join(folder, 'notes.html'), '<title>Design review notes</title><h1>Notes</h1><p>Chords are three notes played together.</p>');
+  const app = await launch(mkdtempSync(join(tmpdir(), 'chord-e2e-')), { CHORD_HOME_URL: pathToFileURL(join(folder, 'notes.html')).href });
+  try {
+    const shell = await shellOf(app);
+    await runAction(shell, 'assistant.toggle');
+    const panel = shell.getByRole('complementary', { name: 'Assistant' });
+    await panel.getByRole('listitem').filter({ hasText: 'Ollama' }).getByRole('button', { name: 'Use this' }).click();
+    await panel.getByRole('button', { name: 'Got it' }).click();
+    await expect(panel.getByText('Reading Design review notes', { exact: true })).toBeVisible();
+    await send(panel, 'What is a chord?');
+    await expect(panel.getByRole('button', { name: 'Read “Design review notes”' })).toBeVisible();
+    await expect(panel.getByText('A chord is three notes, says reader:4b.')).toBeVisible();
+    expect(await panel.innerText()).not.toContain('somebodys-own-folder');
+  } finally {
+    await app.close();
+  }
+});
 
 for (const appearance of ['light', 'dark'] as const) {
   test(`A newer Chord's chat, in a profile that went back to this one, in ${appearance}: it shows, can't be gone on with, and says why`, async () => {
