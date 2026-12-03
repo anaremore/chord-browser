@@ -459,6 +459,59 @@ for (const appearance of ['light', 'dark'] as const) {
   });
 }
 
+test('Clear all chats that fails says so and leaves them; and ↑ in an empty box brings your message back with what’s behind it', async () => {
+  const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
+  const app = await launch(profile);
+  try {
+    const shell = await shellOf(app);
+    await runAction(shell, 'assistant.toggle');
+    const panel = shell.getByRole('complementary', { name: 'Assistant' });
+    await panel.getByRole('listitem').filter({ hasText: 'Ollama' }).getByRole('button', { name: 'Use this' }).click();
+    await panel.getByRole('button', { name: 'Got it' }).click();
+    await send(panel, 'What is a chord?');
+    const answer = panel.getByText('A chord is three notes, says reader:4b.');
+    await expect(answer).toBeVisible();
+
+    // ↑: the words are in the box, and what's behind them is written down for this chat (it's what a cloud app would be told with them).
+    const saved = () => JSON.parse(readFileSync(join(profile, 'assistant', 'panel.json'), 'utf8')) as { drafts: Record<string, string>; draftFrom: Record<string, string[] | null> };
+    expect(saved().draftFrom).toEqual({});
+    const box = panel.getByRole('textbox', { name: 'Message' });
+    await box.press('ArrowUp');
+    await expect(box).toHaveValue('What is a chord?');
+    await expect.poll(() => Object.values(saved().drafts)).toEqual(['What is a chord?']);
+    await expect.poll(() => Object.keys(saved().draftFrom)).toEqual(Object.keys(saved().drafts));
+    await box.fill('');
+
+    await runAction(shell, 'app.settings');
+    const settings = await pageWhere(app, isSettings);
+    await settings.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: 'Assistant' }).click();
+    const clear = async () => {
+      await settings.getByRole('button', { name: 'Clear all', exact: true }).click();
+      await settings.getByRole('button', { name: 'Clear them all?' }).click();
+    };
+    const failed = settings.getByRole('alert').filter({ hasText: 'Chord couldn’t delete your chats. Try again.' });
+    // Nothing can be written meanwhile.
+    const db = new DatabaseSync(join(profile, 'chord.db'));
+    const chats = () => Number(db.prepare('SELECT count(*) AS n FROM assistant_message').get()!['n']);
+    try {
+      db.exec('BEGIN IMMEDIATE');
+      await clear();
+      await expect(failed).toBeVisible();
+      db.exec('ROLLBACK');
+      expect(chats()).toBeGreaterThan(1);
+      await expect(answer).toBeVisible();
+      await clear();
+      await expect.poll(chats).toBe(0);
+      await expect(failed).toHaveCount(0);
+      await expect(answer).toHaveCount(0);
+    } finally {
+      db.close();
+    }
+  } finally {
+    await app.close();
+  }
+});
+
 for (const appearance of ['light', 'dark'] as const) {
   test(`A newer Chord's chat, in a profile that went back to this one, in ${appearance}: it shows, can't be gone on with, and says why`, async () => {
     const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));

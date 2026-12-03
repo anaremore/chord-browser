@@ -86,7 +86,7 @@ function describe(control: ReactNode, id: string | undefined): ReactNode {
     : cloneElement(control as ReactElement<{ describedBy?: string }>, { describedBy: id });
 }
 
-export function Row({ label, description, control, changed, onReset, tone }: { label: string; description?: string; control: ReactNode; changed?: boolean; onReset?(): void; tone?: 'warning' }) {
+export function Row({ label, description, problem, control, changed, onReset, tone }: { label: string; description?: string; /** What just went wrong with it, in words. */ problem?: string | undefined; control: ReactNode; changed?: boolean; onReset?(): void; tone?: 'warning' }) {
   const descriptionId = useId();
   const labelId = useId();
   // A warning row's control (Try again) is named for what it does, and described by what's wrong: the label, then why.
@@ -100,6 +100,11 @@ export function Row({ label, description, control, changed, onReset, tone }: { l
         {description && (
           <span id={descriptionId} className={styles.rowDescription}>
             {description}
+          </span>
+        )}
+        {problem && (
+          <span className={styles.rowProblem} role="alert">
+            {problem}
           </span>
         )}
       </div>

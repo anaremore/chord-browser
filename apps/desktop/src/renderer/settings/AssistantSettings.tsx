@@ -29,6 +29,7 @@ export function AssistantSettings({ snapshot }: { snapshot: SettingsSnapshot }) 
   const [providers, setProviders] = useState<AssistantProviderInfo[]>([]);
   const [site, setSite] = useState('');
   const [confirmClear, setConfirmClear] = useState(false);
+  const [clearFailed, setClearFailed] = useState(false);
   useEffect(() => {
     const refresh = () => void api.settings.assistant({ do: 'detect' }).then(setProviders);
     refresh();
@@ -41,6 +42,13 @@ export function AssistantSettings({ snapshot }: { snapshot: SettingsSnapshot }) 
     const timer = setTimeout(() => setConfirmClear(false), 4000);
     return () => clearTimeout(timer);
   }, [confirmClear]);
+  const clear = () => {
+    setClearFailed(false);
+    if (!confirmClear) return setConfirmClear(true);
+    setConfirmClear(false);
+    // Never as if they were gone when they aren't.
+    void api.settings.clearChats().then((gone) => setClearFailed(!gone), () => setClearFailed(true));
+  };
   const set = (patch: Partial<typeof assistant>) => void api.settings.set({ assistant: patch });
   // A model is one provider's own: another's starts at its default, or Ollama's first model.
   const use = (p: AssistantProviderInfo, on: boolean) => set({ provider: on ? p.provider : null, model: on ? (p.models?.[0]?.name ?? null) : null });
@@ -247,8 +255,9 @@ export function AssistantSettings({ snapshot }: { snapshot: SettingsSnapshot }) 
         <Row
           label="Clear all chats"
           description="Claude Code and Codex keep their own local copy of each chat while it exists; deleting a chat deletes theirs too."
+          problem={clearFailed ? 'Chord couldn’t delete your chats. Try again.' : undefined}
           control={
-            <button type="button" className={styles.linkButton} onClick={() => (confirmClear ? (setConfirmClear(false), void api.settings.assistant({ do: 'clearAll' })) : setConfirmClear(true))}>
+            <button type="button" className={styles.linkButton} onClick={clear}>
               {confirmClear ? 'Clear them all?' : 'Clear all'}
             </button>
           }

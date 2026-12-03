@@ -1942,9 +1942,11 @@ export const invokeChannels = {
   'agents:card': { roles: ['popover'], request: z.strictObject({ id: z.string().regex(/^[0-9a-f]{16}$/), answer: z.enum(['deny', 'once', 'always', 'show']) }), response: z.void() },
   'settings:assistant': {
     roles: ['internal'],
-    request: z.discriminatedUnion('do', [z.object({ do: z.literal('detect') }), z.object({ do: z.literal('signIn'), provider: AssistantProviderSchema }), z.object({ do: z.literal('clearAll') })]),
+    request: z.discriminatedUnion('do', [z.object({ do: z.literal('detect') }), z.object({ do: z.literal('signIn'), provider: AssistantProviderSchema })]),
     response: z.custom<AssistantProviderInfo[]>(),
   },
+  /** *Clear all chats*: whether they're gone. */
+  'settings:clearChats': { roles: ['internal'], request: z.void(), response: z.boolean() },
   'system:info': { roles: ['shell', 'overlay', 'popover', 'internal', 'archive', 'preview', 'mini', 'reader', 'devtools', 'dialog'], request: z.void(), response: SystemInfo },
   'preview:hover': { roles: ['shell'], request: PreviewTarget, response: z.void() },
   'preview:size': { roles: ['preview'], request: z.object({ width: z.number().min(0).max(2000), height: z.number().min(0).max(2000) }), response: z.void() },
@@ -2550,8 +2552,10 @@ export interface SettingsApi {
     /** Install the downloaded update and reopen Chord. */
     restartToUpdate(): Promise<void>;
     about(): Promise<AboutInfo>;
-    /** Settings → Assistant: which providers are installed and signed in; sign in; clear all chats. */
-    assistant(request: { do: 'detect' } | { do: 'signIn'; provider: AssistantProvider } | { do: 'clearAll' }): Promise<AssistantProviderInfo[]>;
+    /** Settings → Assistant: which providers are installed and signed in; sign in. */
+    assistant(request: { do: 'detect' } | { do: 'signIn'; provider: AssistantProvider }): Promise<AssistantProviderInfo[]>;
+    /** Clear all chats: whether they're gone. */
+    clearChats(): Promise<boolean>;
     /** Settings → Agents (S18 M1d). */
     agents(request: AgentsRequest): Promise<AgentsView>;
     /** Settings → Agents' *Add to Antigravity*, and its Undo. */
