@@ -1284,12 +1284,13 @@ test('the line above the message box makes it taller, a share of the panel, till
       });
       // The panel fills the window but for its edges; on macOS there's no title strip above it, so it's 472 there.
       await expect.poll(tall).toBeLessThan(480);
-      // What's between the reading choice and the line is the chat's: a quarter of the panel at least.
+      // What's between the reading choice and the line is the chat's: a quarter of the panel, up to 112 px (its least in
+      // Assistant.module.css), less the few pixels the line lies over it. On macOS the panel is tall enough for the 112.
       const gap = async () => {
         const reads = (await panel.getByRole('button', { name: 'Reads this tab' }).boundingBox())!;
         return (await edge.boundingBox())!.y - (reads.y + reads.height);
       };
-      expect(await gap()).toBeGreaterThan(0.24 * (await tall()));
+      expect(await gap()).toBeGreaterThan(Math.min(112, 0.25 * (await tall())) - 5);
       // A screen reader hears the limit there is now; and asking for more takes nothing away.
       await expect.poll(async () => { const [now, least] = await values(); return now === least && least! < most!; }).toBe(true);
       await edge.press('ArrowUp');
