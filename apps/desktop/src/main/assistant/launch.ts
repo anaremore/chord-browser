@@ -239,9 +239,9 @@ export function wslClaudeSessionPaths(target: WslTarget, cwd: string, id: string
   return [`${folder}/${id}.jsonl`, `${folder}/${id}`];
 }
 
-/** Removes files inside the distro (`rm -rf -- …`, no shell). */
-export function removeInWsl(target: WslTarget, paths: readonly string[]): Promise<void> {
+/** Removes files inside the distro (`rm -rf -- …`, no shell). Whether it did: not if WSL doesn't answer in time, or `rm` fails. */
+export function removeInWsl(target: WslTarget, paths: readonly string[]): Promise<boolean> {
   return new Promise((done) => {
-    execFile(wslExe(), ['-d', target.distro, '-e', 'rm', '-rf', '--', ...paths], { windowsHide: true, timeout: WSL_PROBE_MS }, () => done());
+    execFile(wslExe(), ['-d', target.distro, '-e', 'rm', '-rf', '--', ...paths], { windowsHide: true, timeout: WSL_PROBE_MS }, (error) => done(!error));
   });
 }

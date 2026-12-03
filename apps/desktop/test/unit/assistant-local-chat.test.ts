@@ -20,6 +20,7 @@ interface Fake {
   planted: readonly string[];
   resumeId: string | null;
   newSessionId: string;
+  close(): void;
   events: { onTool(name: string, args: Record<string, unknown>, goingOn?: boolean): Promise<{ text?: string; isError?: boolean }>; onPlanted(passages: string[]): void; onText(text: string): void; onTurnEnd(outcome: unknown): void; onExit(error: unknown): void; onSessionId(id: string): void };
 }
 const made = vi.hoisted(() => [] as unknown[]);
@@ -69,6 +70,15 @@ const session = vi.hoisted(() => (provider: string) =>
   });
 vi.mock('../../src/main/assistant/claude', () => ({ ClaudeSession: session('claude') }));
 vi.mock('../../src/main/assistant/codex', () => ({ CodexSession: session('codex') }));
+/** Files asked to go inside WSL, and whether they do. */
+const wsl = vi.hoisted(() => ({ asked: [] as string[][], works: true }));
+vi.mock('../../src/main/assistant/launch', async (actual) => ({
+  ...(await actual<Record<string, unknown>>()),
+  removeInWsl: async (_target: unknown, paths: string[]) => {
+    wsl.asked.push(paths);
+    return wsl.works;
+  },
+}));
 vi.mock('../../src/main/assistant/ollama', async (actual) => ({ ...(await actual<Record<string, unknown>>()), OllamaSession: session('ollama') }));
 /** Each tool run, and whether a card would have been asked for the tab it names, at that moment. */
 const ran = vi.hoisted(() => [] as { name: string; asks: boolean }[]);
@@ -92,6 +102,8 @@ afterEach(async () => {
   made.length = 0;
   ran.length = 0;
   started.length = 0;
+  wsl.asked.length = 0;
+  wsl.works = true;
   vi.unstubAllEnvs();
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 });
 });
@@ -126,6 +138,11 @@ function setup(saved: { thread: AssistantThread; messages: AssistantMessage[] }[
         const gone = threads.get(op.threadId!);
         threads.delete(op.threadId!);
         return { removed: gone ? [gone.thread] : [], images: [] };
+      }
+      if (op.op === 'deleteAll' || op.op === 'prune') {
+        const removed = [...threads.values()].map((x) => x.thread);
+        threads.clear();
+        return { removed, images: [] };
       }
       return {};
     },
@@ -806,25 +823,155 @@ describe('the copy an app has of a chat', () => {
     expect(app.files.ids()).toEqual([]);
   });
 
-  it('one that can’t be deleted now (Codex isn’t found, Chord quits first) is kept in mind, and tried again at the next launch', async () => {
-    const t = setup([], 'codex');
-    const app = await ready(t);
-    await app.act({ do: 'send', text: 'Hello' });
-    await settle();
-    t.of('codex')[0]!.events.onSessionId('cccccccc-codex');
-    const asked: string[] = [];
-    app.own.deleteProviderCopy = async (c) => (asked.push(`${c.provider} ${c.providerSessionId}`), false);
-    await app.act(pickClaude);
-    await vi.waitFor(() => expect(saved(app.own)).toEqual([{ provider: 'codex', id: 'cccccccc-codex' }]));
-    expect(asked).toEqual(['codex cccccccc-codex']);
+  /** Chats with Claude Code, saved, each with its file. */
+  const savedChats = (n: number) =>
+    Array.from({ length: n }, (_, i) => ({
+      thread: { id: `t${i}`, chordId: 'c1', title: `${i}`, provider: 'claude', model: null, providerSessionId: `aaaaaaaa-000${i}`, scope: 'ask', createdAt: 1, updatedAt: 1, lastUsedAt: Date.now() - i } as AssistantThread,
+      messages: [{ id: `m${i}`, threadId: `t${i}`, createdAt: 1, body: { role: 'user', text: `Number ${i}`, attachments: [] } } as AssistantMessage],
+    }));
+  const ids = (n: number) => savedChats(n).map((c) => c.thread.providerSessionId!);
 
+  it.each<[string, (app: Awaited<ReturnType<typeof ready>>, t: ReturnType<typeof setup>) => unknown]>([
+    ['Clear all chats', (app) => app.service.clearAll()],
+    ['an import’s Undo', async (app, t) => app.service.importChanged([...t.threads.values()].map((x) => x.thread))],
+    [
+      '*Keep chats for…*, at launch',
+      async (app, t) => {
+        t.store.dispatch({ t: 'settings.set', settings: { assistant: { keep: '30d' } } });
+        (app.own as unknown as { refreshProviders(): Promise<unknown> }).refreshProviders = async () => [];
+        await app.service.afterLaunch();
+      },
+    ],
+  ])('%s while Claude answers one, then quit at once: every other copy is gone or kept in mind, and none is forgotten', async (what, clear) => {
+    const t = setup(savedChats(5), 'claude');
+    const app = await ready(t);
+    for (const id of ids(5)) app.files.write(id);
+    await app.act({ do: 'send', text: 'Go on' });
+    await settle();
+    expect(t.of('claude')[0]!.resumeId).toBe('aaaaaaaa-0000');
+    // Claude goes on for longer than Chord does.
+    t.of('claude')[0]!.close = () => undefined;
+    void clear(app, t);
+    await vi.waitFor(() => expect(saved(app.own).length + 5 - app.files.ids().length).toBeGreaterThanOrEqual(5));
+    await app.service.quit();
+    const left = (saved(app.own) as { id: string }[]).map((c) => c.id).sort();
+    // What's still on the disk is on the list.
+    expect(app.files.ids().filter((id) => !left.includes(id))).toEqual([]);
+    // The one that's answering isn't deleted before Claude has ended. (An old chat never is one that's answering.)
+    if (!what.includes('Keep')) expect(left).toContain('aaaaaaaa-0000');
+    // The next launch does the rest.
     const next = t.start();
     await next.inner.opened;
-    const own = next.inner as unknown as { root: string; left: unknown[]; deleteProviderCopy: typeof app.own.deleteProviderCopy; refreshProviders(): Promise<unknown>; afterLaunch(): Promise<void> };
+    const own = next.inner as unknown as { root: string; refreshProviders(): Promise<unknown> };
     own.refreshProviders = async () => [];
-    own.deleteProviderCopy = async (c) => (asked.push(`${c.provider} ${c.providerSessionId}`), true);
-    await own.afterLaunch();
-    expect(asked).toEqual(['codex cccccccc-codex', 'codex cccccccc-codex']);
+    await next.service.afterLaunch();
+    expect(app.files.ids()).toEqual([]);
     expect(saved(own)).toEqual([]);
+  });
+
+  it('a saved session, and another model picked before Claude says it goes on with it: its copy stays', async () => {
+    const t = setup(savedChats(1), 'claude');
+    const app = await ready(t);
+    app.files.write('aaaaaaaa-0000');
+    await app.act({ do: 'send', text: 'Go on' });
+    await settle();
+    await app.act(pickClaude);
+    await settle();
+    expect(app.files.ids()).toEqual(['aaaaaaaa-0000']);
+    await app.act({ do: 'send', text: 'And now' });
+    await settle();
+    expect(t.of('claude').at(-1)!.resumeId).toBe('aaaaaaaa-0000');
+  });
+
+  it('a saved session Claude couldn’t go on with: what’s left of it goes, and the chat goes on', async () => {
+    const t = setup(savedChats(1), 'claude');
+    const app = await ready(t);
+    app.files.write('aaaaaaaa-0000');
+    await app.act({ do: 'send', text: 'Go on' });
+    await settle();
+    t.of('claude')[0]!.alive = false;
+    t.of('claude')[0]!.events.onExit({ kind: 'resume-failed', message: 'gone' });
+    await vi.waitFor(() => expect(app.files.ids()).toEqual([]));
+    await settle();
+    expect(t.of('claude').at(-1)!.resumeId).toBeNull();
+    expect(t.of('claude').at(-1)!.sent.join()).toContain('Number 0');
+  });
+
+  it('a session that said its id and was let go of before it was given anything: that copy goes too', async () => {
+    const t = setup([], 'codex');
+    const app = await ready(t);
+    const held = app.inner as unknown as { imagesToSend(...a: unknown[]): Promise<unknown[]> };
+    let read: (images: unknown[]) => void = () => undefined;
+    held.imagesToSend = () => new Promise((ok) => (read = ok));
+    const asked: (string | null)[] = [];
+    app.own.deleteProviderCopy = async (c) => (asked.push(c.providerSessionId), true);
+    const sending = app.act({ do: 'send', text: 'Hello' });
+    await vi.waitFor(() => expect(t.of('codex')).toHaveLength(1));
+    t.of('codex')[0]!.events.onSessionId('cccccccc-its-own');
+    await app.act(pickClaude);
+    read([]);
+    held.imagesToSend = async () => [];
+    await sending;
+    await settle();
+    expect(asked).toEqual(['cccccccc-its-own']);
+  });
+
+  it('an id that isn’t one never reaches a path, from an app or from panel.json', async () => {
+    const t = setup([], 'claude');
+    const app = await ready(t);
+    app.files.write('aaaaaaaa-mine');
+    const outside = join(app.own.root, 'kept.jsonl');
+    writeFileSync(outside, 'x');
+    await app.act({ do: 'send', text: 'Hello' });
+    await settle();
+    t.of('claude')[0]!.events.onSessionId('../../../kept');
+    await app.act({ do: 'model', provider: 'codex', model: null });
+    await settle();
+    expect(app.own.left).toEqual([]);
+    writeFileSync(join(app.own.root, 'panel.json'), JSON.stringify({ left: [null, 7, { provider: 'claude', id: '../../../kept' }, { provider: 'ollama', id: 'aaaaaaaa-mine' }, { provider: 'claude', id: 7 }, { provider: 'codex', id: 'cccccccc-codex', chat: 'x', more: 1 }] }));
+    const next = t.start();
+    await next.inner.opened;
+    expect((next.inner as unknown as { left: unknown[] }).left).toEqual([{ provider: 'codex', id: 'cccccccc-codex' }]);
+    expect(readdirSync(app.own.root)).toContain('kept.jsonl');
+  });
+
+  it('a chat deleted while its app is still being looked for doesn’t come back, nor does what waits behind it', async () => {
+    const t = setup([], 'claude');
+    const app = await ready(t);
+    let found: (launch: unknown) => void = () => undefined;
+    app.inner.launchFor = () => new Promise((ok) => (found = ok));
+    const sending = app.act({ do: 'send', text: 'Hello' });
+    await vi.waitFor(async () => expect((await app.view()).busy).toBe(true));
+    void app.act({ do: 'send', text: 'And this' });
+    const id = (await app.view()).thread!.id!;
+    await app.act({ do: 'delete', threadId: id });
+    found({ command: 'x', prefix: [], env: {} });
+    await sending;
+    await settle();
+    expect(made).toEqual([]);
+    expect(t.threads.size).toBe(0);
+    expect((await app.view()).thread!.id).toBeNull();
+  });
+
+  it('in WSL: not at launch, which never starts it; once it’s up; and only done when `rm` says so', async () => {
+    const t = setup([], 'claude');
+    const app = await ready(t);
+    const target = { distro: 'Test', claudeConfigDir: '/home/x/.claude', codexHome: null, mountRoot: '/mnt/', path: '/usr/bin', home: '/home/x' };
+    app.inner.launches['claude'] = { command: 'x', prefix: [], env: {}, wsl: target };
+    writeFileSync(join(app.own.root, 'panel.json'), JSON.stringify({ left: [{ provider: 'claude', id: 'aaaaaaaa-mine' }] }));
+    const next = t.start();
+    await next.inner.opened;
+    next.inner.launches['claude'] = { command: 'x', prefix: [], env: {}, wsl: target };
+    const own = next.inner as unknown as { root: string; refreshProviders(): Promise<unknown>; launchFor(p: string): Promise<unknown> };
+    own.refreshProviders = async () => [];
+    await next.service.afterLaunch();
+    expect(wsl.asked).toEqual([]);
+    wsl.works = false;
+    // A chat starts Claude there: WSL is up.
+    await next.act({ do: 'send', text: 'Hello' });
+    await settle();
+    await vi.waitFor(() => expect(wsl.asked).toHaveLength(1));
+    await settle();
+    expect(saved(own)).toEqual([{ provider: 'claude', id: 'aaaaaaaa-mine' }]);
   });
 });

@@ -7,7 +7,7 @@
  * untrusted data with the next message.
  */
 import { randomBytes, randomUUID } from 'node:crypto';
-import { mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { CONTROL_REFUSALS, ACT_REFUSALS,
   agentChords,
@@ -270,13 +270,19 @@ const newTurn = (reply: string | null, seen: boolean, copy: string | null): Turn
   return { reply, dropped: false, seen, sessionId: null, copy, kept: seen, exited, exit };
 };
 
-/** A chat's copy that an app has, and the chat no longer uses. */
+/** An app's copy of a chat that nothing uses any more: its chat went, or goes on with another. */
 interface LeftCopy {
   provider: AssistantCli;
   id: string;
+  /** The chat (or an Effects request) whose app may not have ended yet, and still write it. Not kept: by the next launch it has. */
+  chat?: string;
 }
-/** Far more than anyone leaves; a list in a file that can't grow for good. */
-const LEFT_MAX = 200;
+/** Read from panel.json, which anything can have written: no more than this, and only what could be one. */
+const LEFT_READ = 10_000;
+const leftCopies = (raw: unknown): LeftCopy[] =>
+  (Array.isArray(raw) ? (raw as (Partial<LeftCopy> | null)[]) : []).flatMap((c) => ((c?.provider === 'claude' || c?.provider === 'codex') && typeof c.id === 'string' && SESSION_ID.test(c.id) ? [{ provider: c.provider, id: c.id }] : [])).slice(-LEFT_READ);
+/** A saved session's id, as both apps make them: what goes into a path, so nothing else does. */
+const SESSION_ID = /^[A-Za-z0-9-]{8,80}$/;
 /** How long an app that was let go of may take to end before its copy is deleted anyway: it's killed long before. */
 const EXIT_MS = 10_000;
 
@@ -332,12 +338,21 @@ export class AssistantService {
   private readonly thumbsSent = new Map<WindowId, Set<string>>();
   /** Thumbnails as data URLs, by image id (a chat's few, kept once read). */
   private readonly thumbs = new Map<string, string>();
-  /** Copies that chats have left (another app was picked), until they're deleted: in panel.json, so quitting doesn't leave one behind. */
+  /** Copies to delete, until they are: in panel.json, so that quitting, or an app that can't be asked now, leaves none behind. */
   private left: LeftCopy[] = [];
+  /** Tried since launch: one that couldn't be deleted is tried again after the next. */
+  private readonly tried = new WeakSet<LeftCopy>();
+  /** They go one at a time (`clearLeft`): a list can be every chat's, and Codex is started for each of its own. */
+  private clearing = false;
+  private deleter: CodexSession | null = null;
+  /** Something was run in WSL, or asked of it, since launch: it's up. Never started only to delete. */
+  private wslUp = false;
+  /** Chats that were deleted: what was on its way for one (its app starting, a reply's last words) doesn't save it again. */
+  private readonly gone = new Set<string>();
   /** The last write of panel.json. */
   private panelSaved: Promise<void> = Promise.resolve();
-  /** Chats whose app was let go of and hasn't ended yet. */
-  private readonly ending = new Map<string, Promise<unknown>>();
+  /** Chats whose app was let go of and hasn't ended yet: whether it did, or went on past EXIT_MS. */
+  private readonly ending = new Map<string, Promise<boolean>>();
   /** Drafts, the first-use note, WSL installs found earlier and copies left to delete, read from panel.json. */
   private readonly opened: Promise<void>;
   /** Fills that can be undone, by their toast's token. */
@@ -421,7 +436,7 @@ export class AssistantService {
       this.drafts = saved.drafts ?? {};
       this.firstUseSeen = Boolean(saved.firstUseSeen);
       this.localFirstUseSeen = Boolean(saved.localFirstUseSeen);
-      if (Array.isArray(saved.left)) this.left = (saved.left as Partial<LeftCopy>[]).filter((c): c is LeftCopy => (c?.provider === 'claude' || c?.provider === 'codex') && typeof c.id === 'string').slice(-LEFT_MAX);
+      this.left = leftCopies(saved.left);
       for (const provider of ASSISTANT_CLIS) {
         const entry = saved.wsl?.[provider];
         const target = asWslTarget(entry?.target);
@@ -443,13 +458,14 @@ export class AssistantService {
     const before = assistantPruneBefore(this.settings.keep, Date.now());
     if (before !== null) {
       const { removed = [], images = [] } = await this.persistence.assistant({ op: 'prune', before }).catch(() => ({ removed: [], images: [] }));
-      for (const thread of removed) void this.deleteProviderCopy(thread);
+      this.leaveChats(removed, false);
       void this.images.remove(images, !this.launches.codex?.wsl);
     }
-    // Launching never starts WSL: a WSL install found earlier stands until Setup or the panel looks again.
+    // Launching never starts WSL: a WSL install found earlier stands until Setup or the panel looks again, and a copy in one
+    // waits until it's up.
     await this.refreshProviders('never');
-    // What a chat left as Chord quit, or when its app couldn't be asked to delete it.
-    for (const copy of [...this.left]) await this.deleteLeft(copy);
+    // Also what was left as Chord quit, or when an app couldn't be asked to delete it.
+    await this.clearLeft();
   }
 
   /* ---------- Views ---------- */
@@ -562,6 +578,8 @@ export class AssistantService {
       return existing;
     }
     const result = await this.persistence.assistant({ op: 'thread', threadId });
+    // Deleted, and back (an import's Undo).
+    if (result.thread) this.gone.delete(threadId);
     const state = this.blank(chordId, result.thread ?? null);
     state.messages = result.messages ?? [];
     if (state.thread) state.local = localPart(state.thread.provider, state.messages);
@@ -1189,14 +1207,17 @@ export class AssistantService {
       let sessionId: string | null = null;
       let settled = false;
       let session: AssistantSession | null = null;
+      const { promise: ended, resolve: hasEnded } = Promise.withResolvers<void>();
       const finish = (outcome: { ok: true; text: string } | { ok: false; error: string }) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
         request.signal.removeEventListener('abort', stop);
+        this.endingOf(id, ended);
         session?.close();
         void rm(instructionsFile, { force: true }).catch(() => undefined);
-        if (sessionId) void this.deleteProviderCopy({ provider, providerSessionId: sessionId }).catch(() => undefined);
+        // Claude Code is told its id, and may save before it says so.
+        this.leaveCopies([{ provider, id: sessionId ?? (provider === 'claude' ? id : ''), chat: id }]);
         resolve(outcome);
       };
       const stop = () => finish({ ok: false, error: 'Stopped.' });
@@ -1226,7 +1247,10 @@ export class AssistantService {
           tool === request.tool.name ? { text: await request.onTool() } : { text: toolResult({ error: `Unknown tool ${tool}` }, false), isError: true },
         onTurnEnd: (outcome: { status: 'done' | 'interrupted' | 'error'; error?: ProviderError }) =>
           finish(outcome.status === 'done' ? { ok: true, text } : { ok: false, error: outcome.error?.message ?? 'Stopped.' }),
-        onExit: (error: ProviderError | null) => finish({ ok: false, error: error?.message ?? `${name} stopped before it answered.` }),
+        onExit: (error: ProviderError | null) => {
+          hasEnded();
+          finish({ ok: false, error: error?.message ?? `${name} stopped before it answered.` });
+        },
       };
       session = provider === 'claude' ? new ClaudeSession(options, events) : new CodexSession(options, events);
       session.send(request.text);
@@ -1532,7 +1556,7 @@ export class AssistantService {
 
   private async send(windowId: WindowId, state: ThreadState, text: string, reuse?: AssistantAttachment[], reuseImages?: readonly AssistantImage[], tab?: DuetChat['actTab'], queued?: PendingImage[]): Promise<void> {
     const trimmed = text.trim();
-    if (!trimmed || state.thread?.newer || this.settings.offChords.includes(state.chordId)) return;
+    if (!trimmed || state.thread?.newer || this.gone.has(state.thread?.id ?? '') || this.settings.offChords.includes(state.chordId)) return;
     /** The box's images, taken out as the message goes, whether now or when its turn comes. */
     const takeBox = (): PendingImage[] => this.boxOf(state, windowId).images.splice(0);
     if (state.streaming || state.sending) {
@@ -1708,7 +1732,7 @@ export class AssistantService {
     const thread = state.thread!;
     for (;;) {
       // Quitting began, before this or while it waited: no session that would outlive it (#684).
-      if (this.quitting) return null;
+      if (this.quitting || this.gone.has(thread.id)) return null;
       const { provider, model } = thread;
       // A message on its way as a local model was picked goes to that one too: the chat has been local from here.
       if (provider === 'ollama') state.local ??= 'part';
@@ -1754,7 +1778,8 @@ export class AssistantService {
       const instructionsFile = join(this.root, 'instructions', `${thread.id}.md`);
       await writeFile(instructionsFile, instructions, { encoding: 'utf8', mode: 0o600 });
       // Nothing is waited for from here to the session.
-      if (wants() !== wanted || state.local || this.quitting) continue;
+      if (wants() !== wanted || state.local || this.quitting || this.gone.has(thread.id)) continue;
+      if (launch.wsl) this.wslIsUp();
       // Another delivery made it meanwhile.
       if (this.live.get(thread.id)?.session.alive) continue;
       this.makeRoom();
@@ -1914,9 +1939,7 @@ export class AssistantService {
     live.turn.dropped = true;
     live.turn.reply = null;
     if (live.session.provider !== 'ollama') {
-      const ended = Promise.race([Promise.all([this.ending.get(threadId), live.turn.exited]), new Promise((ok) => setTimeout(ok, EXIT_MS).unref())]);
-      this.ending.set(threadId, ended);
-      void ended.then(() => this.ending.get(threadId) === ended && this.ending.delete(threadId));
+      this.endingOf(threadId, live.turn.exited);
       this.leaveUnsaved(threadId, live.session.provider, live.turn);
     }
     if (busy && reply !== null && state?.streaming?.id === reply) void this.finishTurn(state, { status: 'interrupted' });
@@ -1997,18 +2020,19 @@ export class AssistantService {
   private async addMessage(state: ThreadState, body: AssistantMessageBody): Promise<AssistantMessage> {
     const message: AssistantMessage = { id: uuidv7(), threadId: state.thread!.id, createdAt: Date.now(), body };
     state.messages.push(message);
-    await this.persistence.assistant({ op: 'saveMessage', message: saved(message) }).catch(() => undefined);
+    if (!this.gone.has(message.threadId)) await this.persistence.assistant({ op: 'saveMessage', message: saved(message) }).catch(() => undefined);
     this.schedulePush();
     return message;
   }
 
   private async updateMessage(message: AssistantMessage, body: AssistantMessageBody): Promise<void> {
     message.body = body;
-    await this.persistence.assistant({ op: 'saveMessage', message: saved(message) }).catch(() => undefined);
+    if (!this.gone.has(message.threadId)) await this.persistence.assistant({ op: 'saveMessage', message: saved(message) }).catch(() => undefined);
     this.schedulePush();
   }
 
   private async saveThread(thread: AssistantThread): Promise<void> {
+    if (this.gone.has(thread.id)) return;
     await this.persistence.assistant({ op: 'saveThread', thread }).catch(() => undefined);
   }
 
@@ -2464,15 +2488,25 @@ export class AssistantService {
 
   /* ---------- Deleting ---------- */
 
-  private async deleteThread(chordId: string, threadId: string): Promise<void> {
+  /** A chat is going: whatever it has under way ends here, also a message whose app is still starting, and what waits behind it. */
+  private end(threadId: string): void {
+    this.gone.add(threadId);
     const state = this.threads.get(threadId);
-    if (state) {
-      this.close(state);
-      this.threads.delete(threadId);
-    }
+    if (!state) return this.drop(threadId);
+    state.queue = [];
+    state.queuedWith = [];
+    state.queuedTab = [];
+    state.queuedImages = [];
+    this.close(state);
+    state.delivering = null;
+    state.streaming = null;
+    this.threads.delete(threadId);
+  }
+
+  private async deleteThread(chordId: string, threadId: string): Promise<void> {
+    this.end(threadId);
     const { removed = [], images = [] } = await this.persistence.assistant({ op: 'deleteThread', threadId }).catch(() => ({ removed: [], images: [] }));
-    // Not waited for: the app may have to end first, if it was answering.
-    for (const thread of removed) this.leaveCopy(thread.id, thread.provider, thread.providerSessionId);
+    this.leaveChats(removed);
     await this.images.remove(images, !this.launches.codex?.wsl);
     delete this.drafts[threadId];
     if (this.showing.get(chordId) === threadId) this.fresh(chordId);
@@ -2491,27 +2525,29 @@ export class AssistantService {
       const removedHere = Boolean(state.thread && gone.has(state.thread.id));
       // A chat answering now stays as it is, unless it's one that went.
       if (state.streaming && !removedHere) continue;
-      if (removedHere) this.close(state);
+      if (removedHere) this.end(key);
       this.threads.delete(key);
     }
-    for (const thread of removed) {
-      await this.deleteProviderCopy(thread);
-      delete this.drafts[thread.id];
+    for (const id of gone) {
+      this.end(id);
+      delete this.drafts[id];
     }
+    this.leaveChats(removed);
     for (const [chordId, key] of [...this.showing]) if (gone.has(key) || !this.threads.has(key)) this.showing.delete(chordId);
     for (const chordId of [...this.recent.keys()]) await this.refreshRecent(chordId);
     this.schedulePush();
   }
 
   async clearAll(): Promise<void> {
-    for (const state of this.threads.values()) {
-      this.leaveChat(state, true);
+    for (const [key, state] of [...this.threads]) {
+      if (state.thread) this.end(state.thread.id);
+      else this.leaveChat(state, true);
+      this.threads.delete(key);
     }
-    for (const id of [...this.live.keys()]) this.drop(id);
-    this.threads.clear();
+    for (const id of [...this.live.keys()]) this.end(id);
     this.showing.clear();
     const removed = (await this.persistence.assistant({ op: 'deleteAll' }).catch(() => ({ removed: [] }))).removed ?? [];
-    for (const thread of removed) await this.deleteProviderCopy(thread);
+    this.leaveChats(removed);
     await rm(join(this.root, 'images'), { recursive: true, force: true }).catch(() => {});
     this.thumbs.clear();
     this.recent.clear();
@@ -2524,15 +2560,16 @@ export class AssistantService {
    * "Delete really deletes": the provider's own copy of a thread, by its exact
    * session id. Claude keeps it under Chord's working-directory project folder;
    * Codex deletes its rollout through its own API. Nothing else is read.
-   * False when it couldn't be tried, or didn't work for now.
+   * False when it couldn't be tried, didn't work for now, or may be written again (its app goes on past EXIT_MS).
    */
   async deleteProviderCopy(thread: Pick<AssistantThread, 'provider' | 'providerSessionId'> & { id?: string }): Promise<boolean> {
     // Ollama keeps nothing: a chat with a local model is only Chord's.
     if (thread.provider === 'ollama') return true;
     const id = thread.providerSessionId;
-    if (!id || !/^[A-Za-z0-9-]{8,80}$/.test(id)) return true;
+    if (!id || !SESSION_ID.test(id)) return true;
     // Until the chat's app has ended, it may still write it.
-    await this.ending.get(thread.id ?? '');
+    const ended = (await this.ending.get(thread.id ?? '')) ?? true;
+    if (this.quitting) return false;
     if (thread.provider === 'claude') {
       // Claude names the folder after its working directory as the OS reports it: on macOS and Linux
       // with symlinks resolved (macOS's temp and other folders sit under /private); on Windows as
@@ -2548,29 +2585,30 @@ export class AssistantService {
       }
       // Claude Code inside WSL keeps its sessions in the distro, under the distro's path to the same folder.
       const wsl = (this.launches.claude ?? this.inWsl.claude?.launch)?.wsl;
-      if (wsl) await removeInWsl(wsl, wslClaudeSessionPaths(wsl, cwd, id));
-      return gone;
+      if (wsl && !(await removeInWsl(wsl, wslClaudeSessionPaths(wsl, cwd, id)))) gone = false;
+      return gone && ended;
     }
     if (!this.statuses.codex) await this.refreshProviders('never');
     const launch = this.launches.codex;
-    if (!launch) return false;
-    // Codex answering that it can't (it has no such thread) is an answer too: only one that never comes is tried again.
-    let answered = true;
+    if (!launch || this.quitting) return false;
+    // Codex answering that it can't (it has no such thread) is an answer too. One that didn't start, crashed or never
+    // answered isn't: that's tried again.
+    let answered = false;
     await new Promise<void>((done) => {
       const session = new CodexSession(
         { launch, cwd: join(this.root, 'empty'), model: null, instructions: '', instructionsFile: '', resumeId: '__delete_only__', newSessionId: '', tools: [] },
         { onSessionId: () => undefined, onText: () => undefined, onTool: async () => ({}), onTurnEnd: () => undefined, onExit: () => done() },
       );
-      const timer = setTimeout(() => {
-        answered = false;
-        session.close();
-      }, 10_000);
+      this.deleter = session;
+      const timer = setTimeout(() => session.close(), 10_000);
       void session.deleteThread(id).finally(() => {
         clearTimeout(timer);
+        answered = session.alive;
         session.close();
       });
     });
-    return answered;
+    this.deleter = null;
+    return answered && ended;
   }
 
   /**
@@ -2578,11 +2616,23 @@ export class AssistantService {
    * the chat had its id): it's deleted now, since nothing would know its id later.
    */
   private leaveCopy(threadId: string, provider: AssistantProvider, id: string | null): void {
-    if (provider === 'ollama' || !id) return;
-    const copy: LeftCopy = { provider, id };
-    this.left = [...this.left, copy].slice(-LEFT_MAX);
+    if (provider !== 'ollama' && id) this.leaveCopies([{ provider, id, chat: threadId }]);
+  }
+
+  /** Chats that went, every copy of theirs: the list is saved as one, before the first is deleted. `now`: not waited for at launch. */
+  private leaveChats(threads: readonly AssistantThread[], now = true): void {
+    this.leaveCopies(
+      threads.flatMap((t) => (t.provider !== 'ollama' && t.providerSessionId ? [{ provider: t.provider, id: t.providerSessionId, chat: t.id }] : [])),
+      now,
+    );
+  }
+
+  private leaveCopies(copies: readonly LeftCopy[], now = true): void {
+    const more = copies.filter((c) => SESSION_ID.test(c.id));
+    if (more.length === 0) return;
+    this.left = [...this.left, ...more];
     void this.savePanel();
-    void this.deleteLeft(copy, threadId);
+    if (now) void this.clearLeft();
   }
 
   /** A session that's over with the chat not having its id: the next one starts anew, so its copy is nobody's. */
@@ -2590,10 +2640,42 @@ export class AssistantService {
     if (!turn.kept) this.leaveCopy(threadId, provider, turn.copy);
   }
 
-  private async deleteLeft(copy: LeftCopy, threadId = ''): Promise<void> {
-    if (!(await this.deleteProviderCopy({ id: threadId, provider: copy.provider, providerSessionId: copy.id }).catch(() => false))) return;
-    this.left = this.left.filter((c) => c !== copy);
-    await this.savePanel();
+  /** An app was let go of: until it has ended it may still write its copy. One that goes on past EXIT_MS isn't waited for. */
+  private endingOf(chat: string, exited: Promise<void>): void {
+    const before = this.ending.get(chat) ?? Promise.resolve(true);
+    const ended = Promise.race([Promise.all([before, exited]).then(([all]) => all), new Promise<boolean>((ok) => setTimeout(() => ok(false), EXIT_MS).unref())]);
+    this.ending.set(chat, ended);
+    void ended.then(() => this.ending.get(chat) === ended && this.ending.delete(chat));
+  }
+
+  /** WSL is running now, so what's to be deleted in it can be. */
+  private wslIsUp(): void {
+    if (this.wslUp) return;
+    this.wslUp = true;
+    void this.clearLeft();
+  }
+
+  /**
+   * Deletes what's left, one at a time, each once since launch; more that comes meanwhile goes the same way. One whose app is still
+   * ending lets the others go first, and one in WSL waits until that's up. Quitting stops it: what's left is in panel.json.
+   */
+  private async clearLeft(): Promise<void> {
+    if (this.clearing) return;
+    this.clearing = true;
+    try {
+      const inWsl = (c: LeftCopy) => Boolean((this.launches[c.provider] ?? this.inWsl[c.provider]?.launch)?.wsl);
+      for (;;) {
+        const next = this.left.filter((c) => !this.tried.has(c) && (this.wslUp || !inWsl(c)));
+        const copy = next.find((c) => !this.ending.has(c.chat ?? '')) ?? next[0];
+        if (!copy || this.quitting) return;
+        this.tried.add(copy);
+        if (!(await this.deleteProviderCopy({ ...(copy.chat ? { id: copy.chat } : {}), provider: copy.provider, providerSessionId: copy.id }).catch(() => false))) continue;
+        this.left = this.left.filter((c) => c !== copy);
+        await this.savePanel();
+      }
+    } finally {
+      this.clearing = false;
+    }
   }
 
   /* ---------- Providers, settings ---------- */
@@ -2658,6 +2740,7 @@ export class AssistantService {
         const found = await detectInWsl(providers, distro);
         // WSL didn't answer in time: keep what was known.
         if (!found) return;
+        this.wslIsUp();
         for (const provider of providers) {
           const detected = found.find((d) => d.status.provider === provider);
           if (detected) this.inWsl[provider] = detected;
@@ -2699,7 +2782,12 @@ export class AssistantService {
   private async writePanel(): Promise<void> {
     const wsl: SavedWsl = {};
     for (const [provider, found] of Object.entries(this.inWsl) as [AssistantProvider, Detected][]) if (found.launch?.wsl) wsl[provider] = { status: found.status, target: found.launch.wsl };
-    await writeFile(join(this.root, 'panel.json'), JSON.stringify({ drafts: this.drafts, firstUseSeen: this.firstUseSeen, localFirstUseSeen: this.localFirstUseSeen, wsl, left: this.left }), { encoding: 'utf8', mode: 0o600 }).catch(() => undefined);
+    const left = this.left.map(({ provider, id }) => ({ provider, id }));
+    const file = join(this.root, 'panel.json');
+    // Whole or not at all: it has the drafts, and what's still to be deleted.
+    await writeFile(`${file}.tmp`, JSON.stringify({ drafts: this.drafts, firstUseSeen: this.firstUseSeen, localFirstUseSeen: this.localFirstUseSeen, wsl, left }), { encoding: 'utf8', mode: 0o600 })
+      .then(() => rename(`${file}.tmp`, file))
+      .catch(() => undefined);
   }
 
   /** Ctrl+. / ⌘. (S18): every reply under way stops, as its panel's Stop would. */
@@ -2742,7 +2830,9 @@ export class AssistantService {
       state.streaming = null;
     }
     for (const id of [...this.live.keys()]) this.drop(id);
-    await Promise.all(saves);
+    this.deleter?.close();
+    // What's still to be deleted is in panel.json before Chord goes.
+    await Promise.all([...saves, this.panelSaved]);
   }
 
   /** Command bar @chats. */
