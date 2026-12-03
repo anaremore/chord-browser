@@ -15,6 +15,9 @@ let result: (out: ToolOutput) => CloudResult;
 
 /** What a cloud app is given as a message. Only this file can make one. */
 export class CloudMessage {
+  /** With it, only what this class made is one: a plain object, or a copy with other words, doesn't fit the type. */
+  // oxlint-disable-next-line no-unused-private-class-members -- it's there for the type alone
+  readonly #made = true;
   private constructor(
     readonly text: string,
     readonly images: readonly SessionImage[],
@@ -26,6 +29,8 @@ export class CloudMessage {
 
 /** What a cloud app is given as a tool's answer. Only this file can make one. */
 export class CloudResult {
+  // oxlint-disable-next-line no-unused-private-class-members -- it's there for the type alone
+  readonly #made = true;
   private constructor(
     readonly text: string | undefined,
     readonly image: ToolOutput['image'],

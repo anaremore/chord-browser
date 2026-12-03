@@ -331,7 +331,7 @@ describe('a chat’s record of where it came from and where it has been sent (mi
   const raw = (text: string, ...values: (string | number | null)[]) => (db as unknown as { sql(t: string): { run(...v: unknown[]): void } }).sql(text).run(...values);
 
   it('each app the chat has been with comes back as it was saved, unknown too', () => {
-    const apps = [app('claude', { sessionId: 'session-a-0000', held: ['https://mail.example/'], asked: 'm1', told: ['https://news.example/a?b=1'] }), app('codex', { sessionId: 'codex-00000000', held: 'unknown', told: 'unknown' }), app('ollama', { told: ['https://mail.example/'] })];
+    const apps = [app('claude', { sessionId: 'session-a-0000', held: ['mail.example'], asked: 'm1', told: ['news.example'] }), app('codex', { sessionId: 'codex-00000000', held: 'unknown', told: 'unknown' }), app('ollama', { told: ['mail.example'] })];
     db.assistant({ op: 'saveThread', thread: { ...thread('a', 1), apps } });
     expect(loaded().thread!.apps).toEqual(apps);
     // Saved again without one, as a list of chats has them: it stays.
@@ -341,11 +341,11 @@ describe('a chat’s record of where it came from and where it has been sent (mi
 
   it.each<[string, string | null]>([
     ['no value', null],
-    ['not JSON', '["https://a.example/"'],
-    ['not a list', '"https://a.example/"'],
-    ['a list with what isn’t an address', '["https://a.example/", 7]'],
-    ['an address Chord wouldn’t write', '["file:///home/me/a.html"]'],
-    ['more than 200', JSON.stringify(Array.from({ length: 201 }, (_, i) => `https://a.example/${i}`))],
+    ['not JSON', '["a.example"'],
+    ['not a list', '"a.example"'],
+    ['a list with what isn’t a site', '["a.example", 7]'],
+    ['an address, as Chord wouldn’t write', '["https://a.example/"]'],
+    ['more than 200', JSON.stringify(Array.from({ length: 201 }, (_, i) => `a${i}.example`))],
   ])('a list that’s %s is unknown, never a shorter one', (_what, value) => {
     db.assistant({ op: 'saveThread', thread: { ...thread('a', 1), apps: [app('claude', { sessionId: 'session-a-0000' })] } });
     raw('UPDATE assistant_app SET held = ?, told = ?', value, value);
@@ -400,10 +400,51 @@ describe('a chat’s record of where it came from and where it has been sent (mi
     expect((db as unknown as { sql(t: string): { all(): unknown[] } }).sql('SELECT * FROM assistant_app').all()).toEqual([]);
   });
 
+  // One damaged body: the chat is opened without it, and every way of deleting still works.
+  it('a message that can’t be read keeps no chat from being opened or deleted', () => {
+    const damaged = (id: string) => {
+      db.assistant({ op: 'saveThread', thread: { ...thread(id, 1), apps: [app('claude', { sessionId: `session-${id}-0000` })] } });
+      db.assistant({ op: 'saveMessage', message: message(`${id}-1`, id, 'Fine') });
+      db.assistant({ op: 'saveMessage', message: message(`${id}-2`, id, 'Damaged') });
+      raw('UPDATE assistant_message SET body = ? WHERE id = ?', '{"role":"user","text":"Dam', `${id}-2`);
+    };
+    const gone = (threads: AssistantThread[] | undefined) => (threads ?? []).flatMap(sessionsOf).map((s) => s.id);
+    damaged('a');
+    expect(loaded().messages!.map((m) => m.id)).toEqual(['a-1']);
+    expect(gone(db.assistant({ op: 'deleteThread', threadId: 'a' }).removed)).toEqual(['session-a-0000']);
+    damaged('b');
+    expect(gone(db.assistant({ op: 'prune', before: 10 }).removed)).toEqual(['session-b-0000']);
+    damaged('c');
+    expect(gone(db.assistant({ op: 'deleteAll' }).removed)).toEqual(['session-c-0000']);
+    db.importAssistant('i1', [{ ...thread('d', 1), importedAt: 5 }], [message('d-0', 'd', 'x')]);
+    damaged('d');
+    expect(gone(db.undoImport('i1'))).toEqual(['session-d-0000']);
+    expect(db.assistant({ op: 'threads', chordId: 'c1', limit: 9 }).threads).toEqual([]);
+  });
+
+  // Codex keeps its thread's id when it goes on with it, so the id doesn't say that an older Chord did.
+  it('an older Chord that went on with the same session: turns with no marks say so, and what it was told isn’t known', () => {
+    const marked = (id: string, role: 'user' | 'assistant') => ({ ...message(id, 'a', id, role), body: { ...message(id, 'a', id, role).body, sent: [{ app: 'claude', at: 1 }] } }) as AssistantMessage;
+    const told = ['news.example'];
+    db.assistant({ op: 'saveThread', thread: { ...thread('a', 1), apps: [app('claude', { sessionId: 'session-a-0000', asked: 'm2', told }), app('codex', { sessionId: 'codex-00000000', told })] } });
+    for (const m of [marked('m2', 'user'), marked('m3', 'assistant')]) db.assistant({ op: 'saveMessage', message: m });
+    // A failed reply with no words has none to mark.
+    db.assistant({ op: 'saveMessage', message: { ...message('m4', 'a', '', 'assistant'), body: { role: 'assistant', text: '', citations: [], status: 'error', error: 'no' } } });
+    expect(appOf(loaded().thread!, 'claude').told).toEqual(told);
+    db.assistant({ op: 'saveMessage', message: message('m5', 'a', 'Asked in an older Chord') });
+    expect(appOf(loaded().thread!, 'claude')).toEqual(app('claude', { sessionId: 'session-a-0000', asked: 'm2', told: 'unknown' }));
+    // Nor what any other was told: it may have been with that one in between.
+    expect(appOf(loaded().thread!, 'codex')).toEqual(app('codex', { sessionId: 'codex-00000000', told: 'unknown' }));
+  });
+
   it('a session an older Chord wrote since is the newer one, and nothing is known of what it was told', () => {
-    db.assistant({ op: 'saveThread', thread: { ...thread('a', 1), apps: [app('claude', { sessionId: 'session-a-0000', held: ['https://mail.example/'], asked: 'm1' })] } });
+    db.assistant({ op: 'saveThread', thread: { ...thread('a', 1), apps: [app('claude', { sessionId: 'session-a-0000', held: ['mail.example'], asked: 'm1' })] } });
     raw('UPDATE assistant_thread SET provider_session_id = ?', 'another-session-0');
-    expect(loaded().thread!.apps).toEqual([app('claude', { sessionId: 'another-session-0', held: ['https://mail.example/'], told: 'unknown' })]);
+    expect(loaded().thread!.apps).toEqual([app('claude', { sessionId: 'another-session-0', held: ['mail.example'], told: 'unknown' })]);
+    // It began with what the chat was then, and has what that Chord asked since: what's after its last turn is new to it.
+    for (const id of ['m5', 'm6']) db.assistant({ op: 'saveMessage', message: message(id, 'a', 'Asked there') });
+    expect(appOf(loaded().thread!, 'claude')).toMatchObject({ sessionId: 'another-session-0', asked: 'm6', told: 'unknown' });
+    raw('DELETE FROM assistant_message');
     // It picked another app, which has no row: held from nothing, unless the chat was with a model here.
     raw('UPDATE assistant_thread SET provider = ?, provider_session_id = ?', 'codex', 'codex-session-00');
     expect(appOf(loaded().thread!, 'codex')).toEqual(app('codex', { sessionId: 'codex-session-00', told: 'unknown' }));

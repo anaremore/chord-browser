@@ -1,7 +1,7 @@
 /** What every control tool shares (split from tools.ts, #213): one call's view of its agent, the tab it names, its page, and the refusals. */
 import { committedTitle } from '../page-title';
 import { firstLoadPending, pickersUnsecured } from '../agents/pickers';
-import { type RiskWhy, CONTROL_REFUSALS, ACT_REFUSALS, barAddress, wholeAddress, isNeverReadable, nodeOf, toolResult, type AssistantFrom, type AssistantToolName, type NodeId, type State, type TabNode } from '@chord/core';
+import { type RiskWhy, CONTROL_REFUSALS, ACT_REFUSALS, barAddress, wholeAddress, isNeverReadable, nodeOf, quotesPage, toolResult, type AssistantFrom, type AssistantToolName, type NodeId, type State, type TabNode } from '@chord/core';
 import type { WebContents, WebContentsView } from 'electron';
 import { pageOf } from '../view-page';
 import { controlPage, type ControlPage, type LoadGate } from './page';
@@ -27,8 +27,8 @@ export const NEVER_FRAME = 'No picture was taken: part of this page is from a si
 /** Why a tab the scope won't read is refused: the scope's own words if it has them (sharing ended), else NEVER. */
 export const unreadable = (scope: ControlScope, node: TabNode): string => scope.whyNot?.(node) ?? NEVER;
 
-/** In Chord's words, so from nowhere, unless it names a site (`from`). The tab it's about is added to it (tools.ts). */
-export const refuse = (why: string, problems?: string[], from: AssistantFrom = []): ToolOutput => ({ text: toolResult({ refused: why, ...(problems ? { problems } : {}) }, false), isError: true, from });
+/** In Chord's words, so from nowhere, unless it names a site (`from`) or quotes the page, which can be a frame's words. The tab it's about is added to it (tools.ts). */
+export const refuse = (why: string, problems?: string[], from: AssistantFrom = quotesPage(why) ? 'unknown' : []): ToolOutput => ({ text: toolResult({ refused: why, ...(problems ? { problems } : {}) }, false), isError: true, from });
 
 /** One call's view of its agent: the scope, the browser, and the call's own Stop. */
 export interface Call {

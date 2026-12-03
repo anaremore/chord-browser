@@ -6,7 +6,7 @@
  * The refusals are one sentence each, as the assistant has always said them.
  */
 import { phaseClock } from './phases';
-import { addressesOf, CONTROL_REFUSALS, controlTool, isActionTool, joinFrom, nodeOf, type ActTool, toolResult } from '@chord/core';
+import { sitesBehind, CONTROL_REFUSALS, controlTool, isActionTool, joinFrom, nodeOf, type ActTool, toolResult } from '@chord/core';
 import type { ControlScope, ToolOutput } from './scope';
 import { type Call, type ControlBrowser, currentPage, refuse } from './tool-call';
 import { actTool } from './tools-act';
@@ -81,7 +81,7 @@ export async function runControlTool(scope: ControlScope, browser: ControlBrowse
   return answered
     .finally(() => clock.lap('total'))
     // Whatever it says of the tab, a refusal's words too, is said of where the tab was and is (S23).
-    .then((out) => (out.from === undefined ? out : { ...out, from: joinFrom(out.from, addressesOf([...before, ...addresses(), ...(spec.level === 'act' ? (scope.names?.() ?? []) : [])])) }));
+    .then((out) => (out.from === undefined ? out : { ...out, from: joinFrom(out.from, sitesBehind([...before, ...addresses(), ...(spec.level === 'act' ? (scope.names?.() ?? []) : [])])) }));
 }
 
 // What tools.ts exported before the split (#213): its importers are unchanged.

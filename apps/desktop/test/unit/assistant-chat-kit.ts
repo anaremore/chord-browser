@@ -5,7 +5,7 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { addressesOf, emptyState, nodeOf, type AssistantMessage, type AssistantProvider, type AssistantThread, type State } from '@chord/core';
+import { sitesBehind, emptyState, nodeOf, type AssistantMessage, type AssistantProvider, type AssistantThread, type State } from '@chord/core';
 import type { AssistantView } from '@chord/ipc';
 import { afterEach, vi } from 'vitest';
 import type { ToolOutput } from '../../src/main/control/scope';
@@ -93,7 +93,7 @@ vi.mock('../../src/main/control/tools', async (actual) => ({
     const node = nodeOf(browser.store.state, scope.refs.get(args.tab_id ?? '') ?? '');
     ran.push({ name, asks: Boolean(scope.needsCard(name, node ?? null)) });
     if (tool.answer) return tool.answer(name, args) as ToolOutput;
-    return node?.kind === 'tab' ? { text: '{"content":"x"}', from: addressesOf([node.url]) } : { text: '{"error":"no"}', isError: true, from: [] };
+    return node?.kind === 'tab' ? { text: '{"content":"x"}', from: sitesBehind([node.url]) } : { text: '{"error":"no"}', isError: true, from: [] };
   },
 }));
 const { AssistantService } = await import('../../src/main/assistant/service');

@@ -82,8 +82,15 @@ export function threadWithApps(sql: Sql, r: Row): AssistantThread {
     if (!isAssistantProvider(app)) return [];
     return [{ app, sessionId: typeof a['session_id'] === 'string' ? a['session_id'] : null, held: listOf(a['held']), asked: typeof a['asked'] === 'string' ? a['asked'] : null, told: listOf(a['told']) }];
   });
-  const local = sql(`SELECT 1 FROM assistant_message WHERE thread_id = ? AND role = 'user' AND json_extract(body, '$.local') = 1 LIMIT 1`).get(thread.id) !== undefined;
-  return { ...thread, apps: savedApps(thread, rows, local) };
+  // (A body that can't be read says nothing: it never keeps its chat from being opened or deleted.)
+  const local = sql(`SELECT 1 FROM assistant_message WHERE thread_id = ? AND role = 'user' AND CASE WHEN json_valid(body) THEN json_extract(body, '$.local') END = 1 LIMIT 1`).get(thread.id) !== undefined;
+  // An older Chord goes on with an app's session without a word here, under the same id for Codex: a turn with no marks is all there is
+  // to see of it. (Also one from before the marks, or from a file: what those were told isn't known either.)
+  const unmarked = sql(
+    `SELECT id FROM assistant_message WHERE thread_id = ? AND role IN ('user', 'assistant') AND text <> ''
+       AND CASE WHEN json_valid(body) THEN json_extract(body, '$.sent') END IS NULL ORDER BY created_at DESC, rid DESC LIMIT 1`,
+  ).get(thread.id) as { id: string } | undefined;
+  return { ...thread, apps: savedApps(thread, rows, { local, unmarked: unmarked?.id ?? null }) };
 }
 
 function saveThread(sql: Sql, t: AssistantThread): void {

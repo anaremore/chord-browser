@@ -427,16 +427,14 @@ export const earlierTurns = (messages: readonly AssistantMessage[], max = 6000):
 
 /** That, and which messages are in it. `clean`: each turn as page text is cleaned (for a cloud app: S23). */
 export function earlierPart(messages: readonly AssistantMessage[], { max = 6000, clean = false }: { max?: number; clean?: boolean } = {}): { text: string; ids: string[] } {
-  const turns: { id: string; role: 'user' | 'assistant'; text: string }[] = [];
-  const add = (id: string, role: 'user' | 'assistant', text: string) => turns.push({ id, role, text: clean ? cleanPageText(text) : text });
-  for (const m of messages) {
-    if (m.body.role === 'user') add(m.id, 'user', m.body.text);
-    else if (m.body.role === 'assistant' && m.body.text.trim()) add(m.id, 'assistant', stripCitations(m.body.text));
-  }
-  const kept: typeof turns = [];
+  const kept: { id: string; role: 'user' | 'assistant'; text: string }[] = [];
   let used = 0;
-  for (let i = turns.length - 1; i >= 0; i--) {
-    const turn = turns[i]!;
+  // From the newest, so a long chat's old turns aren't even looked at.
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const { id, body } = messages[i]!;
+    if (body.role !== 'user' && !(body.role === 'assistant' && body.text.trim())) continue;
+    const said = body.role === 'user' ? body.text : stripCitations(body.text);
+    const turn = { id, role: body.role, text: clean ? cleanPageText(said) : said };
     const text = turn.text.length > 1200 ? `${turn.text.slice(0, 1200)}…` : turn.text;
     if (used + text.length > max) break;
     kept.unshift({ ...turn, text });

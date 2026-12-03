@@ -6,12 +6,15 @@
  * It's saved as nothing at all, so a record from before this, from a file, or one that can't be read is unknown by itself.
  */
 import { earlierPart, type AssistantAttachment, type AssistantMessage, type AssistantProvider, type AssistantThread } from './assistant';
-import { isNeverReadable } from './control-tools';
+import { isNeverReadable, neverSiteKey } from './control-tools';
 
 // Core compiles without DOM types; URL is a global in Node and every browser.
-declare const URL: new (url: string) => { protocol: string; host: string; origin: string; pathname: string; search: string };
+declare const URL: new (url: string) => { protocol: string; hostname: string; origin: string };
 
-/** The addresses behind a text, or unknown. */
+/**
+ * The sites behind a text, or unknown. Sites alone, as a *Never read* entry names them (`neverSiteKey`), never an address: whether a
+ * page is kept or held is asked of its site, and an address can be made up by a page and say what somebody looked for.
+ */
 export type AssistantFrom = readonly string[] | 'unknown';
 /** A cloud app that was given an item, and when. `request`: as what was asked of it, not as an earlier item. */
 export interface AssistantGiven {
@@ -39,43 +42,44 @@ export interface AssistantApp {
   app: AssistantProvider;
   /** Claude's session id or Codex's thread id; null for none, and always for Ollama, which keeps nothing. */
   sessionId: string | null;
-  /** Pages of this chat it hasn't been given and the person hasn't ticked. Unknown: every page. */
+  /** Sites of this chat's pages that it hasn't been given and the person hasn't ticked. Unknown: every page. */
   held: AssistantFrom;
   /** The last item that was considered for it: what came before isn't again, sent or not. */
   asked: string | null;
-  /** Every address behind what it has been told in this chat. Never shrinks: a model has one stream of text. */
+  /** Every site behind what it has been told in this chat. Never shrinks: a model has one stream of text. */
   told: AssistantFrom;
 }
 
 export const newAssistantApp = (app: AssistantProvider): AssistantApp => ({ app, sessionId: null, held: [], asked: null, told: [] });
 
 /** More than this in one list is unknown. */
-export const ADDRESSES_MAX = 200;
-const ADDRESS_LENGTH_MAX = 2000;
+export const SITES_MAX = 200;
 const GIVEN_MAX = 50;
 
-/** An address as it's kept: without its fragment or sign-in, and what's after the path only while it's short. Null: none that says whose text it is. */
-export function addressOf(url: string): string | null {
+/** The site an address is of. Null: none that says whose text it is (a file, a blank page). */
+export function siteBehind(url: string): string | null {
   try {
     const u = new URL(url);
     // Made by a page of that site.
-    if (u.protocol === 'blob:') return addressOf(`${u.origin}/`);
+    if (u.protocol === 'blob:') return siteBehind(`${u.origin}/`);
     if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
-    return [`${u.origin}${u.pathname}${u.search}`, `${u.origin}${u.pathname}`].find((a) => a.length <= ADDRESS_LENGTH_MAX) ?? `${u.origin}/`;
+    const site = neverSiteKey(u.hostname);
+    // As an entry it has to be for the same site again (`www.www.example.com` isn't).
+    return neverSiteKey(site) === site ? site : null;
   } catch {
     return null;
   }
 }
 
 /** What's behind text from these addresses. One that says nothing (a file, a blank page) makes it unknown. */
-export function addressesOf(urls: readonly string[]): AssistantFrom {
+export function sitesBehind(urls: readonly string[]): AssistantFrom {
   const out = new Set<string>();
   for (const url of urls) {
-    const address = addressOf(url);
-    if (address === null) return 'unknown';
-    out.add(address);
+    const site = siteBehind(url);
+    if (site === null) return 'unknown';
+    out.add(site);
   }
-  return out.size > ADDRESSES_MAX ? 'unknown' : [...out];
+  return out.size > SITES_MAX ? 'unknown' : [...out];
 }
 
 export function joinFrom(...lists: readonly AssistantFrom[]): AssistantFrom {
@@ -84,15 +88,26 @@ export function joinFrom(...lists: readonly AssistantFrom[]): AssistantFrom {
     if (list === 'unknown') return 'unknown';
     for (const a of list) out.add(a);
   }
-  return out.size > ADDRESSES_MAX ? 'unknown' : [...out];
+  return out.size > SITES_MAX ? 'unknown' : [...out];
 }
 
 export const sameFrom = (a: AssistantFrom, b: AssistantFrom): boolean => a === b || (a !== 'unknown' && b !== 'unknown' && a.length === b.length && a.every((x) => b.includes(x)));
 
+/** Sites found to be written as Chord writes them: a chat has the same few in each of its messages. */
+const sound = new Set<string>();
+function isSite(v: unknown): v is string {
+  if (typeof v !== 'string') return false;
+  if (sound.has(v)) return true;
+  if (siteBehind(`http://${v}/`) !== v) return false;
+  if (sound.size >= 5000) sound.clear();
+  sound.add(v);
+  return true;
+}
+
 /** A list as it was saved: anything that isn't one Chord wrote is unknown, never a shorter list. */
 export function fromOf(raw: unknown): AssistantFrom {
-  if (!Array.isArray(raw) || raw.length > ADDRESSES_MAX) return 'unknown';
-  return raw.every((a): a is string => typeof a === 'string' && addressOf(a) === a) ? raw : 'unknown';
+  if (!Array.isArray(raw) || raw.length > SITES_MAX) return 'unknown';
+  return raw.every(isSite) ? raw : 'unknown';
 }
 
 export function sentOf(raw: unknown): AssistantSent {
@@ -103,16 +118,32 @@ export function sentOf(raw: unknown): AssistantSent {
   return given.length === raw.length ? given : 'unknown';
 }
 
-/** The marks of a message, as they are used everywhere: a step, a card or a divider has none to give. */
-export function marksOf(message: AssistantMessage): { by: AssistantBy | 'unknown'; from: AssistantFrom; sent: AssistantSent } {
-  const body = message.body as AssistantMarks;
-  const by = body.by;
-  return {
-    by: by && typeof by.app === 'string' && typeof by.here === 'boolean' ? by : 'unknown',
-    from: fromOf(body.from),
-    sent: sentOf(body.sent),
-  };
+/** `sent` without one entry that was put there, and with what it had taken the place of (`before`): whatever else came since stays. */
+export function withoutGiven(sent: AssistantSent, put: AssistantGiven, before: AssistantSent): AssistantSent {
+  if (sent === 'unknown' || before === 'unknown') return sent;
+  const mine = (g: AssistantGiven) => g.app === put.app && Boolean(g.request) === Boolean(put.request);
+  return sent.some((g) => mine(g) && g.at === put.at) ? [...before.filter(mine), ...sent.filter((g) => !mine(g))] : sent;
 }
+
+/** The marks of a message, as they are used everywhere: a step, a card or a divider has none to give. */
+export function marksOf(message: AssistantMessage): KnownMarks {
+  const body = message.body as AssistantMarks;
+  let known = knownMarks.get(body);
+  if (!known) {
+    const by = body.by;
+    known = { by: by && typeof by.app === 'string' && typeof by.here === 'boolean' ? by : 'unknown', from: fromOf(body.from), sent: sentOf(body.sent) };
+    knownMarks.set(body, known);
+  }
+  return known;
+}
+
+interface KnownMarks {
+  readonly by: AssistantBy | 'unknown';
+  readonly from: AssistantFrom;
+  readonly sent: AssistantSent;
+}
+/** Worked out once for each body, which is never changed but replaced: a message to a cloud app asks for all of its chat's. */
+const knownMarks = new WeakMap<object, KnownMarks>();
 
 /** Marks to put in a body: an unknown one is left out, and takes the place of one that was known. */
 export function marks(m: { by?: AssistantBy | 'unknown'; from?: AssistantFrom; sent?: AssistantSent }): AssistantMarks {
@@ -123,7 +154,10 @@ export function marks(m: { by?: AssistantBy | 'unknown'; from?: AssistantFrom; s
 export const isItem = (m: AssistantMessage): boolean => (m.body.role === 'user' || m.body.role === 'assistant') && m.body.text.trim() !== '';
 
 /** Whether text from there may not reach a cloud app, with these sites kept on this computer: unknown may be from any of them. */
-export const isKept = (from: AssistantFrom, kept: readonly string[]): boolean => kept.length > 0 && (from === 'unknown' || from.some((a) => isNeverReadable(a, kept)));
+export const isKept = (from: AssistantFrom, kept: readonly string[]): boolean => kept.length > 0 && (from === 'unknown' || from.some((site) => covers(kept, site)));
+
+/** Whether one of the sites is this one or what it's under: *Never read*'s rule, the only one for which site a page is of. */
+const covers = (sites: readonly string[], site: string): boolean => isNeverReadable(`http://${site}/`, sites);
 
 /** Whether a cloud app has been given an item: unknown isn't a yes. */
 export const wasGiven = (sent: AssistantSent, app: string): boolean => sent !== 'unknown' && sent.some((g) => g.app === app);
@@ -153,7 +187,8 @@ function madeHere(messages: readonly AssistantMessage[]): ReadonlySet<string> {
 
 /**
  * What Chord sends by itself while there's no card to tick (S23 slice 1a), as it did before: to a session that has seen the
- * chat, what another cloud app was told since; to a new one, every turn. Never what stayed on this computer.
+ * chat, what another cloud app was told since, and turns an older Chord wrote since, which don't say who was (once again, at the
+ * most, to the app that was); to a new one, every turn. Never what stayed on this computer.
  */
 export function everyTurn(earlier: readonly AssistantMessage[], row: AssistantApp, seen: boolean): ReadonlySet<string> {
   const here = madeHere(earlier);
@@ -161,7 +196,7 @@ export function everyTurn(earlier: readonly AssistantMessage[], row: AssistantAp
   if (!seen) return new Set(items.map((m) => m.id));
   const since = earlier.findIndex((m) => m.id === row.asked) + 1;
   const later = new Set(earlier.slice(since).map((m) => m.id));
-  const another = (sent: AssistantSent) => sent !== 'unknown' && sent.length > 0 && !wasGiven(sent, row.app);
+  const another = (sent: AssistantSent) => (sent === 'unknown' ? since > 0 : sent.length > 0 && !wasGiven(sent, row.app));
   return new Set(items.filter((m) => later.has(m.id) && another(marksOf(m).sent)).map((m) => m.id));
 }
 
@@ -175,7 +210,7 @@ export interface ForCloud {
 
 /**
  * Which earlier items go with a request, by what was ticked and the sites kept on this computer, and what the app is then held
- * from: every page behind the chat's items that it hasn't been given and that wasn't ticked. `pages`: the pages ticked, or
+ * from: every site behind the chat's items that it hasn't been given and that wasn't ticked. `pages`: the sites of the pages ticked, or
  * every one (as today, between two cloud apps). Null: the request itself is from a kept site, or may be.
  */
 export function forCloud(input: {
@@ -198,22 +233,22 @@ export function forCloud(input: {
     const { by, sent } = marksOf(m);
     return (by !== 'unknown' && by.app === row.app) || (sent !== 'unknown' && sent.some((g) => g.app === row.app && g.request));
   };
-  const heldNow = (a: string) => row.held === 'unknown' || row.held.includes(a);
-  const mayHave = (a: string) => pages.includes(a) || (row.told !== 'unknown' && row.told.includes(a) && !heldNow(a));
+  const heldNow = (site: string) => row.held === 'unknown' || covers(row.held, site);
+  const mayHave = (site: string) => pages.includes(site) || (row.told !== 'unknown' && row.told.includes(site) && !heldNow(site));
   const behind = joinFrom(row.held, ...others.map((o) => o.told), ...earlier.filter((m) => isItem(m) && !itsOwn(m)).map((m) => marksOf(m).from));
-  const held = pages === 'every' ? [] : behind === 'unknown' ? behind : behind.filter((a) => !mayHave(a));
-  // A tab whose page it's held from, or that's kept, isn't named to it: its site is the page's too. A page on screen attaches by
-  // itself, so being attached never takes it off.
-  const attachments = request.body.attachments.filter((a) => !isKept(addressesOf([a.url]), kept) && resultMayGo(addressesOf([a.url]), [], held));
-  const told = joinFrom(row.told, own, addressesOf(attachments.map((a) => a.url)), ...earlier.filter((m) => given.has(m.id)).map((m) => marksOf(m).from));
+  const held = pages === 'every' ? [] : behind === 'unknown' ? behind : behind.filter((site) => !mayHave(site));
+  // A tab of a site it's held from, or that's kept, isn't named to it. A page on screen attaches by itself, so being attached never
+  // takes it off.
+  const attachments = request.body.attachments.filter((a) => resultMayGo(sitesBehind([a.url]), kept, held));
+  const told = joinFrom(row.told, own, sitesBehind(attachments.map((a) => a.url)), ...earlier.filter((m) => given.has(m.id)).map((m) => marksOf(m).from));
   return { text: part.text, attachments, given, row: { ...row, told, held, asked: request.id } };
 }
 
-/** Whether a tool's result may go to a cloud app: not when any address behind it is kept or held from it, or may be. */
+/** Whether a tool's result may go to a cloud app: not when any site behind it is kept or held from it, or may be. */
 export function resultMayGo(from: AssistantFrom, kept: readonly string[], held: AssistantFrom): boolean {
   if (isKept(from, kept)) return false;
   if (from === 'unknown') return held !== 'unknown' && held.length === 0;
-  return held === 'unknown' ? from.length === 0 : !from.some((a) => held.includes(a));
+  return held === 'unknown' ? from.length === 0 : !from.some((site) => covers(held, site));
 }
 
 /** A chat's app, as it is or a new one. */
@@ -223,13 +258,17 @@ export const withApp = (apps: readonly AssistantApp[] | undefined, row: Assistan
 
 /**
  * A chat's apps as they were saved, with the session in the chat's own column, which an older Chord reads and writes: where the
- * two differ, the column is the newer, and nothing is known of what that session was told. `local`: the chat was with a model here.
+ * two differ, the column is the newer, and nothing is known of what that session was told. `unmarked`: the chat's last turn with no
+ * marks. With one, an older Chord may have gone on with any of the sessions, under the same id, and nothing is known of any.
+ * `local`: it was with a model here.
  */
-export function savedApps(thread: Pick<AssistantThread, 'provider' | 'providerSessionId'>, rows: readonly AssistantApp[], local: boolean): AssistantApp[] {
+export function savedApps(thread: Pick<AssistantThread, 'provider' | 'providerSessionId'>, saved: readonly AssistantApp[], { local, unmarked }: { local: boolean; unmarked: string | null }): AssistantApp[] {
   const { provider, providerSessionId: id } = thread;
+  const rows = unmarked ? saved.map((r): AssistantApp => ({ ...r, told: 'unknown' })) : [...saved];
   const row = rows.find((r) => r.app === provider);
-  if (id === null || row?.sessionId === id) return [...rows];
-  return withApp(rows, { app: provider, sessionId: id, held: row?.held ?? (local ? 'unknown' : []), asked: null, told: 'unknown' });
+  if (!id || (row?.sessionId === id && (row.asked || !unmarked))) return rows;
+  // A session from before this, or one an older Chord began: it has the chat up to there, and what comes later is considered for it.
+  return withApp(rows, { app: provider, sessionId: id, held: row?.held ?? (local ? 'unknown' : []), asked: unmarked, told: 'unknown' });
 }
 
 /** Every copy of a chat that a cloud app may keep. */

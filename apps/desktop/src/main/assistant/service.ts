@@ -10,7 +10,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { CONTROL_REFUSALS, ACT_REFUSALS,
-  addressesOf,
+  sitesBehind,
   appOf,
   everyTurn,
   fromOf,
@@ -694,7 +694,7 @@ export class AssistantService {
     state.messages = result.messages ?? [];
     if (state.thread) {
       state.local = localPart(state.thread.provider, state.messages);
-      state.thread.apps ??= savedApps(state.thread, [], state.local !== null);
+      state.thread.apps ??= savedApps(state.thread, [], { local: state.local !== null, unmarked: state.messages.findLast((m) => isItem(m) && marksOf(m).sent === 'unknown')?.id ?? null });
       // An older Chord's turns say nothing of where they went, so something may have left (S23).
       if (!stayedHere(state.thread, state.messages)) delete state.thread.left;
     }
@@ -1322,7 +1322,7 @@ export class AssistantService {
     timeoutMs: number;
   }): Promise<{ ok: true; text: string } | { ok: false; error: string }> {
     const provider = this.settings.provider;
-    const from = addressesOf([request.url]);
+    const from = sitesBehind([request.url]);
     const going = requestForCloud(request.text, from, this.kept());
     if (!going) return { ok: false, error: 'This page can’t be read, so it can’t be restyled.' };
     if (!provider || provider === 'ollama') return { ok: false, error: 'Choose Claude Code or Codex first, in Settings → Assistant.' };
@@ -1925,7 +1925,7 @@ export class AssistantService {
     if (message.body.role !== 'user') return null;
     const earlier = turn.seen ? [] : state.messages.filter((m) => m !== message && isItem(m));
     const { text, attachments } = message.body;
-    if (!(await this.tell(state, 'ollama', joinFrom(marksOf(message).from, addressesOf(attachments.map((a) => a.url)), ...earlier.map((m) => marksOf(m).from))))) return null;
+    if (!(await this.tell(state, 'ollama', joinFrom(marksOf(message).from, sitesBehind(attachments.map((a) => a.url)), ...earlier.map((m) => marksOf(m).from))))) return null;
     return { send: () => session.send(earlierTurns(earlier) + userTurnText(text, attachments), images), undo: () => undefined };
   }
 

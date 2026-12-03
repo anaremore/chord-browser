@@ -1,9 +1,6 @@
 /** What a chat remembers of where its contents came from and where they went, and what of it goes to a cloud app (S23; its threat checklist's rows in brackets). */
 import { describe, expect, it } from 'vitest';
 import {
-  addressesOf,
-  addressOf,
-  ADDRESSES_MAX,
   appOf,
   everyTurn,
   forCloud,
@@ -19,17 +16,22 @@ import {
   savedApps,
   sentOf,
   sessionsOf,
+  siteBehind,
+  sitesBehind,
+  SITES_MAX,
   stayedHere,
   threadFromRecord,
   threadRecord,
+  withoutGiven,
   type AssistantApp,
   type AssistantFrom,
   type AssistantMarks,
   type AssistantMessage,
 } from '../src';
 
-const BANK = 'https://bank.example/account';
-const NEWS = 'https://news.example/a';
+const BANK = 'bank.example';
+const NEWS = 'news.example';
+const NEWS_PAGE = 'https://news.example/a';
 const KEPT = ['bank.example'];
 
 let n = 0;
@@ -41,33 +43,42 @@ const answer = (text: string, more: AssistantMarks = {}): AssistantMessage => ({
 const here = { by: { app: 'ollama' as const, model: 'm:1b', here: true }, sent: [] };
 const claudes = { by: { app: 'claude' as const, model: null, here: false }, sent: [{ app: 'claude', at: 1 }] };
 
-describe('addresses', () => {
+// Sites alone, as a *Never read* entry names them: a page's address can be made up by it, and say what somebody looked for (N2).
+describe('sites', () => {
   it.each<[string, string | null]>([
-    ['https://me:x@News.example/a?b=1#c', 'https://news.example/a?b=1'],
-    ['http://localhost:8080/', 'http://localhost:8080/'],
-    ['blob:https://news.example/1234', 'https://news.example/'],
+    ['https://me:x@News.example/a?b=1#c', 'news.example'],
+    ['http://www.news.example', 'news.example'],
+    ['https://news.example:8443/a/', 'news.example'],
+    ['https://news.example./a', 'news.example'],
+    ['http://localhost:8080/', 'localhost'],
+    ['http://127.0.0.1/x', '127.0.0.1'],
+    ['http://[::1]:3000/x', '[::1]'],
+    ['https://b\u00fccher.example/', 'xn--bcher-kva.example'],
+    ['blob:https://news.example/1234', 'news.example'],
     // What doesn't say whose text it is: a file can be a saved copy of any page (B12), a blank page anyone's.
     ['file:///home/me/saved.html', null],
     ['about:blank', null],
     ['data:text/html,x', null],
     ['', null],
     ['not an address', null],
-  ])('%s: %s', (url, address) => {
-    expect(addressOf(url)).toBe(address);
+    // An entry for it would be for another site.
+    ['https://www.www.news.example/', null],
+  ])('%s: %s', (url, site) => {
+    expect(siteBehind(url)).toBe(site);
+    if (site) expect(fromOf([site])).toEqual([site]);
   });
 
-  it('a long one is kept without its query, or as its site alone, and one that’s unknown makes the list so', () => {
-    expect(addressOf(`https://a.example/p?q=${'x'.repeat(3000)}`)).toBe('https://a.example/p');
-    expect(addressOf(`https://a.example/${'x'.repeat(3000)}`)).toBe('https://a.example/');
-    expect(addressesOf([NEWS, NEWS, BANK])).toEqual([NEWS, BANK]);
-    expect(addressesOf([NEWS, 'about:blank'])).toBe('unknown');
-    expect(addressesOf([])).toEqual([]);
+  it('each once, and one that’s unknown makes the list so', () => {
+    expect(sitesBehind([NEWS_PAGE, 'http://www.news.example/b?q=1', 'https://bank.example/'])).toEqual([NEWS, BANK]);
+    expect(sitesBehind([NEWS_PAGE, 'about:blank'])).toBe('unknown');
+    expect(sitesBehind([])).toEqual([]);
   });
 
   it('more than 200 are unknown, however they came together (B10)', () => {
-    const many = Array.from({ length: ADDRESSES_MAX }, (_, i) => `https://a.example/${i}`);
-    expect(addressesOf(many)).toHaveLength(ADDRESSES_MAX);
-    expect(addressesOf([...many, NEWS])).toBe('unknown');
+    const many = Array.from({ length: SITES_MAX }, (_, i) => `a${i}.example`);
+    const pages = many.map((site) => `https://${site}/`);
+    expect(sitesBehind(pages)).toHaveLength(SITES_MAX);
+    expect(sitesBehind([...pages, NEWS_PAGE])).toBe('unknown');
     expect(joinFrom(many, [NEWS])).toBe('unknown');
     expect(joinFrom(many, [many[0]!])).toEqual(many);
     expect(joinFrom([NEWS], 'unknown', [BANK])).toBe('unknown');
@@ -91,7 +102,10 @@ describe('not known is the worst case in each use', () => {
 
   it.each<[string, AssistantFrom, AssistantFrom, boolean]>([
     ['held from nothing', [NEWS], [], true],
-    ['held from this page', [NEWS], [NEWS], false],
+    ['held from this site', [NEWS], [NEWS], false],
+    // As an entry of *Never read* means it: what's under it, whichever name it's reached by.
+    ['held from the site it’s under', ['old.news.example'], [NEWS], false],
+    ['held from one under it', [NEWS], ['old.news.example'], true],
     ['held from another', [NEWS], [BANK], true],
     ['held from all, as it isn’t known from which', [NEWS], 'unknown', false],
     ['held from all, and Chord’s words alone', [], 'unknown', true],
@@ -112,7 +126,7 @@ describe('not known is the worst case in each use', () => {
   });
 
   it('what can’t be read is unknown, never a shorter list', () => {
-    for (const bad of [undefined, null, 'x', {}, [7], [NEWS, 'about:blank'], [`${NEWS}#x`], Array.from({ length: 201 }, () => NEWS)]) expect(fromOf(bad), JSON.stringify(bad)?.slice(0, 40)).toBe('unknown');
+    for (const bad of [undefined, null, 'x', {}, [7], [NEWS, ''], [NEWS_PAGE], [`www.${NEWS}`], ['News.example'], [`${NEWS}/`], [`*.${NEWS}`], Array.from({ length: 201 }, () => NEWS)]) expect(fromOf(bad), JSON.stringify(bad)?.slice(0, 40)).toBe('unknown');
     for (const bad of [undefined, null, {}, [null], [{ app: 'claude' }], [{ app: '', at: 1 }], [{ app: 'claude', at: 1 }, 7], Array.from({ length: 51 }, () => ({ app: 'claude', at: 1 }))]) expect(sentOf(bad), JSON.stringify(bad)?.slice(0, 40)).toBe('unknown');
     expect(sentOf([{ app: 'a later one', at: 1, request: true, more: 1 }])).toEqual([{ app: 'a later one', at: 1, request: true }]);
     expect(marksOf(answer('x', { by: { app: 'claude' } as never })).by).toBe('unknown');
@@ -138,6 +152,9 @@ describe('which earlier items go, while nobody is asked (slice 1a: what always w
     const since = [answer('Yours', claudes), user('To Codex', { sent: [{ app: 'codex', at: 2, request: true }] }), answer('From Codex', { sent: [{ app: 'codex', at: 2 }] }), user('Never sent', { sent: [] })];
     const all = [...old, user('Left behind', { sent: [{ app: 'codex', at: 1 }] }), asked, ...since];
     expect(ids(everyTurn(all, { ...newAssistantApp('claude'), asked: asked.id }, true), all)).toEqual(['To Codex', 'From Codex']);
+    // An older Chord went on with it since: those don't say who was told, so they go.
+    const older = [...all, user('In an older Chord'), answer('Answered there')];
+    expect(ids(everyTurn(older, { ...newAssistantApp('claude'), asked: asked.id }, true), older)).toEqual(['To Codex', 'From Codex', 'In an older Chord', 'Answered there']);
     // Nothing remembered of what it was asked about (a chat from before): nothing that isn't known to have gone elsewhere.
     expect(ids(everyTurn(old, newAssistantApp('claude'), true), old)).toEqual([]);
   });
@@ -154,7 +171,7 @@ describe('what goes with a request, by what was ticked and the sites kept here',
   const joke = answer('A joke, three messages later', { ...here, from: [BANK, NEWS] });
   const news = answer('A summary of the news', { ...here, from: [NEWS] });
   const asked = user('What is this?', { sent: [], from: [] });
-  const request = user('Write it nicely', { from: [], sent: [], urls: [NEWS] });
+  const request = user('Write it nicely', { from: [], sent: [], urls: [NEWS_PAGE] });
   const go = (over: Partial<Parameters<typeof forCloud>[0]> = {}) => {
     const earlier = over.earlier ?? [asked, read, joke, news];
     return forCloud({ request, earlier, row: newAssistantApp('claude'), others: [], ticked: new Set(earlier.map((m) => m.id)), pages: [], kept: [], ...over });
@@ -174,20 +191,23 @@ describe('what goes with a request, by what was ticked and the sites kept here',
     // The request itself, with words Chord carried into the box from one (B8): nothing goes.
     for (const from of [[BANK], undefined]) expect(go({ request: user('x', from ? { from } : {}), kept: KEPT })).toBeNull();
     // An attached tab that's kept isn't named.
-    const going = go({ request: user('And this?', { from: [], urls: [BANK, NEWS] }), kept: KEPT, earlier: [] })!;
-    expect(going.attachments.map((a) => a.url)).toEqual([NEWS]);
+    const going = go({ request: user('And this?', { from: [], urls: ['https://login.bank.example/', NEWS_PAGE] }), kept: KEPT, earlier: [] })!;
+    expect(going.attachments.map((a) => a.url)).toEqual([NEWS_PAGE]);
     expect(going.row.told).toEqual([NEWS]);
   });
 
-  it('the app is held from every page behind the chat that it hasn’t been given and that wasn’t ticked (E8)', () => {
+  it('the app is held from the site of every page behind the chat that it hasn’t been given and that wasn’t ticked (E8)', () => {
     expect(go({ request: user('x', { from: [] }) })!.row).toMatchObject({ held: [BANK, NEWS], told: [BANK, NEWS] });
     expect(go({ request: user('x', { from: [] }), pages: [NEWS] })!.row.held).toEqual([BANK]);
     // The tab on screen attaches by itself: that takes nothing off, and it isn't named.
     expect(go()!).toMatchObject({ attachments: [], row: { held: [BANK, NEWS] } });
-    expect(go({ pages: [NEWS] })!.attachments.map((a) => a.url)).toEqual([NEWS]);
+    expect(go({ pages: [NEWS] })!.attachments.map((a) => a.url)).toEqual([NEWS_PAGE]);
+    // Nor is the same page by another address of its site (S4): a query, a slash, the other scheme, or its other name.
+    const same = ['https://news.example/a?x=1', 'https://news.example/a/', 'http://news.example/a', 'https://www.news.example/a', 'https://news.example/b', 'https://old.news.example/a'];
+    expect(go({ request: user('x', { from: [], urls: same }) })!.attachments).toEqual([]);
     // What the local model read for an answer that never came.
-    const reader: AssistantApp = { ...newAssistantApp('ollama'), told: ['https://mail.example/'] };
-    expect(go({ earlier: [], request: user('x', { from: [] }), others: [reader] })!.row.held).toEqual(['https://mail.example/']);
+    const reader: AssistantApp = { ...newAssistantApp('ollama'), told: ['mail.example'] };
+    expect(go({ earlier: [], request: user('x', { from: [] }), others: [reader] })!.row.held).toEqual(['mail.example']);
     // Any of it unknown: every page.
     expect(go({ earlier: [answer('Old answer'), news] })!.row.held).toBe('unknown');
   });
@@ -197,6 +217,8 @@ describe('what goes with a request, by what was ticked and the sites kept here',
     const again = (over: Partial<Parameters<typeof forCloud>[0]>) => go({ earlier: [], request: user('y', { from: [] }), row: first, ...over })!.row.held;
     expect(again({})).toEqual([BANK, NEWS]);
     expect(again({ pages: [BANK] })).toEqual([NEWS]);
+    // Ticked, a site is free, and what's under it isn't, though the app was told of that before it was held from all of it.
+    expect(again({ pages: [NEWS], row: { ...first, held: [NEWS], told: ['old.news.example'] }, others: [{ ...newAssistantApp('ollama'), told: ['old.news.example'] }] })).toEqual(['old.news.example']);
     const own = { ...newAssistantApp('claude'), told: [NEWS] };
     expect(go({ earlier: [answer('Its own', { ...claudes, from: [NEWS] }), news], request: user('y', { from: [] }), row: own })!.row.held).toEqual([]);
     // Its own answer with something unknown behind it says nothing new of what it may have.
@@ -206,8 +228,8 @@ describe('what goes with a request, by what was ticked and the sites kept here',
   });
 
   it('what it has been told grows by each item’s pages, and the request is the last it was asked about', () => {
-    const going = go({ ticked: new Set([news.id]), row: { ...newAssistantApp('claude'), told: ['https://mail.example/'] }, pages: 'every' })!;
-    expect(going.row).toMatchObject({ told: ['https://mail.example/', NEWS], asked: request.id });
+    const going = go({ ticked: new Set([news.id]), row: { ...newAssistantApp('claude'), told: ['mail.example'] }, pages: 'every' })!;
+    expect(going.row).toMatchObject({ told: ['mail.example', NEWS], asked: request.id });
     expect(go({ earlier: [answer('Old answer', { sent: [] })], pages: 'every' })!.row.told).toBe('unknown');
   });
 
@@ -230,11 +252,31 @@ describe('a chat’s apps', () => {
   });
 
   it('a session an older Chord wrote is the newer one, with nothing known of it', () => {
-    expect(savedApps(thread, thread.apps, false)).toEqual(thread.apps);
-    expect(appOf({ apps: savedApps({ ...thread, providerSessionId: 'new' }, thread.apps, false) }, 'claude')).toEqual({ ...newAssistantApp('claude'), sessionId: 'new', told: 'unknown' });
-    expect(savedApps({ provider: 'claude', providerSessionId: 'x' }, [], true)[0]!.held).toBe('unknown');
-    expect(savedApps({ provider: 'claude', providerSessionId: null }, [], true)).toEqual([]);
+    const none = { local: false, unmarked: null };
+    expect(savedApps(thread, thread.apps, none)).toEqual(thread.apps);
+    expect(appOf({ apps: savedApps({ ...thread, providerSessionId: 'new' }, thread.apps, none) }, 'claude')).toEqual({ ...newAssistantApp('claude'), sessionId: 'new', told: 'unknown' });
+    expect(savedApps({ provider: 'claude', providerSessionId: 'x' }, [], { local: true, unmarked: null })[0]!.held).toBe('unknown');
+    expect(savedApps({ provider: 'claude', providerSessionId: null }, [], { local: true, unmarked: null })).toEqual([]);
+    // It went on under the same id, which shows only in its turns: nothing is known of what any of them was told.
+    const known = thread.apps.map((a) => ({ ...a, told: [NEWS] }));
+    const asked = known.map((a) => ({ ...a, asked: 'm1' }));
+    expect(savedApps(thread, asked, { local: false, unmarked: 'm2' })).toEqual(asked.map((a) => ({ ...a, told: 'unknown' })));
+    // One that began there, or before there were marks, has seen the chat up to its last turn with none: only what's later is considered.
+    for (const providerSessionId of ['claude-session', 'new']) expect(appOf({ apps: savedApps({ ...thread, providerSessionId }, known, { local: false, unmarked: 'm2' }) }, 'claude')).toMatchObject({ sessionId: providerSessionId, asked: 'm2', told: 'unknown' });
   });
+});
+
+it('what was written down of a giving is taken back, and nothing that came since', () => {
+  const codex = { app: 'codex', at: 3 };
+  const put = { app: 'claude', at: 7 };
+  expect(withoutGiven([put], put, [])).toEqual([]);
+  expect(withoutGiven([codex, put], put, [])).toEqual([codex]);
+  // It had taken the place of an earlier one, which is so again; another app's came meanwhile.
+  expect(withoutGiven([{ app: 'claude', at: 1, request: true }, put, codex], put, [{ app: 'claude', at: 1, request: true }, { app: 'claude', at: 2 }])).toEqual([{ app: 'claude', at: 2 }, { app: 'claude', at: 1, request: true }, codex]);
+  // Given again since, and that one went.
+  expect(withoutGiven([{ app: 'claude', at: 9 }], put, [])).toEqual([{ app: 'claude', at: 9 }]);
+  expect(withoutGiven('unknown', put, [])).toBe('unknown');
+  expect(withoutGiven([put], put, 'unknown')).toEqual([put]);
 });
 
 // G8: a file can say anything about where its turns came from, so nothing it says is read, and nothing is written into one.
