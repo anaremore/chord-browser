@@ -160,5 +160,5 @@ export function startEnginePage(options: EnginePageOptions, said: (message: unkn
   };
   open().catch(close);
 
-  return { send: (piece) => port.postMessage(piece), end };
+  return { send: (piece) => port.postMessage(piece), forget: () => port.postMessage({ forget: true }), end };
 }

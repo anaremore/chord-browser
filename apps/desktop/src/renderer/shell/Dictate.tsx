@@ -4,11 +4,12 @@
  */
 import { DICTATION_MAX_SECONDS, formatKeys, heldKey, wordsAt, type DictationAction, type HeldKey, type Platform } from '@chord/core';
 import { Check, Mic, TriangleAlert, X } from 'lucide-react';
-import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type RefObject } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type RefObject } from 'react';
 import { announce } from './announce';
 import { api } from './api';
 import styles from './Assistant.module.css';
 import { lineFor, SOON, SOON_LINE, type Shown } from './dictation-line';
+import { inserted, listening, said, withWords, type LiveWords } from './live-words';
 
 const BARS = 17;
 export interface Dictating {
@@ -22,103 +23,129 @@ export interface Dictating {
   onBlur(): void;
   /** You typed, sent or pressed Esc: a problem's line goes, with the sound kept for it. */
   moveOn(): void;
+  /** What came as you talk: shown over the box until it goes in it. */
+  live: LiveWords | null;
+  /** The box is about to have another text (a message to edit): what's under way for it is over, and nothing of it stays. */
+  leave(): void;
 }
 
-export function useDictation(has: boolean, input: RefObject<HTMLTextAreaElement | null>, put: (text: string) => void): Dictating {
+/** The box's text while you talk, with what came in it. The box itself is behind it, untouched. */
+export function LiveText({ live, share }: { live: LiveWords; share: number | null }) {
+  const end = useRef<HTMLSpanElement>(null);
+  // What's just been said is what you read along with.
+  useLayoutEffect(() => void end.current?.scrollIntoView({ block: 'nearest' }), [live]);
+  return (
+    <div data-live-words className={`${styles.input} ${styles.liveText}`} data-sized={share === null ? undefined : true} style={share === null ? undefined : ({ '--box-share': share } as CSSProperties)} aria-hidden>
+      {live.before}
+      {live.words}
+      <span ref={end} className={styles.liveEnd} />
+      {inserted(live).slice(live.words.length)}
+      {live.after}
+    </div>
+  );
+}
+
+/** The box it's for: the chat it belongs to, and how its text is kept. */
+export interface DictationBox {
+  has: boolean;
+  input: RefObject<HTMLTextAreaElement | null>;
+  chat: string;
+  /** What that chat was called before, when it's the same one that has just got its id. */
+  was: string | null;
+  /** The box's text, changed and kept at once. */
+  put(text: string): void;
+  /** Kept as what's written in that chat, with the box left as it is. */
+  keep(text: string, chat: string): void;
+}
+
+export function useDictation({ has, input, chat, was, put, keep }: DictationBox): Dictating {
   const [shown, setShown] = useState<Shown>({ is: 'off' });
+  const [live, setLive] = useState<LiveWords | null>(null);
   const held = useRef<HeldKey>({ letter: false, since: null });
-  const latest = useRef(put);
-  useEffect(() => {
-    latest.current = put;
+  const latest = useRef({ put, keep, chat });
+  const words = useRef<LiveWords | null>(null);
+  /** What went in the box as it failed, and where: Try again and Put it in go on from there. Gone with the first thing you type. */
+  const goesOn = useRef<{ from: number; words: string } | null>(null);
+  const show = (next: LiveWords | null) => {
+    words.current = next;
+    setLive(next);
+  };
+  // As another chat is shown, and not a frame later: the next thing main says may be that the dictation is over.
+  useLayoutEffect(() => {
+    const now = words.current;
+    if (now && now.chat !== chat) show(now.chat === was ? { ...now, chat } : null);
+    if (latest.current.chat !== chat && latest.current.chat !== was) goesOn.current = null;
+    latest.current = { put, keep, chat };
   });
   useEffect(() => {
     let last = '';
-    /**
-     * What came as you talk: where in the box, all of it, the space after it, the text that was selected there, and in how many steps Undo has it
-     * (null when it hasn't: the words came while you were somewhere else).
-     */
-    let live: { from: number; text: string; space: string; was: string; steps: number | null } | null = null;
+    /** `text` in place of what's from `from` to `to` in the box, as typing does it, so one Undo takes it out. Not while you're typing somewhere else by now: that keeps the keyboard, and the words are in the box's text. */
+    const write = (box: HTMLTextAreaElement, from: number, to: number, text: string, after: string) => {
+      const { value } = box;
+      const { activeElement } = document;
+      if (activeElement === document.body || box.parentElement!.contains(activeElement)) {
+        box.readOnly = false;
+        box.focus();
+        box.setSelectionRange(from, to);
+        document.execCommand('insertText', false, text + after);
+        box.setSelectionRange(from + text.length, from + text.length);
+      }
+      latest.current.put(value.slice(0, from) + text + after + value.slice(to));
+    };
+    /** It's over, or has failed: what came as you talked goes in the box. */
+    const settle = () => {
+      const now = words.current;
+      show(null);
+      const box = input.current;
+      // Another chat's box: the words are kept in their own (`keep`).
+      if (!now?.words || !box || now.chat !== latest.current.chat) return false;
+      const from = now.before.length;
+      write(box, from, from + now.was.length, now.words, inserted(now).slice(now.words.length));
+      goesOn.current = { from, words: now.words };
+      return true;
+    };
     const offSign = api.dictation.onSign((sign) => {
       // Ten a second while it listens: only what changes what's shown here.
       const soon = sign.is === 'listening' && DICTATION_MAX_SECONDS - sign.seconds <= SOON;
-      const now = soon ? 'soon' : sign.is;
+      const slow = sign.is !== 'asking' && sign.is !== 'failed' && Boolean(sign.slow);
+      const now = `${soon ? 'soon' : sign.is}${slow ? ' slow' : ''}`;
       if (now === last && sign.is !== 'failed') return;
       last = now;
+      // (The line that it's too slow is an alert of its own.)
       if (soon) announce(SOON_LINE);
-      else if (sign.is === 'listening') announce('Listening');
+      else if (sign.is === 'listening' && !slow) announce('Listening');
       else if (sign.is === 'working') announce('Writing it down');
       // Nothing went wrong, so it's said when it's quiet. (A problem's line is an alert of its own.)
       else if (sign.is === 'failed' && sign.left) announce(`${lineFor(sign, 'linux')!.text} Put it in?`);
-      if (live && (sign.is === 'off' || sign.is === 'failed')) {
-        asOne(live);
-        if (sign.is === 'off') announce('Done');
-      }
-      if (sign.is === 'asking' || sign.is === 'off') live = null;
-      setShown(sign.is === 'failed' ? sign : sign.is === 'listening' ? { is: 'listening', soon } : { is: sign.is });
+      if (sign.is === 'off' && settle()) announce('Done');
+      if (sign.is === 'failed') settle();
+      if (sign.is === 'asking' || sign.is === 'off') goesOn.current = null;
+      setShown(sign.is === 'failed' ? sign : sign.is === 'listening' ? { is: 'listening', soon, slow } : sign.is === 'working' ? { is: 'working', slow } : { is: sign.is === 'off' && slow ? 'slow' : sign.is });
     });
-    /** Something done to the box's text as typing does it, so Undo knows it. Not while you're typing somewhere else by now: that keeps the keyboard. Whether it was. */
-    const typed = (box: HTMLTextAreaElement, edit: () => void): boolean => {
-      const { activeElement } = document;
-      if (activeElement !== document.body && !box.parentElement!.contains(activeElement)) return false;
-      const { readOnly } = box;
-      box.readOnly = false;
-      box.focus();
-      edit();
-      box.readOnly = readOnly;
-      return true;
-    };
-    /** `text` in place of what's from `from` to `to` in the box, and the cursor after it. Whether Undo knows it. */
-    const write = (box: HTMLTextAreaElement, from: number, to: number, text: string, after = ''): boolean => {
-      const { value } = box;
-      const known = typed(box, () => {
-        box.setSelectionRange(from, to);
-        document.execCommand(text + after ? 'insertText' : 'delete', false, text + after);
-        box.setSelectionRange(from + text.length, from + text.length);
-      });
-      latest.current(value.slice(0, from) + text + after + value.slice(to));
-      return known;
-    };
-    /** One Undo for all that came: its steps are taken back, and it's put in again as one. */
-    const asOne = (all: NonNullable<typeof live>) => {
-      const box = input.current;
-      if (!box || all.steps === null || all.steps < 2) return;
-      const { value } = box;
-      const known = typed(box, () => {
-        for (let i = 0; i < all.steps!; i++) document.execCommand('undo');
-        box.setSelectionRange(all.from, all.from + all.was.length);
-        document.execCommand('insertText', false, all.text + all.space);
-        box.setSelectionRange(all.from + all.text.length, all.from + all.text.length);
-      });
-      if (!known) return;
-      all.steps = 1;
-      latest.current(value);
-    };
     const offWords = api.dictation.onWords(({ text, how }) => {
       const box = input.current;
       if (!box) return;
       const { selectionStart: from, selectionEnd: to, value } = box;
-      if (how === 'back') {
-        if (live) write(box, live.from, live.from + live.text.length + live.space.length, live.was);
-        live = null;
-        return;
-      }
-      if (how === 'more' && live) {
-        const at = live.from + live.text.length;
-        const known = write(box, at, at, text);
-        live.steps = known && live.steps !== null ? live.steps + 1 : null;
-        live.text += text;
-        return;
-      }
-      const [before, after] = [value.slice(0, from), value.slice(to)];
+      const { chat: here, keep: keepIn } = latest.current;
       if (how === 'all') {
-        write(box, from, to, wordsAt(before, text, after));
+        const all = wordsAt(value.slice(0, from), text, value.slice(to));
+        write(box, from, to, all, '');
         announce('Done');
         return;
       }
-      // The space before what's after the cursor stays there.
-      const words = wordsAt(before, text, '');
-      const space = wordsAt(before, text, after).slice(words.length);
-      live = { from, text: words, space, was: value.slice(from, to), steps: write(box, from, to, words, space) ? 1 : null };
+      const now = words.current;
+      if (how === 'back') {
+        if (now) keepIn(value, now.chat);
+        show(null);
+        return;
+      }
+      // After a failure, over again from where it began: the words that are there are part of it.
+      const at = goesOn.current;
+      const began = now ?? (at ? { ...listening(here, value, at.from, at.from + at.words.length), words: at.words } : listening(here, value, from, to));
+      const next = how === 'whole' ? said({ ...began, words: '' }, text) : said(began, text);
+      show(next);
+      // Now, and not at the end: the panel may close the next moment, or Chord.
+      keepIn(withWords(next), next.chat);
     });
     return () => {
       offSign();
@@ -145,8 +172,9 @@ export function useDictation(has: boolean, input: RefObject<HTMLTextAreaElement 
     return next.swallow;
   };
   const moveOn = () => {
+    goesOn.current = null;
     if (shown.is === 'failed') say('cancel');
-    else if (shown.is === 'busy' || shown.is === 'unheard') setShown({ is: 'off' });
+    else if (shown.is === 'busy' || shown.is === 'unheard' || shown.is === 'slow') setShown({ is: 'off' });
   };
   return {
     shown,
@@ -156,7 +184,7 @@ export function useDictation(has: boolean, input: RefObject<HTMLTextAreaElement 
       if (key(e, 'down')) return true;
       if (!on) {
         // A problem's line, or words that are offered: the first Esc is theirs, the next a reply's or a card's.
-        if (e.key !== 'Escape' || (shown.is !== 'failed' && shown.is !== 'busy' && shown.is !== 'unheard')) return false;
+        if (e.key !== 'Escape' || !['failed', 'busy', 'unheard', 'slow'].includes(shown.is)) return false;
         e.preventDefault();
         moveOn();
         return true;
@@ -174,6 +202,14 @@ export function useDictation(has: boolean, input: RefObject<HTMLTextAreaElement 
       held.current = { letter: false, since: null };
     },
     moveOn,
+    live,
+    leave: () => {
+      const now = words.current;
+      if (now) keep(now.before + now.was + now.after, now.chat);
+      show(null);
+      goesOn.current = null;
+      if (on || shown.is === 'failed') void api.dictation.act('cancel');
+    },
   };
 }
 

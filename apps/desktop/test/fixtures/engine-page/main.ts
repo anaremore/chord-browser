@@ -92,7 +92,7 @@ const api = {
             loudest = Math.max(loudest, Math.abs(samples[i]!));
           }
           talk.given.push({ samples: samples.length, hertz: Math.round((crossings / 2) * (16_000 / samples.length)), loudest });
-          return Promise.resolve({ text: `piece${talk.given.length}`, speech: true });
+          return Promise.resolve({ text: `piece${talk.given.length}`, speech: true, took: 0 });
         },
       }),
       show: (place, sign) => {

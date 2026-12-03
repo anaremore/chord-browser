@@ -183,6 +183,10 @@ const makeDictation = () =>
       chat: (windowId) => assistant?.chatIn(windowId) ?? null,
       models: speechModels(),
       model: modelNow,
+      after: () => {
+        if (modelsHere(speechModels()).here.includes('after')) browser?.store.dispatch({ t: 'settings.set', settings: { assistant: { dictation: 'after' } } });
+        else browser?.openSettings('assistant');
+      },
       engine: devEnv('CHORD_DICTATION_ENGINE') ?? join(app.getAppPath(), 'out/main/dictation-engine'),
       microphone: join(app.getAppPath(), 'out/main/dictation-microphone'),
     }),

@@ -129,7 +129,7 @@ async function run(sim: Sim): Promise<void> {
           for (let block = first; block <= last; block++) microphones[which]!.left[speech ? 'delete' : 'add'](block);
           return new Promise<Written>((done, fail) => {
             const says = (text: string) => {
-              const written = { text: words ? text : '', speech };
+              const written = { text: words ? text : '', speech, took: 100 };
               if (!cancelled.has(session)) microphones[which]!.written.set(piece, written);
               done(written);
             };

@@ -2,7 +2,7 @@
 import { DICTATION_SETTINGS, formatKeys, type DictationAction, type DictationProblem, type DictationSign, type Platform } from '@chord/core';
 
 /** What's shown without how loud it is, which only the bars follow. */
-export type Shown = { is: 'off' | 'asking' | 'working' } | { is: 'listening'; soon: boolean } | Extract<DictationSign, { is: 'failed' }> | { is: 'busy' | 'unheard' };
+export type Shown = { is: 'off' | 'asking' } | { is: 'working'; slow: boolean } | { is: 'listening'; soon: boolean; slow: boolean } | Extract<DictationSign, { is: 'failed' }> | { is: 'busy' | 'unheard' | 'slow' };
 
 /** It says so this many seconds before it stops by itself. */
 export const SOON = 10;
@@ -35,7 +35,9 @@ export interface Line {
 }
 
 export function lineFor(shown: Shown, platform: Platform): Line | null {
-  if (shown.is === 'listening') return shown.soon ? { text: SOON_LINE, kind: 'soon', button: null } : null;
+  if (shown.is === 'listening' && shown.soon) return { text: SOON_LINE, kind: 'soon', button: null };
+  // While it goes on, and after: you may have finished before you saw it. Nothing is changed unless you say so.
+  if (shown.is === 'slow' || ((shown.is === 'listening' || shown.is === 'working') && shown.slow)) return { text: 'This computer is too slow to show words as you talk.', kind: 'problem', button: { label: 'Write when I stop instead', says: 'after' } };
   if (shown.is === 'busy') return { text: 'You’re already dictating in another window.', kind: 'problem', button: null };
   if (shown.is === 'unheard') return { text: `That didn’t start it. Hold ${formatKeys('Ctrl+Shift+D', platform)} in the message box instead.`, kind: 'problem', button: null };
   if (shown.is !== 'failed') return null;

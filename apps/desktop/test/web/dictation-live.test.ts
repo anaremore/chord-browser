@@ -39,7 +39,7 @@ function model({ fails = () => false, scores }: { fails?: (asked: number) => boo
         return Promise.resolve(Array.from({ length: 21 }, (_, i) => (i === (place === 1 && !said ? now : 20) ? 1 : 0)));
       }),
   };
-  return { own, heard, asked, write: writer(own, 20) };
+  return { own, heard, asked, ...writer(own, 20) };
 }
 
 describe('writing as you talk', () => {
@@ -85,7 +85,7 @@ describe('writing as you talk', () => {
 
   it('what a step needs of the sound before it is kept, to the first sample', async () => {
     const heard: Float32Array[] = [];
-    const write = writer<number, string>({ ...model().own, hear: (data) => (heard.push(data), Promise.resolve({ places: 0, memory: 0 })) }, 20);
+    const { write } = writer<number, string>({ ...model().own, hear: (data) => (heard.push(data), Promise.resolve({ places: 0, memory: 0 })) }, 20);
     for (let n = 0; n < 3; n++) await write(step(n));
     heard.forEach((data, n) => {
       const right = bands(SOUND, LIVE_FRAMES, n * STEP);
@@ -95,7 +95,7 @@ describe('writing as you talk', () => {
 
   it('a model that won’t move on ends, at ten bits a place', async () => {
     const m = model({ scores: () => Promise.resolve([0, 1, 0]) });
-    expect(await writer(m.own, 2)(step(0))).toEqual(Array(20).fill(1));
+    expect(await writer(m.own, 2).write(step(0))).toEqual(Array(20).fill(1));
   });
 
   it('sound too short for a step waits for the rest', async () => {

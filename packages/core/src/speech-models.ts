@@ -15,7 +15,7 @@ export interface SpeechSourceFile {
 }
 
 export interface SpeechModel {
-  /** Its folder's name: the first half of a hash of its files' hashes (`speechModelId`), so another model is never taken for it. */
+  /** Its folder's name: the first 16 characters of a hash of its files' hashes (DICTATION_MODEL_IDS), so another model is never taken for it. */
   readonly id: string;
   readonly name: string;
   /** It writes as you talk, in steps (`liveStep`); otherwise piece by piece, each when it's over. */
