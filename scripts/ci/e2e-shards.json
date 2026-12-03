@@ -64,6 +64,7 @@
     "reader.spec.ts": 21.9,
     "safe-browsing.spec.ts": 44.5,
     "screenshots.spec.ts": 5.8,
+    "settings-layout.spec.ts": 4.5,
     "sharing.spec.ts": 26.3,
     "sidebar.spec.ts": 46.1,
     "split.spec.ts": 24.8,

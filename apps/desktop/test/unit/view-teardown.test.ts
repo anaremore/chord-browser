@@ -26,7 +26,7 @@ vi.mock('electron', async () => ({
   WebContentsView: (await import('./fake-view')).FakeView,
   BaseWindow: FakeWindow,
   nativeTheme: { on: vi.fn(), off: vi.fn(), shouldUseDarkColors: false },
-  screen: {},
+  screen: { getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1440, height: 860 } }) },
   systemPreferences: {},
   ipcMain: { handle: vi.fn(), on: vi.fn() },
 }));
@@ -41,6 +41,7 @@ vi.mock('../../src/main/platform', () => ({
   onUiScale: () => () => undefined,
   systemInfo: () => ({}),
   titleBarOverlay: () => ({}),
+  uiScale: () => 1,
   trafficLightPosition: () => ({ x: 0, y: 0 }),
   windowChromeOptions: () => ({}),
 }));
