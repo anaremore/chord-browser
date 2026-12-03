@@ -372,6 +372,7 @@ export class AssistantService {
     this.images = new AssistantImages(join(this.root, 'images'));
     browser.store.subscribe((change) => {
       if (change.patches.some((p) => p.path[0] === 'windows' || p.path[0] === 'settings' || p.path[0] === 'nodes' || p.path[0] === 'chords')) this.schedulePush();
+      if (change.patches.some((p) => p.path[0] === 'chords' || p.path[0] === 'syncUndo')) this.dropChordless();
       // Codex starts with its image tool on or off: idle Codex sessions start again with the new choice.
       if (change.patches.some((p) => p.path[0] === 'settings' && p.path[1] === 'assistant' && p.path[2] === 'codexImages')) {
         for (const [threadId, live] of [...this.live]) if (live.session.provider === 'codex' && !live.session.busy) this.drop(threadId);
@@ -430,6 +431,13 @@ export class AssistantService {
     return this.browser.store.state.settings.assistant;
   }
 
+  /** A chord that's gone, past bringing back: its new chat's unsent text goes with it. */
+  private dropChordless(): void {
+    const { chords, deletedChords, syncUndo } = this.browser.store.state;
+    const kept = new Set([...Object.keys(chords), ...deletedChords.map((d) => d.chord.id), ...syncUndo.map((d) => d.chord.id)]);
+    this.dropDrafts(...Object.keys(this.drafts).filter((key) => key.startsWith('fresh:') && !kept.has(key.slice('fresh:'.length))));
+  }
+
   private async init(): Promise<void> {
     await mkdir(join(this.root, 'empty'), { recursive: true });
     await mkdir(join(this.root, 'instructions'), { recursive: true });
@@ -447,6 +455,7 @@ export class AssistantService {
     } catch {
       // First run.
     }
+    this.dropChordless();
   }
 
   /**
@@ -512,17 +521,37 @@ export class AssistantService {
     return current ? this.load(current.id, chordId) : this.fresh(chordId);
   }
 
-  /** New chats that have just been given their id, with their first message: what they were is still this one to a box that hasn't heard. */
+  /**
+   * What a box calls a new chat, which has no id: its chord's, and how many of that chord's new ones have got theirs. Never the same
+   * twice, so one that hasn't heard yet still means its own chat, also once another new one shows (#710: that may be a cloud app's).
+   */
+  private newName(chordId: string): string {
+    return `fresh:${chordId}:${this.named.get(chordId) ?? 0}`;
+  }
+  private readonly named = new Map<string, number>();
+  /** Each new chat's name and the id it got with its first message, and back. */
   private readonly became = new Map<string, string>();
+  private readonly was = new Map<string, string>();
 
-  /** The chat's own name: its id, or its chord's new chat. Drafts are kept by it, and the box says it with what it sends. */
+  /** What drafts are kept by: the chat's id, or its chord's new chat. */
   private chatKey(state: ThreadState): string {
     return state.thread?.id ?? `fresh:${state.chordId}`;
   }
 
+  /** The chat a box means by the name it says. */
+  private chatNow(chat: string): string {
+    return this.became.get(chat) ?? chat.replace(/^(fresh:.+):\d+$/, '$1');
+  }
+
+  /** These chats' drafts are over, on disk too: what was sent, or went with its chat, comes back nowhere. */
+  private dropDrafts(...chats: string[]): void {
+    const had = chats.filter((chat) => chat in this.drafts);
+    for (const chat of had) delete this.drafts[chat];
+    if (had.length) void this.savePanel();
+  }
+
   private fresh(chordId: string): ThreadState {
     const key = `fresh:${chordId}`;
-    this.became.delete(key);
     const state = this.blank(chordId, null);
     this.threads.set(key, state);
     this.showing.set(chordId, key);
@@ -598,9 +627,11 @@ export class AssistantService {
       this.showing.set(chordId, threadId);
       return since;
     }
+    // One that's no longer there: a new chat, not one with nothing in it and no name of its own.
+    if (!result.thread) return this.fresh(chordId);
     // Deleted, and back (an import's Undo).
-    if (result.thread) this.gone.delete(threadId);
-    const state = this.blank(chordId, result.thread ?? null);
+    this.gone.delete(threadId);
+    const state = this.blank(chordId, result.thread);
     state.messages = result.messages ?? [];
     if (state.thread) state.local = localPart(state.thread.provider, state.messages);
     // Turns from before this session (resumed, continued, imported) may have read anything: what it types, and where it
@@ -1049,8 +1080,8 @@ export class AssistantService {
       thread: state.thread
         ? { id: state.thread.id, title: state.thread.title, scope: state.thread.scope, provider: state.thread.provider, model: state.thread.model, newer: Boolean(state.thread.newer) }
         : { id: null, title: '', scope: settings.scope, provider: state.picked?.provider ?? settings.provider ?? 'claude', model: state.picked ? state.picked.model : settings.model, newer: false },
-      chat: this.chatKey(state),
-      was: state.thread && this.became.get(`fresh:${chordId}`) === state.thread.id ? `fresh:${chordId}` : null,
+      chat: state.thread?.id ?? this.newName(chordId),
+      was: (state.thread && this.was.get(state.thread.id)) ?? null,
       continueFrom: state.thread ? null : (this.continueFrom.get(chordId) ?? null),
       note: state.thread ? null : this.newNote(state),
       threads: this.recent.get(chordId) ?? [],
@@ -1375,7 +1406,11 @@ export class AssistantService {
         if (action.threadId) this.keepDraft(action.threadId, action.text);
         break;
       default:
-        if (!chordId || this.isPrivateChord(chordId)) return;
+        if (!chordId || this.isPrivateChord(chordId)) {
+          // Enter just as a private chord came into view: the message stays in the box of the chat it was written in.
+          if (action.do === 'send' && action.threadId) this.keepDraft(action.threadId, action.text);
+          return;
+        }
         await this.threadAction(windowId, chordId, action);
     }
     this.schedulePush();
@@ -1388,6 +1423,8 @@ export class AssistantService {
       case 'send':
         // Written in a chat the panel has left since (Enter just as another app was picked): it stays that chat's draft.
         if (action.threadId && this.chatNow(action.threadId) !== this.chatKey(state)) return this.keepDraft(action.threadId, action.text);
+        // The box's own message: its text is no draft any more, from now on and not once it's on its way. What's typed next is.
+        if (action.threadId) this.dropDrafts(this.chatKey(state));
         return this.send(windowId, this.canGoOn(state), action.text);
       case 'stop':
         state.queue = [];
@@ -1527,15 +1564,10 @@ export class AssistantService {
     return state.thread?.newer ? this.newChat(state) : state;
   }
 
-  /** The chat a box means: one written in as it got its id is that one. */
-  private chatNow(chat: string): string {
-    return this.became.get(chat) ?? chat;
-  }
-
   /** Text of a chat's box: its own draft, whichever chat is shown. None for a chat that's deleted. */
   private keepDraft(chat: string, text: string): void {
     const key = this.chatNow(chat);
-    if (!this.threads.has(key)) return;
+    if (this.gone.has(key)) return;
     this.drafts[key] = text.slice(0, 20_000);
     void this.savePanel();
   }
@@ -1549,7 +1581,7 @@ export class AssistantService {
     if (provider === 'ollama' && !this.localOn()) return;
     if (provider !== 'ollama' && state.local) {
       // A chat that was on this computer never goes on in the cloud (#710; #725 will ask what may go). A new one starts
-      // with nothing of it: not its turns, its draft, its queue, its images, its tabs, or what it was let read (each is the
+      // with nothing of it: not its turns, its draft (what's unsent in the chord's new chat is that one's), its queue, its images, its tabs, or what it was let read (each is the
       // chat's own, so any new chat has none of another's).
       this.newChat(state).picked = { provider, model, after: state.local };
       return;
@@ -1636,8 +1668,14 @@ export class AssistantService {
       this.threads.delete(`fresh:${state.chordId}`);
       this.threads.set(thread.id, state);
       this.showing.set(state.chordId, thread.id);
-      this.became.set(`fresh:${state.chordId}`, thread.id);
-      delete this.drafts[`fresh:${state.chordId}`];
+      const name = this.newName(state.chordId);
+      this.became.set(name, thread.id);
+      this.was.set(thread.id, name);
+      this.named.set(state.chordId, (this.named.get(state.chordId) ?? 0) + 1);
+      // Text that wasn't the message (a suggestion was pressed, say) is still this chat's.
+      const left = this.drafts[`fresh:${state.chordId}`];
+      if (left) this.drafts[thread.id] = left;
+      this.dropDrafts(`fresh:${state.chordId}`);
       this.continueFrom.set(state.chordId, null);
       await this.saveThread(thread);
     }
@@ -1675,7 +1713,6 @@ export class AssistantService {
     if (images.length > 0) state.elsewhere = true;
     const sent = await this.addMessage(state, { role: 'user', text: trimmed, attachments, ...(images.length > 0 ? { images: [...images] } : {}), ...(provider === 'ollama' ? { local: true } : {}) });
     state.sentTabs.set(sent.id, state.actTab);
-    delete this.drafts[thread.id];
     thread.lastUsedAt = now;
     thread.updatedAt = now;
     await this.saveThread(thread);
@@ -2539,7 +2576,7 @@ export class AssistantService {
     const { removed = [], images = [] } = await this.persistence.assistant({ op: 'deleteThread', threadId }).catch(() => ({ removed: [], images: [] }));
     this.leaveChats(removed);
     await this.images.remove(images, !this.launches.codex?.wsl);
-    delete this.drafts[threadId];
+    this.dropDrafts(threadId);
     await this.refreshRecent(chordId);
   }
 
@@ -2562,10 +2599,8 @@ export class AssistantService {
       else this.close(state);
       this.threads.delete(key);
     }
-    for (const id of gone) {
-      this.end(id);
-      delete this.drafts[id];
-    }
+    for (const id of gone) this.end(id);
+    this.dropDrafts(...gone);
     this.leaveChats(removed);
     for (const [chordId, from] of [...this.continueFrom]) if (from && gone.has(from.id)) this.continueFrom.set(chordId, null);
     for (const [chordId, key] of [...this.showing]) if (gone.has(key) || !this.threads.has(key)) this.showing.delete(chordId);
