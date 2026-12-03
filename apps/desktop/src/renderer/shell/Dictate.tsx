@@ -4,7 +4,7 @@
  */
 import { DICTATION_MAX_SECONDS, formatKeys, heldKey, wordsAt, type DictationAction, type HeldKey, type Platform } from '@chord/core';
 import { Check, Mic, TriangleAlert, X } from 'lucide-react';
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type RefObject } from 'react';
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type RefObject } from 'react';
 import { announce } from './announce';
 import { api } from './api';
 import styles from './Assistant.module.css';
@@ -30,19 +30,54 @@ export interface Dictating {
 }
 
 /** The box's text while you talk, with what came in it. The box itself is behind it, untouched. */
-export function LiveText({ live, share }: { live: LiveWords; share: number | null }) {
+export function LiveText({ live, share, input }: { live: LiveWords; share: number | null; input: RefObject<HTMLTextAreaElement | null> }) {
+  const text = useRef<HTMLDivElement>(null);
   const end = useRef<HTMLSpanElement>(null);
-  // What's just been said is what you read along with.
-  useLayoutEffect(() => void end.current?.scrollIntoView({ block: 'nearest' }), [live]);
+  /** You're reading along: what's just been said is in sight. Not once you've scrolled away from it, until you're back. */
+  const along = useRef(true);
+  useLayoutEffect(() => {
+    if (along.current) end.current?.scrollIntoView({ block: 'nearest' });
+  }, [live]);
+  const all = live.before + live.words + inserted(live).slice(live.words.length) + live.after;
   return (
-    <div data-live-words className={`${styles.input} ${styles.liveText}`} data-sized={share === null ? undefined : true} style={share === null ? undefined : ({ '--box-share': share } as CSSProperties)} aria-hidden>
+    <div
+      ref={text}
+      data-live-words
+      className={`${styles.input} ${styles.liveText}`}
+      data-sized={share === null ? undefined : true}
+      style={share === null ? undefined : ({ '--box-share': share } as CSSProperties)}
+      aria-hidden
+      onScroll={() => {
+        const [mark, box] = [end.current!.getBoundingClientRect(), text.current!.getBoundingClientRect()];
+        along.current = mark.top >= box.top - 1 && mark.bottom <= box.bottom + 1;
+      }}
+      // You can select in it. Otherwise the keyboard stays the box's, as after a click in the box.
+      onMouseUp={() => document.getSelection()?.isCollapsed !== false && input.current?.focus()}
+    >
       {live.before}
       {live.words}
       <span ref={end} className={styles.liveEnd} />
       {inserted(live).slice(live.words.length)}
       {live.after}
+      {/* A last line with nothing in it yet is a line too. */}
+      {all.endsWith('\n') && <br />}
     </div>
   );
+}
+
+/** The cursor in sight, as it would be had you typed: the box was away while you talked, and forgets where it was scrolled to. */
+function reveal(box: HTMLTextAreaElement): void {
+  const before = box.cloneNode() as HTMLTextAreaElement;
+  before.value = box.value.slice(0, box.selectionEnd);
+  before.removeAttribute('aria-label');
+  before.inert = true;
+  Object.assign(before.style, { position: 'absolute', visibility: 'hidden', fieldSizing: 'fixed', inlineSize: `${box.offsetWidth}px`, blockSize: '0', minBlockSize: '0' });
+  box.parentElement!.append(before);
+  const bottom = before.scrollHeight;
+  before.remove();
+  const line = parseFloat(getComputedStyle(box).lineHeight);
+  if (bottom > box.scrollTop + box.clientHeight) box.scrollTop = bottom - box.clientHeight;
+  else if (bottom - 2 * line < box.scrollTop) box.scrollTop = Math.max(0, bottom - 2 * line);
 }
 
 /** The box it's for: the chat it belongs to, and how its text is kept. */
@@ -70,6 +105,15 @@ export function useDictation({ has, input, chat, was, put, keep }: DictationBox)
     words.current = next;
     setLive(next);
   };
+  /** Words have just gone in the box. */
+  const arrived = useRef(false);
+  // Once the box is there again, with them in it.
+  useLayoutEffect(() => {
+    const box = input.current;
+    if (!arrived.current || !box || box.readOnly || words.current) return;
+    arrived.current = false;
+    reveal(box);
+  });
   // As another chat is shown, and not a frame later: the next thing main says may be that the dictation is over.
   useLayoutEffect(() => {
     const now = words.current;
@@ -90,6 +134,7 @@ export function useDictation({ has, input, chat, was, put, keep }: DictationBox)
         document.execCommand('insertText', false, text + after);
         box.setSelectionRange(from + text.length, from + text.length);
       }
+      arrived.current = true;
       latest.current.put(value.slice(0, from) + text + after + value.slice(to));
     };
     /** It's over, or has failed: what came as you talked goes in the box. */
@@ -155,6 +200,8 @@ export function useDictation({ has, input, chat, was, put, keep }: DictationBox)
 
   const on = shown.is === 'asking' || shown.is === 'listening' || shown.is === 'working';
   const say = (action: DictationAction) => {
+    // Chosen: there's no more to say about it.
+    if (action === 'after') setShown((now) => (now.is === 'slow' ? { is: 'off' } : now));
     // Its keys are the box's, whichever button was pressed.
     if (action !== 'letGo' && action !== 'settings') input.current?.focus();
     void api.dictation.act(action).then((started) => {
@@ -171,6 +218,18 @@ export function useDictation({ has, input, chat, was, put, keep }: DictationBox)
     if (next.say) say(next.say);
     return next.swallow;
   };
+  // You've selected some of the words over the box, so the keyboard is nobody's: Esc and Enter are still this one's.
+  const fromWords = useEffectEvent((e: globalThis.KeyboardEvent) => {
+    if (e.target !== document.body || e.repeat || (e.key !== 'Escape' && e.key !== 'Enter')) return;
+    e.preventDefault();
+    if (e.key === 'Escape') say('cancel');
+    else if (shown.is === 'listening') say('done');
+  });
+  useEffect(() => {
+    if (!on) return;
+    window.addEventListener('keydown', fromWords);
+    return () => window.removeEventListener('keydown', fromWords);
+  }, [on]);
   const moveOn = () => {
     goesOn.current = null;
     if (shown.is === 'failed') say('cancel');

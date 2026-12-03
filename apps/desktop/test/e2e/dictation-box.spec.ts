@@ -30,6 +30,16 @@ test.beforeAll(async () => {
   await panel.getByRole('button', { name: 'Got it' }).click();
   box = panel.getByRole('textbox', { name: 'Message' });
   live = panel.locator('[data-live-words]');
+  // What the box asks main for.
+  await app.evaluate(({ ipcMain }) => {
+    const handlers = (ipcMain as unknown as { _invokeHandlers: Map<string, (event: unknown, payload: unknown) => unknown> })._invokeHandlers;
+    const own = handlers.get('dictation:do')!;
+    (globalThis as { asked?: unknown[] }).asked = [];
+    handlers.set('dictation:do', (event, payload) => {
+      (globalThis as { asked?: unknown[] }).asked!.push(payload);
+      return own(event, payload);
+    });
+  });
 });
 test.afterAll(async () => {
   await app.close();
@@ -65,6 +75,21 @@ const begin = () => send(sign('asking'), sign('listening', { level: 0, seconds: 
 const undo = () => shell.evaluate(() => void document.execCommand('undo'));
 const view = () => shell.evaluate(() => (window as unknown as { chord: { assistant: { view(): Promise<{ chat: string; draft: string }> } } }).chord.assistant.view());
 const draft = async () => (await view()).draft;
+/** What the box has asked main for since the last time. */
+const asked = () => app.evaluate(() => (globalThis as { asked?: unknown[] }).asked!.splice(0));
+const said = () => shell.getByTestId('announcer');
+const slow = { level: 0, seconds: 1, slow: true };
+/** Whether the cursor can be seen in the box: its line, by a copy of the text up to it. */
+const cursorInSight = () =>
+  box.evaluate((el: HTMLTextAreaElement) => {
+    const copy = el.cloneNode() as HTMLTextAreaElement;
+    copy.value = el.value.slice(0, el.selectionEnd);
+    Object.assign(copy.style, { position: 'absolute', visibility: 'hidden', fieldSizing: 'fixed', inlineSize: `${el.offsetWidth}px`, blockSize: '0', minBlockSize: '0' });
+    el.parentElement!.append(copy);
+    const bottom = copy.scrollHeight;
+    copy.remove();
+    return el.scrollHeight > el.clientHeight && bottom <= el.scrollTop + el.clientHeight + 1 && bottom > el.scrollTop;
+  });
 
 test('the words are over the box, and go in it once: one Undo takes them out, and what you’d typed before is still there for the next', async () => {
   await box.pressSequentially('typed first');
@@ -199,8 +224,19 @@ test('*Edit and send again* while it listens: the message to edit is in the box,
     await begin();
     await send(more('one'), more(' two'));
     if (failed) await send(sign('working'), sign('failed', { why: 'part', kept: false, left: 'Mm.' }));
+    await asked();
     await panel.getByRole('button', { name: 'Edit and send again' }).click();
     await expect(box).toHaveValue('hello');
+    // Before main has said a word.
+    await expect(live).toHaveCount(0);
+    expect(await asked()).toEqual(['cancel']);
+    // What you had typed is the chat's, and nothing of what you said (but what's in the box already, as it failed).
+    await expect.poll(draft).toBe(failed ? 'also one two' : 'also');
+    // Words on their way then go on from nothing that was there.
+    if (failed) {
+      await send(more(' three'));
+      await expect(live).toHaveText('hello three');
+    }
     // What main answers to the cancel.
     await send(back, sign('off'));
     await expect(live).toHaveCount(0);
@@ -223,4 +259,160 @@ test('a long text: what’s just been said can be seen, at its end and in the mi
     expect(seen).toEqual([true, true]);
     await send(back, sign('off'));
   }
+});
+
+test('a new chat gets its id while you talk: the words are its own, and go on', async () => {
+  await mainSays(false);
+  const state = await shell.evaluate(() => (window as unknown as { chord: { assistant: { view(): Promise<object> } } }).chord.assistant.view());
+  await send(['state', { ...state, chat: 'fresh:1', was: null, thread: null, draft: 'new' }]);
+  await expect(box).toHaveValue('new');
+  await begin();
+  await send(more('one'));
+  await expect(live).toHaveText('new one');
+  await send(['state', { ...state, chat: 'itsid', was: 'fresh:1', draft: '' }]);
+  // Shown, and not only said.
+  await shell.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+  await send(more(' two'));
+  await expect(live).toHaveText('new one two');
+  // As it fails, and Try again, over the same change.
+  await send(sign('working'), sign('failed', { why: 'engine', kept: true, left: '' }));
+  await expect(box).toHaveValue('new one two');
+  // What goes on after a failure is that chat’s too.
+  await send(['state', { ...state, chat: 'another', was: null, draft: 'other words' }]);
+  await expect(box).toHaveValue('other words');
+  await box.evaluate((el: HTMLTextAreaElement) => el.setSelectionRange(11, 11));
+  await send(more(' Mm.'));
+  await expect(live).toHaveText('other words Mm.');
+  await send(back, sign('off'), ['state', { ...state, was: null }]);
+  await mainSays(true);
+});
+
+test('the words, tidied as it ends: all of them anew, in one Undo', async () => {
+  await box.pressSequentially('It');
+  await box.evaluate((el: HTMLTextAreaElement) => el.setSelectionRange(0, 0));
+  await begin();
+  await send(more('um costs'), more(' than$'), more('6'), ['words', { text: 'Costs than $6.', how: 'whole' }]);
+  await expect(live).toHaveText('Costs than $6. It');
+  await send(sign('off'));
+  await expect(box).toHaveValue('Costs than $6. It');
+  // After the words, and before the space that came with them.
+  expect(await box.evaluate((el: HTMLTextAreaElement) => el.selectionStart)).toBe('Costs than $6.'.length);
+  await expect(said()).toContainText('Done');
+  await undo();
+  await expect(box).toHaveValue('It');
+});
+
+test('another dictation after one that failed, or after you typed, begins where the cursor is', async () => {
+  await box.fill('a');
+  await begin();
+  await send(more('one'), sign('failed', { why: 'engine', kept: true, left: '' }));
+  await expect(box).toHaveValue('a one');
+  // Another, with no word of the last one's end.
+  await box.evaluate((el: HTMLTextAreaElement) => el.setSelectionRange(0, 0));
+  await begin();
+  await send(more('two'));
+  await expect(live).toHaveText('two a one');
+  await send(sign('failed', { why: 'engine', kept: true, left: '' }));
+  await expect(box).toHaveValue('two a one');
+  await box.press('End');
+  await box.pressSequentially('!');
+  await send(more(' three'));
+  await expect(live).toHaveText('two a one! three');
+  await send(back, sign('off'));
+});
+
+test('too slow for it: the line has its button, goes as it’s pressed, with Esc and as you type, and not by itself', async () => {
+  const line = panel.getByRole('alert').filter({ hasText: 'This computer is too slow to show words as you talk.' });
+  const instead = line.getByRole('button', { name: 'Write when I stop instead' });
+  await begin();
+  await send(sign('listening', slow), more('one'));
+  await expect(line).toBeVisible();
+  await send(sign('working', { slow: true }), sign('off', { slow: true }));
+  await expect(box).toHaveValue('one');
+  await expect(line).toBeVisible();
+  await box.press('Escape');
+  await expect(line).toHaveCount(0);
+  await send(sign('asking'), sign('off', { slow: true }));
+  await expect(line).toBeVisible();
+  await box.pressSequentially('x');
+  await expect(line).toHaveCount(0);
+  await send(sign('asking'), sign('off', { slow: true }));
+  await asked();
+  await instead.click();
+  await expect(line).toHaveCount(0);
+  expect(await asked()).toEqual(['after']);
+});
+
+test('the keyboard stays the box’s after a click on the words; with some of them selected Esc and Enter still work', async () => {
+  for (const [key, action] of [['Escape', 'cancel'], ['Enter', 'done']] as const) {
+    await box.fill('Dear you');
+    await begin();
+    await send(more('one two three'));
+    await live.click();
+    await expect(box).toBeFocused();
+    const at = (await live.boundingBox())!;
+    await shell.mouse.move(at.x + 8, at.y + 12);
+    await shell.mouse.down();
+    await shell.mouse.move(at.x + 60, at.y + 12, { steps: 3 });
+    await shell.mouse.up();
+    expect((await shell.evaluate(() => String(document.getSelection()))).length).toBeGreaterThan(2);
+    await asked();
+    await shell.keyboard.press(key);
+    expect(await asked()).toEqual([action]);
+    await send(back, sign('off'));
+    await shell.evaluate(() => document.getSelection()!.empty());
+  }
+});
+
+test('a long one as it ends: the cursor is in sight, at the end and in the middle; also with words that come all at once', async () => {
+  const words = Array.from({ length: 300 }, (_, i) => `word${i}`).join(' ');
+  for (const after of ['', ` ${words}`]) {
+    for (const atOnce of [false, true]) {
+      await box.fill(`start${after}`);
+      await box.evaluate((el: HTMLTextAreaElement) => el.setSelectionRange(5, 5));
+      await begin();
+      if (atOnce) await send(sign('working'), ['words', { text: words, how: 'all' }], sign('off'));
+      else await send(more(words), sign('working'), sign('off'));
+      await expect(box).toBeEditable();
+      await expect.poll(cursorInSight, `${after ? 'in the middle' : 'at the end'}${atOnce ? ', at once' : ''}`).toBe(true);
+    }
+  }
+});
+
+test('you scroll up to read while it goes on: it stays there, and follows again once you’re back', async () => {
+  await begin();
+  await send(more(Array.from({ length: 300 }, (_, i) => `word${i}`).join(' ')));
+  const top = () => live.evaluate((el) => el.scrollTop);
+  await expect.poll(top).toBeGreaterThan(50);
+  await live.evaluate((el) => void (el.scrollTop = 0));
+  await shell.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+  await send(more(' and more of it'));
+  await expect(live).toContainText('and more of it');
+  expect(await top()).toBe(0);
+  await live.evaluate((el) => void (el.scrollTop = el.scrollHeight));
+  await shell.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+  const was = await top();
+  await send(more(' on and on and on and on and on and on and on and on and on and on and on'));
+  await expect.poll(top).toBeGreaterThan(was);
+});
+
+test('offered words go in after a failure: the text is there once at every moment, and an empty last line is a line', async () => {
+  await box.fill('Dear');
+  await begin();
+  await send(more('one'), sign('working'), sign('failed', { why: 'part', kept: false, left: 'Mm.' }));
+  await expect(box).toHaveValue('Dear one');
+  await send(more(' Mm.'));
+  await expect(live).toHaveText('Dear one Mm.');
+  expect((await box.boundingBox())!.height).toBeLessThan(4);
+  await send(sign('off'));
+  await expect(box).toHaveValue('Dear one Mm.');
+
+  await box.fill('a\n');
+  const tall = (await box.boundingBox())!.height;
+  await box.evaluate((el: HTMLTextAreaElement) => el.setSelectionRange(0, 0));
+  await begin();
+  await send(more('b'));
+  await expect(live).toBeVisible();
+  expect(Math.abs((await live.boundingBox())!.height - tall)).toBeLessThanOrEqual(1);
+  await send(back, sign('off'));
 });

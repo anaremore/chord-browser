@@ -10,10 +10,17 @@ export const modelFolder = (root: string, kind: DictationKind): string => join(r
 /** Whether the model is there: the last of its files, and its list of words. What's in them is checked as they're loaded (the engine's worker). */
 const hasModel = (folder: string): boolean => ['encoder.data', 'tokens.txt'].every((name) => existsSync(join(folder, name)));
 
+/** What the system says of a computer, as what decides which model suits it. */
+export const asComputer = ({ platform, arch, cores, bytes }: { platform: string; arch: string; cores: number; bytes: number }): Parameters<typeof dictationDefault>[0] => ({
+  cores,
+  memoryGB: bytes / 2 ** 30,
+  mac: platform !== 'darwin' ? null : arch === 'arm64' ? 'apple' : 'intel',
+});
+
 /** The models that are here, and the one for this computer until you choose. */
 export const modelsHere = (root: string): { here: DictationKind[]; suits: DictationKind } => ({
   here: DICTATION_KINDS.filter((kind) => hasModel(modelFolder(root, kind))),
-  suits: dictationDefault({ cores: availableParallelism(), memoryGB: totalmem() / 2 ** 30, mac: process.platform !== 'darwin' ? null : process.arch === 'arm64' ? 'apple' : 'intel' }),
+  suits: dictationDefault(asComputer({ platform: process.platform, arch: process.arch, cores: availableParallelism(), bytes: totalmem() })),
 });
 
 /** The one that's used now. One you chose is never changed for another: while it isn't here there's none. */

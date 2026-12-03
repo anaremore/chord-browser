@@ -1056,6 +1056,32 @@ describe('words as you talk', () => {
     expect([t.sign(), t.words.length]).toEqual([at === null ? { is: 'off' } : { is: 'off', slow: true }, times.length]);
   });
 
+  it('you’ve chosen what to do about it: it isn’t said any more, however slow the rest is', async () => {
+    const t = steps();
+    t.talk(seconds(6));
+    for (const given of t.given.slice(0, 4)) given.says(' a', true, 2000);
+    await settle();
+    t.microphone().heard.samples(sound());
+    expect(t.sign()).toMatchObject({ is: 'listening', slow: true });
+    t.dictation.chose('w2');
+    t.dictation.chose('w1');
+    t.microphone().heard.samples(sound());
+    expect('slow' in t.sign()!).toBe(false);
+    t.done();
+    for (const given of t.given.slice(4)) given.says('', false, 9000);
+    await settle();
+    expect(t.sign()).toEqual({ is: 'off' });
+    // While it’s written to its end.
+    t.talk(seconds(6));
+    t.done();
+    for (const given of t.given.slice(-5, -3)) given.says(' a', true, 9000);
+    for (const given of t.given.filter((g) => g.session === 2).slice(0, 4)) given.says(' a', true, 2000);
+    await settle();
+    expect(t.sign()).toEqual({ is: 'working', slow: true });
+    t.dictation.chose('w1');
+    expect(t.sign()).toEqual({ is: 'working' });
+  });
+
   it('it’s found out only as it’s written to its end', async () => {
     const t = steps();
     t.talk(seconds(4));
@@ -1215,12 +1241,16 @@ describe('the steps', () => {
   it('each is there once all of it has come, and what came before goes back five steps', () => {
     expect([stepCame(0, stepEnd(0) - 1, false), stepCame(0, stepEnd(0), false), stepCame(1, stepEnd(0), false)]).toEqual([false, true, false]);
     const length = 20 * DICTATION_RATE;
-    for (let n = 1; n < 12; n++) {
-      const { before } = stepSound(n, length, copy(length));
-      const whole = Array.from({ length: n }, (_, i) => [...stepSound(i, length, copy(length)).samples]).flat();
+    const sound = copy(length);
+    // All the steps' own sound, one after the other.
+    const whole = new Int16Array(length);
+    let to = 0;
+    for (let n = 0; n < 12; n++) {
+      const { samples, before } = stepSound(n, length, sound);
       // The frames of a step start before its own sound, so it goes back to where the fifth last one's do.
-      const from = Math.max(0, n - 5) * STEP;
-      expect(Buffer.compare(Buffer.from(before.buffer), Buffer.from(Int16Array.from(whole.slice(from)).buffer)), String(n)).toBe(0);
+      expect(Buffer.compare(Buffer.from(before.buffer), Buffer.from(whole.slice(Math.max(0, n - 5) * STEP, to).buffer)), String(n)).toBe(0);
+      whole.set(samples, to);
+      to += samples.length;
     }
   });
 });

@@ -49,7 +49,7 @@ export interface EngineDeps {
 export interface Written {
   text: string;
   speech: boolean;
-  /** How long the engine took for it, from when it was given it. */
+  /** How long the engine took for it, from when it was given it. Of a step that had those before it to hear too: for each of them. */
   took: number;
 }
 
@@ -89,8 +89,9 @@ interface Run {
   ready: boolean;
   /** The last piece it answered: one that's next to it has no more to hear than itself. */
   last: { session: number; piece: number } | null;
-  /** When it was given the piece in hand. */
+  /** When it was given the piece in hand, and how many pieces' sound it has to hear for it. */
   since: number;
+  hears: number;
   gone: boolean;
   timer: ReturnType<typeof setTimeout> | null;
   whenGone: (() => void)[];
@@ -163,17 +164,21 @@ export class DictationEngine implements Writer {
     if (!this.over.has(session)) this.limitAfter(session);
   }
 
-  private limitAfter(session: number): void {
+  private limitAfter(session: number, ms = AFTER_MS): void {
     clearTimeout(this.over.get(session));
     this.over.set(
       session,
       setTimeout(() => {
+        // One that has the steps before its own to hear too may take the time it has for those.
+        const { job, run } = this;
+        const left = job?.session === session && run?.ready && run.hears > 1 ? run.since + PIECE_MS * run.hears - performance.now() : 0;
+        if (left > 0) return this.limitAfter(session, left);
         for (const job of this.waiting.splice(0)) {
           if (job.session === session) job.fail(new EngineError('slow'));
           else this.waiting.push(job);
         }
         if (this.job?.session === session && !this.job.cancelled) this.failed('slow');
-      }, AFTER_MS),
+      }, ms),
     );
   }
 
@@ -276,8 +281,8 @@ export class DictationEngine implements Writer {
     if (!run.ready) return;
     // One that hasn't heard the piece before this hears what came before it first, as long as several pieces.
     const heard = run.last?.session === job.session && run.last.piece === job.piece - 1;
-    const pieces = heard ? 1 : 1 + Math.ceil((job.before?.length ?? 0) / job.samples.length);
-    this.limit(run, PIECE_MS * pieces);
+    run.hears = heard ? 1 : 1 + Math.ceil((job.before?.length ?? 0) / job.samples.length);
+    this.limit(run, PIECE_MS * run.hears);
     run.since = performance.now();
     try {
       run.engine.send({ session: job.session, piece: job.piece, samples: job.samples, ...(job.before && { before: job.before }) });
@@ -287,7 +292,7 @@ export class DictationEngine implements Writer {
   }
 
   private start(): boolean {
-    const run: Run = { engine: null as unknown as EngineRun, ready: false, last: null, since: 0, gone: false, timer: null, whenGone: [] };
+    const run: Run = { engine: null as unknown as EngineRun, ready: false, last: null, since: 0, hears: 1, gone: false, timer: null, whenGone: [] };
     try {
       run.engine = this.deps.start(
         (message) => this.said(run, message),
@@ -324,7 +329,7 @@ export class DictationEngine implements Writer {
     this.limit(run, null);
     run.last = { session: job.session, piece: job.piece };
     this.job = null;
-    if (!job.cancelled) job.done({ text, speech: m.speech, took: performance.now() - run.since });
+    if (!job.cancelled) job.done({ text, speech: m.speech, took: (performance.now() - run.since) / run.hears });
     // It's slow, and it's getting there.
     if (this.over.has(job.session)) this.limitAfter(job.session);
     if (!this.has(job.session) && !this.talking.has(job.session)) this.forget(run);

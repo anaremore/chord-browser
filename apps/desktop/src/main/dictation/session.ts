@@ -143,9 +143,10 @@ interface Session {
   /** What's in the box already, as you talk, and how many pieces have been seen to. */
   said: string;
   seen: number;
-  /** Steps that took longer than they last, running; and that it's been said. */
+  /** Steps that took longer than they last, running; whether the box says so; and that you've chosen what to do about it. */
   behind: number;
   slow: boolean;
+  chosen: boolean;
   /** The audio before this is in pieces. */
   cut: number;
   problem: DictationProblem | null;
@@ -190,7 +191,7 @@ export class Dictation {
     // Someone told that the last one is over may have started another.
     if (this.session) return 'no';
     // A copy: the words go where it was started, whatever the caller does with its own.
-    const session: Session = { place: { ...place }, writer, tidies: this.deps.tidies(), audio: new HeldAudio(), id: ++this.ids, is: 'asking', capture: null, closed: false, pieces: [], said: '', seen: 0, behind: 0, slow: false, cut: 0, problem: null, left: '', focused: true, alone: null, stall: null, timer: null };
+    const session: Session = { place: { ...place }, writer, tidies: this.deps.tidies(), audio: new HeldAudio(), id: ++this.ids, is: 'asking', capture: null, closed: false, pieces: [], said: '', seen: 0, behind: 0, slow: false, chosen: false, cut: 0, problem: null, left: '', focused: true, alone: null, stall: null, timer: null };
     session.timer = setTimeout(() => this.fail(session, 'missing', false), ASK_MS);
     this.session = session;
     // The sign first: the microphone never opens with nothing to show for it.
@@ -244,6 +245,15 @@ export class Dictation {
     this.lock();
     // Failed before, or just now: a piece that had failed while you talked is said as the computer sleeps.
     if (this.session?.is === 'failed') this.drop(this.session);
+  }
+
+  /** *Write when I stop instead*: that it's too slow isn't said any more. (What you do next shows it.) */
+  chose(window: string): void {
+    const session = this.of(window);
+    if (!session) return;
+    session.slow = false;
+    session.chosen = true;
+    if (session.is === 'working') this.show(session, { is: 'working' });
   }
 
   /** Esc and ✕, or the failure's line closed, typed over or sent past: over, and nothing is kept. */
@@ -473,7 +483,7 @@ export class Dictation {
   /** Whether the engine keeps up with you. Once it clearly doesn't, the box says so, and goes on. */
   private pace(session: Session, took: number): void {
     session.behind = took > STEP_MS ? session.behind + 1 : 0;
-    if (session.slow || (session.behind < SLOW_STEPS && took < SLOW_STEPS * STEP_MS)) return;
+    if (session.slow || session.chosen || (session.behind < SLOW_STEPS && took < SLOW_STEPS * STEP_MS)) return;
     session.slow = true;
     // (Listening, the next sound shows it.)
     if (session.is === 'working') this.show(session, { is: 'working', slow: true });

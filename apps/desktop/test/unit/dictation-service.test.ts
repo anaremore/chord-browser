@@ -6,10 +6,10 @@ import { join } from 'node:path';
 import { DICTATION_KINDS, type DictationKind } from '@chord/core';
 import { NEMOTRON, PARAKEET } from '@chord/core/speech-models';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Heard } from '../../src/main/dictation/session';
+import { Dictation, type Heard } from '../../src/main/dictation/session';
 import { quitInOrder, QUIT_LIMIT_MS } from '../../src/main/quit';
 
-const made = vi.hoisted(() => ({ packaged: false, opened: [] as string[], power: null as unknown, microphones: [] as { heard: unknown; options: unknown; closed: number; finished: number }[], engines: [] as { options: unknown; said: (message: unknown) => void; ended: () => void; sent: { session: number; piece: number }[]; told: number }[] }));
+const made = vi.hoisted(() => ({ packaged: false, opened: [] as string[], power: null as unknown, microphones: [] as { heard: unknown; options: unknown; closed: number; finished: number }[], engines: [] as { options: unknown; said: (message: unknown) => void; ended: () => void; sent: { session: number; piece: number }[]; told: number; forgot: number }[] }));
 vi.mock('electron', async () => {
   const { EventEmitter: Emitter } = await import('node:events');
   made.power = new Emitter();
@@ -24,9 +24,9 @@ vi.mock('../../src/main/dictation/microphone', () => ({
 }));
 vi.mock('../../src/main/dictation/page', () => ({
   startEnginePage: (options: unknown, said: (message: unknown) => void, ended: () => void) => {
-    const engine = { options, said, ended, sent: [] as { session: number; piece: number }[], told: 0 };
+    const engine = { options, said, ended, sent: [] as { session: number; piece: number }[], told: 0, forgot: 0 };
     made.engines.push(engine);
-    return { send: (piece: { session: number; piece: number }) => void engine.sent.push(piece), forget: () => undefined, end: () => void engine.told++ };
+    return { send: (piece: { session: number; piece: number }) => void engine.sent.push(piece), forget: () => void engine.forgot++, end: () => void engine.told++ };
   },
 }));
 vi.mock('../../src/main/dictation/memory', () => ({ lowMemory: () => false, memoryNow: () => ({}) }));
@@ -275,34 +275,58 @@ it.each([
   expect(made.opened).toEqual(opened);
 });
 
-it('another model is chosen: what’s under way is over, and the next one’s engine starts once the last one’s has gone', async () => {
+it('another model is chosen: a dictation is written to its end first, one that failed stays to be tried again, and the next model’s engine starts once the last one’s has gone', async () => {
   const t = setup();
   t.talk();
   const first = made.engines.at(-1)!;
   t.world.kind = 'live';
   t.service.modelChanged();
-  expect([t.signs().at(-1), first.told]).toEqual(['off', 1]);
-  // At once, while that one's process is still there.
-  t.talk();
-  expect(made.engines).toHaveLength(1);
+  expect([t.signs().at(-1), first.told]).toEqual(['listening', 0]);
+  t.service.act('w1', 'done');
+  t.heard().finished();
+  first.said({ says: 'ready' });
+  // It crashes, and the next never loads.
   first.ended();
+  await vi.advanceTimersByTimeAsync(61_000);
+  made.engines.at(-1)!.ended();
+  expect(t.signs().at(-1)).toBe('failed');
+  const tried = made.engines.length;
+  t.service.act('w1', 'again');
+  const again = made.engines.at(-1)!;
+  expect([made.engines.length, (again.options as { model: { pinned: unknown } }).model.pinned]).toEqual([tried + 1, PARAKEET]);
+  again.said({ says: 'ready' });
+  const { session, piece } = again.sent.at(-1)!;
+  again.said({ says: 'tokens', session, piece, tokens: Uint16Array.of(0), speech: true });
   await vi.advanceTimersByTimeAsync(0);
-  expect(made.engines.map(({ options }) => (options as { model: { pinned: unknown } }).model.pinned)).toEqual([PARAKEET, NEMOTRON]);
+  expect([t.words(), t.signs().at(-1), again.told]).toEqual([['hello'], 'off', 1]);
+  // At once, while that one's process is still there.
+  const before = made.engines.length;
+  t.talk();
+  expect(made.engines).toHaveLength(before);
+  again.ended();
+  await vi.advanceTimersByTimeAsync(0);
+  expect((made.engines.at(-1)!.options as { model: { pinned: unknown } }).model.pinned).toBe(NEMOTRON);
   // And back, told to end before it ever started: it doesn't.
+  expect(made.engines.at(-1)!.forgot).toBe(0);
+  t.service.act('w1', 'cancel');
+  expect(made.engines.at(-1)!.forgot).toBe(1);
+  await vi.advanceTimersByTimeAsync(0);
   t.world.kind = 'after';
   t.service.modelChanged();
   t.talk();
+  t.service.act('w1', 'cancel');
   t.world.kind = 'live';
-  t.service.modelChanged();
+  await vi.advanceTimersByTimeAsync(0);
   made.engines.at(-1)!.ended();
   await vi.advanceTimersByTimeAsync(0);
-  expect(made.engines).toHaveLength(2);
+  expect(made.engines).toHaveLength(before + 1);
 });
 
 it('another model is chosen, and the last one’s process won’t go: the next never starts beside it, and it’s said that it couldn’t', async () => {
   const t = setup();
   t.talk();
   const first = made.engines.at(-1)!;
+  t.service.act('w1', 'cancel');
   t.world.kind = 'live';
   t.service.modelChanged();
   t.talk();
@@ -323,6 +347,10 @@ it('the model that’s used already is chosen: nothing is over', () => {
   t.talk();
   t.service.modelChanged();
   expect([t.signs().at(-1), made.engines.at(-1)!.told]).toEqual(['listening', 0]);
+  // Nor between two: its engine stays for the next.
+  t.service.act('w1', 'cancel');
+  t.service.modelChanged();
+  expect(made.engines.at(-1)!.told).toBe(0);
 });
 
 it('another model is taken with no word of a change: the last one’s engine goes all the same', async () => {
@@ -384,6 +412,35 @@ describe('words as you talk, in the window', () => {
       await vi.advanceTimersByTimeAsync(0);
     }
     expect([t.all().map(({ text }) => text).join(''), t.signs().at(-1), t.engine.told]).toEqual(['hello there', 'off', 1]);
+    // It isn’t said any more that it’s too slow.
+    const slow = await live();
+    const chose = vi.spyOn(Dictation.prototype, 'chose');
+    slow.service.act('w1', 'after');
+    expect(chose.mock.calls).toEqual([['w1']]);
+    chose.mockRestore();
+    slow.service.act('w1', 'cancel');
+    made.engines.forEach((engine) => engine.ended());
+    // It fails instead: the sound, or the words that are offered, stay for Try again, and the other model waits.
+    const bad = await live();
+    bad.service.act('w1', 'after');
+    bad.world.kind = 'after';
+    bad.service.modelChanged();
+    bad.heard().finished();
+    bad.engine.said({ says: 'failed', session: bad.engine.sent.at(-1)!.session, piece: bad.engine.sent.at(-1)!.piece });
+    for (let i = 0; i < 8 && bad.signs().at(-1) !== 'failed'; i++) {
+      made.engines.forEach((engine) => engine.ended());
+      await vi.advanceTimersByTimeAsync(61_000);
+    }
+    expect(bad.signs().at(-1)).toBe('failed');
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(bad.signs().at(-1)).toBe('failed');
+    made.engines.forEach((engine) => engine.ended());
+    const engines = made.engines.length;
+    bad.service.act('w1', 'again');
+    expect([bad.signs().at(-1), made.engines.length, (made.engines.at(-1)!.options as { model: { pinned: unknown } }).model.pinned]).toEqual(['working', engines + 1, NEMOTRON]);
+    bad.service.act('w1', 'cancel');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(made.engines.at(-1)!.told).toBe(1);
     // With none under way it’s at once.
     const idle = setup();
     idle.service.act('w1', 'after');

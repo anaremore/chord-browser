@@ -9,17 +9,17 @@
 import { createHash } from 'node:crypto';
 import { createReadStream, createWriteStream, cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { pathToFileURL } from 'node:url';
+import { testTempBase } from '../test-temp.mjs';
 import { split } from './split.mjs';
 
 const root = resolve(import.meta.dirname, '../..');
 const to = resolve(process.argv[2] ?? 'share');
 const { rolldown } = await import(pathToFileURL(createRequire(join(root, 'apps/desktop/package.json')).resolve('rolldown')).href);
-const list = join(tmpdir(), `speech-models-${process.pid}.mjs`);
+const list = join(testTempBase(), `speech-models-${process.pid}.mjs`);
 const bundle = await rolldown({ input: join(root, 'packages/core/src/speech-models.ts'), platform: 'node', logLevel: 'warn' });
 await bundle.write({ file: list, format: 'esm' });
 await bundle.close();
@@ -40,7 +40,14 @@ const at = (model, file) => `https://huggingface.co/${model.source.repository}/r
 
 for (const [model, name] of [[PARAKEET, 'speech-model'], [NEMOTRON, 'speech-model-live']]) {
   const folder = join(to, name);
-  if (existsSync(join(folder, 'tokens.txt'))) continue;
+  // Also what was here already, or came out of a cache.
+  const check = async () => {
+    for (const { name: file, sha256: right } of model.files) if ((await sha256(join(folder, file))) !== right) throw new Error(`${model.name}: ${file} isn’t the right one. Delete ${folder}.`);
+  };
+  if (existsSync(join(folder, 'tokens.txt'))) {
+    await check();
+    continue;
+  }
   const published = join(to, `${name}-published`);
   mkdirSync(published, { recursive: true });
   mkdirSync(folder, { recursive: true });
@@ -50,7 +57,7 @@ for (const [model, name] of [[PARAKEET, 'speech-model'], [NEMOTRON, 'speech-mode
   }
   split(join(published, model.split.from), join(folder, model.split.graph), join(folder, model.split.data));
   for (const { name: file } of model.source.files) if (file !== model.split.from) cpSync(join(published, file), join(folder, file));
-  for (const { name: file, sha256: right } of model.files) if ((await sha256(join(folder, file))) !== right) throw new Error(`${model.name}: ${file} came out wrong.`);
+  await check();
   rmSync(published, { recursive: true });
   console.log(`${name}: ${model.name}`);
 }

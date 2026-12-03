@@ -7,7 +7,7 @@ import { DICTATION_MODEL_IDS, dictationDefault, type DictationKind } from '@chor
 import { SPEECH_MODEL_PART } from '@chord/core/speech-model';
 import { speechModelFor, SPEECH_MODELS } from '@chord/core/speech-models';
 import { describe, expect, it } from 'vitest';
-import { modelFolder, modelInUse, modelsHere } from '../../src/main/dictation/model';
+import { asComputer, modelFolder, modelInUse, modelsHere } from '../../src/main/dictation/model';
 
 const BOTH: DictationKind[] = ['live', 'after'];
 
@@ -30,11 +30,20 @@ it.each<[number, number, 'apple' | 'intel' | null, DictationKind]>([
   [8, 7.7, null, 'live'],
   [2, 16, null, 'after'],
   [3, 32, null, 'after'],
-  [8, 5.9, null, 'after'],
+  [8, 7.4, null, 'after'],
   [8, 8, 'apple', 'after'],
   [8, 16, 'apple', 'live'],
   [12, 64, 'intel', 'after'],
 ])('%d processors, %d GB, a Mac: %s. %s', (cores, memoryGB, mac, kind) => expect(dictationDefault({ cores, memoryGB, mac })).toBe(kind));
+
+it.each([
+  ['darwin', 'arm64', 'apple'],
+  ['darwin', 'x64', 'intel'],
+  ['win32', 'arm64', null],
+  ['win32', 'x64', null],
+  ['linux', 'x64', null],
+])('%s on %s: a Mac’s processor is %s, and a GB is 1,024 MB', (platform, arch, mac) =>
+  expect(asComputer({ platform, arch, cores: 6, bytes: 8 * 1024 ** 3 })).toEqual({ cores: 6, memoryGB: 8, mac }));
 
 it('a model is here once the last of its files and its words are', () => {
   const root = mkdtempSync(join(tmpdir(), 'chord-models-'));

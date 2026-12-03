@@ -1042,7 +1042,7 @@ function Composer({ view, provider, model, draftSeed, platform }: { view: Assist
         </ul>
       )}
       <div className={styles.inputRow} data-dictating={dictating.on || undefined}>
-        {dictating.live && <LiveText live={dictating.live} share={share} />}
+        {dictating.live && <LiveText live={dictating.live} share={share} input={input} />}
         <textarea
           ref={input}
           className={styles.input}

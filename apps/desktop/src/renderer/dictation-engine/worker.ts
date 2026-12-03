@@ -10,20 +10,12 @@ import { SPEECH_MODELS, type SpeechModel } from '@chord/core/speech-models';
 import * as ort from 'onnxruntime-web/wasm';
 import { LIVE_FRAMES } from '@chord/core';
 import { features, MELS } from './features';
-import { writer, type Step } from './live';
+import { answers, liveWrites, type Piece, type Start, type Writes } from './answers';
+import { writer } from './live';
 import { hasSpeech, speechIn, type Detect } from './speech';
 import { detectorFrom } from './detector';
 import { aVoice } from './voice';
 import { findTokens, type WordModel } from './words';
-
-interface Start {
-  threads: number;
-  check: boolean;
-  /** Which model, by its id. */
-  model: string;
-}
-/** What a model that writes piece by piece hears is each by itself. */
-type Piece = Omit<Step, 'before'> & Partial<Step>;
 
 /** How many numbers the model remembers of what's been said: two layers of 640. */
 const MEMORY = [2, 1, 640] as const;
@@ -54,12 +46,6 @@ async function modelFile({ files }: SpeechModel, name: string): Promise<Uint8Arr
 }
 
 const OPTIONS: ort.InferenceSession.SessionOptions = { executionProviders: ['wasm'], graphOptimizationLevel: 'all', enableCpuMemArena: false };
-
-interface Writes {
-  write(piece: Piece): Promise<{ tokens: Uint16Array; speech: boolean }>;
-  /** The dictation is over. */
-  forget(): void;
-}
 
 /** The speech detector (speech.ts), a small model of its own, in the app. */
 async function detector(): Promise<Detect> {
@@ -137,10 +123,7 @@ async function load(pinned: SpeechModel): Promise<Writes> {
       },
       pinned.blank,
     );
-    return {
-      write: async ({ session, piece, samples, before = new Int16Array() }) => ({ speech: await speechIn(samples, detect), tokens: Uint16Array.from(await own.write({ session, piece, samples, before })) }),
-      forget: own.forget,
-    };
+    return liveWrites(own, (samples) => speechIn(samples, detect));
   }
 
   const write: Writes['write'] = async ({ samples }) => {
@@ -186,21 +169,8 @@ self.addEventListener(
   'message',
   (event: MessageEvent) => {
     const port = event.ports[0]!;
-    let engine: Writes | undefined;
-    port.onmessage = async ({ data }: MessageEvent<Start | Piece | { forget: true }>) => {
-      if ('forget' in data) return engine?.forget();
-      if ('threads' in data) {
-        engine = await start(data).catch(() => undefined);
-        port.postMessage({ says: engine ? 'ready' : 'cant' });
-        return;
-      }
-      const { session, piece } = data;
-      try {
-        port.postMessage({ says: 'tokens', session, piece, ...(await engine!.write(data)) });
-      } catch {
-        port.postMessage({ says: 'failed', session, piece });
-      }
-    };
+    const hears = answers(start, (message) => port.postMessage(message));
+    port.onmessage = ({ data }: MessageEvent<Start | Piece | { forget: true }>) => hears(data);
   },
   { once: true },
 );
