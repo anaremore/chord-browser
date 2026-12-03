@@ -59,8 +59,6 @@ test('at 150% in the smallest browser window, Chord’s cards, command bar, exte
       window.setSize(width, height);
     });
     await expect.poll(() => shell.evaluate(() => innerWidth)).toBeLessThanOrEqual(482);
-    // Its full smallest height, 480 of Chord's: a screen too short for that (headless Weston's 640) gives it less.
-    const tall = await app.evaluate(({ screen }) => screen.getPrimaryDisplay().workAreaSize.height >= 720);
 
     const { windowId } = await where(shell);
     const open = async (path: string) => {
@@ -118,8 +116,7 @@ test('at 150% in the smallest browser window, Chord’s cards, command bar, exte
     await expect(overlay.getByRole('option').first()).toBeVisible();
     const bar = overlay.getByRole('dialog', { name: 'New tab' });
     await expect.soft.poll(() => bar.evaluate((el) => (el.getBoundingClientRect().left >= 0 && el.getBoundingClientRect().right <= innerWidth + 1 ? 'between the sides' : JSON.stringify(el.getBoundingClientRect()))), { message: 'command bar' }).toBe('between the sides');
-    // All of it where the window has its height: its list of results doesn't scroll, so a shorter one can't hold it.
-    if (tall) await expect.soft.poll(() => cut(overlay), { message: 'command bar' }).toEqual([]);
+    await expect.soft.poll(() => cut(overlay), { message: 'command bar' }).toEqual([]);
     await overlay.keyboard.press('Escape');
 
     await shell.getByRole('button', { name: 'Extensions' }).first().click();

@@ -7,7 +7,8 @@
  * be in what was drawn last. So each tab's frames are remembered as they come (`followFrames`).
  *
  * Only frames. An image, a video or a background that the page itself shows from such a site is in the picture, and reader
- * view keeps a page's images (#751).
+ * view keeps a page's images. Decided, and said in Settings under *Never read* (#751): hiding them as it's taken would change the
+ * page, and refusing would cost pictures of ordinary ones.
  */
 import { isNeverReadable } from '@chord/core';
 import type { WebContents } from 'electron';

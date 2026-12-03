@@ -561,6 +561,14 @@ export function App({ info: infoSource, mirror, toasts }: { info: Live<SystemInf
     peekTimer.current = setTimeout(() => setPeek(open), delay);
   };
   const keepPeek = () => clearTimeout(peekTimer.current);
+  // While something of its own is dragged it stays, wherever the pointer goes: dnd-kit takes the pointer's events, so the sidebar
+  // hears that it left and nothing more, and would go from under the hand (#761). Let go outside it, it goes as ever.
+  const dragging = useRef(false);
+  const onDragging = (on: boolean, inside: boolean) => {
+    dragging.current = on;
+    if (on || inside) keepPeek();
+    else schedulePeek(false, PEEK_DELAY_MS);
+  };
   // Right after you hide the sidebar the pointer is still on the toggle: it peeks only once the pointer has left it.
   // Docking, or turning the peek off, puts it away.
   const peekArmed = useRef(false);
@@ -671,7 +679,7 @@ export function App({ info: infoSource, mirror, toasts }: { info: Live<SystemInf
             onPointerMove={() => peeking && keepPeek()}
             // Lifting the shell above the page tells it the pointer left, though it never moved (no element it went to):
             // only a real move out of the sidebar, onto the bar or the page, puts it away.
-            onPointerLeave={(e) => peeking && e.relatedTarget !== null && schedulePeek(false, PEEK_DELAY_MS)}
+            onPointerLeave={(e) => peeking && !dragging.current && e.relatedTarget !== null && schedulePeek(false, PEEK_DELAY_MS)}
             onKeyDown={(e) => {
               if (peeking && e.key === 'Escape') setPeek(false);
             }}
@@ -713,7 +721,7 @@ export function App({ info: infoSource, mirror, toasts }: { info: Live<SystemInf
             </div>
 
             {/* One drag space: tabs move between lists, onto Favorites, and onto chords in the switcher. */}
-            <SidebarDnd state={state} chordId={chord?.id ?? ''} windowId={windowId} frame={dropHost} onLift={lift} current={mirror.get}>
+            <SidebarDnd state={state} chordId={chord?.id ?? ''} windowId={windowId} frame={dropHost} onLift={lift} onDragging={onDragging} current={mirror.get}>
               {!isPrivate && <FavoritesRow state={state} windowId={windowId} activeId={activeId} appearance={appearance} />}
 
               <div ref={trackRef} className={styles.paneTrack} data-swiping={swipe.ghosts.length > 0 || swipe.paneMotion !== null || undefined}>

@@ -77,3 +77,16 @@ export function lookedUpHosts(file: string): Set<string> {
   }
   return hosts;
 }
+
+/**
+ * Everything the log says about looking names up, as text to search for a name of the test's own. Unlike `contactedHosts` it has
+ * the lookups WebRTC makes, which don't go through the resolver's usual events.
+ */
+export function lookups(file: string): string {
+  const log = parse(readFileSync(file, 'utf8'));
+  const names = new Map(Object.entries(log.constants.logEventTypes).map(([name, id]) => [id, name]));
+  return log.events
+    .filter((event) => /^(HOST_RESOLVER|DNS)_/.test(names.get(event.type) ?? ''))
+    .map((event) => JSON.stringify(event.params ?? {}))
+    .join('\n');
+}
