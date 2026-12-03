@@ -260,19 +260,18 @@ export class Dictation {
   cancel(window: string): void {
     const session = this.of(window);
     if (!session) return;
-    // After a failure the words that came stay: what's closed is its line.
-    this.drop(session, session.said !== '' && session.is !== 'failed');
+    this.drop(session);
   }
 
-  /** The window's box is another chat's now, or there's none (null): over, if it was for another. */
+  /** The window's box is another chat's now, or there's none (null): over, if it was for another. What came as you talked stays in that chat's. */
   moved(window: string, chat: string | null): void {
     const session = this.of(window);
-    if (session && session.place.chat !== chat) this.drop(session);
+    if (session && session.place.chat !== chat) this.drop(session, 'stays');
   }
 
-  /** The same for whichever window has it: Ctrl+. / ⌘., the assistant or dictation turned off, another engine, address, model or key. */
+  /** The same for whichever window has it, and what came stays in its box: Ctrl+. / ⌘., the assistant or dictation turned off, another engine, address, model or key. */
   cancelAll(): void {
-    if (this.session) this.drop(this.session);
+    if (this.session) this.drop(this.session, 'stays');
   }
 
   /** Chord quits: over, and none starts any more. */
@@ -540,12 +539,12 @@ export class Dictation {
     try {
       if (!steps) this.deps.put(session.place, text, 'all', ends);
       // What showed as you talked is as it came; what stays is tidied, once.
-      else if (ends || text !== session.said.trim()) this.deps.put(session.place, text, 'whole', ends);
+      else if (ends || text !== session.said) this.deps.put(session.place, text, 'whole', ends);
     } catch {
       // They're not in the box, and they're written down: Try again puts them there.
       return this.fail(session, 'engine', true);
     }
-    if (!left || this.session !== session) return this.drop(session);
+    if (!left || this.session !== session) return this.drop(session, 'done');
     session.left = left;
     this.fail(session, 'part', false);
   }
@@ -564,19 +563,25 @@ export class Dictation {
     this.show(session, { is: 'failed', why, kept, left: session.left });
   }
 
-  /** Over, with nothing left of it. `back`: nor in the box. */
-  private drop(session: Session, back = false): void {
+  /**
+   * Over, with nothing left of it: what came as you talked is taken back too, and the box is as it was. Unless it `stays`, which is for who ends it
+   * to say: it's done, or you stopped everything, went to another chat or quit, where words you said would be lost with no word of it (plan.md).
+   */
+  private drop(session: Session, words: 'back' | 'stays' | 'done' = 'back'): void {
     // It's over already, and another may have the box by now.
     if (this.session !== session) return;
     this.session = null;
+    // You're not in its window, and never were as it listened: nothing of that is anyone's.
+    const back = words === 'back' || session.alone !== null;
     this.clear(session);
     this.shut(session);
     this.wipe(session);
     quietly(() => session.writer.cancel(session.id));
-    if (back) quietly(() => this.deps.takeBack(session.place));
+    // After a failure they're in the box already, and what's closed is its line.
+    if (back && session.said !== '' && session.is !== 'failed') quietly(() => this.deps.takeBack(session.place));
     // Someone told of it may have started another there: its sign stays.
     if (this.of(session.place.window)) return;
-    quietly(() => this.deps.show(session.place, { is: 'off', ...slow(session) }));
+    quietly(() => this.deps.show(session.place, { is: 'off', ...slow(session), ...(words === 'stays' && !back && session.said !== '' && { stopped: true }) }));
   }
 
   private shut(session: Session): void {

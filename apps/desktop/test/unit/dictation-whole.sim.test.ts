@@ -153,6 +153,8 @@ async function run(sim: Sim): Promise<void> {
     box = '';
     failed = false;
     let meddled = false;
+    /** What was in the box as it was ended before you were done, and whether that stays. */
+    let ended: { box: string; stays: boolean } | null = null;
     const began = pages.flatMap(({ sent }) => sent).length;
     const started = service.act('w1', 'start');
     const live = kind === 'live';
@@ -163,6 +165,13 @@ async function run(sim: Sim): Promise<void> {
       continue;
     }
     const heard = made.microphones.at(-1)!.heard as Heard;
+    // The system's question took the keyboard, and you don't come back: it's over in a second, with nothing written down.
+    if (rng.chance(0.2)) {
+      sim.log('left');
+      service.blur('w1');
+      ended = { box: '', stays: false };
+      meddled = true;
+    }
     heard.started();
     look();
     let samples = 0;
@@ -174,6 +183,7 @@ async function run(sim: Sim): Promise<void> {
       meddled = true;
       const what = rng.pick(['cancel', 'stopAll', 'model', 'after', 'low'] as const);
       sim.log(what);
+      const had = { box, stays: what === 'stopAll' };
       if (what === 'cancel' || what === 'after') service.act('w1', what);
       else if (what === 'stopAll') service.stopAll();
       else if (what === 'low') made.low = !made.low;
@@ -182,6 +192,7 @@ async function run(sim: Sim): Promise<void> {
         changed();
       }
       await time(0);
+      if (!ended && (what === 'cancel' || what === 'stopAll')) ended = had;
     }
     if (sign.is === 'listening') {
       sim.log('done');
@@ -202,6 +213,8 @@ async function run(sim: Sim): Promise<void> {
     }
     invariant(sign.is === 'off', `it’s still ${sign.is} two hours after Done`);
     const words = box.trim() ? box.trim().split(/\s+/) : [];
+    // Ended with no Done: the box is as it was, or has what had come, and nothing comes after.
+    if (ended) invariant(box === (ended.stays ? ended.box : ''), `ended, and the box has “${box}”, not “${ended.stays ? ended.box : ''}”`);
     if (!meddled) {
       let steps = 0;
       if (live) while (stepCame(steps, samples, true)) steps++;

@@ -14,7 +14,7 @@ function ear() {
   const own: LiveModel<number, string> = {
     hear: (data, memory) => (heard.push({ data, memory }), Promise.resolve({ places: 14, memory: (memory ?? 0) + 1 })),
     expect: (token, state) => Promise.resolve(`${state ?? ''}${token} `),
-    score: () => Promise.resolve([0, 1]),
+    forget: () => undefined, score: () => Promise.resolve([0, 1]),
   };
   return { heard, ...writer(own, 1) };
 }

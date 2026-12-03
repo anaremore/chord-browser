@@ -284,6 +284,8 @@ test('a new chat gets its id while you talk: the words are its own, and go on', 
   await send(more(' Mm.'));
   await expect(live).toHaveText('other words Mm.');
   await send(back, sign('off'), ['state', { ...state, was: null }]);
+  // Its own draft again, before the next one begins.
+  await expect(box).not.toHaveValue(/other words/);
   await mainSays(true);
 });
 
@@ -300,6 +302,18 @@ test('the words, tidied as it ends: all of them anew, in one Undo', async () => 
   await expect(said()).toContainText('Done');
   await undo();
   await expect(box).toHaveValue('It');
+});
+
+test('stopped, and not done: what came goes in the box, and it isn’t said that it’s done', async () => {
+  await box.fill('');
+  await begin();
+  await send(more('so far'));
+  await expect(live).toHaveText('so far');
+  await expect(said()).toHaveText('Listening');
+  await send(sign('off', { stopped: true }));
+  await expect(box).toHaveValue('so far');
+  await shell.waitForTimeout(100);
+  await expect(said()).toHaveText('Listening');
 });
 
 test('another dictation after one that failed, or after you typed, begins where the cursor is', async () => {

@@ -56,7 +56,8 @@ export type DictationProblem = 'refused' | 'missing' | 'nothing' | 'part' | 'eng
 
 /** What the box shows. `level` is how loud it is now, from 0 to 1. `kept`: Try again can write the same audio down. `left`: words with no speech behind them, which go in the box only if you say so; empty when there are none. `slow`: this computer doesn't keep up with words as you talk. */
 export type DictationSign =
-  | { is: 'off'; slow?: boolean }
+  /** `stopped`: it wasn't done, and what had come stays in the box all the same. */
+  | { is: 'off'; slow?: boolean; stopped?: boolean }
   | { is: 'asking' }
   | { is: 'listening'; level: number; seconds: number; slow?: boolean }
   | { is: 'working'; slow?: boolean }
@@ -107,7 +108,7 @@ export function heldKey(held: HeldKey, event: HeldKeyEvent, on: boolean): { held
 /** Words into a message at the cursor, with a space on either side where one is missing. */
 export function wordsAt(before: string, words: string, after: string): string {
   // A straight quote opens after a space, and closes before one.
-  const lead = before && !/(?:^|[\s([{“‘/-])["']*$/u.test(before) ? ' ' : '';
-  const trail = after && !/^["']*(?:$|[\s.,;:!?)\]}”’])/u.test(after) ? ' ' : '';
+  const lead = before && !/^\s/.test(words) && !/(?:^|[\s([{“‘/-])["']*$/u.test(before) ? ' ' : '';
+  const trail = after && !/\s$/.test(words) && !/^["']*(?:$|[\s.,;:!?)\]}”’])/u.test(after) ? ' ' : '';
   return lead + words + trail;
 }

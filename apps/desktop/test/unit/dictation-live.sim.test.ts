@@ -24,6 +24,10 @@ interface Talk {
   /** In the box, by step. */
   box: number[];
   ended: 'taken back' | null;
+  /** You left its window while the system asked, and aren't back: what it hears is nobody's. */
+  alone: boolean;
+  /** You've stopped everything or left the chat: what came by then stays. */
+  stays: boolean;
 }
 
 async function run(sim: Sim): Promise<void> {
@@ -38,7 +42,6 @@ async function run(sim: Sim): Promise<void> {
   const check = (ok: boolean, what: string) => {
     if (!ok) wrong ??= what;
   };
-  let cancelling: string | null = null;
   /** Something ends it, now: what's over without that has all of its words in the box. */
   let ending = false;
   const end = (what: () => void) => {
@@ -54,7 +57,7 @@ async function run(sim: Sim): Promise<void> {
     {
       may: () => true,
       capture: (heard) => {
-        const talk: Talk = { place: starting!, heard, closed: false, sent: 0, steps: new Map(), box: [], ended: null };
+        const talk: Talk = { place: starting!, heard, closed: false, sent: 0, steps: new Map(), box: [], ended: null, alone: false, stays: false };
         talks.push(talk);
         return { finish: () => undefined, close: () => void (talk.closed = true) };
       },
@@ -89,6 +92,11 @@ async function run(sim: Sim): Promise<void> {
           check(talk.sent === 0 || stepEnd(given) >= talk.sent + TAIL, `over by itself with sound left: ${given}, ${talk.sent}`);
           for (const [n, { text }] of talk.steps) check(!text || talk.box.includes(n) === counts(talk, n), `over by itself, and step ${n} is wrong`);
         }
+        // However it ends: what came is as it was said it stays, and otherwise the box is as it was. (After a failure, its line alone goes.)
+        if (sign.is === 'off' && talk && ['listening', 'working'].includes(is(place.window)) && talk.box.length > 0) {
+          const stays = !talk.alone && (talk.stays || !ending);
+          check((talk.ended === null) === stays, stays ? 'what came was taken out' : 'what came was left there');
+        }
         if (sign.is === 'off') signs.delete(place.window);
         else signs.set(place.window, sign);
       },
@@ -112,7 +120,7 @@ async function run(sim: Sim): Promise<void> {
       tidies: () => true,
       takeBack: (place) => {
         const talk = talks.at(-1)!;
-        check(cancelling === place.window && talk.box.length > 0 && talk.ended === null, 'taken out only when you cancel, and once');
+        check(place.window === talk.place.window && talk.box.length > 0 && talk.ended === null, 'taken out there, and once');
         talk.ended = 'taken back';
       },
     },
@@ -125,6 +133,8 @@ async function run(sim: Sim): Promise<void> {
     starting = { window: window(), chat: rng.pick(['c1', 'c2']) };
     const place = starting;
     end(() => dictation.start(place));
+    // The system's question may take the keyboard.
+    if (rng.chance(0.3)) blur(place.window);
   };
   const talk = (tenths: number) => {
     for (; tenths > 0; tenths--) {
@@ -135,13 +145,22 @@ async function run(sim: Sim): Promise<void> {
       now.heard.samples(Int16Array.from({ length: DICTATION_RATE / 10 }, (_, i) => ((sent + i) % 30_000) + 1));
     }
   };
-  const cancel = (w: string) => {
+  /** These keep what came: plan.md, *It ends as before*. */
+  const keep = (what: () => void) => {
     const now = talks.at(-1);
-    const going = now && now.place.window === w && ['listening', 'working'].includes(is(w)) && now.box.length > 0;
-    cancelling = w;
-    end(() => dictation.cancel(w));
-    cancelling = null;
-    if (going) check(now.ended === 'taken back', 'what came was left there');
+    if (now) now.stays = true;
+    end(what);
+    if (now) now.stays = false;
+  };
+  const blur = (w: string) => {
+    const now = talks.at(-1);
+    if (now?.place.window === w && is(w) === 'asking') now.alone = true;
+    end(() => dictation.blur(w));
+  };
+  const focus = (w: string) => {
+    const now = talks.at(-1);
+    if (now?.place.window === w) now.alone = false;
+    dictation.focus(w);
   };
   const steps: [string, () => void][] = [
     ['start', start],
@@ -156,13 +175,13 @@ async function run(sim: Sim): Promise<void> {
     ['not written down', () => void (rng.chance(0.5) && answers.splice(rng.int(answers.length || 1), 1)[0]?.fails())],
     ['done', () => dictation.done(window())],
     ['the last of it is in', () => talks.at(-1)?.heard.finished()],
-    ['Esc', () => void (rng.chance(0.5) && cancel(window()))],
-    ['another chat', () => end(() => void (rng.chance(0.3) && dictation.moved(window(), rng.pick(['c1', 'c2', null]))))],
-    ['stop everything', () => end(() => void (rng.chance(0.2) && dictation.cancelAll()))],
+    ['Esc', () => void (rng.chance(0.5) && end(() => dictation.cancel(window())))],
+    ['another chat', () => keep(() => void (rng.chance(0.3) && dictation.moved(window(), rng.pick(['c1', 'c2', null]))))],
+    ['stop everything', () => keep(() => void (rng.chance(0.2) && dictation.cancelAll()))],
     ['the computer locks', () => void (rng.chance(0.3) && dictation.lock())],
     ['the computer sleeps', () => void (rng.chance(0.1) && end(() => dictation.sleep()))],
-    ['the window loses the keyboard', () => void (rng.chance(0.3) && dictation.blur(window()))],
-    ['the window has it again', () => dictation.focus(window())],
+    ['the window loses the keyboard', () => void (rng.chance(0.3) && blur(window()))],
+    ['the window has it again', () => focus(window())],
     ['letting go', () => void (rng.chance(0.3) && dictation.letGo(window()))],
     ['the microphone is gone', () => void (rng.chance(0.3) && !talks.at(-1)?.closed && talks.at(-1)?.heard.failed('gone'))],
     ['nonsense', () => void (rng.chance(0.1) && !talks.at(-1)?.closed && talks.at(-1)?.heard.samples('x'))],

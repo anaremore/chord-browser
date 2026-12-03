@@ -99,7 +99,7 @@ async function load(pinned: SpeechModel): Promise<Writes> {
   const placesIn = (sound: ort.Tensor, lengths: ort.Tensor) => Math.min(sound.dims[2]!, Number((lengths.data as BigInt64Array)[0]));
 
   if (pinned.live) {
-    let score: ReturnType<typeof scoreIn>;
+    let score: ReturnType<typeof scoreIn> | null = null;
     const own = writer<ort.Tensor[], Said>(
       {
         async hear(data, memory) {
@@ -119,7 +119,8 @@ async function load(pinned: SpeechModel): Promise<Writes> {
           return { places: placesIn(out['outputs']!, out['encoded_lengths']!), memory: [out['cache_last_channel_next']!, out['cache_last_time_next']!, out['cache_last_channel_next_len']!] };
         },
         expect,
-        score: (place, said) => score(place, said),
+        score: (place, said) => score!(place, said),
+        forget: () => void (score = null),
       },
       pinned.blank,
     );
