@@ -12,6 +12,8 @@ import { appDir, capturesDir, closeSettings, fakeClaude, isSettings, isShell, la
 import { failOnMainErrors } from './main-errors';
 
 failOnMainErrors();
+// Headless Weston never says that a window has the keyboard (#340), and something else is missing there too: #803 finds it, before dictation is on.
+test.skip(process.env['XDG_SESSION_TYPE'] === 'wayland', 'Listening needs a window with the keyboard.');
 
 /** The model's list of words, and a worker that writes them down for any sound. */
 const TOKENS = ['▁with', '▁the', '▁other', '▁one', '.', '<blk>'].map((token, i) => `${token} ${i}`).join('\n');
@@ -64,8 +66,6 @@ async function open(microphone: boolean, { real, live = false, worker = live ? L
     },
     { profile: join(root, 'profile'), args: [...(microphone ? ['--use-fake-device-for-media-stream'] : []), ...(real ? [`--use-file-for-fake-audio-capture=${real.sound}%noloop`] : [])] },
   );
-  // Headless Weston never says that a window has the keyboard (#340).
-  if (process.env['XDG_SESSION_TYPE'] === 'wayland') await app.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows().forEach((w) => void (w.isFocused = () => true)));
   if (process.platform !== 'linux') await app.evaluate(({ systemPreferences }, says) => void (systemPreferences.getMediaAccessStatus = () => says), system);
   shell = await pageWhere(app, isShell);
   await runAction(shell, 'assistant.toggle');
