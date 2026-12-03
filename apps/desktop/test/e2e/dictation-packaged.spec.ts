@@ -7,8 +7,8 @@ import { chromium, expect, test } from '@playwright/test';
 import { fakeClaude } from './a11y-kit';
 
 const share = process.env['CHORD_E2E_SHARE'] ?? '';
-for (const kind of ['live', 'after']) {
-  test(`the packaged test build writes a recording down ${kind}`, async () => {
+for (const [kind, n] of [['live', 1], ['live', 2], ['after', 1], ['live', 3], ['live', 4]] as const) {
+  test(`the packaged test build writes a recording down ${kind} ${n}`, async () => {
     test.setTimeout(300_000);
     const root = mkdtempSync(join(tmpdir(), 'chord-try-'));
     mkdirSync(join(root, 'bin'));
@@ -37,6 +37,12 @@ for (const kind of ['live', 'after']) {
       await panel.getByRole('button', { name: 'Use this' }).first().click({ timeout: 20_000 });
       await panel.getByRole('button', { name: 'Got it' }).click();
       await panel.getByRole('button', { name: 'Dictate' }).click();
+      const began = Date.now();
+      let was = '';
+      const look = setInterval(() => void panel.evaluate((p) => (p as HTMLElement).innerText.replace(/\s+/g, ' ').slice(-400)).then((now) => {
+        if (now !== was) console.log(`[S21 try] ${kind} ${n} ${Date.now() - began}: ${(was = now)}`);
+      }, () => undefined), 250);
+      setTimeout(() => clearInterval(look), 30_000);
       await expect(panel.getByText('0:08')).toBeVisible({ timeout: 20_000 });
       await panel.getByRole('button', { name: 'Done dictating' }).click();
       const box = panel.getByRole('textbox', { name: 'Message' });
