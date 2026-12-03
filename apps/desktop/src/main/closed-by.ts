@@ -35,13 +35,16 @@ export const CLOSES: ReadonlySet<Command['t']> = new Set<Command['t']>([
   'import.undo',
 ]);
 
+/** The commands that may change which proxy a page's sign-ins have: its own, its chord's going, or coming back. */
+const CHANGES_PROXY: ReadonlySet<Command['t']> = new Set<Command['t']>(['chord.proxy', 'chord.profile', 'chord.delete', 'chord.restore', 'import.undo']);
+
 /** Which of these the commands, one after the other, would close. `newId` as the store's. */
 export function closedBy<P>(state: State, commands: readonly Command[], used: readonly UsedPage<P>[], newId: () => string): P[] {
   const gone = new Set<P>();
   const peeks = used.some((u) => u.peekOf);
   let now = state;
   for (const command of commands) {
-    const proxies = command.t === 'chord.proxy' || command.t === 'chord.profile' || command.t === 'import.undo' || (command.t === 'settings.set' && command.settings.proxy !== undefined);
+    const proxies = CHANGES_PROXY.has(command.t) || (command.t === 'settings.set' && command.settings.proxy !== undefined);
     if (!CLOSES.has(command.t) && !proxies && !peeks) continue;
     const { state: next, effects } = apply(now, command, { now: Date.now(), newId });
     for (const effect of effects) {

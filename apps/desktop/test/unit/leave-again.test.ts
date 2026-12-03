@@ -92,6 +92,10 @@ function page() {
     did,
     now,
     fire,
+    /** The very event, as the page's has it: what becomes of it is seen. */
+    fireSame: (name: string, event: object) => {
+      for (const listener of on[name] ?? []) listener(event as never);
+    },
     form: () => new HTMLFormElement(),
     button: (form: HTMLFormElement, attributes: Record<string, string> = {}) => Object.assign(new HTMLElement(), { form, attributes }),
     link: (rel: string, referrerPolicy: string) => Object.assign(new HTMLAnchorElement(), { rel, referrerPolicy }),
@@ -202,6 +206,19 @@ describe('a form', () => {
     expect(sent()).toBe('sent post https://a.example/save as application/x-www-form-urlencoded to _self: words=hello&go=publish');
     // Where the page's own listeners don't hear it, and gone after.
     expect(t.did.filter((line) => !line.startsWith('sent'))).toEqual(['shadow closed', 'removed div']);
+  });
+
+  it('read by the page while its submit is still going, then sent: the one after it’s over counts', () => {
+    const form = t.form();
+    const event = submit({ target: form, eventPhase: 2 });
+    // The page's listener reads it as the event goes round; then it's over, and the browser reads it to send it.
+    t.fireSame('submit', event);
+    t.fire('formdata', { target: form, formData: [['page', 'during']] });
+    event.eventPhase = 0;
+    t.fire('formdata', { target: form, formData: [['words', 'sent']] });
+    t.fire('formdata', { target: form, formData: [['page', 'after']] });
+    post(form);
+    expect(sent()).toContain(': words=sent');
   });
 
   it('read during its submit only, or stopped there and sent by the page’s script: the last read', () => {

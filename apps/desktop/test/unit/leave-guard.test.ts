@@ -56,7 +56,7 @@ class Page extends EventEmitter {
 }
 
 function setup(over: Partial<LeaveGuardDeps> = {}) {
-  const asks: { pages: Page[]; byPage: boolean; answer(leave: boolean): void }[] = [];
+  const asks: { pages: Page[]; byPage: boolean; answer(leave: boolean | null): void }[] = [];
   const ran: string[] = [];
   const heard: { own: { url: string; moves: boolean } | null; gesture: number } = { own: null, gesture: 0 };
   const back = vi.fn();
@@ -359,6 +359,19 @@ describe('a page that’s closing (free)', () => {
     expect([fine.probes, late.probes]).toEqual([2, 1]);
   });
 
+  it('Stay is told to who asked, as is another question in its place; only Stay is yours', async () => {
+    const t = setup();
+    const page = t.page();
+    const stayed = vi.fn();
+    for (const answer of [null, false] as const) {
+      t.guard.free(of(page), vi.fn(), undefined, stayed);
+      await t.settle();
+      t.asks.at(-1)!.answer(answer);
+      expect(t.guard.knownUnsaved(page as never)).toBe(answer === false);
+    }
+    expect(stayed).toHaveBeenCalledTimes(2);
+  });
+
   it('with nowhere to show a card: nothing is held', async () => {
     const t = setup({ ask: () => false });
     const page = t.page();
@@ -382,6 +395,19 @@ describe('a page that’s closing (free)', () => {
     expect(t.guard.gained(page as never)).toBe(true);
     t.heard.gesture = Date.now() + 1;
     expect(t.guard.gained(page as never)).toBe(false);
+    // A key counts as much, in any frame of it: an F in a player another site's frame has.
+    t.heard.gesture = 0;
+    t.guard.free(of(page), vi.fn());
+    await t.settle();
+    page.use('before-input-event', { type: 'keyDown', key: 'Shift' });
+    expect(t.guard.gained(page as never)).toBe(true);
+    page.use('before-input-event', { type: 'keyDown', key: 'f' });
+    expect(t.guard.gained(page as never)).toBe(false);
+    // And it's heard no more, till it's asked again.
+    expect(page.listenerCount('before-input-event')).toBe(0);
+    t.guard.free(of(page), vi.fn());
+    await t.settle();
+    expect([t.guard.gained(page as never), page.listenerCount('before-input-event')]).toEqual([true, 1]);
     const popup = t.page();
     t.heard.gesture = 0;
     t.guard.windowCloses(popup as never, vi.fn());
@@ -556,18 +582,33 @@ describe('what else it can’t do', () => {
     expect(page.unload()).toBe('goes');
   });
 
-  it('a site whose messages you stopped brings no card by going by itself; when you go, you’re asked', async () => {
-    const t = setup({ stopped: () => true });
+  it('a site whose messages you stopped brings no card by going by itself; what you click there, and your own going, ask as ever', async () => {
+    const peeked = vi.fn(() => false);
+    const t = setup({ stopped: () => true, peeked, opensProgram: (_c, url) => url.startsWith('zoom') });
     const page = t.page();
     t.heard.own = OWN;
+    t.heard.gesture = Date.now() - CLICKED_MS - 1;
     expect(page.unload()).toBe('stays');
     await t.settle();
-    expect(t.asks).toEqual([]);
+    expect([t.asks.length, peeked.mock.calls.length]).toEqual([0, 0]);
+    // A link you click there.
+    t.heard.gesture = Date.now() - CLICKED_MS + 10;
+    page.unload();
+    await t.settle();
+    expect([t.asks.length, peeked.mock.calls.length]).toEqual([1, 1]);
+    // One to another program.
+    t.heard.gesture = Date.now();
+    t.heard.own = { url: 'zoommtg:x', moves: true };
+    page.unload();
+    await t.settle();
+    expect(t.ran.at(-1)).toBe(LEAVE_AGAIN);
+    t.guard.started(page as never, { byPage: true, within: false });
+    // And the address bar, and closing it.
     t.guard.moving(page as never, vi.fn(), true);
     page.unload();
     t.guard.free(of(page), vi.fn());
     await t.settle();
-    expect(t.asks).toHaveLength(2);
+    expect(t.asks).toHaveLength(3);
   });
 
   it('a link to another program leaves no page: let through at once, for its own card to ask', async () => {

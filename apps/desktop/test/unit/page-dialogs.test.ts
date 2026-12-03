@@ -311,7 +311,7 @@ describe('Chord’s own question, whether to leave (#144)', () => {
 
   it.each([true, false])('Leave or Stay (%s) is heard once, with the card gone by then', (ok) => {
     const t = page();
-    const heard = vi.fn((_leave: boolean) => expect(t.card.hide).toHaveBeenCalled());
+    const heard = vi.fn((_leave: boolean | null) => expect(t.card.hide).toHaveBeenCalled());
     t.dialogs.askToLeave(t.contents, one, heard);
     expect(now(t)).toMatchObject({ kind: 'leave', leave: one, again: false });
     expect([t.dialogs.askedToLeave(t.contents), t.dialogs.waits(t.contents)]).toEqual([true, false]);
@@ -332,7 +332,7 @@ describe('Chord’s own question, whether to leave (#144)', () => {
     // The card's word on the one before reaches nothing.
     t.dialogs.respond(t.contents, id, { ok: true, text: '', stop: false });
     say(t, true);
-    expect([first, second, third].map((f) => f.mock.calls)).toEqual([[], [], [[true]]]);
+    expect([first, second, third].map((f) => f.mock.calls)).toEqual([[[null]], [[null]], [[true]]]);
   });
 
   it.each([

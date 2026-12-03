@@ -100,6 +100,8 @@ interface Ask {
   answer: Answer;
   /** Chord's own question, whether to leave (leave-guard.ts): no frame waits for it, so none of the rules about frames hold. */
   leaving?: boolean;
+  /** And another such question took its place. */
+  replaced?: () => void;
 }
 
 interface Page {
@@ -264,21 +266,24 @@ export class PageDialogs {
 
   /**
    * Whether to leave (#144, leave-guard.ts), over this page: `answered` once, with *Stay* if the page goes, crashes or
-   * closes first. Asked again before you answer, the new one takes its place, and the old one never hears.
+   * closes first. Asked again before you answer, the new one takes its place, and the old one hears null.
    */
-  askToLeave(contents: WebContents, leave: LeavingPages, answered: (leave: boolean) => void): void {
+  askToLeave(contents: WebContents, leave: LeavingPages, answered: (leave: boolean | null) => void): void {
     if (contents.isDestroyed()) return;
     const page = this.pageFor(contents);
     const answer: Answer = (ok) => answered(ok);
     const up = page.asks.find((ask) => ask.leaving);
+    const replaced = () => answered(null);
     if (up) {
-      up.answer = answer;
+      const before = up.replaced;
+      Object.assign(up, { answer, replaced });
+      before?.();
       if (JSON.stringify(up.dialog.leave) === JSON.stringify(leave)) return;
       up.dialog = { ...up.dialog, leave };
       up.id = this.nextId++;
       return page.card?.update();
     }
-    this.push(page, { id: this.nextId++, dialog: { kind: 'leave', who: 'page', message: '', text: '', leave }, processId: 0, routingId: 0, again: false, answer, leaving: true });
+    this.push(page, { id: this.nextId++, dialog: { kind: 'leave', who: 'page', message: '', text: '', leave }, processId: 0, routingId: 0, again: false, answer, leaving: true, replaced });
   }
 
   /** Whether the page waits for an answer of its own (never Chord's own question). */

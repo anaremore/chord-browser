@@ -66,6 +66,7 @@ const rows: [string, (t: ReturnType<typeof setup>) => Command[], string[]][] = [
   ['sign-ins shared again', () => [{ t: 'chord.profile', chordId: 'work', profileId: DEFAULT_PROFILE }], ['job', 'task']],
   ['a proxy for the chord with its own sign-ins: every page on them, mini windows too', () => [{ t: 'chord.proxy', chordId: 'work', proxy }], ['job', 'task', 'mini']],
   ['the proxy for every chord', () => [{ t: 'settings.set', settings: { proxy } }], [...all, 'job', 'task', 'mini']],
+  ['delete a chord with a proxy of its own: a mini window on its sign-ins goes too', (t) => (t.run({ t: 'chord.proxy', chordId: 'work', proxy }), [{ t: 'chord.delete', chordId: 'work' }]), ['job', 'task', 'mini']],
   ['the same proxy again', () => [{ t: 'settings.set', settings: { proxy: emptyState().settings.proxy } }], []],
   ['any other setting', () => [{ t: 'settings.set', settings: { sleepTabs: false } }], []],
   ['Chord’s own page in a tab’s place', () => [{ t: 'tab.navigate', nodeId: 'today', url: 'chord://archive' }], ['today']],
@@ -98,6 +99,14 @@ describe('what a command would close (closedBy)', () => {
       for (const u of t.used) if (!sameProxy(proxyFor(was, u.profileId ?? null), proxyFor(t.state(), u.profileId ?? null))) went.add(u.page);
     }
     expect([...went].sort()).toEqual([...gone].sort());
+  });
+
+  it('a deleted chord’s Undo brings its proxy back: a mini window opened on its sign-ins meanwhile goes', () => {
+    const t = setup();
+    t.run({ t: 'chord.proxy', chordId: 'work', proxy });
+    t.run({ t: 'chord.delete', chordId: 'work' });
+    const mini = t.used.filter((u) => u.page === 'mini');
+    expect(closedBy(t.state(), [{ t: 'chord.restore', windowId: 'w1', chordId: 'work' }], mini, t.newId)).toEqual(['mini']);
   });
 
   it('an import taken back: the tabs it brought, with what you’ve changed in them', () => {

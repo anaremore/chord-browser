@@ -11,7 +11,8 @@ import { spawn } from 'node:child_process';
 import { createServer, type IncomingMessage, type Server } from 'node:http';
 import { createRequire } from 'node:module';
 import type { AddressInfo } from 'node:net';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { expect, test, type ElectronApplication, type Page } from '@playwright/test';
 import { appDir, audit, capturesDir, clickLink, dispatch, expectClean, isMini, isShell, launch, pageWhere, pressReal, runAction, tabIdByTitle, where, type ChordGlobal } from './a11y-kit';
@@ -20,6 +21,7 @@ import { systemPointerAvailable } from './system-pointer';
 import { installTestProgram, KIND } from './test-program';
 
 failOnMainErrors();
+declare const chrome: unknown;
 
 /** A page that minds once you've typed in it, and says in its title what became of it. */
 const EDIT = `<title>Edit</title>
@@ -587,6 +589,11 @@ test('the same for a split, a folder, a chord, a move to other sign-ins, its own
         const settings = await pageWhere(app, (u) => u.includes('settings'));
         void settings.evaluate((proxy) => (window as unknown as Api).chord.settings.set({ proxy }), none).catch(() => undefined);
       }],
+      // Its own: for every chord there's none now.
+      ['the chord’s own proxy', async () => {
+        const settings = await pageWhere(app, (u) => u.includes('settings'));
+        void settings.evaluate(([id, proxy]) => (window as unknown as Api).chord.settings.chordProxy(id as string, proxy), [home, { mode: 'system', server: null, pac: null }] as const).catch(() => undefined);
+      }],
       ['chord', () => runAction(shell, 'chord.delete')],
     ];
     for (const [what, go] of rows) {
@@ -674,11 +681,85 @@ test('with only a private window open, or another window on the same chord: the 
     await card.keyboard.press('Enter');
     await noCard(app);
     expect(await typed(app, url)).toBe('hi');
-    await quit();
+    // The private window's own close is the same, where the last window is Chord's: the one that opened for the card goes too.
+    if (process.platform === 'darwin') await quit();
+    else {
+      const came = shells().find((p) => p !== hidden)!;
+      await came.evaluate(() => void (window as unknown as ChordGlobal).chord.action.run('window.close')).catch(() => undefined);
+      await expect.poll(() => came.isClosed()).toBe(true);
+      await hidden.evaluate(() => void (window as unknown as ChordGlobal).chord.action.run('window.close')).catch(() => undefined);
+    }
     await leave(await leaveCard(app));
     await expect.poll(() => ended, { timeout: 30_000 }).toBe(true);
   } finally {
     if (!ended) await end(app);
+  }
+});
+
+test('after “Don’t let this page show more”, a link you click still asks, and one to another program still opens its card', async () => {
+  const program = installTestProgram();
+  const { app } = await open('/links');
+  const url = `${origin}/links`;
+  try {
+    await edit(app, url);
+    const dialog = () => app.windows().find((p) => !p.isClosed() && isCard(p.url()));
+    for (const n of [1, 2]) {
+      await inPage(app, url, `setTimeout(() => confirm('Question ${n}'), 0); 1`);
+      await expect.poll(async () => (await cards(app)).join()).toContain(`Question ${n}`);
+      if (n === 2) await dialog()!.getByRole('checkbox').check();
+      await expect(dialog()!.getByRole('button', { name: 'OK' })).toBeEnabled();
+      await dialog()!.getByRole('button', { name: 'OK' }).click();
+      await noCard(app);
+    }
+    await clickLink(app, url, '#program');
+    await expect((await pageWhere(app, (u) => (u.startsWith('chord://popover') || u.includes('/popover/index.html')) && !u.includes('#menu'))).getByRole('alertdialog').filter({ hasText: program.name })).toBeVisible();
+    await clickLink(app, url, '#same');
+    await (await leaveCard(app)).keyboard.press('Enter');
+    await noCard(app);
+    // By itself, a while after your click, it brings nothing.
+    await dialog()?.waitForTimeout(1200);
+    await inPage(app, url, 'location.href = "/next?itself"; 1');
+    await inPage(app, url, 'new Promise((done) => setTimeout(done, 900))');
+    expect(await cards(app)).toEqual([]);
+    expect(await typed(app, url)).toBe('hi');
+  } finally {
+    await end(app);
+    program.remove();
+  }
+});
+
+test('an extension’s tab in front of a Peek you’ve changed: it hears the tab once you leave, or that you stayed', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'chord-e2e-ext-'));
+  writeFileSync(join(dir, 'manifest.json'), JSON.stringify({ manifest_version: 3, name: 'Opener', version: '1.0' }));
+  writeFileSync(join(dir, 'page.html'), '<!doctype html><title>Opener</title>');
+  const { app, shell } = await open('/edit', { CHORD_LOAD_EXTENSION: dir });
+  const url = `${origin}/edit`;
+  try {
+    const id = await app.evaluate(({ webContents }, u) => webContents.getAllWebContents().find((c) => c.getURL() === u)!.session.extensions.getAllExtensions().find((e) => e.name === 'Opener')?.id, url);
+    expect(id).toBeTruthy();
+    await openTab(shell, `chrome-extension://${id}/page.html`, true);
+    const opener = await pageWhere(app, (u) => u.endsWith('/page.html'));
+    await runAction(shell, 'tab.pin');
+    await clickLink(app, url, '#out');
+    const peek = `${other}/edit?out`;
+    await arrived(app, peek);
+    await edit(app, peek);
+    const create = () =>
+      opener.evaluate(
+        (u) => (chrome as unknown as { tabs: { create(o: object): Promise<{ id: number }> } }).tabs.create({ url: u, active: true }).then((tab) => typeof tab.id, (e: Error) => `refused: ${e.message}`),
+        `${origin}/next?made`,
+      );
+    let made = create();
+    await (await leaveCard(app, undefined, `on ${new URL(other).host}`)).keyboard.press('Enter');
+    expect(await made).toContain('refused');
+    expect([await typed(app, peek), await titleOf(app, `${origin}/next?made`)]).toEqual(['hi', null]);
+    made = create();
+    await leave(await leaveCard(app, undefined, `on ${new URL(other).host}`));
+    expect(await made).toBe('number');
+    await arrived(app, `${origin}/next?made`);
+    await gone(app, peek);
+  } finally {
+    await end(app);
   }
 });
 
@@ -719,14 +800,18 @@ test('⌘W while its next page loads, and Ctrl+Tab over a Peek: what’s there i
     const peek = `${other}/edit?out`;
     await arrived(app, peek);
     await edit(app, peek);
+    const ctrlUp = (at: string) => app.evaluate(({ webContents }, u) => webContents.getAllWebContents().find((c) => !c.isDestroyed() && c.getURL().startsWith(u))!.sendInputEvent({ type: 'keyUp', keyCode: 'Control' }), at);
     await runAction(shell, 'tab.recentNext');
-    await leave(await leaveCard(app, undefined, `on ${new URL(other).host}`));
+    const over = await leaveCard(app, undefined, `on ${new URL(other).host}`);
+    // You let Ctrl go with the card up, which has the keyboard.
+    await ctrlUp('chord://dialog');
+    await leave(over);
     await gone(app, peek);
     expect((await where(shell)).tabId).toBe(second);
     // The cycle is over: another Ctrl let go moves you nowhere.
     const first = await tabIdByTitle(shell, 'Edit');
     await dispatch(shell, { t: 'tab.activate', windowId: (await where(shell)).windowId, nodeId: first });
-    await app.evaluate(({ webContents }, u) => webContents.getAllWebContents().find((c) => !c.isDestroyed() && c.getURL() === u)!.sendInputEvent({ type: 'keyUp', keyCode: 'Control' }), url);
+    await ctrlUp(url);
     await aMoment(shell);
     expect((await where(shell)).tabId).toBe(first);
   } finally {

@@ -352,6 +352,8 @@ export class Browser {
   private readonly leaveGuard: LeaveGuard;
   /** You said, or needn't be asked, that everything may go: till then, for the quit that follows. */
   private mayGoUntil = 0;
+  /** How often Ctrl was let go, for Ctrl+Tab. */
+  private controlUps = 0;
   /** A popup window's page, and the tab it's from. */
   private readonly popupOpener = new WeakMap<WebContents, NodeId>();
   /** Tabs whose page waits for your answer, by that page (its view may be gone as it ends). */
@@ -419,7 +421,10 @@ export class Browser {
   private readonly collapsedForPresenting = new Set<WindowId>();
   private readonly keyboard: KeyboardHandlers = {
     run: (action, contents) => this.run(action, contents),
-    onControlUp: () => this.finishRecentCycle(),
+    onControlUp: () => {
+      this.controlUps++;
+      this.finishRecentCycle();
+    },
     paused: (contents) => contents === this.recordingIn,
   };
   /** The application menu (macOS menu bar; on Windows/Linux the ⋯ menu, whose accelerators stay live). */
@@ -974,6 +979,7 @@ export class Browser {
     this.extensions = new Extensions({
       state: () => this.store.state,
       dispatch: (command) => this.yours(command),
+      onceMayDo: (commands, work, w) => this.onceMayDo(commands, work, w),
       profileSession: (profileId) => options.profileSession(profileId),
       proxyReady: (session) => options.proxyReady(session),
       tabMoves: this.tabs,
@@ -2266,22 +2272,39 @@ export class Browser {
     if (this.mayDo([command], () => this.yours(command, from), from)) this.store.dispatch(command);
   }
 
-  /** Whether these may be done now. If not, a page that would close is asked first, and `again` comes back here. */
-  mayDo(commands: readonly Command[], again: () => void, from?: AppWindow): boolean {
+  /** Do this once its commands may be done: at once, or when you leave. It rejects if you stay. For callers that wait (extensions). */
+  onceMayDo<T>(commands: readonly Command[], work: () => T, from?: AppWindow): Promise<T> {
+    return new Promise((done, fail) => {
+      const go = () => {
+        if (!this.mayDo(commands, go, from, () => fail(new Error('A page with unsaved changes is in the way, and stays')))) return;
+        try {
+          done(work());
+        } catch (error) {
+          fail(error as Error);
+        }
+      };
+      go();
+    });
+  }
+
+  /** Whether these may be done now. If not, a page that would close is asked first, and `again` comes back here; on *Stay*, `stayed`. */
+  mayDo(commands: readonly Command[], again: () => void, from?: AppWindow, stayed?: () => void): boolean {
     const used = this.leaveGuard.used();
     if (used.length === 0) return true;
     const peeks = new Map([...this.windows.values()].map((w) => [this.peeks.contents(w), w.id]));
     // A popup's own window stays as it is when its sign-ins' proxy changes.
     const profileOf = (page: WebContents) => (this.popupOpener.has(page) ? undefined : this.options.adBlocking.profileOf(page));
     const pages = used.map((page): UsedPage<WebContents> => ({ page, nodeId: this.tabs.nodeFor(page), peekOf: peeks.get(page), profileId: profileOf(page) }));
-    return this.leaveGuard.free(closedBy(this.store.state, commands, pages, () => uuidv7()), again, from);
+    return this.leaveGuard.free(closedBy(this.store.state, commands, pages, () => uuidv7()), again, from, stayed);
   }
 
   /** Whether a window may close: its Peek goes with it, a private one's tabs, and with the last one (but on macOS) everything. */
   private mayCloseWindow(w: AppWindow): boolean {
     if (this.quitting) return true;
+    // The last one: Chord quits with it. A card may have opened another window meanwhile (the last was a private one, the
+    // page isn't), so it's the quit that's done again, not this window's close.
+    if (this.windows.size === 1 && this.minis.count === 0 && process.platform !== 'darwin') return this.mayQuit(() => app.quit());
     const again = () => void (w.window.isDestroyed() || w.window.close());
-    if (this.windows.size === 1 && this.minis.count === 0 && process.platform !== 'darwin') return this.mayQuit(again);
     const chord = w.isPrivate ? this.store.state.windows[w.id]?.activeChordId : undefined;
     const peek = this.peeks.contents(w);
     const goes = (contents: WebContents) => {
@@ -2318,7 +2341,10 @@ export class Browser {
    * comes to the front if this is your doing (not `byPage`): in the window you did it in, if it can show it. False when no
    * window can: then nothing is asked, and nothing waits for what nobody can see.
    */
-  private askToLeave(pages: WebContents[], byPage: boolean, answered: (leave: boolean) => void, from?: AppWindow): boolean {
+  private askToLeave(asked: WebContents[], byPage: boolean, answered: (leave: boolean | null) => void, from?: AppWindow): boolean {
+    // One may have gone while a Peek in the way was asked about.
+    const pages = asked.filter((contents) => !contents.isDestroyed());
+    if (pages.length === 0) return (answered(true), true);
     const here = [from, this.lastWindow(), ...this.windows.values()].filter((w): w is AppWindow => Boolean(w && !w.window.isDestroyed()));
     const seen = here.flatMap((w) => (w.peekContents ? [w.peekContents] : w.paneContents)).map((contents) => this.readers.pageOf(contents) ?? contents);
     const over = seen.find((contents) => pages.includes(contents)) ?? pages.find((contents) => !this.tabs.nodeFor(contents)) ?? pages[0]!;
@@ -2331,7 +2357,7 @@ export class Browser {
       const peek = w && this.peeks.contents(w);
       if (peek && peek !== over) {
         const then = () => void (this.askToLeave(pages, byPage, answered, w) || answered(true));
-        if (!this.leaveGuard.free([peek], then, w)) return true;
+        if (!this.leaveGuard.free([peek], then, w, () => answered(false))) return true;
         this.peeks.close(w);
       }
       if (!this.bringUp(over, nodeId, w)) {
@@ -2920,7 +2946,7 @@ export class Browser {
           canPin: !isPrivateChord(this.store.state, node.chordId),
           togglePin: () => first && this.store.dispatch({ t: pinned ? 'tab.unpin' : 'tab.pin', nodeId: first.id }),
           separate: () => this.separateSplit(w, nodeId),
-          close: () => this.closeTabs(w, () => splitMembers(this.store.state, nodeId).map((t) => t.id)),
+          close: () => this.closeTabs(w, splitMembers(this.store.state, nodeId).map((t) => t.id)),
         }),
         { ...at, width: 0, height: 0 },
       );
@@ -3178,10 +3204,17 @@ export class Browser {
       .filter((n) => n.kind === 'tab')
       .map((n) => n.id);
     if (nodeIds.length === 0) return;
-    const shown = activeTabId(state, w.id);
+    this.clear(w, chordId, nodeIds, activeTabId(state, w.id));
+  }
+
+  /** These tabs, as they were when you cleared: not what's in Today, or which chord you're in, once you've answered a card. */
+  private clear(w: AppWindow, chordId: string, tabs: NodeId[], shown: NodeId | null): void {
+    const state = this.store.state;
+    const nodeIds = tabs.filter((id) => ((node) => node?.kind === 'tab' && node.chordId === chordId && node.section === 'today' && node.parentId === null)(nodeOf(state, id)));
+    if (nodeIds.length === 0) return;
     const archives = !isPrivateChord(state, chordId);
     const clears: Command[] = archives ? [{ t: 'tab.archive', nodeIds, reason: 'cleared' }] : nodeIds.map((nodeId) => ({ t: 'tab.close', windowId: w.id, nodeId }));
-    if (!this.mayDo(clears, () => this.clearToday(w), w)) return;
+    if (!this.mayDo(clears, () => this.clear(w, chordId, nodeIds, shown), w)) return;
     for (const command of clears) this.store.dispatch(command);
     w.toast({
       id: `today-cleared:${chordId}`,
@@ -3191,8 +3224,8 @@ export class Browser {
   }
 
   /** Close these tabs, all or (asked, and kept) none. */
-  private closeTabs(w: AppWindow, nodeIds: () => NodeId[]): void {
-    const closes = nodeIds().map((nodeId): Command => ({ t: 'tab.close', windowId: w.id, nodeId }));
+  private closeTabs(w: AppWindow, nodeIds: readonly NodeId[]): void {
+    const closes = nodeIds.map((nodeId): Command => ({ t: 'tab.close', windowId: w.id, nodeId }));
     if (!this.mayDo(closes, () => this.closeTabs(w, nodeIds), w)) return;
     for (const command of closes) this.store.dispatch(command);
   }
@@ -3579,10 +3612,11 @@ export class Browser {
     const reader = !peek && this.readers.pageOf(activeContents) !== undefined;
     const from = w.focusSource(source) === 'shell' ? 'shell' : 'page';
     if (peek && ENDS_PEEK.test(action)) {
+      const ups = this.controlUps;
       const again = () => {
         this.runAction(action, w, source);
-        // Ctrl+Tab's Ctrl was let go by now, with nobody to hear it: that's the tab you meant.
-        this.finishRecentCycle();
+        // Ctrl+Tab's Ctrl was let go while the page was asked: that's the tab you meant. Still held, Tab goes on from there.
+        if (this.controlUps !== ups) this.finishRecentCycle();
       };
       if (!this.leaveGuard.free([peek], again, w)) return true;
     }

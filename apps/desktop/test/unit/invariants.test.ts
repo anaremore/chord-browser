@@ -118,6 +118,8 @@ const INPUT_LISTENERS: Record<string, (typeof CHECKS | Exempt | Gap)[]> = {
   ],
   // A page's first use since it loaded (#144, leave-guard.ts).
   'leave-guard.ts': [
+    // Your next key in a page that was asked, which counted as a click: from then on it's yours (gained).
+    CHECKS,
     'the list of the three events, subscribed below it: the assistant may have changed something in your tab too, so its input counts',
     'the list of the three events, subscribed below it: the assistant may have changed something in your tab too, so its input counts',
     'the list of the three events, subscribed below it: the assistant may have changed something in your tab too, so its input counts',

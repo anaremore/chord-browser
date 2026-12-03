@@ -130,7 +130,8 @@ async function run(sim: Sim) {
       expect((asks as unknown as Page[]).every((page) => page.used), 'only pages you used are asked about').toBe(true);
       about.set(over, asks as unknown as Page[]);
       dialogs.askToLeave(asks[0]!, { pages: asks.length, names: [], more: 0 }, (leave) => {
-        about.delete(over);
+        // Another took its place: that one's is up now.
+        if (leave !== null) about.delete(over);
         answered(leave);
       });
       return true;
