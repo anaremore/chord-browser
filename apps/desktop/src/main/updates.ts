@@ -21,6 +21,7 @@ interface Installer {
   readonly supported: boolean;
   prepare(release: Release, onProgress: (percent: number) => void): Promise<void>;
   restart(): void;
+  startAgain(): { execPath?: string } | null;
 }
 
 const FEED = 'https://api.github.com/repos/anaremore/chord-browser/releases?per_page=20';
@@ -78,6 +79,11 @@ export class UpdateChecker {
   /** Settings → About and the toast's "Restart to update". */
   restart(): void {
     if (this.last.state === 'ready') this.options.installer?.restart();
+  }
+
+  /** Chord was started again as it quits (#826): which file to start, if it isn't this one. Null when an update's installer does it. */
+  startAgain(): { execPath?: string } | null {
+    return this.options.installer?.startAgain() ?? null;
   }
 
   /** Download a release in the background where this copy can install it; otherwise just say it's out. */

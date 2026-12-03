@@ -73,6 +73,7 @@
     "popup-sandbox.spec.ts": 76.7,
     "previews.spec.ts": 11.5,
     "proxies.spec.ts": 98.5,
+    "quit.spec.ts": 18,
     "reader.spec.ts": 22,
     "safe-browsing.spec.ts": 49.8,
     "sandbox-remake.spec.ts": 14.3,

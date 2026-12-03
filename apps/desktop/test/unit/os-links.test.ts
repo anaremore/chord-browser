@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { openable, progIdIn, urlsFromArgv } from '../../src/main/os-links';
+import { openable, progIdIn, urlsFromArgv, relaunchWith } from '../../src/main/os-links';
 
 describe('urlsFromArgv', () => {
   it('takes the one argument after --single-argument, whatever it contains', () => {
@@ -52,5 +52,21 @@ describe('progIdIn', () => {
     const output = '\r\nHKEY_CURRENT_USER\\Software\\...\\https\\UserChoice\r\n    ProgId    REG_SZ    ChordHTML\r\n\r\n';
     expect(progIdIn(output)).toBe('ChordHTML');
     expect(progIdIn('ERROR: The system was unable to find the specified registry key or value.')).toBeNull();
+  });
+});
+
+describe('relaunchWith: Chord started again once it has gone (#826)', () => {
+  it.each([
+    ['as it was started, with the new link', ['/opt/chord', '--ozone-platform=wayland'], ['https://a.example/'], ['--ozone-platform=wayland', 'https://a.example/']],
+    ['never the links of its own start', ['C:\\Chord.exe', '--single-argument', 'https://old.example/'], [], []],
+    ['a folder it runs from stays (a development build)', ['electron', '/work/apps/desktop', '--no-first-run'], ['https://a.example/'], ['/work/apps/desktop', '--no-first-run', 'https://a.example/']],
+  ])('%s', (_what, argv, urls, args) => {
+    expect(relaunchWith(argv, urls)).toEqual({ args });
+  });
+
+  it('an AppImage’s own file; and what it’s started with opens those links', () => {
+    const again = relaunchWith(['/tmp/.mount_x/chord', 'https://old.example/'], ['https://a.example/', 'https://b.example/'], '/apps/Chord.AppImage');
+    expect(again).toEqual({ args: ['https://a.example/', 'https://b.example/'], execPath: '/apps/Chord.AppImage' });
+    expect(urlsFromArgv(['/apps/Chord.AppImage', ...again.args])).toEqual(['https://a.example/', 'https://b.example/']);
   });
 });

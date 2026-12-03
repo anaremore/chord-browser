@@ -68,7 +68,7 @@ import { ScreenShareBroker, systemPickerFor } from './screen-share';
 import { AuthBroker } from './http-auth';
 import { memoryLow } from './memory';
 import { applySpellcheckWhenReady, setDictionarySource } from './spellcheck';
-import { openable, urlsFromArgv } from './os-links';
+import { openable, relaunchWith, urlsFromArgv } from './os-links';
 import { seedForPerformance } from './perf-seed';
 import { originOf } from '@chord/data';
 import { Persistence, removeUnusedPartitions } from './persistence';
@@ -90,7 +90,7 @@ import { PasswordService } from './passwords/service';
 import { PasswordTransfers } from './passwords/transfer';
 import { createPasswordDetector } from './passwords/detector';
 import { proxies } from './proxy';
-import { quitInOrder } from './quit';
+import { Quitting } from './quit';
 import { pageGate } from './page-gate';
 import { followSessions } from './sessions-follow';
 import { Screenshots } from './screenshots/service';
@@ -857,6 +857,7 @@ if (!app.requestSingleInstanceLock()) {
   const pendingUrls = urlsFromArgv(process.argv);
   let windowsOpen = false;
   const openUrls = (urls: string[]) => {
+    if (quitting.startedAgain(urls)) return;
     // Not while its extensions load: the page would be without their content scripts (#721 r1, N1).
     if (browser && windowsOpen) browser.openExternalUrls(urls);
     else pendingUrls.push(...urls);
@@ -864,7 +865,7 @@ if (!app.requestSingleInstanceLock()) {
   app.on('second-instance', (_event, argv) => {
     const urls = urlsFromArgv(argv);
     if (urls.length > 0) openUrls(urls);
-    else browser?.focusFirstWindow();
+    else if (!quitting.startedAgain([])) browser?.focusFirstWindow();
   });
   // Every session gets its proxy as it's made, before anything can use it, and every page behind one
   // keeps WebRTC to it (proxy.ts). Registered before any session exists: they fire from session.fromPartition on.
@@ -895,42 +896,63 @@ if (!app.requestSingleInstanceLock()) {
     if (browser?.windowCount === 0) browser.start();
   });
 
-  // Every part of Chord ends, then unsaved changes are written, before quitting (each with a limit: quit.ts, and close()).
-  let flushed = false;
-  app.on('before-quit', (event) => {
-    // Every window open now comes back next launch, so their closing isn't forgetting them.
-    browser?.prepareToQuit();
-    // Downloads Safe Browsing held, never kept: their unfinished files go.
-    downloads.discardHeld();
-    // A password copied less than a minute ago leaves the clipboard.
-    void passwords.dispose();
-    // No more proxy tries, and no word of a failure, while quitting (Neon's N-SF2 on #331).
-    proxies.stop();
-    if (flushed || !persistence) return;
-    event.preventDefault();
-    flushed = true;
-    // Chord Player quits by itself once Chord's channel closes: nothing to wait for.
-    browser?.player.stopUpdates();
-    browser?.effects.stop();
-    // The assistant's replies in flight are kept as interrupted, and its provider processes end. Ad blocking finishes a
-    // change under way (no control page may be open as Electron tears down) and ends its workers. Agents can act no more
-    // from here. An import stops, and its copies of another browser's files go; an export stops, and its unfinished file
-    // goes. Sync writes what's waiting to its folder. One limit for all of them, then chord-data's close (quit.ts).
-    void quitInOrder({
-      parts: {
-        assistant: () => assistant?.quit(),
-        'ad blocking': () => adBlocking.stop(),
-        agents: () => agents?.quit(),
-        // Over as this is called, its microphone first, and none is made from here on; then the engine's process is waited for.
-        dictation: async () => (await (dictation ??= Promise.resolve(null)))?.quit(),
-        import: () => importer?.quit(),
-        export: () => exporter?.quit(),
-        'file import': () => fileImporter?.quit(),
-        sync: () => syncService?.quit(),
-      },
-      close: () => persistence!.close(),
-      quit: () => app.quit(),
+  // Every part of Chord ends, then unsaved changes are written, before its windows go (each with a limit: quit.ts, and close()).
+  const quitting: Quitting = new Quitting({
+    closing: () => {
+      // Every window open now comes back next launch, so their closing isn't forgetting them.
+      browser?.prepareToQuit();
+      // Downloads Safe Browsing held, never kept: their unfinished files go.
+      downloads.discardHeld();
+      // A password copied less than a minute ago leaves the clipboard.
+      void passwords.dispose();
+      // No more proxy tries, and no word of a failure, while quitting (Neon's N-SF2 on #331).
+      proxies.stop();
+    },
+    plan: () => {
+      if (!persistence) return null;
+      const data = persistence;
+      // Chord Player quits by itself once Chord's channel closes: nothing to wait for.
+      browser?.player.stopUpdates();
+      browser?.effects.stop();
+      // The assistant's replies in flight are kept as interrupted, and its provider processes end. Ad blocking finishes a
+      // change under way (no control page may be open as Electron tears down) and ends its workers. Agents can act no more
+      // from here. An import stops, and its copies of another browser's files go; an export stops, and its unfinished file
+      // goes. Sync writes what's waiting to its folder. One limit for all of them, then chord-data's close (quit.ts).
+      return {
+        parts: {
+          assistant: () => assistant?.quit(),
+          'ad blocking': () => adBlocking.stop(),
+          agents: () => agents?.quit(),
+          // Over as this is called, its microphone first, and none is made from here on; then the engine's process is waited for.
+          dictation: async () => (await (dictation ??= Promise.resolve(null)))?.quit(),
+          import: () => importer?.quit(),
+          export: () => exporter?.quit(),
+          'file import': () => fileImporter?.quit(),
+          sync: () => syncService?.quit(),
+        },
+        close: () => data.close(),
+      };
+    },
+    quit: () => app.quit(),
+    // (An update that waits is installed as Chord ends with 0.)
+    exit: () => app.exit(0),
+    kill: () => void process.kill(process.pid, 'SIGKILL'),
+    reopen: (urls) => {
+      const again = updates.startAgain();
+      if (again) app.relaunch(relaunchWith(process.argv, urls, again.execPath));
+    },
+  });
+  app.on('before-quit', (event) => quitting.beforeQuit(event));
+  app.once('will-quit', () => quitting.gone());
+  app.on('web-contents-created', (_event, contents) => {
+    contents.on('will-prevent-unload', (event) => {
+      // (Prevented, the page's own "stay" is.)
+      if (quitting.begun) event.preventDefault();
     });
+  });
+  // Whoever opens one now (an extension as another closes, a page): it would be all that's left of Chord.
+  app.on('browser-window-created', (_event, window) => {
+    if (quitting.begun) setImmediate(() => void (window.isDestroyed() || window.destroy()));
   });
 
   watchLaunch();

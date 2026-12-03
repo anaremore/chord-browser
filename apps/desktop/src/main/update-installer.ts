@@ -105,6 +105,28 @@ export class UpdateInstaller {
     if (app.isPackaged && this.readyVersion && this.updater) this.updater.quitAndInstall(true, true);
   }
 
+  /**
+   * Chord was started again as it quits (#826): which file to start once it's gone; null when an update's installer does it.
+   *
+   * - **Windows:** the installer waits for Chord to go and opens the new one. One that's ready would be installed as Chord
+   *   goes, with nothing opened after it, so it's told to open it now.
+   * - **An AppImage** is replaced at once, and *Restart to update* starts the new one while the old still saves. That one
+   *   finds Chord running, ends, and is how Chord got here: so it's started again, where it is now. One that's ready waits
+   *   for the next quit instead: it would be moved from under the one that starts.
+   */
+  startAgain(): { execPath?: string } | null {
+    const appImage = this.appImage ?? process.env['APPIMAGE'];
+    const updater = app.isPackaged && this.readyVersion ? (this.updater as (AppUpdater & { quitAndInstallCalled?: boolean }) | null) : null;
+    if (updater && process.platform === 'win32') {
+      if (!updater.quitAndInstallCalled) this.restart();
+      if (updater.quitAndInstallCalled) return null;
+    } else if (updater && !updater.quitAndInstallCalled) updater.autoInstallOnAppQuit = false;
+    return appImage ? { execPath: appImage } : {};
+  }
+
+  /** Where an update has put this AppImage, if it isn't where it was (its name has the version). */
+  private appImage: string | null = null;
+
   /** An installed copy: the Windows installer's uninstaller sits beside Chord.exe; an AppImage says where it is. */
   private installable(): boolean {
     if (!app.isPackaged) return process.platform === 'win32'; // E2E stops at "ready", so nothing is installed
@@ -126,6 +148,7 @@ export class UpdateInstaller {
     updater.logger = null;
     // electron-updater reports failures as 'error' events too; prepare() already rejects with them.
     updater.on('error', () => undefined);
+    (updater as unknown as NodeJS.EventEmitter).on('appimage-filename-updated', (path: string) => (this.appImage = path));
     if (!app.isPackaged) {
       // Development reads its config from a file it names itself; this one only names the download cache.
       const config = join(app.getPath('userData'), 'dev-app-update.yml');

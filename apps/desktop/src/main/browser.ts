@@ -846,6 +846,7 @@ export class Browser {
       },
     });
     this.devtools = new DevTools({
+      quitting: () => this.quitting,
       page: (nodeId) => this.tabs.get(nodeId)?.webContents,
       sessionFor: (nodeId) => {
         const node = nodeOf(this.store.state, nodeId);
@@ -889,6 +890,7 @@ export class Browser {
       this.player.themeChanged();
     });
     this.minis = new MiniWindows({
+      quitting: () => this.quitting,
       cardOver: (page) => this.dialogCards.over(page),
       state: () => this.store.state,
       tabs: this.tabs,
@@ -943,6 +945,7 @@ export class Browser {
       },
       // Extensions never open tabs in a private window (they don't run there).
       lastWindow: () => this.lastNormalWindow(),
+      quitting: () => this.quitting,
       windowOfNode: (nodeId) => this.windowShowing(nodeId),
       nodeFor: (contents) => this.tabs.nodeFor(contents),
       liveTabs: () => this.tabs.entries(),
@@ -1143,6 +1146,7 @@ export class Browser {
 
   /** Open a window for every window in the state that isn't open yet (or a new one if there are none), and show its active tab. */
   start(): void {
+    if (this.quitting) return;
     const models = Object.values(this.store.state.windows);
     if (models.length === 0) this.newWindow();
     for (const model of models) if (!this.windows.has(model.id)) this.openWindow(model.id, { deferViews: true });
@@ -1162,13 +1166,15 @@ export class Browser {
    * a chord of its own), with the command bar open. Returns its id.
    */
   newWindow({ from, private: isPrivate = false }: { from?: WindowId; private?: boolean } = {}): WindowId {
+    const windowId = uuidv7();
+    // None opens while Chord quits (quit.ts), and the ones that close then aren't windows you closed before.
+    if (this.quitting) return windowId;
     if (!isPrivate) {
       // A window you closed while only private ones were open was kept for the next launch; this one replaces it.
       for (const model of Object.values(this.store.state.windows)) {
         if (!model.private && !this.windows.has(model.id)) this.store.dispatch({ t: 'window.close', windowId: model.id });
       }
     }
-    const windowId = uuidv7();
     this.store.dispatch({ t: 'window.create', windowId, ...(from ? { from } : {}), ...(isPrivate ? { privateChordId: uuidv7() } : {}) });
     return windowId;
   }
@@ -1519,7 +1525,7 @@ export class Browser {
           this.windows.get(effect.windowId)?.setSidebar(effect.sidebar, effect.width);
           break;
         case 'window.open':
-          if (!this.windows.has(effect.windowId)) this.openWindow(effect.windowId, { commandBar: !this.quietWindows.has(effect.windowId) });
+          if (!this.windows.has(effect.windowId) && !this.quitting) this.openWindow(effect.windowId, { commandBar: !this.quietWindows.has(effect.windowId) });
           break;
         case 'site.reload': {
           // Ad blocking changed for a site from its page's menu: its pages on screen reload once the change is in
@@ -2482,6 +2488,7 @@ export class Browser {
       this.settingsWindow.show(section);
       return;
     }
+    if (this.quitting) return;
     this.settingsWindow = new SettingsWindow(this.options.uiSession, this.lastWindow()?.window.getBounds(), section, () => {
       this.settingsWindow = null;
       this.recordingIn = null;
@@ -2527,6 +2534,7 @@ export class Browser {
 
   /** The normal window links go to: the one used last, after bringing windows back (macOS keeps running without any). */
   private normalWindowForLinks({ quiet = false } = {}): AppWindow | undefined {
+    if (this.quitting) return undefined;
     if (this.windows.size === 0) this.start();
     if (!this.lastNormalWindow()) {
       const id = this.newWindow();

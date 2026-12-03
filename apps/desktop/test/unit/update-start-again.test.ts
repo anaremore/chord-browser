@@ -1,0 +1,84 @@
+/**
+ * Chord started again as it quits, with an update ready or being installed (update-installer.ts' startAgain, #826). The
+ * installers themselves run only in a packaged Chord: what's here is which of them opens Chord, and which file.
+ */
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { dirname, join } from 'node:path';
+import { afterEach, expect, it, vi } from 'vitest';
+
+const updater = vi.hoisted(() => ({
+  on: vi.fn((event: string, heard: (path: string) => void) => void (updater.heard[event] = heard)),
+  off: vi.fn(),
+  heard: {} as Record<string, (path: string) => void>,
+  autoInstallOnAppQuit: false,
+  quitAndInstallCalled: false,
+  installs: true,
+  quitAndInstall: vi.fn(() => void (updater.quitAndInstallCalled = updater.installs)),
+  setFeedURL: vi.fn(),
+  checkForUpdates: vi.fn(async () => ({ isUpdateAvailable: true, downloadPromise: Promise.resolve() })),
+}));
+vi.mock('electron', () => ({ app: { isPackaged: true, getName: () => 'Chord', getPath: () => '' }, session: { fromPartition: () => ({}) } }));
+vi.mock('electron-updater', () => ({ autoUpdater: updater, Provider: class {} }));
+vi.mock('electron-updater/out/electronHttpExecutor', () => ({ NET_SESSION_NAME: 'x' }));
+vi.mock('electron-updater/out/providers/Provider', () => ({ Provider: class {}, parseUpdateInfo: () => ({}), resolveFiles: () => [] }));
+vi.mock('../../src/main/proxy', () => ({ proxies: { ready: async () => undefined } }));
+vi.mock('node:fs', async (original) => ({ ...(await original<object>()), existsSync: () => true }));
+const { UpdateInstaller } = await import('../../src/main/update-installer');
+
+const platform = process.platform;
+afterEach(() => {
+  Object.defineProperty(process, 'platform', { value: platform });
+  vi.unstubAllEnvs();
+  Object.assign(updater, { quitAndInstallCalled: false, installs: true, autoInstallOnAppQuit: false });
+  updater.quitAndInstall.mockClear();
+});
+async function installer(on: 'win32' | 'linux', { ready = true } = {}) {
+  Object.defineProperty(process, 'platform', { value: on });
+  if (on === 'linux') vi.stubEnv('APPIMAGE', '/apps/Chord-1.0.0.AppImage');
+  const made = new UpdateInstaller();
+  if (ready) await made.prepare({ version: '2.0.0', tag: 'v2.0.0' } as never, () => undefined);
+  return made;
+}
+
+it('no update: the same file, or the AppImage’s own', async () => {
+  expect((await installer('win32', { ready: false })).startAgain()).toEqual({});
+  expect((await installer('linux', { ready: false })).startAgain()).toEqual({ execPath: '/apps/Chord-1.0.0.AppImage' });
+  expect(updater.quitAndInstall).not.toHaveBeenCalled();
+});
+
+it('Windows: the installer opens the new one, told to as Chord goes if you hadn’t restarted to update; one that can’t be started leaves it to Chord', async () => {
+  const made = await installer('win32');
+  expect(made.startAgain()).toBeNull();
+  expect(updater.quitAndInstall.mock.calls).toEqual([[true, true]]);
+  expect(made.startAgain()).toBeNull();
+  expect(updater.quitAndInstall).toHaveBeenCalledTimes(1);
+  Object.assign(updater, { quitAndInstallCalled: false, installs: false });
+  expect(made.startAgain()).toEqual({});
+});
+
+it('an AppImage: *Restart to update*’s new one came while this one saved, so it’s started where it is now; one that only waits isn’t moved from under it', async () => {
+  const made = await installer('linux');
+  expect(updater.autoInstallOnAppQuit).toBe(true);
+  expect(made.startAgain()).toEqual({ execPath: '/apps/Chord-1.0.0.AppImage' });
+  expect([updater.autoInstallOnAppQuit, updater.quitAndInstall.mock.calls]).toEqual([false, []]);
+  updater.autoInstallOnAppQuit = true;
+  made.restart();
+  updater.heard['appimage-filename-updated']!('/apps/Chord-2.0.0.AppImage');
+  expect(made.startAgain()).toEqual({ execPath: '/apps/Chord-2.0.0.AppImage' });
+  expect(updater.autoInstallOnAppQuit).toBe(true);
+});
+
+it('electron-updater still does what that’s built on: the installer first, then app.quit(), and by these names', () => {
+  const out = dirname(createRequire(import.meta.url).resolve('electron-updater'));
+  const base = readFileSync(join(out, 'BaseUpdater.js'), 'utf8');
+  const restart = base.slice(base.indexOf('    quitAndInstall('), base.indexOf('    executeDownload('));
+  // *Restart to update* is a quit as any: `before-quit`, and Chord's own order.
+  expect(restart.indexOf('this.install(')).toBeGreaterThan(0);
+  expect(restart.indexOf('this.app.quit()')).toBeGreaterThan(restart.indexOf('this.install('));
+  expect(restart).not.toMatch(/closeAll|\.close\(|\.destroy\(|app\.exit/);
+  expect(base).toContain('this.quitAndInstallCalled = true');
+  expect(base).toContain('if (!this.autoInstallOnAppQuit)');
+  const appImage = readFileSync(join(out, 'AppImageUpdater.js'), 'utf8');
+  expect(appImage).toContain('this.emit("appimage-filename-updated", destination)');
+});

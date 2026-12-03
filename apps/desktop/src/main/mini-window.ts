@@ -20,6 +20,8 @@ import { pageOf } from './view-page';
 import { createUiView, putCardOn, takeCardOff } from './window';
 
 export interface MiniDeps {
+  /** Chord quits: no window opens any more (quit.ts). */
+  quitting?(): boolean;
   state(): State;
   tabs: TabManager;
   uiSession: Session;
@@ -232,6 +234,7 @@ export class MiniWindows {
 
   /** Open a link from another app in a mini window of its own. */
   show(url: string): void {
+    if (this.deps.quitting?.()) return;
     this.make(url);
   }
 
@@ -242,7 +245,7 @@ export class MiniWindows {
    */
   showGuest(fromNodeId: NodeId, url: string, guest: WebContents): boolean {
     const from = this.open.get(fromNodeId);
-    if (!from || from.promoted || from.page.webContents?.session !== guest.session) return false;
+    if (this.deps.quitting?.() || !from || from.promoted || from.page.webContents?.session !== guest.session) return false;
     const mini = this.make(url, { guest, target: from.target });
     // Its page closes itself (window.close), or Chromium closes it: the window goes with it (as Peek's, #606 SF8).
     const gone = () => {

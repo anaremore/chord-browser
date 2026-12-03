@@ -81,6 +81,8 @@ export interface ExtensionsDeps {
   windows(): Iterable<AppWindow>;
   windowById(windowId: WindowId): AppWindow | undefined;
   lastWindow(): AppWindow | undefined;
+  /** Chord quits: no window opens any more (quit.ts). */
+  quitting?(): boolean;
   /** The Chord window a tab belongs to (showing it, or showing its chord). */
   windowOfNode(nodeId: NodeId): WindowId | undefined;
   nodeFor(contents: WebContents): NodeId | undefined;
@@ -308,6 +310,7 @@ export class Extensions {
       },
       createWindow: async (details) => {
         const urls = (Array.isArray(details.url) ? details.url : details.url ? [details.url] : []).filter((u) => /^(https?|chrome-extension):/i.test(u));
+        if (this.deps.quitting?.()) throw new Error('Chord is quitting');
         if (details.type === 'popup' || details.type === 'panel') return this.openPopupWindow(profileId, urls[0] ?? NEW_TAB_URL, details);
         // Chord opens new windows only from its own UI for now: the pages go to tabs in the last window.
         const w = this.deps.lastWindow();

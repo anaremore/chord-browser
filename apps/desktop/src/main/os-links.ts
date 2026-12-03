@@ -45,6 +45,15 @@ export function urlsFromArgv(argv: readonly string[]): string[] {
   return urls;
 }
 
+/**
+ * How Chord starts itself again once it's gone (#826): as it was started, with these links in place of its own.
+ * `execPath`: another file than the one that runs (an AppImage's, as what it unpacked goes with it).
+ */
+export function relaunchWith(argv: readonly string[], urls: readonly string[], execPath?: string): { args: string[]; execPath?: string } {
+  const own = argv.slice(1).filter((arg) => arg !== '--single-argument' && (arg.startsWith('-') || !openable(arg)));
+  return { args: [...own, ...urls.slice(0, MAX_URLS)], ...(execPath ? { execPath } : {}) };
+}
+
 /** The ProgId value in `reg query … /v ProgId` output, if there is one. */
 export function progIdIn(regOutput: string): string | null {
   return /^\s*ProgId\s+REG_SZ\s+(\S+)\s*$/im.exec(regOutput)?.[1] ?? null;

@@ -28,6 +28,8 @@ import { backgroundHex, miniWindowChromeOptions, onUiScale, platform, systemInfo
 import { createUiView } from './window';
 
 export interface DevtoolsDeps {
+  /** Chord quits: no window opens any more (quit.ts). */
+  quitting?(): boolean;
   /** The tab's page, if it has one. */
   page(nodeId: NodeId): WebContents | undefined;
   /** The session the tab's DevTools load in: Chord's own for them, or a private window's in-memory one. */
@@ -275,6 +277,7 @@ export class DevTools {
 
   /** Into a window of their own, as they are (nothing reloads); the next ones open there too. */
   popOut(nodeId: NodeId): void {
+    if (this.deps.quitting?.()) return;
     const entry = this.open.get(nodeId);
     if (!entry || entry.place === 'window') return;
     entry.place = 'window';

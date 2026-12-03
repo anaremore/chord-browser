@@ -43,3 +43,91 @@ export async function quitInOrder({ parts, close, quit, limitMs = QUIT_LIMIT_MS 
   await close().catch((error: unknown) => console.error('[chord] quitting: chord-data didn’t close cleanly:', error));
   quit();
 }
+
+/** Once everything is saved, Chord's windows have this long to go, pages' own last work included; then it ends without waiting for them. */
+export const GO_LIMIT_MS = 5000;
+/** Ending without them takes every window down, and waits till none is there. One that comes as fast as that (an extension's) isn't waited for. */
+export const KILL_LIMIT_MS = 2000;
+
+export interface QuittingDeps {
+  /** Whether it may quit now. If not, someone is being asked: nothing has ended, and Chord goes on as it was. */
+  may?(): boolean;
+  /** What's done as a quit begins, and again as the windows go. */
+  closing(): void;
+  /** How its parts end and what's written; null with nothing open yet. */
+  plan(): Omit<QuitPlan, 'quit'> | null;
+  quit(): void;
+  /** End now, whatever is still open. */
+  exit(): void;
+  /** And if even that leaves one: the process is ended from outside. */
+  kill(): void;
+  /** Start Chord again once this one is gone, with these links. */
+  reopen(urls: readonly string[]): void;
+}
+
+/**
+ * One quit, from *Quit* to the process's end (#826). Electron asks `before-quit`, then closes every window, and takes the
+ * quit back if one stays. By then chord-data is closed: a Chord that went on would look as ever and save nothing.
+ *
+ * So from the moment it begins, it ends:
+ * - **No page keeps its window** (`begun`, for `will-prevent-unload`). Whether to ask is decided before that (`may`).
+ * - **No window opens** (`begun`, for whatever opens one).
+ * - **Another *Quit* waits for this one.** Let through, it would end Chord with the last changes not written.
+ * - **If something still holds it,** it ends after `GO_LIMIT_MS`, whatever that is.
+ * - **Chord started again meanwhile,** or given a link, isn't this one's to show: it starts once this one is gone (`startedAgain`).
+ */
+export class Quitting {
+  private is: 'running' | 'saving' | 'saved' = 'running';
+  private again: string[] | null = null;
+  private limit: ReturnType<typeof setTimeout> | undefined;
+
+  constructor(private readonly deps: QuittingDeps) {}
+
+  /** It's ending, and nothing stops that now. */
+  get begun(): boolean {
+    return this.is !== 'running';
+  }
+
+  beforeQuit(event: { preventDefault(): void }): void {
+    if (this.is === 'saving') return event.preventDefault();
+    if (this.is === 'running' && this.deps.may?.() === false) return event.preventDefault();
+    this.deps.closing();
+    if (this.is === 'saved') return;
+    const plan = this.deps.plan();
+    if (!plan) return this.saved();
+    event.preventDefault();
+    this.is = 'saving';
+    void quitInOrder({
+      ...plan,
+      quit: () => {
+        this.saved();
+        this.deps.quit();
+      },
+    });
+  }
+
+  /** Chord was started while it ends, or a link was opened with it. False while it isn't ending: then it's the running Chord's. */
+  startedAgain(urls: readonly string[]): boolean {
+    if (!this.begun) return false;
+    this.again = [...(this.again ?? []), ...urls];
+    return true;
+  }
+
+  /** Every window is gone, and the process goes. */
+  gone(): void {
+    clearTimeout(this.limit);
+    const { again } = this;
+    this.again = null;
+    if (again) this.deps.reopen(again);
+  }
+
+  private saved(): void {
+    this.is = 'saved';
+    this.limit = setTimeout(() => {
+      console.error('[chord] quitting: something still holds a window, so it ends without waiting for it');
+      this.gone();
+      this.deps.exit();
+      setTimeout(() => this.deps.kill(), KILL_LIMIT_MS);
+    }, GO_LIMIT_MS);
+  }
+}
