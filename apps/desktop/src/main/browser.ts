@@ -3104,6 +3104,9 @@ export class Browser {
       if (!onScreen(nodeId) && this.awake(nodeId)) {
         this.tabs.sleep(nodeId);
         this.histories.touch(nodeId, true);
+        // The old page's last word (silent, out of PiP, its badge cleared) never comes: its view is gone first. The new
+        // page says its own, so none of the old one's stays to keep it awake for good (#650). An agent's stays its own.
+        if (this.store.state.live[nodeId]) this.store.dispatch({ t: 'tab.live', nodeId, live: { audible: false, pip: false, badge: null } });
         this.tabs.ensure(nodeId);
         continue;
       }
@@ -3120,9 +3123,9 @@ export class Browser {
     for (const w of this.windows.values()) if (held.some((nodeId) => shownTabs(this.store.state, w.id).includes(nodeId))) this.showPanes(w);
   }
 
-  /** A tab that stays awake on purpose, as IdleKeeper keeps it. */
+  /** A tab that stays awake on purpose, as IdleKeeper keeps it: its camera or microphone in use too (#650). */
   private awake(nodeId: NodeId): boolean {
-    return keptAwake(this.store.state.live[nodeId]) || this.tabs.isPlaying(nodeId) || (this.agentIsFullSpeed?.(nodeId) ?? false);
+    return keptAwake(this.store.state.live[nodeId]) || this.tabs.isPlaying(nodeId) || (this.agentIsFullSpeed?.(nodeId) ?? false) || this.options.permissions.isCapturing(nodeId);
   }
 
   /**
