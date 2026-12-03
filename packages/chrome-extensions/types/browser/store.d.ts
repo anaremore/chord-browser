@@ -35,7 +35,10 @@ export declare class ExtensionStore extends EventEmitter {
     getActiveTabFromWindow(win: Electron.BaseWindow): Electron.WebContents | undefined;
     getActiveTabFromWebContents(wc: Electron.WebContents): Electron.WebContents | undefined;
     getActiveTabOfCurrentWindow(): Electron.WebContents | undefined;
+    /** Chord (#745): which tab its window shows, as the app says. It never has the app show one: `showTab` does. */
     setActiveTab(tab: Electron.WebContents): void;
+    /** Chord (#745): an extension asks for this tab to be shown. */
+    showTab(tab: Electron.WebContents): void;
     buildMenuItems(extensionId: string, menuType: ContextMenuType): Electron.MenuItem[];
     requestPermissions(extension: Electron.Extension, permissions: chrome.permissions.Permissions): Promise<boolean>;
 }

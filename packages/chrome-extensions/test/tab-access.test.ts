@@ -201,6 +201,8 @@ beforeEach(() => {
   x = setup()
   secret = x.open('https://other.test/secret?token=1', 'secret title')
   have = x.open('https://www.have.test/page', 'Have')
+  // The app says which is in front, as Chord does: a tab isn't for having been added (#745).
+  x.library.selectTab(have as never)
   for (const id of Object.keys(x.heard)) x.heard[id]!.length = 0
 })
 const about = (tab: Got | undefined) => [tab?.url, tab?.title, tab?.favIconUrl]
@@ -220,6 +222,7 @@ describe('what each extension sees of a tab', () => {
     expect(about(await x.call(id, 'tabs.get', have.id))).toEqual(site)
     // The rest is every extension's.
     expect(await x.call(id, 'tabs.get', secret.id)).toMatchObject({ id: secret.id, windowId: 1, status: 'complete', active: false })
+    expect(await x.call(id, 'tabs.get', have.id)).toMatchObject({ id: have.id, windowId: 1, status: 'complete', active: true })
     expect(await x.call(id, 'tabs.query', {})).toHaveLength(2)
   })
 
