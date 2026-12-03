@@ -11,7 +11,7 @@ import {
 } from './common'
 import { WindowsAPI } from './windows'
 import { siteAddress } from './site-access'
-import { changeFor, tabAddresses } from './tab-access'
+import { changeFor, tabAddresses, TabIcons } from './tab-access'
 import debug from 'debug'
 
 const d = debug('electron-chrome-extensions:tabs')
@@ -20,6 +20,8 @@ export class TabsAPI {
   static TAB_ID_NONE = -1
   static WINDOW_ID_NONE = -1
   static WINDOW_ID_CURRENT = -2
+
+  private icons = new TabIcons()
 
   constructor(private ctx: ExtensionContext) {
     const handle = this.ctx.router.apiHandler()
@@ -65,18 +67,12 @@ export class TabsAPI {
       this.onUpdated(tabId)
     }
 
-    // Chord: the last page's icon isn't the next one's. Before the update that says the page changed.
-    const pageGone = () => {
-      ;(tab as TabContents).favicon = undefined
-    }
-    tab.on('did-navigate', pageGone)
-
     updateEvents.forEach((eventName) => {
       tab.on(eventName as any, updateHandler)
     })
 
     const faviconHandler = (event: Electron.Event, favicons: string[]) => {
-      ;(tab as TabContents).favicon = favicons[0]
+      this.icons.set(tab, favicons[0])
       this.onUpdated(tabId)
     }
     tab.on('page-favicon-updated', faviconHandler)
@@ -86,7 +82,6 @@ export class TabsAPI {
         tab.off(eventName as any, updateHandler)
       })
       tab.off('page-favicon-updated', faviconHandler)
-      tab.off('did-navigate', pageGone)
 
       this.ctx.store.removeTab(tab)
       this.onRemoved(tabId)
@@ -106,12 +101,14 @@ export class TabsAPI {
     const [width = 0, height = 0] = win ? win.getSize() : []
 
     const isActive = activeTab?.id === tabId
+    // Chord: the page that's there, and one still to come apart.
+    const addresses = tabAddresses(tab)
     const details: chrome.tabs.Tab = {
       active: isActive,
       audible: tab.isCurrentlyAudible(),
       autoDiscardable: true,
       discarded: false,
-      favIconUrl: tab.favicon || undefined,
+      favIconUrl: this.icons.of(tab, addresses.url) || undefined,
       frozen: false,
       height,
       // TODO: handle highlighted
@@ -125,7 +122,7 @@ export class TabsAPI {
       selected: true,
       status: tab.isLoading() ? 'loading' : 'complete',
       title: tab.getTitle(),
-      ...tabAddresses(tab), // Chord: the page that's there, and one still to come apart
+      ...addresses,
       width,
       windowId: win ? win.id : -1,
     }
@@ -372,10 +369,12 @@ export class TabsAPI {
     if (details.mutedInfo?.muted !== prevDetails.mutedInfo?.muted) changed.push('mutedInfo')
     if (changed.length === 0) return
 
-    // Chord: each hears what it may see, and one with nothing left to hear isn't told.
+    // Chord: each hears what it may see, and one with nothing left to hear isn't told. A new address is said with `status` while
+    // its page still loads, as Chrome does: extensions wait for the two together.
     this.ctx.router.sendToEach('tabs.onUpdated', (id) => {
       const seen = this.ctx.permissions.tabFor(id, details)
-      const changeInfo = changeFor(changed, seen)
+      const loads = seen.url !== undefined && seen.status === 'loading' && changed.includes('url')
+      const changeInfo = changeFor(loads ? ['status', ...changed] : changed, seen)
       return changeInfo && [tab.id, changeInfo, seen]
     })
   }

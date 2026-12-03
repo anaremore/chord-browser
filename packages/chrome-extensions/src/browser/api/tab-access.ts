@@ -5,16 +5,55 @@ import { siteAddress } from './site-access'
 
 type TabDetails = Partial<chrome.tabs.Tab>
 
+/** The address of the page that's there; '' before the first, and for a crashed one, which has no frame to ask (it throws). */
+function framesAddress(tab: TabContents): string {
+  try {
+    return tab.mainFrame?.url ?? ''
+  } catch {
+    return ''
+  }
+}
+
 /**
  * A tab's page as it is now, and one asked for that hasn't come yet. Its title and icon are of the first: Electron's
  * `getURL()` is the second while that loads, so it alone doesn't say whose they are.
  */
 export function tabAddresses(tab: TabContents): { url: string; pendingUrl?: string } {
   const shown = tab.getURL()
-  const page = tab.mainFrame?.url ?? ''
+  const loading = tab.isLoadingMainFrame()
+  // With none to ask and nothing on its way, what's shown is what's there: a crashed page's, or one stopped before it came.
+  const page = framesAddress(tab) || (loading ? '' : shown)
   // A page's source is shown by the page's own address, and is nobody's site.
   const url = shown === `view-source:${page}` ? shown : page
-  return shown && shown !== url && tab.isLoadingMainFrame() ? { url, pendingUrl: shown } : { url }
+  return shown && shown !== url && loading ? { url, pendingUrl: shown } : { url }
+}
+
+/** Whose a page is, for what it leaves behind: its scheme and host. Node's `origin` is 'null' for an extension's. */
+const siteOf = (address: string): string | undefined => {
+  try {
+    const { protocol, host } = new URL(address)
+    return `${protocol}//${host}`
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Each tab's icon, with the site it's from. Electron tells of a page's icons only when they aren't the last ones it told of, so
+ * one is kept over the pages of its site; and it tells nothing of a page that failed to load, where the last site's is still set.
+ */
+export class TabIcons {
+  private icons = new WeakMap<TabContents, { icon: string | undefined; site: string | undefined }>()
+
+  set(tab: TabContents, icon: string | undefined) {
+    this.icons.set(tab, { icon, site: siteOf(tabAddresses(tab).url) })
+  }
+
+  /** The icon of the page at `address` in this tab, if it's that site's. */
+  of(tab: TabContents, address: string): string | undefined {
+    const from = this.icons.get(tab)
+    return from?.site !== undefined && from.site === siteOf(address) ? from.icon : undefined
+  }
 }
 
 /** The tabs each extension with `activeTab` was clicked on (its button, its menu item): whose address it may see, until the tab leaves that site. */
@@ -30,7 +69,10 @@ export class ClickedTabs {
     if (this.watched.has(tab)) return
     this.watched.add(tab)
     const { id } = tab
-    tab.on('did-navigate', () => this.leave(id, siteAddress(tabAddresses(tab).url)?.origin))
+    const leave = () => this.leave(id, siteAddress(tabAddresses(tab).url)?.origin)
+    tab.on('did-navigate', leave)
+    // A load that failed shows another address with no `did-navigate`. One that was stopped leaves the page, and its site.
+    tab.on('did-fail-load', leave)
     tab.once('destroyed', () => this.leave(id))
   }
 

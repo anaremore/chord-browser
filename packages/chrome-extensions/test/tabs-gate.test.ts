@@ -19,6 +19,7 @@ function setup(impl: Record<string, unknown>) {
     setAudioMuted: vi.fn(),
     getURL: () => 'https://a.test/',
     mainFrame: { url: 'https://a.test/' },
+    isLoadingMainFrame: () => false,
     getTitle: () => '',
     isLoading: () => false,
     isAudioMuted: () => false,

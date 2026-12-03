@@ -25,7 +25,7 @@ type Kind = keyof typeof KINDS;
 
 /** What's used here of `chrome` in an extension's page, in the test's own words. */
 interface Api {
-  tabs: { query(info: object): Promise<Seen[]>; get(id: number): Promise<Seen> };
+  tabs: { query(info: object): Promise<Seen[]>; get(id: number): Promise<Seen>; update(id: number, options: object): Promise<Seen> };
   windows: { getCurrent(): Promise<{ tabs?: Seen[] }>; getAll(options: object): Promise<{ tabs?: Seen[] }[]> };
   runtime: { sendMessage(message: string): Promise<unknown> };
 }
@@ -57,10 +57,12 @@ function extension(name: Kind): string {
   return dir;
 }
 
-test('extensions: a tab’s address, title and icon are for those that may see that site', async () => {
+/** Chord with the four extensions, on a page of other.test's. */
+async function start() {
   const slow: ServerResponse[] = [];
   const server = createServer((req, res) => {
     if (req.url === '/slow') return void slow.push(res);
+    if (req.url === '/dead') return void req.socket.destroy();
     if (req.url?.startsWith('/icon')) return void res.writeHead(200, { 'content-type': 'image/svg+xml' }).end('<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"/>');
     const host = (req.headers.host ?? '').split(':')[0]!;
     res.writeHead(200, { 'content-type': 'text/html' });
@@ -82,24 +84,35 @@ test('extensions: a tab’s address, title and icon are for those that may see t
     await expect.poll(() => app.windows().some((p) => match(p.url())), { timeout: 20_000 }).toBe(true);
     return app.windows().find((p) => match(p.url()))!;
   };
+  const shell = await pageAt((url) => url.startsWith('chord://shell') || url.includes('/shell/index.html'));
+  const first = await pageAt((url) => url === other);
+  const ask = async (name: Kind, body: (popup: Page) => Promise<void>) => {
+    await shell.locator('[data-placement="sidebar"]').getByRole('button', { name, exact: true }).click({ timeout: 20_000 });
+    const popup = await pageAt((url) => url.startsWith('chrome-extension://') && url.endsWith('/popup.html'));
+    await expect(popup.locator('p')).toHaveText(name);
+    await body(popup);
+    await popup.evaluate(() => void setTimeout(() => window.close(), 20));
+    await expect.poll(() => app.windows().some((p) => p.url().endsWith('/popup.html'))).toBe(false);
+  };
+  const query = (popup: Page, info: object = {}) => popup.evaluate((i) => chrome.tabs.query(i), info);
+  const stop = async () => {
+    await app.close();
+    for (const res of slow) res.destroy();
+    server.close();
+  };
+  return { app, shell, first, port, other, slow, pageAt, ask, query, stop };
+}
+
+const addresses = (tabs: Seen[]) => tabs.map((t) => t.url ?? '-').sort();
+
+test('extensions: a tab’s address, title and icon are for those that may see that site', async () => {
+  const { shell, first: secret, port, other, slow, pageAt, ask, query, stop } = await start();
   try {
-    const shell = await pageAt((url) => url.startsWith('chord://shell') || url.includes('/shell/index.html'));
-    const secret = await pageAt((url) => url === other);
     // One more tab, then the other site's in front of it again.
     await secret.getByRole('link', { name: 'open' }).click();
     await pageAt((url) => url.endsWith('/linked'));
     await shell.getByText('The title of other.test', { exact: true }).first().click();
 
-    const ask = async (name: Kind, body: (popup: Page) => Promise<void>) => {
-      await shell.locator('[data-placement="sidebar"]').getByRole('button', { name, exact: true }).click({ timeout: 20_000 });
-      const popup = await pageAt((url) => url.startsWith('chrome-extension://') && url.endsWith('/popup.html'));
-      await expect(popup.locator('p')).toHaveText(name);
-      await body(popup);
-      await popup.evaluate(() => void setTimeout(() => window.close(), 20));
-      await expect.poll(() => app.windows().some((p) => p.url().endsWith('/popup.html'))).toBe(false);
-    };
-    const query = (popup: Page, info: object = {}) => popup.evaluate((i) => chrome.tabs.query(i), info);
-    const addresses = (tabs: Seen[]) => tabs.map((t) => t.url ?? '-').sort();
     const linked = `http://www.have.test:${port}/linked`;
 
     await ask('All Tabs', async (popup) => {
@@ -169,8 +182,68 @@ test('extensions: a tab’s address, title and icon are for those that may see t
       expect((await worker(popup)).some((e) => e.change.url === `http://other.test:${port}/slow`)).toBe(true);
     });
   } finally {
-    await app.close();
-    for (const res of slow) res.destroy();
-    server.close();
+    await stop();
+  }
+});
+
+test('extensions: an icon, a load that fails and a page that crashes', async () => {
+  const { app, first: page, port, ask, query, stop } = await start();
+  try {
+    const at = (host: string, path: string) => `http://${host}:${port}${path}`;
+    const active = async (popup: Page) => (await query(popup, { active: true }))[0]!;
+    const icon = at('other.test', '/icon-other.test.svg');
+    await ask('All Tabs', async (popup) => void (await expect.poll(async () => (await active(popup)).favIconUrl).toBe(icon)));
+
+    // The next page of the site has the same icon, and so has the same page again: Electron doesn't tell of it a second time.
+    await page.goto(at('other.test', '/next'));
+    await ask('All Tabs', async (popup) => expect(await active(popup)).toMatchObject({ url: at('other.test', '/next'), favIconUrl: icon }));
+    await page.reload();
+    await ask('All Tabs', async (popup) => expect(await active(popup)).toMatchObject({ url: at('other.test', '/next'), favIconUrl: icon }));
+
+    // `activeTab`: clicked here, so its worker hears the site's next page. Then another site that doesn't answer, whose error page has
+    // its address; and back, without a click.
+    await ask('Where Clicked', async (popup) => expect(await active(popup)).toMatchObject({ url: at('other.test', '/next') }));
+    await page.goto(at('other.test', '/clicked'));
+    const dead = at('www.have.test', '/dead');
+    await page.goto(dead).catch(() => undefined);
+    await ask('One Site', async (popup) => {
+      const tab = await active(popup);
+      expect(tab.url).toBe(dead);
+      // The last site's icon isn't this one's, and nothing else of it is here either.
+      expect(JSON.stringify(tab)).not.toContain('other.test');
+    });
+    await page.goto(at('other.test', '/back'));
+    await ask('One Site', async (popup) => expect(await active(popup)).not.toHaveProperty('url'));
+    await ask('Where Clicked', async (popup) => {
+      const heard = JSON.stringify(await popup.evaluate(() => chrome.runtime.sendMessage('heard')));
+      expect(heard).toContain(at('other.test', '/clicked'));
+      expect(heard).not.toContain('/back');
+    });
+
+    // A crashed page has no frame to ask. Chord reloads one twice, then leaves it: the third time it stays so.
+    const back = at('other.test', '/back');
+    const tab = await app.evaluate(({ webContents }, url) => webContents.getAllWebContents().find((c) => c.getURL() === url)!.id, back);
+    const is = (crashed: boolean) => app.evaluate(({ webContents }, [id, want]) => webContents.fromId(id)!.isCrashed() === want && !webContents.fromId(id)!.isLoading(), [tab, crashed] as const);
+    for (let i = 0; i < 3; i++) {
+      await expect.poll(() => is(false), { timeout: 15_000 }).toBe(true);
+      await app.evaluate(
+        ({ webContents }, id) =>
+          new Promise<void>((gone) => {
+            const contents = webContents.fromId(id)!;
+            contents.once('render-process-gone', () => setImmediate(gone));
+            contents.forcefullyCrashRenderer();
+          }),
+        tab,
+      );
+    }
+    await expect.poll(() => is(true)).toBe(true);
+    await ask('All Tabs', async (popup) => expect(await active(popup)).toMatchObject({ url: back, title: 'The title of other.test' }));
+    await ask('One Site', async (popup) => expect(await active(popup)).not.toHaveProperty('url'));
+    await ask('Where Clicked', async (popup) => {
+      expect(await active(popup)).toMatchObject({ url: back });
+      expect(await popup.evaluate((id) => chrome.tabs.update(id, { muted: true }), tab)).toMatchObject({ url: back });
+    });
+  } finally {
+    await stop();
   }
 });

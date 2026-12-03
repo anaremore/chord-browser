@@ -4,6 +4,7 @@ export declare class TabsAPI {
     static TAB_ID_NONE: number;
     static WINDOW_ID_NONE: number;
     static WINDOW_ID_CURRENT: number;
+    private icons;
     constructor(ctx: ExtensionContext);
     private observeTab;
     private createTabDetails;
