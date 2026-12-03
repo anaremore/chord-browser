@@ -266,7 +266,7 @@ export class Dictation {
     if (session && session.place.chat !== chat) this.drop(session);
   }
 
-  /** The same for whichever window has it: Ctrl+. / ⌘., the assistant or dictation turned off, another engine, address, model or key. */
+  /** The same for whichever window has it: Ctrl+. / ⌘., the assistant or dictation turned off. (Another model waits until it's over: service.ts.) */
   cancelAll(): void {
     if (this.session) this.drop(this.session);
   }

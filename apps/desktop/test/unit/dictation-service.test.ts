@@ -1,19 +1,21 @@
 /** Dictation joined to Chord's windows (S21, main/dictation/service.ts): the real session, with the microphone, the engine's page, Electron and the windows faked. */
+import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DICTATION_KINDS, type DictationKind } from '@chord/core';
-import { NEMOTRON, PARAKEET } from '@chord/core/speech-models';
+import { DICTATION_KINDS, DICTATION_MODEL_IDS, type DictationKind } from '@chord/core';
+import type { SpeechModel } from '@chord/core/speech-models';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Dictation, type Heard } from '../../src/main/dictation/session';
+import { SMALL_MODEL } from './small-speech-model';
 import { quitInOrder, QUIT_LIMIT_MS } from '../../src/main/quit';
 
 const made = vi.hoisted(() => ({ packaged: false, opened: [] as string[], power: null as unknown, microphones: [] as { heard: unknown; options: unknown; closed: number; finished: number }[], engines: [] as { options: unknown; said: (message: unknown) => void; ended: () => void; sent: { session: number; piece: number }[]; told: number; forgot: number }[] }));
 vi.mock('electron', async () => {
   const { EventEmitter: Emitter } = await import('node:events');
   made.power = new Emitter();
-  return { app: { get isPackaged() { return made.packaged; } }, powerMonitor: made.power, shell: { openExternal: (address: string) => void made.opened.push(address) } };
+  return { app: { get isPackaged() { return made.packaged; } }, powerMonitor: made.power, shell: { openExternal: (address: string) => void made.opened.push(address) }, session: { fromPartition: () => ({ setSpellCheckerEnabled: () => undefined }) }, net: {} };
 });
 vi.mock('../../src/main/dictation/microphone', () => ({
   openMicrophone: (options: unknown, heard: unknown) => {
@@ -32,9 +34,15 @@ vi.mock('../../src/main/dictation/page', () => ({
 vi.mock('../../src/main/dictation/memory', () => ({ lowMemory: () => false, memoryNow: () => ({}) }));
 vi.mock('../../src/main/ipc', () => ({ send: (contents: { sent: unknown[] }, channel: string, payload: unknown) => void contents.sent.push([channel, payload]) }));
 
+const { SpeechModels } = await import('../../src/main/dictation/models');
 const { modelFolder, modelInUse, modelsHere } = await import('../../src/main/dictation/model');
 const { DictationService } = await import('../../src/main/dictation/service');
 const { Presses } = await import('../../src/main/dictation/press');
+
+/** The two models, with a list of three words. */
+const LIST = '▁hello 0\n▁there 1\n<blk> 2';
+const pinned = (kind: DictationKind): SpeechModel => ({ ...SMALL_MODEL, id: DICTATION_MODEL_IDS[kind], name: kind, live: kind === 'live', files: [{ name: 'tokens.txt', size: LIST.length, sha256: createHash('sha256').update(LIST).digest('hex'), parts: [] }] });
+const MODELS = { live: pinned('live'), after: pinned('after') };
 
 let models: string;
 let model: string;
@@ -44,7 +52,7 @@ beforeEach(() => {
   model = modelFolder(models, 'after');
   for (const kind of DICTATION_KINDS) {
     mkdirSync(modelFolder(models, kind));
-    writeFileSync(join(modelFolder(models, kind), 'tokens.txt'), '▁hello 0\n▁there 1\n<blk> 2');
+    writeFileSync(join(modelFolder(models, kind), 'tokens.txt'), LIST);
     writeFileSync(join(modelFolder(models, kind), 'encoder.data'), '');
   }
   made.packaged = false;
@@ -57,7 +65,7 @@ afterEach(() => {
 });
 
 function setup() {
-  const world = { chats: { w1: 'c1', w2: 'c2' } as Record<string, string | null>, focused: true, shellFocused: true, private: false, destroyed: false, kind: 'after' as DictationKind, asked: 0 };
+  const world = { chats: { w1: 'c1', w2: 'c2' } as Record<string, string | null>, focused: true, shellFocused: true, private: false, destroyed: false, kind: 'after' as DictationKind, asked: 0, on: true, changes: 0, here: [] as DictationKind[], choices: 0 };
   const presses = new Presses();
   const windows = Object.fromEntries(
     ['w1', 'w2'].map((id) => {
@@ -66,7 +74,7 @@ function setup() {
       return [id, { id, shell: { webContents }, window: { isFocused: () => world.focused }, get isPrivate() { return world.private; } }];
     }),
   );
-  const deps = { proxies: 'the proxies' as never, presses, window: (id: string) => windows[id] as never, chat: (id: string) => world.chats[id] ?? null, models, model: () => modelInUse(world.kind, modelsHere(models)), engine: '/engine', microphone: '/microphone', after: () => void world.asked++ };
+  const deps = { proxies: 'the proxies' as never, presses, window: (id: string) => windows[id] as never, chat: (id: string) => world.chats[id] ?? null, models, model: () => modelInUse(world.kind, modelsHere(models)), engine: '/engine', microphone: '/microphone', worker: '/worker.js', after: () => void world.asked++, on: () => world.on, changed: () => void world.changes++, here: (kind: DictationKind) => void world.here.push(kind), choices: () => void world.choices++, test: { origin: 'http://127.0.0.1:1', models: MODELS } };
   const service = DictationService.make(deps)!;
   const press = (id = 'w1') => windows[id]!.shell.webContents.emit('before-mouse-event', {}, { type: 'mouseDown' });
   const signs = (id = 'w1') => windows[id]!.shell.webContents.sent.filter(([channel]) => channel === 'dictation:sign').map(([, sign]) => sign.is);
@@ -96,7 +104,7 @@ it('a start, the words and the pages each is done in', async () => {
   const t = setup();
   t.talk();
   expect(t.microphone().options).toEqual({ app: '/microphone', proxies: 'the proxies' });
-  expect(made.engines.map(({ options }) => options)).toEqual([{ app: '/engine', model: { pinned: PARAKEET, folder: model }, threads: expect.any(Number) as number, proxies: 'the proxies' }]);
+  expect(made.engines.map(({ options }) => options)).toEqual([{ app: '/engine', model: { pinned: MODELS.after, folder: model }, threads: expect.any(Number) as number, proxies: 'the proxies' }]);
   t.service.act('w1', 'done');
   expect(t.microphone().finished).toBe(1);
   t.heard().finished();
@@ -110,8 +118,7 @@ describe('it may not start', () => {
     ['in a window behind', (t) => void (t.world.focused = false)],
     ['with the keyboard in the page', (t) => void (t.world.shellFocused = false)],
     ['in a private window', (t) => void (t.world.private = true)],
-    ['with the list of words gone', () => rmSync(join(model, 'tokens.txt'))],
-    ['with the model gone', () => rmSync(join(model, 'encoder.data'))],
+    ['with dictation off', (t) => void (t.world.on = false)],
     ['in a window that’s gone', (t) => void (t.world.destroyed = true)],
   ])('%s', (_what, change) => {
     const t = setup();
@@ -293,7 +300,8 @@ it('another model is chosen: a dictation is written to its end first, one that f
   const tried = made.engines.length;
   t.service.act('w1', 'again');
   const again = made.engines.at(-1)!;
-  expect([made.engines.length, (again.options as { model: { pinned: unknown } }).model.pinned]).toEqual([tried + 1, PARAKEET]);
+  expect(made.engines.length).toBe(tried + 1);
+  expect((again.options as { model: { pinned: unknown } }).model.pinned).toBe(MODELS.after);
   again.said({ says: 'ready' });
   const { session, piece } = again.sent.at(-1)!;
   again.said({ says: 'tokens', session, piece, tokens: Uint16Array.of(0), speech: true });
@@ -305,7 +313,7 @@ it('another model is chosen: a dictation is written to its end first, one that f
   expect(made.engines).toHaveLength(before);
   again.ended();
   await vi.advanceTimersByTimeAsync(0);
-  expect((made.engines.at(-1)!.options as { model: { pinned: unknown } }).model.pinned).toBe(NEMOTRON);
+  expect((made.engines.at(-1)!.options as { model: { pinned: unknown } }).model.pinned).toBe(MODELS.live);
   // And back, told to end before it ever started: it doesn't.
   expect(made.engines.at(-1)!.forgot).toBe(0);
   t.service.act('w1', 'cancel');
@@ -338,6 +346,19 @@ it('another model is chosen, and the last one’s process won’t go: the next n
   await vi.advanceTimersByTimeAsync(60_000);
   expect([made.engines.length, t.signs().at(-1)]).toEqual([1, 'failed']);
   first.ended();
+  await vi.advanceTimersByTimeAsync(0);
+});
+
+it('the window closes in the middle: it’s over, and another model is taken at once', async () => {
+  const t = setup();
+  t.talk();
+  t.world.destroyed = true;
+  t.heard().samples(new Int16Array(1600).fill(3000));
+  expect(t.microphone().closed).toBe(1);
+  t.world.kind = 'live';
+  t.service.modelChanged();
+  expect(made.engines[0]!.told).toBe(1);
+  made.engines[0]!.ended();
   await vi.advanceTimersByTimeAsync(0);
 });
 
@@ -437,7 +458,7 @@ describe('words as you talk, in the window', () => {
     made.engines.forEach((engine) => engine.ended());
     const engines = made.engines.length;
     bad.service.act('w1', 'again');
-    expect([bad.signs().at(-1), made.engines.length, (made.engines.at(-1)!.options as { model: { pinned: unknown } }).model.pinned]).toEqual(['working', engines + 1, NEMOTRON]);
+    expect([bad.signs().at(-1), made.engines.length, (made.engines.at(-1)!.options as { model: { pinned: unknown } }).model.pinned]).toEqual(['working', engines + 1, MODELS.live]);
     bad.service.act('w1', 'cancel');
     await vi.advanceTimersByTimeAsync(0);
     expect(made.engines.at(-1)!.told).toBe(1);
@@ -448,3 +469,122 @@ describe('words as you talk, in the window', () => {
   });
 });
 
+describe('the speech models', () => {
+  it.each(['tokens.txt', 'encoder.data'])('with no %s there’s none: the card is shown, and nothing opens', (name) => {
+    const t = setup();
+    rmSync(join(model, name));
+    expect([t.start(), made.microphones.length, t.signs()]).toEqual(['model', 0, []]);
+    t.world.chats['w1'] = null;
+    expect(t.start()).toBe('no');
+    t.service.act('w1', 'choices');
+    expect(t.world.choices).toBe(1);
+  });
+
+  it('another list of words is never read: the model is looked at, and goes', async () => {
+    const t = setup();
+    const suspect = vi.spyOn(SpeechModels.prototype, 'suspect').mockResolvedValue(true);
+    writeFileSync(join(model, 'tokens.txt'), LIST.replace('hello', 'other'));
+    t.talk();
+    t.service.act('w1', 'done');
+    t.heard().finished();
+    await t.write();
+    expect([t.words(), suspect.mock.calls]).toEqual([[], [['after']]]);
+    suspect.mockRestore();
+  });
+
+  it('fetching takes a press of yours in that window, with dictation on, and never in a private one; stopping and removing don’t', async () => {
+    const t = setup();
+    const act = vi.spyOn(SpeechModels.prototype, 'act').mockResolvedValue();
+    const shell = t.windows['w1']!.shell.webContents as never;
+    await t.service.model(shell, false, 'live', 'download');
+    t.press('w2');
+    await t.service.model(shell, false, 'live', 'download');
+    t.press();
+    await t.service.model(shell, true, 'live', 'download');
+    t.press();
+    t.world.on = false;
+    await t.service.model(shell, false, 'live', 'download');
+    t.world.on = true;
+    expect(act).not.toHaveBeenCalled();
+    t.press();
+    await t.service.model(shell, false, 'live', 'download');
+    // The same press again.
+    await t.service.model(shell, false, 'live', 'download');
+    await t.service.model(shell, true, 'live', 'cancel');
+    await t.service.model(shell, true, 'after', 'remove');
+    expect(act.mock.calls).toEqual([['live', 'download'], ['live', 'cancel'], ['after', 'remove']]);
+    act.mockRestore();
+  });
+
+  it('turned off: the dictation is over, the engine goes, and a download stops; what there is stays', () => {
+    const t = setup();
+    const stop = vi.spyOn(SpeechModels.prototype, 'stop');
+    t.talk();
+    t.service.off();
+    expect([t.signs().at(-1), made.engines.at(-1)!.told, stop.mock.calls.length]).toEqual(['off', 1, 1]);
+    stop.mockRestore();
+  });
+
+  it('every box and Settings hear when you start and stop: the model that’s used can’t be removed meanwhile', () => {
+    const t = setup();
+    expect(t.service.busy).toBe(false);
+    t.talk();
+    const { changes } = t.world;
+    expect([t.service.busy, changes > 0]).toEqual([true, true]);
+    t.service.act('w1', 'cancel');
+    expect([t.service.busy, t.world.changes > changes]).toEqual([false, true]);
+  });
+
+  it('one is removed: its own engine goes first, and the other’s stays', async () => {
+    const t = setup();
+    t.talk();
+    t.service.act('w1', 'cancel');
+    const engine = made.engines.at(-1)!;
+    vi.useRealTimers();
+    await t.service.model({} as never, false, 'live', 'remove');
+    expect([engine.told, t.service.modelStates.live.is, t.service.modelStates.after.is]).toEqual([0, 'none', 'ready']);
+    const removed = t.service.model({} as never, false, 'after', 'remove');
+    await vi.waitFor(() => expect(engine.told).toBe(1));
+    expect(t.service.modelStates.after.is).toBe('ready');
+    engine.ended();
+    await removed;
+    expect(t.service.modelStates.after.is).toBe('none');
+  });
+
+  it('its engine’s process won’t go: nothing is removed, and the next engine still waits for that one', async () => {
+    const t = setup();
+    t.talk();
+    t.service.act('w1', 'cancel');
+    await vi.advanceTimersByTimeAsync(0);
+    const first = made.engines.at(-1)!;
+    const removed = t.service.model({} as never, false, 'after', 'remove');
+    await vi.advanceTimersByTimeAsync(5000);
+    await removed;
+    expect([first.told, t.service.modelStates.after.is]).toEqual([1, 'ready']);
+    // Asked again while it’s still there, and the other model, whose files it hasn’t.
+    const again = t.service.model({} as never, false, 'after', 'remove');
+    await vi.advanceTimersByTimeAsync(5000);
+    await again;
+    expect(t.service.modelStates.after.is).toBe('ready');
+    t.world.kind = 'live';
+    t.talk();
+    expect(made.engines).toHaveLength(1);
+    first.ended();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(made.engines).toHaveLength(2);
+  });
+
+  it('Chord quits: a download is waited for too', async () => {
+    const t = setup();
+    let stopped = () => {};
+    vi.spyOn(SpeechModels.prototype, 'stop').mockReturnValueOnce(new Promise<void>((done) => (stopped = done)));
+    let over = false;
+    void t.service.quit().then(() => (over = true));
+    await vi.advanceTimersByTimeAsync(100);
+    expect(over).toBe(false);
+    stopped();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(over).toBe(true);
+    vi.restoreAllMocks();
+  });
+});

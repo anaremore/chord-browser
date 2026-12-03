@@ -6,8 +6,10 @@ import { join } from 'node:path';
 import { DICTATION_MODEL_IDS, dictationDefault, type DictationKind } from '@chord/core';
 import { SPEECH_MODEL_PART } from '@chord/core/speech-model';
 import { speechModelFor, SPEECH_MODELS } from '@chord/core/speech-models';
-import { describe, expect, it } from 'vitest';
-import { asComputer, modelFolder, modelInUse, modelsHere } from '../../src/main/dictation/model';
+import { describe, expect, it, vi } from 'vitest';
+
+vi.mock('electron', () => ({ app: { runningUnderARM64Translation: false } }));
+const { asComputer, modelFolder, modelInUse, modelsHere } = await import('../../src/main/dictation/model');
 
 const BOTH: DictationKind[] = ['live', 'after'];
 
@@ -34,16 +36,23 @@ it.each<[number, number, 'apple' | 'intel' | null, DictationKind]>([
   [8, 8, 'apple', 'after'],
   [8, 16, 'apple', 'live'],
   [12, 64, 'intel', 'after'],
-])('%d processors, %d GB, a Mac: %s. %s', (cores, memoryGB, mac, kind) => expect(dictationDefault({ cores, memoryGB, mac })).toBe(kind));
+])('%d processors, %d GB, a Mac: %s. %s', (cores, memoryGB, mac, kind) => {
+  expect(dictationDefault({ cores, memoryGB, mac, measured: true })).toBe(kind);
+  expect(dictationDefault({ cores, memoryGB, mac, measured: false })).toBe('after');
+});
 
 it.each([
-  ['darwin', 'arm64', 'apple'],
-  ['darwin', 'x64', 'intel'],
-  ['win32', 'arm64', null],
-  ['win32', 'x64', null],
-  ['linux', 'x64', null],
-])('%s on %s: a Mac’s processor is %s, and a GB is 1,024 MB', (platform, arch, mac) =>
-  expect(asComputer({ platform, arch, cores: 6, bytes: 8 * 1024 ** 3 })).toEqual({ cores: 6, memoryGB: 8, mac }));
+  ['darwin', 'arm64', false, 'apple', true],
+  ['darwin', 'x64', false, 'intel', true],
+  // Rosetta: an Intel build on Apple’s processor.
+  ['darwin', 'x64', true, 'intel', false],
+  ['win32', 'arm64', false, null, true],
+  ['win32', 'x64', false, null, true],
+  ['win32', 'x64', true, null, false],
+  ['linux', 'x64', false, null, true],
+  ['linux', 'arm64', false, null, false],
+])('%s on %s, translated: %s. A Mac’s processor: %s, measured: %s, and a GB is 1,024 MB', (platform, arch, translated, mac, measured) =>
+  expect(asComputer({ platform, arch, translated, cores: 6, bytes: 8 * 1024 ** 3 })).toEqual({ cores: 6, memoryGB: 8, mac, measured }));
 
 it('a model is here once the last of its files and its words are', () => {
   const root = mkdtempSync(join(tmpdir(), 'chord-models-'));

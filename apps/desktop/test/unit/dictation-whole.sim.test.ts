@@ -5,16 +5,19 @@
  * What must hold whatever the order: never two pages or two microphones; a microphone only while it says it listens; it's over, or has said that
  * it failed, within a limit; every word is there, once and in order, when nothing was said; and nothing is left running, or remembered, after.
  */
+import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DICTATION_KINDS, type DictationKind } from '@chord/core';
+import { DICTATION_KINDS, DICTATION_MODEL_IDS, type DictationKind } from '@chord/core';
+import type { SpeechModel } from '@chord/core/speech-models';
 import { afterAll, beforeAll, it, vi } from 'vitest';
 import type { EnginePiece } from '../../src/main/dictation/engine';
 import type { Heard } from '../../src/main/dictation/session';
 import { STEP, stepCame } from '../../src/main/dictation/steps';
 import { forSeeds, invariant, type Sim } from './sim-kit';
+import { SMALL_MODEL } from './small-speech-model';
 
 interface Page {
   live: boolean;
@@ -29,7 +32,7 @@ const made = vi.hoisted(() => ({ power: null as unknown, microphones: [] as { he
 vi.mock('electron', async () => {
   const { EventEmitter: Emitter } = await import('node:events');
   made.power = new Emitter();
-  return { app: { isPackaged: false }, powerMonitor: made.power, shell: {} };
+  return { app: { isPackaged: false }, powerMonitor: made.power, session: { fromPartition: () => ({ setSpellCheckerEnabled: () => undefined }) }, shell: {} };
 });
 vi.mock('../../src/main/dictation/microphone', () => ({
   openMicrophone: (_options: unknown, heard: unknown) => {
@@ -46,12 +49,15 @@ const { modelFolder, modelInUse } = await import('../../src/main/dictation/model
 const { DictationService } = await import('../../src/main/dictation/service');
 const { Presses } = await import('../../src/main/dictation/press');
 
+const LIST = `${Array.from({ length: 300 }, (_, i) => `▁w${i} ${i}`).join('\n')}\n<blk> 300`;
+const pinned = (kind: DictationKind): SpeechModel => ({ ...SMALL_MODEL, id: DICTATION_MODEL_IDS[kind], live: kind === 'live', files: [{ name: 'tokens.txt', size: LIST.length, sha256: createHash('sha256').update(LIST).digest('hex'), parts: [] }] });
+
 let models: string;
 beforeAll(() => {
   models = mkdtempSync(join(tmpdir(), 'chord-whole-'));
   for (const kind of DICTATION_KINDS) {
     mkdirSync(modelFolder(models, kind));
-    writeFileSync(join(modelFolder(models, kind), 'tokens.txt'), `${Array.from({ length: 300 }, (_, i) => `▁w${i} ${i}`).join('\n')}\n<blk> 300`);
+    writeFileSync(join(modelFolder(models, kind), 'tokens.txt'), LIST);
   }
 });
 afterAll(() => rmSync(models, { recursive: true, force: true }));
@@ -120,6 +126,12 @@ async function run(sim: Sim): Promise<void> {
     model: () => modelInUse(kind, { here: DICTATION_KINDS, suits: kind }),
     engine: '/e',
     microphone: '/m',
+    worker: '/w.js',
+    on: () => true,
+    changed: () => undefined,
+    here: () => undefined,
+    choices: () => undefined,
+    test: { origin: 'http://127.0.0.1:1', models: { live: pinned('live'), after: pinned('after') } },
     after: () => {
       kind = 'after';
       changed();
