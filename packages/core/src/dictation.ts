@@ -28,6 +28,39 @@ export const DICTATION_PIECE_SECONDS = 10;
 export const DICTATION_KINDS = ['live', 'after'] as const;
 export type DictationKind = (typeof DICTATION_KINDS)[number];
 
+/** Why it stopped: the connection; it isn't to be had from there; what came is wrong; no room; you (Chord quit, or dictation is off). */
+export type SpeechStoppedWhy = 'broke' | 'no' | 'wrong' | 'full' | 'you';
+
+export type SpeechModelState =
+  | { is: 'none' }
+  | { is: 'fetching'; have: number; total: number }
+  /** All of it is here: checked, and made into what Chord loads. `done`: how much of that work, from 0 to 1. */
+  | { is: 'making'; done: number }
+  | { is: 'stopped'; why: SpeechStoppedWhy; have: number; total: number }
+  /** There isn't this much free. */
+  | { is: 'room'; needs: number }
+  | { is: 'ready' }
+  /** It was there, and was changed or damaged: it's gone now. */
+  | { is: 'damaged' };
+
+/** Both, for the box and Settings. */
+export type SpeechModelStates = Readonly<Record<DictationKind, SpeechModelState>>;
+
+/** What the card and Settings show of them. */
+export interface SpeechModelsView {
+  states: SpeechModelStates;
+  /** The one you chose, or that suits this computer: what the card offers while none is used. */
+  wants: DictationKind;
+  /** The one that's used; null while it isn't here. */
+  used: DictationKind | null;
+  /** You're dictating, in some window: the one that writes it down can't be removed now. */
+  busy: boolean;
+}
+
+/** What you can do with one. `download` goes on from what there is; `cancel` takes that away; `remove` takes the finished one. */
+export const SPEECH_MODEL_ACTIONS = ['download', 'cancel', 'remove'] as const;
+export type SpeechModelAction = (typeof SPEECH_MODEL_ACTIONS)[number];
+
 /** Each one's model, by its folder's name: a hash of its files' hashes, which scripts/speech-model/pins.mjs says as it writes their list (speech-models.ts). Here, so a launch can look for them without the lists of their files. */
 export const DICTATION_MODEL_IDS: Readonly<Record<DictationKind, string>> = { live: 'e53d16cfa83d77ce', after: '90cc98ac34c262c0' };
 
@@ -62,8 +95,8 @@ export type DictationSign =
   | { is: 'working'; slow?: boolean }
   | { is: 'failed'; why: DictationProblem; kept: boolean; left: string };
 
-/** What the box asks main for. `settings` opens the system's own, about the microphone. `after`: write when I stop instead. */
-export const DICTATION_ACTIONS = ['start', 'done', 'letGo', 'cancel', 'again', 'settings', 'after'] as const;
+/** What the box asks main for. `settings` opens the system's own, about the microphone; `choices` opens Chord's, about how it writes; `after`: write when I stop instead. */
+export const DICTATION_ACTIONS = ['start', 'done', 'letGo', 'cancel', 'again', 'settings', 'choices', 'after'] as const;
 export type DictationAction = (typeof DICTATION_ACTIONS)[number];
 
 /** Where each system lets you allow the microphone. Linux has no such place. */
