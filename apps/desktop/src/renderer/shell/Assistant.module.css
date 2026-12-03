@@ -327,11 +327,16 @@
 }
 
 .empty {
+  /* The message box keeps its place: this scrolls in what's left. */
+  min-block-size: 0;
+  overflow: hidden auto;
+  scrollbar-color: var(--color-divider) transparent;
+  scrollbar-width: thin;
   display: flex;
   flex: 1;
   flex-direction: column;
   gap: var(--space-3);
-  justify-content: center;
+  justify-content: safe center;
   padding: var(--space-6) var(--space-4);
 }
 
@@ -1054,6 +1059,67 @@
 
   /* As tall as its text, wrapped lines included. */
   field-sizing: content;
+}
+
+/*
+ * As tall as you made it, by a share of the panel: one line at least, and at most 60% (BoxEdge.tsx's MOST). In a short window less, so
+ * the header, the chips and some of the chat still have room.
+ */
+.input[data-sized] {
+  block-size: clamp(calc(1lh + 2 * var(--space-1)), calc(var(--box-share) * 100cqb), min(60cqb, calc(100cqb - 3 * var(--space-16))));
+  max-block-size: none;
+  field-sizing: fixed;
+}
+
+/* The line above it, with split view's pill on it while the pointer or the keyboard is there. */
+.boxEdge {
+  position: absolute;
+  inset-block-start: calc(var(--space-1) * -1);
+  inset-inline: 0;
+  z-index: var(--z-raised);
+  display: grid;
+  place-items: center;
+  block-size: var(--space-2);
+  cursor: row-resize;
+  touch-action: none;
+}
+
+.boxEdge::after {
+  inline-size: var(--space-8);
+  block-size: var(--space-1);
+  border-radius: var(--radius-full);
+  background: color-mix(in oklab, var(--color-fg) 30%, transparent);
+  opacity: 0;
+  transition: opacity var(--duration-fade-fast) var(--ease-standard);
+  content: '';
+}
+
+.boxEdge:hover::after,
+.boxEdge:focus-visible::after,
+.boxEdge[data-active]::after {
+  opacity: 1;
+}
+
+.boxEdge[data-active]::after {
+  background: color-mix(in oklab, var(--color-fg) 50%, transparent);
+}
+
+.boxEdge:focus-visible {
+  outline: none;
+}
+
+.boxEdge:focus-visible::after {
+  background: var(--color-focus-ring);
+}
+
+@media (forced-colors: active) {
+  .boxEdge::after {
+    background: CanvasText;
+  }
+
+  .boxEdge:focus-visible::after {
+    background: Highlight;
+  }
 }
 
 /* The same colors as the chat's, and no arrows, which a box this small has no room for (Windows and Linux draw them on a thin one). */

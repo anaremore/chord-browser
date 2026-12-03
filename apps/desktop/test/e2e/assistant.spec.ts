@@ -1186,6 +1186,109 @@ test('the message box grows with its text, wrapped lines too, up to 40% of the p
   }
 });
 
+test('the line above the message box makes it taller, a share of the panel, till you put it back; by keyboard too', async () => {
+  for (const appearance of ['light', 'dark']) {
+    const setup = fresh();
+    const app = await launch(setup, '/article', { CHORD_APPEARANCE: appearance });
+    try {
+      const shell = await shellOf(app);
+      const panel = await openAssistant(shell);
+      await setUp(panel);
+      const box = panel.getByRole('textbox', { name: 'Message' });
+      const edge = panel.getByRole('separator', { name: 'Message box height' });
+      const height = () => box.evaluate((el: HTMLElement) => el.offsetHeight);
+      const tall = () => panel.evaluate((el) => el.clientHeight);
+      const capture = (name: string) => panel.screenshot({ path: resolve(capturesDir, `assistant-edge-${appearance}-${name}.png`) });
+      await expect(box).toBeVisible();
+      const one = await height();
+      await expect(edge).toHaveAttribute('aria-valuetext', 'As tall as its text');
+      await expect(edge).toHaveAttribute('aria-valuenow', String(Math.round((one / (await tall())) * 100)));
+      await shell.mouse.move(300, 300);
+      // The panel slides in: pictured once it's still.
+      let last = '';
+      await expect.poll(async () => (last === (last = JSON.stringify(await panel.boundingBox())) ? 'still' : 'moving'), { intervals: [100] }).toBe('still');
+      await capture('1-rest');
+
+      const at = (await edge.boundingBox())!;
+      const [x, y] = [at.x + at.width / 2, at.y + at.height / 2];
+      await shell.mouse.move(x, y);
+      await shell.waitForTimeout(300);
+      await capture('2-hovered');
+      await shell.mouse.down();
+      await shell.mouse.move(x, y - 60);
+      await shell.mouse.move(x, y - 120);
+      await capture('3-dragged');
+      await shell.mouse.up();
+      expect(await height()).toBe(one + 120);
+      // Its text changes nothing now; and it's the same when the panel comes back, as a share.
+      await box.fill(Array.from({ length: 40 }, (_, i) => `line ${i}`).join('\n'));
+      expect(await height()).toBe(one + 120);
+      await box.fill('');
+      const share = (await height()) / (await tall());
+      await runAction(shell, 'assistant.toggle');
+      await expect(panel).toHaveCount(0);
+      await runAction(shell, 'assistant.toggle');
+      await expect.poll(height).toBe(one + 120);
+      await app.evaluate(({ BaseWindow }) => {
+        const [window] = BaseWindow.getAllWindows();
+        const size = window!.getSize();
+        window!.setSize(size[0]!, size[1]! - 200);
+      });
+      await expect.poll(async () => Math.abs((await height()) - share * (await tall())) < 1.5 && (await height()) < one + 110).toBe(true);
+
+      // No further than 60% of the panel, nor less than one line.
+      const drag = async (by: number) => {
+        const now = (await edge.boundingBox())!;
+        await shell.mouse.move(now.x + 100, now.y + now.height / 2);
+        await shell.mouse.down();
+        await shell.mouse.move(now.x + 100, now.y + now.height / 2 + by, { steps: 4 });
+        await shell.mouse.up();
+      };
+      await drag(-2000);
+      expect(Math.abs((await height()) - 0.6 * (await tall()))).toBeLessThan(1.5);
+      await expect(edge).toHaveAttribute('aria-valuenow', '60');
+      await expect(edge).toHaveAttribute('aria-valuetext', '60% of the panel');
+      // As short as a window can be: the chat keeps some of it.
+      const size = await app.evaluate(({ BaseWindow }) => {
+        const [window] = BaseWindow.getAllWindows();
+        const was = window!.getSize();
+        window!.setSize(was[0]!, 480);
+        return was;
+      });
+      const above = panel.getByText('Ask about this page, your tabs');
+      await expect.poll(tall).toBeLessThan(460);
+      const gap = async () => (await edge.boundingBox())!.y - (await panel.getByRole('button', { name: 'Reads this tab' }).boundingBox())!.y;
+      expect(await gap()).toBeGreaterThan(60);
+      await expect(above).toBeAttached();
+      // All of the box is there, Send too.
+      const send = (await panel.getByRole('button', { name: 'Send' }).boundingBox())!;
+      const whole = (await panel.boundingBox())!;
+      expect(send.y + send.height).toBeLessThan(whole.y + whole.height);
+      await capture('5-short');
+      await app.evaluate(({ BaseWindow }, [width, height]) => BaseWindow.getAllWindows()[0]!.setSize(width!, height!), size);
+      await expect.poll(async () => Math.abs((await height()) - 0.6 * (await tall())) < 1.5).toBe(true);
+      await drag(2000);
+      expect(await height()).toBe(one);
+      await edge.dblclick();
+      await expect(edge).toHaveAttribute('aria-valuetext', 'As tall as its text');
+
+      // The keyboard: it's there by Tab, after the chat.
+      await edge.focus();
+      await edge.press('ArrowUp');
+      expect(await height()).toBe(one + 16);
+      await edge.press('Shift+ArrowUp');
+      expect(await height()).toBe(one + 80);
+      await edge.press('ArrowDown');
+      expect(await height()).toBe(one + 64);
+      await capture('4-keyboard');
+      await edge.press('Enter');
+      expect(await height()).toBe(one);
+    } finally {
+      await app.close();
+    }
+  }
+});
+
 /**
  * The window as the user sees it. The shell and each tab are separate views,
  * so the shell's own screenshot has a hole where the tab sits: the tab's own
