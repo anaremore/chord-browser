@@ -50,7 +50,7 @@ three systems. "By" is the event's `initiator`. The request came 0 to 3 ms after
 | A link to B, which redirects | the two for B's address, `will-navigate`, then **`will-redirect`** with the app link, request | the page | the page (A) |
 | A frame whose address is B's, which redirects | the two for B's address, then **`will-redirect`**, request | the frame | the page (A) |
 
-- **Someone else sends the page** (a third probe; on Linux so far):
+- **Someone else sends the page** (a third probe; the same on the three systems):
 
 | Way in | The frame that goes | By | The request |
 | --- | --- | --- | --- |
@@ -116,7 +116,6 @@ three systems. "By" is the event's `initiator`. The request came 0 to 3 ms after
 ## Not measured
 
 - Packages that keep Chord from the system (Flatpak, Snap), where it may not see the apps.
-- *Someone else sends the page* on Windows and macOS: CI hadn't run them yet.
 - A real click in a cross-site frame: the first probe's rows used a script with a user gesture.
 - `window.open` and `target="_blank"` as Chord handles them: the probe let a real window open, and Chord doesn't.
 - macOS taking the kinds of link of an app that was only unpacked in Downloads (published, not tried here).

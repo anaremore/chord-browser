@@ -36,6 +36,7 @@ an address that harms, or to wear the person down until they click.
 | B7 | The kind of link is the page's text (*No app opens this link*) | Chromium's grammar (letters, digits, `+-.`), cut to 32 characters | unit |
 | B8 | On plain `http:`, anyone on the network can ask as the site, and the card would read as the real one | Only with a click or key in that document, and shown with `http://`. Never *Always*. The same when any address on the way was `http:`, so an `https:` redirector gives an `http:` page no ask without a click | unit, E2E |
 | B9 | An address the person typed is given a site's name, or is dropped behind a page's card | *You entered this address.* and no *Always*. It asks like a link: a paste can be someone else's text. It takes the place of a page's waiting card, belongs to no document, and goes with the tab or a newer address. Section C applies | E2E |
+| B10 | An address that's refused before it loads (the loader gate, #749) stays behind: an existing tab sent to `zoommtg:x` keeps that as its saved address while the old page is still there, and an agent's tab whose first address is refused stays "first load pending", so its tool calls wait | In 2a: the tab keeps the address of the page that's there, and an agent's tab stops waiting, with the refusal said | unit, E2E |
 
 ## C. Kinds of link
 
@@ -55,7 +56,7 @@ Refused in the first release, and never asked about, on every system (a list for
 | --- | --- | --- | --- |
 | C1 | One that harms isn't in the list | Every other kind asks and names the app. Chromium's own list is copied beside ours, with its version; the person doing an Electron update reads it again (a line in the update's checklist) | unit: the copy is all in ours |
 | C2 | `ms-teams` is let through where other `ms-…` are not | It's a meeting's. It asks as any app does | unit |
-| C3 | Written otherwise: `SHELL:`, spaces, a tab inside | Chromium's parsed address, in lower case, is what's judged and what's opened | unit |
+| C3 | Written otherwise: `SHELL:`, spaces, a tab inside | The kind is read as Chromium reads it, in one place (`address-kind.ts`), never by whether Node can read the rest: Chromium takes `steam://a<b` as it is. What's judged is what's opened | unit |
 | C4 | The list is right and the app is the danger (a program that runs its address) | The person chose that app and sees its name. A limit, as in Chrome | none |
 
 ## D. The address
