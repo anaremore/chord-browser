@@ -899,8 +899,8 @@ describe('words for the box', () => {
 
 describe('a model that writes when you stop', () => {
   it.each([
-    [true, 'So it was $5 for the other [.]'],
-    [false, 'So um it was five dollars for the other'],
+    [true, 'I think it costs $5 for the other [.]'],
+    [false, 'I think um it costs five dollars for the other'],
   ])('its words are tidied: %s', async (tidies, writes) => {
     const t = setup();
     t.world.tidies = tidies;
@@ -908,7 +908,7 @@ describe('a model that writes when you stop', () => {
     t.talk(DICTATION_PIECE_SECONDS + 2);
     t.done();
     expect(t.given).toHaveLength(2);
-    t.given[0]!.says('So um it was five');
+    t.given[0]!.says('I think um it costs five');
     t.given[1]!.says('dollars for the other');
     await settle();
     expect([t.words, t.sign()]).toEqual([[[A, writes]], { is: 'off' }]);
@@ -1077,7 +1077,7 @@ describe('words as you talk', () => {
   });
 
   it.each([
-    ['tidied', true, '=It’s the other one for $5 [.]'],
+    ['tidied', true, '=I think that it costs $5 for them [.]'],
     ['not tidied, as you chose', false, null],
   ])('%s: what you said, once it ends', async (_what, tidies, whole) => {
     const t = steps();
@@ -1085,26 +1085,25 @@ describe('words as you talk', () => {
     t.talk(seconds(2));
     // As it was when you started.
     t.world.tidies = !tidies;
-    t.given[0]!.says(' It’s the other');
-    t.given[1]!.says(' one um for');
+    t.given[0]!.says(' I think that');
+    t.given[1]!.says(' it um costs');
     t.done();
-    for (const given of t.given.slice(2)) given.says(given.piece === 2 ? ' five dollars' : '');
+    for (const given of t.given.slice(2)) given.says(given.piece === 2 ? ' five dollars for them' : '');
     await settle();
-    expect([t.words.map(([, text]) => text), t.sign()]).toEqual([['+It’s the other', '+ one um for', '+ five dollars', ...(whole ? [whole] : [])], { is: 'off' }]);
+    expect([t.words.map(([, text]) => text), t.sign()]).toEqual([['+I think that', '+ it um costs', '+ five dollars for them', ...(whole ? [whole] : [])], { is: 'off' }]);
   });
 
   it('a period alone is worth the whole once more, and there’s none where words are offered to come after it', async () => {
     for (const offered of [false, true]) {
       const t = steps();
       t.talk(seconds(12));
-      t.given[0]!.says(' I saw that it is the other one');
+      t.given[0]!.says(' I saw that it is the other thing');
       for (const given of t.given.slice(1)) given.says('', false);
-      t.given.at(-1)!.says(offered ? ' um yeah' : '', false);
       t.done();
-      for (const given of t.given.slice(12)) given.says(offered && given.piece === 12 ? ' and this is um for five dollars' : '', false);
+      for (const given of t.given.slice(12)) given.says(offered && given.piece === 12 ? ' and they um want five dollars' : '', false);
       await settle();
-      expect(t.words.map(([, text]) => text)).toEqual(['+I saw that it is the other one', ...(offered ? [] : ['=I saw that it is the other one [.]'])]);
-      if (offered) expect(t.sign()).toMatchObject({ is: 'failed', why: 'part', left: 'and this is for $5' });
+      expect(t.words.map(([, text]) => text)).toEqual(['+I saw that it is the other thing', ...(offered ? [] : ['=I saw that it is the other thing [.]'])]);
+      if (offered) expect(t.sign()).toMatchObject({ is: 'failed', why: 'part', left: 'and they want $5' });
     }
   });
 
