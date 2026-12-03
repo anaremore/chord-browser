@@ -1,25 +1,27 @@
 /** The test build itself (a packaged one), with the real model: the microphone's button, and a recording's words in the box. */
 import { spawn } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium, expect, test } from '@playwright/test';
 import { fakeClaude } from './a11y-kit';
 
 const share = process.env['CHORD_E2E_SHARE'] ?? '';
-for (const flags of [[], ['--no-auto-volume']]) {
-  test(`the packaged test build writes a recording down ${flags.join(' ')}`, async () => {
-    test.setTimeout(180_000);
+for (const kind of ['live', 'after']) {
+  test(`the packaged test build writes a recording down ${kind}`, async () => {
+    test.setTimeout(300_000);
     const root = mkdtempSync(join(tmpdir(), 'chord-try-'));
     mkdirSync(join(root, 'bin'));
     mkdirSync(join(root, 'config'));
+    // Read from this computer's own disk, as it will be: the folder shared with the container is many times slower.
+    cpSync(join(share, `models-${kind}`), join(root, 'models'), { recursive: true });
     writeFileSync(join(root, 'bin/claude'), `#!/bin/sh\nexec "${process.execPath}" "${fakeClaude}" "$@"\n`);
     chmodSync(join(root, 'bin/claude'), 0o755);
     const env: NodeJS.ProcessEnv = { ...process.env, PATH: `${join(root, 'bin')}:${process.env['PATH']}`, CLAUDE_CONFIG_DIR: join(root, 'config'), SHELL: '/bin/sh' };
     delete env['ELECTRON_RUN_AS_NODE'];
     const child = spawn(
       join(share, 'app/chord'),
-      [`--user-data-dir=${join(root, 'profile')}`, '--remote-debugging-port=0', '--no-first-run', `--speech-models=${join(share, "models")}`, '--use-fake-device-for-media-stream', `--use-file-for-fake-audio-capture=${join(share, 'speech.wav')}%noloop`, ...flags],
+      [`--user-data-dir=${join(root, 'profile')}`, '--remote-debugging-port=0', '--no-first-run', `--speech-models=${join(root, 'models')}`, '--use-fake-device-for-media-stream', `--use-file-for-fake-audio-capture=${join(share, 'speech.wav')}%noloop`],
       { env, stdio: ['ignore', 'pipe', 'pipe'] },
     );
     let output = '';
@@ -38,8 +40,10 @@ for (const flags of [[], ['--no-auto-volume']]) {
       await expect(panel.getByText('0:08')).toBeVisible({ timeout: 20_000 });
       await panel.getByRole('button', { name: 'Done dictating' }).click();
       const box = panel.getByRole('textbox', { name: 'Message' });
-      await expect(box).not.toHaveValue('', { timeout: 90_000 });
-      console.log(`[S21 try] ${flags.join(' ') || 'as it is'}: ${await box.inputValue()}`);
+      await expect(box).toBeEditable({ timeout: 90_000 });
+      console.log(`[S21 try] ${kind}: the line under the box: ${JSON.stringify(await panel.getByRole('alert').allInnerTexts())}`);
+      expect((await box.inputValue()).length).toBeGreaterThan(10);
+      console.log(`[S21 try] ${kind}: ${await box.inputValue()}`);
       await browser.close();
     } catch (error) {
       console.log(output.slice(-3000));

@@ -1,0 +1,47 @@
+# Test build 4, by hand: the packaged app writes a recording down with each real model. On a throwaway branch only, never merged.
+name: Packaged dictation
+on:
+  push:
+    branches: [measure/packaged]
+permissions:
+  contents: read
+concurrency:
+  group: measure-packaged
+  cancel-in-progress: true
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - run: cd apps/desktop && npx electron-builder --config electron-builder.config.ts --publish never --linux --x64 --dir
+      - run: |
+          mkdir -p share/live share/after share/models-live/e53d16cfa83d77ce share/models-after/90cc98ac34c262c0; mv apps/desktop/release/linux-unpacked share/app; cd share
+          for f in encoder.int8.onnx decoder.int8.onnx joiner.int8.onnx tokens.txt; do
+            curl -sSfL -o live/$f https://huggingface.co/csukuangfj2/sherpa-onnx-nemotron-speech-streaming-en-0.6b-1120ms-int8-2026-04-25/resolve/b0b6bae3da99ea3d81b315ba018e951501850c2c/$f
+            curl -sSfL -o after/$f https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/resolve/ed5d745623472f97cfc2e6c2916ee248798fc5a8/$f
+          done
+          curl -sSfL -o in.wav https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/resolve/ed5d745623472f97cfc2e6c2916ee248798fc5a8/test_wavs/en.wav
+          cat > s.mjs <<'S'
+          import { cpSync, readFileSync, writeFileSync } from 'node:fs';
+          import { split } from '../measure/split.mjs';
+          for (const [from, to] of [['live', 'models-live/e53d16cfa83d77ce'], ['after', 'models-after/90cc98ac34c262c0']]) { split(`${from}/encoder.int8.onnx`, `${to}/encoder.onnx`, `${to}/encoder.data`); for (const f of ['decoder.int8.onnx', 'joiner.int8.onnx', 'tokens.txt']) cpSync(`${from}/${f}`, `${to}/${f}`); }
+          const b = readFileSync('in.wav'), rate = b.readUInt32LE(24), pcm = b.subarray(b.indexOf('data') + 8), n = pcm.length >> 1, o = Math.floor((n * 16000) / rate), out = Buffer.alloc(44 + o * 2);
+          out.write('RIFF', 0); out.writeUInt32LE(36 + o * 2, 4); out.write('WAVEfmt ', 8); out.writeUInt32LE(16, 16); out.writeUInt16LE(1, 20); out.writeUInt16LE(1, 22); out.writeUInt32LE(16000, 24); out.writeUInt32LE(32000, 28); out.writeUInt16LE(2, 32); out.writeUInt16LE(16, 34); out.write('data', 36); out.writeUInt32LE(o * 2, 40);
+          for (let i = 0; i < o; i++) out.writeInt16LE(pcm.readInt16LE(Math.floor((i * rate) / 16000) * 2), 44 + i * 2);
+          writeFileSync('speech.wav', out);
+          S
+          node s.mjs; rm -r live after
+      - run: |
+          sudo apt-get update -q >/dev/null; sudo apt-get install -y -q xvfb openbox >/dev/null
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          export CHORD_E2E_SHARE="$PWD/share"; cd apps/desktop; xvfb-run -a sh -c "openbox & sleep 3; npx playwright test dictation-packaged.spec.ts --retries 0 --reporter list"
