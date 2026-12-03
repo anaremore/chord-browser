@@ -1,8 +1,8 @@
 /** A picture of a page never has a *Never read* site's frame in it (#734; control/pictured.ts). */
 import { EventEmitter } from 'node:events';
 import type { WebContents } from 'electron';
-import { describe, expect, it, vi } from 'vitest';
-import { hasNeverFrame, pictureWithoutNever } from '../../src/main/control/pictured';
+import { describe, expect, it } from 'vitest';
+import { followFrames, hasNeverFrame, pictureWithoutNever } from '../../src/main/control/pictured';
 
 type Frame = { url: string; origin: string };
 const PAGE = 'https://shop.example/';
@@ -16,7 +16,7 @@ function page(...frames: Frame[]) {
     isDestroyed: () => false,
     mainFrame: Object.defineProperty(main as Frame & { framesInSubtree?: Frame[] }, 'framesInSubtree', { get: () => tree.list }),
   });
-  return { contents: contents as unknown as WebContents, tree, navigated: (url: string) => contents.emit('did-frame-navigate', {}, url, 200, 'OK', false), listeners: () => contents.listenerCount('did-frame-navigate') };
+  return { contents: contents as unknown as WebContents, tree, navigated: (url: string, main = false) => contents.emit('did-frame-navigate', {}, url, 200, 'OK', main), listeners: () => contents.listenerCount('did-frame-navigate') };
 }
 
 describe('a Never read site’s frame in a page', () => {
@@ -27,6 +27,7 @@ describe('a Never read site’s frame in a page', () => {
     ['srcdoc, inside its page', frame('about:srcdoc', 'https://bank.example'), true],
     ['about:blank it made', frame('about:blank', 'https://bank.example'), true],
     ['a blob of its', frame('blob:https://bank.example/1234', 'https://bank.example'), true],
+    ['a blob of its, with no origin given', frame('blob:https://bank.example/1234', 'null'), true],
     ['sandboxed: an origin of no site, at its address', frame('https://bank.example/', 'null'), true],
     ['another site', frame('https://ads.example/'), false],
     ['a site whose name ends the same', frame('https://notbank.example/'), false],
@@ -51,28 +52,57 @@ describe('a Never read site’s frame in a page', () => {
   });
 });
 
-describe('the picture', () => {
-  const shot = { data: 'x' };
-  it('there from the start: never taken', async () => {
-    let taken = 0;
-    const p = page(frame('https://bank.example/'));
-    expect(await pictureWithoutNever(p.contents, () => never, async () => (taken++, shot))).toBe('never-frame');
-    expect([taken, p.listeners()]).toEqual([0, 0]);
+describe('a Never read site’s frame that was there', () => {
+  it('counts for as long as the tab is on that document, also if the site is put on the list later', () => {
+    const p = page();
+    followFrames(p.contents);
+    p.navigated('https://ads.example/a');
+    p.navigated('https://bank.example/widget?x=1');
+    expect(hasNeverFrame(p.contents, never)).toBe(true);
+    expect(hasNeverFrame(p.contents, ['ads.example'])).toBe(true);
+    expect(hasNeverFrame(p.contents, ['other.example'])).toBe(false);
+    // The tab goes to another document.
+    p.navigated('https://shop.example/next', true);
+    expect(hasNeverFrame(p.contents, never)).toBe(false);
   });
 
-  it('none there: taken; it waits only in a page with frames, and only when there are sites to keep out', async () => {
-    vi.useFakeTimers();
-    try {
-      // No timer is run for these two: they don't wait for one.
-      expect(await pictureWithoutNever(page().contents, () => never, async () => shot)).toBe(shot);
-      expect(await pictureWithoutNever(page(frame('https://bank.example/')).contents, () => [], async () => shot)).toBe(shot);
-      const waited = pictureWithoutNever(page(frame('https://ads.example/')).contents, () => never, async () => shot);
-      expect(vi.getTimerCount()).toBe(1);
-      await vi.runAllTimersAsync();
-      expect(await waited).toBe(shot);
-    } finally {
-      vi.useRealTimers();
-    }
+  it('past 200 sites what came isn’t known: no picture, until the next document; with no such sites, as before', () => {
+    const p = page();
+    followFrames(p.contents);
+    for (let i = 0; i < 200; i++) for (const path of ['a', 'b']) p.navigated(`https://site${i}.example/${path}`);
+    expect(hasNeverFrame(p.contents, never)).toBe(false);
+    p.navigated('https://one-more.example/');
+    expect(hasNeverFrame(p.contents, never)).toBe(true);
+    expect(hasNeverFrame(p.contents, [])).toBe(false);
+    p.navigated('https://shop.example/next', true);
+    expect(hasNeverFrame(p.contents, never)).toBe(false);
+  });
+
+  it('one listener for a tab, however often it’s asked', () => {
+    const p = page(frame('https://ads.example/'));
+    followFrames(p.contents);
+    for (let i = 0; i < 5; i++) hasNeverFrame(p.contents, never);
+    expect(p.listeners()).toBe(1);
+  });
+});
+
+describe('the picture', () => {
+  const shot = { data: 'x' };
+  it('there from the start, or gone since: never taken', async () => {
+    let taken = 0;
+    const take = async () => (taken++, shot);
+    expect(await pictureWithoutNever(page(frame('https://bank.example/')).contents, () => never, take)).toBe('never-frame');
+    const gone = page();
+    followFrames(gone.contents);
+    gone.navigated('https://bank.example/');
+    expect(await pictureWithoutNever(gone.contents, () => never, take)).toBe('never-frame');
+    expect(taken).toBe(0);
+  });
+
+  it('none there, or no such sites: taken', async () => {
+    expect(await pictureWithoutNever(page().contents, () => never, async () => shot)).toBe(shot);
+    expect(await pictureWithoutNever(page(frame('https://ads.example/')).contents, () => never, async () => shot)).toBe(shot);
+    expect(await pictureWithoutNever(page(frame('https://bank.example/')).contents, () => [], async () => shot)).toBe(shot);
   });
 
   it.each<[string, (p: ReturnType<typeof page>) => void]>([
@@ -81,22 +111,17 @@ describe('the picture', () => {
   ])('one that %s: thrown away', async (_what, happens) => {
     const p = page(frame('https://ads.example/'));
     expect(await pictureWithoutNever(p.contents, () => never, async () => (happens(p), shot))).toBe('never-frame');
-    expect(p.listeners()).toBe(0);
   });
 
-  it('one in the page a moment before, still drawn: not taken', async () => {
-    const p = page(frame('https://ads.example/'));
-    let taken = 0;
-    setTimeout(() => p.navigated('https://bank.example/'), 50);
-    expect(await pictureWithoutNever(p.contents, () => never, async () => (taken++, shot))).toBe('never-frame');
-    expect(taken).toBe(0);
+  it('the tab goes to another document as it’s taken: no picture, whichever document it was of', async () => {
+    const p = page();
+    expect(await pictureWithoutNever(p.contents, () => never, async () => (p.navigated('https://shop.example/next', true), shot))).toBeNull();
+    // Also if the one it left had such a frame come just before.
+    expect(await pictureWithoutNever(p.contents, () => never, async () => (p.navigated('https://bank.example/'), p.navigated('https://shop.example/on', true), shot))).toBeNull();
   });
 
-  it('a site put on the list as it’s taken counts; one that fails leaves nothing listening', async () => {
+  it('a site put on the list as it’s taken counts', async () => {
     let list: string[] = [];
-    const p = page(frame('https://bank.example/'));
-    expect(await pictureWithoutNever(p.contents, () => list, async () => ((list = never), shot))).toBe('never-frame');
-    await expect(pictureWithoutNever(page().contents, () => never, () => Promise.reject(new Error('gone')))).rejects.toThrow('gone');
-    expect(p.listeners()).toBe(0);
+    expect(await pictureWithoutNever(page(frame('https://bank.example/')).contents, () => list, async () => ((list = never), shot))).toBe('never-frame');
   });
 });

@@ -31,8 +31,11 @@ const pages = (): Record<string, string> => ({
   '/redirected': frame(`http://widget.localhost:${port}/to-bank`),
   '/object': `<object width=400 height=200 data="${BANK()}/words" type="text/html"></object>`,
   '/pdf': `<embed width=600 height=400 src="${BANK()}/statement.pdf" type="application/pdf">`,
-  // There only once the page has been looked at and the picture is on its way.
-  '/late': `<p>Waiting</p>${frame(`http://widget.localhost:${port}/words`)}<button onclick="setTimeout(() => { const f = document.createElement('iframe'); f.src = '${BANK()}/words'; document.body.append(f); }, 60)">Go</button>`,
+  // Gone again as soon as it has loaded, with another frame left, and with none.
+  '/gone': `${frame(`http://widget.localhost:${port}/words`)}${frame(`${BANK()}/words`, 'onload="this.remove()"')}`,
+  '/gone-alone': frame(`${BANK()}/words`, 'onload="this.remove()"'),
+  // There only once it's asked for.
+  '/later': `<p>Waiting</p>${frame(`http://widget.localhost:${port}/words`)}<button onclick="const f = document.createElement('iframe'); f.src = '${BANK()}/words'; document.body.append(f)">Go</button>`,
 });
 
 test.beforeAll(async () => {
@@ -56,7 +59,7 @@ test.afterAll(() => {
 
 const REFUSED = 'No picture was taken: part of this page is from a site the user keeps private, and the picture would show it. Read the page as text instead, which leaves that part out.';
 
-test('a picture never shows a Never read site’s frame: shown, deep in another, sandboxed, redirected to, an object, a PDF, or one that comes as it’s taken', async () => {
+test('a picture never shows a Never read site’s frame: shown, deep in another, sandboxed, redirected to, an object, a PDF, gone again, or come later', async () => {
   test.setTimeout(120_000);
   const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
   const app = await launch(profile, { CHORD_AGENTS: '1' });
@@ -96,20 +99,21 @@ test('a picture never shows a Never read site’s frame: shown, deep in another,
       expect(await go(path), path).toBe(path === '/plain' ? 1 : 2);
       expect((await picture()).image, path).toBe(true);
     }
-    for (const path of ['/shown', '/subdomain', '/deep', '/sandboxed', '/redirected', '/object', '/pdf']) {
+    for (const path of ['/shown', '/subdomain', '/deep', '/sandboxed', '/redirected', '/object', '/pdf', '/gone', '/gone-alone']) {
       await go(path);
       const got = await picture();
       expect(got.image, path).toBe(false);
       expect(got.words, path).toContain(REFUSED);
       expect(got.words, path).not.toContain('bank');
     }
-    // One that comes while the picture is on its way.
-    await go('/late');
-    const [late] = await Promise.all([
-      picture(),
-      app.evaluate(({ webContents }) => webContents.getAllWebContents().find((w) => w.getURL().includes('/late'))!.executeJavaScript('document.querySelector("button").click()').then(() => undefined)),
-    ]);
-    expect(late.image).toBe(false);
+    // The next page of the same tab has had none.
+    await go('/widget');
+    expect((await picture()).image).toBe(true);
+    // One that comes later, in a page that was pictured before.
+    await go('/later');
+    expect((await picture()).image).toBe(true);
+    await app.evaluate(({ webContents }) => webContents.getAllWebContents().find((w) => w.getURL().includes('/later'))!.executeJavaScript('document.querySelector("button").click()').then(() => undefined));
+    await expect.poll(async () => (await picture()).image).toBe(false);
     // Taken off the list, it's a page as any.
     await neverRead([]);
     await go('/shown');

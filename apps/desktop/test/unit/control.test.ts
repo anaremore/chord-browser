@@ -933,6 +933,24 @@ describe('a Never read site’s frame in a page (#734)', () => {
     expect(t.details).toEqual(['Part of the page is from a site on your Never read list']);
     expect(JSON.stringify([out, t.activity, t.details])).not.toContain('private.test');
   });
+
+  it('the list is the one in Settings at each look: a site put on it as the picture is taken counts', async () => {
+    let never: readonly string[] = [];
+    const t = setup({ onCapture: () => void (never = ['ads.test']) });
+    (t.scope as { neverSites: () => readonly string[] }).neverSites = () => never;
+    const contents = t.browser.tabs.get('n1')!.webContents as unknown as { mainFrame?: unknown };
+    const main = { url: 'https://news.test/a', origin: 'https://news.test' };
+    contents.mainFrame = Object.assign(main, { framesInSubtree: [main, { url: 'https://ads.test/', origin: 'https://ads.test' }] });
+    const out = await t.call('tab_screenshot', { tab_id: t.scope.refs.refFor('n1') });
+    expect([out.image, String(refusal(out).refused).slice(0, 21)]).toEqual([undefined, 'No picture was taken:']);
+  });
+
+  it('the tab went to another page as it was taken: no picture, in the usual words', async () => {
+    const t = setup({ onCapture: () => void t.pages.get('n1')!.events.emit('did-frame-navigate', {}, 'https://news.test/b', 200, 'OK', true) });
+    const out = await t.call('tab_screenshot', { tab_id: t.scope.refs.refFor('n1') });
+    expect([out.image, refusal(out).refused]).toEqual([undefined, 'Could not take the picture.']);
+    expect([...t.scope.memory.read]).toEqual([]);
+  });
 });
 
 describe('A shared tab is read only on its site (S18 M1e, review 1 of #96)', () => {
