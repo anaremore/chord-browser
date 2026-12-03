@@ -63,9 +63,13 @@ async function open(microphone: boolean, { real, worker = WORKER, system = 'gran
   await panel.getByRole('button', { name: 'Got it' }).click();
   box = panel.getByRole('textbox', { name: 'Message' });
 }
+// Chord listens only in a window that has the keyboard, and under headless Weston none ever says so, even after focus() (#340). Its part
+// in saying yes is a unit's (press.ts); these rows come to Wayland before dictation is on (#803).
+test.skip(process.env['XDG_SESSION_TYPE'] === 'wayland', 'Headless Weston has no active window.');
 test.afterEach(async () => {
-  await app.close();
-  rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  // None yet, where a worker's first test is skipped.
+  await app?.close();
+  if (root) rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 });
 
 /** A real key or click in the shell, the way main hears yours: Playwright's own never reach main. */
