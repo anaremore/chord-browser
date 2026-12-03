@@ -31,6 +31,10 @@ Measured on Claude Code 2.1.332 and codex-cli 0.160.1, through Chord's own adapt
 - **Loading is said:** *Loading qwen3.5:9b (6.6 GB) · 12s. The first answer takes longer.* while Ollama puts the model in memory, only when Ollama says it isn't there.
 - **In plain words:** not running, model gone, out of memory, too long, a malformed tool call, thinking without answering, stopped mid-answer.
 
+## An older Chord
+
+A chat with a local model is saved with `provider: ollama` (migration 28). A Chord from before this opens the same profile, since it doesn't refuse a newer one, and doesn't know that name: the assistant's panel may fail to draw with such a chat in it, until another chat is opened or it's updated again. Nothing of the chat is sent: it finds no app of that name. Chats in Chord files are checked as they're read, and an older one leaves these out.
+
 ## How Chord knows it's local
 
 Read in Ollama's source (0.40.19, and 0.12 to 0.18 for what changed), and tried against a fake server and, with a local model only, a real one.

@@ -25,8 +25,11 @@ export interface SessionEvents {
   /** The provider's session id: Claude's (Chord picks it) or Codex's thread id. Stored to resume. */
   onSessionId(id: string): void;
   onText(delta: string): void;
-  /** A tool call. Resolves when Chord has an answer, which may wait on an approval card. */
-  onTool(name: string, args: Record<string, unknown>): Promise<ToolOutput>;
+  /**
+   * A tool call. Resolves when Chord has an answer, which may wait on an approval card. `goingOn`: not the model's, but Chord
+   * reading on in the page the model was just let read (a local model's: S21).
+   */
+  onTool(name: string, args: Record<string, unknown>, goingOn?: boolean): Promise<ToolOutput>;
   onTurnEnd(outcome: { status: 'done' | 'interrupted' | 'error'; error?: ProviderError }): void;
   /** A model on this computer started loading into memory, or is done (Ollama). Never after the turn it was for ends. */
   onLoading?(on: boolean): void;

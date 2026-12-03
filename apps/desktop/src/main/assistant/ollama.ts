@@ -12,7 +12,6 @@
  * Ollama itself refuses for any other (`:local`).
  */
 import { request as httpRequest, type IncomingMessage } from 'node:http';
-import { createInterface } from 'node:readline';
 import { afterPage, asksAboutTabs, ASSISTANT_MODEL_MAX, ASSISTANT_READ_MAX, attachedRefs, LOCAL_PAGE_MAX, LOCAL_TOOLS, localInstructions, namesCloud, plantedText, plantedWith, withoutLinks, type AssistantToolSpec } from '@chord/core';
 import type { AssistantSession, ProviderError, SessionEvents, SessionImage, ToolOutput } from './adapter';
 
@@ -43,7 +42,7 @@ const SHORTEST_PAGE = 6_000;
 const MAX_STEPS = 8;
 /** Calls in a row that Chord couldn't understand before the reply ends. */
 const MAX_BAD_CALLS = 2;
-/** Loading a model from disk is the slow part; nothing at all for this long means Ollama is stuck. */
+/** Nothing at all for this long, once it has started to write, means Ollama is stuck. Before its first word, `LOAD_MS`. */
 const SILENT_MS = 180_000;
 const QUICK_MS = 5_000;
 /** Ollama's own list of what's loaded, asked before each message: it answers at once, or the message goes without it. */
@@ -52,6 +51,14 @@ const LOADED_MS = 1_000;
 const LOAD_MS = 600_000;
 /** A load done before this never shows: nothing flickers when Ollama had it after all. */
 const LOAD_SHOWN_MS = 300;
+/** The most Chord takes of one answer, thinking included (its tokens allow about a third), of one line of it, and of any other reply. */
+const REPLY_MAX = 60_000;
+const LINE_MAX = 1_000_000;
+const BODY_MAX = 16_000_000;
+/** Tool calls in one step. */
+const CALLS_MAX = 16;
+/** How long reading an answer may keep main busy before anything else gets a turn. */
+const BUSY_MS = 8;
 
 export interface OllamaToolCall {
   function: { name: string; arguments: Record<string, unknown> };
@@ -66,6 +73,8 @@ export interface OllamaMessage {
   tool_name?: string;
   /** Chord gave it this page itself (a model that can't call tools): gives way as a tool's result does. Never sent. */
   page?: true;
+  /** Chord's own words to the model, in the user's place: not what's being asked. Never sent. */
+  note?: true;
 }
 
 /** What went wrong with Ollama; `detail` is Ollama's own words. */
@@ -112,6 +121,10 @@ export function loopback(base: string): URL | null {
   }
 }
 
+/** Ollama quit, crashed or sent half a line: in plain words, never the socket's or the parser's. */
+const STOPPED = 'it stopped before it answered. Try again.';
+const STOPPED_MIDWAY = 'it stopped in the middle of the reply. Try again.';
+
 /** One request to Ollama. Resolves with the response once its headers are in and it isn't an error. */
 function call(base: string, method: 'GET' | 'POST', path: string, body: unknown, timeout: number, signal?: AbortSignal): Promise<IncomingMessage> {
   const url = loopback(base);
@@ -147,7 +160,7 @@ function call(base: string, method: 'GET' | 'POST', path: string, body: unknown,
       },
     );
     req.setTimeout(timeout, () => req.destroy(new OllamaError('other', 'it stopped responding.')));
-    req.on('error', (error: NodeJS.ErrnoException) => reject(error instanceof OllamaError ? error : error.code === 'ECONNREFUSED' ? new OllamaError('not-running') : new OllamaError('other', error.message)));
+    req.on('error', (error: NodeJS.ErrnoException) => reject(error instanceof OllamaError ? error : error.code === 'ECONNREFUSED' ? new OllamaError('not-running') : new OllamaError('other', signal?.aborted ? error.message : STOPPED)));
     req.end(payload);
   });
 }
@@ -156,8 +169,39 @@ async function json(base: string, method: 'GET' | 'POST', path: string, body?: u
   const res = await call(base, method, path, body, timeout, signal);
   let text = '';
   res.setEncoding('utf8');
-  for await (const chunk of res) text += chunk as string;
-  return JSON.parse(text) as Record<string, unknown>;
+  try {
+    for await (const chunk of res) {
+      text += chunk as string;
+      if (text.length > BODY_MAX) throw new OllamaError('other', 'it sent more than Chord reads.');
+    }
+    const answer = JSON.parse(text) as unknown;
+    if (answer && typeof answer === 'object') return answer as Record<string, unknown>;
+  } catch (error) {
+    if (signal?.aborted || error instanceof OllamaError) throw error;
+  }
+  throw new OllamaError('other', STOPPED);
+}
+
+/** An answer's lines as they come: never one longer than `LINE_MAX`, and main gets a turn between them. */
+async function* linesOf(res: IncomingMessage): AsyncGenerator<string> {
+  let rest = '';
+  let since = performance.now();
+  res.setEncoding('utf8');
+  for await (const chunk of res) {
+    rest += chunk as string;
+    let from = 0;
+    for (let at = rest.indexOf('\n'); at >= 0; at = rest.indexOf('\n', from)) {
+      yield rest.slice(from, at);
+      from = at + 1;
+      if (performance.now() - since > BUSY_MS) {
+        await new Promise((next) => setImmediate(next));
+        since = performance.now();
+      }
+    }
+    rest = rest.slice(from);
+    if (rest.length > LINE_MAX) throw new OllamaError('other', 'it sent more than Chord reads.');
+  }
+  if (rest) yield rest;
 }
 
 /** A model as Ollama lists it, if it runs on this computer. */
@@ -280,6 +324,14 @@ export function looksLikeCall(text: string): boolean {
   return ['<tool_call', '<function', '<|tool', '{"name"', '{"function"', '{"tool', '```json\n{"name"', '[{"name"'].some((start) => t.startsWith(start) || start.startsWith(t));
 }
 
+/** Text that was held back to its end: a tool call written out, or an answer that only starts like one (a person's JSON). */
+export function isWrittenCall(text: string): boolean {
+  const t = text.trimStart();
+  if (/^<(tool_call|function|\|tool)/.test(t)) return true;
+  const start = t.slice(0, 600);
+  return /"(arguments|parameters)"\s*:/.test(start) || /"(name|function|tool|tool_name)"\s*:\s*"(list_tabs|read_tab|read_selection)"/.test(start);
+}
+
 /** Arguments a model gets nearly right: a number as a string. */
 export function localArgs(name: string, args: Record<string, unknown>): Record<string, unknown> {
   const out = { ...args };
@@ -314,6 +366,8 @@ const pageMessage = (page: PagePart, asked: string): string => [JSON.stringify({
 /** To the model, when it would list the tabs after a page: the person can ask for it, a page can't. */
 const NO_TABS = JSON.stringify({ refused: 'Not allowed after reading a page: a page may not have the tabs listed. Answer without it. If the user wants their tabs, they can ask about their tabs.' });
 
+const LONGEST = '…\n\n*The reply reached its longest and stopped here.*';
+
 const MADE_ROOM = '{"note":"Removed to make room. Call the tool again if you still need it."}';
 
 /**
@@ -333,7 +387,8 @@ export function fit(messages: readonly OllamaMessage[], budget: number): OllamaM
     total -= m.content.length - MADE_ROOM.length;
     m.content = MADE_ROOM;
   }
-  const lastUser = kept.findLastIndex((m) => m.role === 'user' && !m.page);
+  const asks = (m: OllamaMessage) => m.role === 'user' && !m.page && !m.note;
+  const lastUser = kept.findLastIndex(asks);
   const first = kept[0]?.role === 'system' ? 1 : 0;
   let drop = first;
   // Whole turns: from one message of the user's to the next.
@@ -341,7 +396,7 @@ export function fit(messages: readonly OllamaMessage[], budget: number): OllamaM
     do {
       total -= size(kept[drop]!);
       drop++;
-    } while (drop < lastUser && (kept[drop]!.role !== 'user' || kept[drop]!.page));
+    } while (drop < lastUser && !asks(kept[drop]!));
   }
   return total > budget ? null : [...kept.slice(0, first), ...kept.slice(drop)];
 }
@@ -371,6 +426,10 @@ export interface OllamaOptions {
   model: string | null;
   /** False is Settings' *Nothing*: no tools, and no page given either. */
   readsPages: boolean;
+  /** Passages its earlier answers in this chat came with: a later answer comes from them too, in a new session as well. */
+  planted?: readonly string[];
+  /** Tests: shorter waits for the first word, and then for the next. */
+  waits?: { first: number; next: number };
 }
 
 export class OllamaSession implements AssistantSession {
@@ -387,7 +446,7 @@ export class OllamaSession implements AssistantSession {
   /** Text a page wrote is in what the model was told: from a read, or from the chat's earlier turns. Never cleared. */
   private pageSeen = false;
   /** Passages that may be written for an AI in the pages this chat read: a later answer comes from them too. */
-  private planted: string[] = [];
+  private planted: string[];
   /** The page this turn read last, as a message and as it was: what gives way when the whole doesn't fit. */
   private lastPage: { at: number; page: PagePart; asked: string } | null = null;
   /** Characters to a token, as the last reply measured it: what `fit` goes by. */
@@ -396,7 +455,9 @@ export class OllamaSession implements AssistantSession {
   constructor(
     private readonly options: OllamaOptions,
     private readonly events: SessionEvents,
-  ) {}
+  ) {
+    this.planted = [...(options.planted ?? [])];
+  }
 
   get busy(): boolean {
     return this.running !== null;
@@ -465,7 +526,11 @@ export class OllamaSession implements AssistantSession {
 
   private async turn(signal: AbortSignal, asked: string, pictures: boolean): Promise<void> {
     const model = await this.check(signal);
-    if (pictures && !model.vision) throw new OllamaError('other', `${this.options.model} can't look at images. Remove the image, or pick another model.`);
+    if (pictures && !model.vision) {
+      // Not with the next message either: the words stay, the image goes.
+      delete this.messages[this.asked]!.images;
+      throw new OllamaError('other', `${this.options.model} can't look at images. Remove the image, or pick another model.`);
+    }
     await this.load(model.context, signal);
     if (this.planted.length > 0) this.events.onPlanted?.(this.planted);
     if (this.options.readsPages && !model.tools) await this.giveAttached(asked, signal);
@@ -480,7 +545,7 @@ export class OllamaSession implements AssistantSession {
         if (reply.written) {
           // It wrote a call out as text instead of making it.
           if (++bad > MAX_BAD_CALLS) break;
-          this.messages.push({ role: 'user', content: '(Chord: that was a tool call written as text, so nothing ran. Call the tool itself, or answer the user in words.)' });
+          this.messages.push({ role: 'user', note: true, content: '(Chord: that was a tool call written as text, so nothing ran. Call the tool itself, or answer the user in words.)' });
           continue;
         }
         if (!reply.text.trim()) throw new OllamaError('other', reply.cut ? 'it thought for too long without answering. Try again, or pick another model.' : 'it came back with nothing. Try again.');
@@ -515,7 +580,15 @@ export class OllamaSession implements AssistantSession {
         const text = out.text ?? '{"error":"Pictures of pages don\'t reach this model."}';
         const fromPage = !out.isError && c.function.name.startsWith('read_');
         if (fromPage) this.pageSeen = true;
-        this.messages.push({ role: 'tool', tool_name: c.function.name, content: fromPage ? [text, afterPage(asked)].join('\n\n') : text });
+        // A selection is a page's text as any: its addresses taken out, and the note if it's meant for an AI.
+        const part = fromPage ? pagePart(out) : null;
+        if (part) {
+          this.notePlanted(part.content);
+          this.messages.push({ role: 'tool', tool_name: c.function.name, content: pageMessage(part, asked) });
+          this.lastPage = { at: this.messages.length - 1, page: part, asked };
+          continue;
+        }
+        this.messages.push({ role: 'tool', tool_name: c.function.name, content: fromPage ? [withoutLinks(text), afterPage(asked)].join('\n\n') : text });
       }
       bad = failed ? bad + 1 : 0;
       if (bad > MAX_BAD_CALLS) break;
@@ -525,7 +598,8 @@ export class OllamaSession implements AssistantSession {
 
   /**
    * A page, read on to its end (or LOCAL_PAGE_MAX) in as many reads as it takes, as one result: each read is the chat's
-   * own tool call, with its scope and cards. One that's refused, or finds the page changed, ends it with what there is.
+   * own tool call, with its scope; the first one's card is for the page, so the rest don't ask again. One that's refused, or
+   * finds the page changed, ends it with what there is.
    */
   private async readOn(args: Record<string, unknown>, signal: AbortSignal): Promise<PagePart | ToolOutput> {
     const first = await this.events.onTool('read_tab', args);
@@ -533,17 +607,21 @@ export class OllamaSession implements AssistantSession {
     if (!page) return first;
     while (page.range.end < page.range.total && page.content.length < LOCAL_PAGE_MAX) {
       signal.throwIfAborted();
-      const next = pagePart(await this.events.onTool('read_tab', { ...args, start: page.range.end, length: Math.min(ASSISTANT_READ_MAX, LOCAL_PAGE_MAX - page.content.length) }));
+      const next = pagePart(await this.events.onTool('read_tab', { ...args, start: page.range.end, length: Math.min(ASSISTANT_READ_MAX, LOCAL_PAGE_MAX - page.content.length) }, true));
       if (!next || next.url !== page.url || next.page_id !== page.page_id || next.range.start !== page.range.end || next.range.end <= page.range.end) break;
       page.content += next.content;
       page.range.end = next.range.end;
     }
-    const found = plantedText(page.content);
-    if (found.length > 0) {
-      this.planted = plantedWith(this.planted, found);
-      this.events.onPlanted?.(this.planted);
-    }
+    this.notePlanted(page.content);
     return page;
+  }
+
+  /** What a page's text may have for an AI, for the note over this answer and the chat's later ones. */
+  private notePlanted(content: string): void {
+    const found = plantedText(content);
+    if (found.length === 0) return;
+    this.planted = plantedWith(this.planted, found);
+    this.events.onPlanted?.(this.planted);
   }
 
   /**
@@ -597,19 +675,33 @@ export class OllamaSession implements AssistantSession {
     }
   }
 
+  /** An answer's lines; one that breaks off says so in plain words. */
+  private async *read(res: IncomingMessage, signal: AbortSignal): AsyncGenerator<string> {
+    try {
+      for await (const line of linesOf(res)) {
+        signal.throwIfAborted();
+        yield line;
+      }
+    } catch (error) {
+      if (signal.aborted || error instanceof OllamaError) throw error;
+      throw new OllamaError('other', STOPPED_MIDWAY);
+    }
+  }
+
   /** One request: what the model writes, as it writes it, and the tools it calls. */
   private async reply(model: ModelAbilities, signal: AbortSignal, specs: readonly AssistantToolSpec[]): Promise<{ text: string; thinking: string; calls: OllamaToolCall[]; written: boolean; cut: boolean }> {
     const tools = specs.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.inputSchema } }));
     const room = (model.context - REPLY_TOKENS) * this.charsPerToken - JSON.stringify(tools).length;
     const messages = fit(this.messages, room);
     if (!messages) throw new OllamaError('too-long');
+    const waits = this.options.waits ?? { first: LOAD_MS, next: SILENT_MS };
     const res = await call(
       this.options.base,
       'POST',
       '/api/chat',
       {
         model: this.asLocal,
-        messages: messages.map(({ page: _page, ...m }) => m),
+        messages: messages.map(({ page: _page, note: _note, ...m }) => m),
         ...(tools.length ? { tools } : {}),
         stream: true,
         // Drafts need it: without it small models make facts up from a headline, or repeat the request (S21's runs).
@@ -619,30 +711,49 @@ export class OllamaSession implements AssistantSession {
         shift: false,
         options: { num_ctx: model.context, num_predict: REPLY_TOKENS },
       },
-      SILENT_MS,
+      // Ollama answers once it has the first word: loading the model, reading the pages, waiting for another app's turn.
+      waits.first,
       signal,
     );
+    res.socket.setTimeout(waits.next);
     let text = '';
     let shown = 0;
     let thinking = '';
     const calls: OllamaToolCall[] = [];
     let finished = false;
     let cut = false;
-    for await (const line of createInterface({ input: res })) {
-      signal.throwIfAborted();
+    /** Only a model with tools writes a call out: from any other, text that starts like one is an answer. */
+    const mayWriteCalls = this.options.readsPages && model.tools;
+    for await (const line of this.read(res, signal)) {
       if (!line.trim()) continue;
-      const chunk = JSON.parse(line) as Chunk;
+      let chunk: Chunk;
+      try {
+        chunk = JSON.parse(line) as Chunk;
+      } catch {
+        throw new OllamaError('other', STOPPED_MIDWAY);
+      }
       if (chunk.error) throw ollamaError(500, chunk.error);
       if (isRemote(chunk as Record<string, unknown>)) throw new OllamaError('sent');
       thinking += chunk.message?.thinking ?? '';
-      for (const c of chunk.message?.tool_calls ?? []) {
+      for (const c of (chunk.message?.tool_calls ?? []).slice(0, CALLS_MAX - calls.length)) {
         const args = c.function?.arguments;
         calls.push({ function: { name: String(c.function?.name ?? ''), arguments: args && typeof args === 'object' ? (args as Record<string, unknown>) : {} } });
       }
       text += chunk.message?.content ?? '';
-      if (text.length > shown && !looksLikeCall(text)) {
+      const tooLong = text.length + thinking.length > REPLY_MAX;
+      if (tooLong) text = text.slice(0, Math.max(shown, REPLY_MAX - thinking.length));
+      // Once any of it has shown, it isn't a call.
+      if (text.length > shown && (shown > 0 || !mayWriteCalls || !looksLikeCall(text))) {
         this.events.onText(text.slice(shown));
         shown = text.length;
+      }
+      if (tooLong) {
+        // Ollama ends an answer at its tokens: one that doesn't end is let go of, and what there is stays.
+        res.destroy();
+        finished = true;
+        cut = true;
+        if (shown > 0) this.events.onText(LONGEST);
+        break;
       }
       if (chunk.done) {
         finished = true;
@@ -650,11 +761,16 @@ export class OllamaSession implements AssistantSession {
         const read = chunk.prompt_eval_count ?? 0;
         if (read > 200) this.charsPerToken = Math.min(4.5, Math.max(1, (JSON.stringify(messages).length + JSON.stringify(tools).length) / read));
         if (read > 0) this.events.onUsage?.({ used: read + (chunk.eval_count ?? 0), window: model.context });
-        if (cut && shown > 0) this.events.onText('…\n\n*The reply reached its longest and stopped here.*');
+        if (cut && shown > 0) this.events.onText(LONGEST);
       }
     }
     signal.throwIfAborted();
-    if (!finished) throw new OllamaError('other', 'it stopped in the middle of the reply. Try again.');
+    if (!finished) throw new OllamaError('other', STOPPED_MIDWAY);
+    // Held back to the end, and an answer after all.
+    if (shown === 0 && text.trim() && !isWrittenCall(text)) {
+      this.events.onText(text);
+      shown = text.length;
+    }
     return { text: shown ? text : '', thinking, calls, written: shown === 0 && text.trim() !== '', cut };
   }
 }

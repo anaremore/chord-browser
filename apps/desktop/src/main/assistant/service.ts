@@ -39,6 +39,7 @@ import { CONTROL_REFUSALS, ACT_REFUSALS,
   isNeverReadable,
   localPart,
   newCloudChat,
+  plantedWith,
   type LocalPart,
   samePage,
   nameTabs,
@@ -89,7 +90,7 @@ import type { Browser } from '../browser';
 import { send } from '../ipc';
 import type { Persistence } from '../persistence';
 import { pageOf } from '../view-page';
-import type { AssistantSession, MadeImage, ProviderError, SessionImage, ToolOutput } from './adapter';
+import type { SessionEvents, AssistantSession, MadeImage, ProviderError, SessionImage, ToolOutput } from './adapter';
 import { ClaudeSession } from './claude';
 import { CodexSession } from './codex';
 import { OllamaSession } from './ollama';
@@ -142,6 +143,19 @@ interface ThreadState extends DuetChat {
   queuedWith: AssistantAttachment[][];
   /** Each queued message's tab on screen as it was sent (S18 M2e-2a): the one it may act in. */
   queuedTab: DuetChat['actTab'][];
+  /** Their images, taken out of the box as each was sent (#710): never another message's, nor another chat's. */
+  queuedImages: PendingImage[][];
+  /**
+   * What each window's message box has for this chat, beside its text: images for the next message, and tabs added to it.
+   * The chat's own, as its draft is: another chat's box never has them.
+   */
+  box: Map<WindowId, { images: PendingImage[]; tabs: NodeId[] }>;
+  /** The delivery under way of the message being answered (`deliver`): a newer one takes its place. */
+  delivering: symbol | null;
+  /** A message is on its way to being answered, its reply not showing yet: the next one waits its turn. */
+  sending: boolean;
+  /** The page Chord itself may read on in, with no card of its own for each part (a local model's long pages: S21). */
+  readingOn: { nodeId: NodeId; url: string } | null;
   streaming: AssistantMessage | null;
   /** Show me on an acting card, by its message id: outlines the element in its page. */
   shows: Map<string, () => void>;
@@ -231,11 +245,18 @@ interface Panel {
   open: boolean;
   /** The current tab chip was removed for this tab. */
   removedCurrent: NodeId | null;
-  extra: NodeId[];
+}
+
+/** What a session is answering: its events count only for that reply, never for one another session has by then. */
+interface Turn {
+  reply: string | null;
+  /** Chord let go of it (another app was picked, it made room): its saved session isn't the chat's any more. */
+  dropped: boolean;
 }
 
 interface Live {
   session: AssistantSession;
+  turn: Turn;
   lastUsed: number;
   idle: ReturnType<typeof setTimeout> | undefined;
 }
@@ -246,6 +267,8 @@ const WEB_PAGE = /^https?:\/\/[^\s/]/i;
 /** Development and tests: a shorter idle window, so "start fresh, offer Continue" can be seen. */
 const IDLE_MS = (!app.isPackaged && Number(process.env['CHORD_ASSISTANT_IDLE_MS'])) || undefined;
 const PUSH_MS = 33;
+/** How often a message looks for its session again, when the chat's app changes each time it has one. */
+const DELIVERIES = 5;
 
 /** navigate's snapshot: true for this build (S18 M2g-2 slice 3a): its tools, its instructions and its scope, alike. */
 const goOutline = (): boolean => assistantGoOutline({ packaged: app.isPackaged });
@@ -279,7 +302,6 @@ export class AssistantService {
   /** Images you've given the assistant, kept with their chats (images.ts). */
   private readonly images: AssistantImages;
   /** Images waiting in each window's composer for the next message. */
-  private readonly pending = new Map<WindowId, PendingImage[]>();
   /** Which thumbnails each window's panel has been sent, so a streaming reply doesn't resend them. */
   private readonly thumbsSent = new Map<WindowId, Set<string>>();
   /** Thumbnails as data URLs, by image id (a chat's few, kept once read). */
@@ -400,7 +422,7 @@ export class AssistantService {
   private panel(windowId: WindowId): Panel {
     let p = this.panels.get(windowId);
     if (!p) {
-      p = { open: false, removedCurrent: null, extra: [] };
+      p = { open: false, removedCurrent: null };
       this.panels.set(windowId, p);
     }
     return p;
@@ -410,7 +432,7 @@ export class AssistantService {
     for (const state of this.threads.values()) if (state.actTab?.windowId === windowId) this.endActing(state, USER_TAB_REFUSALS.switched('its window closed'));
     this.panels.delete(windowId);
     this.toggled.delete(windowId);
-    this.pending.delete(windowId);
+    for (const state of this.threads.values()) state.box.delete(windowId);
     this.thumbsSent.delete(windowId);
   }
 
@@ -467,6 +489,11 @@ export class AssistantService {
       stopUnsaid: false,
       stoppedBy: null,
       queuedTab: [],
+      queuedImages: [],
+      box: new Map(),
+      delivering: null,
+      sending: false,
+      readingOn: null,
       // The chat is the agent; its cards are approval messages in the chat.
       control: new ControlAgent(`duet:${randomUUID()}`, (card, signal) => this.showCard(state, card, signal)),
       read: new Set(),
@@ -583,6 +610,13 @@ export class AssistantService {
     if (!ends) return;
     this.endGrants(state);
     state.control.stop();
+  }
+
+  /** What the window's box has for this chat. */
+  private boxOf(state: ThreadState, windowId: WindowId): { images: PendingImage[]; tabs: NodeId[] } {
+    let box = state.box.get(windowId);
+    if (!box) state.box.set(windowId, (box = { images: [], tabs: [] }));
+    return box;
   }
 
   /** The chat the panel shows for this chord (the one a message there goes to). */
@@ -891,7 +925,8 @@ export class AssistantService {
     const out: TabNode[] = [];
     const current = this.activeTab(windowId);
     if (current && attachesTabOnScreen(this.scopeFor(windowId)) && panel.removedCurrent !== current.id && this.readable(current)) out.push(current);
-    for (const id of panel.extra) {
+    const chordId = this.chordOf(windowId);
+    for (const id of (chordId ? this.shown(chordId)?.box.get(windowId)?.tabs : undefined) ?? []) {
       const node = nodeOf(this.browser.store.state, id);
       if (node?.kind === 'tab' && !out.includes(node) && this.readable(node)) out.push(node);
     }
@@ -953,7 +988,7 @@ export class AssistantService {
       error: state.lastError,
       draft: this.drafts[state.thread?.id ?? `fresh:${chordId}`] ?? '',
       context: state.context,
-      pendingImages: (this.pending.get(windowId) ?? []).map((p) => ({ id: p.image.id })),
+      pendingImages: this.boxOf(state, windowId).images.map((p) => ({ id: p.image.id })),
       imageThumbs: await this.thumbsFor(windowId, state, full),
       tabNames: this.tabNames(state),
     };
@@ -979,7 +1014,7 @@ export class AssistantService {
     let sent = this.thumbsSent.get(windowId);
     if (!sent || full) this.thumbsSent.set(windowId, (sent = new Set()));
     const out: Record<string, string> = {};
-    for (const p of this.pending.get(windowId) ?? []) {
+    for (const p of this.boxOf(state, windowId).images) {
       if (sent.has(p.image.id)) continue;
       out[p.image.id] = `data:image/jpeg;base64,${p.thumb.toString('base64')}`;
       sent.add(p.image.id);
@@ -1164,23 +1199,23 @@ export class AssistantService {
   }
 
   /** Put an image in the window's composer, for the next message, and open the panel. */
-  attachImage(windowId: WindowId, image: ImageInput): void {
+  async attachImage(windowId: WindowId, image: ImageInput): Promise<boolean> {
     const w = this.browser.allWindows.find((x) => x.id === windowId);
-    if (!w || w.isPrivate || this.settings.readsNothing) return;
-    const list = this.pending.get(windowId) ?? [];
+    const chordId = this.chordOf(windowId);
+    if (!w || w.isPrivate || !chordId || this.settings.readsNothing) return false;
+    const list = this.boxOf(await this.stateFor(chordId), windowId).images;
     if (list.length >= ASSISTANT_MAX_IMAGES) list.shift();
     list.push({ image: { id: newImageId(), mime: image.mime, width: image.width, height: image.height }, bytes: Buffer.from(image.bytes), thumb: Buffer.from(image.thumb) });
-    this.pending.set(windowId, list);
     const panel = this.panel(windowId);
     if (!panel.open) this.toggled.add(windowId);
     panel.open = true;
     this.schedulePush();
+    return true;
   }
 
   /** "Ask about this image": the panel opens and the message goes, with the words you typed or a plain question. */
   async askAboutImage(windowId: WindowId, text: string, image: ImageInput): Promise<void> {
-    this.attachImage(windowId, image);
-    if (!this.pending.get(windowId)?.length) return;
+    if (!(await this.attachImage(windowId, image))) return;
     await this.act(windowId, { do: 'send', text: text.trim() || 'What is in this image?' });
   }
 
@@ -1222,8 +1257,8 @@ export class AssistantService {
         break;
       }
       case 'unattachImage': {
-        const list = this.pending.get(windowId) ?? [];
-        this.pending.set(windowId, list.filter((p) => p.image.id !== action.id));
+        const box = chordId ? this.shown(chordId)?.box.get(windowId) : undefined;
+        if (box) box.images = box.images.filter((p) => p.image.id !== action.id);
         break;
       }
       case 'dismissFirstUse':
@@ -1271,10 +1306,11 @@ export class AssistantService {
         state.queue = [];
         state.queuedWith = [];
         state.queuedTab = [];
+        state.queuedImages = [];
         this.endActing(state, null);
         // Through the gate: a tool call in flight answers at once, and its card goes. The next message lets it go on.
         state.control.stop();
-        if (state.thread) this.live.get(state.thread.id)?.session.stop();
+        this.stopTurn(state);
         return;
       case 'reuseImages': {
         const message = state.messages.find((m) => m.id === action.messageId);
@@ -1285,9 +1321,8 @@ export class AssistantService {
           const [bytes, thumb] = await Promise.all([this.images.read(image), this.images.thumb(image.id)]);
           if (bytes && thumb) list.push({ image, bytes, thumb });
         }
-        // Read from the disk meanwhile: never for another chat than theirs.
-        if (this.shown(chordId) !== state) return;
-        this.pending.set(windowId, list);
+        // Into their own chat's box, whichever is shown by now.
+        this.boxOf(state, windowId).images = list;
         return;
       }
       case 'retry': {
@@ -1300,6 +1335,7 @@ export class AssistantService {
         state.queue.splice(action.index, 1);
         state.queuedWith.splice(action.index, 1);
         state.queuedTab.splice(action.index, 1);
+        state.queuedImages.splice(action.index, 1);
         return;
       case 'showStep':
         state.shows.get(action.messageId)?.();
@@ -1344,11 +1380,12 @@ export class AssistantService {
         return this.setModel(state, action.provider, action.model);
       case 'attach':
         if (this.settings.readsNothing) return;
-        if (!panel.extra.includes(action.nodeId)) panel.extra.push(action.nodeId);
+        if (!this.boxOf(state, windowId).tabs.includes(action.nodeId)) this.boxOf(state, windowId).tabs.push(action.nodeId);
         if (panel.removedCurrent === action.nodeId) panel.removedCurrent = null;
         return;
       case 'detach': {
-        panel.extra = panel.extra.filter((id) => id !== action.nodeId);
+        const box = this.boxOf(state, windowId);
+        box.tabs = box.tabs.filter((id) => id !== action.nodeId);
         if (this.activeTab(windowId)?.id === action.nodeId) panel.removedCurrent = action.nodeId;
         return;
       }
@@ -1418,13 +1455,9 @@ export class AssistantService {
     if (provider === 'ollama' && !this.localOn()) return;
     if (provider !== 'ollama' && state.local) {
       // A chat that was on this computer never goes on in the cloud (#710; #725 will ask what may go). A new one starts
-      // with nothing of it: not its turns, its draft, its queue, its images, its tabs, or what it was let read.
+      // with nothing of it: not its turns, its draft, its queue, its images, its tabs, or what it was let read (each is the
+      // chat's own, so any new chat has none of another's).
       this.newChat(state).picked = { provider, model, after: state.local };
-      for (const w of this.browser.allWindows) {
-        if (this.chordOf(w.id) !== state.chordId) continue;
-        this.pending.delete(w.id);
-        this.panel(w.id).extra = [];
-      }
       return;
     }
     this.leaveChat(state, true);
@@ -1454,23 +1487,39 @@ export class AssistantService {
 
   /* ---------- Sending and sessions ---------- */
 
-  private async send(windowId: WindowId, state: ThreadState, text: string, reuse?: AssistantAttachment[], reuseImages?: readonly AssistantImage[], tab?: DuetChat['actTab']): Promise<void> {
+  private async send(windowId: WindowId, state: ThreadState, text: string, reuse?: AssistantAttachment[], reuseImages?: readonly AssistantImage[], tab?: DuetChat['actTab'], queued?: PendingImage[]): Promise<void> {
     const trimmed = text.trim();
     if (!trimmed || this.settings.offChords.includes(state.chordId)) return;
-    if (state.streaming) {
+    /** The box's images, taken out as the message goes, whether now or when its turn comes. */
+    const takeBox = (): PendingImage[] => this.boxOf(state, windowId).images.splice(0);
+    if (state.streaming || state.sending) {
       // Follow-ups wait their turn instead of being refused (they show as queued), with what was attached as they were
       // sent: a tab you look at while they wait (an agent's) is never theirs (S18 M2e-1).
       state.queue.push(trimmed);
       state.queuedWith.push(reuse ?? (this.settings.readsNothing ? [] : this.attachments(windowId).map((node) => ({ ref: state.refs.refFor(node.id), url: node.url, title: node.title || node.url }))));
       state.queuedTab.push(this.acting() ? (tab !== undefined ? tab : this.tabOnScreen(windowId)) : null);
+      state.queuedImages.push(reuseImages ? [] : takeBox());
       return;
     }
     // A new message lets the chat go on after Stop (the gate refused its tools until now).
     state.control.resume();
     const provider = state.thread?.provider ?? state.picked?.provider ?? this.settings.provider;
     if (!provider) return;
+    // Its images: a queued one's own, or the box's, taken before anything is waited for.
+    const took = queued ?? (reuseImages ? [] : takeBox());
+    const pending = this.settings.readsNothing ? [] : took;
     // Before anything is waited for: another app picked meanwhile finds it so.
     if (provider === 'ollama') state.local = state.messages.some((m) => m.body.role === 'user' && !m.body.local) ? 'part' : 'all';
+    state.sending = true;
+    // It's off again as the reply shows (begin); here, only if it never got that far.
+    await this.begin(windowId, state, provider, trimmed, pending, reuse, reuseImages, tab).catch((error: unknown) => {
+      if (!state.streaming) state.sending = false;
+      throw error;
+    });
+  }
+
+  /** Saves the message and shows its reply as under way, then delivers it. */
+  private async begin(windowId: WindowId, state: ThreadState, provider: AssistantProvider, trimmed: string, pending: readonly PendingImage[], reuse?: AssistantAttachment[], reuseImages?: readonly AssistantImage[], tab?: DuetChat['actTab']): Promise<void> {
     const now = Date.now();
     if (!state.thread) {
       const thread: AssistantThread = {
@@ -1524,8 +1573,6 @@ export class AssistantService {
       state.pendingDivider = null;
     }
     // The composer's images go with this message, kept with the chat; a retry sends its own again.
-    const pending = reuseImages || nothing ? [] : (this.pending.get(windowId) ?? []);
-    this.pending.delete(windowId);
     for (const p of pending) await this.images.save(p.image, p.bytes, p.thumb);
     const images = nothing ? [] : (reuseImages ?? pending.map((p) => p.image));
     // What's in an image came from elsewhere (Neon's B3 on #151).
@@ -1539,21 +1586,57 @@ export class AssistantService {
     void this.refreshRecent(state.chordId);
 
     state.streaming = { id: uuidv7(), threadId: thread.id, createdAt: Date.now(), body: { role: 'assistant', text: '', citations: [], status: 'streaming' } };
+    state.sending = false;
     state.startedAt = Date.now();
     this.schedulePush();
-    // A session that hasn't seen this chat (the other provider's after a switch, or a chat from a file):
-    // its earlier turns go first, as untrusted data, never in the instructions (S15 §5).
-    const unseen = !thread.providerSessionId && !this.live.get(thread.id)?.session.alive;
-    const session = await this.sessionFor(state);
-    if (!session) {
-      await this.finishTurn(state, { status: 'error', error: state.lastError ?? { kind: 'other', message: "Couldn't start. Check Settings → Assistant." } });
+    await this.deliver(state, sent, pending);
+  }
+
+  /**
+   * Gives the message being answered to its chat's session. The app or model can be changed, the chat left, local models
+   * turned off or the reply stopped at any wait on the way, so each is looked at again just before it goes: it goes to the
+   * app the chat has then, or it's over. `pending`: its images, when they're still in memory.
+   */
+  private async deliver(state: ThreadState, message: AssistantMessage, pending: readonly PendingImage[]): Promise<void> {
+    const body = message.body;
+    const reply = state.streaming?.id;
+    if (body.role !== 'user' || !reply) return;
+    const mine = Symbol('delivery');
+    state.delivering = mine;
+    // Stopped, or a newer delivery has it (its saved session was gone: fallBack).
+    const over = () => state.streaming?.id !== reply || state.delivering !== mine;
+    for (let tries = 0; tries < DELIVERIES; tries++) {
+      const got = await this.sessionFor(state);
+      if (over()) return;
+      if (!got) return void (await this.finishTurn(state, { status: 'error', error: state.lastError ?? { kind: 'other', message: "Couldn't start. Check Settings → Assistant." } }));
+      const { session, turn, seen } = got;
+      const toSend = await this.imagesToSend(body.images ?? [], pending);
+      if (over()) return;
+      // Closed meanwhile: another app or model was picked, or it was turned off. Whichever the chat has now is asked for.
+      if (turn.dropped || !session.alive || session.provider !== state.thread!.provider) continue;
+      // A message on its way to a cloud app as a local model was picked: it's the local one's, and marked so.
+      if (session.provider === 'ollama' && !body.local) {
+        body.local = true;
+        void this.updateMessage(message, body);
+      }
+      // Its tab may have left the screen while the message was saved and its session started (Neon's S4, round 2).
+      this.screenChanged();
+      turn.reply = reply;
+      // A session that hasn't seen this chat (the other provider's after a switch, or a chat from a file): its earlier
+      // turns go first, as untrusted data, never in the instructions: a file can say anything, and the assistant's own
+      // replies can carry what pages said (S15 §5).
+      session.send((seen ? '' : earlierTurns(state.messages.filter((m) => m !== message))) + userTurnText(body.text, body.attachments), toSend);
       return;
     }
-    const earlier = unseen ? earlierTurns(state.messages.filter((m) => m !== sent)) : '';
-    const toSend = await this.imagesToSend(images, pending);
-    // Its tab may have left the screen while the message was saved and its session started (Neon's S4, round 2).
-    this.screenChanged();
-    session.send(earlier + userTurnText(trimmed, attachments), toSend);
+    await this.finishTurn(state, { status: 'error', error: { kind: 'other', message: "Couldn't start. Try again." } });
+  }
+
+  /** Stops the reply under way, also one whose session isn't started yet: nothing of it goes then. */
+  private stopTurn(state: ThreadState): void {
+    const live = state.thread ? this.live.get(state.thread.id) : undefined;
+    if (live?.session.busy) return live.session.stop();
+    state.delivering = null;
+    if (state.streaming) void this.finishTurn(state, { status: 'interrupted' });
   }
 
   /** The message's images for the model, base64-encoded: from the composer, or from disk for a retry. */
@@ -1566,65 +1649,101 @@ export class AssistantService {
     return out;
   }
 
-  private async sessionFor(state: ThreadState): Promise<AssistantSession | null> {
+  /**
+   * The chat's session, and whether it has seen the chat's turns. What it's for (the app, the model, what it may do) is taken
+   * once; if any of it has changed after a wait, it starts again. So a session is always the app the chat is saved with.
+   */
+  private async sessionFor(state: ThreadState): Promise<{ session: AssistantSession; turn: Turn; seen: boolean } | null> {
     const thread = state.thread!;
-    // A message on its way as a local model was picked goes to that one too: the chat has been local from here.
-    if (thread.provider === 'ollama') state.local ??= 'part';
-    // Where every session with a cloud app starts or goes on: never one for a chat that was on this computer.
-    if (thread.provider !== 'ollama' && state.local) {
-      state.lastError = { kind: 'other', message: newCloudChat(state.local, ASSISTANT_PROVIDER_NAMES[thread.provider]).replace(/ starts a new one\.$/, ' can’t go on with it. Start a new chat.') };
-      return null;
+    for (;;) {
+      const { provider, model } = thread;
+      // A message on its way as a local model was picked goes to that one too: the chat has been local from here.
+      if (provider === 'ollama') state.local ??= 'part';
+      // Where every session with a cloud app starts or goes on: never one for a chat that was on this computer.
+      if (provider !== 'ollama' && state.local) {
+        state.lastError = { kind: 'other', message: newCloudChat(state.local, ASSISTANT_PROVIDER_NAMES[provider]).replace(/ starts a new one\.$/, ' can’t go on with it. Start a new chat.') };
+        return null;
+      }
+      const existing = this.live.get(thread.id);
+      if (existing?.session.alive && existing.session.provider === provider) {
+        this.touch(thread.id, existing);
+        return { session: existing.session, turn: existing.turn, seen: true };
+      }
+      // Another app's, or one that ended: never answers for this one.
+      this.drop(thread.id);
+      // Settings' "Nothing": no tools at all, so the model has no way to ask for a page (ARCHITECTURE.md §11.3).
+      const readsPages = !this.settings.readsNothing;
+      if (provider === 'ollama') {
+        if (!this.localOn()) {
+          state.lastError = { kind: 'other', message: 'Models on this computer are off. Turn on Ollama in Settings → Assistant to go on with this chat, or pick another app in its menu.' };
+          return null;
+        }
+        this.makeRoom();
+        // Ollama is asked at each message, by its session: nothing to find or start, and whether it's running can change.
+        // So nothing is waited for here. The passages its earlier answers came with go along, for the note over the next.
+        const planted = plantedWith([], state.messages.flatMap((m) => (m.body.role === 'assistant' ? (m.body.planted ?? []) : [])));
+        const turn: Turn = { reply: null, dropped: false };
+        const session = new OllamaSession({ base: ollamaBase(), model, readsPages, planted }, this.eventsFor(state, thread, turn));
+        this.keepLive(thread, session, turn);
+        return { session, turn, seen: false };
+      }
+      const wants = () => JSON.stringify([thread.provider, thread.model, this.settings.readsNothing, this.acting(), this.settings.codexImages]);
+      const wanted = wants();
+      const launch = await this.launchFor(provider);
+      if (wants() !== wanted) continue;
+      if (!launch) {
+        state.lastError = { kind: 'other', message: `${ASSISTANT_PROVIDER_NAMES[provider]} isn't installed. Settings → Assistant shows how to set it up.` };
+        return null;
+      }
+      const images = provider === 'codex' && this.settings.codexImages;
+      const making: AssistantImageMaking = provider === 'codex' ? (images ? 'codex' : 'codex-off') : 'claude';
+      const instructions = assistantInstructions(making, readsPages, this.acting(), goOutline());
+      const instructionsFile = join(this.root, 'instructions', `${thread.id}.md`);
+      await writeFile(instructionsFile, instructions, { encoding: 'utf8', mode: 0o600 });
+      // Nothing is waited for from here to the session.
+      if (wants() !== wanted || state.local) continue;
+      // Another delivery made it meanwhile.
+      if (this.live.get(thread.id)?.session.alive) continue;
+      this.makeRoom();
+      const resumeId = thread.providerSessionId;
+      const options = { launch, cwd: join(this.root, 'empty'), model, instructions, instructionsFile, resumeId, newSessionId: randomUUID(), tools: readsPages ? this.tools() : [], images };
+      const turn: Turn = { reply: state.streaming?.id ?? null, dropped: false };
+      const failed = { resume: false };
+      const events = this.eventsFor(state, thread, turn, failed);
+      const session = provider === 'claude' ? new ClaudeSession(options, events) : new CodexSession(options, events);
+      if (failed.resume) return null;
+      this.keepLive(thread, session, turn);
+      return { session, turn, seen: resumeId !== null };
     }
-    const existing = this.live.get(thread.id);
-    if (existing?.session.alive) {
-      this.touch(thread.id, existing);
-      return existing.session;
-    }
-    if (thread.provider === 'ollama' && !this.localOn()) {
-      state.lastError = { kind: 'other', message: 'Models on this computer are off. Turn on Ollama in Settings → Assistant to go on with this chat, or pick another app in its menu.' };
-      return null;
-    }
-    // Ollama is asked at each message, by its session: nothing to find or start, and whether it's running can change.
-    const launch = thread.provider === 'ollama' ? null : await this.launchFor(thread.provider);
-    if (thread.provider !== 'ollama' && !launch) {
-      state.lastError = { kind: 'other', message: `${ASSISTANT_PROVIDER_NAMES[thread.provider]} isn't installed. Settings → Assistant shows how to set it up.` };
-      return null;
-    }
-    // At most a few CLI processes: the least recently used idle one makes room.
-    if (this.live.size >= ASSISTANT_MAX_PROCESSES) {
-      const idle = [...this.live.entries()].filter(([, l]) => !l.session.busy).sort((a, b) => a[1].lastUsed - b[1].lastUsed)[0];
-      if (idle) this.drop(idle[0]);
-    }
-    const images = thread.provider === 'codex' && this.settings.codexImages;
-    const making: AssistantImageMaking = thread.provider === 'codex' ? (images ? 'codex' : 'codex-off') : 'claude';
-    // Settings' "Nothing": no tools at all, so the model has no way to ask for a page (ARCHITECTURE.md §11.3).
-    const readsPages = !this.settings.readsNothing;
-    const instructions = assistantInstructions(making, readsPages, this.acting(), goOutline());
-    const instructionsFile = join(this.root, 'instructions', `${thread.id}.md`);
-    await writeFile(instructionsFile, instructions, { encoding: 'utf8', mode: 0o600 });
-    const resumeId = thread.providerSessionId;
-    const options = {
-      cwd: join(this.root, 'empty'),
-      model: thread.model,
-      instructions,
-      instructionsFile,
-      resumeId,
-      newSessionId: randomUUID(),
-      tools: readsPages ? this.tools() : [],
-      images,
-    };
-    let resumeFailed = false;
+  }
+
+  /** At most a few sessions: the least recently used idle one makes room. */
+  private makeRoom(): void {
+    if (this.live.size < ASSISTANT_MAX_PROCESSES) return;
+    const idle = [...this.live.entries()].filter(([, l]) => !l.session.busy).sort((a, b) => a[1].lastUsed - b[1].lastUsed)[0];
+    if (idle) this.drop(idle[0]);
+  }
+
+  private keepLive(thread: AssistantThread, session: AssistantSession, turn: Turn): void {
+    const live: Live = { session, turn, lastUsed: Date.now(), idle: undefined };
+    this.live.set(thread.id, live);
+    this.touch(thread.id, live);
+  }
+
+  /** What a chat hears from its session, for the reply it's answering. `failed.resume`: it found at once that the saved session is gone. */
+  private eventsFor(state: ThreadState, thread: AssistantThread, turn: Turn, failed = { resume: false }): SessionEvents {
+    const answering = () => state.streaming !== null && state.streaming.id === turn.reply;
     /** A tool ran since the reply's last text: its next text is a new paragraph. */
     let afterTool = false;
-    const events = {
+    return {
       onSessionId: (id: string) => {
-        if (thread.providerSessionId !== id) {
+        if (!turn.dropped && thread.providerSessionId !== id) {
           thread.providerSessionId = id;
           void this.saveThread(thread);
         }
       },
       onText: (delta: string) => {
-        if (!state.streaming || state.streaming.body.role !== 'assistant') return;
+        if (!answering() || state.streaming?.body.role !== 'assistant') return;
         // After a tool call, a new paragraph (the owner's card-game run: never "to act.Only Arthur called").
         const was = state.streaming.body.text;
         const next = nextReplyText(was, delta, afterTool);
@@ -1638,52 +1757,50 @@ export class AssistantService {
         state.streaming.body = { ...state.streaming.body, text: next.text, ...(starts === null ? {} : { blocks: [...blocks, { at: starts, after: before }] }) };
         this.schedulePush();
       },
-      onTool: (name: string, args: Record<string, unknown>) => {
+      onTool: (name: string, args: Record<string, unknown>, goingOn?: boolean) => {
+        // From a reply that's over, or a session the chat has let go of: nothing is read for it.
+        if (!answering()) return Promise.resolve({ text: toolResult({ error: 'That reply is over.' }, false), isError: true });
         afterTool = true;
-        return this.runTool(state, name, args);
+        return this.runTool(state, name, args, goingOn);
       },
       onPlanted: (passages: readonly string[]) => {
-        if (state.streaming?.body.role !== 'assistant') return;
+        if (!answering() || state.streaming?.body.role !== 'assistant') return;
         state.streaming.body = { ...state.streaming.body, planted: [...passages] };
         this.schedulePush();
       },
-      onNotAllowed: () => void this.activity(state, 'list_tabs', 'Didn’t list your tabs, because it had read a page. Ask about your tabs and it can.', '', false),
+      onNotAllowed: () => void (answering() && this.activity(state, 'list_tabs', 'Didn’t list your tabs, because it had read a page. Ask about your tabs and it can.', '', false)),
       onLoading: (on: boolean) => {
+        if (!answering()) return;
         const name = thread.model ?? '';
         state.loading = on && state.streaming ? { model: name, bytes: this.statuses.ollama?.models?.find((m) => m.name === name)?.bytes ?? null } : null;
         this.schedulePush();
       },
       onUsage: (usage: AssistantContextUsage) => {
+        if (turn.dropped) return;
         state.context = usage;
         this.schedulePush();
       },
       onImageStart: () => {
-        if (state.streaming?.body.role !== 'assistant') return;
+        if (!answering() || state.streaming?.body.role !== 'assistant') return;
         state.streaming.body = { ...state.streaming.body, making: (state.streaming.body.making ?? 0) + 1 };
         this.schedulePush();
       },
-      onImage: (_callId: string, made: MadeImage | null) => this.keepMadeImage(state, made),
-      onTurnEnd: (outcome: { status: 'done' | 'interrupted' | 'error'; error?: ProviderError }) => void this.finishTurn(state, outcome),
+      onImage: (_callId: string, made: MadeImage | null) => void (answering() && this.keepMadeImage(state, made)),
+      onTurnEnd: (outcome: { status: 'done' | 'interrupted' | 'error'; error?: ProviderError }) => void (answering() && this.finishTurn(state, outcome)),
       onExit: (error: ProviderError | null) => {
-        this.live.delete(thread.id);
+        if (this.live.get(thread.id)?.turn === turn) this.live.delete(thread.id);
+        // One the chat has let go of ends by itself: the reply under way isn't its.
+        if (!answering()) return;
         if (error?.kind === 'resume-failed') {
-          resumeFailed = true;
+          failed.resume = true;
+          // From here it's fallBack's to deliver.
+          state.delivering = null;
           void this.fallBack(state);
           return;
         }
-        if (error && state.streaming) void this.finishTurn(state, { status: 'error', error });
+        if (error) void this.finishTurn(state, { status: 'error', error });
       },
     };
-    const session = !launch
-      ? new OllamaSession({ base: ollamaBase(), model: thread.model, readsPages }, events)
-      : thread.provider === 'claude'
-        ? new ClaudeSession({ ...options, launch }, events)
-        : new CodexSession({ ...options, launch }, events);
-    if (resumeFailed) return null;
-    const live: Live = { session, lastUsed: Date.now(), idle: undefined };
-    this.live.set(thread.id, live);
-    this.touch(thread.id, live);
-    return session;
   }
 
   /** How to start a provider's CLI, looked for if it hasn't been; null when it isn't installed. */
@@ -1701,7 +1818,6 @@ export class AssistantService {
     state.context = null;
     await this.saveThread(thread);
     const lastUser = [...state.messages].reverse().find((m) => m.body.role === 'user');
-    const earlier = state.messages.filter((m) => m !== lastUser);
     // The divider goes before the message that's being answered again.
     if (lastUser) {
       const index = state.messages.indexOf(lastUser);
@@ -1709,11 +1825,7 @@ export class AssistantService {
       state.messages.splice(index, 0, divider);
       await this.persistence.assistant({ op: 'saveMessage', message: divider }).catch(() => undefined);
     }
-    // A chat's turns never go in the instructions: they go with the message, as untrusted data. A file can say anything,
-    // and the assistant's own replies can carry what pages said (S15 §5).
-    const session = await this.sessionFor(state);
-    if (session && lastUser?.body.role === 'user') session.send(earlierTurns(earlier) + userTurnText(lastUser.body.text, lastUser.body.attachments), await this.imagesToSend(lastUser.body.images ?? [], []));
-    else if (!session) await this.finishTurn(state, { status: 'error', error: state.lastError ?? { kind: 'other', message: "Couldn't start." } });
+    if (lastUser) await this.deliver(state, lastUser, []);
   }
 
   private touch(threadId: string, live: Live): void {
@@ -1730,7 +1842,14 @@ export class AssistantService {
     if (!live) return;
     clearTimeout(live.idle);
     this.live.delete(threadId);
+    const { busy } = live.session;
     live.session.close();
+    // Its reply under way ends as interrupted, now; what it says after that is nobody's.
+    const state = this.threads.get(threadId);
+    const reply = live.turn.reply;
+    live.turn.dropped = true;
+    live.turn.reply = null;
+    if (busy && reply !== null && state?.streaming?.id === reply) void this.finishTurn(state, { status: 'interrupted' });
   }
 
   private close(state: ThreadState): void {
@@ -1799,7 +1918,8 @@ export class AssistantService {
     const next = state.queue.shift();
     const with_ = state.queuedWith.shift();
     const tab = state.queuedTab.shift() ?? null;
-    if (next && state.windowId && outcome.status !== 'error') void this.send(state.windowId, state, next, with_, undefined, tab);
+    const queuedImages = state.queuedImages.shift() ?? [];
+    if (next && state.windowId && outcome.status !== 'error') void this.send(state.windowId, state, next, with_, undefined, tab, queuedImages);
   }
 
   private async addMessage(state: ThreadState, body: AssistantMessageBody): Promise<AssistantMessage> {
@@ -1959,9 +2079,18 @@ export class AssistantService {
   }
 
   /** A tool call from the chat's provider: the control layer answers it, within the chat's scope. */
-  private async runTool(state: ThreadState, name: string, args: Record<string, unknown>): Promise<ToolOutput> {
+  /**
+   * `goingOn`: Chord itself reads on in the page it was just let read (a local model's long pages): the same read, so it isn't
+   * asked about again for each part. Only that tab, while it's at that address; every other rule holds for each part.
+   */
+  private async runTool(state: ThreadState, name: string, args: Record<string, unknown>, goingOn = false): Promise<ToolOutput> {
     if (!state.thread) return { text: toolResult({ error: `Unknown tool ${name}` }, false), isError: true };
-    return runControlTool(this.scopeOf(state), this.browser, name, args);
+    const node = name === 'read_tab' ? nodeOf(this.browser.store.state, state.refs.get(String(args['tab_id'])) ?? '') : undefined;
+    const at = node?.kind === 'tab' ? { nodeId: node.id, url: node.url } : null;
+    if (!goingOn || state.readingOn?.nodeId !== at?.nodeId || state.readingOn?.url !== at?.url) state.readingOn = null;
+    const out = await runControlTool(this.scopeOf(state), this.browser, name, args);
+    state.readingOn = name === 'read_tab' && !out.isError ? at : null;
+    return out;
   }
 
   /** The chat's ControlScope (assistant/scope.ts), made the first time a tool is called. */
@@ -2311,7 +2440,6 @@ export class AssistantService {
     const removed = (await this.persistence.assistant({ op: 'deleteAll' }).catch(() => ({ removed: [] }))).removed ?? [];
     for (const thread of removed) await this.deleteProviderCopy(thread);
     await rm(join(this.root, 'images'), { recursive: true, force: true }).catch(() => {});
-    this.pending.clear();
     this.thumbs.clear();
     this.recent.clear();
     this.drafts = {};
@@ -2471,8 +2599,9 @@ export class AssistantService {
       state.queue = [];
       state.queuedWith = [];
       state.queuedTab = [];
+      state.queuedImages = [];
       state.control.stop();
-      if (state.thread) this.live.get(state.thread.id)?.session.stop();
+      this.stopTurn(state);
     }
     this.schedulePush();
   }
