@@ -290,29 +290,36 @@ function normalHost(host: string): string {
   }
 }
 
-/**
- * The host of an entry in the *Never read* list, as `isNeverReadable` matches it (with its subdomains), however it's written. An
- * address's is read as an address (`https://me:pass@bank.example/` is bank.example's). Empty for an entry that has none.
- */
-function neverHostOf(entry: string): string {
-  // With a scheme or without, and as people write *with everything under it* (`*.bank.example`), which an entry always means.
-  const s = entry.trim().replace(/^[a-z][a-z0-9+.-]*:\/\//i, '').replace(/^(?:\*?\.)+/, '');
-  let host: string;
+/** A host out of an address, as the URL parser reads it, without dots at the end; null for what isn't one. */
+function hostIn(address: string): string | null {
   try {
-    host = new URL(`http://${s}`).hostname.replace(/\.+$/, '');
+    return new URL(`http://${address}`).hostname.replace(/\.+$/, '') || null;
   } catch {
-    // Not an address: cut where one would end.
-    host = normalHost(s.replace(/[/:].*$/, ''));
+    return null;
   }
-  return host.replace(/^www\./, '');
 }
 
 /**
- * Which site an entry of the *Never read* list is for: the same for every way of writing it, since each covers the same pages.
- * Its record's id in sync, so that one taken off is taken off however it was written elsewhere (#736). **Frozen:** computers
- * with different Chords have to give a site the same id (docs/data-format.md says the rule).
+ * Which site an entry of the *Never read* list is for: the same for every way of writing it, since each covers the same pages,
+ * that host's and its subdomains'. Its record's id in sync, so that one taken off is taken off however it was written elsewhere
+ * (#736). **Frozen:** computers with different Chords have to give a site the same id, and docs/data-format.md says the rule.
+ * **The only one:** whatever asks which site an entry is for asks this (the app's never-sites-rule.test.ts reads the sources for another).
  */
-export const neverSiteKey = (entry: string): string => neverHostOf(entry) || entry.trim().toLowerCase();
+export function neverSiteKey(entry: string): string {
+  // With a scheme or without, and as people write *with everything under it* (`*.bank.example`), which an entry always means.
+  const s = entry.trim().replace(/^[a-z][a-z0-9+.-]*:\/\//i, '').replace(/^(?:\*?\.)+/, '');
+  // Not an address (a port that isn't a number, say): what's before where one would end.
+  const host = hostIn(s) ?? hostIn(s.split(/[/:]/, 1)[0]!);
+  return host?.replace(/^www\./, '') || entry.trim().toLowerCase();
+}
+
+/** Each list's sites, worked out once: it's asked for every frame, and the list in Settings stays the same object until it changes. */
+const neverKeySets = new WeakMap<readonly string[], { length: number; keys: ReadonlySet<string> }>();
+function neverKeySet(neverSites: readonly string[]): ReadonlySet<string> {
+  let known = neverKeySets.get(neverSites);
+  if (known?.length !== neverSites.length) neverKeySets.set(neverSites, (known = { length: neverSites.length, keys: new Set(neverSites.filter((s) => s.trim()).map(neverSiteKey)) }));
+  return known.keys;
+}
 
 export function isNeverReadable(url: string, neverSites: readonly string[]): boolean {
   let u: InstanceType<typeof URL>;
@@ -322,24 +329,11 @@ export function isNeverReadable(url: string, neverSites: readonly string[]): boo
     return true;
   }
   if (!/^(https?|file):$/.test(u.protocol)) return true;
-  const host = normalHost(u.hostname).replace(/^www\./, '');
-  const origin = `${u.protocol}//${normalHost(u.hostname)}${u.port ? `:${u.port}` : ''}`;
-  return neverSites.some((site) => {
-    const s = site.trim();
-    if (!s) return false;
-    // An origin entry, written however: its scheme, host and port, compared as the page's.
-    const scheme = /^(https?):\/\//i.exec(s);
-    if (scheme) {
-      try {
-        const e = new URL(s);
-        if (`${e.protocol}//${normalHost(e.hostname)}${e.port ? `:${e.port}` : ''}` === origin) return true;
-      } catch {
-        // Not an address: compared by its host below.
-      }
-    }
-    const bare = neverHostOf(s);
-    return bare !== '' && (host === bare || host.endsWith(`.${bare}`));
-  });
+  if (neverSites.length === 0) return false;
+  const keys = neverKeySet(neverSites);
+  // The page's host, then each it's under.
+  for (let host = normalHost(u.hostname).replace(/^www\./, ''); host; host = host.includes('.') ? host.slice(host.indexOf('.') + 1) : '') if (keys.has(host)) return true;
+  return false;
 }
 
 /* ---------- Prompt injection (research §6) ---------- */

@@ -11,7 +11,8 @@
  * synced setting). That's *a site is never read again without anyone asking for it*. Everything else a list can
  * do wrong (a site that stays though it was taken off) is the safe way, and only bounded: the updated computers all agree, and a
  * change made with every computer read up is what they all have. Once everyone has read everything, they stop writing, and an
- * older one has every site an updated one has: it has only the list to go by.
+ * older one has every site an updated one has: it has only the list to go by. They also stop while some files reach only some of
+ * them, however long that lasts.
  */
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -21,15 +22,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   apply,
   compareStamps,
+  mergeParts,
   mergeRecord,
   NEVER_LIST,
   NEVER_MARK,
   neverKeys,
   neverSiteKey,
   nextStamp,
+  planMerge,
   restoreState,
   seedState,
   seenStamp,
+  settingsRecords,
   stampAbove,
   thingKey,
   thingRecords,
@@ -86,6 +90,8 @@ interface Change {
   /** On an updated computer: its taking off counts by its time too. An older Chord's never does by itself. */
   updated: boolean;
   after: ReadonlySet<Change>;
+  /** An older Chord's: when an updated computer first read a list that says it, by that one's own clock. */
+  readAt?: number;
 }
 interface Entry {
   records: DataRecord[];
@@ -227,6 +233,19 @@ class Updated extends Computer {
     this.drive({ t: 'settings.set', settings: { assistant: { neverSites: list } } });
     if (!this.db.sync.meta.joining) this.send();
   }
+  /** A file brought in, with settings from it: planned, and applied, as an import is. */
+  bringIn(list: string[]): void {
+    const plan = planMerge({
+      local: settingsRecords([{ key: 'assistant', value: this.state.settings.assistant, updatedAt: this.wall() }], this.device, 'linux'),
+      file: [{ type: 'settings', id: 'settings', at: [1, 0, 'ffffffffffffffff'], set: { [NEVER_LIST]: list } }],
+      choices: { settings: true, effects: false, openTabs: false, history: false, assistant: false },
+      platform: 'linux',
+      now: this.wall(),
+      newId: this.ctx.newId,
+    } as never);
+    for (const part of mergeParts(plan)) this.drive({ t: 'data.merge', importId: `${this.name}-${++this.n}`, ...part });
+    this.send();
+  }
   /** What waits goes to the log. */
   send(): void {
     const { records } = this.db.sync.outbox(100_000);
@@ -328,8 +347,13 @@ function run(seed: number, steps = 60): { problems: string[]; trace: string[]; s
     c.heard.add(change);
     return change;
   };
-  /** Taken off by somebody who had heard of its being put on; or later on an updated computer, which whoever put it on hadn't heard of. */
-  const offSince = (e: Change) => changes.some((r) => !r.on && r.site === e.site && (r.after.has(e) || (r.updated && compareStamps(r.at, e.at) > 0 && !e.after.has(r))));
+  /**
+   * Taken off by somebody who had heard of its being put on; or later on an updated computer, which whoever put it on hadn't heard
+   * of. And one thing nobody can tell: an updated one with a clock that's ahead took it off, an older one put it on again after
+   * that, and no updated one read its list before that time had come. By then it's as if it had been taken off since.
+   */
+  const offSince = (e: Change) =>
+    changes.some((r) => !r.on && r.site === e.site && (r.after.has(e) || (r.updated && compareStamps(r.at, e.at) > 0 && (!e.after.has(r) || (!e.updated && (e.readAt ?? Number.POSITIVE_INFINITY) >= r.at[0])))));
   const computers: Computer[] = [];
   const file = () => join(dir, `${seed}-${++made}.db`);
   clock = 1_800_000_000_000;
@@ -344,7 +368,10 @@ function run(seed: number, steps = 60): { problems: string[]; trace: string[]; s
       for (const x of changes) if (x.site === r.id && compareStamps(x.at, at) === 0) c.heard.add(x);
     } else if (NEVER_LIST in r.set && !(NEVER_MARK in r.set)) {
       const named = neverKeys(r.set[NEVER_LIST]);
-      for (const x of changes) if (!x.updated && x.at[2] === at[2] && compareStamps(x.at, at) <= 0 && x.on === named.has(x.site)) c.heard.add(x);
+      for (const x of changes) if (!x.updated && x.at[2] === at[2] && compareStamps(x.at, at) <= 0 && x.on === named.has(x.site)) {
+        c.heard.add(x);
+        if (c.updated) x.readAt = Math.min(x.readAt ?? Number.POSITIVE_INFINITY, c.wall());
+      }
     }
   };
   const put = (c: Computer, entry: string) => {
@@ -448,6 +475,26 @@ function run(seed: number, steps = 60): { problems: string[]; trace: string[]; s
     say(`${name} joined, ${all ? 'all' : 'synced-setup'}, with ${JSON.stringify(c.list())}`);
     return c;
   };
+  /**
+   * Hours in which nobody changes anything, and some computers' files don't reach some others: everyone reads what does, and looks,
+   * over and over. They may put each other right, and then they stop: whatever one has read, it has said.
+   */
+  const idle = () => {
+    const before = computers.reduce((n, c) => n + c.log.reduce((m, e) => m + e.records.length, 0), 0);
+    const reaches = new Map(computers.flatMap((c) => computers.filter((o) => o !== c).map((o) => [`${c.name} ${o.name}`, rng.chance(0.6)] as const)));
+    let last = before;
+    for (let round = 0; round < 12; round++) {
+      clock += 600_000;
+      for (const c of computers) {
+        for (const o of computers) if (o !== c && reaches.get(`${c.name} ${o.name}`)) while (readFrom(c, o, 50, true));
+        if (c instanceof Updated) c.settle();
+      }
+      const now = computers.reduce((n, c) => n + c.log.reduce((m, e) => m + e.records.length, 0), 0);
+      if (now === last) return;
+      last = now;
+    }
+    problems.push(`never idle: ${last - before} records in two hours in which nobody changed anything, with ${[...reaches].filter(([, r]) => !r).map(([pair]) => pair).join(', ') || 'everyone reading everyone'}`);
+  };
   const quiet = () => {
     for (let round = 0; ; round++) {
       let moved = false;
@@ -488,7 +535,7 @@ function run(seed: number, steps = 60): { problems: string[]; trace: string[]; s
       const list = c.list();
       const more = [...neverKeys([1, 2, 3].map(() => rng.pick(rng.pick(SITES))))].filter(([site]) => !neverKeys(list).has(site));
       if (more.length === 0) continue;
-      c.change([...list, ...more.map(([, entry]) => entry)]);
+      (c as Updated).bringIn(more.map(([, entry]) => entry));
       for (const [site] of more) note(c, site, true, c.stampOf(site));
       say(`${c.name} brings in ${JSON.stringify(more)}`);
       count('import');
@@ -536,6 +583,10 @@ function run(seed: number, steps = 60): { problems: string[]; trace: string[]; s
         join_(rng.chance(0.6));
         count('joined');
       }
+    } else if (roll < 0.975) {
+      say('idle, and not everyone reads everyone');
+      idle();
+      count('idle');
     } else {
       say('quiet');
       quiet();
@@ -602,6 +653,6 @@ describe('the Never read list across updated and older computers, from a seed', 
     }
     expect(bad.slice(0, 10)).toEqual([]);
     // Every kind of thing happened.
-    if (runs.length > 30) expect(Object.keys(all).sort()).toEqual(['changed as it joined', 'import', 'joined', 'older joined with a list', 'put on', 'quiet', 'relaunch', 'snapshot', 'taken off', 'updated']);
+    if (runs.length > 30) expect(Object.keys(all).sort()).toEqual(['changed as it joined', 'idle', 'import', 'joined', 'older joined with a list', 'put on', 'quiet', 'relaunch', 'snapshot', 'taken off', 'updated']);
   });
 });

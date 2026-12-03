@@ -37,7 +37,7 @@ import {
   type SitePermission,
   type SitePermissions,
 } from './model';
-import { NEVER_LIST, neverKeys } from './never-sites';
+import { NEVER_LIST, NEVER_SITES_MAX, neverKeys } from './never-sites';
 import { isPasswordLockAfter, lockAfterText } from './passwords';
 import { cleanProxy, proxyLabel, sameProxy, type ProxySettings } from './proxy';
 import {
@@ -130,7 +130,7 @@ export interface MergePart {
  * already here is updated whatever the count), in the file's order. A folder
  * or split nested deeper than `depth` comes in at its section's top level.
  */
-export const IMPORT_LIMITS = { chords: 100, tabs: 10_000, folders: 2_000, depth: 16 } as const;
+export const IMPORT_LIMITS = { chords: 100, tabs: 10_000, folders: 2_000, depth: 16, neverSites: NEVER_SITES_MAX } as const;
 
 /** What the limits left out, or (`deep`) moved to their section's top level: the preview's small print says so. */
 export interface MergeCapped {
@@ -138,6 +138,8 @@ export interface MergeCapped {
   tabs: number;
   folders: number;
   deep: number;
+  /** Sites on its *Never read* list: never left out without a word, since they'd be read. */
+  neverSites: number;
 }
 
 /**
@@ -430,7 +432,7 @@ const at = valueAt;
  * combination neither wrote still makes sense (Google-free mode and Google
  * search can't both win). Returns the patch and each change in words.
  */
-function settingsMerge(file: Thing, mine: Thing | undefined, restore: boolean, platform: Platform): { patch: SettingsPatch; changes: SettingChange[] } {
+function settingsMerge(file: Thing, mine: Thing | undefined, restore: boolean, platform: Platform): { patch: SettingsPatch; changes: SettingChange[]; neverSitesLeft: number } {
   const defaults = defaultFields(platform);
   const family = `shortcuts.${shortcutFamily(platform)}`;
   // A setting still at its default here counts as never set: the file's comes in, whatever the stamps say.
@@ -442,11 +444,14 @@ function settingsMerge(file: Thing, mine: Thing | undefined, restore: boolean, p
   // A file only ever adds to the *Never read* list (#736): one that lacks a site, newer or not, may never have had it.
   const sites = file.fields.get(NEVER_LIST);
   won.delete(NEVER_LIST);
+  let neverSitesLeft = 0;
   if (sites) {
     const ours = mine?.fields.get(NEVER_LIST)?.value;
     const had = neverKeys(ours);
     const more = [...neverKeys(sites.value)].filter(([key]) => !had.has(key)).map(([, entry]) => entry);
-    if (more.length > 0) won.set(NEVER_LIST, { ...sites, value: [...(Array.isArray(ours) ? ours : []), ...more] });
+    const room = Math.max(0, IMPORT_LIMITS.neverSites - had.size);
+    neverSitesLeft = Math.max(0, more.length - room);
+    if (more.length > 0 && room > 0) won.set(NEVER_LIST, { ...sites, value: [...(Array.isArray(ours) ? ours : []), ...more.slice(0, room)] });
   }
   const fieldsOf = (fields: Iterable<[string, Field]>) => Object.fromEntries([...fields].map(([name, f]) => [name, f.value]));
   const ours = settingsFromFields(fieldsOf(mine?.fields ?? []), platform);
@@ -455,7 +460,7 @@ function settingsMerge(file: Thing, mine: Thing | undefined, restore: boolean, p
   const next = restoreSettings(settingsFromFields({ ...fieldsOf(mine?.fields ?? []), ...fieldsOf(won) }, platform), platform);
   const patch: Record<string, unknown> = {};
   const changes: SettingChange[] = [];
-  if (won.size === 0) return { patch: {}, changes };
+  if (won.size === 0) return { patch: {}, changes, neverSitesLeft };
   // In Settings' order. A field the file doesn't win can still change with one it does (Google-free mode moves search off Google).
   // The per-chord switches' lists, by path: their fields are one per chord (#495).
   for (const name of new Set([...defaults.keys(), family, 'passwords.onChords', 'passwords.offChords', 'assistant.offChords'])) {
@@ -479,7 +484,7 @@ function settingsMerge(file: Thing, mine: Thing | undefined, restore: boolean, p
       group[path[1]!] = value;
     } else patch[path[0]!] = value;
   }
-  return { patch: patch as SettingsPatch, changes };
+  return { patch: patch as SettingsPatch, changes, neverSitesLeft };
 }
 
 /* ---------- What's kept of a file ---------- */
@@ -588,7 +593,7 @@ export function planMerge({ local: localRecords, file: fileRecords, here, choice
     skipped: 0,
     unreadable: 0,
     favoritesFull: 0,
-    capped: { chords: 0, tabs: 0, folders: 0, deep: 0 },
+    capped: { chords: 0, tabs: 0, folders: 0, deep: 0, neverSites: 0 },
     chordIds: [],
   };
   for (const thing of file.values()) if (!(RECORD_TYPES as readonly string[]).includes(thing.type)) plan.skipped++;
@@ -909,7 +914,8 @@ export function planMerge({ local: localRecords, file: fileRecords, here, choice
 
   const settings = file.get('settings\nsettings');
   if (settings && !tombstoned(settings)) {
-    const { patch, changes } = settingsMerge(settings, local.get('settings\nsettings'), restore, platform);
+    const { patch, changes, neverSitesLeft } = settingsMerge(settings, local.get('settings\nsettings'), restore, platform);
+    plan.capped.neverSites = neverSitesLeft;
     plan.changes.unshift(...changes);
     if (choices.settings && Object.keys(patch).length > 0) plan.settings = patch;
   }

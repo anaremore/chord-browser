@@ -1473,6 +1473,29 @@ describe('the Never read list', () => {
     expect(db.sync.unappliedPages().next().value).toEqual(new Map());
   });
 
+  // Two that have read different things each write the list their own way. Whoever writes it says every record behind it first, so
+  // whoever reads it knows as much, and they agree, though a third one's file never reaches one of them (Fable on #763).
+  it('every site’s record goes before the list, whoever wrote it', () => {
+    const stamped = Date.now() - 5000;
+    read(drive(setUp(), [set(['bank.example'])]), [never('mail.example', false, [stamped, 0, OTHER]), never('gone.example', true, [stamped, 1, OTHER]), older(['bank.example', 'gone.example'], [stamped - 1, 0, '00000000000000cc'])]);
+    const before = outbox().length;
+    expect(db.atomically(() => db.sync.nameNeverSites())).toBe(true);
+    const said = outbox().slice(before);
+    expect(said.slice(0, -1)).toEqual(db.sync.snapshot().filter((r) => r.type === 'never-read'));
+    expect(said.slice(0, -1).map((r) => [r.id, r.set['deleted']])).toEqual([['bank.example', false], ['gone.example', true], ['mail.example', false]]);
+    expect(said[2]).toEqual(never('mail.example', false, [stamped, 0, OTHER]));
+    expect(said.at(-1)!.type).toBe('settings');
+  });
+
+  it('sync off with its copy kept: a site taken off there goes with what was typed for it', () => {
+    let state = drive(setUp(), [set(['https://me:secret@bank.example/'])]);
+    db.sync.setMeta({ on: false, kept: true });
+    state = drive(state, [set([])]);
+    expect(sites(state)).toEqual([]);
+    const row = (db.sync as unknown as { sql(text: string): { get(): Record<string, unknown> } }).sql(`SELECT fields, local, was FROM sync_record WHERE type = 'never-read'`).get();
+    expect(JSON.stringify(row)).not.toContain('secret');
+  });
+
   it('300 sites here and 300 elsewhere: all 600 after a relaunch, and one can be taken off and put on', () => {
     const list = (who: string) => Array.from({ length: 300 }, (_, i) => `${who}-${i}.example`);
     let state = drive(setUp(), [set(list('here'))]);

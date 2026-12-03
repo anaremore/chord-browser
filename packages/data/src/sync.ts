@@ -827,13 +827,22 @@ export class SyncStore {
    * Rule 5: the copy's list, written again by this computer when it doesn't name the sites that it and the records mean
    * together (two computers put one on at once; an older Chord's list won; one joined with its own). An older Chord has only the
    * list, and would go without a site until someone changed it. Asked at each look, launch or idle, and quiet once any updated
-   * computer has said it: what it writes is what they all read it to be. Whether it wrote it.
+   * computer has said it, also while they haven't read the same: whoever reads the list has read what made it. Whether it wrote it.
    */
   nameNeverSites(now = Date.now()): boolean {
     const had = this.load('settings', 'settings');
     const list = had?.thing.fields[NEVER_LIST];
     const sites = neverSitesOf(list?.v, this.neverRecords().values());
     if (!had || sameNeverSites(sites, list?.v)) return false;
+    // First every site's record, whoever wrote it. Another computer may not have read the same files, and would write the list its
+    // own way at its next look, and this one again at its own. Saying all that's behind a list, with it, ends that: whoever reads
+    // it knows at least as much, and those who read each other end up knowing the same.
+    for (const row of this.sql(`SELECT id, fields, stamps, local FROM sync_record WHERE type = 'never-read' ORDER BY id`).all() as Row[]) {
+      for (const record of thingRecords(this.loaded('never-read', str(row['id']), row).thing)) {
+        this.sql('INSERT INTO sync_outbox (record) VALUES (?)').run(JSON.stringify(record));
+        this.pending++;
+      }
+    }
     const mark = had.thing.fields[NEVER_MARK];
     let at = this.tick(now);
     for (const field of [list, mark]) if (field && compareStamps(at, field.at) <= 0) at = stampAbove(field.at, this.device());

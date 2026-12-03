@@ -462,7 +462,7 @@ describe('the merge planner', () => {
     // The first of each, in the file's order; a chord's tabs go with it.
     expect(p.nodes.some((n) => n.id === 't0') && !p.nodes.some((n) => n.id === `t${IMPORT_LIMITS.tabs}`)).toBe(true);
     expect(p.nodes.some((n) => n.id === 'lost')).toBe(false);
-    expect(p.capped).toEqual({ chords: 3, tabs: 5 + 1, folders: 2, deep: 0 });
+    expect(p.capped).toEqual({ chords: 3, tabs: 5 + 1, folders: 2, deep: 0, neverSites: 0 });
     expect(p.unreadable).toBe(0);
   });
 
@@ -635,6 +635,21 @@ describe('data.merge and its Undo', () => {
     before.settings.assistant = { ...before.settings.assistant, neverSites: here };
     const after = applyPlan(before, plan(recordsOf(before, mid), [...recordsOf(before, mid).filter((r) => r.type !== 'settings'), { type: 'settings', id: 'settings', at: when === 'late' ? late : old, set }]));
     expect(after.settings.assistant.neverSites).toEqual(sites);
+  });
+
+  it('a file with more sites than sync keeps: 10,000 in all, and how many are left out is said', () => {
+    const before = used();
+    before.settings.assistant = { ...before.settings.assistant, neverSites: ['here.example', 'both.example'] };
+    const sites = ['https://www.both.example/', ...Array.from({ length: 12_000 }, (_, i) => `site-${i}.example`)];
+    const file = (neverSites: string[]): DataRecord[] => [...recordsOf(before, mid).filter((r) => r.type !== 'settings'), { type: 'settings', id: 'settings', at: late, set: { 'assistant.neverSites': neverSites } }];
+    const p = plan(recordsOf(before, mid), file(sites));
+    const after = applyPlan(before, p).settings.assistant.neverSites;
+    expect([after.length, p.capped.neverSites]).toEqual([10_000, 2002]);
+    expect(after.slice(0, 3)).toEqual(['here.example', 'both.example', 'site-0.example']);
+    // Full already: nothing more, and that's said; nothing new: nothing to say.
+    before.settings.assistant = { ...before.settings.assistant, neverSites: after };
+    expect(plan(recordsOf(before, mid), file(['more.example'])).capped.neverSites).toBe(1);
+    expect(plan(recordsOf(before, mid), file(after)).capped.neverSites).toBe(0);
   });
 
   it('Undo leaves a setting you changed since as you set it', () => {

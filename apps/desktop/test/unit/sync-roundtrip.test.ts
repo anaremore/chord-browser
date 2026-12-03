@@ -725,8 +725,13 @@ describe('the Never read list merges site by site', { timeout: 20_000 }, () => {
     await read(first.worker, B, older(['mail.example']));
     await vi.waitFor(() => expect(sites()).toEqual(['bank.example', 'mail.example']), { timeout: 6_000 });
     const list = () => db.sync.outbox(10_000).records.filter((r) => r.type === 'settings' && 'assistant.neverSites' in r.set).at(-1)?.set['assistant.neverSites'];
-    await launch({ fromDisk: true });
+    // All it had to send has been sent.
+    running!.controller.close();
+    (db.sync as unknown as { sql(text: string): { run(): void } }).sql('DELETE FROM sync_outbox').run();
+    const again = await launch({ fromDisk: true });
     await vi.waitFor(() => expect([...((list() as string[] | undefined) ?? [])].sort()).toEqual(['bank.example', 'mail.example']), { timeout: 6_000 });
+    // And it's sent, with nothing else to send it along with.
+    await again.worker.posts((m) => m.t === 'write');
     await relaunchedTwice(['bank.example', 'mail.example']);
     const sent = db.sync.outboxSize();
     await launch({ fromDisk: true });

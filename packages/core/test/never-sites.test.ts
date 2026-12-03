@@ -1,6 +1,6 @@
 /** The *Never read* list as sync carries it (#736): which site an entry is for, and what a list and the sites' records mean together. */
 import { describe, expect, it } from 'vitest';
-import { apply, checkSyncRecord, DEFAULT_SETTINGS, emptyState, NEVER_ENTRY_MAX, restoreSettings, isNeverReadable, localSettingFields, NEVER_LIST, NEVER_MARK, neverChange, neverKeys, neverMark, neverRecordsFor, neverSiteKey, neverSiteOf, neverSitesOf, sameNeverSites, settingFields, settingsFromFields, type DataRecord, type NeverSite, type Stamp } from '../src';
+import { apply, checkSyncRecord, DEFAULT_SETTINGS, diagnosticsEntries, emptyState, NEVER_ENTRY_MAX, restoreSettings, isNeverReadable, localSettingFields, NEVER_LIST, NEVER_MARK, neverChange, neverKeys, neverMark, neverRecordsFor, neverSiteKey, neverSiteOf, neverSitesOf, sameNeverSites, settingFields, settingsFromFields, type DataRecord, type DiagnosticsEvent, type NeverSite, type Stamp } from '../src';
 
 const at = (ms: number): Stamp => [ms, 0, '000000000000000a'];
 const on = (id: string, entry = id): NeverSite => ({ id, entry, gone: false, at: at(1) });
@@ -25,6 +25,15 @@ describe('which site an entry is for', () => {
     ['bank.example?x=1', 'bank.example'],
     ['bücher.example', 'xn--bcher-kva.example'],
     ['0x7f.1', '127.0.0.1'],
+    // More slashes than a scheme has, and an address with a name before a port that isn't one.
+    ['//mail.example.com', 'mail.example.com'],
+    ['bank.example:pw@evil.example', 'evil.example'],
+    // What's cut off goes to the end of the entry, line breaks and all, and what's left is read as it is.
+    ['bank.example:a\nb', 'bank.example'],
+    ['bank .example/x', 'bank .example/x'],
+    // Dots at the end are cut once it's read, so a short IPv4 form with two isn't one.
+    ['0x7f.1.', '127.0.0.1'],
+    ['0x7f.1..', '0x7f.1'],
     // With everything under it, as an entry always means.
     ['*.bank.example', 'bank.example'],
     ['.bank.example', 'bank.example'],
@@ -57,6 +66,35 @@ describe('which site an entry is for', () => {
   });
 });
 
+describe('there’s one rule for which site an entry is for', () => {
+  // (That no other place has one: apps/desktop's never-sites-rule.test.ts, which reads the sources.)
+  it('diagnostics leaves out a frame’s errors however its site is written', () => {
+    for (const entry of ['//mail.example.com', 'me:x@mail.example.com', 'ftp://mail.example.com', '*.mail.example.com', 'https://www.Mail.example.com/x']) {
+      const events: DiagnosticsEvent[] = [
+        { kind: 'console', call: { type: 'error', args: [{ type: 'string', value: 'SECRET in its frame' }], executionContextId: 2, timestamp: 1 } },
+        { kind: 'log', entry: { source: 'network', level: 'error', text: 'SECRET of one that’s gone', timestamp: 2 } },
+      ];
+      const { entries } = diagnosticsEntries(events, {}, { sites: [entry], contexts: { 2: { origin: 'https://mail.example.com', frameId: 'f' } }, page: 'https://www.example.com/' });
+      expect(JSON.stringify(entries), entry).not.toContain('SECRET');
+      // The frame gone, its site the page's own: nothing says which frame a line was from.
+      expect(JSON.stringify(diagnosticsEntries([events[1]!], {}, { sites: [entry], contexts: {}, page: 'https://www.example.com/' }).entries), entry).not.toContain('SECRET');
+    }
+  });
+});
+
+describe('isNeverReadable', () => {
+  it('asks each host the page’s is under, and follows a list that changes', () => {
+    const list = ['bank.example', 'deep.sub.mail.example', '10.0.0.1'];
+    const never = (url: string) => isNeverReadable(url, list);
+    expect(['https://bank.example/', 'https://www.bank.example./', 'https://a.b.bank.example/', 'https://x.deep.sub.mail.example/', 'http://10.0.0.1:8080/'].map(never)).toEqual(Array(5).fill(true));
+    expect(['https://notbank.example/', 'https://example/', 'https://sub.mail.example/', 'http://0.0.1/', 'file:///bank.example'].map(never)).toEqual(Array(5).fill(false));
+    list.push('news.example');
+    expect(never('https://news.example/')).toBe(true);
+    expect(isNeverReadable('https://news.example/', [])).toBe(false);
+    expect(isNeverReadable('https://news.example/', ['', '  ', 'my bank'])).toBe(false);
+  });
+});
+
 describe('the list, from the whole list and the sites’ records', () => {
   it.each<[string, unknown, NeverSite[], string[]]>([
     ['a live record is on it, whatever the list says', ['a.example'], [on('b.example')], ['a.example', 'b.example']],
@@ -75,7 +113,7 @@ describe('the list, from the whole list and the sites’ records', () => {
     expect(neverSiteOf('a.example', 'b.example', false, at(1))).toMatchObject({ entry: 'b.example', gone: false });
     expect(neverSitesOf([], [on('x', 'https://www.b.example/')])).toEqual(['https://www.b.example/']);
     // The site's own record gone, and another that's for it: on.
-    expect(neverSitesOf(['b.example'], [off('b.example'), on('x', 'b.example')])).toEqual(['b.example']);
+    expect(neverSitesOf(['www.b.example'], [off('b.example'), on('x', 'b.example')])).toEqual(['www.b.example']);
     expect(neverRecordsFor('b.example', [off('b.example'), on('x', 'www.b.example'), on('a.example')])).toEqual(['x']);
     expect(neverSiteOf('a.example', 7, undefined, at(1))).toMatchObject({ entry: 'a.example', gone: false });
     expect(neverSiteOf('a.example', 'https://www.a.example/', 1, at(1))).toMatchObject({ entry: 'https://www.a.example/', gone: false });

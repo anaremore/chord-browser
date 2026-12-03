@@ -28,6 +28,8 @@ export const NEVER_MARK = 'assistant.neverSitesMark';
 
 /** The longest entry sync takes, and so the longest a list can have. Settings takes 300 characters. */
 export const NEVER_ENTRY_MAX = 500;
+/** The most sites sync keeps, those taken off with them, and so the most a file brings the list to. */
+export const NEVER_SITES_MAX = 10_000;
 
 /** A list's entries, whoever wrote it. */
 const entriesOf = (list: unknown): string[] => (Array.isArray(list) ? list.filter((v): v is string => typeof v === 'string' && v.trim() !== '' && v.length <= NEVER_ENTRY_MAX).map((v) => v.trim()) : []);

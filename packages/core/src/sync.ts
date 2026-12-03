@@ -22,7 +22,7 @@
 import { effectsFromRecord, effectsRecord, hasEffects, type SiteEffects } from './effects';
 import { routeKey } from './links';
 import { settingPath, valueAt, same, stable } from './merge';
-import { NEVER_LIST, NEVER_MARK, neverMark, neverSitesOf, sameNeverSites, type NeverSite } from './never-sites';
+import { NEVER_LIST, NEVER_MARK, NEVER_SITES_MAX, neverMark, neverSitesOf, sameNeverSites, type NeverSite } from './never-sites';
 import { DEFAULT_SETTINGS, type Chord, type ChordId, type CustomTheme, type Favorite, type LinkRoute, type NodeId, type Settings, type SettingsPatch, type SidebarNode } from './model';
 import {
   chordFromRecord,
@@ -113,7 +113,7 @@ export const SYNC_LIMITS = {
     favorite: 500,
     theme: 200,
     /** Taken off ones too, which stay as that: far more than anyone has put on. */
-    'never-read': 10_000,
+    'never-read': NEVER_SITES_MAX,
     settings: 1,
     route: 10_000,
     effects: 2_000,
