@@ -1,11 +1,18 @@
 /**
  * A reply's blocks: the small Markdown subset the assistant's panel shows (DESIGN.md §7.8). Pure: Assistant.tsx draws each with
- * its own elements, so nothing a model writes is ever HTML. What's inside a line (bold, links, citations) is Inline's.
+ * its own elements, so nothing a model writes is ever HTML. What's inside a line (bold, links, citations) is `INLINE`'s.
  *
  * Two rules hold for anything that's written. **Every word is there, once and in order:** what doesn't fit a shape is text, never
  * gone, and code and numbers are as they were written. **While it's being written, what isn't decided yet is text or nothing,**
  * never something else first.
  */
+
+/**
+ * What's drawn inside a line, by its group: a citation (1, 2), code (3), bold (4), italics (5), a link with a name (6, 7) or
+ * bare (8), a tab's handle (9, 10), the mark for Codex's button (11), and what begins with three stars (12): bold italics
+ * (13) where three end it (14), and otherwise words as they are, so that half of it is never bold first.
+ */
+export const INLINE = /\[\[(t\d{1,4}):"([^"\]\n]{1,300})"\]\]|(`[^`\n]+`)|(\*\*[^*\n]+\*\*)|(\*[^*\n]+\*)|!?\[([^\]\n]{0,200})\]\((https?:\/\/[^\s)]+)\)|(https?:\/\/[^\s<>()]+[^\s<>().,;:!?'"])|(?<![\w./-])((?:[Tt]ab )?(t\d{1,3}))(?![\w-]|\.\w)|(\[\[make-image\]\])|(\*\*\*([^*\n]+)(\*\*\*|\*{0,2}))/g;
 
 export type Align = 'start' | 'center' | 'end';
 export type Block =
@@ -24,19 +31,26 @@ export interface Point {
 /** Quotations and lists in others, at most: deeper ones show as they were written, or at the last one's level. */
 const DEEPEST = 4;
 
-/** Three ticks or more, and a language: with another tick behind them, it's code in a sentence. */
-const FENCE = /^( *)(`{3,})[^`]*$/;
-const HEADING = /^ {0,3}#{1,4}\s+(.*)$/;
+/**
+ * Three ticks or more, and a language (with another tick behind them, it's code in a sentence), or three tildes or more and
+ * a language of one word at most: more than that is something somebody said.
+ */
+const FENCE = /^( *)(`{3,}(?=[^`]*$)|~{3,}(?=[ \t]*[^ \t]*[ \t]*$))/;
+const HEADING = /^ {0,3}#{1,6}\s+(.*)$/;
 /** Five digits or more are a number that a line begins with, not a point's. */
 const LIST = /^(\s*)(?:[-*]\s+|•\s*|(\d{1,4}[.)])\s+)/;
 const QUOTE = /^ {0,3}> ?/;
 const DIVIDER = /^ {0,3}([-*_])(?: *\1){2,} *$/;
 /** All there is of a last line, when it may still become a divider, a point, a table's line, a heading or code, or just words. */
-const UNDECIDED = /^(?:[-*_|: ]+|\d{1,4}[.)]|•|#{1,4}|`{1,2}|`{3,}[^`]*)$/;
+const UNDECIDED = /^(?:[-*_|: ]+|\d{1,4}[.)]|•|#{1,6}|`{1,2}|`{3,}[^`]*|~{1,2}|~{3,}.*)$/;
 /** What the line under a table's head is made of. */
 const UNDER_HEAD = /^[-|: ]*$/;
-/** A table's cell is ended by a bar, but not one that's escaped, or in code or a citation's words. */
-const CELL_PART = /\\\||\[\[t\d{1,4}:"[^"\]\n]{1,300}"\]\]|`[^`]+`|\||[^\\|`[]+|[^]/g;
+/**
+ * A table's cell is ended by a bar, but not one that's escaped, or in code or a citation's words. A tick that's only a tick
+ * (an inch, an apostrophe, a key) makes no code across a bar: code with a bar in it doesn't begin right after a letter or
+ * a number, and neither begins nor ends with a space.
+ */
+const CELL_PART = /\\\||\[\[t\d{1,4}:"[^"\]\n]{1,300}"\]\]|`(?:\\\||[^`|])+`|(?<![\p{L}\p{N}])`(?!\s)[^`]+(?<!\s)`|\||[^\\|`[]+|[^]/gu;
 
 /** A table row's cells. */
 function cellsOf(line: string): string[] {
@@ -67,12 +81,24 @@ function alignOf(line: string | undefined): Align[] | null {
   return cells.map((cell) => (cell.endsWith(':') ? (cell.startsWith(':') ? 'center' : 'end') : 'start'));
 }
 
-const indentOf = (line: string): number => line.length - line.trimStart().length;
+/** How wide what stands before words is, a tab going on to the next fourth column. */
+const widthOf = (space: string): number => [...space].reduce((at, c) => at + (c === '\t' ? 4 - (at % 4) : 1), 0);
+const indentOf = (line: string): number => widthOf(line.slice(0, line.length - line.trimStart().length));
 
-const closes = (fence: RegExpExecArray, line: string): boolean => {
-  const ticks = line.trim();
-  return ticks.length >= fence[2]!.length && /^`+$/.test(ticks);
+/** A line with up to `columns` of what it stands in taken off; what's left of a tab that reaches further is spaces. */
+function outdent(line: string, columns: number): string {
+  let i = 0;
+  let at = 0;
+  for (; at < columns && (line[i] === ' ' || line[i] === '\t'); i++) at += line[i] === '\t' ? 4 - (at % 4) : 1;
+  return ' '.repeat(Math.max(0, at - columns)) + line.slice(i);
+}
+
+/** Nothing but the mark a fence is made of. */
+const isMark = (fence: RegExpExecArray, line: string): boolean => {
+  const marks = line.trim();
+  return marks.length > 0 && marks === fence[2]![0]!.repeat(marks.length);
 };
+const closes = (fence: RegExpExecArray, line: string): boolean => isMark(fence, line) && line.trim().length >= fence[2]!.length;
 
 /** `writing`: the reply goes on, so its last line isn't finished. */
 export function replyBlocks(text: string, writing = false, depth = 0): Block[] {
@@ -114,8 +140,8 @@ export function replyBlocks(text: string, writing = false, depth = 0): Block[] {
       const code: string[] = [];
       for (i++; i <= last && !closes(fence, lines[i]!); i++) {
         // It may be what closes it.
-        if (writing && i === last && /^`+$/.test(lines[i]!.trim())) continue;
-        code.push(lines[i]!.slice(Math.min(fence[1]!.length, indentOf(lines[i]!))));
+        if (writing && i === last && isMark(fence, lines[i]!)) continue;
+        code.push(outdent(lines[i]!, fence[1]!.length));
       }
       i++;
       blocks.push({ is: 'code', text: code.join('\n') });
@@ -157,13 +183,13 @@ export function replyBlocks(text: string, writing = false, depth = 0): Block[] {
           }
           let next = i;
           while (next <= last && !lines[next]!.trim()) next++;
-          if (next > last || indentOf(lines[next]!) < first[1]!.length + 2) break;
+          if (next > last || indentOf(lines[next]!) < widthOf(first[1]!) + 2) break;
           while (i <= next) own.push(lines[i++]!);
           by ??= indentOf(lines[next]!);
           open = FENCE.exec(lines[next]!);
         }
-        const column = by ?? point[0].length;
-        items.push({ mark: point[2] ?? null, blocks: inner([said, ...own.map((l) => l.slice(Math.min(column, indentOf(l))))], i) });
+        const column = by ?? widthOf(point[0]);
+        items.push({ mark: point[2] ?? null, blocks: inner([said, ...own.map((l) => outdent(l, column))], i) });
       }
       blocks.push({ is: 'list', items });
       continue;
@@ -172,7 +198,13 @@ export function replyBlocks(text: string, writing = false, depth = 0): Block[] {
     if (align) {
       const head = cellsOf(line);
       const rows: string[][] = [];
-      for (i += 2; i <= last && lines[i]!.includes('|') && !begins(lines[i]!) && !(writing && i === last && UNDECIDED.test(lines[i]!.trim())); i++) {
+      for (i += 2; i <= last; i++) {
+        // Empty lines between rows: the table goes on where the next line begins with a bar and isn't another's head.
+        let next = i;
+        while (next < last && !lines[next]!.trim()) next++;
+        if (next > i && !(lines[next]!.trimStart().startsWith('|') && !tableAt(next) && !undecided(next))) break;
+        if (!lines[next]!.includes('|') || begins(lines[next]!) || (writing && next === last && UNDECIDED.test(lines[next]!.trim()))) break;
+        i = next;
         const cells = cellsOf(lines[i]!);
         rows.push(cells.length > head.length ? [...cells.slice(0, head.length - 1), cells.slice(head.length - 1).join(' | ')] : cells);
       }

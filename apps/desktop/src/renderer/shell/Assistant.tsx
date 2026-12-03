@@ -59,7 +59,7 @@ import styles from './Assistant.module.css';
 import { BoxEdge, useBoxShare } from './BoxEdge';
 import { DictateButton, DictationLive, DictationLine, useDictation } from './Dictate';
 import { cardWait, forgetCard } from '../shared/card-guard';
-import { replyBlocks, type Block } from './reply-blocks';
+import { INLINE, replyBlocks, type Block } from './reply-blocks';
 
 const act = (action: AssistantAction) => void api.assistant.act(action);
 const ICON = { size: 15, strokeWidth: 1.75 } as const;
@@ -107,14 +107,24 @@ interface Marks {
   makeImage(): ReactNode;
 }
 
-function Inline({ text, onLink, marks }: { text: string; onLink(url: string): void; marks: Marks }) {
+/** `quoting`: the words are in a quotation. */
+function Inline({ text, onLink, marks, quoting }: { text: string; onLink(url: string): void; marks: Marks; quoting: boolean }) {
   const parts: ReactNode[] = [];
-  const pattern = /\[\[(t\d{1,4}):"([^"\]\n]{1,300})"\]\]|(`[^`\n]+`)|(\*\*[^*\n]+\*\*)|(\*[^*\n]+\*)|!?\[([^\]\n]{0,200})\]\((https?:\/\/[^\s)]+)\)|(https?:\/\/[^\s<>()]+[^\s<>().,;:!?'"])|(?<![\w./-])((?:[Tt]ab )?(t\d{1,3}))(?![\w-]|\.\w)|(\[\[make-image\]\])/g;
   let last = 0;
-  for (const m of text.matchAll(pattern)) {
+  for (const m of text.matchAll(INLINE)) {
     if (m.index > last) parts.push(text.slice(last, m.index));
     const key = `${m.index}`;
-    if (m[1]) parts.push(<Fragment key={key}>{marks.cite(m[1], m[2]!, citationIsQuoted(text.slice(0, m.index)))}</Fragment>);
+    if (m[1]) parts.push(<Fragment key={key}>{marks.cite(m[1], m[2]!, citationIsQuoted(text.slice(0, m.index), quoting))}</Fragment>);
+    else if (m[12])
+      parts.push(
+        m[14] === '***' ? (
+          <strong key={key}>
+            <em>{m[13]}</em>
+          </strong>
+        ) : (
+          m[12]
+        ),
+      );
     else if (m[10]) parts.push(<Fragment key={key}>{marks.tab(m[10], m[9]!)}</Fragment>);
     else if (m[11]) parts.push(<Fragment key={key}>{marks.makeImage()}</Fragment>);
     else if (m[3]) parts.push(<code key={key}>{m[3].slice(1, -1)}</code>);
@@ -136,9 +146,32 @@ function Inline({ text, onLink, marks }: { text: string; onLink(url: string): vo
   return <>{parts}</>;
 }
 
+/** A table in an answer. One wider than the panel scrolls sideways by itself, takes the keyboard, and is named for it. */
+function AnswerTable({ columns, children }: { columns: number; children: ReactNode }) {
+  const own = useRef<HTMLDivElement>(null);
+  const [scrolls, setScrolls] = useState(false);
+  useLayoutEffect(() => {
+    const el = own.current;
+    if (!el) return;
+    const look = () => setScrolls(el.scrollWidth > el.clientWidth);
+    look();
+    // The panel's width changes, and the table's own as it's written.
+    const observer = new ResizeObserver(look);
+    observer.observe(el);
+    observer.observe(el.firstElementChild!);
+    return () => observer.disconnect();
+  }, []);
+  const named = { tabIndex: 0, role: 'group', 'aria-label': `Table, ${columns} ${columns === 1 ? 'column' : 'columns'}, scrolls sideways` };
+  return (
+    <div ref={own} className={styles.table} {...(scrolls ? named : {})}>
+      <table>{children}</table>
+    </div>
+  );
+}
+
 /** A reply's blocks (reply-blocks.ts), each in Chord's own elements. */
-function Blocks({ blocks, onLink, marks }: { blocks: readonly Block[]; onLink(url: string): void; marks: Marks }) {
-  const inline = (text: string) => <Inline text={text} onLink={onLink} marks={marks} />;
+function Blocks({ blocks, onLink, marks, quoting = false }: { blocks: readonly Block[]; onLink(url: string): void; marks: Marks; quoting?: boolean }) {
+  const inline = (text: string) => <Inline text={text} onLink={onLink} marks={marks} quoting={quoting} />;
   return (
     <>
       {blocks.map((block, n) => {
@@ -147,35 +180,33 @@ function Blocks({ blocks, onLink, marks }: { blocks: readonly Block[]; onLink(ur
         if (block.is === 'quote')
           return (
             <blockquote key={n}>
-              <Blocks blocks={block.blocks} onLink={onLink} marks={marks} />
+              <Blocks blocks={block.blocks} onLink={onLink} marks={marks} quoting />
             </blockquote>
           );
         if (block.is === 'table')
           return (
-            <div key={n} className={styles.table}>
-              <table>
-                <thead>
-                  <tr>
-                    {block.head.map((cell, c) => (
-                      <th key={c} scope="col" data-align={block.align[c]}>
+            <AnswerTable key={n} columns={block.head.length}>
+              <thead>
+                <tr>
+                  {block.head.map((cell, c) => (
+                    <th key={c} scope="col" data-align={block.align[c]}>
+                      {inline(cell)}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {block.rows.map((row, r) => (
+                  <tr key={r}>
+                    {row.map((cell, c) => (
+                      <td key={c} data-align={block.align[c]}>
                         {inline(cell)}
-                      </th>
+                      </td>
                     ))}
                   </tr>
-                </thead>
-                <tbody>
-                  {block.rows.map((row, r) => (
-                    <tr key={r}>
-                      {row.map((cell, c) => (
-                        <td key={c} data-align={block.align[c]}>
-                          {inline(cell)}
-                        </td>
-                      ))}
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                ))}
+              </tbody>
+            </AnswerTable>
           );
         if (block.is === 'list') {
           const points = block.items.map(({ mark, blocks: own }, m) => {
@@ -185,7 +216,7 @@ function Blocks({ blocks, onLink, marks }: { blocks: readonly Block[]; onLink(ur
               // A number shows as it was written, whatever came before it.
               <li key={m} {...(mark === null ? {} : { value: Number.parseInt(mark, 10), style: { listStyleType: `"${mark} "` } })}>
                 {said !== null && inline(said)}
-                <Blocks blocks={said === null ? own : own.slice(1)} onLink={onLink} marks={marks} />
+                <Blocks blocks={said === null ? own : own.slice(1)} onLink={onLink} marks={marks} quoting={quoting} />
               </li>
             );
           });

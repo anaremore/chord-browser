@@ -353,9 +353,11 @@ const REPORTING =
  * show and not just its number. That's right after a comma, a colon or an
  * opening quotation mark ("for most people, [[…]]."), or after a verb a quote
  * follows ("Gruber called it [[…]] rather than…"). A citation after a claim
- * ("prices rose 5% [[…]] and wages fell") is just its number.
+ * ("prices rose 5% [[…]] and wages fell") is just its number. In a quotation
+ * (`inQuotation`), one with no words before it is the words quoted.
  */
-export function citationIsQuoted(before: string): boolean {
+export function citationIsQuoted(before: string, inQuotation = false): boolean {
+  if (inQuotation && !stripCitations(before).trim()) return true;
   const text = before.replace(/[ \t]+$/, '');
   return /[,:“"‘']$/.test(text) || REPORTING.test(text);
 }
