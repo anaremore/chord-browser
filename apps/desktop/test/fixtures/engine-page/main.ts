@@ -79,6 +79,7 @@ const api = {
       capture: (heard) => openMicrophone({ app: folder, proxies, allows: () => Promise.resolve(true) }, heard),
       writer: () => ({
         pieces: true,
+        leavesOut: false,
         warm: () => undefined,
         finish: () => undefined,
         cancel: () => undefined,
@@ -155,7 +156,7 @@ const api = {
     proxies.sync();
   },
   /** The whole engine with the real model: what it writes for each WAV at 16 kHz, in pieces of `seconds` at most, and how long each took. */
-  async write(folder: string, model: string, wavs: string[], { threads = 3, seconds = 10 } = {}) {
+  async write(folder: string, model: string, wavs: string[], { threads = 3, seconds = 10, anyway = false } = {}) {
     const tokens = readTokens(await readFile(join(model, 'tokens.txt'), 'utf8'));
     const engine = new DictationEngine({
       start: (said, ended) => startEnginePage({ app: folder, model, threads, proxies }, said, ended),
@@ -173,7 +174,7 @@ const api = {
       const times: number[] = [];
       for (let i = 0; i * size < samples.length && !problem; i++) {
         const from = performance.now();
-        await engine.write({ session, piece: i, samples: samples.slice(i * size, (i + 1) * size) }).then(
+        await engine.write({ session, piece: i, samples: samples.slice(i * size, (i + 1) * size), anyway }).then(
           (text) => words.push(text),
           (error: unknown) => (problem = String((error as { problem?: string }).problem)),
         );

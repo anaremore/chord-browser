@@ -35,6 +35,7 @@ function setup({ pieces = true } = {}) {
   const world = { may: true, throws: false, atOnce: null as ((heard: Heard) => void) | null };
   const writer = {
     pieces,
+    leavesOut: pieces,
     warm: vi.fn((session: number) => void log.push(`warm ${session}`)),
     write: vi.fn((piece: EnginePiece) => new Promise<string>((says, fail) => void given.push({ ...piece, says, fails: (problem = 'crashed') => fail(new EngineError(problem)) }))),
     finish: vi.fn((session: number) => void log.push(`finish ${session}`)),
@@ -373,13 +374,64 @@ describe('when there’s nothing to write down', () => {
     }
   });
 
-  it('an engine that writes no words for any of it: nothing heard', async () => {
+  it('no speech in any of it: nothing heard, and it’s kept to be written down anyway', async () => {
     const t = setup();
+    t.talk(12);
+    // Two pieces, and then a second with no sound at all in it.
+    t.done();
+    expect(t.given.map(({ anyway }) => anyway)).toEqual([false, false]);
+    for (const piece of t.given) piece.says('  ');
+    await settle();
+    expect([t.sign(), t.words, kept()]).toEqual([{ is: 'failed', why: 'nothing', kept: true }, [], 12 * DICTATION_RATE]);
+    expect(t.dictation.again('w1')).toBe(true);
+    expect(t.given.slice(2).map(({ piece, anyway, samples }) => [piece, anyway, samples.length])).toEqual(t.given.slice(0, 2).map(({ piece, samples }) => [piece, true, samples.length]));
+    t.given[2]!.says('so');
+    t.given[3]!.says('softly');
+    await settle();
+    expect([t.words, t.sign(), kept()]).toEqual([[[A, 'so softly']], { is: 'off' }, 0]);
+    // No words then either: there's nothing more to ask for.
+    t.talk(1);
+    t.done();
+    t.given[4]!.says('');
+    await settle();
+    t.dictation.again('w1');
+    t.given[5]!.says('');
+    await settle();
+    expect([t.sign(), kept()]).toEqual([{ is: 'failed', why: 'nothing', kept: false }, 0]);
+  });
+
+  it('written down anyway, only what had any sound in it is given', async () => {
+    const t = setup();
+    t.dictation.start(A);
+    t.microphone().heard.started();
+    for (let i = 0; i < 110; i++) t.microphone().heard.samples(sound(0));
+    for (let i = 0; i < 50; i++) t.microphone().heard.samples(sound());
+    t.done();
+    const given = t.given.length;
+    for (const piece of t.given) piece.says('');
+    await settle();
+    t.dictation.again('w1');
+    expect(t.given.slice(given).map(({ piece }) => piece)).toEqual(t.given.slice(0, given).map(({ piece }) => piece));
+    expect(t.given[0]!.piece).toBeGreaterThan(0);
+  });
+
+  it('a writer that leaves nothing out, a server say: nothing heard, and nothing kept', async () => {
+    const t = setup({ pieces: false });
     t.talk(5);
     t.done();
-    t.given[0]!.says('  ');
+    t.given[0]!.says('');
     await settle();
-    expect([t.sign(), t.words, kept()]).toEqual([{ is: 'failed', why: 'nothing', kept: false }, [], 0]);
+    expect([t.sign(), kept()]).toEqual([{ is: 'failed', why: 'nothing', kept: false }, 0]);
+  });
+
+  it('no speech in one piece, and words in another: the words', async () => {
+    const t = setup();
+    t.talk(12);
+    t.done();
+    t.given[0]!.says('');
+    t.given[1]!.says('hello');
+    await settle();
+    expect([t.words, t.sign(), kept()]).toEqual([[[A, 'hello']], { is: 'off' }, 0]);
   });
 });
 

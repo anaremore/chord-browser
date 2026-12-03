@@ -106,7 +106,7 @@ async function run(sim: Sim): Promise<void> {
   const write = () => {
     const p: Piece = { name: `${session}/${n}`, session, is: null, times: 0 };
     pieces.push(p);
-    engine.write({ session, piece: n++, samples: new Int16Array(1) }).then(
+    engine.write({ session, piece: n++, samples: new Int16Array(1), anyway: false }).then(
       (text) => ((p.is = text), p.times++),
       (e: unknown) => ((p.is = e instanceof EngineError ? `!${e.problem}` : `?${String(e)}`), p.times++),
     );

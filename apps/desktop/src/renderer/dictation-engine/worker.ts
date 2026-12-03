@@ -8,6 +8,7 @@
 import { SPEECH_BLANK, SPEECH_MODEL, SPEECH_MODEL_PART } from '@chord/core/speech-model';
 import * as ort from 'onnxruntime-web/wasm';
 import { features, MELS } from './features';
+import { hasSpeech, MEMORY as SPEECH_MEMORY, type Detect } from './speech';
 import { findTokens, type WordModel } from './words';
 
 interface Start {
@@ -18,6 +19,8 @@ interface Piece {
   session: number;
   piece: number;
   samples: Int16Array;
+  /** Written down whether there's speech in it or not. */
+  anyway: boolean;
 }
 
 /** How many numbers the model remembers of what's been said: two layers of 640. */
@@ -50,10 +53,24 @@ async function modelFile(name: string): Promise<Uint8Array> {
 
 const OPTIONS: ort.InferenceSession.SessionOptions = { executionProviders: ['wasm'], graphOptimizationLevel: 'all', enableCpuMemArena: false };
 
-type Write = (samples: Int16Array) => Promise<Uint16Array>;
+type Write = (samples: Int16Array, anyway: boolean) => Promise<Uint16Array>;
+
+/** The speech detector (speech.ts), a small model of its own, in the app. */
+async function detector(): Promise<Detect> {
+  const response = await fetch('/speech.onnx');
+  if (!response.ok) throw new Error('speech.onnx');
+  const session = await ort.InferenceSession.create(new Uint8Array(await response.arrayBuffer()), OPTIONS);
+  const rate = new ort.Tensor('int64', BigInt64Array.of(16_000n), []);
+  return async (frame, memory) => {
+    const out = await session.run({ input: new ort.Tensor('float32', frame, [1, frame.length]), state: new ort.Tensor('float32', memory, SPEECH_MEMORY), sr: rate });
+    return { likely: (out['output']!.data as Float32Array)[0]!, memory: out['stateN']!.data as Float32Array };
+  };
+}
 
 /** Loads the model. What comes back turns one piece of sound into tokens. */
 async function load(): Promise<Write> {
+  // Without it everything goes to the engine, as it did before there was one.
+  const detect = await detector().catch(() => null);
   const encoder = await ort.InferenceSession.create(await modelFile('encoder.onnx'), {
     ...OPTIONS,
     externalData: [{ path: 'encoder.data', data: await modelFile('encoder.data') }],
@@ -68,9 +85,9 @@ async function load(): Promise<Write> {
   const memoryIn = decoder.inputNames.slice(2);
   const memoryOut = decoder.outputNames.slice(2);
 
-  return async (samples) => {
+  return async (samples, anyway) => {
     const heard = features(samples);
-    if (!heard) return new Uint16Array();
+    if (!heard || (detect && !anyway && !(await hasSpeech(samples, detect).catch(() => true)))) return new Uint16Array();
     const sound = await encoder.run({
       [input(encoder, 0)]: new ort.Tensor('float32', heard.data, [1, MELS, heard.frames]),
       [input(encoder, 1)]: new ort.Tensor('int64', BigInt64Array.of(BigInt(heard.used)), [1]),
@@ -100,12 +117,12 @@ async function load(): Promise<Write> {
   };
 }
 
-/** The packaged builds' check: the engine starts with its threads and computes, with a model of a few hundred bytes. No sound. */
+/** The packaged builds' check: the engine starts with its threads and computes, with a model of a few hundred bytes, and the detector finds no speech in silence. */
 async function check(): Promise<void> {
   const response = await fetch('/check.onnx');
   const tiny = await ort.InferenceSession.create(new Uint8Array(await response.arrayBuffer()), OPTIONS);
   const out = await tiny.run({ x: new ort.Tensor('float32', Float32Array.of(1, 2, 3, 4), [2, 2]) });
-  if ((out['y']!.data as Float32Array).join() !== '7,10,15,22') throw new Error('wrong');
+  if ((out['y']!.data as Float32Array).join() !== '7,10,15,22' || (await hasSpeech(new Int16Array(1024), await detector()))) throw new Error('wrong');
 }
 
 async function start(options: Start): Promise<Write> {
@@ -135,7 +152,7 @@ self.addEventListener(
       }
       const { session, piece } = data;
       try {
-        port.postMessage({ says: 'tokens', session, piece, tokens: await write!(data.samples) });
+        port.postMessage({ says: 'tokens', session, piece, tokens: await write!(data.samples, data.anyway) });
       } catch {
         port.postMessage({ says: 'failed', session, piece });
       }

@@ -32,6 +32,7 @@ export const ENGINE_FILES: Readonly<Record<string, string>> = {
   'engine.js': 'text/javascript',
   'ort-wasm-simd-threaded.mjs': 'text/javascript',
   'ort-wasm-simd-threaded.wasm': 'application/wasm',
+  'speech.onnx': 'application/octet-stream',
   'check.onnx': 'application/octet-stream',
 };
 

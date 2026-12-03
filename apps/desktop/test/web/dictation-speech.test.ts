@@ -1,0 +1,35 @@
+/** Whether anyone speaks in a piece (S21, renderer/dictation-engine/speech.ts), with the detector faked. dictation-engine.spec.ts has the real one. */
+import { expect, it } from 'vitest';
+import { hasSpeech, SPEECH, type Detect } from '../../src/renderer/dictation-engine/speech';
+
+/** Says `likely` for each frame in turn, and keeps what it's given. */
+function detector(likely: number[]) {
+  const given: { frame: Float32Array; memory: Float32Array }[] = [];
+  const detect: Detect = (frame, memory) => {
+    given.push({ frame, memory });
+    return Promise.resolve({ likely: likely[given.length - 1] ?? 0, memory: new Float32Array(256).fill(given.length) });
+  };
+  return { given, detect };
+}
+
+it('every sample once, with the 64 before it, the last frame made whole with silence, and its memory passed on', async () => {
+  const samples = Int16Array.from({ length: 1200 }, (_, i) => i + 1);
+  const { given, detect } = detector([]);
+  expect(await hasSpeech(samples, detect)).toBe(false);
+  expect(given).toHaveLength(3);
+  const sound = [...new Float32Array(64), ...Float32Array.from(samples, (v) => v / 32768), ...new Float32Array(3 * 512 - 1200)];
+  given.forEach(({ frame }, i) => expect([...frame]).toEqual(sound.slice(i * 512, i * 512 + 576)));
+  expect(given.map(({ memory }) => [memory.length, memory[0]])).toEqual([[256, 0], [256, 1], [256, 2]]);
+});
+
+it('once, at the limit, is enough, and nothing after it is looked at', async () => {
+  const sound = new Int16Array(512 * 5);
+  for (const [likely, speech, frames] of [[[0.1, SPEECH], true, 2], [[SPEECH - 0.001, 0.1, 0.1, 0.1, 0.1], false, 5], [[0, 0, 0, 0, 0.9], true, 5], [[0, Number.NaN], true, 2]] as const) {
+    const { given, detect } = detector([...likely]);
+    expect([await hasSpeech(sound, detect), given.length]).toEqual([speech, frames]);
+  }
+});
+
+it('a detector that fails is the caller’s to answer', async () => {
+  await expect(hasSpeech(new Int16Array(512), () => Promise.reject(new Error('no')))).rejects.toThrow('no');
+});

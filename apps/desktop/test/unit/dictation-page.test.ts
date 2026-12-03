@@ -2,6 +2,7 @@
  * The speech engine's page (S21, main/dictation/page.ts), by its source: what keeps its walls its own, and what goes in the app.
  * That they hold is dictation-engine.spec.ts's.
  */
+import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { DICTATION_RELEASED } from '@chord/core';
@@ -182,6 +183,12 @@ describe('a microphone that stops without a word (capture.ts)', () => {
       expect(context.mock.calls).toEqual([[{ sampleRate: 16_000, sinkId: { type: 'none' } }]]);
     }
   });
+});
+
+it('the speech detector is the published one (Silero VAD v6.0, at fba061dc), with its license beside it', () => {
+  const file = readFileSync(join(src, 'renderer/dictation-engine/speech.onnx'));
+  expect([file.length, createHash('sha256').update(file).digest('hex')]).toEqual([1289603, '794ed8a51d4f37faf0555383aa34dbaeeb83e3031a1df1e0351c457e1142bd3e']);
+  expect(readFileSync(resolve(src, '../../../LICENSES/MIT-silero-vad.txt'), 'utf8')).toContain('Copyright (c) 2020-present Silero Team');
 });
 
 describe('the pinned model', () => {

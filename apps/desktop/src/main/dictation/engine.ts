@@ -20,6 +20,8 @@ export interface EnginePiece {
   session: number;
   piece: number;
   samples: Int16Array;
+  /** Written down whether there's speech in it or not (renderer/dictation-engine/speech.ts). */
+  anyway: boolean;
 }
 
 /** What an engine says: that its model is loaded, that it couldn't start, a piece's tokens, or that it couldn't do that piece. */
@@ -95,6 +97,7 @@ export function engineSays(message: unknown): EngineSays | null {
 export class DictationEngine implements Writer {
   /** It takes pieces while you talk (session.ts, `Writer`). */
   readonly pieces = true;
+  readonly leavesOut = true;
   private run: Run | null = null;
   private job: Job | null = null;
   private readonly waiting: Job[] = [];
@@ -238,7 +241,7 @@ export class DictationEngine implements Writer {
     if (!run.ready) return;
     this.limit(run, PIECE_MS);
     try {
-      run.engine.send({ session: job.session, piece: job.piece, samples: job.samples });
+      run.engine.send({ session: job.session, piece: job.piece, samples: job.samples, anyway: job.anyway });
     } catch {
       this.failed('crashed');
     }

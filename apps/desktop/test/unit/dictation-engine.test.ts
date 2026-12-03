@@ -51,7 +51,7 @@ function setup({ endsWhenTold = true } = {}) {
   return { engine, engines, world, last: () => engines.at(-1)! };
 }
 
-const piece = (session: number, n: number): EnginePiece => ({ session, piece: n, samples: new Int16Array(8000).fill(session * 10 + n) });
+const piece = (session: number, n: number): EnginePiece => ({ session, piece: n, samples: new Int16Array(8000).fill(session * 10 + n), anyway: false });
 const settle = () => vi.advanceTimersByTimeAsync(0);
 /** A promise's outcome, as a word: its text, its problem, or that it's still open. */
 function outcome(p: Promise<string>) {
@@ -151,6 +151,13 @@ describe('the speech engine, from main', () => {
     t.last().words('two');
     await settle();
     expect([a.is, b.is, t.engines.length]).toEqual(['words: one', 'words: two', 2]);
+  });
+
+  it('what it’s told to write anyway goes to it as that', async () => {
+    const t = setup();
+    void t.engine.write({ ...piece(1, 0), anyway: true });
+    t.last().ready();
+    expect(t.last().given.map(({ anyway }) => anyway)).toEqual([true]);
   });
 
   it('it says it couldn’t start: no second try, and no wait', async () => {

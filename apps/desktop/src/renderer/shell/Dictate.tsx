@@ -212,7 +212,7 @@ export function DictationLine({ dictating: { shown, say }, platform }: { dictati
       )}
       {shown.is === 'failed' && !settings && (
         <button type="button" className={styles.quiet} onMouseDown={keep} onClick={() => say(shown.kept ? 'again' : 'start')}>
-          Try again
+          {shown.why === 'nothing' && shown.kept ? 'Write it down anyway' : 'Try again'}
         </button>
       )}
     </p>

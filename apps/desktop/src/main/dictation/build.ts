@@ -1,6 +1,6 @@
 /**
  * Builds the microphone view's two scripts (S21, microphone.ts) and the speech engine page's files (page.ts has the list): its two scripts, ONNX Runtime's WebAssembly build as it
- * was published, and the check's tiny model. Used by the build (electron.vite.config.ts emits them in
+ * was published, the speech detector, and the check's tiny model. Used by the build (electron.vite.config.ts emits them in
  * out/main/dictation-engine, so they're in the app's archive) and by the E2E tests, which put their own worker in.
  */
 import { readFileSync } from 'node:fs';
@@ -40,6 +40,6 @@ export async function engineFiles(root: string, minify = true): Promise<Map<stri
     ['start.js', await bundleEngineScript(join(root, 'start.ts'), minify)],
     ['engine.js', await bundleEngineScript(join(root, 'worker.ts'), minify)],
     ...['ort-wasm-simd-threaded.mjs', 'ort-wasm-simd-threaded.wasm'].map((name) => [name, readFileSync(join(ort, name))] as const),
-    ['check.onnx', readFileSync(join(root, 'check.onnx'))],
+    ...['check.onnx', 'speech.onnx'].map((name) => [name, readFileSync(join(root, name))] as const),
   ]);
 }

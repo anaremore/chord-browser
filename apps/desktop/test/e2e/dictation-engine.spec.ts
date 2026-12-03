@@ -98,8 +98,11 @@ test('`--check-dictation-engine`: says ok and quits; a missing file fails it', a
   const broken = mkdtempSync(join(tmpdir(), 'chord-engine-broken-'));
   cpSync(join(appDir, 'out'), join(broken, 'out'), { recursive: true });
   cpSync(join(appDir, 'package.json'), join(broken, 'package.json'));
-  rmSync(join(broken, 'out/main/dictation-engine/ort-wasm-simd-threaded.wasm'));
-  expect(check(broken)).toMatchObject({ code: 1, said: expect.stringContaining('Dictation engine: {"says":"cant"}') });
+  for (const file of ['speech.onnx', 'ort-wasm-simd-threaded.wasm']) {
+    rmSync(join(broken, 'out/main/dictation-engine', file));
+    expect(check(broken), file).toMatchObject({ code: 1, said: expect.stringContaining('Dictation engine: {"says":"cant"}') });
+    cpSync(join(appDir, 'out/main/dictation-engine', file), join(broken, 'out/main/dictation-engine', file));
+  }
 });
 
 test.describe('starting and ending', () => {
@@ -478,6 +481,19 @@ test.describe('with the real model', () => {
     console.log('the real model:', JSON.stringify(wrote));
     expect([problem, stopped]).toEqual([null, true]);
     expect(wrote[0]!.words.length).toBeGreaterThan(10);
+  });
+
+  test('noise with nobody talking: no words, unless it’s written down anyway, or there’s no detector', async () => {
+    const noise = join(share!, 'noise.wav');
+    test.skip(!existsSync(noise), 'no noise.wav in CHORD_E2E_SHARE (one the engine writes a word for)');
+    const said = async (folder: string, options = {}) =>
+      (await app.evaluate((_electron, [f, at, files, o]) => (globalThis as unknown as { engine: EnginePageApi }).engine.write(f, at, files, o), [folder, model, [noise, join(share!, 'speech.wav')] as string[], options] as const)).wrote.map(({ words }) => words);
+    const [none, speech] = await said(engineFolder());
+    expect([none, speech!.length > 10]).toEqual(['', true]);
+    const [anyway] = await said(engineFolder(), { anyway: true });
+    expect(anyway).not.toBe('');
+    // Broken, it lets everything through: the same words.
+    expect(await said(engineFolder({ 'speech.onnx': 'not a model' }))).toEqual([anyway, speech]);
   });
 
   test('a file that’s been changed, with its size and time the same, is never loaded', async () => {
