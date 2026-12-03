@@ -50,3 +50,35 @@ jobs:
           here=$(node -p "process.cwd().replaceAll('\\\\','/')")
           $run pnpm --filter @chord/desktop exec electron . --measure-dictation "--speech-model=$here/speech-model" "--sound=$here/speech.wav" "--out=$here/measured.json"
           cat measured.json
+
+  # The words while you talk, simulated with the real engine: how late, how steady, at what cost.
+  simulate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: The speech model
+        run: |
+          at=https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/resolve/ed5d745623472f97cfc2e6c2916ee248798fc5a8
+          mkdir published
+          for f in encoder.int8.onnx decoder.int8.onnx joiner.int8.onnx tokens.txt; do curl -sSfL -o "published/$f" "$at/$f"; done
+          node scripts/speech-model/split.mjs published speech-model
+      - name: The clips, from the public sets
+        run: |
+          python3 -m pip install --quiet --break-system-packages numpy soundfile
+          python3 measure/q/fetch.py
+          python3 measure/q/mix.py
+      - run: node measure/node/live.mjs
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: live
+          path: measure/live/rows.json
