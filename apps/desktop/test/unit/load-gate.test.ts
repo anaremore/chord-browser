@@ -116,3 +116,11 @@ it.each<[string, { name: string; rest: string } | null]>([
 ])('the kind of %j', (address, kind) => {
   expect(kindOf(address)).toEqual(kind);
 });
+
+// A pattern at the end took a second for 50,000, and minutes for this (Opus on #754).
+it('a long run of spaces inside is read as quickly as anything else', () => {
+  const rest = `text/html,a${' '.repeat(2_000_000)}b`;
+  expect(kindOf(` data:${rest} `)).toEqual({ name: 'data', rest });
+  expect(handedOver(`data:${rest}`, session())).toBe(false);
+  expect(kindOf(' '.repeat(2_000_000))).toBeNull();
+});
