@@ -1199,7 +1199,7 @@ The reading tools below are **read-only**; the acting tools above go through the
 | `list_tabs` | Titles and sites of the chord's tabs (all chords under *All my tabs*) |
 | `read_tab {tab_id, start?}` | A tab's text in ranges of about **40,000 characters** (Claude Code saves larger results to a file a browse thread can't open). A PDF's text, with `[Page n]` markers (§11.4) |
 | `read_selection {tab_id}` | The selected text |
-| `tab_screenshot {tab_id}` | A PNG at most 1280 px wide. Refused, and said in the chat, when the page has a frame from a *Never read* site, or has had one in this document (`control/pictured.ts`, #734): where a frame shows can't be told for sure, so nothing is blacked out, and one that has left can still be drawn, so each tab's frames are remembered as they come. Only frames: an image, a video or a background the page itself shows from such a site is in the picture, and reader view keeps a page's images |
+| `tab_screenshot {tab_id}` | A PNG at most 1280 px wide. Refused, and said in the chat, when the page has a frame from a *Never read* site, or has had one in this document (`control/pictured.ts`, #734): where a frame shows can't be told for sure, so nothing is blacked out, and one that has left can still be drawn, so each tab's frames are remembered as they come. Only frames: an image, a video or a background the page itself shows from such a site is in the picture, and reader view keeps a page's images; Settings says so under *Never read* (#751) |
 | `search_history {query}` · `search_archive {query}` | Matching pages |
 | `read_form {tab_id}` | The fillable fields on the tab on screen: structure, never values (§11.6) |
 | `propose_fill {tab_id, values}` | Nothing: shows you the assistant's values in a card (§11.6) |
