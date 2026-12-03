@@ -16,7 +16,7 @@ export interface Step {
 }
 
 /** The encoder's answer: `places` places in the sound, and what it remembers. */
-export interface Places<Memory> {
+interface Places<Memory> {
   places: number;
   memory: Memory;
 }

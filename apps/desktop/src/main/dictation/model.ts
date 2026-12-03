@@ -8,7 +8,7 @@ import { DICTATION_KINDS, DICTATION_MODEL_IDS, dictationDefault, type DictationK
 export const modelFolder = (root: string, kind: DictationKind): string => join(root, DICTATION_MODEL_IDS[kind]);
 
 /** Whether the model is there: the last of its files, and its list of words. What's in them is checked as they're loaded (the engine's worker). */
-export const hasModel = (folder: string): boolean => ['encoder.data', 'tokens.txt'].every((name) => existsSync(join(folder, name)));
+const hasModel = (folder: string): boolean => ['encoder.data', 'tokens.txt'].every((name) => existsSync(join(folder, name)));
 
 /** The models that are here, and the one for this computer until you choose. */
 export const modelsHere = (root: string): { here: DictationKind[]; suits: DictationKind } => ({
