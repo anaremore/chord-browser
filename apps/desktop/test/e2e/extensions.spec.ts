@@ -261,6 +261,13 @@ test('the Web Store: a verified package installs, a tampered one is refused, and
 });
 
 /** A rule that blocks requests whose address has `word`. */
+/** You go to the browser's window, from Settings. */
+const toBrowserWindow = (app: ElectronApplication) =>
+  app.evaluate(({ BaseWindow, webContents }) => {
+    const shell = webContents.getAllWebContents().find((c) => c.getURL().startsWith('chord://shell') || c.getURL().includes('/shell/index.html'))!;
+    BaseWindow.getAllWindows().find((w) => w.contentView.children.some((view) => (view as Electron.WebContentsView).webContents === shell))!.focus();
+  });
+
 const blocks = (word: string) => JSON.stringify([{ id: 1, priority: 1, action: { type: 'block' }, condition: { urlFilter: word, resourceTypes: ['xmlhttprequest', 'other'] } }]);
 
 /** `body` (an async function's) run as the extension, in a page of its own with its worker left out; its answer. */
@@ -581,9 +588,12 @@ test('an update that asks for more waits for a yes (#591): the old one runs on, 
     store.offer('2.0', asks('http://127.0.0.1/*', 'https://notes.example/*'), files);
     await settings.getByRole('button', { name: 'Check for updates' }).click();
     const toast = (await pageWhere(app, isShell)).getByRole('group', { name: 'Only Rules’s update asks for more' });
-    await expect(toast).toBeVisible({ timeout: 20_000 });
-    await expect(settings.getByText('An update asks for more')).toBeVisible();
+    await expect(settings.getByText('An update asks for more')).toBeVisible({ timeout: 20_000 });
     await expect(settings.getByText('No other updates.')).toBeVisible();
+    // You're in Settings: the toast waits until you're in its window.
+    await expect(toast).toHaveCount(0);
+    await toBrowserWindow(app);
+    await expect(toast).toBeVisible();
     await expect(settings.getByText(/^Waiting since [A-Z][a-z]+ \d+\. It won’t get updates, including security fixes, until you allow this\.$/)).toBeVisible();
     expect([await running(), folders(), await scripted()]).toEqual(['1.0', ['1.0_0'], 'not here']);
     // No card by itself.

@@ -1358,6 +1358,8 @@ export class Browser {
       this.appLinks.refocused(activeTabId(this.store.state, w.id));
       this.lastWindowId = windowId;
       if (!w.isPrivate) this.agentWindowFocused?.(windowId);
+      // An update that asks for more, which nobody was there to be told of.
+      this.extensions.held.tell();
       this.settingsWindow?.update(this.settingsSnapshot());
       this.options.windowFocused?.();
     });

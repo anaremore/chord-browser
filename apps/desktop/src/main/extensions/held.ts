@@ -17,6 +17,8 @@ export interface HeldDeps {
   /** A normal window that shows this profile, the last used first; else the last used one. Never a private one. */
   windowFor(profileId: string): WindowId | undefined;
   isNormal(windowId: WindowId): boolean;
+  /** You're in this window now: what it shows is seen. */
+  hasFocus(windowId: WindowId): boolean;
   /** False when nobody can see it now (presenting). */
   toast(windowId: WindowId, id: string, message: string, action?: ToastAction): boolean;
   /** The windows' cards are as `cardFor` says by now. */
@@ -24,8 +26,11 @@ export interface HeldDeps {
   /** Its window in front, and the keyboard in its card. */
   show(windowId: WindowId): void;
   /** Gets the store's newest now, and puts it in if it asks for nothing beyond what was agreed to and `allowed`. */
-  update(e: InstalledExtension, allowed: ExtensionAccess): Promise<void>;
+  update(e: InstalledExtension, allowed: ExtensionAccess): Promise<UpdateOutcome>;
 }
+
+/** What came of getting an update: `later` is one that Chord couldn't put in now, though nothing's wrong with it (index.ts's rulesets). */
+export type UpdateOutcome = 'in' | 'held' | 'gone' | 'later';
 
 interface Card {
   id: number;
@@ -53,12 +58,15 @@ export class HeldUpdates {
     return e.access !== undefined && heldLines(e.access, this.deps.has(e)).already.length > 0;
   }
 
-  /** Tells you of each that asks for something you haven't been told of. One nobody could see is told at the next check. */
+  /**
+   * Tells you of each that asks for something you haven't been told of, if you're in the window that shows its toast. If you aren't, it's told
+   * once you are: this is called at each check, and as a window gets the focus.
+   */
   tell(): void {
     for (const e of this.deps.installed()) {
       if (!e.access || !isNews(e.access)) continue;
       const windowId = this.deps.windowFor(e.profileId);
-      if (windowId === undefined) continue;
+      if (windowId === undefined || !this.deps.hasFocus(windowId)) continue;
       const shown = this.deps.toast(windowId, `extension-update:${extensionKey(e.profileId, e.id)}`, `${extensionName(e.name)}’s update ${this.already(e) ? 'needs your OK' : 'asks for more'}`, { label: 'Review', extensionUpdate: { profileId: e.profileId, id: e.id } });
       if (shown) this.deps.record({ ...e, access: toldOf(e.access) });
     }
@@ -99,33 +107,35 @@ export class HeldUpdates {
     const { key, asks } = card;
     this.cards.delete(windowId);
     const e = this.find(key)!;
-    const told = toldOf(e.access!);
-    if (!same(told.held!.told, e.access!.held!.told)) this.deps.record({ ...e, access: told });
+    if (isNews(e.access!)) this.deps.record({ ...e, access: toldOf(e.access!) });
     this.deps.cardsChanged();
     if (update) await this.go(windowId, key, asks);
+  }
+
+  windowClosed(windowId: WindowId): void {
+    this.cards.delete(windowId);
   }
 
   private async go(windowId: WindowId, key: string, allowed: ExtensionAccess): Promise<void> {
     if (this.going.has(key)) return;
     this.going.add(key);
-    const { version } = this.find(key)!;
-    let problem: string | null = null;
+    let came: UpdateOutcome | { problem: string };
     try {
-      await this.deps.update(this.find(key)!, allowed);
+      came = await this.deps.update(this.find(key)!, allowed);
     } catch (error) {
-      problem = error instanceof Error ? error.message : String(error);
+      came = { problem: error instanceof Error ? error.message : String(error) };
     } finally {
       this.going.delete(key);
     }
     const now = this.find(key);
     // Removed meanwhile: there's nothing to say of it.
-    if (!now) return;
+    if (!now || came === 'gone') return;
     const where = this.deps.isNormal(windowId) ? windowId : this.deps.windowFor(now.profileId);
     if (where === undefined) return;
-    const say = (message: string) => void this.deps.toast(where, `extension-update:${key}`, message);
-    if (now.version !== version) return say(`Updated ${extensionName(now.name)}`);
     // The store had another by then, and it asks for something the card didn't show.
-    if (now.access?.held && !same(now.access.held.asks, allowed)) return this.review(now.profileId, now.id, where);
-    say(`Couldn’t update ${extensionName(now.name)}${problem === null ? '' : `: ${problem}`}`);
+    if (came === 'held') return this.review(now.profileId, now.id, where);
+    const name = extensionName(now.name);
+    const message = came === 'in' ? `Updated ${name}` : came === 'later' ? `Couldn’t update ${name} now. Try again later.` : `Couldn’t update ${name}: ${came.problem}`;
+    this.deps.toast(where, `extension-update:${key}`, message);
   }
 }

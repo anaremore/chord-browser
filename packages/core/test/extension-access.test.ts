@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { accessLines, accessOf, agreedTo, cleaned, extensionName, heldLines, heldUpdate, isALot, isNews, isNothing, moreThan, parsePattern, requiredAccess, savedAccess, savedAgreement, together, toldOf, writePattern, type ExtensionAccess, type ExtensionAgreement } from '../src/extension-access';
+import { accessLines, accessOf, agreedNow, agreedTo, cleaned, extensionName, heldLines, heldUpdate, isALot, isNews, isNothing, moreThan, parsePattern, requiredAccess, savedAccess, savedAgreement, together, toldOf, writePattern, type ExtensionAccess, type ExtensionAgreement } from '../src/extension-access';
 import { NAMES } from '../src/extension-permissions';
 import { hasOthersUnder } from '../src/public-suffix';
 import listed from '../src/extension-permission-names.json';
@@ -232,7 +232,7 @@ describe('an update that asks for more (F)', () => {
   const more = accessOf({ patterns: ['https://a.example/*', 'https://b.example/*'], permissions: ['tabs'] });
   const most = accessOf({ patterns: ['<all_urls>'], permissions: ['tabs', 'cookies'] });
   const NONE = may();
-  const held = (asks: ExtensionAccess, told = NONE) => ({ version: '2', asks, since: 5, told });
+  const held = (asks: ExtensionAccess) => ({ version: '2', asks, since: 5 });
 
   it.each<[string, ExtensionAccess, ExtensionAccess | null, boolean]>([
     ['the same', agreed, null, false],
@@ -244,14 +244,14 @@ describe('an update that asks for more (F)', () => {
   ])('%s', (_what, asks, allowed, waits) => {
     expect(heldUpdate(agreedTo(agreed), '2', asks, allowed, 5)).toEqual(waits ? held(asks) : null);
   });
-  it('the next version, held too: since the first of them, and what you’ve been told of', () => {
-    expect(heldUpdate({ ...agreedTo(agreed), held: { ...held(more, more), version: '1.5', since: 3 } }, '2', most, null, 9)).toEqual({ version: '2', asks: most, since: 3, told: more });
+  it('the next version, held too: since the first of them', () => {
+    expect(heldUpdate({ ...agreedTo(agreed), held: { ...held(more), version: '1.5', since: 3 } }, '2', most, null, 9)).toEqual({ version: '2', asks: most, since: 3 });
   });
   it('news: what no toast or card has shown, so back and forth between two lists is told twice, not at each version (F14)', () => {
     const c = accessOf({ patterns: ['https://a.example/*', 'https://c.example/*'], permissions: ['tabs'] });
     let access = agreedTo(agreed);
     const told = ['2', '3', '4', '5'].map((version, i) => {
-      access = { ...agreedTo(agreed), held: heldUpdate(access, version, i % 2 ? c : more, null, 5)! };
+      access = { ...access, held: heldUpdate(access, version, i % 2 ? c : more, null, 5)! };
       const news = isNews(access);
       if (news) access = toldOf(access);
       return news;
@@ -261,7 +261,7 @@ describe('an update that asks for more (F)', () => {
     expect(toldOf(agreedTo(agreed))).toEqual(agreedTo(agreed));
   });
   it('saved and read again, with what a later Chord may add passed over (D6c)', () => {
-    const access: ExtensionAgreement = { ...agreedTo(agreed), held: held(more, agreed) };
+    const access: ExtensionAgreement = { ...agreedTo(agreed), held: held(more), told: most };
     expect(savedAgreement(JSON.parse(JSON.stringify(access)))).toEqual(access);
     expect(savedAgreement({ ...access, v: 2, allowed: ['x'], agreed: { ...agreed, new: 1 }, held: { ...access.held, new: 1 } })).toEqual(access);
     expect(savedAgreement({ v: 1, before: true })).toEqual({ ...agreedTo(NONE), before: true });
@@ -278,21 +278,34 @@ describe('an update that asks for more (F)', () => {
   ])('what can’t be read of it wasn’t agreed to, and the rest was: %s (D6b)', (_what, saved, rest) => {
     expect(savedAgreement(saved)).toEqual(agreedTo(rest));
   });
+  it('what you were told of stays, whatever goes in or is taken back, until you’ve agreed to it (N2)', () => {
+    const told = toldOf({ ...agreedTo(agreed), held: held(most) });
+    expect(isNews({ ...told, held: held(more) })).toBe(false);
+    // One with less went in, or the store took it back: the same ask isn't told again.
+    expect(isNews({ ...agreedNow(told, sites('https://a.example/*')), held: held(most) })).toBe(false);
+    // You agreed to it, a later one gave it up, and one after that asks for it again: told.
+    const yes = agreedNow(told, most);
+    expect(yes).toEqual(agreedTo(most));
+    expect(isNews({ ...agreedNow(yes, agreed), held: held(most) })).toBe(true);
+    expect(agreedNow(undefined, agreed)).toEqual(agreedTo(agreed));
+  });
   it('a held one that can’t be read whole is none, and told of what can’t be read is told of nothing', () => {
     for (const odd of [3, null, { ...held(more), version: 2 }, { ...held(more), since: 'x' }, { ...held(more), asks: {} }, { ...held(more), asks: { ...more, sites: ['*://*.．/*'] } }]) expect(savedAgreement({ agreed, held: odd }), JSON.stringify(odd)).toEqual(agreedTo(agreed));
-    expect(savedAgreement({ agreed, held: { ...held(more), told: 'x' } })).toEqual({ ...agreedTo(agreed), held: held(more) });
+    expect(savedAgreement({ agreed, held: held(more), told: 'x' })).toEqual({ ...agreedTo(agreed), held: held(more) });
   });
   it.each<[string, ExtensionAccess, ExtensionAccess, ExtensionAccess, string[], string[]]>([
     ['the record is whole: only what’s new', agreed, agreed, more, [], ['Read and change b.example']],
     ['it’s lost, and the update asks for the same', NONE, agreed, agreed, ['See every page you open', 'Read and change a.example'], []],
     ['it’s lost, and the update asks for more', NONE, agreed, more, ['See every page you open', 'Read and change a.example'], ['Read and change b.example']],
     ['some of it is, and the update asks for everything', sites('https://a.example/*'), agreed, most, ['See every page you open'], ['Read and change everything on every site', 'Use your sign-ins']],
+    ['it’s lost, it has every secure site, and only the open ones are new (N3)', NONE, sites('https://*/*'), sites('https://*/*', 'http://*/*'), ['Read and change everything on every site', 'Including what you type there'], ['Read and change everything on every site', 'Only over connections that aren’t secure']],
+    ['it’s lost, it has every secure site, and the update asks for the open ones alone', NONE, sites('https://*/*'), sites('http://*/*'), [], ['Read and change everything on every site', 'Only over connections that aren’t secure']],
     ['what’s lost isn’t asked for any more', NONE, agreed, sites('https://b.example/*'), [], ['Read and change b.example']],
     ['a page in DevTools that it has', NONE, { ...NONE, devtools: true }, { ...NONE, devtools: true }, ['Read and change every site you open DevTools on'], []],
     ['one that can’t be read, that it has', NONE, sites('https://a@b/*'), sites('https://a@b/*', 'https://a@c/*'), ['https://a@b/*'], ['https://a@c/*']],
   ])('%s', (_what, was, has, asks, already, fresh) => {
     const lines = heldLines({ ...agreedTo(was), held: held(asks) }, has);
-    expect([lines.already, lines.fresh].map((list) => list.map((l) => l.theirs ?? l.text))).toEqual([already, fresh]);
+    expect([lines.already, lines.fresh].map((list) => list.flatMap((l) => [l.theirs ?? l.text, ...(/every site$/.test(l.text) && has.sites.includes('https://*/*') ? [l.detail] : [])]))).toEqual([already, fresh]);
     expect(heldLines(agreedTo(was), has)).toEqual({ already: [], fresh: [] });
   });
   it('together: all of both, once', () => {

@@ -886,6 +886,9 @@ describe('updating extensions with the unpacking in a worker', () => {
   /** Removed, then Undo, during its update's download: not loaded as the update goes on. */
   const undoneInDownload = async (extensions: ReturnType<typeof setup>) => {
     holdDownload = true;
+    // This one's download, not the one of a round before.
+    downloads = 0;
+    release = null;
     const check = extensions.checkForUpdates();
     await downloading();
     const removed = record()!;

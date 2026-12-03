@@ -67,8 +67,9 @@ const Lines = ({ intro, lines }: { intro: string; lines: readonly AccessLine[] }
   <>
     <p className={styles.accessIntro}>{intro}</p>
     <ul className={styles.accessList}>
-      {lines.map((line) => (
-        <Line key={`${line.text} ${line.theirs}`} line={line} />
+      {/* By place: two can say the same, and a card's lines never change. */}
+      {lines.map((line, i) => (
+        <Line key={i} line={line} />
       ))}
     </ul>
   </>

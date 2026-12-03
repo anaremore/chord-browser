@@ -34,6 +34,8 @@ const A = { host_permissions: ['https://a.example/*'] };
 const AB = { host_permissions: ['https://a.example/*', 'https://b.example/*'] };
 const AC = { host_permissions: ['https://a.example/*', 'https://c.example/*'] };
 const ALL = { host_permissions: ['<all_urls>'] };
+/** What you've been told of and haven't agreed to, after one that asks for AB. */
+const B = requiredAccess({ host_permissions: ['https://b.example/*'] });
 
 /** As the migration leaves one that was there. */
 const BEFORE = { ...agreedTo(NONE), before: true as const };
@@ -78,21 +80,29 @@ function chord(has: Manifest = A, over: Partial<InstalledExtension> = {}) {
     chords: { home: { profileId: 'default' }, work: { profileId: 'work' }, private: { profileId: 'private-p' } },
     nodes: {},
   };
-  const windows = [{ id: 'p', isPrivate: true }, { id: 'w2', isPrivate: false }, { id: 'w1', isPrivate: false }];
+  const window = (id: string, isPrivate = false) => ({ id, isPrivate, window: { isFocused: () => t.focused.includes(id) } });
+  const windows = [window('p', true), window('w2'), window('w1')];
   const t = {
     state,
     downloads: 0,
     /** Downloads of it at once, and the most there were: two would unpack into one folder. */
     now: 0,
     most: 0,
+    /** What the store's next answer waits for. */
+    asked: null as Promise<void> | null,
     /** What a download waits for. */
     network: Promise.resolve() as Promise<void>,
     /** What the store has: its version, and what it asks for; null for nothing newer. */
     store: null as [string, Manifest] | null,
     offline: false,
+    /** What was asked of the store, a request each. */
+    requests: [] as string[],
     /** The store's answer when it has nothing newer. */
     none: 'noupdate',
-    /** Whether somebody can see a toast. */
+    /** Where you are: only there is a toast seen. */
+    focused: ['w1'],
+    window,
+    /** Not while presenting. */
     seen: true,
     last: windows[1],
     windows,
@@ -113,16 +123,23 @@ function chord(has: Manifest = A, over: Partial<InstalledExtension> = {}) {
         profileSession: () => session,
         root: '/x',
         webStore: {
-          check: async () => {
+          check: async (asked: { id: string; version: string }[]) => {
+            t.requests.push(asked.map((a) => `${a.id[0]} ${a.version}`).join(', '));
             if (t.offline) throw new Error('no network');
-            return [t.store ? { id: ID, status: 'ok', version: t.store[0], codebase: 'x', sha256: null } : { id: ID, status: t.none }];
+            const waits = t.asked;
+            t.asked = null;
+            await waits;
+            // As the store does: one answer for an extension, for the version it was asked with.
+            const ids = [...new Set(asked.map((a) => a.id))];
+            return ids.map((id) => (t.store && asked.find((a) => a.id === id)!.version !== t.store[0] ? { id, status: 'ok', version: t.store[0], codebase: 'x', sha256: null } : { id, status: t.none }));
           },
           download: async () => {
             t.downloads++;
             t.most = Math.max(t.most, ++t.now);
+            const [version, asks] = t.store!;
             await t.network;
             t.now--;
-            return { ...t.store![1], manifest_version: 3, name: 'Note Clipper', version: t.store![0] };
+            return { ...asks, manifest_version: 3, name: 'Note Clipper', version };
           },
         },
         windows: () => windows,
@@ -158,7 +175,7 @@ async function holding(asks: Manifest = AB) {
   const t = chord();
   await t.launch();
   t.store = ['2.0', asks];
-  await t.check();
+  expect(await t.check()).toBe(0);
   expect([t.running(), t.record().access!.held!.version]).toEqual(['1.0', '2.0']);
   return t;
 }
@@ -202,7 +219,7 @@ describe('an update that asks for more', () => {
     t.store = ['3.0', A];
     expect(await t.check()).toBe(1);
     expect([t.running(), t.extensions.infos()[0]!.held, ...t.folders()]).toEqual(['3.0', null, '3.0_0']);
-    expect(t.record().access).toEqual(agreedTo(requiredAccess(A)));
+    expect(t.record().access).toEqual({ ...agreedTo(requiredAccess(A)), told: B });
   });
 
   it.each([
@@ -229,6 +246,57 @@ describe('an update that asks for more', () => {
     expect([t.running(), t.record().access!.held!.version]).toEqual(['2.0', '3.0']);
   });
 
+  it('you’re in another program, or in Settings: told once you’re in its window, not before (F15)', async () => {
+    const t = chord();
+    await t.launch();
+    t.store = ['2.0', AB];
+    for (const focused of [[], ['w2'], ['p']]) {
+      t.focused = focused;
+      await t.check();
+      t.extensions.held.tell();
+    }
+    expect([t.toasts, t.record().access!.told]).toEqual([[], undefined]);
+    // As a window gets the focus.
+    t.focused = ['w1'];
+    t.extensions.held.tell();
+    t.extensions.held.tell();
+    expect(t.toasts).toEqual(['w1: Note Clipper’s update asks for more [Review]']);
+  });
+
+  it.each<[string, (t: Awaited<ReturnType<typeof holding>>) => void]>([
+    ['one that asks for less went in', (t) => void (t.store = ['3.0', A])],
+    ['the store said once that there’s nothing newer', (t) => void (t.store = null)],
+  ])('%s between: the same ask isn’t told again (N2)', async (_what, between) => {
+    const t = await holding();
+    between(t);
+    await t.check();
+    expect(t.record().access!.held).toBeUndefined();
+    t.store = ['4.0', AB];
+    await t.check();
+    expect([t.record().access!.held!.version, t.toasts.length]).toEqual(['4.0', 1]);
+  });
+
+  it('told as another is being downloaded: that isn’t told again, as what counts is the record once it’s here (N5, F11)', async () => {
+    const t = chord();
+    await t.launch();
+    t.focused = [];
+    t.store = ['2.0', AB];
+    await t.check();
+    let arrives = () => undefined as void;
+    t.network = new Promise((resolve) => (arrives = resolve));
+    t.store = ['3.0', AB];
+    const checked = t.check();
+    await vi.waitFor(() => expect(t.now).toBe(1));
+    // Meanwhile: told, its button unpinned, and kept.
+    t.review();
+    await t.answer(false);
+    t.state.extensions[KEY] = { ...t.record(), pinned: false };
+    t.focused = ['w1'];
+    arrives();
+    await checked;
+    expect([t.record().pinned, t.record().access!.held!.version, t.toasts]).toEqual([false, '3.0', []]);
+  });
+
   it('nobody could see the toast (presenting, or no window): told at the next check (F15)', async () => {
     const t = chord();
     await t.launch();
@@ -240,13 +308,43 @@ describe('an update that asks for more', () => {
     t.windows.splice(1);
     await t.check();
     expect(t.toasts).toEqual([]);
-    t.windows.push({ id: 'w3', isPrivate: false });
+    t.windows.push(t.window('w3'));
+    t.focused = ['w3'];
     t.last = t.windows[1]!;
     await t.check();
     await t.check();
     // No window shows its profile: the one used last.
     expect(t.toasts).toEqual(['w3: Note Clipper’s update asks for more [Review]']);
     expect(t.downloads).toBe(1);
+  });
+});
+
+describe('the same extension in two profiles, at two versions', () => {
+  /** In Work too, where 2.0 waits; here it's in already. */
+  async function two(work: string) {
+    const t = await holding();
+    const held = t.record();
+    t.state.extensions = { [KEY]: { ...held, version: '2.0', access: agreedTo(requiredAccess(AB)) }, [`work:${ID}`]: { ...held, profileId: 'work', version: work } };
+    t.requests.length = 0;
+    return t;
+  }
+  it('each is asked about by itself, so one’s newest isn’t taken for the other’s: what waits goes on waiting', async () => {
+    const t = await two('1.0');
+    await t.check();
+    expect(t.requests).toEqual(['a 2.0', 'a 1.0']);
+    expect(t.state.extensions[`work:${ID}`]!.access!.held!.version).toBe('2.0');
+  });
+  it('others are asked about in the same request', async () => {
+    const t = await two('1.0');
+    const other = 'b'.repeat(32);
+    t.state.extensions[`default:${other}`] = { ...t.state.extensions[KEY]!, id: other };
+    await t.check();
+    expect(t.requests).toEqual(['a 2.0, b 2.0', 'a 1.0']);
+  });
+  it('at the same version: asked once', async () => {
+    const t = await two('2.0');
+    await t.check();
+    expect(t.requests).toEqual(['a 2.0']);
   });
 });
 
@@ -288,7 +386,7 @@ describe('from before, and from another Chord (F17, F9)', () => {
     const t = await holding();
     t.state.extensions[KEY] = { ...t.record(), version: '2.0' };
     await t.launch();
-    expect(t.record().access).toEqual(agreedTo(requiredAccess(A)));
+    expect(t.record().access).toEqual({ ...agreedTo(requiredAccess(A)), told: B });
   });
   it('a folder loaded as it is, for development: nothing’s agreed to, or asked', async () => {
     const t = chord(A, { source: 'unpacked' });
@@ -418,6 +516,7 @@ describe('Update', () => {
   it.each<[string, (t: Awaited<ReturnType<typeof holding>>) => void, string, boolean]>([
     ['no network', (t) => void (t.offline = true), 'w1: Couldn’t update Note Clipper: no network', true],
     ['the store has taken it back', (t) => void (t.store = null), 'w1: Couldn’t update Note Clipper: The Chrome Web Store doesn’t have it.', false],
+    ['the store fails at answering: it may still have it', (t) => void Object.assign(t, { store: null, none: 'error-internal' }), 'w1: Couldn’t update Note Clipper: The Chrome Web Store said “error-internal”.', true],
   ])('%s: the old one runs on, and it says so', async (_what, happens, toast, waits) => {
     const t = await holding();
     t.review();
@@ -433,6 +532,33 @@ describe('Update', () => {
     t.extensions.remove('default', ID);
     await answered;
     expect([t.running(), t.record(), t.toasts]).toEqual([null, undefined, []]);
+  });
+  it.each<[string, boolean, boolean]>([
+    ['removed, then back (Undo), as it comes', true, false],
+    ['removed as the store can’t be reached', false, true],
+  ])('%s: nothing’s said of it', async (_what, back, offline) => {
+    const t = await holding();
+    t.review();
+    t.toasts.length = 0;
+    const was = t.record();
+    let arrives = () => undefined as void;
+    t.network = new Promise((resolve) => (arrives = resolve));
+    t.offline = offline;
+    const answered = t.answer(true);
+    if (!offline) await vi.waitFor(() => expect(t.now).toBe(1));
+    t.extensions.remove('default', ID);
+    // As another one by now: what comes is for the one before.
+    if (back) t.state.extensions = { [KEY]: { ...was, path: `${was.path}x` } };
+    arrives();
+    await answered;
+    expect(t.toasts).toEqual([]);
+  });
+  it('its window closes with the card open: nothing’s kept of it, and another window has its own', async () => {
+    const t = await holding();
+    t.review('w1');
+    t.review('w2');
+    t.extensions.forget('w1');
+    expect([t.card('w1'), t.card('w2') !== null]).toEqual([null, true]);
   });
   it('asked for again as it’s on its way: one download, and no card', async () => {
     const t = await holding();
@@ -469,5 +595,64 @@ describe('Update', () => {
     arrives();
     await Promise.all([checked, answered]);
     expect([t.running(), t.most, t.record().access!.held, t.toasts]).toEqual(['3.0', 1, undefined, ['w1: Updated Note Clipper']]);
+  });
+
+  it('a check is asking as you say yes, and that version is held by the time it’s told of it: not got once more', async () => {
+    const t = await holding();
+    t.review();
+    let answers = () => undefined as void;
+    t.asked = new Promise((resolve) => (answers = resolve));
+    t.store = ['3.0', ALL];
+    const checked = t.check();
+    await t.answer(true);
+    expect([t.record().access!.held!.version, t.downloads]).toEqual(['3.0', 2]);
+    answers();
+    await checked;
+    expect(t.downloads).toBe(2);
+  });
+
+  it('another version goes in before it: the yes was for what you had then, and lets in nothing after (S1)', async () => {
+    const t = await holding(ALL);
+    t.review();
+    t.store = ['6.0', {}];
+    let arrives = () => undefined as void;
+    t.network = new Promise((resolve) => (arrives = resolve));
+    const checked = t.check();
+    await vi.waitFor(() => expect(t.now).toBe(1));
+    const answered = t.answer(true);
+    t.store = ['8.0', A];
+    arrives();
+    await Promise.all([checked, answered]);
+    expect([t.running(), t.record().access!.agreed]).toEqual(['6.0', NONE]);
+    await t.check();
+    expect([t.running(), t.record().access!.held!.version]).toEqual(['6.0', '8.0']);
+  });
+
+  it('the download a check began never ends: given up on, and it says so (S1)', async () => {
+    const t = await holding();
+    t.review();
+    t.toasts.length = 0;
+    t.store = ['3.0', AB];
+    t.network = new Promise(() => undefined);
+    void t.check();
+    await vi.waitFor(() => expect(t.now).toBe(1));
+    const answered = t.answer(true);
+    await vi.advanceTimersByTimeAsync(16 * 60_000);
+    await answered;
+    expect(t.toasts).toEqual(['w1: Couldn’t update Note Clipper: It took too long, and was given up on.']);
+    expect(t.review()).not.toBeNull();
+  });
+
+  it('it can’t be put in just now, with nothing wrong with it: says that, and it can be asked for again (N4)', async () => {
+    const t = await holding();
+    t.review();
+    t.toasts.length = 0;
+    // What Chord does when it can't find out which of its rules are on (#690).
+    vi.spyOn(t.extensions as unknown as { putUpdateIn(): Promise<string> }, 'putUpdateIn').mockResolvedValueOnce('later');
+    await t.answer(true);
+    expect([t.running(), t.toasts]).toEqual(['1.0', ['w1: Couldn’t update Note Clipper now. Try again later.']]);
+    t.review();
+    await t.answer(true);
+    expect(t.running()).toBe('2.0');
   });
 });

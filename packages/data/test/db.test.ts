@@ -125,7 +125,7 @@ describe('chord-data', () => {
     });
     const ubol = 'ddkjiahejlhfcafbddmgiahcphecmpfh';
     const agreed = { sites: ['https://a.example/*'], unread: [], permissions: ['tabs'], devtools: false };
-    const access = { v: 1 as const, agreed, held: { version: '2027', asks: { ...agreed, devtools: true }, since: 4, told: agreed } };
+    const access = { v: 1 as const, agreed, held: { version: '2027', asks: { ...agreed, devtools: true }, since: 4 }, told: { ...agreed, permissions: ['cookies'] } };
     state = drive(db, state, [
       { t: 'extension.record', extension: ext('default', ubol, '2026.1013.1') },
       { t: 'extension.record', extension: ext('work', ubol, '2026.1013.1') },

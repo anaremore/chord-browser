@@ -196,8 +196,6 @@ export interface HeldUpdate {
   asks: ExtensionAccess;
   /** Since when none has gone in. */
   since: number;
-  /** What a toast or the card has told you of: none of it is told again. */
-  told: ExtensionAccess;
 }
 
 /**
@@ -212,9 +210,17 @@ export interface ExtensionAgreement {
   /** It's from before Chord asked (the migration says so, and nothing else): what it has the first time Chord starts with this is agreed to. */
   before?: true;
   held?: HeldUpdate;
+  /** What a toast or the card has told you of, and you haven't agreed to: none of it is told again, by whichever version asks. */
+  told?: ExtensionAccess;
 }
 
 export const agreedTo = (agreed: ExtensionAccess): ExtensionAgreement => ({ v: 1, agreed });
+
+/** Agreed to `agreed` from here, with nothing held. What you were told of and haven't agreed to isn't told again. */
+export function agreedNow(was: ExtensionAgreement | undefined, agreed: ExtensionAccess): ExtensionAgreement {
+  const told = was?.told ? moreThan(agreed, was.told) : NONE;
+  return { ...agreedTo(agreed), ...(isNothing(told) ? {} : { told }) };
+}
 
 /** What of a saved list can be read: the rest wasn't agreed to, and isn't known to have been told. */
 function readable(value: unknown): ExtensionAccess {
@@ -232,24 +238,26 @@ export function savedAgreement(value: unknown): ExtensionAgreement {
   const held = (typeof v['held'] === 'object' && v['held'] !== null ? v['held'] : {}) as Record<string, unknown>;
   const asks = savedAccess(held['asks']);
   const { version, since } = held;
+  const told = readable(v['told']);
   return {
     ...agreedTo(readable(v['agreed'])),
     ...(v['before'] === true ? { before: true } : {}),
-    ...(asks && typeof version === 'string' && typeof since === 'number' ? { held: { version, asks, since, told: readable(held['told']) } } : {}),
+    ...(asks && typeof version === 'string' && typeof since === 'number' ? { held: { version, asks, since } } : {}),
+    ...(isNothing(told) ? {} : { told }),
   };
 }
 
 /** The update to hold, if this one asks for more than you agreed to; null to install it. `allowed`: what a card showed, and you said yes to. */
 export function heldUpdate(access: ExtensionAgreement, version: string, asks: ExtensionAccess, allowed: ExtensionAccess | null, now: number): HeldUpdate | null {
   if (isNothing(moreThan(allowed ? together(access.agreed, allowed) : access.agreed, asks))) return null;
-  return { version, asks, since: access.held?.since ?? now, told: access.held?.told ?? NONE };
+  return { version, asks, since: access.held?.since ?? now };
 }
 
 /** Whether a held update asks for something you haven't been told of. */
-export const isNews = ({ agreed, held }: ExtensionAgreement): boolean => held !== undefined && !isNothing(moreThan(together(agreed, held.told), held.asks));
+export const isNews = ({ agreed, held, told = NONE }: ExtensionAgreement): boolean => held !== undefined && !isNothing(moreThan(together(agreed, told), held.asks));
 
 /** The same, once you've been told: by a toast that was shown, or the card. */
-export const toldOf = (access: ExtensionAgreement): ExtensionAgreement => (access.held ? { ...access, held: { ...access.held, told: together(access.held.told, access.held.asks) } } : access);
+export const toldOf = (access: ExtensionAgreement): ExtensionAgreement => (access.held ? { ...access, told: together(access.told ?? NONE, moreThan(access.agreed, access.held.asks)) } : access);
 
 /* ---------- Words ---------- */
 
@@ -385,7 +393,8 @@ export function heldLines({ agreed, held }: ExtensionAgreement, has: ExtensionAc
     permissions: more.permissions.filter((x) => !fresh.permissions.includes(x)),
     devtools: more.devtools && !fresh.devtools,
   };
-  return { already: accessLines(already, agreed), fresh: accessLines(fresh, together(agreed, has)) };
+  // What's new is said by itself beside what it has already, not once more as the whole it makes with that.
+  return { already: accessLines(already, agreed), fresh: accessLines(fresh, agreed) };
 }
 
 /** Whether anything in it is a lot, so that *no* is highlighted. */

@@ -188,7 +188,7 @@ runs by itself on a site it was just given works at once (measured).
   version isn't downloaded again at each check.
 - **A manifest Chord can't read** (Chromium allows comments in one, `JSON.parse` doesn't): refused as you add it, and as it updates. The old
   version runs on. There's no card for it, since there's no list to say yes to.
-- **Where you're told:** a toast with *Review*, once for each new list, and a row in Settings. Never a card by itself while you're
+- **Where you're told:** a toast with *Review*, once for each thing that's asked, in its window once you're in it, and a row in Settings. Never a card by itself while you're
   doing something else.
 - ***Update*:** downloaded and checked again. If the store has a newer one by then, the card is for that one.
 - ***Keep the old version*** keeps it for good, until an update asks for something else. A newer version with the same list stays held
