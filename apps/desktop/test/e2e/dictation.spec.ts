@@ -222,7 +222,10 @@ test('words with no speech behind them aren’t put in the box, and are if you s
   await click(panel.getByRole('button', { name: 'Dictate' }));
   await expect(panel.getByText('0:01')).toBeVisible();
   await press('Enter');
-  const line = panel.getByRole('alert');
+  // Nothing went wrong: no alert, and said when it's quiet.
+  const line = panel.getByRole('paragraph').filter({ hasText: 'Maybe heard' });
+  await expect(shell.getByTestId('announcer')).toContainText('Maybe heard: “with the other one.” Put it in?');
+  await expect(panel.getByRole('alert')).toHaveCount(0);
   await expect(line).toContainText('Maybe heard: “with the other one.”');
   await panel.screenshot({ path: join(capturesDir, 'dictation-left-out.png') });
   await expect(box).toHaveValue('Compare this');

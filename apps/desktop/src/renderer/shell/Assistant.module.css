@@ -1174,16 +1174,26 @@
   font: var(--text-small);
 }
 
-.dictationProblem {
+.dictationProblem,
+.dictationMaybe {
   color: var(--color-fg);
 }
 
-.dictationProblem svg {
+.dictationProblem svg,
+.dictationMaybe svg {
   flex: none;
+}
+
+.dictationProblem svg {
   color: var(--color-danger);
 }
 
-.dictationProblem span {
+.dictationMaybe svg {
+  color: var(--color-fg-muted);
+}
+
+.dictationProblem span,
+.dictationMaybe span {
   flex: 1;
 }
 

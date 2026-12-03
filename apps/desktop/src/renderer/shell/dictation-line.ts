@@ -22,22 +22,22 @@ const LEFT = 60;
 
 export interface Line {
   text: string;
-  /** Something went wrong: said at once by a screen reader. */
-  problem: boolean;
+  /** `problem`: something went wrong, said at once by a screen reader. `maybe`: words to put in or not, said when it's quiet. `soon`: it's about to stop. */
+  kind: 'problem' | 'maybe' | 'soon';
   /** The way out, when there's one. */
   button: { label: string; says: DictationAction } | null;
 }
 
 export function lineFor(shown: Shown, platform: Platform): Line | null {
-  if (shown.is === 'listening') return shown.soon ? { text: SOON_LINE, problem: false, button: null } : null;
-  if (shown.is === 'busy') return { text: 'You’re already dictating in another window.', problem: true, button: null };
-  if (shown.is === 'unheard') return { text: `That didn’t start it. Hold ${formatKeys('Ctrl+Shift+D', platform)} in the message box instead.`, problem: true, button: null };
+  if (shown.is === 'listening') return shown.soon ? { text: SOON_LINE, kind: 'soon', button: null } : null;
+  if (shown.is === 'busy') return { text: 'You’re already dictating in another window.', kind: 'problem', button: null };
+  if (shown.is === 'unheard') return { text: `That didn’t start it. Hold ${formatKeys('Ctrl+Shift+D', platform)} in the message box instead.`, kind: 'problem', button: null };
   if (shown.is !== 'failed') return null;
   const { why, kept, left } = shown;
   // The words themselves, so you see at a glance whether you said them.
-  if (left || why === 'part') return { text: `${why === 'nothing' ? 'Maybe heard' : 'Left out'}: “${left.length > LEFT ? `${left.slice(0, LEFT).trimEnd()}…` : left}”`, problem: true, button: { label: 'Put it in', says: 'again' } };
+  if (left || why === 'part') return { text: `${why === 'nothing' ? 'Maybe heard' : 'Left out'}: “${left.length > LEFT ? `${left.slice(0, LEFT).trimEnd()}…` : left}”`, kind: 'maybe', button: { label: 'Put it in', says: 'again' } };
   const text = PROBLEMS[why] + (why === 'refused' ? (REFUSED[platform] ?? '') : '');
-  if (why === 'refused' && DICTATION_SETTINGS[platform]) return { text, problem: true, button: { label: 'Open Settings', says: 'settings' } };
+  if (why === 'refused' && DICTATION_SETTINGS[platform]) return { text, kind: 'problem', button: { label: 'Open Settings', says: 'settings' } };
   // What's kept is written down; otherwise you say it again.
-  return { text, problem: true, button: { label: 'Try again', says: kept ? 'again' : 'start' } };
+  return { text, kind: 'problem', button: { label: 'Try again', says: kept ? 'again' : 'start' } };
 }

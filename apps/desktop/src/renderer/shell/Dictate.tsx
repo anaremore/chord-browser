@@ -42,6 +42,8 @@ export function useDictation(has: boolean, input: RefObject<HTMLTextAreaElement 
       if (soon) announce(SOON_LINE);
       else if (sign.is === 'listening') announce('Listening');
       else if (sign.is === 'working') announce('Writing it down');
+      // Nothing went wrong, so it's said when it's quiet. (A problem's line is an alert of its own.)
+      else if (sign.is === 'failed' && sign.left) announce(`${lineFor(sign, 'linux')!.text} Put it in?`);
       setShown(sign.is === 'failed' ? sign : sign.is === 'listening' ? { is: 'listening', soon } : { is: sign.is });
     });
     const offWords = api.dictation.onWords(({ text }) => {
@@ -178,11 +180,12 @@ export function DictationLive({ dictating: { shown, say } }: { dictating: Dictat
 export function DictationLine({ dictating: { shown, say }, platform }: { dictating: Dictating; platform: Platform }) {
   const line = lineFor(shown, platform);
   if (!line) return null;
-  if (!line.problem) return <p className={styles.dictationLine}>{line.text}</p>;
+  if (line.kind === 'soon') return <p className={styles.dictationLine}>{line.text}</p>;
   const { button } = line;
+  const problem = line.kind === 'problem';
   return (
-    <p className={`${styles.dictationLine} ${styles.dictationProblem}`} role="alert">
-      <TriangleAlert size={14} strokeWidth={2} aria-hidden />
+    <p className={`${styles.dictationLine} ${problem ? styles.dictationProblem : styles.dictationMaybe}`} role={problem ? 'alert' : undefined}>
+      {problem ? <TriangleAlert size={14} strokeWidth={2} aria-hidden /> : <Mic size={14} strokeWidth={2} aria-hidden />}
       <span>{line.text}</span>
       {button && (
         <button type="button" className={styles.quiet} onMouseDown={keep} onClick={() => say(button.says)}>

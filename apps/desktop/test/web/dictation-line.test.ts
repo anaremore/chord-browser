@@ -26,5 +26,5 @@ it.each<[Shown, Platform, string | null, string | null]>([
 ])('%j on %s: %s', (shown, platform, text, button) => {
   const line = lineFor(shown, platform);
   expect([line?.text ?? null, line?.button ? `${line.button.label}: ${line.button.says}` : null]).toEqual([text, button]);
-  if (line) expect(line.problem).toBe(shown.is !== 'listening');
+  if (line) expect(line.kind).toBe(shown.is === 'listening' ? 'soon' : shown.is === 'failed' && shown.left ? 'maybe' : 'problem');
 });
