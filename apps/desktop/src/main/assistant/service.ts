@@ -404,9 +404,12 @@ export class AssistantService {
   private deleter: CodexSession | null = null;
   /** Something was run in WSL, or asked of it, since launch: it's up. Never started only to delete. */
   private wslUp = false;
+  /**
+   * Chats whose last save failed, by id, as they are in memory: that's what's true of them, until it's saved: also when
+   * one is read again. Once more as Chord quits, or nothing would know the id of an app's copy, or what it was told.
+   */
+  private readonly unsaved = new Map<string, AssistantThread>();
   /** Chats that were deleted: what was on its way for one (its app starting, a reply's last words) doesn't save it again. */
-  /** Chats whose last save failed: once more as Chord quits, or nothing would know the id of an app's copy. */
-  private readonly unsaved = new Set<AssistantThread>();
   private readonly gone = new Set<string>();
   /** The last write of panel.json. */
   private panelSaved: Promise<void> = Promise.resolve();
@@ -699,7 +702,8 @@ export class AssistantService {
     if (!result.thread) return this.fresh(chordId);
     // Deleted, and back (an import's Undo).
     this.gone.delete(threadId);
-    const state = this.blank(chordId, result.thread);
+    // (One whose last save failed goes on as it was, so there are never two, with the older saved over the newer.)
+    const state = this.blank(chordId, this.unsaved.get(threadId) ?? result.thread);
     state.messages = result.messages ?? [];
     if (state.thread) {
       state.local = localPart(state.thread.provider, state.messages);
@@ -1982,11 +1986,11 @@ export class AssistantService {
       const row = appOf(thread, app);
       const told = joinFrom(row.told, from);
       if (!sameFrom(told, row.told)) {
-        thread.apps = withApp(thread.apps, { ...row, told });
-        const saved = !this.gone.has(thread.id) && (await this.persistence.assistant({ op: 'saveThread', thread }).then(() => true, () => false));
-        if (!saved) {
-          // Only what this one put there: a message given meanwhile has written more.
-          if (sameFrom(appOf(thread, app).told, told)) thread.apps = withApp(thread.apps, { ...appOf(thread, app), told: row.told });
+        const mine = { ...row, told };
+        thread.apps = withApp(thread.apps, mine);
+        if (!(await this.saveThread(thread))) {
+          // Only while it's as this one wrote it: a message given meanwhile, or a session's id, has written it again, and then it stays.
+          if (appOf(thread, app) === mine) thread.apps = withApp(thread.apps, row);
           return false;
         }
       }
@@ -2350,12 +2354,13 @@ export class AssistantService {
     this.schedulePush();
   }
 
-  private async saveThread(thread: AssistantThread): Promise<void> {
-    if (this.gone.has(thread.id)) return;
-    await this.persistence.assistant({ op: 'saveThread', thread }).then(
-      () => this.unsaved.delete(thread),
-      () => this.unsaved.add(thread),
-    );
+  /** Whether it's on the disk now. */
+  private async saveThread(thread: AssistantThread): Promise<boolean> {
+    if (this.gone.has(thread.id)) return false;
+    const ok = await this.persistence.assistant({ op: 'saveThread', thread }).then(() => true, () => false);
+    if (ok) this.unsaved.delete(thread.id);
+    else this.unsaved.set(thread.id, thread);
+    return ok;
   }
 
   private async refreshRecent(chordId: string): Promise<void> {
@@ -2830,7 +2835,10 @@ export class AssistantService {
     this.end(threadId);
     // A new one shows at once: asked for a view meanwhile, this would find the one that's going, or another, and show that.
     if (this.showing.get(chordId) === threadId) this.fresh(chordId);
-    const { removed = [], images = [] } = await this.persistence.assistant({ op: 'deleteThread', threadId }).catch(() => ({ removed: [], images: [] }));
+    const result = await this.persistence.assistant({ op: 'deleteThread', threadId }).catch(() => null);
+    // It's still there, and in the list of chats.
+    if (!result) return void this.gone.delete(threadId);
+    const { removed = [], images = [] } = result;
     this.leaveChats(removed);
     await this.images.remove(images, !this.launches.codex?.wsl);
     this.dropDrafts(threadId);
@@ -2867,6 +2875,7 @@ export class AssistantService {
 
   /** Whether they're gone. */
   async clearAll(): Promise<boolean> {
+    const goneBefore = new Set(this.gone);
     for (const [key, state] of [...this.threads]) {
       if (state.thread) this.end(state.thread.id);
       else this.leaveChat(state, true);
@@ -2876,12 +2885,14 @@ export class AssistantService {
     this.showing.clear();
     const result = await this.persistence.assistant({ op: 'deleteAll' }).catch(() => null);
     if (!result) {
-      // They're all still there, and the panels show them again (`load` takes each back): never as if they were gone.
+      // They're all still there, and the panels show them again: never as if they were gone.
+      for (const id of [...this.gone]) if (!goneBefore.has(id)) this.gone.delete(id);
       this.recent.clear();
       this.schedulePush();
       return false;
     }
     this.leaveChats(result.removed ?? []);
+    this.unsaved.clear();
     await rm(join(this.root, 'images'), { recursive: true, force: true }).catch(() => {});
     this.thumbs.clear();
     this.recent.clear();
@@ -2957,10 +2968,18 @@ export class AssistantService {
 
   /** Chats that went, every copy of theirs: the list is saved as one, before the first is deleted. `now`: not waited for at launch. */
   private leaveChats(threads: readonly AssistantThread[], now = true): void {
-    this.leaveCopies(
-      threads.flatMap((t) => sessionsOf(t).flatMap(({ app, id }) => (app === 'ollama' ? [] : [{ provider: app, id, chat: t.id }]))),
-      now,
-    );
+    const copies = new Map<string, LeftCopy>();
+    const add = (t: AssistantThread) => {
+      for (const { app, id } of sessionsOf(t)) if (app !== 'ollama') copies.set(`${app} ${id}`, { provider: app, id, chat: t.id });
+    };
+    for (const t of threads) {
+      add(t);
+      // Also the ids that couldn't be saved: the disk doesn't have them.
+      const kept = this.unsaved.get(t.id);
+      if (kept) add(kept);
+      this.unsaved.delete(t.id);
+    }
+    this.leaveCopies([...copies.values()], now);
   }
 
   private leaveCopies(copies: readonly LeftCopy[], now = true): void {
@@ -3166,7 +3185,7 @@ export class AssistantService {
       // The turn is over here: its process ending below never saves it as failed, nor sends what's queued after it.
       state.streaming = null;
     }
-    for (const thread of this.unsaved) saves.push(this.saveThread(thread));
+    for (const thread of this.unsaved.values()) saves.push(this.saveThread(thread));
     for (const id of [...this.live.keys()]) this.drop(id);
     this.deleter?.close();
     // What's still to be deleted is in panel.json before Chord goes.

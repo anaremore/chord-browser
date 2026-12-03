@@ -598,7 +598,7 @@ describe('an earlier question, edited and sent again', () => {
     await settle();
     expect(t.asks().at(-1)).toEqual(['What is this, really?', 'unknown']);
     // Sent: nothing of it is left on the disk.
-    await vi.waitFor(() => expect(t.saved()).toMatchObject({ drafts: {}, draftFrom: {} }));
+    await vi.waitFor(() => expect([t.saved().drafts, t.saved().draftFrom]).toEqual([{}, {}]));
   });
 
   // ↑ in an empty box, which brings back the words and not the image.
@@ -719,7 +719,7 @@ describe('an earlier question, edited and sent again', () => {
     await t.box('draft', 'Edited');
     await vi.waitFor(() => expect(t.saved()).toMatchObject({ drafts: { [id]: 'Edited' }, draftFrom: { [id]: null } }));
     await go(t);
-    await vi.waitFor(() => expect(t.saved()).toMatchObject({ drafts: {}, draftFrom: {} }));
+    await vi.waitFor(() => expect([t.saved().drafts, t.saved().draftFrom]).toEqual([{}, {}]));
   });
 });
 
@@ -756,6 +756,198 @@ describe('with a site kept here, at each of the service’s two ways out', () =>
     expect((await session.events.onTool('outline', {})).text).toBe('OUTLINE');
     session.events.onTurnEnd({ status: 'done' });
     expect(await going).toMatchObject({ ok: true });
+  });
+});
+
+// B1 of the verify of #804: a chat that couldn't be saved, dropped from memory and read again, was saved over the newer one as Chord quit.
+describe('a chat whose save failed, and is read again', () => {
+  const toldClaude = (t: Awaited<ReturnType<typeof started>>) => appOf(t.chat().thread, 'claude').told;
+  it.each<[string, (t: Awaited<ReturnType<typeof started>>) => Promise<unknown>, Parameters<typeof started>[1]]>([
+    ['after a Clear all chats that failed too', async (t) => expect(await t.service.clearAll()).toBe(false), []],
+    ['after an import', (t) => t.service.importChanged(), [{ thread: { id: 'file', chordId: 'c1', title: 'x', provider: 'claude', model: null, providerSessionId: null, scope: 'ask', createdAt: 1, updatedAt: 1, lastUsedAt: Date.now(), importedAt: 5 } as AssistantThread, messages: [] }]],
+  ])('%s: its session goes on, and what the app is told from then on stays written down', async (_what, dropped, saved) => {
+    const t = await started('claude', saved);
+    await t.ask('One');
+    const real = t.own.persistence.assistant;
+    t.own.persistence.assistant = async (op) => (op.op === 'saveThread' || op.op === 'deleteAll' ? Promise.reject(new Error('disk full')) : real(op));
+    t.of('claude')[0]!.events.onSessionId('claude-session-1');
+    await t.answer('claude', 'First.');
+    expect(t.chat().thread.providerSessionId).toBeNull();
+    await dropped(t);
+    t.own.persistence.assistant = real;
+    // There's room again, and it's read again.
+    await t.ask('Two');
+    const session = t.of('claude').at(-1)!;
+    expect(session.resumeId).toBe('claude-session-1');
+    reads('https://bank.example/');
+    await session.events.onTool('read_tab', { tab_id: 't1' });
+    expect(toldClaude(t)).toContain('bank.example');
+    await t.service.quit();
+    expect(toldClaude(t)).toContain('bank.example');
+    expect(t.chat().thread.providerSessionId).toBe('claude-session-1');
+  });
+
+  it('still not saved when it’s read again: it goes on as it was, and is saved when that’s possible', async () => {
+    const t = await started('claude');
+    await t.ask('One');
+    const real = t.own.persistence.assistant;
+    t.own.persistence.assistant = async (op) => (op.op === 'saveThread' || op.op === 'deleteAll' ? Promise.reject(new Error('disk full')) : real(op));
+    t.of('claude')[0]!.events.onSessionId('claude-session-1');
+    await t.answer('claude', 'First.');
+    await t.service.clearAll();
+    await t.ask('Two');
+    expect(t.of('claude').at(-1)!.resumeId).toBe('claude-session-1');
+    t.own.persistence.assistant = real;
+    await t.service.quit();
+    expect(t.chat().thread.providerSessionId).toBe('claude-session-1');
+  });
+
+  it('once it’s saved it isn’t saved again as Chord quits, and one that’s deleted isn’t either', async () => {
+    const quitting = async (meanwhile: (t: Awaited<ReturnType<typeof started>>) => unknown) => {
+      const t = await started('claude');
+      await t.ask('One');
+      await t.answer('claude', 'First.');
+      const real = t.own.persistence.assistant;
+      t.own.persistence.assistant = async (op) => (op.op === 'saveThread' ? Promise.reject(new Error('disk full')) : real(op));
+      await t.act({ do: 'scope', scope: 'all' });
+      t.own.persistence.assistant = real;
+      await meanwhile(t);
+      const ops: string[] = [];
+      t.own.persistence.assistant = async (op) => (ops.push(op.op), real(op));
+      await t.service.quit();
+      return ops.filter((op) => op === 'saveThread');
+    };
+    expect(await quitting(() => undefined)).toEqual(['saveThread']);
+    expect(await quitting((t) => t.act({ do: 'scope', scope: 'ask' }))).toEqual([]);
+    expect(await quitting((t) => t.act({ do: 'delete', threadId: t.chat().thread.id }))).toEqual([]);
+    expect(await quitting((t) => t.service.clearAll())).toEqual([]);
+    expect(await quitting((t) => t.service.importChanged([t.chat().thread]))).toEqual([]);
+  });
+
+  const diskFull = (t: Awaited<ReturnType<typeof started>>, ...ops: string[]) => {
+    const real = t.own.persistence.assistant;
+    t.own.persistence.assistant = async (op) => (ops.includes(op.op) ? Promise.reject(new Error('disk full')) : real(op));
+    return () => void (t.own.persistence.assistant = real);
+  };
+  /** A chat that has an answer, whose session's id couldn't be saved. */
+  const unsavedId = async () => {
+    const t = await started('claude');
+    await t.ask('One');
+    const room = diskFull(t, 'saveThread');
+    t.of('claude')[0]!.events.onSessionId('claude-session-1');
+    await t.answer('claude', 'First.');
+    room();
+    expect(t.chat().thread.providerSessionId).toBeNull();
+    return t;
+  };
+
+  it.each<[string, (t: Awaited<ReturnType<typeof started>>) => Promise<unknown>, string]>([
+    ['Delete', (t) => t.act({ do: 'delete', threadId: t.chat().thread.id }), 'deleteThread'],
+    ['Clear all chats', (t) => t.service.clearAll(), 'deleteAll'],
+  ])('a %s that fails, and Chord quits: it’s saved all the same', async (_what, going, op) => {
+    const t = await unsavedId();
+    const room = diskFull(t, op);
+    await going(t);
+    room();
+    await t.service.quit();
+    expect(t.chat().thread.providerSessionId).toBe('claude-session-1');
+  });
+
+  it('a Clear all chats that fails, and one that doesn’t: nothing is written again as Chord quits', async () => {
+    const t = await unsavedId();
+    const room = diskFull(t, 'deleteAll');
+    expect(await t.service.clearAll()).toBe(false);
+    room();
+    expect(await t.service.clearAll()).toBe(true);
+    expect(t.threads.size).toBe(0);
+    await t.service.quit();
+    expect(t.threads.size).toBe(0);
+  });
+
+  it('nor is a chat that was never on the disk', async () => {
+    const t = await started('claude');
+    const room = diskFull(t, 'saveThread', 'saveGiven', 'saveMessage', 'deleteAll');
+    await t.act({ do: 'send', text: 'One' });
+    expect(t.threads.size).toBe(0);
+    expect(await t.service.clearAll()).toBe(false);
+    room();
+    expect(await t.service.clearAll()).toBe(true);
+    await t.service.quit();
+    expect(t.threads.size).toBe(0);
+  });
+
+  it('taken away by an import’s Undo, and brought back: it doesn’t go on with a session whose copy went', async () => {
+    const t = await unsavedId();
+    const chat = structuredClone(t.chat());
+    const { thread } = chat;
+    vi.spyOn(t.service, 'deleteProviderCopy').mockResolvedValue(true);
+    t.threads.delete(thread.id);
+    await t.service.importChanged([thread]);
+    t.threads.set(thread.id, chat);
+    await t.act({ do: 'open', threadId: thread.id });
+    await t.ask('Two');
+    expect(t.of('claude').at(-1)!.resumeId).toBeNull();
+  });
+
+  it('a chat deleted as its message was on its way isn’t back after a Clear all chats that fails', async () => {
+    const t = await started('claude');
+    const real = t.own.persistence.assistant;
+    let held: (() => void) | null = null;
+    t.own.persistence.assistant = async (op) => {
+      const out = await real(op);
+      if (op.op === 'saveGiven' && !held) await new Promise<void>((r) => (held = r));
+      return out;
+    };
+    const sending = t.act({ do: 'send', text: 'One' });
+    await vi.waitFor(() => expect(held).not.toBeNull());
+    await t.act({ do: 'delete', threadId: t.chat().thread.id });
+    const room = diskFull(t, 'deleteAll');
+    expect(await t.service.clearAll()).toBe(false);
+    room();
+    held!();
+    await sending;
+    await settle();
+    expect(t.of('claude').flatMap((s) => s.sent)).toEqual([]);
+    await t.service.quit();
+    expect(t.threads.size).toBe(0);
+  });
+
+  it('a chat that couldn’t be deleted is there again, and what’s new in it is saved', async () => {
+    const t = await started('claude');
+    await t.ask('One');
+    await t.answer('claude', 'First.');
+    const id = t.chat().thread.id;
+    const real = t.own.persistence.assistant;
+    t.own.persistence.assistant = async (op) => (op.op === 'deleteThread' ? Promise.reject(new Error('disk full')) : real(op));
+    await t.act({ do: 'delete', threadId: id });
+    t.own.persistence.assistant = real;
+    expect(t.threads.has(id)).toBe(true);
+    const { threads } = await t.view();
+    expect(threads.map((r) => r.id)).toContain(id);
+    await t.act({ do: 'open', threadId: id });
+    await t.ask('Two');
+    expect(t.texts().filter((m) => m.threadId === id)).toHaveLength(3);
+  });
+});
+
+// Found by the simulation: what's deleted went by the disk, which didn't have the id.
+describe('a chat whose session’s id couldn’t be saved, and is deleted', () => {
+  it.each<[string, (t: Awaited<ReturnType<typeof started>>) => unknown]>([
+    ['deleted by itself', (t) => t.act({ do: 'delete', threadId: t.chat().thread.id })],
+    ['cleared with all the others', (t) => t.service.clearAll()],
+    ['taken away by an import’s Undo', (t) => t.service.importChanged([t.chat().thread])],
+  ])('%s: the app’s copy goes too', async (_what, gone) => {
+    const t = await started('claude');
+    await t.ask('One');
+    const real = t.own.persistence.assistant;
+    t.own.persistence.assistant = async (op) => (op.op === 'saveThread' ? Promise.reject(new Error('disk full')) : real(op));
+    t.of('claude')[0]!.events.onSessionId('claude-session-1');
+    await t.answer('claude', 'First.');
+    t.own.persistence.assistant = real;
+    expect(t.chat().thread.providerSessionId).toBeNull();
+    const deleted = vi.spyOn(t.service, 'deleteProviderCopy').mockResolvedValue(true);
+    await gone(t);
+    await vi.waitFor(() => expect(deleted.mock.calls.map(([copy]) => [copy.provider, copy.providerSessionId])).toEqual([['claude', 'claude-session-1']]));
   });
 });
 

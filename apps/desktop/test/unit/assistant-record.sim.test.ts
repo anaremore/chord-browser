@@ -63,8 +63,10 @@ async function run(seed: number, steps: number): Promise<{ problems: string[]; t
   const raw = (text: string, ...values: (string | number | null)[]) => (db as unknown as { sql(t: string): { run(...v: unknown[]): void } }).sql(text).run(...values);
   /** The chance that a save fails, while one may. */
   let failing = 0;
+  let clearFails = false;
   const store = {
     assistant: async (op: { op: string }) => {
+      if (op.op === 'deleteAll' && clearFails) throw new Error('disk full');
       if (SAVES.has(op.op) && failing > 0 && rng.chance(failing)) throw new Error('disk full');
       return structuredClone(db.assistant(op as never));
     },
@@ -248,16 +250,22 @@ async function run(seed: number, steps: number): Promise<{ problems: string[]; t
       say('retries');
       await app.act({ do: 'retry' });
       await settle();
-    } else if (roll < 0.94) {
+    } else if (roll < 0.93) {
       const id = await shownChat();
       const asked = id ? saved(id).messages.filter((m) => m.body.role === 'user') : [];
       if (!asked.length) continue;
       say('edits an earlier question');
       await app.act({ do: 'reuse', messageId: rng.pick(asked).id, images: rng.chance(0.5) });
-    } else if (roll < 0.95) {
+    } else if (roll < 0.945) {
       say('an import lands');
       await app.service.importChanged();
-    } else if (roll < 0.97) {
+    } else if (roll < 0.965) {
+      clearFails = rng.chance(0.75);
+      say(clearFails ? 'a Clear all chats that fails' : 'Clear all chats');
+      const cleared = await app.service.clearAll();
+      if (cleared === clearFails) problems.push(`Clear all chats said ${cleared}`);
+      clearFails = false;
+    } else if (roll < 0.98) {
       failing = 0;
       say('relaunches');
       await restart();
