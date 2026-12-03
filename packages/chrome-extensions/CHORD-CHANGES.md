@@ -90,7 +90,8 @@ Extensions are told apart, and given what they ask for, as in Chrome.
 - **`src/browser/api/storage.ts`**, **`lib/storage-area/index.ts`**: `storage.session.setAccessLevel` works.
 - **`src/browser/api/lib/native-messaging-host.ts`**, **`runtime.ts`**: a native host is its page's or service worker's: it hears only from
   it, and stops when that goes or its extension unloads, also while still starting: its input is closed, so it still reads
-  what was said last, and it's made to stop after 2 s. Its manifest has to be of the name asked for, and on Windows its path can be from
+  what was said last, and it's made to stop after 2 s. One still there as Chord quits is told
+  to stop then. Its manifest has to be of the name asked for, and on Windows its path can be from
   the manifest's folder. What it wrote as
   it exited is still heard, and at most 64 MB waits for one that doesn't read. A service worker is kept running while a port is
   open. `sendNativeMessage` fails when its host exits without an answer; before, it waited for good. Chrome's own messages say why.
@@ -105,4 +106,7 @@ Extensions are told apart, and given what they ask for, as in Chrome.
 
 - one with `cookies` whose sites are optional, or that has only `activeTab`, can't reach any cookies;
 - a Manifest V2 one with only `activeTab` can't use `tabs.insertCSS`;
+- in a window an extension made or its action's popup (Chord opens those pages' links itself, `apps/desktop/src/main/extensions/links.ts`):
+  - a page another extension lists for websites only (`matches`) isn't opened, nor any extension's from a website shown there;
+  - a website framed inside the extension's own page can have that extension's own pages opened: which frame asked isn't known;
 - an API behind an optional permission (`contextMenus`, `notifications`, `webNavigation`, `cookies`, native messaging) isn't there.

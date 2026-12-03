@@ -192,6 +192,23 @@ const ownerOf = (event: ExtensionEvent): Owner => {
   }
 }
 
+/** Every host's process that's there. Those left as Chord quits are told to stop: a timer would never fire by then. */
+const running = new Set<ReturnType<typeof spawn>>()
+const track = (host: ReturnType<typeof spawn>) => {
+  if (running.size === 0) app.on('quit', stopAll)
+  running.add(host)
+  const gone = () => {
+    running.delete(host)
+    if (running.size === 0) app.off('quit', stopAll)
+  }
+  host.once('exit', gone)
+  // One that never started has no exit.
+  host.once('error', () => host.pid === undefined && gone())
+}
+const stopAll = () => {
+  for (const host of running) host.kill()
+}
+
 /** One native host's process, from its launch to its end. `ended` is called once, whatever ends it. */
 export class NativeMessagingHost {
   private process?: ReturnType<typeof spawn>
@@ -224,7 +241,7 @@ export class NativeMessagingHost {
     const host = this.process
     this.process = undefined
     if (host && host.exitCode === null && host.signalCode === null) {
-      host.stdin!.end()
+      host.stdin?.end()
       const made = setTimeout(() => host.kill('SIGKILL'), GRACE_MS)
       host.once('exit', () => clearTimeout(made))
     }
@@ -254,17 +271,19 @@ export class NativeMessagingHost {
     d('launch: spawning %s for %s', config.path, this.extensionId)
     const host = spawn(config.path, [extensionUrl], { shell: false })
     this.process = host
-
-    host.stdout!.on('data', this.receive)
-    host.stderr!.on('data', (data) => {
-      d('stderr: %s', data.toString())
-    })
-    // Written to as it goes: never an error of Chord's.
-    host.stdin!.on('error', (error) => d('stdin: %s', error))
+    // First: one that can't be started says so here, and may have no input or output at all.
     host.on('error', (error) => {
       d('error: %s', error)
       this.end(NATIVE_ERRORS.failed)
     })
+    track(host)
+
+    host.stdout?.on('data', this.receive)
+    host.stderr?.on('data', (data) => {
+      d('stderr: %s', data.toString())
+    })
+    // Written to as it goes: never an error of Chord's.
+    host.stdin?.on('error', (error) => d('stdin: %s', error))
     // Over once its output is: an answer it wrote as it exited can come after the exit.
     host.on('close', () => this.end(NATIVE_ERRORS.exited))
     host.on('exit', (code) => {
@@ -291,10 +310,10 @@ export class NativeMessagingHost {
 
   private write(frame: Buffer) {
     if (this.over) return
-    const waiting = this.process ? this.process.stdin!.writableLength : this.pendingBytes
+    const waiting = this.process ? (this.process.stdin?.writableLength ?? 0) : this.pendingBytes
     if (waiting + frame.length > MAX_WAITING_BYTES) return this.end(NATIVE_ERRORS.badMessage)
     if (this.process) {
-      this.process.stdin!.write(frame)
+      this.process.stdin?.write(frame)
     } else {
       this.pending.push(frame)
       this.pendingBytes += frame.length

@@ -8,18 +8,30 @@ import type { WebContents } from 'electron';
 /** The manifest's list of pages others may open: by extension in Manifest V3, for everyone in Manifest V2. */
 export type WebAccessible = readonly (string | { resources?: readonly string[]; extension_ids?: readonly string[]; use_dynamic_url?: boolean })[];
 
+/** Whether a path is one of a pattern's, `*` for any run: each part found in order after the one before, so a long path takes no longer than it is. */
+function matches(pattern: string, pathname: string): boolean {
+  const parts = `/${pattern.replace(/^\//, '')}`.split('*');
+  const first = parts.shift()!;
+  if (parts.length === 0) return pathname === first;
+  const last = parts.pop()!;
+  if (!pathname.startsWith(first) || pathname.length < first.length + last.length || !pathname.endsWith(last)) return false;
+  const end = pathname.length - last.length;
+  let at = first.length;
+  for (const part of parts) {
+    const found = pathname.indexOf(part, at);
+    if (found < 0 || found + part.length > end) return false;
+    at = found + part.length;
+  }
+  return true;
+}
+
 const EXTENSION = /^chrome-extension:\/\/([a-p]{32})$/;
 
 /** Whether a page in an extension is one another extension may open, by its manifest. Websites' own share (`matches`) isn't looked at. */
 export function isWebAccessible(list: unknown, pathname: string, openerId: string): boolean {
   // Written so as to be another path once it's read: never.
   if (!Array.isArray(list) || /%(2e|2f|5c)/i.test(pathname)) return false;
-  const listed = (patterns: readonly unknown[]) =>
-    patterns.some((pattern) => {
-      if (typeof pattern !== 'string') return false;
-      const parts = pattern.replace(/^\//, '').split('*').map((part) => part.replace(/[\\^$+?.()|[\]{}]/g, '\\$&'));
-      return new RegExp(`^/${parts.join('.*')}$`).test(pathname);
-    });
+  const listed = (patterns: readonly unknown[]) => patterns.some((pattern) => typeof pattern === 'string' && matches(pattern, pathname));
   return (list as WebAccessible).some((entry) => {
     if (typeof entry === 'string') return listed([entry]);
     if (!entry || entry.use_dynamic_url || !Array.isArray(entry.resources) || !Array.isArray(entry.extension_ids)) return false;

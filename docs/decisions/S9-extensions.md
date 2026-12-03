@@ -190,6 +190,9 @@ Option (b), the Patron License, costs a recurring sponsorship and doesn't cover 
   - **Limits until then** *(2026-12-03)*: an extension has what its manifest requires, and no more. One whose sites or APIs are optional, or
     that counts on `activeTab`, does less than in Chrome: no cookies of those sites, no `tabs.insertCSS`, no API it would have asked for. See
     `packages/chrome-extensions/CHORD-CHANGES.md`.
+  - **An extension's own windows** *(2026-12-03)*: its action's popup and the windows it makes open websites, its own pages, and pages another
+    extension lists for it. Two limits: a page listed for websites only isn't opened there, and a website framed inside the extension's own
+    page can have that extension's pages opened, as main can't tell which frame asked.
 - **Keyboard:**
   - Extension `commands` register in Chord's shortcut registry as page-first keys, unassigned unless `suggested_key` is set.
   - `_execute_action` opens the popup.
