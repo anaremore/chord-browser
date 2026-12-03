@@ -40,7 +40,8 @@ export declare class BrowserActionAPI {
             };
         }[];
     };
-    activateClick(details: ActivateDetails): void;
+    /** Chord: `yours`: you clicked it, rather than the extension opening its own popup. */
+    activateClick(details: ActivateDetails, yours?: boolean): void;
     private openPopup;
     private onUpdate;
 }
