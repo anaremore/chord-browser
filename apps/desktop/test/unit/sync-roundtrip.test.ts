@@ -717,6 +717,26 @@ describe('the Never read list merges site by site', { timeout: 20_000 }, () => {
     await relaunchedTwice(['bank.example', 'mail.example']);
   });
 
+  it('a site only older Chords had, taken off there: it goes here', async () => {
+    const first = await launch();
+    await yours(first.controller, ['bank.example']);
+    await read(first.worker, B, [older(['mail.example'])]);
+    await vi.waitFor(() => expect(sites()).toEqual(['bank.example', 'mail.example']), { timeout: 6_000 });
+    await read(first.worker, B, [older([])]);
+    await vi.waitFor(() => expect(sites()).toEqual(['bank.example']), { timeout: 6_000 });
+  });
+
+  it('a site an older Chord lost, with its own field in the copy it kept: back once that Chord is updated', async () => {
+    await launch();
+    // As the older one left it: the copy has both records; its own list is the newest, as a whole.
+    db.atomically(() => db.sync.merge([theirs(['bank.example'])], Date.now()));
+    db.atomically(() => db.sync.merge([older(['mail.example'])], Date.now()));
+    const left = { ...state.settings.assistant, neverSites: ['mail.example'] };
+    db.write([{ k: 'setting', id: 'assistant', value: left, origin: 'sync' } as WriteOp]);
+    await launch({ fromDisk: true });
+    await vi.waitFor(() => expect(sites()).toEqual(['bank.example', 'mail.example']), { timeout: 6_000 });
+  });
+
   it('a site that only an older Chord’s list had, taken off here: it stays off, with that list still in the copy', async () => {
     const first = await launch();
     await read(first.worker, B, [older(['mail.example', 'bank.example'])]);
