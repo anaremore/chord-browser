@@ -176,13 +176,18 @@ function Blocks({ blocks, onLink, marks }: { blocks: readonly Block[]; onLink(ur
             </div>
           );
         if (block.is === 'list') {
-          const List = block.ordered ? 'ol' : 'ul';
-          return (
-            <List key={n}>
-              {block.items.map((item, m) => (
-                <li key={m}>{inline(item)}</li>
-              ))}
-            </List>
+          const items = block.items.map((item, m) => (
+            <li key={m}>
+              {inline(item.text)}
+              {item.within.length > 0 && <Blocks blocks={item.within} onLink={onLink} marks={marks} />}
+            </li>
+          ));
+          return block.ordered ? (
+            <ol key={n} start={block.start}>
+              {items}
+            </ol>
+          ) : (
+            <ul key={n}>{items}</ul>
           );
         }
         return (

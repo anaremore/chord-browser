@@ -513,6 +513,12 @@
   padding-inline-start: var(--space-5);
 }
 
+/* A point's own list, close under it. */
+.reply li > ul,
+.reply li > ol {
+  margin-block-end: 0;
+}
+
 .reply code,
 .reply pre {
   border-radius: var(--radius-xs);

@@ -3,22 +3,31 @@ import { describe, expect, it } from 'vitest';
 import { replyBlocks, type Block } from '../../src/renderer/shell/reply-blocks';
 
 const text = (t: string): Block => ({ is: 'text', text: t });
+const bullets = (...items: (string | [string, ...Block[]])[]): Block => ({ is: 'list', ordered: false, start: 1, items: items.map((i) => (typeof i === 'string' ? { text: i, within: [] } : { text: i[0], within: i.slice(1) as Block[] })) });
+const numbers = (start: number, ...items: Parameters<typeof bullets>): Block => ({ ...(bullets(...items) as Extract<Block, { is: 'list' }>), ordered: true, start });
 const divider: Block = { is: 'divider' };
 
 describe('a reply’s blocks', () => {
   it.each<[string, string, Block[]]>([
     ['text', 'One.\nStill one.\n\nTwo.', [text('One.\nStill one.'), text('Two.')]],
-    ['a heading, a list and code', '## Head\n- a\n* b\n\n1. c\n2. d\n```ts\nx > 1 | 2\n---\n```\nend', [{ is: 'heading', text: 'Head' }, { is: 'list', ordered: false, items: ['a', 'b'] }, { is: 'list', ordered: true, items: ['c', 'd'] }, { is: 'code', text: 'x > 1 | 2\n---' }, text('end')]],
+    ['a heading, a list and code', '## Head\n- a\n* b\n\n1. c\n2. d\n```ts\nx > 1 | 2\n---\n```\nend', [{ is: 'heading', text: 'Head' }, bullets('a', 'b'), numbers(1, 'c', 'd'), { is: 'code', text: 'x > 1 | 2\n---' }, text('end')]],
     ['code that never ends', '```\nx', [{ is: 'code', text: 'x' }]],
 
+    ['bullets under numbered points, further in', '1. **A**\n   - x\n   - y\n2. B\n    * z', [numbers(1, ['**A**', bullets('x', 'y')], ['B', bullets('z')])]],
+    ['and not further in: the numbers go on', '1. A\n- x\n2. B\n- y', [numbers(1, 'A'), bullets('x'), numbers(2, 'B'), bullets('y')]],
+    ['numbered points with words or an empty line between them', '1. A\n\n2. B\nWords.\n3. C', [numbers(1, 'A'), numbers(2, 'B'), text('Words.'), numbers(3, 'C')]],
+    ['a point’s own words and code, also after an empty line', '1. A\n   more\n\n   ```\n   x\n     y\n   ```\n2. B', [numbers(1, ['A', text('more'), { is: 'code', text: 'x\n  y' }], 'B')]],
+    ['three deep, and back', '- a\n  - b\n    - c\n- d', [bullets(['a', bullets(['b', bullets('c')])], 'd')]],
+    ['all of it a little in', '  - a\n  - b', [bullets('a', 'b')]],
+
     ['a quotation', '> Hey.', [{ is: 'quote', blocks: [text('Hey.')] }]],
-    ['one with several lines, an empty one, and a list', 'He wrote:\n> One\n>two\n>\n> - a\n> - b\nAfter.', [text('He wrote:'), { is: 'quote', blocks: [text('One\ntwo'), { is: 'list', ordered: false, items: ['a', 'b'] }] }, text('After.')]],
+    ['one with several lines, an empty one, and a list', 'He wrote:\n> One\n>two\n>\n> - a\n> - b\nAfter.', [text('He wrote:'), { is: 'quote', blocks: [text('One\ntwo'), bullets('a', 'b')] }, text('After.')]],
     ['one in another', '> a\n>> b', [{ is: 'quote', blocks: [text('a'), { is: 'quote', blocks: [text('b')] }] }]],
     ['one with nothing in it', '>\n> ', []],
     ['not one: more than, in a sentence', '5 > 3\na -> b', [text('5 > 3\na -> b')]],
 
     ['dividers', 'a\n---\n***\n_ _ _\n- - -\nb', [text('a'), divider, divider, divider, divider, text('b')]],
-    ['one after a list', '- a\n---', [{ is: 'list', ordered: false, items: ['a'] }, divider]],
+    ['one after a list', '- a\n---', [bullets('a'), divider]],
     ['not one', '--\n**\n-- -x\n***bold***', [text('--\n**\n-- -x\n***bold***')]],
 
     ['a table', 'Here:\n| A | B | C | D |\n|---|:-:|--:|:--|\n| 1 | 2 | 3 | 4 |\nAfter.', [text('Here:'), { is: 'table', align: ['start', 'center', 'end', 'start'], head: ['A', 'B', 'C', 'D'], rows: [['1', '2', '3', '4']] }, text('After.')]],
@@ -40,6 +49,8 @@ describe('a reply’s blocks', () => {
     ['a row’s first bar', '| A | B |\n|---|---|\n|', [{ is: 'table', align: ['start', 'start'], head: ['A', 'B'], rows: [['']] }]],
     ['what begins a divider or a list', 'a\n--', [text('a')]],
     ['what begins a quotation', 'a\n>', [text('a')]],
+    ['what begins a point', '1. a\n2.', [numbers(1, 'a')]],
+    ['what begins a point’s own list', '1. a\n   -', [numbers(1, ['a'])]],
     ['the same in a quotation', '> a\n> --', [{ is: 'quote', blocks: [text('a')] }]],
     ['a quotation', '> a b', [{ is: 'quote', blocks: [text('a b')] }]],
     ['words, also with bars', 'a | b', [text('a | b')]],
@@ -57,6 +68,9 @@ describe('a reply’s blocks', () => {
   it.each<[string, string]>([
     ['quotations in quotations', '>'.repeat(100_000)],
     ['the same with spaces', '> '.repeat(50_000)],
+    ['lists in lists', Array.from({ length: 400 }, (_, n) => `${'  '.repeat(n)}- a`).join('\n')],
+    ['a point with more and more words', `- a\n${'  b\n'.repeat(150_000)}`],
+    ['points and empty lines', '- a\n\n  b\n\n'.repeat(10_000)],
     ['bars', '|'.repeat(100_000)],
     ['a table as wide as it’s long', `${'|a'.repeat(500)}\n${'|-'.repeat(500)}\n${'|\n'.repeat(40_000)}`],
     ['dashes and spaces', `${'- '.repeat(50_000)}x`],
@@ -68,7 +82,7 @@ describe('a reply’s blocks', () => {
   ])('nothing written can make it deep or huge: %s', (_what, written) => {
     const size = (blocks: Block[], depth = 0): number => {
       expect(depth).toBeLessThanOrEqual(4);
-      return blocks.reduce((n, b) => n + 1 + (b.is === 'quote' ? size(b.blocks, depth + 1) : b.is === 'table' ? b.head.length + b.rows.flat().length : b.is === 'list' ? b.items.length : 0), 0);
+      return blocks.reduce((n, b) => n + 1 + (b.is === 'quote' ? size(b.blocks, depth + 1) : b.is === 'table' ? b.head.length + b.rows.flat().length : b.is === 'list' ? b.items.reduce((m, item) => m + 1 + (item.within.length > 0 ? size(item.within, depth + 1) : 0), 0) : 0), 0);
     };
     for (const writing of [false, true]) expect(size(replyBlocks(written, writing))).toBeLessThan(written.length + 10);
   });

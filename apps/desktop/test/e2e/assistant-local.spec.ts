@@ -39,7 +39,7 @@ class FakeOllama {
   private readonly parts = [
     'A page said it like this:\n\n> Three notes make a chord.\n> Two',
     ' don’t:\n> - **root**\n> - *third*\n\n---\n\n| Kind | How it’s made | Instruments | Pronunciation | Abbreviation | How it sounds |\n|:--',
-    '-|---|---|---|:-:|---:|\n| Major | root, major third, fifth | everything | MAY-jer | `C` | bright |\n| Minor | root, minor third, fifth | slow songs<br>and sad ones | MY-ner | `Cm` | <b>dark</b> |\n\nThat’s all.',
+    '-|---|---|---|:-:|---:|\n| Major | root, major third, fifth | everything | MAY-jer | `C` | bright |\n| Minor | root, minor third, fifth | slow songs<br>and sad ones | MY-ner | `Cm` | <b>dark</b> |\n\n1. Play the root.\n   - It names the chord.\n\n2. Add the others.',
   ];
   goOn = () => {};
   /** A model's name now stands for one on another computer. */
@@ -506,6 +506,10 @@ for (const appearance of ['light', 'dark'] as const) {
       ollama.goOn();
       await expect(panel.getByRole('button', { name: 'Send', exact: true })).toBeVisible();
       await expect(panel.getByText(/(^|\s)(>|---)|\|/)).toHaveCount(0);
+
+      // A point's bullets are in it, and the next point is the second.
+      await expect(panel.getByRole('listitem').filter({ hasText: 'Play the root.' }).getByRole('listitem')).toHaveText('It names the chord.');
+      await expect(panel.getByRole('list').filter({ hasText: 'Add the others.' })).toHaveJSProperty('start', 2);
 
       // It's wider than the panel: it scrolls, and nothing around it does.
       const scrolls = await table.evaluate((el) => {

@@ -6,22 +6,23 @@
 export type Align = 'start' | 'center' | 'end';
 export type Block =
   | { is: 'text' | 'heading' | 'code'; text: string }
-  | { is: 'list'; ordered: boolean; items: string[] }
+  /** `start`: its first number, as it's written: what's between two points can end a list, and the next one goes on. */
+  | { is: 'list'; ordered: boolean; start: number; items: { text: string; within: Block[] }[] }
   | { is: 'quote'; blocks: Block[] }
   /** A row can have fewer cells than the head, never more. */
   | { is: 'table'; align: Align[]; head: string[]; rows: string[][] }
   | { is: 'divider' };
 
-/** Quotations in quotations, at most: deeper ones show as they were written. */
+/** Quotations and lists in others, at most: deeper ones show as they were written, or at the last one's level. */
 const DEEPEST = 4;
 
 const FENCE = '```';
 const HEADING = /^#{1,4}\s+(.*)$/;
-const LIST = /^\s*(?:[-*]|\d+\.)\s+/;
+const LIST = /^(\s*)(?:[-*]|(\d+)\.)\s+/;
 const QUOTE = /^ {0,3}> ?/;
 const DIVIDER = /^ {0,3}([-*_])(?: *\1){2,} *$/;
 /** The last line while it's being written, when all there is of it is what a divider, a quotation, a list, a heading or code begins with. */
-const BEGUN = /^ {0,3}(?:[-*_]{1,2}|>|#{1,4}|`{1,2}) *$/;
+const BEGUN = /^ {0,3}(?:[-*_]{1,2}|\d{1,3}\.|>|#{1,4}|`{1,2}) *$/;
 /** A table's cell is ended by a bar, but not one that's escaped, or in code or a citation's words. */
 const CELL_PART = /\\\||\[\[t\d{1,4}:"[^"\]\n]{1,300}"\]\]|`[^`]+`|\||[^\\|`[]+|[^]/g;
 
@@ -63,6 +64,14 @@ function tableAt(lines: readonly string[], i: number, writing: boolean): { align
   return begun ? { align: [], head: cellsOf(line) } : null;
 }
 
+const indentOf = (line: string): number => line.length - line.trimStart().length;
+
+/** Lines that stand further in than a list's point, and so are its own, without what they all stand in by. */
+function dedented(lines: readonly string[]): string {
+  const by = lines.reduce((least, l) => (l.trim() ? Math.min(least, indentOf(l)) : least), Infinity);
+  return lines.map((l) => l.slice(Math.min(by, indentOf(l)))).join('\n');
+}
+
 /** `writing`: the reply goes on, so its last line may be the beginning of something. */
 export function replyBlocks(text: string, writing = false, depth = 0): Block[] {
   const blocks: Block[] = [];
@@ -102,9 +111,22 @@ export function replyBlocks(text: string, writing = false, depth = 0): Block[] {
       continue;
     }
     if (LIST.test(line)) {
-      const items: string[] = [];
-      while (i < lines.length && LIST.test(lines[i]!) && !DIVIDER.test(lines[i]!)) items.push(lines[i++]!.replace(LIST, ''));
-      blocks.push({ is: 'list', ordered: /^\s*\d/.test(line), items });
+      const [, indent, number] = LIST.exec(line)!;
+      const list: Extract<Block, { is: 'list' }> = { is: 'list', ordered: number !== undefined, start: Math.min(Number(number ?? 1), 1_000_000), items: [] };
+      while (i < lines.length && !DIVIDER.test(lines[i]!)) {
+        const point = LIST.exec(lines[i]!);
+        if (!point || (point[2] !== undefined) !== list.ordered) break;
+        const text = lines[i++]!.slice(point[0].length);
+        // What stands further in is the point's own: a list, or more words, also after an empty line.
+        const own: string[] = [];
+        while (depth < DEEPEST && i < lines.length) {
+          const next = lines[i]!.trim() ? i : i + 1;
+          if (!lines[next]?.trim() || indentOf(lines[next]!) < indent!.length + 2) break;
+          while (i <= next) own.push(lines[i++]!);
+        }
+        list.items.push({ text, within: own.length > 0 ? replyBlocks(dedented(own), writing && i >= lines.length, depth + 1) : [] });
+      }
+      blocks.push(list);
       continue;
     }
     if (isQuote(line)) {
