@@ -139,6 +139,10 @@ window of its own, and how long until it was painted; and how late main's own lo
 | AMD EPYC 9V74 | 1.8 to 2.0 / 2.0 to 2.1 / 1.7 to 1.8 s | 19 to 27 / 19 to 29 / 29 to 31 ms | 15 / 15 to 16 / 14 to 15 ms |
 | AMD EPYC 7763 | 2.2 to 2.5 / 2.3 / 2.0 s | 23 / 23 to 28 / 31 to 35 ms | 15 / 15 / 15 ms |
 
+- **Two threads or three on four logical processors** (Node, 2026-12-03, 10 s of speech): on an EPYC 9V74 and a Xeon 6975P-C, 1.6 and 1.5 s with two, 1.8 s with three, and the processor had 41 to 45% less to do with two. Those have two real cores. With four real ones it's
+  the other way round: on an Arm machine three took about 29% less time than two, and on the i7's four processors two took 2.5 to 2.7 s where four took 1.7 to 2.0.
+- **So three stays, on x64 too.** Half the logical processors would change only a computer with exactly four: two threads, not three. That's right for an older laptop with two cores of two threads each. It's wrong for one with four single ones, such as
+  Intel's N100 and other cheap new ones, or an i3-8100: those would wait about 40% longer (reckoned from the Arm machine), and they're the slow ones. Node can't tell the two apart. The gain is 0.2 to 0.3 s on 10 s of speech, the loss more than that.
 - **No number of threads made typing slower** in any way you'd notice: 12 ms at most, while the model streams through main.
 - Two logical processors there are one real core, so three threads are no faster than two. On computers with four real cores they are.
 - **It's slower in the page than in Node:** 1.7 to 1.8 s against 1.6 s for the same clip length on the 9V74, and loading is 4.0 to 4.6 s against 2.3 s.
