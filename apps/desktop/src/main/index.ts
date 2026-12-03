@@ -233,8 +233,11 @@ const safeBrowsing = new SafeBrowsing(
  * they never need the network, and otherwise keep the lists they were built with.
  */
 const adBlockingServer = app.isPackaged ? undefined : process.env['CHORD_AD_BLOCKING_URL']?.replace(/\/+$/, '') || undefined;
-/** What a page's first load waits for in its session: its proxy being set, and its chord's ad-blocking rules being on (#189). */
-const pageReady = pageGate<Session>({ proxy: (ses) => proxies.ready(ses), rules: (ses) => adBlocking.pending(ses) });
+/**
+ * What a page's first load waits for in its session: its proxy being set, its chord's ad-blocking rules being on (#189), and
+ * its extensions having their content scripts (#714).
+ */
+const pageReady = pageGate<Session>({ proxy: (ses) => proxies.ready(ses), rules: (ses) => adBlocking.pending(ses), scripts: (ses) => browser?.extensions.scriptsPending(ses) ?? null });
 const adBlocking = new AdBlocking(
   {
     bundledDir: join(import.meta.dirname, 'ad-blocking'),
@@ -799,8 +802,10 @@ if (!app.requestSingleInstanceLock()) {
 } else {
   // Links from other apps (Chord as the default browser) can arrive before the window does.
   const pendingUrls = urlsFromArgv(process.argv);
+  let windowsOpen = false;
   const openUrls = (urls: string[]) => {
-    if (browser) browser.openExternalUrls(urls);
+    // Not while its extensions load: the page would be without their content scripts (#721 r1, N1).
+    if (browser && windowsOpen) browser.openExternalUrls(urls);
     else pendingUrls.push(...urls);
   };
   app.on('second-instance', (_event, argv) => {
@@ -1057,8 +1062,9 @@ if (!app.requestSingleInstanceLock()) {
         // Its pages close and come back from their history on the new route (round 1 of #525: a reload left a page
         // with a beforeunload handler, or a POST's answer, on the old one), and its extensions' running workers start
         // again on it.
-        browser?.reroutePages(ses);
+        // First, so that the pages coming back wait for their content scripts (#714).
         void browser?.extensions.restartIn(ses);
+        browser?.reroutePages(ses);
       },
       failed: (ses) => {
         browser?.holdPages(ses);
@@ -1201,6 +1207,8 @@ if (!app.requestSingleInstanceLock()) {
       },
       extensions: {
         root: join(app.getPath('userData'), 'Extensions'),
+        // A test is of the order, never of how fast the machine is (#721 r1, S2).
+        scriptsLimitMs: dev('CHORD_E2E_HOOKS') ? 60_000 : undefined,
         preloadPath: join(import.meta.dirname, '../preload/extensions.cjs'),
         unpackWorkerPath: join(import.meta.dirname, 'extension-unpack.js'),
         webStore: new WebStore({
@@ -1839,6 +1847,7 @@ if (!app.requestSingleInstanceLock()) {
       browser.extensions.start((dev('CHORD_LOAD_EXTENSION') ?? '').split(delimiter).filter(Boolean)).then(() => mark('extensions loaded')),
       adBlocking.loaded().then(() => mark('ad blocking loaded (or its 3 s cap)')),
     ]);
+    windowsOpen = true;
     // Launched to open a link: just its mini window, quickly; your windows come back when you want them.
     if (pendingUrls.length > 0) browser.openExternalUrls(pendingUrls.splice(0));
     else browser.start();

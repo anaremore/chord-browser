@@ -15,6 +15,9 @@
   box-shadow: var(--shadow-frame);
   color: var(--color-fg);
   font: var(--text-body);
+
+  /* The message box's limits are shares of its height. */
+  container-type: size;
 }
 
 :global(:root[data-platform='darwin']) .panel {
@@ -1118,7 +1121,8 @@
 .input {
   flex: 1;
   min-inline-size: 0;
-  max-block-size: 40vh;
+  box-sizing: border-box;
+  max-block-size: 40cqb;
   padding: var(--space-1);
   border: 0;
   outline: 0;
@@ -1126,6 +1130,19 @@
   color: var(--color-fg);
   font: var(--text-body);
   resize: none;
+
+  /* As tall as its text, wrapped lines included. */
+  field-sizing: content;
+}
+
+/* The same colors as the chat's, and no arrows, which a box this small has no room for (Windows and Linux draw them on a thin one). */
+.input::-webkit-scrollbar {
+  inline-size: var(--space-2);
+}
+
+.input::-webkit-scrollbar-thumb {
+  border-radius: var(--radius-full);
+  background: var(--color-divider);
 }
 
 .input::placeholder {

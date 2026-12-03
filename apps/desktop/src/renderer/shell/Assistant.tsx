@@ -786,6 +786,17 @@ function Timeline({ view, onLink, onEdit }: { view: AssistantView; onLink(url: s
     const el = scroller.current;
     if (el && following) el.scrollTop = el.scrollHeight;
   });
+  // The message box grows over the chat, and gives it back: at the bottom, it stays there.
+  const follows = useRef(following);
+  useLayoutEffect(() => void (follows.current = following), [following]);
+  useEffect(() => {
+    const el = scroller.current!;
+    const resized = new ResizeObserver(() => {
+      if (follows.current) el.scrollTop = el.scrollHeight;
+    });
+    resized.observe(el);
+    return () => resized.disconnect();
+  }, []);
   const onScroll = () => {
     const el = scroller.current;
     if (el) setFollowing(el.scrollHeight - el.scrollTop - el.clientHeight <= FOLLOW_PX);
@@ -992,7 +1003,6 @@ function Composer({ view, provider, model, draftSeed }: { view: AssistantView; p
           ref={input}
           className={styles.input}
           value={text}
-          rows={Math.min(8, Math.max(1, text.split('\n').length))}
           placeholder={view.busy ? 'Add a follow-up…' : 'Ask anything'}
           aria-label="Message"
           onChange={(e) => update(e.target.value)}

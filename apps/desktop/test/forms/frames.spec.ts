@@ -449,10 +449,10 @@ test('a frame scaled by a CSS transform: the focus box is where the field is dra
 
 /* ---------- Review round 2 of #67: provenance fixed when the document was made ---------- */
 
-/** No focus, no form and no fill from the frame `#fr`'s field: the frame isn't used. */
-const notUsed = async (page: Page, a: ReturnType<typeof api>) => {
+/** No focus, no form and no fill from the frame `#fr`'s field (or `frame`'s, a nested one): the frame isn't used. */
+const notUsed = async (page: Page, a: ReturnType<typeof api>, frame = page.frameLocator('#fr')) => {
   await a.clear();
-  await page.frameLocator('#fr').locator('#p').click();
+  await frame.locator('#p').click();
   await a.settle();
   expect(await a.of('focus')).toEqual([]);
   expect(await formIds(a)).toEqual([]);
@@ -641,10 +641,8 @@ test('BL1 nested (X18): in a frame in use, a frame loaded in a shadow root, sand
       }),
   );
   await page.waitForTimeout(200);
-  await a.clear();
-  await page.frameLocator('#l1').frameLocator('#fr').locator('#p').click();
-  await a.settle();
-  expect(await a.of('focus')).toEqual([]);
+  // No focus and no form, as for the top-level rows (#521's nit: these checked focus only).
+  await notUsed(page, a, page.frameLocator('#l1').frameLocator('#fr'));
 });
 
 test('BL2: a frame’s 101st frame, loaded sandboxed and its attribute removed at its load, before the agent woke: never used', async ({ page }) => {
@@ -668,10 +666,8 @@ test('BL2: a frame’s 101st frame, loaded sandboxed and its attribute removed a
       }),
   );
   await page.waitForTimeout(300);
-  await a.clear();
-  await page.frameLocator('#l1').frameLocator('#fr').locator('#p').click();
-  await a.settle();
-  expect(await a.of('focus')).toEqual([]);
+  // No focus and no form, as for the top-level rows (#521's nit: these checked focus only).
+  await notUsed(page, a, page.frameLocator('#l1').frameLocator('#fr'));
 });
 
 /* ---------- Re-check of #67: a page's own `load` vouches for nothing ---------- */
@@ -738,10 +734,8 @@ test('P13: in a frame in use, a frame loaded sandboxed in a closed shadow root, 
   );
   test.skip(!moved, 'this Chromium has no moveBefore');
   await page.waitForTimeout(300);
-  await a.clear();
-  await page.frameLocator('#l1').frameLocator('#fr').locator('#p').click();
-  await a.settle();
-  expect(await a.of('focus')).toEqual([]);
+  // No focus and no form, as for the top-level rows (#521's nit: these checked focus only).
+  await notUsed(page, a, page.frameLocator('#l1').frameLocator('#fr'));
 });
 
 test('P12, before the agent wakes: the BL1 setup in the page’s own script, then a page-made load: never used', async ({ page }) => {
@@ -944,10 +938,8 @@ test('#521 r2 nested: in a frame in use, a sandboxed frame moved out of a shadow
   const moved = await outer.evaluate(buildAndRewrite(SANDBOX, MOVE, SELF_REWRITE(SIGN_IN())));
   test.skip(!moved, 'this Chromium has no moveBefore');
   await page.waitForTimeout(300);
-  await a.clear();
-  await page.frameLocator('#l1').frameLocator('#fr').locator('#p').click();
-  await a.settle();
-  expect(await a.of('focus')).toEqual([]);
+  // No focus and no form, as for the top-level rows (#521's nit: these checked focus only).
+  await notUsed(page, a, page.frameLocator('#l1').frameLocator('#fr'));
 });
 
 /*
