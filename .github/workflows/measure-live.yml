@@ -2,11 +2,11 @@
 name: Measure live words
 on:
   push:
-    branches: [measure/live-page]
+    branches: [measure/live-page-win]
 permissions:
   contents: read
 concurrency:
-  group: measure-live
+  group: measure-live-win
   cancel-in-progress: true
 jobs:
   page:
@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, windows-11-arm, ubuntu-24.04, macos-26, macos-15-intel]
+        os: [windows-latest, windows-11-arm]
     defaults:
       run:
         shell: bash
