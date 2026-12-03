@@ -57,7 +57,7 @@ export interface QuittingDeps {
   /** How its parts end and what's written; null with nothing open yet. */
   plan(): Omit<QuitPlan, 'quit'> | null;
   quit(): void;
-  /** End now, whatever is still open. */
+  /** End now, whatever is still open (`gone` is called as it does). */
   exit(): void;
   /** And if even that leaves one: the process is ended from outside. */
   kill(): void;
@@ -113,7 +113,7 @@ export class Quitting {
     return true;
   }
 
-  /** Every window is gone, and the process goes. */
+  /** The process goes: nothing is heard after this. */
   gone(): void {
     clearTimeout(this.limit);
     const { again } = this;
@@ -125,9 +125,11 @@ export class Quitting {
     this.is = 'saved';
     this.limit = setTimeout(() => {
       console.error('[chord] quitting: something still holds a window, so it ends without waiting for it');
-      this.gone();
       this.deps.exit();
-      setTimeout(() => this.deps.kill(), KILL_LIMIT_MS);
+      setTimeout(() => {
+        this.gone();
+        this.deps.kill();
+      }, KILL_LIMIT_MS);
     }, GO_LIMIT_MS);
   }
 }

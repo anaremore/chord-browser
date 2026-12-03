@@ -68,7 +68,8 @@ import { ScreenShareBroker, systemPickerFor } from './screen-share';
 import { AuthBroker } from './http-auth';
 import { memoryLow } from './memory';
 import { applySpellcheckWhenReady, setDictionarySource } from './spellcheck';
-import { openable, relaunchWith, urlsFromArgv } from './os-links';
+import { openable, startAgainWith, urlsFromArgv } from './os-links';
+import { endsWith, windowMade } from './own-window';
 import { seedForPerformance } from './perf-seed';
 import { originOf } from '@chord/data';
 import { Persistence, removeUnusedPartitions } from './persistence';
@@ -938,13 +939,12 @@ if (!app.requestSingleInstanceLock()) {
     // (An update that waits is installed as Chord ends with 0.)
     exit: () => app.exit(0),
     kill: () => void process.kill(process.pid, 'SIGKILL'),
-    reopen: (urls) => {
-      const again = updates.startAgain();
-      if (again) app.relaunch(relaunchWith(process.argv, urls, again.execPath));
-    },
+    reopen: (urls) => startAgainWith(urls, { argv: process.argv, as: updates.startAgain(), relaunch: (options) => app.relaunch(options) }),
   });
   app.on('before-quit', (event) => quitting.beforeQuit(event));
-  app.once('will-quit', () => quitting.gone());
+  // The last that's heard of Chord, whichever way it ends. Before electron-updater's own, which installs what waits.
+  app.once('quit', () => quitting.gone());
+  endsWith(() => quitting.begun);
   app.on('web-contents-created', (_event, contents) => {
     contents.on('will-prevent-unload', (event) => {
       // (Prevented, the page's own "stay" is.)
@@ -952,9 +952,7 @@ if (!app.requestSingleInstanceLock()) {
     });
   });
   // Whoever opens one now (an extension as another closes, a page): it would be all that's left of Chord.
-  app.on('browser-window-created', (_event, window) => {
-    if (quitting.begun) setImmediate(() => void (window.isDestroyed() || window.destroy()));
-  });
+  app.on('browser-window-created', (_event, window) => windowMade(window));
 
   watchLaunch();
   // Launch is over once a first web page has loaded too (after-launch.ts).

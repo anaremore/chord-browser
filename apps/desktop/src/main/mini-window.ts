@@ -11,9 +11,10 @@
 import { hostOf, uuidv7, type ChordId, type NodeId, type State } from '@chord/core';
 import type { MiniState, Rect } from '@chord/ipc';
 import { size } from '@chord/tokens';
-import { BaseWindow, clipboard, Menu, nativeTheme, screen, type Session, type WebContents, type WebContentsView } from 'electron';
+import { type BaseWindow, clipboard, Menu, nativeTheme, screen, type Session, type WebContents, type WebContentsView } from 'electron';
 import { send } from './ipc';
 import { atLeastWide, miniMinSize } from './bounds';
+import { ownWindow } from './own-window';
 import { miniWindowChromeOptions, onUiScale, platform, systemInfo, titleBarOverlay, trafficLightPosition, uiScale } from './platform';
 import type { TabManager } from './tabs';
 import { pageOf } from './view-page';
@@ -73,7 +74,7 @@ class MiniWindow {
     const min = miniMinSize(uiScale(), screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea);
     const width = Math.max(remembered?.width ?? size.miniWidth, min.width);
     const height = remembered?.height ?? size.miniHeight;
-    this.window = new BaseWindow({
+    this.window = ownWindow({
       width,
       height,
       ...this.position(width, height, index),

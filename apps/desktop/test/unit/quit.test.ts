@@ -5,9 +5,12 @@
  * (dictation-service).
  */
 import { readdirSync, readFileSync } from 'node:fs';
-import { join, relative, sep } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { join, sep } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
+import { endsWith, ownWindow } from '../../src/main/own-window';
 import { GO_LIMIT_MS, KILL_LIMIT_MS, quitInOrder, QUIT_LIMIT_MS, Quitting } from '../../src/main/quit';
+
+vi.mock('electron', () => ({ BaseWindow: class { isDestroyed = () => false; destroy = vi.fn(); } }));
 
 beforeEach(() => void vi.useFakeTimers());
 afterEach(() => {
@@ -107,22 +110,9 @@ describe('quitInOrder', () => {
   });
 });
 
-/** Each `new …Window(` in main. One more: where does it come from as Chord quits, and what stops it? */
-const WINDOWS = [
-  'browser.ts AppWindow',
-  'browser.ts SettingsWindow',
-  'devtools.ts BaseWindow',
-  'devtools.ts DevtoolsWindow',
-  'extensions/index.ts BrowserWindow',
-  'mini-window.ts BaseWindow',
-  'mini-window.ts MiniWindow',
-  'settings-window.ts BaseWindow',
-  'window.ts BaseWindow',
-];
-
 describe('Quitting: once it has begun, it ends (#826)', () => {
-  /** A quit as Electron runs it: `before-quit`, and with that let through, the windows going (`held`: one stays, and Electron takes it back). */
-  function chord({ held = false, parts = {} as Record<string, () => Promise<unknown> | void>, open = true } = {}) {
+  /** A quit as Electron runs it: `before-quit`, and with that let through, the windows going (`held`: one stays till it's ended, or even then). */
+  function chord({ held = false as false | 'till it ends' | 'for good', parts = {} as Record<string, () => Promise<unknown> | void>, open = true } = {}) {
     const log: string[] = [];
     const world = { held, may: true };
     const quitting: Quitting = new Quitting({
@@ -130,7 +120,10 @@ describe('Quitting: once it has begun, it ends (#826)', () => {
       closing: () => void log.push('closing'),
       plan: () => (open ? { parts, close: async () => void log.push('saved') } : null),
       quit: () => quit(),
-      exit: () => void log.push('exit'),
+      exit: () => {
+        log.push('exit');
+        if (world.held !== 'for good') quitting.gone();
+      },
       kill: () => void log.push('kill'),
       reopen: (urls) => void log.push(`reopen ${urls.join(' ')}`.trim()),
     });
@@ -181,7 +174,7 @@ describe('Quitting: once it has begun, it ends (#826)', () => {
 
   it('something holds a window: it ends all the same, after its limit, and only then', async () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-    const c = chord({ held: true });
+    const c = chord({ held: 'for good' });
     c.quit();
     await vi.advanceTimersByTimeAsync(GO_LIMIT_MS - 1);
     expect(c.log.slice(-2)).toEqual(['closing', 'windows close']);
@@ -200,9 +193,10 @@ describe('Quitting: once it has begun, it ends (#826)', () => {
   });
 
   it.each([
-    ['while it’s saving', 50, false],
-    ['once it’s saved, with a window held', 200, true],
-  ])('started again %s: one new Chord as this one goes, with every link, and never before', async (_what, at, held) => {
+    ['while it’s saving', 50, false, 'gone'],
+    ['once it’s saved, with a window held', 200, 'till it ends', ''],
+    ['after its limit, with a window that stays even then', 100 + GO_LIMIT_MS + 1, 'for good', 'kill'],
+  ] as const)('started again %s: one new Chord as this one goes, with every link, and never before', async (_what, at, held, last) => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const c = chord({ held, parts: { slow: after(100) } });
     c.quit();
@@ -211,9 +205,12 @@ describe('Quitting: once it has begun, it ends (#826)', () => {
     expect(c.quitting.startedAgain(['https://a.example/', 'https://b.example/'])).toBe(true);
     expect(c.quitting.startedAgain(['https://c.example/'])).toBe(true);
     expect(c.log.join()).not.toContain('reopen');
-    await vi.advanceTimersByTimeAsync(GO_LIMIT_MS);
-    expect(c.log.slice(-2)).toEqual(['reopen https://a.example/ https://b.example/ https://c.example/', held ? 'exit' : 'gone']);
-    expect(c.log.filter((line) => line.startsWith('reopen'))).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(GO_LIMIT_MS - 1);
+    const reopened = 'reopen https://a.example/ https://b.example/ https://c.example/';
+    expect(c.log.slice(last ? -2 : -1)).toEqual([reopened, last].filter(Boolean));
+    // Told twice that it goes, it starts one.
+    c.quitting.gone();
+    expect(c.log.filter((line) => line.startsWith('reopen'))).toEqual([reopened]);
   });
 
   it('started again with no link is started again; not started, it isn’t', async () => {
@@ -226,41 +223,42 @@ describe('Quitting: once it has begun, it ends (#826)', () => {
     }
   });
 
-  it('every place in main that opens a window is on this list, and opens none once it has begun', () => {
+  it('every window in main is made in own-window.ts, or Electron tells of it, so one made once it has begun goes', () => {
     const main = join(import.meta.dirname, '../../src/main');
-    const text = (file: string) => readFileSync(join(main, file), 'utf8').replace(/\s+/g, ' ');
     const files = readdirSync(main, { recursive: true, encoding: 'utf8' }).filter((file) => file.endsWith('.ts'));
-    const made = files.flatMap((file) => [...text(file).matchAll(/new (\w*Window)\(/g)].map((m) => `${relative(main, join(main, file)).replaceAll(sep, '/')} ${m[1]}`));
-    expect(made.sort()).toEqual(WINDOWS);
-    const behind: [string, string][] = [
-      ['browser.ts', 'start(): void { if (this.quitting) return;'],
-      ['browser.ts', 'if (this.quitting) return windowId;'],
-      ['browser.ts', '!this.windows.has(effect.windowId) && !this.quitting) this.openWindow('],
-      ['browser.ts', 'if (this.quitting) return; this.settingsWindow = new SettingsWindow('],
-      ['browser.ts', 'if (this.quitting) return undefined; if (this.windows.size === 0) this.start();'],
-      ['extensions/index.ts', "if (this.deps.quitting?.()) throw new Error('Chord is quitting'); if (details.type === 'popup'"],
-      ['mini-window.ts', 'if (this.deps.quitting?.()) return; this.make(url);'],
-      ['mini-window.ts', 'if (this.deps.quitting?.() || !from || from.promoted'],
-      ['devtools.ts', 'popOut(nodeId: NodeId): void { if (this.deps.quitting?.()) return;'],
-      ['devtools.ts', "if (place === 'window' && this.deps.quitting?.()) return false;"],
-      ['index.ts', 'if (quitting.startedAgain(urls)) return;'],
-      // A website's popup window, and whatever else Electron makes by itself.
-      ['index.ts', 'if (quitting.begun) setImmediate(() => void (window.isDestroyed() || window.destroy()));'],
-    ];
-    for (const [file, guard] of behind) expect(text(file).split(guard).length, `${file}: ${guard}`).toBe(2);
-    // And what makes one is called only there.
-    const calls: [string, string, number][] = [
-      ['browser.ts', 'this.openWindow(', 2],
-      ['mini-window.ts', 'this.make(', 2],
-      ['devtools.ts', 'this.windowFor(', 2],
-      ['extensions/index.ts', 'this.openPopupWindow(', 1],
-    ];
-    for (const [file, call, times] of calls) expect(text(file).split(call).length - 1, `${file}: ${call}`).toBe(times);
+    const made = (kind: string) => files.filter((file) => new RegExp(`new ${kind}\\(|extends ${kind}\\b`).test(readFileSync(join(main, file), 'utf8'))).map((file) => file.replaceAll(sep, '/'));
+    expect([made('BaseWindow'), made('BrowserWindow')]).toEqual([['own-window.ts'], ['extensions/index.ts']]);
+    const index = readFileSync(join(main, 'index.ts'), 'utf8');
+    expect(index).toContain("app.on('browser-window-created', (_event, window) => windowMade(window));");
+    expect(index).toContain('endsWith(() => quitting.begun);');
+  });
+
+  it('a window made then goes a turn later; one made before stays', async () => {
+    let ends = false;
+    endsWith(() => ends);
+    const window = () => ownWindow({}) as unknown as { destroy: Mock };
+    const before = window();
+    ends = true;
+    const then = window();
+    expect(then.destroy).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(0);
+    expect([before.destroy.mock.calls.length, then.destroy.mock.calls.length]).toEqual([0, 1]);
+    endsWith(() => false);
   });
 
   it('nothing open yet (it quits as it starts): it goes at once, with the same limit', () => {
     const c = chord({ open: false });
     c.quit();
     expect([c.log, c.quitting.begun, vi.getTimerCount()]).toEqual([['may', 'closing', 'windows close', 'gone'], true, 0]);
+  });
+
+  it('nor does a window hold it then', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const c = chord({ open: false, held: 'till it ends' });
+    c.quit();
+    await vi.advanceTimersByTimeAsync(GO_LIMIT_MS - 1);
+    expect(c.log.at(-1)).toBe('windows close');
+    await vi.advanceTimersByTimeAsync(1);
+    expect(c.log.at(-1)).toBe('exit');
   });
 });

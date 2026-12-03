@@ -46,14 +46,20 @@ export function urlsFromArgv(argv: readonly string[]): string[] {
 }
 
 /**
- * How Chord starts itself again once it's gone (#826): as it was started, with these links in place of its own.
- * What came after `--single-argument` is another app's word, and no switch while it's there: none of it is passed on.
- * `execPath`: another file than the one that runs (an AppImage's, as what it unpacked goes with it).
+ * Chord starts itself again once it's gone (#826): as it was started, with these links in place of its own.
+ *
+ * - **Its own arguments** are those before `--single-argument` and `--`. What comes after is another app's word (a link,
+ *   and whatever it was split into), and no switch while it's there: passed on without it, it would be one.
+ * - **Links go after `--`.** On Windows Electron starts nothing that has an argument after a link, unless it's there.
+ *
+ * `as`: another file than the one that runs (an AppImage's, as what it unpacked goes with it); null, an update's installer
+ * opens Chord.
  */
-export function relaunchWith(argv: readonly string[], urls: readonly string[], execPath?: string): { args: string[]; execPath?: string } {
-  const single = argv.indexOf('--single-argument');
-  const own = argv.slice(1, single < 0 ? undefined : single).filter((arg) => !openable(arg));
-  return { args: [...own, ...urls.slice(0, MAX_URLS)], ...(execPath ? { execPath } : {}) };
+export function startAgainWith(urls: readonly string[], deps: { argv: readonly string[]; as: { execPath?: string } | null; relaunch(options: { args: string[]; execPath?: string }): void }): void {
+  if (!deps.as) return;
+  const end = deps.argv.findIndex((arg) => arg === '--single-argument' || arg === '--');
+  const own = deps.argv.slice(1, end < 0 ? undefined : end).filter((arg) => !openable(arg));
+  deps.relaunch({ args: [...own, ...(urls.length > 0 ? ['--', ...urls.slice(0, MAX_URLS)] : [])], ...deps.as });
 }
 
 /** The ProgId value in `reg query … /v ProgId` output, if there is one. */

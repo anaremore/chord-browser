@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { openable, progIdIn, urlsFromArgv, relaunchWith } from '../../src/main/os-links';
+import { describe, expect, it, vi } from 'vitest';
+import { openable, progIdIn, startAgainWith, urlsFromArgv } from '../../src/main/os-links';
 
 describe('urlsFromArgv', () => {
   it('takes the one argument after --single-argument, whatever it contains', () => {
@@ -55,20 +55,52 @@ describe('progIdIn', () => {
   });
 });
 
-describe('relaunchWith: Chord started again once it has gone (#826)', () => {
+/** Electron's own check on Windows (shell/app/command_line_args.cc, electron_main_win.cc): what starts with such arguments, the relauncher too. */
+const electronStarts = (argv: readonly string[]): boolean => {
+  const end = argv.indexOf('--');
+  const checked = end < 0 ? argv : argv.slice(0, end);
+  const link = checked.findIndex((arg) => /^[a-z][a-z0-9+.-]+:/i.test(arg));
+  return link < 0 || link === checked.length - 1;
+};
+/** What Chromium takes for a switch. */
+const switches = (argv: readonly string[]) => argv.slice(0, argv.indexOf('--') < 0 ? undefined : argv.indexOf('--')).filter((arg) => /^(-|\/(?!work|apps|opt))/.test(arg));
+
+describe('startAgainWith: Chord started again once it has gone (#826)', () => {
+  const exe = 'C:\\Chord\\Chord.exe';
+  const [a, b] = ['https://a.example/', 'https://b.example/x?y=1'];
   it.each([
-    ['as it was started, with the new link', ['/opt/chord', '--ozone-platform=wayland'], ['https://a.example/'], ['--ozone-platform=wayland', 'https://a.example/']],
-    ['never the links of its own start', ['C:\\Chord.exe', '--single-argument', 'https://old.example/'], [], []],
-    ['what another app put after --single-argument was no switch, and doesn’t become one', ['C:\\Chord.exe', '--user-data-dir=D:\\mine', '--single-argument', '--inspect=9229', '--no-sandbox', '/no-sandbox', 'x'], ['https://a.example/'], ['--user-data-dir=D:\\mine', 'https://a.example/']],
-    ['nor a link that holds one', ['C:\\Chord.exe', '--single-argument', 'https://old.example/', '--inspect=9229'], [], []],
-    ['a folder it runs from stays (a development build)', ['electron', '/work/apps/desktop', '--no-first-run'], ['https://a.example/'], ['/work/apps/desktop', '--no-first-run', 'https://a.example/']],
+    ['as it was started, with the new link', ['/opt/chord', '--ozone-platform=wayland'], [a], ['--ozone-platform=wayland', '--', a]],
+    ['with none', [exe], [], []],
+    ['never the links of its own start', ['/opt/chord', 'https://old.example/', '--no-sandbox'], [a], ['--no-sandbox', '--', a]],
+    ['nor those of a Chord that was started again', [exe, '--user-data-dir=D:\\mine', '--', 'https://old.example/'], [b], ['--user-data-dir=D:\\mine', '--', b]],
+    ['a folder it runs from stays (a development build)', ['electron', '/work/apps/desktop', '--no-first-run'], [a], ['/work/apps/desktop', '--no-first-run', '--', a]],
+    ['what another app put after --single-argument was no switch, and doesn’t become one', [exe, '--user-data-dir=D:\\mine', '--single-argument', '--inspect=9229', '--no-sandbox', '/no-sandbox', 'x'], [a], ['--user-data-dir=D:\\mine', '--', a]],
+    ['nor what a link with spaces was split into', [exe, '--single-argument', 'https://old.example/', '--gpu-launcher=calc'], [], []],
   ])('%s', (_what, argv, urls, args) => {
-    expect(relaunchWith(argv, urls)).toEqual({ args });
+    const relaunch = vi.fn();
+    startAgainWith(urls, { argv, as: {}, relaunch });
+    expect(relaunch.mock.calls).toEqual([[{ args }]]);
+    // Electron starts it, with the switches it had and no other, and it opens those links.
+    expect([electronStarts([exe, ...args]), urlsFromArgv([exe, ...args])]).toEqual([true, urls]);
+    const before = argv.indexOf('--single-argument');
+    expect(switches(args)).toEqual(switches(argv.slice(1, before < 0 ? undefined : before)));
   });
 
-  it('an AppImage’s own file; and what it’s started with opens those links', () => {
-    const again = relaunchWith(['/tmp/.mount_x/chord', 'https://old.example/'], ['https://a.example/', 'https://b.example/'], '/apps/Chord.AppImage');
-    expect(again).toEqual({ args: ['https://a.example/', 'https://b.example/'], execPath: '/apps/Chord.AppImage' });
-    expect(urlsFromArgv(['/apps/Chord.AppImage', ...again.args])).toEqual(['https://a.example/', 'https://b.example/']);
+  it('many links: up to as many as one start opens, and Electron starts with them', () => {
+    const relaunch = vi.fn();
+    const urls = Array.from({ length: 25 }, (_, i) => `https://example.com/${i}`);
+    startAgainWith(urls, { argv: [exe], as: {}, relaunch });
+    const { args } = relaunch.mock.calls[0]![0] as { args: string[] };
+    expect(args).toEqual(['--', ...urls.slice(0, 20)]);
+    expect([electronStarts([exe, ...args]), electronStarts([exe, ...urls])]).toEqual([true, false]);
+    expect(urlsFromArgv([exe, ...args])).toEqual(urls.slice(0, 20));
+  });
+
+  it('an AppImage’s own file; and not at all when an installer does it', () => {
+    const relaunch = vi.fn();
+    startAgainWith([a], { argv: ['/tmp/.mount_x/chord'], as: { execPath: '/apps/Chord.AppImage' }, relaunch });
+    expect(relaunch.mock.calls).toEqual([[{ args: ['--', a], execPath: '/apps/Chord.AppImage' }]]);
+    startAgainWith([a], { argv: ['/tmp/.mount_x/chord'], as: null, relaunch });
+    expect(relaunch).toHaveBeenCalledTimes(1);
   });
 });

@@ -108,20 +108,18 @@ export class UpdateInstaller {
   /**
    * Chord was started again as it quits (#826): which file to start once it's gone; null when an update's installer does it.
    *
-   * - **Windows:** the installer waits for Chord to go and opens the new one. One that's ready would be installed as Chord
-   *   goes, with nothing opened after it, so it's told to open it now.
-   * - **An AppImage** is replaced at once, and *Restart to update* starts the new one while the old still saves. That one
-   *   finds Chord running, ends, and is how Chord got here: so it's started again, where it is now. One that's ready waits
-   *   for the next quit instead: it would be moved from under the one that starts.
+   * - **After *Restart to update*** Windows' installer waits for Chord to go and opens the new one. An AppImage is replaced at
+   *   once, and the new one starts while the old still saves. That one finds Chord running, ends, and is how Chord got here:
+   *   so it's started again, where it is now.
+   * - **One that only waits** would be installed as Chord goes, from under the one that starts. It waits for the next quit.
    */
   startAgain(): { execPath?: string } | null {
-    const appImage = this.appImage ?? process.env['APPIMAGE'];
     const updater = app.isPackaged && this.readyVersion ? (this.updater as (AppUpdater & { quitAndInstallCalled?: boolean }) | null) : null;
-    if (updater && process.platform === 'win32') {
-      if (!updater.quitAndInstallCalled) this.restart();
-      if (updater.quitAndInstallCalled) return null;
-    } else if (updater && !updater.quitAndInstallCalled) updater.autoInstallOnAppQuit = false;
-    return appImage ? { execPath: appImage } : {};
+    if (updater?.quitAndInstallCalled) {
+      if (process.platform === 'win32') return null;
+    } else if (updater) updater.autoInstallOnAppQuit = false;
+    const execPath = this.appImage ?? process.env['APPIMAGE'];
+    return execPath ? { execPath } : {};
   }
 
   /** Where an update has put this AppImage, if it isn't where it was (its name has the version). */

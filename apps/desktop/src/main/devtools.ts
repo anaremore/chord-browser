@@ -21,9 +21,10 @@
 import { hostOf, type DevtoolsPlace, type DevtoolsSettings, type NodeId } from '@chord/core';
 import type { DevtoolsBar } from '@chord/ipc';
 import { frameRadius, size } from '@chord/tokens';
-import { BaseWindow, nativeTheme, screen, WebContentsView, type Rectangle, type Session, type WebContents } from 'electron';
+import { type BaseWindow, nativeTheme, screen, WebContentsView, type Rectangle, type Session, type WebContents } from 'electron';
 import { isAgentInput } from './control/input';
 import { send } from './ipc';
+import { ownWindow } from './own-window';
 import { backgroundHex, miniWindowChromeOptions, onUiScale, platform, systemInfo, titleBarOverlay, trafficLightPosition, uiScale } from './platform';
 import { createUiView } from './window';
 
@@ -96,7 +97,7 @@ class DevtoolsWindow {
     onToggle: () => void,
   ) {
     const near = deps.nearBounds(entry.nodeId);
-    this.window = new BaseWindow({
+    this.window = ownWindow({
       ...WINDOW_SIZE,
       ...this.position(near),
       minWidth: 480,

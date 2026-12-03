@@ -18,7 +18,8 @@ const updater = vi.hoisted(() => ({
   setFeedURL: vi.fn(),
   checkForUpdates: vi.fn(async () => ({ isUpdateAvailable: true, downloadPromise: Promise.resolve() })),
 }));
-vi.mock('electron', () => ({ app: { isPackaged: true, getName: () => 'Chord', getPath: () => '' }, session: { fromPartition: () => ({}) } }));
+const world = vi.hoisted(() => ({ isPackaged: true, getName: () => 'Chord', getPath: () => '' }));
+vi.mock('electron', () => ({ app: world, session: { fromPartition: () => ({}) } }));
 vi.mock('electron-updater', () => ({ autoUpdater: updater, Provider: class {} }));
 vi.mock('electron-updater/out/electronHttpExecutor', () => ({ NET_SESSION_NAME: 'x' }));
 vi.mock('electron-updater/out/providers/Provider', () => ({ Provider: class {}, parseUpdateInfo: () => ({}), resolveFiles: () => [] }));
@@ -33,6 +34,7 @@ afterEach(() => {
   vi.unstubAllEnvs();
   Object.assign(updater, { quitAndInstallCalled: false, installs: true, autoInstallOnAppQuit: false });
   updater.quitAndInstall.mockClear();
+  world.isPackaged = true;
 });
 async function installer(on: 'win32' | 'linux', { ready = true } = {}) {
   Object.defineProperty(process, 'platform', { value: on });
@@ -50,28 +52,43 @@ it('no update: the same file, or the AppImage’s own', async () => {
 
 it('a copy that installs nothing by itself (a Mac, a package): Chord starts itself', () => {
   expect(new UpdateChecker({} as never).startAgain()).toEqual({});
+  expect(new UpdateChecker({ installer: { startAgain: () => null } } as never).startAgain()).toBeNull();
 });
 
-it('Windows: the installer opens the new one, told to as Chord goes if you hadn’t restarted to update; one that can’t be started leaves it to Chord', async () => {
+it('one that only waits stays waiting, wherever it is: installed now, it would be from under the Chord that starts', async () => {
+  const onWindows = await installer('win32');
+  expect(updater.autoInstallOnAppQuit).toBe(true);
+  expect(onWindows.startAgain()).toEqual({});
+  expect([updater.autoInstallOnAppQuit, updater.quitAndInstall.mock.calls]).toEqual([false, []]);
+  updater.autoInstallOnAppQuit = true;
+  expect((await installer('linux')).startAgain()).toEqual({ execPath: '/apps/Chord-1.0.0.AppImage' });
+  expect([updater.autoInstallOnAppQuit, updater.quitAndInstall.mock.calls]).toEqual([false, []]);
+});
+
+it('after *Restart to update*, Windows’ installer opens the new one; one that couldn’t be started leaves it to Chord', async () => {
   const made = await installer('win32');
-  expect(made.startAgain()).toBeNull();
+  made.restart();
   expect(updater.quitAndInstall.mock.calls).toEqual([[true, true]]);
-  expect(made.startAgain()).toBeNull();
-  expect(updater.quitAndInstall).toHaveBeenCalledTimes(1);
+  expect([made.startAgain(), updater.autoInstallOnAppQuit]).toEqual([null, true]);
   Object.assign(updater, { quitAndInstallCalled: false, installs: false });
+  made.restart();
   expect(made.startAgain()).toEqual({});
 });
 
-it('an AppImage: *Restart to update*’s new one came while this one saved, so it’s started where it is now; one that only waits isn’t moved from under it', async () => {
+it('after *Restart to update*, an AppImage’s new one came while this one saved, so it’s started where it is now', async () => {
   const made = await installer('linux');
-  expect(updater.autoInstallOnAppQuit).toBe(true);
-  expect(made.startAgain()).toEqual({ execPath: '/apps/Chord-1.0.0.AppImage' });
-  expect([updater.autoInstallOnAppQuit, updater.quitAndInstall.mock.calls]).toEqual([false, []]);
-  updater.autoInstallOnAppQuit = true;
   made.restart();
   updater.heard['appimage-filename-updated']!('/apps/Chord-2.0.0.AppImage');
   expect(made.startAgain()).toEqual({ execPath: '/apps/Chord-2.0.0.AppImage' });
   expect(updater.autoInstallOnAppQuit).toBe(true);
+});
+
+it('a development build has nothing to install: its updater is left alone', async () => {
+  const made = await installer('win32');
+  world.isPackaged = false;
+  updater.autoInstallOnAppQuit = true;
+  updater.quitAndInstallCalled = true;
+  expect([made.startAgain(), updater.autoInstallOnAppQuit]).toEqual([{}, true]);
 });
 
 it('electron-updater still does what that’s built on: the installer first, then app.quit(), and by these names', () => {
