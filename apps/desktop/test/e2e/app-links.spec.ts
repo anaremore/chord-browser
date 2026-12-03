@@ -3,6 +3,7 @@
  * and only the person's yes opens the link, in a program of the test's own (test-program.ts). And an address like that is never
  * loaded in a page by Chord itself, which Electron would ask about in the name of the page that's there (main/load-gate.ts).
  */
+import { execFileSync } from 'node:child_process';
 import { mkdtempSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -10,6 +11,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test';
 import { failOnMainErrors, watchForMainErrors } from './main-errors';
+import { systemPointer, systemPointerAvailable } from './system-pointer';
 import { installTestProgram, KIND as OPENS, type TestProgram } from './test-program';
 
 const appDir = resolve(import.meta.dirname, '../..');
@@ -398,13 +400,52 @@ test('a link that wants a new tab or a window, as many mail links do: asked abou
       };
       document.body.append(go);
     }, OPENS);
-    const opened = app.waitForEvent('window', { predicate: (p) => p.url().endsWith('/second'), timeout: 3000 }).then(() => 'a window', () => 'none');
+    // Heard as it's made: one from the page that's closed goes with it, within 30 ms (measured), too soon to be found by looking.
+    await app.evaluate(({ app }) => {
+      const made = ((globalThis as unknown as { made779: number[] }).made779 = [0]);
+      app.on('browser-window-created', () => void made[0]!++);
+    });
     await tab.locator('#loop').click();
     await expect(card).toHaveCount(1);
-    expect(await opened).toBe('none');
+    await tab.waitForTimeout(NONE_MS);
+    expect(await app.evaluate(() => (globalThis as unknown as { made779: number[] }).made779)).toEqual([0]);
     expect(await pages()).toEqual(had);
     expect(tab.url()).toBe(`${origin}/links`);
   } finally {
+    await app.close();
+  }
+});
+
+test('the page keeps the keyboard after a click on such a link, though another page is made and closed', async () => {
+  test.skip(process.platform !== 'linux' || !systemPointerAvailable, 'needs a key a test can press: X11 with xdotool');
+  const app = await launch(mkdtempSync(join(tmpdir(), 'chord-e2e-')), '/links');
+  const pointer = await systemPointer(app);
+  try {
+    const tab = await pageWhere(app, (url) => url === `${origin}/links`);
+    await tab.waitForLoadState('load');
+    const card = await cardsIn(app);
+    await tab.evaluate(() => addEventListener('keydown', (e) => { document.title += e.key; }));
+    const view = await app.evaluate(({ BaseWindow }, url) => {
+      const pages = BaseWindow.getAllWindows().flatMap((w) => w.contentView.children) as Electron.WebContentsView[];
+      return pages.find((v) => v.webContents?.getURL() === url)!.getBounds();
+    }, `${origin}/links`);
+    let title = 'Links';
+    for (const id of ['link', 'blank', 'sized']) {
+      const at = (await tab.locator(`#${id}`).boundingBox())!;
+      await pointer.move(view.x + at.x + at.width / 2, view.y + at.y + at.height / 2);
+      await pointer.down();
+      await pointer.up();
+      await expect(card, id).toBeVisible();
+      execFileSync('xdotool', ['key', 'k']);
+      title += 'k';
+      await expect(tab, id).toHaveTitle(title);
+      // Answered with no *Not now*, which would keep the next one quiet.
+      await card.page().waitForTimeout(MEANT_MS);
+      await card.getByRole('button', { name: `Open ${program.name}` }).click();
+      await expect(card, id).toHaveCount(0);
+    }
+  } finally {
+    pointer.close();
     await app.close();
   }
 });
