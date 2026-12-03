@@ -40,14 +40,15 @@ const itemsIn = (root: HTMLElement, items: string) => [...root.querySelectorAll<
 /**
  * One Tab stop: the focused item, or the current one, or the first. With
  * `follow` (radios, tabs: the chosen one *is* the place), a choice made some
- * other way (a ↺ reset, another window) takes the keyboard along with it.
+ * other way (a ↺ reset, another window) takes the keyboard along with it, unless
+ * that's on something else in there (a model's *Cancel*, beside its radio).
  */
 function applyRoving(root: HTMLElement, items: string, current: string, follow = false): void {
   const all = [...root.querySelectorAll<HTMLElement>(items)];
   if (all.length === 0) return;
   const enabled = all.filter(usable);
   const chosen = enabled.find((el) => el.matches(current));
-  if (follow && chosen && root.contains(document.activeElement) && document.activeElement !== chosen) chosen.focus();
+  if (follow && chosen && document.activeElement !== chosen && all.includes(document.activeElement as HTMLElement)) chosen.focus();
   const holder = enabled.find((el) => el === document.activeElement) ?? chosen ?? enabled[0];
   for (const el of all) {
     // The attribute, not the property: an <li> without one already reads tabIndex -1, yet can't take focus.
