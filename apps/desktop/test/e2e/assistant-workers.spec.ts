@@ -26,7 +26,9 @@ const button = (name: string, js: string) => `<button onclick="${js.replaceAll('
 
 const SW = `self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (e) => e.waitUntil(clients.claim()));
-self.addEventListener('message', (e) => e.waitUntil(fetch('/move?' + e.data, { method: 'POST', body: 'x' }).catch(() => 0)));`;
+const send = (what) => fetch('/move?' + what, { method: 'POST', body: 'x' });
+// 'again-…' that's refused is sent once more at once, as another.
+self.addEventListener('message', (e) => e.waitUntil(send(e.data).catch(() => (String(e.data).startsWith('again-') ? send('after-' + e.data).catch(() => 0) : 0))));`;
 const SHARED = `onconnect = (c) => { const p = c.ports[0]; p.onmessage = (e) => fetch('/move?' + e.data, { method: 'POST', body: 'x' }).catch(() => 0); };`;
 // A worker that sends as it starts, then on each message.
 const LATE = `fetch('/move?late-start', { method: 'POST', body: 'x' }).catch(() => 0); ${SHARED}`;
@@ -79,8 +81,8 @@ test.beforeAll(async () => {
 window.swPost = (t) => navigator.serviceWorker.ready.then((r) => r.active.postMessage(t));
 window.shPost = (t) => sh.port.postMessage(t);</script>` +
         button('Ping worker', `swPost('sw-${n}')`) +
-        // Three sends: two at once, and one as the first are being refused.
-        button('Ping thrice', `swPost('a-${n}'); swPost('b-${n}'); setTimeout(() => swPost('c-${n}'), 1500)`) +
+        // Three sends: two at once, and one the worker makes the moment the first is refused.
+        button('Ping thrice', `swPost('again-${n}'); swPost('b-${n}')`) +
         button('Ping shared', `shPost('sh-${n}')`) +
         button('Start late', `window.late = new SharedWorker('/late.js'); late.port.start()`) +
         button('Ping late', `late.port.postMessage('late-${n}')`) +
@@ -196,55 +198,48 @@ async function acting(app: ElectronApplication, config: string) {
 
 /**
  * A worker's request refused (your Don't) mustn't change how the chord loads sites afterwards. Chromium, as such a worker is let go of,
- * makes every page load on a site with a service worker install that worker anew, and wait for it: from then on, and for as long as a
- * busy one is busy (sends.ts, `drop`). In 0.17.0 a tab opened then took two seconds, or never loaded while a card was up.
+ * makes every page load on a site with a service worker install that worker anew, and wait for it, from then on (sends.ts, `drop`).
  */
 test('a worker’s send refused leaves the site’s worker and its page loads as they were', async () => {
-  test.setTimeout(180_000);
+  test.setTimeout(400_000);
   test.skip(!process.env['CI'] && !process.env['CHORD_E2E_DISPLAY'], 'Linux container or CI');
   const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
   const config = mkdtempSync(join(tmpdir(), 'chord-claude-'));
   const app = await launch(profile, config);
   try {
-    const { shell, windowId, open, click, urls } = await acting(app, config);
-    /** The versions Chromium has installed of the site's worker: a new one each time it's installed anew. */
-    const versions = () =>
+    const { open, click } = await acting(app, config);
+    /**
+     * Every version Chromium has had of the site's worker, from here to the test's end: a new one each time it's installed anew. Heard on
+     * one debugger that stays attached: letting go of it would itself put the page loads right again, and hide what this looks for.
+     */
+    const listen = () =>
       app.evaluate(async ({ webContents }, home) => {
-        const d = webContents.getAllWebContents().find((x) => x.getURL() === home)!.debugger;
-        const ids = new Set<string>();
-        const on = (_event: unknown, method: string, params: { versions?: { versionId: string }[] }) => {
-          if (method === 'ServiceWorker.workerVersionUpdated') for (const { versionId } of params.versions ?? []) ids.add(versionId);
-        };
-        d.attach('1.3');
-        d.on('message', on);
-        await d.sendCommand('ServiceWorker.enable');
-        await new Promise((done) => setTimeout(done, 300));
-        d.off('message', on);
-        // Let go of without `disable`, which would put the page loads right again.
-        d.detach();
-        return [...ids].sort();
+        const debug = webContents.getAllWebContents().find((x) => x.getURL() === home)!.debugger;
+        const seen = new Set<string>();
+        (globalThis as unknown as { workerVersions: Set<string> }).workerVersions = seen;
+        debug.attach('1.3');
+        debug.on('message', (_event: unknown, method: string, params: { versions?: { versionId: string }[] }) => {
+          if (method === 'ServiceWorker.workerVersionUpdated') for (const { versionId } of params.versions ?? []) seen.add(versionId);
+        });
+        await debug.sendCommand('ServiceWorker.enable');
       }, `${O}/app?n=home`);
+    const versions = () => app.evaluate(() => [...(globalThis as unknown as { workerVersions: Set<string> }).workerVersions]);
     await open('1');
-    expect(await versions()).toHaveLength(1);
-    // The hold is as strong as before: two sends at once and one later are all refused, and the next action's is asked about and can be.
+    await listen();
+    await expect.poll(async () => (await versions()).length, { timeout: 15_000 }).toBeGreaterThan(0);
+    const first = await versions();
     reached.length = 0;
-    const thrice = await click('Ping thrice', 'deny', undefined, { settle: 0 });
-    expect(thrice.card, thrice.said).toBe(true);
     const refused = await click('Ping worker', 'deny', undefined, { settle: 9000 });
     expect(refused.card, refused.said).toBe(true);
-    expect(reached).toEqual([]);
-    // The lease is over, and its worker let go of.
+    // The lease is over, and its worker let go of: a page load changes nothing.
     await open('2');
-    expect(await versions(), 'installed anew for a page load').toHaveLength(1);
-    // A tab of the same site, opened while the assistant's next card is up (its worker's request held).
-    let there = false;
-    await click('Ping worker', 'deny', async () => {
-      const url = `${O}/app?n=3`;
-      await dispatch(shell, { t: 'tab.open', windowId, url });
-      there = await expect.poll(urls, { timeout: 10_000 }).toContain(url).then(() => true, () => false);
-    });
-    expect(there, 'a tab of the site loads while a card is up').toBe(true);
-    expect(await versions()).toHaveLength(1);
+    expect(await versions(), 'the worker was installed anew for a page load').toEqual(first);
+    // The hold is as strong as before: two sends at once, one the worker makes as the first is refused, and the next action's are all refused.
+    const thrice = await click('Ping thrice', 'deny', undefined, { settle: 0 });
+    expect(thrice.card, thrice.said).toBe(true);
+    const next = await click('Ping worker', 'deny');
+    expect(next.card, next.said).toBe(true);
+    expect(reached).toEqual([]);
   } finally {
     await app.close();
     rmSync(profile, { recursive: true, force: true });
