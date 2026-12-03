@@ -2341,9 +2341,9 @@ export class Browser {
    * comes to the front if this is your doing (not `byPage`): in the window you did it in, if it can show it. False when no
    * window can: then nothing is asked, and nothing waits for what nobody can see.
    */
-  private askToLeave(asked: WebContents[], byPage: boolean, answered: (leave: boolean | null) => void, from?: AppWindow): boolean {
-    // One may have gone while a Peek in the way was asked about.
-    const pages = asked.filter((contents) => !contents.isDestroyed());
+  private askToLeave(asked: () => WebContents[], byPage: boolean, answered: (leave: boolean | null) => void, from?: AppWindow): boolean {
+    // One may have gone while a Peek in the way was asked about, or have another page by now.
+    const pages = asked();
     if (pages.length === 0) return (answered(true), true);
     const here = [from, this.lastWindow(), ...this.windows.values()].filter((w): w is AppWindow => Boolean(w && !w.window.isDestroyed()));
     const seen = here.flatMap((w) => (w.peekContents ? [w.peekContents] : w.paneContents)).map((contents) => this.readers.pageOf(contents) ?? contents);
@@ -2356,7 +2356,7 @@ export class Browser {
       // A Peek there would be in the way, and goes as its window shows something else: if you used it, it's asked about first.
       const peek = w && this.peeks.contents(w);
       if (peek && peek !== over) {
-        const then = () => void (this.askToLeave(pages, byPage, answered, w) || answered(true));
+        const then = () => void (this.askToLeave(asked, byPage, answered, w) || answered(true));
         if (!this.leaveGuard.free([peek], then, w, () => answered(false))) return true;
         this.peeks.close(w);
       }

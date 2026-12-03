@@ -26,6 +26,9 @@
  * last one was a while ago would never answer. So for a few seconds it can do what a click lets it. Chord refuses it
  * fullscreen till you use it again (`gained`), and never asks a page nobody is at: Chord putting a tab to sleep asks nothing.
  *
+ * **Whatever is asked is asked of one document** (`Held`), and its answer comes later: another page may be there by then, or
+ * none. One thing says whether it's still that one (`here`), and each answer looks there first.
+ *
  * **An outside agent's tab is never attached**: it always leaves (agents/chords.ts). What the assistant's click sets off in
  * a tab of yours stays as it was: the page stays, and its chat says so (`quiet`).
  */
@@ -67,10 +70,10 @@ export interface LeaveGuardDeps {
   /** Your last click or key in the page. */
   lastGesture(contents: WebContents): number;
   /**
-   * One card over the first of these you can be shown, for all of them. `byPage`: not your doing, so nothing is brought to
+   * One card over the first of these you can be shown, for all of them: those that are still there, each time it's called. `byPage`: not your doing, so nothing is brought to
    * the front for it. `from`: the window you did it in. `answered` once; null: another question took its place. False: nobody could see it, so nothing is asked.
    */
-  ask(pages: WebContents[], byPage: boolean, answered: (leave: boolean | null) => void, from?: unknown): boolean;
+  ask(pages: () => WebContents[], byPage: boolean, answered: (leave: boolean | null) => void, from?: unknown): boolean;
   /** It opens another program (a `zoommtg:` link): no page goes anywhere for it, and Chord's own card asks about it (#712). */
   opensProgram(contents: WebContents, url: string): boolean;
   /** A link of a pinned tab's that goes to another site opens in Peek, with the page where it was. True: it did. */
@@ -110,6 +113,13 @@ interface Page {
   deaf: (() => void) | null;
 }
 
+/** A page's document, as something was asked of it. */
+interface Held {
+  contents: WebContents;
+  page: Page;
+  doc: number;
+}
+
 export class LeaveGuard {
   private readonly pages = new Map<WebContents, Page>();
   /** Asked already, for what's being done this moment (`free`): each, and which of its pages it was. */
@@ -138,6 +148,16 @@ export class LeaveGuard {
       this.pages.delete(contents);
       this.unanswered(page);
     });
+  }
+
+  /** This page's document, to be looked for again once it has been asked. */
+  private hold(contents: WebContents, page: Page): Held {
+    return { contents, page, doc: page.doc };
+  }
+
+  /** Whether it's still there: the same one, in its tab, running. */
+  private here({ contents, page, doc }: Held): boolean {
+    return page.doc === doc && !contents.isDestroyed() && !contents.isCrashed();
   }
 
   private unanswered(page: Page): void {
@@ -227,10 +247,11 @@ export class LeaveGuard {
 
   private async settle(asked: WebContents[], again: () => void, left: ReadonlyMap<WebContents, number>, from: unknown, stayed?: () => void): Promise<void> {
     // Before they're asked: another page may come while they are, or while the card is up.
-    const docs = new Map(asked.map((contents) => [contents, this.pages.get(contents)?.doc ?? 0]));
+    const held = asked.map((contents) => this.hold(contents, this.pages.get(contents)!));
     const minds = await Promise.all(asked.map((contents) => within(this.unsaved(contents), ASKED_MS)));
-    const go = (by: 'you' | 'itself', pages: WebContents[]) => {
-      const now = new Map([...left, ...pages.map((contents) => [contents, docs.get(contents)!] as const)]);
+    /** (Each with its document: another that's there by now is asked as any.) */
+    const go = (by: 'you' | 'itself', those: Held[]) => {
+      const now = new Map([...left, ...those.map(({ contents, doc }) => [contents, doc] as const)]);
       this.cleared = now;
       this.left = by === 'you' ? now : left;
       try {
@@ -240,23 +261,25 @@ export class LeaveGuard {
       }
     };
     // Not one that went meanwhile, nor one whose next page is there.
-    const unsaved = asked.filter((contents, i) => minds[i] && !contents.isDestroyed() && this.pages.get(contents)?.doc === docs.get(contents));
-    for (const [i, contents] of asked.entries()) {
-      const page = this.pages.get(contents);
-      if (page && !minds[i] && page.doc === docs.get(contents)) page.unsaved = false;
-    }
-    if (unsaved.length === 0) return go('itself', asked);
+    const still = held.filter((h) => this.here(h));
+    const unsaved = still.filter((h) => minds[held.indexOf(h)]);
+    for (const h of still) if (!unsaved.includes(h)) h.page.unsaved = false;
+    if (unsaved.length === 0) return go('itself', held);
     // A load on its way there is off: Chromium drops it as the page minds.
-    for (const contents of unsaved) this.deps.stayed(contents);
+    for (const { contents } of unsaved) this.deps.stayed(contents);
     const answered = (leave: boolean | null) => {
       // Only the ones the card was about: you may have changed another since, so those are asked once more.
       if (leave) return go('you', unsaved);
-      if (leave === false) for (const contents of unsaved) this.stay(contents, docs.get(contents)!);
+      if (leave === false) for (const h of unsaved) this.stay(h);
       stayed?.();
     };
-    const seen = this.deps.ask(unsaved, false, answered, from);
+    const seen = this.deps.ask(() => this.still(unsaved), false, answered, from);
     // Never held by what nobody can see.
     if (!seen) go('you', unsaved);
+  }
+
+  private still(those: Held[]): WebContents[] {
+    return those.filter((h) => this.here(h)).map(({ contents }) => contents);
   }
 
   /** Whether the page says it has unsaved changes, without its going (above). One that hangs, crashed or waits can't say, and one that's hidden can't be asked about: no. */
@@ -272,12 +295,10 @@ export class LeaveGuard {
 
   private async probe(contents: WebContents, page: Page): Promise<boolean> {
     const n = ++this.probes;
-    const { doc } = page;
-    // (Not whether it's been used: its next page may be by now.)
-    const here = () => !contents.isDestroyed() && page.doc === doc;
+    const held = this.hold(contents, page);
     const ran = await within(this.run(contents, listen(n)), ANSWER_MS);
     // Too busy to say, or another page came meanwhile: that one has no listener of Chord's, and asking would close it.
-    if (!ran || !here()) {
+    if (!ran || !this.here(held)) {
       void this.run(contents, unlisten(n));
       return false;
     }
@@ -292,7 +313,7 @@ export class LeaveGuard {
       });
       contents.close({ waitForBeforeUnload: true });
     });
-    if (here()) void this.run(contents, unlisten(n));
+    if (this.here(held)) void this.run(contents, unlisten(n));
     return minds;
   }
 
@@ -326,7 +347,7 @@ export class LeaveGuard {
     if (!page.touched || this.deps.hidden(contents)) return event.preventDefault();
     if (!moving) return void this.byPage(contents, page, now);
     this.deps.stayed(contents);
-    this.ask(contents, page, !moving.yours, moving.again);
+    this.ask(this.hold(contents, page), !moving.yours, moving.again);
   }
 
   /** The page is going by itself: what it set off, if it's to be had. */
@@ -336,41 +357,39 @@ export class LeaveGuard {
     if ((page.stayed > 0 && gesture <= page.stayed) || this.deps.asked(contents)) return;
     // You stopped its messages: it brings no card by going by itself. What you click there is yours, and asks as ever.
     if (at - gesture > CLICKED_MS && this.deps.stopped(contents)) return;
-    const { doc } = page;
+    const held = this.hold(contents, page);
     const what = (await this.deps.run(contents, leaveTake(at)).catch(() => null)) as LeaveTaken | null;
-    // What that page wanted is nothing to the one that's there now.
-    if (contents.isDestroyed() || page.doc !== doc) return;
+    // What that page wanted is nothing to the one that's there now, nor to one that crashed.
+    if (!this.here(held)) return;
     if (what) {
       const again = () => void this.deps.run(contents, LEAVE_AGAIN).catch(() => undefined);
       // Let through, for the page itself to ask: who asked is read from its own navigation (app-links/broker.ts).
-      if (what.moves && this.deps.opensProgram(contents, what.url)) return this.through(contents, page, again);
+      if (what.moves && this.deps.opensProgram(contents, what.url)) return this.through(held, again);
       if (what.moves && this.deps.peeked(contents, what.url, at)) return;
-      return this.ask(contents, page, true, again);
+      return this.ask(held, true, again);
     }
     // Nothing heard: the page's own `history.back()`, which Chromium tells no listener of, or a frame of it going by itself.
     // Back is what a click there nearly always means, and with no frames it can't be one of them.
     if (at - gesture > CLICKED_MS || contents.mainFrame.frames.length > 0 || !contents.navigationHistory.canGoBack()) return;
-    this.ask(contents, page, true, () => this.deps.back(contents));
+    this.ask(held, true, () => this.deps.back(contents));
   }
 
-  private ask(contents: WebContents, page: Page, byPage: boolean, again: () => void): void {
-    const { doc } = page;
-    const go = () => this.through(contents, page, again);
-    const seen = this.deps.ask([contents], byPage, (leave) => (leave ? go() : leave === false && this.stay(contents, doc)));
+  private ask(held: Held, byPage: boolean, again: () => void): void {
+    const go = () => this.through(held, again);
+    const seen = this.deps.ask(() => this.still([held]), byPage, (leave) => (leave ? go() : leave === false && this.stay(held)));
     if (!seen) go();
   }
 
-  /** The same once more, whatever the page says this time. */
-  private through(contents: WebContents, page: Page, again: () => void): void {
-    if (contents.isDestroyed()) return;
-    page.pass = Date.now() + PASS_MS;
+  /** The same once more, whatever the page says this time. Another page's there, or none: what this one was doing is over. */
+  private through(held: Held, again: () => void): void {
+    if (!this.here(held)) return;
+    held.page.pass = Date.now() + PASS_MS;
     again();
   }
 
   /** You chose *Stay*, or its card went with the page it was about: that page alone has been stayed on. */
-  private stay(contents: WebContents, doc: number): void {
-    const page = this.pages.get(contents);
-    if (page?.doc === doc) Object.assign(page, { stayed: Date.now(), unsaved: true });
+  private stay(held: Held): void {
+    if (this.here(held)) Object.assign(held.page, { stayed: Date.now(), unsaved: true });
   }
 
   /**
