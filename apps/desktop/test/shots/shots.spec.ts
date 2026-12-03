@@ -8,13 +8,15 @@
  * at the screen's top left, so a picture is 2880 × 1800. A picture is the whole window as the
  * screen shows it: the shell, the pages over it and the caption buttons, from desktopCapturer's
  * copy of the screen cropped to the window, taken once two copies in a row agree (loads, fonts
- * and animations done). The assistant's answer comes from demo-claude.mjs.
+ * and animations done). The assistant's answer comes from demo-claude.mjs, and a local model's
+ * from demoOllama, here: neither is a real model's.
  *
  * Writes test-results/shots/<name>.png. The screen must hold the window at 2×: shots.mjs sets
  * CHORD_E2E_SCREEN for that.
  */
 import { execFileSync, spawn } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { createServer as createHttpServer } from 'node:http';
 import { createServer } from 'node:https';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -507,5 +509,63 @@ test('light: the assistant clicks and types in your tab, and asks before it pays
   } finally {
     await app.close();
     server.close();
+  }
+});
+
+/** What the stand-in for a model on this computer writes, about the article on screen. */
+const LOCAL_ANSWER = `Here’s one for your group’s page:
+
+“Tonight I finally read up on what makes a chord a chord. Two notes or more at the same time, and most often three: a triad. Who wants to try naming them by ear on Thursday?”
+
+I used only what the article says. Change it so it sounds like you.`;
+
+/** A small server that speaks Ollama's API, with one model in memory: it reads the page with Chord's own tool, then writes LOCAL_ANSWER. */
+async function demoOllama(): Promise<{ port: number; close(): void }> {
+  let context = 0;
+  const server = createHttpServer((req, res) => {
+    let text = '';
+    req.setEncoding('utf8');
+    req.on('data', (d: string) => (text += d));
+    req.on('end', () => {
+      const answer = (value: unknown) => void res.end(JSON.stringify(value));
+      if (req.url === '/api/tags') return answer({ models: [{ name: 'reader:4b', size: 6_150_000_000, capabilities: ['completion', 'tools', 'thinking'] }] });
+      if (req.url === '/api/version') return answer({ version: '0.40.19' });
+      if (req.url === '/api/show') return answer({ capabilities: ['completion', 'tools', 'thinking'], model_info: { 'x.context_length': 131_072 } });
+      if (req.url === '/api/ps') return answer({ models: context ? [{ name: 'reader:4b', context_length: context }] : [] });
+      const body = JSON.parse(text) as { messages: { role: string; content: string }[]; options?: { num_ctx: number } };
+      if (req.url === '/api/generate') {
+        context = body.options!.num_ctx;
+        return answer({ done: true, done_reason: 'load' });
+      }
+      const line = (chunk: unknown) => res.write(`${JSON.stringify(chunk)}\n`);
+      const tab = /Attached: tab (t\d+)/.exec(body.messages.at(-1)!.content);
+      if (body.messages.at(-1)!.role === 'user' && tab) line({ message: { content: '', tool_calls: [{ function: { name: 'read_tab', arguments: { tab_id: tab[1] } } }] } });
+      else line({ message: { content: LOCAL_ANSWER } });
+      line({ message: { role: 'assistant', content: '' }, done: true, done_reason: 'stop', prompt_eval_count: 900, eval_count: 80 });
+      res.end();
+    });
+  });
+  await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+  return { port: (server.address() as AddressInfo).port, close: () => server.close() };
+}
+
+test('light: the assistant on a model on this computer', async () => {
+  const ollama = await demoOllama();
+  const { app, shell } = await session('light', { CHORD_ASSISTANT_CLAUDE: join(tmpdir(), 'no-claude'), OLLAMA_HOST: `127.0.0.1:${ollama.port}` });
+  try {
+    await runAction(shell, 'assistant.toggle');
+    const panel = shell.getByRole('complementary', { name: 'Assistant' });
+    await panel.getByRole('button', { name: 'Use this' }).first().click();
+    await panel.getByRole('button', { name: 'Got it' }).click();
+    await panel.getByRole('button', { name: /^Local · / }).waitFor();
+    const input = panel.getByRole('textbox', { name: 'Message' });
+    await input.fill('Write a short post about this for my music group.');
+    await input.press('Enter');
+    await panel.getByText('so it sounds like you').waitFor({ timeout: 30_000 });
+    await rest(shell);
+    await capture(app, 'Chord', 'assistant-local');
+  } finally {
+    await app.close();
+    ollama.close();
   }
 });
