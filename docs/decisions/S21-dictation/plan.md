@@ -213,8 +213,9 @@ Node on the test Mac). A part that doesn't match is *it couldn't start*, and mai
   that couldn't start wouldn't start. Not when memory is low either: then it's said at once.
 - **A crash is noticed at once.** An error nobody caught in the worker ends the worker. That closes the port, and main takes a closed port as a crash, so
   nobody waits for the 60 s.
-- **It's gone only when its process is.** Closing a page doesn't promise that. Main ends the process (`forcefullyCrashRenderer`), and opens no new page
-  before Electron has said it's gone (`render-process-gone`). Otherwise there could be two, at over 1 GB each.
+- **It's gone only when its process is.** Closing a page doesn't promise that. Main kills the page's process, and opens no new page
+  before Electron has said it's gone (`render-process-gone`). Otherwise there could be two, at over 1 GB each. **It's a kill and never a forced crash:** where the system
+  keeps a crashed program's memory on disk, your voice would be in it. One that crashes by itself can still leave that behind, as any program can.
 - **It isn't slowed for being hidden** (`backgroundThrottling: false`). Chromium gives hidden pages less of the processor, and someone is waiting for this
   one. What keeps Chord smooth is the free core. Typing was
   measured both ways, and so was the speed: no difference, on Windows or Linux.
@@ -397,8 +398,8 @@ in §16, with the numbers, and with native as the fallback and what would bring 
 
 ## Off until it's ready
 
-`DICTATION_RELEASED` in core, as agents' actions had. **Main enforces it:** with it off, every `dictation:` call is refused,
-no view is ever made, nothing is downloaded, and the engine page opens only for the load check above. The shell and Settings then have nothing to show.
+`DICTATION_RELEASED` in core, as agents' actions had. **Main will enforce it, from slice 2a on,** which has the first calls to refuse: with it off, every `dictation:` call is refused,
+no view is ever made, nothing is downloaded, and the engine page opens only for the load check above. Slice 1 has nothing that starts it. The shell and Settings then have nothing to show.
 
 ## Tests
 
