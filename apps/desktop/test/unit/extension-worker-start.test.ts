@@ -36,7 +36,7 @@ function host(withWorker: boolean, fails: number) {
     if (startWorkerForScope.mock.calls.length <= fails) throw new Error('Failed to start service worker.');
   });
   const session = {
-    extensions: { loadExtension: async () => ext, getExtension: () => (loaded ? ext : null), removeExtension: () => void (loaded = false) },
+    extensions: { on: () => undefined, loadExtension: async () => ext, getExtension: () => (loaded ? ext : null), removeExtension: () => void (loaded = false) },
     serviceWorkers: { startWorkerForScope },
   };
   const h = new ExtensionHost('default', session as never, '', {} as never);

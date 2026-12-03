@@ -29,6 +29,7 @@ vi.mock('../../src/main/extensions/host', () => ({
       seen.selected.push(contents.name);
     }
     unload() {}
+    loadedFrom = () => null;
     get() {
       return null;
     }

@@ -1226,9 +1226,11 @@ export class Extensions {
       await host.load(e.path);
       // Removed while it waited for its session's proxy (#468; Undo, then Remove): it doesn't stay loaded (#471 r1).
       const now = this.deps.state().extensions[key];
-      if (!now) host.unload(e.id);
+      if (!now) return host.unload(e.id);
+      // Its folder has another extension in it by now: it would be loaded again for ever.
+      if (!host.get(e.id)) throw new Error('Its folder has another extension in it.');
       // Removed before its install step was done, then Undo: this load does its own (#571).
-      else void this.finishInstall(now);
+      void this.finishInstall(now);
     } catch (error) {
       this.unloadable.add(key);
       console.error(`Extension ${e.name} (${e.id}) didn't load:`, error);

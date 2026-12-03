@@ -65,7 +65,7 @@ const PAGE = { url: 'chrome-extension://ext/_generated_background_page.html', cl
 const told: string[][] = [];
 const set = (refused: string[]) => void told.push(refused);
 const SECONDS = (n: number) => Date.now() + n * 1_000;
-const host = () => new ExtensionHost('default', { extensions: {} } as never, 'unused', {} as never);
+const host = () => new ExtensionHost('default', { extensions: { on: () => undefined } } as never, 'unused', {} as never);
 
 let warn: ReturnType<typeof vi.spyOn>;
 beforeEach(() => {
@@ -217,6 +217,7 @@ describe('an extension’s rulesets (#686)', () => {
     let as = 'ext';
     const session = {
       extensions: {
+        on: () => undefined,
         loadExtension: async (path: string) => {
           const ext = { id: as, path };
           loaded.set(as, ext);
@@ -266,6 +267,7 @@ describe('an extension’s rulesets (#686)', () => {
       const loaded = new Map<string, { id: string; path: string }>();
       const session = {
         extensions: {
+          on: () => undefined,
           loadExtension: async (path: string) => (loaded.set('ext', { id: 'ext', path }), loaded.get('ext')),
           getExtension: (id: string) => loaded.get(id) ?? null,
           getAllExtensions: () => [...loaded.values()],

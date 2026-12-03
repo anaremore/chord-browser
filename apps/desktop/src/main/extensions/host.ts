@@ -202,7 +202,7 @@ export class ExtensionHost {
     readonly profileId: string,
     readonly session: Session,
     preloadPath: string,
-    callbacks: HostCallbacks,
+    private readonly callbacks: HostCallbacks,
   ) {
     this.pages = new ExtensionPages(session);
     this.lib = new ElectronChromeExtensions({
@@ -236,40 +236,50 @@ export class ExtensionHost {
     this.lib.on('browser-action-updated', () => callbacks.actionsChanged());
     // After the library's own listeners: they've made what's loaded theirs by now.
     session.extensions.on('extension-loaded', (_event, ext) => {
-      if (this.calls > 0) return;
-      this.came(ext);
-      callbacks.outside(ext.id, 'loaded');
+      if (this.loadsUnderWay > 0) this.cameMeanwhile.push(ext);
+      else this.cameByItself(ext);
     });
     session.extensions.on('extension-unloaded', (_event, ext) => {
-      if (this.calls > 0) return;
+      if (this.unloading === ext.id) return;
       this.went(ext.id);
       callbacks.outside(ext.id, 'unloaded');
     });
   }
 
-  /** Chord's own loads and unloads under way in this session: what Electron says of meanwhile is theirs. */
-  private calls = 0;
+  /** Chord's own loads under way in this session, and what came in meanwhile: whose each was is known as they end. */
+  private loadsUnderWay = 0;
+  private cameMeanwhile: Electron.Extension[] = [];
+  /** The one Chord is taking out now. */
+  private unloading: string | null = null;
   /** The folder Chord asked for, by the path Electron made of it (a link followed, say). */
   private readonly asked = new Map<string, string>();
 
   /** Electron's load, as Chord's own. */
   private async electronLoads(path: string): Promise<Electron.Extension> {
-    this.calls++;
+    this.loadsUnderWay++;
     try {
       const ext = await this.session.extensions.loadExtension(path, { allowFileAccess: false });
       this.asked.set(ext.path, path);
+      const own = this.cameMeanwhile.findIndex((e) => e.id === ext.id && e.path === ext.path);
+      if (own >= 0) this.cameMeanwhile.splice(own, 1);
       return ext;
     } finally {
-      this.calls--;
+      if (--this.loadsUnderWay === 0) for (const ext of this.cameMeanwhile.splice(0)) if (this.get(ext.id)) this.cameByItself(ext);
     }
   }
 
+  /** In again, and it wasn't Chord's doing. */
+  private cameByItself(ext: Electron.Extension): void {
+    this.came(ext);
+    this.callbacks.outside(ext.id, 'loaded');
+  }
+
   private electronUnloads(id: string): void {
-    this.calls++;
+    this.unloading = id;
     try {
       this.session.extensions.removeExtension(id);
     } finally {
-      this.calls--;
+      this.unloading = null;
     }
   }
 

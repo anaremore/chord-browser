@@ -38,6 +38,7 @@ vi.mock('../../src/main/extensions/host', () => ({
       engine.loaded.push(id);
       return { id, name: id, version: '1', manifest: engine.manifests[id] };
     }
+    loadedFrom = () => null;
     unload(id: string) {
       this.mine.delete(id);
     }
