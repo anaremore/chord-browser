@@ -34,6 +34,8 @@ export interface HostCallbacks {
   openPopup(details: { extensionId: string; tab: WebContents; window: BaseWindow; url: string }): void;
   /** Action buttons changed: title, badge, icon or popup. */
   actionsChanged(): void;
+  /** The extension went out, or came in, and it wasn't Chord's doing: it loaded itself again (`chrome.runtime.reload()`). */
+  outside(extensionId: string, what: 'loaded' | 'unloaded'): void;
 }
 
 /** An extension's toolbar action, for one tab. */
@@ -232,6 +234,64 @@ export class ExtensionHost {
       openActionPopup: ({ extensionId, tab, window, url }) => callbacks.openPopup({ extensionId, tab, window, url }),
     });
     this.lib.on('browser-action-updated', () => callbacks.actionsChanged());
+    // After the library's own listeners: they've made what's loaded theirs by now.
+    session.extensions.on('extension-loaded', (_event, ext) => {
+      if (this.calls > 0) return;
+      this.came(ext);
+      callbacks.outside(ext.id, 'loaded');
+    });
+    session.extensions.on('extension-unloaded', (_event, ext) => {
+      if (this.calls > 0) return;
+      this.went(ext.id);
+      callbacks.outside(ext.id, 'unloaded');
+    });
+  }
+
+  /** Chord's own loads and unloads under way in this session: what Electron says of meanwhile is theirs. */
+  private calls = 0;
+  /** The folder Chord asked for, by the path Electron made of it (a link followed, say). */
+  private readonly asked = new Map<string, string>();
+
+  /** Electron's load, as Chord's own. */
+  private async electronLoads(path: string): Promise<Electron.Extension> {
+    this.calls++;
+    try {
+      const ext = await this.session.extensions.loadExtension(path, { allowFileAccess: false });
+      this.asked.set(ext.path, path);
+      return ext;
+    } finally {
+      this.calls--;
+    }
+  }
+
+  private electronUnloads(id: string): void {
+    this.calls++;
+    try {
+      this.session.extensions.removeExtension(id);
+    } finally {
+      this.calls--;
+    }
+  }
+
+  /** The folder it's loaded from, as Chord asked for it; null if it isn't loaded, or that isn't known. */
+  loadedFrom(id: string): string | null {
+    const ext = this.get(id);
+    return ext ? (this.asked.get(ext.path) ?? null) : null;
+  }
+
+  /** A load is over, and its worker with it. */
+  private went(id: string): void {
+    this.workers.delete(id);
+    this.loads.set(id, (this.loads.get(id) ?? 0) + 1);
+  }
+
+  /** It's loaded: its worker started now, however it was loaded. */
+  private came(ext: Electron.Extension): void {
+    const id = ext.id;
+    this.loads.set(id, (this.loads.get(id) ?? 0) + 1);
+    if ((ext.manifest as { background?: { service_worker?: string } } | undefined)?.background?.service_worker) {
+      this.workers.set(id, startWorker(() => this.startWorkerOf(id), undefined, () => !this.session.extensions.getExtension(id)));
+    }
   }
 
   /**
@@ -242,14 +302,10 @@ export class ExtensionHost {
   async load(path: string): Promise<Electron.Extension> {
     const waiting = this.ready();
     if (waiting) await waiting;
-    const ext = await this.session.extensions.loadExtension(path, { allowFileAccess: false });
+    const ext = await this.electronLoads(path);
     // Its worker started now, however it was loaded (the store's, unpacked, at launch): one that doesn't come up by
     // itself would leave the extension without its listeners, its action's icon and its install step (#528, #413).
-    const id = ext.id;
-    this.loads.set(id, (this.loads.get(id) ?? 0) + 1);
-    if ((ext.manifest as { background?: { service_worker?: string } } | undefined)?.background?.service_worker) {
-      this.workers.set(id, startWorker(() => this.startWorkerOf(id), undefined, () => !this.session.extensions.getExtension(id)));
-    }
+    this.came(ext);
     return ext;
   }
 
@@ -284,9 +340,8 @@ export class ExtensionHost {
   }
 
   unload(id: string): void {
-    this.workers.delete(id);
-    this.loads.set(id, (this.loads.get(id) ?? 0) + 1);
-    if (this.session.extensions.getExtension(id)) this.session.extensions.removeExtension(id);
+    this.went(id);
+    if (this.session.extensions.getExtension(id)) this.electronUnloads(id);
   }
 
   get(id: string): Electron.Extension | null {
@@ -413,7 +468,7 @@ export class ExtensionHost {
     const stop = new AbortController();
     this.standIns.add(id);
     try {
-      const ext = await this.session.extensions.loadExtension(folder, { allowFileAccess: false });
+      const ext = await this.electronLoads(folder);
       try {
         if (ext.id === id) await within(this.setRulesets(id, { ...ask, how: 'exactly', signal: stop.signal, set: (left) => void (refused = left) }), PRESET_MS);
         if (PRESET_HOLD_MS) await new Promise((resolve) => setTimeout(resolve, PRESET_HOLD_MS));
@@ -421,7 +476,7 @@ export class ExtensionHost {
         // Its page first, then the stand-in: a call already made is dropped with it, and can't change the real one's.
         stop.abort();
         // Unless it's been removed meanwhile.
-        if (this.session.extensions.getExtension(ext.id)?.path === ext.path) this.session.extensions.removeExtension(ext.id);
+        if (this.session.extensions.getExtension(ext.id)?.path === ext.path) this.electronUnloads(ext.id);
       }
     } finally {
       this.standIns.delete(id);
