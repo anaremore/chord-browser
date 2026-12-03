@@ -1,5 +1,7 @@
 // Chord: storage.session's changes are for who may hear them as they're made, not as they're said a moment later (registerStorageAreaHandlers).
+import { EventEmitter } from 'node:events'
 import { describe, expect, it } from 'vitest'
+import { StorageAPI } from '../src/browser/api/storage'
 import { registerStorageAreaHandlers } from '../src/browser/api/lib/storage-area'
 import { SessionStorageArea } from '../src/browser/api/lib/storage-area/session'
 
@@ -35,5 +37,26 @@ describe('storage.session.setAccessLevel', () => {
     call('setAccessLevel', 'open')
     await later()
     expect(heard).toEqual([])
+  })
+})
+
+describe('an extension unloaded', () => {
+  it('what it changed just before is never said, to its next load either; that one’s own is', async () => {
+    const handlers = new Map<string, (event: unknown, arg?: unknown) => unknown>()
+    const heard: unknown[] = []
+    const extensions = new EventEmitter()
+    const router = {
+      apiHandler: () => (name: string, handler: (event: unknown, arg?: unknown) => unknown) => void handlers.set(name, handler),
+      apiEvents: () => () => undefined,
+      sendEvent: (_id: string, _name: string, changes: unknown) => void heard.push(changes),
+    }
+    new StorageAPI({ router, session: { extensions } } as never)
+    const extension = { id: 'a' }
+    const set = (k: string) => handlers.get('storage.session.set')!({ extension }, { k })
+    await set('old')
+    extensions.emit('extension-unloaded', {}, extension)
+    await set('new')
+    await new Promise((done) => setTimeout(done, 5))
+    expect(heard).toEqual([{ k: { newValue: 'new' } }])
   })
 })
