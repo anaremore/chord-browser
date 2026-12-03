@@ -122,5 +122,7 @@ export const CONTROL_REFUSALS = {
   stopped: 'The user stopped you in Chord. Don’t call Chord’s tools again until the user asks you to.',
   notOpen: 'Chord isn’t open. Ask the user to open Chord, then call this tool again.',
   closed: 'That tab is closed. Use list_tabs for the tabs there are now.',
+  /** #240: the page's own question, in Chord's card over it. Nothing in the page answers till the user does. */
+  asking: 'The page is showing a message and waits for the user’s answer. Ask them to answer it, then try again.',
   paused: 'The user is using this tab right now. Wait for them to finish, then call this tool again.',
 } as const;

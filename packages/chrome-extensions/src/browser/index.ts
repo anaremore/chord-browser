@@ -1,4 +1,4 @@
-// Modified by Chord contributors, 2026-10-22: the preloadPath option, and getActionState(), getActionIcon(), activateAction(), getActionMenuItems() and enableStaticRulesets() for the app. See CHORD-CHANGES.md in this package.
+// Modified by Chord contributors, 2026-10-22: the preloadPath option, and getActionState(), getActionIcon(), activateAction() and getActionMenuItems() for the app. See CHORD-CHANGES.md in this package.
 import { session as electronSession } from 'electron'
 import { EventEmitter } from 'node:events'
 import path from 'node:path'
@@ -285,7 +285,7 @@ export class ElectronChromeExtensions extends EventEmitter {
     anchorRect: { x: number; y: number; width: number; height: number },
   ) {
     this.checkWebContentsArgument(tab)
-    this.api.browserAction.activateClick({ extensionId, tabId: tab.id, anchorRect })
+    this.api.browserAction.activateClick({ extensionId, tabId: tab.id, anchorRect }, true)
   }
 
   /** Chord: the extension's own items for its action button's context menu. */
@@ -295,15 +295,6 @@ export class ElectronChromeExtensions extends EventEmitter {
     if (!extension) return []
     const mv3 = extension.manifest?.manifest_version === 3
     return this.ctx.store.buildMenuItems(extensionId, mv3 ? 'action' : 'browser_action')
-  }
-
-  /**
-   * Chord: turn on static declarativeNetRequest rulesets from the extension's
-   * service worker, as Chrome does at install (Electron skips that step).
-   * Resolves once the worker has been sent the request.
-   */
-  async enableStaticRulesets(extensionId: string, rulesetIds: string[]) {
-    return await this.ctx.router.queueAndSendEvent(extensionId, 'chord.enableStaticRulesets', rulesetIds)
   }
 
   /**

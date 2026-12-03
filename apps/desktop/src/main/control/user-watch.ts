@@ -38,6 +38,7 @@ function unpackaged(): boolean {
   }
 }
 import { withDebugger } from '../debugger-queue';
+import { isReleaseAlert } from '../dialog-release';
 import { reachConflict, reachMembers, reachReady, reachSiteKnown, reachSiteOf, reachSites, reachUnknown, type ReachConflict } from './reach';
 import { frameSessionsOf, onTrip, tabTripped, tripTab } from './frame-sends';
 import { failHeld, failHeldFrom, holdSends, holding, sendHoldDeps, unholdSends, type SendHoldDeps } from './sends';
@@ -779,6 +780,8 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
       // #624: the page tried to close itself: it stayed, what it sends still held; left open after.
       if (method === 'Runtime.bindingCalled' && (params as { name?: unknown }).name === closeBinding(lease.closeToken)) return noteClose(lease);
       // Its frame's address, so a dialog from a site the user keeps private is never said (#348, Argon's SF3).
+      // Never Chord's own, which lets the page go on after a question whose frame went (dialog-release.ts).
+      if (method === 'Page.javascriptDialogOpening' && isReleaseAlert(contents, p.message)) return;
       if (method === 'Page.javascriptDialogOpening') return deps.note('dialog', `${p.type ?? 'alert'}: “${String(p.message ?? '').slice(0, 120)}”`, typeof p.url === 'string' ? p.url : undefined);
     }
     // #620: a frame of the tab removed, or starting to navigate (it may move into the page's process): what's held from

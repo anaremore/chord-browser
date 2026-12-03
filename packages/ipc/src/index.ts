@@ -21,6 +21,8 @@ import {
   passphraseProblem,
   ASSISTANT_FORM_AREA_MAX,
   ASSISTANT_FORM_MAX_FIELDS,
+  ASSISTANT_MODEL_MAX,
+  ASSISTANT_PROVIDERS,
   ASSISTANT_SCOPES,
   DICTATION_ACTIONS,
   type DictationAction,
@@ -73,9 +75,10 @@ export * from './passwords';
 /**
  * `internal` is the Settings window; `archive` is the archive page (it alone sees archived tabs); `preview` draws hover
  * previews; `mini` is a mini window's bar; `reader` is a tab's reader view (it sees that tab's article and nothing else);
- * `devtools` is the bar of a tab's developer tools in a window of their own (it sees that tab's site, and docks them).
+ * `devtools` is the bar of a tab's developer tools in a window of their own (it sees that tab's site, and docks them);
+ * `dialog` is the card over a page that asks something (it sees that page's question, and answers it).
  */
-export type Role = 'shell' | 'overlay' | 'popover' | 'internal' | 'archive' | 'preview' | 'mini' | 'reader' | 'devtools';
+export type Role = 'shell' | 'overlay' | 'popover' | 'internal' | 'archive' | 'preview' | 'mini' | 'reader' | 'devtools' | 'dialog';
 
 const Platform = z.enum(['darwin', 'win32', 'linux']);
 type Platform = z.infer<typeof Platform>;
@@ -334,8 +337,9 @@ const SettingsPatch = z.strictObject({
   assistant: z
     .strictObject({
       enabled: z.boolean(),
-      provider: z.enum(['claude', 'codex']).nullable(),
-      model: z.string().max(100).nullable(),
+      provider: z.enum(ASSISTANT_PROVIDERS).nullable(),
+      model: z.string().max(ASSISTANT_MODEL_MAX).nullable(),
+      localModels: z.boolean(),
       keep: z.enum(['forever', '90d', '30d']),
       scope: assistantScope,
       readsNothing: z.boolean(),
@@ -592,6 +596,19 @@ export interface PermissionPrompt {
   id: number;
   host: string;
   permissions: SitePermission[];
+}
+
+/** A link that opens another program (#712): the card that asks, or says there's none. Its address stays in main. */
+export interface AppLinkPrompt {
+  id: number;
+  /** The program's own name, or null: nothing on this computer opens it. */
+  program: string | null;
+  /** The kind of link (`zoommtg`). */
+  kind: string;
+  /** The site that asks, with `http://` when it isn't secure; null for an address you entered. */
+  site: string | null;
+  /** The program's icon, as a data: address, once there is one. */
+  icon: string | null;
 }
 
 /**
@@ -932,11 +949,46 @@ export interface PasswordSaveCard {
   code?: 'trimmed' | 'kept';
 }
 
+/** The longest text a page's `prompt` can get back: what Chromium lets a page send the other way, and some. */
+export const DIALOG_TEXT_MAX = 100_000;
+
+/** What a page asks (#240): its `alert`, `confirm` or `prompt`, in Chord's own card over it. */
+export interface PageDialog {
+  id: number;
+  kind: 'alert' | 'confirm' | 'prompt';
+  /**
+   * Who asks, as main sees the frame it came from, never as the page says: a site's host (with its port), an
+   * extension's name, the page itself when it has no site (a file), or a part of the page with none (a sandboxed frame).
+   */
+  who: { site: string } | { extension: string } | 'page' | 'part';
+  /** The page's own words, cut to a length that can be read. */
+  message: string;
+  /** `prompt`: the answer the page suggests. */
+  text: string;
+  /** The page asked before since it loaded: the card offers to stop it. */
+  again: boolean;
+}
+
+/** The card over a page (its own view, on that page's alone). */
+export interface PageDialogState {
+  theme: ChordThemeSpec | null;
+  interface: InterfaceSettings;
+  /** The OS asks for less motion, and Settings → Motion follows it. */
+  reducedMotion: boolean;
+  /** Null once it's answered: the view goes. */
+  dialog: PageDialog | null;
+  /** Its time on screen, by its number: OK waits its moment from each. 0 while it's off (its tab is behind). */
+  shown: number;
+}
+
 export interface PopoverState {
+  /** Goes up as the cards are moved or come out from under something: they take no clicks for a moment, as when one comes or goes (#765). */
+  moves: number;
   theme: ChordThemeSpec | null;
   interface: InterfaceSettings;
   find: FindState | null;
   permission: PermissionPrompt | null;
+  appLink: AppLinkPrompt | null;
   share: SharePrompt | null;
   auth: AuthPrompt | null;
   passkey: PasskeyPrompt | null;
@@ -1358,7 +1410,7 @@ export interface StatePatchEvent {
 
 /* ---------- Assistant (ARCHITECTURE.md §11) ---------- */
 
-const AssistantProviderSchema = z.enum(['claude', 'codex']);
+const AssistantProviderSchema = z.enum(ASSISTANT_PROVIDERS);
 
 /** What the panel asks main to do. Everything is checked again in main (scope, private, never-sites). */
 export const AssistantAction = z.discriminatedUnion('do', [
@@ -1371,7 +1423,8 @@ export const AssistantAction = z.discriminatedUnion('do', [
   z.object({ do: z.literal('chordOff'), off: z.boolean() }),
   z.object({ do: z.literal('signIn'), provider: AssistantProviderSchema }),
   z.object({ do: z.literal('refresh') }),
-  z.object({ do: z.literal('send'), text: z.string().min(1).max(50_000) }),
+  // `threadId`: the chat it was written in. One that isn't shown any more never gets it, nor does the one that is.
+  z.object({ do: z.literal('send'), text: z.string().min(1).max(50_000), threadId: z.string().max(100).nullable().optional() }),
   z.object({ do: z.literal('stop') }),
   z.object({ do: z.literal('retry') }),
   z.object({ do: z.literal('unqueue'), index: z.number().int().min(0).max(100) }),
@@ -1384,13 +1437,13 @@ export const AssistantAction = z.discriminatedUnion('do', [
   z.object({ do: z.literal('delete'), threadId: id }),
   z.object({ do: z.literal('rename'), threadId: id, title: z.string().min(1).max(80) }),
   z.object({ do: z.literal('scope'), scope: assistantScope }),
-  z.object({ do: z.literal('model'), provider: AssistantProviderSchema, model: z.string().max(100).nullable() }),
+  z.object({ do: z.literal('model'), provider: AssistantProviderSchema, model: z.string().max(ASSISTANT_MODEL_MAX).nullable() }),
   z.object({ do: z.literal('attach'), nodeId: id }),
   z.object({ do: z.literal('detach'), nodeId: id }),
   z.object({ do: z.literal('unattachImage'), id: z.string().regex(/^[0-9a-f]{24}$/) }),
   /** Edit and send again: that message's images go back in the composer. */
   z.object({ do: z.literal('reuseImages'), messageId: id }),
-  z.object({ do: z.literal('draft'), text: z.string().max(20_000) }),
+  z.object({ do: z.literal('draft'), text: z.string().max(20_000), threadId: z.string().max(100).nullable().optional() }),
   z.object({ do: z.literal('citation'), messageId: id, n: z.number().int().min(1).max(500) }),
   /** An image in the chat: copy it, or save it to Downloads. */
   z.object({ do: z.literal('image'), id: z.string().regex(/^[0-9a-f]{24}$/), what: z.enum(['copy', 'save']) }),
@@ -1425,6 +1478,14 @@ export interface AssistantProviderInfo {
   tooOld: boolean;
   /** Installed only inside WSL: the distro it runs in ("Claude Code in WSL (Ubuntu)"). */
   wsl: string | null;
+  /** Ollama: the models on this computer, or null when it isn't running. Nothing else has them. */
+  models?: AssistantLocalModel[] | null;
+}
+
+/** A model Ollama has on this computer: its name, and its size on disk in bytes. */
+export interface AssistantLocalModel {
+  name: string;
+  bytes: number;
 }
 
 /** What one window's assistant panel shows (pushed as `assistant:state`). */
@@ -1437,14 +1498,21 @@ export interface AssistantView {
   chordOff: boolean;
   /** Settings → Assistant's "Nothing": no tabs, pages or images, and no scope to choose per chat. */
   readsNothing: boolean;
-  /** The transparency card hasn't been dismissed yet. */
+  /** The transparency card hasn't been dismissed yet: one for the apps, and one for a model on this computer. */
   firstUse: boolean;
-  thread: { id: string | null; title: string; scope: AssistantScope; provider: AssistantProvider; model: string | null } | null;
+  /** Models on this computer are on (Settings → Assistant): the model menu has them. */
+  localModels: boolean;
+  /** `newer`: with an app this Chord doesn't know, so it's only shown (AssistantThread). */
+  thread: { id: string | null; title: string; scope: AssistantScope; provider: AssistantProvider; model: string | null; newer: boolean } | null;
   continueFrom: { id: string; title: string } | null;
+  /** Over a new chat: why it's a new one (a cloud app picked in a chat that stayed on this computer). */
+  note: string | null;
   threads: { id: string; title: string; lastUsedAt: number }[];
   messages: AssistantMessage[];
   busy: boolean;
   startedAt: number | null;
+  /** A model on this computer is being loaded for the reply under way, before it can start: which, and its size if known. */
+  loading: { model: string; bytes: number | null } | null;
   queue: string[];
   attachments: { nodeId: string; title: string; url: string; current: boolean }[];
   attachable: { nodeId: string; title: string; url: string }[];
@@ -1864,7 +1932,7 @@ export const invokeChannels = {
     request: z.discriminatedUnion('do', [z.object({ do: z.literal('detect') }), z.object({ do: z.literal('signIn'), provider: AssistantProviderSchema }), z.object({ do: z.literal('clearAll') })]),
     response: z.custom<AssistantProviderInfo[]>(),
   },
-  'system:info': { roles: ['shell', 'overlay', 'popover', 'internal', 'archive', 'preview', 'mini', 'reader', 'devtools'], request: z.void(), response: SystemInfo },
+  'system:info': { roles: ['shell', 'overlay', 'popover', 'internal', 'archive', 'preview', 'mini', 'reader', 'devtools', 'dialog'], request: z.void(), response: SystemInfo },
   'preview:hover': { roles: ['shell'], request: PreviewTarget, response: z.void() },
   'preview:size': { roles: ['preview'], request: z.object({ width: z.number().min(0).max(2000), height: z.number().min(0).max(2000) }), response: z.void() },
   'state:snapshot': { roles: ['shell', 'overlay'], request: z.void(), response: z.custom<StateSnapshot>() },
@@ -2098,6 +2166,16 @@ export const invokeChannels = {
   /** What the frame of the tab that plays in Chord Player shows; null when no tab does. */
   'player:view': { roles: ['shell'], request: z.void(), response: z.custom<PlayerFrame | null>() },
   'media:do': { roles: ['shell'], request: z.strictObject({ nodeId: id, action: MediaAction }), response: z.void() },
+  // The card over a page that asks something (#240): each card's view gets its own page's question, and answers only that.
+  'dialog:state': { roles: ['dialog'], request: z.void(), response: z.custom<PageDialogState>() },
+  /** This question is drawn: main shows the card, which takes the keyboard if the page had it. */
+  'dialog:drawn': { roles: ['dialog'], request: z.strictObject({ id: z.number().int().min(1) }), response: z.void() },
+  /** OK (`ok`, with what was typed for a `prompt`) or Cancel; `stop`: no more from this page until it loads again. */
+  'dialog:answer': {
+    roles: ['dialog'],
+    request: z.strictObject({ id: z.number().int().min(1), ok: z.boolean(), text: z.string().max(DIALOG_TEXT_MAX), stop: z.boolean() }),
+    response: z.void(),
+  },
   // The popover: find bar and permission prompts, over the page (ARCHITECTURE.md §5).
   'popover:state': { roles: ['popover'], request: z.void(), response: z.custom<PopoverState>() },
   /** The popover's content size, so main can fit the view to its cards (0 × 0 hides it). */
@@ -2109,6 +2187,8 @@ export const invokeChannels = {
     request: z.object({ id: z.number().int().min(1), decision: z.enum(['allow', 'block', 'dismiss']) }),
     response: z.void(),
   },
+  /** A link to another program: open it, or not now (or just OK, with no program for it). Main has its address. */
+  'appLink:respond': { roles: ['popover'], request: z.strictObject({ id: z.number().int().min(1), open: z.boolean() }), response: z.void() },
   /**
    * A sign-in box's answer: what was typed, a saved sign-in by its place in the box's `accounts` (main sends its
    * password), or null to cancel (the site then shows its own "unauthorized" page). `remember`: save what was typed
@@ -2164,6 +2244,7 @@ interface EventPayloads {
   /** Settings → Agents changed (an agent connected, went, stopped or continued): ask for its view again. */
   'settings:agentsChanged': null;
   'popover:state': PopoverState;
+  'dialog:state': PageDialogState;
   /** What the hover preview shows, or null to clear it. */
   'preview:card': PreviewCard | null;
   'toast:show': Toast;
@@ -2590,6 +2671,20 @@ export interface MiniApi {
   };
 }
 
+/** `window.chord` in the card over a page that asks something (#240). */
+export interface PageDialogApi {
+  system: {
+    info(): Promise<SystemInfo>;
+    onChange(listener: (info: SystemInfo) => void): () => void;
+  };
+  dialog: {
+    state(): Promise<PageDialogState>;
+    onState(listener: (state: PageDialogState) => void): () => void;
+    drawn(id: number): Promise<void>;
+    answer(id: number, answer: { ok: boolean; text: string; stop: boolean }): Promise<void>;
+  };
+}
+
 /** `window.chord` in the bar of a tab's developer tools in a window of their own (DESIGN.md §7.16). */
 export interface DevtoolsBarApi {
   system: {
@@ -2665,6 +2760,7 @@ export interface PopoverApi {
     close(): Promise<void>;
   };
   permission: { respond(id: number, decision: 'allow' | 'block' | 'dismiss'): Promise<void> };
+  appLink: { respond(id: number, open: boolean): Promise<void> };
   /** The screen-share picker: a source to share (or SYSTEM_SHARE_SOURCE, the system's picker), or null to cancel. */
   share: { respond(id: number, sourceId: string | null, audio: boolean): Promise<void> };
   /** A sign-in box: a username and password, or null to cancel. */

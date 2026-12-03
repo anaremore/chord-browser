@@ -15,6 +15,16 @@ export interface PeekBox {
 /** The smallest the card gets by resizing (the area may be smaller still: then it's the area). */
 export const PEEK_MIN = { width: 360, height: 240 } as const;
 
+/**
+ * Where the card may be: the window's page area, or, where that's narrower than the smallest card (a small window at a
+ * large interface size, or beside a wide assistant: #737), the window's whole width at the page area's height, so the
+ * card's bar stays whole.
+ */
+export function peekArea(pageArea: PeekBox, windowWidth: number, inset: number): PeekBox {
+  if (pageArea.width >= PEEK_MIN.width) return pageArea;
+  return { x: inset, y: pageArea.y, width: Math.max(0, windowWidth - 2 * inset), height: pageArea.height };
+}
+
 /** An edge or corner of the card, by compass point. */
 type PeekEdge = 'n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw';
 

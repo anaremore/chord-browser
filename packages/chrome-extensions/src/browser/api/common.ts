@@ -2,9 +2,7 @@ import { promises as fs } from 'node:fs'
 import * as path from 'node:path'
 import { BaseWindow, BrowserWindow, nativeImage } from 'electron'
 
-export interface TabContents extends Electron.WebContents {
-  favicon?: string
-}
+export type TabContents = Electron.WebContents
 
 export type ContextMenuType =
   | 'all'

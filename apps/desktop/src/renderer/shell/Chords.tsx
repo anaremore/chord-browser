@@ -6,6 +6,7 @@
 import { DEFAULT_PROFILE, chordsFor, chordsWithCounts, firstGrapheme, keycapFor, type ActionId, type Chord, type ChordThemeSpec, type ShortcutOverrides, type State } from '@chord/core';
 import type { ProxyFailingChord, SystemInfo } from '@chord/ipc';
 import { createChordTheme, presetStops, type PresetId } from '@chord/tokens';
+import { pointerIntersection } from '@dnd-kit/collision';
 import { useDroppable } from '@dnd-kit/react';
 import { EyeOff, KeyRound, Network, Plus } from 'lucide-react';
 import { motion, useIsPresent, type MotionValue, type Transition } from 'motion/react';
@@ -323,7 +324,8 @@ function useProxyFailing(): ProxyFailingChord[] {
 /** A chord in the switcher. Dropping a tab on another chord moves the tab there. */
 function ChordButton({ chord, selected, unread, keys, info, pill, windowId }: { chord: Chord; selected: boolean; unread: boolean; keys: string; info: SystemInfo; pill: Transition; windowId: string }) {
   // Tabs never cross into or out of a private window's chord.
-  const { ref, isDropTarget } = useDroppable({ id: CHORD_DROP + chord.id, type: 'chord', accept: 'tab', disabled: selected || Boolean(chord.private) });
+  // Only with the pointer on it, as the page's drop zone (Tabs.tsx' SplitDropZone): a tab let go just above it stays in its chord.
+  const { ref, isDropTarget } = useDroppable({ id: CHORD_DROP + chord.id, type: 'chord', accept: 'tab', collisionDetector: pointerIntersection, disabled: selected || Boolean(chord.private) });
   // Each chord's icon wears its own accent, so the switcher previews every chord's color.
   const accent = createChordTheme(chord.theme, { systemAppearance: info.appearance, material: info.material }).vars['--color-accent'];
   return (

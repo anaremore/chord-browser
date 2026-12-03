@@ -22,10 +22,11 @@ function setup() {
   // You allowed the site the clipboard.
   state.sitePermissions = { 'https://shop.example': { 'clipboard-read': 'allow' } };
   const broker = new PermissionBroker();
+  const programAsked = vi.fn();
   let request!: RequestHandler;
   let check!: CheckHandler;
   broker.attach({ setPermissionRequestHandler: (h: RequestHandler) => (request = h), setPermissionCheckHandler: (h: CheckHandler) => (check = h) } as unknown as Session);
-  broker.connect({ state: () => state, dispatch: vi.fn(), nodeFor: () => 'n1', isAgent: () => false, onChange: vi.fn() } as never);
+  broker.connect({ state: () => state, dispatch: vi.fn(), nodeFor: () => 'n1', isAgent: () => false, onChange: vi.fn(), programAsked } as never);
   const page = {} as WebContents;
   const ask = (permission: string, details: Record<string, unknown> = {}) => {
     let granted: boolean | null = null;
@@ -33,7 +34,7 @@ function setup() {
     return granted;
   };
   const has = (permission: string) => check(page, permission, 'https://shop.example', {});
-  return { ask, has };
+  return { ask, has, page, programAsked };
 }
 
 describe('Permissions while the assistant’s click sets things off (S18 M2e-2b)', () => {
@@ -74,5 +75,17 @@ describe('Permissions while the assistant’s click sets things off (S18 M2e-2b)
     expect(u.ask('automatic-fullscreen')).toBe(false);
     expect(u.ask('pointerLock')).toBe(true);
     expect(u.has('display-capture')).toBe(true);
+  });
+
+  it('another program, with no lease: always no, at once, and told to who asks the person (#712)', () => {
+    lease.on = false;
+    const t = setup();
+    expect(t.ask('openExternal', { externalURL: 'zoommtg:x' })).toBe(false);
+    expect(t.ask('openExternal')).toBe(false);
+    expect(t.has('openExternal')).toBe(false);
+    expect(t.programAsked.mock.calls).toEqual([[t.page, 'zoommtg:x'], [t.page, '']]);
+    lease.on = true;
+    t.ask('openExternal', { externalURL: 'zoommtg:x' });
+    expect(t.programAsked).toHaveBeenCalledTimes(2);
   });
 });

@@ -13,6 +13,7 @@
 
 /* A server's or a file's fields, under the choices. */
 .form {
+  container-type: inline-size;
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
@@ -29,6 +30,17 @@
 /* What's wrong, or a note, sits under the control. */
 .field > :nth-child(3) {
   grid-column: 2;
+}
+
+/* Too narrow for a label beside its control (#737): everything under the label. */
+@container (inline-size < 20rem) {
+  .field {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .field > :nth-child(3) {
+    grid-column: 1;
+  }
 }
 
 .controls {
