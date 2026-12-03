@@ -245,12 +245,10 @@ describe('chord mcp and the endpoint: M0’s paths', () => {
       ['fails, then works', [5, 0], 0, 1],
       ['fails twice', [5, 7], 7, 2],
       ['doesn’t start, twice', [new Error('spawn window-owner.exe ENOENT'), new Error('spawn window-owner.exe ENOENT')], -1, 2],
-      // That took 10 s already: the connection goes on, and the second try is behind it.
+      // That took 10 s already: the connection goes on, and the second try is for later.
       ['times out, then works', [RESTRICT_TIMED_OUT, 0], RESTRICT_TIMED_OUT, 1],
       ['times out twice', [RESTRICT_TIMED_OUT, RESTRICT_TIMED_OUT], RESTRICT_TIMED_OUT, 2],
     ];
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-    onTestFinished(() => void vi.useRealTimers());
     for (const [what, tries, outcome, warnings] of table) {
       const logged: string[] = [];
       let n = 0;
@@ -259,31 +257,56 @@ describe('chord mcp and the endpoint: M0’s paths', () => {
         if (next instanceof Error) throw next;
         return next;
       };
-      expect(await restrictWithRetry(restrict, 'pipe', (...a: unknown[]) => void logged.push(a.join(' '))), what).toBe(outcome);
-      if (what.startsWith('times out')) {
-        // What the connection asks goes first.
-        await vi.advanceTimersByTimeAsync(RESTRICT_AGAIN_MS - 1);
-        expect(n, what).toBe(1);
-        await vi.advanceTimersByTimeAsync(1);
-      }
+      const later: (() => void)[] = [];
+      expect(await restrictWithRetry(restrict, 'pipe', (...a: unknown[]) => void logged.push(a.join(' ')), (again) => void later.push(again)), what).toBe(outcome);
+      expect([n, later.length], what).toEqual(outcome === RESTRICT_TIMED_OUT ? [1, 1] : [tries.length, 0]);
+      for (const again of later) again();
+      await new Promise((done) => setImmediate(done));
       expect([logged.length, n], what).toEqual([warnings, tries.length]);
       if (what.startsWith('doesn’t start')) expect(logged[0]).toContain('ENOENT');
       if (what === 'fails twice') expect(logged[1]).toContain('the token still gates every connection');
       if (what === 'times out twice') expect(logged[1]).toMatch(/try 2 of 2: it timed out.*the token still gates every connection/);
     }
-    // Turned off, or quitting, by the first or meanwhile: there's no second, and nothing to say.
-    let still = true;
-    let runs = 0;
-    expect(await restrictWithRetry(async () => (runs++, RESTRICT_TIMED_OUT), 'pipe', () => undefined, () => still)).toBe(RESTRICT_TIMED_OUT);
-    still = false;
-    await vi.advanceTimersByTimeAsync(RESTRICT_AGAIN_MS);
-    expect(runs).toBe(1);
-    for (const code of [RESTRICT_TIMED_OUT, 5]) {
-      const logged: unknown[] = [];
-      let n = 0;
-      expect(await restrictWithRetry(async () => (n++, code), 'pipe', (...a: unknown[]) => void logged.push(a), () => false)).toBe(code);
-      expect([n, logged]).toEqual([1, []]);
-    }
+  });
+
+  it('the pipe’s later try is that pipe’s: none once Agents is off, also if it’s on again by then', async () => {
+    const ud = profile();
+    const tried: string[] = [];
+    let held: ((code: number) => void) | null = null;
+    const service = new AgentService({ userData: ud, browser, ask: answering('once'), helper: null, restrict: (path) => (tried.push(path), tried.length === 3 ? new Promise((done) => (held = done)) : Promise.resolve(RESTRICT_TIMED_OUT)) });
+    cleanup.push(() => service.stop());
+    const timers = vi.spyOn(globalThis, 'setTimeout');
+    onTestFinished(() => timers.mockRestore());
+    const cleared = vi.spyOn(globalThis, 'clearTimeout');
+    onTestFinished(() => cleared.mockRestore());
+    const hello = async () => {
+      await service.start();
+      const before = tried.length;
+      const agent = client(ud);
+      await agent.initialize();
+      void agent.call('list_tabs').catch(() => undefined);
+      await expect.poll(() => tried.length).toBe(before + 1);
+    };
+    const asked = () => timers.mock.calls.filter(([, ms]) => ms === RESTRICT_AGAIN_MS).length;
+    const again = () => timers.mock.results[timers.mock.calls.findLastIndex(([, ms]) => ms === RESTRICT_AGAIN_MS)]!.value as unknown;
+    await hello();
+    await expect.poll(asked).toBe(1);
+    const first = again();
+    await service.stop();
+    expect(cleared.mock.calls.some(([timer]) => timer === first)).toBe(true);
+    await hello();
+    await expect.poll(asked).toBe(2);
+    const second = again();
+    expect(second).not.toBe(first);
+    await service.stop();
+    expect(cleared.mock.calls.some(([timer]) => timer === second)).toBe(true);
+    // It times out only once Agents is off, and on again.
+    await hello();
+    await service.stop();
+    await service.start();
+    held!(RESTRICT_TIMED_OUT);
+    await new Promise((done) => setImmediate(done));
+    expect([asked(), tried.length]).toEqual([2, 3]);
   });
 
   it('Remove in Settings hangs up on that agent, let in for good by that program, and leaves an Allow once one alone', async () => {

@@ -21,7 +21,6 @@
 import { execFile } from 'node:child_process';
 import { readlinkSync } from 'node:fs';
 import type { Socket } from 'node:net';
-import { runHelper } from './helper';
 import { isPid, text, type ProcessInfo } from './parent';
 
 /** What a lookup needs from the OS, so the units can stand in for it. */
@@ -42,9 +41,9 @@ export const peerDeps = (helper: string | null): PeerDeps => ({
   self: process.pid,
   helper,
   run: (file, args) =>
-    file === helper
-      ? runHelper(file, args)
-      : new Promise((done, fail) => execFile(file, [...args], { timeout: TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024, encoding: 'utf8' }, (error, stdout) => (error ? fail(error) : done(stdout)))),
+    new Promise((done, fail) =>
+      execFile(file, [...args], { windowsHide: true, timeout: TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024, encoding: 'utf8' }, (error, stdout) => (error ? fail(error) : done(stdout))),
+    ),
   readlink: (path) => readlinkSync(path),
 });
 
