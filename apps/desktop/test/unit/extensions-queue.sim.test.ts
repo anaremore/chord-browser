@@ -118,7 +118,7 @@ interface Loaded {
   name: string;
   version: string;
   manifest: Record<string, unknown>;
-  /** When it came in, whether by itself, and whether its worker has been started since. */
+  /** Since when its worker can run (Chromium may start it before it says the load is done), whether it came in by itself, and whether Chord has started its worker. */
   at: number;
   itself: boolean;
   worker: boolean;
@@ -163,10 +163,10 @@ class Engine extends EventEmitter {
   getAllExtensions = () => [...this.loaded.values(), ...this.out.values()];
   /** What you've said yes to, by the test's own count: nothing else of an extension's is ever loaded. */
   mayLoad: (id: string, asks: ExtensionAccess) => boolean = () => true;
-  private put(path: string, { manifest }: { manifest: Record<string, unknown> }, itself = false) {
+  private put(path: string, { manifest }: { manifest: Record<string, unknown> }, since = Date.now(), itself = false) {
     // An old one that loads itself again, as what's agreed to has shrunk: not Chord's doing, and it's put right.
     if (manifest['name'] !== 'Rules' && !itself) this.never(this.mayLoad(String(manifest['id']), requiredAccess(manifest)), `something runs that asks for what you haven't said yes to: ${path}`);
-    const ext: Loaded = { id: String(manifest['id']), path, name: String(manifest['name']), version: String(manifest['version']), manifest, at: Date.now(), itself, worker: false };
+    const ext: Loaded = { id: String(manifest['id']), path, name: String(manifest['name']), version: String(manifest['version']), manifest, at: since, itself, worker: false };
     this.take(ext.id);
     this.out.delete(ext.id);
     this.loaded.set(ext.id, ext);
@@ -191,8 +191,9 @@ class Engine extends EventEmitter {
       this.torn.push(`${by} ${at}${folder ? ' as it was deleted' : ' gone'}`);
       throw new Error(`Extension directory not found: ${at}`);
     }
+    const since = Date.now();
     await new Promise((done) => setTimeout(done, ms - read));
-    return { at, folder };
+    return { at, folder, since };
   }
   loadExtension = async (path: string) => {
     const id = IDS.find((i) => path.includes(i))!;
@@ -203,10 +204,10 @@ class Engine extends EventEmitter {
     if (now > 1) this.overlaps.push(`load ${disk.norm(path)}`);
     this.sim.log(`  engine: load ${disk.norm(path)}`);
     try {
-      const { at, folder } = await this.read(path, 'load');
+      const { at, folder, since } = await this.read(path, 'load');
       if (!this.calm() && this.sim.rng.chance(0.04)) throw new Error('would not load');
       this.sim.log(`  engine: loaded ${at}`);
-      return this.put(at, folder);
+      return this.put(at, folder, since);
     } finally {
       this.inFlight.set(id, this.inFlight.get(id)! - 1);
     }
@@ -229,7 +230,7 @@ class Engine extends EventEmitter {
     this.read(ext.path, 'reload').then(
       ({ at, folder }) => {
         this.sim.log(`  engine: ${refused ? 'could not be read again' : 'reloaded'} ${at}`);
-        if (!refused) this.put(at, folder, true);
+        if (!refused) this.put(at, folder, Date.now(), true);
       },
       () => undefined,
     );
