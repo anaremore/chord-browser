@@ -34,7 +34,7 @@ jobs:
       - name: E2E
         run: |
           cd apps/desktop; ulimit -c 0 || true
-          T="npx playwright test dictation-model.spec.ts dictation.spec.ts --retries 0 --reporter list"
+          T="npx playwright test dictation-model.spec.ts dictation.spec.ts dictation-box.spec.ts --retries 0 --reporter list"
           if [ "$RUNNER_OS" = Linux ]; then
             sudo apt-get update -q >/dev/null; sudo apt-get install -y -q xvfb openbox >/dev/null
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 kernel.core_pattern=core
