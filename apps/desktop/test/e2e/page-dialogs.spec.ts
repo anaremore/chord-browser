@@ -128,7 +128,7 @@ async function cardSayingAnywhere(app: ElectronApplication, words: string): Prom
     .toBe(true);
 }
 
-/** Every card that shows: the address of the page whose view is just under it, and whether its place is exactly that page's. */
+/** Every card that shows: the address of the page under it (the nearest view below of its size), and whether there's one. */
 const cardsUp = (app: ElectronApplication) =>
   app.evaluate(({ BaseWindow, BrowserWindow }) => {
     type V = Electron.View & { webContents?: Electron.WebContents };
@@ -136,10 +136,11 @@ const cardsUp = (app: ElectronApplication) =>
       const views = w.contentView.children as V[];
       return views.flatMap((view, i) => {
         if (!view.webContents?.getURL().includes('dialog') || !view.getVisible()) return [];
-        const under = views[i - 1];
+        // Chord's own views that lie on pages are between a card and its page (#797).
+        const under = views.slice(0, i).findLast((v) => JSON.stringify(v.getBounds()) === JSON.stringify(view.getBounds()));
         // A popup's own window has its page's view with no name for its page.
         const page = under && (under.webContents ?? BrowserWindow.fromId(w.id)?.webContents);
-        return [{ over: page?.getURL() ?? 'nothing', whole: JSON.stringify(under?.getBounds()) === JSON.stringify(view.getBounds()) }];
+        return [{ over: page?.getURL() ?? 'nothing', whole: Boolean(under) }];
       });
     });
   });

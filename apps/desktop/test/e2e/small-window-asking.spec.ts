@@ -1,0 +1,332 @@
+/**
+ * The smallest window (#797). While a page asks (#240), its card, whose top line says who asks, is under nothing of
+ * Chord's that lies on pages: only the command bar, which takes every key and click while it's open, goes over it. In a
+ * narrow split the card keeps its buttons inside it and three lines of the page's words. And the assistant's message box
+ * and Send are whole under its first-use note.
+ */
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { expect, test, type ElectronApplication, type Locator, type Page } from '@playwright/test';
+import { closeSettings, dispatch, fakeClaude, fixtureExtension, isOverlay, isPopover, isSettings, isShell, launch, pageWhere, runAction, startSite, where, type Site } from './a11y-kit';
+import { failOnMainErrors } from './main-errors';
+
+failOnMainErrors();
+
+let site: Site;
+test.beforeAll(async () => {
+  site = await startSite({
+    '/': '<title>Notes</title><h1>Notes</h1>',
+    '/second': '<title>Second</title><h1>Second</h1>',
+    '/third': '<title>Third</title><h1>Third</h1>',
+    '/meet': '<title>Meet</title><button id="share" onclick="navigator.mediaDevices.getDisplayMedia({ video: true }); setTimeout(() => prompt(`Ready to share?`), 600)">Share</button>',
+    '/login': '<title>Sign in</title><form action="/session" method="post"><input id="u" name="email" type="email" aria-label="Email"><input id="p" name="password" type="password" aria-label="Password"><button>Sign in</button></form>',
+    '/session': '<title>Welcome</title><p>Signed in.</p>',
+    '/article': '<title>Article</title><h1>An article</h1><p>Words.</p>',
+  });
+});
+test.afterAll(() => site.server.close());
+
+const isCard = (url: string) => url.startsWith('chord://dialog') || url.includes('/dialog/index.html');
+const words = 'Your draft has changes that haven’t been saved to the shared folder yet. If you leave now, the last twenty minutes of work will be lost. Continue anyway?';
+
+/** The browser window at its smallest, at an interface size. */
+async function smallest(app: ElectronApplication, shell: Page, uiScale: number): Promise<void> {
+  await runAction(shell, 'app.settings');
+  const settings = await pageWhere(app, isSettings);
+  await settings.evaluate((s) => (window as unknown as { chord: { settings: { set(s: unknown): Promise<void> } } }).chord.settings.set({ uiScale: s, searchSuggestions: false }), uiScale);
+  await closeSettings(app);
+  await app.evaluate(({ BaseWindow }) => {
+    const window = BaseWindow.getAllWindows().find((w) => w.getTitle() !== 'Chord Settings')!;
+    const [width, height] = window.getMinimumSize() as [number, number];
+    window.setSize(width, height);
+  });
+  await expect.poll(() => shell.evaluate(() => innerWidth)).toBeLessThanOrEqual(Math.ceil(722 / uiScale));
+}
+
+/** Playwright keeps out of the pages' dialogs, so Chord's card answers. */
+async function leaveDialogs(app: ElectronApplication): Promise<void> {
+  const leave = (page: Page) => void page.on('dialog', () => undefined);
+  app.on('window', leave);
+  for (const page of app.windows()) leave(page);
+}
+
+/** A page asks, without waiting for the answer. */
+const ask = (page: Page, kind: 'alert' | 'confirm' | 'prompt', message: string) =>
+  void page.evaluate(([k, m]) => void (window as unknown as Record<string, (m: string) => unknown>)[k!]!(m!), [kind, message] as const).catch(() => undefined);
+
+async function cardSaying(app: ElectronApplication, said: string): Promise<Page> {
+  let found: Page | undefined;
+  await expect
+    .poll(async () => {
+      for (const page of app.windows()) {
+        if (page.isClosed() || !isCard(page.url())) continue;
+        if ((await page.evaluate(() => document.querySelector('[role=alertdialog]')?.textContent ?? '').catch(() => '')).includes(said)) return Boolean((found = page));
+      }
+      return false;
+    })
+    .toBe(true);
+  await expect(found!.getByRole('button', { name: 'OK' })).toBeEnabled();
+  return found!;
+}
+
+/** What of Chord's lies on the page's card: the views above it in the window, shown, over its place. */
+const onCard = (app: ElectronApplication) =>
+  app.evaluate(({ BaseWindow }) => {
+    type V = Electron.WebContentsView;
+    for (const window of BaseWindow.getAllWindows()) {
+      const views = window.contentView.children as V[];
+      const at = views.findIndex((v) => v.webContents?.getURL().includes('dialog') && v.getVisible());
+      if (at < 0) continue;
+      const c = views[at]!.getBounds();
+      return views
+        .slice(at + 1)
+        .filter((v) => {
+          const b = v.getBounds();
+          return v.getVisible() && b.x < c.x + c.width && c.x < b.x + b.width && b.y < c.y + c.height && c.y < b.y + b.height;
+        })
+        .map((v) => /(popover|overlay|preview|shell)[^#]*(#menu)?/.exec(v.webContents?.getURL() ?? '')?.slice(1).join('') ?? v.webContents?.getURL() ?? 'a view');
+    }
+    return ['no card'];
+  });
+
+const keysIn = (app: ElectronApplication) => app.evaluate(({ webContents }) => webContents.getFocusedWebContents()?.getURL() ?? 'nothing');
+
+test('while a page asks, at 150% in the smallest window, nothing of Chord’s lies on its card but the command bar', async () => {
+  test.setTimeout(240_000);
+  const app = await launch({ CHORD_HOME_URL: `${site.origin}/`, CHORD_LOAD_EXTENSION: fixtureExtension, CHORD_E2E_HOOKS: '1', CHORD_E2E_NO_KEYRING: '1' });
+  try {
+    await leaveDialogs(app);
+    const shell = await pageWhere(app, isShell);
+    const overlay = await pageWhere(app, isOverlay);
+    const popover = await pageWhere(app, isPopover);
+    const first = await pageWhere(app, (u) => u === `${site.origin}/`);
+    await expect(shell.getByRole('tree', { name: 'Unpinned tabs' })).toContainText('Notes');
+    await smallest(app, shell, 1.5);
+    const { windowId } = await where(shell);
+    const open = async (path: string) => {
+      await dispatch(shell, { t: 'tab.open', windowId, url: `${site.origin}${path}` });
+      const page = await pageWhere(app, (u) => u === `${site.origin}${path}`);
+      await page.waitForLoadState();
+      return page;
+    };
+    // Soft: one run lists everything that lies on the card.
+    const nothingOnIt = (what: string, but: string[] = []) => expect.soft.poll(() => onCard(app), { message: what, timeout: 3_000 }).toEqual(but);
+    const answer = async (card: Page) => {
+      await card.getByRole('button', { name: 'OK' }).click();
+      await expect.poll(() => onCard(app)).toEqual(['no card']);
+    };
+
+    ask(first, 'prompt', `one: ${words}`);
+    let card = await cardSaying(app, 'one:');
+    await runAction(shell, 'view.find');
+    const find = popover.getByRole('search', { name: 'Find in page' });
+    await expect(find).toBeVisible();
+    await nothingOnIt('find');
+    // The find bar is under the card now: what you type goes to what you see.
+    await expect.soft.poll(() => keysIn(app), { message: 'keys with find under the card', timeout: 3_000 }).toContain('dialog');
+    await find.getByRole('button', { name: /Close/ }).dispatchEvent('click');
+    await expect(find).toHaveCount(0);
+
+    await runAction(shell, 'effects.open');
+    const effects = popover.getByRole('dialog', { name: /^Effects on / });
+    await expect(effects).toBeVisible();
+    await nothingOnIt('Effects');
+    await effects.getByRole('button', { name: 'Close Effects' }).dispatchEvent('click');
+    await expect(effects).toHaveCount(0);
+
+    await shell.getByRole('button', { name: 'Extensions' }).first().click();
+    await expect(overlay.getByRole('dialog', { name: 'Extensions' })).toBeVisible();
+    await nothingOnIt('the extensions list');
+    await overlay.keyboard.press('Escape');
+    await expect(overlay.getByRole('dialog', { name: 'Extensions' })).toHaveCount(0);
+
+    await shell.evaluate(() => (window as unknown as { chord: { overlay: { open(m: string): Promise<void> } } }).chord.overlay.open('downloads'));
+    await expect(overlay.getByRole('dialog', { name: 'Downloads' })).toBeVisible();
+    await nothingOnIt('the downloads list');
+    // Answered with a list open under the card: the list goes with it, so a second click lands on nothing of it.
+    await answer(card);
+    const overlayUp = () => app.evaluate(({ BaseWindow }) => (BaseWindow.getAllWindows()[0]!.contentView.children as Electron.WebContentsView[]).some((v) => v.webContents?.getURL().includes('overlay') && v.getVisible()));
+    await expect.soft.poll(overlayUp, { message: 'the list under an answered card goes with it', timeout: 3_000 }).toBe(false);
+    if (await overlayUp()) await overlay.keyboard.press('Escape');
+
+    // A list that's open as a page starts to ask goes, so its keys act on nothing under the card.
+    await shell.evaluate(() => (window as unknown as { chord: { overlay: { open(m: string): Promise<void> } } }).chord.overlay.open('downloads'));
+    await expect.poll(overlayUp).toBe(true);
+    ask(first, 'alert', 'as the list is open');
+    card = await cardSaying(app, 'as the list is open');
+    await expect.soft.poll(overlayUp, { message: 'a list open as the page asks goes', timeout: 3_000 }).toBe(false);
+    await expect.soft.poll(() => keysIn(app), { message: 'keys once the list went', timeout: 3_000 }).not.toContain('overlay');
+    await answer(card);
+
+    ask(first, 'prompt', `two: ${words}`);
+    card = await cardSaying(app, 'two:');
+    await runAction(shell, 'tab.new');
+    await expect(overlay.getByRole('combobox')).toBeFocused();
+    await nothingOnIt('the command bar, which goes over it', ['overlay']);
+    await overlay.keyboard.press('Escape');
+    await nothingOnIt('once the command bar closed');
+    await answer(card);
+
+    // A permission prompt under the card, which takes no click as it comes out from under it.
+    await first.evaluate(() => {
+      void Notification.requestPermission();
+      setTimeout(() => prompt('three: still there?'), 600);
+    });
+    card = await cardSaying(app, 'three:');
+    const permission = popover.getByRole('alertdialog');
+    await expect(permission).toBeVisible();
+    await nothingOnIt('a permission prompt');
+    await popover.waitForTimeout(900);
+    await popover.evaluate(() => {
+      const seen = window as unknown as { settled: boolean };
+      seen.settled = false;
+      new MutationObserver(() => (seen.settled ||= Boolean(document.querySelector('[data-settling]')))).observe(document.body, { subtree: true, attributes: true, attributeFilter: ['data-settling'] });
+    });
+    await answer(card);
+    await expect.soft.poll(() => popover.evaluate(() => (window as unknown as { settled: boolean }).settled), { message: 'it settles as it comes out', timeout: 3_000 }).toBe(true);
+    await permission.getByRole('button', { name: 'Block' }).click();
+    await expect(permission).toHaveCount(0);
+
+    const meet = await open('/meet');
+    await meet.locator('#share').click();
+    card = await cardSaying(app, 'Ready to share?');
+    const picker = popover.getByRole('alertdialog', { name: /^Choose what to share with/ });
+    await expect(picker).toBeVisible();
+    await nothingOnIt('the share picker');
+    await answer(card);
+    await picker.getByRole('button', { name: 'Cancel' }).click();
+    await expect(picker).toHaveCount(0);
+
+    const login = await open('/login');
+    await login.fill('#u', 'ada@example.com');
+    await login.fill('#p', 'made-up-password-1');
+    await login.press('#p', 'Enter');
+    const save = popover.getByRole('dialog', { name: /^Save this password for/ });
+    await expect(save).toBeVisible({ timeout: 15_000 });
+    const session = await pageWhere(app, (u) => u.startsWith(`${site.origin}/session`));
+    ask(session, 'alert', 'Welcome back');
+    card = await cardSaying(app, 'Welcome back');
+    await nothingOnIt('save password');
+    await answer(card);
+    await save.getByRole('button', { name: /Not now|Close/ }).first().click();
+
+    // The preview of a row you rest on, beside the sidebar and over the page.
+    await runAction(shell, 'tab.pin');
+    const asking = await open('/second');
+    ask(asking, 'alert', 'four');
+    card = await cardSaying(app, 'four');
+    await shell.getByRole('tree', { name: 'Pinned', exact: true }).getByRole('treeitem').first().hover();
+    await expect.poll(() => app.evaluate(({ BaseWindow }) => (BaseWindow.getAllWindows()[0]!.contentView.children as Electron.WebContentsView[]).some((v) => v.webContents?.getURL().includes('preview') && v.getVisible() && v.getBounds().width > 0))).toBe(true);
+    await nothingOnIt('a hover preview');
+    await shell.mouse.move(5, 5);
+    await answer(card);
+  } finally {
+    await app.close();
+  }
+});
+
+for (const direction of ['row', 'column'] as const) test(`at 150% in the smallest window, a page’s card in a split (${direction}) keeps its buttons inside it, who asks in view, and three lines of its words`, async () => {
+  const app = await launch({ CHORD_HOME_URL: `${site.origin}/` });
+  try {
+    await leaveDialogs(app);
+    const shell = await pageWhere(app, isShell);
+    const first = await pageWhere(app, (u) => u === `${site.origin}/`);
+    await expect(shell.getByRole('tree', { name: 'Unpinned tabs' })).toContainText('Notes');
+    await smallest(app, shell, 1.5);
+    const { windowId, tabId } = await where(shell);
+    await dispatch(shell, { t: 'tab.open', windowId, url: `${site.origin}/second` });
+    await (await pageWhere(app, (u) => u === `${site.origin}/second`)).waitForLoadState();
+    await dispatch(shell, { t: 'split.add', windowId, withId: (await where(shell)).tabId, nodeId: tabId, direction });
+    await shell.waitForTimeout(1_000);
+    // The second question from a page: with *Don’t let this page show more*, as tall as the card gets.
+    ask(first, 'alert', 'warm-up');
+    await (await cardSaying(app, 'warm-up')).getByRole('button', { name: 'OK' }).click();
+    ask(first, 'prompt', `split: ${words}`);
+    const card = await cardSaying(app, 'split:');
+    await card.waitForTimeout(600);
+    const measure = () =>
+      card.evaluate(() => {
+        const box = document.querySelector('[role=alertdialog]')!;
+        const inside = box.getBoundingClientRect();
+        const message = box.querySelector<HTMLElement>('[id$=message]')!;
+        const who = box.querySelector<HTMLElement>('[id$=who]')!.getBoundingClientRect();
+        return {
+          view: `${innerWidth}×${innerHeight}`,
+          spill: [...box.querySelectorAll('button, input')].map((el) => Math.round(Math.max(inside.left - el.getBoundingClientRect().left, el.getBoundingClientRect().right - inside.right))).filter((px) => px > 0),
+          lines: Math.floor((message.clientHeight + 1) / parseFloat(getComputedStyle(message).lineHeight)),
+          who: who.top >= inside.top - 1 && who.bottom <= Math.min(inside.bottom, innerHeight) + 1,
+        };
+      });
+    const check = async (when: string) => {
+      const measured = await measure();
+      console.log(direction, when, JSON.stringify(measured));
+      expect.soft(measured.spill, `buttons past the card, ${when}`).toEqual([]);
+      expect.soft(measured.lines, `lines of the page's words, ${when}`).toBeGreaterThanOrEqual(3);
+      expect.soft(measured.who, `who asks in view, ${when}`).toBe(true);
+    };
+    await check('as it opens');
+    // Scrolled to its end, where the buttons are: who asks stays.
+    await card.evaluate(() => void (document.querySelector('[role=alertdialog]')!.scrollTop = 1e6));
+    await check('scrolled to its end');
+    await card.getByRole('button', { name: 'OK' }).click();
+  } finally {
+    await app.close();
+  }
+});
+
+/** Of `controls` in the panel, those not whole: past the panel, or something else at their top or bottom. */
+const notWhole = (panel: Locator, controls: Locator[]) =>
+  Promise.all(
+    controls.map((control) =>
+      control.evaluate((el) => {
+        const r = el.getBoundingClientRect();
+        const box = el.closest('aside')!.getBoundingClientRect();
+        const under = Math.round(r.bottom - box.bottom);
+        const clear = [r.top + 2, r.bottom - 2].every((y) => el.contains(document.elementFromPoint(r.left + r.width / 2, y)));
+        return under <= 0 && clear ? null : `${el.getAttribute('aria-label') ?? el.textContent}: ${under}px past the panel`;
+      }),
+    ),
+  ).then((found) => found.filter(Boolean));
+
+for (const uiScale of [1, 1.5]) {
+  test(`at ${uiScale * 100}% in the smallest window, the assistant’s message box and Send are whole under its first-use note`, async () => {
+    const config = mkdtempSync(join(tmpdir(), 'chord-claude-'));
+    const app = await launch({ CHORD_HOME_URL: `${site.origin}/article`, CHORD_ASSISTANT_CLAUDE: fakeClaude, CHORD_ASSISTANT_CODEX: join(config, 'no-codex'), CLAUDE_CONFIG_DIR: config, OLLAMA_HOST: '127.0.0.1:9' });
+    try {
+      const shell = await pageWhere(app, isShell);
+      await expect(shell.getByRole('tree', { name: 'Unpinned tabs' })).toContainText('Article');
+      await smallest(app, shell, uiScale);
+      await runAction(shell, 'assistant.toggle');
+      const panel = shell.getByRole('complementary', { name: 'Assistant' });
+      await panel.getByRole('button', { name: 'Use this' }).first().click();
+      const note = panel.getByRole('note');
+      await expect(note).toBeVisible();
+      const input = panel.getByRole('textbox', { name: 'Message' });
+      const whole = (what: string, controls: Locator[]) => expect.soft.poll(() => notWhole(panel, controls), { message: what, timeout: 5_000 }).toEqual([]);
+      await shell.waitForTimeout(800);
+      await whole('as it opens', [note.getByRole('button', { name: 'Got it' }), input, panel.getByRole('button', { name: 'Send' })]);
+      const noted = () => note.locator('p').evaluate((p) => ({ shows: p.clientHeight, has: p.scrollHeight }));
+      console.log(uiScale, 'note', JSON.stringify(await noted()));
+      expect.soft((await noted()).has - (await noted()).shows, 'all of the note shows').toBeLessThanOrEqual(1);
+      // A longer one (another assistant's) gives way itself.
+      const said = await note.locator('p').evaluate((p) => {
+        const was = p.textContent!;
+        p.textContent = `${was} ${was.slice(0, 160)}`;
+        return was;
+      });
+      await whole('under a longer note', [note.getByRole('button', { name: 'Got it' }), input, panel.getByRole('button', { name: 'Send' })]);
+      await note.locator('p').evaluate((p, was) => void (p.textContent = was), said);
+      // Sent with the note still there: a card waits for its answer.
+      await input.fill('list my tabs');
+      await input.press('Enter');
+      const waiting = panel.getByRole('group', { name: 'Asking permission' });
+      await expect(waiting).toBeVisible();
+      await shell.waitForTimeout(800);
+      await whole('with a card waiting', [panel.getByRole('button', { name: 'Stop' }), input]);
+      await whole('the card’s answer', [waiting.getByRole('button', { name: 'Allow once' })]);
+    } finally {
+      await app.close();
+    }
+  });
+}

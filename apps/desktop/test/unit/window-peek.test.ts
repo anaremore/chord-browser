@@ -464,14 +464,16 @@ describe('the card over a page that asks something (placeCards, #240)', () => {
       return card;
     };
     const views = s.window.contentView.children;
-    const over = (page: FakeView) => views[views.indexOf(page) + 1];
-    return { ...s, cards, ask, views, over };
+    /** Whether the card is above each of these in the window's stack. */
+    const above = (card: FakeView, ...under: unknown[]) => views.includes(card) && under.every((view) => views.indexOf(card) > views.indexOf(view));
+    const own = s.w as unknown as { popover: FakeView; preview: FakeView; shell: FakeView; popoverMoves: number };
+    return { ...s, cards, ask, views, above, own };
   }
 
-  it('is just above its page and exactly its size, and follows the window; answered, it’s off', () => {
+  it('is above its page and exactly its size, and follows the window; answered, it’s off', () => {
     const s = asking();
     const card = s.ask(s.tab);
-    expect(s.over(s.tab)).toBe(card);
+    expect(s.above(card, s.tab)).toBe(true);
     expect(card.getVisible()).toBe(true);
     expect(card.getBounds()).toEqual(s.tab.getBounds());
     s.window.content = { x: 0, y: 0, width: 900, height: 600 };
@@ -489,9 +491,9 @@ describe('the card over a page that asks something (placeCards, #240)', () => {
     const beside = new FakeView();
     s.w.showTabs([s.tab, beside] as unknown as WebContentsView[], 0, { direction: 'row', sizes: [0.5, 0.5] }, []);
     const card = s.ask(beside);
-    expect(s.over(beside)).toBe(card);
+    expect(s.above(card, beside)).toBe(true);
     expect(card.getBounds()).toEqual(beside.getBounds());
-    expect(s.over(s.tab)).not.toBe(card);
+    expect(card.getBounds()).not.toEqual(s.tab.getBounds());
   });
 
   it('goes off screen with its tab, and comes back with it', () => {
@@ -502,7 +504,7 @@ describe('the card over a page that asks something (placeCards, #240)', () => {
     expect(s.views).not.toContain(card);
     expect(card.getVisible()).toBe(false);
     s.w.showTabs([s.tab as unknown as WebContentsView], 0, null, []);
-    expect(s.over(s.tab)).toBe(card);
+    expect(s.above(card, s.tab)).toBe(true);
     expect(card.getVisible()).toBe(true);
   });
 
@@ -512,8 +514,72 @@ describe('the card over a page that asks something (placeCards, #240)', () => {
     s.w.openPeek(s.view, info, 0);
     vi.runAllTimers();
     const card = s.ask(s.peek);
-    expect(s.over(s.peek)).toBe(card);
+    expect(s.above(card, s.peek, s.own.popover)).toBe(true);
     expect(card.getBounds()).toEqual(s.peek.getBounds());
+  });
+
+  it('who asks stays in view (#797): the popover, a hover preview and an extension’s popup are under it, whenever they come', () => {
+    const s = asking();
+    s.w.setPopoverSize(360, 200);
+    const card = s.ask(s.tab);
+    expect(s.above(card, s.tab, s.own.popover, s.own.preview)).toBe(true);
+    const popup = new FakeView();
+    s.w.showFloating({ view: popup as unknown as WebContentsView, close: vi.fn() });
+    expect(s.above(card, popup)).toBe(true);
+    s.w.showTabs([s.tab as unknown as WebContentsView], 0, null, []);
+    expect(s.above(card, popup, s.own.popover, s.own.preview)).toBe(true);
+  });
+
+  it('under the command bar, which takes every key and click; over the extensions and downloads lists', () => {
+    const s = asking();
+    s.w.markOverlayReady();
+    const card = s.ask(s.tab);
+    s.w.openOverlay('new', '');
+    expect(s.above(s.overlay, card)).toBe(true);
+    expect(s.above(card, s.tab, s.own.popover, s.own.preview)).toBe(true);
+    s.w.closeOverlay();
+    s.w.openOverlay('extensions', '');
+    expect(s.above(card, s.overlay)).toBe(true);
+    expect(s.overlay.getVisible()).toBe(true);
+    // Answered: the list that was under the card goes with it.
+    s.cards.clear();
+    s.w.placeCards();
+    expect(s.overlay.getVisible()).toBe(false);
+  });
+
+  it('a list open as a page starts to ask goes', () => {
+    const s = asking();
+    s.w.markOverlayReady();
+    s.w.openOverlay('downloads', '');
+    s.ask(s.tab);
+    expect(s.overlay.getVisible()).toBe(false);
+  });
+
+  it('under the sidebar while it’s out over the pages, just above its page; back on top after', () => {
+    const s = asking();
+    const card = s.ask(s.tab);
+    s.w.setPeek(true);
+    expect(s.above(s.own.shell, card)).toBe(true);
+    expect(s.above(card, s.tab)).toBe(true);
+    s.w.setPeek(false);
+    expect(s.above(card, s.tab, s.own.shell, s.own.popover, s.own.preview)).toBe(true);
+  });
+
+  it('the popover’s cards settle as they go under it and as they come out, and take the keyboard only once out', async () => {
+    const s = asking();
+    s.w.setPopoverSize(360, 200);
+    const before = s.own.popoverMoves;
+    const card = s.ask(s.tab);
+    expect(s.own.popoverMoves).toBeGreaterThan(before);
+    s.w.focusPopover('ask');
+    expect(s.own.popover.page.focus).not.toHaveBeenCalled();
+    const under = s.own.popoverMoves;
+    s.cards.clear();
+    s.w.placeCards();
+    await Promise.resolve();
+    expect(card.getVisible()).toBe(false);
+    expect(s.own.popoverMoves).toBeGreaterThan(under);
+    expect(s.own.popover.page.focus).toHaveBeenCalled();
   });
 
   it('one that moved on to another window with its page is left there (takeCardOff)', () => {
