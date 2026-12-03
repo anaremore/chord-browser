@@ -1856,8 +1856,8 @@ export class AppWindow {
       card.setBorderRadius(corners);
       if (!card.getVisible()) card.setVisible(true);
     }
-    this.showPreview();
-    this.listGivesWay(came);
+    if (this.previewWanted) this.showPreview();
+    if (came.length > 0) this.listGivesWay(came);
     this.noteCovered();
     if (asking.length > 0 || was.length > 0) this.placementChanged();
   }
@@ -1865,10 +1865,13 @@ export class AppWindow {
   /** Every view the window holds, in the order stackOrder gives; only what's out of place moves. */
   private restack(cards: readonly { page: WebContentsView; card: WebContentsView }[]): void {
     const root = this.window.contentView;
-    const there = [...new Set([...this.panes, ...this.devtools.flatMap((d) => (d ? [d.view] : [])), ...this.parked])];
-    // As they stand: among themselves their order says nothing.
-    const at = (view: View) => (root.children.indexOf(view) + 1 || Infinity) - 1;
-    const pages = there.sort((a, b) => at(a) - at(b));
+    const now = root.children;
+    const pages: View[] = [...this.panes];
+    for (const tools of this.devtools) if (tools) pages.push(tools.view);
+    for (const view of this.parked) if (!this.panes.includes(view)) pages.push(view);
+    // As they stand, new ones last: among themselves their order says nothing.
+    const at = (view: View) => (now.indexOf(view) + 1 || Infinity) - 1;
+    if (pages.length > 1) pages.sort((a, b) => at(a) - at(b));
     const full = this.pageFullScreen ? this.tabView : null;
     const order = stackOrder<View>({
       shell: this.shell,
@@ -1885,12 +1888,16 @@ export class AppWindow {
       boxOver: this.popoverOver,
       popupOver: this.popupOverCards,
     });
-    applyOrder<View>(root, order, (view) => {
-      const contents = pageOf(view as WebContentsView);
-      // Never the one with the keyboard (it loses it as it's taken off); a page rather than anything else not at all.
-      if (contents?.isFocused()) return 1000;
-      return pages.includes(view as WebContentsView) || view === this.peekIn ? 20 : view === this.shell ? 10 : 1;
-    });
+    applyOrder<View>(
+      root,
+      order,
+      (view) => {
+        // Never the one with the keyboard (it loses it as it's taken off); a page rather than anything else not at all.
+        if (pageOf(view as WebContentsView)?.isFocused()) return 1000;
+        return pages.includes(view) || view === this.peekIn ? 20 : view === this.shell ? 10 : 1;
+      },
+      now,
+    );
   }
 
   /**

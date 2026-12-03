@@ -71,10 +71,9 @@ export interface Stack<V> {
 
 /**
  * Make `root`'s children `order`. What's in order already isn't touched; where something is out of place, the lightest
- * move (`weight`: a view with the keyboard loses it by moving, a page repaints).
+ * move (`weight`: a view with the keyboard loses it by moving, a page repaints). `now`: the children, if just read.
  */
-export function applyOrder<V>(root: Stack<V>, order: readonly V[], weight: (view: V) => number): void {
-  const now = root.children;
+export function applyOrder<V>(root: Stack<V>, order: readonly V[], weight: (view: V) => number, now: readonly V[] = root.children): void {
   if (now.length === order.length && order.every((view, i) => now[i] === view)) return;
   for (const view of [...now]) if (!order.includes(view)) root.removeChildView(view);
   const stays = heaviestInOrder(order, root.children, weight);
