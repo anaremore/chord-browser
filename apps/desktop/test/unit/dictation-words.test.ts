@@ -9,9 +9,13 @@ describe('tokens as words', () => {
 
   it("joins bits into words, and never writes the model's own marks", () => {
     const tokens = ['<unk>', '▁The', '▁cat', 's', '<|en|>', '<', '>', '.'];
-    expect(toWords([4, 1, 2, 3, 0, 7], tokens)).toBe('The cats.');
-    expect(toWords(Uint16Array.of(1, 5, 6), tokens)).toBe('The<>');
+    expect(toWords([4, 1, 2, 3, 0, 7], tokens)).toBe(' The cats.');
+    expect(toWords(Uint16Array.of(1, 5, 6), tokens)).toBe(' The<>');
     expect(toWords([], tokens)).toBe('');
+    // The rest of a word, and a space with nothing after it yet.
+    expect(toWords([3], tokens)).toBe('s');
+    expect(toWords([3, 8], [...tokens, '▁'])).toBe('s ');
+    expect(toWords([8], [...tokens, '▁'])).toBe(' ');
   });
 
   it('a number that isn’t in the list: no words at all', () => {

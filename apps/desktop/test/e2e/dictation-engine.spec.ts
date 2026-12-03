@@ -525,3 +525,33 @@ test.describe('with the real model', () => {
     expect(problem).toBeNull();
   });
 });
+
+const liveModel = share ? join(share, 'speech-model-live') : '';
+test.describe('with the real model that writes as you talk', () => {
+  test.skip(!liveModel || !existsSync(join(liveModel, 'encoder.data')), 'no such model in CHORD_E2E_SHARE');
+  test.describe.configure({ timeout: 2_400_000 });
+  let app: ElectronApplication;
+  test.beforeEach(async () => void (app = await launch()));
+  test.afterEach(() => app.close());
+  const write = (wavs: string[], options = {}) =>
+    app.evaluate((_electron, [folder, at, files, o]) => (globalThis as unknown as { engine: EnginePageApi }).engine.write(folder, at, files, o), [engineFolder(), liveModel, wavs, { live: true, ...options }] as const);
+
+  test('it writes a recording down, step by step, the same each time', async () => {
+    const sound = join(share!, 'speech.wav');
+    const { wrote, problem, stopped } = await write([sound, sound]);
+    console.log('the live model:', JSON.stringify(wrote));
+    expect([problem, stopped]).toEqual([null, true]);
+    expect(wrote[0]!.words.length).toBeGreaterThan(10);
+    expect(wrote[1]!.words).toBe(wrote[0]!.words);
+  });
+
+  // By hand, as above.
+  test('the test clips', async () => {
+    const clips = join(share!, 'clips');
+    test.skip(!existsSync(clips), 'no clips in CHORD_E2E_SHARE');
+    const names = readdirSync(clips).filter((name) => name.endsWith('.wav')).sort();
+    const { wrote, problem } = await write(names.map((name) => join(clips, name)));
+    writeFileSync(join(share!, 'wrote-live.json'), JSON.stringify(Object.fromEntries(names.map((name, i) => [name, wrote[i]]))));
+    expect(problem).toBeNull();
+  });
+});

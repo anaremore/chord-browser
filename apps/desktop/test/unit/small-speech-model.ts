@@ -24,9 +24,11 @@ export const SMALL = { published, files };
 export const SMALL_MODEL: SpeechModel = {
   id: speechModelId(pins(files)),
   name: 'A small one',
+  live: false,
   credit: 'Nobody’s.',
   languages: 'None',
   source: { site: 'Hugging Face', repository: 'someone/a-small-one', commit: 'c0c0', files: pins(published).map(({ name, size, sha256: hash }) => ({ name, size, sha256: hash })) },
   split: { from: 'encoder.int8.onnx', graph: 'encoder.onnx', data: 'encoder.data' },
   files: pins(files),
+  blank: 2,
 };

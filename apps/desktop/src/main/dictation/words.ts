@@ -35,5 +35,6 @@ export function toWords(said: ArrayLike<number>, tokens: readonly string[]): str
   }
   const words = text.replaceAll('▁', ' ');
   const seen = visible(words);
-  return seen && `${words.startsWith(' ') ? ' ' : ''}${seen}${words.endsWith(' ') ? ' ' : ''}`;
+  if (!seen) return words && ' ';
+  return `${words.startsWith(' ') ? ' ' : ''}${seen}${words.endsWith(' ') ? ' ' : ''}`;
 }

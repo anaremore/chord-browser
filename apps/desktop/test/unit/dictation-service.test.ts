@@ -1,8 +1,10 @@
 /** Dictation joined to Chord's windows (S21, main/dictation/service.ts): the real session, with the microphone, the engine's page, Electron and the windows faked. */
 import { EventEmitter } from 'node:events';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DICTATION_KINDS, type DictationKind } from '@chord/core';
+import { NEMOTRON, PARAKEET } from '@chord/core/speech-models';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Heard } from '../../src/main/dictation/session';
 import { quitInOrder, QUIT_LIMIT_MS } from '../../src/main/quit';
@@ -30,26 +32,32 @@ vi.mock('../../src/main/dictation/page', () => ({
 vi.mock('../../src/main/dictation/memory', () => ({ lowMemory: () => false, memoryNow: () => ({}) }));
 vi.mock('../../src/main/ipc', () => ({ send: (contents: { sent: unknown[] }, channel: string, payload: unknown) => void contents.sent.push([channel, payload]) }));
 
+const { modelFolder, modelInUse, modelsHere } = await import('../../src/main/dictation/model');
 const { DictationService } = await import('../../src/main/dictation/service');
 const { Presses } = await import('../../src/main/dictation/press');
 
+let models: string;
 let model: string;
 beforeEach(() => {
   vi.useFakeTimers();
-  model = mkdtempSync(join(tmpdir(), 'chord-model-'));
-  writeFileSync(join(model, 'tokens.txt'), '▁hello 0\n▁there 1\n<blk> 2');
-  writeFileSync(join(model, 'encoder.data'), '');
+  models = mkdtempSync(join(tmpdir(), 'chord-model-'));
+  model = modelFolder(models, 'after');
+  for (const kind of DICTATION_KINDS) {
+    mkdirSync(modelFolder(models, kind));
+    writeFileSync(join(modelFolder(models, kind), 'tokens.txt'), '▁hello 0\n▁there 1\n<blk> 2');
+    writeFileSync(join(modelFolder(models, kind), 'encoder.data'), '');
+  }
   made.packaged = false;
   made.opened.length = made.microphones.length = made.engines.length = 0;
   (made.power as EventEmitter).removeAllListeners();
 });
 afterEach(() => {
   vi.useRealTimers();
-  rmSync(model, { recursive: true, force: true });
+  rmSync(models, { recursive: true, force: true });
 });
 
 function setup() {
-  const world = { chats: { w1: 'c1', w2: 'c2' } as Record<string, string | null>, focused: true, shellFocused: true, private: false, destroyed: false };
+  const world = { chats: { w1: 'c1', w2: 'c2' } as Record<string, string | null>, focused: true, shellFocused: true, private: false, destroyed: false, kind: 'after' as DictationKind };
   const presses = new Presses();
   const windows = Object.fromEntries(
     ['w1', 'w2'].map((id) => {
@@ -58,7 +66,7 @@ function setup() {
       return [id, { id, shell: { webContents }, window: { isFocused: () => world.focused }, get isPrivate() { return world.private; } }];
     }),
   );
-  const deps = { proxies: 'the proxies' as never, presses, window: (id: string) => windows[id] as never, chat: (id: string) => world.chats[id] ?? null, model, engine: '/engine', microphone: '/microphone' };
+  const deps = { proxies: 'the proxies' as never, presses, window: (id: string) => windows[id] as never, chat: (id: string) => world.chats[id] ?? null, models, model: () => modelInUse(world.kind, modelsHere(models)), engine: '/engine', microphone: '/microphone' };
   const service = DictationService.make(deps)!;
   const press = (id = 'w1') => windows[id]!.shell.webContents.emit('before-mouse-event', {}, { type: 'mouseDown' });
   const signs = (id = 'w1') => windows[id]!.shell.webContents.sent.filter(([channel]) => channel === 'dictation:sign').map(([, sign]) => sign.is);
@@ -88,7 +96,7 @@ it('a start, the words and the pages each is done in', async () => {
   const t = setup();
   t.talk();
   expect(t.microphone().options).toEqual({ app: '/microphone', proxies: 'the proxies' });
-  expect(made.engines.map(({ options }) => options)).toEqual([{ app: '/engine', model, threads: expect.any(Number) as number, proxies: 'the proxies' }]);
+  expect(made.engines.map(({ options }) => options)).toEqual([{ app: '/engine', model: { pinned: PARAKEET, folder: model }, threads: expect.any(Number) as number, proxies: 'the proxies' }]);
   t.service.act('w1', 'done');
   expect(t.microphone().finished).toBe(1);
   t.heard().finished();

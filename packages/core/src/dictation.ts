@@ -24,6 +24,16 @@ export const DICTATION_MAX_SECONDS = 120;
  */
 export const DICTATION_PIECE_SECONDS = 10;
 
+/** Which speech model writes it down: the one whose words show as you talk, or the one that writes when you stop. */
+export const DICTATION_KINDS = ['live', 'after'] as const;
+export type DictationKind = (typeof DICTATION_KINDS)[number];
+
+/** Each one's model, by its folder's name (speech-models.ts). Here, so a launch can look for them without the lists of their files. */
+export const DICTATION_MODEL_IDS: Readonly<Record<DictationKind, string>> = { live: 'e53d16cfa83d77ce', after: '90cc98ac34c262c0' };
+
+/** The one for a computer you haven't chosen on: words as you talk where it keeps up (evidence.md). Never over your own choice. */
+export const dictationDefault = ({ cores, memoryGB }: { cores: number; memoryGB: number }): DictationKind => (cores >= 4 && memoryGB >= 7.5 ? 'live' : 'after');
+
 /** The model that writes as you talk hears this many frames of 10 ms at once, and moves on by so many (renderer/dictation-engine/live.ts). */
 export const LIVE_FRAMES = 121;
 export const LIVE_SHIFT = 112;

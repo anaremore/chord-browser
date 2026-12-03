@@ -3,6 +3,7 @@
  * that decides what's on the computer afterwards: where it's published, at one exact commit, with every file's size and hash, and what
  * Chord makes of them. A window names one by its id and nothing else.
  */
+import { DICTATION_MODEL_IDS, type DictationKind } from './dictation';
 import { SPEECH_BLANK, SPEECH_MODEL, type SpeechModelFile } from './speech-model';
 import { LIVE_BLANK, LIVE_MODEL } from './speech-model-live';
 
@@ -38,7 +39,7 @@ export interface SpeechModel {
 }
 
 export const PARAKEET: SpeechModel = {
-  id: '90cc98ac34c262c0',
+  id: DICTATION_MODEL_IDS.after,
   name: 'Parakeet TDT 0.6b v3',
   live: false,
   credit: 'Parakeet TDT 0.6b v3 by NVIDIA, CC BY 4.0. Chord uses a converted copy.',
@@ -59,7 +60,7 @@ export const PARAKEET: SpeechModel = {
 
 /** Its steps are 1.12 s. The ones of 0.56 s got as many words right, within chance, and took more of a processor than some have (evidence.md). */
 export const NEMOTRON: SpeechModel = {
-  id: 'e53d16cfa83d77ce',
+  id: DICTATION_MODEL_IDS.live,
   name: 'Nemotron Speech Streaming 0.6b',
   live: true,
   credit: 'Nemotron Speech Streaming 0.6b by NVIDIA. Licensed by NVIDIA Corporation under the NVIDIA Open Model License. Chord uses a converted copy.',
@@ -78,7 +79,9 @@ export const NEMOTRON: SpeechModel = {
   blank: LIVE_BLANK,
 };
 
-export const SPEECH_MODELS: readonly SpeechModel[] = [PARAKEET, NEMOTRON];
+export const SPEECH_MODELS: readonly SpeechModel[] = [NEMOTRON, PARAKEET];
+
+export const speechModelFor = (kind: DictationKind): SpeechModel => (kind === 'live' ? NEMOTRON : PARAKEET);
 
 /** How much of it is fetched. */
 export const speechDownload = (model: SpeechModel): number => model.source.files.reduce((sum, { size }) => sum + size, 0);

@@ -7,17 +7,18 @@
 import { readFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { join } from 'node:path';
-import { DICTATION_SETTINGS, dictationThreads, type DictationAction } from '@chord/core';
+import { DICTATION_SETTINGS, dictationThreads, type DictationAction, type DictationKind } from '@chord/core';
 import { SPEECH_TOKENS } from '@chord/core/speech-model';
+import { speechModelFor } from '@chord/core/speech-models';
 import { app, powerMonitor, shell } from 'electron';
 import { send } from '../ipc';
 import type { Proxies } from '../proxy';
 import { QUIT_LIMIT_MS } from '../quit';
 import type { AppWindow } from '../window';
-import { DictationEngine } from './engine';
+import { DictationEngine, type EngineRun } from './engine';
 import { lowMemory, memoryNow } from './memory';
 import { openMicrophone } from './microphone';
-import { hasModel } from './model';
+import { modelFolder } from './model';
 import { startEnginePage } from './page';
 import { mayStart, type Presses } from './press';
 import { Dictation, type DictationPlace, type Started } from './session';
@@ -29,17 +30,78 @@ export interface DictationServiceDeps {
   window(id: string): AppWindow | undefined;
   /** The chat a window's message box writes to; null when there's no box to dictate in. */
   chat(windowId: string): string | null;
-  /** The model's folder. */
-  model: string;
+  /** The models' folder, and the one that's used now; null when there's none. */
+  models: string;
+  model(): DictationKind | null;
   /** The folders with the pages' own files, in the app. */
   engine: string;
   microphone: string;
 }
 
+/** One that starts once `gone` has settled: the last one's process, with its gigabyte. Told to end before that, it never starts. */
+function startAfter(gone: Promise<unknown>, start: (ended: () => void) => EngineRun, ended: () => void): EngineRun {
+  let run: EngineRun | null = null;
+  let over = false;
+  void gone.then(() => {
+    if (over) ended();
+    else run = start(ended);
+  });
+  return {
+    send: (piece) => run!.send(piece),
+    end: () => {
+      over = true;
+      run?.end();
+    },
+  };
+}
+
+/** The engine for the model that's used now. One at a time: another model's starts once the last one's process has gone. */
+class Engines {
+  private now: { kind: DictationKind; engine: DictationEngine } | null = null;
+  /** The last model's engine, while its process is still going. */
+  private gone: Promise<unknown> | null = null;
+
+  constructor(private readonly deps: DictationServiceDeps) {}
+
+  get(kind: DictationKind): DictationEngine {
+    if (this.now?.kind === kind) return this.now.engine;
+    void this.stop();
+    const { deps } = this;
+    const pinned = speechModelFor(kind);
+    const folder = modelFolder(deps.models, kind);
+    let tokens: readonly string[] | null = null;
+    const engine = new DictationEngine(
+      {
+        start: (said, ended) => {
+          const start = (tell: () => void) => startEnginePage({ app: deps.engine, model: { pinned, folder }, threads: dictationThreads(availableParallelism()), proxies: deps.proxies }, said, tell);
+          return this.gone ? startAfter(this.gone, start, ended) : start(ended);
+        },
+        lowMemory: (loaded) => lowMemory(memoryNow(), loaded),
+        words: (said) => toWords(said, (tokens ??= readTokens(readFileSync(join(folder, SPEECH_TOKENS), 'utf8')))),
+      },
+      pinned.live ? 'steps' : 'pieces',
+    );
+    this.now = { kind, engine };
+    return engine;
+  }
+
+  stop(): Promise<unknown> {
+    const { now } = this;
+    this.now = null;
+    if (now) {
+      const gone = Promise.all([this.gone, now.engine.stop()]).then(() => {
+        if (this.gone === gone) this.gone = null;
+      });
+      this.gone = gone;
+    }
+    return this.gone ?? Promise.resolve();
+  }
+}
+
 export class DictationService {
   private constructor(
     private readonly session: Dictation,
-    private readonly engine: DictationEngine,
+    private readonly engines: Engines,
     private readonly deps: DictationServiceDeps,
   ) {
     powerMonitor.on('lock-screen', () => session.lock());
@@ -48,12 +110,7 @@ export class DictationService {
 
   /** Null in a build without dictation (`Dictation.make`). */
   static make(deps: DictationServiceDeps): DictationService | null {
-    let tokens: readonly string[] | null = null;
-    const engine = new DictationEngine({
-      start: (said, ended) => startEnginePage({ app: deps.engine, model: deps.model, threads: dictationThreads(availableParallelism()), proxies: deps.proxies }, said, ended),
-      lowMemory: (loaded) => lowMemory(memoryNow(), loaded),
-      words: (said) => toWords(said, (tokens ??= readTokens(readFileSync(join(deps.model, SPEECH_TOKENS), 'utf8')))),
-    });
+    const engines = new Engines(deps);
     const shellOf = (place: DictationPlace) => {
       const contents = deps.window(place.window)?.shell.webContents;
       // The session ends a dictation whose sign can't be shown.
@@ -68,23 +125,26 @@ export class DictationService {
           if (!w || !contents || contents.isDestroyed()) return false;
           return mayStart({
             pressed: deps.presses.take(contents),
-            on: hasModel(deps.model),
+            on: deps.model() !== null,
             private: w.isPrivate,
             focused: w.window.isFocused() && contents.isFocused(),
           });
         },
         capture: (heard) => openMicrophone({ app: deps.microphone, proxies: deps.proxies }, heard),
-        writer: () => engine,
+        writer: () => engines.get(deps.model()!),
         show: (place, sign) => send(shellOf(place), 'dictation:sign', sign),
-        put: (place, text) => {
+        put: (place, text, how) => {
           const contents = shellOf(place);
           if (deps.chat(place.window) !== place.chat) throw new Error('another chat is open');
-          send(contents, 'dictation:words', { text });
+          send(contents, 'dictation:words', { text, how });
+        },
+        takeBack: (place) => {
+          if (deps.chat(place.window) === place.chat) send(shellOf(place), 'dictation:words', { text: '', how: 'back' });
         },
       },
       { packaged: app.isPackaged },
     );
-    return session && new DictationService(session, engine, deps);
+    return session && new DictationService(session, engines, deps);
   }
 
   act(windowId: string, action: DictationAction): Started | null {
@@ -131,6 +191,12 @@ export class DictationService {
     this.session.cancel(windowId);
   }
 
+  /** Another model is used from now on: what's under way is over, and the engine goes. */
+  modelChanged(): void {
+    this.session.cancelAll();
+    void this.engines.stop();
+  }
+
   /** Ctrl+. / ⌘. */
   stopAll(): void {
     this.session.cancelAll();
@@ -141,7 +207,7 @@ export class DictationService {
     this.session.quit();
     // A page may have kept Chord open after all.
     setTimeout(() => this.session.stay(), QUIT_MS).unref();
-    return this.engine.stop();
+    return this.engines.stop();
   }
 }
 
