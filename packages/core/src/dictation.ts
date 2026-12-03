@@ -29,3 +29,66 @@ export const DICTATION_PIECE_SECONDS = 10;
  * free for Chord. There's always one to work with. More than four were slower on eight cores (webassembly.md).
  */
 export const dictationThreads = (cores: number): number => Math.min(3, Math.max(1, Math.floor(cores) - 1 || 1));
+
+/**
+ * Why it stopped with nothing written: the system refuses the microphone, there's none, nothing was heard, it couldn't be written
+ * down, or memory was low.
+ */
+export type DictationProblem = 'refused' | 'missing' | 'nothing' | 'engine' | 'memory';
+
+/** What the box shows. `level` is how loud it is now, from 0 to 1. `kept`: Try again can write the same audio down. */
+export type DictationSign =
+  | { is: 'off' }
+  | { is: 'asking' }
+  | { is: 'listening'; level: number; seconds: number }
+  | { is: 'working' }
+  | { is: 'failed'; why: DictationProblem; kept: boolean };
+
+/** What the box asks main for. `settings` opens the system's own, about the microphone. */
+export const DICTATION_ACTIONS = ['start', 'done', 'letGo', 'cancel', 'again', 'settings'] as const;
+export type DictationAction = (typeof DICTATION_ACTIONS)[number];
+
+/** Where each system lets you allow the microphone. Linux has no such place. */
+export const DICTATION_SETTINGS: Readonly<Record<string, string>> = {
+  darwin: 'x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone',
+  win32: 'ms-settings:privacy-microphone',
+};
+
+/** Held for longer than this, letting go of the shortcut is Done. A quick tap leaves it on, and another is Done. */
+export const DICTATION_TAP_MS = 300;
+
+/** What the shortcut's keys do: hold to talk, or tap to start and tap to stop. */
+export interface HeldKey {
+  /** The letter is down: whatever it types is swallowed until it's up. */
+  letter: boolean;
+  /** When the press that started it came, while it's held. */
+  since: number | null;
+}
+
+export type HeldKeyEvent = { type: 'down' | 'up'; code: string; ctrl: boolean; shift: boolean; alt: boolean; meta: boolean; repeat: boolean; at: number };
+
+/**
+ * ⌃⇧D on macOS, Ctrl+Shift+D elsewhere, by where the key is. Pure. `on`: it's listening, or about to. `swallow`: the box mustn't see
+ * this key.
+ */
+export function heldKey(held: HeldKey, event: HeldKeyEvent, on: boolean): { held: HeldKey; say: 'start' | 'done' | 'letGo' | null; swallow: boolean } {
+  const letter = event.code === 'KeyD';
+  if (event.type === 'down') {
+    if (letter && !event.repeat && event.ctrl && event.shift && !event.alt && !event.meta) {
+      return on ? { held: { letter: true, since: null }, say: 'done', swallow: true } : { held: { letter: true, since: event.at }, say: 'start', swallow: true };
+    }
+    // Still down after the others were let go of: it would type.
+    return { held, say: null, swallow: letter && held.letter && event.repeat };
+  }
+  const part = letter || /^(Control|Shift)/.test(event.code);
+  if (!part) return { held, say: null, swallow: false };
+  const after = { letter: held.letter && !letter, since: null };
+  return { held: after, say: held.since !== null && event.at - held.since > DICTATION_TAP_MS ? 'letGo' : null, swallow: false };
+}
+
+/** Words into a message at the cursor, with a space on either side where one is missing. */
+export function wordsAt(before: string, words: string, after: string): string {
+  const lead = before && !/[\s([{"'“‘/-]$/u.test(before) ? ' ' : '';
+  const trail = after && !/^[\s.,;:!?)\]}"'”’]/u.test(after) ? ' ' : '';
+  return lead + words + trail;
+}

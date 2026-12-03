@@ -166,6 +166,8 @@ export interface BrowserOptions {
   passwordDetector: PasswordDetector;
   /** Persistence hook: every change, after it's applied. */
   onChange?(change: Change): void;
+  /** A window was made, its shell not loaded yet. */
+  windowMade?(w: AppWindow): void;
   /** A Chord window came to the front (sync looks at its folder then, S15 §6). */
   windowFocused?(): void;
   /** A Chord window lost the focus (sync's watch, on Windows, follows whether any is in front). */
@@ -1241,6 +1243,7 @@ export class Browser {
       const phase = phases.blurred();
       if (phase && !w.shell.webContents.isDestroyed()) send(w.shell.webContents, 'gesture:phase', phase);
     });
+    this.options.windowMade?.(w);
     this.lastWindowId ??= windowId;
     w.window.on('focus', () => {
       this.lastWindowId = windowId;

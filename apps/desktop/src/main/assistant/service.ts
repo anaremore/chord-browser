@@ -260,6 +260,8 @@ export class AssistantService {
   /** Windows whose panel was just opened or closed: their next push slides it, and the page's frame glides. */
   private readonly toggled = new Set<WindowId>();
   private firstUseSeen = false;
+  /** The message box's microphone (main/dictation): whether there's one, and that a window's panel may show another chat now. */
+  dictation: { has(): boolean; shown(windowId: WindowId): void } = { has: () => false, shown: () => undefined };
   private readonly root: string;
   /** Images you've given the assistant, kept with their chats (images.ts). */
   private readonly images: AssistantImages;
@@ -891,6 +893,7 @@ export class AssistantService {
       firstUse: !this.firstUseSeen,
       lookingInWsl: this.lookingInWsl,
       acting: this.acting(),
+      dictation: this.dictation.has(),
     };
     if (!chordId || privateWindow)
       return { ...base, thread: null, continueFrom: null, threads: [], messages: [], busy: false, startedAt: null, queue: [], attachments: [], attachable: [], readTabIds: [], error: null, draft: '', context: null, pendingImages: [], imageThumbs: {}, tabNames: {} };
@@ -1034,6 +1037,14 @@ export class AssistantService {
     return Boolean(this.settings.codexImages && codex?.installed && codex.signedIn && !codex.tooOld);
   }
 
+  /** The chat a window's message box writes to (dictation, S21): null when there's no box, its panel closed, off here or not set up. */
+  boxOf(windowId: WindowId): string | null {
+    const chordId = this.chordOf(windowId);
+    const { enabled, provider, offChords } = this.settings;
+    if (!chordId || !enabled || !provider || !this.panel(windowId).open || this.isPrivateChord(chordId) || offChords.includes(chordId)) return null;
+    return this.showing.get(chordId) ?? `fresh:${chordId}`;
+  }
+
   /** Whether a picture of this page may go to the assistant from this window: set up, on in its chord, and a page the assistant may read. */
   canAskAbout(windowId: WindowId, url: string): boolean {
     const chordId = this.chordOf(windowId);
@@ -1171,6 +1182,7 @@ export class AssistantService {
     for (const w of this.browser.allWindows) {
       if (w.window.isDestroyed()) continue;
       const view = await this.view(w.id);
+      this.dictation.shown(w.id);
       // The window may have closed while its view was built.
       if (w.window.isDestroyed()) continue;
       // Opening or closing the panel slides it while the page's frame narrows or widens by its snapshot

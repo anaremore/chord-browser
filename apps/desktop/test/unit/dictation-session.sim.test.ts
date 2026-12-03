@@ -7,11 +7,11 @@
  * audio held only while it's shown or kept for Try again, for two minutes at most; words put once, every sample of them and in order, in the
  * window and chat they were said in, and only once that microphone is closed, with no answer to a try that was given up; and, left alone, nothing left at all.
  */
-import { DICTATION_MAX_SECONDS, DICTATION_RATE } from '@chord/core';
+import { DICTATION_MAX_SECONDS, DICTATION_RATE, type DictationSign } from '@chord/core';
 import { describe, it, vi } from 'vitest';
 import { HeldAudio } from '../../src/main/dictation/audio';
 import { EngineError, type EnginePiece } from '../../src/main/dictation/engine';
-import { ASK_MS, Dictation, FOCUS_MS, KEPT_MS, LAST_MS, STALL_MS, type DictationPlace, type DictationSign, type Heard } from '../../src/main/dictation/session';
+import { ASK_MS, Dictation, FOCUS_MS, KEPT_MS, LAST_MS, STALL_MS, type DictationPlace, type Heard } from '../../src/main/dictation/session';
 import { forSeeds, invariant, type Sim } from './sim-kit';
 
 interface Microphone {

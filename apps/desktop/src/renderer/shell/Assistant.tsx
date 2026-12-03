@@ -36,6 +36,7 @@ import {
   type AssistantImage,
   type AssistantMessage,
   type AssistantProvider,
+  type Platform,
   type TimelineRow,
 } from '@chord/core';
 import type { AssistantAction, AssistantView, SystemInfo } from '@chord/ipc';
@@ -48,6 +49,7 @@ import { AssistantIcon } from '../shared/icons';
 import { announce } from './announce';
 import { api } from './api';
 import styles from './Assistant.module.css';
+import { DictateButton, DictationLive, DictationProblemLine, useDictation } from './Dictate';
 import { cardWait, forgetCard } from '../shared/card-guard';
 
 const act = (action: AssistantAction) => void api.assistant.act(action);
@@ -783,7 +785,7 @@ function Timeline({ view, onLink, onEdit }: { view: AssistantView; onLink(url: s
 
 /* ---------- Composer ---------- */
 
-function Composer({ view, providerName, draftSeed }: { view: AssistantView; providerName: string; draftSeed: { text: string; n: number } }) {
+function Composer({ view, providerName, draftSeed, platform }: { view: AssistantView; providerName: string; draftSeed: { text: string; n: number }; platform: Platform }) {
   const [text, setText] = useState(view.draft);
   const [picking, setPicking] = useState(false);
   const picker = useMenu(picking, () => setPicking(false));
@@ -803,10 +805,12 @@ function Composer({ view, providerName, draftSeed }: { view: AssistantView; prov
     clearTimeout(draftTimer.current);
     draftTimer.current = setTimeout(() => act({ do: 'draft', text: value }), 400);
   };
+  const dictating = useDictation(view.dictation, input, update);
   const hasImages = view.pendingImages.length > 0;
   const send = () => {
     // An image alone is a question too.
     if (!text.trim() && !hasImages) return;
+    dictating.moveOn();
     act({ do: 'send', text: text.trim() || (view.pendingImages.length > 1 ? 'What is in these images?' : 'What is in this image?') });
     setText('');
     clearTimeout(draftTimer.current);
@@ -815,6 +819,8 @@ function Composer({ view, providerName, draftSeed }: { view: AssistantView; prov
   // A card asking to read more answers to its keys from here too: ⌘↵ / Ctrl+↵ allows once, Esc says no (DESIGN.md §7.8).
   const asking = view.messages.find((m) => m.body.role === 'approval' && m.body.decision === 'pending' && !m.body.act);
   const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    // Dictation's first, whatever else is waiting.
+    if (dictating.onKeyDown(e)) return;
     if (asking && e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
       e.preventDefault();
       act({ do: 'approve', messageId: asking.id, decision: 'once' });
@@ -915,7 +921,7 @@ function Composer({ view, providerName, draftSeed }: { view: AssistantView; prov
             ))}
         </ul>
       )}
-      <div className={styles.inputRow}>
+      <div className={styles.inputRow} data-dictating={dictating.on || undefined}>
         <textarea
           ref={input}
           className={styles.input}
@@ -923,10 +929,20 @@ function Composer({ view, providerName, draftSeed }: { view: AssistantView; prov
           rows={Math.min(8, Math.max(1, text.split('\n').length))}
           placeholder={view.busy ? 'Add a follow-up…' : 'Ask anything'}
           aria-label="Message"
-          onChange={(e) => update(e.target.value)}
+          readOnly={dictating.on}
+          data-empty={!text || undefined}
+          onChange={(e) => {
+            dictating.moveOn();
+            update(e.target.value);
+          }}
           onKeyDown={onKey}
+          onKeyUp={dictating.onKeyUp}
+          onBlur={dictating.onBlur}
         />
-        {view.busy ? (
+        {view.dictation && !dictating.on && <DictateButton dictating={dictating} platform={platform} />}
+        {dictating.on ? (
+          <DictationLive dictating={dictating} />
+        ) : view.busy ? (
           <button type="button" className={styles.stop} aria-label="Stop" title="Stop (Esc)" onClick={() => act({ do: 'stop' })}>
             <Square size={13} strokeWidth={2.5} fill="currentColor" />
           </button>
@@ -936,6 +952,7 @@ function Composer({ view, providerName, draftSeed }: { view: AssistantView; prov
           </button>
         )}
       </div>
+      <DictationProblemLine dictating={dictating} platform={platform} />
     </div>
   );
 }
@@ -1134,7 +1151,7 @@ function usePanelFocus(panel: RefObject<HTMLElement | null>, step: string, prese
 /** Off the window's right edge: where the panel slides in from and out to (DESIGN.md §6.5). */
 const OFF_RIGHT = { x: '110%' };
 
-export function AssistantPanel({ view, windowId, slide }: { view: AssistantView; windowId: string; info: SystemInfo; slide: { enter: Transition; exit: Transition } }) {
+export function AssistantPanel({ view, windowId, info, slide }: { view: AssistantView; windowId: string; info: SystemInfo; slide: { enter: Transition; exit: Transition } }) {
   // Closing, it slides out (AnimatePresence keeps it a moment): the keyboard goes back as it starts to.
   const present = useIsPresent();
   const [menu, setMenu] = useState<'thread' | 'model' | 'scope' | null>(null);
@@ -1429,7 +1446,7 @@ export function AssistantPanel({ view, windowId, slide }: { view: AssistantView;
               }}
             />
           )}
-          <Composer view={view} providerName={providerName} draftSeed={seed} />
+          <Composer view={view} providerName={providerName} draftSeed={seed} platform={info.platform} />
         </>
       )}
     </motion.aside>

@@ -3,6 +3,7 @@
  * side of them, without the rest of Chord, so a test can put its own scripts in the page. dictation-engine.spec.ts bundles this and drives it by `globalThis.engine`.
  * `plain` opens the same page in a session with no walls: what a probe does there is its control.
  */
+import type { DictationSign } from '@chord/core';
 import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -10,7 +11,7 @@ import { app, MessageChannelMain, session, webContents, WebContentsView } from '
 import { DictationEngine } from '../../../src/main/dictation/engine';
 import { openMicrophone } from '../../../src/main/dictation/microphone';
 import { startEnginePage } from '../../../src/main/dictation/page';
-import { Dictation, type DictationSign } from '../../../src/main/dictation/session';
+import { Dictation } from '../../../src/main/dictation/session';
 import { readTokens, toWords } from '../../../src/main/dictation/words';
 import { registerSchemes } from '../../../src/main/schemes';
 import { Proxies } from '../../../src/main/proxy';

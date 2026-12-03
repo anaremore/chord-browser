@@ -19,6 +19,7 @@ import {
   uuidv7,
   nodeList,
   sortedChords,
+  dictationBuilt,
   type Command,
   type Repaired,
   type WindowId,
@@ -39,6 +40,9 @@ import { AfterLaunch } from './after-launch';
 import { showDevelopmentDockIcon } from './app-icon';
 import { Browser } from './browser';
 import { AssistantService } from './assistant/service';
+import { Presses } from './dictation/press';
+import type { DictationService } from './dictation/service';
+import type { AppWindow } from './window';
 import { watchAgents, type AgentSwitch } from './agents/switch';
 import type { AntigravityUndos } from './agents/antigravity';
 import type { ConnectCards } from './agents/connect';
@@ -159,6 +163,38 @@ function proxyToasts(): void {
 }
 let persistence: Persistence | undefined;
 let assistant: AssistantService | undefined;
+/** Your presses in each shell: main's own proof for a dictation's start (S21). */
+const presses = new Presses();
+/** The message box's dictation, once it has been used; null in a build without it. */
+let dictation: Promise<DictationService | null> | undefined;
+/** The speech model's folder. A development build can be given another, and other pages for its engine and microphone (the tests' own). */
+const speechModel = () => devEnv('CHORD_SPEECH_MODEL') ?? join(app.getPath('userData'), 'speech-model');
+const makeDictation = () =>
+  import('./dictation/service').then(({ DictationService }) =>
+    DictationService.make({
+      proxies,
+      presses,
+      window: (id) => browser?.allWindows.find((w) => w.id === id),
+      chat: (windowId) => assistant?.boxOf(windowId) ?? null,
+      model: speechModel(),
+      engine: devEnv('CHORD_DICTATION_ENGINE') ?? join(app.getAppPath(), 'out/main/dictation-engine'),
+      microphone: join(app.getAppPath(), 'out/main/dictation-microphone'),
+    }),
+  );
+/** What happens to a window or to Chord, for a dictation there may be. */
+const tellDictation = (tell: (service: DictationService) => void) => void dictation?.then((service) => service && tell(service));
+/** Not for a build that has none (DICTATION_RELEASED), which loads nothing of it. */
+const watchDictation = (w: AppWindow) => {
+  if (!dictationBuilt({ packaged: app.isPackaged }) || w.isPrivate) return;
+  const contents = w.shell.webContents;
+  presses.watch(contents);
+  const gone = () => tellDictation((d) => d.gone(w.id));
+  contents.on('did-start-loading', gone);
+  contents.on('render-process-gone', gone);
+  w.window.on('closed', gone);
+  w.window.on('blur', () => tellDictation((d) => d.blur(w.id)));
+  w.window.on('focus', () => tellDictation((d) => d.focus(w.id)));
+};
 /** Outside agents (S18): null in packaged builds, which have none yet. */
 let agents: AgentSwitch | null = null;
 /** The connect card (S18 M1d), made with the agents' service. */
@@ -586,6 +622,11 @@ function registerIpc(): void {
   handle('assistant:view', (_request, sender) => assistant!.view(senderWindow(sender).id, true));
   handle('assistant:ask', ({ text, image }, sender) => assistant!.askAboutImage(senderWindow(sender).id, text, { mime: 'image/jpeg', ...image }));
   handle('assistant:do', (action, sender) => assistant!.act(senderWindow(sender).id, action));
+  handle('dictation:do', async (action, sender) => {
+    if (!dictationBuilt({ packaged: app.isPackaged })) return null;
+    const service = await (dictation ??= makeDictation());
+    return service?.act(senderWindow(sender).id, action) ?? null;
+  });
   handle('assistant:search', async ({ query }, sender) => {
     if (fromPrivateWindow(sender) || presenting()) return [];
     const hits = await assistant!.search(query);
@@ -842,6 +883,7 @@ if (!app.requestSingleInstanceLock()) {
   app.on('before-quit', (event) => {
     // Every window open now comes back next launch, so their closing isn't forgetting them.
     browser?.prepareToQuit();
+    tellDictation((d) => d.quit());
     // Downloads Safe Browsing held, never kept: their unfinished files go.
     downloads.discardHeld();
     // A password copied less than a minute ago leaves the clipboard.
@@ -1144,6 +1186,7 @@ if (!app.requestSingleInstanceLock()) {
         // The switch or the extension rule may have turned passwords off for a chord: its save cards go.
         if (change.before && (change.before.settings.passwords !== change.state.settings.passwords || change.before.extensions !== change.state.extensions)) browser?.passwordAssist.switched();
       },
+      windowMade: watchDictation,
       windowFocused: () => syncService?.focused(),
       // Behind: once no Chord window has the focus a moment later (it went to another app, not to another of Chord's).
       windowBlurred: () => setTimeout(() => (BaseWindow.getFocusedWindow() ? undefined : syncService?.blurred()), 250),
@@ -1270,6 +1313,7 @@ if (!app.requestSingleInstanceLock()) {
       save: async (filename, bytes, mime) => void (await downloads.addFile(filename, bytes, mime, '', null)),
     });
     browser.assistant = assistant;
+    assistant.dictation = { has: () => dictationBuilt({ packaged: app.isPackaged }) && existsSync(speechModel()), shown: (windowId) => tellDictation((d) => d.shown(windowId)) };
     // Outside agents (S18): Settings → Agents off (the default), nothing; on, one pipe and one token file, started without
     // waiting for it; the rest (the connect card's code, the gate, the agents' chords) waits for an agent to connect.
     const agentBrowser = browser;
@@ -1364,6 +1408,7 @@ if (!app.requestSingleInstanceLock()) {
     browser.stopAll = () => {
       agents?.service?.stopAll();
       void assistant?.stopAll();
+      tellDictation((d) => d.stopAll());
     };
     afterLaunch.run(() => void assistant!.afterLaunch());
     // The tabs-with-an-icon index reads every tab, so no navigation waits for it: a slice of buckets a turn, the first

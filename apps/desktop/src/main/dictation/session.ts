@@ -11,7 +11,7 @@
  * - The audio is wiped at every end but one: after the writing failed it's kept for *Try again*, for two minutes at most.
  * - The words go once, to the box it started in. Nothing that comes late, for another dictation or after its end, counts.
  */
-import { DICTATION_MAX_SECONDS, DICTATION_RATE, dictationBuilt } from '@chord/core';
+import { DICTATION_MAX_SECONDS, DICTATION_RATE, dictationBuilt, type DictationProblem, type DictationSign } from '@chord/core';
 import { HeldAudio } from './audio';
 import { EngineError, type EnginePiece } from './engine';
 
@@ -20,20 +20,6 @@ export interface DictationPlace {
   window: string;
   chat: string;
 }
-
-/**
- * Why it stopped with nothing written: the system refuses the microphone, there's none, nothing was heard, it couldn't be written
- * down, or memory was low.
- */
-export type DictationProblem = 'refused' | 'missing' | 'nothing' | 'engine' | 'memory';
-
-/** What the box shows. `level` is how loud it is now, from 0 to 1. `kept`: Try again can write the same audio down. */
-export type DictationSign =
-  | { is: 'off' }
-  | { is: 'asking' }
-  | { is: 'listening'; level: number; seconds: number }
-  | { is: 'working' }
-  | { is: 'failed'; why: DictationProblem; kept: boolean };
 
 /** The microphone, open. */
 export interface Capture {
@@ -232,6 +218,12 @@ export class Dictation {
   cancel(window: string): void {
     const session = this.of(window);
     if (session) this.drop(session);
+  }
+
+  /** The window's box is another chat's now, or there's none (null): over, if it was for another. */
+  moved(window: string, chat: string | null): void {
+    const session = this.of(window);
+    if (session && session.place.chat !== chat) this.drop(session);
   }
 
   /** The same for whichever window has it: Ctrl+. / ⌘., the assistant or dictation turned off, another engine, address, model or key. */

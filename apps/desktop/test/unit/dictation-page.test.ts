@@ -52,12 +52,13 @@ describe('the gate', () => {
     expect(main.find(({ name }) => name === 'dictation/session.ts')!.text).toContain('private constructor(');
     expect(having('extends Dictation')).toEqual([]);
     expect(having('new Dictation(')).toEqual(['dictation/session.ts']);
-    expect(having('dictationBuilt')).toEqual(['dictation/session.ts']);
-    // Slice 4, which has the model's files, puts the engine behind the session, and then it's here by name.
-    expect(having('startEnginePage(')).toEqual(['dictation/check-main.ts', 'dictation/page.ts']);
-    expect(having('new DictationEngine(')).toEqual([]);
-    // The microphone: slice 3, which has the box, opens it.
-    expect(having('openMicrophone(')).toEqual(['dictation/microphone.ts']);
+    // Chord's own start looks too, so a build without it loads nothing of it.
+    expect(having('dictationBuilt')).toEqual(['dictation/session.ts', 'index.ts']);
+    // The engine and the microphone are behind the session, in the one file that makes it.
+    expect(having('startEnginePage(')).toEqual(['dictation/check-main.ts', 'dictation/page.ts', 'dictation/service.ts']);
+    expect(having('new DictationEngine(')).toEqual(['dictation/service.ts']);
+    expect(having('openMicrophone(')).toEqual(['dictation/microphone.ts', 'dictation/service.ts']);
+    expect(having('Dictation.make(')).toEqual(['dictation/service.ts']);
   });
 });
 

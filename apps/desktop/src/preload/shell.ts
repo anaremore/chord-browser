@@ -47,6 +47,7 @@ const api: ShellApi = {
   chords: { onEdit: (listener) => subscribe('chord:edit', listener) },
   toasts: { onShow: (listener) => subscribe('toast:show', listener) },
   assistant: { view: () => invoke('assistant:view'), act: (action) => invoke('assistant:do', action), onState: (listener) => subscribe('assistant:state', listener) },
+  dictation: { act: (action) => invoke('dictation:do', action), onSign: (listener) => subscribe('dictation:sign', listener), onWords: (listener) => subscribe('dictation:words', listener) },
   gestures: { onPhase: (listener) => subscribe('gesture:phase', listener) },
   action: { run: (action) => invoke('action:run', { action }) },
   proxy: { openSettings: (chordId) => invoke('proxy:settings', { chordId }), failing: () => invoke('proxy:failing'), onFailing: (listener) => subscribe('proxy:failing', listener) },

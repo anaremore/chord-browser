@@ -1,0 +1,166 @@
+/**
+ * Dictation in the message box (S21 slice 3), in the whole of Chord: the button and the held shortcut, real presses main hears, Chromium's
+ * own fake microphone, the real pages and walls. The engine's worker is a script of ours that says which words it "heard": CI has no
+ * model (dictation-engine.spec.ts has the real one).
+ */
+import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { expect, test, type ElectronApplication, type Locator, type Page } from '@playwright/test';
+import { appDir, capturesDir, fakeClaude, isShell, launch, pageWhere, runAction } from './a11y-kit';
+import { failOnMainErrors } from './main-errors';
+
+failOnMainErrors();
+
+/** The model's list of words, and a worker that writes them down for any sound. */
+const TOKENS = ['▁with', '▁the', '▁other', '▁one', '.', '<blk>'].map((token, i) => `${token} ${i}`).join('\n');
+const WORKER = `postMessage('up'); addEventListener('message', (e) => { const port = e.ports[0]; port.onmessage = ({ data }) => {
+  if (!data.samples) return port.postMessage({ says: 'ready' });
+  port.postMessage({ says: 'tokens', session: data.session, piece: data.piece, tokens: Uint16Array.from(data.piece === 0 ? [0, 1, 2, 3, 4] : []) });
+}; }, { once: true });`;
+
+let root: string;
+let app: ElectronApplication;
+let shell: Page;
+let panel: Locator;
+let box: Locator;
+
+/** `real`: the real engine and model, and this recording as the microphone. */
+async function open(microphone: boolean, real?: { model: string; sound: string }): Promise<void> {
+  root = mkdtempSync(join(tmpdir(), 'chord-dictation-'));
+  const engine = join(root, 'main/dictation-engine');
+  cpSync(join(appDir, 'out/main/dictation-engine'), engine, { recursive: true });
+  mkdirSync(join(root, 'preload'));
+  cpSync(join(appDir, 'out/preload/dictation-port.cjs'), join(root, 'preload/dictation-port.cjs'));
+  if (!real) writeFileSync(join(engine, 'engine.js'), WORKER);
+  mkdirSync(join(root, 'model'));
+  writeFileSync(join(root, 'model/tokens.txt'), TOKENS);
+  mkdirSync(join(root, 'config'));
+  app = await launch(
+    {
+      CHORD_HOME_URL: 'data:text/html,<title>Home</title>',
+      CHORD_ASSISTANT_CLAUDE: fakeClaude,
+      CHORD_ASSISTANT_CODEX: join(root, 'no-codex'),
+      CLAUDE_CONFIG_DIR: join(root, 'config'),
+      CHORD_SPEECH_MODEL: real?.model ?? join(root, 'model'),
+      CHORD_DICTATION_ENGINE: engine,
+    },
+    { profile: join(root, 'profile'), args: [...(microphone ? ['--use-fake-device-for-media-stream'] : []), ...(real ? [`--use-file-for-fake-audio-capture=${real.sound}%noloop`] : [])] },
+  );
+  shell = await pageWhere(app, isShell);
+  await runAction(shell, 'assistant.toggle');
+  panel = shell.getByRole('complementary', { name: 'Assistant' });
+  await expect(panel).toBeVisible();
+  await panel.getByRole('button', { name: 'Use this' }).first().click();
+  await panel.getByRole('button', { name: 'Got it' }).click();
+  box = panel.getByRole('textbox', { name: 'Message' });
+}
+test.afterEach(async () => {
+  await app.close();
+  rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+});
+
+/** A real key or click in the shell, the way main hears yours: Playwright's own never reach main. */
+const key = (type: 'keyDown' | 'keyUp', keyCode: string, modifiers: string[] = []) =>
+  app.evaluate(({ webContents }, [t, k, m]) => webContents.getAllWebContents().find((c) => c.getURL().includes('shell'))!.sendInputEvent({ type: t, keyCode: k, modifiers: m as never }), [type, keyCode, modifiers] as const);
+const press = async (keyCode: string, modifiers: string[] = []) => {
+  await key('keyDown', keyCode, modifiers);
+  await key('keyUp', keyCode, modifiers);
+};
+const click = async (button: Locator) => {
+  const at = (await button.boundingBox())!;
+  await app.evaluate(
+    ({ webContents }, p) => {
+      const shell = webContents.getAllWebContents().find((c) => c.getURL().includes('shell'))!;
+      shell.focus();
+      for (const type of ['mouseDown', 'mouseUp'] as const) shell.sendInputEvent({ type, ...p, button: 'left', clickCount: 1 });
+    },
+    { x: Math.round(at.x + at.width / 2), y: Math.round(at.y + at.height / 2) },
+  );
+};
+/** Views that have the microphone: there's one for each dictation, closed at its end. */
+const microphones = () => app.evaluate(({ webContents }) => webContents.getAllWebContents().filter((c) => c.getURL() === 'chord://dictation/').length);
+const HOLD = ['control', 'shift'];
+const act = (action: string) => shell.evaluate((a) => (window as unknown as { chord: { dictation: { act(a: string): Promise<string | null> } } }).chord.dictation.act(a), action);
+
+test('the button, Enter, and the words in the box: yours to check, and to undo', async () => {
+  await open(true);
+  // A script in the shell, with no press of yours in the last second: nothing.
+  await shell.waitForTimeout(1100);
+  expect(await act('start')).toBe('no');
+  await box.fill('Compare this');
+  await click(panel.getByRole('button', { name: 'Dictate' }));
+  await expect(panel.getByText('Listening')).toBeVisible();
+  expect(await microphones()).toBe(1);
+  await expect(box).not.toBeEditable();
+  await expect(panel.getByRole('button', { name: 'Send' })).toHaveCount(0);
+  // Some of it heard.
+  await expect(panel.getByText('0:01')).toBeVisible();
+  await panel.screenshot({ path: join(capturesDir, 'dictation-listening.png') });
+  await press('Enter');
+  await expect(box).toHaveValue('Compare this with the other one.');
+  await expect(box).toBeEditable();
+  await expect(box).toBeFocused();
+  expect(await microphones()).toBe(0);
+  // Never sent by itself.
+  await expect(panel.getByText('Ask about this page, your tabs')).toBeVisible();
+  await shell.evaluate(() => document.execCommand('undo'));
+  await expect(box).toHaveValue('Compare this');
+});
+
+test('the shortcut: held it ends as you let go, tapped it stays; Esc keeps nothing, and neither does another chat', async () => {
+  await open(true);
+  await box.focus();
+  await app.evaluate(({ webContents }) => webContents.getAllWebContents().find((c) => c.getURL().includes('shell'))!.focus());
+  await key('keyDown', 'D', HOLD);
+  await expect(panel.getByText('Listening')).toBeVisible();
+  await shell.waitForTimeout(600);
+  await key('keyUp', 'D', HOLD);
+  await expect(box).toHaveValue('with the other one.');
+
+  await press('D', HOLD);
+  await expect(panel.getByText('0:01')).toBeVisible();
+  await press('Escape');
+  await expect(box).toBeEditable();
+  expect(await microphones()).toBe(0);
+  // Tapped, and tapped again.
+  await press('D', HOLD);
+  await expect(panel.getByText('0:01')).toBeVisible();
+  await press('D', HOLD);
+  await expect(box).toHaveValue('with the other one. with the other one.');
+
+  // The panel closes while it listens.
+  await press('D', HOLD);
+  await expect(panel.getByText('Listening')).toBeVisible();
+  await runAction(shell, 'assistant.toggle');
+  await expect.poll(microphones).toBe(0);
+  await runAction(shell, 'assistant.toggle');
+  await expect(box).toHaveValue('with the other one. with the other one.');
+  await expect(panel.getByRole('button', { name: 'Dictate' })).toBeVisible();
+});
+
+test('no microphone: it says so, and typing puts that away', async () => {
+  test.skip(process.platform !== 'linux', 'The other runners may have a microphone.');
+  await open(false);
+  await click(panel.getByRole('button', { name: 'Dictate' }));
+  await expect(panel.getByRole('alert')).toContainText('No microphone found.');
+  expect(await microphones()).toBe(0);
+  await panel.screenshot({ path: join(capturesDir, 'dictation-problem.png') });
+  await box.pressSequentially('a');
+  await expect(panel.getByRole('alert')).toHaveCount(0);
+});
+
+const share = process.env['CHORD_E2E_SHARE'] ?? '';
+test('with the real model, when it’s here: what a recording says is in the box', async () => {
+  const real = { model: join(share, 'speech-model'), sound: join(share, 'speech.wav') };
+  test.skip(!share || !existsSync(real.model) || !existsSync(real.sound), 'Needs the speech model and a recording (CHORD_E2E_SHARE).');
+  test.setTimeout(120_000);
+  await open(true, real);
+  await click(panel.getByRole('button', { name: 'Dictate' }));
+  await expect(panel.getByText('0:08')).toBeVisible({ timeout: 20_000 });
+  await press('Enter');
+  const done = Date.now();
+  await expect(box).not.toHaveValue('', { timeout: 60_000 });
+  console.log(`[S21] ${Date.now() - done} ms after Done, the box says: ${await box.inputValue()}`);
+  expect((await box.inputValue()).split(' ').length).toBeGreaterThan(5);
+});

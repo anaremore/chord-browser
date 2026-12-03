@@ -1076,6 +1076,112 @@
   color: var(--color-surface);
 }
 
+/* ---------- Dictation (S21) ---------- */
+
+/* While it listens the box is the sign: what's typed above, and what it's doing below. */
+.inputRow[data-dictating] {
+  position: relative;
+  flex-direction: column;
+  align-items: stretch;
+}
+
+/* Nothing typed: no empty line, but the box keeps the keyboard. */
+.inputRow[data-dictating] .input[data-empty] {
+  position: absolute;
+  inline-size: var(--size-hairline);
+  block-size: var(--size-hairline);
+  padding: 0;
+  opacity: 0;
+}
+
+.live {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+}
+
+.liveDot {
+  flex: none;
+  inline-size: var(--space-2);
+  block-size: var(--space-2);
+  margin-inline-start: var(--space-1);
+  border-radius: var(--radius-full);
+  background: var(--color-danger);
+}
+
+.liveSpin {
+  flex: none;
+  box-sizing: border-box;
+  inline-size: var(--space-3);
+  block-size: var(--space-3);
+  margin-inline-start: var(--space-1);
+  border: calc(var(--size-hairline) * 2) solid var(--color-divider);
+  border-block-start-color: var(--color-fg-muted);
+  border-radius: var(--radius-full);
+  animation: live-spin var(--duration-spin) linear infinite;
+}
+
+:root[data-reduced-motion] .liveSpin {
+  animation: none;
+}
+
+@keyframes live-spin {
+  to {
+    rotate: 1turn;
+  }
+}
+
+.liveWord {
+  font: var(--text-label);
+}
+
+.liveGrow {
+  flex: 1;
+}
+
+.liveBars {
+  display: flex;
+  flex: 1;
+  gap: calc(var(--space-1) * 0.75);
+  align-items: center;
+  justify-content: center;
+  min-inline-size: 0;
+  block-size: var(--size-icon-lg);
+  overflow: hidden;
+}
+
+.liveBars i {
+  flex: none;
+  inline-size: calc(var(--space-1) * 0.75);
+  block-size: 100%;
+  border-radius: var(--radius-full);
+  background: var(--color-accent);
+}
+
+.liveTime {
+  color: var(--color-fg-muted);
+  font: var(--text-small);
+  font-variant-numeric: tabular-nums;
+}
+
+.dictationProblem {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+  margin: 0;
+  padding-inline: var(--space-1);
+  font: var(--text-small);
+}
+
+.dictationProblem svg {
+  flex: none;
+  color: var(--color-danger);
+}
+
+.dictationProblem span {
+  flex: 1;
+}
+
 /* ---------- Shared ---------- */
 
 .primary,

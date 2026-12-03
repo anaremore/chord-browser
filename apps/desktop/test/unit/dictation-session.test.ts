@@ -2,11 +2,11 @@
  * One dictation in main (S21, main/dictation/session.ts): each row of the plan's *Every way it ends*, with the microphone, the
  * writer and the box faked. dictation-session.sim.test.ts has the orders.
  */
-import { DICTATION_MAX_SECONDS, DICTATION_PIECE_SECONDS, DICTATION_RATE, DICTATION_RELEASED } from '@chord/core';
+import { DICTATION_MAX_SECONDS, DICTATION_PIECE_SECONDS, DICTATION_RATE, DICTATION_RELEASED, type DictationSign } from '@chord/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { HeldAudio } from '../../src/main/dictation/audio';
 import { EngineError, type EnginePiece } from '../../src/main/dictation/engine';
-import { ASK_MS, Dictation, FOCUS_MS, KEPT_MS, LAST_MS, QUIET, STALL_MS, tidy, type DictationDeps, type DictationPlace, type DictationSign, type Heard } from '../../src/main/dictation/session';
+import { ASK_MS, Dictation, FOCUS_MS, KEPT_MS, LAST_MS, QUIET, STALL_MS, tidy, type DictationDeps, type DictationPlace, type Heard } from '../../src/main/dictation/session';
 
 const A: DictationPlace = { window: 'w1', chat: 'c1' };
 const B: DictationPlace = { window: 'w2', chat: 'c9' };
@@ -178,6 +178,18 @@ describe('a dictation', () => {
     for (const piece of t.given) piece.says('words');
     await settle();
     expect([t.words.length, t.sign()!.is, kept()]).toEqual([1, 'off', 0]);
+  });
+
+  it('the box is another chat’s, or there’s none: over. The same chat’s, or another window’s: it goes on', () => {
+    for (const chat of ['another', null]) {
+      const t = setup();
+      t.talk(1);
+      t.dictation.moved('w1', A.chat);
+      t.dictation.moved('w2', chat);
+      expect(t.sign()!.is).toBe('listening');
+      t.dictation.moved('w1', chat);
+      expect([t.sign()!.is, t.microphone().closed, kept()]).toEqual(['off', 1, 0]);
+    }
   });
 
   it.each<[string, (t: ReturnType<typeof setup>) => void]>([
