@@ -772,6 +772,22 @@ test('you share a tab: the agent reads it and your selection, can’t close it, 
     await expect.poll(listTabs).toEqual([]);
     await expect(bar).toHaveCount(0);
     expect(await mcp.call('read_tab', { tab_id: ref })).toMatchObject({ isError: true, text: expect.stringContaining('isn’t sharing that tab') });
+
+    // #550: shared again in Work, then Work goes back to sharing sign-ins with the other chords (chord.profile): the share
+    // ends with it, and that change's toast says so, once (#548 r2's words).
+    await dispatch(shell, { t: 'chord.activate', windowId, chordId: work });
+    await dispatch(shell, { t: 'tab.activate', windowId, nodeId: tabId });
+    await expect.poll(async () => (await where(shell)).tabId).toBe(tabId);
+    const again = await pageWhere(app, (url) => url.startsWith(`${site.origin}/notes`));
+    await expect(again.getByRole('heading', { name: 'Notes' })).toBeVisible();
+    await choose('Share this tab with an agent');
+    await expect(bar).toBeVisible();
+    const ref2 = (await listTabs()).find((t) => t.attached)!.tab_id;
+    await runAction(shell, 'chord.separateSignIns');
+    await expect(shell.getByRole('region', { name: 'Notifications' })).toContainText('“Work” shares sign-ins with your other chords again. Its tabs reloaded, and are no longer shared with Codex.');
+    await expect.poll(listTabs).toEqual([]);
+    await expect(bar).toHaveCount(0);
+    expect(await mcp.call('read_tab', { tab_id: ref2 })).toMatchObject({ isError: true, text: expect.stringContaining('isn’t sharing that tab') });
     mcp.child.stdin!.end();
     await mcp.exited;
   } finally {
