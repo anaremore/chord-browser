@@ -47,7 +47,8 @@ const leaveDialogs = (page: Page) => void page.on('dialog', () => undefined);
 
 /** Chord on one of the site's pages, its native boxes replaced by a list. */
 async function open(path: string, env: Record<string, string> = {}): Promise<{ app: ElectronApplication; shell: Page; page: Page }> {
-  const app = await launch({ CHORD_HOME_URL: `${site.origin}${path}`, ...env });
+  const url = path.startsWith('http') ? path : `${site.origin}${path}`;
+  const app = await launch({ CHORD_HOME_URL: url, ...env });
   app.on('window', leaveDialogs);
   for (const p of app.windows()) leaveDialogs(p);
   await app.evaluate(({ dialog }) => {
@@ -57,7 +58,7 @@ async function open(path: string, env: Record<string, string> = {}): Promise<{ a
     dialog.showMessageBoxSync = ((...args: unknown[]) => (g.nativeBoxes.push(args.at(-1)), 0)) as never;
   });
   const shell = await pageWhere(app, isShell);
-  const page = await pageWhere(app, (u) => u === `${site.origin}${path}`);
+  const page = await pageWhere(app, (u) => u === url);
   await page.waitForLoadState();
   return { app, shell, page };
 }
@@ -458,35 +459,31 @@ test('a frame that goes while it asks (#738): its card goes, the page hears noth
 });
 
 test('a page that isn’t allowed dialogs can’t be let go on with Chord’s own: its tab is made again, and says why', async () => {
-  const boxed = createServer((_request, response) => {
-    response.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'content-security-policy': 'sandbox allow-scripts' });
-    response.end('<title>Boxed</title><h1>Boxed</h1>');
+  // The first time, a page with a frame of another site; from then on (its tab loads it again as it crashes), one that may ask nothing.
+  let loads = 0;
+  const server = createServer((request, response) => {
+    if (request.url !== '/') return void response.writeHead(404).end();
+    const first = ++loads === 1;
+    response.writeHead(200, { 'content-type': 'text/html; charset=utf-8', ...(first ? {} : { 'content-security-policy': 'sandbox allow-scripts' }) });
+    response.end(first ? `<title>Framed</title><iframe src="${site.other}/inner"></iframe>` : '<title>Boxed</title><h1>Boxed</h1>');
   });
-  await new Promise<void>((done) => boxed.listen(0, '127.0.0.1', () => done()));
-  const url = `http://127.0.0.1:${(boxed.address() as AddressInfo).port}/`;
-  const { app, shell, page } = await open('/framed');
-  const idOf = (u: string) => app.evaluate(({ webContents }, at) => webContents.getAllWebContents().find((c) => c.getURL() === at)?.id ?? -1, u);
+  await new Promise<void>((done) => server.listen(0, '127.0.0.1', () => done()));
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/`;
+  const { app, shell, page } = await open(url);
+  const idOf = () => app.evaluate(({ webContents }, at) => webContents.getAllWebContents().find((c) => c.getURL() === at)?.id ?? -1, url);
   try {
-    await expect.poll(() => page.frames().length).toBe(4);
+    await expect.poll(() => page.frames().some((f) => f.url().startsWith(site.other))).toBe(true);
     void ask(page.frames().find((f) => f.url().startsWith(site.other))!, 'confirm', 'Before it crashes');
     await cardSaying(app, 'Before it crashes');
-    const was = await idOf(page.url());
-    // It crashes with its frames, and its tab goes straight to a page that may ask nothing.
-    await app.evaluate(
-      ({ webContents }, [from, to]) => {
-        const c = webContents.getAllWebContents().find((x) => x.getURL() === from)!;
-        c.once('render-process-gone', () => setImmediate(() => void c.loadURL(to!).catch(() => undefined)));
-        c.forcefullyCrashRenderer();
-      },
-      [page.url(), url] as const,
-    );
+    const was = await idOf();
+    await app.evaluate(({ webContents }, u) => webContents.getAllWebContents().find((c) => c.getURL() === u)!.forcefullyCrashRenderer(), url);
     await expect(shell.getByText('Chord loaded this page again. Part of it went away while it was asking you something.')).toBeVisible();
-    await expect.poll(() => idOf(url)).toBeGreaterThan(was);
+    await expect.poll(idOf).toBeGreaterThan(was);
     await expect(row(shell, /^Boxed/)).toBeVisible();
     expect(await cardsUp(app)).toEqual([]);
   } finally {
     await app.close();
-    boxed.close();
+    server.close();
   }
 });
 
