@@ -41,6 +41,8 @@ export interface EngineDeps {
   start(said: (message: unknown) => void, ended: () => void): EngineRun;
   /** Too low to load it, or, once it's `loaded`, to keep it (memory.ts). */
   lowMemory(loaded: boolean): boolean;
+  /** It can't load, and memory isn't why: the model may be damaged. */
+  cant(): void;
   /** Token numbers as words; null when one isn't in the model's list. */
   words(tokens: Uint16Array): string | null;
 }
@@ -268,7 +270,12 @@ export class DictationEngine implements Writer {
       return;
     }
     // Too little memory says that too.
-    if (job.cant) return this.gaveUp(this.deps.lowMemory(false) ? 'memory' : 'cant');
+    if (job.cant) {
+      const low = this.deps.lowMemory(false);
+      this.gaveUp(low ? 'memory' : 'cant');
+      if (!low) this.deps.cant();
+      return;
+    }
     // Once more only if there's room, which is asked now: the one that failed has gone, with its gigabyte.
     if (!this.run && job.tries > 0 && this.deps.lowMemory(false)) return this.gaveUp('memory');
     if (!this.run && !this.start()) return this.failed('crashed');

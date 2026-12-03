@@ -289,12 +289,17 @@ export class Browser {
   readonly idle: IdleKeeper;
   /** The assistant (set once main has it): the panel's toggle and window bookkeeping. */
   assistant: { act(windowId: WindowId, action: { do: 'toggle' }): Promise<void>; forgetWindow(windowId: WindowId): void } | null = null;
-  /** The speech models that are here (S21); null in a build without dictation. */
-  dictation: (() => NonNullable<SettingsSnapshot['dictation']>) | null = null;
   /** Some window shows an agent's bar (S18): syncAgentBars has bars to take down even once no agent is left. */
   private agentBars = false;
   /** An outside agent's connect card for a window (S18 M1d). Set by main once there's an agent service. */
   agentCardFor: ((windowId: WindowId) => AgentConnectCard | AgentSiteCard | AgentStepCard | null) | null = null;
+
+  /** This build has dictation (S21). Set by main. */
+  hasDictation = false;
+
+  get settingsContents(): WebContents | undefined {
+    return this.settingsWindow?.view.webContents;
+  }
 
   /** Settings → Agents asks for its view again (an agent connected, went, stopped or continued). */
   agentsChanged(): void {
@@ -2460,7 +2465,7 @@ export class Browser {
       linkRoutes: Object.values(state.linkRoutes).sort((a, b) => a.host.localeCompare(b.host)),
       effects: this.effects.sites(),
       assistantActing: buildActs(),
-      dictation: this.dictation?.() ?? null,
+      dictation: this.hasDictation,
     };
   }
 
