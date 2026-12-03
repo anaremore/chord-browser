@@ -3,7 +3,7 @@
  * your own CLIs it uses, what it may read without asking, sites it never
  * reads, and how long chats are kept.
  */
-import { DEFAULT_SETTINGS, DICTATION_KINDS, ASSISTANT_PROVIDER_NAMES, ASSISTANT_READS_NOTHING, ASSISTANT_SCOPE_HINTS, ASSISTANT_SCOPE_NAMES, ASSISTANT_SCOPES, LOCAL_WARNING, modelSize, type AssistantKeep, type AssistantScope, type DictationKind } from '@chord/core';
+import { DEFAULT_SETTINGS, DICTATION_KINDS, ASSISTANT_PROVIDER_NAMES, ASSISTANT_READS_NOTHING, ASSISTANT_SCOPE_HINTS, ASSISTANT_SCOPE_NAMES, ASSISTANT_SCOPES, LOCAL_WARNING, modelSize, OLLAMA_DOWNLOAD, OLLAMA_MODELS, type AssistantKeep, type AssistantScope, type DictationKind } from '@chord/core';
 import type { AssistantProviderInfo, SettingsSnapshot } from '@chord/ipc';
 import { Check, X } from 'lucide-react';
 import { Fragment, useEffect, useState } from 'react';
@@ -20,7 +20,7 @@ const READING: { key: 'nothing' | AssistantScope; name: string; hint: string }[]
 /** Ollama's row: running or not, and how many models it has on this computer. */
 function ollamaDescription(models: AssistantProviderInfo['models']): string {
   if (!models) return 'Not running. Start it to use a model on this computer.';
-  if (models.length === 0) return 'Running, but it has no models yet. Get one in Ollama.';
+  if (models.length === 0) return 'Running, but it has no models yet.';
   return `Running · ${models.length} model${models.length === 1 ? '' : 's'} on this computer. Nothing you ask leaves it.`;
 }
 
@@ -100,6 +100,14 @@ export function AssistantSettings({ snapshot }: { snapshot: SettingsSnapshot }) 
                     </button>
                   ))}
                 </RadioGroup>
+              )}
+              {/* The way to what's missing, as in the panel's Setup. */}
+              {local.length === 0 && (
+                <p className={styles.choicesNote}>
+                  <button type="button" className={styles.linkButton} onClick={() => void api.settings.openUrl(p.models ? OLLAMA_MODELS : OLLAMA_DOWNLOAD)}>
+                    {p.models ? 'Find a model' : 'How to install Ollama'}
+                  </button>
+                </p>
               )}
               {/* Before it's on too: what can go wrong is for deciding by. */}
               <p id="ollama-note" className={styles.choicesNote}>
