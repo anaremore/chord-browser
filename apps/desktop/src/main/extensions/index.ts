@@ -30,6 +30,7 @@ import { extensionIdFrom } from './crx';
 import { ExtensionHost, within, WORKER_WAIT_MS, type HostCallbacks } from './host';
 import { openableFrom } from './links';
 import { ExtensionPopup } from './popup';
+import { putsScriptsInPages, ScriptsReady } from './scripts-ready';
 import { unpackInWorker } from './unpack';
 import { isNewerVersion, type WebStore } from './webstore';
 
@@ -73,6 +74,8 @@ export interface ExtensionsDeps {
   publisherKeyHash?: string;
   /** Tests only: how long one extension's update may take (UPDATE_DEADLINE_MS otherwise). */
   updateDeadlineMs?: number;
+  /** Tests only: how long a session's pages may wait for its extensions' content scripts (scripts-ready.ts' LIMIT_MS otherwise). */
+  scriptsLimitMs?: number | undefined;
   windows(): Iterable<AppWindow>;
   windowById(windowId: WindowId): AppWindow | undefined;
   lastWindow(): AppWindow | undefined;
@@ -177,7 +180,23 @@ export class Extensions {
   private updateTimer: ReturnType<typeof setTimeout> | undefined;
   private syncQueued = false;
 
-  constructor(private readonly deps: ExtensionsDeps) {}
+  /** When each session's extensions have their content scripts: what its pages wait for (#714). */
+  private readonly scripts: ScriptsReady;
+
+  constructor(private readonly deps: ExtensionsDeps) {
+    this.scripts = new ScriptsReady(deps.scriptsLimitMs);
+  }
+
+  /** What a session's pages wait for, for its extensions' content scripts to be in them; null once they are, or with none. */
+  scriptsPending(session: Session): Promise<void> | null {
+    return this.scripts.pending(session);
+  }
+
+  /** A session's pages wait for its extensions' scripts, if any that's loaded has some (one that didn't load isn't waited for); `loaded`: once they're loaded again. */
+  private holdForScripts(host: ExtensionHost, loaded?: Promise<void>): void {
+    if (!Object.values(this.deps.state().extensions).some((e) => putsScriptsInPages(host.get(e.id)?.manifest))) return;
+    void this.scripts.hold(host.session, loaded);
+  }
 
   /* ---------- Hosts ---------- */
 
@@ -514,6 +533,9 @@ export class Extensions {
     if (this.starting) return void this.restartAfterStart.add(ses);
     for (const [profileId, host] of this.hosts) {
       if (host.session !== ses) continue;
+      // Before anything's awaited: the pages the caller opens again next wait too (#721 r1, Opus's B2).
+      let loadedAgain: () => void = () => undefined;
+      this.holdForScripts(host, new Promise((resolve) => (loadedAgain = resolve)));
       const keys = Object.values(this.deps.state().extensions).flatMap((e) => (e.profileId === profileId ? [extensionKey(e.profileId, e.id)] : []));
       for (const key of keys) {
         // Read fresh each time: an install, an update or a removal may have come since (Opus's round 3 on #331).
@@ -537,6 +559,7 @@ export class Extensions {
           this.loading.delete(key);
         }
       }
+      loadedAgain();
     }
     this.sync();
     this.deps.changed();
@@ -563,6 +586,7 @@ export class Extensions {
     const restarts = [...this.restartAfterStart];
     this.restartAfterStart.clear();
     for (const ses of restarts) await this.restartIn(ses);
+    for (const host of this.hosts.values()) if (!this.scriptsPending(host.session)) this.holdForScripts(host);
     for (const e of Object.values(this.deps.state().extensions)) void this.finishInstall(e);
     this.deps.changed();
     this.updateTimer = setTimeout(() => void this.scheduledUpdateCheck().finally(() => this.scheduleUpdates()), FIRST_UPDATE_CHECK_MS);
