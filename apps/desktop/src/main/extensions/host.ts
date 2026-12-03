@@ -236,12 +236,14 @@ export class ExtensionHost {
     this.lib.on('browser-action-updated', () => callbacks.actionsChanged());
     // Acted on a turn later, never inside these: an extension taken out in the middle of Chromium saying so ends the whole browser.
     session.extensions.on('extension-loaded', (_event, ext) => {
+      this.outByItself.delete(ext.id);
       this.cameMeanwhile.push(ext);
       setImmediate(() => this.whoseCame());
     });
     session.extensions.on('extension-unloaded', (_event, ext) => {
       // Its own only: Chord's ad blocking is an extension in this session too, and it's loaded elsewhere.
       if (this.unloading === ext.id || !this.mine.has(ext.id)) return;
+      this.outByItself.add(ext.id);
       this.went(ext.id);
       setImmediate(() => callbacks.outside(ext.id, 'unloaded'));
     });
@@ -254,6 +256,11 @@ export class ExtensionHost {
   private unloading: string | null = null;
   /** Extensions this host has loaded. The session can have others. */
   private readonly mine = new Set<string>();
+  /**
+   * Those that went out by themselves and aren't in again. Electron's `getExtension` still answers for one, and goes on doing so
+   * if it never comes back (its folder can't be read), though nothing of it runs.
+   */
+  private readonly outByItself = new Set<string>();
   /** The folder Chord asked for, by the path Electron made of it (a link followed, say). */
   private readonly asked = new Map<string, string>();
 
@@ -309,7 +316,7 @@ export class ExtensionHost {
     const id = ext.id;
     this.loads.set(id, (this.loads.get(id) ?? 0) + 1);
     if ((ext.manifest as { background?: { service_worker?: string } } | undefined)?.background?.service_worker) {
-      this.workers.set(id, startWorker(() => this.startWorkerOf(id), undefined, () => !this.session.extensions.getExtension(id)));
+      this.workers.set(id, startWorker(() => this.startWorkerOf(id), undefined, () => !this.get(id)));
     }
   }
 
@@ -317,11 +324,17 @@ export class ExtensionHost {
    * Load an unpacked extension folder, once its session's proxy has taken or the session is held (#468): a session made
    * on demand (reconcile, an install) loads its extensions at once, and its worker's first request must never go out
    * before the proxy is in place. Nothing being set: at once, as before.
+   *
+   * `id`: the extension that's to be in the folder. Any other there by now is taken out again, and the load fails.
    */
-  async load(path: string): Promise<Electron.Extension> {
+  async load(path: string, id?: string): Promise<Electron.Extension> {
     const waiting = this.ready();
     if (waiting) await waiting;
     const ext = await this.electronLoads(path);
+    if (id !== undefined && ext.id !== id) {
+      this.electronUnloads(ext.id);
+      throw new Error('The extension in its folder has another ID.');
+    }
     // Its worker started now, however it was loaded (the store's, unpacked, at launch): one that doesn't come up by
     // itself would leave the extension without its listeners, its action's icon and its install step (#528, #413).
     this.came(ext);
@@ -364,11 +377,7 @@ export class ExtensionHost {
   }
 
   get(id: string): Electron.Extension | null {
-    return this.standIns.has(id) ? null : this.session.extensions.getExtension(id);
-  }
-
-  all(): Electron.Extension[] {
-    return this.session.extensions.getAllExtensions().filter((e) => !this.standIns.has(e.id));
+    return this.standIns.has(id) || this.outByItself.has(id) ? null : this.session.extensions.getExtension(id);
   }
 
   /** Track a page as a tab in a window, so extensions see it. */
@@ -503,7 +512,7 @@ export class ExtensionHost {
     return refused;
   }
 
-  /** Extensions whose stand-in is in, or on its way: never shown as the extension (`get`, `all`). */
+  /** Extensions whose stand-in is in, or on its way: never shown as the extension (`get`). */
   private readonly standIns = new Set<string>();
 
   /** Quitting: no page of an extension's is left open for Electron's teardown. */

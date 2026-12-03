@@ -19,11 +19,6 @@ export class ExtensionQueue {
     private readonly idle: (key: string) => void,
   ) {}
 
-  /** Whether a turn of this extension's is under way or waiting. */
-  busy(key: string): boolean {
-    return this.last.has(key);
-  }
-
   /** `turn`, once those before it are over. Its answer, or its error, is the caller's, and never the next one's. Not from inside a turn of the same extension: that waits for itself. */
   run<T>(key: string, turn: () => Promise<T>): Promise<T> {
     const before = this.last.get(key);

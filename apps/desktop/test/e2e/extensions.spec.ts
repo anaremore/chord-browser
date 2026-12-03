@@ -3,7 +3,7 @@
  * unpacked test extension (test/fixtures/extension), and a stand-in Chrome
  * Web Store that serves packages signed with keys made on the spot.
  */
-import { mkdtempSync, readdirSync } from 'node:fs';
+import { mkdtempSync, readdirSync, renameSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -509,6 +509,40 @@ test('an extension that loads itself again (chrome.runtime.reload): it’s back,
     await store.remove(app);
     await new Promise((resolve) => setTimeout(resolve, 4_000));
     expect(await loaded()).toEqual(others);
+  } finally {
+    await app.close();
+    store.close();
+  }
+});
+
+test('an extension that loads itself again and can’t, as its folder can’t be read for a moment: Chord loads it 3 s later (#776)', async () => {
+  const manifest = { permissions: ['storage'], background: { service_worker: 'sw.js' } };
+  const files = { 'sw.js': "chrome.storage.local.get('runs').then(({ runs = 0 }) => chrome.storage.local.set({ runs: runs + 1 }));" };
+  const store = await storeWith(manifest, files);
+  const app = await store.start();
+  const folder = join(store.profile, 'Extensions', 'default', store.id, '1.0_0');
+  try {
+    await store.add(app);
+    const runs = () => asExtension(app, store.origin, store.id, "return (await chrome.storage.local.get('runs')).runs ?? 0;").catch(() => 0) as Promise<number>;
+    await expect.poll(runs).toBeGreaterThan(0);
+    const before = await runs();
+    await app.evaluate(({ webContents }, { home, id }) => {
+      const { extensions } = webContents.getAllWebContents().find((c) => c.getURL() === `${home}/`)!.session;
+      const said: { what: string; at: number }[] = ((globalThis as unknown as { said: unknown }).said = []);
+      for (const what of ['unloaded', 'loaded'] as const) extensions.on(`extension-${what}` as 'extension-loaded', (_event, ext) => void (ext.id === id && said.push({ what, at: Date.now() })));
+    }, { home: store.origin, id: store.id });
+    const said = () => app.evaluate(() => (globalThis as unknown as { said: { what: string; at: number }[] }).said);
+    renameSync(folder, `${folder}-away`);
+    await asExtension(app, store.origin, store.id, 'setTimeout(() => chrome.runtime.reload(), 20); await new Promise((r) => setTimeout(r, 60));').catch(() => undefined);
+    await expect.poll(async () => (await said()).length).toBe(1);
+    // Electron looks for it within a few ms, and not again.
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    renameSync(`${folder}-away`, folder);
+    await expect.poll(async () => (await said()).length, { timeout: 20_000 }).toBe(2);
+    const [out, back] = await said();
+    expect([out!.what, back!.what]).toEqual(['unloaded', 'loaded']);
+    expect(back!.at - out!.at).toBeGreaterThan(2_900);
+    await expect.poll(runs, { timeout: 20_000 }).toBeGreaterThan(before);
   } finally {
     await app.close();
     store.close();

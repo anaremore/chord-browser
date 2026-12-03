@@ -37,6 +37,7 @@ function setup() {
     starting: false,
     scripts: { pending: () => null, hold: vi.fn() },
     restartAfterStart: new Set(),
+    settleAfterStart: [],
     sync: vi.fn(),
     startLoading: () => new Promise<void>((r) => (finishLoading = r)),
     finishInstall: vi.fn(async () => {}),
@@ -51,7 +52,7 @@ describe('restartIn (#331) and launch (#334)', () => {
     const { self, host } = setup();
     await self.restartIn(ses as never);
     expect(host.unload).toHaveBeenCalledWith('ext');
-    expect(host.load).toHaveBeenCalledWith('/x/ext/1_0');
+    expect(host.load).toHaveBeenCalledWith('/x/ext/1_0', 'ext');
   });
 
   it('during launch: nothing loaded twice meanwhile; the restart runs once launch has loaded everything', async () => {

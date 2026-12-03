@@ -45,6 +45,7 @@ describe('around an extension’s load (#471 r1)', () => {
       installing: new Set(),
       updating: new Set(),
       loading: new Set(),
+      comingBack: new Map(),
       unloadable: new Set(),
       turns: new ExtensionQueue(() => 60_000, () => undefined),
       starting: false,
@@ -58,22 +59,6 @@ describe('around an extension’s load (#471 r1)', () => {
     await flush();
     expect(host.load).toHaveBeenCalledTimes(1);
     expect(loaded.has('ext')).toBe(false);
-  });
-
-  it('its folder has another extension in it by now: one load, and not again for ever', async () => {
-    const load = vi.fn(async () => ({ id: 'another' }));
-    const said = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-    const state = { extensions: { 'p1:ext': { profileId: 'p1', id: 'ext', name: 'Ext', path: '/x/ext/1_0' } } };
-    const host = { session: {}, get: () => null, loadedFrom: () => null, unload: vi.fn(), load };
-    const self = new Extensions({ state: () => state, changed: () => undefined, windows: () => [] } as never);
-    Object.assign(self, { host: () => host });
-    self.reconcile();
-    await flush();
-    self.reconcile();
-    await flush();
-    expect(load).toHaveBeenCalledOnce();
-    expect(said).toHaveBeenCalledOnce();
-    said.mockRestore();
   });
 
   it('N2: an update waits for the proxy before taking the old version out', async () => {
@@ -102,6 +87,6 @@ describe('around an extension’s load (#471 r1)', () => {
     gate.resolve();
     await updating;
     expect(host.unload).toHaveBeenCalledWith('ext');
-    expect(host.load).toHaveBeenCalledWith('/x/ext/2_0');
+    expect(host.load).toHaveBeenCalledWith('/x/ext/2_0', 'ext');
   });
 });

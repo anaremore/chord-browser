@@ -281,7 +281,7 @@ describe('an extension’s rulesets (#686)', () => {
       const preset = h.presetRulesets('ext', '/stand-in', { enable: ['a'], others: ['chosen'] });
       await vi.advanceTimersByTimeAsync(1_000);
       // While it's in, it's nobody's extension (N3).
-      expect([h.get('ext'), h.all()]).toEqual([null, []]);
+      expect(h.get('ext')).toBeNull();
       await vi.advanceTimersByTimeAsync(PRESET_MS);
       expect(await preset, step).toBeNull();
       const [page] = pages.opened.slice(opened);

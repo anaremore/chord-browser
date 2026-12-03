@@ -28,11 +28,9 @@ describe('ExtensionQueue', () => {
     const first = queue.run('a', turn('first', 100, true)).catch((e: Error) => `failed: ${e.message}`);
     const second = queue.run('a', turn('second', 10));
     const other = queue.run('b', turn('other', 10));
-    expect(queue.busy('a')).toBe(true);
     await vi.advanceTimersByTimeAsync(1_000);
     expect(did).toEqual(['first begins', 'other begins', 'other ends', 'first ends', 'second begins', 'second ends']);
     expect(await Promise.all([first, second, other])).toEqual(['failed: first', 'second', 'other']);
-    expect(queue.busy('a')).toBe(false);
     // Once each, when the last is over.
     expect(idle.mock.calls).toEqual([['b'], ['a']]);
   });
@@ -56,7 +54,11 @@ describe('ExtensionHost: what wasn’t Chord’s doing', () => {
     const loaded = new Map<string, { id: string; path: string; manifest: object }>();
     const electron = Object.assign(new EventEmitter(), {
       getExtension: (id: string) => loaded.get(id) ?? null,
-      loadExtension: async (path: string) => (await after(100), electron.put(path)),
+      loadExtension: async (path: string) => {
+        await after(100);
+        if (path.includes('broken')) throw new Error('would not load');
+        return electron.put(path);
+      },
       removeExtension: (id: string) => electron.take(id),
       put: (path: string) => {
         const ext = { id: path.split('/')[1]!, path, manifest: {} };
@@ -116,5 +118,28 @@ describe('ExtensionHost: what wasn’t Chord’s doing', () => {
     expect(outside).toEqual(['two unloaded']);
     await vi.advanceTimersByTimeAsync(100);
     expect(outside).toEqual(['two unloaded', 'two loaded']);
+  });
+
+  it('the same, when Chord’s own load fails', async () => {
+    const { electron, outside, h } = host();
+    void h.load('/two/1');
+    await vi.advanceTimersByTimeAsync(200);
+    void h.load('/one/broken').catch(() => undefined);
+    await vi.advanceTimersByTimeAsync(50);
+    electron.take('two');
+    electron.put('/two/1');
+    await vi.advanceTimersByTimeAsync(100);
+    expect(outside).toEqual(['two unloaded', 'two loaded']);
+  });
+
+  it('in again, and taken out by Chord in the same moment: not said to be in', async () => {
+    const { electron, outside, h } = host();
+    void h.load('/one/1');
+    await vi.advanceTimersByTimeAsync(200);
+    electron.take('one');
+    electron.put('/one/1');
+    h.unload('one');
+    await vi.advanceTimersByTimeAsync(1);
+    expect(outside).toEqual(['one unloaded']);
   });
 });

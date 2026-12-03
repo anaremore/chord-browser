@@ -211,6 +211,8 @@ export class Extensions {
   /** Extensions waiting to load again after Undo, and ones that wouldn't load (by extensionKey). */
   private readonly loading = new Set<string>();
   private readonly unloadable = new Set<string>();
+  /** Extensions that went out by themselves, to come in again (by extensionKey): not loaded beside that, for RELOAD_MS. */
+  private readonly comingBack = new Map<string, ReturnType<typeof setTimeout>>();
   /** Launch's removal of folders nothing uses; installs wait for it. */
   private cleanup: Promise<void> = Promise.resolve();
   private updateTimer: ReturnType<typeof setTimeout> | undefined;
@@ -580,27 +582,29 @@ export class Extensions {
       let loadedAgain: () => void = () => undefined;
       this.holdForScripts(host, new Promise((resolve) => (loadedAgain = resolve)));
       const keys = Object.values(this.deps.state().extensions).flatMap((e) => (e.profileId === profileId ? [extensionKey(e.profileId, e.id)] : []));
-      for (const key of keys) {
-        // Read fresh each time: an install, an update or a removal may have come since (Opus's round 3 on #331).
-        // Its turn, whatever else is asked of it: one being downloaded runs on the old route until then.
-        await this.turns.run(key, async () => {
-          const e = this.deps.state().extensions[key];
-          if (!e || !host.get(e.id)) return;
-          host.unload(e.id);
-          try {
-            await host.load(e.path);
-            // Removed while it loaded again: it doesn't stay loaded.
-            const now = this.deps.state().extensions[key];
-            if (!now) host.unload(e.id);
-            // An install step its unload cut short is this load's to do (#571); one already done isn't done again.
-            else void this.finishInstall(now);
-          } catch (error) {
-            // Not tried again by itself (reconcile skips it), as any extension that won't load.
-            this.unloadable.add(key);
-            console.error(`Extension ${e.name} (${e.id}) didn't load again after its session's proxy failed or its route changed:`, error);
-          }
-        });
-      }
+      // All at once, each in its own turn: the one that's being updated runs on the old route until then, and no other waits for it.
+      await Promise.all(
+        keys.map((key) =>
+          this.turns.run(key, async () => {
+            // As it is when its turn comes: an install, an update or a removal may have come since (Opus's round 3 on #331).
+            const e = this.deps.state().extensions[key];
+            if (!e || !host.get(e.id)) return;
+            host.unload(e.id);
+            try {
+              await host.load(e.path, e.id);
+              // Removed while it loaded again: it doesn't stay loaded.
+              const now = this.deps.state().extensions[key];
+              if (!now) host.unload(e.id);
+              // An install step its unload cut short is this load's to do (#571); one already done isn't done again.
+              else void this.finishInstall(now);
+            } catch (error) {
+              // Not tried again by itself (reconcile skips it), as any extension that won't load.
+              this.unloadable.add(key);
+              console.error(`Extension ${e.name} (${e.id}) didn't load again after its session's proxy failed or its route changed:`, error);
+            }
+          }),
+        ),
+      );
       loadedAgain();
     }
     this.sync();
@@ -628,6 +632,8 @@ export class Extensions {
     const restarts = [...this.restartAfterStart];
     this.restartAfterStart.clear();
     for (const ses of restarts) await this.restartIn(ses);
+    // Removed, or Undo, as launch loaded it: looked at now.
+    for (const key of this.settleAfterStart.splice(0)) this.settle(key);
     for (const host of this.hosts.values()) if (!this.scriptsPending(host.session)) this.holdForScripts(host);
     for (const e of Object.values(this.deps.state().extensions)) void this.finishInstall(e);
     this.deps.changed();
@@ -649,7 +655,7 @@ export class Extensions {
           return;
         }
         try {
-          await this.turns.run(extensionKey(e.profileId, e.id), () => this.host(e.profileId, true)!.load(e.path));
+          await this.turns.run(extensionKey(e.profileId, e.id), () => this.host(e.profileId, true)!.load(e.path, e.id));
         } catch (error) {
           console.error(`Extension ${e.name} (${e.id}) didn't load:`, error);
         }
@@ -668,6 +674,8 @@ export class Extensions {
   private starting = false;
   /** Sessions whose proxy began failing during launch: restartIn runs for each once launch has loaded everything. */
   private readonly restartAfterStart = new Set<Session>();
+  /** Extensions (by extensionKey) whose turns were over during launch: settled once launch has loaded everything. */
+  private readonly settleAfterStart: string[] = [];
 
   private scheduleUpdates(): void {
     clearTimeout(this.updateTimer);
@@ -763,15 +771,10 @@ export class Extensions {
       let rulesets: InstalledExtension['rulesets'];
       try {
         rulesets = await this.presetRulesets(host, id, info.version!, path, null);
-        ext = await host.load(path);
+        ext = await host.load(path, id);
       } catch (error) {
         await this.removeFolder(path);
         throw error;
-      }
-      if (ext.id !== id) {
-        host.unload(ext.id);
-        await this.removeFolder(path);
-        throw new Error('The package’s ID doesn’t match.');
       }
       const now = Date.now();
       const added: InstalledExtension = { id, profileId, name: ext.name, version: ext.version, source: 'store', path, notifiedVersion: null, ...(rulesets ? { rulesets } : {}), pinned: true, installedAt: now, updatedAt: now };
@@ -1084,10 +1087,6 @@ export class Extensions {
 
   /** An update's turn, its new version unpacked at `path`: the old one out, the new one in, and its record. Null when it was removed partway, or the update waits for the next check. */
   private async putUpdateIn(e: InstalledExtension, version: string, path: string): Promise<InstalledExtension | null> {
-    if (!this.stillCurrent(e)) {
-      await this.removeFolder(path);
-      return null;
-    }
     const host = this.host(e.profileId, true)!;
     // The session's proxy first (#468), then the old version out: it isn't off for the whole wait (#471 r1, Fable's N2).
     const waiting = host.ready();
@@ -1100,7 +1099,7 @@ export class Extensions {
     // it won't load, it's updated all the same.
     let loadedHere = false;
     if (!host.get(e.id) && folderHasRulesets(e.path)) {
-      loadedHere = await host.load(e.path).then(
+      loadedHere = await host.load(e.path, e.id).then(
         () => true,
         () => false,
       );
@@ -1153,12 +1152,12 @@ export class Extensions {
         await this.removeFolder(path);
         return null;
       }
-      await host.load(path);
+      await host.load(path, e.id);
     } catch (error) {
       // Back to the version that worked, with exactly what it had on (`restore`).
       await this.removeFolder(path);
       if (this.stillCurrent(e)) {
-        await host.load(e.path).catch(() => undefined);
+        await host.load(e.path, e.id).catch(() => undefined);
         const back = this.deps.state().extensions[extensionKey(e.profileId, e.id)];
         if (back) void this.finishInstall(back);
       }
@@ -1194,6 +1193,7 @@ export class Extensions {
       }
     }
     this.host(profileId, false)?.unload(id);
+    this.dontWaitFor(extensionKey(profileId, id));
     this.deps.dispatch({ t: 'extension.forget', profileId, id });
     if (record && windowId) this.deps.toast(windowId, `Removed ${record.name}`, { label: 'Undo', command: { t: 'extension.restore', profileId, id } });
     this.sync();
@@ -1209,7 +1209,7 @@ export class Extensions {
     if (this.starting) return;
     for (const e of Object.values(this.deps.state().extensions)) {
       const key = extensionKey(e.profileId, e.id);
-      if (this.unloadable.has(key) || this.loading.has(key) || this.installing.has(key) || this.updating.has(key)) continue;
+      if (this.unloadable.has(key) || this.comingBack.has(key) || this.loading.has(key) || this.installing.has(key) || this.updating.has(key)) continue;
       if (this.host(e.profileId, true)!.get(e.id)) continue;
       this.loading.add(key);
       void this.turns.run(key, () => this.loadInstalled(key)).finally(() => {
@@ -1229,12 +1229,10 @@ export class Extensions {
     try {
       // Another version than the one installed: it loaded itself again from the folder before.
       if (host.get(e.id)) host.unload(e.id);
-      await host.load(e.path);
+      await host.load(e.path, e.id);
       // Removed while it waited for its session's proxy (#468; Undo, then Remove): it doesn't stay loaded (#471 r1).
       const now = this.deps.state().extensions[key];
       if (!now) return host.unload(e.id);
-      // Its folder has another extension in it by now: it would be loaded again for ever.
-      if (!host.get(e.id)) throw new Error('Its folder has another extension in it.');
       // Removed before its install step was done, then Undo: this load does its own (#571).
       void this.finishInstall(now);
     } catch (error) {
@@ -1244,19 +1242,19 @@ export class Extensions {
   }
 
   /**
-   * An extension's turns are all over: what's loaded is what's installed, or it's made so. Only what Chord didn't do can have made it
-   * otherwise: a Remove during a turn, or the extension loading itself again in the middle of one.
+   * An extension's turns are all over, or it came in or stayed out by itself: what's loaded is what's installed, or it's made so.
+   * Only a Remove during a turn, or the extension loading itself again, can have made it otherwise. Any turn still under way is
+   * settled after in its turn.
    */
   private settle(key: string): void {
-    if (this.starting) return;
+    if (this.starting) return void this.settleAfterStart.push(key);
     const e = this.deps.state().extensions[key];
     const profileId = e?.profileId ?? key.slice(0, key.lastIndexOf(':'));
     const id = e?.id ?? key.slice(key.lastIndexOf(':') + 1);
     const host = this.host(profileId, false);
     if (!host) return;
     if (!e) {
-      // Not while it's being added again: that turn's own check.
-      if (host.get(id) && !this.turns.busy(key)) host.unload(id);
+      if (host.get(id)) host.unload(id);
       return;
     }
     const from = host.loadedFrom(id);
@@ -1269,17 +1267,27 @@ export class Extensions {
     const key = extensionKey(profileId, id);
     if (what === 'unloaded') {
       // It's on its way in again. If it isn't (its folder went with an update), it's loaded from where it is now.
-      setTimeout(() => {
-        if (!this.turns.busy(key)) this.settle(key);
-      }, RELOAD_MS).unref?.();
+      this.dontWaitFor(key);
+      const look = setTimeout(() => {
+        this.comingBack.delete(key);
+        this.settle(key);
+      }, RELOAD_MS);
+      look.unref?.();
+      this.comingBack.set(key, look);
       return;
     }
     const e = this.deps.state().extensions[key];
     // An install step its going cut short is this load's to do (#571).
     if (e) void this.finishInstall(e);
-    if (!this.turns.busy(key)) this.settle(key);
+    this.settle(key);
     this.sync();
     this.deps.changed();
+  }
+
+  /** It's been removed, or it went again: what it was to come back from is over. */
+  private dontWaitFor(key: string): void {
+    clearTimeout(this.comingBack.get(key));
+    this.comingBack.delete(key);
   }
 
   /** The installed extension whose folder `path` is (compared without case, #319), other than `except`'s; null if none. */
