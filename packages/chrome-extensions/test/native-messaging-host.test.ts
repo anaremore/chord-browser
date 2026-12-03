@@ -97,7 +97,8 @@ describe('a connection', () => {
     frame.ipc.emit(`crx-native-msg-${ONE}`, {}, { hello: 1 })
     await settle()
     frame.ipc.emit(`crx-native-msg-${ONE}`, {}, 2)
-    expect(procs()[0]!.args).toEqual(['/app', `chrome-extension://${A}/`])
+    // On Windows from its own file's folder (`C:/apps`, the registry's above), so with that drive.
+    expect(procs()[0]!.args).toEqual([process.platform === 'win32' ? 'C:\\app' : '/app', `chrome-extension://${A}/`])
     expect(procs()[0]!.got).toEqual([{ hello: 1 }, 2])
     procs()[0]!.stdout.emit('data', encodeNativeMessage('answer'))
     expect(sent).toEqual([[`crx-native-msg-${ONE}`, 'answer']])

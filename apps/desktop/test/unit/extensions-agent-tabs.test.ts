@@ -47,11 +47,11 @@ const yours = page('yours');
 const agents = page('agent’s');
 const window = { id: 'w1', window: {}, shell: { webContents: {} }, activeTabContents: agents };
 
-function setup(live: [string, WebContents][]) {
+function setup(live: [string, WebContents][], front: string | null = null) {
   seen.added.length = 0;
   seen.selected.length = 0;
   const extension: InstalledExtension = { id: 'a'.repeat(32), profileId: 'default', name: 'Fixture', version: '1.0', source: 'store', path: '/ext/1.0_0', notifiedVersion: '1.0', pinned: true, installedAt: 1, updatedAt: 1 };
-  const state = { extensions: { [`default:${extension.id}`]: extension }, settings: {}, windows: {}, chords: {} } as unknown as State;
+  const state = { extensions: { [`default:${extension.id}`]: extension }, settings: {}, windows: front ? { w1: { activeChordId: 'c1', activeTab: { c1: front } } } : {}, chords: {}, nodes: {} } as unknown as State;
   return new Extensions({
     state: () => state,
     dispatch: (_command: Command) => {},
@@ -92,5 +92,18 @@ describe('an agent’s pages are never tabs extensions see (#646)', () => {
     extensions.tabCreated(agents, 'n2' as never);
     extensions.tabCreated(yours, 'n1' as never);
     expect(seen.added).toEqual(['yours']);
+  });
+});
+
+describe('a page that becomes a tab (#745)', () => {
+  it.each([
+    ['in front (its window showed it before extensions knew it, as one kept from Peek): told as the one shown', 'n1', ['yours']],
+    ['behind: never taken for the one shown', 'n9', []],
+  ])('%s', (_name, front, selected) => {
+    const extensions = setup([], front);
+    extensions.reconcile();
+    extensions.tabCreated(yours, 'n1' as never);
+    expect(seen.added).toEqual(['yours']);
+    expect(seen.selected).toEqual(selected);
   });
 });

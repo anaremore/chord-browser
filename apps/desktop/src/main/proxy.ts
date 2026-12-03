@@ -162,6 +162,15 @@ async function answered(ses: Session, current: () => boolean, done: (answer: str
   throw new Error(`${what} didn't take in the network service (it said ${last || 'nothing'})`);
 }
 
+/**
+ * A session that reaches nothing: its proxy is one that isn't there, this computer's own addresses included. Resolves once
+ * the network service answers with it (setting it isn't the same as its being in use, #462); rejects if it never does.
+ */
+export async function seal(ses: Session): Promise<void> {
+  await ses.setProxy(CHECK_PROXY);
+  await answered(ses, () => true, (answer) => answer === CHECK_ANSWER, 'The proxy that isn’t there');
+}
+
 /** After a failed setProxy, the waits before each next try: then the last, for as long as it's wanted. */
 const RETRY_MS = [1_000, 2_000, 4_000, 8_000, 16_000, 30_000];
 
@@ -174,6 +183,23 @@ export class Proxies {
   /** The owner of the session `make` is making, for `created`. */
   private making: ProxyOwner = null;
 
+  /** While `exempt` is making a session: not one of ours. */
+  private exempting = false;
+
+  /**
+   * A session that's never given a proxy from the settings, and whose pages' WebRTC is never loosened: one that must reach
+   * nothing, and has `seal` for that (the speech engine's, S21). Forgetting one afterwards isn't enough: a try that has
+   * begun goes on.
+   */
+  exempt(create: () => Session): Session {
+    this.exempting = true;
+    try {
+      return create();
+    } finally {
+      this.exempting = false;
+    }
+  }
+
   /** The saved settings are read: every session made so far gets its proxy, and each one from now on as it's made. */
   start(deps: ProxiesDeps): void {
     this.deps = deps;
@@ -182,7 +208,7 @@ export class Proxies {
 
   /** Electron made a session (`app`'s session-created): its proxy is set now, before anything can use it. */
   created(ses: Session): void {
-    if (this.sessions.has(ses)) return;
+    if (this.exempting || this.sessions.has(ses)) return;
     this.sessions.set(ses, {
       owner: this.making,
       applied: SYSTEM,

@@ -3,7 +3,7 @@
  * their own: Windows through window-owner.exe's pipe-clients, Linux through ss, macOS through lsof. agent-peer.test.ts
  * checks its answers; agent-peer.perf.test.ts holds its times. Every CI OS runs both.
  */
-import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { execFile, spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { createServer, type Server, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -43,6 +43,22 @@ function client(path: string, cleanup: Cleanup): ChildProcess {
 }
 
 /**
+ * The helper's first start (ms): .NET loading, on a fresh CI runner a matter of seconds, more than 10 s once on Windows
+ * arm64 (#815's run, 2026-12-03: killed by peerDeps' own 10 s). With a limit of its own, on `chain`, which needs no pipe, so
+ * it's over before the clients start (they stay 30 s). Its failure says a timeout from an exit code; execFile's message doesn't.
+ */
+function coldStart(): Promise<number> {
+  const started = performance.now();
+  return new Promise((done, fail) =>
+    execFile(helper, ['chain', String(process.pid), '1'], { windowsHide: true, timeout: 30_000 }, (error) => {
+      const ms = performance.now() - started;
+      if (error) fail(new Error(`window-owner.exe's first start: ${error.killed ? 'killed at its limit' : `exit ${error.code}`}, after ${ms.toFixed(0)} ms`, { cause: error }));
+      else done(ms);
+    }),
+  );
+}
+
+/**
  * Two clients on an endpoint, and the lookups the card waits on, timed (ms, wall clock): on Windows the helper's first
  * start first (`cold`, as restrict-pipe pays it at the first connection, M1b), then the first client's lookup
  * (`lookup`), then the second's with the first's claim held (`warm`).
@@ -52,18 +68,13 @@ export async function lookUp(cleanup: Cleanup) {
     if (!existsSync(helper)) spawnSync(process.execPath, [resolve(import.meta.dirname, '../../scripts/build-window-owner.mjs')], { stdio: 'inherit' });
     expect(existsSync(helper)).toBe(true);
   }
+  const cold = process.platform === 'win32' ? await coldStart() : 0;
   const { path, ends } = await endpoint(cleanup);
   const a = client(path, cleanup);
   await expect.poll(() => ends.length, { timeout: 10_000 }).toBe(1);
   const b = client(path, cleanup);
   await expect.poll(() => ends.length, { timeout: 10_000 }).toBe(2);
   const deps = peerDeps(process.platform === 'win32' ? helper : null);
-  let cold = 0;
-  if (process.platform === 'win32') {
-    const coldStart = performance.now();
-    await deps.run(helper, ['pipe-dacl', path]);
-    cold = performance.now() - coldStart;
-  }
   const started = performance.now();
   const first = await peerOf(ends[0]!, path, a.pid!, new Set(), deps);
   const lookup = performance.now() - started;

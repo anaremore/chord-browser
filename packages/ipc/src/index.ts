@@ -8,6 +8,7 @@ import {
   EFFECT_PRESET_IDS,
   EFFECTS_LIMITS,
   MAX_PROXY_BYPASS,
+  NEVER_ENTRY_MAX,
   PROXY_SCHEMES,
   READER_FONTS,
   READER_SIZES,
@@ -24,6 +25,9 @@ import {
   ASSISTANT_MODEL_MAX,
   ASSISTANT_PROVIDERS,
   ASSISTANT_SCOPES,
+  DICTATION_ACTIONS,
+  type DictationAction,
+  type DictationSign,
   type ActionId as CoreActionId,
   type ArchiveAfter,
   type ArchivedTab,
@@ -340,7 +344,6 @@ const SettingsPatch = z.strictObject({
       keep: z.enum(['forever', '90d', '30d']),
       scope: assistantScope,
       readsNothing: z.boolean(),
-      neverSites: z.array(z.string().max(300)).max(500),
       offChords: z.array(z.string().max(64)).max(500),
       codexImages: z.boolean(),
       acting: z.boolean(),
@@ -1262,10 +1265,18 @@ const ReaderSettingsPatch = z
  * Settings a Chord file brings (S15 §5), checked in main against the same
  * schema Settings' own changes pass: only the ones that travel (never the
  * interface's size or update checks, which are this computer's), with the
- * two no Settings row sets alone: Safe Browsing's notice answered, and reader
- * view's look.
+ * three no Settings row sets alone: Safe Browsing's notice answered, reader
+ * view's look, and the whole *Never read* list. That one at any length: two
+ * computers' lists make a longer one, and one refused is sites read again.
  */
-export const ImportedSettings = SettingsPatch.omit({ uiScale: true, checkForUpdates: true }).extend({ safeBrowsingAsked: z.boolean().optional(), reader: ReaderSettingsPatch.optional() });
+export const ImportedSettings = SettingsPatch.omit({ uiScale: true, checkForUpdates: true }).extend({
+  safeBrowsingAsked: z.boolean().optional(),
+  reader: ReaderSettingsPatch.optional(),
+  assistant: SettingsPatch.shape.assistant
+    .unwrap()
+    .extend({ neverSites: z.array(z.string().max(NEVER_ENTRY_MAX)).optional() })
+    .optional(),
+});
 
 /** The archive page's entries, newest first (chord-data's ArchivePage). */
 export interface ArchiveList {
@@ -1421,6 +1432,7 @@ export const AssistantAction = z.discriminatedUnion('do', [
   z.object({ do: z.literal('signIn'), provider: AssistantProviderSchema }),
   z.object({ do: z.literal('refresh') }),
   // `threadId`: the chat it was written in. One that isn't shown any more never gets it, nor does the one that is.
+  /** `threadId`: the chat it was written in (the view's `chat`), whichever is shown by the time it comes. */
   z.object({ do: z.literal('send'), text: z.string().min(1).max(50_000), threadId: z.string().max(100).nullable().optional() }),
   z.object({ do: z.literal('stop') }),
   z.object({ do: z.literal('retry') }),
@@ -1501,6 +1513,10 @@ export interface AssistantView {
   localModels: boolean;
   /** `newer`: with an app this Chord doesn't know, so it's only shown (AssistantThread). */
   thread: { id: string | null; title: string; scope: AssistantScope; provider: AssistantProvider; model: string | null; newer: boolean } | null;
+  /** The chat the message box writes in, for `send` and `draft`: its id, or for a new one a name of its chord's own. Empty where there's none. */
+  chat: string;
+  /** What `chat` was before its first message, if it has just been given its id: the box goes on as it is. */
+  was: string | null;
   continueFrom: { id: string; title: string } | null;
   /** Over a new chat: why it's a new one (a cloud app picked in a chat that stayed on this computer). */
   note: string | null;
@@ -1531,6 +1547,8 @@ export interface AssistantView {
   tabNames: Record<string, AssistantTabName>;
   /** Providers Setup is still looking for inside WSL (Windows). */
   lookingInWsl: AssistantProvider[];
+  /** The message box has a microphone: this build has dictation, and the speech model is here. */
+  dictation: boolean;
   /** It clicks and types when asked (S18 M2e: a build with it, Settings' switch on, not *Nothing*): the first-use note says so. */
   acting: boolean;
 }
@@ -1896,6 +1914,8 @@ export const invokeChannels = {
   'importFile:undo': { roles: ['internal'], request: z.strictObject({ importId: id }), response: z.void() },
   'assistant:view': { roles: ['shell'], request: z.void(), response: z.custom<AssistantView>() },
   'assistant:do': { roles: ['shell'], request: AssistantAction, response: z.void() },
+  /** The message box's microphone (S21, main/dictation). Starting one takes a press of yours that main heard itself. */
+  'dictation:do': { roles: ['shell'], request: z.enum(DICTATION_ACTIONS), response: z.enum(['started', 'busy', 'no']).nullable() },
   /** The command bar's @chats. */
   'assistant:search': { roles: ['overlay'], request: z.strictObject({ query: z.string().max(200) }), response: z.custom<AssistantHit[]>() },
   'assistant:openHit': { roles: ['overlay'], request: z.strictObject({ chordId: id, threadId: id }), response: z.void() },
@@ -2117,6 +2137,8 @@ export const invokeChannels = {
     request: z.strictObject({ origin: siteOrigin, permission: z.enum(SITE_PERMISSIONS), decision: z.enum(['allow', 'block']).nullable() }),
     response: z.void(),
   },
+  /** Settings → Assistant: one entry put on the *Never read* list, or taken off it. Never the whole list, which may have changed. */
+  'settings:neverSite': { roles: ['internal'], request: z.strictObject({ site: z.string().min(1).max(NEVER_ENTRY_MAX), on: z.boolean() }), response: z.void() },
   'settings:forgetSite': { roles: ['internal'], request: z.strictObject({ origin: siteOrigin }), response: z.void() },
   /** Settings → General → Link routes: send a site's links to a chord, or (null) stop. */
   'settings:linkRoute': { roles: ['internal'], request: z.strictObject({ host: z.string().min(1).max(1000), chordId: id.nullable() }), response: z.void() },
@@ -2273,6 +2295,10 @@ interface EventPayloads {
   /** Peek's page moved on (title, address), or its card or page area changed (the window resized, the sidebar docked). */
   'peek:state': PeekState;
   'assistant:state': AssistantView;
+  /** What the message box shows of a dictation started in it, ten times a second while it listens. */
+  'dictation:sign': DictationSign;
+  /** The words, for the box at the cursor. */
+  'dictation:words': { text: string };
   /** The frame changes size by its snapshot (ARCHITECTURE.md §5): pictures of the pages to show, move, then drop. */
   'frame:snapshot': FrameSnapshotEvent;
   /** An import from another browser, to the view that started it. */
@@ -2416,6 +2442,12 @@ export interface ShellApi {
   defaultBrowser: { status(): Promise<DefaultBrowserStatus>; make(): Promise<DefaultBrowserStatus> };
   /** The assistant's panel in this window (ARCHITECTURE.md §11). */
   assistant: { view(): Promise<AssistantView>; act(action: AssistantAction): Promise<void>; onState(listener: (view: AssistantView) => void): () => void };
+  /** The message box's microphone. */
+  dictation: {
+    act(action: DictationAction): Promise<'started' | 'busy' | 'no' | null>;
+    onSign(listener: (sign: DictationSign) => void): () => void;
+    onWords(listener: (words: { text: string }) => void): () => void;
+  };
   /** Stop a tab's share (its sidebar row shows it's sharing), or the shares of a tab that's being shared. */
   share: { stop(nodeId: string): Promise<void> };
   /** Reload a tab's page from its sidebar row. */
@@ -2505,6 +2537,7 @@ export interface SettingsApi {
     /** Whether Chord opens web links from other apps; `unavailable` in development builds. */
     /** Change one remembered decision for a site (null asks again), or forget the site entirely. */
     sitePermission(origin: string, permission: SitePermission, decision: 'allow' | 'block' | null): Promise<void>;
+    neverSite(site: string, on: boolean): Promise<void>;
     forgetSite(origin: string): Promise<void>;
     /** Send a site's links to a chord, or (null) stop. */
     linkRoute(host: string, chordId: string | null): Promise<void>;

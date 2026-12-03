@@ -253,6 +253,11 @@
   box-shadow: 0 0 0 var(--size-hairline) var(--color-divider);
 }
 
+/* Ollama's: what can go wrong, under both, as wide as the card. */
+.provider[data-note] {
+  flex-wrap: wrap;
+}
+
 .providerText {
   display: flex;
   flex: 1;
@@ -261,7 +266,8 @@
 }
 
 .providerNote {
-  margin: var(--space-2) 0 0;
+  flex: 1 0 100%;
+  margin: 0;
   color: var(--color-fg-muted);
   font: var(--text-small);
 }
@@ -497,17 +503,26 @@
 .reply p,
 .reply ul,
 .reply ol,
-.reply pre {
+.reply pre,
+.reply blockquote,
+.table {
   margin: 0 0 var(--space-2);
 }
 
-.reply > :last-child {
+.reply > :last-child,
+.reply blockquote > :last-child {
   margin-block-end: 0;
 }
 
 .reply ul,
 .reply ol {
   padding-inline-start: var(--space-5);
+}
+
+/* A point's own list, close under it. */
+.reply li > ul,
+.reply li > ol {
+  margin-block-end: 0;
 }
 
 .reply code,
@@ -529,6 +544,60 @@
 
 .heading {
   font: var(--text-label);
+}
+
+/* Somebody's words, or a page's: as in reader view. */
+.reply blockquote {
+  padding-inline-start: var(--space-3);
+  border-inline-start: var(--size-focus-ring) solid var(--color-divider);
+  color: var(--color-fg-muted);
+}
+
+.reply hr {
+  margin: var(--space-3) 0;
+  border: 0;
+  border-block-start: var(--size-hairline) solid var(--color-divider);
+}
+
+/* One wider than the panel scrolls sideways by itself; the chat never does. */
+.table {
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-color: var(--color-divider) transparent;
+  scrollbar-width: thin;
+}
+
+.table table {
+  border-collapse: collapse;
+}
+
+.table th,
+.table td {
+  max-inline-size: 28ch;
+  padding: var(--space-1) var(--space-3) var(--space-1) 0;
+  border-block-end: var(--size-hairline) solid var(--color-divider);
+
+  /* A word is never cut to make room: the table scrolls. */
+  overflow-wrap: break-word;
+  text-align: start;
+  vertical-align: top;
+  white-space: pre-line;
+}
+
+.table th {
+  font: var(--text-label);
+}
+
+.table tr > :last-child {
+  padding-inline-end: 0;
+}
+
+.table [data-align='center'] {
+  text-align: center;
+}
+
+.table [data-align='end'] {
+  text-align: end;
 }
 
 .link {
@@ -1250,6 +1319,152 @@
 .stop {
   background: var(--color-fg);
   color: var(--color-surface);
+}
+
+/* ---------- Dictation (S21) ---------- */
+
+/* While it listens the box is the sign: what's typed above, and what it's doing below. Where there's little room what's typed gives way. */
+.inputRow[data-dictating] {
+  position: relative;
+  flex-direction: column;
+  align-items: stretch;
+}
+
+.inputRow[data-dictating]:has(.input:not([data-empty]), .input[data-sized]) {
+  min-block-size: calc(1lh + 2 * var(--space-1) + var(--size-icon-button) + 3 * var(--space-2));
+}
+
+.inputRow[data-dictating] .input {
+  flex: 0 1 auto;
+  min-block-size: calc(1lh + 2 * var(--space-1));
+}
+
+/* Made taller, the box stays as tall, with that row in it. */
+.inputRow[data-dictating] .input[data-sized] {
+  block-size: max(calc(1lh + 2 * var(--space-1)), calc(var(--box-share) * 100cqb - var(--size-icon-button) - var(--space-2)));
+  max-block-size: calc(60cqb - var(--size-icon-button) - var(--space-2));
+}
+
+/* Nothing typed: no empty line, but the box keeps the keyboard. */
+.inputRow[data-dictating] .input[data-empty]:not([data-sized]) {
+  position: absolute;
+  inline-size: var(--size-hairline);
+  min-block-size: 0;
+  block-size: var(--size-hairline);
+  padding: 0;
+  opacity: 0;
+}
+
+.live {
+  display: flex;
+  flex: none;
+  gap: var(--space-2);
+  align-items: center;
+}
+
+.liveDot {
+  flex: none;
+  inline-size: var(--space-2);
+  block-size: var(--space-2);
+  margin-inline-start: var(--space-1);
+  border-radius: var(--radius-full);
+  background: var(--color-danger);
+}
+
+.liveSpin {
+  flex: none;
+  box-sizing: border-box;
+  inline-size: var(--space-3);
+  block-size: var(--space-3);
+  margin-inline-start: var(--space-1);
+  border: calc(var(--size-hairline) * 2) solid var(--color-divider);
+  border-block-start-color: var(--color-fg-muted);
+  border-radius: var(--radius-full);
+  animation: live-spin var(--duration-spin) linear infinite;
+}
+
+:root[data-reduced-motion] .liveSpin {
+  animation: none;
+}
+
+@keyframes live-spin {
+  to {
+    rotate: 1turn;
+  }
+}
+
+.liveWord {
+  font: var(--text-label);
+}
+
+.liveGrow {
+  flex: 1;
+}
+
+.liveBars {
+  display: flex;
+  flex: 1;
+  gap: calc(var(--space-1) * 0.75);
+  align-items: center;
+  justify-content: center;
+  min-inline-size: 0;
+  block-size: var(--size-icon-lg);
+  overflow: hidden;
+}
+
+.liveBars i {
+  flex: none;
+  inline-size: calc(var(--space-1) * 0.75);
+  block-size: 100%;
+  border-radius: var(--radius-full);
+  background: var(--color-accent);
+}
+
+.liveTime {
+  color: var(--color-fg-muted);
+  font: var(--text-small);
+  font-variant-numeric: tabular-nums;
+}
+
+.dictationLine {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+  margin: 0;
+  padding-inline: var(--space-1);
+  color: var(--color-fg-muted);
+  font: var(--text-small);
+}
+
+.dictationProblem,
+.dictationMaybe {
+  color: var(--color-fg);
+}
+
+.dictationProblem svg,
+.dictationMaybe svg {
+  flex: none;
+}
+
+.dictationProblem svg {
+  color: var(--color-danger);
+}
+
+.dictationMaybe svg {
+  color: var(--color-fg-muted);
+}
+
+.dictationProblem span,
+.dictationMaybe span {
+  flex: 1;
+}
+
+@media (forced-colors: active) {
+  .liveDot,
+  .liveBars i {
+    forced-color-adjust: none;
+    background: CanvasText;
+  }
 }
 
 /* ---------- Shared ---------- */

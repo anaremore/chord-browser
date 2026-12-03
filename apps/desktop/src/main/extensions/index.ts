@@ -13,6 +13,7 @@ import {
   openedTab,
   nodeOf,
   uuidv7,
+  windowsShowing,
   type Command,
   type InstalledExtension,
   type NodeId,
@@ -290,7 +291,9 @@ export class Extensions {
       },
       selectTab: (contents, base) => {
         const nodeId = this.deps.nodeFor(contents);
-        const w = this.windowForBase(base);
+        // The window that shows it, if one does: the library knows the one it was opened in, and would have it pulled out of yours.
+        const showing = nodeId ? windowsShowing(this.deps.state(), nodeId)[0] : undefined;
+        const w = (showing && this.deps.windowById(showing)) || this.windowForBase(base);
         if (!nodeId || !w || activeTabId(this.deps.state(), w.id) === nodeId) return;
         this.deps.dispatch({ t: 'tab.activate', windowId: w.id, nodeId });
       },
@@ -392,7 +395,10 @@ export class Extensions {
     if (this.deps.agentPage?.(contents)) return;
     const host = this.hostForSession(contents.session);
     const w = this.windowForNode(nodeId);
-    if (host && w) host.addTab(contents, w.window);
+    if (!host || !w) return;
+    host.addTab(contents, w.window);
+    // Opened in front: its window may have said so before it had a page (tabShown), and the library takes no new tab for the one shown.
+    if (activeTabId(this.deps.state(), w.id) === nodeId) host.selectTab(contents);
   }
 
   /** A window now shows this tab. */

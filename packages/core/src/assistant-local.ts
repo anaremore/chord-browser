@@ -83,6 +83,10 @@ export function localInstructions({ readsPages, tools }: { readsPages: boolean; 
   ].join('\n');
 }
 
+/** Where to get Ollama, and a model for it. */
+export const OLLAMA_DOWNLOAD = 'https://ollama.com/download';
+export const OLLAMA_MODELS = 'https://ollama.com/library';
+
 /**
  * What can go wrong with a local model, wherever one is turned on or first used: Settings, Setup's list and the notice
  * over a chat. Said each time in the same words; never that a page with no note over the answer is a safe one.

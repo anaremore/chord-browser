@@ -245,6 +245,17 @@ describe('message checks', () => {
     expect(parseArtwork(`data:image/png;base64,${'A'.repeat(400_000)}`)).toBeNull();
   });
 
+  it.each<[string, unknown, number | undefined]>([
+    ['Chord’s interface size', 1.5, 1.5],
+    ['the smallest size', 0.9, 0.9],
+    ['none, from a Chord before it', undefined, undefined],
+    ['not a number', '1.5', undefined],
+    ['absurdly large', 40, undefined],
+    ['nothing', 0, undefined],
+  ])('takes the theme’s scale: %s', (_name, scale, expected) => {
+    expect(parseTheme({ appearance: 'dark', vars: {}, scale })?.scale).toBe(expected);
+  });
+
   it('keeps only theme values that can’t load anything', () => {
     const theme = parseTheme({
       appearance: 'dark',

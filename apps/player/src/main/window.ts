@@ -1,7 +1,7 @@
 /**
  * Chord Player's window (DESIGN.md §7.14; spike S14's approach (a)): a
- * frameless window of its own with a 40 px bar in the colors of the chord it
- * came from (the service's name and *Back to Chord*, the OS's own window
+ * frameless window of its own with a 40 px bar (at Chord's interface size, the
+ * page never zoomed) in the colors of the chord it came from (the service's name and *Back to Chord*, the OS's own window
  * controls), and the service's page below. Moving, resizing, fullscreen,
  * Spaces and picture-in-picture are the OS's and Chromium's own.
  *
@@ -15,8 +15,7 @@ import { MAX_STILL_CHARS, roundedShape, type Rect, type Theme } from '@chord/pla
 import { size } from '@chord/tokens';
 import { BaseWindow, ipcMain, nativeTheme, screen, WebContentsView, type Session } from 'electron';
 import { join } from 'node:path';
-
-const BAR_HEIGHT = size.playerBar;
+import { barSizes, SMALLEST } from './bar-size';
 /** Room the window controls take in the bar (Chord's own numbers, apps/desktop/src/main/platform.ts). */
 const CONTROLS = { win32: { side: 'right', width: 3 * 46 }, linux: { side: 'right', width: 120 }, darwin: { side: 'left', width: 76 } } as const;
 
@@ -51,6 +50,11 @@ export class PlayerWindow {
   readonly bar: WebContentsView;
   readonly page: WebContentsView;
   private fullScreen = false;
+  /** Chord's interface size, which the bar takes (bar-size.ts), and its height at it. */
+  private scale = 1;
+  private barHeight: number = size.playerBar;
+  /** The room the OS's window controls take, at 100%. */
+  private readonly controls: BarState['controls'];
   private state: BarState;
   private barReady = false;
   /** Docked: the borderless window over Chord's tab, and where Chord last said it goes (null: hidden). */
@@ -63,22 +67,23 @@ export class PlayerWindow {
   constructor(private readonly deps: WindowDeps) {
     const platform = process.platform;
     const appearance = nativeTheme.shouldUseDarkColors ? 'dark' : 'light';
-    this.state = { service: '', status: 'starting', theme: null, appearance, controls: CONTROLS[platform as keyof typeof CONTROLS] ?? CONTROLS.linux, platform };
+    this.controls = CONTROLS[platform as keyof typeof CONTROLS] ?? CONTROLS.linux;
+    this.state = { service: '', status: 'starting', theme: null, appearance, controls: this.controls, platform };
     const area = screen.getPrimaryDisplay().workArea;
     const width = Math.min(1280, Math.round(area.width * 0.9));
     const height = Math.min(820, Math.round(area.height * 0.9));
     this.window = new BaseWindow({
       width,
       height,
-      minWidth: 480,
-      minHeight: 320,
+      minWidth: SMALLEST.width,
+      minHeight: SMALLEST.height,
       title: 'Chord Player',
       show: false,
       backgroundColor: FALLBACK[appearance],
       titleBarStyle: 'hidden',
       ...(platform === 'darwin'
-        ? { trafficLightPosition: { x: 14, y: Math.round((BAR_HEIGHT - 12) / 2) } }
-        : { titleBarOverlay: { color: '#00000000', symbolColor: SYMBOLS[appearance], height: BAR_HEIGHT } }),
+        ? { trafficLightPosition: trafficLights(this.barHeight) }
+        : { titleBarOverlay: { color: '#00000000', symbolColor: SYMBOLS[appearance], height: this.barHeight } }),
     });
     this.bar = new WebContentsView({ webPreferences: { session: deps.uiSession, preload: deps.preload, sandbox: true, contextIsolation: true, spellcheck: false } });
     this.bar.setBackgroundColor('#00000000');
@@ -98,6 +103,8 @@ export class PlayerWindow {
     const bar = this.bar.webContents;
     bar.on('will-navigate', (event) => event.preventDefault());
     bar.setWindowOpenHandler(() => ({ action: 'deny' }));
+    // A zoom set before the page had loaded doesn't stay with it.
+    bar.on('did-finish-load', () => bar.setZoomFactor(this.scale));
     ipcMain.on('bar:ready', (event) => {
       if (event.sender !== bar) return;
       this.barReady = true;
@@ -148,8 +155,8 @@ export class PlayerWindow {
       this.page.setBounds({ x: 0, y: 0, width, height });
     } else {
       this.bar.setVisible(true);
-      this.bar.setBounds({ x: 0, y: 0, width, height: BAR_HEIGHT });
-      this.page.setBounds({ x: 0, y: BAR_HEIGHT, width, height: Math.max(0, height - BAR_HEIGHT) });
+      this.bar.setBounds({ x: 0, y: 0, width, height: this.barHeight });
+      this.page.setBounds({ x: 0, y: this.barHeight, width, height: Math.max(0, height - this.barHeight) });
     }
   }
 
@@ -160,17 +167,43 @@ export class PlayerWindow {
     this.push();
   }
 
-  /** The chord's colors: the bar takes them, and the window's background and controls follow. */
+  /** The chord's colors and Chord's interface size: the bar takes them, and the window's background and controls follow. */
   setTheme(theme: Theme): void {
     this.state = { ...this.state, theme };
+    // A Chord from before it said so: 100%.
+    this.setScale(theme.scale ?? 1);
     this.setAppearance(theme.appearance);
+  }
+
+  /**
+   * The bar at `scale`, as the window opens or while it's open: zoomed, taller, with the smallest size to match, and a
+   * window under that grown in place. Only the bar's page is zoomed; the service's page keeps its own.
+   */
+  private setScale(scale: number): void {
+    if (scale === this.scale || this.window.isDestroyed()) return;
+    this.scale = scale;
+    const now = this.window.getBounds();
+    const area = screen.getDisplayMatching(now).workArea;
+    const sizes = barSizes(scale, this.controls.width, area);
+    this.barHeight = sizes.height;
+    this.state = { ...this.state, controls: { side: this.controls.side, width: sizes.controls } };
+    this.window.setMinimumSize(sizes.smallest.width, sizes.smallest.height);
+    const width = Math.max(now.width, sizes.smallest.width);
+    const height = Math.max(now.height, sizes.smallest.height);
+    if ((width !== now.width || height !== now.height) && !this.window.isMaximized() && !this.window.isFullScreen()) {
+      const within = (at: number, length: number, start: number, room: number) => Math.max(start, Math.min(at, start + room - length));
+      this.window.setBounds({ x: within(now.x, width, area.x, area.width), y: within(now.y, height, area.y, area.height), width, height });
+    }
+    if (process.platform === 'darwin') this.window.setWindowButtonPosition(trafficLights(this.barHeight));
+    if (!this.bar.webContents.isDestroyed()) this.bar.webContents.setZoomFactor(scale);
+    this.layout();
   }
 
   private setAppearance(appearance: 'light' | 'dark'): void {
     this.state = { ...this.state, appearance };
     if (!this.window.isDestroyed()) {
       this.window.setBackgroundColor(FALLBACK[appearance]);
-      if (process.platform !== 'darwin') this.window.setTitleBarOverlay({ color: '#00000000', symbolColor: SYMBOLS[appearance], height: BAR_HEIGHT });
+      if (process.platform !== 'darwin') this.window.setTitleBarOverlay({ color: '#00000000', symbolColor: SYMBOLS[appearance], height: this.barHeight });
     }
     this.push();
   }
@@ -204,6 +237,22 @@ export class PlayerWindow {
     this.dockRadius = radius;
     this.placeDocked();
     return docked.getNativeWindowHandle().readBigUInt64LE(0).toString();
+  }
+
+  /** Tests: the bar as it's drawn, the window's smallest size, and the page's zoom (never changed). */
+  drawn(): { zoom: number; height: number; width: number; smallest: number[]; pageZoom: number } {
+    const bounds = this.bar.getBounds();
+    return { zoom: this.bar.webContents.getZoomFactor(), height: bounds.height, width: bounds.width, smallest: this.window.getMinimumSize(), pageZoom: this.page.webContents.getZoomFactor() };
+  }
+
+  /** Tests: the window as small as it goes, and whether the bar then shows its name and Back to Chord whole. */
+  async barAtSmallest(): Promise<unknown> {
+    const [width, height] = this.window.getMinimumSize() as [number, number];
+    this.window.setSize(width, height);
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    return this.bar.webContents.executeJavaScript(
+      `(() => { const back = document.getElementById('back').getBoundingClientRect(); const name = document.getElementById('service'); const r = name.getBoundingClientRect(); return { back: back.left >= 0 && back.right <= innerWidth && back.bottom <= innerHeight, name: r.width > 0 && r.right <= back.left && name.scrollWidth <= name.clientWidth + 1 }; })()`,
+    );
   }
 
   /** Tests: whether it's docked, and the docked window's place on screen and visibility. */
@@ -343,6 +392,9 @@ export class PlayerWindow {
     return nativeImage.createFromBitmap(buffer, { width: a.width, height: a.height + b.height }).toPNG();
   }
 }
+
+/** macOS: the traffic lights, centered in a bar this tall. */
+const trafficLights = (barHeight: number) => ({ x: 14, y: Math.round((barHeight - 12) / 2) });
 
 /** Where the bar's files are in the packaged app. */
 export const barFiles = (dir: string) => ({ preload: join(dir, '../preload/bar.cjs'), renderer: join(dir, '../renderer') });
