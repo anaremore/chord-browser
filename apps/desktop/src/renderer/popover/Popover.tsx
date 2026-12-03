@@ -1379,10 +1379,10 @@ function useSettling(root: RefObject<HTMLDivElement | null>, cards: string): voi
   useLayoutEffect(() => {
     const el = root.current;
     if (!el) return;
-    el.dataset['settling'] = '';
+    el.setAttribute('data-settling', '');
     let timer: number | undefined;
     const frame = requestAnimationFrame(() => {
-      timer = window.setTimeout(() => delete el.dataset['settling'], SETTLE_MS);
+      timer = window.setTimeout(() => el.removeAttribute('data-settling'), SETTLE_MS);
     });
     return () => {
       cancelAnimationFrame(frame);
