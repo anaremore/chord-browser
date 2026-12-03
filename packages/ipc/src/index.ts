@@ -21,6 +21,8 @@ import {
   passphraseProblem,
   ASSISTANT_FORM_AREA_MAX,
   ASSISTANT_FORM_MAX_FIELDS,
+  ASSISTANT_MODEL_MAX,
+  ASSISTANT_PROVIDERS,
   ASSISTANT_SCOPES,
   type ActionId as CoreActionId,
   type ArchiveAfter,
@@ -331,8 +333,8 @@ const SettingsPatch = z.strictObject({
   assistant: z
     .strictObject({
       enabled: z.boolean(),
-      provider: z.enum(['claude', 'codex']).nullable(),
-      model: z.string().max(100).nullable(),
+      provider: z.enum(ASSISTANT_PROVIDERS).nullable(),
+      model: z.string().max(ASSISTANT_MODEL_MAX).nullable(),
       keep: z.enum(['forever', '90d', '30d']),
       scope: assistantScope,
       readsNothing: z.boolean(),
@@ -1355,7 +1357,7 @@ export interface StatePatchEvent {
 
 /* ---------- Assistant (ARCHITECTURE.md §11) ---------- */
 
-const AssistantProviderSchema = z.enum(['claude', 'codex']);
+const AssistantProviderSchema = z.enum(ASSISTANT_PROVIDERS);
 
 /** What the panel asks main to do. Everything is checked again in main (scope, private, never-sites). */
 export const AssistantAction = z.discriminatedUnion('do', [
@@ -1381,7 +1383,7 @@ export const AssistantAction = z.discriminatedUnion('do', [
   z.object({ do: z.literal('delete'), threadId: id }),
   z.object({ do: z.literal('rename'), threadId: id, title: z.string().min(1).max(80) }),
   z.object({ do: z.literal('scope'), scope: assistantScope }),
-  z.object({ do: z.literal('model'), provider: AssistantProviderSchema, model: z.string().max(100).nullable() }),
+  z.object({ do: z.literal('model'), provider: AssistantProviderSchema, model: z.string().max(ASSISTANT_MODEL_MAX).nullable() }),
   z.object({ do: z.literal('attach'), nodeId: id }),
   z.object({ do: z.literal('detach'), nodeId: id }),
   z.object({ do: z.literal('unattachImage'), id: z.string().regex(/^[0-9a-f]{24}$/) }),
@@ -1422,6 +1424,14 @@ export interface AssistantProviderInfo {
   tooOld: boolean;
   /** Installed only inside WSL: the distro it runs in ("Claude Code in WSL (Ubuntu)"). */
   wsl: string | null;
+  /** Ollama: the models on this computer, or null when it isn't running. Nothing else has them. */
+  models?: AssistantLocalModel[] | null;
+}
+
+/** A model Ollama has on this computer: its name, and its size on disk in bytes. */
+export interface AssistantLocalModel {
+  name: string;
+  bytes: number;
 }
 
 /** What one window's assistant panel shows (pushed as `assistant:state`). */
@@ -1442,6 +1452,8 @@ export interface AssistantView {
   messages: AssistantMessage[];
   busy: boolean;
   startedAt: number | null;
+  /** A model on this computer is being loaded for the reply under way, before it can start: which, and its size if known. */
+  loading: { model: string; bytes: number | null } | null;
   queue: string[];
   attachments: { nodeId: string; title: string; url: string; current: boolean }[];
   attachable: { nodeId: string; title: string; url: string }[];

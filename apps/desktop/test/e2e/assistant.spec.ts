@@ -174,6 +174,8 @@ async function launch(setup: Setup, home: string, env: Record<string, string> = 
     // No Codex in these tests (a path that doesn't exist).
     CHORD_ASSISTANT_CODEX: join(setup.config, 'no-codex'),
     CLAUDE_CONFIG_DIR: setup.config,
+    // Nor an Ollama: one running on this computer isn't asked.
+    OLLAMA_HOST: `127.0.0.1:${closedPort}`,
     ...env,
   };
   delete childEnv['ELECTRON_RUN_AS_NODE'];

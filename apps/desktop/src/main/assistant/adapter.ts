@@ -6,7 +6,7 @@
  * server and no token to leak; the process is the thread's scope.
  */
 import { execFile } from 'node:child_process';
-import type { AssistantContextUsage, AssistantProvider, AssistantToolSpec } from '@chord/core';
+import type { AssistantCli, AssistantContextUsage, AssistantProvider, AssistantToolSpec } from '@chord/core';
 import type { ToolOutput } from '../control/scope';
 import type { Launch } from './detect';
 
@@ -28,6 +28,8 @@ export interface SessionEvents {
   /** A tool call. Resolves when Chord has an answer, which may wait on an approval card. */
   onTool(name: string, args: Record<string, unknown>): Promise<ToolOutput>;
   onTurnEnd(outcome: { status: 'done' | 'interrupted' | 'error'; error?: ProviderError }): void;
+  /** A model on this computer started loading into memory, or is done (Ollama). Never after the turn it was for ends. */
+  onLoading?(on: boolean): void;
   /** How full the model's context is, when the CLI reports both the tokens and the window. */
   onUsage?(usage: AssistantContextUsage): void;
   /** Codex started making an image (its image tool); `onImage` follows with it, or without one if it failed. */
@@ -81,7 +83,7 @@ export interface AssistantSession {
 }
 
 /** DESIGN.md §7.8's error copy, per provider. */
-export function errorCopy(provider: AssistantProvider, kind: ProviderErrorKind, detail = ''): string {
+export function errorCopy(provider: AssistantCli, kind: ProviderErrorKind, detail = ''): string {
   const name = provider === 'claude' ? 'Claude Code' : 'Codex';
   const login = provider === 'claude' ? 'claude auth login' : 'codex login';
   switch (kind) {

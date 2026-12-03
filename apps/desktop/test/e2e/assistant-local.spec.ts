@@ -1,0 +1,251 @@
+/**
+ * The assistant on a model on this computer (S21), end to end against a small
+ * server that speaks Ollama's API: no Ollama, no model, no GPU, no network.
+ */
+import { mkdirSync, mkdtempSync } from 'node:fs';
+import { createServer, type Server, type ServerResponse } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { _electron as electron, expect, test, type ElectronApplication, type Locator, type Page } from '@playwright/test';
+import { isSettings, pageWhere } from './a11y-kit';
+import { failOnMainErrors, watchForMainErrors } from './main-errors';
+
+failOnMainErrors();
+
+const appDir = resolve(import.meta.dirname, '../..');
+const capturesDir = resolve(appDir, 'test-results', 'captures');
+
+interface Asked {
+  model: string;
+  messages: { role: string; content: string }[];
+  tools?: { function: { name: string } }[];
+  options?: { num_ctx: number };
+}
+
+/**
+ * Three models on this computer (one that calls tools, one that can't, one that only embeds) and one of Ollama's
+ * cloud. Asked about a page, the first reads it with the tool and the second answers from what it was given; "Count"
+ * writes until it's stopped.
+ */
+class FakeOllama {
+  readonly paths: string[] = [];
+  readonly asked: Asked[] = [];
+  stopped = 0;
+  /** The model in memory, as `name:context`; loading one takes a moment. */
+  private loaded = '';
+  private server: Server | null = null;
+  port = 0;
+
+  async start(): Promise<void> {
+    this.server = createServer((req, res) => {
+      this.paths.push(req.url ?? '');
+      let text = '';
+      req.setEncoding('utf8');
+      req.on('data', (d: string) => (text += d));
+      req.on('end', () => {
+        if (req.url === '/api/tags') {
+          const models = [
+            { name: 'reader:4b', size: 6_150_000_000, capabilities: ['completion', 'tools', 'thinking'] },
+            { name: 'plain:12b', size: 20_200_000_000, capabilities: ['completion'] },
+            { name: 'numbers:1b', size: 300_000_000, capabilities: ['embedding'] },
+            { name: 'far-away:cloud', size: 400, remote_host: 'https://ollama.com', capabilities: ['completion', 'tools'] },
+          ];
+          return res.end(JSON.stringify({ models }));
+        }
+        if (req.url === '/api/ps') {
+          const at = this.loaded.lastIndexOf(':');
+          return res.end(JSON.stringify({ models: this.loaded ? [{ name: this.loaded.slice(0, at), context_length: Number(this.loaded.slice(at + 1)) }] : [] }));
+        }
+        const body = JSON.parse(text) as Asked;
+        if (req.url === '/api/generate') {
+          const timer = setTimeout(() => {
+            this.loaded = `${body.model}:${body.options!.num_ctx}`;
+            res.end(JSON.stringify({ done: true, done_reason: 'load' }));
+          }, 2500);
+          res.on('close', () => clearTimeout(timer));
+          return;
+        }
+        if (req.url === '/api/show') return res.end(JSON.stringify({ capabilities: body.model === 'reader:4b' ? ['completion', 'tools', 'thinking'] : ['completion'], model_info: { 'x.context_length': 131_072 } }));
+        this.asked.push(body);
+        this.answer(res, body);
+      });
+    });
+    await new Promise<void>((done) => this.server!.listen(this.port, '127.0.0.1', done));
+    this.port = (this.server.address() as AddressInfo).port;
+  }
+
+  async stop(): Promise<void> {
+    const server = this.server;
+    this.server = null;
+    server?.closeAllConnections();
+    await new Promise<void>((done) => (server ? server.close(() => done()) : done()));
+  }
+
+  private answer(res: ServerResponse, body: Asked): void {
+    const line = (chunk: unknown) => res.write(`${JSON.stringify(chunk)}\n`);
+    const done = () => {
+      line({ message: { role: 'assistant', content: '' }, done: true, done_reason: 'stop', prompt_eval_count: 900, eval_count: 20 });
+      res.end();
+    };
+    const last = body.messages.at(-1)!;
+    if (last.content.startsWith('Count')) {
+      let n = 0;
+      const timer = setInterval(() => line({ message: { content: `${++n} ` } }), 30);
+      res.on('close', () => {
+        clearInterval(timer);
+        this.stopped++;
+      });
+      return;
+    }
+    if (last.role === 'user' && body.tools && /Attached: tab (t\d+)/.test(last.content)) {
+      line({ message: { content: '', tool_calls: [{ function: { name: 'read_tab', arguments: { tab_id: /Attached: tab (t\d+)/.exec(last.content)![1] } } }] } });
+      return done();
+    }
+    const page = /three notes played together/.test(last.content);
+    for (const word of page ? ['A chord is ', 'three notes, ', `says ${body.model}.`] : ['I can’t see a page.']) line({ message: { content: word } });
+    done();
+  }
+}
+
+const ollama = new FakeOllama();
+let site: { server: Server; origin: string };
+test.beforeAll(async () => {
+  await ollama.start();
+  const server = createServer((_req, res) => {
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    res.end('<title>Article</title><h1>Chords</h1><p>Chords are three notes played together, and they sound full.</p><p>More at http://elsewhere.example/more</p>');
+  });
+  await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+  site = { server, origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}` };
+});
+test.afterAll(async () => {
+  site.server.close();
+  await ollama.stop();
+});
+
+async function launch(profile: string): Promise<ElectronApplication> {
+  const env: Record<string, string> = {
+    ...(process.env as Record<string, string>),
+    CHORD_USER_DATA: profile,
+    CHORD_HOME_URL: `${site.origin}/article`,
+    // Neither CLI here (paths that don't exist): only Ollama.
+    CHORD_ASSISTANT_CLAUDE: join(profile, 'no-claude'),
+    CHORD_ASSISTANT_CODEX: join(profile, 'no-codex'),
+    OLLAMA_HOST: `127.0.0.1:${ollama.port}`,
+  };
+  delete env['ELECTRON_RUN_AS_NODE'];
+  return watchForMainErrors(await electron.launch({ chromiumSandbox: true, args: [appDir, '--no-first-run'], env, cwd: appDir }));
+}
+
+async function shellOf(app: ElectronApplication): Promise<Page> {
+  const isShell = (p: Page) => p.url().startsWith('chord://shell') || p.url().includes('/shell/index.html');
+  await expect.poll(() => app.windows().some(isShell), { timeout: 20_000 }).toBe(true);
+  return app.windows().find(isShell)!;
+}
+
+const runAction = (shell: Page, action: string) => shell.evaluate((a) => (window as unknown as { chord: { action: { run(a: string): Promise<void> } } }).chord.action.run(a), action);
+
+async function send(panel: Locator, text: string): Promise<void> {
+  const input = panel.getByRole('textbox', { name: 'Message' });
+  await input.fill(text);
+  await input.press('Enter');
+}
+
+test('The assistant on a model on this computer: chosen in Settings, says it’s local, reads the page you’re on, stops, switches model, and says plainly when Ollama isn’t running', async () => {
+  const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
+  mkdirSync(capturesDir, { recursive: true });
+  let app = await launch(profile);
+  try {
+    let shell = await shellOf(app);
+    // Off until it's chosen, and not even looked for at launch.
+    await expect(shell.getByRole('button', { name: /assistant/i }).first()).toBeVisible();
+    expect(ollama.paths).toEqual([]);
+
+    await runAction(shell, 'app.settings');
+    const settings = await pageWhere(app, isSettings);
+    await settings.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: 'Assistant' }).click();
+    await expect(settings.getByText('Running · 2 models on this computer. Nothing you ask leaves it.')).toBeVisible();
+    const models = settings.getByRole('radiogroup', { name: 'Model' });
+    await expect(models).toHaveCount(0);
+    await settings.getByRole('switch', { name: 'Use Ollama' }).click();
+    // Every model to chat with, and its size; never one that only embeds, nor one in the cloud.
+    await expect(models.getByRole('radio')).toHaveText([/^reader:4b6\.2 GB$/, /^plain:12b20 GB$/]);
+    await expect(models.getByRole('radio', { name: /^reader:4b/ })).toHaveAttribute('aria-checked', 'true');
+    await expect(settings.getByText(/a page can trick them more easily.*They can’t fill in forms or click on pages\./)).toBeVisible();
+    await settings.screenshot({ path: join(capturesDir, 'settings-assistant-local.png') });
+
+    await runAction(shell, 'assistant.toggle');
+    let panel = shell.getByRole('complementary', { name: 'Assistant' });
+    await expect(panel.getByText(/What you attach goes to reader:4b, which runs on this computer\..*a page can trick it/)).toBeVisible();
+    await panel.getByRole('button', { name: 'Got it' }).click();
+    const chip = panel.getByRole('button', { name: /^Local · / });
+    await expect(chip).toHaveText('Local · reader:4b');
+
+    // It reads the page with Chord's own tool, and isn't given the form or acting tools, nor the page's written-out link.
+    // First it says the model is loading: which, how big, and that it's why the wait. Stop works then too.
+    const loading = panel.getByText(/^Loading reader:4b \(6\.2 GB\).*The first answer takes longer\.$/);
+    await send(panel, 'Never mind this one');
+    await expect(loading).toBeVisible();
+    await panel.screenshot({ path: join(capturesDir, 'assistant-local-loading.png') });
+    await panel.getByRole('button', { name: 'Stop', exact: true }).click();
+    await expect(loading).toHaveCount(0);
+    expect(ollama.asked).toHaveLength(0);
+    await send(panel, 'What is a chord?');
+    await expect(loading).toBeVisible();
+    await expect(loading).toHaveText(/ · [23]s\. The first answer/);
+    await expect(panel.getByText('A chord is three notes, says reader:4b.')).toBeVisible();
+    await expect(panel.getByText('Read “Article”')).toBeVisible();
+    await expect(loading).toHaveCount(0);
+    expect(ollama.asked[0]!.tools!.map((t) => t.function.name)).toEqual(['list_tabs', 'read_tab', 'read_selection']);
+    const given = ollama.asked[1]!.messages.at(-1)!;
+    expect(given.role).toBe('tool');
+    expect(given.content).toContain('[link]');
+    expect(given.content).not.toContain('elsewhere.example');
+    await panel.screenshot({ path: join(capturesDir, 'assistant-local-chat.png') });
+
+    // Stop, mid-answer: what it wrote stays, and Ollama is let go.
+    await send(panel, 'Count for me');
+    await expect(panel.getByText(/1 2 3/)).toBeVisible();
+    await panel.getByRole('button', { name: 'Stop', exact: true }).click();
+    await expect.poll(() => ollama.stopped).toBe(1);
+    await expect(panel.getByRole('button', { name: 'Send', exact: true })).toBeVisible();
+
+    // Another model, for this chat: one that can't call tools gets the page from Chord.
+    await chip.click();
+    const menu = panel.getByRole('menu', { name: 'Model' });
+    await expect(menu.getByText('Local, on this computer · Ollama')).toBeVisible();
+    await expect(menu.getByRole('menuitemradio')).toHaveCount(2);
+    await panel.screenshot({ path: join(capturesDir, 'assistant-local-models.png') });
+    await menu.getByRole('menuitemradio', { name: /^plain:12b/ }).click();
+    await expect(chip).toHaveText('Local · plain:12b');
+    await send(panel, 'And now?');
+    await expect(panel.getByText(/^Loading plain:12b \(20 GB\)/)).toBeVisible();
+    await expect(panel.getByText('A chord is three notes, says plain:12b.')).toBeVisible();
+    const plain = ollama.asked.at(-1)!;
+    expect(plain.tools).toBeUndefined();
+    expect(plain.model).toBe('plain:12b');
+
+    // Ollama stops: the chat says so and stays, and the same message goes once it's back. Nothing else answers.
+    await ollama.stop();
+    await send(panel, 'Still there?');
+    await expect(panel.getByText("Ollama isn't running on this computer. Start it, then try again.")).toBeVisible();
+    await panel.screenshot({ path: join(capturesDir, 'assistant-local-not-running.png') });
+    await ollama.start();
+    await panel.getByRole('button', { name: 'Retry', exact: true }).click();
+    await expect.poll(() => ollama.asked.at(-1)!.messages.some((m) => m.content.includes('Still there?'))).toBe(true);
+
+    // After a relaunch the chat is there, with its model, and goes on: Chord's own copy is all there is.
+    await app.close();
+    app = await launch(profile);
+    shell = await shellOf(app);
+    panel = shell.getByRole('complementary', { name: 'Assistant' });
+    if (!(await panel.isVisible())) await runAction(shell, 'assistant.toggle');
+    await expect(panel.getByText('A chord is three notes, says reader:4b.')).toBeVisible();
+    await expect(panel.getByRole('button', { name: /^Local · / })).toHaveText('Local · plain:12b');
+    await send(panel, 'Once more?');
+    await expect.poll(() => ollama.asked.at(-1)!.messages.find((m) => m.content.includes('Once more?'))?.content ?? '').toContain('the earlier turns of this chat');
+  } finally {
+    await app.close();
+  }
+});

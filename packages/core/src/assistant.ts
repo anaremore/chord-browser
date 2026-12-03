@@ -14,10 +14,17 @@ import { cleanPageText, type AssistantToolName } from './control-tools';
 // Core compiles without DOM types; URL is a global in Node and every browser.
 declare const URL: new (url: string) => { protocol: string; host: string; hostname: string; origin: string; pathname: string; search: string; hash: string; href: string };
 
-export type AssistantProvider = 'claude' | 'codex';
-export const ASSISTANT_PROVIDERS: readonly AssistantProvider[] = ['claude', 'codex'];
+/** The apps Chord starts as a process. */
+export type AssistantCli = 'claude' | 'codex';
+export const ASSISTANT_CLIS: readonly AssistantCli[] = ['claude', 'codex'];
+/** Those, and Ollama: the models on this computer, over its own local API (docs/decisions/S21-local-model). */
+export type AssistantProvider = AssistantCli | 'ollama';
+export const ASSISTANT_PROVIDERS: readonly AssistantProvider[] = [...ASSISTANT_CLIS, 'ollama'];
+export const isAssistantProvider = (value: unknown): value is AssistantProvider => ASSISTANT_PROVIDERS.includes(value as AssistantProvider);
 /** Plain-text names (no logos, not part of our feature name: ARCHITECTURE.md §11.1). */
-export const ASSISTANT_PROVIDER_NAMES: Record<AssistantProvider, string> = { claude: 'Claude Code', codex: 'Codex' };
+export const ASSISTANT_PROVIDER_NAMES: Record<AssistantProvider, string> = { claude: 'Claude Code', codex: 'Codex', ollama: 'Ollama' };
+/** The longest model name Chord keeps: one from a model site can carry its maker, its name and its size. */
+export const ASSISTANT_MODEL_MAX = 200;
 
 /**
  * What the assistant may read without asking (Settings → Assistant, and per thread from the
@@ -276,9 +283,9 @@ export function contextPercent(usage: AssistantContextUsage): number {
  */
 export function contextLabel(provider: AssistantProvider, usage: AssistantContextUsage): string {
   const next =
-    provider === 'claude'
-      ? 'When it fills up, Claude Code compacts the conversation automatically and carries on.'
-      : 'When it fills up, Codex compacts the conversation automatically and carries on.';
+    provider === 'ollama'
+      ? 'When it fills up, the oldest parts of the chat make room for new ones.'
+      : `When it fills up, ${ASSISTANT_PROVIDER_NAMES[provider]} compacts the conversation automatically and carries on.`;
   const percent = contextPercent(usage);
   return `${percent === 0 && usage.used > 0 ? 'Under 1%' : `${percent}%`} of context used. ${next}`;
 }

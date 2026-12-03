@@ -3,10 +3,10 @@
  * your own CLIs it uses, what it may read without asking, sites it never
  * reads, and how long chats are kept.
  */
-import { DEFAULT_SETTINGS, ASSISTANT_PROVIDER_NAMES, ASSISTANT_READS_NOTHING, ASSISTANT_SCOPE_HINTS, ASSISTANT_SCOPE_NAMES, ASSISTANT_SCOPES, type AssistantKeep, type AssistantScope } from '@chord/core';
+import { DEFAULT_SETTINGS, ASSISTANT_PROVIDER_NAMES, ASSISTANT_READS_NOTHING, ASSISTANT_SCOPE_HINTS, ASSISTANT_SCOPE_NAMES, ASSISTANT_SCOPES, modelSize, type AssistantKeep, type AssistantScope } from '@chord/core';
 import type { AssistantProviderInfo, SettingsSnapshot } from '@chord/ipc';
 import { Check, X } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { Fragment, useEffect, useState } from 'react';
 import { api } from './api';
 import { RadioGroup, ResetButton, Row, SectionHeader, Segmented, Switch } from './controls';
 import styles from './Settings.module.css';
@@ -17,14 +17,21 @@ const READING: { key: 'nothing' | AssistantScope; name: string; hint: string }[]
   ...ASSISTANT_SCOPES.map((s) => ({ key: s, name: ASSISTANT_SCOPE_NAMES[s], hint: ASSISTANT_SCOPE_HINTS[s] })),
 ];
 
+/** Ollama's row: running or not, and how many models it has on this computer. */
+function ollamaDescription(models: AssistantProviderInfo['models']): string {
+  if (!models) return 'Not running. Start it to use a model on this computer.';
+  if (models.length === 0) return 'Running, but it has no models yet. Get one in Ollama.';
+  return `Running · ${models.length} model${models.length === 1 ? '' : 's'} on this computer. Nothing you ask leaves it.`;
+}
+
 export function AssistantSettings({ snapshot }: { snapshot: SettingsSnapshot }) {
   const assistant = snapshot.settings.assistant;
   const [providers, setProviders] = useState<AssistantProviderInfo[]>([]);
   const [site, setSite] = useState('');
   const [confirmClear, setConfirmClear] = useState(false);
   useEffect(() => {
-    void api.settings.assistant({ do: 'detect' }).then(setProviders);
     const refresh = () => void api.settings.assistant({ do: 'detect' }).then(setProviders);
+    refresh();
     // After signing in in a terminal, coming back shows the new state.
     window.addEventListener('focus', refresh);
     return () => window.removeEventListener('focus', refresh);
@@ -35,6 +42,9 @@ export function AssistantSettings({ snapshot }: { snapshot: SettingsSnapshot }) 
     return () => clearTimeout(timer);
   }, [confirmClear]);
   const set = (patch: Partial<typeof assistant>) => void api.settings.set({ assistant: patch });
+  // A model is one provider's own: another's starts at its default, or Ollama's first model.
+  const use = (p: AssistantProviderInfo, on: boolean) => set({ provider: on ? p.provider : null, model: on ? (p.models?.[0]?.name ?? null) : null });
+  const local = providers.find((p) => p.provider === 'ollama')?.models ?? [];
   const addSite = () => {
     const value = site.trim().toLowerCase();
     if (!value) return;
@@ -44,7 +54,7 @@ export function AssistantSettings({ snapshot }: { snapshot: SettingsSnapshot }) 
 
   return (
     <>
-      <SectionHeader title="Assistant" description="Chat about your pages and tabs with your own Claude Code or Codex. Chord never sees your sign-in." />
+      <SectionHeader title="Assistant" description="Chat about your pages and tabs with your own Claude Code or Codex, or with a model on this computer. Chord never sees your sign-in." />
       <div className={styles.group}>
         <Row
           label="Show the assistant"
@@ -55,27 +65,61 @@ export function AssistantSettings({ snapshot }: { snapshot: SettingsSnapshot }) 
 
       <h2 className={styles.groupTitle}>On this computer</h2>
       <div className={styles.group}>
-        {providers.map((p) => (
-          <Row
-            key={p.provider}
-            label={p.wsl ? `${ASSISTANT_PROVIDER_NAMES[p.provider]} in WSL (${p.wsl})` : ASSISTANT_PROVIDER_NAMES[p.provider]}
-            description={
-              !p.installed
-                ? 'Not installed.'
-                : `Installed ${p.version ?? ''}${p.signedIn ? ' · Signed in' : p.signedIn === false ? ' · Not signed in' : ''}${p.billing === 'api-key' ? ' · Using your API key, billed to it' : ''}${p.tooOld ? ' · Needs an update' : ''}${p.path ? ` · ${p.path}` : ''}`
-            }
-            control={
-              // Too old to say whether it's signed in (signedIn null): the description says it needs an update.
-              p.installed && p.signedIn === false ? (
-                <button type="button" className={styles.linkButton} onClick={() => void api.settings.assistant({ do: 'signIn', provider: p.provider }).then(setProviders)}>
-                  Sign in
-                </button>
-              ) : p.installed && p.signedIn ? (
-                <Switch label={`Use ${ASSISTANT_PROVIDER_NAMES[p.provider]}`} checked={assistant.provider === p.provider} onChange={(on) => set({ provider: on ? p.provider : null })} />
-              ) : null
-            }
-          />
-        ))}
+        {providers.map((p) =>
+          p.provider === 'ollama' ? (
+            <Fragment key={p.provider}>
+              <Row
+                label={ASSISTANT_PROVIDER_NAMES.ollama}
+                description={ollamaDescription(p.models)}
+                control={
+                  p.signedIn || assistant.provider === 'ollama' ? (
+                    <Switch label="Use Ollama" checked={assistant.provider === 'ollama'} onChange={(on) => use(p, on)} />
+                  ) : (
+                    <button type="button" className={styles.linkButton} onClick={() => void api.settings.assistant({ do: 'detect' }).then(setProviders)}>
+                      Check again
+                    </button>
+                  )
+                }
+              />
+              {assistant.provider === 'ollama' && local.length > 0 && (
+                <RadioGroup className={styles.choices} label="Model" describedBy="ollama-note">
+                  {local.map((m) => (
+                    <button key={m.name} type="button" role="radio" aria-checked={assistant.model === m.name} className={styles.choice} onClick={() => set({ model: m.name })}>
+                      <span className={styles.choiceName}>{m.name}</span>
+                      <span className={styles.rowDescription}>{modelSize(m.bytes)}</span>
+                      <Check className={styles.check} data-off={assistant.model !== m.name || undefined} size={16} strokeWidth={2.25} aria-hidden />
+                    </button>
+                  ))}
+                </RadioGroup>
+              )}
+              {assistant.provider === 'ollama' && (
+                <p id="ollama-note" className={styles.choicesNote}>
+                  A model bigger than your graphics memory still works, but slowly. Local models make more mistakes, and a page can trick them more easily: check what they say before you rely on it or post it. They can’t fill in forms or click on pages.
+                </p>
+              )}
+            </Fragment>
+          ) : (
+            <Row
+              key={p.provider}
+              label={p.wsl ? `${ASSISTANT_PROVIDER_NAMES[p.provider]} in WSL (${p.wsl})` : ASSISTANT_PROVIDER_NAMES[p.provider]}
+              description={
+                !p.installed
+                  ? 'Not installed.'
+                  : `Installed ${p.version ?? ''}${p.signedIn ? ' · Signed in' : p.signedIn === false ? ' · Not signed in' : ''}${p.billing === 'api-key' ? ' · Using your API key, billed to it' : ''}${p.tooOld ? ' · Needs an update' : ''}${p.path ? ` · ${p.path}` : ''}`
+              }
+              control={
+                // Too old to say whether it's signed in (signedIn null): the description says it needs an update.
+                p.installed && p.signedIn === false ? (
+                  <button type="button" className={styles.linkButton} onClick={() => void api.settings.assistant({ do: 'signIn', provider: p.provider }).then(setProviders)}>
+                    Sign in
+                  </button>
+                ) : p.installed && p.signedIn ? (
+                  <Switch label={`Use ${ASSISTANT_PROVIDER_NAMES[p.provider]}`} checked={assistant.provider === p.provider} onChange={(on) => use(p, on)} />
+                ) : null
+              }
+            />
+          ),
+        )}
         <Row
           label="Codex can make images"
           description="When you ask, Codex makes them with its own image tool, within your plan's limits. They're kept with the chat, and deleted with it, Codex's own copy too."

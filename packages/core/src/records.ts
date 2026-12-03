@@ -11,7 +11,7 @@
  * that's a path on this computer.
  */
 import { generateKeyBetween } from 'fractional-indexing';
-import { ASSISTANT_PROVIDERS, isAssistantScope, replyBlocks, type AssistantAttachment, type AssistantCitation, type AssistantImage, type AssistantMessage, type AssistantMessageBody, type AssistantThread } from './assistant';
+import { ASSISTANT_MODEL_MAX, isAssistantProvider, isAssistantScope, replyBlocks, type AssistantAttachment, type AssistantCitation, type AssistantImage, type AssistantMessage, type AssistantMessageBody, type AssistantThread } from './assistant';
 import { routeKey } from './links';
 import {
   DEFAULT_PROFILE,
@@ -613,13 +613,14 @@ export function threadFromRecord(r: DataRecord): AssistantThread | null {
   const title = text(s['title'], 1000);
   const created = time(s['created']);
   if (r.type !== 'thread' || !isId(r.id) || !isId(s['chord']) || title === null || created === null) return null;
-  if (!ASSISTANT_PROVIDERS.includes(s['provider'] as AssistantThread['provider'])) return null;
+  const provider = s['provider'];
+  if (!isAssistantProvider(provider)) return null;
   return {
     id: r.id,
     chordId: s['chord'],
     title,
-    provider: s['provider'] as AssistantThread['provider'],
-    model: text(s['model'], 100),
+    provider,
+    model: text(s['model'], ASSISTANT_MODEL_MAX),
     providerSessionId: null,
     scope: isAssistantScope(s['scope']) ? s['scope'] : 'ask',
     createdAt: created,

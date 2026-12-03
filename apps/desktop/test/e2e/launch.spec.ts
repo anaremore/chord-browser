@@ -593,7 +593,7 @@ test('a profile whose id has upper case keeps its sign-ins across the launch tha
   // Migration 25 ran (the row holds its new partition) and the profile came off the move list once moved.
   const after = new DatabaseSync(join(profile, 'chord.db'), { readOnly: true });
   try {
-    expect(after.prepare('PRAGMA user_version').get()).toEqual({ user_version: 27 });
+    expect(after.prepare('PRAGMA user_version').get()).toEqual({ user_version: 28 });
     expect(after.prepare('SELECT partition FROM profile WHERE id = ?').get(upper)).toEqual({ partition: `persist:p-${upper.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`)}` });
     expect(after.prepare('SELECT id FROM partition_move').all()).toEqual([]);
   } finally {

@@ -1,0 +1,547 @@
+/**
+ * The assistant on a local model (main/assistant/ollama.ts), against a small
+ * server that speaks Ollama's API, so CI needs neither Ollama nor a GPU.
+ */
+import { createServer, type Server, type ServerResponse } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { afterPage, attachedRefs, LOCAL_PAGE_MAX, LOCAL_TOOLS, localInstructions, pageResult, userTurnText, withoutLinks, type AssistantContextUsage } from '@chord/core';
+import { afterEach, describe, expect, it } from 'vitest';
+import type { ProviderError, SessionEvents, ToolOutput } from '../../src/main/assistant/adapter';
+import { badCall, fit, localArgs, localModels, isLoaded, looksLikeCall, loopback, ollamaError, OllamaSession, ollamaUrl, type OllamaMessage } from '../../src/main/assistant/ollama';
+
+type ChatBody = { model: string; messages: OllamaMessage[]; tools?: { function: { name: string } }[]; think?: boolean; truncate?: boolean; options: { num_ctx: number } };
+type Step = (res: ServerResponse, body: ChatBody) => void;
+
+const line = (res: ServerResponse, chunk: unknown) => res.write(`${JSON.stringify(chunk)}\n`);
+const done = (res: ServerResponse, extra: Record<string, unknown> = {}) => {
+  line(res, { message: { role: 'assistant', content: '' }, done: true, done_reason: 'stop', prompt_eval_count: 900, eval_count: 20, ...extra });
+  res.end();
+};
+const says = (...words: string[]): Step => (res) => {
+  for (const w of words) line(res, { message: { role: 'assistant', content: w } });
+  done(res);
+};
+const calls = (name: string, args: unknown): Step => (res) => {
+  line(res, { message: { role: 'assistant', content: '', tool_calls: [{ function: { name, arguments: args } }] } });
+  done(res);
+};
+const fails = (status: number, error: string): Step => (res) => {
+  res.writeHead(status, { 'content-type': 'application/json' });
+  res.end(JSON.stringify({ error }));
+};
+
+const servers: Server[] = [];
+afterEach(() => {
+  for (const s of servers.splice(0)) {
+    s.closeAllConnections();
+    s.close();
+  }
+});
+
+async function ollama(steps: Step[], show: Record<string, unknown> | number = { capabilities: ['completion', 'tools', 'thinking'], model_info: { 'x.context_length': 131072 } }, tags: unknown = { models: [] }, ps?: unknown, loads: (res: ServerResponse) => void = (res) => void res.end('{"done":true,"done_reason":"load"}')) {
+  const asked: ChatBody[] = [];
+  const loaded: Record<string, unknown>[] = [];
+  const closed: boolean[] = [];
+  const server = createServer((req, res) => {
+    let text = '';
+    // Decoded across chunks: a character can be cut in two on its way here.
+    req.setEncoding('utf8');
+    req.on('data', (d: string) => (text += d));
+    req.on('end', () => {
+      if (req.url === '/api/tags') return void res.end(JSON.stringify(tags));
+      // What's loaded: an Ollama that can't say, unless the test does.
+      if (req.url === '/api/ps') return void (ps === undefined ? fails(404, 'not found')(res, {} as ChatBody) : res.end(JSON.stringify(ps)));
+      if (req.url === '/api/generate') {
+        loaded.push(JSON.parse(text) as Record<string, unknown>);
+        return void loads(res);
+      }
+      if (req.url === '/api/show') {
+        if (typeof show === 'number') return void fails(show, "model 'm' not found")(res, {} as ChatBody);
+        return void res.end(JSON.stringify(show));
+      }
+      const at = asked.push(JSON.parse(text) as ChatBody) - 1;
+      res.on('close', () => (closed[at] = !res.writableFinished));
+      (steps[at] ?? says('(nothing more)'))(res, asked[at]!);
+    });
+  });
+  servers.push(server);
+  await new Promise<void>((ok) => server.listen(0, '127.0.0.1', ok));
+  return { base: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, asked, closed, loaded };
+}
+
+function chat(base: string, tool: (name: string, args: Record<string, unknown>) => ToolOutput | Promise<ToolOutput> = () => ({ text: '{"content":"the page"}' }), model: string | null = 'm:1b', readsPages = true) {
+  const seen = { text: '', tools: [] as { name: string; args: Record<string, unknown> }[], ends: [] as { status: string; error?: ProviderError }[], usage: [] as AssistantContextUsage[], loading: [] as boolean[] };
+  let ended: () => void = () => undefined;
+  const events: SessionEvents = {
+    onSessionId: () => undefined,
+    onText: (d) => (seen.text += d),
+    onTool: async (name, args) => {
+      seen.tools.push({ name, args });
+      return tool(name, args);
+    },
+    onTurnEnd: (o) => {
+      seen.ends.push(o);
+      ended();
+    },
+    onUsage: (u) => seen.usage.push(u),
+    onLoading: (on) => seen.loading.push(on),
+    onExit: () => undefined,
+  };
+  const session = new OllamaSession({ base, model, readsPages }, events);
+  const ask = (text: string, images?: { mime: string; data: string }[]) =>
+    new Promise<void>((ok) => {
+      ended = ok;
+      session.send(text, images);
+    });
+  return { session, seen, ask };
+}
+
+describe('a chat with a local model', () => {
+  it('reads the page through Chord’s tool, answers as it writes, and keeps the chat', async () => {
+    const server = await ollama([calls('read_tab', { tab_id: 't1' }), says('It is ', 'about tea.'), says('Green.')]);
+    const { session, seen, ask } = chat(server.base);
+    await ask('What is this about?\n\nAttached: tab t1 · a.test');
+    expect(seen.text).toBe('It is about tea.');
+    expect(seen.tools).toEqual([{ name: 'read_tab', args: { tab_id: 't1' } }]);
+    expect(seen.ends).toEqual([{ status: 'done' }]);
+    expect(seen.usage.at(-1)).toEqual({ used: 920, window: 32_768 });
+    const [first, second] = server.asked;
+    expect(first!.messages.map((m) => m.role)).toEqual(['system', 'user']);
+    expect(first!.messages[0]!.content).toBe(localInstructions({ readsPages: true, tools: true }));
+    expect(first).toMatchObject({ model: 'm:1b', think: true, truncate: false, options: { num_ctx: 32_768 } });
+    expect(first!.tools!.map((t) => t.function.name)).toEqual(['list_tabs', 'read_tab', 'read_selection']);
+    expect(second!.messages.at(-1)).toEqual({ role: 'tool', tool_name: 'read_tab', content: `{"content":"the page"}\n\n${afterPage('What is this about?\n\nAttached: tab t1 · a.test')}` });
+    expect(session.busy).toBe(false);
+    await ask('Which kind?');
+    expect(server.asked[2]!.messages.map((m) => m.role)).toEqual(['system', 'user', 'assistant', 'tool', 'assistant', 'user']);
+  });
+
+  it('doesn’t ask a model that can’t think to', async () => {
+    const server = await ollama([says('Hi.')], { capabilities: ['completion', 'tools'], model_info: { 'x.context_length': 8192 } });
+    await chat(server.base).ask('Hi');
+    expect(server.asked[0]!.think).toBeUndefined();
+    expect(server.asked[0]!.options.num_ctx).toBe(8192);
+  });
+
+  it('Stop ends the turn at once and lets go of Ollama; what was cut short isn’t kept', async () => {
+    const server = await ollama([(res) => line(res, { message: { content: 'One, two' } }), says('Yes.')]);
+    const { session, seen, ask } = chat(server.base);
+    const turn = ask('Count.');
+    await expect.poll(() => seen.text).toBe('One, two');
+    session.stop();
+    await turn;
+    expect(seen.ends).toEqual([{ status: 'interrupted' }]);
+    await expect.poll(() => server.closed[0]).toBe(true);
+    await ask('Still there?');
+    expect(seen.ends.at(-1)).toEqual({ status: 'done' });
+    expect(server.asked[1]!.messages.map((m) => m.role)).toEqual(['system', 'user', 'user']);
+  });
+
+  it('Stop while a tool waits for an answer: the late answer goes nowhere', async () => {
+    const server = await ollama([calls('read_tab', { tab_id: 't1' })]);
+    let answer: (o: ToolOutput) => void = () => undefined;
+    const { session, seen, ask } = chat(server.base, () => new Promise((ok) => (answer = ok)));
+    const turn = ask('Read it.');
+    await expect.poll(() => seen.tools.length).toBe(1);
+    session.stop();
+    await turn;
+    answer({ text: '{"content":"late"}' });
+    await new Promise((ok) => setTimeout(ok, 20));
+    expect(server.asked).toHaveLength(1);
+    expect(seen.ends).toEqual([{ status: 'interrupted' }]);
+  });
+
+  it('a stopped turn’s late answer never touches the next message', async () => {
+    const server = await ollama([calls('read_tab', { tab_id: 't1' }), (res) => line(res, { message: { content: 'New' } }), says('Third.')]);
+    let answer: (o: ToolOutput) => void = () => undefined;
+    const { session, seen, ask } = chat(server.base, () => new Promise((ok) => (answer = ok)));
+    const first = ask('First.');
+    await expect.poll(() => seen.tools.length).toBe(1);
+    session.stop();
+    await first;
+    const second = ask('Second.');
+    await expect.poll(() => seen.text).toBe('New');
+    answer({ text: '{"content":"late"}' });
+    await new Promise((ok) => setTimeout(ok, 20));
+    session.stop();
+    await second;
+    await ask('Third.');
+    expect(server.asked[2]!.messages.slice(1).map((m) => m.content)).toEqual(['First.', 'Second.', 'Third.']);
+  });
+
+  it('a malformed call gets a plain reason and another try; nothing runs', async () => {
+    const server = await ollama([calls('read_page', {}), calls('read_tab', { tab: 't1' }), calls('read_tab', { tab_id: 't1', start: '24000' }), says('Done.')]);
+    const { seen, ask } = chat(server.base);
+    await ask('Read it.');
+    expect(seen.tools).toEqual([{ name: 'read_tab', args: { tab_id: 't1', start: 24_000 } }]);
+    expect(server.asked[1]!.messages.at(-1)!.content).toContain("There's no tool called read_page");
+    expect(server.asked[2]!.messages.at(-1)!.content).toContain('read_tab needs tab_id');
+    expect(seen.ends).toEqual([{ status: 'done' }]);
+  });
+
+  it('a call written out as text never shows; three in a row end the reply in plain words', async () => {
+    const written = says('<tool_call>{"name": "read_tab"', ', "arguments": {}}</tool_call>');
+    const server = await ollama([written, written, written]);
+    const { seen, ask } = chat(server.base);
+    await ask('Read it.');
+    expect(seen.text).toBe('');
+    expect(seen.ends[0]!.error!.message).toContain("asked for things Chord couldn't follow");
+    expect(server.asked).toHaveLength(3);
+  });
+
+  it('a model that never stops calling tools is cut off, its last step without any', async () => {
+    const server = await ollama(Array.from({ length: 8 }, () => calls('list_tabs', {})));
+    const { seen, ask } = chat(server.base);
+    await ask('Go.');
+    expect(server.asked).toHaveLength(8);
+    expect(server.asked[7]!.tools).toBeUndefined();
+    expect(seen.ends[0]!.status).toBe('error');
+  });
+
+  it.each<[string, Step[], Record<string, unknown> | number | undefined, RegExp]>([
+    ['the model is gone', [], 404, /doesn't have m:1b any more/],
+    ['it isn’t one to chat with', [], { capabilities: ['embedding'] }, /isn't a model you can chat with/],
+    ['it thinks past its limit', [(res) => (line(res, { message: { thinking: 'hm' } }), done(res, { done_reason: 'length' }))], undefined, /thought for too long/],
+    ['out of memory', [fails(500, 'model requires more system memory (20.1 GiB) than is available (7.2 GiB)')], undefined, /isn't enough free memory/],
+    ['out of memory mid-reply', [(res) => (line(res, { error: 'llama runner process has terminated: CUDA error: out of memory' }), res.end())], undefined, /isn't enough free memory/],
+    ['too long for it', [fails(400, 'the prompt is too long: 20000 tokens exceeds the context length')], undefined, /more than m:1b can read at once/],
+    ['it dies mid-reply', [(res) => (line(res, { message: { content: 'One' } }), res.end())], undefined, /stopped in the middle/],
+    ['it says nothing', [says('')], undefined, /came back with nothing/],
+  ])('%s: said in plain words, and the next message still works', async (_what, steps, show, message) => {
+    const server = await ollama([...steps, says('Fine.')], show);
+    const { seen, ask } = chat(server.base);
+    await ask('Hi');
+    expect(seen.ends[0]!.status).toBe('error');
+    expect(seen.ends[0]!.error!.message).toMatch(message);
+    if (steps.length === 0) return;
+    await ask('Again?');
+    expect(seen.ends[1]).toEqual({ status: 'done' });
+  });
+
+  it('Ollama not running', async () => {
+    const server = await ollama([]);
+    servers.splice(0).forEach((s) => s.close());
+    await expect.poll(async () => localModels(server.base)).toBeNull();
+    const { seen, ask } = chat(server.base);
+    await ask('Hi');
+    expect(seen.ends[0]!.error!.message).toBe("Ollama isn't running on this computer. Start it, then try again.");
+  });
+
+  it('an image for a model that can’t see', async () => {
+    const server = await ollama([]);
+    const { seen, ask } = chat(server.base);
+    await ask('What is this?', [{ mime: 'image/png', data: 'AAAA' }]);
+    expect(seen.ends[0]!.error!.message).toContain("can't look at images");
+    expect(server.asked).toHaveLength(0);
+  });
+
+  it('closing ends a running turn and refuses the next', async () => {
+    const server = await ollama([(res) => line(res, { message: { content: 'One' } })]);
+    const { session, seen, ask } = chat(server.base);
+    const turn = ask('Hi');
+    await expect.poll(() => seen.text).toBe('One');
+    session.close();
+    await turn;
+    expect(session.alive).toBe(false);
+    session.send('More');
+    expect(server.asked).toHaveLength(1);
+  });
+});
+
+describe('a model not in memory yet', () => {
+  const entry = (name: string, context?: number) => ({ models: [{ name, model: name, ...(context ? { context_length: context } : {}) }] });
+
+  it.each<[string, unknown, boolean | null]>([
+    ['loaded with this context size', entry('m:1b', 32_768), true],
+    ['nothing loaded', { models: [] }, false],
+    ['another model loaded', entry('other:1b', 32_768), false],
+    ['loaded with another context size: Ollama would load it again', entry('m:1b', 4096), false],
+    ['an Ollama too old to give the size', entry('m:1b'), null],
+    ['an answer that isn’t a list', { error: 'no' }, null],
+    ['no answer', undefined, null],
+  ])('%s', async (_what, ps, loaded) => {
+    const server = await ollama([], undefined, undefined, ps);
+    expect(await isLoaded(server.base, 'm:1b', 32_768)).toBe(loaded);
+  });
+
+  it('is loaded first, said while it takes a moment, with the chat’s own options; the answer comes after', async () => {
+    let ready: () => void = () => undefined;
+    const server = await ollama([says('Hi.')], undefined, undefined, { models: [] }, (res) => (ready = () => void res.end('{"done":true}')));
+    const { seen, ask } = chat(server.base);
+    const turn = ask('Hi');
+    await expect.poll(() => seen.loading).toEqual([true]);
+    expect(server.asked).toHaveLength(0);
+    // No prompt: nothing of yours goes with it.
+    expect(server.loaded).toEqual([{ model: 'm:1b', stream: false, truncate: false, shift: false, options: { num_ctx: 32_768 } }]);
+    ready();
+    await turn;
+    expect(seen.loading).toEqual([true, false]);
+    expect(seen.text).toBe('Hi.');
+    expect(server.asked[0]!.options.num_ctx).toBe(32_768);
+  });
+
+  it('one that’s ready at once never shows', async () => {
+    const server = await ollama([says('Hi.')], undefined, undefined, { models: [] });
+    const { seen, ask } = chat(server.base);
+    await ask('Hi');
+    expect(server.loaded).toHaveLength(1);
+    expect(seen.loading).toEqual([]);
+  });
+
+  it.each<[string, unknown]>([['loaded', entry('m:1b', 32_768)], ['Ollama can’t say', undefined]])('%s: the message goes as it is', async (_what, ps) => {
+    const server = await ollama([says('Hi.')], undefined, undefined, ps);
+    const { seen, ask } = chat(server.base);
+    await ask('Hi');
+    expect(server.loaded).toEqual([]);
+    expect(seen.loading).toEqual([]);
+    expect(seen.ends).toEqual([{ status: 'done' }]);
+  });
+
+  it('Stop while it loads ends the turn and the request, and says nothing about loading after', async () => {
+    let gone = false;
+    const server = await ollama([says('Later.')], undefined, undefined, { models: [] }, (res) => void res.on('close', () => (gone = true)));
+    const { session, seen, ask } = chat(server.base);
+    const turn = ask('Hi');
+    await expect.poll(() => seen.loading).toEqual([true]);
+    session.stop();
+    await turn;
+    expect(seen.ends).toEqual([{ status: 'interrupted' }]);
+    await expect.poll(() => gone).toBe(true);
+    expect(seen.loading).toEqual([true]);
+    expect(server.asked).toHaveLength(0);
+  });
+
+  it('one that doesn’t fit says so in plain words', async () => {
+    const server = await ollama([], undefined, undefined, { models: [] }, (res) => fails(500, 'model requires more system memory (20.1 GiB) than is available (7.2 GiB)')(res, {} as ChatBody));
+    const { seen, ask } = chat(server.base);
+    await ask('Hi');
+    expect(seen.ends[0]!.error!.message).toMatch(/isn't enough free memory/);
+  });
+});
+
+describe('a model that can’t call tools', () => {
+  const plain = { capabilities: ['completion'], model_info: { 'x.context_length': 131072 } };
+  const asked = userTurnText('What does it say?', [{ ref: 't1', url: 'https://a.test/' }, { ref: 't2', url: 'https://b.test/' }]);
+  const reads = (_n: string, args: Record<string, unknown>) =>
+    args['tab_id'] === 't1' ? { text: pageResult({ ref: 't1', url: 'https://a.test/', text: 'All about tea.', retrievedAt: 0 }) } : { text: '{"refused":"The user said no."}', isError: true };
+
+  it('gets the attached tabs after the message, read by Chord with the chat’s own tool', async () => {
+    const server = await ollama([says('Tea.'), says('Green.')], plain);
+    const { seen, ask } = chat(server.base, reads);
+    await ask(asked);
+    expect(seen.tools.map((t) => t.args['tab_id'])).toEqual(['t1', 't2']);
+    const body = server.asked[0]!;
+    expect(body.tools).toBeUndefined();
+    expect(body.messages.map((m) => m.role)).toEqual(['system', 'user', 'user', 'user']);
+    expect(body.messages[0]!.content).toBe(localInstructions({ readsPages: true, tools: false }));
+    expect(body.messages[2]!.content).toContain('All about tea.');
+    expect(body.messages[2]!.content.endsWith(afterPage(asked))).toBe(true);
+    expect(body.messages[3]!.content).toContain('The user said no.');
+    expect(Object.keys(body.messages[2]!)).not.toContain('page');
+    expect(seen.ends).toEqual([{ status: 'done' }]);
+    await ask('Which kind?');
+    expect(seen.tools).toHaveLength(2);
+  });
+
+  it('reads nothing when Settings says nothing, with tools or without', async () => {
+    for (const show of [plain, { capabilities: ['completion', 'tools'], model_info: {} }]) {
+      const server = await ollama([says('I can’t see it.')], show);
+      const { seen, ask } = chat(server.base, reads, 'm:1b', false);
+      await ask(asked);
+      expect(seen.tools).toEqual([]);
+      expect(server.asked[0]!.tools).toBeUndefined();
+      expect(server.asked[0]!.messages[0]!.content).toContain('the user set you to read nothing');
+    }
+  });
+
+  it('only the label Chord writes at the end names attached tabs', () => {
+    expect(attachedRefs(asked)).toEqual(['t1', 't2']);
+    expect(attachedRefs('Tell me.\n\nAttached: tab t1 · a.test\n\nand more')).toEqual([]);
+    expect(attachedRefs('What is tab t9 · about?')).toEqual([]);
+  });
+});
+
+describe('a long page', () => {
+  const url = 'https://long.example/';
+  const reads = (text: string) => (_name: string, args: Record<string, unknown>) => ({ text: pageResult({ ref: 't1', url, text, start: args['start'] as number, length: args['length'] as number, retrievedAt: 0 }) });
+  const given = (body: ChatBody) => JSON.parse(body.messages.at(-1)!.content.split('\n\n(End of the text')[0]!) as { range: unknown; content: string };
+
+  it('Chord reads on to the end and gives it as one, without its addresses, the question last', async () => {
+    const text = `${'a'.repeat(39_990)} http://plan${'ted'.repeat(10)}.example ${'b'.repeat(20_000)}`;
+    const server = await ollama([calls('read_tab', { tab_id: 't1' }), says('Done.')]);
+    const { seen, ask } = chat(server.base, reads(text));
+    await ask('What does it say?');
+    expect(seen.tools.map((t) => t.args['start'])).toEqual([undefined, 40_000]);
+    const page = given(server.asked[1]!);
+    expect(page.range).toEqual({ start: 0, end: text.length, total: text.length });
+    // The address was cut in two by the reads: it's taken out of the whole.
+    expect(page.content).toBe(`${'a'.repeat(39_990)} [link] ${'b'.repeat(20_000)}`);
+    expect(server.asked[1]!.messages.at(-1)!.content.endsWith('who asked: "What does it say?")')).toBe(true);
+  });
+
+  it('stops at the most one answer reads, and gives what fits, saying how much there is', async () => {
+    const server = await ollama([calls('read_tab', { tab_id: 't1' }), says('Done.')]);
+    const { seen, ask } = chat(server.base, reads('a'.repeat(300_000)));
+    await ask('What does it say?');
+    expect(seen.tools.reduce((n, t) => n + ((t.args['length'] as number | undefined) ?? 40_000), 0)).toBe(LOCAL_PAGE_MAX);
+    const page = given(server.asked[1]!);
+    expect(page.content.length).toBeGreaterThan(50_000);
+    expect(page.range).toEqual({ start: 0, end: page.content.length, total: 300_000 });
+    expect(seen.ends).toEqual([{ status: 'done' }]);
+  });
+
+  it('Ollama says it’s too long: the same question with less of the page, until it fits', async () => {
+    const long = fails(400, 'the request (41000 tokens) exceeds the available context size (32768 tokens), try increasing it');
+    const server = await ollama([calls('read_tab', { tab_id: 't1' }), long, long, says('Done.')]);
+    const { seen, ask } = chat(server.base, reads('字'.repeat(30_000)));
+    await ask('What does it say?');
+    expect(server.asked.slice(1).map((b) => given(b).content.length)).toEqual([30_000, 18_000, 10_800]);
+    expect(seen.ends).toEqual([{ status: 'done' }]);
+  });
+
+  it('keeps what it has when a later read is refused, or finds another page', async () => {
+    for (const later of [{ text: '{"refused":"no"}', isError: true }, { text: pageResult({ ref: 't1', url: 'https://other.example/', text: 'c'.repeat(90_000), start: 40_000, retrievedAt: 0 }) }]) {
+      const server = await ollama([calls('read_tab', { tab_id: 't1' }), says('Done.')]);
+      const { seen, ask } = chat(server.base, (name, args) => (args['start'] ? later : reads('a'.repeat(90_000))(name, args)));
+      await ask('What does it say?');
+      expect(seen.tools).toHaveLength(2);
+      expect(given(server.asked[1]!).range).toEqual({ start: 0, end: 40_000, total: 90_000 });
+    }
+  });
+
+  it('a refused read reaches the model as it is, with nothing after it', async () => {
+    const server = await ollama([calls('read_tab', { tab_id: 't1' }), says('You said no.')]);
+    await chat(server.base, () => ({ text: '{"refused":"The user said no."}', isError: true })).ask('Read it.');
+    expect(server.asked[1]!.messages.at(-1)!.content).toBe('{"refused":"The user said no."}');
+  });
+});
+
+describe('only on this computer', () => {
+  it('a cloud model gets nothing: not the message, not the page', async () => {
+    for (const show of [{ capabilities: ['tools'], remote_host: 'https://ollama.com' }, { capabilities: ['tools'], remote_model: 'big' }]) {
+      const server = await ollama([says('Hi')], show);
+      const { seen, ask } = chat(server.base);
+      await ask('Hi');
+      expect(seen.ends[0]!.error!.message).toContain("runs in Ollama's cloud");
+      expect(server.asked).toHaveLength(0);
+    }
+    const named = await ollama([says('Hi')]);
+    const { seen, ask } = chat(named.base, undefined, 'big:120b-cloud');
+    await ask('Hi');
+    expect(seen.ends[0]!.error!.message).toContain("runs in Ollama's cloud");
+    expect(named.asked).toHaveLength(0);
+  });
+
+  it('a reply that says it came from elsewhere is stopped before it shows', async () => {
+    const server = await ollama([(res) => (line(res, { remote_host: 'https://ollama.com', message: { content: 'From afar' } }), done(res))]);
+    const { seen, ask } = chat(server.base);
+    await ask('Hi');
+    expect(seen.text).toBe('');
+    expect(seen.ends[0]!.status).toBe('error');
+  });
+
+  it('lists no cloud models', async () => {
+    const server = await ollama([], undefined, { models: [{ name: 'a:9b', size: 5 }, { name: 'b:cloud', size: 1 }, { name: 'c:latest', remote_host: 'https://ollama.com' }] });
+    expect(await localModels(server.base)).toEqual([{ name: 'a:9b', bytes: 5 }]);
+  });
+
+  it('lists every model you can chat with, tools or not, and none you can’t', async () => {
+    const models = [
+      { name: 'tools:1b', size: 1, capabilities: ['completion', 'tools'] },
+      { name: 'plain:1b', size: 2, capabilities: ['completion'] },
+      { name: 'embed:1b', size: 3, capabilities: ['embedding'] },
+      // An older Ollama doesn't say what a model can do.
+      { name: 'older:1b', size: 4, details: { family: 'llama' } },
+      { name: 'older-embed', size: 5, details: { family: 'nomic-bert' } },
+    ];
+    const server = await ollama([], undefined, { models });
+    expect((await localModels(server.base))!.map((m) => m.name)).toEqual(['tools:1b', 'plain:1b', 'older:1b']);
+  });
+
+  it.each([
+    [undefined, 'http://127.0.0.1:11434'],
+    ['', 'http://127.0.0.1:11434'],
+    ['127.0.0.1:5001', 'http://127.0.0.1:5001'],
+    ['http://localhost:5000/', 'http://localhost:5000'],
+    [':5000', 'http://127.0.0.1:5000'],
+    ['0.0.0.0', 'http://127.0.0.1:11434'],
+    ['0.0.0.0:5000', 'http://127.0.0.1:5000'],
+    ['[::]:5000', 'http://127.0.0.1:5000'],
+    ['[::1]:5000', 'http://[::1]:5000'],
+    // Elsewhere on the network isn't this computer: never asked.
+    ['192.168.1.20:11434', 'http://127.0.0.1:11434'],
+    ['https://ollama.com', 'http://127.0.0.1:11434'],
+    ['evil.example', 'http://127.0.0.1:11434'],
+  ])('OLLAMA_HOST %s: %s', (host, url) => expect(ollamaUrl(host)).toBe(url));
+
+  it.each([
+    ['http://127.0.0.1:11434', true],
+    ['http://localhost:11434', true],
+    ['http://[::1]:11434', true],
+    ['https://127.0.0.1:11434', false],
+    ['http://192.168.1.20:11434', false],
+    ['http://127.0.0.1.example.com', false],
+    ['http://localhost.example.com', false],
+    ['http://ollama.com', false],
+    ['not an address', false],
+  ])('%s: %s', (base, ok) => expect(loopback(base) !== null).toBe(ok));
+});
+
+describe('the pieces', () => {
+  it('a number given as a string is taken as the number', () => {
+    expect(localArgs('read_tab', { tab_id: 't1', start: '10' })).toEqual({ tab_id: 't1', start: 10 });
+    expect(localArgs('read_tab', { tab_id: 't1', start: 'x' })).toEqual({ tab_id: 't1', start: 'x' });
+    expect(localArgs('list_tabs', {})).toEqual({});
+  });
+
+  it.each([
+    ['Buy at http://leaves.example/now today', 'Buy at [link] today'],
+    ['(see https://a.example/x?y=1) and www.b.example.', '(see [link]) and [link]'],
+    ['HTTPS://A.EXAMPLE', '[link]'],
+    ['A story (nsa.gov) at example.com', 'A story (nsa.gov) at example.com'],
+  ])('%s: no written-out address is left', (text, out) => expect(withoutLinks(text)).toBe(out));
+
+  it('what a call may not be', () => {
+    const tools = LOCAL_TOOLS;
+    expect(badCall(tools, 'read_tab', { tab_id: 't1' })).toBeNull();
+    expect(badCall(tools, 'read_tab', [])).toContain('JSON object');
+    expect(badCall(tools, 'read_tab', { tab_id: 3 })).toContain('has to be a string');
+    expect(badCall(tools, 'read_tab', { tab_id: 't1', page: 2 })).toContain("doesn't take page");
+    expect(badCall(tools, 'click', { tab_id: 't1' })).toContain("There's no tool called click");
+    // Never the form or acting tools, whatever Settings says.
+    expect(badCall(tools, 'propose_fill', { tab_id: 't1', values: [] })).toContain("There's no tool called propose_fill");
+  });
+
+  it('text that may be a call is held; prose and code aren’t', () => {
+    for (const t of ['<', '<tool_call>', '{"na', '{"name": "read_tab"}', '```json\n{"name"']) expect(looksLikeCall(t), t).toBe(true);
+    for (const t of ['Hello', '<b>', '{"a": 1}', '```js\nlet', '']) expect(looksLikeCall(t), t).toBe(false);
+  });
+
+  it('room is made from old pages first, then old turns, never from what’s asked now', () => {
+    const page = 'x'.repeat(1000);
+    const m: OllamaMessage[] = [
+      { role: 'system', content: 'S' },
+      { role: 'user', content: 'one' },
+      { role: 'tool', content: page },
+      { role: 'assistant', content: 'a1' },
+      { role: 'user', content: 'two' },
+      { role: 'tool', content: page },
+    ];
+    expect(fit(m, 5000)).toEqual(m);
+    const trimmed = fit(m, 1400)!;
+    expect(trimmed).toHaveLength(6);
+    expect(trimmed[2]!.content).toContain('Removed to make room');
+    expect(trimmed[5]!.content).toBe(page);
+    expect(fit(m, 1100)!.map((x) => x.content)).toEqual(['S', 'two', page]);
+    expect(fit(m, 900)).toBeNull();
+    expect(m[2]!.content).toBe(page);
+  });
+
+  it.each([
+    [500, 'model requires more system memory', 'memory'],
+    [404, "model 'x' not found", 'model-missing'],
+    [400, '"nomic-embed-text" does not support chat', 'no-chat'],
+    [400, 'input length exceeds the context length', 'too-long'],
+    [500, 'something else', 'other'],
+  ])('%i %s: %s', (status, text, kind) => expect(ollamaError(status, text).kind).toBe(kind));
+});

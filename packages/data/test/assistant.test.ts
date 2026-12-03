@@ -114,6 +114,26 @@ describe('The assistant store (migration 9)', () => {
     expect(db.assistant({ op: 'deleteAll' }).removed?.map((t) => t.id)).toEqual(['new']);
   });
 
+  it('upgrades a version-26 profile: its chats stay, and one can be with a local model', () => {
+    db.close();
+    const file = join(dir, 'v26.db');
+    const v26 = oldDatabase(file, 26);
+    v26.prepare("INSERT INTO assistant_thread (id, chord_id, title, provider, model, provider_session_id, scope, created_at, updated_at, last_used_at, imported_at) VALUES ('a', 'c1', 'Kept', 'codex', 'gpt', 's1', 'every', 1, 2, 3, 4)").run();
+    v26.prepare("INSERT INTO assistant_message (id, thread_id, created_at, role, text, body) VALUES ('m1', 'a', 1, 'user', 'A kept message', ?)").run(JSON.stringify({ role: 'user', text: 'A kept message', attachments: [] }));
+    expect(() => v26.prepare("UPDATE assistant_thread SET provider = 'ollama'").run()).toThrow();
+    v26.close();
+
+    db = new ChordDatabase(file);
+    expect(db.version).toBe(MIGRATIONS.length);
+    expect(db.assistant({ op: 'threads', chordId: 'c1', limit: 10 }).threads).toEqual([expect.objectContaining({ id: 'a', title: 'Kept', provider: 'codex', model: 'gpt', providerSessionId: 's1', scope: 'every', importedAt: 4 })]);
+    expect(db.assistant({ op: 'search', query: 'kept', limit: 10 }).hits?.map((h) => h.messageId)).toEqual(['m1']);
+    db.assistant({ op: 'saveThread', thread: { ...thread('b', 5), provider: 'ollama', model: 'gemma4:e4b' } });
+    expect(db.assistant({ op: 'threads', chordId: 'c1', limit: 10 }).threads?.find((t) => t.id === 'b')).toMatchObject({ provider: 'ollama', model: 'gemma4:e4b' });
+    // Deleting a chat still takes its messages with it.
+    db.assistant({ op: 'deleteThread', threadId: 'a' });
+    expect(db.assistant({ op: 'search', query: 'kept', limit: 10 }).hits).toEqual([]);
+  });
+
   it('upgrades a version-8 profile (site zoom, no assistant yet), keeping its zoom', () => {
     db.close();
     const file = join(dir, 'v8.db');

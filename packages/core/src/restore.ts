@@ -5,7 +5,7 @@
  * chords or tabs are dropped, settings fill in from defaults, and there is
  * always at least one chord and one window.
  */
-import { isAssistantScope } from './assistant';
+import { ASSISTANT_MODEL_MAX, isAssistantProvider, isAssistantScope } from './assistant';
 import { cleanActSites, cleanNeverSites } from './control-tools';
 import {
   DEFAULT_PROFILE,
@@ -253,8 +253,8 @@ export function restoreSettings(saved: Record<string, unknown>, platform?: Platf
   const assistant = saved['assistant'] as Record<string, unknown> | undefined;
   if (assistant && typeof assistant === 'object') {
     if (typeof assistant['enabled'] === 'boolean') settings.assistant.enabled = assistant['enabled'];
-    if (assistant['provider'] === 'claude' || assistant['provider'] === 'codex') settings.assistant.provider = assistant['provider'];
-    if (typeof assistant['model'] === 'string' && assistant['model'].length <= 100) settings.assistant.model = assistant['model'];
+    if (isAssistantProvider(assistant['provider'])) settings.assistant.provider = assistant['provider'];
+    if (typeof assistant['model'] === 'string' && assistant['model'].length <= ASSISTANT_MODEL_MAX) settings.assistant.model = assistant['model'];
     if (assistant['keep'] === 'forever' || assistant['keep'] === '90d' || assistant['keep'] === '30d') settings.assistant.keep = assistant['keep'];
     if (isAssistantScope(assistant['scope'])) settings.assistant.scope = assistant['scope'];
     if (typeof assistant['readsNothing'] === 'boolean') settings.assistant.readsNothing = assistant['readsNothing'];

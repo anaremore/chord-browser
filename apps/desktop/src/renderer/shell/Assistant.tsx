@@ -17,10 +17,12 @@ import {
   ASSISTANT_FORM_AREA_MAX,
   ASSISTANT_FORM_TEXT_MAX,
   ASSISTANT_PROVIDER_NAMES,
+  ASSISTANT_PROVIDERS,
   ASSISTANT_SCOPE_HINTS,
   ASSISTANT_SCOPE_NAMES,
   ASSISTANT_SCOPE_SHORT,
   ASSISTANT_SCOPES,
+  modelSize,
   fieldCount,
   fillLeftOutNote,
   nameTabs,
@@ -30,6 +32,7 @@ import {
   toolRowLabel,
   toolRowParts,
   type AssistantActCard,
+  type AssistantCli,
   type AssistantContextUsage,
   type AssistantFillCard,
   type AssistantFillField,
@@ -38,7 +41,7 @@ import {
   type AssistantProvider,
   type TimelineRow,
 } from '@chord/core';
-import type { AssistantAction, AssistantView, SystemInfo } from '@chord/ipc';
+import type { AssistantAction, AssistantProviderInfo, AssistantView, SystemInfo } from '@chord/ipc';
 import { ArrowDown, ArrowUp, AtSign, Check, ChevronDown, ChevronRight, Copy, Download, Ellipsis, Pencil, RotateCcw, Square, X } from 'lucide-react';
 import { motion, useIsPresent, type Transition } from 'motion/react';
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
@@ -55,7 +58,7 @@ const ICON = { size: 15, strokeWidth: 1.75 } as const;
 /** Follow new output unless you've scrolled further up than this (T3 Code's re-arm distance). */
 const FOLLOW_PX = 40;
 
-const MODELS: Record<AssistantProvider, { value: string | null; label: string }[]> = {
+const MODELS: Record<AssistantCli, { value: string | null; label: string }[]> = {
   claude: [
     { value: null, label: 'Default' },
     { value: 'sonnet', label: 'Sonnet' },
@@ -64,6 +67,14 @@ const MODELS: Record<AssistantProvider, { value: string | null; label: string }[
   ],
   codex: [{ value: null, label: 'Default' }],
 };
+
+/** The models a chat can use with a provider: Ollama's are the ones on this computer, with their size. */
+const modelsOf = (view: AssistantView, provider: AssistantProvider): { value: string | null; label: string; size?: string }[] =>
+  provider === 'ollama' ? (view.providers.find((p) => p.provider === 'ollama')?.models ?? []).map((m) => ({ value: m.name, label: m.name, size: modelSize(m.bytes) })) : MODELS[provider];
+
+/** What answers, as the panel's notes say it: the app and your account, or the model on this computer. */
+const through = (provider: AssistantProvider, model: string | null): string =>
+  provider === 'ollama' ? `${model ?? 'the model'}, which runs on this computer` : `${ASSISTANT_PROVIDER_NAMES[provider]} through your own account`;
 
 const host = (url: string) => {
   try {
@@ -671,7 +682,7 @@ function MessageView({ message, last, onLink, onEdit, view, update }: { message:
   const working = body.status === 'streaming' && !body.text && !body.making && !body.images?.length;
   return (
     <div className={styles.assistant}>
-      {working ? <Working startedAt={view.startedAt} /> : <Reply message={message} {...(update ? { text: update.text } : {})} onLink={onLink} names={view.tabNames} offerCodex={last && view.codexImages && !view.busy} />}
+      {working ? <Working startedAt={view.startedAt} loading={view.loading} /> : <Reply message={message} {...(update ? { text: update.text } : {})} onLink={onLink} names={view.tabNames} offerCodex={last && view.codexImages && !view.busy} />}
       {body.status === 'interrupted' && (
         <p className={styles.statusLine}>
           Interrupted.
@@ -703,7 +714,8 @@ function MessageView({ message, last, onLink, onEdit, view, update }: { message:
   );
 }
 
-function Working({ startedAt }: { startedAt: number | null }) {
+/** A reply under way and how long it's been; with a local model not in memory yet, that it's being loaded first. */
+function Working({ startedAt, loading }: { startedAt: number | null; loading: AssistantView['loading'] }) {
   const [now, setNow] = useState(Date.now());
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 1000);
@@ -713,7 +725,15 @@ function Working({ startedAt }: { startedAt: number | null }) {
   return (
     <p className={styles.working}>
       <span className={styles.pulse} aria-hidden />
-      Working{seconds >= 2 ? ` · ${seconds}s` : '…'}
+      {loading ? (
+        <span className={styles.loading}>
+          Loading {loading.model}
+          {loading.bytes ? ` (${modelSize(loading.bytes)})` : ''}
+          {seconds >= 2 ? ` · ${seconds}s.` : '…'} The first answer takes longer.
+        </span>
+      ) : (
+        `Working${seconds >= 2 ? ` · ${seconds}s` : '…'}`
+      )}
     </p>
   );
 }
@@ -763,7 +783,7 @@ function Timeline({ view, onLink, onEdit }: { view: AssistantView; onLink(url: s
           return <MessageView key={r.message.id} message={r.message} view={view} last={r.message === lastUser || r.message === lastAssistant} onLink={onLink} onEdit={onEdit} />;
         })}
         {/* A long turn under way: Working… under everything, the step under way included (the mock; Claude's review of #190). */}
-        {lastAssistant?.body.role === 'assistant' && lastAssistant.body.status === 'streaming' && Boolean(lastAssistant.body.blocks?.length) && <Working startedAt={view.startedAt} />}
+        {lastAssistant?.body.role === 'assistant' && lastAssistant.body.status === 'streaming' && Boolean(lastAssistant.body.blocks?.length) && <Working startedAt={view.startedAt} loading={view.loading} />}
       </div>
       {!following && (
         <button
@@ -783,7 +803,7 @@ function Timeline({ view, onLink, onEdit }: { view: AssistantView; onLink(url: s
 
 /* ---------- Composer ---------- */
 
-function Composer({ view, providerName, draftSeed }: { view: AssistantView; providerName: string; draftSeed: { text: string; n: number } }) {
+function Composer({ view, provider, model, draftSeed }: { view: AssistantView; provider: AssistantProvider; model: string | null; draftSeed: { text: string; n: number } }) {
   const [text, setText] = useState(view.draft);
   const [picking, setPicking] = useState(false);
   const picker = useMenu(picking, () => setPicking(false));
@@ -832,7 +852,7 @@ function Composer({ view, providerName, draftSeed }: { view: AssistantView; prov
       act({ do: 'stop' });
     }
   };
-  const chipNote = `This tab is read when you send, through your own ${providerName} account. Remove it, and you’re asked before it’s read.`;
+  const chipNote = `This tab is read when you send, by ${through(provider, model)}. Remove it, and you’re asked before it’s read.`;
   return (
     <div className={styles.composer}>
       {view.queue.length > 0 && (
@@ -973,13 +993,43 @@ function ContextMeter({ usage, provider }: { usage: AssistantContextUsage; provi
 
 /* ---------- Setup ---------- */
 
+/** Ollama in Setup: how to get it, or a model for it, or Use this. There's nothing to sign in to. */
+function OllamaSetup({ view, windowId, models }: { view: AssistantView; windowId: string; models: AssistantProviderInfo['models'] }) {
+  const using = view.provider === 'ollama';
+  const open = (url: string) => void api.state.dispatch({ t: 'tab.open', windowId, url });
+  return (
+    <li className={styles.provider}>
+      <div className={styles.providerText}>
+        <span className={styles.providerName}>{ASSISTANT_PROVIDER_NAMES.ollama}</span>
+        <span className={styles.muted}>
+          {!models ? 'Not running' : models.length === 0 ? 'Running, but it has no models yet' : `Running · ${models.length} model${models.length === 1 ? '' : 's'} on this computer`}
+        </span>
+      </div>
+      {!models ? (
+        <button type="button" className={styles.quiet} onClick={() => open('https://ollama.com/download')}>
+          How to install
+        </button>
+      ) : models.length === 0 ? (
+        <button type="button" className={styles.quiet} onClick={() => open('https://ollama.com/library')}>
+          Find a model
+        </button>
+      ) : (
+        <button type="button" className={using ? styles.secondary : styles.primary} data-autofocus={!using || undefined} onClick={() => act({ do: 'setup', provider: 'ollama' })}>
+          {using ? 'Using this' : 'Use this'}
+        </button>
+      )}
+    </li>
+  );
+}
+
 function Setup({ view, windowId }: { view: AssistantView; windowId: string }) {
   return (
     <div className={styles.setup}>
       <p className={styles.setupTitle}>Choose an app</p>
-      <p className={styles.muted}>Use your own Claude Code or Codex app. Pick one; you can switch any time.</p>
+      <p className={styles.muted}>Use your own Claude Code or Codex app, or a model on this computer with Ollama. Pick one; you can switch any time.</p>
       <ul className={styles.providers}>
         {view.providers.map((p) => {
+          if (p.provider === 'ollama') return <OllamaSetup key={p.provider} view={view} windowId={windowId} models={p.models} />;
           const name = p.wsl ? `${ASSISTANT_PROVIDER_NAMES[p.provider]} in WSL (${p.wsl})` : ASSISTANT_PROVIDER_NAMES[p.provider];
           const ready = p.installed && p.signedIn;
           return (
@@ -1032,11 +1082,16 @@ function Setup({ view, windowId }: { view: AssistantView; windowId: string }) {
 
 /**
  * What screen readers hear from the assistant (DESIGN.md §10): that it finished
- * answering (not each word as it streams), that it's asking to read more,
+ * answering (not each word as it streams), that a local model is loading, that it's asking to read more,
  * and that it suggests values for a form.
  */
 function useAssistantAnnouncements(view: AssistantView): void {
   const wasBusy = useRef(view.busy);
+  const loading = view.loading?.model ?? null;
+  // Said once as it starts, never as its seconds count.
+  useEffect(() => {
+    if (loading) announce(`Loading ${loading}. The first answer takes longer.`);
+  }, [loading]);
   const asked = useRef(new Set(view.messages.filter((m) => m.body.role === 'approval' || (m.body.role === 'tool' && m.body.fill)).map((m) => m.id)));
   useEffect(() => {
     if (wasBusy.current && !view.busy) {
@@ -1146,14 +1201,16 @@ export function AssistantPanel({ view, windowId, slide }: { view: AssistantView;
   const thread = view.thread;
   /** What this chat may read (AssistantScope; a new chat's is "The tab you're on"). */
   const scope = thread?.scope ?? 'ask';
-  const ready = view.provider !== null && view.providers.some((p) => p.provider === (view.thread?.provider ?? view.provider) && p.installed && p.signedIn);
+  // With Ollama, a chat stays in view while it isn't running: sending says so, and starting it again is all it takes.
+  const ready = view.provider !== null && ((view.thread?.provider ?? view.provider) === 'ollama' ? Boolean(view.thread?.model) : view.providers.some((p) => p.provider === (view.thread?.provider ?? view.provider) && p.installed && p.signedIn));
   usePanelFocus(panel, view.chordOff ? 'off' : !view.provider ? 'intro' : !ready ? 'setup' : view.firstUse ? 'first-use' : 'ready', present);
   const [renaming, setRenaming] = useState(false);
   const [seed, setSeed] = useState({ text: '', n: 0 });
   const provider = view.thread?.provider ?? view.provider ?? 'claude';
-  const providerName = ASSISTANT_PROVIDER_NAMES[provider];
+  const model = view.thread?.model ?? null;
   const openLink = (url: string) => void api.state.dispatch({ t: 'tab.open', windowId, url });
-  const modelLabel = MODELS[provider].find((m) => m.value === (view.thread?.model ?? null))?.label ?? view.thread?.model ?? 'Default';
+  // A local model is said to be one first: a narrow panel cuts the name, never that.
+  const answering = provider === 'ollama' ? `Local · ${model ?? ''}` : `${ASSISTANT_PROVIDER_NAMES[provider]} · ${MODELS[provider].find((m) => m.value === model)?.label ?? model ?? 'Default'}`;
   const empty = view.messages.length === 0;
 
   return (
@@ -1192,12 +1249,13 @@ export function AssistantPanel({ view, windowId, slide }: { view: AssistantView;
           <button
             type="button"
             className={styles.chip}
+            title={provider === 'ollama' ? `${model ?? ''}, on this computer with Ollama` : undefined}
             aria-haspopup="menu"
             aria-expanded={menu === 'model'}
             aria-controls={menu === 'model' ? 'assistant-model' : undefined}
             onClick={() => setMenu(menu === 'model' ? null : 'model')}
           >
-            {providerName} · {modelLabel}
+            <span className={styles.ellipsis}>{answering}</span>
             <ChevronDown size={12} strokeWidth={2} aria-hidden />
           </button>
         )}
@@ -1220,27 +1278,28 @@ export function AssistantPanel({ view, windowId, slide }: { view: AssistantView;
 
       {menu === 'model' && (
         <ul ref={modelMenu.ref} id="assistant-model" className={styles.menu} role="menu" aria-label="Model" onKeyDown={modelMenu.onKeyDown}>
-          {(['claude', 'codex'] as const)
+          {ASSISTANT_PROVIDERS
             .filter((p) => view.providers.some((s) => s.provider === p && s.installed && s.signedIn))
             .map((p) => (
               <li key={p} role="group" aria-labelledby={`assistant-model-${p}`} className={styles.menuGroup}>
                 <span id={`assistant-model-${p}`} className={styles.menuLabel}>
-                  {ASSISTANT_PROVIDER_NAMES[p]}
+                  {p === 'ollama' ? 'Local, on this computer · Ollama' : ASSISTANT_PROVIDER_NAMES[p]}
                 </span>
-                {MODELS[p].map((m) => (
+                {modelsOf(view, p).map((m) => (
                   <span key={`${p}:${m.label}`} role="none">
                     <button
                       type="button"
                       role="menuitemradio"
                       tabIndex={-1}
-                      aria-checked={provider === p && (thread?.model ?? null) === m.value}
+                      aria-checked={provider === p && model === m.value}
                       className={styles.menuItem}
                       onClick={() => {
                         act({ do: 'model', provider: p, model: m.value });
                         setMenu(null);
                       }}
                     >
-                      {m.label}
+                      <span className={styles.ellipsis}>{m.label}</span>
+                      {m.size && <span className={styles.menuSize}>{m.size}</span>}
                     </button>
                   </span>
                 ))}
@@ -1328,7 +1387,7 @@ export function AssistantPanel({ view, windowId, slide }: { view: AssistantView;
       ) : !view.provider ? (
         <div className={styles.intro}>
           <p className={styles.introTitle}>Chat about your pages.</p>
-          <p className={styles.muted}>Ask about this page and your tabs, using your own Claude Code or Codex app. Chord never sees your sign-in, and nothing is sent until you press Send.</p>
+          <p className={styles.muted}>Ask about this page and your tabs, using your own Claude Code or Codex app, or a model on this computer. Chord never sees your sign-in, and nothing is sent until you press Send.</p>
           <Setup view={view} windowId={windowId} />
         </div>
       ) : !ready ? (
@@ -1339,8 +1398,8 @@ export function AssistantPanel({ view, windowId, slide }: { view: AssistantView;
             <div className={styles.firstUse} role="note">
               <p>
                 {view.readsNothing
-                  ? `What you type goes to ${providerName} through your own account. It’s set to read nothing, so it can’t see your tabs.`
-                  : `What you attach goes to ${providerName} through your own account. It reads only what’s attached to your message, unless you let it see more. It never sees what you type into forms.${view.acting ? ' When you ask, it can also click and type in the tab on screen. It asks before acting on a new site, and you can turn this off in Settings.' : ''}`}
+                  ? `What you type goes to ${through(provider, model)}. It’s set to read nothing, so it can’t see your tabs.`
+                  : `What you attach goes to ${through(provider, model)}. It reads only what’s attached to your message, unless you let it see more. It never sees what you type into forms.${provider === 'ollama' ? ' It can make mistakes, and a page can trick it: check what it says before you rely on it or post it.' : view.acting ? ' When you ask, it can also click and type in the tab on screen. It asks before acting on a new site, and you can turn this off in Settings.' : ''}`}
               </p>
               <button type="button" className={styles.secondary} data-autofocus onClick={() => act({ do: 'dismissFirstUse' })}>
                 Got it
@@ -1429,7 +1488,7 @@ export function AssistantPanel({ view, windowId, slide }: { view: AssistantView;
               }}
             />
           )}
-          <Composer view={view} providerName={providerName} draftSeed={seed} />
+          <Composer view={view} provider={provider} model={model} draftSeed={seed} />
         </>
       )}
     </motion.aside>

@@ -26,6 +26,8 @@ import { CONTROL_REFUSALS, ACT_REFUSALS,
   ASSISTANT_MAX_IMAGES,
   ASSISTANT_MAX_PROCESSES,
   ASSISTANT_PROCESS_IDLE_MS,
+  ASSISTANT_CLIS,
+  ASSISTANT_PROVIDER_NAMES,
   ASSISTANT_PROVIDERS,
   agentActions,
   assistantTools,
@@ -57,6 +59,7 @@ import { CONTROL_REFUSALS, ACT_REFUSALS,
   nodeList,
   sameBytes,
   type AssistantAttachment,
+  type AssistantCli,
   type AssistantCitation,
   type AssistantImage,
   type AssistantImageMaking,
@@ -86,7 +89,8 @@ import { pageOf } from '../view-page';
 import type { AssistantSession, MadeImage, ProviderError, SessionImage, ToolOutput } from './adapter';
 import { ClaudeSession } from './claude';
 import { CodexSession } from './codex';
-import { claudeConfigDir, claudeProjectFolder, detect, detectInWsl, mayBeInWsl, notInstalled, openSignIn, rememberedInWsl, type Detected, type Launch, type ProviderStatus } from './detect';
+import { OllamaSession } from './ollama';
+import { claudeConfigDir, claudeProjectFolder, detect, detectInWsl, detectOllama, mayBeInWsl, notInstalled, ollamaBase, openSignIn, rememberedInWsl, type Detected, type Launch, type ProviderStatus } from './detect';
 import { ControlAgent, type ControlCard } from '../control/gate';
 import { controlPage } from '../control/page';
 import type { FillOutcome } from '../control/forms';
@@ -162,6 +166,8 @@ interface ThreadState extends DuetChat {
   /** Each action under way in a tab, its own end (user-watch's UserAction), oldest first. */
   actionEnds: Map<NodeId, (() => void)[]>;
   startedAt: number | null;
+  /** A local model is being loaded into memory for this reply (S21): its name, and its size when it's known. */
+  loading: AssistantView['loading'];
   /** Approval cards in the chat, by message id: the gate's card, answered from the panel. */
   pending: Map<string, (decision: Decision) => void>;
   /** Shown between messages after a resume fell back to a summary, or the provider changed. */
@@ -349,7 +355,7 @@ export class AssistantService {
       const saved = JSON.parse(await readFile(join(this.root, 'panel.json'), 'utf8')) as { drafts?: Record<string, string>; firstUseSeen?: boolean; wsl?: SavedWsl };
       this.drafts = saved.drafts ?? {};
       this.firstUseSeen = Boolean(saved.firstUseSeen);
-      for (const provider of ASSISTANT_PROVIDERS) {
+      for (const provider of ASSISTANT_CLIS) {
         const entry = saved.wsl?.[provider];
         const target = asWslTarget(entry?.target);
         if (entry?.status && target) this.inWsl[provider] = rememberedInWsl({ ...notInstalled(provider), ...entry.status, provider }, target);
@@ -456,6 +462,7 @@ export class AssistantService {
       queuedWith: [],
       streaming: null,
       startedAt: null,
+      loading: null,
       windowId: null,
       pending: new Map(),
       pendingDivider: null,
@@ -893,7 +900,7 @@ export class AssistantService {
       acting: this.acting(),
     };
     if (!chordId || privateWindow)
-      return { ...base, thread: null, continueFrom: null, threads: [], messages: [], busy: false, startedAt: null, queue: [], attachments: [], attachable: [], readTabIds: [], error: null, draft: '', context: null, pendingImages: [], imageThumbs: {}, tabNames: {} };
+      return { ...base, thread: null, continueFrom: null, threads: [], messages: [], busy: false, startedAt: null, loading: null, queue: [], attachments: [], attachable: [], readTabIds: [], error: null, draft: '', context: null, pendingImages: [], imageThumbs: {}, tabNames: {} };
     const state = await this.stateFor(chordId);
     const store = this.browser.store.state;
     const attachable = settings.readsNothing
@@ -921,6 +928,7 @@ export class AssistantService {
       messages: state.streaming ? [...state.messages.filter((m) => m.id !== state.streaming!.id), state.streaming] : state.messages,
       busy: Boolean(state.streaming),
       startedAt: state.startedAt,
+      loading: state.loading,
       queue: state.queue,
       attachments: this.attachments(windowId).map((n) => ({ nodeId: n.id, title: n.title || n.url, url: n.url, current: n.id === current?.id })),
       attachable,
@@ -1054,7 +1062,8 @@ export class AssistantService {
    */
   effectsProvider(windowId: WindowId, url: string): { provider: string } | null {
     const provider = this.settings.provider;
-    if (!provider || !this.canAskAbout(windowId, url)) return null;
+    // A patch is exact work in a fixed shape: not offered with a local model (S21).
+    if (!provider || provider === 'ollama' || !this.canAskAbout(windowId, url)) return null;
     const status = this.statuses[provider];
     if (status && (!status.installed || status.signedIn === false)) return null;
     return { provider: provider === 'claude' ? 'Claude Code' : 'Codex' };
@@ -1076,7 +1085,7 @@ export class AssistantService {
     timeoutMs: number;
   }): Promise<{ ok: true; text: string } | { ok: false; error: string }> {
     const provider = this.settings.provider;
-    if (!provider) return { ok: false, error: 'Choose an app first, in Settings → Assistant.' };
+    if (!provider || provider === 'ollama') return { ok: false, error: 'Choose Claude Code or Codex first, in Settings → Assistant.' };
     if (this.settings.readsNothing) return { ok: false, error: 'The assistant is set to read nothing, in Settings → Assistant.' };
     const name = provider === 'claude' ? 'Claude Code' : 'Codex';
     if (!this.statuses[provider]) await this.refreshProviders('never');
@@ -1205,7 +1214,11 @@ export class AssistantService {
         void this.savePanel();
         break;
       case 'setup':
-        this.browser.store.dispatch({ t: 'settings.set', settings: { assistant: { provider: action.provider } } });
+        // A model is one provider's own: another's starts at its default, or Ollama's newest model.
+        if (action.provider !== this.settings.provider) {
+          const model = action.provider === 'ollama' ? (this.statuses.ollama?.models?.[0]?.name ?? null) : null;
+          this.browser.store.dispatch({ t: 'settings.set', settings: { assistant: { provider: action.provider, model } } });
+        }
         break;
       case 'chordOff':
         if (chordId) {
@@ -1373,7 +1386,7 @@ export class AssistantService {
       // A different provider can't resume the other's session: its new one gets the chat's newest turns with the next message.
       this.close(state);
       state.thread.providerSessionId = null;
-      state.pendingDivider = `Switched to ${provider === 'claude' ? 'Claude Code' : 'Codex'}`;
+      state.pendingDivider = `Switched to ${ASSISTANT_PROVIDER_NAMES[provider]}`;
     } else {
       this.close(state);
     }
@@ -1497,13 +1510,10 @@ export class AssistantService {
       this.touch(thread.id, existing);
       return existing.session;
     }
-    if (!this.statuses[thread.provider]) await this.refreshProviders('never');
-    // Still looking inside WSL (Setup just opened): that answer decides.
-    if (!this.statuses[thread.provider]?.installed && this.wslLookup) await this.wslLookup;
-    const status = this.statuses[thread.provider];
-    const launch = this.launches[thread.provider];
-    if (!status?.installed || !launch) {
-      state.lastError = { kind: 'other', message: `${thread.provider === 'claude' ? 'Claude Code' : 'Codex'} isn't installed. Settings → Assistant shows how to set it up.` };
+    // Ollama is asked at each message, by its session: nothing to find or start, and whether it's running can change.
+    const launch = thread.provider === 'ollama' ? null : await this.launchFor(thread.provider);
+    if (thread.provider !== 'ollama' && !launch) {
+      state.lastError = { kind: 'other', message: `${ASSISTANT_PROVIDER_NAMES[thread.provider]} isn't installed. Settings → Assistant shows how to set it up.` };
       return null;
     }
     // At most a few CLI processes: the least recently used idle one makes room.
@@ -1520,7 +1530,6 @@ export class AssistantService {
     await writeFile(instructionsFile, instructions, { encoding: 'utf8', mode: 0o600 });
     const resumeId = thread.providerSessionId;
     const options = {
-      launch,
       cwd: join(this.root, 'empty'),
       model: thread.model,
       instructions,
@@ -1559,6 +1568,11 @@ export class AssistantService {
         afterTool = true;
         return this.runTool(state, name, args);
       },
+      onLoading: (on: boolean) => {
+        const name = thread.model ?? '';
+        state.loading = on && state.streaming ? { model: name, bytes: this.statuses.ollama?.models?.find((m) => m.name === name)?.bytes ?? null } : null;
+        this.schedulePush();
+      },
       onUsage: (usage: AssistantContextUsage) => {
         state.context = usage;
         this.schedulePush();
@@ -1580,12 +1594,24 @@ export class AssistantService {
         if (error && state.streaming) void this.finishTurn(state, { status: 'error', error });
       },
     };
-    const session = thread.provider === 'claude' ? new ClaudeSession(options, events) : new CodexSession(options, events);
+    const session = !launch
+      ? new OllamaSession({ base: ollamaBase(), model: thread.model, readsPages }, events)
+      : thread.provider === 'claude'
+        ? new ClaudeSession({ ...options, launch }, events)
+        : new CodexSession({ ...options, launch }, events);
     if (resumeFailed) return null;
     const live: Live = { session, lastUsed: Date.now(), idle: undefined };
     this.live.set(thread.id, live);
     this.touch(thread.id, live);
     return session;
+  }
+
+  /** How to start a provider's CLI, looked for if it hasn't been; null when it isn't installed. */
+  private async launchFor(provider: AssistantCli): Promise<Launch | null> {
+    if (!this.statuses[provider]) await this.refreshProviders('never');
+    // Still looking inside WSL (Setup just opened): that answer decides.
+    if (!this.statuses[provider]?.installed && this.wslLookup) await this.wslLookup;
+    return this.statuses[provider]?.installed ? (this.launches[provider] ?? null) : null;
   }
 
   /** The stored session is gone (deleted, CLI upgraded, other provider): start again, with the chat's newest turns as data. */
@@ -1648,6 +1674,7 @@ export class AssistantService {
       this.barFor(nodeId, null, owner);
     }
     state.startedAt = null;
+    state.loading = null;
     // Cards still waiting go with the turn, each answered no.
     // A tab of yours's lease asks on its own after the turn (what the page still sends, a download its click started:
     // M2e-2b): those cards stay until answered, or the lease ends.
@@ -2216,6 +2243,8 @@ export class AssistantService {
    * Codex deletes its rollout through its own API. Nothing else is read.
    */
   async deleteProviderCopy(thread: AssistantThread): Promise<void> {
+    // Ollama keeps nothing: a chat with a local model is only Chord's.
+    if (thread.provider === 'ollama') return;
     const id = thread.providerSessionId;
     if (!id || !/^[A-Za-z0-9-]{8,80}$/.test(id)) return;
     if (thread.provider === 'claude') {
@@ -2261,21 +2290,25 @@ export class AssistantService {
    * with a timeout, and Setup says it's looking meanwhile.
    */
   async refreshProviders(wsl: 'never' | 'if-needed' | 'always' = 'always'): Promise<ProviderStatus[]> {
-    const native = await Promise.all(ASSISTANT_PROVIDERS.map((p) => detect(p)));
+    // Ollama isn't looked for at launch unless it's the one in use: someone who doesn't use it sees no change.
+    const ollama = wsl !== 'never' || this.settings.provider === 'ollama' ? detectOllama() : null;
+    const native = await Promise.all(ASSISTANT_CLIS.map((p) => detect(p)));
+    if (ollama) this.statuses.ollama = await ollama;
     for (const found of native) this.setDetected(found.status.installed ? found : (this.inWsl[found.status.provider] ?? found));
     this.schedulePush();
-    const missing = native.filter((d) => !d.status.installed && mayBeInWsl(d.status.provider)).map((d) => d.status.provider);
+    const missing = ASSISTANT_CLIS.filter((p, i) => !native[i]!.status.installed && mayBeInWsl(p));
     if (missing.length && this.wantsWsl(wsl)) await this.lookInWsl(missing);
     return this.providerStatuses;
   }
 
   private wantsWsl(wsl: 'never' | 'if-needed' | 'always'): boolean {
     if (wsl !== 'if-needed') return wsl === 'always';
+    if (this.settings.provider === 'ollama') return false;
     const chosen = this.settings.provider ? this.statuses[this.settings.provider] : undefined;
     return !chosen?.installed || !chosen.signedIn || chosen.wsl !== null;
   }
 
-  private lookInWsl(providers: AssistantProvider[]): Promise<void> {
+  private lookInWsl(providers: AssistantCli[]): Promise<void> {
     this.wslLookup ??= (async () => {
       // The registry says whether there's a distro at all: no WSL, nothing starts and nothing shows.
       const distro = await defaultWslDistro();
@@ -2316,6 +2349,7 @@ export class AssistantService {
 
   /** Sign in: the provider's own login in a terminal (inside WSL for a WSL install). */
   async signIn(provider: AssistantProvider): Promise<void> {
+    if (provider === 'ollama') return;
     if (!this.statuses[provider]) await this.refreshProviders('if-needed');
     const launch = this.launches[provider];
     if (launch) openSignIn(provider, launch);
