@@ -1,0 +1,35 @@
+# #724, by hand, once: how long the speech engine takes for short pieces, on CI's own machines. On a throwaway branch only, never merged.
+name: Measure the streaming model
+on:
+  push:
+    branches: [measure/streaming-model]
+permissions:
+  contents: read
+concurrency:
+  group: measure-streaming
+  cancel-in-progress: true
+jobs:
+  # A model made for this: what it writes, when, and what it costs.
+  streaming-model:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          for c in 560 1120; do
+            case $c in 560) rev=ab43d895f5985b1bbab8b6eac8607fcdc05343f3;; 1120) rev=cba1c96ca5ef0e8393b50584ae153a79145dc492;; esac
+            mkdir "s$c"
+            for f in encoder.int8.onnx decoder.int8.onnx joiner.int8.onnx tokens.txt; do curl -sSfL -o "s$c/$f" "https://huggingface.co/csukuangfj2/sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-${c}ms-int8-2026-06-11/resolve/$rev/$f"; done
+          done
+          python3 -m pip install --quiet --break-system-packages numpy soundfile sherpa-onnx==2.0.3 onnxruntime
+          python3 measure/meta.py s560
+          python3 measure/q/fetch.py
+          python3 measure/q/mix.py
+          python3 measure/stream.py s560 s1120
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: streaming
+          path: measure/live/stream.json
