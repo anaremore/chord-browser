@@ -35,6 +35,13 @@ class FakeOllama {
   /** Every name a request gave a model by. */
   readonly names = new Set<string>();
   stopped = 0;
+  /** An answer with every kind of block, in parts, each once the test lets it go on (`goOn`). */
+  private readonly parts = [
+    'A page said it like this:\n\n> Three notes make a chord.\n> Two',
+    ' don’t:\n> - **root**\n> - *third*\n\n---\n\n| Kind | How it’s made | Instruments | Pronunciation | Abbreviation | How it sounds |\n|:--',
+    '-|---|---|---|:-:|---:|\n| Major | root, major third, fifth | everything | MAY-jer | `C` | bright |\n| Minor | root, minor third, fifth | slow songs<br>and sad ones | MY-ner | `Cm` | <b>dark</b> |\n\n1. Play the root.\n   - It names the chord.\n\n2. Add the others.',
+  ];
+  goOn = () => {};
   /** A model's name now stands for one on another computer. */
   moved = '';
   /** The model in memory, as `name:context`; loading one takes a moment. */
@@ -109,6 +116,16 @@ class FakeOllama {
         clearInterval(timer);
         this.stopped++;
       });
+      return;
+    }
+    if (/(^|\n)Show me/.test(last.content)) {
+      void (async () => {
+        for (const part of this.parts) {
+          line({ message: { content: part } });
+          await new Promise<void>((next) => (this.goOn = next));
+        }
+        done();
+      })();
       return;
     }
     if (last.role === 'user' && body.tools && /Attached: tab (t\d+)/.test(last.content)) {
@@ -453,6 +470,60 @@ for (const appearance of ['light', 'dark'] as const) {
       await expect(settings.getByRole('radio', { name: /^reader:4b/ })).toBeVisible();
       await settings.waitForTimeout(400);
       await settings.screenshot({ path: join(capturesDir, `settings-assistant-local-${appearance}.png`) });
+    } finally {
+      await app.close();
+    }
+  });
+}
+
+// #812.
+for (const appearance of ['light', 'dark'] as const) {
+  test(`A quotation, a divider and a table in an answer, in ${appearance}: drawn, also while it’s written; a wide table scrolls by itself, and no tag is one`, async () => {
+    const app = await launch(mkdtempSync(join(tmpdir(), 'chord-e2e-')), { CHORD_APPEARANCE: appearance });
+    mkdirSync(capturesDir, { recursive: true });
+    try {
+      const shell = await shellOf(app);
+      await runAction(shell, 'assistant.toggle');
+      const panel = shell.getByRole('complementary', { name: 'Assistant' });
+      await panel.getByRole('listitem').filter({ hasText: 'Ollama' }).getByRole('button', { name: 'Use this' }).click();
+      await panel.getByRole('button', { name: 'Got it' }).click();
+      await send(panel, 'Show me');
+
+      const quote = panel.getByRole('blockquote');
+      await expect(quote).toHaveText(/^Three notes make a chord\.\s+Two$/);
+      ollama.goOn();
+      await expect(quote.getByRole('listitem')).toHaveText(['root', 'third']);
+      await expect(panel.locator('hr')).toHaveCount(1);
+      // Its head is there before the line under it is.
+      const table = panel.getByRole('table');
+      await expect(table.getByRole('columnheader')).toHaveText(['Kind', 'How it’s made', 'Instruments', 'Pronunciation', 'Abbreviation', 'How it sounds']);
+      await expect(panel.getByText(/\|/)).toHaveCount(0);
+      await panel.screenshot({ path: join(capturesDir, `assistant-blocks-writing-${appearance}.png`) });
+      ollama.goOn();
+      await expect(table.getByRole('row')).toHaveCount(3);
+      await expect(table.getByRole('row').last().getByRole('cell')).toHaveText(['Minor', 'root, minor third, fifth', /^slow songs\s+and sad ones$/, 'MY-ner', 'Cm', '<b>dark</b>']);
+      await expect(table.locator('b')).toHaveCount(0);
+      ollama.goOn();
+      await expect(panel.getByRole('button', { name: 'Send', exact: true })).toBeVisible();
+      await expect(panel.getByText(/(^|\s)(>|---)|\|/)).toHaveCount(0);
+
+      // A point's bullets are in it, and the next point is the second.
+      await expect(panel.getByRole('listitem').filter({ hasText: 'Play the root.' }).getByRole('listitem')).toHaveText('It names the chord.');
+      await expect(panel.getByRole('list').filter({ hasText: 'Add the others.' })).toHaveJSProperty('start', 2);
+
+      // It's wider than the panel: it scrolls, and nothing around it does.
+      const scrolls = await table.evaluate((el) => {
+        const own = el.parentElement!;
+        own.scrollLeft = 10_000;
+        const around: string[] = [];
+        for (let p = own.parentElement; p; p = p.parentElement) if (p.scrollWidth > p.clientWidth && getComputedStyle(p).overflowX !== 'visible') around.push(p.className);
+        return { moved: own.scrollLeft, around };
+      });
+      expect(scrolls.moved).toBeGreaterThan(0);
+      expect(scrolls.around).toEqual([]);
+      await expect(table.getByRole('columnheader').last()).toBeInViewport();
+      await table.evaluate((el) => void (el.parentElement!.scrollLeft = 0));
+      await panel.screenshot({ path: join(capturesDir, `assistant-blocks-${appearance}.png`) });
     } finally {
       await app.close();
     }
