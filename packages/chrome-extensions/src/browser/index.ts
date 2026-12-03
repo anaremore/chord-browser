@@ -285,7 +285,7 @@ export class ElectronChromeExtensions extends EventEmitter {
     anchorRect: { x: number; y: number; width: number; height: number },
   ) {
     this.checkWebContentsArgument(tab)
-    this.api.browserAction.activateClick({ extensionId, tabId: tab.id, anchorRect })
+    this.api.browserAction.activateClick({ extensionId, tabId: tab.id, anchorRect }, true)
   }
 
   /** Chord: the extension's own items for its action button's context menu. */

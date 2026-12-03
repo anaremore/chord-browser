@@ -102,7 +102,7 @@ Extensions are told apart, and given what they ask for, as in Chrome.
 - **Removed:** `src/browser-action.ts` (`<browser-action-list>`) and `src/browser/partition.ts`: Chord used neither.
 
 **Limits, until Chord can ask for more permissions.** Chord refuses every `permissions.request`, and gives nothing for `activeTab`
-(Chrome lets an extension at the tab you click it on). So some extensions do less than in Chrome:
+(Chrome lets an extension at the tab you click it on) but that tab's address (below). So some extensions do less than in Chrome:
 
 - one with `cookies` whose sites are optional, or that has only `activeTab`, can't reach any cookies;
 - a Manifest V2 one with only `activeTab` can't use `tabs.insertCSS`;
@@ -110,3 +110,28 @@ Extensions are told apart, and given what they ask for, as in Chrome.
   - a page another extension lists for websites only (`matches`) isn't opened, nor any extension's from a website shown there;
   - a website framed inside the extension's own page can have that extension's own pages opened: which frame asked isn't known;
 - an API behind an optional permission (`contextMenus`, `notifications`, `webNavigation`, `cookies`, native messaging) isn't there.
+
+### A tab's address, title and icon (#743)
+
+They're for an extension with `tabs`, with host access to that site, or whose own page it is, as in Chrome. The rest of a tab (its ID,
+window, whether it's active, loading or playing) is every extension's.
+
+- **`src/browser/api/tab-access.ts`** *(new)*: the rule, for a whole tab and for a change; which address a tab has; and `activeTab`'s clicks.
+- **`src/browser/api/permissions.ts`**: `tabFor()`, which every tab that goes out goes through, and `clickedOn()`.
+- **`src/browser/router.ts`**: `sendToEach()` sends each extension what it may hear, or nothing. A rule says `tabs` when an answer or an event
+  has tabs in it. `test/tab-access.test.ts` runs each of them as an extension with no permissions, and checks that the rules say which.
+- **`src/browser/api/tabs.ts`**:
+  - `query()` by address or title finds only tabs it may see.
+  - `url` is the page that's there, as before: Electron's `getURL()` is the last address that came, and it doesn't say one still to come. So there's
+    no `pendingUrl`, and `tabs.create()` answers with an empty `url`.
+  - An icon is kept with the site it's from, and given only while the tab is there. Electron tells of a page's icons only when they aren't the
+    last it told of, and tells nothing for a page that failed to load.
+  - `onUpdated` says a new address together with `status`, as Chrome does, also for `pushState`.
+- **`src/browser/api/windows.ts`**: tabs only with `populate`, and from `create()`, as in Chrome.
+- **`src/browser/api/browser-action.ts`, `context-menus.ts`**: the tab sent with a click is as the extension may see it. With `activeTab`, your
+  click on its button or menu item shows it that tab's address, title and icon until the tab goes to another site, or fails to. It gives nothing more
+  (#744). A menu item's own `pageUrl`, `frameUrl`, `linkUrl` and `srcUrl` are given with the click, as in Chrome.
+- **A limit:** an extension's item on its own button's menu counts for the tab the library has as the active one. That can be a tab of yours that
+  lies under an agent's.
+- **Not changed, as in Chrome:** the tab in a message's `sender` is whole. It's Chromium's own, and is of the page or script that's
+  talking to its extension.
