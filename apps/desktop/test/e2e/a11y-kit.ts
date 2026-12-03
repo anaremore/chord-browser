@@ -148,6 +148,15 @@ export async function turnOnSidebarPeek(app: ElectronApplication, shell: Page): 
   await closeSettings(app);
 }
 
+/**
+ * Headless Weston (CI's Wayland) never says that a window has the keyboard (#340), though the page in it does. For what looks at both: once the
+ * shell is there, its windows say so. (Earlier there may be no window yet.)
+ */
+export async function windowsHaveKeys(app: ElectronApplication): Promise<void> {
+  if (process.env['XDG_SESSION_TYPE'] !== 'wayland') return;
+  await app.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows().forEach((w) => void (w.isFocused = () => true)));
+}
+
 /** Close the Settings window, so the browser window is the only one again. */
 export const closeSettings = (app: ElectronApplication) =>
   app.evaluate(({ BaseWindow, WebContentsView }) => {
