@@ -412,9 +412,9 @@ export function SidebarDnd({
           const { source, target, position } = event.operation;
           if (!source) return;
           const { state: s, chordId: c, windowId: w } = latest.current;
-          // On the page or a chord only with the pointer on it as it's drawn now. What dnd-kit has can be behind: it looks again
-          // only as the pointer moves, and measures late on a slow computer. A tab held still at a list's edge and let go there
-          // went into a split beside the page, with the pointer in the sidebar (#699's test on Windows).
+          // On the page or a chord only if the pointer's last move left it there, as it's drawn now. dnd-kit's own target can be
+          // an older move's: on a slow computer it can still be the one before. Seen in #699's test, where the system's pointer,
+          // at rest over the page, is heard between the test's moves.
           const seen = !(target?.type === 'frame' || target?.type === 'chord') || holds(target.element, position.current);
           const targetId = target && seen ? String(target.id) : '';
           const below = () => {
@@ -546,7 +546,10 @@ function SplitDropZone({ state, windowId, host }: { state: State; windowId: stri
       const { source, position } = event.operation;
       if (!source) return;
       const box = host.getBoundingClientRect();
-      const point = { x: position.current.x - box.left, y: position.current.y - box.top };
+      // Where this move goes, as the drop will have it: position.current is one move behind (as in SidebarDnd's onDragMove).
+      const x = event.to?.x ?? position.current.x + (event.by?.x ?? 0);
+      const y = event.to?.y ?? position.current.y + (event.by?.y ?? 0);
+      const point = { x: x - box.left, y: y - box.top };
       const inside = point.x >= 0 && point.y >= 0 && point.x <= box.width && point.y <= box.height;
       const next = inside ? splitDropFor(latest.current, windowId, String(source.id), point, { width: box.width, height: box.height }) : null;
       setDrop((d) => (JSON.stringify(d?.rect) === JSON.stringify(next?.rect) ? d : next));
