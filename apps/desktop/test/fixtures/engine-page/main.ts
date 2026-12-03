@@ -92,7 +92,7 @@ const api = {
             loudest = Math.max(loudest, Math.abs(samples[i]!));
           }
           talk.given.push({ samples: samples.length, hertz: Math.round((crossings / 2) * (16_000 / samples.length)), loudest });
-          return Promise.resolve({ text: `piece${talk.given.length}`, speech: true });
+          return Promise.resolve({ text: `piece${talk.given.length}`, speech: true, took: 0 });
         },
       }),
       show: (place, sign) => {
@@ -158,7 +158,7 @@ const api = {
     proxies.sync();
   },
   /** The whole engine with the real model: what it writes for each WAV at 16 kHz, in pieces of `seconds` at most, and how long each took. */
-  async write(folder: string, model: string, wavs: string[], { threads = 3, seconds = 10, live = false } = {}) {
+  async write(folder: string, model: string, wavs: string[], { threads = 3, seconds = 10, live = false, diesBefore = 0 } = {}) {
     const pinned = live ? NEMOTRON : PARAKEET;
     const tokens = readTokens(await readFile(join(model, 'tokens.txt'), 'utf8'));
     const engine = new DictationEngine({
@@ -174,10 +174,13 @@ const api = {
       const samples = new Int16Array(sound.buffer.slice(sound.byteOffset, sound.byteOffset + (sound.length & ~1)));
       if (live) {
         const copy = (from: number, to: number) => samples.slice(from, to);
+        engine.warm(session);
         let text = '';
         let heard = false;
         const took: number[] = [];
         for (let n = 0; stepCame(n, samples.length, true) && !problem; n++) {
+          // Another engine goes on from here.
+          if (n > 0 && n === diesBefore) enginePage()!.forcefullyCrashRenderer();
           const from = performance.now();
           await engine.write({ session, piece: n, ...stepSound(n, samples.length, copy) }).then(
             (written) => void ((text += written.text), (heard ||= written.speech)),
@@ -185,6 +188,7 @@ const api = {
           );
           took.push(Math.round(performance.now() - from));
         }
+        engine.finish(session);
         wrote.push({ words: text.trim(), speech: heard, times: took });
         continue;
       }

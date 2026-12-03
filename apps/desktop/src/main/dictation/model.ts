@@ -13,7 +13,7 @@ const hasModel = (folder: string): boolean => ['encoder.data', 'tokens.txt'].eve
 /** The models that are here, and the one for this computer until you choose. */
 export const modelsHere = (root: string): { here: DictationKind[]; suits: DictationKind } => ({
   here: DICTATION_KINDS.filter((kind) => hasModel(modelFolder(root, kind))),
-  suits: dictationDefault({ cores: availableParallelism(), memoryGB: totalmem() / 2 ** 30, intelMac: process.platform === 'darwin' && process.arch === 'x64' }),
+  suits: dictationDefault({ cores: availableParallelism(), memoryGB: totalmem() / 2 ** 30, mac: process.platform !== 'darwin' ? null : process.arch === 'arm64' ? 'apple' : 'intel' }),
 });
 
 /** The one that's used now. One you chose is never changed for another: while it isn't here there's none. */

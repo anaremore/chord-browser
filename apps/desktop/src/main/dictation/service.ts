@@ -33,6 +33,8 @@ export interface DictationServiceDeps {
   /** The models' folder, and the one that's used now; null when there's none. */
   models: string;
   model(): DictationKind | null;
+  /** The other way to write is chosen, if its model is here; otherwise Settings is opened where it's chosen. */
+  after(): void;
   /** The folders with the pages' own files, in the app. */
   engine: string;
   microphone: string;
@@ -48,6 +50,7 @@ function startAfter(gone: Promise<unknown>, start: (ended: () => void) => Engine
   });
   return {
     send: (piece) => run!.send(piece),
+    forget: () => run?.forget(),
     end: () => {
       over = true;
       run?.end();
@@ -62,6 +65,11 @@ class Engines {
   private gone: Promise<unknown> | null = null;
 
   constructor(private readonly deps: DictationServiceDeps) {}
+
+  /** The one that's made, if any. */
+  get kind(): DictationKind | null {
+    return this.now?.kind ?? null;
+  }
 
   get(kind: DictationKind): DictationEngine {
     if (this.now?.kind === kind) return this.now.engine;
@@ -89,16 +97,23 @@ class Engines {
     const { now } = this;
     this.now = null;
     if (now) {
-      const gone = Promise.all([this.gone, now.engine.stop()]).then(() => {
+      const { engine } = now;
+      const stopped = engine.stop();
+      // However long that takes: the next one's gigabyte waits for it, and its own limit says that it's too slow.
+      const gone = Promise.all([this.gone, stopped.then((all) => (all ? undefined : engine.gone()))]).then(() => {
         if (this.gone === gone) this.gone = null;
       });
       this.gone = gone;
+      return stopped;
     }
-    return this.gone ?? Promise.resolve();
+    return Promise.resolve();
   }
 }
 
 export class DictationService {
+  /** *Write when I stop instead*: this dictation is written to its end first. */
+  private letsFinish = false;
+
   private constructor(
     private readonly session: Dictation,
     private readonly engines: Engines,
@@ -111,6 +126,7 @@ export class DictationService {
   /** Null in a build without dictation (`Dictation.make`). */
   static make(deps: DictationServiceDeps): DictationService | null {
     const engines = new Engines(deps);
+    let ended = () => {};
     const shellOf = (place: DictationPlace) => {
       const contents = deps.window(place.window)?.shell.webContents;
       // The session ends a dictation whose sign can't be shown.
@@ -132,7 +148,10 @@ export class DictationService {
         },
         capture: (heard) => openMicrophone({ app: deps.microphone, proxies: deps.proxies }, heard),
         writer: () => engines.get(deps.model()!),
-        show: (place, sign) => send(shellOf(place), 'dictation:sign', sign),
+        show: (place, sign) => {
+          send(shellOf(place), 'dictation:sign', sign);
+          if (sign.is === 'off' || sign.is === 'failed') ended();
+        },
         put: (place, text, how) => {
           const contents = shellOf(place);
           if (deps.chat(place.window) !== place.chat) throw new Error('another chat is open');
@@ -144,7 +163,15 @@ export class DictationService {
       },
       { packaged: app.isPackaged },
     );
-    return session && new DictationService(session, engines, deps);
+    if (!session) return null;
+    const service = new DictationService(session, engines, deps);
+    ended = () =>
+      queueMicrotask(() => {
+        if (!service.letsFinish) return;
+        service.letsFinish = false;
+        service.modelChanged();
+      });
+    return service;
   }
 
   act(windowId: string, action: DictationAction): Started | null {
@@ -164,6 +191,12 @@ export class DictationService {
         break;
       case 'again':
         this.session.again(windowId);
+        break;
+      case 'after':
+        // What you've said so far is written all the same.
+        this.session.done(windowId);
+        this.letsFinish = this.session.busy;
+        this.deps.after();
         break;
       case 'settings': {
         const address = DICTATION_SETTINGS[process.platform];
@@ -191,8 +224,10 @@ export class DictationService {
     this.session.cancel(windowId);
   }
 
-  /** Another model is used from now on: what's under way is over, and the engine goes. */
+  /** You may have chosen another model. If it's another than the one that writes, what's under way is over and the engine goes; with *Write when I stop instead* once it's over. */
   modelChanged(): void {
+    if (this.engines.kind === null || this.engines.kind === this.deps.model()) return;
+    if (this.letsFinish && this.session.busy) return;
     this.session.cancelAll();
     void this.engines.stop();
   }

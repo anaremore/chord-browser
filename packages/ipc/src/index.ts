@@ -2302,8 +2302,8 @@ interface EventPayloads {
   'assistant:state': AssistantView;
   /** What the message box shows of a dictation started in it, ten times a second while it listens. */
   'dictation:sign': DictationSign;
-  /** Words for the box: all of them at the cursor, more after the last ones as you talk, or those taken out again (you cancelled). */
-  'dictation:words': { text: string; how: 'all' | 'more' | 'back' };
+  /** Words for the box: all of them at the cursor, more after the last ones as you talk, the whole of those as it ends, or those taken out again (you cancelled). */
+  'dictation:words': { text: string; how: 'all' | 'more' | 'whole' | 'back' };
   /** The frame changes size by its snapshot (ARCHITECTURE.md §5): pictures of the pages to show, move, then drop. */
   'frame:snapshot': FrameSnapshotEvent;
   /** An import from another browser, to the view that started it. */
@@ -2451,7 +2451,7 @@ export interface ShellApi {
   dictation: {
     act(action: DictationAction): Promise<'started' | 'busy' | 'no' | null>;
     onSign(listener: (sign: DictationSign) => void): () => void;
-    onWords(listener: (words: { text: string; how: 'all' | 'more' | 'back' }) => void): () => void;
+    onWords(listener: (words: { text: string; how: 'all' | 'more' | 'whole' | 'back' }) => void): () => void;
   };
   /** Stop a tab's share (its sidebar row shows it's sharing), or the shares of a tab that's being shared. */
   share: { stop(nodeId: string): Promise<void> };

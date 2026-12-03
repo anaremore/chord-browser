@@ -24,7 +24,7 @@ class Microphone {
 
 interface Given extends EnginePiece {
   /** `speech`: whether there's any in it. */
-  says(text: string, speech?: boolean): void;
+  says(text: string, speech?: boolean, took?: number): void;
   fails(problem?: ConstructorParameters<typeof EngineError>[0]): void;
 }
 
@@ -38,7 +38,7 @@ function setup({ takes = 'pieces' as 'pieces' | 'steps' | 'all' } = {}) {
   const writer = {
     takes,
     warm: vi.fn((session: number) => void log.push(`warm ${session}`)),
-    write: vi.fn((piece: EnginePiece) => new Promise<Written>((done, fail) => void given.push({ ...piece, says: (text, speech = true) => done({ text, speech }), fails: (problem = 'crashed') => fail(new EngineError(problem)) }))),
+    write: vi.fn((piece: EnginePiece) => new Promise<Written>((done, fail) => void given.push({ ...piece, says: (text, speech = true, took = 400) => done({ text, speech, took }), fails: (problem = 'crashed') => fail(new EngineError(problem)) }))),
     finish: vi.fn((session: number) => void log.push(`finish ${session}`)),
     cancel: vi.fn((session: number) => void log.push(`cancel ${session}`)),
   };
@@ -57,7 +57,7 @@ function setup({ takes = 'pieces' as 'pieces' | 'steps' | 'all' } = {}) {
       if (sign.is !== 'listening' || signs.get(place.window)?.is !== 'listening') log.push(`${place.window} ${sign.is}`);
       signs.set(place.window, sign);
     },
-    put: (place, text, how) => void words.push(how === 'all' ? [place, text] : [place, `+${text}`]),
+    put: (place, text, how) => void words.push([place, `${{ all: '', more: '+', whole: '=' }[how]}${text}`]),
     takeBack: (place) => void words.push([place, '-']),
   };
   const dictation = Dictation.make(deps, { packaged: false })!;
@@ -1015,6 +1015,48 @@ describe('words as you talk', () => {
     expect(t.words.at(-1)).toEqual([A, '+ Mm. Yeah.']);
   });
 
+  it.each<[string, number[], number | null]>([
+    ['three running that take longer than they last', [900, 1200, 1200, 1200], 3],
+    ['two, a quick one, and two', [900, 1200, 1200, 500, 1200, 1200], null],
+    ['one that takes three times as long', [900, 3400], 1],
+    ['the first, which may have waited for the engine', [9000, 900], null],
+  ])('too slow for words as you talk: %s', async (_what, times, at) => {
+    const t = steps();
+    t.talk(seconds(times.length));
+    for (const [i, took] of times.entries()) {
+      t.given[i]!.says(` ${i}`, true, took);
+      await settle();
+      t.microphone().heard.samples(sound());
+      expect(Boolean((t.sign() as { slow?: boolean }).slow), String(i)).toBe(at !== null && i >= at);
+    }
+    // It goes on, and says so to the end and after it: the words are all there.
+    t.done();
+    for (const given of t.given.slice(times.length)) given.says('', false, 500);
+    expect(t.sign()).toEqual(at === null ? { is: 'working' } : { is: 'working', slow: true });
+    await settle();
+    expect([t.sign(), t.words.length]).toEqual([at === null ? { is: 'off' } : { is: 'off', slow: true }, times.length]);
+  });
+
+  it('it’s found out only as it’s written to its end', async () => {
+    const t = steps();
+    t.talk(seconds(4));
+    t.done();
+    for (const given of t.given.slice(0, 4)) given.says(' a', true, 2000);
+    await settle();
+    expect(t.sign()).toEqual({ is: 'working', slow: true });
+  });
+
+  it('what stays is tidied as it ends, once: what showed as you talked is as it came', async () => {
+    const t = steps();
+    t.talk(1);
+    // A price in two steps: nobody could know at the first.
+    t.given[0]!.says(' It costs less than$');
+    t.done();
+    for (const given of t.given.slice(1)) given.says(given.piece === 1 ? '6.' : '', given.piece === 1);
+    await settle();
+    expect([t.words.map(([, text]) => text), t.sign()]).toEqual([['+It costs less than$', '+6.', '=It costs less than $6.'], { is: 'off' }]);
+  });
+
   it('nothing but noise: nothing in the box, and its words are offered', async () => {
     const t = steps();
     t.talk(1);
@@ -1104,6 +1146,8 @@ describe('the steps', () => {
     const all = Int16Array.from({ length }, (_, i) => (i % 30_000) + 1);
     return (from: number, to: number) => all.slice(from, to);
   };
+  it('half a second of silence on either side: the first word and the last are whole', () => expect([LEAD, TAIL]).toEqual([8000, 8000]));
+
   it('together they’re all of the sound, once, after half a second of silence and with at least that after it', () => {
     for (const length of [1, 1600, stepEnd(0) - 1, stepEnd(0), stepEnd(0) + 1, stepEnd(3) - TAIL, stepEnd(3) - TAIL + 1, stepEnd(3), 8 * DICTATION_RATE]) {
       const parts: Int16Array[] = [];

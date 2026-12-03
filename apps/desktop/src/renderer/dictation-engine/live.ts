@@ -45,7 +45,7 @@ interface Ear<Memory, State> {
 }
 
 /** Writes steps down, in order. One that isn't the next of what it has heard starts over, with what came before it. */
-export function writer<Memory, State>(model: LiveModel<Memory, State>, blank: number): (step: Step) => Promise<number[]> {
+export function writer<Memory, State>(model: LiveModel<Memory, State>, blank: number): { write(step: Step): Promise<number[]>; forget(): void } {
   let ear: Ear<Memory, State> | null = null;
 
   async function listen(to: Ear<Memory, State>, samples: Int16Array): Promise<number[]> {
@@ -74,7 +74,7 @@ export function writer<Memory, State>(model: LiveModel<Memory, State>, blank: nu
     return said;
   }
 
-  return async ({ session, piece, samples, before }) => {
+  const write = async ({ session, piece, samples, before }: Step): Promise<number[]> => {
     let now = ear;
     // Until it's through: one that failed has heard nobody knows what.
     ear = null;
@@ -88,5 +88,7 @@ export function writer<Memory, State>(model: LiveModel<Memory, State>, blank: nu
     ear = now;
     return said;
   };
+  // What you said isn't kept for when you talk again.
+  return { write, forget: () => void (ear = null) };
 }
 

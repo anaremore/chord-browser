@@ -545,6 +545,16 @@ test.describe('with the real model that writes as you talk', () => {
     expect(wrote[1]!.words).toBe(wrote[0]!.words);
   });
 
+  test('the engine is gone in the middle: another goes on, and the words are the same', async () => {
+    const sound = join(share!, 'speech.wav');
+    const whole = (await write([sound])).wrote[0]!;
+    for (const diesBefore of [1, 3]) {
+      const { wrote, problem } = await write([sound], { diesBefore });
+      console.log(`the live model, with another engine from step ${diesBefore}:`, JSON.stringify(wrote[0]));
+      expect([problem, wrote[0]!.words]).toEqual([null, whole.words]);
+    }
+  });
+
   // By hand, as above.
   test('the test clips', async () => {
     const clips = join(share!, 'clips');
