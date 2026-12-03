@@ -240,9 +240,7 @@ export class Dictation {
     const session = this.of(window);
     if (!session) return;
     // After a failure the words that came stay: what's closed is its line.
-    const back = session.said !== '' && session.is !== 'failed';
-    this.drop(session);
-    if (back) quietly(() => this.deps.takeBack(session.place));
+    this.drop(session, session.said !== '' && session.is !== 'failed');
   }
 
   /** The window's box is another chat's now, or there's none (null): over, if it was for another. */
@@ -528,8 +526,8 @@ export class Dictation {
     this.show(session, { is: 'failed', why, kept, left: session.left });
   }
 
-  /** Over, with nothing left of it. */
-  private drop(session: Session): void {
+  /** Over, with nothing left of it. `back`: nor in the box. */
+  private drop(session: Session, back = false): void {
     // It's over already, and another may have the box by now.
     if (this.session !== session) return;
     this.session = null;
@@ -537,6 +535,7 @@ export class Dictation {
     this.shut(session);
     this.wipe(session);
     quietly(() => session.writer.cancel(session.id));
+    if (back) quietly(() => this.deps.takeBack(session.place));
     // Someone told of it may have started another there: its sign stays.
     if (this.of(session.place.window)) return;
     quietly(() => this.deps.show(session.place, { is: 'off' }));
