@@ -79,7 +79,6 @@ const api = {
       capture: (heard) => openMicrophone({ app: folder, proxies, allows: () => Promise.resolve(true) }, heard),
       writer: () => ({
         pieces: true,
-        leavesOut: false,
         warm: () => undefined,
         finish: () => undefined,
         cancel: () => undefined,
@@ -91,7 +90,7 @@ const api = {
             loudest = Math.max(loudest, Math.abs(samples[i]!));
           }
           talk.given.push({ samples: samples.length, hertz: Math.round((crossings / 2) * (16_000 / samples.length)), loudest });
-          return Promise.resolve(`piece${talk.given.length}`);
+          return Promise.resolve({ text: `piece${talk.given.length}`, speech: true });
         },
       }),
       show: (place, sign) => {
@@ -156,14 +155,14 @@ const api = {
     proxies.sync();
   },
   /** The whole engine with the real model: what it writes for each WAV at 16 kHz, in pieces of `seconds` at most, and how long each took. */
-  async write(folder: string, model: string, wavs: string[], { threads = 3, seconds = 10, anyway = false } = {}) {
+  async write(folder: string, model: string, wavs: string[], { threads = 3, seconds = 10 } = {}) {
     const tokens = readTokens(await readFile(join(model, 'tokens.txt'), 'utf8'));
     const engine = new DictationEngine({
       start: (said, ended) => startEnginePage({ app: folder, model, threads, proxies }, said, ended),
       lowMemory: () => false,
       words: (said) => toWords(said, tokens),
     });
-    const wrote: { words: string; times: number[] }[] = [];
+    const wrote: { words: string; speech: boolean; times: number[] }[] = [];
     let problem: string | null = null;
     for (const [session, wav] of wavs.entries()) {
       const file = await readFile(wav);
@@ -171,16 +170,17 @@ const api = {
       const samples = new Int16Array(sound.buffer.slice(sound.byteOffset, sound.byteOffset + (sound.length & ~1)));
       const size = seconds * 16_000;
       const words: string[] = [];
+      let speech = false;
       const times: number[] = [];
       for (let i = 0; i * size < samples.length && !problem; i++) {
         const from = performance.now();
-        await engine.write({ session, piece: i, samples: samples.slice(i * size, (i + 1) * size), anyway }).then(
-          (text) => words.push(text),
+        await engine.write({ session, piece: i, samples: samples.slice(i * size, (i + 1) * size) }).then(
+          (written) => void (words.push(written.text), (speech ||= written.speech)),
           (error: unknown) => (problem = String((error as { problem?: string }).problem)),
         );
         times.push(Math.round(performance.now() - from));
       }
-      wrote.push({ words: words.join(' '), times });
+      wrote.push({ words: words.join(' '), speech, times });
     }
     return { wrote, problem, stopped: await engine.stop() };
   },

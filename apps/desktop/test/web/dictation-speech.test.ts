@@ -1,6 +1,6 @@
-/** Whether anyone speaks in a piece (S21, renderer/dictation-engine/speech.ts), with the detector faked. dictation-engine.spec.ts has the real one. */
-import { expect, it } from 'vitest';
-import { hasSpeech, SPEECH, type Detect } from '../../src/renderer/dictation-engine/speech';
+/** Whether anyone speaks in a piece (S21, renderer/dictation-engine/speech.ts), with the detector faked. dictation-detector.test.ts has the real one. */
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { DETECT_MS, hasSpeech, SPEECH, speechIn, type Detect } from '../../src/renderer/dictation-engine/speech';
 
 /** Says `likely` for each frame in turn, and keeps what it's given. */
 function detector(likely: number[]) {
@@ -24,12 +24,35 @@ it('every sample once, with the 64 before it, the last frame made whole with sil
 
 it('once, at the limit, is enough, and nothing after it is looked at', async () => {
   const sound = new Int16Array(512 * 5);
-  for (const [likely, speech, frames] of [[[0.1, SPEECH], true, 2], [[SPEECH - 0.001, 0.1, 0.1, 0.1, 0.1], false, 5], [[0, 0, 0, 0, 0.9], true, 5], [[0, Number.NaN], true, 2]] as const) {
+  for (const [likely, speech, frames] of [[[0.1, SPEECH], true, 2], [[SPEECH - 0.001, 0.1, 0.1, 0.1, 0.1], false, 5], [[0, 0, 0, 0, 0.9], true, 5], [[0, Number.NaN], true, 2], [[0, 0, -1], true, 3]] as const) {
     const { given, detect } = detector([...likely]);
     expect([await hasSpeech(sound, detect), given.length]).toEqual([speech, frames]);
   }
 });
 
-it('a detector that fails is the caller’s to answer', async () => {
-  await expect(hasSpeech(new Int16Array(512), () => Promise.reject(new Error('no')))).rejects.toThrow('no');
+describe('whether there’s speech, as far as can be told', () => {
+  afterEach(() => void vi.useRealTimers());
+  const sound = new Int16Array(1024);
+  it('only a detector that’s sure says there’s none', async () => {
+    expect(await speechIn(sound, detector([]).detect)).toBe(false);
+    expect(await speechIn(sound, detector([0, 1]).detect)).toBe(true);
+    expect(await speechIn(sound, null)).toBe(true);
+    expect(await speechIn(sound, () => Promise.reject(new Error('no')))).toBe(true);
+    expect(await speechIn(sound, () => { throw new Error('no'); })).toBe(true);
+    // In the middle of it.
+    let frames = 0;
+    expect(await speechIn(sound, () => (++frames === 2 ? Promise.reject(new Error('no')) : Promise.resolve({ likely: 0, memory: new Float32Array(256) })))).toBe(true);
+  });
+  it('one that never answers is waited for so long, and no longer', async () => {
+    vi.useFakeTimers();
+    let speech: boolean | null = null;
+    void speechIn(sound, () => new Promise(() => undefined)).then((answer) => (speech = answer));
+    await vi.advanceTimersByTimeAsync(DETECT_MS - 1);
+    expect(speech).toBeNull();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(speech).toBe(true);
+    // One that has answered leaves no timer.
+    await speechIn(sound, detector([]).detect);
+    expect(vi.getTimerCount()).toBe(0);
+  });
 });

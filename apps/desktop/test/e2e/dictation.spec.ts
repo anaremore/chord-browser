@@ -16,7 +16,7 @@ failOnMainErrors();
 const TOKENS = ['▁with', '▁the', '▁other', '▁one', '.', '<blk>'].map((token, i) => `${token} ${i}`).join('\n');
 const WORKER = `postMessage('up'); addEventListener('message', (e) => { const port = e.ports[0]; port.onmessage = ({ data }) => {
   if (!data.samples) return port.postMessage({ says: 'ready' });
-  port.postMessage({ says: 'tokens', session: data.session, piece: data.piece, tokens: Uint16Array.from(data.piece === 0 ? [0, 1, 2, 3, 4] : []) });
+  port.postMessage({ says: 'tokens', session: data.session, piece: data.piece, tokens: Uint16Array.from(data.piece === 0 ? [0, 1, 2, 3, 4] : []), speech: true });
 }; }, { once: true });`;
 
 let root: string;
@@ -25,14 +25,17 @@ let shell: Page;
 let panel: Locator;
 let box: Locator;
 
+/** A worker that finds no speech in any sound, and writes words for it all the same. */
+const HEARS_NONE = WORKER.replace('speech: true', 'speech: false');
+
 /** `real`: the real engine and model, and this recording as the microphone. */
-async function open(microphone: boolean, real?: { model: string; sound: string }): Promise<void> {
+async function open(microphone: boolean, real?: { model: string; sound: string }, worker = WORKER): Promise<void> {
   root = mkdtempSync(join(tmpdir(), 'chord-dictation-'));
   const engine = join(root, 'main/dictation-engine');
   cpSync(join(appDir, 'out/main/dictation-engine'), engine, { recursive: true });
   mkdirSync(join(root, 'preload'));
   cpSync(join(appDir, 'out/preload/dictation-port.cjs'), join(root, 'preload/dictation-port.cjs'));
-  if (!real) writeFileSync(join(engine, 'engine.js'), WORKER);
+  if (!real) writeFileSync(join(engine, 'engine.js'), worker);
   mkdirSync(join(root, 'model'));
   writeFileSync(join(root, 'model/tokens.txt'), TOKENS);
   writeFileSync(join(root, 'model/encoder.data'), '');
@@ -210,6 +213,22 @@ test('another chat and Ctrl+. end it, and nothing is written down; ✕ and ✓ l
   await listen();
   await click(panel.getByRole('button', { name: 'Done dictating' }));
   await expect(box).toHaveValue('with the other one.');
+  await expect(box).toBeFocused();
+});
+
+test('words with no speech behind them aren’t put in the box, and are if you say so', async () => {
+  await open(true, undefined, HEARS_NONE);
+  await box.fill('Compare this');
+  await click(panel.getByRole('button', { name: 'Dictate' }));
+  await expect(panel.getByText('0:01')).toBeVisible();
+  await press('Enter');
+  const line = panel.getByRole('alert');
+  await expect(line).toContainText('Maybe heard: “with the other one.”');
+  await panel.screenshot({ path: join(capturesDir, 'dictation-left-out.png') });
+  await expect(box).toHaveValue('Compare this');
+  await click(line.getByRole('button', { name: 'Put it in' }));
+  await expect(box).toHaveValue('Compare this with the other one.');
+  await expect(line).toHaveCount(0);
   await expect(box).toBeFocused();
 });
 

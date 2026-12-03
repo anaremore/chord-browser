@@ -20,12 +20,10 @@ export interface EnginePiece {
   session: number;
   piece: number;
   samples: Int16Array;
-  /** Written down whether there's speech in it or not (renderer/dictation-engine/speech.ts). */
-  anyway: boolean;
 }
 
-/** What an engine says: that its model is loaded, that it couldn't start, a piece's tokens, or that it couldn't do that piece. */
-export type EngineSays = { says: 'ready' } | { says: 'cant' } | { says: 'tokens'; session: number; piece: number; tokens: Uint16Array } | { says: 'failed'; session: number; piece: number };
+/** What an engine says: that its model is loaded, that it couldn't start, a piece's tokens and whether there's speech in it at all, or that it couldn't do that piece. */
+export type EngineSays = { says: 'ready' } | { says: 'cant' } | { says: 'tokens'; session: number; piece: number; tokens: Uint16Array; speech: boolean } | { says: 'failed'; session: number; piece: number };
 
 /** An engine that's been started. */
 export interface EngineRun {
@@ -41,6 +39,12 @@ export interface EngineDeps {
   lowMemory(loaded: boolean): boolean;
   /** Token numbers as words; null when one isn't in the model's list. */
   words(tokens: Uint16Array): string | null;
+}
+
+/** A piece's words. Without `speech` in it they may be nobody's: the engine writes some for noise. */
+export interface Written {
+  text: string;
+  speech: boolean;
 }
 
 /** Why a piece has no words. */
@@ -70,7 +74,7 @@ interface Job extends EnginePiece {
   /** The engine said it can't start: why is asked once it has gone. */
   cant: boolean;
   cancelled: boolean;
-  done(text: string): void;
+  done(written: Written): void;
   fail(error: EngineError): void;
 }
 
@@ -87,17 +91,16 @@ export function engineSays(message: unknown): EngineSays | null {
   if (!message || typeof message !== 'object') return null;
   const m = message as Record<string, unknown>;
   if (m['says'] === 'ready' || m['says'] === 'cant') return { says: m['says'] };
-  const { session, piece, tokens } = m;
+  const { session, piece, tokens, speech } = m;
   if (!Number.isSafeInteger(session) || !Number.isSafeInteger(piece)) return null;
   if (m['says'] === 'failed') return { says: 'failed', session: session as number, piece: piece as number };
-  if (m['says'] !== 'tokens' || !(tokens instanceof Uint16Array)) return null;
-  return { says: 'tokens', session: session as number, piece: piece as number, tokens };
+  if (m['says'] !== 'tokens' || !(tokens instanceof Uint16Array) || typeof speech !== 'boolean') return null;
+  return { says: 'tokens', session: session as number, piece: piece as number, tokens, speech };
 }
 
 export class DictationEngine implements Writer {
   /** It takes pieces while you talk (session.ts, `Writer`). */
   readonly pieces = true;
-  readonly leavesOut = true;
   private run: Run | null = null;
   private job: Job | null = null;
   private readonly waiting: Job[] = [];
@@ -130,7 +133,7 @@ export class DictationEngine implements Writer {
   }
 
   /** A piece's words. Pieces are done in the order they're given, one at a time. Rejects with an EngineError. */
-  write(piece: EnginePiece): Promise<string> {
+  write(piece: EnginePiece): Promise<Written> {
     return new Promise((done, fail) => {
       const settled = <T>(tell: (value: T) => void) => (value: T) => {
         tell(value);
@@ -241,7 +244,7 @@ export class DictationEngine implements Writer {
     if (!run.ready) return;
     this.limit(run, PIECE_MS);
     try {
-      run.engine.send({ session: job.session, piece: job.piece, samples: job.samples, anyway: job.anyway });
+      run.engine.send({ session: job.session, piece: job.piece, samples: job.samples });
     } catch {
       this.failed('crashed');
     }
@@ -279,10 +282,10 @@ export class DictationEngine implements Writer {
     // One answer for each piece, and nothing else. (It's loaded, so the piece in hand has been given to it.)
     if (!m || m.says === 'ready' || m.says === 'cant' || !job || m.session !== job.session || m.piece !== job.piece) return this.failed('crashed');
     const text = m.says === 'tokens' && m.tokens.length <= mostTokens(job.samples.length) ? this.deps.words(m.tokens) : null;
-    if (text === null) return this.failed('crashed');
+    if (text === null || m.says !== 'tokens') return this.failed('crashed');
     this.limit(run, null);
     this.job = null;
-    if (!job.cancelled) job.done(text);
+    if (!job.cancelled) job.done({ text, speech: m.speech });
     this.next();
   }
 

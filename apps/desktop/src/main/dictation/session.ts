@@ -8,13 +8,13 @@
  *   anything else is done about it.
  * - Closing and wiping come first, and nothing outside can stop them: a box, a writer or a capture that throws changes no end. A sign
  *   that can't be shown ends it: the microphone is never open with nothing to show for it.
- * - The audio is wiped at every end but two: after the writing failed, and after no speech was found in it, it's kept for two minutes at most,
- *   to try again or to write it down anyway.
+ * - The audio is wiped at every end but one: after the writing failed it's kept for *Try again*, for two minutes at most. So are words that
+ *   were left out, for *Put it in*, without the audio.
  * - The words go once, to the box it started in. Nothing that comes late, for another dictation or after its end, counts.
  */
 import { DICTATION_MAX_SECONDS, DICTATION_RATE, dictationBuilt, type DictationProblem, type DictationSign } from '@chord/core';
 import { HeldAudio } from './audio';
-import { EngineError, type EnginePiece } from './engine';
+import { EngineError, type EnginePiece, type Written } from './engine';
 
 /** The box it was started in. */
 export interface DictationPlace {
@@ -46,11 +46,9 @@ export interface Heard {
 export interface Writer {
   /** Whether it takes pieces while you talk. Otherwise it gets all of it as one, at the end. */
   readonly pieces: boolean;
-  /** Whether a piece with no speech in it isn't written down, unless it's told to. */
-  readonly leavesOut: boolean;
   warm(session: number): void;
   /** Always settles, in its own time limits: the session waits for it as long as it takes. */
-  write(piece: EnginePiece): Promise<string>;
+  write(piece: EnginePiece): Promise<Written>;
   /** The last piece has been given. */
   finish(session: number): void;
   cancel(session: number): void;
@@ -89,7 +87,7 @@ export const KEPT_MS = 120_000;
 /**
  * Quieter than this, from 0 to 1, there's no sound at all: a muted or dead microphone, 80 dB under the loudest there can be. Only that
  * isn't given to the engine. Anything else is: a level that's too high would lose what someone said, and not say so. The engine then
- * looks for speech in it before it writes (speech.ts).
+ * writes a word or two for some noise with nobody talking, which is what `Written.speech` is for.
  */
 export const QUIET = 0.0001;
 
@@ -106,6 +104,7 @@ interface Piece {
   to: number;
   /** Null until it's been written down. */
   text: string | null;
+  speech: boolean;
 }
 
 interface Session {
@@ -122,8 +121,8 @@ interface Session {
   /** The audio before this is in pieces. */
   cut: number;
   problem: DictationProblem | null;
-  /** Nothing was heard, and you asked for it to be written down all the same. */
-  anyway: boolean;
+  /** Words written for sound with no speech in it: not in the box, and offered. */
+  left: string;
   /** The window has the keyboard. */
   focused: boolean;
   /** It opened in a window without it, and is over unless that comes back. */
@@ -163,7 +162,7 @@ export class Dictation {
     // Someone told that the last one is over may have started another.
     if (this.session) return 'no';
     // A copy: the words go where it was started, whatever the caller does with its own.
-    const session: Session = { place: { ...place }, writer, audio: new HeldAudio(), id: ++this.ids, is: 'asking', capture: null, closed: false, pieces: [], cut: 0, problem: null, anyway: false, focused: true, alone: null, stall: null, timer: null };
+    const session: Session = { place: { ...place }, writer, audio: new HeldAudio(), id: ++this.ids, is: 'asking', capture: null, closed: false, pieces: [], cut: 0, problem: null, left: '', focused: true, alone: null, stall: null, timer: null };
     session.timer = setTimeout(() => this.fail(session, 'missing', false), ASK_MS);
     this.session = session;
     // The sign first: the microphone never opens with nothing to show for it.
@@ -247,16 +246,23 @@ export class Dictation {
     this.quitting = false;
   }
 
-  /** The same audio once more, after the writing failed: only what hasn't been written down yet. After nothing was heard: all that had sound in it, speech or not. */
+  /** Once more, after it failed: what was left out goes in the box, or the same audio is written down, only what hasn't been yet. */
   again(window: string): boolean {
     const session = this.of(window);
-    if (session?.is !== 'failed' || session.problem === null) return false;
+    if (session?.is !== 'failed') return false;
+    if (session.left) {
+      try {
+        this.deps.put(session.place, session.left);
+      } catch {
+        // Not in the box, and still offered.
+        return false;
+      }
+      this.drop(session);
+      return true;
+    }
+    if (session.problem === null) return false;
     this.clear(session);
     session.is = 'working';
-    if (session.problem === 'nothing') {
-      session.anyway = true;
-      for (const piece of session.pieces) if (this.sounds(session, piece)) piece.text = null;
-    }
     session.problem = null;
     if (!this.show(session, { is: 'working' })) return false;
     quietly(() => session.writer.warm(session.id));
@@ -379,20 +385,14 @@ export class Dictation {
 
   /** Pieces to write down, of what has come. The rest of it too when that's `all`. */
   private cut(session: Session, all: boolean): void {
-    const { pieces } = session;
+    const { audio, pieces } = session;
     for (let to = this.next(session, all); to !== null; to = this.next(session, all)) {
-      const piece: Piece = { from: session.cut, to, text: null };
-      if (!this.sounds(session, piece)) piece.text = '';
+      const piece: Piece = { from: session.cut, to, text: audio.peak(session.cut, to) < QUIET ? '' : null, speech: true };
       session.cut = to;
       pieces.push(piece);
       // After one that failed there's no use in more now. They're written down with it on *Try again*.
       if (piece.text === null && session.problem === null) this.write(session, piece);
     }
-  }
-
-  /** Whether there's any sound in it at all. */
-  private sounds({ audio }: Session, { from, to }: Piece): boolean {
-    return audio.peak(from, to) >= QUIET;
   }
 
   private next({ audio, writer, cut }: Session, all: boolean): number | null {
@@ -407,10 +407,10 @@ export class Dictation {
       what();
       this.settle(session);
     };
-    const given = { session: id, piece: session.pieces.indexOf(piece), samples: session.audio.copy(piece.from, piece.to), anyway: session.anyway };
+    const given = { session: id, piece: session.pieces.indexOf(piece), samples: session.audio.copy(piece.from, piece.to) };
     // In a promise of its own: one that throws has failed.
-    new Promise<string>((done) => done(session.writer.write(given))).then(
-      (text) => answered(() => (piece.text = text))(),
+    new Promise<Written>((done) => done(session.writer.write(given))).then(
+      ({ text, speech }) => answered(() => void ((piece.text = text), (piece.speech = speech)))(),
       (error: unknown) => answered(() => (session.problem ??= error instanceof EngineError && error.problem === 'memory' ? 'memory' : 'engine'))(),
     );
   }
@@ -420,16 +420,23 @@ export class Dictation {
     if (!session.closed) return;
     if (session.problem) return this.fail(session, session.problem, true);
     if (session.pieces.some((piece) => piece.text === null)) return;
-    const text = tidy(session.pieces.map((piece) => piece.text!));
-    // What was left out for having no speech in it is kept, as after a failure: it may have been a soft voice.
-    if (!text) return this.fail(session, 'nothing', session.writer.leavesOut && !session.anyway && session.pieces.some((piece) => this.sounds(session, piece)));
+    const words = (speech: boolean) => tidy(session.pieces.filter((piece) => piece.speech === speech).map((piece) => piece.text!));
+    const text = words(true);
+    // It may have been a whisper, so it's offered. The sound isn't needed for it, and goes.
+    const left = words(false);
+    if (!text) {
+      session.left = left;
+      return this.fail(session, 'nothing', false);
+    }
     try {
       this.deps.put(session.place, text);
     } catch {
       // They're not in the box, and they're written down: Try again puts them there.
       return this.fail(session, 'engine', true);
     }
-    this.drop(session);
+    if (!left || this.session !== session) return this.drop(session);
+    session.left = left;
+    this.fail(session, 'part', false);
   }
 
   private fail(session: Session, why: DictationProblem, kept: boolean): void {
@@ -443,7 +450,7 @@ export class Dictation {
     session.id = ++this.ids;
     session.timer = setTimeout(() => this.drop(session), KEPT_MS);
     quietly(() => session.writer.cancel(id));
-    this.show(session, { is: 'failed', why, kept });
+    this.show(session, { is: 'failed', why, kept, left: session.left });
   }
 
   /** Over, with nothing left of it. */

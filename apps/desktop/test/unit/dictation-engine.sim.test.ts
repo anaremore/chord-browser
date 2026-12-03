@@ -106,12 +106,12 @@ async function run(sim: Sim): Promise<void> {
   const write = () => {
     const p: Piece = { name: `${session}/${n}`, session, is: null, times: 0 };
     pieces.push(p);
-    engine.write({ session, piece: n++, samples: new Int16Array(1), anyway: false }).then(
-      (text) => ((p.is = text), p.times++),
+    engine.write({ session, piece: n++, samples: new Int16Array(1) }).then(
+      ({ text }) => ((p.is = text), p.times++),
       (e: unknown) => ((p.is = e instanceof EngineError ? `!${e.problem}` : `?${String(e)}`), p.times++),
     );
   };
-  const answer = (e: Fake | undefined, p: EnginePiece | undefined) => p && e?.say({ says: 'tokens', session: p.session, piece: p.piece, tokens: tokens(`${p.session}/${p.piece}`) });
+  const answer = (e: Fake | undefined, p: EnginePiece | undefined) => p && e?.say({ says: 'tokens', session: p.session, piece: p.piece, tokens: tokens(`${p.session}/${p.piece}`), speech: true });
 
   const steps: [string, () => void | Promise<void>][] = [
     ['write', write],

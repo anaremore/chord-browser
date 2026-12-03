@@ -32,17 +32,17 @@ export const dictationThreads = (cores: number): number => Math.min(3, Math.max(
 
 /**
  * Why it stopped with nothing written: the system refuses the microphone, there's none, nothing was heard, it couldn't be written
- * down, or memory was low.
+ * down, or memory was low. `part`: the words are in the box, and something was left out for having no speech in it.
  */
-export type DictationProblem = 'refused' | 'missing' | 'nothing' | 'engine' | 'memory';
+export type DictationProblem = 'refused' | 'missing' | 'nothing' | 'part' | 'engine' | 'memory';
 
-/** What the box shows. `level` is how loud it is now, from 0 to 1. `kept`: Try again can write the same audio down. */
+/** What the box shows. `level` is how loud it is now, from 0 to 1. `kept`: Try again can write the same audio down. `left`: words with no speech behind them, which go in the box only if you say so; empty when there are none. */
 export type DictationSign =
   | { is: 'off' }
   | { is: 'asking' }
   | { is: 'listening'; level: number; seconds: number }
   | { is: 'working' }
-  | { is: 'failed'; why: DictationProblem; kept: boolean };
+  | { is: 'failed'; why: DictationProblem; kept: boolean; left: string };
 
 /** What the box asks main for. `settings` opens the system's own, about the microphone. */
 export const DICTATION_ACTIONS = ['start', 'done', 'letGo', 'cancel', 'again', 'settings'] as const;

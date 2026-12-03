@@ -483,17 +483,15 @@ test.describe('with the real model', () => {
     expect(wrote[0]!.words.length).toBeGreaterThan(10);
   });
 
-  test('noise with nobody talking: no words, unless it’s written down anyway, or there’s no detector', async () => {
+  test('noise with nobody talking: the engine writes words, and there’s no speech in it; with no detector everything is speech', async () => {
     const noise = join(share!, 'noise.wav');
     test.skip(!existsSync(noise), 'no noise.wav in CHORD_E2E_SHARE (one the engine writes a word for)');
-    const said = async (folder: string, options = {}) =>
-      (await app.evaluate((_electron, [f, at, files, o]) => (globalThis as unknown as { engine: EnginePageApi }).engine.write(f, at, files, o), [folder, model, [noise, join(share!, 'speech.wav')] as string[], options] as const)).wrote.map(({ words }) => words);
-    const [none, speech] = await said(engineFolder());
-    expect([none, speech!.length > 10]).toEqual(['', true]);
-    const [anyway] = await said(engineFolder(), { anyway: true });
-    expect(anyway).not.toBe('');
-    // Broken, it lets everything through: the same words.
-    expect(await said(engineFolder({ 'speech.onnx': 'not a model' }))).toEqual([anyway, speech]);
+    const said = async (folder: string) =>
+      (await app.evaluate((_electron, [f, at, files]) => (globalThis as unknown as { engine: EnginePageApi }).engine.write(f, at, files), [folder, model, [noise, join(share!, 'speech.wav')] as string[]] as const)).wrote.map(({ words, speech }) => [words, speech] as const);
+    const [none, voice] = await said(engineFolder());
+    expect([none![0] !== '', none![1], voice![0].length > 10, voice![1]]).toEqual([true, false, true, true]);
+    // Broken: the same words, and all of them count.
+    expect(await said(engineFolder({ 'speech.onnx': 'not a model' }))).toEqual([[none![0], true], voice]);
   });
 
   test('a file that’s been changed, with its size and time the same, is never loaded', async () => {

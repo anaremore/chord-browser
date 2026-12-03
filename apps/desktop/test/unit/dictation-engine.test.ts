@@ -3,7 +3,7 @@
  * time limits, the one retry, memory, ending. dictation-engine.sim.test.ts has many orders of all of it.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { AFTER_MS, DictationEngine, EngineError, engineSays, IDLE_MS, LOAD_MS, mostTokens, PIECE_MS, type EnginePiece } from '../../src/main/dictation/engine';
+import { AFTER_MS, DictationEngine, EngineError, engineSays, IDLE_MS, LOAD_MS, mostTokens, PIECE_MS, type EnginePiece, type Written } from '../../src/main/dictation/engine';
 
 /** The test's own list of tokens: each letter is its character's number, and 0 isn't in it. */
 const tokens = (text: string) => Uint16Array.from(text, (c) => c.charCodeAt(0));
@@ -18,7 +18,7 @@ class Fake {
     private readonly ended: () => void,
   ) {}
   ready = () => this.say({ says: 'ready' });
-  words = (text: string, p = this.given.at(-1)!) => this.say({ says: 'tokens', session: p.session, piece: p.piece, tokens: tokens(text) });
+  words = (text: string, p = this.given.at(-1)!, speech = true) => this.say({ says: 'tokens', session: p.session, piece: p.piece, tokens: tokens(text), speech });
   die = () => {
     this.gone = true;
     this.ended();
@@ -51,13 +51,13 @@ function setup({ endsWhenTold = true } = {}) {
   return { engine, engines, world, last: () => engines.at(-1)! };
 }
 
-const piece = (session: number, n: number): EnginePiece => ({ session, piece: n, samples: new Int16Array(8000).fill(session * 10 + n), anyway: false });
+const piece = (session: number, n: number): EnginePiece => ({ session, piece: n, samples: new Int16Array(8000).fill(session * 10 + n) });
 const settle = () => vi.advanceTimersByTimeAsync(0);
 /** A promise's outcome, as a word: its text, its problem, or that it's still open. */
-function outcome(p: Promise<string>) {
+function outcome(p: Promise<Written>) {
   const o = { is: 'open' };
   p.then(
-    (text) => (o.is = `words: ${text}`),
+    ({ text, speech }) => (o.is = `${speech ? 'words' : 'no speech'}: ${text}`),
     (e: unknown) => (o.is = e instanceof EngineError ? e.problem : `not an EngineError: ${String(e)}`),
   );
   return o;
@@ -103,11 +103,13 @@ describe('the speech engine, from main', () => {
     ['an object', {}],
     ['no numbers', { says: 'tokens' }],
     ['text', { says: 'tokens', session: 3, piece: 1, text: 'hello' }],
-    ['an array', { says: 'tokens', session: 3, piece: 1, tokens: [104] }],
-    ['one that isn’t in the list', { says: 'tokens', session: 3, piece: 1, tokens: Uint16Array.of(104, 0) }],
-    ['more than the piece could hold', { says: 'tokens', session: 3, piece: 1, tokens: new Uint16Array(mostTokens(8000) + 1).fill(104) }],
-    ['another piece’s', { says: 'tokens', session: 3, piece: 0, tokens: tokens('x') }],
-    ['another session’s', { says: 'tokens', session: 2, piece: 1, tokens: tokens('x') }],
+    ['an array', { says: 'tokens', session: 3, piece: 1, tokens: [104], speech: true }],
+    ['one that isn’t in the list', { says: 'tokens', session: 3, piece: 1, tokens: Uint16Array.of(104, 0), speech: true }],
+    ['more than the piece could hold', { says: 'tokens', session: 3, piece: 1, tokens: new Uint16Array(mostTokens(8000) + 1).fill(104), speech: true }],
+    ['nothing about speech', { says: 'tokens', session: 3, piece: 1, tokens: tokens('x') }],
+    ['something else about speech', { says: 'tokens', session: 3, piece: 1, tokens: tokens('x'), speech: 1 }],
+    ['another piece’s', { says: 'tokens', session: 3, piece: 0, tokens: tokens('x'), speech: true }],
+    ['another session’s', { says: 'tokens', session: 2, piece: 1, tokens: tokens('x'), speech: true }],
     ['that it couldn’t do another', { says: 'failed', session: 2, piece: 1 }],
     ['that it’s ready, again', { says: 'ready' }],
     ['that it can’t start, when it has', { says: 'cant' }],
@@ -153,11 +155,13 @@ describe('the speech engine, from main', () => {
     expect([a.is, b.is, t.engines.length]).toEqual(['words: one', 'words: two', 2]);
   });
 
-  it('what it’s told to write anyway goes to it as that', async () => {
+  it('whether there’s speech in a piece is said with its words', async () => {
     const t = setup();
-    void t.engine.write({ ...piece(1, 0), anyway: true });
+    const a = outcome(t.engine.write(piece(1, 0)));
     t.last().ready();
-    expect(t.last().given.map(({ anyway }) => anyway)).toEqual([true]);
+    t.last().words('No.', undefined, false);
+    await settle();
+    expect(a.is).toBe('no speech: No.');
   });
 
   it('it says it couldn’t start: no second try, and no wait', async () => {
@@ -541,7 +545,7 @@ describe('the speech engine, from main', () => {
   it('only what an engine can say is taken', () => {
     expect(engineSays({ says: 'ready', more: 1 })).toEqual({ says: 'ready' });
     expect(engineSays({ says: 'cant', why: 'x' })).toEqual({ says: 'cant' });
-    expect(engineSays({ says: 'tokens', session: 1, piece: 0, tokens: tokens('a'), more: 1 })).toEqual({ says: 'tokens', session: 1, piece: 0, tokens: tokens('a') });
+    expect(engineSays({ says: 'tokens', session: 1, piece: 0, tokens: tokens('a'), speech: false, more: 1 })).toEqual({ says: 'tokens', session: 1, piece: 0, tokens: tokens('a'), speech: false });
     for (const m of [{ says: 'failed', session: 1.5, piece: 0 }, { says: 'failed', session: NaN, piece: 0 }, { says: 'failed', session: '1', piece: 0 }, { says: 'other', session: 1, piece: 0 }, { says: 'words', session: 1, piece: 0, text: 'x' }, []]) expect(engineSays(m)).toBeNull();
   });
 });

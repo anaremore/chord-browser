@@ -2,31 +2,15 @@
  * The message box's microphone (S21; docs/decisions/S21-dictation: the mock's A, the box itself is the sign). Main decides everything:
  * this shows what it says (`dictation:sign`), and asks. It never has the microphone or the sound, only how loud it is.
  */
-import { DICTATION_MAX_SECONDS, DICTATION_SETTINGS, formatKeys, heldKey, wordsAt, type DictationAction, type DictationSign, type HeldKey, type Platform } from '@chord/core';
+import { DICTATION_MAX_SECONDS, formatKeys, heldKey, wordsAt, type DictationAction, type HeldKey, type Platform } from '@chord/core';
 import { Check, Mic, TriangleAlert, X } from 'lucide-react';
 import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type RefObject } from 'react';
 import { announce } from './announce';
 import { api } from './api';
 import styles from './Assistant.module.css';
-
-/** What's shown without how loud it is, which only the bars follow. */
-type Shown = { is: 'off' | 'asking' | 'working' } | { is: 'listening'; soon: boolean } | Extract<DictationSign, { is: 'failed' }> | { is: 'busy' | 'unheard' };
+import { lineFor, SOON, SOON_LINE, type Shown } from './dictation-line';
 
 const BARS = 17;
-/** It says so this many seconds before it stops by itself. */
-const SOON = 10;
-
-const SOON_LINE = `Stops by itself in ${SOON} seconds.`;
-
-const PROBLEMS: Record<Extract<DictationSign, { is: 'failed' }>['why'], string> = {
-  refused: 'Chord can’t use your microphone.',
-  missing: 'No microphone found.',
-  nothing: 'Nothing heard. Is the right microphone on?',
-  engine: 'Chord couldn’t write that down.',
-  memory: 'There isn’t enough free memory to write that down. Close something, then try again.',
-};
-const REFUSED: Partial<Record<Platform, string>> = { darwin: ' macOS is set not to let it.', win32: ' Windows is set not to let it.' };
-
 export interface Dictating {
   shown: Shown;
   /** The box is the sign now: it isn't typed in. */
@@ -190,29 +174,19 @@ export function DictationLive({ dictating: { shown, say } }: { dictating: Dictat
   );
 }
 
-/** One line under the box: that it stops soon, or that it couldn't, with the way out. */
+/** One line under the box: that it stops soon, or that it couldn't, with the way out (dictation-line.ts). */
 export function DictationLine({ dictating: { shown, say }, platform }: { dictating: Dictating; platform: Platform }) {
-  if (shown.is === 'listening') return shown.soon ? <p className={styles.dictationLine}>{SOON_LINE}</p> : null;
-  if (shown.is !== 'failed' && shown.is !== 'busy' && shown.is !== 'unheard') return null;
-  const settings = shown.is === 'failed' && shown.why === 'refused' && Boolean(DICTATION_SETTINGS[platform]);
-  const why =
-    shown.is === 'failed'
-      ? PROBLEMS[shown.why] + (shown.why === 'refused' ? (REFUSED[platform] ?? '') : '')
-      : shown.is === 'busy'
-        ? 'You’re already dictating in another window.'
-        : `That didn’t start it. Hold ${formatKeys('Ctrl+Shift+D', platform)} in the message box instead.`;
+  const line = lineFor(shown, platform);
+  if (!line) return null;
+  if (!line.problem) return <p className={styles.dictationLine}>{line.text}</p>;
+  const { button } = line;
   return (
     <p className={`${styles.dictationLine} ${styles.dictationProblem}`} role="alert">
       <TriangleAlert size={14} strokeWidth={2} aria-hidden />
-      <span>{why}</span>
-      {settings && (
-        <button type="button" className={styles.quiet} onClick={() => say('settings')}>
-          Open Settings
-        </button>
-      )}
-      {shown.is === 'failed' && !settings && (
-        <button type="button" className={styles.quiet} onMouseDown={keep} onClick={() => say(shown.kept ? 'again' : 'start')}>
-          {shown.why === 'nothing' && shown.kept ? 'Write it down anyway' : 'Try again'}
+      <span>{line.text}</span>
+      {button && (
+        <button type="button" className={styles.quiet} onMouseDown={keep} onClick={() => say(button.says)}>
+          {button.label}
         </button>
       )}
     </p>

@@ -74,10 +74,10 @@ function setup() {
     heard().samples(new Int16Array(1600).fill(3000));
   };
   /** The engine is ready, and writes the piece down. */
-  const write = async () => {
+  const write = async (tokens = Uint16Array.of(0, 1), speech = true) => {
     const engine = made.engines.at(-1)!;
     engine.said({ says: 'ready' });
-    for (const { session, piece } of engine.sent) engine.said({ says: 'tokens', session, piece, tokens: Uint16Array.of(0, 1) });
+    for (const { session, piece } of engine.sent) engine.said({ says: 'tokens', session, piece, tokens, speech });
     await vi.advanceTimersByTimeAsync(0);
   };
   return { service, world, windows, press, start, talk, write, heard, microphone, signs, words };
@@ -173,6 +173,21 @@ it('the chat changed without a word of it: the words go nowhere, and are kept fo
   t.service.act('w1', 'again');
   await vi.advanceTimersByTimeAsync(0);
   expect([t.words(), t.signs().at(-1)]).toEqual([['hello there'], 'off']);
+});
+
+it('words with no speech behind them: offered, and put by *Put it in*', async () => {
+  for (const [tokens, left, words] of [[Uint16Array.of(0, 1), 'hello there', ['hello there']], [new Uint16Array(), '', []]] as const) {
+    const t = setup();
+    t.talk();
+    t.service.act('w1', 'done');
+    t.heard().finished();
+    await t.write(tokens, false);
+    expect(t.windows['w1']!.shell.webContents.sent.at(-1)).toEqual(['dictation:sign', { is: 'failed', why: 'nothing', kept: false, left }]);
+    expect(t.words()).toEqual([]);
+    t.service.act('w1', 'again');
+    expect(t.words()).toEqual(words);
+    t.service.act('w1', 'cancel');
+  }
 });
 
 it('you came back as the system asked: it goes on', () => {
