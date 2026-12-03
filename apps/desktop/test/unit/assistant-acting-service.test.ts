@@ -108,7 +108,7 @@ function setup(acting = true, more: Record<string, { private?: boolean }> = {}) 
   /** A turn under way for the message just sent (no provider: the state is as send left it). */
   const turn = async () => {
     const s = await inner.stateFor('c1');
-    s.streaming = { id: 'reply' };
+    s.streaming = { id: 'reply', body: { role: 'assistant', text: '', citations: [], status: 'streaming' } };
     s.actTab = acting ? { nodeId: mine, windowId: 'w1' } : null;
     s.actEnded = null;
     return s;
@@ -448,7 +448,7 @@ describe('The service’s side of acting (S18 M2e-2a; the reviews of #147)', () 
   it('a message queued while acting is off has no tab; acted is cleared for each message (Neon’s S4 and Claude’s nit, round 2)', async () => {
     const t = setup(false);
     const s = (await t.inner.stateFor('c1')) as unknown as { streaming: unknown; queuedTab: unknown[] };
-    s.streaming = { id: 'reply' };
+    s.streaming = { id: 'reply', body: { role: 'assistant', text: '', citations: [], status: 'streaming' } };
     await t.inner.send('w1', s, 'and raise');
     expect(s.queuedTab).toEqual([null]);
   });
@@ -482,7 +482,7 @@ describe('The service’s side of acting (S18 M2e-2a; the reviews of #147)', () 
       finishTurn(state: unknown, outcome: { status: 'done' }): Promise<void>;
       scopeOf(state: unknown): { act?: { mayAct(node: unknown): string | null } };
     };
-    inner.sessionFor = async () => ({ send: () => undefined, alive: true, busy: false, provider: 'claude' });
+    inner.sessionFor = async () => ({ session: { send: () => undefined, alive: true, busy: false, provider: 'claude' }, turn: { reply: null, dropped: false, seen: true, sessionId: null } });
     const node = () => nodeOf(t.store.state, t.mine);
     // The read-only turn: the fill card up and answered, the page writing to itself, its title and icon changing.
     await t.inner.send('w1', s, 'fill this form for me');
@@ -501,7 +501,7 @@ describe('The service’s side of acting (S18 M2e-2a; the reviews of #147)', () 
     const t = setup();
     const s = (await t.inner.stateFor('c1')) as unknown as { actEnded: string | null; streaming: unknown; actTab: unknown; thread: unknown; messages: { body: { role: string; summary?: string } }[] };
     s.thread = { id: 'th1', chordId: 'c1', title: 't', provider: 'claude', model: null, scope: 'ask', createdAt: 0, updatedAt: 0, lastUsedAt: 0, providerSessionId: null };
-    s.streaming = { id: 'reply' };
+    s.streaming = { id: 'reply', body: { role: 'assistant', text: '', citations: [], status: 'streaming' } };
     s.actTab = { nodeId: t.mine, windowId: 'w1' };
     (t.service as unknown as { acted: WeakSet<object> }).acted.add(s);
     t.service.userUsedTab(t.mine, 'a key: KeyA');
@@ -514,7 +514,7 @@ describe('The service’s side of acting (S18 M2e-2a; the reviews of #147)', () 
       const t = setup();
       const s = (await t.inner.stateFor('c1')) as unknown as { actEnded: string | null; streaming: unknown; actTab: unknown; thread: unknown; messages: { body: { role: string; summary?: string } }[] };
       s.thread = { id: 'th1', chordId: 'c1', title: 't', provider: 'claude', model: null, scope: 'ask', createdAt: 0, updatedAt: 0, lastUsedAt: 0, providerSessionId: null };
-      s.streaming = { id: 'reply' };
+      s.streaming = { id: 'reply', body: { role: 'assistant', text: '', citations: [], status: 'streaming' } };
       s.actTab = { nodeId: t.mine, windowId: 'w1' };
       if (acting) (t.service as unknown as { acted: WeakSet<object> }).acted.add(s);
       t.service.userUsedTab(t.mine);
@@ -541,7 +541,7 @@ describe('The service’s side of acting (S18 M2e-2a; the reviews of #147)', () 
       finishTurn(state: unknown, outcome: { status: 'done' }): Promise<void>;
       scopeOf(state: unknown): { act?: { mayAct(node: unknown): string | null } };
     };
-    inner.sessionFor = async () => ({ send: () => undefined, alive: true, busy: false, provider: 'claude' });
+    inner.sessionFor = async () => ({ session: { send: () => undefined, alive: true, busy: false, provider: 'claude' }, turn: { reply: null, dropped: false, seen: true, sessionId: null } });
     const node = () => nodeOf(t.store.state, t.mine);
     const away = () => t.store.dispatch({ t: 'tab.activate', windowId: 'w1', nodeId: t.other });
     const back = () => t.store.dispatch({ t: 'tab.activate', windowId: 'w1', nodeId: t.mine });
@@ -564,7 +564,7 @@ describe('The service’s side of acting (S18 M2e-2a; the reviews of #147)', () 
     const t = setup();
     t.store.dispatch({ t: 'settings.set', settings: { assistant: { provider: 'claude' } } });
     const s = (await t.inner.stateFor('c1')) as unknown as { actTab: unknown; streaming: unknown; queuedTab: unknown[] };
-    (t.service as unknown as { sessionFor(state: unknown): Promise<unknown> }).sessionFor = async () => ({ send: () => undefined, alive: true, busy: false, provider: 'claude' });
+    (t.service as unknown as { sessionFor(state: unknown): Promise<unknown> }).sessionFor = async () => ({ session: { send: () => undefined, alive: true, busy: false, provider: 'claude' }, turn: { reply: null, dropped: false, seen: true, sessionId: null } });
     await t.service.act('w1', { do: 'toggle', open: false } as never);
     await t.inner.send('w1', s, 'click reset');
     expect(s.actTab).toBeNull();
@@ -1296,6 +1296,7 @@ describe('Quitting with replies in flight (#684)', () => {
       s.streaming = { id: `reply${i}`, threadId: `th${i}`, createdAt: 0, body: { role: 'assistant', text: 'Half an ans', status: 'streaming' } };
       inner.live.set(`th${i}`, {
         idle: undefined,
+        turn: { reply: `reply${i}`, dropped: false },
         // A process killed says so as a failed exit, as Codex's does.
         session: { close: () => (order.push(`ended th${i}`), void inner.finishTurn(s, { status: 'error', error: { kind: 'other', message: 'exited' } })) },
       });

@@ -1150,6 +1150,7 @@ export class Browser {
   /** Quitting: every window closing from now on is remembered for the next launch, as Chrome does. */
   prepareToQuit(): void {
     this.quitting = true;
+    this.extensions.closePages();
     // While the pages are still there: where each one is now.
     this.histories.flush();
   }

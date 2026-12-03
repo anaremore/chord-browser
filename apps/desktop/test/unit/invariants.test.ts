@@ -255,6 +255,7 @@ const AUDITED: Record<string, [Site['kind'], string, string][]> = {
   'ad-blocking/service.ts': [['fetch', '(await this.session())', 'filter lists, through its own session, no credentials: no page of yours or an agent’s']],
   'agents/pickers.ts': [['debugger', 'debug', "an agent tab's debugger, attached for the tab's life: it's what arms the Fetch hold"]],
   'assistant/service.ts': [['fetch', 'net', 'a file you attached, read from disk (file: URL): no network']],
+  'extension-page.ts': [['debugger', 'contents.debugger', "an extension's hidden page of Chord's own, for one call: never a tab, yours or an agent's"]],
   'control/deep.ts': [['debugger', 'debug', "the assistant's deep read, through the tab's debugger queue (debugger-queue.ts); detached unless another client had it"]],
   'control/diagnostics.ts': [['debugger', 'debug', "page_diagnostics' read: Log and Runtime only, let go after the read"]],
   'control/user-watch.ts': [
@@ -426,7 +427,10 @@ const LOADS: Record<string, [string, string, string][]> = {
     ['loadURL', 'view.webContents', "Chord's own UI view: Chord's session"],
     ['loadURL', 'pageOf(view)', "Chord's own UI views, again after a theme or language change: Chord's session"],
   ],
-  'main/ad-blocking/extension.ts': [['loadURL', 'contents', "the blocker extension's own control page, in its own view: no site"]],
+  'main/extension-page.ts': [
+    ['loadURL', 'contents', "an extension's own page, out of sight, closed after one call: nothing of any site's"],
+    ['loadURL', 'contents', "about:blank first, so that page's service worker can be left out"],
+  ],
   'main/control/page.ts': [
     ['loadURL', 'contents', "the agent's navigate: started by the gate (gatedLoad, the tab manager's queueLoad)"],
     ['goToIndex', 'contents.navigationHistory', "the agent's back: started by the gate, and only if the entry is still the one just before"],

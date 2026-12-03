@@ -193,6 +193,14 @@
   font: var(--text-label);
 }
 
+/* A local model's size, at the end of its row. */
+.menuSize {
+  flex: none;
+  margin-inline-start: auto;
+  color: var(--color-fg-subtle);
+  font: var(--text-small);
+}
+
 .danger {
   color: var(--color-danger);
 }
@@ -252,6 +260,12 @@
   min-inline-size: 0;
 }
 
+.providerNote {
+  margin: var(--space-2) 0 0;
+  color: var(--color-fg-muted);
+  font: var(--text-small);
+}
+
 .providerName {
   font: var(--text-label);
 }
@@ -266,8 +280,23 @@
   text-align: center;
 }
 
-.centerNote p {
+.centerNote p,
+.newer p {
   margin: 0;
+}
+
+/* Under a newer Chord's chat, where its message box would be. */
+.newer {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: var(--space-3);
+  align-items: flex-start;
+  margin: var(--space-3);
+  padding: var(--space-3);
+  border-radius: var(--radius-md);
+  background: var(--color-selection);
+  font: var(--text-small);
 }
 
 .firstUse {
@@ -647,7 +676,57 @@
   font: var(--text-small);
 }
 
+/* A page may have text meant for an AI: over the answer it may have steered, quiet enough to be wrong now and then. */
+.planted {
+  display: flex;
+  gap: var(--space-2);
+  margin-block-end: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-md);
+  background: color-mix(in oklab, var(--color-warning) 12%, transparent);
+  font: var(--text-small);
+}
+
+.planted > svg {
+  flex: none;
+  margin-block-start: var(--space-0);
+  color: var(--color-warning);
+}
+
+.plantedText {
+  min-inline-size: 0;
+}
+
+.plantedText p {
+  margin: 0;
+}
+
+.plantedShow {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-decoration: underline;
+}
+
+.plantedPassage {
+  margin: var(--space-1) 0 0;
+  padding-inline-start: var(--space-2);
+  border-inline-start: var(--size-hairline) solid var(--color-divider);
+  color: var(--color-fg-muted);
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+
+/* A model's name can be long and has no spaces. */
+.loading {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
 .pulse {
+  flex: none;
   inline-size: var(--space-2);
   block-size: var(--space-2);
   border-radius: var(--radius-full);

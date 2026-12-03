@@ -407,6 +407,31 @@
   background: var(--color-item-hover);
 }
 
+/* Choices inside a card of rows (Ollama's models under its row): a little in, so they read as its own. */
+.choices {
+  display: flex;
+  flex-direction: column;
+  padding-inline-start: var(--space-3);
+}
+
+.choicesNote {
+  margin: 0;
+  padding: var(--space-3) var(--space-4);
+  color: var(--color-fg-muted);
+  font: var(--text-small);
+}
+
+.choiceName {
+  flex: 1;
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+/* Its place is kept when it isn't chosen, so the sizes line up. */
+.check[data-off] {
+  visibility: hidden;
+}
+
 .choiceHost {
   flex: 1;
   color: var(--color-fg-subtle);

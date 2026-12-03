@@ -36,6 +36,8 @@ export interface DuetChat extends ToolMemory {
    * it types, and every address it goes to, is shown first from then on.
    */
   elsewhere: boolean;
+  /** The page Chord reads on in by itself, its card answered with the first part (service.ts, runTool). */
+  readingOn?: { nodeId: NodeId; url: string } | null;
 }
 
 /** What the assistant's service gives its scope. */
@@ -141,6 +143,7 @@ export function duetScope(chat: DuetChat, host: DuetHost, actions = false, goOut
     neverSites: () => host.settings().neverSites,
     // The chat's grants are per tool ("Allow for this chat"), as they always were.
     needsCard: (tool, node) =>
+      !(tool === 'read_tab' && node && chat.readingOn?.nodeId === node.id && chat.readingOn.url === node.url) &&
       readNeedsApproval({
         scope: chat.thread?.scope ?? 'ask',
         attached: node ? chat.attached.has(node.id) : false,

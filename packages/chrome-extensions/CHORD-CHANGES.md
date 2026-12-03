@@ -135,3 +135,9 @@ window, whether it's active, loading or playing) is every extension's.
   lies under an agent's.
 - **Not changed, as in Chrome:** the tab in a message's `sender` is whole. It's Chromium's own, and is of the page or script that's
   talking to its extension.
+
+**Later that day:**
+
+- **`src/browser/index.ts`, `src/renderer/index.ts`** (#686): `enableStaticRulesets()` and the service workers'
+  `chord.enableStaticRulesets` listener, both Chord's own (2026-10-22, above), are gone. They needed a service worker, and
+  answered before Chromium had. Chord turns the rulesets on from a page of the extension instead (`main/extension-page.ts`).

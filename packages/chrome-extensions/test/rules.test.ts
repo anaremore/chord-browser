@@ -52,7 +52,7 @@ it('every handler', () => {
 
 it('every event', () => {
   expect(said(events)).toEqual({
-    ...all(['chord.enableStaticRulesets', 'runtime.onInstalled'], 'none'),
+    ...all(['runtime.onInstalled'], 'none'),
     'browserAction.onClicked': 'none, tabs as it may see them',
     'contextMenus.onClicked': 'contextMenus, tabs as it may see them',
     'cookies.onChanged': 'cookies',
