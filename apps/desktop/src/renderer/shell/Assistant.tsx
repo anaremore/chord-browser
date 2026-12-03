@@ -41,6 +41,7 @@ import {
   type AssistantImage,
   type AssistantMessage,
   type AssistantProvider,
+  type Platform,
   type TimelineRow,
 } from '@chord/core';
 import type { AssistantAction, AssistantProviderInfo, AssistantView, SystemInfo } from '@chord/ipc';
@@ -54,6 +55,7 @@ import { announce } from './announce';
 import { api } from './api';
 import styles from './Assistant.module.css';
 import { BoxEdge, useBoxShare } from './BoxEdge';
+import { DictateButton, DictationLive, DictationLine, useDictation } from './Dictate';
 import { cardWait, forgetCard } from '../shared/card-guard';
 
 const act = (action: AssistantAction) => void api.assistant.act(action);
@@ -862,7 +864,7 @@ function Timeline({ view, onLink, onEdit }: { view: AssistantView; onLink(url: s
 
 /* ---------- Composer ---------- */
 
-function Composer({ view, provider, model, draftSeed }: { view: AssistantView; provider: AssistantProvider; model: string | null; draftSeed: { text: string; n: number; thread: string } }) {
+function Composer({ view, provider, model, draftSeed, platform }: { view: AssistantView; provider: AssistantProvider; model: string | null; draftSeed: { text: string; n: number; thread: string }; platform: Platform }) {
   const [text, setText] = useState(view.draft);
   const [picking, setPicking] = useState(false);
   const picker = useMenu(picking, () => setPicking(false));
@@ -870,37 +872,51 @@ function Composer({ view, provider, model, draftSeed }: { view: AssistantView; p
   const [share, setShare] = useBoxShare();
   const draftTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   // A different chat brings its own draft.
-  const threadKey = view.thread?.id ?? 'fresh';
-  const draft = view.draft;
-  const threadId = view.thread?.id ?? null;
+  const { chat, draft } = view;
   /** Typed and not saved yet, with the chat it was typed in: saved there, whichever chat is shown by then. */
-  const unsaved = useRef<{ text: string; threadId: string | null } | null>(null);
+  const unsaved = useRef<{ text: string; threadId: string } | null>(null);
+  /** The chat whose text the box has. */
+  const boxOf = useRef(chat);
   const save = () => {
     clearTimeout(draftTimer.current);
     if (unsaved.current) act({ do: 'draft', ...unsaved.current });
     unsaved.current = null;
   };
   useEffect(() => {
-    setText(draft);
+    // The first message gave a new chat its id: it's the same one, with what you've typed since.
+    if (view.was === null || view.was !== boxOf.current) setText(draft);
+    boxOf.current = chat;
     return save;
-  }, [threadKey]);
+  }, [chat]);
+  // As the panel starts to close, not once it has slid out: it may be open again by then.
+  const present = useIsPresent();
+  useEffect(() => {
+    if (!present) save();
+  }, [present]);
   useEffect(() => {
     // Another chat's text to edit (it was asked for before this one was shown) isn't this one's.
-    if (draftSeed.n === 0 || draftSeed.thread !== threadKey) return;
+    if (draftSeed.n === 0 || draftSeed.thread !== chat) return;
     setText(draftSeed.text);
     input.current?.focus();
   }, [draftSeed]);
   const update = (value: string) => {
     setText(value);
     clearTimeout(draftTimer.current);
-    unsaved.current = { text: value, threadId };
+    unsaved.current = { text: value, threadId: chat };
     draftTimer.current = setTimeout(save, 400);
   };
+  // Words you said are kept at once: the panel may close the next moment, and come back with the last text that was.
+  const dictated = (value: string) => {
+    update(value);
+    save();
+  };
+  const dictating = useDictation(view.dictation, input, dictated);
   const hasImages = view.pendingImages.length > 0;
   const send = () => {
     // An image alone is a question too.
     if (!text.trim() && !hasImages) return;
-    act({ do: 'send', text: text.trim() || (view.pendingImages.length > 1 ? 'What is in these images?' : 'What is in this image?'), threadId });
+    dictating.moveOn();
+    act({ do: 'send', text: text.trim() || (view.pendingImages.length > 1 ? 'What is in these images?' : 'What is in this image?'), threadId: chat });
     setText('');
     unsaved.current = null;
     clearTimeout(draftTimer.current);
@@ -909,6 +925,13 @@ function Composer({ view, provider, model, draftSeed }: { view: AssistantView; p
   // A card asking to read more answers to its keys from here too: ⌘↵ / Ctrl+↵ allows once, Esc says no (DESIGN.md §7.8).
   const asking = view.messages.find((m) => m.body.role === 'approval' && m.body.decision === 'pending' && !m.body.act);
   const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    // Held down, Enter and Esc are the first press's: what they did then (Done, say) must not become Send, Stop or a card's answer.
+    if (e.repeat && (e.key === 'Escape' || (e.key === 'Enter' && !e.shiftKey))) {
+      e.preventDefault();
+      return;
+    }
+    // Dictation's first, whatever else is waiting.
+    if (dictating.onKeyDown(e)) return;
     if (asking && e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
       e.preventDefault();
       act({ do: 'approve', messageId: asking.id, decision: 'once' });
@@ -929,7 +952,8 @@ function Composer({ view, provider, model, draftSeed }: { view: AssistantView; p
   const chipNote = `This tab is read when you send, by ${through(view, provider, model)}. Remove it, and you’re asked before it’s read.`;
   return (
     <div className={styles.composer}>
-      <BoxEdge box={input} share={share} onShare={setShare} />
+      {/* Not while it listens: the box isn't yours to type in then, and is drawn another way. */}
+      {!dictating.on && <BoxEdge box={input} share={share} onShare={setShare} />}
       {view.queue.length > 0 && (
         <ul className={styles.queue} aria-label="Waiting to send">
           {view.queue.map((q, i) => (
@@ -1010,7 +1034,7 @@ function Composer({ view, provider, model, draftSeed }: { view: AssistantView; p
             ))}
         </ul>
       )}
-      <div className={styles.inputRow}>
+      <div className={styles.inputRow} data-dictating={dictating.on || undefined}>
         <textarea
           ref={input}
           className={styles.input}
@@ -1019,10 +1043,20 @@ function Composer({ view, provider, model, draftSeed }: { view: AssistantView; p
           value={text}
           placeholder={view.busy ? 'Add a follow-up…' : 'Ask anything'}
           aria-label="Message"
-          onChange={(e) => update(e.target.value)}
+          readOnly={dictating.on}
+          data-empty={!text || undefined}
+          onChange={(e) => {
+            dictating.moveOn();
+            update(e.target.value);
+          }}
           onKeyDown={onKey}
+          onKeyUp={dictating.onKeyUp}
+          onBlur={dictating.onBlur}
         />
-        {view.busy ? (
+        {view.dictation && !dictating.on && <DictateButton dictating={dictating} platform={platform} />}
+        {dictating.on ? (
+          <DictationLive dictating={dictating} />
+        ) : view.busy ? (
           <button type="button" className={styles.stop} aria-label="Stop" title="Stop (Esc)" onClick={() => act({ do: 'stop' })}>
             <Square size={13} strokeWidth={2.5} fill="currentColor" />
           </button>
@@ -1032,6 +1066,7 @@ function Composer({ view, provider, model, draftSeed }: { view: AssistantView; p
           </button>
         )}
       </div>
+      <DictationLine dictating={dictating} platform={platform} />
     </div>
   );
 }
@@ -1266,7 +1301,7 @@ function usePanelFocus(panel: RefObject<HTMLElement | null>, step: string, prese
 /** Off the window's right edge: where the panel slides in from and out to (DESIGN.md §6.5). */
 const OFF_RIGHT = { x: '110%' };
 
-export function AssistantPanel({ view, windowId, slide }: { view: AssistantView; windowId: string; info: SystemInfo; slide: { enter: Transition; exit: Transition } }) {
+export function AssistantPanel({ view, windowId, info, slide }: { view: AssistantView; windowId: string; info: SystemInfo; slide: { enter: Transition; exit: Transition } }) {
   // Closing, it slides out (AnimatePresence keeps it a moment): the keyboard goes back as it starts to.
   const present = useIsPresent();
   const [menu, setMenu] = useState<'thread' | 'model' | 'scope' | null>(null);
@@ -1580,12 +1615,12 @@ export function AssistantPanel({ view, windowId, slide }: { view: AssistantView;
               onLink={openLink}
               onEdit={(message) => {
                 if (message.body.role !== 'user') return;
-                setSeed({ text: message.body.text, n: seed.n + 1, thread: view.thread?.id ?? 'fresh' });
+                setSeed({ text: message.body.text, n: seed.n + 1, thread: view.chat });
                 act({ do: 'reuseImages', messageId: message.id });
               }}
             />
           )}
-          <Composer view={view} provider={provider} model={model} draftSeed={seed} />
+          <Composer view={view} provider={provider} model={model} draftSeed={seed} platform={info.platform} />
         </>
       )}
     </motion.aside>

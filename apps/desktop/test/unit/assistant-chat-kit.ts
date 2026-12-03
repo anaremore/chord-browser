@@ -100,7 +100,7 @@ const { AssistantService } = await import('../../src/main/assistant/service');
 export const { claudeProjectFolder } = await import('../../src/main/assistant/detect');
 const { Store } = await import('../../src/main/store');
 
-const theme = { stops: [{ l: 0.72, c: 0.12, h: 270 }], grain: 0.2, appearance: 'auto' as const };
+export const theme = { stops: [{ l: 0.72, c: 0.12, h: 270 }], grain: 0.2, appearance: 'auto' as const };
 const dirs: string[] = [];
 const opening: Promise<unknown>[] = [];
 afterEach(async () => {
@@ -118,7 +118,8 @@ afterEach(async () => {
 /** Words that are the local chat's, in each way they could travel. */
 export const SECRET = 'elm-street';
 
-export function setup(saved: { thread: AssistantThread; messages: AssistantMessage[] }[] = [], provider: AssistantProvider = 'ollama') {
+/** `store`: a store of the test's own, in place of one that only remembers. */
+export function setup(saved: { thread: AssistantThread; messages: AssistantMessage[] }[] = [], provider: AssistantProvider = 'ollama', store_?: { assistant(op: never): Promise<unknown> }) {
   const state: State = emptyState();
   state.chords['c1'] = { id: 'c1', profileId: 'default', name: 'Personal', icon: '✦', theme, rank: 'a0', createdAt: 0 };
   state.windows['w1'] = { id: 'w1', activeChordId: 'c1', activeTab: { c1: null }, sidebar: 'docked', sidebarWidth: 248, bounds: null };
@@ -157,7 +158,7 @@ export function setup(saved: { thread: AssistantThread; messages: AssistantMessa
   };
   const start = () => {
     const browser = { store, allWindows: [{ id: 'w1', isPrivate: false, window: { isMinimized: () => false, isDestroyed: () => true } }], peeks: { isOpen: () => false }, tabs: { get: () => undefined }, assistantBars: false };
-    const service = new AssistantService(browser as never, persistence as never, dir);
+    const service = new AssistantService(browser as never, (store_ ?? persistence) as never, dir);
     const inner = service as unknown as { opened: Promise<void>; statuses: Record<string, unknown>; launches: Record<string, unknown>; live: Map<string, { session: Fake }>; threads: Map<string, { streaming: unknown }>; launchFor(p: string): Promise<unknown> };
     opening.push(inner.opened);
     started.push(service as unknown as (typeof started)[number]);

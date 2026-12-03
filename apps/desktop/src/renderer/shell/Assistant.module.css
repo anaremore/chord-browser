@@ -1252,6 +1252,152 @@
   color: var(--color-surface);
 }
 
+/* ---------- Dictation (S21) ---------- */
+
+/* While it listens the box is the sign: what's typed above, and what it's doing below. Where there's little room what's typed gives way. */
+.inputRow[data-dictating] {
+  position: relative;
+  flex-direction: column;
+  align-items: stretch;
+}
+
+.inputRow[data-dictating]:has(.input:not([data-empty]), .input[data-sized]) {
+  min-block-size: calc(1lh + 2 * var(--space-1) + var(--size-icon-button) + 3 * var(--space-2));
+}
+
+.inputRow[data-dictating] .input {
+  flex: 0 1 auto;
+  min-block-size: calc(1lh + 2 * var(--space-1));
+}
+
+/* Made taller, the box stays as tall, with that row in it. */
+.inputRow[data-dictating] .input[data-sized] {
+  block-size: max(calc(1lh + 2 * var(--space-1)), calc(var(--box-share) * 100cqb - var(--size-icon-button) - var(--space-2)));
+  max-block-size: calc(60cqb - var(--size-icon-button) - var(--space-2));
+}
+
+/* Nothing typed: no empty line, but the box keeps the keyboard. */
+.inputRow[data-dictating] .input[data-empty]:not([data-sized]) {
+  position: absolute;
+  inline-size: var(--size-hairline);
+  min-block-size: 0;
+  block-size: var(--size-hairline);
+  padding: 0;
+  opacity: 0;
+}
+
+.live {
+  display: flex;
+  flex: none;
+  gap: var(--space-2);
+  align-items: center;
+}
+
+.liveDot {
+  flex: none;
+  inline-size: var(--space-2);
+  block-size: var(--space-2);
+  margin-inline-start: var(--space-1);
+  border-radius: var(--radius-full);
+  background: var(--color-danger);
+}
+
+.liveSpin {
+  flex: none;
+  box-sizing: border-box;
+  inline-size: var(--space-3);
+  block-size: var(--space-3);
+  margin-inline-start: var(--space-1);
+  border: calc(var(--size-hairline) * 2) solid var(--color-divider);
+  border-block-start-color: var(--color-fg-muted);
+  border-radius: var(--radius-full);
+  animation: live-spin var(--duration-spin) linear infinite;
+}
+
+:root[data-reduced-motion] .liveSpin {
+  animation: none;
+}
+
+@keyframes live-spin {
+  to {
+    rotate: 1turn;
+  }
+}
+
+.liveWord {
+  font: var(--text-label);
+}
+
+.liveGrow {
+  flex: 1;
+}
+
+.liveBars {
+  display: flex;
+  flex: 1;
+  gap: calc(var(--space-1) * 0.75);
+  align-items: center;
+  justify-content: center;
+  min-inline-size: 0;
+  block-size: var(--size-icon-lg);
+  overflow: hidden;
+}
+
+.liveBars i {
+  flex: none;
+  inline-size: calc(var(--space-1) * 0.75);
+  block-size: 100%;
+  border-radius: var(--radius-full);
+  background: var(--color-accent);
+}
+
+.liveTime {
+  color: var(--color-fg-muted);
+  font: var(--text-small);
+  font-variant-numeric: tabular-nums;
+}
+
+.dictationLine {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+  margin: 0;
+  padding-inline: var(--space-1);
+  color: var(--color-fg-muted);
+  font: var(--text-small);
+}
+
+.dictationProblem,
+.dictationMaybe {
+  color: var(--color-fg);
+}
+
+.dictationProblem svg,
+.dictationMaybe svg {
+  flex: none;
+}
+
+.dictationProblem svg {
+  color: var(--color-danger);
+}
+
+.dictationMaybe svg {
+  color: var(--color-fg-muted);
+}
+
+.dictationProblem span,
+.dictationMaybe span {
+  flex: 1;
+}
+
+@media (forced-colors: active) {
+  .liveDot,
+  .liveBars i {
+    forced-color-adjust: none;
+    background: CanvasText;
+  }
+}
+
 /* ---------- Shared ---------- */
 
 .primary,

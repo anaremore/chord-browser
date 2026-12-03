@@ -35,6 +35,8 @@
     "assistant.spec.ts": 73.1,
     "chords.spec.ts": 23.9,
     "devtools.spec.ts": 5.8,
+    "dictation-engine.spec.ts": 60,
+    "dictation.spec.ts": 13,
     "drm.spec.ts": 3.2,
     "effects.spec.ts": 31.3,
     "extension-tabs.spec.ts": 8.2,
