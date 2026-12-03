@@ -232,8 +232,11 @@ const safeBrowsing = new SafeBrowsing(
  * they never need the network, and otherwise keep the lists they were built with.
  */
 const adBlockingServer = app.isPackaged ? undefined : process.env['CHORD_AD_BLOCKING_URL']?.replace(/\/+$/, '') || undefined;
-/** What a page's first load waits for in its session: its proxy being set, and its chord's ad-blocking rules being on (#189). */
-const pageReady = pageGate<Session>({ proxy: (ses) => proxies.ready(ses), rules: (ses) => adBlocking.pending(ses) });
+/**
+ * What a page's first load waits for in its session: its proxy being set, its chord's ad-blocking rules being on (#189), and
+ * its extensions having their content scripts (#714).
+ */
+const pageReady = pageGate<Session>({ proxy: (ses) => proxies.ready(ses), rules: (ses) => adBlocking.pending(ses), scripts: (ses) => browser?.extensions.scriptsPending(ses) ?? null });
 const adBlocking = new AdBlocking(
   {
     bundledDir: join(import.meta.dirname, 'ad-blocking'),
@@ -858,6 +861,7 @@ if (!app.requestSingleInstanceLock()) {
     // Chord Player quits by itself once Chord's channel closes: nothing to wait for.
     browser?.player.stopUpdates();
     browser?.effects.stop();
+    browser?.extensions.quitting();
     void Promise.all([assistant?.quit(), adBlocking.stop(), agents?.quit()])
       .catch(() => undefined)
       .then(() => imports)

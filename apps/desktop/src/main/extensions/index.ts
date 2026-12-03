@@ -29,6 +29,7 @@ import type { AppWindow } from '../window';
 import { extensionIdFrom } from './crx';
 import { ExtensionHost, within, WORKER_WAIT_MS, type HostCallbacks } from './host';
 import { ExtensionPopup } from './popup';
+import { putsScriptsInPages, ScriptsReady } from './scripts-ready';
 import { unpackInWorker } from './unpack';
 import { isNewerVersion, type WebStore } from './webstore';
 
@@ -176,7 +177,28 @@ export class Extensions {
   private updateTimer: ReturnType<typeof setTimeout> | undefined;
   private syncQueued = false;
 
+  /** When each session's extensions have their content scripts: what its pages wait for (#714). In the root, beside the profiles' folders. */
+  private scripts: ScriptsReady | null = null;
+
   constructor(private readonly deps: ExtensionsDeps) {}
+
+  /** What a session's pages wait for, for its extensions' content scripts to be in them; null once they are, or with none. */
+  scriptsPending(session: Session): Promise<void> | null {
+    return this.scripts?.pending(session) ?? null;
+  }
+
+  /** Chord is quitting: no page of its own is left for Electron's teardown. */
+  quitting(): void {
+    this.scripts?.stop();
+  }
+
+  /** A session's extensions were just loaded: its pages wait for their scripts, if any has some. One that didn't load isn't waited for. */
+  private holdForScripts(profileId: string, host: ExtensionHost): void {
+    const installed = Object.values(this.deps.state().extensions).filter((e) => e.profileId === profileId);
+    if (!installed.some((e) => putsScriptsInPages(host.get(e.id)?.manifest))) return;
+    this.scripts ??= new ScriptsReady(join(this.deps.root, '.content-scripts'));
+    void this.scripts.hold(host.session);
+  }
 
   /* ---------- Hosts ---------- */
 
@@ -535,6 +557,7 @@ export class Extensions {
           this.loading.delete(key);
         }
       }
+      this.holdForScripts(profileId, host);
     }
     this.sync();
     this.deps.changed();
@@ -561,6 +584,7 @@ export class Extensions {
     const restarts = [...this.restartAfterStart];
     this.restartAfterStart.clear();
     for (const ses of restarts) await this.restartIn(ses);
+    for (const [profileId, host] of this.hosts) this.holdForScripts(profileId, host);
     for (const e of Object.values(this.deps.state().extensions)) void this.finishInstall(e);
     this.deps.changed();
     this.updateTimer = setTimeout(() => void this.scheduledUpdateCheck().finally(() => this.scheduleUpdates()), FIRST_UPDATE_CHECK_MS);
