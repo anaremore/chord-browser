@@ -21,6 +21,8 @@ export interface ControlBrowser {
 export const PDFS_KEPT = 3;
 
 export const NEVER = 'This page can never be read (a private window, a Chord page, or a site the user keeps private).';
+/** A picture of a page with such a site's frame in it (#734): which site isn't said. */
+export const NEVER_FRAME = 'No picture was taken: part of this page is from a site the user keeps private, and the picture would show it. Read the page as text instead, which leaves that part out.';
 
 /** Why a tab the scope won't read is refused: the scope's own words if it has them (sharing ended), else NEVER. */
 export const unreadable = (scope: ControlScope, node: TabNode): string => scope.whyNot?.(node) ?? NEVER;
