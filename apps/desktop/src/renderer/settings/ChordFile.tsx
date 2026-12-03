@@ -64,6 +64,7 @@ function cappedText(capped: MergeCapped): string {
     lines.push(`${andList(left)} will be left out: one import brings at most ${limits}.`);
   }
   if (capped.deep > 0) lines.push(`${plural(capped.deep, 'folder')} nested more than ${IMPORT_LIMITS.depth} deep will come in at the top of ${capped.deep === 1 ? 'its' : 'their'} section.`);
+  if (capped.neverSites > 0) lines.push(`${plural(capped.neverSites, 'site')} on its list of sites the assistant never reads will be left out, so the assistant can read ${capped.neverSites === 1 ? 'it' : 'them'}: the list takes ${numbers.format(IMPORT_LIMITS.neverSites)} from a file.`);
   return lines.join(' ');
 }
 

@@ -49,7 +49,7 @@ export function AssistantSettings({ snapshot }: { snapshot: SettingsSnapshot }) 
   const addSite = () => {
     const value = site.trim().toLowerCase();
     if (!value) return;
-    set({ neverSites: [...assistant.neverSites, value] });
+    void api.settings.neverSite(value, true);
     setSite('');
   };
 
@@ -174,6 +174,7 @@ export function AssistantSettings({ snapshot }: { snapshot: SettingsSnapshot }) 
                 value={site}
                 placeholder="bank.example"
                 aria-label="Add a site it never reads"
+                maxLength={300}
                 onChange={(e) => setSite(e.target.value)}
                 onKeyDown={(e) => e.key === 'Enter' && addSite()}
               />
@@ -185,7 +186,7 @@ export function AssistantSettings({ snapshot }: { snapshot: SettingsSnapshot }) 
             key={s}
             label={s}
             control={
-              <button type="button" className={styles.reset} data-visible aria-label={`Allow reading ${s} again`} onClick={() => set({ neverSites: assistant.neverSites.filter((x) => x !== s) })}>
+              <button type="button" className={styles.reset} data-visible aria-label={`Allow reading ${s} again`} onClick={() => void api.settings.neverSite(s, false)}>
                 <X size={13} strokeWidth={2} />
               </button>
             }

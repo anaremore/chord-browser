@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { StatementSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { apply, restoreState, CLOCK_DRIFT_MS, compareStamps, isStamp, MAX_COUNTER, MAX_STAMP_MS, seedState, SYNC_LIMITS, thingKey, nodeOf, nodeList, nodesFrom, type Command, type Context, type DataRecord, type Stamp, type State, type SidebarNode } from '@chord/core';
+import { apply, isNeverReadable, localSettingFields, restoreState, CLOCK_DRIFT_MS, compareStamps, isStamp, MAX_COUNTER, MAX_STAMP_MS, seedState, SYNC_LIMITS, thingKey, nodeOf, nodeList, nodesFrom, type Command, type Context, type DataRecord, type Stamp, type State, type SidebarNode } from '@chord/core';
 import { ChordDatabase } from '../src/db';
 import { MIGRATIONS } from '../src/migrations';
 import { coalesceOps, opsForState, opsFromPatches, repairWrites, type WriteOp } from '../src';
@@ -1228,5 +1228,333 @@ describe('what the sync simulation found past 20,000 seeds (S15 §13, the ninth 
     const first = { k: 'chord', id: 'c', value: null, at: 1000 } as WriteOp;
     const later = { k: 'chord', id: 'c', value: null, at: 1200 } as WriteOp;
     expect(coalesceOps(first, later).before).toEqual([{ value: null, at: 1000 }]);
+  });
+});
+
+// #736: each site on the assistant's Never read list is a record of its own. Across computers and older Chords, from a seed, in
+// never-sites.sim.test.ts; here, each rule by itself.
+describe('the Never read list', () => {
+  const sites = (s: State) => s.settings.assistant.neverSites;
+  const set = (neverSites: string[]): Command => ({ t: 'settings.set', settings: { assistant: { neverSites } } });
+  const sent = (from = 0) => outbox().slice(from).map((r) => (r.type === 'never-read' ? [r.id, r.set['deleted']] : [r.id, Object.keys(r.set)]));
+  const never = (id: string, deleted: boolean, stamp: Stamp): DataRecord => ({ type: 'never-read', id, at: stamp, set: { entry: id, deleted } });
+  /** A list as an older Chord writes it: alone. */
+  const older = (list: string[], stamp: Stamp): DataRecord => ({ type: 'settings', id: 'settings', at: stamp, set: { 'assistant.neverSites': list } });
+  /** Read and applied, as main does. */
+  const read = (s: State, records: DataRecord[]): State => {
+    const { changes } = db.atomically(() => db.sync.merge(records, Date.now()));
+    const plan = db.sync.planFor(changes);
+    return plan.settings ? drive(s, [{ t: 'sync.apply', settings: plan.settings }], true) : s;
+  };
+  const copyOf = (id: string) => db.sync.snapshot().filter((r) => r.type === 'never-read' && r.id === id);
+
+  it('each site put on is a record, and one taken off is said to be, before the list that shows it', () => {
+    let state = setUp();
+    const before = outbox().length;
+    state = drive(state, [set(['bank.example', 'my bank'])]);
+    expect(sent(before)).toEqual([
+      ['bank.example', false],
+      ['my bank', false],
+      ['settings', ['assistant.neverSites', 'assistant.neverSitesMark']],
+    ]);
+    const then = outbox().length;
+    state = drive(state, [set(['my bank'])]);
+    expect(sent(then)).toEqual([
+      ['bank.example', true],
+      ['settings', ['assistant.neverSites', 'assistant.neverSitesMark']],
+    ]);
+    // Nothing of the list is null, which an older Chord stumbles over, nor has any other field for a site.
+    expect(outbox().filter((r) => r.type === 'settings').flatMap((r) => Object.values(r.set))).not.toContain(null);
+    expect(sites(state)).toEqual(['my bank']);
+  });
+
+  it('another assistant setting says nothing of the sites', () => {
+    const state = drive(setUp(), [set(['bank.example'])]);
+    const before = outbox().length;
+    drive(state, [{ t: 'settings.set', settings: { assistant: { readsNothing: true } } }]);
+    expect(sent(before)).toEqual([['settings', ['assistant.readsNothing']]]);
+  });
+
+  it('500 sites, each taken off again: every one still travels', () => {
+    let state = setUp();
+    const all = Array.from({ length: 500 }, (_, i) => `site-${i}.example`);
+    state = drive(state, [set(all), set([]), set(['one-more.example'])]);
+    expect(copyOf('one-more.example')).toHaveLength(1);
+    expect(copyOf('site-499.example').at(-1)!.set['deleted']).toBe(true);
+    expect(Object.keys(db.sync.snapshot().find((r) => r.type === 'settings')!.set).length).toBeLessThan(80);
+    expect(sites(state)).toEqual(['one-more.example']);
+  });
+
+  // An older Chord puts a site on: it gets the record that Chord would have written, with its list's own stamp.
+  it('an older Chord’s list: each site gets a record, the same whoever reads it', () => {
+    const clock = Date.now();
+    const state = read(setUp(), [older(['mail.example'], [clock + 5, 3, OTHER])]);
+    expect(sites(state)).toEqual(['mail.example']);
+    expect(copyOf('mail.example')).toEqual([never('mail.example', false, [clock + 5, 3, OTHER])]);
+    expect(outbox()).toContainEqual(never('mail.example', false, [clock + 5, 3, OTHER]));
+    const before = outbox().length;
+    read(state, [older(['mail.example'], [clock + 5, 3, OTHER]), never('mail.example', false, [clock + 5, 3, OTHER])]);
+    expect(outbox().length).toBe(before);
+  });
+
+  it('a list that lost to a newer one still says what its Chord put on', () => {
+    const clock = Date.now();
+    const state = drive(setUp(), [set(['bank.example'])]);
+    expect(sites(read(state, [older(['mail.example'], [clock - 60_000, 0, OTHER])]))).toEqual(['bank.example', 'mail.example']);
+  });
+
+  /** When an older Chord's list that names a site came, against its taking off: later, earlier, at the same moment, from a clock that's ahead. */
+  it.each<[string, (off: Stamp) => Stamp, string[]]>([
+    ['later: it’s back', (off) => [off[0] + 1, 0, OTHER], ['bank.example']],
+    ['earlier: it stays off', (off) => [off[0] - 1, 0, OTHER], []],
+    ['at the same moment, by a computer whose id comes first: it’s back', (off) => [off[0], off[1], '0000000000000001'], ['bank.example']],
+    ['at the same moment, by one whose id comes after: it’s back', (off) => [off[0], off[1], 'ffffffffffffffff'], ['bank.example']],
+    ['from a clock that’s a day ahead: it’s back', (off) => [off[0] + 86_400_000, 0, OTHER], ['bank.example']],
+  ])('a site taken off here, then named by an older Chord’s list %s', (_what, when, expected) => {
+    let state = drive(setUp(), [set(['bank.example']), set([])]);
+    const taken = copyOf('bank.example').at(-1)!.at!;
+    state = read(state, [older(['bank.example'], when(taken))]);
+    expect(sites(state)).toEqual(expected);
+    // Both ways, what the person does next here stands: also over a stamp that's ahead.
+    state = drive(state, [set(expected.length > 0 ? [] : ['bank.example'])]);
+    expect(sites(state)).toEqual(expected.length > 0 ? [] : ['bank.example']);
+    expect(copyOf('bank.example').at(-1)!.set['deleted']).toBe(expected.length > 0);
+    expect(db.sync.unappliedPages().next().value).toEqual(new Map());
+  });
+
+  it('taken off by a clock that’s ahead, then named by an older Chord’s list: back while that time hasn’t come, and off after it', () => {
+    const ahead = Date.now() + 3 * 3_600_000;
+    const off = never('bank.example', true, [ahead, 0, '00000000000000cc']);
+    expect(sites(read(setUp(), [off, older(['bank.example'], [Date.now(), 0, OTHER])]))).toEqual(['bank.example']);
+    // The same record, whichever computer reads it: just above the taking off, as the older one's.
+    expect(copyOf('bank.example').at(-1)).toMatchObject({ at: [ahead, 1, OTHER], set: { deleted: false } });
+    db.atomically(() => db.sync.merge([never('mail.example', true, [Date.now() - 1000, 0, OTHER]), older(['mail.example'], [Date.now() - 2000, 0, OTHER])], Date.now()));
+    expect(copyOf('mail.example').at(-1)!.set['deleted']).toBe(true);
+  });
+
+  it('the same, with the older Chord’s list read before the taking off', () => {
+    const clock = Date.now() + 1000;
+    const state = read(setUp(), [older(['bank.example'], [clock + 10, 0, OTHER])]);
+    expect(sites(read(state, [never('bank.example', true, [clock, 0, '00000000000000cc'])]))).toEqual(['bank.example']);
+    expect(sites(read(state, [never('bank.example', true, [clock + 20, 0, '00000000000000cc'])]))).toEqual([]);
+  });
+
+  it('a site that’s on, named by an older Chord after it was taken off elsewhere, and read before that: it stays on', () => {
+    const clock = Date.now() + 1000;
+    let state = read(setUp(), [never('bank.example', false, [clock, 0, '00000000000000cc'])]);
+    state = read(state, [older(['bank.example'], [clock + 20, 0, OTHER])]);
+    expect(sites(read(state, [never('bank.example', true, [clock + 10, 0, '00000000000000cc'])]))).toEqual(['bank.example']);
+  });
+
+  it('the first launch after an update: a site this computer’s own older list named again is on, before anyone else says so', () => {
+    const state = setUp();
+    const clock = Date.now() + 1000;
+    db.atomically(() => db.sync.merge([never('bank.example', true, [clock, 0, OTHER])], Date.now()));
+    // As the older Chord left its copy and its row: the list alone, later than the taking off it never used.
+    drive(state, [set(['bank.example'])], true);
+    const raw = (db.sync as unknown as { sql(text: string): { run(...values: string[]): void } }).sql(
+      `UPDATE sync_record SET fields = json_remove(json_set(fields, '$."assistant.neverSites"', json(?)), '$."assistant.neverSitesMark"'), stamps = json_remove(json_set(stamps, '$."assistant.neverSites"', json(?)), '$."assistant.neverSitesMark"') WHERE type = 'settings'`,
+    );
+    raw.run(JSON.stringify(['bank.example']), JSON.stringify([clock + 10, 0, db.device()]));
+    db.sync.setMeta({ projection: 2 });
+    const repairs = db.sync.driftRepairs();
+    while (!db.atomically(() => repairs.next()).done);
+    expect(copyOf('bank.example').at(-1)).toMatchObject({ set: { deleted: false }, at: [clock + 10, 0, db.device()] });
+    expect(db.sync.unappliedPages().next().value).toEqual(new Map());
+  });
+
+  it('an updated Chord’s list that still has a site taken off since doesn’t bring it back', () => {
+    const state = drive(setUp(), [set(['bank.example']), set([])]);
+    const list = ['bank.example', 'mail.example'];
+    const clock = Date.now() + 1000;
+    const theirs: DataRecord = { type: 'settings', id: 'settings', at: [clock, 1, OTHER], set: localSettingFields('assistant', { neverSites: list }, 'linux')! };
+    expect(sites(read(state, [never('mail.example', false, [clock, 0, OTHER]), theirs]))).toEqual(['mail.example']);
+  });
+
+  it('put on here, having been taken off elsewhere by a clock that’s ahead, and never here: it’s on', () => {
+    const ahead = Date.now() + 86_400_000;
+    let state = read(setUp(), [never('bank.example', true, [ahead, 0, OTHER])]);
+    state = drive(state, [set(['bank.example'])]);
+    expect(sites(state)).toEqual(['bank.example']);
+    expect(copyOf('bank.example').at(-1)!.set['deleted']).toBe(false);
+  });
+
+  // Read, and not applied here yet: it doesn't show on the list, and what you do is still yours.
+  it('put on here while another computer’s putting it on is read and not applied: yours is later than a taking off between the two', () => {
+    const clock = Date.now();
+    let state = setUp();
+    db.atomically(() => db.sync.merge([never('bank.example', false, [clock - 5000, 0, OTHER])], Date.now()));
+    state = drive(state, [set(['bank.example'])]);
+    expect(copyOf('bank.example').at(-1)!.at![2]).toBe(db.device());
+    expect(sites(read(state, [never('bank.example', true, [clock - 2000, 0, '00000000000000cc'])]))).toEqual(['bank.example']);
+  });
+
+  it('put on again while a join waits, having been taken off by a clock that’s ahead: it’s on', () => {
+    const state = seedState({ now: 1000, newId: ctx.newId, theme: THEME, homeUrl: 'https://home.test/' });
+    db.write(opsForState(state));
+    db.sync.setMeta({ on: true, joining: true, folder: '/sync', generation: 1, name: 'Desk', compactedAt: Date.now() - 60_000 });
+    db.atomically(() => db.sync.merge([never('bank.example', true, [Date.now() + 3_600_000, 0, OTHER])], Date.now()));
+    const after = drive(state, [set(['bank.example'])]);
+    db.atomically(() => db.sync.addLocal('synced-setup'));
+    db.atomically(() => db.sync.stampJoinWindow('synced-setup', Date.now()));
+    expect(copyOf('bank.example').at(-1)!.set['deleted']).toBe(false);
+    expect(db.sync.unappliedPages().next().value).toEqual(new Map());
+    expect(sites(after)).toEqual(['bank.example']);
+  });
+
+  it('put on a moment before it’s written, with a taking off stamped between the two: it’s on', () => {
+    const state = setUp();
+    const now = Date.now();
+    db.atomically(() => db.sync.merge([never('bank.example', true, [now - 500, 0, OTHER])], now));
+    const result = apply(state, set(['bank.example']), ctx);
+    db.write(opsFromPatches(result.patches, result.state, state).map((op): WriteOp => ({ ...op, at: now - 1000 })));
+    expect(copyOf('bank.example').at(-1)!.set['deleted']).toBe(false);
+  });
+
+  it('only written otherwise, then taken off by a computer that has read neither: what was typed goes too', () => {
+    const clock = Date.now();
+    const state = drive(setUp(), [set(['https://me:secret@bank.example/', 'bank.example']), set(['bank.example'])]);
+    read(state, [never('bank.example', true, [clock + 60_000, 0, OTHER])]);
+    expect(JSON.stringify(copyOf('bank.example'))).not.toContain('secret');
+    const again = drive(setUp(), [set(['mail.example', 'https://me:secret@mail.example/']), set(['https://me:secret@mail.example/'])]);
+    expect(copyOf('mail.example')).toHaveLength(1);
+    expect(sites(again)).toEqual(['https://me:secret@mail.example/']);
+  });
+
+  it('a site taken off goes with what was typed for it: only its host stays', () => {
+    const typed = 'https://me:secret@bank.example/account?id=7';
+    let state = drive(setUp(), [set([typed])]);
+    expect(copyOf('bank.example').at(-1)!.set).toEqual({ entry: typed, deleted: false });
+    state = drive(state, [set([])]);
+    expect(copyOf('bank.example')).toEqual([{ type: 'never-read', id: 'bank.example', at: expect.anything(), set: { entry: null, deleted: true } }]);
+    const row = (db.sync as unknown as { sql(text: string): { get(): Record<string, unknown> } }).sql(`SELECT * FROM sync_record WHERE type = 'never-read'`).get();
+    expect(JSON.stringify(row)).not.toContain('secret');
+    // Put on again as it was before, and otherwise: it says how, each time.
+    state = drive(state, [set([typed])]);
+    expect(copyOf('bank.example').at(-1)!.set).toEqual({ entry: typed, deleted: false });
+    state = drive(drive(state, [set([])]), [set(['bank.example'])]);
+    expect(copyOf('bank.example').at(-1)!.set).toEqual({ entry: 'bank.example', deleted: false });
+    expect(sites(state)).toEqual(['bank.example']);
+  });
+
+  it('a record whose id a newer Chord made otherwise: its site is on, and taking that off takes it too', () => {
+    const clock = Date.now() + 1000;
+    const state = read(setUp(), [{ type: 'never-read', id: 'bank.example account', at: [clock, 0, OTHER], set: { entry: 'https://www.bank.example/account', deleted: false } }]);
+    expect(sites(state)).toEqual(['https://www.bank.example/account']);
+    const after = drive(state, [set([])]);
+    expect(copyOf('bank.example account').at(-1)!.set['deleted']).toBe(true);
+    expect(db.sync.unappliedPages().next().value).toEqual(new Map());
+    expect(sites(after)).toEqual([]);
+  });
+
+  // An older Chord has only the list: whatever made it lack a site, an updated one says it again, once.
+  it.each<[string, (state: State, clock: number) => State]>([
+    ['an older Chord’s newer list, which lacks one', (s, clock) => read(s, [older(['mail.example'], [clock + 5, 0, OTHER])])],
+    ['an older Chord’s empty one, of the same moment', (s) => {
+      const [ms, n] = db.sync.snapshot().findLast((r) => 'assistant.neverSites' in r.set)!.at!;
+      return read(s, [older([], [ms, n, 'ffffffffffffffff'])]);
+    }],
+    ['a site whose record came without a list', (s, clock) => read(s, [never('mail.example', false, [clock + 5, 0, OTHER])])],
+    ['an older one’s list from a clock that’s ahead', (s, clock) => read(s, [older([], [clock + 3 * 3_600_000, 0, OTHER])])],
+  ])('the list names every site again after %s, and then it’s quiet', (_what, meanwhile) => {
+    const state = meanwhile(drive(setUp(), [set(['bank.example'])]), Date.now());
+    const list = () => {
+      const all = db.sync.snapshot().filter((r) => r.type === 'settings' && 'assistant.neverSites' in r.set);
+      return all.sort((a, b) => compareStamps(a.at!, b.at!)).at(-1)!;
+    };
+    expect(list().set['assistant.neverSites']).not.toEqual(sites(state));
+    expect(db.atomically(() => db.sync.nameNeverSites())).toBe(true);
+    expect([...(list().set['assistant.neverSites'] as string[])].sort()).toEqual([...sites(state)].sort());
+    expect(outbox().at(-1)!.set).toMatchObject({ 'assistant.neverSites': list().set['assistant.neverSites'], 'assistant.neverSitesMark': expect.any(String) });
+    const sent = outbox().length;
+    expect(db.atomically(() => db.sync.nameNeverSites())).toBe(false);
+    expect(outbox().length).toBe(sent);
+    // Nothing for this computer to apply: its own list has them.
+    expect(db.sync.unappliedPages().next().value).toEqual(new Map());
+  });
+
+  // Two that have read different things each write the list their own way. Whoever writes it says every record behind it first, so
+  // whoever reads it knows as much, and they agree, though a third one's file never reaches one of them (Fable on #763).
+  it('every site’s record goes before the list, whoever wrote it', () => {
+    const stamped = Date.now() - 5000;
+    read(drive(setUp(), [set(['bank.example'])]), [never('mail.example', false, [stamped, 0, OTHER]), never('gone.example', true, [stamped, 1, OTHER]), older(['bank.example', 'gone.example'], [stamped - 1, 0, '00000000000000cc'])]);
+    const before = outbox().length;
+    expect(db.atomically(() => db.sync.nameNeverSites())).toBe(true);
+    const said = outbox().slice(before);
+    expect(said.slice(0, -1)).toEqual(db.sync.snapshot().filter((r) => r.type === 'never-read'));
+    expect(said.slice(0, -1).map((r) => [r.id, r.set['deleted']])).toEqual([['bank.example', false], ['gone.example', true], ['mail.example', false]]);
+    expect(said[2]).toEqual(never('mail.example', false, [stamped, 0, OTHER]));
+    expect(said.at(-1)!.type).toBe('settings');
+  });
+
+  it('sync off with its copy kept: a site taken off there goes with what was typed for it', () => {
+    let state = drive(setUp(), [set(['https://me:secret@bank.example/'])]);
+    db.sync.setMeta({ on: false, kept: true });
+    state = drive(state, [set([])]);
+    expect(sites(state)).toEqual([]);
+    const row = (db.sync as unknown as { sql(text: string): { get(): Record<string, unknown> } }).sql(`SELECT fields, local, was FROM sync_record WHERE type = 'never-read'`).get();
+    expect(JSON.stringify(row)).not.toContain('secret');
+  });
+
+  it('300 sites here and 300 elsewhere: all 600 after a relaunch, and one can be taken off and put on', () => {
+    const list = (who: string) => Array.from({ length: 300 }, (_, i) => `${who}-${i}.example`);
+    let state = drive(setUp(), [set(list('here'))]);
+    const clock = Date.now() + 1000;
+    state = read(state, [...list('there').map((id) => never(id, false, [clock, 0, OTHER])), { type: 'settings', id: 'settings', at: [clock, 1, OTHER], set: localSettingFields('assistant', { neverSites: list('there') }, 'linux')! }]);
+    expect(sites(state)).toHaveLength(600);
+    state = restoreState(db.load(), { now: 5000, newId: ctx.newId, theme: THEME, homeUrl: 'https://home.test/' });
+    const unprotected = () => [...list('here'), ...list('there')].filter((s) => !isNeverReadable(`https://${s}/account`, sites(state)));
+    expect(unprotected()).toEqual([]);
+    state = drive(state, [{ t: 'assistant.neverSite', site: 'there-299.example', on: false }]);
+    expect(unprotected()).toEqual(['there-299.example']);
+    expect(copyOf('there-299.example').at(-1)!.set['deleted']).toBe(true);
+    state = drive(state, [{ t: 'assistant.neverSite', site: 'there-299.example', on: true }]);
+    expect(unprotected()).toEqual([]);
+    expect(copyOf('there-299.example').at(-1)!.set['deleted']).toBe(false);
+  });
+
+  it('an idle look’s signature of the settings follows the sites’ records, which its list is compared with', () => {
+    read(setUp(), [never('bank.example', false, [Date.now(), 0, OTHER])]);
+    const signature = () => db.sync.signatures([thingKey('settings', 'settings')]).get(thingKey('settings', 'settings'));
+    const before = signature();
+    db.atomically(() => db.sync.merge([never('mail.example', false, [Date.now(), 0, OTHER])], Date.now()));
+    expect(signature()).not.toBe(before);
+    expect(signature()).toBe(signature());
+  });
+
+  it('put on and taken off before either was written: as it is now', () => {
+    const state = setUp();
+    const write = (before: State, command: Command) => {
+      const result = apply(before, command, ctx);
+      return { state: result.state, op: opsFromPatches(result.patches, result.state, before).find((op) => op.k === 'setting')! };
+    };
+    const first = write(state, set(['bank.example', 'mail.example']));
+    const second = write(first.state, set(['mail.example']));
+    // Put on and taken off again: taken off, as of then, like anything made and gone before its write.
+    expect(coalesceOps(first.op, second.op)).toMatchObject({ added: ['mail.example'], removed: ['bank.example'] });
+    const third = write(second.state, set(['mail.example', 'bank.example']));
+    expect(coalesceOps(second.op, third.op)).toMatchObject({ added: ['bank.example'] });
+    expect(coalesceOps(second.op, third.op)).not.toHaveProperty('removed');
+  });
+
+  it('joining with a list of its own: the synced setup’s sites and this computer’s, both', () => {
+    const state = seedState({ now: 1000, newId: ctx.newId, theme: THEME, homeUrl: 'https://home.test/' });
+    db.write(opsForState(apply(state, set(['here.example', 'www.both.example']), ctx).state));
+    db.sync.setMeta({ on: true, joining: true, folder: '/sync', generation: 1, name: 'Desk' });
+    db.atomically(() => db.sync.merge([never('there.example', false, [2000, 0, OTHER]), older(['there.example', 'both.example'], [2000, 1, OTHER])], Date.now()));
+    const changes = db.atomically(() => db.sync.addLocal('synced-setup'));
+    expect([...(db.sync.planFor(changes).settings?.assistant?.neverSites ?? [])].sort()).toEqual(['both.example', 'here.example', 'there.example']);
+  });
+
+  it('changed while a join waits: what was put on and taken off in it is stamped as that', () => {
+    let state = drive(setUp(), [set(['bank.example', 'mail.example'])]);
+    db.sync.setMeta({ joining: true, compactedAt: Date.now() - 1000 });
+    state = drive(state, [set(['mail.example', 'work.example'])]);
+    expect(copyOf('work.example')).toEqual([]);
+    db.atomically(() => db.sync.stampJoinWindow('all', Date.now()));
+    expect(copyOf('work.example').at(-1)!.set['deleted']).toBe(false);
+    expect(copyOf('bank.example').at(-1)!.set['deleted']).toBe(true);
+    expect(copyOf('mail.example').at(-1)!.set['deleted']).toBe(false);
+    expect(sites(state)).toEqual(['mail.example', 'work.example']);
   });
 });

@@ -41,6 +41,16 @@ import {
   chordOfSwitchField,
   chordListField,
   localThemeFields,
+  localNeverFields,
+  NEVER_LIST,
+  NEVER_MARK,
+  neverKeys,
+  neverSiteOf,
+  neverMark,
+  neverRecordsFor,
+  neverSitesOf,
+  sameNeverSites,
+  type NeverSite,
   mergeRecord,
   nextStamp,
   NODE_TYPES,
@@ -168,9 +178,10 @@ interface RowThing {
  * cap, which settings sync): raised whenever that changes, so the first drift
  * check under a new one only refreshes `local` and never stamps a change no
  * one made. 1: icons past SYNC_LIMITS.iconChars read as none. 2: a Favorite's
- * `chord` (null for one in every chord).
+ * `chord` (null for one in every chord). 3: a record for each *Never read* site,
+ * and the mark beside their list (#736).
  */
-const PROJECTION = 2;
+const PROJECTION = 3;
 
 /**
  * About this much of the copy (its JSON) a reconcile's page reads: 512 KB took
@@ -255,7 +266,10 @@ const PAGE_CHARS = 256 * 1024;
 /** An icon's id is its bytes' SHA-256 (core's iconId): what another computer's icon must be. */
 const iconHash = (base64: string): string => createHash('sha256').update(Buffer.from(base64, 'base64')).digest('hex');
 /** Things main applies apart from chords and sidebar nodes. */
-const SYNC_TYPES_APPLIED: ReadonlySet<string> = new Set(['favorite', 'theme', 'route', 'settings', 'effects']);
+/** Compared as a whole with the sites' records, never each by itself (`neverDiffers`). */
+const NEVER_FIELDS: ReadonlySet<string> = new Set([NEVER_LIST, NEVER_MARK]);
+
+const SYNC_TYPES_APPLIED: ReadonlySet<string> = new Set(['favorite', 'theme', 'never-read', 'route', 'settings', 'effects']);
 
 /** A write's changes, the earlier ones waiting with it first (`before`), each as a write of its own. */
 const stepsOf = (op: WriteOp): WriteOp[] => [...(op.before ?? []).map((step) => ({ k: op.k, id: op.id, ...(op.origin ? { origin: op.origin } : {}), ...step }) as WriteOp), op];
@@ -462,7 +476,7 @@ export class SyncStore {
     const text = (name: string) => (typeof fields[name]?.v === 'string' && (fields[name]!.v as string).trim() ? (fields[name]!.v as string).trim().slice(0, 60) : null);
     const named = text('name') ?? text('customTitle') ?? text('title');
     if (named) return `“${named}”`;
-    return type === 'settings' ? 'a setting' : type === 'route' || type === 'effects' ? id : `a ${type}`;
+    return type === 'settings' ? 'a setting' : type === 'route' || type === 'effects' || type === 'never-read' ? id : `a ${type}`;
   }
 
   /** What lost since last asked: main is sent the merged value, so this computer shows what every other one does. */
@@ -594,17 +608,25 @@ export class SyncStore {
     // gone again: gone as of then (another computer may have made it too: a route, by its host).
     if (after === null && (windowBase || (windowBase === null && this.windowLive.has(thingKey(type, id)))) && !changes) changes = { deleted: true };
     if (after === null && windowBase === null && !this.windowLive.has(thingKey(type, id))) changes = null;
+    // A *Never read* site's record is written whole: one stamp for both fields, so that a taking off always goes with what was
+    // typed for the site (a name, a path).
+    if (type === 'never-read' && changes) changes = after ? { ...after, deleted: false } : { deleted: true, entry: null };
     if (after === null) this.gone(type, id);
     if (!changes) {
       if (had && after !== null && !same(had.local, local)) this.setLocal(type, id, local);
       return;
     }
     if (icon && changes['icon'] === icon.id) this.ensureIcon(icon);
-    this.record(type, id, changes, now, local, made, windowBase !== undefined ? windowBase : (had?.local ?? null), had);
+    // Put on the *Never read* list by you: over whatever was read of it, at any stamp, also in a join's window, and one from
+    // between your change and its write. It can't be told which was first, and it's the safe way to be wrong.
+    const shown = type === 'never-read' && madeHere === true ? undefined : windowBase !== undefined ? windowBase : (had?.local ?? null);
+    this.record(type, id, changes, now, local, made, shown, had);
   }
 
   /** Gone here: `local` says so, and what it was is kept (`was`), for when it's brought back. */
   private gone(type: string, id: string): void {
+    // Put on again, a *Never read* site is written anew: nothing of what was typed is kept for it.
+    if (type === 'never-read') return this.setLocal(type, id, { deleted: true });
     this.sql(
       `UPDATE sync_record SET was = CASE WHEN local IS NOT NULL AND coalesce(json_extract(local, '$.deleted'), 0) = 0 THEN local ELSE was END, local = '{"deleted":true}' WHERE type = ? AND id = ?`,
     ).run(type, id);
@@ -685,7 +707,9 @@ export class SyncStore {
           break;
         case 'setting':
           if (op.id === 'themes') this.themes(op.value, op.removed ?? [], origin, now, op.at);
-          else this.setting(op.id, op.value, origin, now, op.at);
+          // The sites before their list: a reader then has what was taken off before the list that lacks it.
+          if (op.id === 'assistant') this.nevers(op.value, op.removed ?? [], op.added ?? [], origin, now, op.at);
+          if (op.id !== 'themes') this.setting(op.id, op.value, origin, now, op.at);
           break;
         default:
           break;
@@ -735,6 +759,115 @@ export class SyncStore {
     }
   }
 
+  /* ---------- the *Never read* list (#736, core's never-sites.ts) ---------- */
+
+  /** Every site's record, read without loading each. */
+  private neverRecords(): Map<string, NeverSite> {
+    const rows = this.sql(`SELECT id, json_extract(fields, '$.entry') AS entry, json_extract(fields, '$.deleted') AS gone, json_extract(stamps, '$.deleted') AS at FROM sync_record WHERE type = 'never-read'`).all() as Row[];
+    return new Map(rows.map((r) => [str(r['id']), neverSiteOf(str(r['id']), r['entry'], r['gone'] === 1, parseJson<Stamp>(r['at'], [0, 0, '']))]));
+  }
+
+  /**
+   * The list, written whole: each site on it a thing of its own, as the themes are. Yours: each as it is now, one you put on it
+   * (`added`) here as of then whatever was taken off elsewhere before, and each you took off (`removed`) gone, also one that had
+   * no record (an older Chord's). From sync or tidying: noted, as what this computer has.
+   */
+  private nevers(value: unknown, removed: readonly string[], added: readonly string[], origin: Origin, now: number, made?: number): void {
+    this.readOwnOlderList();
+    const sites = neverKeys((value as { neverSites?: unknown } | null)?.neverSites);
+    if (origin === 'user') {
+      const records = removed.length > 0 ? [...this.neverRecords().values()] : [];
+      for (const site of removed) if (!sites.has(site)) for (const id of new Set([site, ...neverRecordsFor(site, records)])) this.touch('never-read', id, null, origin, now, null, true, made);
+      for (const [id, entry] of sites) {
+        // Put on by you: here as of now, whatever was read of it and not applied yet (put on elsewhere too, or taken off).
+        this.touch('never-read', id, localNeverFields(entry), origin, now, null, undefined, made, added.includes(id) || undefined);
+      }
+      return;
+    }
+    for (const [id, entry] of sites) this.touch('never-read', id, localNeverFields(entry), origin, now);
+    const here = this.sql(`SELECT id FROM sync_record WHERE type = 'never-read' AND local IS NOT NULL AND local <> '{"deleted":true}'`).all() as Row[];
+    // Only noted, like the rest: the list is compared as a whole (`neverDiffers`), so nothing waits for one to go.
+    for (const r of here) if (!sites.has(str(r['id']))) this.gone('never-read', str(r['id']));
+  }
+
+  /** Whether the list this computer has isn't for the sites that the copy says. */
+  private neverDiffers(settings: SyncThing['fields'], local: SyncValues | null): boolean {
+    return !sameNeverSites(neverSitesOf(settings[NEVER_LIST]?.v, this.neverRecords().values()), local?.[NEVER_LIST]);
+  }
+
+  /**
+   * An older Chord's list, read: each site on it gets the record that Chord would have written (rule 3), with the list's stamp,
+   * here and in this computer's log, since a later reader may never see that list. One that was taken off before then is back,
+   * and at the same moment too, whichever computer's name comes first. Whether it was put on again there, or that Chord just
+   * hadn't heard that it was taken off, can't be told: it would write the same list. (That the list known before had it already
+   * says nothing either: a third computer that hadn't heard may have written that one.) One that's on already is named as of then
+   * too: its taking off, before that, may not have been read yet. People change this list a few times a year, so that's a few
+   * small records for each time.
+   */
+  private readOlderList(list: unknown, at: Stamp, now = Date.now()): string[] {
+    const records = this.neverRecords();
+    const back: string[] = [];
+    for (const [id, entry] of neverKeys(list)) {
+      const r = records.get(id);
+      // Taken off at a time that hasn't come yet, by a clock that's ahead: it can't be told whether that was before this list.
+      const unsure = r?.gone === true && compareStamps(at, r.at) <= 0 && ((at[0] === r.at[0] && at[1] === r.at[1]) || r.at[0] > now);
+      const record: DataRecord = { type: 'never-read', id, at: unsure ? stampAbove(r.at, at[2]) : at, set: { ...localNeverFields(entry), deleted: false } };
+      const loaded = this.load('never-read', id);
+      const merged = mergeRecord(loaded?.thing, record);
+      if (merged.thing.fields['deleted'] === loaded?.thing.fields['deleted']) continue;
+      this.save(merged.thing, undefined, loaded?.cost ?? 0);
+      this.sql('INSERT INTO sync_outbox (record) VALUES (?)').run(JSON.stringify(record));
+      this.pending++;
+      if (merged.changed.length > 0) back.push(id);
+    }
+    return back;
+  }
+
+  /**
+   * Rule 5: the copy's list, written again by this computer when it doesn't name the sites that it and the records mean
+   * together (two computers put one on at once; an older Chord's list won; one joined with its own). An older Chord has only the
+   * list, and would go without a site until someone changed it. Asked at each look, launch or idle, and quiet once any updated
+   * computer has said it, also while they haven't read the same: whoever reads the list has read what made it. Whether it wrote it.
+   */
+  nameNeverSites(now = Date.now()): boolean {
+    const had = this.load('settings', 'settings');
+    const list = had?.thing.fields[NEVER_LIST];
+    const sites = neverSitesOf(list?.v, this.neverRecords().values());
+    if (!had || sameNeverSites(sites, list?.v)) return false;
+    // First every site's record, whoever wrote it. Another computer may not have read the same files, and would write the list its
+    // own way at its next look, and this one again at its own. Saying all that's behind a list, with it, ends that: whoever reads
+    // it knows at least as much, and those who read each other end up knowing the same.
+    for (const row of this.sql(`SELECT id, fields, stamps, local FROM sync_record WHERE type = 'never-read' ORDER BY id`).all() as Row[]) {
+      for (const record of thingRecords(this.loaded('never-read', str(row['id']), row).thing)) {
+        this.sql('INSERT INTO sync_outbox (record) VALUES (?)').run(JSON.stringify(record));
+        this.pending++;
+      }
+    }
+    const mark = had.thing.fields[NEVER_MARK];
+    let at = this.tick(now);
+    for (const field of [list, mark]) if (field && compareStamps(at, field.at) <= 0) at = stampAbove(field.at, this.device());
+    const record: DataRecord = { type: 'settings', id: 'settings', at, set: { [NEVER_LIST]: sites, [NEVER_MARK]: neverMark(sites) } };
+    const merged = mergeRecord(had.thing, record);
+    this.saveClock();
+    // Above a stamp at the very last there can be, nothing is.
+    if (merged.thing.fields[NEVER_LIST] === list) return false;
+    this.save(merged.thing, undefined, had.cost);
+    this.sql('INSERT INTO sync_outbox (record) VALUES (?)').run(JSON.stringify(record));
+    this.pending++;
+    return true;
+  }
+
+  /**
+   * Once, after an update from a Chord that kept no records: the copy's list, if an older Chord wrote it (this one, say), is read
+   * as if it had just come. Asked before anything else is made of the list, until `local` has been looked over (`driftRepairs`).
+   */
+  private readOwnOlderList(): void {
+    if (this.meta.projection >= PROJECTION) return;
+    const fields = this.load('settings', 'settings')?.thing.fields;
+    const [list, mark] = [fields?.[NEVER_LIST], fields?.[NEVER_MARK]];
+    if (list && !(mark && compareStamps(mark.at, list.at) === 0)) this.readOlderList(list.v, list.at);
+  }
+
   /** One setting: the settings thing's fields for it, the rest as they were. One that doesn't sync changes nothing. */
   private setting(key: string, value: unknown, origin: Origin, now: number, made?: number): void {
     const fields = value === null ? {} : localSettingFields(key, value, this.platform);
@@ -774,7 +907,10 @@ export class SyncStore {
     }
     // The settings are one thing, always there: never a `deleted` of theirs.
     const changes = localChanges(had?.thing, base, after);
-    if (changes) this.record('settings', 'settings', changes, now, after, made, base);
+    // The *Never read* list here holds every site the copy's list has that nobody took off (#736), so it replaces that one, also if
+    // it isn't written the same or its stamp is from a clock that's ahead: an older Chord would go on with a list without yours.
+    const shown = changes && NEVER_LIST in changes && had ? { ...base, ...Object.fromEntries([NEVER_LIST, NEVER_MARK].flatMap((name) => (had.thing.fields[name] ? [[name, had.thing.fields[name]!.v]] : []))) } : base;
+    if (changes) this.record('settings', 'settings', changes, now, after, made, shown);
     else if (had && !same(had.local, after)) this.setLocal('settings', 'settings', after);
   }
 
@@ -816,6 +952,12 @@ export class SyncStore {
             for (const id of op.removed ?? []) if (!themes.some((t) => t.id === id)) this.adopt('theme', id, null);
             break;
           }
+          if (op.id === 'assistant') {
+            const sites = neverKeys((op.value as { neverSites?: unknown } | null)?.neverSites);
+            for (const [id, entry] of sites) this.adopt('never-read', id, localNeverFields(entry));
+            const records = [...this.neverRecords().values()];
+            for (const site of op.removed ?? []) if (!sites.has(site)) for (const id of new Set([site, ...neverRecordsFor(site, records)])) this.adopt('never-read', id, null);
+          }
           const fields = op.value === null ? {} : localSettingFields(op.id, op.value, this.platform);
           if (fields) this.adopt('settings', 'settings', fields, true);
           break;
@@ -832,7 +974,10 @@ export class SyncStore {
     if (!had) return;
     const fields = { ...had.thing.fields };
     const at: Stamp = [0, 0, this.device()];
-    if (after === null) fields['deleted'] = { v: true, at: fields['deleted']?.at ?? at };
+    if (after === null) {
+      fields['deleted'] = { v: true, at: fields['deleted']?.at ?? at };
+      if (type === 'never-read') fields['entry'] = { v: null, at: fields['entry']?.at ?? at };
+    }
     else {
       for (const [name, v] of Object.entries(after)) fields[name] = { v, at: fields[name]?.at ?? at };
       if (fields['deleted']) fields['deleted'] = { v: false, at: fields['deleted'].at };
@@ -932,6 +1077,13 @@ export class SyncStore {
       if (synced && op.value !== null && steps.some((step) => step.back === true)) note.run('back', `${op.k}\n${op.id}`, op.at ?? null);
       // The themes you took out of the list in that window.
       if (op.k === 'setting' && op.id === 'themes') for (const id of op.removed ?? []) note.run('themeRemoved', id, op.at ?? null);
+      // The sites you put on the *Never read* list in it, and took off.
+      if (op.k === 'setting' && op.id === 'assistant') {
+        for (const step of steps) {
+          for (const id of step.removed ?? []) note.run('neverRemoved', id, op.at ?? null);
+          for (const id of step.added ?? []) note.run('neverAdded', id, op.at ?? null);
+        }
+      }
     }
   }
 
@@ -1016,6 +1168,7 @@ export class SyncStore {
     const ops: WriteOp[] = [];
     const noted = this.sql('SELECT k, id, at, base, live FROM sync_noted').all() as Row[];
     const themesRemoved = noted.filter((r) => r['k'] === 'themeRemoved').map((r) => str(r['id']));
+    const never = (what: string) => noted.filter((r) => r['k'] === what).map((r) => str(r['id']));
     const broughtBack = new Set(noted.filter((r) => r['k'] === 'back').map((r) => str(r['id'])));
     for (const r of noted) {
       const [k, id] = [str(r['k']), str(r['id'])];
@@ -1034,7 +1187,12 @@ export class SyncStore {
         const inCopy = type ? (this.load(type, id)?.thing.fields['pos']?.v as { chord?: unknown } | undefined)?.chord : undefined;
         if (!this.chordInCopy(op.value?.chordId ?? before ?? inCopy)) continue;
       }
-      const removed = k === 'setting' && id === 'themes' && themesRemoved.length > 0 ? { removed: themesRemoved } : {};
+      const removed =
+        k === 'setting' && id === 'themes' && themesRemoved.length > 0
+          ? { removed: themesRemoved }
+          : k === 'setting' && id === 'assistant'
+            ? { removed: never('neverRemoved'), added: never('neverAdded') }
+            : {};
       const back = op.value !== null && broughtBack.has(`${k}\n${id}`) ? { back: true } : {};
       ops.push({ ...op, ...removed, ...back, ...(typeof r['at'] === 'number' && r['at'] > 0 ? { at: r['at'] } : {}) } as WriteOp);
     }
@@ -1109,6 +1267,7 @@ export class SyncStore {
         break;
       case 'setting':
         if (op.id === 'themes') for (const theme of (Array.isArray(op.value) ? op.value : []).map(validTheme)) if (theme) out.set(thingKey('theme', theme.id), localThemeFields(theme));
+        if (op.id === 'assistant') for (const [id, entry] of neverKeys((op.value as { neverSites?: unknown } | null)?.neverSites)) out.set(thingKey('never-read', id), localNeverFields(entry));
         if (op.id !== 'themes') out.set(`setting\n${op.id}`, op.value === null ? {} : (localSettingFields(op.id, op.value, this.platform) ?? {}));
         break;
       default:
@@ -1250,6 +1409,7 @@ export class SyncStore {
           for (const theme of (Array.isArray(value) ? value : []).map(validTheme)) if (theme) page.push({ type: 'theme', id: theme.id, set: localThemeFields(theme), ms: at(r), atDefault: never, origin: by(r), icon: null });
           continue;
         }
+        if (key === 'assistant') for (const [id, entry] of neverKeys((value as { neverSites?: unknown } | null)?.neverSites)) page.push({ type: 'never-read', id, set: localNeverFields(entry), ms: at(r), atDefault: never, origin: by(r), icon: null });
         for (const [name, v] of Object.entries(localSettingFields(key, value, this.platform) ?? {})) {
           settings[name] = v;
           settingMs.set(name, ms(r));
@@ -1267,7 +1427,8 @@ export class SyncStore {
           id: 'settings',
           set: settings,
           ms: (name) => settingMs.get(name) ?? 0,
-          atDefault: (name) => defaults.has(name) && same(defaults.get(name), settings[name]),
+          // The mark is the list's: as old as it.
+          atDefault: (name) => (name === NEVER_MARK ? same(defaults.get(NEVER_LIST), settings[NEVER_LIST]) : defaults.has(name) && same(defaults.get(name), settings[name])),
           origin,
           fieldOrigin: (name) => settingOrigin.get(name) ?? null,
           icon: null,
@@ -1300,6 +1461,7 @@ export class SyncStore {
    */
   *driftRepairs(size = 200): Generator<number> {
     const silent = this.meta.projection !== PROJECTION;
+    if (silent) this.readOwnOlderList();
     const self = this.device();
     const seen = new Set<string>();
     const localOf = this.sql('SELECT local FROM sync_record WHERE type = ? AND id = ?');
@@ -1378,7 +1540,7 @@ export class SyncStore {
     let after = { type: '', id: '' };
     for (;;) {
       const rows = this.sql(
-        `SELECT type, id FROM sync_record WHERE (type, id) > (?, ?) AND type IN ('chord', 'folder', 'tab', 'split', 'favorite', 'route', 'effects', 'theme')
+        `SELECT type, id FROM sync_record WHERE (type, id) > (?, ?) AND type IN ('chord', 'folder', 'tab', 'split', 'favorite', 'route', 'effects', 'theme', 'never-read')
            AND local IS NOT NULL AND (octet_length(local) <> 16 OR local <> '{"deleted":true}') ORDER BY type, id LIMIT 1000`,
       ).all(after.type, after.id) as Row[];
       let mended = 0;
@@ -1441,7 +1603,9 @@ export class SyncStore {
       this.save(merged.thing, local, had?.cost ?? 0);
       if (r.at) this.clock = seenStamp(this.loadClock(), r.at, Date.now(), this.device());
       // What the copy has that differs from this computer's: main applies it.
-      const differs = Object.keys(merged.thing.fields).filter((name) => !same(merged.thing.fields[name]!.v, local[name]));
+      if (r.type === 'never-read') continue;
+      const differs = Object.keys(merged.thing.fields).filter((name) => !NEVER_FIELDS.has(name) && !same(merged.thing.fields[name]!.v, local[name]));
+      if (r.type === 'settings' && this.neverDiffers(merged.thing.fields, local)) differs.push(NEVER_LIST);
       if (differs.length > 0) changes.set(thingKey(r.type, r.id), new Set(differs));
     }
     this.clockDirty = true;
@@ -1489,6 +1653,9 @@ export class SyncStore {
   merge(records: readonly DataRecord[], now: number, budget = Number.POSITIVE_INFINITY): MergeResult {
     const result: MergeResult = { changes: new Map(), dropped: 0, capped: 0, removed: null, newest: new Map(), consumed: 0 };
     const self = this.device();
+    this.readOwnOlderList();
+    /** The *Never read* lists older Chords wrote, in order (`readOlderList`): also one that loses to a newer one. */
+    const olderLists: { list: unknown; at: Stamp }[] = [];
     let counts: Map<string, number> | null = null;
     let work = 0;
     /** The things this slice changes, as merged so far, each with what it counted for when read. */
@@ -1533,6 +1700,7 @@ export class SyncStore {
         open.set(key, entry);
         work += entry.was;
       }
+      if (r.type === 'settings' && r.at && NEVER_LIST in r.set && !(NEVER_MARK in r.set)) olderLists.push({ list: r.set[NEVER_LIST], at: r.at });
       const merged = mergeRecord(entry.thing, r);
       const moved = Object.keys(r.set).filter((name) => merged.thing.fields[name] !== entry.thing.fields[name]);
       // Nothing it changes (an older stamp, a record read twice): nothing to write.
@@ -1582,6 +1750,7 @@ export class SyncStore {
       this.total = this.totalCost() - entry.cost + entry.was;
       work += this.save(entry.thing, undefined, entry.was);
     }
+    for (const { list, at } of olderLists) for (const id of this.readOlderList(list, at, now)) result.changes.set(thingKey('never-read', id), new Set(['entry', 'deleted']));
     this.saveClock();
     return result;
   }
@@ -1667,6 +1836,7 @@ export class SyncStore {
           .map((row) => this.loaded('tab', str(row['id']), row).thing)
           .filter((t) => !isGone(t)),
       localSettings: this.load('settings', 'settings')?.local ?? {},
+      nevers: () => [...this.neverRecords().values()],
       platform: this.platform,
       now,
       newId,
@@ -1756,7 +1926,8 @@ export class SyncStore {
       for (const row of rows) {
         const { thing, local } = this.loaded(str(row['type']), str(row['id']), row);
         after = { type: thing.type, id: thing.id };
-        if (syncKind(thing.type) !== 'sync') continue;
+        // A *Never read* site is compared with the list, at the settings (#736).
+        if (syncKind(thing.type) !== 'sync' || thing.type === 'never-read') continue;
         const key = thingKey(thing.type, thing.id);
         const gone = isGone(thing);
         const goneHere = local?.['deleted'] === true;
@@ -1779,8 +1950,9 @@ export class SyncStore {
           const chord = chordOfSwitchField(name);
           return chord !== null && !live('chord', chord);
         };
-        const names = Object.keys(thing.fields).filter((name) => name !== 'deleted' && name in local && !skip.includes(name) && !dead(name) && !same(thing.fields[name]!.v, local[name]));
+        const names = Object.keys(thing.fields).filter((name) => name !== 'deleted' && name in local && !skip.includes(name) && !dead(name) && !NEVER_FIELDS.has(name) && !same(thing.fields[name]!.v, local[name]));
         if (thing.type === 'settings') {
+          if (this.neverDiffers(thing.fields, local)) names.push(NEVER_LIST);
           for (const name of Object.keys(thing.fields)) {
             const chord = chordOfSwitchField(name);
             // A chord's switch this computer doesn't have (#495): its chord wasn't here when it applied (dropped then), or it
@@ -1834,10 +2006,12 @@ export class SyncStore {
   signatures(keys: Iterable<string>): Map<string, string> {
     const statement = this.sql('SELECT fields, stamps, local FROM sync_record WHERE type = ? AND id = ?');
     const out = new Map<string, string>();
+    // The settings are compared with the *Never read* sites' records too (`neverDiffers`).
+    const sites = () => [...this.neverRecords().values()].map((r) => `${r.id}\n${r.entry}\n${r.gone}`).sort().join('\n');
     for (const key of keys) {
       const at = key.indexOf('\n');
       const row = statement.get(key.slice(0, at), key.slice(at + 1)) as Row | undefined;
-      if (row) out.set(key, signatureOf(row));
+      if (row) out.set(key, key === thingKey('settings', 'settings') ? `${signatureOf(row)} ${createHash('sha256').update(sites()).digest('base64url').slice(0, 22)}` : signatureOf(row));
     }
     return out;
   }
@@ -1878,7 +2052,9 @@ export class SyncStore {
       for (const row of rows) {
         const { thing, local } = this.loaded(str(row['type']), str(row['id']), row);
         after = { type: thing.type, id: thing.id };
-        const names = Object.keys(thing.fields).filter((name) => !local || !same(thing.fields[name]!.v, local[name]));
+        if (thing.type === 'never-read') continue;
+        const names = Object.keys(thing.fields).filter((name) => !NEVER_FIELDS.has(name) && (!local || !same(thing.fields[name]!.v, local[name])));
+        if (thing.type === 'settings' && this.neverDiffers(thing.fields, local)) names.push(NEVER_LIST);
         if (names.length > 0) out.set(thingKey(thing.type, thing.id), new Set(names));
       }
       yield out;

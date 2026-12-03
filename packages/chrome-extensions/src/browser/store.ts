@@ -94,11 +94,6 @@ export class ExtensionStore extends EventEmitter {
     this.tabToWindow.set(tab, window)
     this.addWindow(window)
 
-    const activeTab = this.getActiveTabFromWebContents(tab)
-    if (!activeTab) {
-      this.setActiveTab(tab)
-    }
-
     this.emit('tab-added', tab)
   }
 
@@ -171,6 +166,7 @@ export class ExtensionStore extends EventEmitter {
     return win ? this.getActiveTabFromWindow(win) : undefined
   }
 
+  /** Chord (#745): which tab its window shows, as the app says. It never has the app show one: `showTab` does. */
   setActiveTab(tab: Electron.WebContents) {
     const win = this.tabToWindow.get(tab)
     if (!win) {
@@ -183,11 +179,13 @@ export class ExtensionStore extends EventEmitter {
 
     if (tab.id !== prevActiveTab?.id) {
       this.emit('active-tab-changed', tab, win)
-
-      if (typeof this.impl.selectTab === 'function') {
-        this.impl.selectTab(tab, win)
-      }
     }
+  }
+
+  /** Chord (#745): an extension asks for this tab to be shown. */
+  showTab(tab: Electron.WebContents) {
+    const win = this.tabToWindow.get(tab)
+    if (win && typeof this.impl.selectTab === 'function') this.impl.selectTab(tab, win)
   }
 
   buildMenuItems(extensionId: string, menuType: ContextMenuType): Electron.MenuItem[] {
