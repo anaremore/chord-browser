@@ -7,7 +7,7 @@ import { createReadStream } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import { split } from './split';
 
-export interface Expected {
+interface Expected {
   path: string;
   size: number;
   sha256: string;
@@ -17,7 +17,7 @@ export type ModelJob = { op: 'check'; files: Expected[]; gentle: boolean } | { o
 /** `wrong`: the paths of the files that aren't what they should be, or aren't there. `failed`: it couldn't be told, or done. */
 export type ModelAnswer = { wrong: string[] } | { failed: string };
 
-async function right({ path, size, sha256 }: Expected, rest: () => Promise<void>): Promise<boolean> {
+async function right({ path, size, sha256 }: Expected, rest: (bytes: number) => Promise<void>): Promise<boolean> {
   try {
     // The size first, so nothing else is read whole.
     if ((await stat(path)).size !== size) return false;
@@ -28,14 +28,16 @@ async function right({ path, size, sha256 }: Expected, rest: () => Promise<void>
   const hash = createHash('sha256');
   for await (const bytes of createReadStream(path, { highWaterMark: 4 * 1024 * 1024 })) {
     hash.update(bytes as Buffer);
-    await rest();
+    await rest((bytes as Buffer).length);
   }
   return hash.digest('hex') === sha256;
 }
 
-export async function runModelJob(job: ModelJob): Promise<ModelAnswer> {
+/** `did`: so many more bytes have been gone through. */
+export async function runModelJob(job: ModelJob, did: (bytes: number) => void = () => undefined): Promise<ModelAnswer> {
   let since = performance.now();
-  const rest = async () => {
+  const rest = async (bytes: number) => {
+    did(bytes);
     if (!job.gentle) return;
     await new Promise<void>((done) => setTimeout(done, performance.now() - since));
     since = performance.now();

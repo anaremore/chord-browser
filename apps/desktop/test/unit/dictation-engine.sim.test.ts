@@ -59,6 +59,7 @@ async function run(sim: Sim): Promise<void> {
   /** The test's own list of tokens: each letter is its character's number. */
   const tokens = (text: string) => Uint16Array.from(text, (c) => c.charCodeAt(0));
   const engine = new DictationEngine({
+    cant: () => undefined,
     lowMemory: () => low,
     words: (said) => String.fromCharCode(...said),
     start: (said, ended) => {

@@ -29,8 +29,8 @@ interface Field {
   end: number;
 }
 
-/** `rest`: called after each chunk, so the one who asked can give way to the rest of the computer. */
-export async function split(original: string, graphFile: string, dataFile: string, rest: () => Promise<void> | void = () => undefined): Promise<void> {
+/** `rest`: called after each chunk with how many bytes it had, so the one who asked can give way to the rest of the computer. */
+export async function split(original: string, graphFile: string, dataFile: string, rest: (bytes: number) => Promise<void> | void = () => undefined): Promise<void> {
   const source = await open(original, 'r');
   const data = await open(dataFile, 'w').catch(async (error: unknown) => {
     await source.close();
@@ -91,8 +91,9 @@ export async function split(original: string, graphFile: string, dataFile: strin
       if (!raw || raw.end - raw.value < SMALL) return read(from, to - from);
       const length = raw.end - raw.value;
       for (let at = raw.value; at < raw.end; at += CHUNK) {
-        await put(data, await read(at, Math.min(CHUNK, raw.end - at)));
-        await rest();
+        const bytes = Math.min(CHUNK, raw.end - at);
+        await put(data, await read(at, bytes));
+        await rest(bytes);
       }
       const entries = Object.entries({ location: 'encoder.data', offset: String(offset), length: String(length) }).map(([key, value]) => field(13, Buffer.concat([text(1, key), text(2, value)])));
       offset += length;

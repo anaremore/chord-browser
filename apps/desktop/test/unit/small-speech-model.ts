@@ -1,7 +1,9 @@
 /** A speech model of a few thousand bytes (S21 slice 4), made up: what's published, what Chord makes of it, and its entry. Never a real one's file. */
 import { createHash } from 'node:crypto';
 import type { SpeechModel } from '@chord/core/speech-models';
-import { speechModelId } from '../../src/main/dictation/model-store';
+
+/** A model's id, from its files' hashes. */
+export const speechModelId = (files: readonly { name: string; sha256: string }[]): string => createHash('sha256').update(files.map(({ name, sha256 }) => `${name} ${sha256}`).join('\n')).digest('hex').slice(0, 16);
 
 const varint = (n: number): number[] => (n < 128 ? [n] : [(n % 128) | 128, ...varint(Math.floor(n / 128))]);
 const field = (number: number, value: Uint8Array | number[]) => Buffer.from([...varint(number * 8 + 2), ...varint(value.length), ...value]);

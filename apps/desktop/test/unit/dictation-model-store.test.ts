@@ -5,12 +5,13 @@ import { createServer, get, type IncomingMessage, type Server, type ServerRespon
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import type { SpeechModelState as ModelState } from '@chord/core';
 import { PARAKEET, speechDownload } from '@chord/core/speech-models';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Answer, Ask } from '../../src/main/dictation/fetch-file';
 import { runModelJob, type ModelJob } from '../../src/main/dictation/model-job';
-import { AGAIN_MS, GETS_ON, ModelStore, speechModelId, type ModelState, type ModelStoreDeps } from '../../src/main/dictation/model-store';
-import { SMALL, SMALL_MODEL } from './small-speech-model';
+import { AGAIN_MS, GETS_ON, ModelStore, type ModelStoreDeps } from '../../src/main/dictation/model-store';
+import { SMALL, SMALL_MODEL, speechModelId } from './small-speech-model';
 
 const TOTAL = speechDownload(SMALL_MODEL);
 const NAMES = Object.keys(SMALL.published);
@@ -64,7 +65,7 @@ function store(more: Partial<ModelStoreDeps> = {}) {
     allowed: (url) => url.startsWith(origin),
     ready: async () => undefined,
     ask,
-    work: async (job) => (jobs.push(job), runModelJob(job)),
+    work: async (job, _signal, did) => (jobs.push(job), runModelJob(job, did)),
     free: async () => 1e12,
     gentle: false,
     endEngine: async () => true,
@@ -98,6 +99,9 @@ it('nothing is asked for until you say so; then it’s fetched, made ready, and 
   await s.until('ready');
   whole();
   expect([here(), asked]).toEqual([[SMALL_MODEL.id], NAMES]);
+  // Making it ready says how far it is, and never goes back.
+  const done = s.told.flatMap((t) => (t.is === 'making' ? [t.done] : []));
+  expect([done[0], done.at(-1)! > 0.9, done.every((d, i) => i === 0 || d > done[i - 1]!)]).toEqual([0, true, true]);
   expect(s.told.map((t) => t.is).filter((is, i, all) => is !== all[i - 1])).toEqual(['fetching', 'making', 'ready']);
   // And it's there for the next Chord, which asks nobody.
   expect([store().own.state, asked.length]).toEqual([{ is: 'ready' }, NAMES.length]);
@@ -309,6 +313,13 @@ describe('what came is wrong', () => {
 });
 
 describe('room', () => {
+  it('the disk fills as it comes: said as that, with how much it needs', async () => {
+    const s = store({ ask: async () => Promise.reject(Object.assign(new Error('full'), { code: 'ENOSPC' })) });
+    s.own.start();
+    await s.until('room');
+    expect(s.own.state).toMatchObject({ needs: TOTAL + 200_000_000 + SMALL.files['encoder.onnx']!.length + SMALL.files['encoder.data']!.length });
+  });
+
   it('too little: said before anything is asked for, with how much; and again before the split', async () => {
     const needs = TOTAL + SMALL.files['encoder.data']!.length + SMALL.files['encoder.onnx']!.length + 200_000_000;
     const s = store({ free: async () => needs - 1 });

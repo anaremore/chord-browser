@@ -27,8 +27,10 @@ class Fake {
 
 function setup({ endsWhenTold = true } = {}) {
   const engines: Fake[] = [];
+  const suspected: number[] = [];
   const world = { low: false as boolean | ((loaded: boolean) => boolean), cantStart: false, diesAtOnce: false, endsWhenTold };
   const engine = new DictationEngine({
+    cant: () => void suspected.push(engines.length),
     lowMemory: (loaded) => (typeof world.low === 'function' ? world.low(loaded) : world.low),
     words: (said) => (said.includes(0) ? null : String.fromCharCode(...said)),
     start: (said, ended) => {
@@ -48,7 +50,7 @@ function setup({ endsWhenTold = true } = {}) {
       };
     },
   });
-  return { engine, engines, world, last: () => engines.at(-1)! };
+  return { engine, engines, world, suspected, last: () => engines.at(-1)! };
 }
 
 const piece = (session: number, n: number): EnginePiece => ({ session, piece: n, samples: new Int16Array(8000).fill(session * 10 + n) });
@@ -170,7 +172,7 @@ describe('the speech engine, from main', () => {
     t.last().say({ says: 'cant' });
     expect(t.last().told).toBe(true);
     await settle();
-    expect([a.is, t.engines.length]).toEqual(['cant', 1]);
+    expect([a.is, t.engines.length, t.suspected]).toEqual(['cant', 1, [1]]);
     // Warmed, with nothing to do yet: the first piece has a try of its own.
     t.engine.warm(2);
     t.last().say({ says: 'cant' });
@@ -198,6 +200,8 @@ describe('the speech engine, from main', () => {
         await settle();
         expect([a.is, asked], how).toEqual([low ? 'memory' : how === 'cant' ? 'cant' : 'open', [false]]);
         expect(t.engines).toHaveLength(how === 'crash' && !low ? 2 : 1);
+        // Only then may it be the model.
+        expect(t.suspected).toHaveLength(how === 'cant' && !low ? 1 : 0);
         void t.engine.stop();
         await settle();
       }

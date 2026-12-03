@@ -4,13 +4,14 @@
  *
  * Loaded at the first press, and not before: a launch pays for none of it (index.ts keeps the presses, press.ts).
  */
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { join } from 'node:path';
-import { DICTATION_SETTINGS, dictationThreads, type DictationAction, type DictationKind } from '@chord/core';
+import { DICTATION_SETTINGS, dictationThreads, type DictationAction, type DictationKind, type SpeechModelAction, type SpeechModelStates } from '@chord/core';
 import { SPEECH_TOKENS } from '@chord/core/speech-model';
-import { speechModelFor } from '@chord/core/speech-models';
-import { app, powerMonitor, shell } from 'electron';
+import { NEMOTRON, PARAKEET, type SpeechModel } from '@chord/core/speech-models';
+import { app, powerMonitor, shell, type WebContents } from 'electron';
 import { send } from '../ipc';
 import type { Proxies } from '../proxy';
 import { QUIT_LIMIT_MS } from '../quit';
@@ -19,6 +20,7 @@ import { DictationEngine, type EngineRun } from './engine';
 import { lowMemory, memoryNow } from './memory';
 import { openMicrophone } from './microphone';
 import { modelFolder } from './model';
+import { SpeechModels, speechSource } from './models';
 import { startEnginePage } from './page';
 import { mayStart, type Presses } from './press';
 import { Dictation, type DictationPlace, type Started } from './session';
@@ -33,6 +35,18 @@ export interface DictationServiceDeps {
   /** The models' folder, and the one that's used now; null when there's none. */
   models: string;
   model(): DictationKind | null;
+  /** One you asked for is here: it's the one that's used now. */
+  here(kind: DictationKind): void;
+  /** Something about the models changed, or whether you're dictating. */
+  changed(): void;
+  /** Settings → Assistant, where they're chosen. */
+  choices(): void;
+  /** The assistant and dictation are on. */
+  on(): boolean;
+  /** The models' worker, in the app. */
+  worker: string;
+  /** A test's own server and models (development builds only). */
+  test?: { origin: string; models: Readonly<Record<DictationKind, SpeechModel>> };
   /** The folders with the pages' own files, in the app. */
   engine: string;
   microphone: string;
@@ -61,13 +75,17 @@ class Engines {
   /** The last model's engine, while its process is still going. */
   private gone: Promise<unknown> | null = null;
 
-  constructor(private readonly deps: DictationServiceDeps) {}
+  constructor(
+    private readonly deps: DictationServiceDeps,
+    /** This model may be damaged. */
+    private readonly suspect: (kind: DictationKind) => void,
+  ) {}
 
   get(kind: DictationKind): DictationEngine {
     if (this.now?.kind === kind) return this.now.engine;
     void this.stop();
     const { deps } = this;
-    const pinned = speechModelFor(kind);
+    const pinned = (deps.test?.models ?? { live: NEMOTRON, after: PARAKEET })[kind];
     const folder = modelFolder(deps.models, kind);
     let tokens: readonly string[] | null = null;
     const engine = new DictationEngine(
@@ -77,12 +95,35 @@ class Engines {
           return this.gone ? startAfter(this.gone, start, ended) : start(ended);
         },
         lowMemory: (loaded) => lowMemory(memoryNow(), loaded),
-        words: (said) => toWords(said, (tokens ??= readTokens(readFileSync(join(folder, SPEECH_TOKENS), 'utf8')))),
+        cant: () => this.suspect(kind),
+        words: (said) => {
+          if (!tokens) {
+            const list = readFileSync(join(folder, SPEECH_TOKENS));
+            // The engine's worker checks what it loads, and this is main's own: with another list it would write other words.
+            if (createHash('sha256').update(list).digest('hex') !== pinned.files.find(({ name }) => name === SPEECH_TOKENS)!.sha256) {
+              this.suspect(kind);
+              return null;
+            }
+            tokens = readTokens(list.toString('utf8'));
+          }
+          return toWords(said, tokens);
+        },
       },
       pinned.live ? 'steps' : 'pieces',
     );
     this.now = { kind, engine };
     return engine;
+  }
+
+  /** This model's, gone: whether its process is. */
+  async end(kind: DictationKind): Promise<boolean> {
+    if (this.now?.kind !== kind) {
+      await this.gone;
+      return true;
+    }
+    const { engine } = this.now;
+    this.now = null;
+    return engine.stop();
   }
 
   stop(): Promise<unknown> {
@@ -102,6 +143,7 @@ export class DictationService {
   private constructor(
     private readonly session: Dictation,
     private readonly engines: Engines,
+    private readonly models: SpeechModels,
     private readonly deps: DictationServiceDeps,
   ) {
     powerMonitor.on('lock-screen', () => session.lock());
@@ -110,7 +152,7 @@ export class DictationService {
 
   /** Null in a build without dictation (`Dictation.make`). */
   static make(deps: DictationServiceDeps): DictationService | null {
-    const engines = new Engines(deps);
+    const engines = new Engines(deps, (kind) => void models.suspect(kind));
     const shellOf = (place: DictationPlace) => {
       const contents = deps.window(place.window)?.shell.webContents;
       // The session ends a dictation whose sign can't be shown.
@@ -125,14 +167,18 @@ export class DictationService {
           if (!w || !contents || contents.isDestroyed()) return false;
           return mayStart({
             pressed: deps.presses.take(contents),
-            on: deps.model() !== null,
+            on: deps.on() && deps.model() !== null,
             private: w.isPrivate,
             focused: w.window.isFocused() && contents.isFocused(),
           });
         },
         capture: (heard) => openMicrophone({ app: deps.microphone, proxies: deps.proxies }, heard),
         writer: () => engines.get(deps.model()!),
-        show: (place, sign) => send(shellOf(place), 'dictation:sign', sign),
+        show: (place, sign) => {
+          send(shellOf(place), 'dictation:sign', sign);
+          // Whether you're dictating decides what can be removed.
+          if (sign.is !== 'listening' && sign.is !== 'working') deps.changed();
+        },
         put: (place, text, how) => {
           const contents = shellOf(place);
           if (deps.chat(place.window) !== place.chat) throw new Error('another chat is open');
@@ -144,13 +190,26 @@ export class DictationService {
       },
       { packaged: app.isPackaged },
     );
-    return session && new DictationService(session, engines, deps);
+    if (!session) return null;
+    const models: SpeechModels = new SpeechModels({
+      root: deps.models,
+      worker: deps.worker,
+      writes: (kind) => session.busy && deps.model() === kind,
+      endEngine: (kind) => engines.end(kind),
+      here: deps.here,
+      changed: deps.changed,
+      source: speechSource(deps.proxies, deps.test?.origin),
+      ...(deps.test && { model: (kind: DictationKind) => deps.test!.models[kind] }),
+    });
+    return new DictationService(session, engines, models, deps);
   }
 
-  act(windowId: string, action: DictationAction): Started | null {
+  /** `model`: there's no model to write it down with, so the box's card is shown. */
+  act(windowId: string, action: DictationAction): Started | 'model' | null {
     switch (action) {
       case 'start': {
         const chat = this.deps.chat(windowId);
+        if (chat !== null && this.deps.model() === null) return 'model';
         return chat === null ? 'no' : this.session.start({ window: windowId, chat });
       }
       case 'done':
@@ -168,9 +227,34 @@ export class DictationService {
       case 'settings': {
         const address = DICTATION_SETTINGS[process.platform];
         if (address) void shell.openExternal(address);
+        break;
       }
+      case 'choices':
+        this.deps.choices();
     }
     return null;
+  }
+
+  get modelStates(): SpeechModelStates {
+    return this.models.states;
+  }
+
+  /** You're dictating, in some window. */
+  get busy(): boolean {
+    return this.session.busy;
+  }
+
+  /** The card or Settings asked for something to be done with a model. Fetching one takes a press of yours there, as starting does. */
+  async model(asker: WebContents, isPrivate: boolean, kind: DictationKind, action: SpeechModelAction): Promise<void> {
+    if (action === 'download' && (isPrivate || !this.deps.on() || !this.deps.presses.take(asker))) return;
+    await this.models.act(kind, action);
+  }
+
+  /** The assistant or dictation is off now. */
+  off(): void {
+    this.session.cancelAll();
+    void this.models.stop();
+    void this.engines.stop();
   }
 
   /** A window's panel may show another chat now, or none: a dictation for the one before is over. */
@@ -206,8 +290,11 @@ export class DictationService {
   quit(): Promise<unknown> {
     this.session.quit();
     // A page may have kept Chord open after all.
-    setTimeout(() => this.session.stay(), QUIT_MS).unref();
-    return this.engines.stop();
+    setTimeout(() => {
+      this.session.stay();
+      this.models.stay();
+    }, QUIT_MS).unref();
+    return Promise.all([this.models.quit(), this.engines.stop()]);
   }
 }
 

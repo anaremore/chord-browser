@@ -11,16 +11,16 @@
  * - **An older Chord leaves what it doesn't know,** so going back to one never costs a download. A newer one that brings another model knows
  *   the older ones' ids (`RETIRED`), and takes them away once its own is there. *Remove* takes away this model, and those.
  */
-import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, statSync } from 'node:fs';
 import { mkdir, rename, rm } from 'node:fs/promises';
 import { join } from 'node:path';
+import type { SpeechModelState as ModelState, SpeechStoppedWhy as StoppedWhy } from '@chord/core';
 import { speechDownload, type SpeechModel } from '@chord/core/speech-models';
 import { fetchFile, type Ask, type Fetched } from './fetch-file';
 import type { ModelAnswer, ModelJob } from './model-job';
 
 /** Models an earlier Chord used: theirs to take away, once this one's is there. */
-export const RETIRED: readonly string[] = [];
+const RETIRED: readonly string[] = [];
 
 /** Left free on the disk, whatever the model takes. */
 const SPARE = 200_000_000;
@@ -29,21 +29,6 @@ export const AGAIN_MS = [2000, 10_000, 30_000];
 
 /** As much as this in one go, and the tries before don't count. */
 export const GETS_ON = 5_000_000;
-
-/** Why it stopped: the connection; it isn't to be had from there; what came is wrong; no room; you (Chord quit, or dictation is off). */
-export type StoppedWhy = 'broke' | 'no' | 'wrong' | 'full' | 'you';
-
-export type ModelState =
-  | { is: 'none' }
-  | { is: 'fetching'; have: number; total: number }
-  /** All of it is here: checked, and made into what Chord loads. */
-  | { is: 'making' }
-  | { is: 'stopped'; why: StoppedWhy; have: number; total: number }
-  /** There isn't this much free. */
-  | { is: 'room'; needs: number }
-  | { is: 'ready' }
-  /** It was there, and was changed or damaged: it's gone now. */
-  | { is: 'damaged' };
 
 export interface ModelStoreDeps {
   /** `speech-models`, in the profile folder. */
@@ -55,8 +40,8 @@ export interface ModelStoreDeps {
   /** The proxy is in place for what's asked next; rejects, or never comes, while a set one can't be. */
   ready(): Promise<void>;
   ask: Ask;
-  /** Runs one job in a worker of its own, ended by the signal. */
-  work(job: ModelJob, signal: AbortSignal): Promise<ModelAnswer>;
+  /** Runs one job in a worker of its own, ended by the signal. `did`: so many more bytes have been gone through. */
+  work(job: ModelJob, signal: AbortSignal, did: (bytes: number) => void): Promise<ModelAnswer>;
   /** Free bytes where this folder is. */
   free(folder: string): Promise<number>;
   /** Few processors: the worker gives way. */
@@ -67,9 +52,6 @@ export interface ModelStoreDeps {
   endEngine(): Promise<boolean>;
   changed(): void;
 }
-
-/** A model's id, from its files' hashes. */
-export const speechModelId = (files: readonly { name: string; sha256: string }[]): string => createHash('sha256').update(files.map(({ name, sha256 }) => `${name} ${sha256}`).join('\n')).digest('hex').slice(0, 16);
 
 /** Renamed: Windows may hold a file it has just been given a moment longer (a virus scanner looks at it). */
 async function moved(from: string, to: string): Promise<void> {
@@ -169,16 +151,25 @@ export class ModelStore {
     await mkdir(this.part, { recursive: true });
     const made = join(this.part, 'made');
     // What's made is there beside what it's made of, for a moment.
-    const extra = split ? files.filter(({ name }) => name === split.graph || name === split.data).reduce((sum, { size }) => sum + size, 0) : 0;
+    const result = split ? files.filter(({ name }) => name === split.graph || name === split.data) : [];
+    const extra = result.reduce((sum, { size }) => sum + size, 0);
     const room = async (): Promise<ModelState | null> => {
       const needs = this.total - this.have() + extra + SPARE;
       return (await this.deps.free(this.part)) < needs ? { is: 'room', needs } : null;
     };
     const short = await room();
     if (short) return short;
+    /** Checked, split, and what came of it checked. */
+    const all = [...source.files, ...source.files.filter(({ name }) => name === split?.from), ...result].reduce((sum, { size }) => sum + size, 0);
+    let through = 0;
+    const did = (bytes: number) => {
+      through += bytes;
+      const done = Math.min(1, Math.floor((100 * through) / all) / 100);
+      if (!signal.aborted && this.now?.is === 'making' && this.now.done !== done) this.set({ is: 'making', done });
+    };
     const expected = (folder: string, list: readonly { name: string; size: number; sha256: string }[]) => list.map(({ name, size, sha256 }) => ({ path: join(folder, name), size, sha256 }));
     const wrong = async (folder: string, list: readonly { name: string; size: number; sha256: string }[]) => {
-      const answer = await work({ op: 'check', files: expected(folder, list), gentle }, signal);
+      const answer = await work({ op: 'check', files: expected(folder, list), gentle }, signal, did);
       if ('failed' in answer) throw new Error(answer.failed);
       return answer.wrong.map((path) => list.find(({ name }) => path === join(folder, name))!.name);
     };
@@ -186,9 +177,11 @@ export class ModelStore {
       for (const file of source.files) {
         const how = await this.fetched(file, signal);
         if (how === 'stopped') return this.stopped('you');
+        if (how === 'full') return { is: 'room', needs: this.total - this.have() + extra + SPARE };
         if (how !== 'done') return this.stopped(how);
       }
-      this.set({ is: 'making' });
+      through = 0;
+      this.set({ is: 'making', done: 0 });
       const bad = await wrong(this.part, source.files);
       if (signal.aborted) return this.stopped('you');
       if (bad.length === 0) break;
@@ -202,13 +195,13 @@ export class ModelStore {
     await rm(made, { recursive: true, force: true });
     await mkdir(made);
     if (split) {
-      const answer = await work({ op: 'split', from: join(this.part, split.from), graph: join(made, split.graph), data: join(made, split.data), gentle }, signal);
+      const answer = await work({ op: 'split', from: join(this.part, split.from), graph: join(made, split.graph), data: join(made, split.data), gentle }, signal, did);
       if (signal.aborted) return this.stopped('you');
       if ('failed' in answer) {
         await rm(made, { recursive: true, force: true });
         return answer.failed === 'ENOSPC' || answer.failed === 'EDQUOT' ? { is: 'room', needs: extra + SPARE } : this.stopped('wrong');
       }
-      const off = await wrong(made, files.filter(({ name }) => name === split.graph || name === split.data));
+      const off = await wrong(made, result);
       if (signal.aborted) return this.stopped('you');
       if (off.length > 0) {
         await rm(made, { recursive: true, force: true });
@@ -310,7 +303,7 @@ export class ModelStore {
     const job = (this.job = new AbortController());
     let damaged = false;
     this.busy = (async () => {
-      const answer = await this.deps.work({ op: 'check', files: this.deps.model.files.map(({ name, size, sha256 }) => ({ path: join(this.folder, name), size, sha256 })), gentle: this.deps.gentle }, job.signal);
+      const answer = await this.deps.work({ op: 'check', files: this.deps.model.files.map(({ name, size, sha256 }) => ({ path: join(this.folder, name), size, sha256 })), gentle: this.deps.gentle }, job.signal, () => undefined);
       // Only a file that was read and isn't right: never one that couldn't be read now.
       if (job.signal.aborted || 'failed' in answer || answer.wrong.length === 0) return;
       damaged = await this.deps.endEngine();

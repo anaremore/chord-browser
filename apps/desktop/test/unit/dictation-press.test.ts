@@ -24,6 +24,15 @@ function shell() {
 }
 
 describe('a press of yours', () => {
+  it('a page that’s watched again has no second pair of ears (Settings asks each time it’s opened)', () => {
+    const presses = new Presses();
+    const a = shell();
+    for (let i = 0; i < 3; i++) presses.watch(a.page);
+    expect(a.page.listenerCount('before-input-event')).toBe(1);
+    a.key();
+    expect([presses.take(a.page), presses.take(a.page)]).toEqual([true, false]);
+  });
+
   it('a key or a click in that shell counts for a second, and once', () => {
     const presses = new Presses();
     const a = shell();
