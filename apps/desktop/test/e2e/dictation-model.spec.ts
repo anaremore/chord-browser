@@ -109,9 +109,11 @@ async function open(): Promise<void> {
   }
 }
 
+const calm = () => shell.waitForTimeout(600);
 /** A real click, the way main hears yours: Playwright's own never reaches main. */
 async function click(button: Locator, where: 'shell' | 'settings' = 'shell'): Promise<void> {
-  // Not in its first moment.
+  // Not in the half second after the last press (still.ts; dictation-presses.spec.ts has what comes then).
+  await calm();
   await expect(button).not.toHaveAttribute('aria-disabled', 'true');
   // Where it stays: the card grows and shrinks as it changes.
   await button.click({ trial: true });
@@ -148,10 +150,12 @@ test('the card says what comes from where, nothing is asked for before Download,
   await expect(ask).toHaveCount(0);
   await expect(panel.getByRole('textbox', { name: 'Message' })).toBeFocused();
   await click(microphone());
-  // A script in the shell, with no press of yours in the last five seconds: nothing. (Playwright's own calls count as presses.)
+  // Your press opened the card, and is used up: a script in the shell right after it downloads nothing.
+  const script = () => app.evaluate(({ webContents }, k) => webContents.getAllWebContents().find((c) => c.getURL().includes('shell'))!.executeJavaScript(`chord.dictation.models.act('${k}', 'download')`, false) as Promise<boolean>, kind);
+  expect(await script()).toBe(false);
+  // Nor with no press of yours in the last five seconds: nothing. (Playwright's own calls count as presses.)
   await new Promise((done) => setTimeout(done, 5500));
-  const heard = await app.evaluate(({ webContents }, k) => webContents.getAllWebContents().find((c) => c.getURL().includes('shell'))!.executeJavaScript(`chord.dictation.models.act('${k}', 'download')`, false) as Promise<boolean>, kind);
-  expect(heard).toBe(false);
+  expect(await script()).toBe(false);
   await expect(ask).toBeVisible();
   expect([asked, existsSync(models())]).toEqual([[], false]);
 
@@ -173,6 +177,11 @@ test('the card says what comes from where, nothing is asked for before Download,
   await expect(panel.getByText('0:01')).toBeVisible();
   await click(panel.getByRole('button', { name: 'Done dictating' }));
   await expect(panel.getByRole('textbox', { name: 'Message' })).toHaveValue('hello there');
+  // Its folder is deleted by hand while Chord is open: the microphone asks again, and it can be had again.
+  rmSync(folder(kind), { recursive: true });
+  await click(microphone());
+  await click(ask.getByRole('button', { name: 'Download' }));
+  await expect.poll(() => existsSync(join(folder(kind), 'tokens.txt'))).toBe(true);
 });
 
 test('it stops as Chord quits, asks nobody at the next launch, and Continue goes on from there; Cancel leaves nothing', async () => {
@@ -201,6 +210,7 @@ test('it stops as Chord quits, asks nobody at the next launch, and Continue goes
   await click(stopped.getByRole('button', { name: 'Continue' }));
   await expect.poll(() => asked.map(({ headers }) => headers.range)).toEqual(['bytes=20000-', 'bytes=20000-']);
   // (It moves as the card changes, and takes no press.)
+  await calm();
   await card('Getting the speech model').getByRole('button', { name: 'Cancel' }).click();
   await expect(card('Talk instead of typing')).toBeVisible();
   expect(readdirSync(models())).toEqual([]);
@@ -233,6 +243,7 @@ test('the keyboard stays in the box: what you type after the shortcut is yours, 
   await press('Escape');
   await expect(ask).toHaveCount(0);
   // Enter on the microphone, held: the first press opens it, and that's all.
+  await calm();
   await microphone().focus();
   await shell.keyboard.down('Enter');
   await expect(ask).toBeVisible();
@@ -243,12 +254,14 @@ test('the keyboard stays in the box: what you type after the shortcut is yours, 
   await shell.keyboard.up('Enter');
   await expect(microphone()).toBeFocused();
   // Once more: to the card, where Enter is nobody's yet.
+  await calm();
   await press('Enter');
   await expect(ask).toBeFocused();
   await press('Enter');
   await expect(ask).toBeVisible();
   expect(asked).toEqual([]);
   // From the box, the first Tab goes to the card; its buttons come after it.
+  await calm();
   await ask.getByRole('button', { name: 'Not now' }).click();
   await expect(box).toBeFocused();
   await press('Control+Shift+KeyD');
@@ -257,19 +270,21 @@ test('the keyboard stays in the box: what you type after the shortcut is yours, 
   await expect(ask).toBeFocused();
   await ask.getByRole('button', { name: 'Download' }).focus();
   holds = 20_000;
-  await expect(ask.getByRole('button', { name: 'Download' })).not.toHaveAttribute('aria-disabled', 'true');
+  await calm();
   await shell.keyboard.down('Enter');
   for (let i = 0; i < 5; i++) await shell.keyboard.down('Enter');
   await shell.keyboard.up('Enter');
   const getting = card('Getting the speech model');
   await expect(getting).toBeVisible();
   // ✕ puts it away, it goes on, and the microphone shows it again.
+  await calm();
   await getting.getByRole('button', { name: 'Close' }).click();
   await expect(getting).toHaveCount(0);
   await expect(box).toBeFocused();
   await click(microphone());
   await expect(getting).toBeVisible();
   expect(asked.length).toBeGreaterThan(0);
+  await calm();
   await getting.getByRole('button', { name: 'Cancel' }).click();
   await expect(ask).toBeVisible();
 });
@@ -293,6 +308,7 @@ test('the card is the one that’s being got, also when that’s the other; in a
   await settings.getByRole('switch', { name: 'Dictate messages' }).click();
   await expect(way.getByRole('button', { name: /^Continue/ })).toBeVisible();
   await expect(agree).toBeVisible();
+  await calm();
   await way.getByRole('button', { name: /^Remove it/ }).click();
   const button = (label: string) => settings.getByRole('button', { name: `${label}: Writes when you stop` });
   await button('Download').scrollIntoViewIfNeeded();
@@ -311,6 +327,7 @@ test('the card is the one that’s being got, also when that’s the other; in a
   if (!(await panel.isVisible())) await runAction(shell, 'assistant.toggle');
   await click(microphone());
   await expect(card('Getting the speech model')).toContainText('of 670 MB');
+  await calm();
   await card('Getting the speech model').getByRole('button', { name: 'Cancel' }).click();
   const ask = card('Talk instead of typing');
   // The one you chose.

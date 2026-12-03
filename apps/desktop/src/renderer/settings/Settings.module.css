@@ -491,7 +491,7 @@
 
 @media (forced-colors: active) {
   .wayBar {
-    box-shadow: 0 0 0 var(--size-hairline) CanvasText;
+    border: var(--size-hairline) solid CanvasText;
   }
 
   .wayDone {

@@ -9,16 +9,16 @@ import type { DictationKind, SpeechModelsView } from '@chord/core';
 import { durations } from '@chord/tokens';
 import { Mic, X } from 'lucide-react';
 import { useEffect, useEffectEvent, useId, useRef, useState, type ReactNode } from 'react';
-import { arrived, fetching, NVIDIA_LICENSE, once, percent, picksUp, progress, shortOfMemory, stopped, UNHEARD, WAYS, wrongWith } from '../shared/speech-models';
+import { arrived, fetching, NVIDIA_LICENSE, percent, picksUp, progress, shortOfMemory, stopped, UNHEARD, WAYS, wrongWith } from '../shared/speech-models';
+import { still } from '../shared/still';
 import { announce } from './announce';
 import { api } from './api';
 import styles from './Assistant.module.css';
 
-/** The models, while the card is open. */
-function useModels(open: boolean): SpeechModelsView | null {
+/** The models, while the card is there. */
+function useModels(): SpeechModelsView | null {
   const [view, setView] = useState<SpeechModelsView | null>(null);
   useEffect(() => {
-    if (!open) return;
     let later = false;
     const off = api.dictation.models.onChanged((next) => {
       later = true;
@@ -27,13 +27,9 @@ function useModels(open: boolean): SpeechModelsView | null {
     void api.dictation.models.view().then((now) => {
       if (!later) setView(now);
     });
-    return () => {
-      off();
-      // What there is the next time is asked for then.
-      setView(null);
-    };
-  }, [open]);
-  return open ? view : null;
+    return off;
+  }, []);
+  return view;
 }
 
 /** The keys are in this card, or nowhere. */
@@ -43,8 +39,8 @@ const nobodys = (card: HTMLElement | null): boolean => {
 };
 
 /** `go`: goes up as the keyboard is to go to the card. */
-export function DictationCard({ open, go, close, onLink }: { open: boolean; go: number; close(focus?: boolean): void; onLink(url: string): void }) {
-  const view = useModels(open);
+export function DictationCard({ go, close, onLink }: { go: number; close(focus?: boolean): void; onLink(url: string): void }) {
+  const view = useModels();
   const card = useRef<HTMLDivElement>(null);
   const what = useId();
   const agree = useId();
@@ -52,6 +48,7 @@ export function DictationCard({ open, go, close, onLink }: { open: boolean; go: 
   // It's here: the microphone is what you wanted. What you're typing meanwhile isn't interrupted.
   const arrivedNow = useEffectEvent(() => {
     announce('You can talk now.');
+    still(card.current);
     close(nobodys(card.current));
   });
   useEffect(() => {
@@ -69,7 +66,7 @@ export function DictationCard({ open, go, close, onLink }: { open: boolean; go: 
   useEffect(() => {
     if (shown && go > 0) card.current?.focus();
   }, [shown, go]);
-  // Its first moment, and each time *Download* comes in the place of something else: a press meant for what was there isn't one for it.
+  // Its first moment, and each time it changes: no press counts (still.ts), and *Download* looks it.
   const [ready, setReady] = useState(false);
   useEffect(() => {
     if (!shown || doing) return;
@@ -85,6 +82,7 @@ export function DictationCard({ open, go, close, onLink }: { open: boolean; go: 
   const [unheardAt, setUnheardAt] = useState<string | null>(null);
   const before = useRef(is);
   const changed = useEffectEvent(() => {
+    still(card.current);
     if (shown && before.current !== is && document.activeElement === document.body) card.current?.focus();
     // It stopped by itself.
     if (state && (before.current === 'fetching' || before.current === 'making') && (is === 'stopped' || is === 'room')) announce(wrongWith(kind, state) ?? '');
@@ -95,13 +93,23 @@ export function DictationCard({ open, go, close, onLink }: { open: boolean; go: 
   const way = WAYS[kind];
   const act = (action: 'download' | 'cancel') => void api.dictation.models.act(kind, action).then((heard) => setUnheardAt(heard ? null : state.is));
   const button = (label: string, look: string | undefined, press: () => void) => (
-    <button type="button" className={look} onClick={(e) => once(e) && press()}>
+    <button
+      type="button"
+      className={look}
+      onClick={(e) => {
+        still(e.currentTarget);
+        press();
+      }}
+    >
       {label}
     </button>
   );
   const notNow = button('Not now', styles.secondary, () => close());
   const download = (label: string) => (
-    <button type="button" className={styles.primary} data-waiting={!ready || undefined} aria-disabled={!ready || undefined} aria-describedby={`${what} ${agree}`} onClick={(e) => ready && once(e) && act('download')}>
+    <button type="button" className={styles.primary} data-waiting={!ready || undefined} aria-disabled={!ready || undefined} aria-describedby={`${what} ${agree}`} onClick={(e) => {
+      still(e.currentTarget);
+      act('download');
+    }}>
       {label}
     </button>
   );
@@ -135,8 +143,6 @@ export function DictationCard({ open, go, close, onLink }: { open: boolean; go: 
       aria-label={title}
       tabIndex={-1}
       onKeyDown={(e) => {
-        // Held down: that's still the press before it was here.
-        if (e.repeat && (e.key === 'Enter' || e.key === ' ')) e.preventDefault();
         if (e.key !== 'Escape') return;
         e.stopPropagation();
         close();
@@ -146,7 +152,16 @@ export function DictationCard({ open, go, close, onLink }: { open: boolean; go: 
         <Mic size={16} strokeWidth={1.75} aria-hidden />
         <span>{title}</span>
         {away && (
-          <button type="button" className={styles.iconButton} aria-label="Close" title="Close" onClick={(e) => once(e) && close()}>
+          <button
+            type="button"
+            className={styles.iconButton}
+            aria-label="Close"
+            title="Close"
+            onClick={(e) => {
+              still(e.currentTarget);
+              close();
+            }}
+          >
             <X size={14} strokeWidth={1.75} />
           </button>
         )}
@@ -156,7 +171,10 @@ export function DictationCard({ open, go, close, onLink }: { open: boolean; go: 
         {unheardAt === state.is && <p role="alert">{UNHEARD}</p>}
       </div>
       {under}
-      <div className={styles.speechActions}>{actions}</div>
+      {/* New ones each time: none of them has the keyboard because another had. */}
+      <div key={state.is} className={styles.speechActions}>
+        {actions}
+      </div>
     </div>
   );
   const done = progress(state);

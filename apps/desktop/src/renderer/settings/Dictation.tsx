@@ -2,7 +2,8 @@
 import { DEFAULT_SETTINGS, DICTATION_KINDS, formatKeys, type DictationKind, type Platform, type SpeechModelAction, type SpeechModelsView } from '@chord/core';
 import type { SettingsSnapshot } from '@chord/ipc';
 import { useEffect, useRef, useState } from 'react';
-import { arrived, fetching, NVIDIA_LICENSE, once, percent, picksUp, progress, UNHEARD, WAYS, wrongWith } from '../shared/speech-models';
+import { arrived, fetching, NVIDIA_LICENSE, percent, picksUp, progress, UNHEARD, WAYS, wrongWith } from '../shared/speech-models';
+import { still } from '../shared/still';
 import { api } from './api';
 import { RadioGroup, Row, Switch } from './controls';
 import styles from './Settings.module.css';
@@ -61,7 +62,12 @@ function Way({ kind, view, chosen, on, choose }: { kind: DictationKind; view: Sp
   // The button you pressed is gone with what it was for: the keys go to the one that's there now.
   const main = useRef<HTMLButtonElement>(null);
   const pressed = useRef(false);
+  const row = useRef<HTMLDivElement>(null);
+  const was = useRef(state.is);
   useEffect(() => {
+    // Not as the page is opened.
+    if (was.current !== state.is) still(row.current);
+    was.current = state.is;
     if (pressed.current && document.activeElement === document.body) main.current?.focus();
   }, [state.is]);
   const button = (label: string, action: SpeechModelAction, disabled = false) => (
@@ -72,12 +78,8 @@ function Way({ kind, view, chosen, on, choose }: { kind: DictationKind; view: Sp
       aria-label={`${label}: ${way.name}`}
       aria-describedby={action === 'download' ? `way-${kind}-size way-${kind}-note` : undefined}
       disabled={disabled}
-      onKeyDown={(e) => {
-        // Held down, it's still the first press.
-        if (e.repeat && (e.key === 'Enter' || e.key === ' ')) e.preventDefault();
-      }}
-      onClick={(e) => {
-        if (!once(e)) return;
+      onClick={() => {
+        still(row.current);
         pressed.current = true;
         void api.settings.speechModels.act(kind, action).then((heard) => setUnheardAt(heard ? null : state.is));
       }}
@@ -99,7 +101,7 @@ function Way({ kind, view, chosen, on, choose }: { kind: DictationKind; view: Sp
     );
   };
   return (
-    <div className={styles.way}>
+    <div ref={row} className={styles.way} data-still>
       <button type="button" role="radio" aria-checked={chosen} aria-labelledby={`way-${kind}`} aria-describedby={`way-${kind}-does way-${kind}-size`} className={styles.wayChoice} onClick={choose}>
         <span className={styles.radio} data-on={chosen || undefined} aria-hidden />
         <span className={styles.wayText}>
@@ -124,18 +126,8 @@ function Way({ kind, view, chosen, on, choose }: { kind: DictationKind; view: Sp
 function Note({ kind, view, writing, on, unheard }: { kind: DictationKind; view: SpeechModelsView; writing: boolean; on: boolean; unheard: boolean }) {
   const state = view.states[kind];
   const done = progress(state);
-  if (done !== null) {
-    const what = state.is === 'fetching' ? arrived(kind, state.have) : 'Getting the speech model ready';
-    return (
-      <div className={styles.wayNote}>
-        <div className={styles.wayBar} role="progressbar" aria-label={`Speech model: ${WAYS[kind].name}`} aria-valuenow={percent(done)} aria-valuetext={state.is === 'fetching' ? what : `${what}, ${percent(done)}%`}>
-          <span className={styles.wayDone} style={{ transform: `scaleX(${done})` }} />
-        </div>
-        {what}
-      </div>
-    );
-  }
-  const says = [unheard ? UNHEARD : null, wrongWith(kind, state), writing ? 'You’re dictating.' : null, !on && state.is !== 'ready' ? 'Turn on the assistant to download it.' : null].filter((line) => line !== null);
+  const what = state.is === 'fetching' ? arrived(kind, state.have) : 'Getting the speech model ready';
+  const says = [unheard ? UNHEARD : null, wrongWith(kind, state), writing ? 'You’re dictating.' : null, !on && done === null && state.is !== 'ready' ? 'Turn on the assistant to download it.' : null].filter((line) => line !== null);
   const license = (
     <button type="button" className={styles.wayLink} onClick={() => void api.settings.openUrl(NVIDIA_LICENSE)}>
       NVIDIA’s license
@@ -143,9 +135,17 @@ function Note({ kind, view, writing, on, unheard }: { kind: DictationKind; view:
   );
   return (
     <div id={`way-${kind}-note`} className={styles.wayNote}>
-      {/* Always there, so a screen reader hears what comes in it. */}
+      {done !== null && (
+        <>
+          <div className={styles.wayBar} role="progressbar" aria-label={`Speech model: ${WAYS[kind].name}`} aria-valuenow={percent(done)} aria-valuetext={state.is === 'fetching' ? what : `${what}, ${percent(done)}%`}>
+            <span className={styles.wayDone} style={{ transform: `scaleX(${done})` }} />
+          </div>
+          {what}
+        </>
+      )}
+      {/* Always there, so a screen reader hears what comes in it. The bar isn't: it would be read at each megabyte. */}
       <div role="status">{says.map((line) => <p key={line}>{line}</p>)}</div>
-      {WAYS[kind].accepts && (state.is === 'ready' ? license : <span>By downloading it you accept {license}.</span>)}
+      {done === null && WAYS[kind].accepts && (state.is === 'ready' ? license : <span>By downloading it you accept {license}.</span>)}
     </div>
   );
 }

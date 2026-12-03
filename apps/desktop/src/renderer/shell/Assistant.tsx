@@ -974,7 +974,7 @@ function Composer({ view, provider, model, draftSeed, platform, onLink }: { onLi
           ))}
         </ul>
       )}
-      <DictationCard open={dictating.asksForModel} go={dictating.toCard} close={dictating.closeCard} onLink={onLink} />
+      {dictating.asksForModel && <DictationCard go={dictating.toCard} close={dictating.closeCard} onLink={onLink} />}
       <div className={styles.chips}>
         {view.pendingImages.map((p, i) => (
           <span key={p.id} className={styles.imageChip}>
@@ -1346,6 +1346,7 @@ export function AssistantPanel({ view, windowId, info, slide }: { view: Assistan
       className={styles.panel}
       aria-label="Assistant"
       data-region="assistant"
+      data-still
       inert={!present}
       initial={OFF_RIGHT}
       animate={{ x: 0, transition: slide.enter }}

@@ -68,6 +68,3 @@ export const percent = (done: number): number => Math.round(done * 100);
 
 /** The model that's being got now, if one is: another has to wait for it. */
 export const fetching = ({ states }: SpeechModelsView): DictationKind | null => (['live', 'after'] as const).find((kind) => progress(states[kind]) !== null) ?? null;
-
-/** The first click of a double click: the second would press what comes in the button's place. */
-export const once = (e: { detail: number }): boolean => e.detail < 2;

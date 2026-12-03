@@ -1,7 +1,7 @@
 /** The speech models in words (S21 slice 4, renderer/shared/speech-models.ts): how far, what's wrong and why, and which presses count. */
 import type { SpeechModelsView, SpeechModelState } from '@chord/core';
 import { describe, expect, it } from 'vitest';
-import { arrived, fetching, gigabytes, once, percent, picksUp, progress, shortOfMemory, stopped, wrongWith } from '../../src/renderer/shared/speech-models';
+import { arrived, fetching, gigabytes, percent, picksUp, progress, shortOfMemory, stopped, wrongWith } from '../../src/renderer/shared/speech-models';
 
 const MB = 1_000_000;
 const stoppedAt = (have: number, why: 'you' | 'broke' | 'proxy' | 'no' | 'wrong' = 'you'): Extract<SpeechModelState, { is: 'stopped' }> => ({ is: 'stopped', why, have, total: 660 * MB });
@@ -42,5 +42,3 @@ it('the one that’s being got: fetched, or made ready', () => {
   expect(fetching(view({ is: 'damaged' }, { is: 'ready' }))).toBeNull();
   expect([progress({ is: 'fetching', have: 1, total: 4 }), progress({ is: 'making', done: 0 }), progress({ is: 'ready' })]).toEqual([0.25, 0, null]);
 });
-
-it('the second click of a double click is nobody’s; a key’s and a screen reader’s are', () => expect([0, 1, 2, 3].map((detail) => once({ detail }))).toEqual([true, true, false, false]));
