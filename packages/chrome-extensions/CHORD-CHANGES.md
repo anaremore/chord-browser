@@ -60,3 +60,36 @@ New files, not from upstream: `package.json`, `tsconfig.json`, `build-types.mjs`
   when that extension unloads, and resolves `false` (not sent). Before, it waited on, so a later load of the same ID (an
   update, or a Remove then Add again) heard it: an update heard its old version's unheard `runtime.onInstalled`, and
   an Add again heard `install` twice. `waitForListener()` takes an optional `AbortSignal`.
+
+## 2026-12-03
+
+Extensions are told apart, and given what they ask for, as in Chrome.
+
+- **`src/browser/sender.ts`** *(new)*: which extension a message is from, by its sender: a page's own origin or a service worker's
+  scope, as the browser process has it.
+- **`src/browser/router.ts`**:
+  - Every message's extension comes from `sender.ts`. Content scripts run in websites' frames, so theirs is the one they say, and
+    they have only what an extension opens to them (`storage.session`, after its `setAccessLevel`).
+  - **Every handler and event declares what it needs** (`Rule`): a permission, or `none` in so many words. One that doesn't can't be
+    registered, and an undeclared event isn't sent. `test/rules.test.ts` holds the whole table.
+  - A listener is one document's, sent to its own frame, with its extension's ID first, and asked for its permission at each send.
+  - `crx-msg-remote` is gone, with the option to call for another session.
+- **`src/browser/api/site-access.ts`** *(new)*: whether host permissions cover a site, by the address's own parts (http and https).
+- **`src/browser/api/cookies.ts`**: the `cookies` permission and access to the cookie's site, for each call and each change. There's one
+  store, and partitioned cookies can't be told apart: any other store, or a `partitionKey`, is refused.
+- **`src/browser/api/permissions.ts`**: `has()` and `canReach()`, for the other APIs.
+- **`src/browser/api/web-navigation.ts`, `notifications.ts`, `context-menus.ts`**: need their permission. Context menu items are kept by
+  extension and ID, so two extensions can use the same one.
+- **`src/browser/api/browser-action.ts`**: a popup is a page of the extension's own. The parts for the library's own toolbar element are
+  gone: `activate`, the observers, `activateContextMenu` and the `crx://` protocol (Chord draws its own buttons).
+- **`src/browser/api/tabs.ts`**: `insertCSS` needs access to the site; removing a tab that isn't there sends nothing.
+- **`src/browser/api/common.ts`**: tabs and windows open websites, the extension's own pages, and `data:`, `about:` and `blob:` addresses.
+- **`src/browser/api/storage.ts`**, **`lib/storage-area/index.ts`**: `storage.session.setAccessLevel` works.
+- **`src/browser/api/lib/native-messaging-host.ts`**, **`runtime.ts`**: a native host is its page's or service worker's: it hears only from
+  it, and stops when that goes or its extension unloads, also while still starting. A service worker is kept running while a port is
+  open. `sendNativeMessage` fails when its host exits without an answer; before, it waited for good. Chrome's own messages say why.
+- **`src/preload.ts`**, **`src/renderer/index.ts`**, **`event.ts`**: only an extension's own pages and service worker, and content scripts'
+  worlds, get the APIs, each tied to its extension, with nothing of the library's left for the extension's script. An API that isn't
+  granted isn't there. Content scripts no longer get `action`, `commands`, `runtime.openOptionsPage` or native messaging. A call that
+  fails with a callback sets `chrome.runtime.lastError`. Two extensions' content scripts in one page each hear their own events.
+- **Removed:** `src/browser-action.ts` (`<browser-action-list>`) and `src/browser/partition.ts`: Chord used neither.

@@ -1,5 +1,5 @@
 import { EventEmitter } from 'events'
-import type { ExtensionEvent, ExtensionRouter } from '../../../router'
+import type { ExtensionEvent, ExtensionRouter, Rule } from '../../../router'
 
 // Task types
 interface ClearStorageAdapterTask {
@@ -172,15 +172,14 @@ export class StorageArea extends EventEmitter {
     this.enqueueChanges(changes)
   }
 
-  public async setAccessLevel(_accessOptions: { accessLevel: chrome.storage.AccessLevel }) {
-    // No-op
-  }
 }
 
 export function registerStorageAreaHandlers(
   areaName: string,
   router: ExtensionRouter,
   getArea: (event: ExtensionEvent) => StorageArea,
+  /** Chord: whether an extension has opened the area to its content scripts, and its own say on that. */
+  access: { isOpen(extensionId: string): boolean; set(event: ExtensionEvent, options: unknown): void },
 ) {
   const handle = router.apiHandler()
   const eventName = `storage.${areaName}.onChanged`
@@ -205,7 +204,8 @@ export function registerStorageAreaHandlers(
     return area
   }
 
-  const storagePermission = { permission: 'storage' } as const
+  const storagePermission: Rule = { permission: 'storage', content: access.isOpen }
+  router.apiEvents()(eventName, storagePermission)
   handle(`storage.${areaName}.clear`, (event) => resolveArea(event).clear(), storagePermission)
   handle(
     `storage.${areaName}.get`,
@@ -218,7 +218,7 @@ export function registerStorageAreaHandlers(
     storagePermission,
   )
   handle(`storage.${areaName}.getKeys`, (event) => resolveArea(event).getKeys(), storagePermission)
-  handle(`storage.${areaName}.remove`, (event, keys) => resolveArea(event).remove(keys))
+  handle(`storage.${areaName}.remove`, (event, keys) => resolveArea(event).remove(keys), storagePermission)
   handle(
     `storage.${areaName}.set`,
     (event, items) => resolveArea(event).set(items),
@@ -226,7 +226,8 @@ export function registerStorageAreaHandlers(
   )
   handle(
     `storage.${areaName}.setAccessLevel`,
-    (event, accessOptions) => resolveArea(event).setAccessLevel(accessOptions),
-    storagePermission,
+    (event, options) => access.set(event, options),
+    // Never a content script's to say.
+    { permission: 'storage' },
   )
 }

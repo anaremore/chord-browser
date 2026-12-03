@@ -6,7 +6,7 @@ export class CommandsAPI {
 
   constructor(private ctx: ExtensionContext) {
     const handle = this.ctx.router.apiHandler()
-    handle('commands.getAll', this.getAll)
+    handle('commands.getAll', this.getAll, { permission: 'none' })
 
     const sessionExtensions = ctx.session.extensions || ctx.session
     sessionExtensions.on('extension-loaded', (_event, extension) => {
