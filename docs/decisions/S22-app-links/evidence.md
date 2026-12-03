@@ -35,6 +35,38 @@ bare Electron app, hidden windows and a scheme of its own (`chordprobe:`). The p
   `allow-top-navigation-to-custom-protocols`, or `allow-top-navigation-by-user-activation` and a click. No request comes.
   With one of them, a frame with an opaque origin is named by its address.
 
+## Each way in, and its events
+
+*Measured 2026-12-03 in a second probe (the same branch), with the windows shown. The order and the frames were the same on the
+three systems. "By" is the event's `initiator`. The request came 0 to 3 ms after the event before it.*
+
+| Way in | Events, in order | The frame that goes | By |
+| --- | --- | --- | --- |
+| A link (click, Enter), a script, `location.replace`, a form, `meta refresh` | `did-start-navigation`, `will-frame-navigate`, `will-navigate`, request | the page | the page |
+| A frame of A's with the link as its `src`, at once or set later; a frame of B's that A sends there by name | `did-start-navigation`, `will-frame-navigate`, request | the frame | **the page (A)** |
+| A frame of B's, itself | the same | the frame | the frame, origin B |
+| A frame with `sandbox`, at A's own address | the same | the frame | the frame, **origin `null`** (the request says A's address) |
+| An `about:blank` frame that A wrote | the same | the frame | the frame, origin A (the request says `about:blank`) |
+| A link to B, which redirects | the two for B's address, `will-navigate`, then **`will-redirect`** with the app link, request | the page | the page (A) |
+| A frame whose address is B's, which redirects | the two for B's address, then **`will-redirect`**, request | the frame | the page (A) |
+
+- **Every request had an event with the same address right before it:** `will-frame-navigate`, or `will-redirect` after a
+  redirect. The event has the frame and who started it, so Chord takes them from there, never from the request.
+- **Two at once** came as two whole sequences, one after the other.
+- On Linux, the link rows (a click, Enter) got no navigation in this probe: the first window there didn't take the input. A
+  click on a link to B did.
+
+## Whose click it was
+
+- Main hears every click: `before-mouse-event` and `input-event`. Neither says which frame it was for.
+- **`focusedFrame` can't tell.** A 20-pixel frame of B's that called `window.focus()` every 150 ms was the focused frame as the
+  person clicked on A, on all three systems.
+- **The page's own `navigator.userActivation` can't tell main.** It was right (A active, B never), but main can only read it in the
+  frame's own world, where B can put another answer. Electron has no separate world for a frame.
+- `sendInputEvent` gives a click to the page, never to another site's frame. So no real click in such a frame was seen.
+
+**So Chord can't know that a click was in another site's frame.**
+
 ## Which links come through
 
 - **Chromium stops these itself** (no request): `file:`, `javascript:`, `data:`, `blob:`, `view-source:`, `chrome:`,
@@ -63,15 +95,20 @@ bare Electron app, hidden windows and a scheme of its own (`chordprobe:`). The p
 
 | | Name (`getApplicationNameForProtocol`, on main's thread) | Icon (`getApplicationInfoForProtocol`) | No app for the link |
 | --- | --- | --- | --- |
-| Windows | under 2 ms. The program's own description | 24 to 128 ms, 48 px | name empty. **Opening it anyway succeeded** after 90 ms |
+| Windows | under 2 ms. The program's own description (here *Node.js JavaScript Runtime*) | 24 to 128 ms, 48 px | name empty. **Opening it anyway succeeded** after 90 ms |
 | macOS | 1 to 16 ms | 150 to 1,130 ms, 32 px | name empty; opening fails |
 | Linux | **132 to 176 ms the first time**, then under 1 ms | 4 ms after that. **The whole call fails if the icon is missing** | name empty. **Opening it "succeeds"** |
 
+- **On Linux the name is the desktop file's own `Name=`** (here *Chord Probe*; *read*: GLib's display name). The icon's call works there
+  in 45.6, though Electron's typings say macOS and Windows only, and its path is the program's, which many apps can share.
 - **The app gone since:** Windows and macOS say so when it's opened. Linux doesn't. macOS then names it *Chord Probe.app*.
 
 ## Not measured
 
 - Packages that keep Chord from the system (Flatpak, Snap), where it may not see the apps.
-- A real click in a cross-site frame (the hidden windows got none): those rows used a script with a user gesture.
+- A real click in a cross-site frame: the first probe's rows used a script with a user gesture.
+- `window.open` and `target="_blank"` as Chord handles them: the probe let a real window open, and Chord doesn't.
+- macOS taking the kinds of link of an app that was only unpacked in Downloads (published, not tried here).
+- Windows reading an unregistered `name.ext:x` as a file's path (from memory, not tried).
 - Real apps (Zoom, Slack, Teams): no runner has them.
 - What Windows showed when there was no app. Nobody can look at a runner's screen.

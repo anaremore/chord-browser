@@ -1,12 +1,16 @@
 # S22: links that open an app
 
-*2026-12-03 · [#712](https://github.com/anaremore/chord-browser/issues/712), 0.18.0 · a plan: nothing is built.*
+*2026-12-03 · [#712](https://github.com/anaremore/chord-browser/issues/712), 0.18.0 · a plan: nothing is built. Reviewed once
+(2 blockers, 12 should-fix, 10 nits, all taken in below).*
 
 **The question.** A link to another program (`zoommtg:`, `mailto:`, `slack:`) does nothing in Chord. How does Chord open it,
 and never let a page open something the person didn't choose?
 
 **In short.** Chord says no to Electron's request at once, always, and keeps its own record of what was asked. Its card asks
 the person. If they choose *Open Zoom*, Chord opens the address itself. The look is the owner's, approved 2026-12-03.
+
+**The first release is for meetings, mail and ordinary apps,** from a page's own link or script. What can't be named or judged
+well is refused, as everything is today, and comes later if it's missed.
 
 What Electron gives is in [evidence.md](evidence.md). What could go wrong is in [threat-checklist.md](threat-checklist.md).
 
@@ -15,11 +19,14 @@ What Electron gives is in [evidence.md](evidence.md). What could go wrong is in 
 - **Refused first, opened by Chord.** An answer kept for later still opens the link after its page has gone (measured). So
   the request is refused as it comes, and Chord opens the link after the click, only if the page that asked is still there.
   The page sees the same thing whatever happens.
-- **Who asked is Chord's own finding.** Electron names the wrong site after a redirect. Chord follows each navigation's
-  redirects and names the site that sent the person to the link.
-- **A gesture is Chord's own finding too.** `popup-cap.ts` already hears the person's clicks and keys in a page and its
-  frames, and never the assistant's. App links use the same.
-- **The list of links never opened is Chord's,** in one file, with a reason for each.
+- **Who asked is Chord's own finding,** from the navigation event right before the request: the frame's origin, who started it,
+  and every redirect on the way. Electron's request names the wrong site after a redirect, and an address for an opaque frame.
+- **A gesture is the document's it was in.** Chord hears clicks and keys itself (the listener `popup-cap.ts` has, plus keys;
+  never the assistant's). What's kept is the app links' own, not popups' counters: 5 s (Chromium's measure), one ask, gone when the
+  main frame commits another document.
+- **Another site's frame is refused.** Chord can't know that a click was in it (measured), and no page's click may count for
+  another site's frame.
+- **What's refused is Chord's own list,** in one file, with a reason for each.
 
 ## What the person sees
 
@@ -27,40 +34,59 @@ What Electron gives is in [evidence.md](evidence.md). What could go wrong is in 
 | --- | --- |
 | An app has it | *Open Zoom?* with its icon, *zoom.us wants to open this app.*, the *Always* box (off), *Not now*, *Open Zoom* |
 | No app has it | *No app opens this link*, with the site and the kind of link, and *OK* |
-| On *Always* | none: it opens |
-| Never opened, or too long | none: nothing happens, as today |
+| On *Always* | none: it opens, and an ordinary toast says *Opened Zoom · Stop always* |
+| The person typed it in the command bar | the same card, with *You entered this address.* in place of the site, and no *Always* |
+| Refused, or too long | none: nothing happens, as today |
 
 - The name shows at once. The icon comes when the system has it, and until then it's the app's first letter, as in the mock.
+- A site on plain `http:` is shown with `http://`.
 - *Always* is kept for one site (its origin), one kind of link and one app. Settings lists it with that site's permissions,
   and takes it back, with Undo.
 
 ## When it may ask
 
-- **With a click or key** in that page in the last 5 s (Chromium's own measure): one ask for each.
-- **Without one:** once, then not again in that tab until the person's next click or key there. A reload or a redirect
-  doesn't give another: only the person does. So a join page works, and a page that reloads itself gets one card.
-- **A frame from another site:** only with a click or key.
-- **One card for a tab.** A newer request replaces none: it's dropped while a card is up.
-- **Only the tab on screen** shows it. In the background it waits, and goes if the page does.
+- **The page itself, or its own site's frames** (the same origin as the page's).
+- **With a click or key** in that document in the last 5 s: one ask for each.
+- **Without one, on `https:` only:** once, then not again in that tab until the person's next click or key there. A reload, a
+  redirect or another page doesn't give another: only the person does. So a join page works, and a page that reloads itself
+  gets one card.
+- **After *Not now*,** that site and that kind of link stay quiet for the document, whatever is clicked.
+- **One card for a tab.** A request that comes while one is up is dropped.
+- **Only the tab on screen** shows it. In the background it waits up to 5 minutes, and goes if the page does.
+
+## When *Always* may be used or offered
+
+All of these: the site is on `https:` (or this computer's `localhost`); the page that started it, and every address on the way,
+is that same origin; the app is the one it was given for; and on macOS the app is in an Applications folder. Otherwise the card
+comes, without the box.
+
+## What's refused in the first release
+
+- `window.open` and `target="_blank"` with an app link. Chord's handler isn't told which frame asked, so another site's
+  frame would get the page's name. They get a slice of their own, once a route that names the frame is measured.
+- Frames from another site.
+- Kinds of link that need more than an app's name to judge: remote desktop, `ssh`, Office's own, phone, and any other
+  `ms-…`, `x-apple…` or `x-help…` (the list is in the checklist's section C).
+- Pages that aren't on the web (`file:`, `data:`, an extension's own, a PDF's links), and popup windows (Electron's own, for
+  sign-ins), which have no place for a card.
 
 ## Slices
 
-1. **The rules,** no effects: which links, the address made safe, who asked (from the navigation events), the ask's limits.
-   Table-driven units. About 400 lines.
-2. **The card and the opening:** the broker, the popover card, *No app opens this link*, tabs and split panes, Peek and mini
-   windows. `window.open` and `target="_blank"` (today `openFrom` refuses any address that isn't the web's before the request
-   comes). E2E with a scheme of the test's own, on the three systems. About 700 lines.
-3. **Always:** the record (a table of its own, a migration), Settings, private windows. About 400 lines.
+1. **The rules,** no effects: which links, the address made safe, who asked (from the events), when *Always* may be used.
+   Table-driven units, with the evidence's tables as rows. About 400 lines.
+2. **The asking,** no effects either: the allowance, the gesture, *Not now*, the waiting card, the document gone, the 500 ms.
+   A module of its own, with a seeded simulation (`sim-kit.ts`) that checks after every step that nothing is opened without
+   the person's yes for that address, and that no page gets more asks than they gave. About 300 lines.
+3. **2a, the card and the opening,** for tabs and split panes. First the gate in every loader (nothing but the web's addresses
+   and Chord's own is ever loaded), then the request, the card and the typed address. E2E with a kind of link of the
+   test's own, on the three systems. About 600 lines.
+4. **2b, Peek and mini windows.** The card follows what's in front, as sign-in boxes do (permissions follow the tab today).
+   About 200 lines.
+5. **Always:** the record (a table of its own, a migration), the toast, Settings, private windows. About 400 lines.
+6. **Later, if a route is found:** `window.open` and `target="_blank"`.
 
-Each is tier B. Slice 2 needs both reviewers, as it's what a page can reach.
+Each is tier B. 2a needs both reviewers, as it's what a page can reach.
 
 ## Not in this
 
 - Chord as the app for `mailto:` or other kinds, and sites registering themselves (the issue says so).
-- Pages that aren't on the web (`file:`, `data:`, an extension's own): refused, as today.
-- Popup windows (Electron's own, for sign-ins): refused, as their permissions are today. They have no place for a card.
-
-## For the owner
-
-- **Mail links:** Chrome opens `mailto:` on a click without asking. The issue asks for it as for any app, with *Always* for
-  each site. I'd follow the issue, and see whether it's a nuisance in use.

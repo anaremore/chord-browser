@@ -1,6 +1,6 @@
 # S22: threat checklist
 
-*For review before any code. Each row: what could go wrong, what stops it, and the test. "Measured" is in
+*Reviewed once, before any code; the review's findings are in. Each row: what could go wrong, what stops it, and the test. "Measured" is in
 [evidence.md](evidence.md). Everything else is a design, not built.*
 
 **Who we defend against:** a website, an ad's frame in it, a site it redirects to, an extension, and an agent or the
@@ -15,37 +15,44 @@ an address that harms, or to wear the person down until they click.
 | A2 | Two requests, and *Open Zoom* opens the other one | The card has an ID and one address, kept in main. The renderer sends the ID and the box, never an address | unit |
 | A3 | A click meant for the page lands on the card as it appears | The card's buttons do nothing for its first 500 ms, it never takes the focus, and Enter in the page isn't the card's | E2E: a click and Enter right as it comes |
 | A4 | The page draws over the card, or is fullscreen and draws a fake one | The card is in Chord's own view, over the page. In a page's fullscreen, it waits until that ends | E2E |
-| A5 | The system's app for the kind of link changed after *Always* (another program took `zoommtg:`) | *Always* is for that app too (its name and path). Another app: the card again, with its name | unit, E2E |
+| A5 | The system's app for the kind of link changed after *Always* (another program took `zoommtg:`) | *Always* is for that app too (its name and path; on Linux two apps can share a path). Another app: the card again, with its name | unit, E2E |
 | A6 | Chord itself is the app (`chord:`, `http:` where it's the default browser): a loop, or Chord's own pages | `chord:` is never opened, nor a link whose app is Chord | unit |
+| A7 | On macOS, an app that was only unpacked in Downloads takes a kind of link, under a name it chose (published, not tried here) | The card still asks. *Always* is never offered or used for an app outside `/Applications`, `/System/Applications` and the person's own Applications | unit |
+| A8 | A site with *Always* is taken over, and opens the app unseen | Each time, a toast: *Opened Zoom · Stop always* | E2E |
 
 ## B. The wrong name on the card
 
 | | What could go wrong | What stops it | Test |
 | --- | --- | --- | --- |
-| B1 | **A redirect:** A links to B, B redirects to the link. Electron says A (measured). B would use the person's trust in A, or A's *Always* | Chord follows `will-redirect`: the site named is the last one that redirected. *Always* is used and offered only if every address on the way was that site's | E2E: the three redirect rows of the evidence |
-| B2 | **A frame's redirect** is said to be the page's, main frame (measured) | The same, by frame: named as the frame's site, and so without *Always* and only with a click | E2E |
-| B3 | Chord loading an address for something else (an extension's `tabs.update`, a link route, the assistant) is taken for the page's (measured) | No loader of Chord's takes an address that isn't the web's or Chord's own. A request with no navigation of the page's own behind it is refused | unit for each loader |
-| B4 | No site at all: `about:srcdoc`, `data:`, an opaque frame | The origin of the frame that started it. Not `http:` or `https:`: refused | unit |
+| B1 | **A redirect:** A links to B, B redirects to the link. Electron says A (measured). B would use the person's trust in A, or A's *Always* | The site named is the last one that redirected, from `will-redirect`. *Always* only if the page that started it and every address on the way are that origin. So a site that links to A's redirector, or frames it, never spends A's *Always* | unit, from the evidence's rows; E2E for each redirect row |
+| B2 | **A frame** of another site, or one it redirected: named as the page (measured) | Refused in the first release. The frame and who started it come from the navigation event, never from the request | unit, E2E: the rows of *Each way in* |
+| B2a | `window.open` and `target="_blank"`: the handler gets no frame, and `noreferrer` takes the referrer | Refused as today. That's also before a real window is allowed: today `window.open('x:', '', 'width=1')` leaves an empty one | E2E |
+| B3 | Chord loading an address for something else (an extension's `tabs.update`, a link route, a restored tab, a bookmark, sync, the assistant) is taken for the page's (measured) | **One gate in every loader** (tabs, history moves, extensions, Peek, mini windows, the command bar): only the web's addresses and Chord's own load. It lands before any request is honoured. And a request with no navigation event of a page's own right before it is refused | a unit that finds every loader in the source (as the audit of page loads does), and one for each |
+| B4 | No site: `data:`, a frame with `sandbox` at A's own address, which the request names as A (measured) | **The origin, read from the frame, never from its address.** `null`, or not `http:` or `https:`: refused | unit, E2E: the sandboxed row |
 | B5 | A site's name that looks like another, or is long enough to hide its end | The same name as the permission card's, with the same rules | unit, with its cases |
 | B6 | The app's name is the system's text: long, or with characters that turn it around | Cut to 60 characters, control and direction characters taken out, shown in its own direction | unit |
 | B7 | The kind of link is the page's text (*No app opens this link*) | Chromium's grammar (letters, digits, `+-.`), cut to 32 characters | unit |
+| B8 | On plain `http:`, anyone on the network can ask as the site, and the card would read as the real one | Only with a click, and shown with `http://`. Never *Always* | unit, E2E |
+| B9 | An address the person typed is given a site's name | *You entered this address.* and no *Always*. It asks like a link: a paste can be someone else's text | E2E |
 
 ## C. Kinds of link
 
-Never opened and never asked about, on every system (a list for each system would miss a file share that works on another):
+Refused in the first release, and never asked about, on every system (a list for each system would miss a file share that works on another):
 
 | Why | Kinds |
 | --- | --- |
-| The browser's own, or a page in disguise | `http`, `https`, `ws`, `wss`, `file`, `filesystem`, `data`, `blob`, `about`, `javascript`, `vbscript`, `view-source`, `chrome*`, `devtools`, `edge`, `chord*`, `jar`, `res`, `mk`, `ie.*` (anything of that form) |
-| Files, and other computers' files (a share also sends the person's Windows sign-in) | `smb`, `cifs`, `afp`, `nfs`, `dav`, `davs`, `disk`, `disks`, `search`, `search-ms`, `shell`, `trash`, `ms-its`, `its`, `mhtml` |
-| System tools with a history of running things | `ms-msdt`, `ms-officecmd`, `ms-help`, `hcp`, `ms-appinstaller`, `ms-cxh`, `ms-cxh-full`, `applescript`, `x-man-page`, `jnlp`, `jnlps`, `vnd.ms.radio` |
+| The browser's own, another browser, or a page in disguise | `microsoft-edge`, `http`, `https`, `ws`, `wss`, `file`, `filesystem`, `data`, `blob`, `about`, `javascript`, `vbscript`, `view-source`, `chrome*`, `devtools`, `edge`, `chord*`, `jar`, `res`, `mk`, `ie.*` (anything of that form) |
+| Files, and other computers' files (a share also sends the person's Windows sign-in) | `smb`, `cifs`, `afp`, `nfs`, `dav`, `davs`, `webdav`, `webdavs`, `ftp`, `ftps`, `sftp`, `fish`, `admin`, `disk`, `disks`, `search`, `search-ms`, `shell`, `trash`, `ms-its`, `its`, `mhtml` |
+| System tools with a history of running things | `ms-msdt`, `ms-officecmd`, `ms-help`, `hcp`, `ms-appinstaller`, `ms-cxh`, `ms-cxh-full`, `applescript`, `x-man-page`, `man`, `info`, `help`, `ghelp`, `x-help-script`, `x-help-action`, `shortcuts`, `apt`, `jnlp`, `jnlps`, `vnd.ms.radio` |
+| Say nothing on a card that only names the app: what they reach is in the address | `ssh`, `telnet`, `rdp`, `vnc`, `tel`, `sms`, `callto`, `facetime…`, and Office's `ms-word`, `ms-excel` and the like (they open a file from elsewhere) |
+| Everything else a system adds over time | any other `ms-…` **but `ms-teams`**, and any `x-apple…` or `x-help…` |
 | Not in use, and an old client's problem | `nntp`, `news`, `snews` |
 | A drive letter on Windows | any kind of one letter |
 
 | | What could go wrong | What stops it | Test |
 | --- | --- | --- | --- |
-| C1 | One that harms isn't in the list | Every other kind asks, every time, and names the app. The list is in one file, with a reason for each. Chromium's own is checked against it at each Electron update | unit: Chromium's list is in ours |
-| C2 | One that runs something with one yes: `ssh`, `telnet`, `shortcuts`, `ms-settings`, `x-apple.systempreferences`, `apt` | These ask with a click only, and *Always* is never offered | unit |
+| C1 | One that harms isn't in the list | Every other kind asks and names the app. Chromium's own list is copied beside ours, with its version; the person doing an Electron update reads it again (a line in the update's checklist) | unit: the copy is all in ours |
+| C2 | `ms-teams` is let through where other `ms-…` are not | It's a meeting's. It asks as any app does | unit |
 | C3 | Written otherwise: `SHELL:`, spaces, a tab inside | Chromium's parsed address, in lower case, is what's judged and what's opened | unit |
 | C4 | The list is right and the app is the danger (a program that runs its address) | The person chose that app and sees its name. A limit, as in Chrome | none |
 
@@ -53,9 +60,9 @@ Never opened and never asked about, on every system (a list for each system woul
 
 | | What could go wrong | What stops it | Test |
 | --- | --- | --- | --- |
-| D1 | Quotes or spaces break out of the program's command | Escaped as Chromium does, by Chord, on every system: `shell.openExternal` doesn't on Linux (measured). One argument, no shell | unit; E2E that reads what the program got, on each system |
+| D1 | Quotes or spaces break out of the program's command | Escaped as Chromium does, by Chord, on every system: `shell.openExternal` doesn't on Linux (measured). One argument, no shell. Escaping twice is the same as once: Electron does it again on Windows and macOS | unit, with that property; E2E that reads what the program got, on each system |
 | D2 | What's opened isn't what was judged | Escaped first, then judged, then kept. Nothing is parsed again after | unit |
-| D3 | `mailto:` with `attach=`: some mail programs on Linux would attach a file of the person's | `attach` and `attachment` are taken out of a `mailto:` | unit |
+| D3 | `mailto:` with `attach=`: some mail programs on Linux would attach a file of the person's | `attach` and `attachment` are taken out of a `mailto:`, matched once decoded and in lower case | unit |
 | D4 | Too long: cut short, or refused with an error | Over 2,048 characters on Windows (the issue; 9,015 did work) or 32,768 elsewhere: not opened. Judged after escaping | unit |
 | D5 | A zero character, or a line break into a log or a file | Escaped (D1). The address is never logged | unit |
 
@@ -63,18 +70,19 @@ Never opened and never asked about, on every system (a list for each system woul
 
 | | What could go wrong | What stops it | Test |
 | --- | --- | --- | --- |
-| E1 | A card after *Not now*, again and again | One ask for each click or key, and one without, until the next click or key in that tab. Reloading, redirecting or going on gives no other | E2E: a page that reloads itself |
+| E1 | A card after *Not now*, again and again | That site and kind stay quiet for the document, clicks or not. Otherwise one ask for each click or key in it, and one without, until the person's next. Reloading, redirecting or going on gives no other | the simulation; E2E: a page that reloads itself |
+| E1a | A click on A counts for the page that comes next: a link to B, and B asks "with a click", then once more without | A gesture belongs to the document it was in, and goes as the main frame commits another | the simulation, E2E |
 | E2 | Many tabs, each with its one | Popups are counted already (#621). A tab a page opened by itself shares its opener's one ask | unit |
-| E3 | Many frames | A frame from another site needs a click. The page's own frames share the page's one | unit |
+| E3 | A hidden frame of another site keeps trying, until the person clicks anywhere | Refused (B2). Chord can't know whose click it was: such a frame can take the focus (measured) | E2E: the retrying frame |
 | E4 | *No app opens this link* as the way to pester | The same limits: it's the same card | unit |
-| E5 | A background tab's card comes up as the person switches to it | One, for a page that's still there. Its buttons wait too (A3) | E2E |
+| E5 | A background tab's card comes up as the person switches to it | One, for a page that's still there, and not after 5 minutes. Its buttons wait too (A3) | the simulation, E2E |
 | E6 | *Always*, then the page opens the app without end | *Always* skips the card, not the limits | E2E |
 
 ## F. Agents and the assistant
 
 | | What could go wrong | What stops it | Test |
 | --- | --- | --- | --- |
-| F1 | An agent's tab opens a program | Refused first, before anything else is looked at, *Always* too | E2E |
+| F1 | An agent's tab opens a program | Refused first, before anything else is looked at, *Always* too. The agent is told, as it is of a window it opened (today it hears nothing) | E2E |
 | F2 | The assistant's click in the person's tab opens one | Refused during the click and 6 s after (S18, A6), and said in the chat, as today. *Always* too. Its input is never a gesture | E2E: the rows there are, plus *Always* |
 | F3 | A card is up as the assistant starts acting | It can't reach Chord's card. *Open* still needs the person | unit |
 
@@ -93,7 +101,7 @@ Never opened and never asked about, on every system (a list for each system woul
 | --- | --- | --- | --- |
 | H1 | Looking up the app holds Chord up: 132 to 176 ms the first time on Linux (measured) | Only once a page has asked and may. To look at in slice 2: away from main's thread | measured |
 | H2 | The icon is slow (1.1 s on macOS) or missing (Linux fails the whole call) | The card doesn't wait for it | unit |
-| H3 | Windows opens a box of its own for a link with no app | The name is looked up first. No name: never opened | E2E on Windows |
+| H3 | Windows opens a box of its own for a link with no app, or reads an unregistered `name.ext:x` as a file's path (from memory, not tried) | The name is looked up first. No name: never opened | E2E on Windows, with such a file there |
 | H4 | The app went away between the two | Windows and macOS say so: *No app opens this link*. Linux doesn't: a limit | E2E |
 | H5 | Chord in a package that can't see the apps (Flatpak) | Not supported yet. Looked at with Flatpak itself | none |
 
@@ -101,4 +109,6 @@ Never opened and never asked about, on every system (a list for each system woul
 
 - Chord can't judge what a program does with its address. It shows whose link it is and which app would open.
 - After a yes, a page can guess from the lost focus that an app opened.
+- An extension's script in a page asks as that page's site.
+- A PDF's links, and links in another site's frame, do nothing, as today.
 - On Linux, an app that's gone, or that fails to start, says nothing.
