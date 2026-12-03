@@ -16,6 +16,7 @@ import { CONTROL_REFUSALS, ACT_REFUSALS,
   fromOf,
   isItem,
   joinFrom,
+  resultMayGo,
   marks,
   marksOf,
   sameFrom,
@@ -98,7 +99,7 @@ import { CONTROL_REFUSALS, ACT_REFUSALS,
   assistantGoOutline,
   assistantFlatFind,
 } from '@chord/core';
-import type { AssistantAction, AssistantView, Toast } from '@chord/ipc';
+import type { AssistantAction, AssistantBehind, AssistantView, Toast } from '@chord/ipc';
 import { durations, easing } from '@chord/tokens';
 import { app, clipboard, ClipboardItem, nativeImage, net, type WebContents } from 'electron';
 import { pathToFileURL } from 'node:url';
@@ -117,7 +118,7 @@ import type { FillOutcome } from '../control/forms';
 import type { ControlScope } from '../control/scope';
 import { runControlTool } from '../control/tools';
 import { AssistantImages, imageInfo, newImageId } from './images';
-import { requestForCloud, resultForCloud, toCloud, type CloudResult } from './to-cloud';
+import { requestForCloud, resultForCloud, toCloud, WITHHELD, type CloudResult } from './to-cloud';
 import { asWslTarget, defaultWslDistro, removeInWsl, wslClaudeSessionPaths, type WslTarget } from './launch';
 import { duetScope, USER_TAB_REFUSALS, type DuetChat, type DuetHost } from './scope';
 import { siteOfUrl } from '../agents/shares';
@@ -258,8 +259,6 @@ const FILL_PROBLEMS: Record<Exclude<FillOutcome, { ok: true }>['why'], string> =
 };
 
 const listOrNull = (from: AssistantFrom): readonly string[] | null => (from === 'unknown' ? null : from);
-/** Nothing kept for a box: its words are the person's own. */
-const orUnknown = (from: readonly string[] | null | undefined): AssistantFrom => (from === undefined ? [] : (from ?? 'unknown'));
 
 /** A message without its marks, which the panel has no use for, and which can be long: the same object while it hasn't changed. */
 const shownAs = new WeakMap<AssistantMessageBody, AssistantMessageBody>();
@@ -708,8 +707,11 @@ export class AssistantService {
     if (!result.thread) return this.fresh(chordId);
     // Deleted, and back (an import's Undo).
     this.gone.delete(threadId);
-    // (One whose last save failed goes on as it was, so there are never two, with the older saved over the newer.)
-    const state = this.blank(chordId, this.unsaved.get(threadId) ?? result.thread);
+    // (One whose last save failed goes on as it was, so there are never two, with the older saved over the newer. But what isn't known
+    // on the disk isn't: an import may have put turns in it since that say nothing of where they went.)
+    const kept = this.unsaved.get(threadId);
+    if (kept) kept.apps = kept.apps?.map((row) => ({ ...row, told: joinFrom(row.told, appOf(result.thread!, row.app).told) }));
+    const state = this.blank(chordId, kept ?? result.thread);
     state.messages = result.messages ?? [];
     if (state.thread) {
       state.local = localPart(state.thread.provider, state.messages);
@@ -1141,7 +1143,7 @@ export class AssistantService {
       dictation: this.dictation.has(),
     };
     if (!chordId || privateWindow)
-      return { ...base, thread: null, chat: '', was: null, continueFrom: null, note: null, threads: [], messages: [], busy: false, startedAt: null, loading: null, queue: [], attachments: [], attachable: [], readTabIds: [], error: null, draft: '', context: null, pendingImages: [], imageThumbs: {}, tabNames: {} };
+      return { ...base, thread: null, chat: '', was: null, continueFrom: null, note: null, threads: [], messages: [], busy: false, startedAt: null, loading: null, queue: [], attachments: [], attachable: [], readTabIds: [], error: null, draft: '', draftFrom: [], context: null, pendingImages: [], imageThumbs: {}, tabNames: {} };
     const state = await this.stateFor(chordId);
     const store = this.browser.store.state;
     const attachable = settings.readsNothing
@@ -1179,6 +1181,7 @@ export class AssistantService {
       readTabIds: [...state.read].filter((id) => nodeOf(store, id)),
       error: state.lastError,
       draft: this.drafts[this.chatKey(state)] ?? '',
+      draftFrom: this.draftFrom[this.chatKey(state)] === undefined ? [] : this.draftFrom[this.chatKey(state)]!,
       context: state.context,
       pendingImages: this.boxOf(state, windowId).images.map((p) => ({ id: p.image.id })),
       imageThumbs: await this.thumbsFor(windowId, state, full),
@@ -1504,12 +1507,12 @@ export class AssistantService {
         break;
       case 'draft':
         // Of the chat it was typed in, whichever chord and chat the window shows by now (a private one, too).
-        if (action.threadId) this.keepDraft(action.threadId, action.text);
+        if (action.threadId) this.keepDraft(action.threadId, action.text, action.behind);
         break;
       default:
         if (!chordId || this.isPrivateChord(chordId)) {
           // Enter just as a private chord came into view: the message stays in the box of the chat it was written in.
-          if (action.do === 'send' && action.threadId) this.keepDraft(action.threadId, action.text);
+          if (action.do === 'send' && action.threadId) this.keepDraft(action.threadId, action.text, action.behind);
           return;
         }
         await this.threadAction(windowId, chordId, action);
@@ -1523,11 +1526,12 @@ export class AssistantService {
     switch (action.do) {
       case 'send':
         // Written in a chat the panel has left since (Enter just as another app was picked): it stays that chat's draft.
-        if (action.threadId && this.chatNow(action.threadId) !== this.chatKey(state)) return this.keepDraft(action.threadId, action.text);
+        if (action.threadId && this.chatNow(action.threadId) !== this.chatKey(state)) return this.keepDraft(action.threadId, action.text, action.behind);
         // The box's own message: its text is no draft any more, from now on and not once it's on its way. What's typed next is. What's
-        // behind it goes with it (S23). A suggestion's words are Chord's, and what's in the box stays there.
+        // behind it comes with it (S23), from the box that has the text: another window's may have been sent or emptied meanwhile. A
+        // suggestion's words are Chord's, and what's in the box stays there.
         if (action.threadId) {
-          const from = orUnknown(this.draftFrom[this.chatKey(state)]);
+          const from = this.behind(this.chatKey(state), action.behind);
           this.dropDrafts(this.chatKey(state));
           return this.send(windowId, this.canGoOn(state), action.text, undefined, undefined, undefined, undefined, from);
         }
@@ -1546,12 +1550,8 @@ export class AssistantService {
       case 'reuse': {
         const message = state.messages.find((m) => m.id === action.messageId);
         if (message?.body.role !== 'user') return;
-        // Its words are back in the box too, with what's behind them (S23).
-        const key = this.chatKey(state);
-        const from = marksOf(message).from;
-        this.draftFrom[key] = listOrNull(joinFrom(orUnknown(this.draftFrom[key]), from));
-        void this.savePanel();
-        if (!action.images || !message.body.images?.length) return;
+        const { from } = marksOf(message);
+        if (!message.body.images?.length) return;
         // The same files: sending again writes the same bytes, and taking one out of the composer deletes nothing.
         const list: PendingImage[] = [];
         for (const image of message.body.images) {
@@ -1678,14 +1678,28 @@ export class AssistantService {
     return state.thread?.newer ? this.newChat(state) : state;
   }
 
-  /** Text of a chat's box: its own draft, whichever chat is shown. None for a chat that's deleted. */
-  private keepDraft(chat: string, text: string): void {
+  /** Text of a chat's box: its own draft, whichever chat is shown, with what's behind it. None for a chat that's deleted. */
+  private keepDraft(chat: string, text: string, behind: AssistantBehind | undefined): void {
     const key = this.chatNow(chat);
     if (this.gone.has(key)) return;
     this.drafts[key] = text.slice(0, 20_000);
-    // An empty box: what's written next is the person's own (S23).
-    if (!text.trim() && ![...(this.threads.get(key)?.box.values() ?? [])].some((box) => box.images.length > 0)) delete this.draftFrom[key];
+    const from = this.behind(key, behind);
+    if (from === 'unknown' || from.length > 0) this.draftFrom[key] = listOrNull(from);
+    else delete this.draftFrom[key];
     void this.savePanel();
+  }
+
+  /** What's behind a text from a chat's box (AssistantBehind). A message that isn't there, or a box that doesn't say, is unknown. */
+  private behind(key: string, said: AssistantBehind | undefined): AssistantFrom {
+    if (!said) return 'unknown';
+    const messages = this.threads.get(key)?.messages ?? [];
+    return joinFrom(
+      said.from === null ? 'unknown' : fromOf(said.from),
+      ...said.reused.map((id) => {
+        const message = messages.find((m) => m.id === id);
+        return message ? marksOf(message).from : 'unknown';
+      }),
+    );
   }
 
   private newNote(state: ThreadState): string | null {
@@ -1994,7 +2008,8 @@ export class AssistantService {
       const thread = state.thread!;
       const row = appOf(thread, app);
       const told = joinFrom(row.told, from);
-      if (!sameFrom(told, row.told)) {
+      // Also one that's known in memory alone, since a save failed.
+      if (!sameFrom(told, row.told) || this.unsaved.has(thread.id)) {
         const mine = { ...row, told };
         thread.apps = withApp(thread.apps, mine);
         if (!(await this.saveThread(thread))) {
@@ -2172,6 +2187,8 @@ export class AssistantService {
         if (!answering()) return { text: toolResult({ error: 'That reply is over.' }, false), isError: true, from: [] };
         afterTool = true;
         const out = await this.runTool(state, name, args, goingOn);
+        // Held back from this app (to-cloud.ts): it's told nothing of it, so nothing of it is written down.
+        if (turn.app !== 'ollama' && !resultMayGo(out.from ?? 'unknown', this.kept(), appOf(thread, turn.app).held)) return WITHHELD;
         if (await this.tell(state, turn.app, out.from ?? 'unknown')) return out;
         return { text: toolResult({ refused: 'Chord couldn’t save this chat, so it read nothing. Tell the user that.' }, false), isError: true, from: [] };
       },
@@ -2854,6 +2871,8 @@ export class AssistantService {
     }
     const { removed = [], images = [] } = result;
     this.leaveChats(removed);
+    // (One that never got to the disk isn't among them.)
+    this.unsaved.delete(threadId);
     await this.images.remove(images, !this.launches.codex?.wsl);
     this.dropDrafts(threadId);
     await this.refreshRecent(chordId);
@@ -2893,6 +2912,7 @@ export class AssistantService {
     for (const threadId of ids) {
       const known = !this.unsaved.has(threadId) || (await this.persistence.assistant({ op: 'thread', threadId }).then((r) => Boolean(r.thread), () => true));
       if (known) there.push(threadId);
+      else this.unsaved.delete(threadId);
     }
     for (const id of there) this.gone.delete(id);
     return there;

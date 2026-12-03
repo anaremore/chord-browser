@@ -1421,6 +1421,13 @@ export interface StatePatchEvent {
 const AssistantProviderSchema = z.enum(ASSISTANT_PROVIDERS);
 
 /** What the panel asks main to do. Everything is checked again in main (scope, private, never-sites). */
+/**
+ * Where a box's words came from, beside what the person typed (S23): the sites that were behind its draft (null: not known), and the
+ * chat's own messages whose words were put back in it.
+ */
+const AssistantBehindSchema = z.strictObject({ from: z.array(z.string().max(300)).max(200).nullable(), reused: z.array(id).max(50) });
+export type AssistantBehind = z.infer<typeof AssistantBehindSchema>;
+
 export const AssistantAction = z.discriminatedUnion('do', [
   z.object({ do: z.literal('toggle'), open: z.boolean().optional() }),
   /** Settings → Assistant, from the panel (what it can read). */
@@ -1432,8 +1439,8 @@ export const AssistantAction = z.discriminatedUnion('do', [
   z.object({ do: z.literal('signIn'), provider: AssistantProviderSchema }),
   z.object({ do: z.literal('refresh') }),
   // `threadId`: the chat it was written in. One that isn't shown any more never gets it, nor does the one that is.
-  /** `threadId`: the chat it was written in (the view's `chat`), whichever is shown by the time it comes. */
-  z.object({ do: z.literal('send'), text: z.string().min(1).max(50_000), threadId: z.string().max(100).nullable().optional() }),
+  /** `threadId`: the chat it was written in (the view's `chat`), whichever is shown by the time it comes. `behind`: see AssistantBehind. */
+  z.object({ do: z.literal('send'), text: z.string().min(1).max(50_000), threadId: z.string().max(100).nullable().optional(), behind: AssistantBehindSchema.optional() }),
   z.object({ do: z.literal('stop') }),
   z.object({ do: z.literal('retry') }),
   z.object({ do: z.literal('unqueue'), index: z.number().int().min(0).max(100) }),
@@ -1450,9 +1457,9 @@ export const AssistantAction = z.discriminatedUnion('do', [
   z.object({ do: z.literal('attach'), nodeId: id }),
   z.object({ do: z.literal('detach'), nodeId: id }),
   z.object({ do: z.literal('unattachImage'), id: z.string().regex(/^[0-9a-f]{24}$/) }),
-  /** An earlier question's words are back in the box (Edit and send again, or ↑): what's known of where they came from goes with them (S23), and its images if they do. */
-  z.object({ do: z.literal('reuse'), messageId: id, images: z.boolean() }),
-  z.object({ do: z.literal('draft'), text: z.string().max(20_000), threadId: z.string().max(100).nullable().optional() }),
+  /** An earlier question is back in the box (Edit and send again): its images, put there too. Its words are the box's own, with what's behind them. */
+  z.object({ do: z.literal('reuse'), messageId: id }),
+  z.object({ do: z.literal('draft'), text: z.string().max(20_000), threadId: z.string().max(100).nullable().optional(), behind: AssistantBehindSchema.optional() }),
   z.object({ do: z.literal('citation'), messageId: id, n: z.number().int().min(1).max(500) }),
   /** An image in the chat: copy it, or save it to Downloads. */
   z.object({ do: z.literal('image'), id: z.string().regex(/^[0-9a-f]{24}$/), what: z.enum(['copy', 'save']) }),
@@ -1532,6 +1539,8 @@ export interface AssistantView {
   readTabIds: string[];
   error: { kind: string; message: string } | null;
   draft: string;
+  /** Where the draft's words came from, with it (AssistantBehind's `from`): none are somewhere else's but Chord put them there. */
+  draftFrom: readonly string[] | null;
   /** How full the chat's context is, when the provider's CLI reports it (null hides the meter). */
   context: AssistantContextUsage | null;
   /** Images waiting in the composer, to go with the next message (a pasted image, a screenshot). */

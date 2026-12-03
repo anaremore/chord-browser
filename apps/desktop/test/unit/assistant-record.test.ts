@@ -6,6 +6,7 @@ import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { sitesBehind, appOf, localPart, marksOf, sessionsOf, stayedHere, type AssistantMessage, type AssistantProvider, type AssistantThread } from '@chord/core';
 import { describe, expect, it, vi } from 'vitest';
+import { BoxWords } from '../../src/renderer/shell/box-words';
 import { settle, setup, tool } from './assistant-chat-kit';
 
 const codex = { do: 'model', provider: 'codex', model: null };
@@ -568,58 +569,99 @@ describe('a chat with a cloud app', () => {
 });
 
 // B8: the person's own words aren't marked. What Chord puts back in the box is, until the box is empty.
+// S2 of Neon's review.
+it('a result that’s held back from a cloud app is never written down as told', async () => {
+  const t = await started('claude');
+  await t.ask('One');
+  const { thread } = t.inner.threads.get(t.chat().thread.id)!;
+  thread!.apps = [{ ...appOf(thread!, 'claude'), held: ['bank.example'] }];
+  reads('https://bank.example/');
+  expect((await t.of('claude')[0]!.events.onTool('read_tab', { tab_id: 't1' })).text).toContain('isn’t available in this chat');
+  expect(appOf(thread!, 'claude').told).not.toContain('bank.example');
+  reads('https://news.example/');
+  expect((await t.of('claude')[0]!.events.onTool('read_tab', { tab_id: 't1' })).text).not.toContain('isn’t available');
+  expect(appOf(thread!, 'claude').told).toContain('news.example');
+});
+
 describe('an earlier question, edited and sent again', () => {
   const asked = async () => {
     const t = await started('ollama');
-    /** As the box does it: with the chat it's written in. */
-    const box = async (what: 'send' | 'draft', text: string) => {
-      await t.act({ do: what, text, threadId: (await t.view()).chat });
+    /** As a window's box does it: with the chat it's written in, and what's behind its words. */
+    const window = async (of: Pick<typeof t, 'act' | 'view'> = t) => {
+      const words = new BoxWords((await of.view()).draftFrom);
+      const { chat } = await of.view();
+      let text = '';
+      return {
+        type: (value: string, undone = false) => void (words.has((text = value), undone)),
+        save: () => of.act({ do: 'draft', text, threadId: chat, behind: words.behind }),
+        reuse: async () => {
+          const message = t.texts()[0]!;
+          words.reuse(message.id);
+          text = (message.body as { text: string }).text;
+          await of.act({ do: 'reuse', messageId: message.id });
+        },
+        send: async (value = text) => {
+          words.has((text = value));
+          const { chat: now } = await of.view();
+          await of.act({ do: 'send', text, threadId: now, behind: words.behind });
+          text = '';
+          words.shows([]);
+          await settle();
+        },
+      };
+    };
+    const own = await window();
+    const box = async (what: 'send' | 'draft', value: string) => {
+      if (what === 'send') return own.send(value);
+      own.type(value);
+      await own.save();
       await settle();
     };
     await t.service.attachImage('w1', picture);
     await box('send', 'What is this?');
     await t.answer('ollama', 'A page.');
-    const edit = async (images = false) => t.act({ do: 'reuse', messageId: t.texts()[0]!.id, images });
+    const edit = own.reuse;
     const saved = () => JSON.parse(readFileSync(join(t.own.root, 'panel.json'), 'utf8')) as { drafts: Record<string, string>; draftFrom: Record<string, unknown> };
-    return { ...t, box, edit, saved, asks: () => t.texts().filter((m) => m.body.role === 'user').map((m) => [(m.body as { text: string }).text, marksOf(m).from]) };
+    return { ...t, box, edit, window, saved, asks: () => t.texts().filter((m) => m.body.role === 'user').map((m) => [(m.body as { text: string }).text, marksOf(m).from]) };
   };
 
   it('keeps what’s behind it: its image, and its words alone, also after a relaunch', async () => {
     const t = await asked();
     // A picture can show a frame of any site.
     expect(t.marks()[0]!.from).toBe('unknown');
-    await t.edit(true);
+    await t.edit();
     expect((await t.view()).pendingImages).toHaveLength(1);
     await t.box('draft', 'What is this, really?');
     await t.act({ do: 'unattachImage', id: (await t.view()).pendingImages[0]!.id });
     await vi.waitFor(() => expect(t.saved().draftFrom).toEqual({ [t.chat().thread.id]: null }));
     const next = t.start();
     await next.inner.opened;
-    await next.act({ do: 'send', text: 'What is this, really?', threadId: (await next.view()).chat });
-    await settle();
+    // The box has the draft again, with what's behind it.
+    expect((await next.view()).draftFrom).toBeNull();
+    await (await t.window(next)).send('What is this, really?');
     expect(t.asks().at(-1)).toEqual(['What is this, really?', 'unknown']);
     // Sent: nothing of it is left on the disk.
     await vi.waitFor(() => expect([t.saved().drafts, t.saved().draftFrom]).toEqual([{}, {}]));
   });
 
-  // ↑ in an empty box, which brings back the words and not the image.
   it('its words alone, without its image', async () => {
     const t = await asked();
     await t.edit();
-    expect((await t.view()).pendingImages).toEqual([]);
+    await t.act({ do: 'unattachImage', id: (await t.view()).pendingImages[0]!.id });
     await t.box('send', 'What was this?');
     expect(t.asks().at(-1)).toEqual(['What was this?', 'unknown']);
   });
 
   it('an empty box is clean again, and so is the next message; a suggestion’s words are Chord’s, and the box keeps its own', async () => {
     const t = await asked();
-    await t.edit(true);
+    await t.edit();
     await t.act({ do: 'unattachImage', id: (await t.view()).pendingImages[0]!.id });
     await t.box('draft', '');
     await t.box('send', 'My own words');
     expect(t.asks().at(-1)).toEqual(['My own words', []]);
     await t.answer('ollama', 'Yes.');
     await t.edit();
+    await t.act({ do: 'unattachImage', id: (await t.view()).pendingImages[0]!.id });
     await t.box('draft', 'Edited');
     await t.ask('Summarize this page');
     expect(t.asks().at(-1)).toEqual(['Summarize this page', []]);
@@ -639,9 +681,53 @@ describe('an earlier question, edited and sent again', () => {
     writeFileSync(file, JSON.stringify({ ...t.saved(), draftFrom: { [t.chat().thread.id]: 'nowhere' } }));
     const next = t.start();
     await next.inner.opened;
-    await next.act({ do: 'send', text: 'x', threadId: (await next.view()).chat });
-    await settle();
+    await (await t.window(next)).send('x');
     expect(t.asks().at(-1)).toEqual(['x', 'unknown']);
+  });
+
+  // B2 of Neon's review: it was kept beside the chat's draft, where another window, or this one's own timer, took it away.
+  it.each<[string, (other: Awaited<ReturnType<Awaited<ReturnType<typeof asked>>['window']>>) => Promise<unknown>]>([
+    ['empties its box', async (other) => (other.type('x'), await other.save(), other.type(''), other.save())],
+    ['sends its own words', (other) => other.send('From the other window')],
+  ])('two windows have the chat, and the other one %s: this one’s words keep what’s behind them', async (_what, meanwhile) => {
+    const t = await asked();
+    const [one, two] = [await t.window(), await t.window()];
+    await one.reuse();
+    await t.act({ do: 'unattachImage', id: (await t.view()).pendingImages[0]!.id });
+    await meanwhile(two);
+    if (t.inner.live.get(t.chat().thread.id)?.session.busy) await t.answer('ollama', 'Yes.');
+    await one.send('What is this, then?');
+    expect(t.asks().at(-1)).toEqual(['What is this, then?', 'unknown']);
+    expect(t.asks().filter(([text]) => text === 'From the other window').map(([, from]) => from)).toEqual(t.asks().length > 2 ? [[]] : []);
+  });
+
+  it('emptied, and Edit and send again before that’s saved: the save that comes late has the box as it was then', async () => {
+    const t = await asked();
+    const box = await t.window();
+    box.type('x');
+    box.type('');
+    const { chat } = await t.view();
+    const late = { do: 'draft', text: '', threadId: chat, behind: { from: [], reused: [] } };
+    await box.reuse();
+    await t.act({ do: 'unattachImage', id: (await t.view()).pendingImages[0]!.id });
+    await t.act(late);
+    await box.send('What is this, then?');
+    expect(t.asks().at(-1)).toEqual(['What is this, then?', 'unknown']);
+  });
+
+  it('a box that doesn’t say what’s behind its words, or names a message that isn’t there: unknown', async () => {
+    const t = await asked();
+    const { chat } = await t.view();
+    for (const behind of [undefined, { from: [], reused: ['gone'] }, { from: ['https://a.example/with/a/path'], reused: [] }]) {
+      await t.act({ do: 'send', text: 'x', threadId: chat, behind });
+      await settle();
+      expect(t.asks().at(-1)).toEqual(['x', 'unknown']);
+      await t.answer('ollama', 'Yes.');
+    }
+    // Nor is an address ever written down.
+    await t.act({ do: 'draft', text: 'x', threadId: chat, behind: { from: ['https://a.example/with/a/path'], reused: [] } });
+    await vi.waitFor(() => expect(t.saved().drafts).toEqual({ [t.chat().thread.id]: 'x' }));
+    expect(t.saved().draftFrom).toEqual({ [t.chat().thread.id]: null });
   });
 
   /** Two waiting behind a reply, the first with marks, then what happens to them: each that goes has its own. */
@@ -991,6 +1077,80 @@ describe('a chat whose save failed, and is read again', () => {
     room();
     await t.service.quit();
     expect(t.threads.size).toBe(0);
+  });
+
+  // B1 of Neon's review.
+  it('a site whose save failed as the session said its id is saved before it’s told again: never on the disk as if it hadn’t been', async () => {
+    const t = await started('claude');
+    await t.ask('One');
+    const session = t.of('claude')[0]!;
+    const onDisk = () => appOf(t.chat().thread, 'claude').told;
+    const before = onDisk();
+    reads('https://bank.example/');
+    const real = t.own.persistence.assistant;
+    let fail: (() => void) | null = null;
+    t.own.persistence.assistant = async (op) => {
+      if (op.op !== 'saveThread') return real(op);
+      if (!fail) await new Promise<void>((r) => (fail = r));
+      throw new Error('disk full');
+    };
+    const room = () => void (t.own.persistence.assistant = real);
+    // The id comes while what the page says is being written down, and neither can be saved.
+    const first = session.events.onTool('read_tab', { tab_id: 't1' });
+    await vi.waitFor(() => expect(fail).not.toBeNull());
+    session.events.onSessionId('claude-session-1');
+    fail!();
+    expect((await first).text).toContain('couldn’t save this chat');
+    await settle();
+    expect(onDisk()).toEqual(before);
+    // Still no room: it isn't told.
+    expect((await session.events.onTool('read_tab', { tab_id: 't1' })).text).toContain('couldn’t save this chat');
+    room();
+    expect((await session.events.onTool('read_tab', { tab_id: 't1' })).text).not.toContain('couldn’t save this chat');
+    expect(onDisk()).toContain('bank.example');
+  });
+
+  it('a message that couldn’t be given: what its app was to be told is on the disk all the same, or is saved as Chord quits', async () => {
+    const t = await started('claude');
+    await t.ask('One');
+    await t.answer('claude', 'First.');
+    for (const ops of [['saveGiven'], ['saveGiven', 'saveThread']]) {
+      const room = diskFull(t, ...ops);
+      t.store.dispatch({ t: 'tab.open', windowId: 'w1', url: `https://${ops.length}.example/` });
+      await t.act({ do: 'send', text: 'Two' });
+      await settle();
+      room();
+    }
+    await t.service.quit();
+    expect(appOf(t.chat().thread, 'claude').told).toEqual(appOf(t.inner.threads.get(t.chat().thread.id)!.thread!, 'claude').told);
+  });
+
+  // S1 of Neon's review.
+  it('an import puts turns without marks in a chat whose save failed: nothing is known of what its app was told', async () => {
+    const t = await unsavedId();
+    const { thread, messages } = t.chat();
+    thread.importedAt = 5;
+    t.inner.threads.get(thread.id)!.thread!.importedAt = 5;
+    expect(appOf(thread, 'claude').told).not.toBe('unknown');
+    messages.push({ id: 'zz-from-a-file', threadId: thread.id, createdAt: Date.now(), body: { role: 'user', text: 'From a file', attachments: [] } });
+    thread.apps = thread.apps!.map((a) => ({ ...a, told: 'unknown' }));
+    await t.service.importChanged();
+    await t.act({ do: 'open', threadId: thread.id });
+    await t.service.quit();
+    expect(appOf(t.chat().thread, 'claude').told).toBe('unknown');
+    expect(t.chat().thread.providerSessionId).toBe('claude-session-1');
+  });
+
+  // N1 of Neon's review.
+  it.each([false, true])('a chat that never got to the disk, and is deleted (it fails: %s): nothing of it is kept in memory', async (fails) => {
+    const t = await started('claude');
+    const room = diskFull(t, 'saveThread', 'saveGiven', 'saveMessage', ...(fails ? ['deleteThread'] : []));
+    await t.act({ do: 'send', text: 'One' });
+    const unsaved = (t.inner as unknown as { unsaved: Map<string, unknown> }).unsaved;
+    expect(unsaved.size).toBe(1);
+    await t.act({ do: 'delete', threadId: (await t.view()).thread!.id! });
+    room();
+    expect(unsaved.size).toBe(0);
   });
 
   it('a chat that couldn’t be deleted is there again, and what’s new in it is saved', async () => {

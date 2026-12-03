@@ -113,7 +113,7 @@ export function requestForCloud(text: string, from: AssistantFrom, kept: readonl
 }
 
 /** What an app is told instead of a result that may not go to it: never which page, nor why this one. */
-const WITHHELD: ToolOutput = { text: toolResult({ refused: 'That isn’t available in this chat. Carry on without it.' }, false), isError: true };
+export const WITHHELD: ToolOutput = { text: toolResult({ refused: 'That isn’t available in this chat. Carry on without it.' }, false), isError: true, from: [] };
 
 /** A tool's answer for a cloud app: dropped whole when any address behind it is kept on this computer or held from that app, or may be. */
 export const resultForCloud = (out: ToolOutput, kept: readonly string[], held: AssistantApp['held']): CloudResult => result(resultMayGo(out.from ?? 'unknown', kept, held) ? out : WITHHELD);

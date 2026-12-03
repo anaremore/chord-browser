@@ -159,7 +159,7 @@ export function setup(saved: { thread: AssistantThread; messages: AssistantMessa
   const start = () => {
     const browser = { store, allWindows: [{ id: 'w1', isPrivate: false, window: { isMinimized: () => false, isDestroyed: () => true } }], peeks: { isOpen: () => false }, tabs: { get: () => undefined }, assistantBars: false };
     const service = new AssistantService(browser as never, (store_ ?? persistence) as never, dir);
-    const inner = service as unknown as { opened: Promise<void>; statuses: Record<string, unknown>; launches: Record<string, unknown>; live: Map<string, { session: Fake }>; threads: Map<string, { streaming: unknown }>; launchFor(p: string): Promise<unknown> };
+    const inner = service as unknown as { opened: Promise<void>; statuses: Record<string, unknown>; launches: Record<string, unknown>; live: Map<string, { session: Fake }>; threads: Map<string, { streaming: unknown; thread?: AssistantThread | null }>; launchFor(p: string): Promise<unknown> };
     opening.push(inner.opened);
     started.push(service as unknown as (typeof started)[number]);
     for (const p of ['claude', 'codex', 'ollama']) inner.statuses[p] = { provider: p, installed: true, signedIn: true, version: '2.1.0', models: p === 'ollama' ? [{ name: 'm:1b', bytes: 1e9 }] : null };

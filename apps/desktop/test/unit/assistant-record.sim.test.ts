@@ -66,8 +66,15 @@ async function run(seed: number, steps: number): Promise<{ problems: string[]; t
   /** The chance that a save fails, while one may. */
   let failing = 0;
   let clearFails = false;
+  /** What happens while the next chat is being saved. */
+  let duringSave: (() => void) | null = null;
   const store = {
     assistant: async (op: { op: string }) => {
+      if (op.op === 'saveThread' && duringSave) {
+        const now = duringSave;
+        duringSave = null;
+        now();
+      }
       if ((op.op === 'deleteAll' || op.op === 'deleteThread') && clearFails) throw new Error('disk full');
       if (SAVES.has(op.op) && failing > 0 && rng.chance(failing)) throw new Error('disk full');
       return structuredClone(db.assistant(op as never));
@@ -103,6 +110,7 @@ async function run(seed: number, steps: number): Promise<{ problems: string[]; t
   ready(app);
 
   /** A message whose picture is still being written, and what ends that. */
+  let again: { id: string; chat: string; behind: ReadonlySet<string> } | null = null;
   let late: { sent: Promise<unknown>; written: () => void } | null = null;
   let written: Promise<void> | null = null;
   /** At rest; with a message on its way that waits for its picture, some turns of the loop. */
@@ -221,12 +229,14 @@ async function run(seed: number, steps: number): Promise<{ problems: string[]; t
       did.add(what);
       trace.push(`${what}${failing ? `, and ${failing * 100}% of saves fail` : ''}`);
     };
-    if (busy && busy.provider !== 'ollama' && rng.chance(0.8)) {
-      // Claude Code is told which id to use; Codex says its own, the same each time it goes on with one.
+    /** Claude Code is told which id to use; Codex says its own, the same each time it goes on with one. */
+    const saysId = () => {
+      if (!busy || busy.provider === 'ollama') return;
       const id = busy.resumeId ?? (busy.provider === 'claude' ? busy.newSessionId : ((busy as Fake & { id?: string }).id ??= `codex-session-${seed}-${++n}`));
       name(busy, id);
       busy.events.onSessionId(id);
-    }
+    };
+    if (rng.chance(0.6)) saysId();
     // What's rare is done more often where it can go wrong: a chat that isn't on the disk, or a message on its way.
     const at = await shownChat();
     const ends = (late || (at && !chats().includes(at))) && rng.chance(0.3);
@@ -262,8 +272,22 @@ async function run(seed: number, steps: number): Promise<{ problems: string[]; t
       const known = rng.chance(0.9);
       tool.answer = () => ({ text: `words of ${urls.join(' ')}`, ...(known ? { from: sitesBehind(urls) } : {}) });
       const id = (await shownChat())!;
-      const out = await busy.events.onTool('read_tab', { tab_id: 't1' });
-      if (out.text?.includes('words of')) for (const a of urls) toldOf(id, busy.provider).add(siteBehind(a)!);
+      const read = async () => {
+        const out = await busy.events.onTool('read_tab', { tab_id: 't1' });
+        if (out.text?.includes('words of')) for (const a of urls) toldOf(id, busy.provider).add(siteBehind(a)!);
+      };
+      // The session's id can come just as that's written down, with no room for either; and then the page is read again.
+      const twice = rng.chance(0.3);
+      if (twice) {
+        failing = 1;
+        duringSave = saysId;
+      }
+      await read();
+      duringSave = null;
+      if (twice) {
+        failing = 0;
+        await read();
+      }
     } else if (roll < 0.56) {
       say('stops');
       const asking = rng.chance(0.5) && !busy ? ask() : null;
@@ -312,7 +336,10 @@ async function run(seed: number, steps: number): Promise<{ problems: string[]; t
       const asked = id ? saved(id).messages.filter((m) => m.body.role === 'user') : [];
       if (!asked.length) continue;
       say('edits an earlier question');
-      await app.act({ do: 'reuse', messageId: rng.pick(asked).id, images: rng.chance(0.5) });
+      const message = rng.pick(asked);
+      await app.act({ do: 'reuse', messageId: message.id });
+      const word = [...words].find(([w]) => has(message, w));
+      again = { id: message.id, chat: id!, behind: word?.[1].behind ?? new Set() };
     } else if (roll < 0.945) {
       say('an import lands');
       await app.service.importChanged();
@@ -362,8 +389,12 @@ async function run(seed: number, steps: number): Promise<{ problems: string[]; t
   }
   async function ask(): Promise<void> {
     const word = `asked-${++n}-`;
-    words.set(word, { chat: (await shownChat()) ?? '', here: (await provider()) === 'ollama', by: '', given: new Set(), behind: new Set() });
-    await app.act({ do: 'send', text: word });
+    const at = await shownChat();
+    // An earlier question's words, put back in the box: what was behind them is behind this one.
+    const reused = again?.chat === at ? again : null;
+    again = null;
+    words.set(word, { chat: at ?? '', here: (await provider()) === 'ollama', by: '', given: new Set(), behind: new Set(reused?.behind) });
+    await app.act({ do: 'send', text: word, ...(reused ? { threadId: (await app.view()).chat, behind: { from: [], reused: [reused.id] } } : {}) });
     words.get(word)!.chat ||= (await shownChat()) ?? '';
   }
   const dump = () => {

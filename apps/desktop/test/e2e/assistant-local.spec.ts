@@ -459,7 +459,53 @@ for (const appearance of ['light', 'dark'] as const) {
   });
 }
 
-test('Clear all chats that fails says so and leaves them; and ↑ in an empty box brings your message back with what’s behind it', async () => {
+test('↑ in an empty box brings your message back with what’s behind it, and so does Undo after it was emptied', async () => {
+  const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
+  let app = await launch(profile);
+  try {
+    const open = async () => {
+      const shell = await shellOf(app);
+      const panel = shell.getByRole('complementary', { name: 'Assistant' });
+      if (!(await panel.isVisible().catch(() => false))) await runAction(shell, 'assistant.toggle');
+      return panel;
+    };
+    let panel = await open();
+    await panel.getByRole('listitem').filter({ hasText: 'Ollama' }).getByRole('button', { name: 'Use this' }).click();
+    await panel.getByRole('button', { name: 'Got it' }).click();
+    await send(panel, 'What is a chord?');
+    await expect(panel.getByText('A chord is three notes, says reader:4b.')).toBeVisible();
+    await app.close();
+    // As an older Chord's message: it doesn't say where its words came from.
+    const db = new DatabaseSync(join(profile, 'chord.db'));
+    db.exec("UPDATE assistant_message SET body = json_remove(body, '$.from') WHERE role = 'user'");
+    db.close();
+
+    app = await launch(profile);
+    panel = await open();
+    const saved = () => {
+      const { drafts, draftFrom } = JSON.parse(readFileSync(join(profile, 'assistant', 'panel.json'), 'utf8')) as { drafts: Record<string, string>; draftFrom: Record<string, string[] | null> };
+      return [Object.values(drafts), Object.values(draftFrom)];
+    };
+    const box = panel.getByRole('textbox', { name: 'Message' });
+    await box.press('ArrowUp');
+    await expect(box).toHaveValue('What is a chord?');
+    await expect.poll(saved).toEqual([['What is a chord?'], [null]]);
+    await box.press('ControlOrMeta+a');
+    await box.press('Delete');
+    await expect.poll(saved).toEqual([[''], []]);
+    await box.press('ControlOrMeta+z');
+    await expect(box).toHaveValue('What is a chord?');
+    await expect.poll(saved).toEqual([['What is a chord?'], [null]]);
+    // What's typed in an empty box is yours.
+    await box.fill('');
+    await box.pressSequentially('Mine');
+    await expect.poll(saved).toEqual([['Mine'], []]);
+  } finally {
+    await app.close();
+  }
+});
+
+test('Clear all chats that fails says so, and leaves them', async () => {
   const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
   const app = await launch(profile);
   try {
@@ -471,16 +517,6 @@ test('Clear all chats that fails says so and leaves them; and ↑ in an empty bo
     await send(panel, 'What is a chord?');
     const answer = panel.getByText('A chord is three notes, says reader:4b.');
     await expect(answer).toBeVisible();
-
-    // ↑: the words are in the box, and what's behind them is written down for this chat (it's what a cloud app would be told with them).
-    const saved = () => JSON.parse(readFileSync(join(profile, 'assistant', 'panel.json'), 'utf8')) as { drafts: Record<string, string>; draftFrom: Record<string, string[] | null> };
-    expect(saved().draftFrom).toEqual({});
-    const box = panel.getByRole('textbox', { name: 'Message' });
-    await box.press('ArrowUp');
-    await expect(box).toHaveValue('What is a chord?');
-    await expect.poll(() => Object.values(saved().drafts)).toEqual(['What is a chord?']);
-    await expect.poll(() => Object.keys(saved().draftFrom)).toEqual(Object.keys(saved().drafts));
-    await box.fill('');
 
     await runAction(shell, 'app.settings');
     const settings = await pageWhere(app, isSettings);
