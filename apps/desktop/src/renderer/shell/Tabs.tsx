@@ -157,6 +157,12 @@ function holds(element: Element | undefined, at: { x: number; y: number }): bool
   return Boolean(box && at.x >= box.left && at.x < box.right && at.y >= box.top && at.y < box.bottom);
 }
 
+/** The sidebar, if it's there to be seen: docked, or peeking over the page. */
+const sidebarShown = (): HTMLElement | undefined => {
+  const sidebar = document.querySelector<HTMLElement>('[data-region="sidebar"]');
+  return sidebar && !sidebar.inert ? sidebar : undefined;
+};
+
 const DragContext = createContext<DragState>({ active: null, projected: null, order: null });
 const useDrag = () => useContext(DragContext);
 
@@ -172,6 +178,7 @@ export function SidebarDnd({
   windowId,
   frame,
   onLift,
+  onDragging,
   current,
   children: content,
 }: {
@@ -180,6 +187,8 @@ export function SidebarDnd({
   windowId: string;
   frame: HTMLElement | null;
   onLift(lifted: boolean): void;
+  /** Something of the sidebar's is dragged; then it's let go, with the pointer in the sidebar or not. */
+  onDragging(on: boolean, inside: boolean): void;
   /** The state as the mirror has it now, drawn or not (`mirror.get`): whether a newer one is waiting to be drawn. */
   current(): State;
   children: ReactNode;
@@ -348,6 +357,7 @@ export function SidebarDnd({
           setDrag({ active: { id: String(source.id), type, member: type === 'tab' && !isSortable(source) }, projected: null, order: null });
           // A tab can be dropped on the page, so the shell goes over it to show where.
           if (type === 'tab') onLift(true);
+          onDragging(true, true);
         }}
         onDragMove={(event) => {
           const { source, position } = event.operation;
@@ -412,6 +422,7 @@ export function SidebarDnd({
           const lastX = projectedX.current;
           projectedX.current = null;
           if (latest.current.drag.active?.type === 'tab') onLift(false);
+          onDragging(false, holds(sidebarShown(), event.operation.position.current));
           setDrag({ active: null, projected: null, order: null });
           clearSpring();
           if (event.canceled) return;
@@ -547,11 +558,27 @@ function SplitDropZone({ state, windowId, host }: { state: State; windowId: stri
   const [drop, setDrop] = useState<SplitDrop | null>(null);
   const latest = useRef(state);
   latest.current = state;
+  // Peeking, the sidebar is over the page's start: the zones share what's beside it, so each has a part to drop on and to be seen,
+  // in the smallest window too, where it covers more than half (#761).
+  const zones = useRef<HTMLDivElement | null>(null);
+  const zonesRef = useCallback(
+    (element: HTMLDivElement | null) => {
+      zones.current = element;
+      ref(element);
+    },
+    [ref],
+  );
+  const [covered, setCovered] = useState(0);
+  useLayoutEffect(() => {
+    const sidebar = sidebarShown();
+    // Not where it's drawn this moment: it may still be sliding in.
+    setCovered(sidebar ? Math.max(0, sidebar.offsetLeft + sidebar.offsetWidth - host.getBoundingClientRect().left) : 0);
+  });
   useDragDropMonitor({
     onDragMove(event) {
       const { source, position } = event.operation;
-      if (!source) return;
-      const box = host.getBoundingClientRect();
+      const box = zones.current?.getBoundingClientRect();
+      if (!source || !box) return;
       // Where this move goes, as the drop will have it: position.current is one move behind (as in SidebarDnd's onDragMove).
       const x = event.to?.x ?? position.current.x + (event.by?.x ?? 0);
       const y = event.to?.y ?? position.current.y + (event.by?.y ?? 0);
@@ -563,7 +590,7 @@ function SplitDropZone({ state, windowId, host }: { state: State; windowId: stri
   });
   const shown = isDropTarget ? drop : null;
   return createPortal(
-    <div ref={ref} className={styles.dropTarget} data-testid="split-drop" data-zone={shown ? JSON.stringify(shown.rect) : undefined}>
+    <div ref={zonesRef} className={styles.dropTarget} style={{ insetInlineStart: covered }} data-testid="split-drop" data-zone={shown ? JSON.stringify(shown.rect) : undefined}>
       {shown && (
         <span
           className={styles.dropZone}
