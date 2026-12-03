@@ -23,6 +23,17 @@ const CHANGES: Record<string, [string, string][]> = {
     it was really um good and they liked it → it was really good and they liked it
     she was like um no and then um they left → she was like um no and then they left
     I'm um not sure about that one → I'm not sure about that one
+    um I think we should go → I think we should go
+    Um I think we should go → I think we should go
+    um I am late → I am late
+    um we should go → we should go
+    um the second one → the second one
+    um it broke → it broke
+    um so what now → so what now
+    um can you send it → can you send it
+    um could you send it → could you send it
+    Uh let's see → Let's see
+    Yes. Um I think so → Yes. I think so
     Erm, I'm not sure about that → I'm not sure about that
     ummmm I think that's the one they want → I think that's the one they want
     um um I think that's it → I think that's it
@@ -58,12 +69,29 @@ const CHANGES: Record<string, [string, string][]> = {
     visit nasa dot gov → visit nasa.gov
     You can visit example dot org or call them → You can visit example.org or call them
     use Figma dot com or Canva dot com → use figma.com or canva.com
-    use Socket dot io for it → use socket.io for it
     like Example dot com but better → like example.com but better
     maybe Amazon dot com → maybe amazon.com
-    try Example dot ai → try example.ai
     see Example dot com for more → see example.com for more
-    check Example dot app → check example.app
+    go back to example dot com → go back to example.com
+    amazon dot com → amazon.com
+    Amazon dot com. → amazon.com.
+    That was it. bbc dot co dot uk → That was it. bbc.co.uk
+    google dot com slash maps → google.com/maps
+    Open example dot com and log in → Open example.com and log in
+    can you open example dot com for me → can you open example.com for me
+    search amazon dot com for headphones → search amazon.com for headphones
+    check example dot com for me → check example.com for me
+    try booking dot com → try booking.com
+    we use slack dot com → we use slack.com
+    the price on amazon dot com is lower → the price on amazon.com is lower
+    I ordered from ikea dot com → I ordered from ikea.com
+    I work at example dot com → I work at example.com
+    we use slack dot com at work → we use slack.com at work
+    I will visit example dot com tomorrow → I will visit example.com tomorrow
+    check amazon dot com and walmart dot com → check amazon.com and walmart.com
+    send it to example dot com → send it to example.com
+    take me to amazon dot com slash deals → take me to amazon.com/deals
+    the link to example dot com is broken → the link to example.com is broken
   `),
   prices: pairs(`
     five dollars → $5
@@ -74,6 +102,9 @@ const CHANGES: Record<string, [string, string][]> = {
     five dollars and five cents → $5.05
     I owe him forty dollars and fifty cents → I owe him $40.50
     twenty euros → €20
+    it costs ten dollars → it costs $10
+    it costs ten dollars and fifty cents → it costs $10.50
+    I paid six dollars for it → I paid $6 for it
     It's twenty dollars each → It's $20 each
     twenty euros and fifty cents → €20.50
     it costs one hundred dollars → it costs $100
@@ -98,6 +129,7 @@ const CHANGES: Record<string, [string, string][]> = {
     ninety nine point nine percent uptime → 99.9% uptime
     They lost forty percent of their value → They lost 40% of their value
     I think they want 20 percent of it → I think they want 20% of it
+    so I'm twenty percent done → so I'm 20% done
     the fee is one percent → the fee is 1%
     the LA office is up twenty percent → the LA office is up 20%
     Is it eighty percent? → Is it 80%?
@@ -246,10 +278,37 @@ const STAYS: Record<string, string[]> = {
   ],
   nothing: ['', ' ', '\n', 'Hello.', 'What is it for?', '  two  spaces  stay \n and lines\n\ntoo ', '— – …', '…'],
   'more words that are meant': rows(`
+    I had a meeting with Mr. Um, and he wants to see the plan
+    We met Dr. Um, who was nice to them
+    I met Mrs. Um. She was there with them
+    Mr. Um, please sit down
+    um so besser
+    Um so mehr
+    Um so
+    um so acht
+    um can
+    um i volja
+    um i razum
+    um homem
+    um dia
+    um carro
+    um no
+    um yes
+    um okay
+    um maybe
+    um hello
+    um John said so
+    um a dog
+    um is a word
+    um means one
+    Um, we go
+    um I said um
+    Say um. Um I said it
+    um I typed um in there
+    That was it. UM, I think, is in Miami
     I think er that's right and they know it
     Um. I think that's it
     I know Um from the team that they had
-    Um I think we should go
     I think um we should go
     I think we should go, um.
     uh huh
@@ -463,6 +522,119 @@ const STAYS: Record<string, string[]> = {
     Um poco tarde
   `),
   'more dots that aren’t addresses': rows(`
+    example dot co
+    example dot io
+    example dot app
+    settings dot app
+    System dot IO
+    system dot io
+    Use System dot IO for that
+    use system dot io for that
+    import System dot IO
+    I use System dot IO there
+    open Settings dot app
+    open settings dot app
+    go to Settings dot app
+    open the Settings dot app and look
+    check Activity Monitor dot app
+    try Notes dot app
+    use next dot dev
+    dot com
+    the dot com
+    is dot com
+    it dot com
+    buy dot com
+    whatever it is dot com
+    the guardian dot com
+    home depot dot com
+    Home Depot dot com
+    open source dot org
+    open ai dot com
+    open AI dot com
+    open table dot com
+    open sea dot io
+    open the example dot com tab
+    open a dot com
+    open every dot com
+    leave open example dot com
+    keep it open dot com
+    the open dot com
+    an open example dot com tab
+    search for example dot com
+    search engine dot com
+    a web search dot com
+    job search dot com
+    visit the dot com
+    check if example dot com is up
+    check whether dot com is better
+    check out example dot com
+    check out dot com names
+    spell check dot com
+    a check dot com
+    try getting dot com
+    try a dot com
+    try another dot com
+    use dot com
+    use only dot com
+    use standard dot com
+    use cheap dot com names
+    in use dot com
+    it is on sale dot com
+    it is on fire dot com
+    it is on purpose dot com
+    the article on cnn dot com
+    an article on cnn dot com about it
+    life on mars dot com
+    cars on sale dot com
+    greetings from brazil dot com
+    news from brazil dot com
+    a letter from grandma dot com
+    an email from example dot com
+    I got an email from support at example dot com
+    I got an email from bob dot com
+    I bought a lamp from ikea dot com
+    look at that dot com
+    laugh at me dot com
+    email me at example dot com
+    I bought it on friday dot com
+    email me at john at example dot com
+    email me at work at example dot com
+    reach us at info at example dot com
+    we are at booth five dot com
+    meet me at noon dot com
+    I am at work dot com
+    write to john at example dot com
+    john at example dot com
+    john at work at example dot com
+    it is john at example dot com
+    my email is me at example dot com
+    my email is it at example dot com
+    my email is sales at example dot com
+    send it to sales at example dot com
+    take me to your dot com
+    log in to example dot com
+    log into example dot com
+    sign in to example dot com
+    switch to dot com
+    we moved to a dot com
+    I want to register dot com
+    I want to drop dot com
+    I want it to prefer dot com
+    listen to npr dot org
+    listen to music dot com
+    welcome to example dot com
+    thanks to example dot com
+    compared to amazon dot com
+    next to amazon dot com
+    I prefer amazon dot com to ebay dot com
+    head to toe dot com
+    face to face dot com
+    back to basics dot com
+    back to school dot com
+    over to you dot com
+    go to bed dot com
+    we go to, example dot com then
+    use Socket dot io for it
     it is example dot com
     go to Barnes and Noble dot com
     go to seven dot com
@@ -532,7 +704,6 @@ const STAYS: Record<string, string[]> = {
     call it foo dot bar
     use a dot com address
     A dot com address is best
-    example dot com
     Dot com companies failed
     In the dot com days
     check out my dot com
@@ -547,7 +718,6 @@ const STAYS: Record<string, string[]> = {
     Send to Acme dot co
     Chord dot app
     I like Chord dot app a lot
-    Use chordbrowser dot com
     Open three dot js
     open d three dot js
     from a to b dot com
@@ -613,14 +783,39 @@ const STAYS: Record<string, string[]> = {
     we use dot net at work and it's good
     the startup dot ai is trendy
     every startup is dot ai now
-    Open example dot com
-    Open example dot com slash pricing
     Is there a coupon for example dot com
     Her site is jane smith dot com
     Use Next dot app router
     We use Vercel dot app domains
   `),
   'more numbers that aren’t the amount': rows(`
+    ten dollars
+    six dollars
+    ten euros
+    six euros
+    ten percent
+    it went up ten percent
+    it costs ten percent more
+    ten dollars sil vous plait
+    on paie ten euros
+    on paie six euros
+    ca coute six euros
+    ca coute six dollars
+    Ten dollars kosztuje
+    w ten dollars
+    ten to fifteen dollars
+    ten hundred dollars
+    ten five dollars
+    at ten dollars each
+    Big Ten dollars
+    Big Ten percent
+    when I was ten dollars were worth more
+    meet at ten dollars in hand
+    5 hundred dollars
+    it costs 5 hundred dollars and they know it
+    it costs 5 thousand dollars and they know it
+    it costs 5 20 dollars and they know it
+    twenty percent and five cents
     four point eleven percent
     five dollars and one hundred cents
     they want that for 5.50 dollars and five cents
@@ -831,6 +1026,10 @@ describe('the last period', () => {
       My name is Jane and I work there
       Our house is the one with the red door
       That would be great, and I think they know it
+      I think it is fine with them
+      I hope you are well and they are too
+      I'm sure that would be fine with them
+      I need to do this again with them
       What is it? I think it is the one they want
       We can do it on Monday. I will be there with them
     `),
@@ -886,6 +1085,35 @@ describe('the last period', () => {
         My phone not charging after the update
       `),
       'it asks at its end': rows(`
+        I sent the invoice did John get it
+        I think he left can someone check
+        I'm free after six does Sarah still want to come
+        I sent it did John get it
+        I told them will John come too
+        I left the door open could someone close it
+        I left it there would someone bring it
+        I saw the email are the others coming
+        I saw the email is the meeting still on
+        I finished the report should Tom read it
+        I finished the report has Tom read it
+        I finished the report have the others read it
+        I lost the key was the door locked
+        I lost the key were the others there
+        I have the car keys need a ride
+        I have two tickets want one of them
+        I have two tickets want to come with them
+        He went home is someone with him
+        She said yes are the parents okay with this
+        They left early did something happen there
+        We lost the game did the others win
+        My phone died can somebody call them
+        My phone is dead can somebody call them
+        The server is down did somebody restart it
+        The server is down is the site down too
+        That is the plan does everyone agree with that
+        It is late should the kids go to bed
+        It was fun will the others come next time
+        There is cake does everyone want some
         It was great, wasn't it
         They were late, weren't they
         He's coming isn't he
