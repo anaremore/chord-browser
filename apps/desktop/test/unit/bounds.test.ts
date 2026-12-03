@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { atLeastTall, browserMinSize, keptInside, placeOnDisplays } from '../../src/main/bounds';
+import { atLeastTall, atLeastWide, browserMinSize, keptInside, miniMinSize, placeOnDisplays } from '../../src/main/bounds';
 
 const laptop = { x: 0, y: 0, width: 1440, height: 860 };
 const monitor = { x: 1440, y: -200, width: 2560, height: 1400 };
@@ -69,5 +69,22 @@ describe('keptInside', () => {
     ['wider than the window, it starts at its edge', { x: 248, y: 40, width: 600, height: 300 }, { x: 0, y: 40 }],
   ])('%s', (_name, card, at) => {
     expect(keptInside(card, window)).toEqual({ ...card, ...at });
+  });
+});
+
+describe('a mini window’s smallest size', () => {
+  it.each([
+    ['100% is the size it always was', 1, laptop, 420],
+    ['150% grows in width, as its bar does', 1.5, laptop, 630],
+    ['150% on a screen too narrow for it stops at the screen', 1.5, { ...laptop, width: 600 }, 600],
+  ])('%s', (_name, scale, area, width) => {
+    expect(miniMinSize(scale, area)).toEqual({ width, height: 320 });
+  });
+
+  it.each([
+    ['grows to the right where there is room', 100, 100],
+    ['moves left rather than hang off the screen', 1000, 810],
+  ])('%s', (_name, x, at) => {
+    expect(atLeastWide({ x, y: 50, width: 420, height: 320 }, 630, laptop)).toEqual({ x: at, y: 50, width: 630, height: 320 });
   });
 });

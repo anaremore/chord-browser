@@ -62,6 +62,8 @@ export const size = {
   pinnedFade: 14,
   /** A mini window (DESIGN.md §7.9): its bar, and its size until you resize one. */
   miniBar: 36,
+  /** The least room a mini window's bar keeps for the site's name: the rest gives way first (DESIGN.md §10). */
+  miniSite: 112,
   /** An outside agent's bar over its tab (S18), as core's AGENT_BAR_HEIGHT: main lowers the page by it. And its tab's dot in the sidebar. */
   agentBar: 36,
   agentDot: 6,

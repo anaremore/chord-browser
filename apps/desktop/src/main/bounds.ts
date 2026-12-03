@@ -25,6 +25,20 @@ export function atLeastTall<T extends Area>(bounds: T, height: number, area: Are
   return { ...bounds, y: Math.max(area.y, Math.min(bounds.y, area.y + area.height - height)), height };
 }
 
+/** A mini window's smallest size at 100% (DESIGN.md §7.9). */
+export const MINI_MIN = { width: 420, height: 320 };
+
+/** Its smallest size at an interface size (#737): the width grows with it, up to the screen, as its bar does. */
+export function miniMinSize(scale: number, area: Area): { width: number; height: number } {
+  return { width: Math.min(Math.round(MINI_MIN.width * scale), area.width), height: MINI_MIN.height };
+}
+
+/** `bounds` at least `width` wide, moved left as far as it takes to stay on the screen. */
+export function atLeastWide<T extends Area>(bounds: T, width: number, area: Area): T {
+  if (bounds.width >= width) return bounds;
+  return { ...bounds, x: Math.max(area.x, Math.min(bounds.x, area.x + area.width - width)), width };
+}
+
 /**
  * A card's view moved back inside a window of `size`, where it would run past an edge: in a small window at a large
  * interface size, a card is wider than the page it hangs from (#737). One that fits stays where it is.

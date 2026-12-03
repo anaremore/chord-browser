@@ -68,6 +68,7 @@
     "sharing.spec.ts": 26.3,
     "sidebar.spec.ts": 46.1,
     "small-window-cards.spec.ts": 25,
+    "small-window-mini.spec.ts": 8,
     "small-window.spec.ts": 14,
     "split.spec.ts": 24.8,
     "sync.spec.ts": 32.3,
