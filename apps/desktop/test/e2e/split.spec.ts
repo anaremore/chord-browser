@@ -358,6 +358,50 @@ for (const uiScale of [1, 1.25]) test(`a tab dragged onto the page with the syst
   }
 });
 
+// By dnd-kit's rule, the dragged row's own shape touching a target is enough when the pointer is on none. So a tab grabbed by its
+// left end went into a split with the page its row stuck out over, though the pointer never left the sidebar and nothing on
+// screen had shown one; and let go just above the chords, it could change chord.
+test('a tab let go in the sidebar, its row over the page or over another chord: only the pointer says where it goes', async () => {
+  const app = await launch({ CHORD_HOME_URL: `${site.origin}/` });
+  try {
+    const { shell, today } = await setUp(app, ['/second', '/third']);
+    const { windowId, ids } = await splitState(shell);
+    const id = ids['First page']!;
+    const chordOf = () => shell.evaluate(async (tab) => (Object.values((await (window as unknown as Chord).chord.state.snapshot()).state.nodes).flatMap((b) => Object.values(b)).find((n) => n.id === tab) as unknown as { chordId: string }).chordId, id);
+    const home = await chordOf();
+    const theme = await shell.evaluate(async () => (Object.values((await (window as unknown as Chord).chord.state.snapshot()).state.chords)[0] as unknown as { theme: unknown }).theme);
+    await dispatch(shell, { t: 'chord.create', windowId, name: 'Other', icon: 'O', theme });
+    const chords = shell.getByRole('tablist', { name: 'Chords' }).getByRole('tab');
+    await expect(chords).toHaveCount(2);
+    await chords.first().click();
+    const row = today.getByRole('treeitem').filter({ hasText: 'First page' });
+    await expect(row).toBeVisible();
+    const [frame] = await pageViews(app);
+    const other = (await chords.nth(1).boundingBox())!;
+
+    const places = [
+      ['over the page', { x: frame!.x - 14, y: (await settledBox(shell, row)).y + 150 }],
+      ['over the other chord', { x: other.x + other.width / 2, y: other.y - 6 }],
+    ] as const;
+    for (const [where, to] of places) {
+      const box = await settledBox(shell, row);
+      await shell.mouse.move(box.x + 14, box.y + box.height / 2);
+      await shell.mouse.down();
+      await shell.mouse.move(box.x + 14, box.y + box.height / 2 + 8, { steps: 4 });
+      await shell.mouse.move(to.x, to.y, { steps: 12 });
+      await shell.waitForTimeout(250);
+      await expect(shell.getByTestId('split-drop'), where).not.toHaveAttribute('data-zone');
+      await shell.mouse.up();
+      // The drop is sent as it's let go, and its animation is over by then.
+      await shell.waitForTimeout(800);
+      expect((await splitState(shell)).splits, `${where}: splits`).toBe(0);
+      expect(await chordOf(), `${where}: its chord`).toBe(home);
+    }
+  } finally {
+    await app.close();
+  }
+});
+
 test('the tab menu and "Split with…" split too; dragging a pane out or Separate un-splits, with Undo', async () => {
   const app = await launch({ CHORD_HOME_URL: `${site.origin}/` });
   try {
