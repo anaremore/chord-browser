@@ -10,11 +10,19 @@
  */
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { MessageChannelMain, systemPreferences, WebContentsView, type Session, type WebContents } from 'electron';
+import { app as electronApp, MessageChannelMain, systemPreferences, WebContentsView, type Session, type WebContents } from 'electron';
 import type { Proxies } from '../proxy';
 import { CHORD_SCHEME } from '../urls';
 import type { Capture, Heard } from './session';
 import { answer, headersWith, WALLED_PREFERENCES, WalledSession, wallIn, type Answers, type Asked } from './walls';
+
+/** The test build's switch: the microphone's automatic volume off, to hear which is better. */
+function withVolume(name: string, file: Buffer): Buffer {
+  if (name !== 'capture.js' || !electronApp.commandLine.hasSwitch('no-auto-volume')) return file;
+  const text = file.toString('utf8');
+  if (!/autoGainControl:(!0|true)/.test(text)) throw new Error('the automatic volume is set another way now');
+  return Buffer.from(text.replace(/autoGainControl:(!0|true)/, 'autoGainControl:false'));
+}
 
 const ORIGIN = `${CHORD_SCHEME}://dictation`;
 const PAGE = '<!doctype html><title>Chord Dictation</title><script src="/capture.js"></script>';
@@ -86,7 +94,7 @@ export function openMicrophone({ app, proxies, allows = systemAllows }: Micropho
     if (closed) return;
     if (!allowed) return heard.failed('refused');
     const list: Answers = new Map([[`${ORIGIN}/`, () => Promise.resolve(answer(HEADERS, PAGE, 'text/html', PAGE.length))]]);
-    for (const name of MICROPHONE_FILES) list.set(`${ORIGIN}/${name}`, () => readFile(join(app, name)).then((file) => answer(HEADERS, new Uint8Array(file), 'text/javascript', file.length)));
+    for (const name of MICROPHONE_FILES) list.set(`${ORIGIN}/${name}`, () => readFile(join(app, name)).then((file) => withVolume(name, file)).then((file) => answer(HEADERS, new Uint8Array(file), 'text/javascript', file.length)));
     const ses = await walled.ready(proxies, list);
     // Or since.
     if (closed) return;

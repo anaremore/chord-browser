@@ -3,7 +3,7 @@ import { app } from 'electron';
 import { userDataOverride } from './user-data';
 
 /** Fixed forever: data paths, Flatpak and default-browser registration use it (ARCHITECTURE.md §15.0). */
-export const APP_ID = 'com.chordbrowser.Chord';
+export const APP_ID = 'com.chordbrowser.ChordDictationTest';
 
 /** Flatpak sets FLATPAK_ID inside every sandbox it starts. Flathub, not Chord, updates such a copy. */
 export const inFlatpak = process.platform === 'linux' && Boolean(process.env['FLATPAK_ID']);
@@ -13,7 +13,7 @@ export const inFlatpak = process.platform === 'linux' && Boolean(process.env['FL
  * so working on Chord never touches your real profile.
  */
 export function configureAppIdentity(): void {
-  const name = app.isPackaged ? 'Chord' : 'Chord Dev';
+  const name = app.isPackaged ? 'Chord Dictation Test' : 'Chord Dev';
   app.setName(name);
   if (process.platform === 'win32') app.setAppUserModelId(APP_ID);
 

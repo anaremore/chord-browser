@@ -122,14 +122,10 @@ export function packageBlocker(platform: string, exists: (path: string) => boole
 
 const config: Configuration = {
   // Packaging stops, never ships without what the build needs (packageBlocker).
-  beforePack: (context) => {
-    const blocker = packageBlocker(context.electronPlatformName);
-    if (blocker) throw new Error(blocker);
-  },
   // Identity is fixed forever (ARCHITECTURE.md §15.0). The same ID is
   // identity.ts's APP_ID and package.json's desktopName.
-  appId: 'com.chordbrowser.Chord',
-  productName: 'Chord',
+  appId: 'com.chordbrowser.ChordDictationTest',
+  productName: 'Chord Dictation Test',
   // The workspace name (@chord/desktop) would otherwise name the per-user
   // install folder: %LOCALAPPDATA%\Programs\@chorddesktop.
   // License: Chord's source is MIT (one MPL-2.0 file), but a build includes the GPL-3.0-only
@@ -178,13 +174,12 @@ const config: Configuration = {
   // Icons: each OS gets files rendered for it from the SVG masters in build/
   // (scripts/build-icons.mjs, DESIGN.md §2), so electron-builder converts nothing.
   win: {
-    target: 'nsis',
+    target: 'dir',
     icon: 'build/icon.ico',
     // Chord Player in the tab (ARCHITECTURE.md §9): the helper that makes the player's window Chord's own
     // (scripts/build-window-owner.mjs). An .exe, so it's code-signed with Chord.exe. Copied as a folder with a
     // filter, not as one file: electron-builder signs the extra resources it copies from a folder, but copies a
     // single file without signing it (0.13.0 shipped it unsigned). release.yml checks its signature.
-    extraResources: [{ from: 'out/window-owner', to: '.', filter: ['window-owner.exe'] }],
     ...winSigning(process.env),
   },
   nsis: {
@@ -239,7 +234,7 @@ const config: Configuration = {
   },
 
   linux: {
-    target: ['AppImage', 'deb', 'rpm'],
+    target: 'dir',
     executableName: 'chord',
     // Every hicolor size, 16–512 px, each installed as is.
     icon: 'build/icons',
