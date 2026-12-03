@@ -1,0 +1,371 @@
+/**
+ * What a page in a tab of yours asks with `alert`, `confirm` and `prompt` (#240): Chord's own card over that page, never
+ * a native box (DESIGN.md §7.18, ARCHITECTURE.md §9). The page's script waits, as in every browser; the rest of Chord
+ * goes on.
+ *
+ * **The hook.** Chromium hands each question to Electron, which emits it on the page as `-run-dialog` (the frame, the
+ * kind, the words, and a callback for the answer) and takes questions back with `-cancel-dialogs`. Both are private to
+ * Electron, whose own listeners open the native box and can't be stopped otherwise, so they're taken off here. An
+ * Electron that renames them is caught by page-dialogs.spec.ts, and by the upgrade checklist
+ * (docs/releasing/patch-runbook.md). An outside agent's tab is never attached: its questions stay refused and held, as
+ * they were (agents/, `disableDialogs`).
+ *
+ * **Who asks** is read from the frame, in main. Nothing the page says names it.
+ *
+ * **Letting go.** A question ends without you when its tab goes elsewhere, closes, crashes or sleeps, when Electron
+ * takes it back, or when the frame that asked goes. Only the first and the last need care:
+ *
+ * - A navigation waits for the page's own question, which nothing cancels, so it's answered *Cancel* as one starts.
+ * - **A frame that went is never answered** (#738): with a debugger on the tab (the assistant's, DevTools), Chromium
+ *   reads the frame it can't find, and Chord's main process ends with it. Electron says nothing when such a frame goes,
+ *   so Chord looks, with the same lookup Chromium makes (`frameHere`), while a card is up and before every answer.
+ * - Chromium then still counts that question as open: the page's own navigations wait, and its next pages' frames never
+ *   load. Any other question's answer clears that. With none waiting, Chord asks one of its own (dialog-release.ts).
+ *   If the page won't run it, the tab is made again and says why (`stuck`).
+ *
+ * **A page that keeps asking.** From its second question since it loaded, the card offers to stop it; then its questions
+ * are answered Cancel, unseen, until its tab loads another page. Answers nobody sees are paced (`unseen`): a page that
+ * loops on `alert` asked main 3,700 times a second, 82% of a core, when each was answered at once.
+ */
+import type { PageDialog } from '@chord/ipc';
+import type { WebContents } from 'electron';
+import { isReleaseAlert, releaseToken } from './dialog-release';
+
+/** What Electron says of the frame that asks. */
+export interface AskingFrame {
+  readonly origin: string;
+  readonly processId: number;
+  readonly routingId: number;
+  readonly parent: unknown;
+}
+
+/** Electron's `-run-dialog`, as 45.6 emits it. The answer always has both parts: with one, Electron throws and the page stays frozen. */
+interface RunDialog {
+  frame: AskingFrame | null;
+  dialogType: string;
+  messageText: string;
+  defaultPromptText: string;
+}
+type Answer = (ok: boolean, text: string) => void;
+
+/** The card's view, as this module uses it. */
+export interface DialogCard {
+  /** The page has another question, or none: draw it. */
+  update(): void;
+  /** Its question is drawn: over the page, with the keyboard if the page had it. */
+  show(): void;
+  /** Answered: off the page, the keyboard back with it if the card had it. */
+  hide(): void;
+  /** For good. */
+  close(): void;
+}
+
+export interface PageDialogDeps {
+  /** The card for this page, made the first time it asks. */
+  card(contents: WebContents): DialogCard;
+  /**
+   * Cancel at once, unseen: while what the assistant's click set off in a tab of yours is caught (S18 A6), as its chat
+   * says it was.
+   */
+  quiet(contents: WebContents): boolean;
+  /** The page waits for you, or doesn't any more. */
+  changed(contents: WebContents, asking: boolean): void;
+  /** Whether Chromium still has this frame: its own lookup, by process and routing id. */
+  frameHere(processId: number, routingId: number): boolean;
+  /** Run this in a world of Chord's in the page's top frame. It settles once it has run, or can't. */
+  run(contents: WebContents, code: string): Promise<unknown>;
+  /** An extension's name, for its own pages. */
+  extensionName(contents: WebContents, id: string): string | null;
+  /** The page can't be let go on (above): make the tab again, and say why. */
+  stuck(contents: WebContents): void;
+}
+
+interface Ask {
+  id: number;
+  dialog: Omit<PageDialog, 'id' | 'again'>;
+  processId: number;
+  routingId: number;
+  again: boolean;
+  answer: Answer;
+}
+
+interface Page {
+  contents: WebContents;
+  /** Waiting for you, oldest first: the card shows the first. A page and a frame of another site can both be. */
+  asks: Ask[];
+  /** To be answered unseen, each waiting its turn. */
+  unseen: Set<Ask>;
+  /** Questions since its tab loaded this page. */
+  count: number;
+  /** You stopped it, until then. */
+  stopped: boolean;
+  /** How many unseen answers can go at once now, and since when. */
+  budget: number;
+  budgetAt: number;
+  card: DialogCard | null;
+  cardTimer: ReturnType<typeof setTimeout> | undefined;
+  look: ReturnType<typeof setInterval> | undefined;
+  /** Chromium counts a question as open whose frame went. */
+  owed: boolean;
+  /** Chord's own `alert`, asked of the page it's on now, until it's done. */
+  releasing: object | null;
+}
+
+/** More than anyone reads in a card; Chromium stops at 10,240. A `prompt`'s suggested answer keeps those, as it's the page's to have back. */
+export const MESSAGE_MAX = 2000;
+/** How often Chord looks whether a frame that asks is still there. */
+export const LOOK_MS = 400;
+/** A card's view waits this long for the page's next question before it goes. */
+export const CARD_KEPT_MS = 30_000;
+/** A page that couldn't run Chord's own `alert` is asked again after this. */
+const RELEASE_AGAIN_MS = 1000;
+/** Answers nobody sees: this many at once, then one each QUIET_MS. */
+export const QUIET_BURST = 50;
+export const QUIET_MS = 100;
+
+const KINDS = new Set(['alert', 'confirm', 'prompt']);
+
+/** The page's words as plain text: no control characters but its line breaks and tabs, and only as much as can be read. */
+export function readable(message: string, max = MESSAGE_MAX): string {
+  // eslint-disable-next-line no-control-regex
+  const plain = message.replace(/\r\n?/g, '\n').replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, '');
+  return plain.length > max ? `${plain.slice(0, /[\ud800-\udbff]/.test(plain[max - 1]!) ? max - 1 : max).trimEnd()}…` : plain;
+}
+
+/** Who asks, from the frame's origin as Chromium has it. */
+export function askerOf(frame: Pick<AskingFrame, 'origin' | 'parent'>, extensionName: (id: string) => string | null): PageDialog['who'] {
+  const other = frame.parent ? 'part' : 'page';
+  try {
+    const { protocol, host } = new URL(frame.origin);
+    if ((protocol === 'http:' || protocol === 'https:') && host) return { site: host };
+    if (protocol === 'chrome-extension:') {
+      const name = extensionName(host);
+      if (name) return { extension: name };
+    }
+  } catch {
+    // "null": a sandboxed frame, a page with no site.
+  }
+  return other;
+}
+
+export class PageDialogs {
+  private readonly pages = new Map<WebContents, Page>();
+  private nextId = 1;
+
+  constructor(private readonly deps: PageDialogDeps) {}
+
+  /** A page of yours as it's made (a tab's, Peek's, a mini window's, a popup's): its questions are Chord's from now on. */
+  attach(contents: WebContents): void {
+    const events = contents as unknown as NodeJS.EventEmitter;
+    events.removeAllListeners('-run-dialog');
+    events.removeAllListeners('-cancel-dialogs');
+    events.on('-run-dialog', (info: RunDialog, answer: Answer) => this.asked(contents, info, answer));
+    events.on('-cancel-dialogs', () => this.letGo(contents));
+    contents.on('render-process-gone', () => this.letGo(contents));
+    contents.once('destroyed', () => {
+      const page = this.pages.get(contents);
+      this.pages.delete(contents);
+      if (!page) return;
+      // Its answers went with it: nothing is sent to a page that's gone.
+      clearInterval(page.look);
+      clearTimeout(page.cardTimer);
+      page.card?.close();
+      if (page.asks.length > 0) this.deps.changed(contents, false);
+    });
+  }
+
+  /** The page's tab starts to go elsewhere. The navigation waits for the page's own question, so that's Cancel (above). */
+  leaving(contents: WebContents): void {
+    this.letGo(contents);
+  }
+
+  /** Its tab has another page (or the same one again), which may ask. */
+  arrived(contents: WebContents): void {
+    const page = this.pages.get(contents);
+    if (!page) return;
+    page.count = 0;
+    page.stopped = false;
+    // One that went with the last page, and couldn't be seen to there (a page that crashed never answers).
+    page.releasing = null;
+    this.release(page);
+  }
+
+  /** The question the page's card shows: its oldest. */
+  current(contents: WebContents): PageDialog | null {
+    const ask = this.pages.get(contents)?.asks[0];
+    return ask ? { id: ask.id, ...ask.dialog, again: ask.again } : null;
+  }
+
+  /** The card drew this question: it shows, if it's still the one. */
+  drawn(contents: WebContents, id: number): void {
+    const page = this.pages.get(contents);
+    if (page?.asks[0]?.id === id) page.card?.show();
+  }
+
+  /** Your answer, from that page's own card, to the question it shows. */
+  respond(contents: WebContents, id: number, answer: { ok: boolean; text: string; stop: boolean }): void {
+    const page = this.pages.get(contents);
+    const ask = page?.asks[0];
+    if (!page || ask?.id !== id) return;
+    page.asks.shift();
+    this.settle(page, ask, answer.ok, answer.ok && ask.dialog.kind === 'prompt' ? answer.text : '');
+    if (answer.stop && ask.again) {
+      page.stopped = true;
+      for (const other of page.asks.splice(0)) this.unseen(page, other);
+    }
+    this.next(page);
+  }
+
+  private pageFor(contents: WebContents): Page {
+    let page = this.pages.get(contents);
+    if (!page) {
+      page = {
+        contents,
+        asks: [],
+        unseen: new Set(),
+        count: 0,
+        stopped: false,
+        budget: QUIET_BURST,
+        budgetAt: Date.now(),
+        card: null,
+        cardTimer: undefined,
+        look: undefined,
+        owed: false,
+        releasing: null,
+      };
+      this.pages.set(contents, page);
+    }
+    return page;
+  }
+
+  private asked(contents: WebContents, info: RunDialog, answer: Answer): void {
+    if (contents.isDestroyed()) return;
+    const page = this.pageFor(contents);
+    // Chord's own (release, below): answered as it's asked, and that's all it was for.
+    if (isReleaseAlert(contents, info.messageText)) {
+      page.owed = false;
+      return answer(true, '');
+    }
+    const { frame } = info;
+    // Never seen: it has to be there to ask. Named or not, it hears something now.
+    if (!frame) return answer(false, '');
+    const kind = KINDS.has(info.dialogType) ? (info.dialogType as PageDialog['kind']) : 'alert';
+    const ask: Ask = {
+      id: this.nextId++,
+      dialog: {
+        kind,
+        who: askerOf(frame, (id) => this.deps.extensionName(contents, id)),
+        message: readable(info.messageText),
+        text: kind === 'prompt' ? info.defaultPromptText : '',
+      },
+      processId: frame.processId,
+      routingId: frame.routingId,
+      again: page.count > 0,
+      answer,
+    };
+    if (this.deps.quiet(contents) || page.stopped) return this.unseen(page, ask);
+    page.card ??= this.deps.card(contents);
+    clearTimeout(page.cardTimer);
+    page.count++;
+    page.asks.push(ask);
+    page.look ??= setInterval(() => this.lookFor(page), LOOK_MS);
+    if (page.asks.length > 1) return;
+    this.deps.changed(contents, true);
+    page.card.update();
+  }
+
+  /** Cancel, unseen, in its turn (above). */
+  private unseen(page: Page, ask: Ask): void {
+    const now = Date.now();
+    page.budget = Math.min(QUIET_BURST, page.budget + (now - page.budgetAt) / QUIET_MS);
+    page.budgetAt = now;
+    if (page.budget >= 1) {
+      page.budget--;
+      this.settle(page, ask, false, '');
+      return this.release(page);
+    }
+    page.unseen.add(ask);
+    setTimeout(() => {
+      if (!page.unseen.delete(ask)) return;
+      this.settle(page, ask, false, '');
+      this.release(page);
+    }, QUIET_MS);
+  }
+
+  /**
+   * One answer, once. Never for a frame that's gone (#738, above): then Chromium still counts it as open, until another
+   * is answered.
+   */
+  private settle(page: Page, ask: Ask, ok: boolean, text: string): void {
+    if (page.contents.isDestroyed()) return;
+    if (!this.deps.frameHere(ask.processId, ask.routingId)) {
+      page.owed = true;
+      return;
+    }
+    page.owed = false;
+    ask.answer(ok, text);
+  }
+
+  /** Everything the page asks is Cancel now: it's going elsewhere, it crashed, or Electron took its questions back. */
+  private letGo(contents: WebContents): void {
+    const page = this.pages.get(contents);
+    if (!page || contents.isDestroyed()) return;
+    const all = [...page.asks.splice(0), ...page.unseen];
+    page.unseen.clear();
+    if (all.length === 0) return;
+    for (const ask of all) this.settle(page, ask, false, '');
+    this.next(page);
+  }
+
+  /** Frames that ask and are gone: their questions go, no answer sent. */
+  private lookFor(page: Page): void {
+    if (page.contents.isDestroyed()) return;
+    const gone = page.asks.filter((ask) => !this.deps.frameHere(ask.processId, ask.routingId));
+    if (gone.length === 0) return;
+    page.asks = page.asks.filter((ask) => !gone.includes(ask));
+    page.owed = true;
+    this.next(page);
+  }
+
+  /** After an answer: the page's next question, or the card goes and the page is yours again. */
+  private next(page: Page): void {
+    if (page.contents.isDestroyed()) return;
+    if (page.asks.length > 0) return page.card?.update();
+    clearInterval(page.look);
+    page.look = undefined;
+    if (page.card) {
+      page.card.hide();
+      page.card.update();
+      clearTimeout(page.cardTimer);
+      page.cardTimer = setTimeout(() => {
+        page.card?.close();
+        page.card = null;
+      }, CARD_KEPT_MS);
+    }
+    this.deps.changed(page.contents, false);
+    this.release(page);
+  }
+
+  /**
+   * A question whose frame went, and nothing else waiting to be answered: Chord asks one of its own, so Chromium goes on
+   * (above). A page that's busy runs it when it can. One that ran it and asked nothing (a page not allowed dialogs) can't
+   * be let go on: the tab is made again.
+   */
+  private release(page: Page): void {
+    const { contents } = page;
+    if (!page.owed || page.releasing || page.asks.length > 0 || page.unseen.size > 0 || contents.isDestroyed()) return;
+    const mine = (page.releasing = {});
+    const done = (ran: boolean) => {
+      if (page.releasing !== mine) return;
+      page.releasing = null;
+      if (contents.isDestroyed() || !page.owed || page.asks.length > 0 || page.unseen.size > 0) return;
+      if (ran) return this.deps.stuck(contents);
+      // It couldn't run there (the page was on its way out, or only just coming): again, or on the page that comes.
+      setTimeout(() => this.release(page), RELEASE_AGAIN_MS);
+    };
+    void (async () => this.deps.run(contents, `alert(${JSON.stringify(releaseToken(contents))})`))().then(
+      () => done(true),
+      () => done(false),
+    );
+  }
+}

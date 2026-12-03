@@ -16,7 +16,7 @@ import { send } from './ipc';
 import { miniWindowChromeOptions, onUiScale, platform, systemInfo, titleBarOverlay, trafficLightPosition, uiScale } from './platform';
 import type { TabManager } from './tabs';
 import { pageOf } from './view-page';
-import { createUiView } from './window';
+import { createUiView, putCardOn, takeCardOff } from './window';
 
 export interface MiniDeps {
   state(): State;
@@ -32,6 +32,8 @@ export interface MiniDeps {
   promote(nodeId: NodeId, chordId: ChordId, page: WebContents): void;
   /** The mini window's size changed: remember it for the next one. */
   rememberSize(width: number, height: number): void;
+  /** The card over a page that asks something (#240), while it shows. */
+  cardOver(page: WebContents): WebContentsView | null;
   /** Keys and right-click for the bar, as Chord's other views have. */
   wire(bar: WebContents): void;
 }
@@ -157,6 +159,19 @@ class MiniWindow {
     const top = this.fullScreen ? 0 : bar;
     this.bar.setBounds({ x: 0, y: 0, width, height: bar });
     this.page.setBounds({ x: 0, y: top, width, height: Math.max(0, height - top) });
+    this.placeCard();
+  }
+
+  /** Its page asks something (#240): the card over it, while it's here. */
+  private card: WebContentsView | null = null;
+  placeCard(): void {
+    if (this.window.isDestroyed()) return;
+    const root = this.window.contentView;
+    const contents = this.promoted ? undefined : pageOf(this.page);
+    const card = contents ? this.deps.cardOver(contents) : null;
+    if (this.card && this.card !== card) takeCardOff(root, this.card);
+    this.card = card;
+    if (card) putCardOn(root, this.page, card, 0);
   }
 
   state(): MiniState {
@@ -301,6 +316,7 @@ export class MiniWindows {
     if (!mini || !target || !page || mini.promoted) return;
     mini.promoted = true;
     // Out of the mini window first: a view has one parent, and the tab's window takes it next.
+    mini.placeCard();
     if (!mini.window.isDestroyed()) mini.window.contentView.removeChildView(mini.page);
     this.deps.promote(mini.nodeId, target, page);
     mini.fadeAndClose();

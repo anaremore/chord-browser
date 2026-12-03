@@ -13,6 +13,7 @@ import type { SendHoldDeps } from '../../src/main/control/sends';
 const devtoolsPages = vi.hoisted(() => new Map<string, object>());
 vi.mock('electron', () => ({ app: { getPath: () => '', isPackaged: false }, shell: {}, clipboard: {}, BrowserWindow: class {}, WebContentsView: class {}, net: {}, nativeImage: {}, ClipboardItem: class {}, webContents: { fromDevToolsTargetId: (id: string) => devtoolsPages.get(id) } }));
 const { AGENT_TAB_REFUSALS, duetScope, USER_TAB_REFUSALS } = await import('../../src/main/assistant/scope');
+const { releaseToken } = await import('../../src/main/dialog-release');
 const { ControlAgent } = await import('../../src/main/control/gate');
 const { Store } = await import('../../src/main/store');
 const watch = await import('../../src/main/control/user-watch');
@@ -102,6 +103,7 @@ describe('Where the assistant may act (S18 M2e-2a, A1)', () => {
       ['you switched to another tab', (t) => t.store.dispatch({ t: 'tab.activate', windowId: 'w1', nodeId: t.other }), (t) => t.mine, () => USER_TAB_REFUSALS.switched('another tab is on screen in its window')],
       ['you used the tab', (t) => void (t.chat.actEnded = USER_TAB_REFUSALS.tookOver), (t) => t.mine, () => USER_TAB_REFUSALS.tookOver],
       // The M2 coverage audit: shown in a split, never acted in (said, not latched: you may close the split).
+      ['the tab’s page asking you something (#240)', (t) => t.store.dispatch({ t: 'tab.live', nodeId: t.mine, live: { asking: true } }), (t) => t.mine, () => USER_TAB_REFUSALS.asking],
       ['the message’s tab in a split', (t) => t.store.dispatch({ t: 'split.add', windowId: 'w1', withId: t.mine, nodeId: t.other }), (t) => t.mine, () => USER_TAB_REFUSALS.split],
     ];
     for (const [what, arrange, which, expected] of rows) {
@@ -284,7 +286,11 @@ describe('The lease on a tab of yours (S18 M2e-2a, C1)', () => {
     await beginUserAction(t.contents, 'chat:1', t.deps());
     t.debug.emit('message', {}, 'Page.fileChooserOpened', { mode: 'selectSingle' });
     t.debug.emit('message', {}, 'Page.javascriptDialogOpening', { type: 'confirm', message: 'Leave the table?' });
+    // Chord's own, after a question whose frame went (#240): never said. A page's words that look like one are.
+    const release = releaseToken(t.contents);
+    t.debug.emit('message', {}, 'Page.javascriptDialogOpening', { type: 'alert', message: release });
     await tick();
+    expect(t.notes).toHaveLength(2);
     expect(t.notes).toEqual(['file: a file picker', 'dialog: confirm: “Leave the table?”']);
     // FedCM is left alone (Electron has no UI for it, and the page's request fails by itself): never enabled, never
     // dismissed (dismissing takes the app down: Neon's B2 on #150, checked in the build's E2E).

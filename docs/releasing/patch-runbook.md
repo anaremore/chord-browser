@@ -78,6 +78,12 @@ git push -u origin HEAD                           # then open a PR
 
 - **Patch and minor updates** automerge once every CI check passes: an Electron change runs the full tier on its PR with no label, and main's ruleset requires `E2E` before anything merges. If the PR is green and still open, merge it yourself (squash); don't wait for Renovate's next run.
 - **A new major** (our major reached end of life) is a manual PR. Read Electron's breaking changes for the jump; the same suites must pass.
+- **What rests on Electron's private parts.** Page dialogs (`main/page-dialogs.ts`, #240) have no public API. `page-dialogs.spec.ts`, *Electron still replaces prompt()…*, fails when one of these changes; look at them by hand on a new major:
+  - [ ] `-run-dialog` and `-cancel-dialogs` are still emitted on the page, each with one listener of Electron's, with the same parts (`lib/browser/api/web-contents.ts`). If they go, a page's question is never answered, and the page stays frozen.
+  - [ ] `prompt()` in a top page still throws *prompt() is not supported.* (`shell/renderer/window_setup.cc`). If Electron stops, take `preload/page-prompt.ts` out; if the words change, change them there.
+  - [ ] `webContents._executeJavaScript` still runs a script in a world without waiting for the page to load.
+  - [ ] **Chromium 159:** `PageHandler::DidRunJavaScriptDialog`'s `CHECK(pending_dialog_.is_null(), base::NotFatalUntil::M159)` becomes fatal. Two questions open at once (a page's, and a frame's of another site) with a debugger on the tab (the assistant's, DevTools) trip it; today it only logs. Chord's own `alert` after a frame that went (`dialog-release.ts`) trips it too. Before taking a Chromium 159 Electron, see whether Chromium changed it. If not, page dialogs while a debugger is attached need another way.
+  - [ ] `WebContentsImpl::OnDialogClosed` may check the frame it looks up (#738): then `page-dialogs.ts` can answer a frame that's gone, and `dialog-release.ts` can go.
 - After the merge, check the Chromium version. The issue names it; `releases.electronjs.org` lists it per Electron version. In a running Chord, Settings → About shows both.
 
 ## 4. The suites that must pass

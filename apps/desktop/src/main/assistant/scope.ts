@@ -90,6 +90,8 @@ export const USER_TAB_REFUSALS = {
   /** What was seen (the owner's preview: a refusal must say which, so a real switch is told from anything else). */
   switched: (seen: string) =>
     `That tab left the screen while you were working on this message (${seen}), so acting stopped for it. Stop, and tell the user that: they switched away while you were working, what you did and what’s left, and that if they ask again with the tab on screen you’ll pick up from there.`,
+  /** #240: a page's question, in Chord's card over it: yours to answer, and the page waits. */
+  asking: 'The page is showing a message and waits for the user’s answer. Ask them to answer it, then try again.',
   split: 'Acting works on a tab shown alone, not in a split. Ask the user to show the tab on its own.',
   tookOver: 'The user took over the tab. Stop, and tell them what you did and what’s left.',
   /** #635 and #652's one rule: your input in a window of the acted tab's group: this message's acting ends, the hold kept. */
@@ -176,6 +178,8 @@ export function duetScope(chat: DuetChat, host: DuetHost, actions = false, goOut
                 chat.actEnded = USER_TAB_REFUSALS.switched(seen);
                 return chat.actEnded;
               }
+              // Not latched: it goes on once you've answered.
+              if (state().live[node.id]?.asking) return USER_TAB_REFUSALS.asking;
               return null;
             },
             siteOf: acting.siteOf,

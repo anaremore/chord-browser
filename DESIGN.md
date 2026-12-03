@@ -886,6 +886,22 @@ As built in Phase 2. The assistant chats and reads. It fills a form only when yo
 
 ---
 
+### 7.18 `PageDialogCard`: what a page asks
+
+A page's own `alert`, `confirm` and `prompt` (#240; the owner, 2026-12-03). The page's script waits for the answer, as in every browser; the rest of Chord goes on.
+
+- **The card** is at the top middle of the page that asks, which is dimmed behind it (`scrim`): `size-popover-card` plus `space-6`, `surface-raised`, `shadow-card`. In a small pane or window it takes what there is.
+- **The first line is Chord's:** *example.com says* for an `alert`, *example.com asks* for the others. The address is the one of the frame that asks, whole (it wraps, and is never cut: its end says whose it is). A frame with no site of its own: *Part of this page asks*. A page with none (a file): *This page asks*. An extension's page: its name.
+- **Below are the page's words,** as plain text with their line breaks, up to 2,000 characters. A long message scrolls inside the card, and OK stays in sight.
+- **Buttons:** **OK**, the accent pill, with **Cancel** beside it for a question. A `prompt` has a field with the page's suggested answer, selected, to type over.
+- **Keys:** Enter is OK, Esc is Cancel (for an `alert`, OK). OK waits `promptInputDelay` after the card is on screen, and its key must be pressed afresh, as in the sign-in box (§7.1): a page can't time its question to land under a click or a key meant for itself. Cancel and Esc work at once.
+- **The keyboard** goes to the card where the page had it, or where you're typing nowhere else, and back to the page with the answer. The sidebar, the command bar and another pane keep it.
+- **A page that keeps asking:** from its second question since it loaded, the card offers *Don’t let this page show more until it reloads*. Ticked, its next ones are Cancel, unseen, until its tab loads another page.
+- **Where:** over a tab, one pane of a split (only that one is dimmed), Peek, a mini window or a popup's own window, in its chord's colors.
+- **A tab behind** waits. Its row has a dot (§7.2) until you look, as does a closed folder or split it's in, and the card is there when you do. It doesn't sleep meanwhile.
+- **Agents' tabs** ask no one (§7.17). Nor does a page while the assistant's own click is setting things off: its question is Cancel, and the chat says so.
+- **Accessibility:** an `alertdialog` named by who asks and described by the message. Where it doesn't take the keyboard, it's announced politely. A message that scrolls is a Tab stop. The row's dot is read as *waiting for your answer*.
+
 ## 8. Key flows
 
 ### 8.1 First run: your first chord in under 60 seconds

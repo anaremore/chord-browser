@@ -1,0 +1,55 @@
+// A bare Electron, with nothing of Chord's (page-dialogs.spec.ts): what Chord's page dialogs rest on, as this Electron has it.
+/* oxlint-disable typescript/no-require-imports -- Electron loads it as it is, with nothing built. */
+const { app, BaseWindow, WebContentsView } = require('electron');
+const http = require('node:http');
+
+app.enableSandbox();
+app.whenReady().then(async () => {
+  const server = http.createServer((request, response) => {
+    response.writeHead(200, { 'content-type': 'text/html' });
+    response.end(request.url === '/' ? '<title>Top</title><iframe src="/frame"></iframe>' : '<title>Frame</title>');
+  });
+  await new Promise((done) => server.listen(0, '127.0.0.1', done));
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const window = new BaseWindow({ width: 600, height: 400, show: false });
+  const view = new WebContentsView({ webPreferences: { sandbox: true } });
+  window.contentView.addChildView(view);
+  const page = view.webContents;
+  const listeners = { '-run-dialog': page.listenerCount('-run-dialog'), '-cancel-dialogs': page.listenerCount('-cancel-dialogs') };
+  const runsInAWorld = typeof page._executeJavaScript;
+  const asked = [];
+  let onePartAnswer = 'no throw';
+  page.removeAllListeners('-run-dialog');
+  page.removeAllListeners('-cancel-dialogs');
+  page.on('-run-dialog', (info, answer) => {
+    asked.push({
+      type: info.dialogType,
+      message: info.messageText,
+      text: info.defaultPromptText,
+      origin: info.frame.origin === origin ? 'ours' : info.frame.origin,
+      ids: Number.isInteger(info.frame.processId) && Number.isInteger(info.frame.routingId),
+      parts: Object.keys(info),
+    });
+    if (info.messageText !== 'Answered with one part') return answer(true, 'typed');
+    // The page never hears: the answer is spent, and the page stays frozen.
+    try {
+      answer(true);
+    } catch (error) {
+      onePartAnswer = String(error);
+    }
+  });
+  await page.loadURL(`${origin}/`);
+  const run = (frame, code) =>
+    Promise.race([
+      frame.executeJavaScript(`(() => { try { return String(${code}); } catch (e) { return String(e); } })()`),
+      new Promise((done) => setTimeout(() => done('no answer'), 5000)),
+    ]);
+  const topPromptIs = await run(page.mainFrame, 'prompt');
+  const topPrompt = await run(page.mainFrame, 'prompt("At the top", "before")');
+  const framePrompt = await run(page.mainFrame.frames[0], 'prompt("In a frame", "before")');
+  void page.mainFrame.frames[0].executeJavaScript('confirm("Answered with one part")').catch(() => undefined);
+  for (let i = 0; i < 50 && asked.length < 2; i++) await new Promise((done) => setTimeout(done, 100));
+  asked.pop();
+  process.stdout.write(`RESULT ${JSON.stringify({ listeners, runsInAWorld, topPrompt, topPromptIs, framePrompt, asked, onePartAnswer })}\n`);
+  app.exit(0);
+});
