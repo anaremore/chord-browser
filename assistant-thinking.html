@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8" />
+<title>Assistant: how long it thinks (#727)</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 32px; background: #ece9ea; color: #2a2224; font: 14px/1.45 Onest, "Segoe UI", system-ui, sans-serif; }
+  h1 { margin: 0 0 4px; font-size: 20px; }
+  .lead { margin: 0 0 24px; max-width: 900px; color: #5f5557; }
+  .grid { display: grid; grid-template-columns: repeat(3, 396px); gap: 28px 28px; }
+  .grid + .grid { margin-top: 28px; }
+  figure { margin: 0; }
+  figcaption { margin: 0 0 10px; min-height: 62px; }
+  figcaption b { display: block; font-size: 15px; }
+  .light { --bg: #fffdfd; --raised: #ffffff; --fg: #231a1c; --muted: #6d6164; --subtle: #857a7c; --line: #eee6e7; --hover: #f6ecec; --sel: #f6e1df; --edge: 0 0 0 1px rgb(60 30 30 / 10%), 0 12px 32px rgb(60 30 30 / 18%); --on: #b3423a; }
+  .dark { --bg: #1b1819; --raised: #272223; --fg: #f1ecec; --muted: #b3a8aa; --subtle: #988c8e; --line: #302a2b; --hover: #342d2e; --sel: #4f2f2e; --edge: 0 0 0 1px rgb(255 255 255 / 9%), 0 12px 32px rgb(0 0 0 / 50%); --on: #f5897f; }
+  .panel { position: relative; width: 396px; height: 560px; overflow: hidden; border-radius: 12px; background: var(--bg); color: var(--fg); font-size: 13px; }
+  .head { display: flex; align-items: center; gap: 6px; height: 42px; padding: 0 12px; border-bottom: 1px solid var(--line); }
+  .title { flex: 1; overflow: hidden; font-weight: 600; white-space: nowrap; text-overflow: ellipsis; }
+  .chip { display: inline-flex; align-items: center; gap: 4px; height: 26px; padding: 0 8px; border: 0; border-radius: 7px; background: var(--hover); color: var(--muted); font: inherit; font-size: 12px; white-space: nowrap; }
+  .chip.open { background: var(--sel); color: var(--fg); }
+  .ico { width: 16px; color: var(--subtle); text-align: center; }
+  .menu { position: absolute; top: 38px; right: 10px; width: 300px; margin: 0; padding: 4px; border-radius: 10px; background: var(--raised); box-shadow: var(--edge); list-style: none; }
+  .menu.wide { width: 346px; }
+  .label { padding: 8px 8px 4px; color: var(--subtle); font-size: 11px; letter-spacing: .02em; }
+  .item { display: flex; align-items: center; height: 30px; padding: 0 8px; border-radius: 7px; }
+  .item.on { background: var(--sel); font-weight: 600; }
+  .item small { margin-left: auto; color: var(--subtle); font-size: 12px; font-weight: 400; }
+  .rule { height: 1px; margin: 5px 4px; background: var(--line); }
+  .note { margin: 0; padding: 4px 8px 8px; color: var(--muted); font-size: 12px; }
+  .seg { display: flex; margin: 0 6px 6px; padding: 2px; border-radius: 8px; background: var(--hover); }
+  .seg span { flex: 1 1 auto; padding: 4px 6px; border-radius: 6px; color: var(--muted); font-size: 12px; text-align: center; }
+  .seg .on { background: var(--raised); box-shadow: 0 1px 3px rgb(0 0 0 / 18%); color: var(--fg); font-weight: 600; }
+  .dark .seg .on { background: var(--sel); }
+  .chat { padding: 18px 14px; }
+  .me { margin-left: auto; width: max-content; padding: 8px 12px; border-radius: 12px; background: var(--sel); }
+  .work { margin-top: 26px; color: var(--muted); }
+  .work b { color: var(--fg); font-weight: 600; }
+  .box { position: absolute; right: 12px; bottom: 12px; left: 12px; height: 62px; padding: 12px; border: 1px solid var(--line); border-radius: 12px; color: var(--subtle); }
+  .stop { position: absolute; right: 10px; bottom: 10px; padding: 4px 10px; border-radius: 7px; background: var(--sel); color: var(--fg); font-size: 12px; }
+  .set { padding: 20px 18px; }
+  .set h3 { margin: 0 0 12px; font-size: 14px; }
+  .row { display: flex; align-items: center; gap: 12px; padding: 12px 0; border-top: 1px solid var(--line); }
+  .row div { flex: 1; }
+  .row p { margin: 2px 0 0; color: var(--muted); font-size: 12px; }
+  .pick { padding: 5px 10px; border: 1px solid var(--line); border-radius: 8px; white-space: nowrap; }
+</style>
+<h1>How long Claude Code and Codex think (#727)</h1>
+<p class="lead">In the model menu of a chat's header. Default sends nothing, as today. The four words are the same for every app. Only what the chosen model has is shown, and a model on this computer has no such row. It's the chat's own and counts from the next message.</p>
+
+<div class="grid light">
+  <figure>
+    <figcaption><b>A. A list, like the models</b>Everything is read at a glance. The menu gets five rows longer.</figcaption>
+    <div class="panel">
+      <div class="head"><span class="title">Which kettle?</span><span class="chip open">Claude Code · Opus ⌄</span><span class="ico">⋯</span><span class="ico">✕</span></div>
+      <ul class="menu">
+        <li class="label">Claude Code</li><li class="item">Default</li><li class="item">Sonnet</li><li class="item on">Opus</li><li class="item">Haiku</li>
+        <li class="label">Codex</li><li class="item">Default</li>
+        <li class="rule"></li>
+        <li class="label">Thinking</li><li class="item on">Default</li><li class="item">Quick</li><li class="item">Balanced</li><li class="item">Deep</li><li class="item">Deepest</li>
+        <li class="note">Deeper takes longer and uses more of your plan.</li>
+      </ul>
+    </div>
+  </figure>
+  <figure>
+    <figcaption><b>B. One row of choices</b>Shorter, and it reads as one scale from quick to deep.</figcaption>
+    <div class="panel">
+      <div class="head"><span class="title">Which kettle?</span><span class="chip open">Claude Code · Opus · Deep ⌄</span><span class="ico">⋯</span><span class="ico">✕</span></div>
+      <ul class="menu wide">
+        <li class="label">Claude Code</li><li class="item">Default</li><li class="item">Sonnet</li><li class="item on">Opus</li><li class="item">Haiku</li>
+        <li class="label">Codex</li><li class="item">Default</li>
+        <li class="label">Local, on this computer · Ollama</li><li class="item">reader:4b<small>6.2 GB</small></li>
+        <li class="rule"></li>
+        <li class="label">Thinking</li>
+        <li class="seg"><span>Default</span><span>Quick</span><span>Balanced</span><span class="on">Deep</span><span>Deepest</span></li>
+        <li class="note">Deeper takes longer and uses more of your plan.</li>
+      </ul>
+    </div>
+  </figure>
+  <figure>
+    <figcaption><b>The chat, either way</b>The header names it only when it isn't Default. While it thinks, the chat says so, with the time and Stop.</figcaption>
+    <div class="panel">
+      <div class="head"><span class="title">Which kettle?</span><span class="chip">Claude Code · Opus · Deep ⌄</span><span class="ico">⋯</span><span class="ico">✕</span></div>
+      <div class="chat"><div class="me">Which of these lasts longest?</div><p class="work"><b>Thinking</b> · 1m 12s</p></div>
+      <div class="box">Add a follow-up…<span class="stop">Stop</span></div>
+    </div>
+  </figure>
+</div>
+<div class="grid dark" style="margin-top:28px">
+  <figure>
+    <figcaption style="color:#2a2224"><b>B, dark</b></figcaption>
+    <div class="panel">
+      <div class="head"><span class="title">Which kettle?</span><span class="chip open">Claude Code · Opus · Deep ⌄</span><span class="ico">⋯</span><span class="ico">✕</span></div>
+      <ul class="menu wide">
+        <li class="label">Claude Code</li><li class="item">Default</li><li class="item">Sonnet</li><li class="item on">Opus</li><li class="item">Haiku</li>
+        <li class="label">Codex</li><li class="item">Default</li>
+        <li class="rule"></li>
+        <li class="label">Thinking</li>
+        <li class="seg"><span>Default</span><span>Quick</span><span>Balanced</span><span class="on">Deep</span><span>Deepest</span></li>
+        <li class="note">Deeper takes longer and uses more of your plan.</li>
+      </ul>
+    </div>
+  </figure>
+  <figure>
+    <figcaption style="color:#2a2224"><b>A model with fewer levels</b>It has no Deepest, so that isn't there. A chat set to Deepest goes to Deep, and the menu shows it.</figcaption>
+    <div class="panel">
+      <div class="head"><span class="title">Which kettle?</span><span class="chip open">Codex · Deep ⌄</span><span class="ico">⋯</span><span class="ico">✕</span></div>
+      <ul class="menu wide">
+        <li class="label">Claude Code</li><li class="item">Default</li><li class="item">Sonnet</li><li class="item">Opus</li><li class="item">Haiku</li>
+        <li class="label">Codex</li><li class="item on">Default</li>
+        <li class="rule"></li>
+        <li class="label">Thinking</li>
+        <li class="seg"><span>Default</span><span>Quick</span><span>Balanced</span><span class="on">Deep</span></li>
+        <li class="note">Deeper takes longer and uses more of your plan.</li>
+      </ul>
+    </div>
+  </figure>
+  <figure class="light">
+    <figcaption><b>Settings → Assistant, for new chats</b>Beside the model for new chats. Each chat can still have its own.</figcaption>
+    <div class="panel" style="height:260px">
+      <div class="set">
+        <h3>New chats</h3>
+        <div class="row"><div>App and model</div><span class="pick">Claude Code · Opus ⌄</span></div>
+        <div class="row"><div>Thinking<p>Deeper takes longer and uses more of your plan.</p></div><span class="pick">Default ⌄</span></div>
+      </div>
+    </div>
+  </figure>
+</div>
+</html>
