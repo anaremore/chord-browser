@@ -86,6 +86,9 @@ describe('ExtensionHost: what wasn’t Chord’s doing', () => {
     expect(outside).toEqual([]);
     electron.take('one');
     electron.put('/one/2');
+    // Never inside the events themselves.
+    expect(outside).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
     expect(outside).toEqual(['one unloaded', 'one loaded']);
   });
 
@@ -109,6 +112,7 @@ describe('ExtensionHost: what wasn’t Chord’s doing', () => {
     await vi.advanceTimersByTimeAsync(50);
     electron.take('two');
     electron.put('/two/1');
+    await vi.advanceTimersByTimeAsync(1);
     expect(outside).toEqual(['two unloaded']);
     await vi.advanceTimersByTimeAsync(100);
     expect(outside).toEqual(['two unloaded', 'two loaded']);

@@ -514,7 +514,10 @@ test('an extension that loads itself again (chrome.runtime.reload): it’s back,
 });
 
 test('an extension removed as it loads itself again doesn’t come back (#776)', async () => {
-  const store = await storeWith({ background: { service_worker: 'sw.js' } }, { 'sw.js': '/* nothing */' });
+  // Rules enough that it takes a moment to come in again.
+  const rules = JSON.stringify(Array.from({ length: 25_000 }, (_, i) => ({ id: i + 1, priority: 1, action: { type: 'block' }, condition: { urlFilter: `rule-${i}-of-many`, resourceTypes: ['image'] } })));
+  const manifest = { permissions: ['declarativeNetRequest'], background: { service_worker: 'sw.js' }, declarative_net_request: { rule_resources: [{ id: 'many', enabled: true, path: 'many.json' }] } };
+  const store = await storeWith(manifest, { 'sw.js': '/* nothing */', 'many.json': rules });
   const app = await store.start();
   try {
     const settings = await store.add(app);
@@ -528,10 +531,11 @@ test('an extension removed as it loads itself again doesn’t come back (#776)',
         const said: string[] = ((globalThis as unknown as { said: string[] }).said = []);
         extensions.once('extension-unloaded', () => {
           extensions.once('extension-loaded', () => void said.push('came in again'));
-          remove({ sender, senderFrame: sender.mainFrame, type: 'frame', processId: sender.mainFrame.processId, frameId: sender.mainFrame.routingId }, { profileId: 'default', id }).then(
-            () => said.push('removed'),
-            (e: Error) => said.push(`not removed: ${e.message}`),
-          );
+          // Inside the event itself it would end the browser.
+          setImmediate(() => {
+            said.push(extensions.getExtension(id!) ? 'in already' : 'removed while it was out');
+            void remove({ sender, senderFrame: sender.mainFrame, type: 'frame', processId: sender.mainFrame.processId, frameId: sender.mainFrame.routingId }, { profileId: 'default', id }).catch((e: Error) => said.push(`not removed: ${e.message}`));
+          });
         });
       },
       [store.origin, store.id] as const,
@@ -539,7 +543,7 @@ test('an extension removed as it loads itself again doesn’t come back (#776)',
     await asExtension(app, store.origin, store.id, 'setTimeout(() => chrome.runtime.reload(), 20); await new Promise((r) => setTimeout(r, 60));').catch(() => undefined);
     await expect(settings.getByText('No extensions yet.')).toBeVisible();
     await new Promise((resolve) => setTimeout(resolve, 4_000));
-    expect((await app.evaluate(() => (globalThis as unknown as { said: string[] }).said)).sort()).toEqual(['came in again', 'removed']);
+    expect((await app.evaluate(() => (globalThis as unknown as { said: string[] }).said)).sort()).toEqual(['came in again', 'removed while it was out']);
     expect(await app.evaluate(({ webContents }, [home, id]) => webContents.getAllWebContents().find((c) => c.getURL() === `${home}/`)!.session.extensions.getExtension(id!) !== null, [store.origin, store.id] as const)).toBe(false);
   } finally {
     await app.close();

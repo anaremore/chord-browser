@@ -91,12 +91,18 @@ class Engine extends EventEmitter {
   /** It goes in or out, as ad blocking is turned on and off. */
   turnAds(on: boolean) {
     this.adsIn = on;
-    this.emit(on ? 'extension-loaded' : 'extension-unloaded', {}, this.ads);
+    this.say(on ? 'extension-loaded' : 'extension-unloaded', this.ads);
   }
   /** Loads from a folder that was being deleted, or wasn't there. */
   torn: string[] = [];
   constructor(private readonly sim: Sim) {
     super();
+  }
+  private saying = false;
+  private say(event: string, ext: unknown) {
+    this.saying = true;
+    this.emit(event, {}, ext);
+    this.saying = false;
   }
   private details() {
     return this.loaded && { id: ID, name: this.loaded.name, version: this.loaded.version, path: this.loaded.path, url: `chrome-extension://${ID}/`, manifest: disk.folders.get(this.loaded.path)?.manifest ?? {} };
@@ -106,13 +112,13 @@ class Engine extends EventEmitter {
   private put(path: string, folder: { manifest: Record<string, unknown> }) {
     if (this.loaded) this.take();
     this.loaded = { path, version: String(folder.manifest['version']), name: String(folder.manifest['name']) };
-    this.emit('extension-loaded', {}, this.details());
+    this.say('extension-loaded', this.details());
     return this.details()!;
   }
   private take() {
     const was = this.details();
     this.loaded = null;
-    this.emit('extension-unloaded', {}, was);
+    this.say('extension-unloaded', was);
   }
   private async read(path: string, by: string) {
     const at = disk.norm(path);
@@ -140,6 +146,7 @@ class Engine extends EventEmitter {
     }
   };
   removeExtension = (id: string) => {
+    invariant(!this.saying, 'never taken out in the middle of Electron saying it came or went: that ends the browser');
     invariant(id !== this.ads.id, 'Chord’s ad blocking is never taken out by this');
     if (id !== ID || !this.loaded) return;
     this.sim.log(`  engine: out ${this.loaded.path}`);

@@ -234,16 +234,16 @@ export class ExtensionHost {
       openActionPopup: ({ extensionId, tab, window, url }) => callbacks.openPopup({ extensionId, tab, window, url }),
     });
     this.lib.on('browser-action-updated', () => callbacks.actionsChanged());
-    // After the library's own listeners: they've made what's loaded theirs by now.
+    // Acted on a turn later, never inside these: an extension taken out in the middle of Chromium saying so ends the whole browser.
     session.extensions.on('extension-loaded', (_event, ext) => {
-      // Its own only: Chord's ad blocking is an extension in this session too, and it's loaded elsewhere.
-      if (this.loadsUnderWay > 0) this.cameMeanwhile.push(ext);
-      else this.cameByItself(ext);
+      this.cameMeanwhile.push(ext);
+      setImmediate(() => this.whoseCame());
     });
     session.extensions.on('extension-unloaded', (_event, ext) => {
+      // Its own only: Chord's ad blocking is an extension in this session too, and it's loaded elsewhere.
       if (this.unloading === ext.id || !this.mine.has(ext.id)) return;
       this.went(ext.id);
-      callbacks.outside(ext.id, 'unloaded');
+      setImmediate(() => callbacks.outside(ext.id, 'unloaded'));
     });
   }
 
@@ -268,15 +268,19 @@ export class ExtensionHost {
       if (own >= 0) this.cameMeanwhile.splice(own, 1);
       return ext;
     } finally {
-      if (--this.loadsUnderWay === 0) for (const ext of this.cameMeanwhile.splice(0)) if (this.get(ext.id)) this.cameByItself(ext);
+      this.loadsUnderWay--;
+      if (this.cameMeanwhile.length) setImmediate(() => this.whoseCame());
     }
   }
 
-  /** In again, and it wasn't Chord's doing. */
-  private cameByItself(ext: Electron.Extension): void {
-    if (!this.mine.has(ext.id)) return;
-    this.came(ext);
-    this.callbacks.outside(ext.id, 'loaded');
+  /** With no load of Chord's under way, whatever came in and is still here came by itself. */
+  private whoseCame(): void {
+    if (this.loadsUnderWay > 0) return;
+    for (const ext of this.cameMeanwhile.splice(0)) {
+      if (!this.mine.has(ext.id) || this.get(ext.id)?.path !== ext.path) continue;
+      this.came(ext);
+      this.callbacks.outside(ext.id, 'loaded');
+    }
   }
 
   private electronUnloads(id: string): void {
