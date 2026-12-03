@@ -3,10 +3,12 @@
  * own fake microphone, the real pages and walls. The engine's worker is a script of ours that says which words it "heard": CI has no
  * model (dictation-engine.spec.ts has the real one).
  */
+import { createHash } from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DICTATION_MODEL_IDS } from '@chord/core';
+import { speechModelFor } from '@chord/core/speech-models';
 import { expect, test, type ElectronApplication, type Locator, type Page } from '@playwright/test';
 import { appDir, capturesDir, closeSettings, fakeClaude, isSettings, isShell, launch, pageWhere, runAction } from './a11y-kit';
 import { failOnMainErrors } from './main-errors';
@@ -19,6 +21,9 @@ const WORKER = `postMessage('up'); addEventListener('message', (e) => { const po
   if (!data.samples) return port.postMessage({ says: 'ready' });
   port.postMessage({ says: 'tokens', session: data.session, piece: data.piece, tokens: Uint16Array.from(data.piece === 0 ? [0, 1, 2, 3, 4] : []), speech: true });
 }; }, { once: true });`;
+
+/** Its entry in Chord's list: only its words are looked at here. */
+const PINNED = (kind: 'live' | 'after') => ({ ...speechModelFor(kind), files: [{ name: 'tokens.txt', size: Buffer.byteLength(TOKENS), sha256: createHash('sha256').update(TOKENS).digest('hex'), parts: [] }] });
 
 let root: string;
 let app: ElectronApplication;
@@ -59,6 +64,7 @@ async function open(microphone: boolean, { real, live = false, worker = live ? L
       CHORD_ASSISTANT_CODEX: join(root, 'no-codex'),
       CLAUDE_CONFIG_DIR: join(root, 'config'),
       CHORD_SPEECH_MODELS: join(root, 'models'),
+      ...(!real && { CHORD_SPEECH_TEST: JSON.stringify({ origin: 'http://127.0.0.1:9', models: { live: PINNED('live'), after: PINNED('after') } }) }),
       CHORD_DICTATION_ENGINE: engine,
     },
     { profile: join(root, 'profile'), args: [...(microphone ? ['--use-fake-device-for-media-stream'] : []), ...(real ? [`--use-file-for-fake-audio-capture=${real.sound}%noloop`] : [])] },
@@ -431,7 +437,7 @@ test('both models are here: Settings says which is used, and another is used fro
   await runAction(shell, 'app.settings');
   const settings = await pageWhere(app, isSettings);
   await settings.getByRole('navigation').getByText('Assistant', { exact: true }).click();
-  const ways = settings.getByRole('radiogroup', { name: 'Dictation' });
+  const ways = settings.getByRole('radiogroup', { name: 'How it writes' });
   await ways.getByRole('radio', { name: 'Writes when you stop' }).click();
   await expect(ways.getByRole('radio', { name: 'Writes when you stop' })).toBeChecked();
   await ways.screenshot({ path: join(capturesDir, 'dictation-settings.png') });

@@ -1,0 +1,250 @@
+/**
+ * The speech model's download (S21 slice 4; docs/decisions/S21-dictation/threat-checklist.md, D1 to D22), in the whole of Chord: the card, Settings, the real
+ * request and worker. A made-up model of a few thousand bytes comes from a server on this computer, which writes down everything it's asked: nothing
+ * here ever downloads a real one. The engine's worker is a script of ours, as in dictation.spec.ts.
+ */
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer, type IncomingMessage, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DICTATION_MODEL_IDS } from '@chord/core';
+import { expect, test, type ElectronApplication, type Locator, type Page } from '@playwright/test';
+import { SMALL, SMALL_MODEL } from '../unit/small-speech-model';
+import { appDir, capturesDir, closeSettings, fakeClaude, isSettings, isShell, launch, pageWhere, runAction } from './a11y-kit';
+import { failOnMainErrors } from './main-errors';
+
+failOnMainErrors();
+
+const WORKER = `postMessage('up'); addEventListener('message', (e) => { const port = e.ports[0]; port.onmessage = ({ data }) => port.postMessage(data.samples ? { says: 'tokens', session: data.session, piece: data.piece, tokens: Uint16Array.from(data.piece === 0 ? [0, 1] : []), speech: true } : { says: 'ready' }); }, { once: true });`;
+
+let root: string;
+let app: ElectronApplication;
+let shell: Page;
+let panel: Locator;
+let server: Server;
+let port: number;
+/** Every request that reached the server: the first is the file's address, then where it was sent on to. */
+let asked: { url: string; headers: IncomingMessage['headers'] }[];
+/** Sends no more than this much of the encoder, and keeps the line open; null sends all. */
+let holds: number | null;
+
+test.beforeEach(async () => {
+  root = mkdtempSync(join(tmpdir(), 'chord-speech-'));
+  mkdirSync(join(root, 'config'));
+  asked = [];
+  holds = null;
+  server = createServer((request, response) => {
+    // Through a proxy the whole address is asked for.
+    const path = new URL(request.url!, 'http://speech.test').pathname;
+    asked.push({ url: request.url!, headers: request.headers });
+    // As Hugging Face does: sent on, with a cookie.
+    if (!path.startsWith('/at/')) return void response.writeHead(302, { location: `/at${path}`, 'set-cookie': 'who=you; Path=/' }).end();
+    const name = path.slice(4);
+    const file = SMALL.published[name]!;
+    const from = Number(/bytes=(\d+)-/.exec(request.headers.range ?? '')?.[1] ?? 0);
+    response.writeHead(from > 0 ? 206 : 200, { 'content-length': file.length - from, 'set-cookie': 'who=you; Path=/', ...(from > 0 && { 'content-range': `bytes ${from}-${file.length - 1}/${file.length}` }) });
+    if (holds === null || name !== 'encoder.int8.onnx') response.end(file.subarray(from));
+    else response.write(file.subarray(from, holds));
+  });
+  await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+  port = (server.address() as AddressInfo).port;
+});
+test.afterEach(async () => {
+  await app.close().catch(() => undefined);
+  server.closeAllConnections();
+  server.close();
+  rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+});
+
+const models = () => join(root, 'models');
+const folder = (kind: 'live' | 'after') => join(models(), DICTATION_MODEL_IDS[kind]);
+const origin = () => `http://speech.test:${port}`;
+
+async function open(): Promise<void> {
+  const engine = join(root, 'main/dictation-engine');
+  if (!existsSync(engine)) {
+    cpSync(join(appDir, 'out/main/dictation-engine'), engine, { recursive: true });
+    mkdirSync(join(root, 'preload'));
+    cpSync(join(appDir, 'out/preload/dictation-port.cjs'), join(root, 'preload/dictation-port.cjs'));
+    writeFileSync(join(engine, 'engine.js'), WORKER);
+  }
+  const entry = (kind: 'live' | 'after') => ({ ...SMALL_MODEL, id: DICTATION_MODEL_IDS[kind], live: kind === 'live' });
+  const first = !existsSync(join(root, 'profile'));
+  app = await launch(
+    {
+      CHORD_HOME_URL: 'data:text/html,<title>Home</title>',
+      CHORD_ASSISTANT_CLAUDE: fakeClaude,
+      CHORD_ASSISTANT_CODEX: join(root, 'no-codex'),
+      CLAUDE_CONFIG_DIR: join(root, 'config'),
+      CHORD_SPEECH_MODELS: models(),
+      CHORD_SPEECH_TEST: JSON.stringify({ origin: origin(), models: { live: entry('live'), after: entry('after') } }),
+      CHORD_DICTATION_ENGINE: engine,
+    },
+    { profile: join(root, 'profile'), args: ['--use-fake-device-for-media-stream', '--host-resolver-rules=MAP speech.test 127.0.0.1'] },
+  );
+  if (process.platform !== 'linux') await app.evaluate(({ systemPreferences }) => void (systemPreferences.getMediaAccessStatus = () => 'granted'));
+  shell = await pageWhere(app, isShell);
+  panel = shell.getByRole('complementary', { name: 'Assistant' });
+  if (first) await runAction(shell, 'assistant.toggle');
+  await expect(panel).toBeVisible();
+  if (first) {
+    await panel.getByRole('button', { name: 'Use this' }).first().click();
+    await panel.getByRole('button', { name: 'Got it' }).click();
+  }
+}
+
+/** A real click, the way main hears yours: Playwright's own never reaches main. */
+async function click(button: Locator, where: 'shell' | 'settings' = 'shell'): Promise<void> {
+  const at = (await button.boundingBox())!;
+  await app.evaluate(
+    ({ webContents }, [p, w]) => {
+      const page = webContents.getAllWebContents().find((c) => c.getURL().includes(w))!;
+      page.focus();
+      for (const type of ['mouseDown', 'mouseUp'] as const) page.sendInputEvent({ type, ...p, button: 'left', clickCount: 1 });
+    },
+    [{ x: Math.round(at.x + at.width / 2), y: Math.round(at.y + at.height / 2) }, where] as const,
+  );
+}
+const microphone = () => panel.getByRole('button', { name: 'Dictate' });
+const card = (name: string) => panel.getByRole('group', { name });
+/** Which of the two this computer is offered: the runners differ. */
+const offered = async (): Promise<'live' | 'after'> => {
+  await expect(card('Talk instead of typing')).toBeVisible();
+  return (await card('Talk instead of typing').getByText('Your words show as you talk').count()) > 0 ? 'live' : 'after';
+};
+
+test('the card says what comes from where, nothing is asked for before Download, and then the microphone works', async () => {
+  await open();
+  await click(microphone());
+  const ask = card('Talk instead of typing');
+  await expect(ask).toContainText('download from Hugging Face, once');
+  await expect(ask).toContainText('your voice never leaves it');
+  const kind = await offered();
+  await expect(ask.getByRole('button', { name: 'NVIDIA’s license' })).toHaveCount(kind === 'live' ? 1 : 0);
+  await expect(ask.getByRole('button', { name: 'Download' })).toBeFocused();
+  await ask.screenshot({ path: join(capturesDir, 'dictation-card.png') });
+  // Not now, and the box has the keyboard again.
+  await click(ask.getByRole('button', { name: 'Not now' }));
+  await expect(ask).toHaveCount(0);
+  await expect(panel.getByRole('textbox', { name: 'Message' })).toBeFocused();
+  await click(microphone());
+  // A script in the shell, with no press of yours in the last second: nothing.
+  await shell.waitForTimeout(1100);
+  await shell.evaluate((k) => (window as unknown as { chord: { dictation: { models: { act(kind: string, action: string): Promise<void> } } } }).chord.dictation.models.act(k, 'download'), kind);
+  await expect(ask).toBeVisible();
+  expect([asked, existsSync(models())]).toEqual([[], false]);
+
+  await click(ask.getByRole('button', { name: 'Download' }));
+  await expect(card('Talk instead of typing')).toHaveCount(0);
+  await expect.poll(() => readdirSync(models())).toEqual([DICTATION_MODEL_IDS[kind]]);
+  for (const [name, bytes] of Object.entries(SMALL.files)) expect(readFileSync(join(folder(kind), name)).equals(bytes), name).toBe(true);
+  // Each file's address, then where it was sent on to, and nothing in any of them says who's asking.
+  expect(asked.map(({ url }) => url)).toEqual(Object.keys(SMALL.published).flatMap((name) => [`/${name}`, `/at/${name}`]));
+  const pageHeaders = new Set(['host', 'connection', 'user-agent', 'accept-encoding', 'accept-language', 'accept', 'pragma', 'cache-control', 'sec-fetch-site', 'sec-fetch-mode', 'sec-fetch-dest', 'priority']);
+  for (const { headers } of asked) {
+    expect(Object.keys(headers).filter((name) => !pageHeaders.has(name))).toEqual([]);
+    expect(headers['user-agent']).not.toContain('Chord');
+    expect(headers['user-agent']).not.toContain('Electron');
+  }
+
+  await click(microphone());
+  await expect(panel.getByText('Listening')).toBeVisible();
+  await click(panel.getByRole('button', { name: 'Done dictating' }));
+  await expect(panel.getByRole('textbox', { name: 'Message' })).toHaveValue('hello there');
+});
+
+test('it stops as Chord quits, asks nobody at the next launch, and Continue goes on from there; Cancel leaves nothing', async () => {
+  holds = 20_000;
+  await open();
+  await click(microphone());
+  const kind = await offered();
+  await click(card('Talk instead of typing').getByRole('button', { name: 'Download' }));
+  await expect(card('Getting the speech model').getByRole('progressbar')).toBeVisible();
+  const half = join(models(), `${DICTATION_MODEL_IDS[kind]}.part`, 'encoder.int8.onnx');
+  await expect.poll(() => existsSync(half) && readFileSync(half).length).toBe(20_000);
+  const began = Date.now();
+  await app.close();
+  expect(Date.now() - began).toBeLessThan(10_000);
+  expect(readFileSync(half)).toHaveLength(20_000);
+  asked = [];
+  await open();
+  await shell.waitForTimeout(1000);
+  expect(asked).toEqual([]);
+  await click(microphone());
+  const stopped = card('The download stopped');
+  await expect(stopped).toContainText('and picks up from there');
+  await stopped.screenshot({ path: join(capturesDir, 'dictation-card-stopped.png') });
+  await click(stopped.getByRole('button', { name: 'Continue' }));
+  await expect.poll(() => asked.map(({ headers }) => headers.range)).toEqual(['bytes=20000-', 'bytes=20000-']);
+  await click(card('Getting the speech model').getByRole('button', { name: 'Cancel' }));
+  await expect(card('Talk instead of typing')).toBeVisible();
+  expect(readdirSync(models())).toEqual([]);
+  // And once more, all of it.
+  holds = null;
+  await click(card('Talk instead of typing').getByRole('button', { name: 'Download' }));
+  await expect.poll(() => readdirSync(models())).toEqual([DICTATION_MODEL_IDS[kind]]);
+});
+
+test('Settings: each model by itself, one download at a time, the one you asked for is used, and off takes the microphone away', async () => {
+  await open();
+  await runAction(shell, 'app.settings');
+  const settings = await pageWhere(app, isSettings);
+  await settings.getByRole('navigation').getByText('Assistant', { exact: true }).click();
+  const ways = settings.getByRole('radiogroup', { name: 'How it writes' });
+  const button = (label: string, way: string) => ways.getByRole('button', { name: `${label}: ${way}` });
+  const [LIVE, AFTER] = ['Shows words as you talk', 'Writes when you stop'];
+  await expect(ways).toContainText('By downloading it you accept NVIDIA’s license');
+  expect(asked).toEqual([]);
+  holds = 20_000;
+  await button('Download', AFTER).scrollIntoViewIfNeeded();
+  await click(button('Download', AFTER), 'settings');
+  await expect(button('Cancel', AFTER)).toBeVisible();
+  await expect(button('Download', LIVE)).toBeDisabled();
+  await ways.screenshot({ path: join(capturesDir, 'dictation-settings.png') });
+  await click(button('Cancel', AFTER), 'settings');
+  holds = null;
+  await click(button('Download', AFTER), 'settings');
+  await expect(button('Remove', AFTER)).toBeVisible();
+  await expect(ways.getByRole('radio', { name: AFTER })).toBeChecked();
+  await click(button('Download', LIVE), 'settings');
+  await expect(button('Remove', LIVE)).toBeVisible();
+  await expect(ways.getByRole('radio', { name: LIVE })).toBeChecked();
+  expect(readdirSync(models()).sort()).toEqual(Object.values(DICTATION_MODEL_IDS).sort());
+  // The one that's used goes: the other isn't taken in its place, and the microphone asks.
+  await click(button('Remove', LIVE), 'settings');
+  await expect(button('Download', LIVE)).toBeVisible();
+  await expect(ways.getByRole('radio', { name: LIVE })).toBeChecked();
+  expect(existsSync(folder('live'))).toBe(false);
+  await ways.getByRole('radio', { name: AFTER }).click();
+  await expect(ways.getByRole('radio', { name: AFTER })).toBeChecked();
+  await settings.getByRole('switch', { name: 'Dictate messages' }).click();
+  await expect(ways).toHaveCount(0);
+  await expect(microphone()).toHaveCount(0);
+  await settings.getByRole('switch', { name: 'Dictate messages' }).click();
+  await expect(microphone()).toBeVisible();
+  await closeSettings(app);
+});
+
+test('Chord’s proxy has every request; one that can’t be reached sends nothing around it', async () => {
+  await open();
+  await runAction(shell, 'app.settings');
+  const settings = await pageWhere(app, isSettings);
+  const through = (to: number) => settings.evaluate((p) => (window as unknown as { chord: { settings: { set(s: unknown): Promise<void> } } }).chord.settings.set({ proxy: { mode: 'server', server: { scheme: 'http', host: '127.0.0.1', port: p, bypass: [] }, pac: null } }), to);
+  // Nothing listens there.
+  await through(9);
+  await settings.getByRole('navigation').getByText('Assistant', { exact: true }).click();
+  const button = (label: string) => settings.getByRole('button', { name: `${label}: Writes when you stop` });
+  await button('Download').scrollIntoViewIfNeeded();
+  await click(button('Download'), 'settings');
+  await expect(button('Cancel')).toBeVisible();
+  await settings.waitForTimeout(3000);
+  expect(asked).toEqual([]);
+  await click(button('Cancel'), 'settings');
+  // Our server as the proxy: it's asked for whole addresses.
+  await through(port);
+  await click(button('Download'), 'settings');
+  await expect(button('Remove')).toBeVisible();
+  expect(asked.length).toBe(8);
+  expect(asked.every(({ url }) => url.startsWith(origin()))).toBe(true);
+});
