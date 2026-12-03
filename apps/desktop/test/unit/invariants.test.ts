@@ -119,6 +119,8 @@ const INPUT_LISTENERS: Record<string, (typeof CHECKS | Exempt | Gap)[]> = {
   // watchYourHands (your key, your click: never an agent's input, never a key Chord takes, #549), then the reserved keys.
   'keyboard.ts': [CHECKS, CHECKS, CHECKS],
   'mini-window.ts': ["a mini window's page and bar: never an agent's (agent tabs open no windows: tabs.ts openFrom); recheck in M2e"],
+  // Both only drop what reaches a card with something over it (#797).
+  'page-dialog-card.ts': ["the card over a page that asks (Chord's UI): never an agent's page", "the card over a page that asks (Chord's UI): never an agent's page"],
   // S18 A4 (Neon's M2e blocker B2), closed in M2e-2a: the menu's key guard ignores the input Chord sends.
   'passwords/assist.ts': [CHECKS],
   'peek.ts': ["Peek's page: never an agent's (Peek opens from pinned tabs; agent tabs are never pinned); recheck in M2e"],
