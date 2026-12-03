@@ -8,7 +8,8 @@ const cut = (text: string, most: number) => ([...text].length > most ? `${[...te
 /** Its name on the card: the system's text, so no control or direction characters, on one line, and not without end. Empty: none. */
 export function programName(name: string): string {
   // macOS names an app that's gone by its file.
-  const plain = name.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, ' ').replace(/\s+/g, ' ').trim().replace(/\.(app|desktop)$/i, ''); // prettier-ignore
+  // Nor letters and signs that are drawn as nothing: a name of those alone is none.
+  const plain = name.replace(/(?:[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\u115F\u1160\u2800\u3164\uFFA0]|\u034F|\u17B4|\u17B5)+/gu, ' ').replace(/\s+/g, ' ').trim().replace(/\s*\.(app|desktop)$/i, ''); // prettier-ignore
   return cut(plain, LONGEST_NAME);
 }
 

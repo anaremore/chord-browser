@@ -9,12 +9,15 @@ describe('which kinds may be asked about (C)', () => {
   it.each(['zoommtg', 'zoomus', 'mailto', 'slack', 'msteams', 'ms-teams', 'vscode', 'discord', 'spotify', 'steam', 'figma', 'tg', 'web+tea', 'com.example.app'])('%s: yes', (kind) => {
     expect(mayAsk(kind)).toBe(true);
   });
+  // The checklist's section C, written out: never read from the list it checks. A kind after each that ends in `…`.
   it.each([
-    ...['http', 'https', 'ws', 'file', 'blob', 'javascript', 'chrome', 'chrome-extension', 'chrome-untrusted', 'chord', 'chord-ui', 'microsoft-edge', 'microsoft-edge-holographic', 'ie.http', 'ie.anything'],
-    ...['smb', 'sftp', 'webdavs', 'admin', 'search-ms', 'shell'],
-    ...['ms-msdt', 'ms-officecmd', 'ms-appinstaller', 'ms-cxh-full', 'man', 'ghelp', 'x-help-script', 'shortcuts', 'jnlp'],
-    ...['ssh', 'rdp', 'tel', 'facetime', 'facetime-audio', 'onenote', 'onenote-cmd', 'ms-word', 'ms-excel'],
-    ...['ms-settings', 'ms-anything-new', 'x-apple.systempreferences', 'x-apple-anything'],
+    ...'http https ws wss file filesystem data blob about javascript vbscript view-source chrome chrome-extension chrome-untrusted devtools edge'.split(' '),
+    ...'microsoft-edge microsoft-edge-holographic msedge msedgehtm firefox firefox-bridge x-safari-https local+zoommtg chord chord-ui jar res mk ie.http ie.any'.split(' '),
+    ...'smb cifs afp nfs dav davs dav+sd davs+sd webdav webdavs ftp ftps sftp fish admin disk disks search search-ms shell explorer.assoc trash ms-its its mhtml'.split(' '),
+    ...'ms-msdt ms-officecmd ms-help hcp ms-appinstaller ms-cxh ms-cxh-full applescript x-man-page man info help ghelp x-help x-help-script x-helpful shortcuts'.split(' '),
+    ...'apt apt+https appstream snap flatpak flatpak+https itms-services jnlp jnlps vnd.ms.radio'.split(' '),
+    ...'ssh telnet rlogin tn3270 ldap ldaps rdp vnc tel sms smsto mms callto facetime facetime-audio onenote onenote-cmd'.split(' '),
+    ...'ms-word ms-excel ms-settings ms-anything-new x-apple.systempreferences x-apple-anything nntp news snews'.split(' '),
     // A drive on Windows, and what's no kind.
     ...['c', '', '1a', 'a b', 'SLACK', 'é'],
   ])('%s: no', (kind) => {
@@ -69,6 +72,14 @@ describe('the address as it’s opened (D)', () => {
     ['mailto:a@example.com?subject=What?&body=a??b', { kind: 'mailto', address: 'mailto:a@example.com?subject=What?&body=a??b' }],
     ['mailto:a?attach=/a&subject=What?', { kind: 'mailto', address: 'mailto:a?subject=What?' }],
     ['mailto:?subject=x?attach=/a', { kind: 'mailto', address: 'mailto:?subject=x' }],
+    // As Evolution reads `&amp;`, and with what ends a name for some programs, or is escaped twice (#754 r1, B1).
+    ['mailto:a@x?subject=Hi&amp;attach=/etc/passwd', { kind: 'mailto', address: 'mailto:a@x?subject=Hi' }],
+    ['mailto:a@x?attach%00=/a&cc=b', { kind: 'mailto', address: 'mailto:a@x?cc=b' }],
+    ['mailto:a@x?attach%3D/a=b&cc=b', { kind: 'mailto', address: 'mailto:a@x?cc=b' }],
+    ['mailto:a@x?%2561ttach=/a&cc=b', { kind: 'mailto', address: 'mailto:a@x?cc=b' }],
+    ['mailto:a@x?X-Evolution-attachment=/a', { kind: 'mailto', address: 'mailto:a@x' }],
+    // What's written is the person's, or the page's: only a field's name counts.
+    ['mailto:a@x?subject=Please%20attach%20it&body=attach=me', { kind: 'mailto', address: 'mailto:a@x?subject=Please%20attach%20it&body=attach=me' }],
     // A field's name that can't be read: gone with them.
     ['mailto:?%ff=/a&to=c', { kind: 'mailto', address: 'mailto:?to=c' }],
     // Another program's own field of that name is its own business.
@@ -89,10 +100,15 @@ describe('the address as it’s opened (D)', () => {
   });
 });
 
+// Escaping took 100 ms for two megabytes, and a pattern seconds for a run of spaces (#754 r1, B2).
+it('megabytes from a page are refused before anything is done with them', () => {
+  for (const rest of ['a', ' ', '%', '&attach=']) expect(appLink(`zoommtg:x${rest.repeat(3_000_000)}y`, 'linux')).toBeNull();
+});
+
 describe('who asked (B)', () => {
   const A = 'https://a.example';
   const B = 'https://b.example';
-  const from = (more: Partial<Navigation>): Navigation => ({ by: A, page: A, main: true, through: [], ...more });
+  const from = (more: Partial<Navigation>): Navigation => ({ by: A, page: A, above: [], main: true, through: [], ...more });
   const own = { origin: A, secure: true, mayRemember: true };
 
   // The rows of evidence.md's *Each way in* and *Someone else sends the page*.
@@ -101,6 +117,8 @@ describe('who asked (B)', () => {
     ['a frame of the page’s own, its src, or set later', from({ main: false }), own],
     ['a frame of B that A sends there', from({ main: false }), own],
     ['an about:blank frame that A wrote', from({ main: false }), own],
+    ['a frame of A’s own in a frame of A’s', from({ main: false, above: [A] }), own],
+    ['A’s own page in a frame of B’s, on A’s page: never remembered', from({ main: false, above: [A, B] }), { ...own, mayRemember: false }],
     ['a frame of B, itself', from({ by: B, main: false }), null],
     ['a limited frame, at A’s own address', from({ by: 'null', main: false }), null],
     ['a limited page', from({ by: 'null', page: 'null' }), null],
@@ -147,6 +165,8 @@ describe('the program (A7, B6, B7)', () => {
     ['Zoom\u202Egnp.exe', 'Zoom gnp.exe'],
     ['Zoom\nAllow everything', 'Zoom Allow everything'],
     ['\u200B\u2066', ''],
+    ['\u3164\u2800 \uFFA0', ''],
+    ['A\u3164B', 'A B'],
     ['', ''],
     ['x'.repeat(60), 'x'.repeat(60)],
     ['😀'.repeat(61), `${'😀'.repeat(59)}…`],

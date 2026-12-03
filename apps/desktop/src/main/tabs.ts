@@ -77,6 +77,8 @@ function noteMade(guest: WebContents, fallback: WebContents | undefined): void {
   const by = (guest.opener ? electronContents.fromFrame(guest.opener) : undefined) ?? fallback;
   if (by) startedBy.set(guest, by);
 }
+/** The page that made this one, `noopener` or not; undefined for one no page did. */
+export const madeBy = (contents: WebContents): WebContents | undefined => startedBy.get(contents);
 /** The page a popup's chain began with (#632 r1, B1): its maker's maker, and so on; itself if nothing made it. */
 export function openerRoot(contents: WebContents): WebContents {
   let root = contents;

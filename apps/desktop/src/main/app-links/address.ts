@@ -1,6 +1,7 @@
 /**
  * A link's address as another program gets it (#712; S22's checklist, section D): made safe first, then judged, then kept as it
- * is. Nothing reads it again after, so what's opened is what was judged.
+ * is. Electron reads it once more as it opens it, as any address (`/a/%2e%2e/b` becomes `/b`), and may refuse one it can't read.
+ * A limit, as in Chromium: what could be an escape stays one (`%DATE%` keeps its first `%`).
  */
 import { kindOf } from '../address-kind';
 import { mayAsk } from './kinds';
@@ -35,32 +36,39 @@ export function escapeForProgram(text: string): string {
   return out;
 }
 
-/** The name of one of a mail link's fields, however it's written. */
-function fieldOf(part: string): string {
-  const name = part.split('=', 1)[0]!;
-  try {
-    return decodeURIComponent(name).trim().toLowerCase();
-  } catch {
-    // Escaped so as not to be read: some program may read it all the same.
-    return 'attach';
+/**
+ * Whether a mail link's field may attach a file: some mail programs on Linux would put one of yours in the message. By its name
+ * having `attach` in it, however it's written: Evolution takes `&amp;attach=` too (its handle_mailto skips `amp;`), and a program
+ * may stop at a zero character, or read what's escaped more than once.
+ */
+function attaches(field: string): boolean {
+  let name = field.split('=', 1)[0]!;
+  for (let i = 0; i < 4 && name.includes('%'); i++) {
+    try {
+      name = decodeURIComponent(name);
+    } catch {
+      // Escaped so as not to be read: some program may read it all the same.
+      return true;
+    }
   }
+  return name.toLowerCase().includes('attach');
 }
 
-const ATTACHES = new Set(['attach', 'attachment']);
-/** A mail link without its attachments: some mail programs on Linux would put a file of yours in the message. */
 function withoutAttachments(address: string): string {
   const at = address.indexOf('?');
   if (at < 0) return address;
   // Each with the mark before it: a question mark in a subject stays one. A program that takes it for a new field is thought of too.
-  const fields = address.slice(at).match(/[&?][^&?]*/g)!.filter((field) => !ATTACHES.has(fieldOf(field.slice(1))));
+  const fields = address.slice(at).match(/[&?][^&?]*/g)!.filter((field) => !attaches(field.slice(1)));
   return address.slice(0, at) + fields.join('').replace(/^&/, '?');
 }
 
 /** The link as it would be opened, or null for one that never is. `url`: a request's, or what was typed; its kind is read as load-gate.ts reads it. */
 export function appLink(url: string, platform: NodeJS.Platform = process.platform): AppLink | null {
   const kind = kindOf(url);
-  if (!kind || !mayAsk(kind.name)) return null;
+  const longest = LONGEST[platform] ?? LONGEST_ELSEWHERE;
+  // Before it's escaped, which only makes it longer: a page can send megabytes.
+  if (!kind || !mayAsk(kind.name) || kind.rest.length > longest) return null;
   const escaped = escapeForProgram(`${kind.name}:${kind.rest}`);
   const address = kind.name === 'mailto' ? withoutAttachments(escaped) : escaped;
-  return address.length > (LONGEST[platform] ?? LONGEST_ELSEWHERE) ? null : { kind: kind.name, address };
+  return address.length > longest ? null : { kind: kind.name, address };
 }

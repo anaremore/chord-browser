@@ -120,7 +120,7 @@ import { spellcheckLanguages } from './spellcheck';
 import { platform, setUiScale, systemInfo } from './platform';
 import { SettingsWindow } from './settings-window';
 import { Store, type Change } from './store';
-import { openerRoot, TabManager, type AgentHeld } from './tabs';
+import { madeBy, TabManager, type AgentHeld } from './tabs';
 import { pageOf } from './view-page';
 import { AppWindow, createUiView, hwndOf } from './window';
 
@@ -560,7 +560,8 @@ export class Browser {
         });
         // Your key or click in a tab of yours: the assistant stops acting there for this message (S18 M2e-2a, F1). Never
         // input Chord sends, and never a key Chord takes for itself (Stop's: #549).
-        this.appLinks.attach(contents, nodeId, this.tabs.nodeFor(openerRoot(contents)));
+        const maker = madeBy(contents);
+        this.appLinks.attach(contents, nodeId, maker && (this.tabs.nodeFor(maker) ?? null));
         watchYourHands(contents, (why) => {
           this.appLinks.pressed(nodeId);
           this.userInput?.(nodeId, why);
@@ -855,7 +856,7 @@ export class Browser {
       tellAgent: (nodeId, kind) => this.agentHeld?.(nodeId, 'program', `the page tried to open another program (a ${kind} link); it wasn’t opened`),
       // A floating page is one that may become a tab.
       exists: (nodeId) => nodeOf(this.store.state, nodeId) !== undefined || this.tabs.floatingAddress(nodeId) !== undefined,
-      failed: (nodeId, program) => this.windowOfId(this.windowShowing(nodeId))?.toast({ id: `program:${Date.now()}`, message: program ? `Chord couldn’t open ${program}.` : 'No app on this computer opens that link any more.' }),
+      failed: (nodeId, program) => this.windowOfId(this.windowShowing(nodeId))?.toast({ id: `program:${Date.now()}`, message: `Chord couldn’t open ${program}.` }),
       changed: () => this.syncPopovers(),
     });
     this.extensions = new Extensions({
@@ -1270,6 +1271,8 @@ export class Browser {
     });
     this.lastWindowId ??= windowId;
     w.window.on('focus', () => {
+      // A click that brings the window to the front isn't its card's (#712).
+      this.appLinks.refocused(activeTabId(this.store.state, w.id));
       this.lastWindowId = windowId;
       if (!w.isPrivate) this.agentWindowFocused?.(windowId);
       this.settingsWindow?.update(this.settingsSnapshot());
@@ -1994,7 +1997,7 @@ export class Browser {
     const shown = new Set<NodeId>();
     for (const w of this.windows.values()) {
       const nodeId = activeTabId(this.store.state, w.id);
-      if (nodeId && !w.inPageFullScreen) shown.add(nodeId);
+      if (nodeId && !w.inPageFullScreen && !w.window.isMinimized()) shown.add(nodeId);
     }
     this.appLinks.onScreen(shown);
   }

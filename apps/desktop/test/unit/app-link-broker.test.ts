@@ -10,12 +10,12 @@ const T = 't' as NodeId;
 
 /** A tab's page: its events, and its document's origin. */
 class Page extends EventEmitter {
-  mainFrame = { origin: A };
+  mainFrame: { origin: string; parent: null } = { origin: A, parent: null };
   /** A navigation of a page's own, to its end: its frame's start, each redirect, and the request for the last address. */
-  go(url: string, { by = A, main = true, frame = 7, through = [] as string[] }: { by?: string | null; main?: boolean; frame?: number; through?: string[] } = {}) {
+  go(url: string, { by = A, main = true, frame = 7, through = [] as string[], above = [] as string[] }: { by?: string | null; main?: boolean; frame?: number; through?: string[]; above?: string[] } = {}) {
     const addresses = [...through, url];
     const details = { isMainFrame: main, isSameDocument: false, frame: { frameTreeNodeId: frame } };
-    this.emit('did-start-navigation', { ...details, url: addresses[0], initiator: by === null ? null : { origin: by } });
+    this.emit('did-start-navigation', { ...details, url: addresses[0], initiator: by === null ? null : { origin: by, parent: main ? null : above.reduceRight<object>((parent, origin) => ({ origin, parent }), this.mainFrame) } });
     for (const next of addresses.slice(1)) this.emit('will-redirect', { ...details, url: next });
   }
 }
@@ -68,6 +68,17 @@ describe('whose link it is', () => {
     ['a frame on its way to another site', { main: false, through: [`${B}/to`] }, null],
   ])('%s', (_, how, site) => {
     expect(asks('zoommtg:x', how)?.site ?? null).toBe(site);
+  });
+
+  it('in a frame, whether *Always* could ever be given goes by every frame around it', () => {
+    const mayRemember = () => (links as unknown as { asking: { card(id: NodeId): { asker: { mayRemember: boolean } } } }).asking.card(T).asker.mayRemember;
+    asks('zoommtg:x', { main: false, above: [A] });
+    expect(mayRemember()).toBe(true);
+    page.emit('did-navigate');
+    links.pressed(T);
+    // Their own page, in another site's frame on their page.
+    asks('zoommtg:x', { main: false, above: [A, B] });
+    expect(mayRemember()).toBe(false);
   });
 
   it('a request with no navigation in this tab is nobody’s: another tab’s doing, or long after one', () => {
@@ -170,6 +181,39 @@ describe('the card', () => {
   });
 });
 
+describe('a yes', () => {
+  it('is for the program on the card: another that took the kind since is asked about by itself', () => {
+    asks('zoommtg:x');
+    deps.nameOf.mockReturnValue('Other');
+    yes();
+    expect(deps.open).not.toHaveBeenCalled();
+    expect(links.promptFor(T)).toMatchObject({ id: 2, program: 'Other' });
+    // Said once the card went, and once it came.
+    expect(deps.changed).toHaveBeenCalledTimes(3);
+    yes();
+    expect(deps.open).toHaveBeenCalledOnce();
+  });
+
+  it('whose program is gone by then: that’s said', () => {
+    asks('zoommtg:x');
+    deps.nameOf.mockReturnValue('');
+    yes();
+    expect(deps.open).not.toHaveBeenCalled();
+    expect(links.promptFor(T)).toMatchObject({ program: null });
+  });
+
+  it('for an address Electron can’t read (it throws at once) is said as any that failed', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    deps.open.mockImplementation(() => {
+      throw new TypeError('Invalid URL');
+    });
+    asks('zoommtg:x');
+    yes();
+    await vi.waitFor(() => expect(deps.failed).toHaveBeenCalledWith(T, 'Zoom'));
+    warn.mockRestore();
+  });
+});
+
 describe('the opening', () => {
   it('is the address made safe, on a yes, once', () => {
     asks('zoommtg:a b"c');
@@ -198,12 +242,14 @@ describe('while its program is looked up', () => {
 
   it('there’s no card, then there is, and one ask was taken for it', async () => {
     expect(asks('zoommtg:x')).toBeNull();
-    found('Zoom');
+    found(' Zoom\n.app');
     await settle();
     expect(links.promptFor(T)).toMatchObject({ program: 'Zoom', site: 'a.example' });
+    expect(deps.nameOf).toHaveBeenCalledOnce();
+    // Once more for the yes, and none for what may not ask.
     yes();
     asks('zoommtg:y');
-    expect(deps.nameOf).toHaveBeenCalledOnce();
+    expect(deps.nameOf).toHaveBeenCalledTimes(2);
   });
 
   it('another request doesn’t start one, nor take its place', async () => {
@@ -214,6 +260,8 @@ describe('while its program is looked up', () => {
     found('Zoom');
     await settle();
     yes();
+    found('Zoom');
+    await settle();
     expect(deps.open.mock.calls[0]![0].address).toBe('zoommtg:x');
   });
 
@@ -240,12 +288,13 @@ describe('while its program is looked up', () => {
     expect(links.promptFor(T)).toMatchObject({ program: 'Mail', site: null });
   });
 
-  it('that can’t be done: none, as the card says; and the next is looked up again', async () => {
+  it('that can’t be done: none, as the card says; looked up again for the next document', async () => {
     asks('zoommtg:x');
     lost(new Error('no xdg-mime'));
     await settle();
     expect(links.promptFor(T)).toMatchObject({ program: null });
     yes();
+    page.emit('did-navigate');
     links.pressed(T);
     asks('zoommtg:y');
     found('Zoom');
@@ -258,6 +307,7 @@ describe('what ends it', () => {
   it.each<[string, () => void]>([
     ['another document', () => page.emit('did-navigate')],
     ['the error page of one that couldn’t load', () => page.emit('did-fail-provisional-load', {}, -105, '', '', true)],
+    ['its page crashed', () => page.emit('render-process-gone')],
     ['its page gone', () => page.emit('destroyed')],
     ['its tab gone', () => (alive.clear(), page.emit('destroyed'))],
     ['the person going elsewhere', () => links.left(T)],
@@ -293,26 +343,22 @@ describe('what ends it', () => {
   });
 });
 
-it('a tab its page opened by itself shares its one ask; one that came with a click has its own', () => {
-  const child = (id: string) => {
+it('a tab its page opened shares its one ask, with a click or not; one no page opened has its own', () => {
+  const open = (id: string, by?: NodeId | null) => {
     alive.add(id);
     const guest = new Page();
     pages.set(guest, id);
-    links.attach(guest as never, id as NodeId, T);
+    links.attach(guest as never, id as NodeId, by);
     links.onScreen(new Set([T, id as NodeId]));
     guest.go('zoommtg:x');
     links.requested(guest as never, 'zoommtg:x');
     return links.promptFor(id as NodeId);
   };
-  asks('zoommtg:x');
-  expect(child('own accord')).toBeNull();
-  yes();
-  // The click is used up in the page that had it: a tab it opened has one of its own, if it came right then.
   links.pressed(T);
-  asks('zoommtg:y');
-  expect(child('clicked')).not.toBeNull();
-  now += 2000;
-  expect(child('later')).toBeNull();
+  asks('zoommtg:x');
+  expect(open('child', T)).toBeNull();
+  expect(open('orphan', null)).toBeNull();
+  expect(open('mine')).not.toBeNull();
 });
 
 it('a tab closed while it slept isn’t kept', () => {

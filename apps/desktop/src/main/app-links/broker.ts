@@ -12,7 +12,7 @@ import type { AppLinkPrompt } from '@chord/ipc';
 import type { WebContents } from 'electron';
 import { appLink, type AppLink } from './address';
 import { askerOf, type Navigation } from './asker';
-import { Asking } from './asking';
+import { Asking, type Pending, type Yes } from './asking';
 import { kindName, programName } from './program';
 
 export interface AppLinksDeps {
@@ -31,7 +31,7 @@ export interface AppLinksDeps {
   /** Hands the link to its program. Rejects if the system says it couldn't. */
   open(link: AppLink): Promise<void>;
   /** The system couldn't open it after all (Linux never says). */
-  failed(nodeId: NodeId, program: string | null): void;
+  failed(nodeId: NodeId, program: string): void;
   /** A card came, went or changed. */
   changed(): void;
   platform?: NodeJS.Platform;
@@ -60,23 +60,18 @@ export class AppLinks {
   /** Each page's navigations under way, by frame. */
   private readonly going = new WeakMap<WebContents, Map<number, Going>>();
   private readonly known = new Set<NodeId>();
-  /**
-   * Each tab's lookups: the one under way, or the last. A page's that another one's, another document or the person's own address
-   * came over is nobody's any more.
-   */
-  private readonly lookups = new Map<NodeId, { pending: boolean }>();
   /** The card's program's icon, once it came. */
   private icon: { id: number; image: string | null } | null = null;
 
   constructor(
     private readonly deps: AppLinksDeps,
-    private readonly now: () => number = Date.now,
+    private readonly now: () => number = () => performance.now(),
   ) {
     this.asking = new Asking(now);
   }
 
-  /** A tab's page was made. `by`: the tab whose page opened it. A tab that slept keeps what it had left: it earns nothing by waking. */
-  attach(contents: WebContents, nodeId: NodeId, by?: NodeId): void {
+  /** A tab's page was made. `by`: the tab whose page opened it, null when a page did and its tab isn't known. A tab that slept keeps what it had left: it earns nothing by waking. */
+  attach(contents: WebContents, nodeId: NodeId, by?: NodeId | null): void {
     if (!this.known.has(nodeId)) {
       for (const id of this.known) if (!this.deps.exists(id)) this.forget(id);
       this.known.add(nodeId);
@@ -86,7 +81,7 @@ export class AppLinks {
     this.going.set(contents, going);
     contents.on('did-start-navigation', (details) => {
       if (details.isSameDocument) return;
-      going.set(frameIdOf(details), { by: originOf(details.initiator), main: details.isMainFrame, through: [], url: details.url, at: this.now() });
+      going.set(frameIdOf(details), { by: originOf(details.initiator), above: aboveOf(details.initiator), main: details.isMainFrame, through: [], url: details.url, at: this.now() });
     });
     contents.on('will-redirect', (details) => {
       const one = going.get(frameIdOf(details));
@@ -98,7 +93,6 @@ export class AppLinks {
     // Another document is there: its page's, or the error page of one that couldn't load, which has no did-navigate.
     const another = () => {
       going.clear();
-      this.lookups.delete(nodeId);
       this.asking.committed(nodeId);
       this.deps.changed();
     };
@@ -106,8 +100,8 @@ export class AppLinks {
     contents.on('did-fail-provisional-load', (_event, code, _description, _url, isMainFrame) => {
       if (isMainFrame && code !== -3) another();
     });
+    contents.on('render-process-gone', another);
     contents.once('destroyed', () => {
-      this.lookups.delete(nodeId);
       if (this.deps.exists(nodeId)) this.asking.committed(nodeId);
       else this.forget(nodeId);
       this.deps.changed();
@@ -126,7 +120,6 @@ export class AppLinks {
 
   /** The person sent the tab elsewhere. */
   left(nodeId: NodeId): void {
-    this.lookups.delete(nodeId);
     this.asking.left(nodeId);
   }
 
@@ -138,28 +131,27 @@ export class AppLinks {
     if (!nodeId || !link) return;
     if (this.deps.agentTab(nodeId)) return this.deps.tellAgent(nodeId, kindName(link.kind));
     const asker = going && askerOf({ ...going, page: originOf(contents.mainFrame) ?? '' });
-    // One at a time, while its program is looked up too.
-    if (!asker || this.lookups.get(nodeId)?.pending || !this.asking.mayAsk(nodeId, asker)) return;
-    this.lookUp(nodeId, link, (program) => {
-      const now = this.asking.ask(nodeId, { link, asker, program: () => program, always: () => false });
-      if (now) this.open(nodeId, now);
-    });
+    const pending = asker && this.asking.request(nodeId, link, asker);
+    if (pending) this.lookUp(nodeId, pending);
   }
 
   /** An address for another program that the person entered, for the tab they're in. False for one Chord never opens. */
   typed(nodeId: NodeId, url: string): boolean {
     const link = appLink(url, this.deps.platform);
     if (!link || this.deps.agentTab(nodeId)) return false;
-    this.lookUp(nodeId, link, (program) => this.asking.typed(nodeId, link, program));
+    const pending = this.asking.entered(nodeId, link);
+    if (pending) this.lookUp(nodeId, pending);
     return true;
   }
 
   /** The tabs a card can show over now. Called whenever what's on screen may have changed. */
   onScreen(shown: ReadonlySet<NodeId>): void {
-    for (const id of this.known) {
-      const link = this.asking.shown(id, shown.has(id));
-      if (link) this.open(id, link);
-    }
+    for (const id of this.known) this.asking.shown(id, shown.has(id));
+  }
+
+  /** The tab's window came to the front. */
+  refocused(nodeId: NodeId | null): void {
+    if (nodeId) this.asking.refocused(nodeId);
   }
 
   /** The card over a tab, or null. */
@@ -178,9 +170,9 @@ export class AppLinks {
 
   /** The person answered the card over a tab. */
   respond(nodeId: NodeId | null, id: number, yes: boolean): void {
-    const link = nodeId ? this.asking.answer(nodeId, id, yes) : null;
-    if (link) this.open(nodeId!, link);
+    const answer = nodeId ? this.asking.answer(nodeId, id, yes) : null;
     this.deps.changed();
+    if (answer) this.open(nodeId!, answer);
   }
 
   /** The navigation that ended at this address in this page, just now; once. */
@@ -192,20 +184,18 @@ export class AppLinks {
     return found && found[1];
   }
 
-  /** Its program's name for `then`, at once where the system has it at once; never if something came over it meanwhile. */
-  private lookUp(nodeId: NodeId, link: AppLink, then: (program: string | null) => void): void {
-    const lookup = { pending: true };
-    this.lookups.set(nodeId, lookup);
-    const found = (name: string) => {
-      lookup.pending = false;
-      if (this.lookups.get(nodeId) !== lookup) return;
-      then(programName(name) || null);
-      this.deps.changed();
-    };
+  /** Its program's name, for its card; at once where the system has it at once. */
+  private lookUp(nodeId: NodeId, pending: Pending): void {
+    this.named(pending.link, (name) => {
+      if (this.asking.found(nodeId, pending, name)) this.deps.changed();
+    });
+  }
+
+  /** The name for a link's program, made fit for a card. Not to be had is none. */
+  private named(link: AppLink, then: (name: string) => void): void {
     const name = this.deps.nameOf(link);
-    // Not to be had is none: the card says so.
-    if (typeof name === 'string') found(name);
-    else void name.then(found, () => found(''));
+    if (typeof name === 'string') then(programName(name));
+    else void name.catch(() => '').then((found) => then(programName(found)));
   }
 
   /** The card doesn't wait for it: up to a second on macOS. */
@@ -222,15 +212,37 @@ export class AppLinks {
     );
   }
 
-  private open(nodeId: NodeId, link: AppLink): void {
-    this.deps.open(link).catch((error: unknown) => {
-      // Never the address: a meeting's password can be in it.
-      console.warn(`Opening a ${link.kind} link failed:`, error instanceof Error ? error.name : 'unknown');
-      void Promise.resolve(this.deps.nameOf(link))
-        .catch(() => '')
-        .then((name) => this.deps.failed(nodeId, programName(name) || null));
+  /** On a yes, by the program the person saw: one that took the kind of link since is asked about by itself. */
+  private open(nodeId: NodeId, answer: Yes): void {
+    this.named(answer.link, (program) => {
+      if (program !== answer.program) {
+        this.asking.again(nodeId, answer, program);
+        return this.deps.changed();
+      }
+      void this.handOver(answer.link).catch((error: unknown) => {
+        // Never the address: a meeting's password can be in it.
+        console.warn(`Opening a ${answer.link.kind} link failed:`, error instanceof Error ? error.name : 'unknown');
+        this.deps.failed(nodeId, program);
+      });
     });
   }
+
+  /** Electron can throw at once for an address it can't read. */
+  private async handOver(link: AppLink): Promise<void> {
+    await this.deps.open(link);
+  }
+}
+
+/** The documents around one in a frame, inside out: each could have put it there. */
+function aboveOf(frame: { parent: unknown } | null | undefined): string[] {
+  const found: string[] = [];
+  try {
+    for (let at = frame?.parent as { origin: string; parent: unknown } | null; at; at = at.parent as typeof at) found.push(at.origin);
+  } catch {
+    // Gone meanwhile: nobody's that can be told.
+    found.push('null');
+  }
+  return found;
 }
 
 /** Electron gives no frame for one that's gone: the tab's own can't be. */
