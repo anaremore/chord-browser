@@ -1,12 +1,12 @@
 # Throwaway: the specs whose waits changed, before and after, on the same kind of machine. Never merged.
 name: MEASURE waits
-on: { push: { branches: [measure/waits] } }
+on: { push: { branches: [measure/waits-mac] } }
 permissions: { contents: read }
 jobs:
   e2e:
-    strategy: { fail-fast: false, matrix: { which: [before, after], part: [1, 2] } }
-    name: ${{ matrix.which }} ${{ matrix.part }}
-    runs-on: ubuntu-24.04
+    strategy: { fail-fast: false, matrix: { which: [after], part: [1, 2], os: [macos-26, macos-15-intel] } }
+    name: ${{ matrix.os }} ${{ matrix.part }}
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -20,8 +20,6 @@ jobs:
       - run: pnpm build
       - run: |
           ulimit -c 0 || true
-          sudo apt-get update -q >/dev/null; sudo apt-get install -y -q xvfb openbox >/dev/null
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 kernel.core_pattern=core
           cd apps/desktop
           S="${{ matrix.part == 1 && 'assistant-frame-removed assistant-frame-left agents-frame-left assistant-frame-epoch agents-epoch assistant-member-close' || 'assistant-reach assistant-workers assistant-member-join assistant-acting agents-frames' }}"
-          xvfb-run -a sh -c "openbox & sleep 3; npx playwright test $(for s in $S; do printf '%s.spec.ts ' $s; done) --retries 0 --reporter list"
+          npx playwright test $(for s in $S; do printf '%s.spec.ts ' $s; done) --retries 0 --reporter list
