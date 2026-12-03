@@ -11,7 +11,7 @@ import {
 } from './common'
 import { WindowsAPI } from './windows'
 import { siteAddress } from './site-access'
-import { changeFor, tabAddresses, TabIcons } from './tab-access'
+import { changeFor, TabIcons } from './tab-access'
 import debug from 'debug'
 
 const d = debug('electron-chrome-extensions:tabs')
@@ -101,14 +101,12 @@ export class TabsAPI {
     const [width = 0, height = 0] = win ? win.getSize() : []
 
     const isActive = activeTab?.id === tabId
-    // Chord: the page that's there, and one still to come apart.
-    const addresses = tabAddresses(tab)
     const details: chrome.tabs.Tab = {
       active: isActive,
       audible: tab.isCurrentlyAudible(),
       autoDiscardable: true,
       discarded: false,
-      favIconUrl: this.icons.of(tab, addresses.url) || undefined,
+      favIconUrl: this.icons.of(tab, tab.getURL()) || undefined,
       frozen: false,
       height,
       // TODO: handle highlighted
@@ -122,7 +120,7 @@ export class TabsAPI {
       selected: true,
       status: tab.isLoading() ? 'loading' : 'complete',
       title: tab.getTitle(),
-      ...addresses,
+      url: tab.getURL(),
       width,
       windowId: win ? win.id : -1,
     }
@@ -191,7 +189,7 @@ export class TabsAPI {
     if (!tab) return
 
     // Chord: only a site it can reach, as Chrome.
-    if (!this.ctx.permissions.canReach(event.extension.id, siteAddress(tabAddresses(tab).url))) {
+    if (!this.ctx.permissions.canReach(event.extension.id, siteAddress(tab.getURL()))) {
       throw new Error('Cannot access contents of the page. Extension manifest must request permission to access the respective host.')
     }
 
@@ -227,8 +225,7 @@ export class TabsAPI {
         }
         if (isSet(info.url)) {
           const patterns = Array.isArray(info.url) ? info.url : [info.url!]
-          const addresses = [tab.url, tab.pendingUrl].filter((url) => typeof url === 'string')
-          if (!patterns.some((pattern) => addresses.some((url) => matchesPattern(pattern, url)))) return false
+          if (typeof tab.url !== 'string' || !patterns.some((pattern) => matchesPattern(pattern, tab.url!))) return false
         }
         if (isSet(info.windowId)) {
           if (info.windowId === TabsAPI.WINDOW_ID_CURRENT) {
@@ -369,12 +366,12 @@ export class TabsAPI {
     if (details.mutedInfo?.muted !== prevDetails.mutedInfo?.muted) changed.push('mutedInfo')
     if (changed.length === 0) return
 
-    // Chord: each hears what it may see, and one with nothing left to hear isn't told. A new address is said with `status` while
-    // its page still loads, as Chrome does: extensions wait for the two together.
+    // Chord: each hears what it may see, and one with nothing left to hear isn't told. A new address is always said with
+    // `status`, as Chrome does: extensions wait for the two together.
     this.ctx.router.sendToEach('tabs.onUpdated', (id) => {
       const seen = this.ctx.permissions.tabFor(id, details)
-      const loads = seen.url !== undefined && seen.status === 'loading' && changed.includes('url')
-      const changeInfo = changeFor(loads ? ['status', ...changed] : changed, seen)
+      const moved = seen.url !== undefined && changed.includes('url')
+      const changeInfo = changeFor(moved ? ['status', ...changed] : changed, seen)
       return changeInfo && [tab.id, changeInfo, seen]
     })
   }

@@ -160,6 +160,12 @@ test('extensions: a tab’s address, title and icon are for those that may see t
       expect(active).toMatchObject({ url: `http://www.have.test:${port}/first`, title: 'The title of www.have.test' });
       expect(JSON.stringify(active)).not.toContain('other.test');
     });
+    // Nor for one with `tabs`: Electron doesn't say an address still to come.
+    await ask('All Tabs', async (popup) => {
+      const [active] = await query(popup, { active: true });
+      expect(active).toMatchObject({ url: `http://www.have.test:${port}/first`, status: 'loading' });
+      expect(active).not.toHaveProperty('pendingUrl');
+    });
     // `activeTab` went with the site, and doesn't come back with it.
     slow[0]!.writeHead(200, { 'content-type': 'text/html' }).end('<!doctype html><title>Slow at last</title>');
     await expect(secret).toHaveTitle('Slow at last');

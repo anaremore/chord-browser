@@ -5,28 +5,8 @@ import { siteAddress } from './site-access'
 
 type TabDetails = Partial<chrome.tabs.Tab>
 
-/** The address of the page that's there; '' before the first, and for a crashed one, which has no frame to ask (it throws). */
-function framesAddress(tab: TabContents): string {
-  try {
-    return tab.mainFrame?.url ?? ''
-  } catch {
-    return ''
-  }
-}
-
-/**
- * A tab's page as it is now, and one asked for that hasn't come yet. Its title and icon are of the first: Electron's
- * `getURL()` is the second while that loads, so it alone doesn't say whose they are.
- */
-export function tabAddresses(tab: TabContents): { url: string; pendingUrl?: string } {
-  const shown = tab.getURL()
-  const loading = tab.isLoadingMainFrame()
-  // With none to ask and nothing on its way, what's shown is what's there: a crashed page's, or one stopped before it came.
-  const page = framesAddress(tab) || (loading ? '' : shown)
-  // A page's source is shown by the page's own address, and is nobody's site.
-  const url = shown === `view-source:${page}` ? shown : page
-  return shown && shown !== url && loading ? { url, pendingUrl: shown } : { url }
-}
+// A tab's address is Electron's `getURL()`: the page that's there, as its title is. Never one still to come, also while that loads, nor
+// the next one's for a page that crashed. '' before a tab's first page. Electron doesn't say the address of a page to come.
 
 /** Whose a page is, for what it leaves behind: its scheme and host. Node's `origin` is 'null' for an extension's. */
 const siteOf = (address: string): string | undefined => {
@@ -46,7 +26,7 @@ export class TabIcons {
   private icons = new WeakMap<TabContents, { icon: string | undefined; site: string | undefined }>()
 
   set(tab: TabContents, icon: string | undefined) {
-    this.icons.set(tab, { icon, site: siteOf(tabAddresses(tab).url) })
+    this.icons.set(tab, { icon, site: siteOf(tab.getURL()) })
   }
 
   /** The icon of the page at `address` in this tab, if it's that site's. */
@@ -62,14 +42,14 @@ export class ClickedTabs {
   private watched = new WeakSet<TabContents>()
 
   add(extensionId: string, tab: TabContents) {
-    const site = siteAddress(tabAddresses(tab).url)
+    const site = siteAddress(tab.getURL())
     if (!site) return
     const tabs = this.sites.get(extensionId) ?? new Map<number, string>()
     this.sites.set(extensionId, tabs.set(tab.id, site.origin))
     if (this.watched.has(tab)) return
     this.watched.add(tab)
     const { id } = tab
-    const leave = () => this.leave(id, siteAddress(tabAddresses(tab).url)?.origin)
+    const leave = () => this.leave(id, siteAddress(tab.getURL())?.origin)
     tab.on('did-navigate', leave)
     // A load that failed shows another address with no `did-navigate`. One that was stopped leaves the page, and its site.
     tab.on('did-fail-load', leave)
@@ -90,14 +70,10 @@ export class ClickedTabs {
   }
 }
 
-/** A tab as an extension may see it: its page's address, title and icon only if `sees` that address, and a pending one by itself. */
+/** A tab as an extension may see it: its page's address, title and icon only if `sees` that address. */
 export function tabFor(details: TabDetails, sees: (address: string | undefined) => boolean): TabDetails {
-  const { url, title, favIconUrl, pendingUrl, ...rest } = details
-  return {
-    ...rest,
-    ...(sees(url) ? { url, title, favIconUrl } : {}),
-    ...(pendingUrl !== undefined && sees(pendingUrl) ? { pendingUrl } : {}),
-  }
+  const { url, title, favIconUrl, ...rest } = details
+  return sees(url) ? { ...rest, url, title, favIconUrl } : rest
 }
 
 /** What's in a change for an extension: what it may see of the tab, as it is now. Null: nothing, so it isn't told. */

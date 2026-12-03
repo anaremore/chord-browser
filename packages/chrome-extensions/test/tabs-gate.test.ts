@@ -18,8 +18,6 @@ function setup(impl: Record<string, unknown>) {
     reloadIgnoringCache: vi.fn(),
     setAudioMuted: vi.fn(),
     getURL: () => 'https://a.test/',
-    mainFrame: { url: 'https://a.test/' },
-    isLoadingMainFrame: () => false,
     getTitle: () => '',
     isLoading: () => false,
     isAudioMuted: () => false,

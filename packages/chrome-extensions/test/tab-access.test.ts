@@ -24,7 +24,7 @@ vi.mock('electron', () => ({
   webFrameMain: { fromId: () => undefined },
 }))
 const { ElectronChromeExtensions } = await import('../src/browser')
-const { ClickedTabs, tabAddresses } = await import('../src/browser/api/tab-access')
+const { ClickedTabs } = await import('../src/browser/api/tab-access')
 
 const NONE = 'a'.repeat(32)
 const SITE = 'b'.repeat(32)
@@ -47,7 +47,6 @@ interface Got {
   url?: string
   title?: string
   favIconUrl?: string
-  pendingUrl?: string
   tabs?: Got[]
 }
 type Rules = Record<string, { permission: string; tabs?: true }>
@@ -67,15 +66,18 @@ interface Item {
 }
 
 /**
- * A tab that behaves as Electron 45.6's: the icon's event comes only when the page's list of icons isn't the last one sent, and
- * that's never reset; a load that fails shows the failed address with no `did-navigate`; a crashed page has no frame to ask.
+ * A tab that behaves as Electron 45.6's: `getURL()` is the page that's there, never one still to come; the icon's event comes only when the page's list of icons isn't the last one sent, and
+ * that's never reset; a load that fails shows the failed address with no `did-navigate`; a crashed page has no frame to ask; a restored tab has the
+ * saved address and title before anything of it loads.
  */
 interface FakeTab extends EventEmitter {
   id: number
   /** A page that came: asked for, there, loaded. */
   went(url: string, title: string, icons?: string[]): void
   /** One asked for that hasn't come. */
-  going(url: string): void
+  going(): void
+  /** Back from the last launch, on its way. */
+  restored(url: string, title: string): void
   /** One asked for that failed. */
   failed(url: string): void
   /** One asked for, and stopped. */
@@ -96,12 +98,11 @@ function setup() {
   live.windows = [window]
   let nextId = 10
   const tab = (): FakeTab => {
-    const at = { url: '', title: '', pending: null as string | null, loading: false, crashed: false, icons: '[]' }
-    const source = (url: string) => url.replace(/^view-source:/, '')
+    const at = { url: '', title: '', loading: false, crashed: false, icons: '[]' }
     const t: FakeTab & Record<string, unknown> = Object.assign(new EventEmitter(), {
       id: nextId++,
       session,
-      getURL: () => at.pending ?? at.url,
+      getURL: () => at.url,
       getTitle: () => at.title,
       getType: () => 'window',
       isLoading: () => at.loading,
@@ -116,8 +117,8 @@ function setup() {
       navigationHistory: { goBack() {}, goForward() {} },
       insertCSS: vi.fn(),
       went(to: string, named: string, icons = /^http/.test(to) ? [`${new URL(to).origin}/icon.png`] : []) {
-        if (!at.loading) t.going(to)
-        Object.assign(at, { url: to, title: named, pending: null, crashed: false })
+        if (!at.loading) t.going()
+        Object.assign(at, { url: to, title: named, crashed: false })
         t.emit('did-navigate', {}, to, 200, '')
         t.emit('page-title-updated', {}, named)
         if (at.icons !== JSON.stringify(icons)) {
@@ -127,19 +128,23 @@ function setup() {
         at.loading = false
         t.emit('did-stop-loading', {})
       },
-      going(to: string) {
-        Object.assign(at, { pending: to, loading: true })
+      going() {
+        at.loading = true
         t.emit('did-start-loading', {})
       },
+      restored(to: string, named: string) {
+        Object.assign(at, { url: to, title: named })
+        t.going()
+      },
       failed(to: string) {
-        t.going(to)
-        Object.assign(at, { url: to, title: to, pending: null })
+        t.going()
+        Object.assign(at, { url: to, title: to })
         t.emit('did-fail-load', {}, -105, 'ERR_NAME_NOT_RESOLVED', to, true, 1, 1)
         at.loading = false
         t.emit('did-stop-loading', {})
       },
       stopped() {
-        Object.assign(at, { pending: at.url === '' ? at.pending : null, loading: false })
+        at.loading = false
         t.emit('did-stop-loading', {})
       },
       crashed() {
@@ -148,13 +153,10 @@ function setup() {
       },
     })
     Object.defineProperty(t, 'mainFrame', {
-      get: () => ({
-        get url() {
-          if (at.crashed) throw new Error('Render frame was disposed before WebFrameMain could be accessed')
-          return source(at.url)
-        },
-        framesInSubtree: [],
-      }),
+      get: () => {
+        if (at.crashed) throw new Error('Render frame was disposed before WebFrameMain could be accessed')
+        return { url: at.url, framesInSubtree: [] }
+      },
     })
     live.contents.set(t.id, t)
     return t
@@ -201,10 +203,10 @@ beforeEach(() => {
   have = x.open('https://www.have.test/page', 'Have')
   for (const id of Object.keys(x.heard)) x.heard[id]!.length = 0
 })
-const about = (tab: Got | undefined) => [tab?.url, tab?.title, tab?.favIconUrl, tab?.pendingUrl]
-const SECRET = ['https://other.test/secret?token=1', 'secret title', 'https://other.test/icon.png', undefined]
-const HAVE = ['https://www.have.test/page', 'Have', 'https://www.have.test/icon.png', undefined]
-const NOTHING = [undefined, undefined, undefined, undefined]
+const about = (tab: Got | undefined) => [tab?.url, tab?.title, tab?.favIconUrl]
+const SECRET = ['https://other.test/secret?token=1', 'secret title', 'https://other.test/icon.png']
+const HAVE = ['https://www.have.test/page', 'Have', 'https://www.have.test/icon.png']
+const NOTHING = [undefined, undefined, undefined]
 
 describe('what each extension sees of a tab', () => {
   it.each([
@@ -249,36 +251,32 @@ describe('query by address or title finds only tabs it may see', () => {
   ])('%s %j: %i', async (id, info, count) => {
     expect(await x.call(id, 'tabs.query', info)).toHaveLength(count)
   })
-
-  it('a load that hasn’t arrived, by its own address', async () => {
-    secret.going('https://www.have.test/next')
-    expect(await x.call(SITE, 'tabs.query', { url: 'https://www.have.test/next' })).toHaveLength(1)
-    have.going('https://other.test/secret-next')
-    expect(await x.call(SITE, 'tabs.query', { url: 'https://other.test/*' })).toHaveLength(0)
-  })
 })
 
-describe('a load that hasn’t arrived: each address is judged by itself', () => {
-  it('from a site it has to one it hasn’t, and back', async () => {
-    have.going('https://other.test/secret-next')
+describe('a page still to come', () => {
+  it('isn’t the tab’s yet: the one that’s there, by its own address, and nothing of the next', async () => {
+    have.going()
+    secret.going()
     expect(about(await x.call(SITE, 'tabs.get', have.id))).toEqual(HAVE)
-    expect(about(await x.call(TABS, 'tabs.get', have.id))).toEqual([...HAVE.slice(0, 3), 'https://other.test/secret-next'])
-    secret.going('https://www.have.test/next')
-    // The page's title and icon are still the other site's.
-    expect(about(await x.call(SITE, 'tabs.get', secret.id))).toEqual([undefined, undefined, undefined, 'https://www.have.test/next'])
-  })
-
-  it('a load stopped on the way: the page that’s there; before any page, the address it was for, as Chrome', async () => {
-    have.going('https://other.test/secret-next')
+    expect(about(await x.call(SITE, 'tabs.get', secret.id))).toEqual(NOTHING)
+    expect((await x.call(TABS, 'tabs.get', have.id))).toMatchObject({ status: 'loading' })
     have.stopped()
     expect(about(await x.call(TABS, 'tabs.get', have.id))).toEqual(HAVE)
-    const restored = x.tab()
-    x.add(restored)
-    restored.going('https://www.have.test/saved')
-    expect(about(await x.call(SITE, 'tabs.get', restored.id))).toEqual([undefined, undefined, undefined, 'https://www.have.test/saved'])
-    restored.stopped()
-    expect((await x.call(SITE, 'tabs.get', restored.id)).url).toBe('https://www.have.test/saved')
-    expect(about(await x.call(NONE, 'tabs.get', restored.id))).toEqual(NOTHING)
+  })
+  it('a new tab has no address before its first page', async () => {
+    const t = x.tab()
+    x.add(t)
+    t.going()
+    expect((await x.call(TABS, 'tabs.get', t.id)).url).toBe('')
+    expect(about(await x.call(SITE, 'tabs.get', t.id))).toEqual(NOTHING)
+  })
+  it('a restored tab has its saved address and title, for those that may see it', async () => {
+    const t = x.tab()
+    x.add(t)
+    t.restored('https://www.have.test/saved', 'Saved')
+    expect(about(await x.call(SITE, 'tabs.get', t.id)).slice(0, 2)).toEqual(['https://www.have.test/saved', 'Saved'])
+    expect(await x.call(SITE, 'tabs.query', { url: 'https://www.have.test/saved' })).toHaveLength(1)
+    expect(about(await x.call(NONE, 'tabs.get', t.id))).toEqual(NOTHING)
   })
 })
 
@@ -296,7 +294,7 @@ describe('the icon is of the site it came from', () => {
     const t = x.open('https://other.test/secret', 'secret', shared)
     expect(await icon(TABS, t)).toBe('https://cdn.test/secret.png')
     t.failed('https://www.have.test/gone')
-    expect(about(await x.call(SITE, 'tabs.get', t.id))).toEqual(['https://www.have.test/gone', 'https://www.have.test/gone', undefined, undefined])
+    expect(about(await x.call(SITE, 'tabs.get', t.id))).toEqual(['https://www.have.test/gone', 'https://www.have.test/gone', undefined])
     // The same list on another site: Electron says nothing, so whose it is isn't known there.
     t.went('https://www.have.test/in', 'In', shared)
     expect(await icon(SITE, t)).toBeUndefined()
@@ -319,10 +317,11 @@ describe('a page that crashed has no frame to ask', () => {
     expect(() => x.add(t)).not.toThrow()
     expect(about(await x.call(SITE, 'tabs.get', t.id))).toEqual(NOTHING)
   })
-  it('sent somewhere else, its title isn’t the next page’s', async () => {
+  it('sent somewhere else: still its own page, until the next comes', async () => {
     secret.crashed()
-    secret.going('https://www.have.test/next')
-    expect(about(await x.call(SITE, 'tabs.get', secret.id))).toEqual([undefined, undefined, undefined, 'https://www.have.test/next'])
+    secret.going()
+    expect(about(await x.call(SITE, 'tabs.get', secret.id))).toEqual(NOTHING)
+    expect((await x.call(TABS, 'tabs.get', secret.id)).url).toBe(SECRET[0])
   })
 })
 
@@ -350,6 +349,12 @@ describe('changes', () => {
     expect(updates(SITE)).toEqual(updates(NONE))
     // `status` is with the address as the page comes, as in Chrome: what `changeInfo.status === 'loading' && changeInfo.url` waits for.
     expect(updates(TABS)).toEqual([{ status: 'loading' }, { status: 'loading', url: 'https://other.test/secret-2', title: 'secret 2' }, { status: 'complete' }])
+  })
+  it('pushState: the new address with its status, complete', () => {
+    Object.assign(secret, { getURL: () => 'https://other.test/secret#3' })
+    secret.emit('did-navigate-in-page', {}, 'https://other.test/secret#3', true)
+    expect(updates(TABS)).toEqual([{ status: 'complete', url: 'https://other.test/secret#3' }])
+    expect(updates(NONE)).toEqual([])
   })
   it('a reload: no address in it, and said once', () => {
     secret.went('https://other.test/secret?token=1', 'secret title')
@@ -385,20 +390,34 @@ describe('a click on its button or menu item', () => {
     await press(CLICKED, secret)
     secret.went('https://other.test/secret-2', 'secret 2')
     expect((await x.call(CLICKED, 'tabs.get', secret.id)).url).toBe('https://other.test/secret-2')
-    secret.going('https://third.test/secret')
-    expect(await x.call(CLICKED, 'tabs.get', secret.id)).not.toHaveProperty('pendingUrl')
     secret.went('https://third.test/secret', 'secret 3')
     expect(about(await x.call(CLICKED, 'tabs.get', secret.id))).toEqual(NOTHING)
     secret.went('https://other.test/secret-2', 'secret 2')
     expect(about(await x.call(CLICKED, 'tabs.get', secret.id))).toEqual(NOTHING)
   })
+  it('activeTab: the change that takes the tab to another site says nothing of that one', async () => {
+    await press(CLICKED, secret)
+    x.heard[CLICKED]!.length = 0
+    secret.went('https://third.test/secret', 'secret 3')
+    expect(x.heard[CLICKED]!.length).toBeGreaterThan(0)
+    expect(JSON.stringify(x.heard[CLICKED])).not.toMatch(/third|secret 3/)
+  })
   it('activeTab: not after another site failed to load there; kept when a load is stopped', async () => {
     await press(CLICKED, secret)
-    secret.going('https://third.test/secret')
+    secret.going()
     secret.stopped()
+    // A frame in the page that didn't load isn't the page.
+    secret.emit('did-fail-load', {}, -105, 'ERR_NAME_NOT_RESOLVED', 'https://third.test/frame', false, 1, 2)
     expect((await x.call(CLICKED, 'tabs.get', secret.id)).url).toBe('https://other.test/secret?token=1')
     secret.failed('https://third.test/secret')
     secret.went('https://other.test/secret?token=1', 'secret title')
+    expect(about(await x.call(CLICKED, 'tabs.get', secret.id))).toEqual(NOTHING)
+  })
+  it('activeTab: a click while another site loads is for the page that’s there', async () => {
+    secret.going()
+    await press(CLICKED, secret)
+    expect((await x.call(CLICKED, 'tabs.get', secret.id)).url).toBe('https://other.test/secret?token=1')
+    secret.went('https://third.test/secret', 'secret 3')
     expect(about(await x.call(CLICKED, 'tabs.get', secret.id))).toEqual(NOTHING)
   })
   it('activeTab: not by opening its popup itself, and gone when the extension is taken out', async () => {
@@ -419,12 +438,6 @@ it('getCurrent: the tab its page is in, as it may see it', async () => {
   expect(about(await x.callFrom(secret, TABS, 'tabs.getCurrent'))).toEqual(SECRET)
 })
 
-it('an address shown that isn’t the page’s is one to come only while something loads', () => {
-  const tab = (loading: boolean) => ({ getURL: () => 'https://shown.test/', mainFrame: { url: 'https://page.test/' }, isLoadingMainFrame: () => loading }) as never
-  expect(tabAddresses(tab(true))).toEqual({ url: 'https://page.test/', pendingUrl: 'https://shown.test/' })
-  expect(tabAddresses(tab(false))).toEqual({ url: 'https://page.test/' })
-})
-
 it('a click’s tab is forgotten as it closes', () => {
   const clicked = new ClickedTabs()
   const site = new URL('https://other.test/')
@@ -435,7 +448,7 @@ it('a click’s tab is forgotten as it closes', () => {
 })
 
 it('insertCSS goes by the page that’s there, not one still to come', async () => {
-  secret.going('https://www.have.test/next')
+  secret.going()
   await expect(x.call(SITE, 'tabs.insertCSS', secret.id, { code: 'a{}' })).rejects.toThrow(/Cannot access/)
   expect((secret as unknown as { insertCSS: unknown }).insertCSS).not.toHaveBeenCalled()
 })
@@ -473,7 +486,6 @@ it('every handler that needs no permission, and every event: nothing of a tab fo
   expect(Object.keys(none).filter((name) => TELLS.test(none[name]!))).toEqual([])
 
   x.open('https://third.test/secret', 'secret 3')
-  secret.going('https://other.test/secret-2')
   secret.went('https://other.test/secret-2', 'secret 2')
   secret.emit('did-navigate-in-page', {}, 'https://other.test/secret-3', true)
   x.library.selectTab(have as never)

@@ -122,17 +122,16 @@ window, whether it's active, loading or playing) is every extension's.
   has tabs in it. `test/tab-access.test.ts` runs each of them as an extension with no permissions, and checks that the rules say which.
 - **`src/browser/api/tabs.ts`**:
   - `query()` by address or title finds only tabs it may see.
-  - `url` is the page that's there. One still loading is `pendingUrl`, judged by its own address. Before, `url` could be the page to come
-    with the title and icon of the last.
-  - `onUpdated` says only what an extension may see. One with nothing left to hear isn't told (Chrome sends it an empty change).
-    A crashed page has no frame to ask: what the tab shows is its address. A page stopped before it came has the address it was for.
+  - `url` is the page that's there, as before: Electron's `getURL()` is the last address that came, and it doesn't say one still to come. So there's
+    no `pendingUrl`, and `tabs.create()` answers with an empty `url`.
   - An icon is kept with the site it's from, and given only while the tab is there. Electron tells of a page's icons only when they aren't the
     last it told of, and tells nothing for a page that failed to load.
-  - `onUpdated` says a new address together with `status: 'loading'`, as Chrome does.
-  - `insertCSS()` goes by the page that's there.
+  - `onUpdated` says a new address together with `status`, as Chrome does, also for `pushState`.
 - **`src/browser/api/windows.ts`**: tabs only with `populate`, and from `create()`, as in Chrome.
 - **`src/browser/api/browser-action.ts`, `context-menus.ts`**: the tab sent with a click is as the extension may see it. With `activeTab`, your
   click on its button or menu item shows it that tab's address, title and icon until the tab goes to another site, or fails to. It gives nothing more
   (#744). A menu item's own `pageUrl`, `frameUrl`, `linkUrl` and `srcUrl` are given with the click, as in Chrome.
+- **A limit:** an extension's item on its own button's menu counts for the tab the library has as the active one. That can be a tab of yours that
+  lies under an agent's.
 - **Not changed, as in Chrome:** the tab in a message's `sender` is whole. It's Chromium's own, and is of the page or script that's
   talking to its extension.
