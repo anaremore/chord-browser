@@ -14,7 +14,7 @@ export function readTokens(text: string): string[] {
 }
 
 /** Characters that can't be seen: control and format characters, zero-width and tag ones, marks that turn the writing's direction. */
-const UNSEEN = /[\p{C}\p{Default_Ignorable_Code_Point}⠀]/gu;
+const UNSEEN = /[\p{C}\p{Default_Ignorable_Code_Point}\u2800]/gu;
 
 /** Text someone else wrote, as what can be seen of it. Lines and tabs are spaces: it goes in a message box. */
 export const visible = (text: string): string => text.replace(/[\s\u0085]+/gu, ' ').replace(UNSEEN, '').trim();
