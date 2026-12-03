@@ -1423,6 +1423,76 @@
   }
 }
 
+/* ---------- The speech model's card ---------- */
+
+.speechCard {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-raised);
+  box-shadow: var(--shadow-popover);
+  color: var(--color-fg-muted);
+  font: var(--text-small);
+}
+
+.speechCard p {
+  margin: 0;
+}
+
+.speechCard b,
+.speechCard .link,
+.speechCard .speechTitle {
+  color: var(--color-fg);
+}
+
+.speechCard .speechTitle {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+  font: var(--text-title);
+}
+
+.speechActions {
+  display: flex;
+  gap: var(--space-2);
+  justify-content: flex-end;
+  margin-block-start: var(--space-1);
+}
+
+.speechLeft {
+  margin-inline-end: auto;
+}
+
+.speechBar {
+  overflow: hidden;
+  block-size: var(--space-1);
+  margin-block-start: var(--space-1);
+  border-radius: var(--radius-full);
+  background: var(--color-item-hover);
+}
+
+/* Scaled, not resized: the compositor moves it. */
+.speechBar span {
+  display: block;
+  block-size: 100%;
+  background: var(--color-accent);
+  transform-origin: left center;
+  transition: transform var(--duration-fade-base) var(--ease-standard);
+}
+
+@media (forced-colors: active) {
+  .speechBar {
+    box-shadow: 0 0 0 var(--size-hairline) CanvasText;
+  }
+
+  .speechBar span {
+    forced-color-adjust: none;
+    background: CanvasText;
+  }
+}
+
 /* ---------- Shared ---------- */
 
 .primary,

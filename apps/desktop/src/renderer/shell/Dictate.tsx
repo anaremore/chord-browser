@@ -21,6 +21,9 @@ export interface Dictating {
   onKeyDown(e: KeyboardEvent<HTMLTextAreaElement>): boolean;
   onKeyUp(e: KeyboardEvent<HTMLTextAreaElement>): void;
   onBlur(): void;
+  /** The speech model's card is open: there's none here to write it down with. */
+  asksForModel: boolean;
+  closeCard(): void;
   /** You typed, sent or pressed Esc: a problem's line goes, with the sound kept for it. */
   moveOn(): void;
   /** What came as you talk: shown over the box until it goes in it. */
@@ -96,6 +99,7 @@ export interface DictationBox {
 export function useDictation({ has, input, chat, was, put, keep }: DictationBox): Dictating {
   const [shown, setShown] = useState<Shown>({ is: 'off' });
   const [live, setLive] = useState<LiveWords | null>(null);
+  const [asksForModel, setAsks] = useState(false);
   const held = useRef<HeldKey>({ letter: false, since: null });
   const latest = useRef({ put, keep, chat });
   const words = useRef<LiveWords | null>(null);
@@ -205,7 +209,8 @@ export function useDictation({ has, input, chat, was, put, keep }: DictationBox)
     // Its keys are the box's, whichever button was pressed.
     if (action !== 'letGo' && action !== 'settings') input.current?.focus();
     void api.dictation.act(action).then((started) => {
-      if (started === 'busy') setShown({ is: 'busy' });
+      if (started === 'model') setAsks(true);
+      else if (started === 'busy') setShown({ is: 'busy' });
       // Main didn't hear the press: a screen reader's, say. Not while it's on: that was a second press.
       else if (started === 'no') setShown((now) => (now.is === 'off' || now.is === 'failed' ? { is: 'unheard' } : now));
     });
@@ -239,6 +244,11 @@ export function useDictation({ has, input, chat, was, put, keep }: DictationBox)
     shown,
     on,
     say,
+    asksForModel,
+    closeCard: () => {
+      setAsks(false);
+      input.current?.focus();
+    },
     onKeyDown: (e) => {
       if (key(e, 'down')) return true;
       if (!on) {
