@@ -117,6 +117,23 @@ export function reachUnknown(url: string): boolean {
 const unknownPending = (contents: WebContents): boolean => [...(pending.get(contents)?.values() ?? [])].includes(UNKNOWN);
 export function reachSettled(contents: WebContents): void {
   pending.delete(contents);
+  starts.set(contents, 0);
+}
+
+/**
+ * How many navigations have started in a page, in any frame, and not come: each has one start and at most one commit. One
+ * that never commits (replaced by another, a download, its frame removed) stays until the page stops loading.
+ */
+const starts = new WeakMap<WebContents, number>();
+export function navigationStarted(contents: WebContents): void {
+  starts.set(contents, (starts.get(contents) ?? 0) + 1);
+}
+export function navigationCame(contents: WebContents): void {
+  starts.set(contents, Math.max(0, (starts.get(contents) ?? 0) - 1));
+}
+/** Whether a navigation may be under way somewhere in a page. Not one that only fetches its pictures; a page never heard of, while it loads. */
+export function navigationUnderWay(contents: WebContents): boolean {
+  return Boolean(contents.isLoading?.()) && (starts.get(contents) ?? 1) > 0;
 }
 
 /** The sites of the contents' frames and of its navigations under way, or null if they can't be read (fail closed). */

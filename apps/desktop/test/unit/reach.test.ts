@@ -7,7 +7,7 @@ import { describe, expect, it, vi } from 'vitest';
 /** Each fake page's group, as tabs.ts' relatedGroup would give it (that's #605's record: tested in tabs-related-group.test). */
 const groups = new Map<object, object[]>();
 vi.mock('electron', () => ({}));
-const { reachAddress, reachConflict, reachPending, reachReady, reachSettled, reachSites, setReachGroup } = await import('../../src/main/control/reach');
+const { navigationCame, navigationStarted, navigationUnderWay, reachAddress, reachConflict, reachPending, reachReady, reachSettled, reachSites, setReachGroup } = await import('../../src/main/control/reach');
 await reachReady();
 setReachGroup((contents) => (groups.get(contents) ?? []) as WebContents[]);
 
@@ -174,5 +174,30 @@ describe('Failing closed (Opus’s N3, N4 and S4 on #610)', () => {
     } finally {
       vi.doUnmock('@chord/core/password-sites');
     }
+  });
+});
+
+describe('A navigation under way in a page', () => {
+  it('from each start until it has come, or the page stops loading; none while only its pictures load; a page never heard of, while it loads', () => {
+    const loads = { now: true };
+    const p = { isLoading: () => loads.now } as unknown as WebContents;
+    expect(navigationUnderWay(p), 'never heard of').toBe(true);
+    reachSettled(p);
+    expect(navigationUnderWay(p), 'pictures').toBe(false);
+    navigationStarted(p);
+    navigationStarted(p);
+    navigationCame(p);
+    expect(navigationUnderWay(p), 'one of two came').toBe(true);
+    navigationCame(p);
+    navigationCame(p);
+    expect(navigationUnderWay(p)).toBe(false);
+    // One more commit than starts takes nothing from the next one.
+    navigationStarted(p);
+    expect(navigationUnderWay(p)).toBe(true);
+    loads.now = false;
+    expect(navigationUnderWay(p)).toBe(false);
+    loads.now = true;
+    reachSettled(p);
+    expect(navigationUnderWay(p)).toBe(false);
   });
 });

@@ -3090,6 +3090,10 @@ export const USER_TAB_NOTES: Record<UserTabNote, (detail: string) => string> = {
   close: () => 'The page tried to close itself while the assistant acted; Chord kept it open, and what it sent as it went waits on your answer',
   // #635 (S4): a window of the page's group, named only as the private rule allows (its address: the note's `from`).
   memberClose: () => 'A window of this page tried to close itself while the assistant acted; Chord kept it open',
+  // As frameGone, for a frame of such a window: named by the same rule.
+  memberFrame: () => 'A frame in a window of this page went away or moved on while what it was sending was held, so it wasn’t sent',
+  // Nothing went away there: a page was on its way as Chord began to watch that window, so its frames can't be followed yet.
+  memberLoading: () => 'A frame in a window of this page tried to send something while that window was still going to a page; Chord stopped it',
   external: (detail) => `The page tried to open ${detail} in another program; it wasn’t opened`,
   // #605 r2 (SF2): this page's own move, kept from happening while a tab related to it (its opener, or one it opened) was
   // under the assistant's click too.

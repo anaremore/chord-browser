@@ -8,7 +8,7 @@ import { committedTitle } from './page-title';
 import { uuidv7, chordsFor, countShows, isCrossSite, isInternalUrl, isNeverReadable, pageBadge, placeKey, usableDataIcon, nodeOf, type Command, type LiveTab, type NodeId, type State, type TabCount, type TabNode, type TabSandbox, type WindowId, type ChordId, looserMark, sandboxPolicy } from '@chord/core';
 import { isAgentInput } from './control/input';
 import { anyUserLease, noteUserTab, userTabCatching, userTabCopied, userTabCopyUnheard, userTabGroupJoined, userTabMemberGoing, userTabNewDocument, userTabReachMember, userTabReachNavigation, userTabReachOpen } from './control/user-watch';
-import { reachAddress, reachPending, reachSettled, setReachGroup } from './control/reach';
+import { navigationCame, navigationStarted, reachAddress, reachPending, reachSettled, setReachGroup } from './control/reach';
 import type { NavState } from '@chord/data';
 import { frameRadius } from '@chord/tokens';
 import { WebContentsView, webContents as electronContents, type BrowserWindow, type BrowserWindowConstructorOptions, type HandlerDetails, type Session, type WebContents, type WebFrameMain, type WindowOpenHandlerResponse } from 'electron';
@@ -218,8 +218,10 @@ export function guardRelatedNavigations(contents: WebContents): void {
     // A click, a key, or a touch (#605 r3): yours.
     if (input.type === 'mouseDown' || input.type === 'keyDown' || input.type === 'rawKeyDown' || input.type === 'touchStart') yourInput.set(contents, Date.now());
   });
+  contents.on('did-frame-navigate', () => navigationCame(contents));
   contents.on('did-start-navigation', (details) => {
     if (details.isSameDocument) return;
+    navigationStarted(contents);
     // #607: where each frame is going counts among the page's sites till it stops loading (#610 r1, Fable's B4); an
     // about: or blob: address by the origin it will have (#610 r2, Fable's S1). A frame's with no initiator (an empty
     // iframe's first page) by its parent's, whose origin it takes (#610 r3, Fable's A); a main frame's stays unknown.
