@@ -68,7 +68,7 @@ export function MiniBar({ info: infoSource, state: stateSource }: { info: Live<S
           Open in
           {target && (
             <span className={styles.chord}>
-              <span aria-hidden>{target.icon}</span> {target.name}
+              <span aria-hidden>{target.icon}</span> <span className={styles.chordName}>{target.name}</span>
             </span>
           )}
         </button>

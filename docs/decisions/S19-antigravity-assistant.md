@@ -1,5 +1,7 @@
 # S19: Antigravity as the assistant's third app (spike)
 
+**Looked at again on 2026-12-03, with agy 1.5.23 and new terms:** [S19 again](S19-antigravity-again/plan.md). Both reasons below have changed.
+
 **Result: no-go for now, look again later (owner, 2026-11-22).** `agy acp` 1.5.14 can be driven from Chord and handed Chord's tools, and its file and command tools can be held behind Chord's answers. But it can't be made browse-only: its web search, timers and subagents run without asking whatever the settings, and nothing removes them. The assistant's promise (it chats and reads what you let it, ARCHITECTURE.md §11) wouldn't hold. Antigravity keeps using Chord the way it already can, as an outside agent (S18, Settings → Agents → *Add to Antigravity*). Revisit when `agy acp` can drop built-in tools (below, *When to look again*).
 
 Nothing ships from this. The prototype isn't on main: it lives in `spikes/s19-antigravity/` (README there) on the branch `spike/antigravity-assistant` (draft #101, closed), outside the app and every build.

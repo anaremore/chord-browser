@@ -85,7 +85,7 @@ export class ContextMenusAPI {
 
   constructor(private ctx: ExtensionContext) {
     const handle = this.ctx.router.apiHandler()
-    this.ctx.router.apiEvents()('contextMenus.onClicked', { permission: 'contextMenus' })
+    this.ctx.router.apiEvents()('contextMenus.onClicked', { permission: 'contextMenus', tabs: true })
     handle('contextMenus.create', this.create, { permission: 'contextMenus' })
     handle('contextMenus.remove', this.remove, { permission: 'contextMenus' })
     handle('contextMenus.removeAll', this.removeAll, { permission: 'contextMenus' })
@@ -349,6 +349,8 @@ export class ContextMenusAPI {
       srcUrl: params?.srcURL,
     }
 
-    this.ctx.router.sendEvent(extensionId, 'contextMenus.onClicked', data, tab)
+    // Chord: your click, so `activeTab` is this tab's from here. The addresses above are the menu's own, as in Chrome.
+    this.ctx.permissions.clickedOn(extensionId, webContents)
+    this.ctx.router.sendEvent(extensionId, 'contextMenus.onClicked', data, this.ctx.permissions.tabFor(extensionId, tab))
   }
 }

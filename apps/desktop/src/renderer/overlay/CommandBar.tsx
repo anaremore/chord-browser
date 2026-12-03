@@ -163,6 +163,11 @@ export function CommandBar({ info: infoSource, mirror }: { info: Live<SystemInfo
   /** Whether the last edit may complete: typing at the end does; deleting never brings back what was deleted. */
   const [mayComplete, setMayComplete] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  const listRef = useRef<HTMLUListElement>(null);
+  /** A key moved the choice: the row it lands on is scrolled into view. Pointing at a row never scrolls. */
+  const followChoice = useRef(false);
+  /** The list may be scrolled down: only then is there anything to put back when what's typed changes. */
+  const listScrolled = useRef(false);
   /** Whether a real opening has come (the warm-up only runs before one), and whether the warm-up is showing. */
   const opened = useRef(false);
   const warming = useRef(false);
@@ -374,6 +379,22 @@ export function CommandBar({ info: infoSource, mirror }: { info: Live<SystemInfo
   // Inline autocomplete: only the leading row completes, and only while it's the one selected.
   const completion = mayComplete && !scope && current === 0 ? completionFor(query, results[0]) : '';
 
+  // In a short window the list scrolls (#770): ↑ ↓ and Tab keep the chosen row in view. Only for those keys, as
+  // scrolling lays the bar out on the spot, which a typed key's frame has no room for.
+  useLayoutEffect(() => {
+    if (!followChoice.current) return;
+    followChoice.current = false;
+    listRef.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' });
+    // Said here, not left to the scroll event: that comes a frame later, and the next key can beat it.
+    listScrolled.current = true;
+  }, [current]);
+  // New text starts at the top again.
+  useLayoutEffect(() => {
+    if (!listScrolled.current || current !== 0 || !listRef.current) return;
+    listScrolled.current = false;
+    listRef.current.scrollTop = 0;
+  }, [query, scope, current]);
+
   // The completed part stays selected, so typing on replaces it and Backspace removes it.
   useLayoutEffect(() => {
     const input = inputRef.current;
@@ -481,6 +502,12 @@ export function CommandBar({ info: infoSource, mirror }: { info: Live<SystemInfo
     return event.shiftKey ? 'front' : 'here';
   };
 
+  /** The choice moved by a key. */
+  const choose = (index: number) => {
+    followChoice.current = true;
+    setSelected(index);
+  };
+
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     const input = event.currentTarget;
     const caretAtEnd = input.selectionStart === input.value.length || (completion !== '' && input.selectionStart === query.length);
@@ -497,7 +524,7 @@ export function CommandBar({ info: infoSource, mirror }: { info: Live<SystemInfo
       event.preventDefault();
       if (results.length === 0) return;
       const step = event.key === 'ArrowDown' ? 1 : -1;
-      setSelected((current + step + results.length) % results.length);
+      choose((current + step + results.length) % results.length);
     } else if (event.key === 'Enter') {
       event.preventDefault();
       const result = results[current];
@@ -506,7 +533,7 @@ export function CommandBar({ info: infoSource, mirror }: { info: Live<SystemInfo
       // Tab never leaves the field: it narrows, completes, or steps through the rows.
       event.preventDefault();
       if (event.shiftKey) {
-        if (results.length > 0) setSelected((current - 1 + results.length) % results.length);
+        if (results.length > 0) choose((current - 1 + results.length) % results.length);
         return;
       }
       const narrowed = scope ? null : (scopeFor(query, 'tab') ?? (results[current]?.kind === 'scope' ? results[current].scope : null));
@@ -516,7 +543,7 @@ export function CommandBar({ info: infoSource, mirror }: { info: Live<SystemInfo
         setQuery(query + completion);
         setMayComplete(false);
         input.setSelectionRange(input.value.length, input.value.length);
-      } else if (results.length > 0) setSelected((current + 1) % results.length);
+      } else if (results.length > 0) choose((current + 1) % results.length);
     } else if (event.key === ' ' && !scope && caretAtEnd) {
       const narrowed = scopeFor(query, 'space');
       if (narrowed) {
@@ -585,6 +612,8 @@ export function CommandBar({ info: infoSource, mirror }: { info: Live<SystemInfo
           inlineSize: Math.min(Math.max(anchor.width, ANCHORED_MIN_WIDTH), window.innerWidth - anchor.x - EDGE),
           // The input row takes the address's height: the pill's 36 px, or the minimal bar's shorter field.
           ['--anchor-height' as string]: `${anchor.height}px`,
+          // To the window's foot at most, from where it starts: past that, the results scroll.
+          maxBlockSize: `calc(100% - ${anchor.y}px)`,
         }
       : undefined;
   const entrance = anchored ? { opacity: 0, y: -4 } : { opacity: 0, scale: 0.97, y: -8 };
@@ -697,7 +726,17 @@ export function CommandBar({ info: infoSource, mirror }: { info: Live<SystemInfo
               />
             </div>
             {results.length > 0 && (
-              <ul id="command-results" className={styles.results} role="listbox" aria-label="Results">
+              <ul
+                ref={listRef}
+                id="command-results"
+                className={styles.results}
+                role="listbox"
+                aria-label="Results"
+                // Scrolled by the wheel, or a drag of its bar.
+                onScroll={(e) => {
+                  if (e.currentTarget.scrollTop > 0) listScrolled.current = true;
+                }}
+              >
                 {results.map((result, i) => {
                   const Icon =
                     result.kind === 'action'

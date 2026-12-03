@@ -71,6 +71,7 @@ interface Inner {
   tailCard(s: unknown, nodeId: string, contents: unknown): (sites: string[], why: string | null, signal: AbortSignal, going?: string, by?: 'worker' | 'window') => Promise<string>;
   tools(): readonly { name: string; inputSchema: { properties: Record<string, unknown> } }[];
   scopeOf(s: unknown): { outlineOnGo?: boolean };
+  reachRefusal(reach: { member: unknown; url: string; inFrame: boolean; site: string | null; bySite: boolean }): string;
 }
 
 /** `more`: other chords (a private one: `private: true`). */
@@ -116,6 +117,15 @@ function setup(acting = true, more: Record<string, { private?: boolean }> = {}) 
 }
 
 describe('The service’s side of acting (S18 M2e-2a; the reviews of #147)', () => {
+  it('a page it can reach that was only made for a link to another app: no window is named, and it’s said to try again (#779)', () => {
+    const t = setup();
+    const member = { isDestroyed: () => false, getURL: () => '', getTitle: () => '' };
+    const reach = { member, url: 'about:blank', inFrame: false, site: 'game.example', bySite: true };
+    Object.assign(t.browser.tabs, { forProgramLink: (contents: unknown) => contents === member });
+    expect(t.inner.reachRefusal(reach)).toBe('This page is opening a link to another app, which Chord can’t watch while the assistant acts here. Try this step again in a moment.');
+    expect(t.inner.reachRefusal({ ...reach, member: { ...member } })).toContain('close that window');
+  });
+
   it('navigate’s snapshot: true, in a development build: its tool takes it and its scope honours it (round 1 of #232, SF3)', async () => {
     const t = setup();
     const navigate = t.inner.tools().find((x) => x.name === 'navigate')!;
@@ -234,7 +244,8 @@ describe('The service’s side of acting (S18 M2e-2a; the reviews of #147)', () 
     const resumed = await t.inner.load('th1', 'c1');
     expect(resumed.elsewhere).toBe(true);
     expect((await t.inner.load('th2', 'c1')).elsewhere).toBe(false);
-    // An import drops what's loaded (Claude's review of #151): loaded again, it's the same.
+    // An import drops a chat that came from a file (Claude's review of #151): loaded again, it's the same.
+    (thread as { importedAt?: number }).importedAt = 5;
     await t.inner.importChanged();
     const again = await t.inner.load('th1', 'c1');
     expect(again).not.toBe(resumed);
@@ -277,6 +288,29 @@ describe('The service’s side of acting (S18 M2e-2a; the reviews of #147)', () 
       expect(s.sendGrants.get(t.mine)?.size ?? 0, end).toBe(0);
       expect(s.sendGrants.get(t.other)?.size ?? 0, end).toBe(end === 'used' ? 1 : 0);
     }
+  });
+
+  it('a chat from a file that an import reads again: a card left after its reply is a no, its lease ends, and so does Allow for this chat (#772)', async () => {
+    const t = setup();
+    const thread = { id: 'th1', chordId: 'c1', title: 'From a file', provider: 'claude', createdAt: 0, updatedAt: 0, lastUsedAt: 0, importedAt: 5 };
+    const kept: { body: { role: string; decision?: string } }[] = [];
+    (t.service as unknown as { persistence: unknown }).persistence = {
+      assistant: async (q: { op: string; message?: (typeof kept)[number] }) => {
+        if (q.op === 'saveMessage') kept.push(structuredClone(q.message!));
+        return q.op === 'thread' ? { thread, messages: [] } : { threads: [] };
+      },
+    };
+    const s = (await t.inner.load('th1', 'c1')) as unknown as Awaited<ReturnType<typeof t.turn>> & { control: { id: string; ask(card: unknown, signal: AbortSignal): Promise<string> }; pending: Map<string, unknown> };
+    s.leased.add(t.mine);
+    leases.owners.set(t.page(t.mine), s.control.id);
+    s.sendGrants.set(t.mine, new Set(['https://game.example']));
+    const answer = s.control.ask({ kind: 'send', subject: 'x', tool: 'click', description: 'x', target: [], tab: t.mine }, new AbortController().signal);
+    await vi.waitFor(() => expect(s.pending.size).toBe(1));
+    await t.inner.importChanged();
+    expect(await answer).toBe('deny');
+    await vi.waitFor(() => expect(kept.at(-1)!.body).toMatchObject({ role: 'approval', decision: 'denied' }));
+    expect(leases.ended).toEqual([t.page(t.mine)]);
+    expect(s.sendGrants.get(t.mine)!.size).toBe(0);
   });
 
   it('a queued message acts where it was sent: its tab dequeued with it, and one sent with no tab on screen stays with none (Claude’s S7 on #147)', async () => {

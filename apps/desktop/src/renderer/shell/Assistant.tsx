@@ -46,13 +46,14 @@ import {
 import type { AssistantAction, AssistantProviderInfo, AssistantView, SystemInfo } from '@chord/ipc';
 import { ArrowDown, ArrowUp, AtSign, Check, ChevronDown, ChevronRight, Copy, Download, Ellipsis, Pencil, RotateCcw, Square, TriangleAlert, X } from 'lucide-react';
 import { motion, useIsPresent, type Transition } from 'motion/react';
-import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
+import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { durations } from '@chord/tokens';
 import { useMenu } from '../shared/a11y';
 import { AssistantIcon } from '../shared/icons';
 import { announce } from './announce';
 import { api } from './api';
 import styles from './Assistant.module.css';
+import { BoxEdge, useBoxShare } from './BoxEdge';
 import { cardWait, forgetCard } from '../shared/card-guard';
 
 const act = (action: AssistantAction) => void api.assistant.act(action);
@@ -797,9 +798,18 @@ function Timeline({ view, onLink, onEdit }: { view: AssistantView; onLink(url: s
     resized.observe(el);
     return () => resized.disconnect();
   }, []);
+  // Up is always you, and known at once: the box may grow in this same frame, and the observer above comes after this. Not at the end
+  // and not up: the chat got shorter, and the observer is about to put it right.
+  const top = useRef(0);
   const onScroll = () => {
     const el = scroller.current;
-    if (el) setFollowing(el.scrollHeight - el.scrollTop - el.clientHeight <= FOLLOW_PX);
+    if (!el) return;
+    const atEnd = el.scrollHeight - el.scrollTop - el.clientHeight <= FOLLOW_PX;
+    if (atEnd || el.scrollTop < top.current) {
+      follows.current = atEnd;
+      setFollowing(atEnd);
+    }
+    top.current = el.scrollTop;
   };
   return (
     <div className={styles.timelineWrap}>
@@ -857,6 +867,7 @@ function Composer({ view, provider, model, draftSeed }: { view: AssistantView; p
   const [picking, setPicking] = useState(false);
   const picker = useMenu(picking, () => setPicking(false));
   const input = useRef<HTMLTextAreaElement>(null);
+  const [share, setShare] = useBoxShare();
   const draftTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   // A different chat brings its own draft.
   const { chat, draft } = view;
@@ -925,6 +936,7 @@ function Composer({ view, provider, model, draftSeed }: { view: AssistantView; p
   const chipNote = `This tab is read when you send, by ${through(view, provider, model)}. Remove it, and you’re asked before it’s read.`;
   return (
     <div className={styles.composer}>
+      <BoxEdge box={input} share={share} onShare={setShare} />
       {view.queue.length > 0 && (
         <ul className={styles.queue} aria-label="Waiting to send">
           {view.queue.map((q, i) => (
@@ -1009,6 +1021,8 @@ function Composer({ view, provider, model, draftSeed }: { view: AssistantView; p
         <textarea
           ref={input}
           className={styles.input}
+          data-sized={share === null ? undefined : true}
+          style={share === null ? undefined : ({ '--box-share': share } as CSSProperties)}
           value={text}
           placeholder={view.busy ? 'Add a follow-up…' : 'Ask anything'}
           aria-label="Message"

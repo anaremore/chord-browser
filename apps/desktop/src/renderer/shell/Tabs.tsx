@@ -31,7 +31,8 @@ import {
   isInternalUrl,
   favoritesFor,
   splitMembers,
-  sumCounts,
+  rowMark,
+  sumMarks,
   tabForFavorite,
   unreadWords,
   uuidv7,
@@ -44,7 +45,7 @@ import {
   type SidebarNode,
   type SplitNode,
   type State,
-  type TabCount,
+  type RowMark,
   type TabNode,
 } from '@chord/core';
 import { CollisionPriority } from '@dnd-kit/abstract';
@@ -723,10 +724,10 @@ const indent = (depth: number) => ({ '--depth': Math.min(depth, MAX_VISUAL_DEPTH
  * row's title: a number in a small pill ("99+" past 99), or a dot when it has
  * no number. Screen readers hear it in the row's name ("Telegram, 3 unread").
  */
-function Count({ unread }: { unread: TabCount }) {
+function Count({ unread }: { unread: RowMark }) {
   if (unread === null) return null;
-  return unread === 'dot' ? (
-    <span className={styles.countDot} data-count aria-hidden />
+  return unread === 'dot' || unread === 'asks' ? (
+    <span className={styles.countDot} data-count data-asks={unread === 'asks' || undefined} aria-hidden />
   ) : (
     <span className={styles.count} data-count aria-hidden>
       {countText(unread)}
@@ -735,7 +736,7 @@ function Count({ unread }: { unread: TabCount }) {
 }
 
 /** The count's words, for screen readers: the row's description ("3 unread"), as its other states are. */
-function UnreadWords({ id, unread }: { id: string; unread: TabCount }) {
+function UnreadWords({ id, unread }: { id: string; unread: RowMark }) {
   return unread === null ? null : (
     <span id={`count-${id}`} hidden>
       {unreadWords(unread)}
@@ -744,10 +745,10 @@ function UnreadWords({ id, unread }: { id: string; unread: TabCount }) {
 }
 
 /** A row's description: its state (sound, picture-in-picture, sharing), then its count. */
-const describedBy = (state: string | undefined, id: string, unread: TabCount) => [state, unread === null ? undefined : `count-${id}`].filter(Boolean).join(' ') || undefined;
+const describedBy = (state: string | undefined, id: string, unread: RowMark) => [state, unread === null ? undefined : `count-${id}`].filter(Boolean).join(' ') || undefined;
 
 /** A tile's name with its count's words: "Telegram, 3 unread" (a row's are in its text). */
-const withCount = (name: string, unread: TabCount) => (unread === null ? name : `${name}, ${unreadWords(unread)}`);
+const withCount = (name: string, unread: RowMark) => (unread === null ? name : `${name}, ${unreadWords(unread)}`);
 
 function TabFace({ tab, live, appearance }: { tab: TabNode; live: LiveTab | undefined; appearance: Appearance }) {
   return (
@@ -865,8 +866,8 @@ const TabRow = memo(function TabRow({ tab, live, index, shows, section, depth, p
   const stopLabel = live?.sharing ? 'Stop sharing' : 'Stop sharing this tab';
   // It's making sound (muted, it still is, silently): the slot shows a speaker, unless one of those is there.
   const audible = Boolean(live?.audible) && !sharing && !popped;
-  // The count its page gives itself (unread messages); a sleeping tab has none.
-  const unread = live?.badge ?? null;
+  // The count its page gives itself (unread messages), or that it waits for your answer; a sleeping tab has none.
+  const unread = rowMark(live, isActive);
   const dispatch = api.state.dispatch;
   const close = () => void dispatch({ t: 'tab.close', windowId, nodeId: tab.id });
   // Only a tab whose page is loaded has something to reload.
@@ -992,7 +993,7 @@ const TabRow = memo(function TabRow({ tab, live, index, shows, section, depth, p
 interface FolderRowProps extends RowBase {
   folder: FolderNode;
   /** Closed, the counts of the tabs inside it, added up. */
-  unread: TabCount;
+  unread: RowMark;
   index: number;
   moving: boolean;
   projected: Drop | null;
@@ -1071,7 +1072,7 @@ const FolderRow = memo(function FolderRow({ folder, unread, index, depth, pos, s
 interface SplitRowProps extends RowBase {
   split: SplitNode;
   /** Its tabs' counts, added up (closed; opened, each tab shows its own). */
-  unread: TabCount;
+  unread: RowMark;
   /** As TabRowProps.shows. */
   shows: boolean;
   /** Its tabs, left to right. */
@@ -1160,7 +1161,7 @@ const SplitMemberRow = memo(function SplitMemberRow({ tab, live, depth, pos, siz
   const { windowId, appearance } = ctx;
   const close = () => void api.state.dispatch({ t: 'tab.close', windowId, nodeId: tab.id });
   const audible = Boolean(live?.audible);
-  const unread = live?.badge ?? null;
+  const unread = rowMark(live, focused);
   return (
     <li
       ref={ref}
@@ -1280,7 +1281,7 @@ function FavoriteTile({
   active: boolean;
   sound: TileSound;
   /** Its tab's count (unread messages), on the tile's top corner. */
-  unread: TabCount;
+  unread: RowMark;
   appearance: Appearance;
   windowId: string;
 }) {
@@ -1305,7 +1306,7 @@ function FavoriteTile({
       >
         <Favicon url={favorite.url} title={favorite.title} favicon={favorite.favicon} appearance={appearance} />
         {unread !== null && (
-          <span className={unread === 'dot' ? styles.favoriteCountDot : styles.favoriteCount} data-count aria-hidden>
+          <span className={unread === 'dot' || unread === 'asks' ? styles.favoriteCountDot : styles.favoriteCount} data-count aria-hidden>
             {countText(unread)}
           </span>
         )}
@@ -1348,7 +1349,7 @@ export function FavoritesRow({ state, windowId, activeId, appearance }: { state:
       {favorites.map((favorite, index) => {
         const tab = chordId ? tabForFavorite(state, chordId, favorite.url) : undefined;
         const sound: TileSound = tab && state.live[tab.id]?.audible ? (tab.muted ? 'muted' : 'playing') : null;
-        const unread = (tab && state.live[tab.id]?.badge) ?? null;
+        const unread = rowMark(tab && state.live[tab.id], Boolean(activeId && tab?.id === activeId));
         return (
           <FavoriteTile
             key={favorite.id}
@@ -1874,7 +1875,8 @@ export function SidebarTabs({
           <SplitRow
             key={e.id}
             split={node}
-            unread={sumCounts(panes.map((p) => state.live[p.id]?.badge))}
+            // On screen, its pages' questions are in front of you.
+            unread={sumMarks(panes.map((p) => rowMark(state.live[p.id], panes.some((q) => q.id === activeId))))}
             panes={panes}
             index={e.index}
             shows={shows}

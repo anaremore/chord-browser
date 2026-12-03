@@ -793,7 +793,7 @@ describe('the copy an app has of a chat', () => {
     app.files.write('aaaaaaaa-mine');
     await t.answer('claude', 'Hi.');
     const id = (await app.view()).thread!.id!;
-    // As an import leaves it: the chats in memory are read again, its session goes on.
+    // The chat in memory is read again while its session goes on.
     app.inner.threads.delete(id);
     app.own.drop(id);
     await settle();
@@ -973,6 +973,186 @@ describe('the copy an app has of a chat', () => {
     await vi.waitFor(() => expect(wsl.asked).toHaveLength(1));
     await settle();
     expect(saved(own)).toEqual([{ provider: 'claude', id: 'aaaaaaaa-mine' }]);
+  });
+});
+
+describe('an import (or its Undo) while chats are open (#772)', () => {
+  const cases = (['claude', 'codex', 'ollama'] as const).map((p) => [p] as const);
+  /** A chat that came from a file, the only kind an import can have more for, as the panel opens on it. */
+  const fromFile = (provider: AssistantProvider) =>
+    setup([{ thread: { id: 'file', chordId: 'c1', title: 'From a file', provider, model: provider === 'ollama' ? 'm:1b' : null, providerSessionId: null, scope: 'ask', createdAt: 1, updatedAt: 1, lastUsedAt: Date.now(), importedAt: 5 }, messages: [] }], provider);
+
+  it.each(cases)('%s: the next message in a chat whose app is still running is answered', async (provider) => {
+    const t = fromFile(provider);
+    const app = t.start();
+    await app.inner.opened;
+    await app.act({ do: 'send', text: 'First' });
+    await settle();
+    const first = t.of(provider)[0]!;
+    if (provider !== 'ollama') first.events.onSessionId('aaaaaaaa-mine');
+    await t.answer(provider, 'One.');
+    const id = (await app.view()).thread!.id!;
+    // The file brought a message of this chat.
+    t.threads.get(id)!.messages.push({ id: 'zz', threadId: id, createdAt: Date.now(), body: { role: 'divider', text: 'From the file' } });
+    await app.service.importChanged();
+    expect((await app.view()).messages.map((m) => m.body)).toContainEqual({ role: 'divider', text: 'From the file' });
+    await app.act({ do: 'send', text: 'Second' });
+    await settle();
+    // A session of the chat as it is now, going on with the saved one.
+    expect(t.of(provider)).toHaveLength(2);
+    expect(first.sent).toHaveLength(1);
+    expect(t.of(provider)[1]!.resumeId).toBe(provider === 'ollama' ? null : 'aaaaaaaa-mine');
+    await t.answer(provider, 'Two.');
+    const now = await app.view();
+    expect(now.busy).toBe(false);
+    expect(now.messages.at(-1)!.body).toMatchObject({ role: 'assistant', text: 'Two.', status: 'done' });
+  });
+
+  it.each(cases)('%s: a message still being saved, and one waiting behind it, are both answered', async (provider) => {
+    const t = fromFile(provider);
+    const app = t.start();
+    await app.inner.opened;
+    await app.act({ do: 'send', text: 'First' });
+    await settle();
+    await t.answer(provider, 'One.');
+    // Held as it's saved: sent, its reply not showing yet.
+    const own = app.service as unknown as { persistence: { assistant(op: { op: string; message?: AssistantMessage }): Promise<unknown> } };
+    const real = own.persistence.assistant;
+    let go = () => {};
+    const held = new Promise<void>((r) => (go = r));
+    own.persistence.assistant = async (op) => {
+      if (op.op === 'saveMessage' && op.message!.body.role === 'user') await held;
+      return real(op);
+    };
+    const sent = app.act({ do: 'send', text: 'Second' });
+    await new Promise((r) => setTimeout(r, 10));
+    await app.service.importChanged();
+    await app.act({ do: 'send', text: 'Third' });
+    go();
+    own.persistence.assistant = real;
+    await sent;
+    await settle();
+    // The second's answer is being saved as another import lands: the third waits its turn, and is sent.
+    let next = () => {};
+    const saving = new Promise<void>((r) => (next = r));
+    own.persistence.assistant = async (op) => {
+      if (op.op === 'saveMessage' && op.message!.body.role === 'assistant') await saving;
+      return real(op);
+    };
+    await t.answer(provider, 'Two.');
+    await app.service.importChanged();
+    next();
+    own.persistence.assistant = real;
+    await settle();
+    // Under way in the chat on screen, not in one nobody sees.
+    expect(await app.view()).toMatchObject({ busy: true, queue: [] });
+    await t.answer(provider, 'Three.');
+    const now = await app.view();
+    expect(now).toMatchObject({ busy: false, queue: [] });
+    expect(now.messages.map((m) => ('text' in m.body ? m.body.text : ''))).toEqual(['First', 'One.', 'Second', 'Two.', 'Third', 'Three.']);
+  });
+
+  it.each(cases)('%s: a chat made here is left as it is, its app too', async (provider) => {
+    const t = setup([], provider);
+    const app = t.start();
+    await app.inner.opened;
+    await app.act({ do: 'send', text: 'First' });
+    await settle();
+    await t.answer(provider, 'One.');
+    const id = (await app.view()).thread!.id!;
+    const before = app.inner.threads.get(id);
+    await app.service.importChanged();
+    await app.service.importChanged([{ id: 'another' } as AssistantThread]);
+    expect(app.inner.threads.get(id)).toBe(before);
+    await app.act({ do: 'send', text: 'Second' });
+    await settle();
+    expect(t.of(provider)).toHaveLength(1);
+    await t.answer(provider, 'Two.');
+    expect((await app.view()).messages.at(-1)!.body).toMatchObject({ text: 'Two.' });
+  });
+
+  it('a new chat, nothing sent yet, keeps its image and the app picked for it; the chat it could go back to is gone with an Undo', async () => {
+    const t = await localChat();
+    await t.act(pickClaude);
+    await t.image('a picture');
+    await t.service.importChanged();
+    expect(await t.view()).toMatchObject({ thread: { id: null, provider: 'claude' }, note: NOTE, pendingImages: [{}], continueFrom: { id: t.local } });
+    const { thread } = t.threads.get(t.local)!;
+    t.threads.delete(t.local);
+    await t.service.importChanged([thread]);
+    expect(await t.view()).toMatchObject({ thread: { id: null, provider: 'claude' }, pendingImages: [{}], continueFrom: null });
+  });
+
+  it.each(cases)('%s: a chat read twice at once is one chat, and the message in it is answered where it shows', async (provider) => {
+    const t = fromFile(provider);
+    const app = t.start();
+    await app.inner.opened;
+    await app.view();
+    await app.service.importChanged();
+    // Enter reads the chat; so does what the panel shows, which is slower.
+    const own = app.service as unknown as { persistence: { assistant(op: { op: string }): Promise<unknown> } };
+    const real = own.persistence.assistant;
+    let go = () => {};
+    const slow = new Promise<void>((r) => (go = r));
+    let reads = 0;
+    own.persistence.assistant = async (op) => {
+      if (op.op === 'thread' && ++reads === 2) await slow;
+      return real(op);
+    };
+    const sent = app.act({ do: 'send', text: 'First' });
+    const shown = app.view();
+    await sent;
+    go();
+    await shown;
+    await settle();
+    expect(reads).toBe(2);
+    expect((await app.view()).busy).toBe(true);
+    await t.answer(provider, 'One.');
+    await app.act({ do: 'send', text: 'Second' });
+    await settle();
+    await t.answer(provider, 'Two.');
+    expect((await app.view()).messages.map((m) => ('text' in m.body ? m.body.text : ''))).toEqual(['First', 'One.', 'Second', 'Two.']);
+  });
+
+  it('a new chat asked for twice at once is one too', async () => {
+    const t = setup([], 'claude');
+    const app = t.start();
+    await app.inner.opened;
+    const own = app.service as unknown as { persistence: { assistant(op: { op: string }): Promise<unknown> } };
+    const real = own.persistence.assistant;
+    let go = () => {};
+    const slow = new Promise<void>((r) => (go = r));
+    let asked = 0;
+    own.persistence.assistant = async (op) => {
+      const found = await real(op);
+      // What it found is from before the message.
+      if (op.op === 'threads' && ++asked === 2) await slow;
+      return found;
+    };
+    const sent = app.act({ do: 'send', text: 'First' });
+    const shown = app.view();
+    await sent;
+    go();
+    await shown;
+    await settle();
+    await t.answer('claude', 'One.');
+    expect((await app.view()).messages).toHaveLength(2);
+  });
+
+  it.each(cases)('%s: a session that answers into the chat as it was before is never given the next message', async (provider) => {
+    const t = setup([], provider);
+    const app = t.start();
+    await app.inner.opened;
+    await app.act({ do: 'send', text: 'First' });
+    await settle();
+    await t.answer(provider, 'One.');
+    // However it came to be read again, with its session going on.
+    app.inner.threads.delete((await app.view()).thread!.id!);
+    await app.act({ do: 'send', text: 'Second' });
+    await settle();
+    expect(t.of(provider)).toHaveLength(2);
+    await t.answer(provider, 'Two.');
+    expect((await app.view()).messages.at(-1)!.body).toMatchObject({ text: 'Two.' });
   });
 });
 

@@ -7,11 +7,17 @@
  * every count with Settings → General.
  */
 import { hostOf, routeHost } from './links';
-import type { ChordId, NodeId, State, TabCountsSettings } from './model';
+import type { ChordId, LiveTab, NodeId, State, TabCountsSettings } from './model';
 import { nodeOf } from './nodes';
 
 /** What a tab shows: a number, a dot (the page set a badge with no number), or nothing. */
 export type TabCount = number | 'dot' | null;
+
+/** What a tab's row shows: its count, or that its page waits for your answer (#240), which matters more. */
+export type RowMark = TabCount | 'asks';
+
+/** A tab's mark on its row. `shown`: the tab is the one you're looking at, its question in front of you. */
+export const rowMark = (live: Pick<LiveTab, 'badge' | 'asking'> | null | undefined, shown = false): RowMark => (live?.asking && !shown ? 'asks' : (live?.badge ?? null));
 
 /** How many hosts counts can be hidden for. */
 const MAX_COUNT_OFF_SITES = 500;
@@ -68,15 +74,21 @@ export function sumCounts(counts: Iterable<TabCount | undefined>): TabCount {
   return sum > 0 ? sum : dot ? 'dot' : null;
 }
 
+/** Several rows' marks as one (a closed folder, a split): a page asking first, else their counts. */
+export function sumMarks(marks: readonly RowMark[]): RowMark {
+  return marks.includes('asks') ? 'asks' : sumCounts(marks as readonly TabCount[]);
+}
+
 /** The count's text on a tab ("3", "99+"), empty for a dot. */
-export function countText(count: TabCount): string {
-  if (count === null || count === 'dot') return '';
+export function countText(count: RowMark): string {
+  if (count === null || count === 'dot' || count === 'asks') return '';
   return count > COUNT_SHOWN_MAX ? `${COUNT_SHOWN_MAX}+` : String(count);
 }
 
 /** What a screen reader hears after the tab's name: "3 unread", "unread". */
-export function unreadWords(count: TabCount): string {
+export function unreadWords(count: RowMark): string {
   if (count === null) return '';
+  if (count === 'asks') return 'waiting for your answer';
   return count === 'dot' ? 'unread' : `${count > COUNT_SHOWN_MAX ? `more than ${COUNT_SHOWN_MAX}` : count} unread`;
 }
 
@@ -97,27 +109,28 @@ export function appCount(state: Pick<State, 'live' | 'nodes'>): TabCount {
   return sumCounts(bySite.values());
 }
 
-/** The counts of the tabs inside a folder or a split, any depth down: what it shows closed. */
-export function countWithin(state: State, ancestorId: NodeId): TabCount {
-  const counts: TabCount[] = [];
+/** The marks of the tabs inside a folder or a split, any depth down, as one: what it shows closed. */
+export function countWithin(state: State, ancestorId: NodeId): RowMark {
+  const counts: RowMark[] = [];
   for (const [id, live] of Object.entries(state.live)) {
-    if (live.badge === null) continue;
+    const mark = rowMark(live);
+    if (mark === null) continue;
     for (let node = nodeOf(state, id); node?.parentId; node = nodeOf(state, node.parentId)) {
       if (node.parentId === ancestorId) {
-        counts.push(live.badge);
+        counts.push(mark);
         break;
       }
     }
   }
-  return sumCounts(counts);
+  return sumMarks(counts);
 }
 
-/** The chords with a tab showing a count: the switcher marks them with a dot. */
+/** The chords with a tab showing a count, or waiting for your answer: the switcher marks them with a dot. */
 export function chordsWithCounts(state: State): Set<ChordId> {
   const chords = new Set<ChordId>();
   for (const [id, live] of Object.entries(state.live)) {
     const node = nodeOf(state, id);
-    if (live.badge !== null && node) chords.add(node.chordId);
+    if (rowMark(live) !== null && node) chords.add(node.chordId);
   }
   return chords;
 }
