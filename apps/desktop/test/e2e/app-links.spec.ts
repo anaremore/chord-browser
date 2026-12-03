@@ -29,7 +29,7 @@ test.beforeAll(async () => {
     const pages: Record<string, string> = {
       '/': `<title>Page</title><a id="own" href="${KIND}:own">open</a>`,
       '/join': `<title>Join</title><button id="more">Join again</button><script>let n = 0; const go = () => { location.href = '${OPENS}:meeting?n=' + ++n; }; go(); more.onclick = go;</script>`,
-      '/links': `<title>Links</title><a id="link" href='${OPENS}:a b"c&d=$(e)'>open</a><a id="away" href="${other}/to?u=${OPENS}:sent">away</a><a id="none" href="${KIND}:x">none</a><a id="refused" href="ssh://example.com">ssh</a><button id="where" onclick="navigator.geolocation.getCurrentPosition(() => {}, () => {})">where</button><button id="full" onclick="document.documentElement.requestFullscreen()">full</button>`,
+      '/links': `<title>Links</title><a id="link" href='${OPENS}:a b"c&d=$(e)'>open</a><a id="away" href="${other}/to?u=${OPENS}:sent">away</a><a id="none" href="${KIND}:x">none</a><a id="refused" href="ssh://example.com">ssh</a><a id="mail" href="mailto:a@example.com?subject=Hi,attachment=/etc/passwd&attach=/etc/passwd">mail</a><button id="where" onclick="navigator.geolocation.getCurrentPosition(() => {}, () => {})">where</button><button id="full" onclick="document.documentElement.requestFullscreen()">full</button>`,
       '/opens': `<title>Opens</title><button id="open" onclick="window.open('/join'); setTimeout(() => { location.href = '${OPENS}:opener'; }, 1500)">open</button>`,
       '/frames': `<title>Frames</title><iframe src="${other}/frame"></iframe>`,
       '/frame': `<a id="own" href="${OPENS}:frame">own</a><br><a id="top" target="_top" href="${OPENS}:top">top</a><br><a id="blank" target="_blank" href="${OPENS}:blank">blank</a>`,
@@ -171,6 +171,15 @@ test('whose link it is: a redirect’s own site; never another site’s frame, i
     await card.page().waitForTimeout(MEANT_MS);
     await card.getByRole('button', { name: `Open ${program.name}` }).click();
     await expect.poll(() => program.got().slice(before), { timeout: 15_000 }).toEqual([`${OPENS}:a%20b%22c&d=$(e)`]);
+    // A mail link, where the system's own way could take its words for a file to attach (main/app-links/open.ts).
+    if (process.platform === 'linux') {
+      await tab.locator('#mail').click();
+      await expect(card).toContainText(`Open ${program.name}?`);
+      await card.page().waitForTimeout(MEANT_MS);
+      await card.getByRole('button', { name: `Open ${program.name}` }).click();
+      await expect.poll(() => program.got().slice(before + 1), { timeout: 15_000 }).toEqual(['mailto:a@example.com?subject=Hi%2Cattachment=%2Fetc%2Fpasswd']);
+    }
+    const after = program.got().length;
     // A kind that's never opened: nothing at all.
     await tab.locator('#refused').click();
     await tab.waitForTimeout(NONE_MS);
@@ -185,7 +194,7 @@ test('whose link it is: a redirect’s own site; never another site’s frame, i
       await frames.waitForTimeout(NONE_MS);
       await expect(card, id).toHaveCount(0);
     }
-    expect(program.got().length).toBe(before + 1);
+    expect(program.got().length).toBe(after);
     expect(frames.url()).toBe(`${origin}/frames`);
   } finally {
     await app.close();

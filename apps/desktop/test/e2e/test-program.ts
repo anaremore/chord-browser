@@ -32,8 +32,9 @@ export function installTestProgram(): TestProgram {
     mkdirSync(folder, { recursive: true });
     const icon = join(dir, 'icon.png');
     writeFileSync(icon, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64'));
-    writeFileSync(file, `[Desktop Entry]\nType=Application\nName=Chord Test Program\nExec=${process.execPath} ${script} %u\nIcon=${icon}\nMimeType=x-scheme-handler/${KIND};\nNoDisplay=true\n`);
-    execFileSync('xdg-mime', ['default', 'chord-e2e-program.desktop', `x-scheme-handler/${KIND}`]);
+    writeFileSync(file, `[Desktop Entry]\nType=Application\nName=Chord Test Program\nExec=${process.execPath} ${script} %u\nIcon=${icon}\nMimeType=x-scheme-handler/${KIND};x-scheme-handler/mailto;\nNoDisplay=true\n`);
+    // Mail links too: Chord opens them its own way here (main/app-links/open.ts).
+    execFileSync('xdg-mime', ['default', 'chord-e2e-program.desktop', `x-scheme-handler/${KIND}`, 'x-scheme-handler/mailto']);
     return { name: 'Chord Test Program', got: args, remove: () => rmSync(file, { force: true }) };
   }
   if (process.platform === 'win32') {

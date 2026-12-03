@@ -1,8 +1,10 @@
 /** Links that open another program (#712): the rules, with no effects. The rows are S22's checklist and what was measured (docs/decisions/S22-app-links). */
-import { describe, expect, it } from 'vitest';
+import type { Shell } from 'electron';
+import { describe, expect, it, vi } from 'vitest';
 import { appLink, escapeForProgram } from '../../src/main/app-links/address';
 import { askerOf, type Navigation } from '../../src/main/app-links/asker';
 import { CHROME_REFUSES, mayAsk } from '../../src/main/app-links/kinds';
+import { openLink } from '../../src/main/app-links/open';
 import { kindName, programName } from '../../src/main/app-links/program';
 
 describe('which kinds may be asked about (C)', () => {
@@ -181,5 +183,22 @@ describe('the program (A7, B6, B7)', () => {
   it('a kind on the card isn’t without end', () => {
     expect(kindName('zoommtg')).toBe('zoommtg');
     expect(kindName('a'.repeat(33))).toBe(`${'a'.repeat(31)}…`);
+  });
+});
+
+describe('opened (D3)', () => {
+  const opened = async (kind: string, address: string, platform: NodeJS.Platform, problem = '') => {
+    const shell = { openExternal: vi.fn<Shell['openExternal']>(async () => undefined), openPath: vi.fn<Shell['openPath']>(async () => problem) };
+    const result = await openLink({ kind, address }, shell, platform).then(() => 'opened', (error: Error) => error.message);
+    return { result, external: shell.openExternal.mock.calls.flat(), path: shell.openPath.mock.calls.flat() };
+  };
+  it('by the system’s own way; a mail link on Linux never by `xdg-email`, and with no folder in it', async () => {
+    const mail = 'mailto:a/b@x?body=https://example.com/';
+    for (const platform of ['darwin', 'win32'] as const) expect(await opened('mailto', mail, platform)).toEqual({ result: 'opened', external: [mail], path: [] });
+    expect(await opened('zoommtg', 'zoommtg://a/b', 'linux')).toEqual({ result: 'opened', external: ['zoommtg://a/b'], path: [] });
+    expect(await opened('mailto', mail, 'linux')).toEqual({ result: 'opened', external: [], path: ['mailto:a%2Fb@x?body=https:%2F%2Fexample.com%2F'] });
+  });
+  it('one that failed is said, without the address', async () => {
+    expect((await opened('mailto', 'mailto:a@x', 'linux', 'Failed to open mailto:a@x')).result).toBe('xdg-open');
   });
 });

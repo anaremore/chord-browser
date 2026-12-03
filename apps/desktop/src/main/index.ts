@@ -57,6 +57,7 @@ import { DownloadManager } from './downloads';
 import { WebStore } from './extensions/webstore';
 import { observeContextMenusForTests, type ObservedItem } from './context-menu';
 import { linuxIcon, linuxProgram } from './app-links/linux-program';
+import { openLink } from './app-links/open';
 import { PermissionBroker } from './permissions';
 import { ScreenShareBroker, systemPickerFor } from './screen-share';
 import { AuthBroker } from './http-auth';
@@ -1126,7 +1127,7 @@ if (!app.requestSingleInstanceLock()) {
           const { icon } = await app.getApplicationInfoForProtocol(`${kind}:x`);
           return icon.isEmpty() ? null : icon.toDataURL();
         },
-        open: ({ address }) => shell.openExternal(address),
+        open: (link) => openLink(link, shell),
       },
       screenShare,
       httpAuth,
