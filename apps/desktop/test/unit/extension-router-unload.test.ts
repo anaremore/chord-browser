@@ -20,6 +20,16 @@ vi.mock('electron', () => ({
 }));
 vi.mock('../../src/main/ipc', () => ({ send: () => {} }));
 vi.mock('../../src/main/extensions/popup', () => ({ ExtensionPopup: class {} }));
+/** The extension's hidden page (main/extension-page.ts): the stand-in session answers it, as Chromium would. */
+vi.mock('../../src/main/extension-page', () => ({
+  ExtensionPages: class {
+    constructor(private readonly session: { page(): Promise<Record<string, string>> }) {}
+    blank() {
+      return this.session.page();
+    }
+    close() {}
+  },
+}));
 vi.mock('../../src/main/proxy', () => ({ proxies: { takenOrHeld: () => null } }));
 type Router = {
   addListener(event: unknown, from: unknown, extensionId: string, eventName: string): void;
@@ -41,9 +51,6 @@ vi.mock('@chord/chrome-extensions', async () => {
       on() {}
       dispatchRuntimeInstalled(id: string, details: unknown) {
         return this.router.queueAndSendEvent(id, 'runtime.onInstalled', details);
-      }
-      enableStaticRulesets(id: string, ids: string[]) {
-        return this.router.queueAndSendEvent(id, 'chord.enableStaticRulesets', ids);
       }
     },
   };
@@ -79,6 +86,12 @@ function makeSession(world: World, b: Behaviour) {
   let behaviour = b;
   const unloaded: ((event: unknown, ext: unknown) => void)[] = [];
   const session = {
+    page: async () => {
+      if (!loaded) throw new Error('ERR_BLOCKED_BY_CLIENT');
+      world.rulesetSends++;
+      world.rulesetOn = true;
+      return {};
+    },
     router: undefined as undefined | Router,
     extensions: {
       on: (name: string, fn: (event: unknown, ext: unknown) => void) => void (name === 'extension-unloaded' && unloaded.push(fn)),
@@ -88,7 +101,7 @@ function makeSession(world: World, b: Behaviour) {
           name: 'Sim',
           version: behaviour.version,
           path,
-          manifest: { background: { service_worker: 'sw.js' }, declarative_net_request: { rule_resources: [{ id: 'r1', enabled: true }] } },
+          manifest: { manifest_version: 3, background: { service_worker: 'sw.js' }, declarative_net_request: { rule_resources: [{ id: 'r1', enabled: true }] } },
         };
         loadedAt = Date.now();
         up = false;
@@ -109,8 +122,7 @@ function makeSession(world: World, b: Behaviour) {
         if (!loaded || Date.now() - loadedAt < (behaviour.startableAfterMs ?? 0)) throw new Error('Failed to start service worker.');
         if (!up) {
           up = true;
-          // The library's preload in the worker listens for the rulesets request; the extension's own script may listen for onInstalled.
-          session.router!.addListener({ type: 'service-worker' }, OWN, ID, 'chord.enableStaticRulesets');
+          // The extension's own script may listen for onInstalled.
           const mine = loaded;
           if (behaviour.listens) {
             setTimeout(() => {
@@ -121,10 +133,6 @@ function makeSession(world: World, b: Behaviour) {
         return {
           send: (ipc: string, _id: string, ...args: unknown[]) => {
             if (ipc === 'crx-runtime.onInstalled') world.installs.push(args[0]);
-            if (ipc === 'crx-chord.enableStaticRulesets') {
-              world.rulesetSends++;
-              world.rulesetOn = true;
-            }
           },
         };
       },
@@ -220,8 +228,9 @@ describe('an unloaded extension’s events waiting for a listener are dropped (#
     // On #541's head: [install, update]: 1.0's unheard install reached 2.0.
     expect(world.installs).toEqual([{ reason: 'update', previousVersion: '1.0' }]);
     expect(record()?.notifiedVersion).toBe('2.0');
-    expect(world.rulesetSends).toBe(1);
-    expect(world.rulesetOn).toBe(false);
+    // A new version starts from its manifest (#686), as in Chrome: its ruleset is on again, though 1.0 had turned it off.
+    expect(world.rulesetSends).toBe(2);
+    expect(world.rulesetOn).toBe(true);
   });
 
   it('G: 1.0 and 2.0 never listen; 3.0 does: it hears only its own update', async () => {

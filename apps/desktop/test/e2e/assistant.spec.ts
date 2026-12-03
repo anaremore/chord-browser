@@ -14,7 +14,7 @@ import { _electron as electron, expect, test, type ElectronApplication, type Loc
 import { ASSISTANT_WORLD, EXTRACT_SCRIPT } from '../../src/main/assistant/extract';
 import { formScripts } from '../../src/main/assistant/forms';
 import { buildPdf, SAMPLE_PDF_PAGES } from '../fixtures/pdf';
-import { isOverlay, isPopover, isSettings, isShell, newPage, pageWhere } from './a11y-kit';
+import { isOverlay, isPopover, isSettings, isShell, newPage, pageWhere, setReducedMotion } from './a11y-kit';
 import { failOnMainErrors, watchForMainErrors } from './main-errors';
 
 failOnMainErrors();
@@ -174,6 +174,8 @@ async function launch(setup: Setup, home: string, env: Record<string, string> = 
     // No Codex in these tests (a path that doesn't exist).
     CHORD_ASSISTANT_CODEX: join(setup.config, 'no-codex'),
     CLAUDE_CONFIG_DIR: setup.config,
+    // Nor an Ollama: one running on this computer isn't asked.
+    OLLAMA_HOST: `127.0.0.1:${closedPort}`,
     ...env,
   };
   delete childEnv['ELECTRON_RUN_AS_NODE'];
@@ -1007,8 +1009,11 @@ test('The assistant makes images with Codex: Claude says it can’t and offers C
     // Claude can't: it says so, and the reply offers Codex, which is asked again and makes it.
     await send(panel, 'draw a cartoon of this page');
     await expect(panel.getByText("Claude can't make images.")).toBeVisible();
+    expect(sessionFiles(setup)).toHaveLength(1);
     await panel.getByRole('button', { name: 'Make it with Codex' }).click();
     await expect(panel.getByText('Switched to Codex')).toBeVisible();
+    // Claude's copy of the chat goes with the switch: the chat won't have its id to delete it by (#735).
+    await expect.poll(() => sessionFiles(setup)).toEqual([]);
     await expect(panel.getByRole('status').filter({ hasText: 'Making an image…' })).toBeVisible();
     await expect(made(panel)).toBeVisible();
     await expect.poll(() => made(panel).evaluate((img) => (img as HTMLImageElement).naturalWidth)).toBe(64);
@@ -1181,6 +1186,331 @@ test('the message box grows with its text, wrapped lines too, up to 40% of the p
     await box.fill(lines);
     expect((await size()).height).toBeGreaterThan(one);
     expect(await chat.evaluate((el) => el.scrollTop)).toBe(200);
+  } finally {
+    await app.close();
+  }
+});
+
+/** Where it is once it's still: a window resized moves it over a few frames. */
+async function still(what: Locator): Promise<{ x: number; y: number; width: number; height: number }> {
+  let last = '';
+  await expect.poll(async () => (last === (last = JSON.stringify(await what.boundingBox())) ? 'still' : 'moving'), { intervals: [100] }).toBe('still');
+  return JSON.parse(last);
+}
+
+test('the line above the message box makes it taller, a share of the panel, till you put it back; by keyboard too', async () => {
+  for (const appearance of ['light', 'dark']) {
+    const setup = fresh();
+    const app = await launch(setup, '/article', { CHORD_APPEARANCE: appearance });
+    try {
+      const shell = await shellOf(app);
+      const panel = await openAssistant(shell);
+      await setUp(panel);
+      const box = panel.getByRole('textbox', { name: 'Message' });
+      const edge = panel.getByRole('separator', { name: 'Message box height' });
+      const height = () => box.evaluate((el: HTMLElement) => el.offsetHeight);
+      const tall = () => panel.evaluate((el) => el.clientHeight);
+      const capture = (name: string) => panel.screenshot({ path: resolve(capturesDir, `assistant-edge-${appearance}-${name}.png`) });
+      await expect(box).toBeVisible();
+      const one = await height();
+      await expect(edge).toHaveAttribute('aria-valuetext', 'As tall as its text');
+      await expect(edge).toHaveAttribute('aria-valuenow', String(Math.round((one / (await tall())) * 100)));
+      await shell.mouse.move(300, 300);
+      // The panel slides in: pictured once it's still.
+      let last = '';
+      await expect.poll(async () => (last === (last = JSON.stringify(await panel.boundingBox())) ? 'still' : 'moving'), { intervals: [100] }).toBe('still');
+      await capture('1-rest');
+
+      const at = (await edge.boundingBox())!;
+      const [x, y] = [at.x + at.width / 2, at.y + at.height / 2];
+      await shell.mouse.move(x, y);
+      await shell.waitForTimeout(300);
+      await capture('2-hovered');
+      await shell.mouse.down();
+      await shell.mouse.move(x, y - 60);
+      await shell.mouse.move(x, y - 120);
+      await capture('3-dragged');
+      await shell.mouse.up();
+      await expect.poll(height).toBe(one + 120);
+      // Its text changes nothing now; and it's the same when the panel comes back, as a share.
+      await box.fill(Array.from({ length: 40 }, (_, i) => `line ${i}`).join('\n'));
+      expect(await height()).toBe(one + 120);
+      await box.fill('');
+      const share = (await height()) / (await tall());
+      await runAction(shell, 'assistant.toggle');
+      await expect(panel).toHaveCount(0);
+      await runAction(shell, 'assistant.toggle');
+      await expect.poll(height).toBe(one + 120);
+      await app.evaluate(({ BaseWindow }) => {
+        const [window] = BaseWindow.getAllWindows();
+        const size = window!.getSize();
+        window!.setSize(size[0]!, size[1]! - 200);
+      });
+      await expect.poll(async () => Math.abs((await height()) - share * (await tall())) < 1.5 && (await height()) < one + 110).toBe(true);
+
+      // No further than 60% of the panel, nor less than one line.
+      const drag = async (by: number) => {
+        const now = await still(edge);
+        await shell.mouse.move(now.x + 100, now.y + now.height / 2);
+        await shell.mouse.down();
+        await shell.mouse.move(now.x + 100, now.y + now.height / 2 + by, { steps: 4 });
+        await shell.mouse.up();
+      };
+      // As tall as the screen lets it: macOS keeps a window on its screen, and CI's is too small for 900 px.
+      await app.evaluate(({ BaseWindow }) => { const [w] = BaseWindow.getAllWindows(); w!.setSize(w!.getSize()[0]!, 900); });
+      // So on Linux and Windows there's always room for the 60%.
+      if (process.platform !== 'darwin') await expect.poll(tall).toBeGreaterThan(800);
+      await still(panel);
+      const roomy = (await tall()) > 800;
+      await drag(-2000);
+      // 60%, where there's room for it; otherwise what a screen reader hears is the most.
+      const values = async () => Promise.all(['aria-valuenow', 'aria-valuemax'].map(async (name) => Number(await edge.getAttribute(name))));
+      await expect.poll(async () => { const [now, limit] = await values(); return now === limit; }).toBe(true);
+      const [most] = await values();
+      if (roomy) expect(most).toBe(60);
+      else expect(most).toBeLessThanOrEqual(60);
+      await expect(edge).toHaveAttribute('aria-valuetext', `${most}% of the panel`);
+      const full = await height();
+      // To the pixel where it's 60%; a screen reader's number is a whole one.
+      expect(Math.abs(full - (most! / 100) * (await tall()))).toBeLessThan(roomy ? 1.5 : 0.005 * (await tall()) + 1.5);
+      // As short as a window can be: the chat keeps some of it.
+      const size = await app.evaluate(({ BaseWindow }) => {
+        const [window] = BaseWindow.getAllWindows();
+        const was = window!.getSize();
+        window!.setSize(was[0]!, 480);
+        return was;
+      });
+      // The panel fills the window but for its edges; on macOS there's no title strip above it, so it's 472 there.
+      await expect.poll(tall).toBeLessThan(480);
+      // What's between the reading choice and the line is the chat's: a quarter of the panel, up to 112 px (its least in
+      // Assistant.module.css), less the few pixels the line lies over it. On macOS the panel is tall enough for the 112.
+      const gap = async () => {
+        const reads = (await panel.getByRole('button', { name: 'Reads this tab' }).boundingBox())!;
+        return (await edge.boundingBox())!.y - (reads.y + reads.height);
+      };
+      expect(await gap()).toBeGreaterThan(Math.min(112, 0.25 * (await tall())) - 5);
+      // A screen reader hears the limit there is now; and asking for more takes nothing away.
+      await expect.poll(async () => { const [now, least] = await values(); return now === least && least! < most!; }).toBe(true);
+      await edge.press('ArrowUp');
+      // All of the box is there, Send too.
+      const send = (await panel.getByRole('button', { name: 'Send' }).boundingBox())!;
+      const whole = (await panel.boundingBox())!;
+      expect(send.y + send.height).toBeLessThan(whole.y + whole.height);
+      await capture('5-short');
+      await app.evaluate(({ BaseWindow }, [width, height]) => BaseWindow.getAllWindows()[0]!.setSize(width!, height!), size);
+      await expect.poll(async () => Math.abs((await height()) - full) < 1.5).toBe(true);
+      // Dragged down to one line it grows by itself again, as it does after a double-click.
+      const grows = async () => {
+        await expect(edge).toHaveAttribute('aria-valuetext', 'As tall as its text');
+        expect(await height()).toBe(one);
+        await box.fill(Array.from({ length: 5 }, (_, i) => `line ${i}`).join('\n'));
+        expect(await height()).toBeGreaterThan(one * 3);
+        await box.fill('');
+      };
+      await drag(2000);
+      await grows();
+      await drag(-60);
+      await expect.poll(height).toBe(one + 60);
+      await edge.dblclick();
+      await grows();
+
+      // The keyboard: it's there by Tab, before what's in the message's own part.
+      await box.focus();
+      for (let i = 0; i < 4 && !(await edge.evaluate((el) => el === document.activeElement)); i++) await shell.keyboard.press('Shift+Tab');
+      await expect(edge).toBeFocused();
+      await edge.press('ArrowUp');
+      expect(await height()).toBe(one + 16);
+      await edge.press('Shift+ArrowUp');
+      expect(await height()).toBe(one + 80);
+      await edge.press('ArrowDown');
+      expect(await height()).toBe(one + 64);
+      for (const modifier of ['Control', 'Alt', 'Meta']) await edge.press(`${modifier}+ArrowUp`);
+      expect(await height()).toBe(one + 64);
+      await capture('4-keyboard');
+      await edge.press('Enter');
+      await grows();
+      // One press on a box of one line changes nothing, and it still grows.
+      await edge.press('ArrowDown');
+      await grows();
+    } finally {
+      await app.close();
+    }
+  }
+});
+
+test('a tall message box leaves room: a waiting card’s answers, what’s queued, Send and Stop, and the chat where it was', async () => {
+  const app = await launch(fresh(), '/article');
+  try {
+    const shell = await shellOf(app);
+    const panel = await openAssistant(shell);
+    await panel.getByRole('button', { name: 'Use this' }).first().click();
+    const edge = panel.getByRole('separator', { name: 'Message box height' });
+    const chat = panel.getByRole('log', { name: 'Conversation' });
+    const size = (height: number) => app.evaluate(({ BaseWindow }, h) => { const [w] = BaseWindow.getAllWindows(); w!.setSize(w!.getSize()[0]!, h); }, height);
+    const pull = async (by: number) => {
+      const at = await still(edge);
+      await shell.mouse.move(at.x + 100, at.y + at.height / 2);
+      await shell.mouse.down();
+      await shell.mouse.move(at.x + 100, at.y + at.height / 2 + by, { steps: 5 });
+      await shell.mouse.up();
+    };
+    /** Nothing of it is cut off by the panel, or by what's around it. */
+    const whole = (name: string) =>
+      expect
+        .poll(async () => {
+          const button = panel.getByRole('button', { name, exact: true }).last();
+          const at = await button.boundingBox();
+          if (!at) return 'not there';
+          return button.evaluate((el) => {
+            const r = el.getBoundingClientRect();
+            return [r.top + 2, r.bottom - 2].every((y) => el.contains(document.elementFromPoint(r.left + r.width / 2, y))) ? 'whole' : 'cut off';
+          });
+        }, { message: name })
+        .toBe('whole');
+    // With the first-use note above: the least room there is.
+    await pull(-2000);
+    // (On a small screen macOS gives less than 820: then it's that much harder.)
+    for (const height of [820, 700]) {
+      await size(height);
+      await whole('Send');
+    }
+    await panel.screenshot({ path: resolve(capturesDir, 'assistant-edge-tall-first-use.png') });
+    await panel.getByRole('button', { name: 'Got it' }).click();
+    await size(820);
+
+    // A chat with messages: at its end it stays there as the box is dragged, and otherwise where it was.
+    await edge.dblclick();
+    await send(panel, Array.from({ length: 80 }, (_, i) => `line ${i}`).join('\n'));
+    await expect(panel.getByRole('button', { name: 'Send' })).toBeVisible();
+    const fromEnd = () => chat.evaluate((el) => Math.round(el.scrollHeight - el.scrollTop - el.clientHeight));
+    await expect.poll(fromEnd).toBeLessThanOrEqual(1);
+    await pull(-200);
+    await expect.poll(fromEnd).toBeLessThanOrEqual(1);
+    // You scroll up in the very frame the box changes: it's yours.
+    await edge.evaluate((el) => {
+      el.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true, cancelable: true }));
+      document.querySelector('[role=log]')!.scrollTop = 200;
+    });
+    await expect(panel.getByRole('button', { name: 'Jump to latest' })).toBeVisible();
+    expect(await chat.evaluate((el) => el.scrollTop)).toBe(200);
+    await pull(-100);
+    expect(await chat.evaluate((el) => el.scrollTop)).toBe(200);
+
+    // At its limit, then a card waits, and messages queue.
+    await panel.getByRole('button', { name: 'Jump to latest' }).click();
+    await pull(-2000);
+    await send(panel, 'list my tabs');
+    await expect(panel.getByRole('group', { name: 'Asking permission' })).toBeVisible();
+    await panel.screenshot({ path: resolve(capturesDir, 'assistant-edge-tall-card.png') });
+    for (const name of ['Allow once', 'No', 'Stop']) await whole(name);
+    for (let i = 0; i < 6; i++) await send(panel, `then this, ${i}`);
+    await expect(panel.getByRole('list', { name: 'Waiting to send' }).getByRole('listitem')).toHaveCount(6);
+    for (const height of [820, 700]) {
+      await size(height);
+      for (const name of ['Allow once', 'Stop']) await whole(name);
+    }
+    await panel.screenshot({ path: resolve(capturesDir, 'assistant-edge-tall-queue.png') });
+  } finally {
+    await app.close();
+  }
+});
+
+test('what you type belongs to the chat you typed it in, also when you leave it at once (#775)', async () => {
+  const app = await launch(fresh(), '/article');
+  try {
+    const shell = await shellOf(app);
+    const panel = await openAssistant(shell);
+    await setUp(panel);
+    const box = panel.getByRole('textbox', { name: 'Message' });
+    type Act = { do: string; threadId?: string };
+    /** Typed, and then these, all in one task: sooner than any save that waits. */
+    const typeAnd = (text: string, ...then: Act[]) =>
+      box.evaluate(
+        (el: HTMLTextAreaElement, [value, acts]) => {
+          Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(el, value);
+          el.dispatchEvent(new InputEvent('input', { bubbles: true }));
+          for (const act of acts) void (window as unknown as { chord: { assistant: { act(a: unknown): Promise<void> } } }).chord.assistant.act(act);
+        },
+        [text, then] as const,
+      );
+    const chat = () => shell.evaluate(() => (window as unknown as { chord: { assistant: { view(): Promise<{ thread: { id: string | null } | null }> } } }).chord.assistant.view().then((v) => v.thread?.id ?? ''));
+    const open = async (threadId: string) => {
+      await typeAnd(await box.inputValue(), { do: 'open', threadId });
+      await expect.poll(chat).toBe(threadId);
+    };
+    const ids: string[] = [];
+    for (const text of ['First chat', 'Second chat']) {
+      await typeAnd('', { do: 'new' });
+      // On screen, not only in main: what's written before that is the last one's.
+      await expect(panel.getByRole('button', { name: 'Summarize this page' })).toBeVisible();
+      await send(panel, text);
+      await expect(panel.getByText('Hello from the fake.')).toBeVisible();
+      await expect(panel.getByRole('button', { name: 'Send', exact: true })).toBeVisible();
+      ids.push(await chat());
+    }
+    const [first, second] = ids as [string, string];
+
+    // From one chat to another, and back.
+    await typeAnd('for the second', { do: 'open', threadId: first });
+    await expect(panel.getByText('First chat').first()).toBeVisible();
+    await expect(box).toHaveValue('');
+    await typeAnd('for the first', { do: 'open', threadId: second });
+    await expect(box).toHaveValue('for the second');
+    await open(first);
+    await expect(box).toHaveValue('for the first');
+
+    // From a new one, which has no id yet.
+    await typeAnd('for the first', { do: 'new' });
+    await expect(box).toHaveValue('');
+    await typeAnd('for a new one', { do: 'open', threadId: second });
+    await expect(box).toHaveValue('for the second');
+    await open(first);
+    await expect(box).toHaveValue('for the first');
+    await typeAnd('for the first', { do: 'new' });
+    await expect(box).toHaveValue('for a new one');
+
+    // The panel closes: what's in the box is kept as it starts to, before its slide and before any save that waits. With
+    // reduced motion (CI's Windows and macOS ask for it) it's gone at once, and what's in it is kept as it goes.
+    for (const reduced of [false, true]) {
+      await setReducedMotion(app, shell, reduced);
+      await shell.emulateMedia({ reducedMotion: reduced ? 'reduce' : 'no-preference' });
+      const text = reduced ? 'for a new one, and the last of it' : 'for a new one, and still more';
+      const kept = await box.evaluate(async (el: HTMLTextAreaElement, [typed, slides]) => {
+        const { assistant } = (window as unknown as { chord: { assistant: { act(a: unknown): Promise<void>; view(): Promise<{ draft: string }> } } }).chord;
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(el, typed);
+        el.dispatchEvent(new InputEvent('input', { bubbles: true }));
+        await assistant.act({ do: 'toggle' });
+        // While the box is still there, sliding out; or, where nothing slides, well before a save that waits 400 ms.
+        for (const until = performance.now() + 300; slides ? el.isConnected : performance.now() < until; ) {
+          if ((await assistant.view()).draft === typed) return slides ? el.isConnected : true;
+          await new Promise((done) => setTimeout(done, 5));
+        }
+        return false;
+      }, [text, !reduced] as const);
+      expect(kept, reduced ? 'with reduced motion' : 'as it slides').toBe(true);
+      await expect(panel).toHaveCount(0);
+      await runAction(shell, 'assistant.toggle');
+      await expect(box).toHaveValue(text);
+    }
+
+    // Sent, and typed on before the new chat has its id: it stays in the box.
+    await box.press('Enter');
+    await box.pressSequentially('and then');
+    await expect.poll(chat).not.toBe('');
+    await expect(panel.getByRole('button', { name: 'Send', exact: true })).toBeVisible();
+    await expect(box).toHaveValue('and then');
+    const third = await chat();
+    await open(first);
+    await expect(box).toHaveValue('for the first');
+    await open(third);
+    await expect(box).toHaveValue('and then');
+
+    // A chat that's deleted takes its text along.
+    await typeAnd('gone with it', { do: 'delete', threadId: third });
+    await expect.poll(chat).toBe('');
+    await expect(box).toHaveValue('');
+    await open(second);
+    await expect(box).toHaveValue('for the second');
   } finally {
     await app.close();
   }

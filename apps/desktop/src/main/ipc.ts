@@ -42,8 +42,8 @@ function authorize(channel: InvokeChannel, event: IpcMainInvokeEvent): void {
   if (!origin || !caller.origins.includes(origin)) throw new IpcDenied(`${channel}: unexpected origin ${origin}`);
 }
 
-/** Channels whose requests can carry a password or a passphrase. */
-const SECRET_CHANNELS = ['passwords:', 'auth:', 'export:', 'importFile:', 'sync:'];
+/** Channels whose requests can carry a password or a passphrase, or what you typed for a page (`dialog:`). */
+const SECRET_CHANNELS = ['passwords:', 'auth:', 'export:', 'importFile:', 'sync:', 'dialog:'];
 
 export function handle<C extends InvokeChannel>(
   channel: C,

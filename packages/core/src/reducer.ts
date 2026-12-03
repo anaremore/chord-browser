@@ -240,6 +240,8 @@ export type Command =
    * lasts only as long as the window; turning it on changes Settings' list too.
    */
   | { t: 'adBlocking.site'; site: string; off: boolean; chordId?: ChordId }
+  /** Settings → Assistant: one entry put on the *Never read* list or taken off it, as the list is by now (#736). */
+  | { t: 'assistant.neverSite'; site: string; on: boolean }
   /** A tab's "Show count": the count its site (`site`, an address or a host) gives itself hidden, or shown again. */
   | { t: 'tabCounts.site'; site: string; off: boolean }
   /**
@@ -2225,10 +2227,20 @@ function run(draft: Draft<State>, cmd: Command, ctx: Context, effects: Effect[])
         if (assistant.enabled !== undefined && current.enabled !== assistant.enabled) current.enabled = assistant.enabled;
         if (assistant.provider !== undefined && current.provider !== assistant.provider) current.provider = assistant.provider;
         if (assistant.model !== undefined && current.model !== assistant.model) current.model = assistant.model;
+        if (assistant.localModels !== undefined && current.localModels !== assistant.localModels) current.localModels = assistant.localModels;
+        // A local model is only ever in use while they're on.
+        if (current.provider === 'ollama' && !current.localModels) {
+          current.provider = null;
+          current.model = null;
+        }
         if (assistant.keep !== undefined && current.keep !== assistant.keep) current.keep = assistant.keep;
         if (assistant.scope !== undefined && current.scope !== assistant.scope) current.scope = assistant.scope;
         if (assistant.readsNothing !== undefined && current.readsNothing !== assistant.readsNothing) current.readsNothing = assistant.readsNothing;
-        if (assistant.neverSites) current.neverSites = cleanNeverSites(assistant.neverSites);
+        if (assistant.neverSites) {
+          const sites = cleanNeverSites(assistant.neverSites);
+          // The same list: nothing to write, and nothing that watches it is told.
+          if (sites.length !== current.neverSites.length || sites.some((s, i) => s !== current.neverSites[i])) current.neverSites = sites;
+        }
         if (assistant.offChords) current.offChords = [...new Set(assistant.offChords)];
         if (assistant.codexImages !== undefined && current.codexImages !== assistant.codexImages) current.codexImages = assistant.codexImages;
         if (assistant.acting !== undefined && current.acting !== assistant.acting) current.acting = assistant.acting;
@@ -2532,6 +2544,13 @@ function run(draft: Draft<State>, cmd: Command, ctx: Context, effects: Effect[])
       return;
     }
 
+    case 'assistant.neverSite': {
+      const assistant = draft.settings.assistant;
+      const site = cleanNeverSites([cmd.site])[0];
+      if (!site || assistant.neverSites.includes(site) === cmd.on) return;
+      assistant.neverSites = cmd.on ? [...assistant.neverSites, site] : assistant.neverSites.filter((s) => s !== site);
+      return;
+    }
     case 'adBlocking.site': {
       const site = blockingSite(cmd.site);
       if (!site) return;

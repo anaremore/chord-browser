@@ -4,7 +4,7 @@
  * is the source of truth; `provider_session_id` only caches the provider's
  * side, so losing it costs a summary, never the conversation.
  */
-import { assistantMessageText, isAssistantScope, replyBlocks, type AssistantHit, type AssistantImage, type AssistantMessage, type AssistantMessageBody, type AssistantProvider, type AssistantThread } from '@chord/core';
+import { assistantMessageText, isAssistantProvider, isAssistantScope, plantedFrom, replyBlocks, type AssistantHit, type AssistantImage, type AssistantMessage, type AssistantMessageBody, type AssistantThread } from '@chord/core';
 import type { StatementSync } from 'node:sqlite';
 
 export type AssistantOp =
@@ -38,13 +38,22 @@ type Sql = (text: string) => StatementSync;
 const str = (v: unknown) => (typeof v === 'string' ? v : '');
 const num = (v: unknown) => (typeof v === 'number' ? v : typeof v === 'bigint' ? Number(v) : 0);
 
+/** Which app a chat is with; one this Chord doesn't know makes it `newer`, with nothing of that app's taken for another's. */
+const appOf = (r: Row): Pick<AssistantThread, 'provider' | 'model' | 'providerSessionId' | 'newer'> => {
+  const provider = r['provider'];
+  if (!isAssistantProvider(provider)) return { provider: 'claude', model: null, providerSessionId: null, newer: true };
+  return {
+    provider,
+    model: typeof r['model'] === 'string' ? r['model'] : null,
+    providerSessionId: typeof r['provider_session_id'] === 'string' ? r['provider_session_id'] : null,
+  };
+};
+
 export const threadOf = (r: Row): AssistantThread => ({
   id: str(r['id']),
   chordId: str(r['chord_id']),
   title: str(r['title']),
-  provider: str(r['provider']) as AssistantProvider,
-  model: typeof r['model'] === 'string' ? r['model'] : null,
-  providerSessionId: typeof r['provider_session_id'] === 'string' ? r['provider_session_id'] : null,
+  ...appOf(r),
   scope: isAssistantScope(r['scope']) ? r['scope'] : 'ask',
   createdAt: num(r['created_at']),
   updatedAt: num(r['updated_at']),
@@ -73,6 +82,12 @@ function messageOf(r: Row): AssistantMessage | null {
       const blocks = replyBlocks(body.blocks, body.text.length);
       if (blocks) body.blocks = blocks;
       else delete body.blocks;
+    }
+    // The passages a local model's answer came with, the same.
+    if (body.role === 'assistant' && 'planted' in body) {
+      const planted = plantedFrom(body.planted);
+      if (planted) body.planted = planted;
+      else delete body.planted;
     }
     // A note's count (#395), kept only when it's sound.
     if (body.role === 'tool' && 'times' in body && !(typeof body.times === 'number' && Number.isSafeInteger(body.times) && body.times > 1)) delete body.times;
@@ -105,6 +120,11 @@ export function runAssistant(sql: Sql, op: AssistantOp): AssistantResult {
     }
     case 'saveThread': {
       const t = op.thread;
+      if (t.newer) {
+        // Its app, model and session stay as the newer Chord wrote them.
+        sql('UPDATE assistant_thread SET chord_id = ?, title = ?, scope = ?, updated_at = ?, last_used_at = ? WHERE id = ?').run(t.chordId, t.title, t.scope, t.updatedAt, t.lastUsedAt, t.id);
+        return {};
+      }
       // Whether it came from a file is set once, by the import (db.ts, importAssistant), and stays.
       sql(
         `INSERT INTO assistant_thread (id, chord_id, title, provider, model, provider_session_id, scope, created_at, updated_at, last_used_at)

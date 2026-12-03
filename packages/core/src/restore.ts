@@ -5,8 +5,9 @@
  * chords or tabs are dropped, settings fill in from defaults, and there is
  * always at least one chord and one window.
  */
-import { isAssistantScope } from './assistant';
+import { ASSISTANT_MODEL_MAX, isAssistantProvider, isAssistantScope } from './assistant';
 import { cleanActSites, cleanNeverSites } from './control-tools';
+import { NEVER_ENTRY_MAX } from './never-sites';
 import {
   DEFAULT_PROFILE,
   defaultSettings,
@@ -146,12 +147,20 @@ export function restoreExtensions(saved: readonly InstalledExtension[] | undefin
       source: e.source,
       path: e.path,
       notifiedVersion: typeof e.notifiedVersion === 'string' ? e.notifiedVersion : null,
+      ...restoreRulesets(e.rulesets),
       pinned: e.pinned !== false,
       installedAt: Number.isFinite(e.installedAt) ? e.installedAt : 0,
       updatedAt: Number.isFinite(e.updatedAt) ? e.updatedAt : 0,
     };
   }
   return out;
+}
+
+/** An extension's `rulesets` as saved, or nothing: junk reads as never set. */
+function restoreRulesets(r: Partial<NonNullable<InstalledExtension['rulesets']>> | null | undefined): Pick<InstalledExtension, 'rulesets'> {
+  const ids = (list: unknown): string[] => (Array.isArray(list) ? list.filter((id): id is string => typeof id === 'string') : []);
+  if (typeof r?.version !== 'string' || !Array.isArray(r.owed)) return {};
+  return { rulesets: { version: r.version, owed: ids(r.owed), ...(Array.isArray(r.restore) ? { restore: ids(r.restore) } : {}), ...(Number.isInteger(r.unasked) ? { unasked: r.unasked } : {}) } };
 }
 
 const PERMISSIONS: readonly SitePermission[] = ['camera', 'microphone', 'location', 'notifications', 'clipboard-read'];
@@ -253,13 +262,20 @@ export function restoreSettings(saved: Record<string, unknown>, platform?: Platf
   const assistant = saved['assistant'] as Record<string, unknown> | undefined;
   if (assistant && typeof assistant === 'object') {
     if (typeof assistant['enabled'] === 'boolean') settings.assistant.enabled = assistant['enabled'];
-    if (assistant['provider'] === 'claude' || assistant['provider'] === 'codex') settings.assistant.provider = assistant['provider'];
-    if (typeof assistant['model'] === 'string' && assistant['model'].length <= 100) settings.assistant.model = assistant['model'];
+    if (isAssistantProvider(assistant['provider'])) settings.assistant.provider = assistant['provider'];
+    if (typeof assistant['model'] === 'string' && assistant['model'].length <= ASSISTANT_MODEL_MAX) settings.assistant.model = assistant['model'];
+    settings.assistant.localModels = assistant['localModels'] === true;
+    if (settings.assistant.provider === 'ollama' && !settings.assistant.localModels) {
+      settings.assistant.provider = null;
+      settings.assistant.model = null;
+    }
     if (assistant['keep'] === 'forever' || assistant['keep'] === '90d' || assistant['keep'] === '30d') settings.assistant.keep = assistant['keep'];
     if (isAssistantScope(assistant['scope'])) settings.assistant.scope = assistant['scope'];
     if (typeof assistant['readsNothing'] === 'boolean') settings.assistant.readsNothing = assistant['readsNothing'];
     const strings = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string' && x.length <= 300).slice(0, 500) : []);
-    settings.assistant.neverSites = cleanNeverSites(strings(assistant['neverSites']));
+    // Every one that sync can have made, however many: one that's left out is read again without anyone asking for it (#736).
+    const sites: unknown[] = Array.isArray(assistant['neverSites']) ? assistant['neverSites'] : [];
+    settings.assistant.neverSites = cleanNeverSites(sites.filter((x): x is string => typeof x === 'string' && x.length <= NEVER_ENTRY_MAX));
     settings.assistant.offChords = strings(assistant['offChords']);
     if (typeof assistant['codexImages'] === 'boolean') settings.assistant.codexImages = assistant['codexImages'];
     if (typeof assistant['acting'] === 'boolean') settings.assistant.acting = assistant['acting'];

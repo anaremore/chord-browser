@@ -100,5 +100,6 @@ export async function forSeeds(count: number, run: (sim: Sim) => Promise<void>):
 
 /** An invariant: fails with the seed's context when `ok` is false. */
 export function invariant(ok: boolean, what: string): void {
-  expect(ok, what).toBe(true);
+  // Vitest's own only for one that fails: it's slow, and these run a million times.
+  if (!ok) expect(ok, what).toBe(true);
 }

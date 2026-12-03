@@ -5,6 +5,7 @@ export interface ChromeExtensionImpl {
   createTab?(
     details: chrome.tabs.CreateProperties,
   ): Promise<[Electron.WebContents, Electron.BaseWindow]>
+  /** Chord (#745): an extension asks for a tab to be shown. Only then, never as the app adds or selects one. */
   selectTab?(tab: Electron.WebContents, window: Electron.BaseWindow): void
   removeTab?(tab: Electron.WebContents, window: Electron.BaseWindow): void
 

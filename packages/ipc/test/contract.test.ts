@@ -85,6 +85,11 @@ describe('IPC contract', () => {
     const run = invokeChannels['importFile:run'].request;
     expect(run.safeParse({ fileId: 'f1', choices: { history: true, assistant: false, effects: true, settings: false } }).success).toBe(true);
     expect(run.safeParse({ fileId: 'f1', choices: { history: true, assistant: false, effects: true, settings: false, permissions: 'allow' } }).success).toBe(false);
+    // The whole Never read list comes by sync or a file, at any length; Settings only puts one on or takes one off (#736).
+    const neverSites = Array.from({ length: 3000 }, (_, i) => `site-${i}.example`);
+    expect(ImportedSettings.safeParse({ assistant: { neverSites, keep: '30d' } })).toMatchObject({ success: true, data: { assistant: { neverSites } } });
+    expect(invokeChannels['settings:set'].request.safeParse({ assistant: { neverSites: ['a.example'] } }).success).toBe(false);
+    expect(invokeChannels['settings:neverSite'].request.safeParse({ site: 'a.example', on: true }).success).toBe(true);
     expect(ImportedSettings.safeParse({ searchEngine: 'kagi', safeBrowsingAsked: true, reader: { font: 'serif' } }).success).toBe(true);
     for (const bad of [{ searchEngine: 'evil.example' }, { uiScale: 1.25 }, { checkForUpdates: false }, { onboarded: false }, { reader: { font: 'comic' } }]) expect(ImportedSettings.safeParse(bad).success).toBe(false);
   });
@@ -113,6 +118,12 @@ describe('IPC contract', () => {
     expect(RendererCommand.safeParse({ t: 'chord.create', windowId: 'w', name: 'W', icon: '', theme }).success).toBe(false);
     expect(RendererCommand.safeParse({ t: 'chord.goto', windowId: 'w', index: 9 }).success).toBe(false);
     expect(RendererCommand.safeParse({ t: 'chord.delete', chordId: 'c' }).success).toBe(false);
+  });
+
+  it('a page’s question is its own card’s: no other view of Chord’s sees or answers one, and the card has nothing else (#240)', () => {
+    for (const channel of ['dialog:state', 'dialog:drawn', 'dialog:answer'] as const) expect(invokeChannels[channel].roles).toEqual(['dialog']);
+    const its = Object.entries(invokeChannels).filter(([, c]) => (c.roles as readonly string[]).includes('dialog'));
+    expect(its.map(([name]) => name).sort()).toEqual(['dialog:answer', 'dialog:drawn', 'dialog:state', 'system:info']);
   });
 
   it('keeps privileged channels away from the wrong roles', () => {

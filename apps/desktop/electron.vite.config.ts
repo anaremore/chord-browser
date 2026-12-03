@@ -6,6 +6,8 @@ import { defineConfig } from 'electron-vite';
 import type { Plugin } from 'vite';
 import { compileLists } from './src/main/ad-blocking/compile';
 import { FILTER_LISTS, type ListId } from './src/main/ad-blocking/lists';
+import { engineFiles, microphoneFiles } from './src/main/dictation/build';
+import { asksWhereItIs } from './src/main/folders-hold';
 import { bundleAgent } from './src/passwords/build';
 
 const src = (path: string) => resolve(import.meta.dirname, 'src', path);
@@ -42,6 +44,31 @@ function passwordsAgent(): Plugin {
   };
 }
 
+/** Dictation's two pages of its own (S21), in out/main: main's own handlers serve them, each to its own session alone. */
+function dictationPages(): Plugin {
+  return {
+    name: 'chord-dictation-pages',
+    async generateBundle() {
+      const files = await engineFiles(src('renderer/dictation-engine'), !process.env['CHORD_NO_MINIFY']);
+      for (const [name, source] of files) this.emitFile({ type: 'asset', fileName: `dictation-engine/${name}`, source });
+      const microphone = await microphoneFiles(src('renderer/dictation-microphone'), !process.env['CHORD_NO_MINIFY']);
+      for (const [name, source] of microphone) this.emitFile({ type: 'asset', fileName: `dictation-microphone/${name}`, source });
+    },
+  };
+}
+
+/** No chunk of main's may look for files from where it is (main/folders-hold.ts). */
+function foldersHold(): Plugin {
+  return {
+    name: 'chord-folders-hold',
+    generateBundle(_options, bundle) {
+      for (const [name, file] of Object.entries(bundle)) {
+        if (file.type === 'chunk' && asksWhereItIs(name, file.code)) this.error(`${name} asks where it is (import.meta.dirname and the like): only out/main's own files may. Move what another entry needs out of that module, as main/schemes.ts is.`);
+      }
+    },
+  };
+}
+
 export default defineConfig({
   main: {
     // Google's Safe Browsing API key (ARCHITECTURE.md §14.5), from the environment at build time: the
@@ -62,7 +89,7 @@ export default defineConfig({
     // articles (§9), the one that installs Chord Player (§9), Effects'
     // sanitizer (§9), the process that writes an export of your data, and the
     // one that reads a Chord file for an import (docs/decisions/S15-your-data.md §7).
-    plugins: [filterLists(), passwordsAgent()],
+    plugins: [filterLists(), passwordsAgent(), dictationPages(), foldersHold()],
     build: {
       externalizeDeps: false,
       rolldownOptions: {
@@ -112,6 +139,9 @@ export default defineConfig({
           mini: src('preload/mini.ts'),
           reader: src('preload/reader.ts'),
           devtools: src('preload/devtools.ts'),
+          // Dictation's own pages, the engine's and the microphone's: one port, nothing else (S21).
+          'dictation-port': src('preload/dictation-port.ts'),
+          dialog: src('preload/dialog.ts'),
           // Every web page's: Chromium's chrome.app, and no passkey autofill dialog (ARCHITECTURE.md §9).
           page: src('preload/page.ts'),
           // The passwords sentinel: registered on chords' sessions only while passwords are on (S17 §8).
@@ -147,6 +177,7 @@ export default defineConfig({
           mini: src('renderer/mini/index.html'),
           reader: src('renderer/reader/index.html'),
           devtools: src('renderer/devtools/index.html'),
+          dialog: src('renderer/dialog/index.html'),
         },
       },
     },

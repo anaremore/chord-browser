@@ -17,10 +17,16 @@ import {
   ASSISTANT_FORM_AREA_MAX,
   ASSISTANT_FORM_TEXT_MAX,
   ASSISTANT_PROVIDER_NAMES,
+  ASSISTANT_PROVIDERS,
   ASSISTANT_SCOPE_HINTS,
   ASSISTANT_SCOPE_NAMES,
   ASSISTANT_SCOPE_SHORT,
   ASSISTANT_SCOPES,
+  LOCAL_WARNING,
+  OLLAMA_DOWNLOAD,
+  OLLAMA_MODELS,
+  modelSize,
+  runsHere,
   fieldCount,
   fillLeftOutNote,
   nameTabs,
@@ -30,32 +36,37 @@ import {
   toolRowLabel,
   toolRowParts,
   type AssistantActCard,
+  type AssistantCli,
   type AssistantContextUsage,
   type AssistantFillCard,
   type AssistantFillField,
   type AssistantImage,
   type AssistantMessage,
   type AssistantProvider,
+  type Platform,
   type TimelineRow,
 } from '@chord/core';
-import type { AssistantAction, AssistantView, SystemInfo } from '@chord/ipc';
-import { ArrowDown, ArrowUp, AtSign, Check, ChevronDown, ChevronRight, Copy, Download, Ellipsis, Pencil, RotateCcw, Square, X } from 'lucide-react';
+import type { AssistantAction, AssistantProviderInfo, AssistantView, SystemInfo } from '@chord/ipc';
+import { ArrowDown, ArrowUp, AtSign, Check, ChevronDown, ChevronRight, Copy, Download, Ellipsis, Pencil, RotateCcw, Square, TriangleAlert, X } from 'lucide-react';
 import { motion, useIsPresent, type Transition } from 'motion/react';
-import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
+import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { durations } from '@chord/tokens';
 import { useMenu } from '../shared/a11y';
 import { AssistantIcon } from '../shared/icons';
 import { announce } from './announce';
 import { api } from './api';
 import styles from './Assistant.module.css';
+import { BoxEdge, useBoxShare } from './BoxEdge';
+import { DictateButton, DictationLive, DictationLine, useDictation } from './Dictate';
 import { cardWait, forgetCard } from '../shared/card-guard';
+import { replyBlocks, type Block } from './reply-blocks';
 
 const act = (action: AssistantAction) => void api.assistant.act(action);
 const ICON = { size: 15, strokeWidth: 1.75 } as const;
 /** Follow new output unless you've scrolled further up than this (T3 Code's re-arm distance). */
 const FOLLOW_PX = 40;
 
-const MODELS: Record<AssistantProvider, { value: string | null; label: string }[]> = {
+const MODELS: Record<AssistantCli, { value: string | null; label: string }[]> = {
   claude: [
     { value: null, label: 'Default' },
     { value: 'sonnet', label: 'Sonnet' },
@@ -64,6 +75,17 @@ const MODELS: Record<AssistantProvider, { value: string | null; label: string }[
   ],
   codex: [{ value: null, label: 'Default' }],
 };
+
+/** The models a chat can use with a provider: Ollama's are the ones on this computer, with their size. */
+const modelsOf = (view: AssistantView, provider: AssistantProvider): { value: string | null; label: string; size?: string }[] =>
+  provider === 'ollama' ? (view.providers.find((p) => p.provider === 'ollama')?.models ?? []).map((m) => ({ value: m.name, label: m.name, size: modelSize(m.bytes) })) : MODELS[provider];
+
+/** The chat's model is surely one on this computer. */
+const localHere = (view: AssistantView, model: string | null): boolean => runsHere(model, view.providers.find((p) => p.provider === 'ollama')?.models);
+
+/** What answers, as the panel's notes say it: the app and your account, or the model on this computer. */
+const through = (view: AssistantView, provider: AssistantProvider, model: string | null): string =>
+  provider !== 'ollama' ? `${ASSISTANT_PROVIDER_NAMES[provider]} through your own account` : localHere(view, model) ? `${model ?? 'the model'}, which runs on this computer` : `${model ?? 'the model'}, but only if it runs on this computer`;
 
 const host = (url: string) => {
   try {
@@ -114,59 +136,74 @@ function Inline({ text, onLink, marks }: { text: string; onLink(url: string): vo
   return <>{parts}</>;
 }
 
-function Markdown({ text, onLink, marks }: { text: string; onLink(url: string): void; marks: Marks }) {
-  const blocks: ReactNode[] = [];
-  const lines = text.split('\n');
-  let i = 0;
-  while (i < lines.length) {
-    const line = lines[i]!;
-    if (line.startsWith('```')) {
-      const code: string[] = [];
-      i++;
-      while (i < lines.length && !lines[i]!.startsWith('```')) code.push(lines[i++]!);
-      i++;
-      blocks.push(<pre key={i}>{code.join('\n')}</pre>);
-      continue;
-    }
-    const heading = /^(#{1,4})\s+(.*)$/.exec(line);
-    if (heading) {
-      blocks.push(
-        <p key={i} className={styles.heading}>
-          <Inline text={heading[2]!} onLink={onLink} marks={marks} />
-        </p>,
-      );
-      i++;
-      continue;
-    }
-    if (/^\s*([-*]|\d+\.)\s+/.test(line)) {
-      const ordered = /^\s*\d+\./.test(line);
-      const items: string[] = [];
-      while (i < lines.length && /^\s*([-*]|\d+\.)\s+/.test(lines[i]!)) items.push(lines[i++]!.replace(/^\s*([-*]|\d+\.)\s+/, ''));
-      const List = ordered ? 'ol' : 'ul';
-      blocks.push(
-        <List key={i}>
-          {items.map((item, n) => (
-            <li key={n}>
-              <Inline text={item} onLink={onLink} marks={marks} />
+/** A reply's blocks (reply-blocks.ts), each in Chord's own elements. */
+function Blocks({ blocks, onLink, marks }: { blocks: readonly Block[]; onLink(url: string): void; marks: Marks }) {
+  const inline = (text: string) => <Inline text={text} onLink={onLink} marks={marks} />;
+  return (
+    <>
+      {blocks.map((block, n) => {
+        if (block.is === 'code') return <pre key={n}>{block.text}</pre>;
+        if (block.is === 'divider') return <hr key={n} />;
+        if (block.is === 'quote')
+          return (
+            <blockquote key={n}>
+              <Blocks blocks={block.blocks} onLink={onLink} marks={marks} />
+            </blockquote>
+          );
+        if (block.is === 'table')
+          return (
+            <div key={n} className={styles.table}>
+              <table>
+                <thead>
+                  <tr>
+                    {block.head.map((cell, c) => (
+                      <th key={c} scope="col" data-align={block.align[c]}>
+                        {inline(cell)}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {block.rows.map((row, r) => (
+                    <tr key={r}>
+                      {row.map((cell, c) => (
+                        <td key={c} data-align={block.align[c]}>
+                          {inline(cell)}
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          );
+        if (block.is === 'list') {
+          const items = block.items.map((item, m) => (
+            <li key={m}>
+              {inline(item.text)}
+              {item.within.length > 0 && <Blocks blocks={item.within} onLink={onLink} marks={marks} />}
             </li>
-          ))}
-        </List>,
-      );
-      continue;
-    }
-    if (!line.trim()) {
-      i++;
-      continue;
-    }
-    const para: string[] = [];
-    while (i < lines.length && lines[i]!.trim() && !lines[i]!.startsWith('```') && !/^(#{1,4})\s/.test(lines[i]!) && !/^\s*([-*]|\d+\.)\s+/.test(lines[i]!)) para.push(lines[i++]!);
-    blocks.push(
-      <p key={i}>
-        <Inline text={para.join('\n')} onLink={onLink} marks={marks} />
-      </p>,
-    );
-  }
-  return <>{blocks}</>;
+          ));
+          return block.ordered ? (
+            <ol key={n} start={block.start}>
+              {items}
+            </ol>
+          ) : (
+            <ul key={n}>{items}</ul>
+          );
+        }
+        return (
+          <p key={n} className={block.is === 'heading' ? styles.heading : undefined}>
+            {inline(block.text)}
+          </p>
+        );
+      })}
+    </>
+  );
+}
+
+function Markdown({ text, writing, onLink, marks }: { text: string; writing: boolean; onLink(url: string): void; marks: Marks }) {
+  return <Blocks blocks={useMemo(() => replyBlocks(text, writing), [text, writing])} onLink={onLink} marks={marks} />;
 }
 
 /** A reply: Markdown with numbered citation pills, in the sentence where the assistant quoted a tab. */
@@ -229,7 +266,7 @@ function Reply({ message, onLink, names, offerCodex, text: part, images: withIma
   return (
     <div className={styles.reply}>
       {/* Once there's no offer, its mark goes with the line it took. */}
-      <Markdown text={offerCodex ? shown : shown.replace(/\s*\[\[make-image\]\]/g, '')} onLink={onLink} marks={{ cite, tab, makeImage }} />
+      <Markdown text={offerCodex ? shown : shown.replace(/\s*\[\[make-image\]\]/g, '')} writing={message.body.status === 'streaming'} onLink={onLink} marks={{ cite, tab, makeImage }} />
       {(images.length > 0 || making > 0) && (
         <div className={styles.madeImages}>
           {images.map((image) => (
@@ -671,7 +708,8 @@ function MessageView({ message, last, onLink, onEdit, view, update }: { message:
   const working = body.status === 'streaming' && !body.text && !body.making && !body.images?.length;
   return (
     <div className={styles.assistant}>
-      {working ? <Working startedAt={view.startedAt} /> : <Reply message={message} {...(update ? { text: update.text } : {})} onLink={onLink} names={view.tabNames} offerCodex={last && view.codexImages && !view.busy} />}
+      {!working && body.text && body.planted && (!update || update.last) && <PlantedNote passages={body.planted} />}
+      {working ? <Working startedAt={view.startedAt} loading={view.loading} /> : <Reply message={message} {...(update ? { text: update.text } : {})} onLink={onLink} names={view.tabNames} offerCodex={last && view.codexImages && !view.busy} />}
       {body.status === 'interrupted' && (
         <p className={styles.statusLine}>
           Interrupted.
@@ -703,7 +741,40 @@ function MessageView({ message, last, onLink, onEdit, view, update }: { message:
   );
 }
 
-function Working({ startedAt }: { startedAt: number | null }) {
+/** What the note says, and screen readers with the answer (mocks/local-model-page-note.html, approved 2026-12-03). */
+const PLANTED = 'This page may have text written for an AI, not for you.';
+const PLANTED_CHECK = 'Check this answer against the page.';
+
+/** Over a local model's answer: the page may have tried to steer it, and the passages themselves, to judge for yourself (S21). */
+function PlantedNote({ passages }: { passages: readonly string[] }) {
+  const [open, setOpen] = useState(false);
+  const id = useId();
+  return (
+    <div className={styles.planted} role="note">
+      <TriangleAlert size={15} strokeWidth={2} aria-hidden />
+      <div className={styles.plantedText}>
+        <p>
+          <strong>{PLANTED}</strong> {PLANTED_CHECK}
+        </p>
+        <button type="button" className={styles.plantedShow} aria-expanded={open} aria-controls={open ? id : undefined} onClick={() => setOpen(!open)}>
+          {open ? 'Hide the text' : 'Show the text'}
+        </button>
+        {open && (
+          <div id={id}>
+            {passages.map((p) => (
+              <blockquote key={p} className={styles.plantedPassage}>
+                {p}
+              </blockquote>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** A reply under way and how long it's been; with a local model not in memory yet, that it's being loaded first. */
+function Working({ startedAt, loading }: { startedAt: number | null; loading: AssistantView['loading'] }) {
   const [now, setNow] = useState(Date.now());
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 1000);
@@ -713,7 +784,15 @@ function Working({ startedAt }: { startedAt: number | null }) {
   return (
     <p className={styles.working}>
       <span className={styles.pulse} aria-hidden />
-      Working{seconds >= 2 ? ` · ${seconds}s` : '…'}
+      {loading ? (
+        <span className={styles.loading}>
+          Loading {loading.model}
+          {loading.bytes ? ` (${modelSize(loading.bytes)})` : ''}
+          {seconds >= 2 ? ` · ${seconds}s.` : '…'} The first answer takes longer.
+        </span>
+      ) : (
+        `Working${seconds >= 2 ? ` · ${seconds}s` : '…'}`
+      )}
     </p>
   );
 }
@@ -739,9 +818,18 @@ function Timeline({ view, onLink, onEdit }: { view: AssistantView; onLink(url: s
     resized.observe(el);
     return () => resized.disconnect();
   }, []);
+  // Up is always you, and known at once: the box may grow in this same frame, and the observer above comes after this. Not at the end
+  // and not up: the chat got shorter, and the observer is about to put it right.
+  const top = useRef(0);
   const onScroll = () => {
     const el = scroller.current;
-    if (el) setFollowing(el.scrollHeight - el.scrollTop - el.clientHeight <= FOLLOW_PX);
+    if (!el) return;
+    const atEnd = el.scrollHeight - el.scrollTop - el.clientHeight <= FOLLOW_PX;
+    if (atEnd || el.scrollTop < top.current) {
+      follows.current = atEnd;
+      setFollowing(atEnd);
+    }
+    top.current = el.scrollTop;
   };
   return (
     <div className={styles.timelineWrap}>
@@ -768,13 +856,13 @@ function Timeline({ view, onLink, onEdit }: { view: AssistantView; onLink(url: s
           }
           if (r.kind === 'update') {
             return (
-              <MessageView key={`${r.message.id}:${r.index}`} message={r.message} update={{ text: r.text, last: r.last }} view={view} last={r.last && r.message === lastAssistant} onLink={onLink} onEdit={onEdit} />
+              <MessageView key={`${r.message.id}:${r.index}`} message={r.message} update={{ text: r.text, last: r.last }} view={view} last={!view.thread?.newer && r.last && r.message === lastAssistant} onLink={onLink} onEdit={onEdit} />
             );
           }
-          return <MessageView key={r.message.id} message={r.message} view={view} last={r.message === lastUser || r.message === lastAssistant} onLink={onLink} onEdit={onEdit} />;
+          return <MessageView key={r.message.id} message={r.message} view={view} last={!view.thread?.newer && (r.message === lastUser || r.message === lastAssistant)} onLink={onLink} onEdit={onEdit} />;
         })}
         {/* A long turn under way: Working… under everything, the step under way included (the mock; Claude's review of #190). */}
-        {lastAssistant?.body.role === 'assistant' && lastAssistant.body.status === 'streaming' && Boolean(lastAssistant.body.blocks?.length) && <Working startedAt={view.startedAt} />}
+        {lastAssistant?.body.role === 'assistant' && lastAssistant.body.status === 'streaming' && Boolean(lastAssistant.body.blocks?.length) && <Working startedAt={view.startedAt} loading={view.loading} />}
       </div>
       {!following && (
         <button
@@ -794,38 +882,74 @@ function Timeline({ view, onLink, onEdit }: { view: AssistantView; onLink(url: s
 
 /* ---------- Composer ---------- */
 
-function Composer({ view, providerName, draftSeed }: { view: AssistantView; providerName: string; draftSeed: { text: string; n: number } }) {
+function Composer({ view, provider, model, draftSeed, platform }: { view: AssistantView; provider: AssistantProvider; model: string | null; draftSeed: { text: string; n: number; thread: string }; platform: Platform }) {
   const [text, setText] = useState(view.draft);
   const [picking, setPicking] = useState(false);
   const picker = useMenu(picking, () => setPicking(false));
   const input = useRef<HTMLTextAreaElement>(null);
+  const [share, setShare] = useBoxShare();
   const draftTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   // A different chat brings its own draft.
-  const threadKey = view.thread?.id ?? 'fresh';
-  const draft = view.draft;
-  useEffect(() => setText(draft), [threadKey]);
+  const { chat, draft } = view;
+  /** Typed and not saved yet, with the chat it was typed in: saved there, whichever chat is shown by then. */
+  const unsaved = useRef<{ text: string; threadId: string } | null>(null);
+  /** The chat whose text the box has. */
+  const boxOf = useRef(chat);
+  const save = () => {
+    clearTimeout(draftTimer.current);
+    if (unsaved.current) act({ do: 'draft', ...unsaved.current });
+    unsaved.current = null;
+  };
   useEffect(() => {
-    if (draftSeed.n === 0) return;
+    // The first message gave a new chat its id: it's the same one, with what you've typed since.
+    if (view.was === null || view.was !== boxOf.current) setText(draft);
+    boxOf.current = chat;
+    return save;
+  }, [chat]);
+  // As the panel starts to close, not once it has slid out: it may be open again by then.
+  const present = useIsPresent();
+  useEffect(() => {
+    if (!present) save();
+  }, [present]);
+  useEffect(() => {
+    // Another chat's text to edit (it was asked for before this one was shown) isn't this one's.
+    if (draftSeed.n === 0 || draftSeed.thread !== chat) return;
     setText(draftSeed.text);
     input.current?.focus();
   }, [draftSeed]);
   const update = (value: string) => {
     setText(value);
     clearTimeout(draftTimer.current);
-    draftTimer.current = setTimeout(() => act({ do: 'draft', text: value }), 400);
+    unsaved.current = { text: value, threadId: chat };
+    draftTimer.current = setTimeout(save, 400);
   };
+  // Words you said are kept at once: the panel may close the next moment, and come back with the last text that was.
+  const dictated = (value: string) => {
+    update(value);
+    save();
+  };
+  const dictating = useDictation(view.dictation, input, dictated);
   const hasImages = view.pendingImages.length > 0;
   const send = () => {
     // An image alone is a question too.
     if (!text.trim() && !hasImages) return;
-    act({ do: 'send', text: text.trim() || (view.pendingImages.length > 1 ? 'What is in these images?' : 'What is in this image?') });
+    dictating.moveOn();
+    act({ do: 'send', text: text.trim() || (view.pendingImages.length > 1 ? 'What is in these images?' : 'What is in this image?'), threadId: chat });
     setText('');
+    unsaved.current = null;
     clearTimeout(draftTimer.current);
   };
   const lastUser = [...view.messages].reverse().find((m) => m.body.role === 'user');
   // A card asking to read more answers to its keys from here too: ⌘↵ / Ctrl+↵ allows once, Esc says no (DESIGN.md §7.8).
   const asking = view.messages.find((m) => m.body.role === 'approval' && m.body.decision === 'pending' && !m.body.act);
   const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    // Held down, Enter and Esc are the first press's: what they did then (Done, say) must not become Send, Stop or a card's answer.
+    if (e.repeat && (e.key === 'Escape' || (e.key === 'Enter' && !e.shiftKey))) {
+      e.preventDefault();
+      return;
+    }
+    // Dictation's first, whatever else is waiting.
+    if (dictating.onKeyDown(e)) return;
     if (asking && e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
       e.preventDefault();
       act({ do: 'approve', messageId: asking.id, decision: 'once' });
@@ -843,9 +967,11 @@ function Composer({ view, providerName, draftSeed }: { view: AssistantView; prov
       act({ do: 'stop' });
     }
   };
-  const chipNote = `This tab is read when you send, through your own ${providerName} account. Remove it, and you’re asked before it’s read.`;
+  const chipNote = `This tab is read when you send, by ${through(view, provider, model)}. Remove it, and you’re asked before it’s read.`;
   return (
     <div className={styles.composer}>
+      {/* Not while it listens: the box isn't yours to type in then, and is drawn another way. */}
+      {!dictating.on && <BoxEdge box={input} share={share} onShare={setShare} />}
       {view.queue.length > 0 && (
         <ul className={styles.queue} aria-label="Waiting to send">
           {view.queue.map((q, i) => (
@@ -926,17 +1052,29 @@ function Composer({ view, providerName, draftSeed }: { view: AssistantView; prov
             ))}
         </ul>
       )}
-      <div className={styles.inputRow}>
+      <div className={styles.inputRow} data-dictating={dictating.on || undefined}>
         <textarea
           ref={input}
           className={styles.input}
+          data-sized={share === null ? undefined : true}
+          style={share === null ? undefined : ({ '--box-share': share } as CSSProperties)}
           value={text}
           placeholder={view.busy ? 'Add a follow-up…' : 'Ask anything'}
           aria-label="Message"
-          onChange={(e) => update(e.target.value)}
+          readOnly={dictating.on}
+          data-empty={!text || undefined}
+          onChange={(e) => {
+            dictating.moveOn();
+            update(e.target.value);
+          }}
           onKeyDown={onKey}
+          onKeyUp={dictating.onKeyUp}
+          onBlur={dictating.onBlur}
         />
-        {view.busy ? (
+        {view.dictation && !dictating.on && <DictateButton dictating={dictating} platform={platform} />}
+        {dictating.on ? (
+          <DictationLive dictating={dictating} />
+        ) : view.busy ? (
           <button type="button" className={styles.stop} aria-label="Stop" title="Stop (Esc)" onClick={() => act({ do: 'stop' })}>
             <Square size={13} strokeWidth={2.5} fill="currentColor" />
           </button>
@@ -946,6 +1084,7 @@ function Composer({ view, providerName, draftSeed }: { view: AssistantView; prov
           </button>
         )}
       </div>
+      <DictationLine dictating={dictating} platform={platform} />
     </div>
   );
 }
@@ -983,13 +1122,44 @@ function ContextMeter({ usage, provider }: { usage: AssistantContextUsage; provi
 
 /* ---------- Setup ---------- */
 
+/** Ollama in Setup: how to get it, or a model for it, or Use this. There's nothing to sign in to. */
+function OllamaSetup({ view, windowId, models }: { view: AssistantView; windowId: string; models: AssistantProviderInfo['models'] }) {
+  const using = view.provider === 'ollama';
+  const open = (url: string) => void api.state.dispatch({ t: 'tab.open', windowId, url });
+  return (
+    <li className={styles.provider} data-note>
+      <div className={styles.providerText}>
+        <span className={styles.providerName}>{ASSISTANT_PROVIDER_NAMES.ollama}</span>
+        <span className={styles.muted}>
+          {!models ? 'Not running' : models.length === 0 ? 'Running, but it has no models yet' : `Running · ${models.length} model${models.length === 1 ? '' : 's'} on this computer`}
+        </span>
+      </div>
+      {!models ? (
+        <button type="button" className={styles.quiet} onClick={() => open(OLLAMA_DOWNLOAD)}>
+          How to install
+        </button>
+      ) : models.length === 0 ? (
+        <button type="button" className={styles.quiet} onClick={() => open(OLLAMA_MODELS)}>
+          Find a model
+        </button>
+      ) : (
+        <button type="button" className={using ? styles.secondary : styles.primary} data-autofocus={!using || undefined} onClick={() => act({ do: 'setup', provider: 'ollama' })}>
+          {using ? 'Using this' : 'Use this'}
+        </button>
+      )}
+      <p className={styles.providerNote}>{LOCAL_WARNING}</p>
+    </li>
+  );
+}
+
 function Setup({ view, windowId }: { view: AssistantView; windowId: string }) {
   return (
     <div className={styles.setup}>
       <p className={styles.setupTitle}>Choose an app</p>
-      <p className={styles.muted}>Use your own Claude Code or Codex app. Pick one; you can switch any time.</p>
+      <p className={styles.muted}>Use your own Claude Code or Codex app, or a model on this computer with Ollama. Pick one; you can switch any time.</p>
       <ul className={styles.providers}>
         {view.providers.map((p) => {
+          if (p.provider === 'ollama') return <OllamaSetup key={p.provider} view={view} windowId={windowId} models={p.models} />;
           const name = p.wsl ? `${ASSISTANT_PROVIDER_NAMES[p.provider]} in WSL (${p.wsl})` : ASSISTANT_PROVIDER_NAMES[p.provider];
           const ready = p.installed && p.signedIn;
           return (
@@ -1042,16 +1212,21 @@ function Setup({ view, windowId }: { view: AssistantView; windowId: string }) {
 
 /**
  * What screen readers hear from the assistant (DESIGN.md §10): that it finished
- * answering (not each word as it streams), that it's asking to read more,
+ * answering (not each word as it streams), that a local model is loading, that it's asking to read more,
  * and that it suggests values for a form.
  */
 function useAssistantAnnouncements(view: AssistantView): void {
   const wasBusy = useRef(view.busy);
+  const loading = view.loading?.model ?? null;
+  // Said once as it starts, never as its seconds count.
+  useEffect(() => {
+    if (loading) announce(`Loading ${loading}. The first answer takes longer.`);
+  }, [loading]);
   const asked = useRef(new Set(view.messages.filter((m) => m.body.role === 'approval' || (m.body.role === 'tool' && m.body.fill)).map((m) => m.id)));
   useEffect(() => {
     if (wasBusy.current && !view.busy) {
       const last = [...view.messages].reverse().find((m) => m.body.role === 'assistant');
-      if (last?.body.role === 'assistant' && last.body.status === 'done') announce('The assistant finished answering.');
+      if (last?.body.role === 'assistant' && last.body.status === 'done') announce(last.body.planted ? `The assistant finished answering. ${PLANTED} ${PLANTED_CHECK}` : 'The assistant finished answering.');
       else if (last?.body.role === 'assistant' && last.body.status === 'interrupted') announce('The assistant stopped.');
     }
     wasBusy.current = view.busy;
@@ -1144,7 +1319,7 @@ function usePanelFocus(panel: RefObject<HTMLElement | null>, step: string, prese
 /** Off the window's right edge: where the panel slides in from and out to (DESIGN.md §6.5). */
 const OFF_RIGHT = { x: '110%' };
 
-export function AssistantPanel({ view, windowId, slide }: { view: AssistantView; windowId: string; info: SystemInfo; slide: { enter: Transition; exit: Transition } }) {
+export function AssistantPanel({ view, windowId, info, slide }: { view: AssistantView; windowId: string; info: SystemInfo; slide: { enter: Transition; exit: Transition } }) {
   // Closing, it slides out (AnimatePresence keeps it a moment): the keyboard goes back as it starts to.
   const present = useIsPresent();
   const [menu, setMenu] = useState<'thread' | 'model' | 'scope' | null>(null);
@@ -1156,14 +1331,20 @@ export function AssistantPanel({ view, windowId, slide }: { view: AssistantView;
   const thread = view.thread;
   /** What this chat may read (AssistantScope; a new chat's is "The tab you're on"). */
   const scope = thread?.scope ?? 'ask';
-  const ready = view.provider !== null && view.providers.some((p) => p.provider === (view.thread?.provider ?? view.provider) && p.installed && p.signedIn);
-  usePanelFocus(panel, view.chordOff ? 'off' : !view.provider ? 'intro' : !ready ? 'setup' : view.firstUse ? 'first-use' : 'ready', present);
+  // With Ollama, a chat stays in view while it isn't running: sending says so, and starting it again is all it takes.
+  // A newer Chord's chat is with an app this one doesn't know: none of what follows is about it, and it's only shown.
+  const newer = thread?.newer ?? false;
+  const ready = !newer && view.provider !== null && ((view.thread?.provider ?? view.provider) === 'ollama' ? Boolean(view.thread?.model) : view.providers.some((p) => p.provider === (view.thread?.provider ?? view.provider) && p.installed && p.signedIn));
+  usePanelFocus(panel, view.chordOff ? 'off' : newer ? 'newer' : !view.provider ? 'intro' : !ready ? 'setup' : view.firstUse ? 'first-use' : 'ready', present);
   const [renaming, setRenaming] = useState(false);
-  const [seed, setSeed] = useState({ text: '', n: 0 });
+  const [seed, setSeed] = useState({ text: '', n: 0, thread: '' });
   const provider = view.thread?.provider ?? view.provider ?? 'claude';
-  const providerName = ASSISTANT_PROVIDER_NAMES[provider];
+  const model = view.thread?.model ?? null;
   const openLink = (url: string) => void api.state.dispatch({ t: 'tab.open', windowId, url });
-  const modelLabel = MODELS[provider].find((m) => m.value === (view.thread?.model ?? null))?.label ?? view.thread?.model ?? 'Default';
+  // A local model is said to be one first: a narrow panel cuts the name, never that.
+  // One that isn't surely on this computer is never called local: it isn't answered by either.
+  const here = provider === 'ollama' && localHere(view, model);
+  const answering = provider === 'ollama' ? `${here ? 'Local' : ASSISTANT_PROVIDER_NAMES.ollama} · ${model ?? ''}` : `${ASSISTANT_PROVIDER_NAMES[provider]} · ${MODELS[provider].find((m) => m.value === model)?.label ?? model ?? 'Default'}`;
   const empty = view.messages.length === 0;
 
   return (
@@ -1202,12 +1383,13 @@ export function AssistantPanel({ view, windowId, slide }: { view: AssistantView;
           <button
             type="button"
             className={styles.chip}
+            title={provider === 'ollama' ? `${model ?? ''}${here ? ', on this computer with Ollama' : ''}` : undefined}
             aria-haspopup="menu"
             aria-expanded={menu === 'model'}
             aria-controls={menu === 'model' ? 'assistant-model' : undefined}
             onClick={() => setMenu(menu === 'model' ? null : 'model')}
           >
-            {providerName} · {modelLabel}
+            <span className={styles.ellipsis}>{answering}</span>
             <ChevronDown size={12} strokeWidth={2} aria-hidden />
           </button>
         )}
@@ -1230,27 +1412,29 @@ export function AssistantPanel({ view, windowId, slide }: { view: AssistantView;
 
       {menu === 'model' && (
         <ul ref={modelMenu.ref} id="assistant-model" className={styles.menu} role="menu" aria-label="Model" onKeyDown={modelMenu.onKeyDown}>
-          {(['claude', 'codex'] as const)
+          {ASSISTANT_PROVIDERS
+            .filter((p) => p !== 'ollama' || view.localModels)
             .filter((p) => view.providers.some((s) => s.provider === p && s.installed && s.signedIn))
             .map((p) => (
               <li key={p} role="group" aria-labelledby={`assistant-model-${p}`} className={styles.menuGroup}>
                 <span id={`assistant-model-${p}`} className={styles.menuLabel}>
-                  {ASSISTANT_PROVIDER_NAMES[p]}
+                  {p === 'ollama' ? 'Local, on this computer · Ollama' : ASSISTANT_PROVIDER_NAMES[p]}
                 </span>
-                {MODELS[p].map((m) => (
+                {modelsOf(view, p).map((m) => (
                   <span key={`${p}:${m.label}`} role="none">
                     <button
                       type="button"
                       role="menuitemradio"
                       tabIndex={-1}
-                      aria-checked={provider === p && (thread?.model ?? null) === m.value}
+                      aria-checked={provider === p && model === m.value}
                       className={styles.menuItem}
                       onClick={() => {
                         act({ do: 'model', provider: p, model: m.value });
                         setMenu(null);
                       }}
                     >
-                      {m.label}
+                      <span className={styles.ellipsis}>{m.label}</span>
+                      {m.size && <span className={styles.menuSize}>{m.size}</span>}
                     </button>
                   </span>
                 ))}
@@ -1335,10 +1519,20 @@ export function AssistantPanel({ view, windowId, slide }: { view: AssistantView;
             Turn on in this chord
           </button>
         </div>
+      ) : newer ? (
+        <>
+          <Timeline view={view} onLink={openLink} onEdit={() => undefined} />
+          <div className={styles.newer} role="note">
+            <p>This chat is from a newer version of Chord. You can read it here. To go on with it, update Chord.</p>
+            <button type="button" className={styles.secondary} data-autofocus onClick={() => act({ do: 'new' })}>
+              New chat
+            </button>
+          </div>
+        </>
       ) : !view.provider ? (
         <div className={styles.intro}>
           <p className={styles.introTitle}>Chat about your pages.</p>
-          <p className={styles.muted}>Ask about this page and your tabs, using your own Claude Code or Codex app. Chord never sees your sign-in, and nothing is sent until you press Send.</p>
+          <p className={styles.muted}>Ask about this page and your tabs, using your own Claude Code or Codex app, or a model on this computer. Chord never sees your sign-in, and nothing is sent until you press Send.</p>
           <Setup view={view} windowId={windowId} />
         </div>
       ) : !ready ? (
@@ -1349,8 +1543,8 @@ export function AssistantPanel({ view, windowId, slide }: { view: AssistantView;
             <div className={styles.firstUse} role="note">
               <p>
                 {view.readsNothing
-                  ? `What you type goes to ${providerName} through your own account. It’s set to read nothing, so it can’t see your tabs.`
-                  : `What you attach goes to ${providerName} through your own account. It reads only what’s attached to your message, unless you let it see more. It never sees what you type into forms.${view.acting ? ' When you ask, it can also click and type in the tab on screen. It asks before acting on a new site, and you can turn this off in Settings.' : ''}`}
+                  ? `What you type goes to ${through(view, provider, model)}. It’s set to read nothing, so it can’t see your tabs.${provider === 'ollama' ? ' A model on your computer makes more mistakes than Claude Code or Codex. Check what it says before you rely on it or post it.' : ''}`
+                  : `What you attach goes to ${through(view, provider, model)}. It reads only what’s attached to your message, unless you let it see more. It never sees what you type into forms.${provider === 'ollama' ? ` ${LOCAL_WARNING}` : view.acting ? ' When you ask, it can also click and type in the tab on screen. It asks before acting on a new site, and you can turn this off in Settings.' : ''}`}
               </p>
               <button type="button" className={styles.secondary} data-autofocus onClick={() => act({ do: 'dismissFirstUse' })}>
                 Got it
@@ -1409,6 +1603,11 @@ export function AssistantPanel({ view, windowId, slide }: { view: AssistantView;
           </div>
           {empty ? (
             <div className={styles.empty}>
+              {view.note && (
+                <p className={styles.muted} role="status">
+                  {view.note}
+                </p>
+              )}
               <p className={styles.emptyTitle}>
                 {view.readsNothing ? 'Ask anything. It can’t see your tabs: paste in what you’d like it to read.' : 'Ask about this page, your tabs, or anything you’re working on.'}
               </p>
@@ -1434,12 +1633,12 @@ export function AssistantPanel({ view, windowId, slide }: { view: AssistantView;
               onLink={openLink}
               onEdit={(message) => {
                 if (message.body.role !== 'user') return;
-                setSeed({ text: message.body.text, n: seed.n + 1 });
+                setSeed({ text: message.body.text, n: seed.n + 1, thread: view.chat });
                 if (message.body.images?.length) act({ do: 'reuseImages', messageId: message.id });
               }}
             />
           )}
-          <Composer view={view} providerName={providerName} draftSeed={seed} />
+          <Composer view={view} provider={provider} model={model} draftSeed={seed} platform={info.platform} />
         </>
       )}
     </motion.aside>

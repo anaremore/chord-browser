@@ -10,7 +10,7 @@
  * still works, so the app is started directly and driven over CDP; there is
  * no access to the main process.
  */
-import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import { execFileSync, spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
@@ -346,6 +346,13 @@ const RELAY_BUDGETS = {
 
 /** Each of Linux's zygotes (#98's review): measured 63–75 MB resident (release.yml run 44965503884), much of it shared with the relay. */
 const ZYGOTE_MB = 100;
+
+test('the speech engine’s page starts in this build, with its threads and all its walls (S21)', () => {
+  // It says "ok" and quits with 0, or says why not.
+  const run = spawnSync(packagedExecutable(), ['--check-dictation-engine', ...keychainArgs], { env: childEnv(), encoding: 'utf8', timeout: 90_000 });
+  expect(run.stdout, `exit ${run.status}, signal ${run.signal}\n${run.stderr}`).toContain('Dictation engine: ok');
+  expect(run.status).toBe(0);
+});
 
 test('Chord mcp: the relay alone answers fast, in one process, with no window and nothing written to the profile', async () => {
   const executable = packagedExecutable();

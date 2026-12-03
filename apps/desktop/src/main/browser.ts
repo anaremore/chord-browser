@@ -68,7 +68,7 @@ import {
 import type { ArchiveEntry, HistoryEvent, NavState } from '@chord/data';
 import { GesturePhases } from './gesture-phases';
 import type { MenuRefusal } from './menu-open';
-import type { AgentConnectCard, AgentSiteCard, AgentStepCard, ArchiveSnapshot, DevtoolsAction, DrmNotice, GesturePhase, MediaAction, NowPlaying, OtherBrowserId, PopoverState, PreviewTarget, ReaderLook, Rect, SettingsSnapshot, SyncView, Toast } from '@chord/ipc';
+import type { AgentConnectCard, AgentSiteCard, AgentStepCard, ArchiveSnapshot, DevtoolsAction, DrmNotice, GesturePhase, MediaAction, NowPlaying, OtherBrowserId, PageDialogState, PopoverState, PreviewTarget, ReaderLook, Rect, SettingsSnapshot, SyncView, Toast } from '@chord/ipc';
 import { THEME_VARS, type KeyReport, type Theme } from '@chord/player-protocol';
 import { createChordTheme, durations, hexToRgb, rgbToOklch, size } from '@chord/tokens';
 import { homedir } from 'node:os';
@@ -90,6 +90,11 @@ import { Extensions } from './extensions';
 import type { WebStore } from './extensions/webstore';
 import { FindInPage } from './find';
 import { send } from './ipc';
+import { PageDialogCards, placePopupCard } from './page-dialog-card';
+import { PageDialogs, startsAfresh } from './page-dialogs';
+import { lastGestureIn } from './popup-cap';
+import { userTabCatching } from './control/user-watch';
+import { yourLoadStarting } from './control/frame-sends';
 import { attachShortcuts, watchYourHands, type KeyboardHandlers } from './keyboard';
 import { setShortcutOverrides, shortcutOverrides } from './shortcut-overrides';
 import { IdleKeeper, keptAwake, type IdleTiming } from './idle';
@@ -99,6 +104,8 @@ import { liveOf, Peeks } from './peek';
 import type { Going } from './agents/chords';
 import { noLongerShared, sharesEnded } from './agents/shares';
 import { buildAgentTabMenu, buildAppMenu, buildChordMenu, buildFavoriteMenu, buildFolderMenu, buildSplitMenu, buildTabMenu, OPTIONS_MENU_WIDTH, type AgentShareMenu } from './menu';
+import { AppLinks, type AppLinksDeps } from './app-links/broker';
+import { handedOver } from './load-gate';
 import type { PermissionBroker } from './permissions';
 import { Previews } from './previews';
 import { Readers, type ReaderLinkTarget } from './reader/service';
@@ -118,7 +125,7 @@ import { spellcheckLanguages } from './spellcheck';
 import { platform, setUiScale, systemInfo } from './platform';
 import { SettingsWindow } from './settings-window';
 import { Store, type Change } from './store';
-import { TabManager, type AgentHeld } from './tabs';
+import { madeBy, TabManager, type AgentHeld } from './tabs';
 import { pageOf } from './view-page';
 import { AppWindow, createUiView, hwndOf } from './window';
 
@@ -126,6 +133,8 @@ import { AppWindow, createUiView, hwndOf } from './window';
 const MAX_REMEMBERED_HISTORIES = 100;
 /** The command bar connects to the same server ahead of Enter at most this often (`preconnect`). */
 const PRECONNECT_EVERY_MS = 10_000;
+/** The world of a page's that Chord lets it go on in, after a question whose frame went (page-dialogs.ts). */
+const DIALOG_WORLD = 4460;
 
 /** Whether two addresses share an origin (a pinned tab that left its site shows ↩). Unparseable counts as the same. */
 function sameOrigin(a: string, b: string): boolean {
@@ -142,6 +151,8 @@ export interface BrowserOptions {
   profileSession(profileId: string): Session;
   /** Answers permission requests; connected here once the store exists. */
   permissions: PermissionBroker;
+  /** The programs links open (#712): the system's. */
+  programs: Pick<AppLinksDeps, 'own' | 'nameOf' | 'iconOf' | 'open'>;
   /** Where visits, page titles and archived tabs go (chord-data). */
   history(event: HistoryEvent): void;
   /** Reads from chord-data's archive: one entry, or the newest archived for some reasons. */
@@ -166,6 +177,8 @@ export interface BrowserOptions {
   passwordDetector: PasswordDetector;
   /** Persistence hook: every change, after it's applied. */
   onChange?(change: Change): void;
+  /** A window was made, its shell not loaded yet. */
+  windowMade?(w: AppWindow): void;
   /** A Chord window came to the front (sync looks at its folder then, S15 §6). */
   windowFocused?(): void;
   /** A Chord window lost the focus (sync's watch, on Windows, follows whether any is in front). */
@@ -241,6 +254,8 @@ export class Browser {
   readonly extensions: Extensions;
   /** Safe Browsing's warnings: which pages show one, "Back to safety" and "Visit anyway". */
   readonly safeBrowsing: SafeBrowsingGuard;
+  /** Links that open another program: who asked, the card, and the opening (#712). */
+  readonly appLinks: AppLinks;
 
   get screenshots(): Screenshots {
     return this.options.screenshots;
@@ -317,6 +332,13 @@ export class Browser {
 
   /** Ctrl+. / ⌘. (S18): stop every outside agent and every assistant reply. Set by main. */
   stopAll: (() => void) | null = null;
+  /** What pages of yours ask (`alert`, `confirm`, `prompt`), and the card over each (#240). */
+  private readonly dialogCards: PageDialogCards;
+  private readonly pageDialogs: PageDialogs;
+  /** A popup window's page, and the tab it's from. */
+  private readonly popupOpener = new WeakMap<WebContents, NodeId>();
+  /** Tabs whose page waits for your answer, by that page (its view may be gone as it ends). */
+  private readonly askingTabs = new WeakMap<WebContents, NodeId>();
   /** An outside agent's tab's page was made (S18): main/agents wires it (the typing pause, leaving without asking). */
   agentContents: ((contents: WebContents, nodeId: NodeId) => void) | null = null;
   /** Something an agent's tab held or refused (a dialog, a file picker, a popup, a download), for the agent. */
@@ -487,6 +509,37 @@ export class Browser {
         },
       },
     });
+    this.dialogCards = new PageDialogCards({
+      uiSession: options.uiSession,
+      place: (contents) => this.placeDialogCard(contents),
+      // The page has it, or (in a Chord window in front) nobody you see does.
+      mayTakeKeys: (contents) => contents.isFocused() || Boolean(this.windowFor(contents)?.givesKeysTo(contents)),
+      stateFor: (contents) => this.dialogStateFor(contents),
+      wire: (card) => {
+        attachShortcuts(card, this.keyboard);
+        attachContextMenu(card, {
+          surface: 'ui',
+          inspect: !app.isPackaged,
+          searchEngine: () => this.store.state.settings.searchEngine,
+          openTab: (url) => this.openUrlInLastWindow(url),
+          // At the pointer, in the window in front.
+          placement: () => undefined,
+        });
+      },
+    });
+    this.pageDialogs = new PageDialogs({
+      card: (contents) => this.dialogCards.create(contents),
+      // What the assistant's click sets off in a tab of yours (S18 A6): Cancel at once, and its chat says so.
+      quiet: (contents) => userTabCatching(contents),
+      changed: (contents, asking) => this.markAsking(contents, asking),
+      frameHere: (processId, routingId) => Boolean(webFrameMain.fromId(processId, routingId)),
+      // Electron's own step under executeJavaScriptInIsolatedWorld (45.6, private): that one first waits for the page to
+      // stop loading, and a page whose frames wait on this never does (page-dialogs.spec.ts, the crashed tab).
+      run: (contents, code) => (contents as unknown as { _executeJavaScript(world: number, scripts: { code: string }[], gesture: boolean): Promise<unknown> })._executeJavaScript(DIALOG_WORLD, [{ code }], false),
+      address: (contents) => contents.mainFrame.url,
+      extensionName: (contents, id) => contents.session.extensions.getExtension(id)?.name ?? null,
+      stuck: (contents) => this.remakeStuck(contents),
+    });
     this.tabs = new TabManager({
       state: () => this.store.state,
       dispatch: (command) => this.store.dispatch(command),
@@ -499,6 +552,8 @@ export class Browser {
       // Outside agents' tabs (S18): no dialogs, no popups, and what they held goes to the agent (main/agents).
       agentTab: (nodeId) => this.isAgentNode(nodeId),
       onAgentRefused: (nodeId, what, detail) => this.agentHeld?.(nodeId, what, detail),
+      mayProgramLink: (contents, url) => this.appLinks.mayAsk(contents, url),
+      onProgramLink: (contents, url, by) => this.appLinks.newTab(contents, url, by),
       // A private window's pages never reach history.
       onVisit: (url, title, nodeId) => {
         if (!this.isPrivateNode(nodeId)) options.history({ k: 'visit', url, title, at: Date.now() });
@@ -509,6 +564,8 @@ export class Browser {
       onContentsCreated: (contents, nodeId) => {
         attachShortcuts(contents, this.keyboard);
         if (this.isAgentNode(nodeId)) this.agentContents?.(contents, nodeId);
+        // What a page of yours asks is Chord's card over it (#240). An agent's tab asks no one: refused and held (S18).
+        else this.pageDialogs.attach(contents);
         options.passwordDetector.attachPage(contents);
         this.tabOfPage.set(contents, nodeId);
         this.passwordAssist.attachPage(contents);
@@ -527,6 +584,7 @@ export class Browser {
           options.permissions.forgetTab(nodeId);
           options.httpAuth.forgetTab(nodeId);
           options.passkeys.forgetTab(nodeId);
+          this.leavingPage(contents, details.initiator);
         });
         // A share ends once another page has replaced it, never when a navigation only starts: one that never commits (a
         // 204, a download) leaves the page, and its capture, where they were (#517 round 1, B4); those fire no
@@ -556,7 +614,12 @@ export class Browser {
         });
         // Your key or click in a tab of yours: the assistant stops acting there for this message (S18 M2e-2a, F1). Never
         // input Chord sends, and never a key Chord takes for itself (Stop's: #549).
-        watchYourHands(contents, (why) => this.userInput?.(nodeId, why));
+        const maker = madeBy(contents);
+        this.appLinks.attach(contents, nodeId, maker && (this.tabs.nodeFor(maker) ?? null));
+        watchYourHands(contents, (why, asks) => {
+          if (asks) this.appLinks.pressed(nodeId);
+          this.userInput?.(nodeId, why);
+        });
         contents.on('input-event', (_event, input) => {
           // A click Chord sends for an agent (control/input.ts) doesn't move your focus to its pane.
           if (input.type === 'mouseDown' && !isAgentInput(contents)) this.paneFocused(nodeId);
@@ -564,6 +627,7 @@ export class Browser {
           if (input.type === 'mouseWheel' || input.type === 'keyDown' || input.type === 'mouseUp') this.histories.touch(nodeId);
         });
         contents.on('did-navigate', (_event, url) => {
+          this.pageDialogs.arrived(contents);
           this.histories.touch(nodeId, true);
           // The tab left its service: it shows its own page again (the player plays on, still on the card).
           if (nodeId === this.player.nodeId && !drmServiceFor(url)) this.player.release(nodeId);
@@ -572,8 +636,14 @@ export class Browser {
           if (isMainFrame) this.histories.touch(nodeId, true);
         });
         // A page going fullscreen (a video) covers the whole window; Esc, or the page, brings Chord back.
-        contents.on('enter-html-full-screen', () => this.windowFor(contents)?.setPageFullScreen(true));
-        contents.on('leave-html-full-screen', () => this.windowFor(contents)?.setPageFullScreen(false));
+        contents.on('enter-html-full-screen', () => {
+          this.windowFor(contents)?.setPageFullScreen(true);
+          this.syncPopovers();
+        });
+        contents.on('leave-html-full-screen', () => {
+          this.windowFor(contents)?.setPageFullScreen(false);
+          this.syncPopovers();
+        });
         attachContextMenu(contents, {
           surface: 'web',
           // Every web page; the archive (Chord's own page) only in development builds, as Chord's other views.
@@ -680,6 +750,12 @@ export class Browser {
         // Open until it closes: the tab's share is never shown ended on a check meanwhile, whatever page it's on (#517
         // round 3, B6). A popup's own popups count for the tab too (openerNodeId is the tab's).
         contents.once('destroyed', options.screenShare.popupOpened(openerNodeId));
+        this.popupOpener.set(contents, openerNodeId);
+        this.pageDialogs.attach(contents);
+        contents.on('did-start-navigation', (details) => {
+          if (details.isMainFrame && !details.isSameDocument) this.leavingPage(contents, details.initiator);
+        });
+        contents.on('did-navigate', () => this.pageDialogs.arrived(contents));
         this.safeBrowsing.attachPopup(contents, openerNodeId);
         options.adBlocking.attachPage(contents);
         this.effects.attachPage(contents);
@@ -746,6 +822,7 @@ export class Browser {
       adopted: (contents, nodeId) => {
         this.extensions.tabCreated(contents, nodeId);
         this.readers.detect(nodeId);
+        this.adoptedAsking(contents);
       },
       changed: () => {
         this.syncPopovers();
@@ -812,6 +889,7 @@ export class Browser {
       this.player.themeChanged();
     });
     this.minis = new MiniWindows({
+      cardOver: (page) => this.dialogCards.over(page),
       state: () => this.store.state,
       tabs: this.tabs,
       uiSession: options.uiSession,
@@ -833,6 +911,16 @@ export class Browser {
         });
       },
       rememberSize: (width, height) => this.store.dispatch({ t: 'settings.set', settings: { miniWindowSize: { width, height } } }),
+    });
+    this.appLinks = new AppLinks({
+      ...options.programs,
+      nodeFor: (contents) => this.tabs.nodeFor(contents),
+      agentTab: (nodeId) => this.isAgentNode(nodeId),
+      tellAgent: (nodeId, kind) => this.agentHeld?.(nodeId, 'program', `the page tried to open another program (a ${kind} link); it wasn’t opened`),
+      // A floating page is one that may become a tab.
+      exists: (nodeId) => nodeOf(this.store.state, nodeId) !== undefined || this.tabs.floatingAddress(nodeId) !== undefined,
+      failed: (nodeId, program) => this.windowOfId(this.windowShowing(nodeId))?.toast({ id: `program:${Date.now()}`, message: `Chord couldn’t open ${program}.` }),
+      changed: () => this.syncPopovers(),
     });
     this.extensions = new Extensions({
       state: () => this.store.state,
@@ -885,6 +973,7 @@ export class Browser {
       onChange: () => this.syncPopovers(),
       // Outside agents' tabs (S18): only the harmless permissions, never a prompt.
       agentTab: (nodeId) => this.isAgentNode(nodeId),
+      programAsked: (contents, url) => this.appLinks.requested(contents, url),
     });
     this.previews = new Previews(join(app.getPath('userData'), 'Captures'), {
       state: () => this.store.state,
@@ -1005,9 +1094,9 @@ export class Browser {
       this.syncPopovers();
       // A playing tab moved, closed or changed chords: the cards that may show it change.
       if (change.patches.some((p) => p.path[0] === 'nodes' || p.path[0] === 'chords' || p.path[0] === 'windows')) this.syncMedia();
-      // Chord Player: the tab it plays for closed, or its chord's colors changed.
+      // Chord Player: the tab it plays for closed, or its chord's colors or the interface size changed.
       if (this.player.nodeId && !nodeOf(change.state, this.player.nodeId)) this.player.tabClosed(this.player.nodeId);
-      if (change.patches.some((p) => p.path[0] === 'chords' || (this.player.nodeId !== null && patchTouchesNode(p.path, this.player.nodeId)) || (p.path[0] === 'settings' && p.path[1] === 'interface'))) this.player.themeChanged();
+      if (change.patches.some((p) => p.path[0] === 'chords' || (this.player.nodeId !== null && patchTouchesNode(p.path, this.player.nodeId)) || (p.path[0] === 'settings' && (p.path[1] === 'interface' || p.path[1] === 'uiScale')))) this.player.themeChanged();
       this.extensions.sync();
       if (change.patches.some((p) => p.path[0] === 'extensions')) this.extensions.reconcile();
       // Pictures of tabs that were closed, archived or unpinned go; turning previews off takes them all.
@@ -1063,6 +1152,7 @@ export class Browser {
   /** Quitting: every window closing from now on is remembered for the next launch, as Chrome does. */
   prepareToQuit(): void {
     this.quitting = true;
+    this.extensions.closePages();
     // While the pages are still there: where each one is now.
     this.histories.flush();
   }
@@ -1150,6 +1240,9 @@ export class Browser {
   }
 
   windowFor(contents: WebContents): AppWindow | undefined {
+    // The card over a page that asks is where its page is.
+    const asker = this.dialogCards.pageOf(contents);
+    if (asker) return this.windowFor(asker);
     for (const w of this.windows.values()) {
       if ([w.shell.webContents, w.overlay.webContents, w.popover.webContents, w.preview.webContents, w.peekContents, w.menuPage, ...w.paneContents].includes(contents)) return w;
     }
@@ -1202,12 +1295,20 @@ export class Browser {
       deferViews,
     });
     this.windows.set(windowId, w);
+    w.cardOver = (page) => this.dialogCards.over(page);
     // Chord Player docked in a tab follows the window and whatever covers its pages (player/dock.ts).
     w.onPlacement = () => {
       this.player?.placementChanged();
       // Minimized, hidden: the assistant's acting there ends at once (Neon's S1, round 2 of #147).
       this.screenChanged?.();
     };
+    // Told in the middle of the window's layout: its cards hear once that's done.
+    w.onPopoverMoved = () =>
+      queueMicrotask(() => {
+        if (this.windows.get(windowId) !== w || w.window.isDestroyed()) return;
+        this.appLinks.refocused(activeTabId(this.store.state, w.id));
+        this.syncPopover(w);
+      });
     this.finders.set(windowId, new FindInPage(() => this.syncPopover(w)));
     // A load can finish after its window has closed (quitting right after launch): only an open window syncs.
     w.popover.webContents.on('did-finish-load', () => {
@@ -1244,14 +1345,20 @@ export class Browser {
       const phase = phases.blurred();
       if (phase && !w.shell.webContents.isDestroyed()) send(w.shell.webContents, 'gesture:phase', phase);
     });
+    this.options.windowMade?.(w);
     this.lastWindowId ??= windowId;
     w.window.on('focus', () => {
+      // A click that brings the window to the front isn't its card's (#712).
+      this.appLinks.refocused(activeTabId(this.store.state, w.id));
       this.lastWindowId = windowId;
       if (!w.isPrivate) this.agentWindowFocused?.(windowId);
       this.settingsWindow?.update(this.settingsSnapshot());
       this.options.windowFocused?.();
     });
     w.window.on('blur', () => this.options.windowBlurred?.());
+    // A link's card waits while its window is minimized (syncAppLinks).
+    w.window.on('minimize', () => this.syncPopover(w));
+    w.window.on('restore', () => this.syncPopover(w));
     // Windows destroys a window's owned windows with it: Chord Player, docked in one of its tabs, lets go first.
     if (process.platform === 'win32') w.window.on('close', () => this.player.dock.ownerClosing(hwndOf(w.window)));
     for (const contents of [w.shell.webContents, w.overlay.webContents]) {
@@ -1726,10 +1833,12 @@ export class Browser {
     const find = this.finders.get(w.id);
     const shown = this.peeks.contents(w) ?? w.activeTabContents;
     return {
+      moves: w.popoverMoves,
       theme: model ? (state.chords[model.activeChordId]?.theme ?? null) : null,
       interface: state.settings.interface,
       find: find && find.target === shown ? find.state : null,
       permission: this.options.permissions.promptFor(activeTabId(state, w.id)),
+      appLink: this.appLinks.promptFor(activeTabId(state, w.id)),
       share: this.options.screenShare.promptFor(activeTabId(state, w.id)),
       // Peek's page is in front while it's open: its sign-in box first.
       auth: this.options.httpAuth.promptFor(this.peeks.nodeOf(w) ?? activeTabId(state, w.id)),
@@ -1880,13 +1989,13 @@ export class Browser {
     return this.chordTheme(nodeId)?.vars['--color-accent'] ?? null;
   }
 
-  /** The chord's colors for the player's bar: the tab's chord, as a solid window draws it (DESIGN.md §5). */
+  /** The chord's colors for the player's bar (the tab's chord, as a solid window draws it, DESIGN.md §5) and the interface size. */
   private playerTheme(nodeId: NodeId): Theme | null {
     const theme = this.chordTheme(nodeId);
     if (!theme) return null;
     const vars: Theme['vars'] = {};
     for (const name of THEME_VARS) if (theme.vars[name]) vars[name] = theme.vars[name];
-    return { appearance: theme.appearance, vars };
+    return { appearance: theme.appearance, vars, scale: this.store.state.settings.uiScale };
   }
 
   /** A tab that plays in Chord Player: back to the player, or its page here instead. Only a tab the window's card or frame shows. */
@@ -1964,8 +2073,44 @@ export class Browser {
     this.syncPopover(w);
   }
 
+  /** The tabs a link's card can show over: each window's own, but not under a page that fills the screen, which could draw one. */
+  private syncAppLinks(): void {
+    const shown = new Set<NodeId>();
+    for (const w of this.windows.values()) {
+      // Its pages go a moment after it.
+      if (w.window.isDestroyed()) continue;
+      const nodeId = activeTabId(this.store.state, w.id);
+      if (nodeId && !w.inPageFullScreen && !w.window.isMinimized()) shown.add(nodeId);
+    }
+    this.appLinks.onScreen(shown);
+  }
+
+  /**
+   * An address the person entered that opens another program: asked about over the tab they're in, whatever tab it was for, and
+   * never loaded (load-gate.ts), so no tab is left with it. True if it was one.
+   */
+  enteredProgram(w: AppWindow, url: string): boolean {
+    const contents = w.activeTabContents;
+    if (isInternalUrl(url) || !handedOver(url, contents?.session ?? this.options.profileSession('default'))) return false;
+    const nodeId = activeTabId(this.store.state, w.id);
+    if (nodeId) this.appLinks.typed(nodeId, url);
+    return true;
+  }
+
+  /** The answer to a link's card: for the tab its window shows, from that window's own cards. */
+  answerAppLink(sender: WebContents, id: number, open: boolean): void {
+    const windowId = this.popoverWindow(sender, 'cards');
+    if (windowId) this.appLinks.respond(activeTabId(this.store.state, windowId), id, open);
+  }
+
   private syncPopovers(): void {
-    for (const w of this.windows.values()) this.syncPopover(w);
+    this.syncAppLinks();
+    for (const w of this.windows.values()) if (!w.window.isDestroyed()) this.drawPopover(w);
+  }
+
+  private syncPopover(w: AppWindow): void {
+    this.syncAppLinks();
+    this.drawPopover(w);
   }
 
   /**
@@ -1974,7 +2119,7 @@ export class Browser {
    * crashed is hidden behind the frame's explanation, and the popover gets
    * fresh state only when something it shows changed.
    */
-  private syncPopover(w: AppWindow): void {
+  private drawPopover(w: AppWindow): void {
     const find = this.finders.get(w.id);
     // Find works on the focused pane, or Peek's page over it; it closes when focus moves elsewhere.
     if (find?.target && find.target !== (this.peeks.contents(w) ?? w.activeTabContents)) find.close(false);
@@ -2004,7 +2149,7 @@ export class Browser {
     const popover = this.popoverState(w);
     // Centered only while the connect card is all it shows: find and the page's prompts keep their corner.
     // The password menu counts as something else it shows (it hangs from its field, not the page's top).
-    const { agentCard, theme: _theme, interface: _interface, ...others } = popover;
+    const { agentCard, moves: _moves, theme: _theme, interface: _interface, ...others } = popover;
     w.setPopoverCentered(Boolean(agentCard) && Object.values(others).every((v) => !v));
     // Whether it has a card at all, from here, not from the size the popover reports late (#245, Neon's B1). The
     // password menu is the menu's own view, not a card.
@@ -2030,8 +2175,85 @@ export class Browser {
     this.authFocused.set(w.id, asking);
   }
 
+  /** What the card over a page shows (#240): that page's question, in its chord's colors. */
+  pageDialogState(card: WebContents): PageDialogState {
+    return this.dialogCards.stateOf(card);
+  }
+
+  pageDialogDrawn(card: WebContents, id: number): void {
+    const contents = this.dialogCards.pageOf(card);
+    if (contents) this.pageDialogs.drawn(contents, id);
+  }
+
+  /** Your answer, in that page's own card: it reaches no other page's question. */
+  answerPageDialog(card: WebContents, id: number, answer: { ok: boolean; text: string; stop: boolean }): void {
+    const contents = this.dialogCards.pageOf(card);
+    if (contents) this.pageDialogs.respond(contents, id, answer);
+  }
+
+  /** A page's tab starts to go elsewhere: whether that's yours (page-dialogs.ts' `leaving`). */
+  private leavingPage(contents: WebContents, initiator: unknown): void {
+    this.pageDialogs.leaving(contents, (lastAsked) =>
+      startsAfresh({ byPage: Boolean(initiator), called: yourLoadStarting(contents), lastInput: lastGestureIn(contents), lastAsked, now: Date.now() }),
+    );
+  }
+
+  /** A tab whose page waits for your answer, or doesn't any more: its row says so, it's kept awake, and the assistant is told. */
+  private markAsking(contents: WebContents, asking: boolean): void {
+    const nodeId = asking ? this.tabs.nodeFor(contents) : this.askingTabs.get(contents);
+    if (!nodeId) return;
+    if (asking) this.askingTabs.set(contents, nodeId);
+    else this.askingTabs.delete(contents);
+    if (this.store.state.live[nodeId]) this.store.dispatch({ t: 'tab.live', nodeId, live: { asking } });
+  }
+
+  /** Peek's or a mini window's page is a tab now: if it was asking as it became one, its tab is. */
+  private adoptedAsking(contents: WebContents): void {
+    if (this.pageDialogs.current(contents)) this.markAsking(contents, true);
+  }
+
+  /** The window that shows this page has its card placed, or taken off: a Chord window's, a mini window's, a popup's own. */
+  private placeDialogCard(contents: WebContents): void {
+    for (const w of this.windows.values()) w.placeCards();
+    this.minis.forContents(contents)?.placeCard();
+    const popup = this.popupOpener.has(contents) && !contents.isDestroyed() ? BrowserWindow.fromWebContents(contents) : null;
+    if (popup) placePopupCard(popup, this.dialogCards.over(contents));
+  }
+
+  private dialogStateFor(contents: WebContents | undefined): Omit<PageDialogState, 'shown'> {
+    const state = this.store.state;
+    const nodeId = contents && (this.tabs.nodeFor(contents) ?? this.popupOpener.get(contents));
+    const w = contents && this.windowFor(contents);
+    const chordId = (nodeId ? nodeOf(state, nodeId)?.chordId : undefined) ?? (w ? state.windows[w.id]?.activeChordId : undefined);
+    return {
+      theme: (chordId ? state.chords[chordId]?.theme : undefined) ?? null,
+      interface: state.settings.interface,
+      reducedMotion: state.settings.motion.followSystem && systemInfo().prefersReducedMotion,
+      dialog: contents ? this.pageDialogs.current(contents) : null,
+    };
+  }
+
+  /**
+   * A page whose question's frame went, and that can't be let go on (page-dialogs.ts): its tab is made again, as it is
+   * when its session changes (holdTabs), and says why.
+   */
+  private remakeStuck(contents: WebContents): void {
+    const nodeId = this.tabs.nodeFor(contents);
+    if (!nodeId) return;
+    const windows = [...this.windows.values()].filter((w) => shownTabs(this.store.state, w.id).includes(nodeId));
+    if (windows.length === 0) return void this.store.dispatch({ t: 'tab.sleep', nodeId });
+    this.tabs.sleep(nodeId);
+    this.histories.touch(nodeId, true);
+    for (const w of windows) {
+      this.showPanes(w);
+      w.toast({ id: `dialog-stuck:${nodeId}`, message: 'Chord loaded this page again. Part of it went away while it was asking you something.' });
+    }
+  }
+
   /** Run an action for the window that owns this contents (keys, the shell's buttons, the command bar). */
-  run(action: ActionId, contents: WebContents): boolean {
+  run(action: ActionId, from: WebContents): boolean {
+    // A key in the card over a page that asks (#240) acts for that page: closing its tab, switching, reloading.
+    const contents = this.dialogCards.pageOf(from) ?? from;
     // A key in a tab's developer tools (or their window's bar) acts for that tab.
     const devtoolsOf = this.devtools.nodeOf(contents);
     if (devtoolsOf) return this.runInDevtools(action, devtoolsOf, contents);
@@ -2167,10 +2389,12 @@ export class Browser {
     const state = this.store.state;
     const model = state.windows[w.id];
     return {
+      moves: 0,
       theme: model ? (state.chords[model.activeChordId]?.theme ?? null) : null,
       interface: state.settings.interface,
       find: null,
       permission: null,
+      appLink: null,
       share: null,
       auth: null,
       passkey: null,
@@ -2387,6 +2611,7 @@ export class Browser {
         this.store.dispatch({ t: 'tab.adopt', windowId: w.id, nodeId, chordId, url, title: page.getTitle(), live: liveOf(page), ...(sandbox ? { sandbox } : {}) });
         this.extensions.tabCreated(page, nodeId);
         this.readers.detect(nodeId);
+        this.adoptedAsking(page);
       }
     } else {
       this.tabs.closeFloating(nodeId);

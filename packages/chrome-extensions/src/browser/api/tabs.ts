@@ -1,4 +1,4 @@
-// Modified by Chord contributors, 2026-11-26: update, reload, goBack and goForward go through the app's
+// Modified by Chord contributors, 2026-12-03: a new tab isn't taken for the one shown. 2026-11-26: update, reload, goBack and goForward go through the app's
 // navigateTab, reloadTab and goTab when it has them. See CHORD-CHANGES.md in this package.
 import { ExtensionContext } from '../context'
 import { ExtensionEvent } from '../router'
@@ -11,6 +11,7 @@ import {
 } from './common'
 import { WindowsAPI } from './windows'
 import { siteAddress } from './site-access'
+import { changeFor, TabIcons } from './tab-access'
 import debug from 'debug'
 
 const d = debug('electron-chrome-extensions:tabs')
@@ -20,17 +21,20 @@ export class TabsAPI {
   static WINDOW_ID_NONE = -1
   static WINDOW_ID_CURRENT = -2
 
+  private icons = new TabIcons()
+
   constructor(private ctx: ExtensionContext) {
     const handle = this.ctx.router.apiHandler()
-    this.ctx.router.apiEvents()(['tabs.onCreated', 'tabs.onUpdated', 'tabs.onRemoved', 'tabs.onActivated'], { permission: 'none' })
-    handle('tabs.get', this.get.bind(this), { permission: 'none' })
-    handle('tabs.getAllInWindow', this.getAllInWindow.bind(this), { permission: 'none' })
-    handle('tabs.getCurrent', this.getCurrent.bind(this), { permission: 'none' })
-    handle('tabs.create', this.create.bind(this), { permission: 'none' })
+    this.ctx.router.apiEvents()(['tabs.onCreated', 'tabs.onUpdated'], { permission: 'none', tabs: true })
+    this.ctx.router.apiEvents()(['tabs.onRemoved', 'tabs.onActivated'], { permission: 'none' })
+    handle('tabs.get', this.get.bind(this), { permission: 'none', tabs: true })
+    handle('tabs.getAllInWindow', this.getAllInWindow.bind(this), { permission: 'none', tabs: true })
+    handle('tabs.getCurrent', this.getCurrent.bind(this), { permission: 'none', tabs: true })
+    handle('tabs.create', this.create.bind(this), { permission: 'none', tabs: true })
     handle('tabs.insertCSS', this.insertCSS.bind(this), { permission: 'none' })
-    handle('tabs.query', this.query.bind(this), { permission: 'none' })
+    handle('tabs.query', this.query.bind(this), { permission: 'none', tabs: true })
     handle('tabs.reload', this.reload.bind(this), { permission: 'none' })
-    handle('tabs.update', this.update.bind(this), { permission: 'none' })
+    handle('tabs.update', this.update.bind(this), { permission: 'none', tabs: true })
     handle('tabs.remove', this.remove.bind(this), { permission: 'none' })
     handle('tabs.goForward', this.goForward.bind(this), { permission: 'none' })
     handle('tabs.goBack', this.goBack.bind(this), { permission: 'none' })
@@ -49,6 +53,7 @@ export class TabsAPI {
       'media-paused', // audible
       'did-start-navigation', // url
       'did-redirect-navigation', // url
+      'did-navigate', // url
       'did-navigate-in-page', // url
 
       // Listen for 'tab-updated' to handle all other cases which don't have
@@ -67,7 +72,7 @@ export class TabsAPI {
     })
 
     const faviconHandler = (event: Electron.Event, favicons: string[]) => {
-      ;(tab as TabContents).favicon = favicons[0]
+      this.icons.set(tab, favicons[0])
       this.onUpdated(tabId)
     }
     tab.on('page-favicon-updated', faviconHandler)
@@ -82,8 +87,8 @@ export class TabsAPI {
       this.onRemoved(tabId)
     })
 
+    // Chord (#745): a new tab isn't the one shown until the app says so (`selectTab`).
     this.onCreated(tabId)
-    this.onActivated(tabId)
 
     d(`Observing tab[${tabId}][${tab.getType()}] ${tab.getURL()}`)
   }
@@ -101,7 +106,7 @@ export class TabsAPI {
       audible: tab.isCurrentlyAudible(),
       autoDiscardable: true,
       discarded: false,
-      favIconUrl: tab.favicon || undefined,
+      favIconUrl: this.icons.of(tab, tab.getURL()) || undefined,
       frozen: false,
       height,
       // TODO: handle highlighted
@@ -115,7 +120,7 @@ export class TabsAPI {
       selected: true,
       status: tab.isLoading() ? 'loading' : 'complete',
       title: tab.getTitle(),
-      url: tab.getURL(), // TODO: tab.mainFrame.url (Electron 12)
+      url: tab.getURL(),
       width,
       windowId: win ? win.id : -1,
     }
@@ -128,6 +133,7 @@ export class TabsAPI {
     return details
   }
 
+  /** Chord: every extension's, whole. What goes to one goes through `seenBy`. */
   private getTabDetails(tab: TabContents) {
     if (this.ctx.store.tabDetailsCache.has(tab.id)) {
       return this.ctx.store.tabDetailsCache.get(tab.id)
@@ -136,10 +142,14 @@ export class TabsAPI {
     return details
   }
 
+  private seenBy(event: ExtensionEvent, tab: TabContents) {
+    return this.ctx.permissions.tabFor(event.extension.id, this.getTabDetails(tab)!)
+  }
+
   private get(event: ExtensionEvent, tabId: number) {
     const tab = this.ctx.store.getTabById(tabId)
     if (!tab) return { id: TabsAPI.TAB_ID_NONE }
-    return this.getTabDetails(tab)
+    return this.seenBy(event, tab)
   }
 
   private getAllInWindow(event: ExtensionEvent, windowId: number = TabsAPI.WINDOW_ID_CURRENT) {
@@ -154,20 +164,20 @@ export class TabsAPI {
       return browserWindow.id === windowId
     })
 
-    return tabs.map(this.getTabDetails.bind(this))
+    return tabs.map((tab) => this.seenBy(event, tab))
   }
 
   private getCurrent(event: ExtensionEvent) {
     if (event.type !== 'frame') return undefined
 
     const tab = this.ctx.store.tabs.has(event.sender) ? event.sender : undefined
-    return tab ? this.getTabDetails(tab) : undefined
+    return tab ? this.seenBy(event, tab) : undefined
   }
 
   private async create(event: ExtensionEvent, details: chrome.tabs.CreateProperties = {}) {
     const url = details.url ? validateExtensionUrl(details.url, event.extension) : undefined
     const tab = await this.ctx.store.createTab({ ...details, url })
-    const tabDetails = this.getTabDetails(tab)
+    const tabDetails = this.seenBy(event, tab)
     if (details.active) {
       queueMicrotask(() => this.onActivated(tab.id))
     }
@@ -193,7 +203,8 @@ export class TabsAPI {
     const isSet = (value: any) => typeof value !== 'undefined'
 
     const filteredTabs = Array.from(this.ctx.store.tabs)
-      .map(this.getTabDetails.bind(this))
+      // Chord: as it may see them, so an address or a title it asks for finds only those.
+      .map((tab) => this.seenBy(event, tab))
       .filter((tab) => {
         if (!tab) return false
         if (isSet(info.active) && info.active !== tab.active) return false
@@ -209,18 +220,12 @@ export class TabsAPI {
         if (isSet(info.frozen) && info.frozen !== tab.frozen) return false
         if (isSet(info.groupId) && info.groupId !== tab.groupId) return false
         if (isSet(info.status) && info.status !== tab.status) return false
-        if (isSet(info.title) && typeof info.title === 'string' && typeof tab.title === 'string') {
-          if (!matchesTitlePattern(info.title, tab.title)) return false
+        if (typeof info.title === 'string') {
+          if (typeof tab.title !== 'string' || !matchesTitlePattern(info.title, tab.title)) return false
         }
-        if (isSet(info.url) && typeof tab.url === 'string') {
-          if (typeof info.url === 'string' && !matchesPattern(info.url, tab.url!)) {
-            return false
-          } else if (
-            Array.isArray(info.url) &&
-            !info.url.some((pattern) => matchesPattern(pattern, tab.url!))
-          ) {
-            return false
-          }
+        if (isSet(info.url)) {
+          const patterns = Array.isArray(info.url) ? info.url : [info.url!]
+          if (typeof tab.url !== 'string' || !patterns.some((pattern) => matchesPattern(pattern, tab.url!))) return false
         }
         if (isSet(info.windowId)) {
           if (info.windowId === TabsAPI.WINDOW_ID_CURRENT) {
@@ -285,11 +290,15 @@ export class TabsAPI {
 
     if (typeof props.muted === 'boolean') tab.setAudioMuted(props.muted)
 
-    if (props.active) this.onActivated(tabId)
+    if (props.active) {
+      this.ctx.store.showTab(tab)
+      this.onActivated(tabId)
+    }
 
     this.onUpdated(tabId)
 
-    return this.createTabDetails(tab)
+    this.createTabDetails(tab)
+    return this.seenBy(event, tab)
   }
 
   private remove(event: ExtensionEvent, id: number | number[]) {
@@ -327,8 +336,8 @@ export class TabsAPI {
   onCreated(tabId: number) {
     const tab = this.ctx.store.getTabById(tabId)
     if (!tab) return
-    const tabDetails = this.getTabDetails(tab)
-    this.ctx.router.broadcastEvent('tabs.onCreated', tabDetails)
+    const tabDetails = this.getTabDetails(tab)!
+    this.ctx.router.sendToEach('tabs.onCreated', (id) => [this.ctx.permissions.tabFor(id, tabDetails)])
   }
 
   onUpdated(tabId: number) {
@@ -356,24 +365,18 @@ export class TabsAPI {
       'url',
     ]
 
-    let didUpdate = false
-    const changeInfo: chrome.tabs.TabChangeInfo = {}
+    const changed = compareProps.filter((prop) => details[prop] !== prevDetails[prop])
+    if (details.mutedInfo?.muted !== prevDetails.mutedInfo?.muted) changed.push('mutedInfo')
+    if (changed.length === 0) return
 
-    for (const prop of compareProps) {
-      if (details[prop] !== prevDetails[prop]) {
-        ;(changeInfo as any)[prop] = details[prop]
-        didUpdate = true
-      }
-    }
-
-    if (details.mutedInfo?.muted !== prevDetails.mutedInfo?.muted) {
-      changeInfo.mutedInfo = details.mutedInfo
-      didUpdate = true
-    }
-
-    if (!didUpdate) return
-
-    this.ctx.router.broadcastEvent('tabs.onUpdated', tab.id, changeInfo, details)
+    // Chord: each hears what it may see, and one with nothing left to hear isn't told. A new address is always said with
+    // `status`, as Chrome does: extensions wait for the two together.
+    this.ctx.router.sendToEach('tabs.onUpdated', (id) => {
+      const seen = this.ctx.permissions.tabFor(id, details)
+      const moved = seen.url !== undefined && changed.includes('url')
+      const changeInfo = changeFor(moved ? ['status', ...changed] : changed, seen)
+      return changeInfo && [tab.id, changeInfo, seen]
+    })
   }
 
   onRemoved(tabId: number) {
@@ -409,6 +412,7 @@ export class TabsAPI {
     // invalidate cache since 'active' has changed
     this.ctx.store.tabDetailsCache.forEach((tabInfo, cacheTabId) => {
       tabInfo.active = tabId === cacheTabId
+      tabInfo.highlighted = tabInfo.active
     })
 
     this.ctx.router.broadcastEvent('tabs.onActivated', {

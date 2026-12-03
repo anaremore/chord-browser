@@ -1,0 +1,174 @@
+/* A page's alert, confirm or prompt (DESIGN.md §7.18): its page dimmed, the card at its top middle. Tokens only. */
+
+.root {
+  position: absolute;
+  inset: 0;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: var(--space-3);
+  color: var(--color-fg);
+}
+
+.root[data-scrim] {
+  background: var(--color-scrim);
+  animation: scrim-in var(--duration-fade-base) var(--ease-standard);
+}
+
+@keyframes scrim-in {
+  from {
+    background: transparent;
+  }
+}
+
+/* As wide as a popover card and a little more; in a small pane or window it takes what there is, and scrolls inside. */
+.card {
+  box-sizing: border-box;
+  display: flex;
+  flex: 0 1 auto;
+  flex-direction: column;
+  gap: var(--space-3);
+  inline-size: calc(var(--size-popover-card) + var(--space-6));
+  max-inline-size: 100%;
+  min-block-size: 0;
+  padding: var(--space-4);
+  overflow: auto;
+  border-radius: var(--radius-md);
+  outline: none;
+  background: var(--color-surface-raised);
+  box-shadow: var(--shadow-card);
+  animation: card-in var(--spring-overlay-duration) var(--spring-overlay);
+}
+
+@keyframes card-in {
+  from {
+    opacity: 0;
+    transform: translateY(calc(var(--space-1) * -1));
+  }
+}
+
+.who {
+  flex: none;
+  margin: 0;
+  color: var(--color-fg-muted);
+  font: var(--text-small);
+}
+
+/* Whole, however long: the end of an address is whose it is. */
+.host {
+  color: var(--color-fg);
+  font: var(--text-label);
+  overflow-wrap: anywhere;
+}
+
+.message {
+  flex: 0 1 auto;
+  min-block-size: var(--space-6);
+  max-block-size: calc(var(--space-16) * 4);
+  margin: 0;
+  overflow: auto;
+  font: var(--text-body);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  user-select: text;
+  cursor: auto;
+}
+
+.message:empty {
+  display: none;
+}
+
+.message:focus-visible {
+  outline: var(--size-focus-ring) solid var(--color-focus-ring);
+  outline-offset: var(--size-focus-ring);
+  border-radius: var(--radius-xs);
+}
+
+.field {
+  flex: none;
+  box-sizing: border-box;
+  inline-size: 100%;
+  block-size: var(--size-row);
+  padding-inline: var(--space-3);
+  border: var(--size-hairline) solid var(--color-divider);
+  border-radius: var(--radius-sm);
+  outline: none;
+  background: var(--color-surface);
+  color: var(--color-fg);
+  font: var(--text-body);
+  user-select: text;
+}
+
+.field:focus-visible {
+  border-color: var(--color-focus-ring);
+  box-shadow: 0 0 0 var(--size-hairline) var(--color-focus-ring);
+}
+
+.stop {
+  display: flex;
+  flex: none;
+  gap: var(--space-2);
+  align-items: center;
+  color: var(--color-fg-muted);
+  font: var(--text-small);
+}
+
+.stop input {
+  margin: 0;
+  accent-color: var(--color-accent);
+}
+
+.actions {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  justify-content: flex-end;
+}
+
+.primary,
+.secondary {
+  block-size: var(--size-row);
+  padding-inline: var(--space-4);
+  border: 0;
+  border-radius: var(--radius-full);
+  font: var(--text-label);
+  transition:
+    background-color var(--duration-fade-fast) var(--ease-standard),
+    transform var(--spring-press-duration) var(--spring-press);
+}
+
+.primary {
+  background: var(--color-accent);
+  color: var(--color-accent-fg);
+}
+
+.secondary {
+  background: var(--color-item-hover);
+  color: var(--color-fg);
+}
+
+.secondary:hover {
+  background: var(--color-item-active-bg);
+}
+
+.primary:active,
+.secondary:active {
+  transform: scale(0.97);
+}
+
+.primary[aria-disabled='true'] {
+  opacity: 0.45;
+}
+
+.primary:focus-visible,
+.secondary:focus-visible {
+  outline-offset: var(--size-focus-ring);
+}
+
+@media (forced-colors: active) {
+  .card {
+    border: var(--size-hairline) solid CanvasText;
+  }
+}

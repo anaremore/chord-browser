@@ -13,6 +13,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { _electron as electron, expect, test, type ElectronApplication, type Locator, type Page } from '@playwright/test';
+import { closeSettings, turnOnSidebarPeek } from './a11y-kit';
 import { failOnMainErrors, kill, watchForMainErrors } from './main-errors';
 import { systemPointer, systemPointerAvailable } from './system-pointer';
 
@@ -405,6 +406,148 @@ test('a tab let go in the sidebar, its row over the page or over another chord: 
       expect((await splitState(shell)).splits, `${where}: splits`).toBe(0);
       expect(await chordOf(), `${where}: its chord`).toBe(home);
     }
+  } finally {
+    await app.close();
+  }
+});
+
+// dnd-kit takes the pointer's events for a drag, so the sidebar heard that it had left, and went from under the hand; and the page
+// under it got what was let go there (#761).
+test('a tab dragged with the sidebar peeking: it stays for the whole drag, and what’s let go on it is never the page’s', async () => {
+  const app = await launch({ CHORD_HOME_URL: `${site.origin}/` });
+  try {
+    const { shell, today } = await setUp(app, ['/second', '/third']);
+    const { windowId, ids } = await splitState(shell);
+    const id = ids['First page']!;
+    type Placed = { id: string; kind: string; chordId: string; section: string };
+    const placed = () => shell.evaluate(async (tab) => {
+      const { state } = await (window as unknown as Chord).chord.state.snapshot();
+      const all = Object.values(state.nodes).flatMap((b) => Object.values(b)) as unknown as Placed[];
+      return { chord: all.find((n) => n.id === tab)!.chordId, splits: all.filter((n) => n.kind === 'split').length };
+    }, id);
+    const home = (await placed()).chord;
+    const theme = await shell.evaluate(async () => (Object.values((await (window as unknown as Chord).chord.state.snapshot()).state.chords)[0] as unknown as { theme: unknown }).theme);
+    await dispatch(shell, { t: 'chord.create', windowId, name: 'Other', icon: 'O', theme });
+    const chords = shell.getByRole('tablist', { name: 'Chords' }).getByRole('tab');
+    await expect(chords).toHaveCount(2);
+    await chords.first().click();
+    await turnOnSidebarPeek(app, shell);
+    const sidebar = shell.getByRole('navigation', { name: 'Sidebar' });
+    await shell.getByRole('button', { name: 'Hide sidebar' }).click();
+    const row = today.getByRole('treeitem').filter({ hasText: 'First page' });
+    const peek = async () => {
+      await expect(sidebar).toBeHidden();
+      await shell.mouse.move(700, 300);
+      await shell.mouse.move(1, 300, { steps: 6 });
+      await expect(sidebar).toBeVisible();
+      await shell.mouse.move(60, 300, { steps: 4 });
+    };
+    /** Picked up, out over the page for longer than the sidebar waits for a pointer that left, then to `to`. Still held. */
+    const carry = async (to: { x: number; y: number }) => {
+      const box = await settledBox(shell, row);
+      await shell.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      await shell.mouse.down();
+      await shell.mouse.move(box.x + box.width / 2, box.y + box.height / 2 + 8, { steps: 4 });
+      await shell.mouse.move(700, 400, { steps: 10 });
+      await shell.waitForTimeout(800);
+      await shell.mouse.move(to.x, to.y, { steps: 12 });
+      await shell.waitForTimeout(250);
+      await expect(shell.locator('[data-dnd-dragging]')).toHaveCount(1);
+    };
+    const drop = async () => {
+      await shell.mouse.up();
+      await shell.waitForTimeout(800);
+    };
+    const zone = () => shell.evaluate(() => document.querySelector('[data-testid="split-drop"]')?.hasAttribute('data-zone') ?? false);
+
+    // In the sidebar, below its tabs: nothing, and it's still there.
+    await peek();
+    const bar = (await sidebar.boundingBox())!;
+    const empty = { x: bar.x + bar.width - 20, y: (await settledBox(shell, row)).y + 220 };
+    await carry(empty);
+    await expect(sidebar).toBeVisible();
+    expect(await zone()).toBe(false);
+    await drop();
+    expect(await placed()).toEqual({ chord: home, splits: 0 });
+    await expect(sidebar).toBeVisible();
+    await shell.mouse.move(700, 300, { steps: 6 });
+
+    // On another chord: there.
+    await peek();
+    const other = (await chords.nth(1).boundingBox())!;
+    await carry({ x: other.x + other.width / 2, y: other.y + other.height / 2 });
+    await expect(chords.nth(1)).toHaveAttribute('data-drop-target');
+    await shell.keyboard.press('Escape');
+    await shell.mouse.up();
+    await shell.waitForTimeout(800);
+    await shell.mouse.move(700, 300, { steps: 6 });
+
+    // Esc, and let go outside the window: nothing moves, and the sidebar goes, as the pointer isn't in it.
+    for (const how of ['Escape', 'outside'] as const) {
+      await peek();
+      await carry(how === 'Escape' ? { x: 1000, y: 400 } : { x: -40, y: 300 });
+      await expect(sidebar, how).toBeVisible();
+      if (how === 'Escape') await shell.keyboard.press('Escape');
+      else await shell.mouse.up();
+      await expect(sidebar, how).toBeHidden();
+      await shell.mouse.up();
+      expect(await placed(), how).toEqual({ chord: home, splits: 0 });
+    }
+
+    // On the page: a split, and then the sidebar goes, as the pointer isn't in it.
+    await peek();
+    await carry({ x: 1000, y: 400 });
+    await expect(sidebar).toBeVisible();
+    expect(await zone()).toBe(true);
+    await drop();
+    expect(await placed()).toEqual({ chord: home, splits: 1 });
+    await expect(sidebar).toBeHidden();
+  } finally {
+    await app.close();
+  }
+});
+
+// The widest sidebar covers more than the left half of the smallest window's page: what's beside it has both halves' zones (#761).
+for (const uiScale of [1, 1.5]) for (const side of ['left', 'right'] as const) test(`with the sidebar peeking, the page’s ${side} half can be dropped on in the smallest window, the sidebar at its widest (interface size ${uiScale * 100}%)`, async () => {
+  const app = await launch({ CHORD_HOME_URL: `${site.origin}/` });
+  try {
+    const { shell, today } = await setUp(app, ['/second']);
+    const { windowId } = await splitState(shell);
+    await turnOnSidebarPeek(app, shell);
+    await runAction(shell, 'app.settings');
+    const settings = await pageWhere(app, (url) => url.startsWith('chord://settings') || url.includes('/settings/index.html'));
+    await settings.evaluate((scale) => (window as unknown as { chord: { settings: { set(s: unknown): Promise<void> } } }).chord.settings.set({ uiScale: scale }), uiScale);
+    await closeSettings(app);
+    await dispatch(shell, { t: 'window.sidebarWidth', windowId, width: 400 });
+    await shell.getByRole('button', { name: 'Hide sidebar' }).click();
+    await app.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows()[0]!.setSize(1, 1));
+    const sidebar = shell.getByRole('navigation', { name: 'Sidebar' });
+    await expect(sidebar).toBeHidden();
+    const size = () => shell.evaluate(() => ({ width: innerWidth, height: innerHeight }));
+    await expect.poll(async () => (await size()).width).toBeLessThanOrEqual(Math.ceil(720 / uiScale));
+    const { width, height } = await size();
+    const row = today.getByRole('treeitem').filter({ hasText: 'First page' });
+    await shell.mouse.move(width - 20, height / 2);
+    await shell.mouse.move(1, height / 2, { steps: 6 });
+    await expect(sidebar).toBeVisible();
+    await shell.mouse.move(60, height / 2, { steps: 4 });
+    const bar = (await sidebar.boundingBox())!;
+    const box = await settledBox(shell, row);
+    await shell.mouse.move(box.x + 60, box.y + box.height / 2);
+    await shell.mouse.down();
+    await shell.mouse.move(box.x + 60, box.y + box.height / 2 + 8, { steps: 4 });
+    const free = { x: bar.x + bar.width, width: width - bar.x - bar.width };
+    const to = { x: free.x + free.width * (side === 'left' ? 0.2 : 0.8), y: height / 2 };
+    await shell.mouse.move(to.x, to.y, { steps: 12 });
+    await shell.waitForTimeout(250);
+    // Where it goes is drawn beside the sidebar, on that side.
+    const zone = (await shell.locator('[data-testid="split-drop"] > span').boundingBox())!;
+    expect(zone.x, side).toBeGreaterThanOrEqual(Math.floor(free.x));
+    expect(to.x > zone.x && to.x < zone.x + zone.width, side).toBe(true);
+    expect(zone.width, side).toBeLessThan(free.width * 0.6);
+    await shell.mouse.up();
+    await expect.poll(async () => (await splitState(shell)).panes, { message: side }).toEqual(side === 'left' ? ['First page', 'Second page'] : ['Second page', 'First page']);
+    await expect(sidebar).toBeHidden();
   } finally {
     await app.close();
   }

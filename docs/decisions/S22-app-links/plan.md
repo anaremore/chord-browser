@@ -1,7 +1,7 @@
 # S22: links that open an app
 
-*2026-12-03 · [#712](https://github.com/anaremore/chord-browser/issues/712), 0.18.0 · a plan: nothing is built. Reviewed
-twice; every finding is taken in below.*
+*2026-12-03 · [#712](https://github.com/anaremore/chord-browser/issues/712), 0.18.0 · reviewed twice before any code. Slices 0 to 2a
+and links that want a new tab (4) are built; what their own reviews changed is in here.*
 
 **The question.** A link to another program (`zoommtg:`, `mailto:`, `slack:`) does nothing in Chord. How does Chord open it,
 and never let a page open something the person didn't choose?
@@ -51,9 +51,12 @@ What Electron gives is in [evidence.md](evidence.md). What could go wrong is in 
 - **One ask in all for each click or key** in the tab, whether it comes with the click or later. A new tab has one to start with.
   A reload, a redirect or another page gives none: only the person does. So a join page works, and a page that reloads itself
   gets one card.
+- **One click, one ask, whoever uses it.** A tab a page opened, with a click or not, shares its opener's one ask: the first of
+  them to ask has it. From the person's first click or key in a tab, that tab has its own, and its opener gets nothing by it. A
+  tab whose opener isn't known any more has none until then, so a chain of popups has none.
 - **On plain `http:`, only with a click or key in that document** in the last 5 s. The same if any address on the way was.
-- **After *Not now*,** that site and that app stay quiet for the document, whatever the kind of link and whatever is clicked. A
-  mail link still works after *Not now* to Zoom. *No app opens this link* comes once for a site in a document.
+- **After *Not now*,** that app stays quiet for the document, whatever the kind of link, whatever is clicked and whichever site
+  the link is sent through. A mail link still works after *Not now* to Zoom. *No app opens this link* comes once in a document.
 - **One card for a tab.** A request that comes while one is up is dropped.
 - **Only the tab on screen** shows it. In the background it waits up to 5 minutes, and goes if the page does.
 
@@ -68,9 +71,6 @@ What Electron gives is in [evidence.md](evidence.md). What could go wrong is in 
 
 ## What's refused in the first release
 
-- `window.open` and `target="_blank"` with an app link. Chord's handler isn't told which frame asked, so another site's
-  frame would get the page's name. **`mailto:` links often have `target="_blank"`,** so some mail links stay
-  silent at first. The route that names the frame is measured right after slice 2a.
 - Frames of another origin, and a page sent off by one or by another tab.
 - A redirect that began with Chord's own load: a bookmark, a typed `https:` address, a restored tab.
 - Kinds of link that need more than an app's name to judge: remote desktop, `ssh`, Office's own, phone, and any other
@@ -90,7 +90,9 @@ What Electron gives is in [evidence.md](evidence.md). What could go wrong is in 
 3. **2a, the card and the opening,** for tabs and split panes: the request, the card (no *Always* box yet), the typed address.
    Requests from Peek and mini windows stay refused. E2E with a kind of link of the test's own, on the three systems. About
    500 lines.
-4. **`target="_blank"` and `window.open`:** the route that names the frame is measured right after 2a, then built if it does.
+4. **`target="_blank"` and `window.open`** (many mail links). Chord's handler isn't told which frame asks, and it can be another
+   site's. So the page Chromium makes for the link is let be made, never shown: its first navigation says who started it, and it's
+   closed ([evidence.md](evidence.md), *A link that wants a new tab*). Then the same rules as any link.
 5. **2b, Peek and mini windows.** The card follows what's in front, as sign-in boxes do (permissions follow the tab today).
    About 200 lines.
 6. **Always:** the box, the record (a table of its own, a migration), the toast, Settings, private windows. About 400 lines.

@@ -11,7 +11,8 @@
  * that's a path on this computer.
  */
 import { generateKeyBetween } from 'fractional-indexing';
-import { ASSISTANT_PROVIDERS, isAssistantScope, replyBlocks, type AssistantAttachment, type AssistantCitation, type AssistantImage, type AssistantMessage, type AssistantMessageBody, type AssistantThread } from './assistant';
+import { ASSISTANT_MODEL_MAX, isAssistantProvider, isAssistantScope, replyBlocks, type AssistantAttachment, type AssistantCitation, type AssistantImage, type AssistantMessage, type AssistantMessageBody, type AssistantThread } from './assistant';
+import { plantedFrom } from './planted';
 import { routeKey } from './links';
 import {
   DEFAULT_PROFILE,
@@ -51,6 +52,8 @@ export type RecordType =
   | 'split'
   | 'favorite'
   | 'theme'
+  /** A site on the assistant's *Never read* list (#736), in sync only: a file has the whole list. */
+  | 'never-read'
   | 'settings'
   | 'route'
   | 'effects'
@@ -64,7 +67,7 @@ export type RecordType =
   /** Sync's: a computer's name, system and Chord (S15 §6). Never in an export. */
   | 'device';
 
-export const RECORD_TYPES: readonly RecordType[] = ['chord', 'folder', 'tab', 'split', 'favorite', 'theme', 'settings', 'route', 'effects', 'icon', 'zoom', 'permission', 'page', 'thread', 'message', 'image', 'device'];
+export const RECORD_TYPES: readonly RecordType[] = ['chord', 'folder', 'tab', 'split', 'favorite', 'theme', 'never-read', 'settings', 'route', 'effects', 'icon', 'zoom', 'permission', 'page', 'thread', 'message', 'image', 'device'];
 
 /** One line of a file: one thing, the fields this line sets, and (setup only) their stamp. Fields it doesn't list keep their values. */
 export interface DataRecord {
@@ -400,7 +403,7 @@ type Group = (typeof GROUPS)[number];
  * depend on which CLI is installed here; when passwords lock is a security
  * setting of each computer's (*Never* on one mustn't stop locking on the others).
  */
-const NOT_EXPORTED: Partial<Record<Group, readonly string[]>> = { assistant: ['provider', 'model', 'acting', 'actSites'], passwords: ['lockAfter'] };
+const NOT_EXPORTED: Partial<Record<Group, readonly string[]>> = { assistant: ['provider', 'model', 'localModels', 'acting', 'actSites'], passwords: ['lockAfter'] };
 
 const isGroup = (key: string): key is Group => (GROUPS as readonly string[]).includes(key);
 
@@ -613,13 +616,14 @@ export function threadFromRecord(r: DataRecord): AssistantThread | null {
   const title = text(s['title'], 1000);
   const created = time(s['created']);
   if (r.type !== 'thread' || !isId(r.id) || !isId(s['chord']) || title === null || created === null) return null;
-  if (!ASSISTANT_PROVIDERS.includes(s['provider'] as AssistantThread['provider'])) return null;
+  const provider = s['provider'];
+  if (!isAssistantProvider(provider)) return null;
   return {
     id: r.id,
     chordId: s['chord'],
     title,
-    provider: s['provider'] as AssistantThread['provider'],
-    model: text(s['model'], 100),
+    provider,
+    model: text(s['model'], ASSISTANT_MODEL_MAX),
     providerSessionId: null,
     scope: isAssistantScope(s['scope']) ? s['scope'] : 'ask',
     createdAt: created,
@@ -718,7 +722,8 @@ function bodyFrom(raw: unknown): AssistantMessageBody | null {
       const error = text(b['error'], 4000);
       // Where its updates start, kept only when well formed (a long acting turn's layout; none: one message, as before).
       const blocks = replyBlocks(b['blocks'], value.length);
-      return { role: 'assistant', text: value, citations, status, ...(error ? { error } : {}), ...(images ? { images } : {}), ...(blocks ? { blocks } : {}) };
+      const planted = plantedFrom(b['planted']);
+      return { role: 'assistant', text: value, citations, status, ...(error ? { error } : {}), ...(images ? { images } : {}), ...(blocks ? { blocks } : {}), ...(planted ? { planted } : {}) };
     }
     case 'tool': {
       const tool = text(b['tool'], 100);

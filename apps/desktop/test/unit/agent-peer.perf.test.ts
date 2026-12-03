@@ -15,7 +15,7 @@ afterEach(async () => {
  * The lookup's budget per OS (ms, wall clock), as the card waits on it. On Windows that's the helper started warm: the
  * first connection runs window-owner.exe's restrict-pipe (M1b), and every connection's code waits for it before the
  * card, so the helper's first start (.NET loading) is paid there, not by the lookup. The test does the same: a
- * `pipe-dacl` run first (its cold start, budgeted apart as `PEER_COLD_MS`), then the lookups.
+ * `chain` run first (its cold start, budgeted apart as `PEER_COLD_MS`), then the lookups.
  *
  * Measured (2026-11-22): Windows x64 here (11 Pro, about 396,000 handles in the system) 104 to 163 ms a lookup, the
  * helper's own work 57 to 85 ms of it (the table 31 to 50, its scan 2 to 3, the queries 3 to 4, the chain 21 to 28).

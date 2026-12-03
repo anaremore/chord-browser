@@ -106,6 +106,8 @@ const INPUT_LISTENERS: Record<string, (typeof CHECKS | Exempt | Gap)[]> = {
     "reader view (Chord's own page for a tab): never an agent's page",
   ],
   'devtools.ts': ["the DevTools window's bar (Chord's UI): never an agent's page", CHECKS],
+  // A press of yours in the shell, which may start dictation (S21).
+  'dictation/press.ts': [CHECKS, CHECKS, CHECKS],
   'extensions/popup.ts': ["an extension's popup: never an agent's page"],
   'frame-snapshot.ts': ["typing ends a chord switch's motion early: harmless for an agent's key, it only shows the page sooner"],
   'index.ts': [
@@ -255,6 +257,7 @@ const AUDITED: Record<string, [Site['kind'], string, string][]> = {
   'ad-blocking/service.ts': [['fetch', '(await this.session())', 'filter lists, through its own session, no credentials: no page of yours or an agent’s']],
   'agents/pickers.ts': [['debugger', 'debug', "an agent tab's debugger, attached for the tab's life: it's what arms the Fetch hold"]],
   'assistant/service.ts': [['fetch', 'net', 'a file you attached, read from disk (file: URL): no network']],
+  'extension-page.ts': [['debugger', 'contents.debugger', "an extension's hidden page of Chord's own, for one call: never a tab, yours or an agent's"]],
   'control/deep.ts': [['debugger', 'debug', "the assistant's deep read, through the tab's debugger queue (debugger-queue.ts); detached unless another client had it"]],
   'control/diagnostics.ts': [['debugger', 'debug', "page_diagnostics' read: Log and Runtime only, let go after the read"]],
   'control/user-watch.ts': [
@@ -266,6 +269,7 @@ const AUDITED: Record<string, [Site['kind'], string, string][]> = {
   ],
   'control/pdf.ts': [['fetch', 'contents.session', "the PDF a tab shows, for a read tool: `readable` (isNeverReadable) is asked about the final address, after redirects"]],
   'devtools.ts': [['window-open', 'contents', 'DevTools: denied']],
+  'dictation/walls.ts': [['window-open', 'contents', "dictation's own pages, the speech engine's and the microphone's (S21): denied"]],
   'extensions/index.ts': [['window-open', 'win.webContents', "an extension's own window: links become tabs of yours"]],
   'extensions/popup.ts': [['window-open', 'contents', "an extension's popup: links become tabs of yours"]],
   'extensions/webstore.ts': [
@@ -299,6 +303,7 @@ const AUDITED: Record<string, [Site['kind'], string, string][]> = {
   'security.ts': [['window-open', 'contents', "Chord's own UI views: denied"]],
   'suggestions.ts': [['fetch', 'ses', "the search engine's suggestions, through their own session, no credentials"]],
   'tabs.ts': [
+    ['window-open', 'guest', "a page that's about to be closed (one that can't be a tab, or was made to see whose link it is): denied"],
     ['window-open', 'contents', "a tab's window.open: an agent's tab opens nothing (openFrom, agentPage)"],
     ['window-open', 'contents', 'a popup opened by a tab of yours (agent tabs open none)'],
     ['fetch', 'contents.session', "a tab's favicon: an agent's page (latched) only its own origin's or data:, no credentials, no redirect, never on a Never site (favicon-pick.ts, #115); yours: another site's without cookies, its own site's with them but no redirect (#324)"],
@@ -425,29 +430,33 @@ const LOADS: Record<string, [string, string, string][]> = {
     ['loadURL', 'view.webContents', "Chord's own UI view: Chord's session"],
     ['loadURL', 'pageOf(view)', "Chord's own UI views, again after a theme or language change: Chord's session"],
   ],
-  'main/ad-blocking/extension.ts': [['loadURL', 'contents', "the blocker extension's own control page, in its own view: no site"]],
+  'main/extension-page.ts': [
+    ['loadURL', 'contents', "an extension's own page, out of sight, closed after one call: nothing of any site's"],
+    ['loadURL', 'contents', "about:blank first, so that page's service worker can be left out"],
+  ],
   'main/control/page.ts': [
     ['loadURL', 'contents', "the agent's navigate: started by the gate (gatedLoad, the tab manager's queueLoad)"],
     ['goToIndex', 'contents.navigationHistory', "the agent's back: started by the gate, and only if the entry is still the one just before"],
   ],
+  'main/dictation/microphone.ts': [['loadURL', 'contents', "the microphone's own page (S21): its own session, sealed first (seal): no site, and no proxy of yours"]],
+  'main/dictation/page.ts': [['loadURL', 'contents', "the speech engine's own page (S21): its own session, sealed first (seal): no site, and no proxy of yours"]],
   'main/extensions/index.ts': [['loadURL', 'win', "an extension's own window (chrome.windows.create): after its session's wait (proxyReady), as a tab's first load"]],
   'main/extensions/popup.ts': [['loadURL', 'contents', "an extension's popup: after its session's wait (proxyReady), as a tab's first load"]],
+  'main/load-gate.ts': [['loadURL', 'contents', 'every page’s own loadURL, wrapped as the page is made (#712): what’s listed here goes through it']],
   'main/safe-browsing/guard.ts': [
     ['goBack', 'contents.navigationHistory', 'Back to safety: leaves a flagged page at once, a load waiting dropped first (guard.ts says why it doesn’t wait, #323)'],
     ['loadURL', 'contents', 'Back to safety with nothing to go back to: about:blank, no request'],
   ],
   'main/tabs.ts': [
-    ['loadURL', 'contents', 'load: started by the gate (queueLoad)'],
+    ['loadURL', 'contents', 'start: what load, a tab’s first load and a restored history that failed do, each started by the gate (queueLoad, or whenProxied in ensure and restoreInto)'],
     ['reloadIgnoringCache', 'contents', 'reload (Hard Reload): started by the gate (queueLoad)'],
     ['reload', 'contents', 'reload: started by the gate (queueLoad)'],
     ['loadURL', 'contents', 'reopenAt: started by the gate (queueLoad)'],
     ['reload', 'contents', 'reopenAt’s reload: after a load that went, in the same turn, through the gate again'],
     ['goBack', 'contents.navigationHistory', 'go: started by the gate (queueLoad), if there’s still somewhere to go'],
     ['goForward', 'contents.navigationHistory', 'go: started by the gate (queueLoad), if there’s still somewhere to go'],
-    ['loadURL', 'contents', 'a tab’s first load: started by the gate (whenProxied in ensure)'],
     ['loadURL', 'contents', 'an agent tab’s blank page (about:blank, no request), primed inside the gate’s turn'],
     ['restore', 'contents.navigationHistory', 'restoreInto: a tab’s view made again (sleep, a restart, held for its proxy), its first load; or Reload of one whose restore was dropped (#331). Started by the gate (whenProxied)'],
-    ['loadURL', 'contents', 'a restored history that failed: its address, through the gate, in the same turn only'],
     ['loadURL', 'contents', 'a Peek’s or a mini window’s first load: started by the gate (whenProxied in createFloating)'],
     ['reload', 'this', 'a crashed page’s reload: this.reload, the gate, and not over a load you asked for that’s waiting'],
   ],
