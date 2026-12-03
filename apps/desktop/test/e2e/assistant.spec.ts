@@ -1467,10 +1467,16 @@ test('what you type belongs to the chat you typed it in, also when you leave it 
     await typeAnd('for the first', { do: 'new' });
     await expect(box).toHaveValue('for a new one');
 
-    // The panel closed and open again: at once, and after it has slid out.
-    await typeAnd('for a new one, and more', { do: 'toggle' }, { do: 'toggle' });
-    await expect(box).toHaveValue('for a new one, and more');
-    await typeAnd('for a new one, and still more', { do: 'toggle' });
+    // The panel closes: what's in the box is kept as it starts to, before its slide and before any save that waits.
+    const kept = await box.evaluate(async (el: HTMLTextAreaElement) => {
+      const { assistant } = (window as unknown as { chord: { assistant: { act(a: unknown): Promise<void>; view(): Promise<{ draft: string }> } } }).chord;
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(el, 'for a new one, and still more');
+      el.dispatchEvent(new InputEvent('input', { bubbles: true }));
+      await assistant.act({ do: 'toggle' });
+      await new Promise((done) => setTimeout(done, 80));
+      return { draft: (await assistant.view()).draft, sliding: el.isConnected };
+    });
+    expect(kept).toEqual({ draft: 'for a new one, and still more', sliding: true });
     await expect(panel).toHaveCount(0);
     await runAction(shell, 'assistant.toggle');
     await expect(box).toHaveValue('for a new one, and still more');

@@ -1239,15 +1239,19 @@ describe('what’s typed belongs to the chat it was typed in (#775), also when i
     await t.save('and then', chat);
     expect((await t.view()).draft).toBe('and then');
     await t.act({ do: 'send', text: 'Four', threadId: chat });
-    expect((await t.view()).queue).toEqual(['Four']);
-    // Another chat, or the next new one, was never this one.
+    expect(await t.view()).toMatchObject({ queue: ['Four'], draft: '' });
+    await t.save('and then', chat);
+    // Another chat, or the next new one, was never this one; and it has a name of its own.
     await t.open(t.a);
-    expect((await t.view()).was).toBeNull();
+    expect((await t.view()).was).not.toBe(chat);
     await t.act({ do: 'new' });
-    expect(await t.view()).toMatchObject({ chat, was: null, draft: '' });
-    await t.save('the next one’s', chat);
-    expect(await t.open(after.chat)).toBe('and then');
-    expect((await t.view()).was).toBeNull();
+    const next = await t.view();
+    expect(next).toMatchObject({ was: null, draft: '' });
+    expect(next.chat).not.toBe(chat);
+    await t.save('the next one’s', next.chat);
+    await t.save('and then more', chat);
+    expect((await t.view()).draft).toBe('the next one’s');
+    expect(await t.open(after.chat)).toBe('and then more');
   });
 
   it('a chat that’s deleted takes its text along, also what’s saved after', async () => {
@@ -1270,6 +1274,158 @@ describe('what’s typed belongs to the chat it was typed in (#775), also when i
     await t.save('for b, later', t.b);
     expect(JSON.stringify((t.service as unknown as { drafts: object }).drafts)).not.toContain('for b');
     expect((await t.view()).draft).toBe('');
+  });
+
+  /** What's kept on disk, once it's written. */
+  const onDisk = async (app: { service: unknown }) => {
+    await new Promise((done) => setTimeout(done, 20));
+    const own = app.service as { root: string; panelSaved: Promise<unknown> };
+    await own.panelSaved;
+    return readFileSync(join(own.root, 'panel.json'), 'utf8');
+  };
+  const alone = async (provider: AssistantProvider = 'ollama') => {
+    const t = setup([], provider);
+    const app = t.start();
+    await app.inner.opened;
+    const save = (text: string, threadId: string) => app.act({ do: 'draft', text, threadId });
+    const sendIn = async (text: string, threadId?: string) => app.act({ do: 'send', text, threadId: threadId ?? (await app.view()).chat });
+    return { ...t, ...app, save, sendIn };
+  };
+
+  it('a first message in a new chat on this computer, and a cloud app picked before the box has heard: what comes late is the first one’s (#710)', async () => {
+    const t = await alone();
+    const { chat } = await t.view();
+    await t.sendIn('First', chat);
+    const local = (await t.view()).thread!.id!;
+    await t.act(pickClaude);
+    expect((await t.view()).chat).not.toBe(chat);
+    await t.save(`and ${SECRET}`, chat);
+    expect((await t.view()).draft).toBe('');
+    await t.sendIn(`and ${SECRET}, sent`, chat);
+    await settle();
+    expect(t.cloud()).toBe('');
+    expect((await t.view()).draft).toBe('');
+    await t.act({ do: 'open', threadId: local });
+    expect((await t.view()).draft).toBe(`and ${SECRET}, sent`);
+  });
+
+  it('what was sent, and a deleted chat’s text, are gone from disk too: nothing of them comes back with Chord', async () => {
+    const t = await alone();
+    const { chat } = await t.view();
+    await t.save(`I live in ${SECRET}`, chat);
+    expect(await onDisk(t)).toContain(SECRET);
+    await t.sendIn(`I live in ${SECRET}`, chat);
+    expect(await onDisk(t)).not.toContain(SECRET);
+    await settle();
+    await t.answer('ollama', 'Yes.');
+    const id = (await t.view()).thread!.id!;
+    await t.save(`unsent, ${SECRET}`, id);
+    expect(await onDisk(t)).toContain(SECRET);
+    await t.act({ do: 'delete', threadId: id });
+    expect(await onDisk(t)).not.toContain(SECRET);
+    // An import's Undo takes a chat away as well.
+    await t.sendIn('Another');
+    await settle();
+    await t.answer('ollama', 'Yes.');
+    const { thread } = await t.view();
+    await t.save(`unsent, ${SECRET}`, thread!.id!);
+    expect(await onDisk(t)).toContain(SECRET);
+    await t.service.importChanged([{ id: thread!.id! } as AssistantThread]);
+    expect(await onDisk(t)).not.toContain(SECRET);
+  });
+
+  it('the draft is over as the box sends it, queued or not; what’s typed after is kept; a suggestion and Retry take nothing of it', async () => {
+    const t = await alone();
+    const { chat } = await t.view();
+    await t.save('A long question', chat);
+    await t.act({ do: 'send', text: 'Summarize this page' });
+    await settle();
+    const id = (await t.view()).thread!.id!;
+    expect((await t.view()).draft).toBe('A long question');
+    await t.save('Second', id);
+    await t.sendIn('Second', id);
+    expect(await t.view()).toMatchObject({ queue: ['Second'], draft: '' });
+    await t.save('Third, being written', id);
+    await t.answer('ollama', '', 'error');
+    await settle();
+    expect((await t.view()).draft).toBe('Third, being written');
+    await t.answer('ollama', '', 'error');
+    await t.act({ do: 'retry' });
+    await settle();
+    expect((await t.view()).draft).toBe('Third, being written');
+    // It went with its chat: the next new one starts with nothing.
+    await t.act({ do: 'new' });
+    expect((await t.view()).draft).toBe('');
+  });
+
+  it('saved while its chat isn’t in memory (an import is read in): kept. One that’s no longer there opens as a new chat', async () => {
+    const t = await alone();
+    await t.sendIn('First');
+    await settle();
+    await t.answer('ollama', 'Yes.');
+    const id = (await t.view()).thread!.id!;
+    (t.inner.threads as Map<string, unknown>).delete(id);
+    await t.save('typed as it came', id);
+    await t.act({ do: 'open', threadId: id });
+    expect((await t.view()).draft).toBe('typed as it came');
+    await t.act({ do: 'open', threadId: 'no-longer-there' });
+    const none = await t.view();
+    expect(none).toMatchObject({ thread: { id: null }, messages: [] });
+    await t.sendIn('hello there', none.chat);
+    await settle();
+    expect((await t.view()).messages.map((m) => m.body)).toContainEqual(expect.objectContaining({ role: 'user', text: 'hello there' }));
+  });
+
+  it('Enter just as a private chord comes into view: the message is in its chat’s box, and nowhere else', async () => {
+    const t = await alone();
+    await t.sendIn('First');
+    await settle();
+    await t.answer('ollama', 'Yes.');
+    const id = (await t.view()).thread!.id!;
+    const { state } = t.store;
+    const inner = t.store as unknown as { current: State };
+    inner.current = { ...state, chords: { ...state.chords, c1: { ...state.chords['c1']!, private: true } } };
+    await t.sendIn('a whole message', id);
+    await t.sendIn('the private one’s', '');
+    inner.current = state;
+    await settle();
+    expect((await t.view()).draft).toBe('a whole message');
+    expect(t.of('ollama').flatMap((s) => s.sent)).toHaveLength(1);
+    expect(await onDisk(t)).not.toContain('the private one');
+  });
+
+  it('a deleted chord’s new chat keeps its text while the chord can come back, and no longer', async () => {
+    const t = await alone();
+    t.store.dispatch({ t: 'chord.create', windowId: 'w1', name: 'Work', icon: '✦', theme });
+    const work = Object.keys(t.store.state.chords).find((id) => id !== 'c1')!;
+    t.store.dispatch({ t: 'chord.activate', windowId: 'w1', chordId: work });
+    await t.save(`for ${SECRET}`, (await t.view()).chat);
+    t.store.dispatch({ t: 'chord.delete', chordId: work });
+    expect(await onDisk(t)).toContain(SECRET);
+    t.store.dispatch({ t: 'chord.restore', windowId: 'w1', chordId: work });
+    t.store.dispatch({ t: 'chord.activate', windowId: 'w1', chordId: work });
+    expect((await t.view()).draft).toBe(`for ${SECRET}`);
+    t.store.dispatch({ t: 'chord.delete', chordId: work });
+    // Others deleted since push it out.
+    for (let i = 0; i < 40 && t.store.state.deletedChords.some((d) => d.chord.id === work); i++) {
+      t.store.dispatch({ t: 'chord.create', windowId: 'w1', name: `n${i}`, icon: '✦', theme });
+      t.store.dispatch({ t: 'chord.delete', chordId: Object.keys(t.store.state.chords).find((id) => id !== 'c1')! });
+    }
+    expect(t.store.state.deletedChords.some((d) => d.chord.id === work)).toBe(false);
+    expect(await onDisk(t)).not.toContain(SECRET);
+
+    // One taken away by sync can come back as well. Gone while Chord wasn't running: its text goes at the next launch.
+    const own = t.service as unknown as { root: string };
+    const path = join(own.root, 'panel.json');
+    const inner = t.store as unknown as { current: State };
+    const { state } = t.store;
+    for (const undo of [true, false]) {
+      writeFileSync(path, JSON.stringify({ drafts: { 'fresh:synced': `for ${SECRET}`, 'fresh:c1': 'mine' } }));
+      inner.current = { ...state, syncUndo: undo ? ([{ chord: { ...state.chords['c1']!, id: 'synced' } }] as never) : [] };
+      const again = t.start();
+      await again.inner.opened;
+      expect((again.service as unknown as { drafts: object }).drafts).toEqual({ 'fresh:c1': 'mine', ...(undo ? { 'fresh:synced': `for ${SECRET}` } : {}) });
+    }
   });
 });
 
