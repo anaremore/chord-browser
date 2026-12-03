@@ -1443,6 +1443,13 @@ export class TabManager {
 
   /** Pages with a page made for a link of theirs that's still there (programLink). */
   private readonly linkPages = new WeakSet<WebContents>();
+  /** The pages made for them. */
+  private readonly linkGuests = new WeakSet<WebContents>();
+
+  /** Whether this page was made only to see whose link to another program it is: never shown, and soon closed. */
+  forProgramLink(contents: WebContents): boolean {
+    return this.linkGuests.has(contents);
+  }
 
   /**
    * A link to another program that wants a new tab or window (`target=_blank`, `window.open`: many mail links). The handler isn't
@@ -1462,6 +1469,9 @@ export class TabManager {
       createWindow: (options) => {
         const guest = (options as { webContents: WebContents }).webContents;
         this.linkPages.add(opener);
+        this.linkGuests.add(guest);
+        // Its opener can reach it: of one group for the assistant, whatever the page does to its `opener` (#605 r2, SF1).
+        if (guest.opener) recordOpener(guest, opener);
         guest.once('destroyed', () => this.linkPages.delete(opener));
         opensNothing(guest);
         guest.setAudioMuted(true);

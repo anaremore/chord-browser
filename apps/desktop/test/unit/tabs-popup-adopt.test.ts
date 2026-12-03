@@ -5,7 +5,7 @@
  */
 import { EventEmitter } from 'node:events';
 import { nodesFrom, type Command, type NodeId, type SidebarNode, type State, type TabNode } from '@chord/core';
-import type { HandlerDetails, Session, WebContentsView, WindowOpenHandlerResponse } from 'electron';
+import type { HandlerDetails, Session, WebContents, WebContentsView, WindowOpenHandlerResponse } from 'electron';
 import { describe, expect, it, vi } from 'vitest';
 import { FakeContents, FakeView } from './fake-view';
 
@@ -22,9 +22,10 @@ vi.mock('../../src/main/window', async () => {
   const { FakeView: View } = await import('./fake-view');
   return { createUiView: () => new View() };
 });
+vi.mock('../../src/main/agents/pickers', async (actual) => ({ ...(await actual<Record<string, unknown>>()), holdFilePickers: vi.fn(() => null) }));
 vi.mock('../../src/main/app-icon', () => ({ windowIcon: () => undefined }));
 vi.mock('../../src/main/platform', () => ({ platform: 'linux', applyMaterial: vi.fn(), onUiScale: () => () => undefined, systemInfo: () => ({}), titleBarOverlay: () => ({}), trafficLightPosition: () => ({ x: 0, y: 0 }), windowChromeOptions: () => ({}) }));
-const { TabManager } = await import('../../src/main/tabs');
+const { relatedGroup, TabManager } = await import('../../src/main/tabs');
 const NODE = 'n1' as NodeId;
 const SANDBOXED_MESSAGE = "Failed to set the 'domain' property on 'Document': Assignment is forbidden for sandboxed iframes.";
 const CLEAN_MESSAGE = "Failed to set the 'domain' property on 'Document': '' is an empty domain.";
@@ -36,8 +37,9 @@ const CLEAN = { domain: CLEAN_MESSAGE, opaque: false, web: true };
  * `chord`: the opener's chord. `shows`: the chords the window can show (tab.open's rule for a chord asked for).
  * `agent`: the opener's chord is an agent's.
  */
-function setup({ chord = 'c1', shows = ['c1', 'c2'], muted = false } = {}) {
-  const agent = { on: false };
+function setup({ chord = 'c1', shows = ['c1', 'c2'], muted = false, agentTab = false } = {}) {
+  const agent = { on: agentTab };
+  const onAgentRefused = vi.fn();
   const session = { name: 'shared', protocol: { isProtocolHandled: () => false } } as unknown as Session;
   const onProgramLink = vi.fn();
   const mayProgramLink = vi.fn(() => true);
@@ -75,7 +77,7 @@ function setup({ chord = 'c1', shows = ['c1', 'c2'], muted = false } = {}) {
     createInternalView: () => new FakeView() as unknown as WebContentsView,
     windowFor: () => 'w1',
     agentTab: () => agent.on,
-    onAgentRefused: vi.fn(),
+    onAgentRefused,
     onProgramLink,
     mayProgramLink,
     onContentsCreated: vi.fn(),
@@ -103,7 +105,7 @@ function setup({ chord = 'c1', shows = ['c1', 'c2'], muted = false } = {}) {
     rebuild();
     manager.destroy(id);
   };
-  return { manager, open, commands, refused, agent, made, rebuild, close, state, onProgramLink, mayProgramLink, page: view.page };
+  return { manager, open, commands, refused, agent, made, rebuild, close, state, onProgramLink, mayProgramLink, onAgentRefused, page: view.page };
 }
 
 const settle = () => new Promise<void>((done) => setImmediate(done));
@@ -198,6 +200,23 @@ describe('A popup that becomes a tab is the page Chromium made (#598)', () => {
       expect(t.commands).toEqual([]);
     });
 
+    it('is asked about by the address it goes to, not the one it was opened with', () => {
+      const t = setup();
+      starts(t.open({ url: 'mailto:a@example.com' }).guest, 'zoommtg:b', { origin: 'https://shop.example' });
+      expect(t.onProgramLink.mock.calls).toEqual([[t.page, 'zoommtg:b', { origin: 'https://shop.example' }]]);
+    });
+
+    it('is of its opener’s group while it lives, though the page takes its `opener` away; not with `noopener`', () => {
+      const t = setup();
+      const group = (guest: FakeContents) => relatedGroup(guest as unknown as WebContents) as unknown[];
+      const { guest } = t.open({ url: 'zoommtg:x' }, { opener: true });
+      Object.assign(guest, { opener: null });
+      expect(group(guest)).toEqual([t.page]);
+      expect(t.manager.forProgramLink(guest as unknown as WebContents)).toBe(true);
+      expect(t.manager.forProgramLink(t.page as unknown as WebContents)).toBe(false);
+      expect(group(setup().open({ url: 'zoommtg:x' }, { opener: false }).guest)).toEqual([]);
+    });
+
     it('whose frame went, or never starts: closed, and nobody’s', async () => {
       const t = setup();
       const first = t.open({ url: 'zoommtg:x' }).guest;
@@ -252,16 +271,19 @@ describe('A popup that becomes a tab is the page Chromium made (#598)', () => {
     });
 
     it('nothing’s made when nobody could be asked, with a size or not, nor in an agent’s tab', () => {
-      const t = setup();
-      t.mayProgramLink.mockReturnValue(false);
-      for (const url of ['ssh://example.com', 'javascript:1', 'chord://shell/index.html']) {
-        expect(t.open({ url }).response, url).toEqual({ action: 'deny' });
-        expect(t.open({ url, disposition: 'new-window', features: 'width=1' }).response, url).toEqual({ action: 'deny' });
-      }
-      t.mayProgramLink.mockReturnValue(true);
-      t.agent.on = true;
-      expect(t.open({ url: 'mailto:ada@example.com' }).response).toEqual({ action: 'deny' });
-      expect(t.onProgramLink).not.toHaveBeenCalled();
+      // Each on its own: past three, the popup cap refuses anything.
+      for (const url of ['ssh://example.com', 'chord://shell/index.html'])
+        for (const how of [{}, { disposition: 'new-window', features: 'width=1' } as const]) {
+          const t = setup();
+          t.mayProgramLink.mockReturnValue(false);
+          expect(t.open({ url, ...how }).response, url).toEqual({ action: 'deny' });
+          expect(t.mayProgramLink.mock.calls, url).toEqual([[t.page, url]]);
+          expect(t.refused).toEqual([]);
+        }
+      const agents = setup({ agentTab: true });
+      expect(agents.open({ url: 'mailto:ada@example.com' }).response).toEqual({ action: 'deny' });
+      expect(agents.onAgentRefused.mock.calls).toEqual([[NODE, 'popup', 'mailto:ada@example.com']]);
+      expect(agents.mayProgramLink).not.toHaveBeenCalled();
     });
   });
 

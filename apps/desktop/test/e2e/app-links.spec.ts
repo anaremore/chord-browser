@@ -416,6 +416,42 @@ test('a link that wants a new tab or a window, as many mail links do: asked abou
   }
 });
 
+for (const how of ['alert', 'print'] as const) test(`${how}() on the page made for such a link: no box of the system’s, and Chord and the page go on`, async () => {
+  const app = await launch(mkdtempSync(join(tmpdir(), 'chord-e2e-')), '/links');
+  try {
+    const shell = await pageWhere(app, isShell);
+    const tab = await pageWhere(app, (url) => url === `${origin}/links`);
+    await tab.waitForLoadState('load');
+    const card = await cardsIn(app);
+    // Playwright answers a page's dialog as it opens, box or not: what Electron would show is what's counted. Nothing answers a
+    // real one, which on macOS would hold all of Chord. `print` goes no such way: for it, only that all goes on is checked.
+    await app.evaluate(({ dialog }) => {
+      const shown: string[] = ((globalThis as unknown as { shown779: string[] }).shown779 = []);
+      dialog.showMessageBox = (async (...args: unknown[]) => (shown.push(JSON.stringify(args.at(-1))), { response: 0, checkboxChecked: false })) as typeof dialog.showMessageBox;
+    });
+    await tab.evaluate(([url, how]) => {
+      const go = document.createElement('button');
+      go.id = 'go';
+      go.textContent = 'go';
+      go.onclick = () => {
+        const made = window.open(`${url}:${how}`)!;
+        document.title = made ? 'made' : 'none';
+        made[how as 'print']();
+      };
+      document.body.prepend(go);
+    }, [OPENS, how] as const);
+    await tab.locator('#go').click({ noWaitAfter: true });
+    await expect(card).toBeVisible();
+    await expect(tab).toHaveTitle('made');
+    expect(await app.evaluate(() => (globalThis as unknown as { shown779: string[] }).shown779)).toEqual([]);
+    await dispatch(shell, { t: 'tab.open', url: `${origin}/second` });
+    await (await pageWhere(app, (url) => url === `${origin}/second`)).waitForLoadState('load');
+    expect(await tab.evaluate(() => document.title)).toBe('made');
+  } finally {
+    await app.close();
+  }
+});
+
 test('the page keeps the keyboard after a click on such a link, though another page is made and closed', async () => {
   test.skip(process.platform !== 'linux' || !systemPointerAvailable, 'needs a key a test can press: X11 with xdotool');
   const app = await launch(mkdtempSync(join(tmpdir(), 'chord-e2e-')), '/links');
