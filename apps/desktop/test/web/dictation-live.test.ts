@@ -17,7 +17,9 @@ function model({ fails = () => false, scores }: { fails?: (asked: number) => boo
   const heard: { at: number; memory: number | null }[] = [];
   let now = 0;
   const asked: string[] = [];
+  let forgot = 0;
   const own: LiveModel<number, string> = {
+    forget: () => void forgot++,
     hear(data, memory) {
       expect(data).toHaveLength(MELS * LIVE_FRAMES);
       // Which step it is: compared where no edge is, the frames' own middle.
@@ -39,10 +41,21 @@ function model({ fails = () => false, scores }: { fails?: (asked: number) => boo
         return Promise.resolve(Array.from({ length: 21 }, (_, i) => (i === (place === 1 && !said ? now : 20) ? 1 : 0)));
       }),
   };
-  return { own, heard, asked, ...writer(own, 20) };
+  return { own, heard, asked, forgot: () => forgot, ...writer(own, 20) };
 }
 
 describe('writing as you talk', () => {
+  it('what was heard goes as it’s forgotten, the model’s last of it too', async () => {
+    const m = model();
+    await m.write(step(0));
+    expect(m.forgot()).toBe(0);
+    m.forget();
+    expect(m.forgot()).toBe(1);
+    // And the next starts over.
+    await m.write(step(1));
+    expect(m.heard.map(({ memory }) => memory)).toEqual([null, null, 1]);
+  });
+
   it('hears each step once, as soon as it’s there, with what it remembers', async () => {
     const m = model();
     for (let n = 0; n < 12; n++) expect(await m.write(step(n)), String(n)).toEqual([n]);

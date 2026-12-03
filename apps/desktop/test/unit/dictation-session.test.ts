@@ -965,7 +965,7 @@ describe('words as you talk', () => {
       await settle();
       t.words.length = 0;
       end();
-      expect([t.words, t.sign()]).toEqual([[], { is: 'off' }]);
+      expect([t.words, t.sign()]).toEqual([[], { is: 'off', stopped: true }]);
     }
   });
 
@@ -996,6 +996,49 @@ describe('words as you talk', () => {
     t.words.length = 0;
     t.dictation.cancel('w1');
     expect(t.words).toEqual([]);
+  });
+
+  it('a space the model ends with isn’t left there', async () => {
+    const t = steps();
+    t.talk(seconds(2));
+    t.done();
+    t.given[0]!.says(' One ');
+    for (const given of t.given.slice(1)) given.says('');
+    await settle();
+    expect(t.words.at(-1)).toEqual([A, '=One']);
+  });
+
+  it('ended before you’re done: the box is as it was, but for who stops everything, goes to another chat or quits', async () => {
+    for (const [end, stays] of [
+      [(d: Dictation) => d.cancel('w1'), false],
+      [(d: Dictation) => d.cancelAll(), true],
+      [(d: Dictation) => d.moved('w1', 'another'), true],
+      [(d: Dictation) => d.moved('w1', null), true],
+      [(d: Dictation) => d.quit(), true],
+    ] as const) {
+      const t = steps();
+      t.talk(seconds(2));
+      t.given[0]!.says(' One');
+      await settle();
+      end(t.dictation);
+      expect([t.words, t.sign()]).toEqual([[[A, '+One'], ...(stays ? [] : [[A, '-']])], { is: 'off', ...(stays && { stopped: true }) }]);
+    }
+  });
+
+  it('you left while the system asked, and words came in that second: they’re taken back, whatever ends it', async () => {
+    for (const end of [() => void vi.advanceTimersByTime(FOCUS_MS), (d: Dictation) => d.done('w1'), (d: Dictation) => d.letGo('w1'), (d: Dictation) => d.blur('w1'), (d: Dictation) => d.lock(), (d: Dictation) => d.cancel('w1'), (d: Dictation) => d.cancelAll(), (d: Dictation) => d.moved('w1', null), (d: Dictation) => d.quit()]) {
+      const t = steps();
+      t.dictation.start(A);
+      t.dictation.blur('w1');
+      const { heard } = t.microphone();
+      heard.started();
+      for (let left = stepEnd(0); left > 0; left -= 1600) heard.samples(new Int16Array(1600).fill(3000));
+      t.given[0]!.says(' One');
+      await settle();
+      expect(t.words).toEqual([[A, '+One']]);
+      end(t.dictation);
+      expect([t.words, t.sign()!.is]).toEqual([[[A, '+One'], [A, '-']], 'off']);
+    }
   });
 
   it('with no speech in ten seconds its words wait, and are offered after; a word that comes a step late counts', async () => {

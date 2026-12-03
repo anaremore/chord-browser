@@ -28,6 +28,8 @@ export interface LiveModel<Memory, State> {
   expect(token: number, state: State | null): Promise<State>;
   /** Scores at one of the places just heard, one for each token, the last being `blank`. */
   score(place: number, expected: State): Promise<ArrayLike<number>>;
+  /** What was just heard goes. */
+  forget(): void;
 }
 
 /** The most bits of words at one place, so a model that won't move on ends. NeMo's own number. */
@@ -89,6 +91,10 @@ export function writer<Memory, State>(model: LiveModel<Memory, State>, blank: nu
     return said;
   };
   // What you said isn't kept for when you talk again.
-  return { write, forget: () => void (ear = null) };
+  const forget = () => {
+    ear = null;
+    model.forget();
+  };
+  return { write, forget };
 }
 
