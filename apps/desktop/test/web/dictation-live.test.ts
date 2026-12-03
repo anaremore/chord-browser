@@ -68,7 +68,7 @@ describe('writing as you talk', () => {
     await m.write(step(0));
     await m.write(step(1));
     m.heard.length = 0;
-    for (const next of [step(0, 5, 2), step(0, 5, 2), step(3, 5, 2)]) {
+    for (const next of [step(2, 5, 2), step(0, 5, 2), step(0, 5, 2), step(3, 5, 2)]) {
       expect(await m.write(next)).toEqual([next.piece]);
       expect(m.heard[0]!.memory).toBeNull();
       m.heard.length = 0;
@@ -81,6 +81,16 @@ describe('writing as you talk', () => {
     await expect(m.write(step(1))).rejects.toThrow('no');
     expect(await m.write(step(2))).toEqual([2]);
     expect(m.heard.slice(2).map(({ at, memory }) => [at, memory])).toEqual([[0, null], [1, 1], [2, 2]]);
+  });
+
+  it('what a step needs of the sound before it is kept, to the first sample', async () => {
+    const heard: Float32Array[] = [];
+    const write = writer<number, string>({ ...model().own, hear: (data) => (heard.push(data), Promise.resolve({ places: 0, memory: 0 })) }, 20);
+    for (let n = 0; n < 3; n++) await write(step(n));
+    heard.forEach((data, n) => {
+      const right = bands(SOUND, LIVE_FRAMES, n * STEP);
+      expect(data.every((value, i) => value === right[i]), String(n)).toBe(true);
+    });
   });
 
   it('a model that won’t move on ends, at ten bits a place', async () => {

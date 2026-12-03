@@ -1019,7 +1019,7 @@ describe('words as you talk', () => {
     const t = steps();
     t.talk(1);
     t.done();
-    for (const given of t.given) given.says(given.piece === 0 ? ' Yeah.' : '', false);
+    for (const given of t.given) given.says([' Ye', 'ah.'][given.piece] ?? '', false);
     await settle();
     expect([t.words, t.sign()]).toEqual([[], { is: 'failed', why: 'nothing', kept: false, left: 'Yeah.' }]);
     expect(t.dictation.again('w1')).toBe(true);
@@ -1055,9 +1055,37 @@ describe('words as you talk', () => {
     };
     t.talk(seconds(2));
     t.given[1]!.says(' two');
+    await settle();
     t.given[0]!.says(' One');
     await settle();
     expect([t.words, t.sign()]).toEqual([[[A, '+One']], { is: 'off' }]);
+
+    // The same as Try again puts them in: what was left out isn't offered for a dictation that's over.
+    t.talk(seconds(2));
+    t.deps.put = () => {
+      throw new Error('gone');
+    };
+    const [noise, said] = t.given.slice(2);
+    noise!.says(' Mm.', false);
+    said!.says(' One');
+    for (const given of t.given.slice(4)) given.says('', false);
+    t.done();
+    for (const given of t.given.slice(4)) given.says('', false);
+    await settle();
+    expect(t.sign()).toMatchObject({ is: 'failed', why: 'engine' });
+    // Still no box.
+    const tries = t.given.length;
+    t.dictation.again('w1');
+    for (const given of t.given.slice(tries)) given.says('', false);
+    await settle();
+    expect(t.sign()).toMatchObject({ is: 'failed', why: 'engine', kept: true });
+    // All of it is written down by now.
+    t.dictation.again('w1');
+    expect(t.sign()).toMatchObject({ is: 'failed', why: 'engine', kept: true });
+    t.deps.put = () => t.dictation.cancelAll();
+    t.dictation.again('w1');
+    await settle();
+    expect(t.sign()).toEqual({ is: 'off' });
   });
 
   it.each([
