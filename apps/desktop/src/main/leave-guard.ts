@@ -19,16 +19,25 @@
  * it's asked. All of them are asked at once, and one card speaks for them all.
  *
  * **Only a page you've used** (a click, a key, a touch since it loaded, yours or the assistant's) is ever asked, or may
- * keep you, as in Chrome. Electron doesn't hold to that by itself.
+ * keep you, as in Chrome. Electron doesn't hold to that by itself. A key Chord takes itself is no use of the page (the Ctrl+W
+ * that closes it), nor is a modifier, or a button let go there that went down elsewhere.
+ *
+ * **Asking gives a page something:** Electron counts it as a click of yours there (`NotifyUserActivation`), or a page whose
+ * last one was a while ago would never answer. So for a few seconds it can do what a click lets it. Chord refuses it
+ * fullscreen till you use it again (`gained`), and never asks a page nobody is at: Chord putting a tab to sleep asks nothing.
  *
  * **An outside agent's tab is never attached**: it always leaves (agents/chords.ts). What the assistant's click sets off in
  * a tab of yours stays as it was: the page stays, and its chat says so (`quiet`).
  */
 import type { WebContents } from 'electron';
-import { LEAVE_AGAIN, LEAVE_WATCH, leaveTake } from './leave-again';
+import { clicksTheTab, usesTheTab } from './control/input';
+import { takenByChord } from './keyboard';
+import { LEAVE_AGAIN, LEAVE_WATCH, leaveTake, type LeaveTaken } from './leave-again';
 
 /** How long *Leave* lets the same thing through, at most: till the page is gone, usually a moment. */
 export const PASS_MS = 5000;
+/** And once it's been used, at most. */
+const PASS_USED_MS = 1000;
 /** A page that can't run Chord's script in this time hangs: nothing it has can be saved, and it's left. Chromium's own limit for its `beforeunload` is 500 ms. */
 export const ANSWER_MS = 500;
 /** All the pages asked at once, at most. */
@@ -36,7 +45,7 @@ export const ASKED_MS = 1200;
 /** A page's own Back (`history.back()`) counts as one you clicked for this long after your click. */
 export const CLICKED_MS = 1000;
 /** A load Chord called starts, or asks, within this. */
-const MOVING_MS = 5000;
+export const MOVING_MS = 5000;
 
 /** Does nothing, so the page is asked rather than closed. Taken off again, each time its own: the last one's going never takes this one's. */
 const listen = (n: number) => `addEventListener('beforeunload', (globalThis.chordAsks ??= {})[${n}] = () => {}); 1`;
@@ -47,6 +56,8 @@ export interface LeaveGuardDeps {
   quiet(contents: WebContents): boolean;
   /** The page waits for an answer of its own already (an `alert`): it can't run anything. */
   asking(contents: WebContents): boolean;
+  /** You stopped this site's messages here (page-dialogs.ts): it brings no card by going by itself. */
+  stopped(contents: WebContents): boolean;
   /** The window shows something of Chord's in the page's place (a warning, why it didn't load): no card over it could be seen. */
   hidden(contents: WebContents): boolean;
   /** Everything goes now, asked already: Chord is quitting. */
@@ -55,29 +66,41 @@ export interface LeaveGuardDeps {
   run(contents: WebContents, code: string): Promise<unknown>;
   /** Your last click or key in the page. */
   lastGesture(contents: WebContents): number;
-  /** One card over the first of these you can be shown, for all of them. `byPage`: not your doing, so nothing is brought to the front for it. `answered` once, unless another takes its place. */
-  ask(pages: WebContents[], byPage: boolean, answered: (leave: boolean) => void): void;
+  /**
+   * One card over the first of these you can be shown, for all of them. `byPage`: not your doing, so nothing is brought to
+   * the front for it. `from`: the window you did it in. `answered` once, unless another takes its place. False: nobody could see it, so nothing is asked.
+   */
+  ask(pages: WebContents[], byPage: boolean, answered: (leave: boolean) => void, from?: unknown): boolean;
+  /** A link of a pinned tab's that goes to another site opens in Peek, with the page where it was. True: it did. */
+  peeked(contents: WebContents, url: string, at: number): boolean;
   /** Whether the leave card is up over this page. */
   asked(contents: WebContents): boolean;
   /** Back in this page. */
   back(contents: WebContents): void;
-  /** A load of yours was kept: the page is still there, at the address it had. */
+  /** The page minds, so a load of yours there is off: it's still there, at the address it had. */
   stayed(contents: WebContents): void;
 }
 
 interface Page {
+  /** Which of its tab's pages it is, counted. */
+  doc: number;
   /** Used since it loaded. */
   touched: boolean;
-  /** It said it has unsaved changes as Chord wanted it to sleep, and you haven't used it since. */
-  kept: boolean;
-  /** Let through until then. */
+  /** It had unsaved changes the last time it was asked about, and you chose *Stay*. */
+  unsaved: boolean;
+  /** Let through until then: you chose *Leave*. */
   pass: number;
+  /** Let through until then, whatever else: Chord takes you off it. */
+  letGo: number;
+  /** When it was last asked, which counted as a click of yours. */
+  given: number;
   /** When you last chose *Stay* here. */
   stayed: number;
   /** The load Chord is calling there now, and how to do it again. */
   moving: { again: () => void; yours: boolean; at: number } | null;
   /** Being asked, without its going. */
   probe: Promise<boolean> | null;
+  /** Ends that, unanswered. */
   answer: ((minds: boolean) => void) | null;
   /** Stop listening for its first use. */
   deaf: (() => void) | null;
@@ -85,26 +108,37 @@ interface Page {
 
 export class LeaveGuard {
   private readonly pages = new Map<WebContents, Page>();
-  /** Asked already, for what's being done this moment (`free`). */
-  private cleared: ReadonlySet<WebContents> = new Set();
+  /** Asked already, for what's being done this moment (`free`): each, and which of its pages it was. */
+  private cleared: ReadonlyMap<WebContents, number> = new Map();
+  /** Those of them you chose to leave. The others only said they're fine a moment ago: asked once more if it goes on from here. */
+  private left: ReadonlyMap<WebContents, number> = new Map();
   private probes = 0;
 
   constructor(private readonly deps: LeaveGuardDeps) {}
 
   /** A page of yours as it's made: a tab's, Peek's, a mini window's, a popup's. */
   attach(contents: WebContents): void {
-    const page: Page = { touched: false, kept: false, pass: 0, stayed: 0, moving: null, probe: null, answer: null, deaf: null };
+    const page: Page = { doc: 0, touched: false, unsaved: false, pass: 0, letGo: 0, given: 0, stayed: 0, moving: null, probe: null, answer: null, deaf: null };
     this.pages.set(contents, page);
     this.hear(contents, page);
     contents.on('will-prevent-unload', (event) => this.keeps(contents, page, event));
     contents.on('did-navigate', () => {
-      Object.assign(page, { touched: false, kept: false, pass: 0, stayed: 0, moving: null });
+      // What it was asked went with it, even if it never answered (it crashed, and is here again).
+      this.unanswered(page);
+      Object.assign(page, { doc: page.doc + 1, touched: false, unsaved: false, pass: 0, letGo: 0, given: 0, stayed: 0, moving: null });
       this.hear(contents, page);
     });
+    contents.on('render-process-gone', () => this.unanswered(page));
     contents.once('destroyed', () => {
       this.pages.delete(contents);
-      page.answer?.(false);
+      this.unanswered(page);
     });
+  }
+
+  private unanswered(page: Page): void {
+    page.answer?.(false);
+    page.answer = null;
+    page.probe = null;
   }
 
   /** Every page that may have something to lose. */
@@ -118,16 +152,38 @@ export class LeaveGuard {
     if (page) page.moving = { again, yours, at: Date.now() };
   }
 
-  /** Its tab's page starts to go somewhere, or only to another part of itself: whatever was called there is on its way, asked or not. */
-  started(contents: WebContents): void {
+  /** Its tab's page starts to go somewhere, or only to another part of itself. What was called there, or let through, is on its way. */
+  started(contents: WebContents, how: { byPage: boolean; within: boolean }): void {
     const page = this.pages.get(contents);
-    if (page) page.moving = null;
+    // Its own address changed by itself, as some do in the very `beforeunload` that's asking.
+    if (!page || (how.byPage && how.within)) return;
+    page.moving = null;
+    // What *Leave* let through: if it's only a download, the page is still here, and minds the next time.
+    if (!how.within) page.pass = 0;
+  }
+
+  /** A popup's own window closes, and asks its page itself, as Chord asks the others (`again` closes it). */
+  windowCloses(contents: WebContents, again: () => void): void {
+    this.moving(contents, again, true);
+    const page = this.pages.get(contents);
+    if (page) page.given = Date.now();
+  }
+
+  /** Being asked let the page act as if you'd clicked there, and you haven't since. */
+  gained(contents: WebContents): boolean {
+    const given = this.pages.get(contents)?.given ?? 0;
+    return given > 0 && this.deps.lastGesture(contents) <= given;
+  }
+
+  /** It said it has unsaved changes, and you stayed: known without asking again. */
+  knownUnsaved(contents: WebContents): boolean {
+    return this.pages.get(contents)?.unsaved ?? false;
   }
 
   /** The page goes, whatever it says: Safe Browsing takes you off it. */
   letGo(contents: WebContents): void {
     const page = this.pages.get(contents);
-    if (page) page.pass = Date.now() + PASS_MS;
+    if (page) page.letGo = Date.now() + PASS_MS;
   }
 
   /**
@@ -135,59 +191,73 @@ export class LeaveGuard {
    * called once it may go on, at once if none minds, or when you choose *Leave*. It comes through here again, and is let
    * by; on *Stay* it never is.
    */
-  free(contents: Iterable<WebContents>, again: () => void): boolean {
-    const ask = [...new Set(contents)].filter((c) => !c.isDestroyed() && this.pages.get(c)?.touched && !this.cleared.has(c));
-    if (ask.length === 0) return true;
-    void this.settle(ask, again, this.cleared);
+  free(contents: Iterable<WebContents>, again: () => void, from?: unknown): boolean {
+    const now = Date.now();
+    const ask = [...new Set(contents)].filter((c) => {
+      const page = this.pages.get(c);
+      return page?.touched && !c.isDestroyed() && this.left.get(c) !== page.doc && now >= page.pass && now >= page.letGo;
+    });
+    if (ask.every((c) => this.cleared.get(c) === this.pages.get(c)?.doc)) return true;
+    // All of them, those that just said they're fine too: asked in turns, each turn would need the other's answer again.
+    void this.settle(ask, again, this.left, from);
     return false;
   }
 
-  private async settle(asked: WebContents[], again: () => void, cleared: ReadonlySet<WebContents>): Promise<void> {
+  private async settle(asked: WebContents[], again: () => void, left: ReadonlyMap<WebContents, number>, from: unknown): Promise<void> {
+    // Before they're asked: another page may come while they are, or while the card is up.
+    const docs = new Map(asked.map((contents) => [contents, this.pages.get(contents)?.doc ?? 0]));
     const minds = await Promise.all(asked.map((contents) => within(this.unsaved(contents), ASKED_MS)));
-    const go = (free: WebContents[]) => {
-      this.cleared = new Set([...cleared, ...free]);
+    const go = (by: 'you' | 'itself', pages: WebContents[]) => {
+      const now = new Map([...left, ...pages.map((contents) => [contents, docs.get(contents)!] as const)]);
+      this.cleared = now;
+      this.left = by === 'you' ? now : left;
       try {
         again();
       } finally {
-        this.cleared = new Set();
+        this.cleared = this.left = new Map();
       }
     };
     // Not one that went meanwhile, nor one whose next page is there.
-    const unsaved = asked.filter((contents, i) => minds[i] && !contents.isDestroyed() && this.pages.get(contents)?.touched);
-    if (unsaved.length === 0) return go(asked);
-    this.deps.ask(unsaved, false, (leave) => {
+    const unsaved = asked.filter((contents, i) => minds[i] && !contents.isDestroyed() && this.pages.get(contents)?.doc === docs.get(contents));
+    for (const [i, contents] of asked.entries()) {
+      const page = this.pages.get(contents);
+      if (page && !minds[i]) page.unsaved = false;
+    }
+    if (unsaved.length === 0) return go('itself', asked);
+    // A load on its way there is off: Chromium drops it as the page minds.
+    for (const contents of unsaved) this.deps.stayed(contents);
+    const answered = (leave: boolean) => {
       // Only the ones the card was about: you may have changed another since, so those are asked once more.
-      if (leave) return go(unsaved);
+      if (leave) return go('you', unsaved);
       for (const contents of unsaved) this.stay(contents);
-    });
-  }
-
-  /** Chord would put this page to sleep, or archive its tab, by itself: one with unsaved changes is kept, until you use it again. */
-  async keepsAwake(contents: WebContents): Promise<boolean> {
-    const page = this.pages.get(contents);
-    if (!page?.touched) return false;
-    if (page.kept) return true;
-    if (!(await within(this.unsaved(contents), ASKED_MS)) || contents.isDestroyed()) return false;
-    page.kept = true;
-    this.hear(contents, page);
-    return true;
+    };
+    const seen = this.deps.ask(unsaved, false, answered, from);
+    // Never held by what nobody can see.
+    if (!seen) go('you', unsaved);
   }
 
   /** Whether the page says it has unsaved changes, without its going (above). One that hangs, crashed or waits can't say, and one that's hidden can't be asked about: no. */
   private unsaved(contents: WebContents): Promise<boolean> {
     const page = this.pages.get(contents);
     if (!page || contents.isDestroyed() || contents.isCrashed() || this.deps.asking(contents) || this.deps.hidden(contents)) return Promise.resolve(false);
-    // Its next page has been asked for, and this one let go.
-    if (contents.isWaitingForResponse()) return Promise.resolve(false);
-    page.probe ??= this.probe(contents, page).finally(() => void (page.probe = null));
-    return page.probe;
+    if (page.probe) return page.probe;
+    const probe = this.probe(contents, page).finally(() => {
+      if (page.probe === probe) page.probe = null;
+    });
+    return (page.probe = probe);
   }
 
   private async probe(contents: WebContents, page: Page): Promise<boolean> {
     const n = ++this.probes;
-    if (!(await within(this.run(contents, listen(n)), ANSWER_MS)) || contents.isDestroyed()) return false;
+    const ran = await within(this.run(contents, listen(n)), ANSWER_MS);
+    // Too busy to say, or another page came meanwhile: that one has no listener of Chord's, and asking would close it.
+    if (!ran || contents.isDestroyed() || !page.touched) {
+      void this.run(contents, unlisten(n));
+      return false;
+    }
     const minds = await new Promise<boolean>((done) => {
       page.answer = done;
+      page.given = Date.now();
       const events = contents as unknown as NodeJS.EventEmitter;
       // Never taken off before it's heard: with no one to stop it, the page would close.
       events.once('-before-unload-fired', (event: Electron.Event, proceed: boolean) => {
@@ -196,8 +266,7 @@ export class LeaveGuard {
       });
       contents.close({ waitForBeforeUnload: true });
     });
-    page.answer = null;
-    void this.run(contents, unlisten(n));
+    if (!contents.isDestroyed() && page.touched) void this.run(contents, unlisten(n));
     return minds;
   }
 
@@ -214,13 +283,20 @@ export class LeaveGuard {
 
   /** The page minds being left, and Chromium wants to know now: `preventDefault` lets it go, anything else keeps it. */
   private keeps(contents: WebContents, page: Page, event: Electron.Event): void {
+    const now = Date.now();
+    if (this.deps.leavingAll() || now < page.letGo) return event.preventDefault();
+    // Never what the assistant's click set off, on the strength of a *Leave* of yours.
+    const quiet = this.deps.quiet(contents);
+    if (!quiet && now < page.pass) {
+      // Used: a moment more, for its frames of other sites, which are asked after it.
+      page.pass = Math.min(page.pass, now + PASS_USED_MS);
+      return event.preventDefault();
+    }
     // Chord is only asking (probe): its answer comes by itself.
     if (page.probe) return;
-    const now = Date.now();
     const moving = page.moving && now - page.moving.at < MOVING_MS ? page.moving : null;
     page.moving = null;
-    if (this.deps.leavingAll() || now < page.pass) return event.preventDefault();
-    if (this.deps.quiet(contents)) return;
+    if (quiet) return;
     if (!page.touched || this.deps.hidden(contents)) return event.preventDefault();
     if (!moving) return void this.byPage(contents, page, now);
     this.deps.stayed(contents);
@@ -231,10 +307,13 @@ export class LeaveGuard {
   private async byPage(contents: WebContents, page: Page, at: number): Promise<void> {
     const gesture = this.deps.lastGesture(contents);
     // You chose to stay, and did nothing there since: it can't ask for ever. A card already up has its own answer.
-    if ((page.stayed > 0 && gesture <= page.stayed) || this.deps.asked(contents)) return;
-    const what = await this.deps.run(contents, leaveTake(at)).catch(() => null);
+    if ((page.stayed > 0 && gesture <= page.stayed) || this.deps.asked(contents) || this.deps.stopped(contents)) return;
+    const what = (await this.deps.run(contents, leaveTake(at)).catch(() => null)) as LeaveTaken | null;
     if (contents.isDestroyed() || !page.touched) return;
-    if (what === true) return this.ask(contents, page, true, () => void this.deps.run(contents, LEAVE_AGAIN).catch(() => undefined));
+    if (what) {
+      if (what.moves && this.deps.peeked(contents, what.url, at)) return;
+      return this.ask(contents, page, true, () => void this.deps.run(contents, LEAVE_AGAIN).catch(() => undefined));
+    }
     // Nothing heard: the page's own `history.back()`, which Chromium tells no listener of, or a frame of it going by itself.
     // Back is what a click there nearly always means, and with no frames it can't be one of them.
     if (at - gesture > CLICKED_MS || contents.mainFrame.frames.length > 0 || !contents.navigationHistory.canGoBack()) return;
@@ -242,42 +321,45 @@ export class LeaveGuard {
   }
 
   private ask(contents: WebContents, page: Page, byPage: boolean, again: () => void): void {
-    this.deps.ask([contents], byPage, (leave) => {
-      if (!leave) return this.stay(contents);
+    const go = () => {
       if (contents.isDestroyed()) return;
       page.pass = Date.now() + PASS_MS;
       again();
-    });
+    };
+    const seen = this.deps.ask([contents], byPage, (leave) => (leave ? go() : this.stay(contents)));
+    if (!seen) go();
   }
 
   private stay(contents: WebContents): void {
     const page = this.pages.get(contents);
-    if (page) page.stayed = Date.now();
+    if (page) Object.assign(page, { stayed: Date.now(), unsaved: true });
   }
 
-  /** Its first use since it loaded (or since it was kept), whoever's: a click or a touch in any frame of it, or a key. */
+  /**
+   * Its first use since it loaded, whoever's: a button pressed or a touch in any frame of it, or a key it gets
+   * (keyboard.ts' `watchYourHands` counts yours the same way; here the assistant's count too).
+   */
   private hear(contents: WebContents, page: Page): void {
     if (page.deaf) return;
-    const used = (_event: unknown, input: { type: string }) => {
-      if (!USES.has(input.type)) return;
+    const used = () => {
       page.deaf?.();
       page.deaf = null;
-      page.kept = false;
-      if (page.touched) return;
       page.touched = true;
       void this.run(contents, LEAVE_WATCH);
     };
-    const events = contents as unknown as NodeJS.EventEmitter;
-    // input-event misses another site's frame: popup-cap.ts. before-input-event hears its keys.
-    for (const name of HEARD) events.on(name, used);
+    const onKey = (event: object, input: Electron.Input) => void (usesTheTab(input) && !takenByChord(event) && used());
+    const onMouse = (_event: unknown, mouse: Electron.MouseInputEvent) => void (clicksTheTab(mouse) && used());
+    const onInput = (_event: unknown, input: Electron.InputEvent) => void (input.type === 'touchStart' && used());
+    contents.on('before-input-event', onKey);
+    contents.on('before-mouse-event', onMouse);
+    contents.on('input-event', onInput);
     page.deaf = () => {
-      for (const name of HEARD) events.off(name, used);
+      contents.off('before-input-event', onKey);
+      contents.off('before-mouse-event', onMouse);
+      contents.off('input-event', onInput);
     };
   }
 }
-
-const HEARD = ['input-event', 'before-mouse-event', 'before-input-event'];
-const USES = new Set(['mouseDown', 'mouseUp', 'keyDown', 'rawKeyDown', 'touchStart']);
 
 /** It, or false when it takes longer. */
 async function within(answer: Promise<boolean>, ms: number): Promise<boolean> {

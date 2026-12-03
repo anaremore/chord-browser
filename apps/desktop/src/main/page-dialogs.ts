@@ -286,6 +286,12 @@ export class PageDialogs {
     return this.pages.get(contents)?.asks.some((ask) => !ask.leaving) ?? false;
   }
 
+  /** Whether you stopped the messages of the site it's on now. */
+  stoppedIn(contents: WebContents): boolean {
+    const page = this.pages.get(contents);
+    return Boolean(page && !contents.isDestroyed() && page.sites.get(askingSite(this.deps.address(contents)))?.stopped);
+  }
+
   /** Whether the card that asks to leave is up over it. */
   askedToLeave(contents: WebContents): boolean {
     return this.pages.get(contents)?.asks.some((ask) => ask.leaving) ?? false;

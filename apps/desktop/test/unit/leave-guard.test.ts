@@ -1,16 +1,14 @@
 /**
  * main/leave-guard.ts' rules, one by one (#144): which pages are asked, what *Stay* and *Leave* do, and what's let through.
- * Any order of things is leave-guard.sim.test.ts'; the real thing is leave-page.spec.ts. And every place in main that
- * closes a tab by itself is listed here, with why it needn't ask.
+ * Any order of things is leave-guard.sim.test.ts'; the real thing is leave-page.spec.ts. What a command would close, and
+ * every place in main that closes a page by itself, are closed-by.test.ts'.
  */
 import { EventEmitter } from 'node:events';
-import { readdirSync, readFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { LEAVE_AGAIN, LEAVE_WATCH } from '../../src/main/leave-again';
-import { ASKED_MS, CLICKED_MS, LeaveGuard, PASS_MS, type LeaveGuardDeps } from '../../src/main/leave-guard';
+import { ANSWER_MS, ASKED_MS, CLICKED_MS, LeaveGuard, MOVING_MS, PASS_MS, type LeaveGuardDeps } from '../../src/main/leave-guard';
+import { attachShortcuts } from '../../src/main/keyboard';
 import { leavingPages } from '../../src/main/page-dialogs';
-import { code } from './source-code';
 
 beforeEach(() => void vi.useFakeTimers({ now: 1_000_000 }));
 afterEach(() => void vi.useRealTimers());
@@ -27,12 +25,15 @@ class Page extends EventEmitter {
   probes = 0;
   frames: unknown[] = [];
   mainFrame = { frames: this.frames };
-  navigationHistory = { canGoBack: () => true };
+  canGoBack = true;
+  navigationHistory = { canGoBack: () => this.canGoBack };
+  /** Its `beforeunload` never ends, and Chromium never gives up on it (a debugger is there). */
+  neverAnswers = false;
   isDestroyed = () => this.destroyed;
   isCrashed = () => this.crashed;
   isWaitingForResponse = () => this.waiting;
-  use(type = 'mouseDown', name = 'input-event') {
-    this.emit(name, {}, { type });
+  use(name = 'before-mouse-event', input: object = { type: 'mouseDown', button: 'left' }) {
+    this.emit(name, {}, input);
   }
   /** Chromium asks whether it may go. */
   unload(): 'goes' | 'stays' {
@@ -44,6 +45,7 @@ class Page extends EventEmitter {
     expect(how).toEqual({ waitForBeforeUnload: true });
     expect(this.listens, 'a page with no listener is closed, not asked').toBe(true);
     this.probes++;
+    if (this.neverAnswers) return;
     setTimeout(() => {
       if (this.minds) this.unload();
       let stopped = false;
@@ -56,13 +58,15 @@ class Page extends EventEmitter {
 function setup(over: Partial<LeaveGuardDeps> = {}) {
   const asks: { pages: Page[]; byPage: boolean; answer(leave: boolean): void }[] = [];
   const ran: string[] = [];
-  const heard = { own: false, gesture: 0 };
+  const heard: { own: { url: string; moves: boolean } | null; gesture: number } = { own: null, gesture: 0 };
   const back = vi.fn();
   const stayed = vi.fn();
   const guard = new LeaveGuard({
     quiet: () => false,
     asking: () => false,
     hidden: () => false,
+    stopped: () => false,
+    peeked: () => false,
     leavingAll: () => false,
     run: (contents, js) => {
       const page = contents as unknown as Page;
@@ -73,7 +77,7 @@ function setup(over: Partial<LeaveGuardDeps> = {}) {
       return Promise.resolve(js.includes('take(') ? heard.own : 1);
     },
     lastGesture: () => heard.gesture,
-    ask: (pages, byPage, answer) => void asks.push({ pages: pages as unknown as Page[], byPage, answer }),
+    ask: (pages, byPage, answer) => Boolean(asks.push({ pages: pages as unknown as Page[], byPage, answer })),
     asked: () => false,
     back,
     stayed,
@@ -88,25 +92,45 @@ function setup(over: Partial<LeaveGuardDeps> = {}) {
   return { guard, page, asks, ran, heard, back, stayed, settle: () => vi.advanceTimersByTimeAsync(5) };
 }
 const of = (...pages: Page[]) => pages as never;
+const OWN = { url: 'https://b.example/', moves: true };
+/** Its tab goes to another page. */
+const elsewhere = { byPage: false, within: false };
 
 describe('a page that’s closing (free)', () => {
   it('untouched: it goes, never asked', () => {
     const t = setup();
     const page = t.page(false);
-    page.use('mouseMove');
+    // Nor by the pointer passing, the wheel, a button let go there, a modifier, or a key with no name.
+    page.use('before-mouse-event', { type: 'mouseMove' });
+    page.use('before-mouse-event', { type: 'mouseUp', button: 'left' });
+    page.use('input-event', { type: 'mouseWheel' });
+    page.use('before-input-event', { type: 'keyDown', key: 'Control' });
+    page.use('before-input-event', { type: 'keyDown', key: '' });
+    page.use('before-input-event', { type: 'keyUp', key: 'a' });
     expect(t.guard.free(of(page), vi.fn())).toBe(true);
     expect(page.probes).toBe(0);
   });
 
+  it('a key Chord takes itself is no use of it: the Ctrl+W that closes it', () => {
+    const t = setup();
+    const page = new Page();
+    attachShortcuts(page as never, { run: () => true, onControlUp: () => undefined } as never);
+    t.guard.attach(page as never);
+    const mod = process.platform === 'darwin' ? { meta: true, control: false } : { meta: false, control: true };
+    page.emit('before-input-event', { preventDefault: vi.fn() }, { type: 'keyDown', key: 'w', code: 'KeyW', alt: false, shift: false, ...mod });
+    expect(t.guard.used()).toEqual([]);
+    page.emit('before-input-event', { preventDefault: vi.fn() }, { type: 'keyDown', key: 'w', code: 'KeyW', alt: false, shift: false, meta: false, control: false });
+    expect(t.guard.used()).toEqual([page]);
+  });
+
   it.each([
-    ['a click', 'mouseDown', 'input-event'],
-    ['a click in another site’s frame', 'mouseUp', 'before-mouse-event'],
-    ['a key in one', 'keyDown', 'before-input-event'],
-    ['a touch', 'touchStart', 'input-event'],
-  ])('%s is use: it’s asked', (_what, type, name) => {
+    ['a click, in any frame', 'before-mouse-event', { type: 'mouseDown', button: 'left' }],
+    ['a key', 'before-input-event', { type: 'keyDown', key: 'a' }],
+    ['a touch', 'input-event', { type: 'touchStart' }],
+  ])('%s is use: it’s asked', (_what, name, input) => {
     const t = setup();
     const page = t.page(false);
-    page.use(type, name);
+    page.use(name, input);
     expect(t.guard.used()).toEqual([page]);
     expect(t.guard.free(of(page), vi.fn())).toBe(false);
   });
@@ -165,17 +189,204 @@ describe('a page that’s closing (free)', () => {
     expect(t.asks).toHaveLength(2);
   });
 
-  it('that hangs, crashed, waits for you, or is on its way elsewhere: it goes, asked nothing', async () => {
-    const asking = new Set<unknown>();
-    const t = setup({ asking: (contents) => asking.has(contents) });
-    const [hangs, crashed, waits, going] = [t.page(), t.page(), t.page(), t.page()];
-    hangs.hangs = crashed.crashed = going.waiting = true;
+  it('that hangs, crashed, waits for you, or has Chord’s own words in its place: it goes, asked nothing', async () => {
+    const [asking, hidden] = [new Set<unknown>(), new Set<unknown>()];
+    const t = setup({ asking: (contents) => asking.has(contents), hidden: (contents) => hidden.has(contents) });
+    const [hangs, crashed, waits, warned] = [t.page(), t.page(), t.page(), t.page()];
+    hangs.hangs = crashed.crashed = true;
     asking.add(waits);
+    hidden.add(warned);
     const again = vi.fn();
-    t.guard.free(of(hangs, crashed, waits, going), again);
-    await vi.advanceTimersByTimeAsync(ASKED_MS);
+    t.guard.free(of(hangs, crashed, waits, warned), again);
+    await vi.advanceTimersByTimeAsync(ANSWER_MS - 1);
+    expect(again).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
     expect(again).toHaveBeenCalledTimes(1);
-    expect([hangs, crashed, waits, going].map((p) => p.probes)).toEqual([0, 0, 0, 0]);
+    expect([hangs, crashed, waits, warned].map((p) => p.probes)).toEqual([0, 0, 0, 0]);
+  });
+
+  it('that never answers holds nothing for longer than the limit, with however many like it', async () => {
+    const t = setup();
+    const pages = Array.from({ length: 20 }, () => Object.assign(t.page(), { neverAnswers: true }));
+    const again = vi.fn();
+    t.guard.free(of(...pages), again);
+    await vi.advanceTimersByTimeAsync(ASKED_MS - 1);
+    expect(again).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(again).toHaveBeenCalledTimes(1);
+  });
+
+  it('busy for longer than it has to answer: what was put there for it is taken off all the same', async () => {
+    let free = () => undefined as void;
+    const ran: string[] = [];
+    const t = setup({ run: (_c, js) => (ran.push(js), js.startsWith('addEventListener') ? new Promise((done) => (free = () => done(1))) : Promise.resolve(1)) });
+    t.guard.free(of(t.page()), vi.fn());
+    await vi.advanceTimersByTimeAsync(ANSWER_MS);
+    free();
+    await t.settle();
+    const listener = /\[(\d+)\]/.exec(ran.find((js) => js.startsWith('addEventListener'))!)![1];
+    expect(ran.filter((js) => js.startsWith('removeEventListener') && js.includes(`[${listener}]`))).toHaveLength(1);
+  });
+
+  it('whose next page is still loading is asked as any: what’s there is still yours', async () => {
+    const t = setup();
+    const page = t.page();
+    page.waiting = true;
+    t.guard.free(of(page), vi.fn());
+    await t.settle();
+    expect(t.asks).toHaveLength(1);
+  });
+
+  it('whose next page comes just as it’s asked: that one has no listener, and asking would close it', async () => {
+    let ran = () => undefined as void;
+    const t = setup({ run: (_c, js) => (js.startsWith('addEventListener') ? new Promise((done) => (ran = () => done(1))) : Promise.resolve(1)) });
+    const page = t.page();
+    const again = vi.fn();
+    t.guard.free(of(page), again);
+    page.emit('did-navigate');
+    ran();
+    await t.settle();
+    expect(page.probes).toBe(0);
+    expect(again).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['its next page comes', (page: Page) => page.emit('did-navigate')],
+    ['it crashes', (page: Page) => page.emit('render-process-gone')],
+    ['it’s gone', (page: Page) => page.emit('destroyed')],
+  ])('%s while it’s asked: no answer is waited for, and the page after it is asked as any', async (_what, end) => {
+    const t = setup();
+    const page = Object.assign(t.page(), { neverAnswers: true });
+    const again = vi.fn();
+    t.guard.free(of(page), again);
+    await t.settle();
+    expect(page.probes).toBe(1);
+    end(page);
+    await t.settle();
+    expect(again).toHaveBeenCalledTimes(1);
+    if (_what === 'it’s gone') return;
+    page.emit('did-navigate');
+    page.neverAnswers = false;
+    page.use();
+    t.guard.free(of(page), vi.fn());
+    await t.settle();
+    expect(page.probes).toBe(2);
+    expect(t.asks).toHaveLength(1);
+  });
+
+  it('let through already, by your Leave or because Chord takes you off it, isn’t asked again', async () => {
+    const t = setup();
+    const [left, flagged] = [t.page(), t.page()];
+    t.guard.moving(left as never, vi.fn(), true);
+    left.unload();
+    t.asks[0]!.answer(true);
+    t.guard.letGo(flagged as never);
+    expect(t.guard.free(of(left, flagged), vi.fn())).toBe(true);
+    // Its load turned out a download: it's still here, and minds.
+    t.guard.started(left as never, elsewhere);
+    expect(t.guard.free(of(left), vi.fn())).toBe(false);
+  });
+
+  it('your Leave for a load counts while Chord asks the page about closing too: the load goes, and isn’t lost', async () => {
+    const t = setup();
+    const page = Object.assign(t.page(), { neverAnswers: true });
+    const load = vi.fn(() => expect(page.unload()).toBe('goes'));
+    t.guard.moving(page as never, load, true);
+    page.unload();
+    t.guard.free(of(page), vi.fn());
+    await t.settle();
+    t.asks[0]!.answer(true);
+    expect(load).toHaveBeenCalledTimes(1);
+    // Used, it's over a moment later: one that went nowhere (another app's address) leaves nothing open behind it.
+    vi.advanceTimersByTime(1001);
+    expect(t.guard.free(of(page), vi.fn())).toBe(false);
+  });
+
+  it('your Leave is for the page it was about: the next one in its tab is asked as any', async () => {
+    const t = setup();
+    const [a, b] = [t.page(), t.page()];
+    b.minds = false;
+    const went = vi.fn();
+    const again = vi.fn(() => void (t.guard.free(of(a, b), again) && went()));
+    t.guard.free(of(a, b), again);
+    await t.settle();
+    b.minds = true;
+    t.asks[0]!.answer(true);
+    await t.settle();
+    // While the other's card is up, the one you left goes elsewhere, and you change what's there now.
+    a.emit('did-navigate');
+    a.use();
+    t.asks[1]!.answer(true);
+    await t.settle();
+    expect(went).not.toHaveBeenCalled();
+    expect(t.asks[2]!.pages).toEqual([a]);
+  });
+
+  it('said it’s fine, and changed while another’s card was up, twice over: asked when it’s its turn', async () => {
+    const t = setup();
+    const [a, b, c] = [t.page(), t.page(), t.page(false)];
+    a.minds = b.minds = false;
+    const went = vi.fn();
+    const again = vi.fn(() => void (t.guard.free(of(a, b, c), again) && went()));
+    t.guard.free(of(a, b, c), again);
+    // Used only now: it's asked next, and the others once more with it, so what they said before counts for nothing.
+    c.use();
+    await t.settle();
+    expect(t.asks[0]!.pages).toEqual([c]);
+    b.minds = true;
+    t.asks[0]!.answer(true);
+    await t.settle();
+    expect(went).not.toHaveBeenCalled();
+    expect(t.asks[1]!.pages).toEqual([b]);
+    t.asks[1]!.answer(true);
+    await t.settle();
+    expect(went).toHaveBeenCalledTimes(1);
+  });
+
+  it('a page used while the others are asked, and one that hangs: it ends, with each asked twice at most', async () => {
+    const t = setup();
+    const [fine, hangs, late] = [t.page(), t.page(), t.page(false)];
+    fine.minds = late.minds = false;
+    hangs.hangs = true;
+    const went = vi.fn();
+    const again = vi.fn(() => void (t.guard.free(of(fine, hangs, late), again) && went()));
+    t.guard.free(of(fine, hangs, late), again);
+    await vi.advanceTimersByTimeAsync(10);
+    late.use();
+    await vi.advanceTimersByTimeAsync(ANSWER_MS * 3);
+    expect(went).toHaveBeenCalledTimes(1);
+    expect([fine.probes, late.probes]).toEqual([2, 1]);
+  });
+
+  it('with nowhere to show a card: nothing is held', async () => {
+    const t = setup({ ask: () => false });
+    const page = t.page();
+    const again = vi.fn();
+    t.guard.free(of(page), again);
+    await t.settle();
+    expect(again).toHaveBeenCalledTimes(1);
+    const load = vi.fn();
+    t.guard.moving(page as never, load, true);
+    page.unload();
+    expect(load).toHaveBeenCalledTimes(1);
+  });
+
+  it('asking is a gain to it, till you use it again: no fullscreen meanwhile', async () => {
+    const t = setup();
+    const page = t.page();
+    t.heard.gesture = Date.now() - 10;
+    expect(t.guard.gained(page as never)).toBe(false);
+    t.guard.free(of(page), vi.fn());
+    await t.settle();
+    expect(t.guard.gained(page as never)).toBe(true);
+    t.heard.gesture = Date.now() + 1;
+    expect(t.guard.gained(page as never)).toBe(false);
+    const popup = t.page();
+    t.heard.gesture = 0;
+    t.guard.windowCloses(popup as never, vi.fn());
+    expect(t.guard.gained(popup as never)).toBe(true);
+    popup.emit('did-navigate');
+    expect(t.guard.gained(popup as never)).toBe(false);
   });
 
   it('asked twice at once, it’s asked once', async () => {
@@ -233,8 +444,10 @@ describe('a page that’s going elsewhere (will-prevent-unload)', () => {
     const page = t.page();
     const load = vi.fn();
     t.guard.moving(page as never, load, true);
-    t.guard.started(page as never);
-    t.heard.own = true;
+    // Its own address changed, in the very `beforeunload` that's asking: not that.
+    t.guard.started(page as never, { byPage: true, within: true });
+    t.guard.started(page as never, elsewhere);
+    t.heard.own = OWN;
     page.unload();
     await t.settle();
     t.asks[0]!.answer(true);
@@ -246,7 +459,7 @@ describe('a page that’s going elsewhere (will-prevent-unload)', () => {
     const t = setup();
     const page = t.page();
     expect(t.ran).toEqual([LEAVE_WATCH]);
-    t.heard.own = true;
+    t.heard.own = OWN;
     expect(page.unload()).toBe('stays');
     await t.settle();
     expect(t.asks[0]).toMatchObject({ pages: [page], byPage: true });
@@ -256,14 +469,16 @@ describe('a page that’s going elsewhere (will-prevent-unload)', () => {
   });
 
   it.each([
-    ['a click just before, no frames', CLICKED_MS, 0, true],
-    ['no click', CLICKED_MS + 1, 0, false],
-    ['a frame, which may be what goes', 10, 1, false],
-  ])('nothing heard, %s: its own Back, or kept as it was', async (_what, ago, frames, asked) => {
+    ['a click just before, no frames', CLICKED_MS, 0, true, true],
+    ['no click', CLICKED_MS + 1, 0, true, false],
+    ['a frame, which may be what goes', 10, 1, true, false],
+    ['nowhere to go back to', 10, 0, false, false],
+  ])('nothing heard, %s: its own Back, or kept as it was', async (_what, ago, frames, canGoBack, asked) => {
     const t = setup();
     const page = t.page();
     t.heard.gesture = Date.now() - ago;
     page.frames.length = frames;
+    page.canGoBack = canGoBack;
     expect(page.unload()).toBe('stays');
     await t.settle();
     expect(t.asks).toHaveLength(asked ? 1 : 0);
@@ -275,7 +490,7 @@ describe('a page that’s going elsewhere (will-prevent-unload)', () => {
     const cardUp = { now: false };
     const t = setup({ asked: () => cardUp.now });
     const page = t.page();
-    t.heard.own = true;
+    t.heard.own = OWN;
     page.unload();
     await t.settle();
     t.asks[0]!.answer(false);
@@ -320,29 +535,121 @@ describe('a page that’s going elsewhere (will-prevent-unload)', () => {
     const page = t.page();
     page.emit('did-navigate');
     expect(t.guard.used()).toEqual([]);
-    page.use('rawKeyDown');
+    page.use();
     expect(t.guard.used()).toEqual([page]);
     expect(t.ran).toEqual([LEAVE_WATCH, LEAVE_WATCH]);
   });
 });
 
-describe('a tab Chord would put to sleep or archive (keepsAwake)', () => {
-  it('stays with unsaved changes, asked once, till you use it again; one that’s fine doesn’t', async () => {
+describe('what else it can’t do', () => {
+  it('the assistant’s click never leaves on the strength of a Leave of yours, but Safe Browsing’s way off goes all the same', () => {
+    let quiet = false;
+    const t = setup({ quiet: () => quiet });
+    const page = t.page();
+    t.guard.moving(page as never, vi.fn(), true);
+    page.unload();
+    t.asks[0]!.answer(true);
+    quiet = true;
+    expect(page.unload()).toBe('stays');
+    t.guard.letGo(page as never);
+    expect(page.unload()).toBe('goes');
+  });
+
+  it('a site whose messages you stopped brings no card by going by itself; when you go, you’re asked', async () => {
+    const t = setup({ stopped: () => true });
+    const page = t.page();
+    t.heard.own = OWN;
+    expect(page.unload()).toBe('stays');
+    await t.settle();
+    expect(t.asks).toEqual([]);
+    t.guard.moving(page as never, vi.fn(), true);
+    page.unload();
+    t.guard.free(of(page), vi.fn());
+    await t.settle();
+    expect(t.asks).toHaveLength(2);
+  });
+
+  it('a link that opens in Peek asks nothing: the page isn’t going; a reload isn’t one', async () => {
+    const peeked = vi.fn(() => true);
+    const t = setup({ peeked });
+    const page = t.page();
+    t.heard.own = OWN;
+    const at = Date.now();
+    expect(page.unload()).toBe('stays');
+    await t.settle();
+    expect(peeked).toHaveBeenCalledExactlyOnceWith(page, OWN.url, at);
+    expect(t.asks).toEqual([]);
+    t.heard.own = { ...OWN, moves: false };
+    page.unload();
+    await t.settle();
+    expect(peeked).toHaveBeenCalledTimes(1);
+    expect(t.asks).toHaveLength(1);
+  });
+
+  it('Leave for a page that’s gone, or whose load was called long ago, does nothing', async () => {
     const t = setup();
     const page = t.page();
-    const ask = async () => {
-      const answer = t.guard.keepsAwake(page as never);
-      await t.settle();
-      return answer;
-    };
-    expect([await ask(), await ask()]).toEqual([true, true]);
-    expect(page.probes).toBe(1);
-    page.use();
-    page.minds = false;
-    expect(await ask()).toBe(false);
-    expect(page.probes).toBe(2);
-    expect(await t.guard.keepsAwake(t.page(false) as never)).toBe(false);
+    const load = vi.fn();
+    t.guard.moving(page as never, load, true);
+    vi.advanceTimersByTime(MOVING_MS);
+    page.unload();
+    await t.settle();
     expect(t.asks).toEqual([]);
+    t.guard.moving(page as never, load, true);
+    page.unload();
+    page.destroyed = true;
+    t.asks[0]!.answer(true);
+    expect(load).not.toHaveBeenCalled();
+  });
+
+  it('its next page is there before what it set off was heard: nothing is asked of that one', async () => {
+    const t = setup();
+    const page = t.page();
+    t.heard.own = OWN;
+    page.unload();
+    page.emit('did-navigate');
+    await t.settle();
+    expect(t.asks).toEqual([]);
+  });
+
+  it('its next page starts afresh: no Stay, no Leave and no load of the last one’s counts there', async () => {
+    const t = setup();
+    const page = t.page();
+    t.heard.own = OWN;
+    t.guard.moving(page as never, vi.fn(), true);
+    page.unload();
+    t.asks[0]!.answer(false);
+    t.guard.moving(page as never, vi.fn(), true);
+    page.unload();
+    t.asks[1]!.answer(true);
+    const load = vi.fn();
+    t.guard.moving(page as never, load, true);
+    page.emit('did-navigate');
+    page.use();
+    expect(page.unload()).toBe('stays');
+    await t.settle();
+    expect(t.asks).toHaveLength(3);
+    t.asks[2]!.answer(true);
+    expect(load).not.toHaveBeenCalled();
+  });
+
+  it('Stay is known without asking, for the tab to be kept awake; until it says it’s fine, or goes', async () => {
+    const t = setup();
+    const page = t.page();
+    expect(t.guard.knownUnsaved(page as never)).toBe(false);
+    t.guard.free(of(page), vi.fn());
+    await t.settle();
+    t.asks[0]!.answer(false);
+    expect(t.guard.knownUnsaved(page as never)).toBe(true);
+    // Recorded for a closing too: it can't go by itself and ask, till you use it.
+    t.heard.own = OWN;
+    page.unload();
+    await t.settle();
+    expect(t.asks).toHaveLength(1);
+    page.minds = false;
+    t.guard.free(of(page), vi.fn());
+    await t.settle();
+    expect(t.guard.knownUnsaved(page as never)).toBe(false);
   });
 });
 
@@ -359,41 +666,5 @@ describe('what the card names (leavingPages)', () => {
     [['chrome-extension://abcdefghijklmnopabcdefghijklmnop'], { pages: 1, names: ['Notes'], more: 0 }],
   ])('%j', (origins, says) => {
     expect(leavingPages(origins.map((origin) => ({ origin })), name)).toEqual(says);
-  });
-});
-
-describe('every tab main closes or puts to sleep by itself is listed, with why it needn’t ask (Browser.yours does)', () => {
-  const CLOSES = /dispatch\(\s*\{\s*t: '(tab\.close|tab\.archive|tab\.sleep|window\.close|chord\.delete|chord\.profile|chord\.proxy|folder\.delete|node\.moveToChord)'/g;
-  const LISTED: Record<string, [string, string][]> = {
-    'browser.ts': [
-      ['tab.close', 'Safe Browsing’s Back to safety, with nothing to go back to: a flagged page is never kept'],
-      ['window.close', 'a window that was remembered but isn’t open: it has no page'],
-      ['window.close', 'a private window that closed: asked as it closed (mayCloseWindow)'],
-      ['window.close', 'a window that closed: its tabs stay'],
-      ['tab.sleep', 'a page Chord can’t let go on (remakeStuck): it answers nothing any more'],
-      ['tab.close', 'an agent’s tab, from its menu: it always leaves without asking (S18)'],
-      ['folder.delete', 'asked just before (mayDo)'],
-      ['node.moveToChord', 'asked just before (mayDo)'],
-      ['chord.delete', 'asked just before (mayDo)'],
-      ['tab.sleep', 'a session whose proxy failed: no page may stay in it'],
-    ],
-    'idle.ts': [
-      ['tab.archive', 'only tabs that said they have nothing unsaved (notInUse)'],
-      ['tab.sleep', 'only tabs that said they have nothing unsaved (notInUse)'],
-    ],
-    'index.ts': [
-      ['chord.delete', 'a test hook (CHORD_E2E)'],
-      ['chord.delete', 'the perf run’s'],
-    ],
-    'tabs.ts': [['tab.close', 'a page that closed itself: it’s gone already']],
-  };
-  it('as listed', () => {
-    const main = resolve(import.meta.dirname, '../../src/main');
-    const found: Record<string, string[]> = {};
-    for (const file of readdirSync(main).filter((name) => name.endsWith('.ts'))) {
-      const seen = [...code(readFileSync(join(main, file), 'utf8')).matchAll(CLOSES)].map((m) => m[1]!);
-      if (seen.length > 0) found[file] = seen;
-    }
-    expect(found).toEqual(Object.fromEntries(Object.entries(LISTED).map(([file, rows]) => [file, rows.map(([what]) => what)])));
   });
 });

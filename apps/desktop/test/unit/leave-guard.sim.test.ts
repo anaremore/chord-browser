@@ -31,6 +31,8 @@ class Page extends EventEmitter {
   /** What it set off by itself last, for Leave. */
   own: (() => void) | null = null;
   listens = new Set<string>();
+  /** What was sent to it while it hung. */
+  waiting: (() => void)[] = [];
   readonly mainFrame = { url: 'https://a.example/', origin: 'https://a.example', frames: [] };
   readonly navigationHistory = { canGoBack: () => true };
   constructor(
@@ -103,20 +105,23 @@ async function run(sim: Sim) {
     quiet: () => false,
     asking: (contents) => dialogs.waits(contents),
     hidden: () => false,
+    stopped: () => false,
+    peeked: () => false,
     leavingAll: () => quitting,
     run: (contents, js) =>
       new Promise((ran, failed) => {
         const page = contents as unknown as Page;
-        setTimeout(() => {
-          // Never, while it hangs.
-          if (page.hangs) return;
+        const runs = () => {
+          // Not while it hangs: once it’s over, if it ever is.
+          if (page.hangs) return void page.waiting.push(runs);
           if (page.destroyed || page.crashed) return failed(new Error('gone'));
-          const listener = /[(d+)]/.exec(js)?.[1] ?? '';
+          const listener = /\[(\d+)\]/.exec(js)?.[1] ?? '';
           if (js.startsWith('addEventListener')) page.listens.add(listener);
           if (js.startsWith('removeEventListener')) page.listens.delete(listener);
           if (js === LEAVE_AGAIN) page.own?.();
-          ran(js.includes('take(') ? page.own !== null : 1);
-        }, rng.latency(20));
+          ran(js.includes('take(') ? page.own && { url: 'https://b.example/', moves: true } : 1);
+        };
+        setTimeout(runs, rng.latency(20));
       }),
     lastGesture: () => Date.now(),
     ask: (asks, _byPage, answered) => {
@@ -127,6 +132,7 @@ async function run(sim: Sim) {
         about.delete(over);
         answered(leave);
       });
+      return true;
     },
     asked: (contents) => dialogs.askedToLeave(contents),
     back: () => undefined,
@@ -149,14 +155,14 @@ async function run(sim: Sim) {
   /** Its next page is there. */
   const next = (page: Page, how: string) => {
     page.goes(how);
-    Object.assign(page, { used: false, changed: false, hangs: false, crashed: false, mayGo: false, own: null, listens: new Set() });
+    Object.assign(page, { used: false, changed: false, hangs: false, crashed: false, mayGo: false, own: null, listens: new Set(), waiting: [] });
     page.emit('did-navigate');
     dialogs.arrived(page as never);
   };
   /** A load, yours or its own: asked first, then there after a while. */
   const load = (page: Page, how: string) => {
     if (page.destroyed || !page.unload()) return;
-    guard.started(page as never);
+    guard.started(page as never, { byPage: how.endsWith('itself'), within: false });
     setTimeout(() => {
       // Changed since it was asked, and gone all the same: as in every browser.
       page.mayGo = true;
@@ -195,7 +201,7 @@ async function run(sim: Sim) {
     if (op === 'use' && !page.crashed) {
       if (!page.used) page.changedAt = Date.now();
       page.used = true;
-      page.emit('input-event', {}, { type: 'mouseDown' });
+      page.emit('before-mouse-event', {}, { type: 'mouseDown', button: 'left' });
     } else if (op === 'change' && !page.hangs) {
       page.changedAt = Date.now();
       page.changed = true;
@@ -220,11 +226,16 @@ async function run(sim: Sim) {
       closeThem(open(), { done: false });
     } else if (op === 'stay' || op === 'leave') {
       for (const p of open()) if (dialogs.askedToLeave(p as never)) answer(p, op === 'leave');
-    } else if (op === 'hang' && rng.chance(0.2)) page.hangs = true;
-    else if (op === 'crash' && rng.chance(0.2)) {
+    } else if (op === 'hang' && !page.hangs && rng.chance(0.2)) page.hangs = true;
+    else if (op === 'hang' && page.hangs) {
+      page.hangs = false;
+      for (const late of page.waiting.splice(0)) late();
+    } else if (op === 'crash' && rng.chance(0.2)) {
       page.crashed = true;
       page.emit('render-process-gone');
       expect(dialogs.askedToLeave(page as never), 'its card goes with it').toBe(false);
+      // Chord loads it again, at once or later, or leaves it there.
+      if (rng.chance(0.7)) setTimeout(() => void (page.destroyed || !page.crashed || next(page, 'came back')), rng.latency(300));
     } else if (op === 'open' && pages.length < 8) make();
     expect(done).toBeLessThanOrEqual(asked);
     await sim.advance(rng.chance(0.7) ? rng.int(60) : rng.int(ASKED_MS * 2));
@@ -249,4 +260,4 @@ async function run(sim: Sim) {
 
 it('leaving pages, in any order: nothing you changed goes without your Leave, and nothing is held for ever', async () => {
   await forSeeds(400, run);
-});
+}, 60_000);

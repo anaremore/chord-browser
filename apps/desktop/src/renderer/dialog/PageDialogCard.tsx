@@ -70,9 +70,14 @@ function Card({ dialog, shown }: { dialog: PageDialog; shown: number }) {
 
   useLayoutEffect(() => {
     const el = message.current;
-    if (el) setScrolls(el.scrollHeight > el.clientHeight + 1);
+    // Looked at again as it changes size: it's drawn before its view is over the page, which has no room for it yet.
+    const look = () => void (el && setScrolls(el.scrollHeight > el.clientHeight + 1));
+    look();
+    const sizes = new ResizeObserver(look);
+    if (el) sizes.observe(el);
     // Drawn: main shows it.
     void api.dialog.drawn(dialog.id);
+    return () => sizes.disconnect();
   }, [dialog.id]);
 
   // At once, and it stays there: a screen reader reads the card from where the keyboard is, and a move would cut it off.

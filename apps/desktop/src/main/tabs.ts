@@ -1366,26 +1366,37 @@ export class TabManager {
     // Peek (DESIGN.md §8.5): following a link in a pinned tab to another site opens it in Peek, so
     // the pinned page stays put. Only links you follow: a page redirecting itself (sign-in flows)
     // navigates as usual, so a navigation counts only just after a click or Enter in the page.
-    let gestureAt = 0;
-    let gesturePoint: { x: number; y: number } | null = null;
+    const gesture: { at: number; point: { x: number; y: number } | null } = { at: 0, point: null };
+    this.linkGestures.set(contents, gesture);
     contents.on('input-event', (_event, input) => {
       // Only your hands: a click Chord sends for the assistant never opens Peek (S18 M2e-2b; Neon's B5).
       if (isAgentInput(contents)) return;
       if (input.type === 'mouseDown' || input.type === 'mouseUp') {
-        gestureAt = Date.now();
+        gesture.at = Date.now();
         const mouse = input as Electron.MouseInputEvent;
-        gesturePoint = { x: mouse.x, y: mouse.y };
+        gesture.point = { x: mouse.x, y: mouse.y };
       } else if (input.type === 'keyDown' && (input as Electron.KeyboardInputEvent).keyCode === 'Enter') {
-        gestureAt = Date.now();
-        gesturePoint = null;
+        gesture.at = Date.now();
+        gesture.point = null;
       }
     });
     contents.on('will-navigate', (event) => {
-      if (!event.isMainFrame || event.isSameDocument || !this.leadsToPeek(nodeId, contents, event.url)) return;
-      if (Date.now() - gestureAt > LINK_GESTURE_MS) return;
-      event.preventDefault();
-      this.deps.onPeek(nodeId, event.url, gesturePoint);
+      if (event.isMainFrame && !event.isSameDocument && this.peekInstead(nodeId, contents, event.url, Date.now())) event.preventDefault();
     });
+  }
+
+  /** Your last click, or Enter, in each page: what makes a link one you follow. */
+  private readonly linkGestures = new WeakMap<WebContents, { at: number; point: { x: number; y: number } | null }>();
+
+  /**
+   * A link followed at `at` opens in Peek, with the pinned page where it was. Asked as the page would go (`will-navigate`),
+   * or before, when it has unsaved changes and so isn't going yet (#144, leave-guard.ts).
+   */
+  peekInstead(nodeId: NodeId, contents: WebContents, url: string, at: number): boolean {
+    const gesture = this.linkGestures.get(contents);
+    if (!gesture || at - gesture.at > LINK_GESTURE_MS || !this.leadsToPeek(nodeId, contents, url)) return false;
+    this.deps.onPeek(nodeId, url, gesture.point);
+    return true;
   }
 
   /**

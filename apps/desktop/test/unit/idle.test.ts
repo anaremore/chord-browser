@@ -32,7 +32,7 @@ function setup({ onBattery = false, memoryLow = false, sleepAfterMs = 1000, full
       memoryLow: () => memoryLow,
       onBattery: () => onBattery,
       agentFullSpeed: (nodeId) => fullSpeed.includes(nodeId),
-      unsaved: (nodeId) => Promise.resolve(unsaved.includes(nodeId)),
+      unsaved: (nodeId) => unsaved.includes(nodeId),
     },
     { checkMs: 1000, archiveAfterMs: () => archiveAfter, sleepAfterMs, batterySleepAfterMs: Math.min(sleepAfterMs, 15_000), pressureSleepAfterMs: Math.min(sleepAfterMs, 5_000), memoryCheckMs: 1000 },
   );
@@ -66,7 +66,7 @@ describe('the idle check', () => {
     expect(t.dispatched).toEqual([{ t: 'tab.sleep', nodeId: 't1' }]);
   });
 
-  it.each([null, 1000])('a tab with unsaved changes is neither put to sleep nor (after %s ms) archived (#144): both would lose them', async (archiveAfter) => {
+  it.each([null, 1000])('a tab where you stayed for its unsaved changes is neither put to sleep nor (after %s ms) archived (#144): both would lose them', async (archiveAfter) => {
     for (const unsaved of [['t1'], []]) {
       const t = setup({ unsaved, archiveAfter });
       let checked = false;
