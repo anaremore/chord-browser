@@ -320,8 +320,8 @@ test('too slow for it: the line has its button, goes as it’s pressed, with Esc
   expect(await asked()).toEqual(['after']);
 });
 
-test('the keyboard stays the box’s after a click on the words; with some of them selected Esc and Enter still work', async () => {
-  for (const [key, action] of [['Escape', 'cancel'], ['Enter', 'done']] as const) {
+test('the keyboard stays the box’s after a click on the words; with some of them selected Esc, Enter and the shortcut still work', async () => {
+  for (const [key, action] of [['Escape', 'cancel'], ['Enter', 'done'], ['Control+Shift+KeyD', 'done']] as const) {
     await box.fill('Dear you');
     await begin();
     await send(more('one two three'));

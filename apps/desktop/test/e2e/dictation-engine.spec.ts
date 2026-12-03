@@ -546,12 +546,20 @@ test.describe('with the real model that writes as you talk', () => {
   });
 
   test('the engine is gone in the middle: another goes on, and the words are the same', async () => {
-    const sound = join(share!, 'speech.wav');
+    // Twice what was said, so there's a step with five before it, which is all the model remembers.
+    const once = readFileSync(join(share!, 'speech.wav'));
+    const twice = Buffer.concat([once, once.subarray(44)]);
+    twice.writeUInt32LE(twice.length - 8, 4);
+    twice.writeUInt32LE(twice.length - 44, 40);
+    const sound = test.info().outputPath('twice.wav');
+    writeFileSync(sound, twice);
     const whole = (await write([sound])).wrote[0]!;
-    for (const diesBefore of [1, 3]) {
+    const plain = (words: string) => words.toLowerCase().replace(/[^a-z ]/g, '');
+    for (const diesBefore of [1, 3, 9]) {
       const { wrote, problem } = await write([sound], { diesBefore });
       console.log(`the live model, with another engine from step ${diesBefore}:`, JSON.stringify(wrote[0]));
-      expect([problem, wrote[0]!.words]).toEqual([null, whole.words]);
+      // From step 9 on a comma may be another: what was said longer ago than the model remembers still counts a little.
+      expect([problem, plain(wrote[0]!.words)]).toEqual([null, plain(whole.words)]);
     }
   });
 
