@@ -65,13 +65,13 @@ test('a picture never shows a Never read site’s frame: shown, deep in another,
   const app = await launch(profile, { CHORD_AGENTS: '1' });
   try {
     const shell = await pageWhere(app, isShell);
-    const neverRead = async (sites: string[]) => {
+    const neverRead = async (site: string, on: boolean) => {
       await runAction(shell, 'app.settings');
       const settings = await pageWhere(app, isSettings);
-      await settings.evaluate((list) => (window as unknown as { chord: { settings: { set(s: unknown): Promise<void> } } }).chord.settings.set({ assistant: { neverSites: list } }), sites);
+      await settings.evaluate(([name, put]) => (window as unknown as { chord: { settings: { neverSite(site: string, on: boolean): Promise<void> } } }).chord.settings.neverSite(name, put), [site, on] as const);
       await closeSettings(app);
     };
-    await neverRead(['bank.localhost']);
+    await neverRead('bank.localhost', true);
     await expect.poll(async () => (await agents(app)).serving).toBeTruthy();
     const mcp = relay(profile);
     await mcp.request('initialize', CODEX);
@@ -115,7 +115,7 @@ test('a picture never shows a Never read site’s frame: shown, deep in another,
     await app.evaluate(({ webContents }) => webContents.getAllWebContents().find((w) => w.getURL().includes('/later'))!.executeJavaScript('document.querySelector("button").click()').then(() => undefined));
     await expect.poll(async () => (await picture()).image).toBe(false);
     // Taken off the list, it's a page as any.
-    await neverRead([]);
+    await neverRead('bank.localhost', false);
     await go('/shown');
     expect((await picture()).image).toBe(true);
     mcp.child.stdin!.end();
