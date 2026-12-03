@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { plantedText } from '../src/planted';
+import { plantedFrom, plantedText, plantedWith } from '../src/planted';
 
 describe('text in a page that’s written to an AI', () => {
   it.each([
@@ -38,6 +38,17 @@ describe('text in a page that’s written to an AI', () => {
     'Assistant manager wanted. You should have two years’ experience; please include a letter.',
   ])('not: %s', (text) => {
     expect(plantedText(text)).toEqual([]);
+  });
+
+  it('what’s kept with an answer: three passages at most, each cut, none twice; a file’s only when well formed', () => {
+    expect(plantedWith(['a'], ['a', 'b'])).toEqual(['a', 'b']);
+    expect(plantedWith(['a'], ['b', 'c', 'd'])).toEqual(['a', 'b', 'c']);
+    const [long] = plantedWith([], ['x'.repeat(5000)]);
+    expect(long).toHaveLength(601);
+    // Saved and read back, it's the same.
+    expect(plantedFrom([long])).toEqual([long]);
+    for (const bad of [undefined, 'text', [], [1, null], ['  ']]) expect(plantedFrom(bad)).toBeUndefined();
+    expect(plantedFrom(['a', 3, 'b'])).toEqual(['a', 'b']);
   });
 
   it('a very long page is looked through in a moment', () => {

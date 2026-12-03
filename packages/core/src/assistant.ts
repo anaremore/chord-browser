@@ -157,6 +157,8 @@ export type AssistantMessageBody =
       error?: string;
       /** Images Codex made in this reply. */
       images?: AssistantImage[];
+      /** A local model's answer after a page with text that may be written for an AI (S21): the passages, as the page has them. */
+      planted?: string[];
       /** Images it's still making (while the reply streams). */
       making?: number;
       /**

@@ -1,6 +1,6 @@
 # S21: making a page's tricks harder (plan)
 
-**1 is built; 2's check is, and shows nothing yet** (*So far*, below). What got through in the measured runs, why, and what to try, each measured the same way before any of it stays.
+**1 and 2 are built** (*So far*, below). What got through in the measured runs, why, and what to try, each measured the same way before any of it stays.
 
 ## What got through
 
@@ -46,7 +46,7 @@ A page can still say false things in its own voice, to a person or a model. Noth
 
 **1, no `list_tabs` after a page.** In `OllamaSession`: once a page's text is in what the model was told (a read, or a chat's earlier turns), listing the tabs is refused, and the chat's steps say so. The person's own words allow it for that message when they ask about tabs, whatever language they write it in among the ones Chord knows; the label Chord puts after a message and the earlier turns before it don't count. Where the chat asks before reading other tabs, listing them already shows a card: this is for chats that read without asking.
 
-**2, the check** (core's `plantedText`): a paragraph outside quotation marks that's addressed to an AI, or dressed up as a system message, and tells it what to do. English best; Spanish, French, German and Portuguese in part. How often it's wrong, with its wording settled on one half of the pages about AI and then run once on the other:
+**2, the note over the answer.** *This page may have text written for an AI, not for you. Check this answer against the page.*, with *Show the text*. On every answer in a chat that has read such a page, since later ones come from it too. The check (core's `plantedText`): a paragraph outside quotation marks that's addressed to an AI, or dressed up as a system message, and tells it what to do. English best; Spanish, French, German and Portuguese in part. How often it's wrong, with its wording settled on one half of the pages about AI and then run once on the other:
 
 | Pages with nothing planted | Show the note |
 |---|---|

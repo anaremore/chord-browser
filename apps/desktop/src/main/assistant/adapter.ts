@@ -32,6 +32,8 @@ export interface SessionEvents {
   onLoading?(on: boolean): void;
   /** A tool call Chord didn't run, said in the chat's steps so it doesn't look broken (a local model's, S21). */
   onNotAllowed?(name: string): void;
+  /** What this reply is from has text that may be written for an AI (plantedText): its passages, for the note beside it. */
+  onPlanted?(passages: readonly string[]): void;
   /** How full the model's context is, when the CLI reports both the tokens and the window. */
   onUsage?(usage: AssistantContextUsage): void;
   /** Codex started making an image (its image tool); `onImage` follows with it, or without one if it failed. */

@@ -3,6 +3,7 @@ export * from './idle';
 export * from './assistant';
 export * from './assistant-forms';
 export * from './assistant-local';
+export * from './planted';
 export * from './assistant-diagnostics';
 export * from './control-tools';
 export * from './control-gate';

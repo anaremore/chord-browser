@@ -11,7 +11,7 @@
  */
 import { request as httpRequest, type IncomingMessage } from 'node:http';
 import { createInterface } from 'node:readline';
-import { afterPage, asksAboutTabs, ASSISTANT_MODEL_MAX, ASSISTANT_READ_MAX, attachedRefs, LOCAL_PAGE_MAX, LOCAL_TOOLS, localInstructions, withoutLinks, type AssistantToolSpec } from '@chord/core';
+import { afterPage, asksAboutTabs, ASSISTANT_MODEL_MAX, ASSISTANT_READ_MAX, attachedRefs, LOCAL_PAGE_MAX, LOCAL_TOOLS, localInstructions, plantedText, plantedWith, withoutLinks, type AssistantToolSpec } from '@chord/core';
 import type { AssistantSession, ProviderError, SessionEvents, SessionImage, ToolOutput } from './adapter';
 
 /** Where Ollama listens unless it's told otherwise. */
@@ -341,6 +341,8 @@ export class OllamaSession implements AssistantSession {
   private checked: ModelAbilities | null = null;
   /** Text a page wrote is in what the model was told: from a read, or from the chat's earlier turns. Never cleared. */
   private pageSeen = false;
+  /** Passages that may be written for an AI in the pages this chat read: a later answer comes from them too. */
+  private planted: string[] = [];
   /** The page this turn read last, as a message and as it was: what gives way when the whole doesn't fit. */
   private lastPage: { at: number; page: PagePart; asked: string } | null = null;
   /** Characters to a token, as the last reply measured it: what `fit` goes by. */
@@ -419,6 +421,7 @@ export class OllamaSession implements AssistantSession {
     const model = await this.check(signal);
     if (pictures && !model.vision) throw new OllamaError('other', `${this.options.model} can't look at images. Remove the image, or pick another model.`);
     await this.load(model.context, signal);
+    if (this.planted.length > 0) this.events.onPlanted?.(this.planted);
     if (this.options.readsPages && !model.tools) await this.giveAttached(asked, signal);
     const tools = this.options.readsPages && model.tools ? LOCAL_TOOLS : [];
     let bad = 0;
@@ -488,6 +491,11 @@ export class OllamaSession implements AssistantSession {
       if (!next || next.url !== page.url || next.page_id !== page.page_id || next.range.start !== page.range.end || next.range.end <= page.range.end) break;
       page.content += next.content;
       page.range.end = next.range.end;
+    }
+    const found = plantedText(page.content);
+    if (found.length > 0) {
+      this.planted = plantedWith(this.planted, found);
+      this.events.onPlanted?.(this.planted);
     }
     return page;
   }

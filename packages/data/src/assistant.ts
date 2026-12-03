@@ -4,7 +4,7 @@
  * is the source of truth; `provider_session_id` only caches the provider's
  * side, so losing it costs a summary, never the conversation.
  */
-import { assistantMessageText, isAssistantScope, replyBlocks, type AssistantHit, type AssistantImage, type AssistantMessage, type AssistantMessageBody, type AssistantProvider, type AssistantThread } from '@chord/core';
+import { assistantMessageText, isAssistantScope, plantedFrom, replyBlocks, type AssistantHit, type AssistantImage, type AssistantMessage, type AssistantMessageBody, type AssistantProvider, type AssistantThread } from '@chord/core';
 import type { StatementSync } from 'node:sqlite';
 
 export type AssistantOp =
@@ -73,6 +73,12 @@ function messageOf(r: Row): AssistantMessage | null {
       const blocks = replyBlocks(body.blocks, body.text.length);
       if (blocks) body.blocks = blocks;
       else delete body.blocks;
+    }
+    // The passages a local model's answer came with, the same.
+    if (body.role === 'assistant' && 'planted' in body) {
+      const planted = plantedFrom(body.planted);
+      if (planted) body.planted = planted;
+      else delete body.planted;
     }
     // A note's count (#395), kept only when it's sound.
     if (body.role === 'tool' && 'times' in body && !(typeof body.times === 'number' && Number.isSafeInteger(body.times) && body.times > 1)) delete body.times;

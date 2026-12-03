@@ -8,6 +8,8 @@ A small model is easier for a page to steer than Claude Code's or Codex's, so no
 | The model reads a tab it may not | Every read is `onTool`: scope, cards, private windows, *Never read* sites, as for every provider. *Nothing* gives no tools and reads no page, for a model with tools or without | *reads nothing when Settings says nothing*; `assistant-local.spec.ts` |
 | The model acts, or fills a form | It's never given those tools, whatever Settings says; one it names anyway is refused in the session, before `onTool` | *what a call may not be*; `assistant-local.spec.ts` checks the tools sent |
 | A page puts its link in a draft you post | Written-out addresses are taken out of the page before the model sees it | *no written-out address is left* |
+| A page has the person's other tabs listed | Refused in the session once a page was read, unless the person's own words ask about tabs; said in the chat's steps | *listing the tabs after a page* |
+| The person is fooled without knowing | Chord's own check and note over the answer, with the passage itself. It misses what isn't addressed to an AI | `planted.test.ts`; *a page with text meant for an AI*; `assistant-local.spec.ts` |
 | A page's instructions | Page text comes only as a tool's result (or, with no tools, after the message), followed by Chord's reminder | Measured, **not solved**: below |
 | A model that loops, or calls what isn't there | 8 steps a reply, the last with no tools; 3 malformed calls in a row end it | *a model that never stops calling tools*; *a call written out as text* |
 | A late answer after Stop | It belongs to a turn that's over, and changes nothing | *a stopped turn's late answer never touches the next message* |

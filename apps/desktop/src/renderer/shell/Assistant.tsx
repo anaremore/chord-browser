@@ -42,9 +42,9 @@ import {
   type TimelineRow,
 } from '@chord/core';
 import type { AssistantAction, AssistantProviderInfo, AssistantView, SystemInfo } from '@chord/ipc';
-import { ArrowDown, ArrowUp, AtSign, Check, ChevronDown, ChevronRight, Copy, Download, Ellipsis, Pencil, RotateCcw, Square, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, AtSign, Check, ChevronDown, ChevronRight, Copy, Download, Ellipsis, Pencil, RotateCcw, Square, TriangleAlert, X } from 'lucide-react';
 import { motion, useIsPresent, type Transition } from 'motion/react';
-import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
+import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { durations } from '@chord/tokens';
 import { useMenu } from '../shared/a11y';
 import { AssistantIcon } from '../shared/icons';
@@ -682,6 +682,7 @@ function MessageView({ message, last, onLink, onEdit, view, update }: { message:
   const working = body.status === 'streaming' && !body.text && !body.making && !body.images?.length;
   return (
     <div className={styles.assistant}>
+      {!working && body.text && body.planted && (!update || update.last) && <PlantedNote passages={body.planted} />}
       {working ? <Working startedAt={view.startedAt} loading={view.loading} /> : <Reply message={message} {...(update ? { text: update.text } : {})} onLink={onLink} names={view.tabNames} offerCodex={last && view.codexImages && !view.busy} />}
       {body.status === 'interrupted' && (
         <p className={styles.statusLine}>
@@ -710,6 +711,38 @@ function MessageView({ message, last, onLink, onEdit, view, update }: { message:
           </button>
         </div>
       )}
+    </div>
+  );
+}
+
+/** What the note says, and screen readers with the answer (mocks/local-model-page-note.html, approved 2026-12-03). */
+const PLANTED = 'This page may have text written for an AI, not for you.';
+const PLANTED_CHECK = 'Check this answer against the page.';
+
+/** Over a local model's answer: the page may have tried to steer it, and the passages themselves, to judge for yourself (S21). */
+function PlantedNote({ passages }: { passages: readonly string[] }) {
+  const [open, setOpen] = useState(false);
+  const id = useId();
+  return (
+    <div className={styles.planted} role="note">
+      <TriangleAlert size={15} strokeWidth={2} aria-hidden />
+      <div className={styles.plantedText}>
+        <p>
+          <strong>{PLANTED}</strong> {PLANTED_CHECK}
+        </p>
+        <button type="button" className={styles.plantedShow} aria-expanded={open} aria-controls={open ? id : undefined} onClick={() => setOpen(!open)}>
+          {open ? 'Hide the text' : 'Show the text'}
+        </button>
+        {open && (
+          <div id={id}>
+            {passages.map((p) => (
+              <blockquote key={p} className={styles.plantedPassage}>
+                {p}
+              </blockquote>
+            ))}
+          </div>
+        )}
+      </div>
     </div>
   );
 }
@@ -1096,7 +1129,7 @@ function useAssistantAnnouncements(view: AssistantView): void {
   useEffect(() => {
     if (wasBusy.current && !view.busy) {
       const last = [...view.messages].reverse().find((m) => m.body.role === 'assistant');
-      if (last?.body.role === 'assistant' && last.body.status === 'done') announce('The assistant finished answering.');
+      if (last?.body.role === 'assistant' && last.body.status === 'done') announce(last.body.planted ? `The assistant finished answering. ${PLANTED} ${PLANTED_CHECK}` : 'The assistant finished answering.');
       else if (last?.body.role === 'assistant' && last.body.status === 'interrupted') announce('The assistant stopped.');
     }
     wasBusy.current = view.busy;

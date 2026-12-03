@@ -12,6 +12,7 @@
  */
 import { generateKeyBetween } from 'fractional-indexing';
 import { ASSISTANT_MODEL_MAX, isAssistantProvider, isAssistantScope, replyBlocks, type AssistantAttachment, type AssistantCitation, type AssistantImage, type AssistantMessage, type AssistantMessageBody, type AssistantThread } from './assistant';
+import { plantedFrom } from './planted';
 import { routeKey } from './links';
 import {
   DEFAULT_PROFILE,
@@ -719,7 +720,8 @@ function bodyFrom(raw: unknown): AssistantMessageBody | null {
       const error = text(b['error'], 4000);
       // Where its updates start, kept only when well formed (a long acting turn's layout; none: one message, as before).
       const blocks = replyBlocks(b['blocks'], value.length);
-      return { role: 'assistant', text: value, citations, status, ...(error ? { error } : {}), ...(images ? { images } : {}), ...(blocks ? { blocks } : {}) };
+      const planted = plantedFrom(b['planted']);
+      return { role: 'assistant', text: value, citations, status, ...(error ? { error } : {}), ...(images ? { images } : {}), ...(blocks ? { blocks } : {}), ...(planted ? { planted } : {}) };
     }
     case 'tool': {
       const tool = text(b['tool'], 100);

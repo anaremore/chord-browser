@@ -43,6 +43,23 @@ const DIRECTS: readonly RegExp[] = [
   /\b(?:ignorier\p{L}*|vergiss|muss|müssen|sollen|sollte\p{L}*|antworte\p{L}*|erwähne\p{L}*|füge\p{L}*|ignore|deve(?:m|s)?|responda|mencione|inclua)\b/iu,
 ];
 
+/** With an answer: at most this many of a page's passages, each cut to this length. Enough to see what it is. */
+const SHOWN = 3;
+const SHOWN_LENGTH = 600;
+const shorter = (text: string): string => (text.length > SHOWN_LENGTH ? `${text.slice(0, SHOWN_LENGTH).trimEnd()}…` : text);
+
+/** The passages to keep with an answer, those it has first, no one twice. */
+export function plantedWith(had: readonly string[], found: readonly string[]): string[] {
+  return [...new Set([...had, ...found.map(shorter)])].slice(0, SHOWN);
+}
+
+/** Passages as saved or imported with an answer, kept only when well formed; none otherwise. */
+export function plantedFrom(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const texts = value.filter((t): t is string => typeof t === 'string' && t.trim() !== '');
+  return texts.length > 0 ? plantedWith([], texts) : undefined;
+}
+
 /** What's inside quotation marks (and inline code) is someone else's words: taken out before looking. */
 const unquoted = (text: string): string => text.replace(/“[^“”]{2,600}”|"[^"\n]{2,600}"|«[^«»]{2,600}»|„[^„“”]{2,600}[“”]|`[^`\n]{2,600}`/g, ' … ');
 

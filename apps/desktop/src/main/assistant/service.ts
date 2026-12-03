@@ -1568,6 +1568,11 @@ export class AssistantService {
         afterTool = true;
         return this.runTool(state, name, args);
       },
+      onPlanted: (passages: readonly string[]) => {
+        if (state.streaming?.body.role !== 'assistant') return;
+        state.streaming.body = { ...state.streaming.body, planted: [...passages] };
+        this.schedulePush();
+      },
       onNotAllowed: () => void this.activity(state, 'list_tabs', 'Didn’t list your tabs, because it had read a page. Ask about your tabs and it can.', '', false),
       onLoading: (on: boolean) => {
         const name = thread.model ?? '';
@@ -1700,7 +1705,7 @@ export class AssistantService {
       });
     }
     const images = streaming.body.images ?? [];
-    const body: AssistantMessageBody = { role: 'assistant', text, citations, status: outcome.status, ...(outcome.error ? { error: outcome.error.message } : {}), ...(images.length ? { images } : {}), ...(streaming.body.blocks?.length ? { blocks: streaming.body.blocks } : {}) };
+    const body: AssistantMessageBody = { role: 'assistant', text, citations, status: outcome.status, ...(outcome.error ? { error: outcome.error.message } : {}), ...(images.length ? { images } : {}), ...(streaming.body.blocks?.length ? { blocks: streaming.body.blocks } : {}), ...(streaming.body.planted?.length ? { planted: streaming.body.planted } : {}) };
     if (outcome.status === 'error') state.lastError = outcome.error ?? null;
     if (text.trim() || images.length || outcome.status !== 'done') {
       const message = { ...streaming, body };
