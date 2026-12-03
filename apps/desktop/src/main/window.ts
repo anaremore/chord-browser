@@ -1908,14 +1908,15 @@ export class AppWindow {
       const card = contents ? this.cardOver?.(contents) : null;
       return card && pageOf(card) ? [{ page, card, corners: page === peek ? radius.lg : frameRadius[platform] }] : [];
     });
-    if (next.length === 0 && this.cardsOn.length === 0) return;
+    if (next.length === 0 && this.cardsOn.length === 0) return this.orderBelowPopover(false);
     const root = this.window.contentView;
     const came = next.some((n) => !this.cardsOn.includes(n.card));
     for (const card of this.cardsOn) if (!next.some((n) => n.card === card)) takeCardOff(root, card);
+    this.orderBelowPopover(next.length > 0);
     const popup = this.floating?.view;
     const there = (views: (View | null | undefined)[]) => views.filter((v): v is View => Boolean(v));
     const under = there([this.popoverOver ? null : this.popover, this.menuView, this.preview, popup === this.floatingOver ? null : popup]);
-    const over = there([this.overlayVisible && !this.peekOnScreen ? this.overlay : null, this.popoverOver ? this.popover : null, popup && popup === this.floatingOver && !this.peekOnScreen ? popup : null]);
+    const over = there([this.overlayVisible && !this.peekOnScreen ? this.overlay : null, this.popoverOver ? this.popover : null, popup && popup === this.floatingOver ? popup : null]);
     for (const { page, card, corners } of next) {
       if (this.shellRaised || this.coveredPage(page)) putCardOn(root, page, card, corners);
       else putCardAbove(root, page, card, corners, under, over);
@@ -1929,6 +1930,32 @@ export class AppWindow {
     }
     this.noteCovered();
     this.placementChanged();
+  }
+
+  /** The hover preview was moved below the popover, for the popover to be over a page's card and the preview under it. */
+  private previewLowered = false;
+
+  /**
+   * With the popover over a page's card, what goes under the card has to be under the popover too, or no place in the
+   * stack does both, and the card would be moved on every layout. Moved once, and the preview back after.
+   */
+  private orderBelowPopover(cards: boolean): void {
+    const root = this.window.contentView;
+    const at = (view: View) => root.children.indexOf(view);
+    const move = (view: View, below: boolean) => {
+      root.removeChildView(view);
+      root.addChildView(view, at(this.popover) + (below ? 0 : 1));
+    };
+    if (this.popoverOver && cards) {
+      if (at(this.preview) > at(this.popover)) {
+        move(this.preview, true);
+        this.previewLowered = true;
+      }
+      if (this.menuView && at(this.menuView) > at(this.popover)) move(this.menuView, true);
+    } else if (this.previewLowered) {
+      this.previewLowered = false;
+      move(this.preview, false);
+    }
   }
 
   /** A page you don't see for what's in front of it: a pane under Peek, or beside a page that fills the screen. */
@@ -2000,7 +2027,7 @@ export class AppWindow {
 
   /** An extension's popup you opened is over the cards. It has no size until its page says: every card waits. */
   private get popupOverCards(): boolean {
-    return Boolean(this.floating && this.floating.view === this.floatingOver && !this.peekOnScreen);
+    return Boolean(this.floating && this.floating.view === this.floatingOver);
   }
 
   private coveredWas = 'null null';

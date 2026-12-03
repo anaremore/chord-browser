@@ -291,6 +291,19 @@ describe('B2: a box of Chord’s that’s covered, even in part, takes no click 
     expect(reaches(s.own.menuView!.page, { key: 'Enter' })).toBe(false);
   });
 
+  it('with the popover over, what was under the card stays under it; the preview goes back above the popover after', () => {
+    const s = world();
+    s.tab.page.focus();
+    const card = s.ask(s.tab);
+    s.cardsOfSize();
+    s.w.setPopoverOver(true);
+    expect(s.above(s.own.popover, card.view, s.own.preview)).toBe(true);
+    expect(s.above(card.view, s.own.preview)).toBe(true);
+    s.w.setPopoverOver(false);
+    expect(s.above(s.own.preview, s.own.popover)).toBe(true);
+    expect(s.above(card.view, s.own.preview, s.own.popover)).toBe(true);
+  });
+
   it('a box that takes a yes is never under: the popover is over the card', () => {
     const s = narrow();
     s.w.setPopoverOver(true);
@@ -313,6 +326,8 @@ describe('S1: beside a page that fills the screen', () => {
     const own = s.ask(s.tab);
     expect(s.above(own.view, s.tab)).toBe(true);
     expect(own.waits()).toBe(false);
+    // A box that would go over a card is under the page that fills the screen: nothing is shuffled for it.
+    s.w.setPopoverOver(true);
     const moves = s.window.moves;
     s.w.placeCards();
     s.w.placeCards();
@@ -348,6 +363,38 @@ describe('S4: an extension’s popup over Peek', () => {
     s.w.showFloating({ view: popup as unknown as WebContentsView, close: vi.fn() });
     expect(s.above(card.view, peek)).toBe(true);
     expect(card.waits()).toBe(false);
+  });
+});
+
+describe('what placing cards costs (invariant 9): once in place, a resize or a Peek drag shuffles no view', () => {
+  it.each([
+    ['two panes asking, find open', false],
+    ['a box that takes a secret over them', true],
+  ])('a window resized: %s', (_what, over) => {
+    const s = world({ split: true });
+    s.tab.page.focus();
+    s.cardsOfSize(360, 60);
+    s.w.setPopoverOver(over);
+    s.ask(s.tab);
+    s.ask(s.beside);
+    const moves = s.window.moves;
+    for (let i = 0; i < 100; i++) {
+      s.window.content = { x: 0, y: 0, width: 800 + (i % 7) * 60, height: 500 + (i % 5) * 40 };
+      s.window.emit('resize');
+    }
+    expect(s.window.moves).toBe(moves);
+  });
+
+  it('a Peek dragged, its page asking, find open', () => {
+    const s = world();
+    const peek = new SimView();
+    s.w.openPeek(peek as unknown as WebContentsView, info, 0);
+    vi.advanceTimersByTime(50);
+    s.cardsOfSize(360, 60);
+    s.ask(peek);
+    const moves = s.window.moves;
+    for (let i = 0; i < 100; i++) s.w.movePeek({ x: 280 + i, y: 80 + (i % 30), width: 620, height: 520 });
+    expect(s.window.moves).toBe(moves);
   });
 });
 
@@ -389,6 +436,23 @@ describe('a card with something over it takes nothing, however it comes', () => 
     expect(card.shown()).toBeGreaterThan(was);
     expect(card.mayAnswer()).toBe(true);
     expect(reaches(card.view.page, { key: 'Escape' })).toBe(true);
+  });
+
+  it('takes no keyboard under something, whether it comes then or was there: not even from its own page', () => {
+    const s = world({ split: true });
+    s.tab.page.focus();
+    const there = s.ask(s.tab);
+    s.w.setPeek(true);
+    s.tab.page.focus();
+    vi.advanceTimersByTime(400);
+    expect(keys.now).toBe(s.tab.page);
+    there.dialog.hide();
+    s.tab.page.focus();
+    const came = s.ask(s.tab);
+    expect(came.view.page.focus).not.toHaveBeenCalled();
+    s.w.setPeek(false);
+    vi.advanceTimersByTime(400);
+    expect(keys.now).toBe(came.view.page);
   });
 
   it('a press on it dismisses the extension’s popup that’s over it, and nothing else', () => {
