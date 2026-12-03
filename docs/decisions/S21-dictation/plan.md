@@ -319,7 +319,7 @@ Wayland.
 - **It picks up where it stopped** only on a `206` whose range starts where we stopped and whose total is the pinned
   size. Anything else starts that file over. It stops at the pinned size, however much is sent.
 - It needs 1.5 GB free while it's made, since the encoder is there twice, and 0.7 GB after. It says so first if there isn't.
-- **Its folder** is in the profile folder, named by the model's hash. It's shared by every chord, and left out of exports, sync
+- **Its folder** is in the profile folder, `speech-models/` and a name from the model's hash. It's shared by every chord, and left out of exports, sync
   and backups.
 - **Who deletes it:** *Remove* in Settings, once the engine page has closed. When a Chord update brings another
   model, main deletes the old folder after the new one has been checked. At launch it deletes folders it doesn't know

@@ -67,6 +67,43 @@ not overwritten, and the system can swap memory to disk.
 
 **Stated limit:** on someone else's network, a private address can be someone else's computer. Settings says it.
 
+## The model's download (slice 4)
+
+Written before its code, 2026-12-03, for review. E1, E3 and E14 below are its neighbors: what reaches the engine is checked there once more, in 16 MB parts, at every load. E2's row is made exact by D4 to D7.
+
+| # | What could go wrong | What stops it | The row |
+|---|---|---|---|
+| D1 | **Something downloads that nobody asked for** | Only *Download* and *Continue*, each with a real press in that shell in the last second (`press.ts`), in a build with dictation, with the assistant on, never from a private window. Nothing starts or goes on at a launch | Each refused; a press from an agent; a launch with a half-done one: no request |
+| D2 | It isn't clear where it comes from before it starts | The card names Hugging Face, the size and the memory, before *Download* | The card's words; no request before the press |
+| D3 | **The request says who's asking** | Its own in-memory session, no cookies kept or sent, no referrer, no account, nothing in the address but the file's. The User-Agent is the one every page gets | A server that writes down every header of each request, redirects too, and sets a cookie: the next one doesn't have it |
+| D4 | **It goes around the proxy, or goes out when a set proxy fails** | `Proxies.ready` for its session before every request, also each *Continue*; it's handed to the proxy as any session is | Every chord's proxy set, changed while it loads, and one that can't be set: what reaches the server, and by which way |
+| D5 | **A redirect leads somewhere else** | Followed one at a time, five at most: https only, to `huggingface.co`, `hf.co` or a name under either. Anything else ends it. The address they answer with is never kept or shown | To http, another host, `hf.co.example`, an address in numbers, a login page, a loop |
+| D6 | **A resumed file is a mix of two** | The address has the commit in it. It goes on only with a `206` from exactly where we stopped and the pinned total. A `200` starts that file over; anything else ends it. The hash of the whole file decides | 200, 206 with a wrong start or total, 416, a changed file behind the same address |
+| D7 | **It never ends, or fills the disk** | No more bytes than pinned, whatever is sent. The room is looked at before it starts and before the split, with 200 MB to spare; a full disk stops it and keeps what there is. 30 s without a byte ends it | More than asked; a server that sends a byte a second, and none; `ENOSPC` in the middle and in the split |
+| D8 | **A file that isn't the pinned one is used** | Size and SHA-256 of each published file before anything reads it, and of Chord's own after the split. A wrong one is deleted, and that file is fetched once more; wrong again ends it, and says so | One byte changed in each file; the split's output changed |
+| D9 | The split, which reads a file from outside, does harm | It runs after the hash is right, so on bytes we know. In a worker thread, with a limit on its memory, and its walk refuses what it doesn't know | A file that isn't a model, cut short, with lengths past its end (units, below the hash) |
+| D10 | **Half of it is taken for all of it** | Everything is made in `<id>.part`, and put in place by one rename when all five are right. `hasModel` looks only at the finished name. A model's folder is never added to | Killed at each step: after each file, in the split, before and after the rename. The next start goes on or starts over, and never shows a microphone that can't work |
+| D11 | **It's read while it changes:** removed, or replaced by a newer one | One owner in main. *Remove* refuses while you dictate, ends the engine, waits until its process has gone, then deletes | *Remove* while it listens, works and loads, on Windows too; twice; while it downloads |
+| D12 | Someone else's files are deleted | Only in the models' own folder, only names of the form Chord makes, never through a link; what it doesn't know stays | A link to another folder in there, a file of yours, a name that's nearly one of ours |
+| D13 | Two windows start two downloads, or one cancels what the other asked for | One download in the app; every window shows the same | *Download* in two at once; *Cancel* in the other |
+| D14 | Chord can't quit, or a quit loses it | Quitting stops the request and the worker, as a part of the ordered quit; what has arrived stays. It's shown as stopped the next time, with *Continue* | Quit at each step; the time it takes |
+| D15 | The model is changed on disk later | The engine's check refuses it (E14). Then main looks at each file, deletes the model if one is wrong, and says so, with *Download* again. Never in a loop | One byte changed, size and time put back; after a crash that has nothing to do with it, nothing is deleted |
+| D16 | It goes into an export, sync, a backup or a log | Its folder is in none of them; a log has the step that failed and no address | Search each for the folder's name |
+| D17 | It slows Chord | Nothing at a launch but one look whether a folder is there. The request's bytes go from Chromium to the file in main, hashed and split in the worker. Pages keep their own connection | Main's loop and typing while it loads, measured; how long and how much memory the split takes on a small computer |
+| D18 | The list of models says something a person chose | The list is in Chord's code. The window names one by its id, and main knows the rest | An id that isn't one, a path as an id |
+
+**Decided for it (for the planner's read):**
+- **More than one model in the design, one in the app.** A model is an entry: its id (the first half of its hash), its name and credit, its languages, the published files with their commit, sizes and hashes, Chord's own files, and how the one becomes the other (*split*, or as they are). The folder is `speech-models/<id>`.
+- **After a quit or a failure it waits for you:** the approved *The download stopped. Chord has 240 of 670 MB and picks up from there.* It tries again by itself only for a connection that breaks, three times, while Chord is open.
+- **No uploads, and no other source yet.** If Hugging Face doesn't have it any more, it says that the download stopped. Chord's own release as a second source waits for the owner's yes, and isn't built.
+- **The button is in the box from the start,** where dictation is on. The first press opens the card. *Use something else* comes with slices 5 and 6, and isn't there before.
+- **Settings** in this slice: *Dictate messages* (on or off) and the model's row, with its size, *Remove*, and its credit. The choice of where it's written down comes with 5 and 6.
+
+**Words that aren't in the mock, for a yes:**
+- While it's checked and split, after the last byte: *Getting the speech model ready. This takes a moment.* (No number, and no *Cancel*: it's seconds. Measured first.)
+- A model that was changed or damaged: *The speech model was damaged, so Chord removed it.* With *Download again*.
+- *Remove* while you dictate in some window: the button is off, with *You're dictating.* beside it.
+
 ## The model and the engine page
 
 **Seen** here means the walls spike: a small Electron 45.6 app in our container, and servers that count what reaches them.
