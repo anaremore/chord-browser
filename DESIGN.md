@@ -566,6 +566,7 @@ Speed beats animation. Settings → Motion lets people switch off each larger an
 - Announced through a polite live region.
 - A click on the toast itself, not one of its buttons, dismisses it, as a notification's does.
 - A toast can have a second button, before its main one: a screenshot's **Ask about it**, before **Save**.
+- In the sidebar, a message that doesn't fit on one line beside its buttons has the toast's whole width, and the buttons go under it, together, at the end side. A word is broken only if it's longer than the toast. The minimal bar's toast is always one line.
 - *As built (M1.6):* the stack is the one live region (each toast is announced once, as it arrives), and each Undo is described by its toast's message. ⌘Z / Ctrl+Z, while the shell has focus and no text field does, presses the newest toast's Undo. Up to three stack as the deck in §6.5: older ones tuck behind the newest, each 6 px higher and 4% smaller, with only their top edge showing. Hovering the stack, or moving focus into it, fans them out upward over the tabs (the sidebar doesn't jump), so every toast's buttons can be reached; every clock pauses while the deck is open. `test/e2e/toasts.spec.ts`.
 
 ### 7.6 `HoverPreview`
