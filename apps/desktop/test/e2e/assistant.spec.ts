@@ -1142,6 +1142,55 @@ test('Assistant: Claude Code inside WSL is offered in Setup, answers through wsl
   }
 });
 
+test('the message box grows with its text, wrapped lines too, up to 40% of the panel; the chat stays where it was', async () => {
+  const setup = fresh();
+  const app = await launch(setup, '/article');
+  try {
+    const shell = await shellOf(app);
+    const panel = await openAssistant(shell);
+    await setUp(panel);
+    const box = panel.getByRole('textbox', { name: 'Message' });
+    const size = () => box.evaluate((el) => ({ height: el.clientHeight, text: el.scrollHeight }));
+    const one = (await size()).height;
+    const lines = Array.from({ length: 80 }, (_, i) => `line ${i}`).join('\n');
+    await send(panel, lines);
+    const chat = panel.getByRole('log', { name: 'Conversation' });
+    const fromEnd = () => chat.evaluate((el) => Math.round(el.scrollHeight - el.scrollTop - el.clientHeight));
+    await expect(panel.getByRole('button', { name: 'Send' })).toBeVisible();
+    await expect.poll(fromEnd).toBeLessThanOrEqual(1);
+
+    // One long sentence, with no line break in it: all of it shows.
+    await box.fill('Compare this hotel with the one near the harbor, and tell me which one has free cancellation, then find me a flight that gets in before noon. '.repeat(2));
+    const wrapped = await size();
+    expect(wrapped.height).toBeGreaterThan(one * 3);
+    expect(wrapped.text).toBeLessThanOrEqual(wrapped.height);
+    await expect.poll(fromEnd).toBeLessThanOrEqual(1);
+    await panel.screenshot({ path: resolve(capturesDir, 'assistant-box-wrapped.png') });
+
+    // Hundreds of lines, and one word wider than the panel.
+    await box.fill(`${'https://example.test/'.padEnd(400, 'a')}\n${lines}\n${lines}\n${lines}`);
+    const full = await size();
+    const tall = await panel.evaluate((el) => el.clientHeight);
+    expect(full.height).toBeLessThanOrEqual(Math.ceil(tall * 0.4));
+    expect(full.height).toBeGreaterThan(tall * 0.38);
+    expect(full.text).toBeGreaterThan(full.height);
+    expect(await box.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
+    await expect.poll(fromEnd).toBeLessThanOrEqual(1);
+    await panel.screenshot({ path: resolve(capturesDir, 'assistant-box-full.png') });
+
+    // Scrolled up, what you're reading doesn't move, as it grows or shrinks.
+    await chat.evaluate((el) => void (el.scrollTop = 200));
+    await expect(panel.getByRole('button', { name: 'Jump to latest' })).toBeVisible();
+    await box.fill('');
+    expect((await size()).height).toBe(one);
+    await box.fill(lines);
+    expect((await size()).height).toBeGreaterThan(one);
+    expect(await chat.evaluate((el) => el.scrollTop)).toBe(200);
+  } finally {
+    await app.close();
+  }
+});
+
 /**
  * The window as the user sees it. The shell and each tab are separate views,
  * so the shell's own screenshot has a hole where the tab sits: the tab's own

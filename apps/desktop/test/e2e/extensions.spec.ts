@@ -181,6 +181,8 @@ test('an extension: told it was installed once, its scripts and rules run, and i
     await expect(bar.getByRole('button', { name: 'Extensions', exact: true })).toBeVisible();
     await expect(bar.getByRole('button', { name: 'Chord Test, 7' })).toHaveCount(0);
     await shell.getByRole('button', { name: 'Show sidebar' }).click();
+    // Shown in main's state, so the next launch has it: closed sooner, the click may not have arrived (#706).
+    await expect(shell.getByRole('button', { name: 'Hide sidebar' })).toBeVisible();
   } finally {
     await app.close();
   }
