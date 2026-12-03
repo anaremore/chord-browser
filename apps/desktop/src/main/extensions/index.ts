@@ -581,7 +581,9 @@ export class Extensions {
       // Before anything's awaited: the pages the caller opens again next wait too (#721 r1, Opus's B2).
       let loadedAgain: () => void = () => undefined;
       this.holdForScripts(host, new Promise((resolve) => (loadedAgain = resolve)));
-      const keys = Object.values(this.deps.state().extensions).flatMap((e) => (e.profileId === profileId ? [extensionKey(e.profileId, e.id)] : []));
+      // Any with a turn under way too, installed or not: being added, or removed and to be put back, it can be loading by the old route
+      // now. Each turn looks at what there is.
+      const keys = [...new Set([...Object.keys(this.deps.state().extensions), ...this.turns.keys()])].filter((key) => key.slice(0, key.lastIndexOf(':')) === profileId);
       // All at once, each in its own turn: the one that's being updated runs on the old route until then, and no other waits for it.
       await Promise.all(
         keys.map((key) =>
@@ -655,7 +657,13 @@ export class Extensions {
           return;
         }
         try {
-          await this.turns.run(extensionKey(e.profileId, e.id), () => this.host(e.profileId, true)!.load(e.path, e.id));
+          const key = extensionKey(e.profileId, e.id);
+          await this.turns.run(key, async () => {
+            const host = this.host(e.profileId, true)!;
+            await host.load(e.path, e.id);
+            // Removed as it loaded.
+            if (!this.deps.state().extensions[key]) host.unload(e.id);
+          });
         } catch (error) {
           console.error(`Extension ${e.name} (${e.id}) didn't load:`, error);
         }
@@ -695,6 +703,7 @@ export class Extensions {
 
   stop(): void {
     clearTimeout(this.updateTimer);
+    for (const key of [...this.comingBack.keys()]) this.dontWaitFor(key);
     for (const popup of this.popups.values()) popup.close();
   }
 
@@ -1160,6 +1169,8 @@ export class Extensions {
         await host.load(e.path, e.id).catch(() => undefined);
         const back = this.deps.state().extensions[extensionKey(e.profileId, e.id)];
         if (back) void this.finishInstall(back);
+        // Removed as it came back.
+        else host.unload(e.id);
       }
       throw error;
     }
@@ -1258,7 +1269,11 @@ export class Extensions {
       return;
     }
     const from = host.loadedFrom(id);
-    if (from !== null && from !== e.path && !this.unloadable.has(key)) void this.turns.run(key, () => this.loadInstalled(key));
+    if (from !== null && from !== e.path && !this.unloadable.has(key))
+      void this.turns.run(key, () => this.loadInstalled(key)).finally(() => {
+        this.sync();
+        this.deps.changed();
+      });
     else this.reconcile();
   }
 
@@ -1276,6 +1291,7 @@ export class Extensions {
       this.comingBack.set(key, look);
       return;
     }
+    this.dontWaitFor(key);
     const e = this.deps.state().extensions[key];
     // An install step its going cut short is this load's to do (#571).
     if (e) void this.finishInstall(e);
@@ -1284,7 +1300,7 @@ export class Extensions {
     this.deps.changed();
   }
 
-  /** It's been removed, or it went again: what it was to come back from is over. */
+  /** It's in again, it's been removed, or it went once more: what it was to come back from is over. */
   private dontWaitFor(key: string): void {
     clearTimeout(this.comingBack.get(key));
     this.comingBack.delete(key);

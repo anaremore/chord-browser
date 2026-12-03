@@ -19,6 +19,11 @@ export class ExtensionQueue {
     private readonly idle: (key: string) => void,
   ) {}
 
+  /** Extensions with a turn under way or waiting. */
+  keys(): IterableIterator<string> {
+    return this.last.keys();
+  }
+
   /** `turn`, once those before it are over. Its answer, or its error, is the caller's, and never the next one's. Not from inside a turn of the same extension: that waits for itself. */
   run<T>(key: string, turn: () => Promise<T>): Promise<T> {
     const before = this.last.get(key);

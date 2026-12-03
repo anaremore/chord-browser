@@ -81,8 +81,10 @@ function chord(...ids: string[]) {
   const session = { extensions: electron, serviceWorkers: { startWorkerForScope: async (scope: string) => void started.push(new URL(scope).host) }, isPersistent: () => true };
   const record = (id: string, version = '1'): InstalledExtension => ({ id, profileId: 'default', name: id, version, source: 'store', path: `/x/${id}`, notifiedVersion: version, pinned: true, installedAt: 1, updatedAt: 1 });
   const state = { extensions: Object.fromEntries(ids.map((id) => [`default:${id}`, record(id)])), settings: {}, windows: {}, chords: {}, nodes: {} };
+  /** What Settings says is loaded, as it was last told to look. */
+  const settings = { loaded: undefined as string[] | undefined };
   const download = vi.fn(() => new Promise<Buffer>(() => undefined));
-  const extensions = new Extensions({
+  const extensions: InstanceType<typeof Extensions> = new Extensions({
     state: () => state,
     dispatch: (command: { t: string; id: string; extension: InstalledExtension }) => {
       if (command.t === 'extension.forget') delete state.extensions[`default:${command.id}`];
@@ -95,7 +97,7 @@ function chord(...ids: string[]) {
     windowById: () => undefined,
     liveTabs: () => [],
     toast: () => undefined,
-    changed: () => undefined,
+    changed: () => void (settings.loaded = extensions?.infos().filter((e) => e.loaded).map((e) => e.name)),
   } as never);
   const turns = (extensions as unknown as { turns: { run(key: string, turn: () => Promise<unknown>): Promise<unknown> } }).turns;
   const running = () => [...loaded.keys()].sort();
@@ -105,7 +107,8 @@ function chord(...ids: string[]) {
     expect(running()).toEqual([...ids].sort());
     loads.length = started.length = order.length = 0;
   };
-  return { electron, extensions, session, state, loads, started, holds, download, running, order, launched, turns, record, pass: (ms: number) => vi.advanceTimersByTimeAsync(ms) };
+  const host = (extensions as unknown as { host(profileId: string, create: boolean): { load(path: string, id: string): Promise<unknown> } }).host('default', true);
+  return { electron, extensions, host, settings, session, state, loads, started, holds, download, running, order, launched, turns, record, pass: (ms: number) => vi.advanceTimersByTimeAsync(ms) };
 }
 
 describe('a new proxy', () => {
@@ -122,6 +125,18 @@ describe('a new proxy', () => {
     over();
     await t.pass(150);
     expect(t.loads).toEqual(['/x/one', '/x/two', '/x/busy']);
+  });
+
+  it('only the ones of that profile: the same extension in another is left as it is, and never loaded here', async () => {
+    const t = chord('one');
+    await t.launched();
+    // First in the list, so its turn would be too.
+    const own = t.state.extensions['default:one']!;
+    delete t.state.extensions['default:one'];
+    Object.assign(t.state.extensions, { 'work:one': { ...own, profileId: 'work', path: '/work/one' }, 'default:one': own });
+    void t.extensions.restartIn(t.session as never);
+    await t.pass(300);
+    expect(t.loads).toEqual(['/x/one']);
   });
 
   it('one whose update is being downloaded is loaded again too: it doesn’t stay on the old route until that’s in', async () => {
@@ -143,6 +158,37 @@ describe('a new proxy', () => {
     void t.extensions.restartIn(t.session as never);
     await t.pass(150);
     expect(t.loads).toEqual(['/x/one']);
+  });
+
+  it('one that’s being added, and is loading as the proxy changes: it isn’t installed yet, and is loaded again all the same', async () => {
+    const t = chord('one');
+    await t.launched();
+    // Another profile's of the same is none of this.
+    void t.turns.run('work:new', () => new Promise(() => undefined));
+    void t.turns.run('default:new', async () => {
+      await t.host.load('/x/new', 'new');
+      t.state.extensions['default:new'] = t.record('new');
+    });
+    await t.pass(50);
+    void t.extensions.restartIn(t.session as never);
+    await t.pass(300);
+    expect(t.loads).toEqual(['/x/new', '/x/one', '/x/new']);
+    expect(t.running()).toEqual(['new', 'one']);
+  });
+
+  it('removed as it’s put back (Undo) and loading, and put back again after the proxy changed: loaded again too', async () => {
+    const t = chord('one');
+    await t.launched();
+    const own = t.state.extensions['default:one']!;
+    t.extensions.remove('default', 'one');
+    t.state.extensions['default:one'] = own;
+    t.extensions.reconcile();
+    await t.pass(50);
+    t.extensions.remove('default', 'one');
+    void t.extensions.restartIn(t.session as never);
+    t.state.extensions['default:one'] = own;
+    await t.pass(400);
+    expect([t.loads, t.running()]).toEqual([['/x/one', '/x/one'], ['one']]);
   });
 
   it('removed as it’s loaded again: out as that ends, though another turn waits', async () => {
@@ -172,6 +218,18 @@ describe('an update’s turn, with another waiting for it', () => {
     t.extensions.remove('default', 'one');
     await t.pass(100);
     expect(t.loads).toEqual(['/y/one']);
+    expect(t.running()).toEqual([]);
+  });
+
+  it('the new version won’t load, and it’s removed as the old one comes back: that doesn’t stay', async () => {
+    const t = await updating();
+    const failed = expect(t.update).rejects.toThrow('can’t be read');
+    t.holds.set('/y/one', '');
+    await t.pass(150);
+    expect(t.loads).toEqual(['/y/one', '/x/one']);
+    t.extensions.remove('default', 'one');
+    await t.pass(150);
+    await failed;
     expect(t.running()).toEqual([]);
   });
 
@@ -252,6 +310,34 @@ describe('an extension that loads itself again', () => {
     expect(t.started).toEqual(['one']);
   });
 
+  it('in again, or Chord quits: nobody looks for it any more', async () => {
+    const t = chord('one');
+    await t.launched();
+    t.electron.goes('one');
+    await t.pass(5);
+    t.electron.put('/x/one');
+    await t.pass(5);
+    const { comingBack } = t.extensions as unknown as { comingBack: Map<string, unknown> };
+    expect(comingBack.size).toBe(0);
+    t.electron.goes('one');
+    await t.pass(5);
+    expect(comingBack.size).toBe(1);
+    t.extensions.stop();
+    await t.pass(10_000);
+    expect([comingBack.size, t.loads]).toEqual([0, []]);
+  });
+
+  it('another version than the installed one is loaded as its turns end, and the installed one can’t be read: Settings is told', async () => {
+    const t = chord('one');
+    await t.launched();
+    t.state.extensions['default:one'] = { ...t.record('one', '2'), path: '/y/one' };
+    t.holds.set('/y/one', '');
+    t.settings.loaded = undefined;
+    void t.turns.run('default:one', async () => undefined);
+    await t.pass(300);
+    expect([t.running(), t.settings.loaded]).toEqual([[], []]);
+  });
+
   it('its install step, cut short as it went, is done for the one that’s in', async () => {
     const t = chord('one');
     await t.launched();
@@ -312,6 +398,16 @@ describe('its folder has another extension in it by now', () => {
     await t.pass(5_000);
     expect(t.electron.getAllExtensions().map((e) => e.path)).toEqual(['/x/other']);
   });
+});
+
+it('removed as launch loads it, with another turn waiting: out as that load ends', async () => {
+  const t = chord('one', 'two');
+  void t.extensions.start();
+  await t.pass(50);
+  void t.turns.run('default:one', () => new Promise(() => undefined));
+  t.extensions.remove('default', 'one');
+  await t.pass(100);
+  expect(t.running()).toEqual(['two']);
 });
 
 it('removed as launch loads it: it doesn’t stay loaded', async () => {

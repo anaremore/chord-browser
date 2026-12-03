@@ -94,6 +94,19 @@ describe('ExtensionHost: what wasn’t Chord’s doing', () => {
     expect(outside).toEqual(['one unloaded', 'one loaded']);
   });
 
+  it('a folder with another extension in it: that one’s load is over, and it’s none of this host’s from then on', async () => {
+    const { electron, outside, h } = host();
+    const over = h.loadOver('two');
+    const failed = expect(h.load('/two/1', 'one')).rejects.toThrow('another ID');
+    await vi.advanceTimersByTimeAsync(200);
+    await failed;
+    expect([over(), electron.getExtension('two')]).toEqual([true, null]);
+    electron.put('/two/1');
+    electron.take('two');
+    await vi.advanceTimersByTimeAsync(5);
+    expect(outside).toEqual([]);
+  });
+
   it('one this host never loaded, as Chord’s own ad blocking is: nothing is said of it, whenever it comes or goes', async () => {
     const { electron, outside, h } = host();
     electron.put('/ads/1');
