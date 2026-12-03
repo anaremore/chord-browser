@@ -454,8 +454,9 @@ function restrictPipe(helper: string, path: string): Promise<number> {
 /** Why the last restrict-pipe run had no exit code of its own (it didn't start). */
 let lastRestrictError = '';
 
-/** restrict-pipe ran out of time (10 s): the first connection goes on, so it never waits twice as long, and it's tried once more behind it. */
+/** restrict-pipe ran out of time (10 s): the first connection goes on, so it never waits twice as long, and it's tried once more later. */
 export const RESTRICT_TIMED_OUT = -2;
+export const RESTRICT_AGAIN_MS = 20_000;
 
 const warn = (log: AgentServiceDeps['log'], message: string) => {
   log?.(`agents: ${message}`);
@@ -464,7 +465,10 @@ const warn = (log: AgentServiceDeps['log'], message: string) => {
 
 /**
  * The pipe restricted, tried once more after a failure, every one logged with its reason. Resolves with the last outcome, but for a
- * timeout: then with that, at once, and the second try goes on behind the connection, while `going` (the pipe is still Chord's).
+ * timeout: then with that, at once, and the second try comes after RESTRICT_AGAIN_MS, if it's still `going` (the pipe is Chord's).
+ *
+ * Not sooner, since the helper runs one at a time: what the connection asks next, who's calling and who started it, goes first. An agent you
+ * always allow is known by that answer, and the card says it, both for 5 s at most (connect.ts, LOOKUP_MS); after that it's nobody's wait.
  */
 export async function restrictWithRetry(restrict: (path: string) => Promise<number>, path: string, log?: AgentServiceDeps['log'], going: () => boolean = () => true): Promise<number> {
   const attempt = async (n: 1 | 2): Promise<number> => {
@@ -477,6 +481,7 @@ export async function restrictWithRetry(restrict: (path: string) => Promise<numb
   };
   const first = await attempt(1);
   if (first === 0 || !going()) return first;
-  const second = attempt(2);
-  return first === RESTRICT_TIMED_OUT ? first : second;
+  if (first !== RESTRICT_TIMED_OUT) return attempt(2);
+  setTimeout(() => void (going() && attempt(2)), RESTRICT_AGAIN_MS).unref();
+  return first;
 }

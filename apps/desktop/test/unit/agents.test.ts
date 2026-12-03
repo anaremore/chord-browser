@@ -25,13 +25,13 @@ import {
   type Grant,
   type State,
 } from '@chord/core';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { runBridge } from '../../src/main/agents/bridge';
 import { connectEndpoint, endpointPath, LIVE_MAX, lines, readEndpoint, startEndpoint, UNAUTHENTICATED_MAX } from '../../src/main/agents/endpoint';
 import { privateFolder, relayFolder, relayUserData, userCache } from '../../src/main/agents/relay-folder';
 import { choosePeer } from '../../src/main/agents/peer';
 import type { ConnectAnswer, ConnectingAgent } from '../../src/main/agents/connect';
-import { AgentService, QUEUED_MAX, RESTRICT_TIMED_OUT, restrictWithRetry } from '../../src/main/agents/service';
+import { AgentService, QUEUED_MAX, RESTRICT_AGAIN_MS, RESTRICT_TIMED_OUT, restrictWithRetry } from '../../src/main/agents/service';
 import { watchAgents } from '../../src/main/agents/switch';
 import { quitInOrder } from '../../src/main/quit';
 import type { ControlBrowser } from '../../src/main/control/tools';
@@ -249,6 +249,8 @@ describe('chord mcp and the endpoint: M0’s paths', () => {
       ['times out, then works', [RESTRICT_TIMED_OUT, 0], RESTRICT_TIMED_OUT, 1],
       ['times out twice', [RESTRICT_TIMED_OUT, RESTRICT_TIMED_OUT], RESTRICT_TIMED_OUT, 2],
     ];
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    onTestFinished(() => void vi.useRealTimers());
     for (const [what, tries, outcome, warnings] of table) {
       const logged: string[] = [];
       let n = 0;
@@ -258,18 +260,24 @@ describe('chord mcp and the endpoint: M0’s paths', () => {
         return next;
       };
       expect(await restrictWithRetry(restrict, 'pipe', (...a: unknown[]) => void logged.push(a.join(' '))), what).toBe(outcome);
-      await new Promise((done) => setImmediate(done));
+      if (what.startsWith('times out')) {
+        // What the connection asks goes first.
+        await vi.advanceTimersByTimeAsync(RESTRICT_AGAIN_MS - 1);
+        expect(n, what).toBe(1);
+        await vi.advanceTimersByTimeAsync(1);
+      }
       expect([logged.length, n], what).toEqual([warnings, tries.length]);
       if (what.startsWith('doesn’t start')) expect(logged[0]).toContain('ENOENT');
       if (what === 'fails twice') expect(logged[1]).toContain('the token still gates every connection');
       if (what === 'times out twice') expect(logged[1]).toMatch(/try 2 of 2: it timed out.*the token still gates every connection/);
     }
-    // The second try is never waited for; and turned off, or quitting, there's none, and nothing to say.
-    let second = () => undefined as void;
-    const codes: Promise<number>[] = [Promise.resolve(RESTRICT_TIMED_OUT), new Promise((done) => (second = () => done(0)))];
-    expect(await restrictWithRetry(() => codes.shift()!, 'pipe', () => undefined)).toBe(RESTRICT_TIMED_OUT);
-    expect(codes).toHaveLength(0);
-    second();
+    // Turned off, or quitting, by the first or meanwhile: there's no second, and nothing to say.
+    let still = true;
+    let runs = 0;
+    expect(await restrictWithRetry(async () => (runs++, RESTRICT_TIMED_OUT), 'pipe', () => undefined, () => still)).toBe(RESTRICT_TIMED_OUT);
+    still = false;
+    await vi.advanceTimersByTimeAsync(RESTRICT_AGAIN_MS);
+    expect(runs).toBe(1);
     for (const code of [RESTRICT_TIMED_OUT, 5]) {
       const logged: unknown[] = [];
       let n = 0;
