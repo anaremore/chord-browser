@@ -27,20 +27,19 @@ export interface Shown<V> {
   cards: readonly { page: V; card: V }[];
   /** The popover holds a box that takes a secret or a yes of yours: it goes over a page's card. */
   boxOver: boolean;
-  /** The popup was opened while a page's card was up: it goes over the card. */
-  popupOver: boolean;
 }
 
 /**
  * The window's views, bottom to top. A card is just above its page where something else is in front of that page (the
- * sidebar, Peek, a page filling the screen). Otherwise it's above what of Chord's was there, and under what you opened
- * since and any box that takes a secret or a yes of yours (#797).
+ * sidebar, Peek, a page filling the screen); Peek's page and a page filling the screen are themselves in front of the
+ * sidebar. In front, a card is above Chord's small views, and under the command bar, an extension's popup (which is
+ * yours: you open one, and what you type in it may be a secret) and any box that takes a secret or a yes of yours (#797).
  */
 export function stackOrder<V>(s: Shown<V>): V[] {
   const peekPage = s.peek?.page ?? null;
   const cards = s.cards.filter((c) => c.page === peekPage || s.pages.includes(c.page));
   /** In front: nothing is between you and that page but Chord's small views. */
-  const inFront = (page: V) => !s.raised && (s.peek ? page === peekPage : s.full ? page === s.full : true);
+  const inFront = (page: V) => (s.peek ? page === peekPage : s.full ? page === s.full : !s.raised);
   const front = cards.filter((c) => inFront(c.page)).map((c) => c.card);
   /** A page, and its card on it where something is in front of both. */
   const withCard = (page: V | null): (V | null)[] => (page ? [page, ...cards.filter((c) => c.page === page && !inFront(page)).map((c) => c.card)] : []);
@@ -49,7 +48,7 @@ export function stackOrder<V>(s: Shown<V>): V[] {
   // With a box over, the menu under a field stays under it.
   const small = s.boxOver ? [s.menu, s.popover, s.preview, s.popup] : [s.popover, s.menu, s.preview, s.popup];
   // The preview keeps its place above the popover: with a box over a card it's hidden (window.ts), never moved.
-  const over = (v: V | null) => (s.boxOver && (v === s.popover || v === s.preview)) || (s.popupOver && v === s.popup);
+  const over = (v: V | null) => v === s.popup || (s.boxOver && (v === s.popover || v === s.preview));
   /** Chord's views with the cards in front among them. */
   const around = (views: (V | null)[]) => (front.length === 0 ? views : [...views.filter((v) => !over(v)), ...front, ...views.filter(over)]);
   const order = s.peek

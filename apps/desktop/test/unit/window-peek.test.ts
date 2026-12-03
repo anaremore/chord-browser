@@ -50,6 +50,7 @@ vi.mock('electron', async () => ({
   screen: { getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1440, height: 860 } }), getDisplayMatching: () => ({ workArea: { x: 0, y: 0, width: 1440, height: 860 } }) },
   systemPreferences: {},
   ipcMain: { handle: vi.fn(), on: vi.fn() },
+  webContents: { getFocusedWebContents: () => null },
 }));
 vi.mock('../../src/main/ipc', () => ({ registerCaller: vi.fn(), send: vi.fn() }));
 vi.mock('../../src/main/security', () => ({ lockToOrigins: vi.fn() }));
@@ -546,15 +547,17 @@ describe('the card over a page that asks something (placeCards, #240)', () => {
     expect(s.own.shell.page.focus).not.toHaveBeenCalled();
   });
 
-  it('an extension’s popup you open goes over it, and one that was there goes under it', () => {
+  it('an extension’s popup is over it, there before or opened after, and it waits where the popup meets it', () => {
     const s = asking();
+    // As popup.ts has it while its page loads: its full size, off the window.
     const earlier = new FakeView();
+    earlier.setBounds({ x: -900, y: 0, width: 800, height: 600 });
     s.w.showFloating({ view: earlier as unknown as WebContentsView, close: vi.fn() });
     const card = s.ask(s.tab);
-    expect(s.above(card, earlier)).toBe(true);
+    expect(s.above(earlier, card)).toBe(true);
     expect(s.w.cardWaits(s.tab.page as never)).toBe(false);
-    // No size yet: its page hasn't said how big it is.
     const popup = new FakeView();
+    popup.setBounds({ x: 700, y: 60, width: 400, height: 500 });
     const floating = { view: popup as unknown as WebContentsView, close: vi.fn(() => s.w.releaseFloating(floating)) };
     s.w.showFloating(floating);
     expect(s.above(popup, card)).toBe(true);

@@ -421,24 +421,18 @@ describe('the order is the window’s state, whatever came before', () => {
     expect(keys.now).toBe(card.view.page);
   });
 
-  it.each([
-    ['the box clear of it', 360, false],
-    ['the box over part of it', 600, true],
-  ])('a popup from before the card stays under it with a box up and the other pane asking: %s', (_what, box, covered) => {
+  it('a popup there before the card is over it, with a box up and the other pane asking: that card waits', () => {
     const s = world({ split: true });
     s.tab.page.focus();
     const popup = new SimView();
     popup.setBounds({ x: 700, y: 60, width: 400, height: 500 });
     s.w.showFloating({ view: popup as unknown as WebContentsView, close: vi.fn() });
-    // The box hangs from the right pane's corner, or the left's and reaches into it.
-    s.w.showTabs([s.tab, s.beside] as unknown as WebContentsView[], 0, { direction: 'row', sizes: [0.5, 0.5] }, []);
-    s.cardsOfSize(box, 300);
+    s.cardsOfSize(360, 300);
     s.w.setPopoverOver(true);
     const other = s.ask(s.beside);
-    expect(s.above(other.view, popup, s.beside)).toBe(true);
-    expect(s.above(s.own.popover, other.view)).toBe(true);
-    expect(other.waits()).toBe(covered);
-    expect(other.mayAnswer()).toBe(!covered);
+    expect(s.above(popup, other.view, s.beside)).toBe(true);
+    expect(other.waits()).toBe(true);
+    expect(other.mayAnswer()).toBe(false);
   });
 
   it('with a page filling the screen, the command bar goes over it, and its card waits only while the bar is there', () => {
@@ -548,7 +542,7 @@ describe('where the keyboard is as things come and go over a card', () => {
     popup.view.page.focus();
     vi.advanceTimersByTime(400);
     popup.floating.close();
-    expect(keys.now).toBeNull();
+    expect(keys.now).toBe(card.view.page);
     vi.advanceTimersByTime(400);
     expect(keys.now).toBe(card.view.page);
   });
@@ -597,6 +591,386 @@ describe('where the keyboard is as things come and go over a card', () => {
     vi.advanceTimersByTime(400);
     expect(other.waits()).toBe(false);
   });
+});
+
+describe('S2: a find asked for under a card waits only while you type nowhere else', () => {
+  const asked = () => {
+    const s = world();
+    s.tab.page.focus();
+    const card = s.ask(s.tab);
+    s.cardsOfSize(360, 60);
+    s.w.focusPopover('you');
+    expect(keys.now).toBe(card.view.page);
+    return { s, card };
+  };
+  const goes = (s: ReturnType<typeof world>, card: ReturnType<ReturnType<typeof world>['ask']>) => {
+    card.dialog.hide();
+    return vi.advanceTimersByTimeAsync(400);
+  };
+
+  it('it has the keyboard as the card goes', async () => {
+    const { s, card } = asked();
+    await goes(s, card);
+    expect(keys.now).toBe(s.own.popover.page);
+  });
+
+  it.each([
+    ['you went to the sidebar', (s: ReturnType<typeof world>) => s.own.shell.page.focus()],
+    ['you were in the sidebar and typed there', (s: ReturnType<typeof world>) => (s.own.shell.page.focus(), reaches(s.own.shell.page, { key: 'a' }))],
+  ])('not if %s since: the card going leaves you where you type', async (_what, since) => {
+    const { s, card } = asked();
+    since(s);
+    await goes(s, card);
+    expect(keys.now).toBe(s.own.shell.page);
+  });
+
+  it.each([
+    ['pressed', 'mouse'],
+    ['typed', { key: 'a' }],
+  ] as const)('nor if you %s in the sidebar it was asked from', async (_what, input) => {
+    const s = world();
+    s.own.shell.page.focus();
+    const card = s.ask(s.tab);
+    s.cardsOfSize(360, 60);
+    s.w.focusPopover('you');
+    reaches(s.own.shell.page, input);
+    await goes(s, card);
+    expect(keys.now).toBe(s.own.shell.page);
+  });
+});
+
+describe('S3: with a sign-in box over the card, the box has the keyboard again whatever went', () => {
+  const box = (s: ReturnType<typeof world>) => {
+    s.w.setPopoverOver(true);
+    s.cardsOfSize();
+    s.w.focusPopover('ask');
+    expect(keys.now).toBe(s.own.popover.page);
+  };
+  const settled = () => vi.advanceTimersByTime(400);
+
+  it('(a) the list you opened goes as your page asks', () => {
+    const s = world();
+    s.tab.page.focus();
+    box(s);
+    s.w.openOverlay('downloads', '');
+    s.ask(s.tab);
+    settled();
+    expect(s.own.overlay.getVisible()).toBe(false);
+    expect(keys.now).toBe(s.own.popover.page);
+  });
+
+  it.each([
+    ['the box came while the card had the keyboard', false],
+    ['the box came while the bar was open', true],
+  ])('(b) the command bar over a card, Esc: %s', (_what, during) => {
+    const s = world();
+    s.tab.page.focus();
+    s.ask(s.tab);
+    if (!during) box(s);
+    s.w.openOverlay('new', '');
+    if (during) {
+      s.w.setPopoverOver(true);
+      s.cardsOfSize();
+      s.w.focusPopover('ask');
+    }
+    s.w.closeOverlay(undefined, true);
+    settled();
+    expect(keys.now).toBe(s.own.popover.page);
+  });
+
+  it.each(['page', 'shell'] as const)('(c) the page asks while the bar is open (from the %s), Esc: never the asking page', (from) => {
+    const s = world();
+    (from === 'page' ? s.tab : s.own.shell).page.focus();
+    box(s);
+    s.w.openOverlay('new', '', null, from);
+    s.ask(s.tab);
+    s.w.closeOverlay(undefined, true);
+    settled();
+    expect(keys.now).toBe(s.own.popover.page);
+  });
+
+  it.each([
+    ['with the box', true],
+    ['with none, the card', false],
+  ])('(d) a press in the sidebar as it’s out, and it slides in: %s', (_what, boxed) => {
+    const s = world();
+    s.w.setSidebar('collapsed', 240);
+    s.tab.page.focus();
+    if (boxed) box(s);
+    const card = s.ask(s.tab);
+    s.w.setPeek(true);
+    s.own.shell.page.focus();
+    reaches(s.own.shell.page, 'mouse');
+    s.w.setPeek(false);
+    settled();
+    expect(keys.now).toBe(boxed ? s.own.popover.page : card.view.page);
+  });
+});
+
+describe('S4: a popup you open is never under a card with the keyboard', () => {
+  it.each([
+    ['opened from the sidebar', 'shell'],
+    ['opened from the page', 'page'],
+  ])('the page asks while it loads, %s: it goes over the card as it shows', (_what, from) => {
+    const s = world();
+    (from === 'shell' ? s.own.shell : s.tab).page.focus();
+    const popup = new SimView();
+    popup.setBounds({ x: -900, y: 0, width: 800, height: 600 });
+    s.w.showFloating({ view: popup as unknown as WebContentsView, close: vi.fn() });
+    const card = s.ask(s.tab);
+    popup.setBounds({ x: 700, y: 60, width: 400, height: 500 });
+    popup.page.focus();
+    vi.advanceTimersByTime(400);
+    expect(keys.now).toBe(popup.page);
+    expect(s.above(popup, card.view)).toBe(true);
+    expect(card.waits()).toBe(true);
+  });
+});
+
+describe('an extension’s popup still loading', () => {
+  it('is nowhere to give the keyboard back to', () => {
+    const s = world();
+    s.w.setSidebar('collapsed', 240);
+    s.tab.page.focus();
+    const offstage = () => {
+      const view = new SimView();
+      view.setBounds({ x: -900, y: 0, width: 800, height: 600 });
+      const floating = { view: view as unknown as WebContentsView, close: vi.fn(() => s.w.releaseFloating(floating)) };
+      s.w.showFloating(floating);
+      return { view, floating };
+    };
+    const first = offstage();
+    first.view.setBounds({ x: 700, y: 60, width: 300, height: 300 });
+    first.view.page.focus();
+    s.w.setPeek(true);
+    s.own.shell.page.focus();
+    first.floating.close();
+    const second = offstage();
+    s.w.setPeek(false);
+    expect(keys.now).not.toBe(second.view.page);
+    expect(keys.now).toBe(s.tab.page);
+  });
+});
+
+describe('S5: only what has to move does', () => {
+  it.each([
+    ['a tab dragged', (s: ReturnType<typeof world>, on: boolean) => s.w.setLifted(on)],
+    ['the sidebar out', (s: ReturnType<typeof world>, on: boolean) => s.w.setPeek(on)],
+  ])('%s with the keyboard in the shell: no page is taken off, and the shell keeps it', (_what, raise) => {
+    const s = world({ split: true });
+    s.own.shell.page.focus();
+    const card = s.ask(s.tab);
+    const taken = vi.spyOn(s.window.contentView, 'removeChildView');
+    raise(s, true);
+    expect(keys.now).toBe(s.own.shell.page);
+    raise(s, false);
+    expect(keys.now).toBe(s.own.shell.page);
+    // Only the shell moves, and the card that goes under it and comes back: no page, and nothing else of Chord's.
+    expect([...new Set(taken.mock.calls.map(([view]) => view))].sort((a) => (a === s.own.shell ? -1 : 1))).toEqual([s.own.shell, card.view]);
+  });
+});
+
+describe('S5, with the keyboard on a page', () => {
+  it('the sidebar out and back moves the shell alone', () => {
+    const s = world({ split: true });
+    s.tab.page.focus();
+    const taken = vi.spyOn(s.window.contentView, 'removeChildView');
+    s.w.setPeek(true);
+    s.w.setPeek(false);
+    expect(taken.mock.calls.map(([view]) => view)).toEqual([s.own.shell, s.own.shell]);
+    expect(keys.now).toBe(s.tab.page);
+  });
+});
+
+describe('what else the order holds', () => {
+  it('a pane’s docked developer tools are in the window, over the shell, and go with their pane', () => {
+    const s = world();
+    const tools = new SimView();
+    s.w.showTabs([s.tab] as unknown as WebContentsView[], 0, null, [{ view: tools as unknown as WebContentsView, tab: 't1' }]);
+    expect(s.above(tools, s.own.shell)).toBe(true);
+    s.w.showTabs([s.tab] as unknown as WebContentsView[], 0, null, []);
+    expect(s.views).not.toContain(tools);
+  });
+
+  it('your list stays as another pane asks while your own page has been asking', () => {
+    const s = world({ split: true });
+    s.tab.page.focus();
+    s.ask(s.tab);
+    s.w.openOverlay('downloads', '');
+    s.ask(s.beside);
+    expect(s.own.overlay.getVisible()).toBe(true);
+  });
+
+  it('a Peek growing into the frame has no card on it till it’s a tab', () => {
+    const s = world();
+    const peek = new SimView();
+    s.w.openPeek(peek as unknown as WebContentsView, info, 0);
+    vi.advanceTimersByTime(50);
+    const card = s.ask(peek);
+    expect(s.views).toContain(card.view);
+    s.w.growPeekToFrame(true, vi.fn());
+    expect(s.views).not.toContain(card.view);
+  });
+
+  it.each([
+    ['the menu under a field, before it’s said it has', (s: ReturnType<typeof world>) => (s.w.ensureMenuView(), s.own.menuView!)],
+    ['Peek’s page', (s: ReturnType<typeof world>) => {
+      const peek = new SimView();
+      s.w.openPeek(peek as unknown as WebContentsView, info, 0);
+      vi.advanceTimersByTime(50);
+      return peek;
+    }],
+    ['a page filling the screen', (s: ReturnType<typeof world>) => (s.w.setPageFullScreen(true), s.tab)],
+  ])('%s gone: the window is laid out without it, and nothing throws', (_what, make) => {
+    const s = world();
+    const view = make(s);
+    // Gone, with no word of it yet.
+    view.page.destroyed = true;
+    expect(() => s.w.setPeek(true)).not.toThrow();
+    expect(s.views).not.toContain(view);
+  });
+});
+
+/**
+ * Anything, in any order: pages ask and are answered, you open and close things, boxes come, you click and type. After
+ * each step the keyboard is where it may be (window-keys.ts' rules, over the whole window).
+ */
+describe('the keyboard through whatever happens', () => {
+  const STEPS = 60;
+  const RUNS = 600;
+
+  async function run(seed: number): Promise<void> {
+    let state = seed;
+    const random = (n: number) => ((state = (Math.imul(state, 1_103_515_245) + 12_345) >>> 0), (state >>> 8) % n);
+    const s = world({ split: random(3) === 0 });
+    const split = (s.w as unknown as { panes: unknown[] }).panes.length > 1;
+    const collapsed = random(2) === 0;
+    if (collapsed) s.w.setSidebar('collapsed', 240);
+    s.tab.page.focus();
+    const asks = new Map<SimView, ReturnType<typeof s.ask>>();
+    let box = false;
+    let find = false;
+    let peeking = false;
+    let shellHad = false;
+    type Popup = { view: SimView; shown: boolean; close(): void };
+    let popup = null as Popup | null;
+    /** Where you were as you asked for find, until you click or type somewhere: it may take you from there when it can. */
+    let askedFrom: unknown = undefined;
+    const log: string[] = [];
+    const shown = (view: SimView) => s.views.includes(view) && view.getVisible();
+    const cardViews = () => [...asks.values()].map((c) => c.view);
+    /** Anything you can click moves the keyboard there; a popup you leave closes, as popup.ts has it. */
+    const click = (view: SimView) => {
+      askedFrom = undefined;
+      view.page.focus();
+      reaches(view.page, 'mouse');
+      if (popup?.shown && view !== popup.view) popup.close();
+    };
+    for (let step = 0; step < STEPS; step++) {
+      const was = keys.now;
+      const overlay = s.own.overlay.getVisible();
+      const ops: [string, () => void, ((prev: unknown) => boolean)?][] = [];
+      const page = split && random(2) ? s.beside : s.tab;
+      const name = page === s.tab ? 'tab' : 'beside';
+      if (!asks.has(page)) ops.push([`${name} asks`, () => void asks.set(page, s.ask(page)), (prev) => prev === page.page || (overlay && prev === s.own.overlay.page)]);
+      else {
+        const card = asks.get(page)!;
+        ops.push([`${name}’s card goes`, () => (card.dialog.hide(), void asks.delete(page)), (prev) => prev === card.view.page || prev === page.page]);
+      }
+      if (!overlay) {
+        ops.push(['open the bar or a list', () => {
+          if (popup) popup.close();
+          s.w.openOverlay((['new', 'extensions', 'downloads'] as const)[random(3)]!, '', null, keys.now === s.own.shell.page ? 'shell' : 'page');
+        }]);
+      } else ops.push(['close the bar', () => s.w.closeOverlay(undefined, random(3) > 0)]);
+      if (!box) {
+        ops.push(['a box comes', () => {
+          box = true;
+          find = false;
+          s.w.setPopoverOver(true);
+          s.cardsOfSize();
+          s.w.focusPopover('ask');
+        }]);
+      } else {
+        ops.push(['the box is answered', () => {
+          box = false;
+          s.w.setPopoverOver(false);
+          s.w.setPopoverSize(0, 0);
+          s.w.setCards(false);
+          s.w.popoverDoneAsking();
+        }, (prev) => prev === s.own.popover.page]);
+      }
+      if (!box && !find && !overlay) ops.push(['find', () => ((find = true), (askedFrom = keys.now), s.cardsOfSize(360, 60), s.w.focusPopover('you'))]);
+      if (find) ops.push(['close find', () => ((find = false), s.w.setPopoverSize(0, 0), s.w.setCards(false)), (prev) => prev === s.own.popover.page]);
+      if (!popup && !overlay) {
+        ops.push(['open a popup', () => {
+          const view = new SimView();
+          view.setBounds({ x: -900, y: 0, width: 800, height: 600 });
+          const made = { view, shown: false, close: () => {
+            popup = null;
+            s.w.releaseFloating(floating);
+          } };
+          const floating = { view: view as unknown as WebContentsView, close: () => made.close() };
+          popup = made;
+          s.w.showFloating(floating);
+        }]);
+      }
+      if (popup && !popup.shown) ops.push(['the popup shows', () => ((popup!.shown = true), popup!.view.setBounds({ x: 700, y: 60, width: 400, height: 500 }), popup!.view.page.focus())]);
+      const open = popup;
+      if (open) ops.push(['the popup closes', () => open.close(), (prev) => prev === open.view.page]);
+      if (collapsed && !peeking && !overlay) ops.push(['the sidebar slides out', () => ((peeking = true), (shellHad = keys.now === s.own.shell.page), s.w.setPeek(true))]);
+      if (peeking) ops.push(['the sidebar slides in', () => ((peeking = false), s.w.setPeek(false)), (prev) => prev === s.own.shell.page]);
+      if (!overlay) ops.push(['click the sidebar', () => click(s.own.shell)]);
+      // Clicking a pane makes it the one you're on, as Browser has it; a box is the tab's you're on, so not with one up.
+      const here = !split || !box || (s.w as unknown as { focusedPane: number }).focusedPane === (page === s.tab ? 0 : 1);
+      const on = () => split && s.w.showTabs([s.tab, s.beside] as unknown as WebContentsView[], page === s.tab ? 0 : 1, { direction: 'row', sizes: [0.5, 0.5] }, []);
+      if (here && !overlay && !asks.has(page) && !peeking) ops.push([`click ${name}`, () => (on(), click(page))]);
+      const card = asks.get(page);
+      if (here && card && !card.waits()) ops.push([`click ${name}’s card`, () => (on(), card.waits() || click(card.view))]);
+      // A resize closes an extension's popup.
+      const floating = popup;
+      ops.push(['resize', () => ((s.window.content = { x: 0, y: 0, width: 900 + random(6) * 90, height: 560 + random(4) * 60 }), void s.window.emit('resize')), (prev) => prev === floating?.view.page]);
+
+      const [what, go, mayMove] = ops[random(ops.length)]!;
+      log.push(what);
+      go();
+      // Timers, and what main puts off to the end of its turn.
+      await vi.advanceTimersByTimeAsync(400);
+      const now = keys.now;
+      const nameOf = (page: unknown) =>
+        Object.entries({ popover: s.own.popover, overlay: s.own.overlay, shell: s.own.shell, tab: s.tab, beside: s.beside, ...Object.fromEntries([...asks].map(([at, c]) => [`${at === s.tab ? 'tab' : 'beside'}-card`, c.view])), ...(popup ? { popup: popup.view } : {}) }).find(([, view]) => view.page === page)?.[0] ?? (page ? 'gone' : 'nobody');
+      const said = () => `seed ${seed}: ${log.join(', ')} (${nameOf(was)} → ${nameOf(now)})`;
+      // Never with something hidden: a view that's off the window or out of sight.
+      const holder = [s.own.popover, s.own.overlay, s.tab, s.beside, ...cardViews(), ...(popup ? [popup.view] : [])].find((view) => view.page === now);
+      if (now && now !== s.own.shell.page) {
+        expect(holder, `the keyboard is with something gone; ${said()}`).toBeDefined();
+        expect(shown(holder!), `the keyboard is with something hidden; ${said()}`).toBe(true);
+      }
+      // Never moved to something with a card over it.
+      if (now !== was) {
+        for (const [asking, its] of asks) if (now === its.view.page) expect(asking && its.waits(), `the keyboard went to a card with something over it; ${said()}`).toBe(false);
+      }
+      // Never with a page that's asking while a box of Chord's is up.
+      const current = split && (s.w as unknown as { focusedPane: number }).focusedPane === 1 ? s.beside : s.tab;
+      if (box && asks.has(current)) expect(now, `the keyboard is with the asking page, a box up; ${said()}`).not.toBe(current.page);
+      // What only happens to you moves it only if what you typed in has gone.
+      const toFind = find && was === askedFrom && now === s.own.popover.page;
+      const toItsCard = [...asks].some(([asking, its]) => was === asking.page && now === its.view.page);
+      if (mayMove && was && !mayMove(was) && !toFind && !toItsCard) expect(now, `the keyboard was taken from where you type; ${said()}`).toBe(was);
+      // A press in the sidebar that has slid in again leaves nothing there (what it had before it came out stays).
+      if (what === 'the sidebar slides in' && !shellHad && was === s.own.shell.page && box && asks.has(current) && !overlay) expect(now, said()).toBe(s.own.popover.page);
+    }
+  }
+
+  it('is never with what’s hidden, never moved under a card, never with an asking page while a box is up, and never taken from where you type', async () => {
+    for (let seed = 1; seed <= RUNS; seed++) {
+      keys.now = null;
+      vi.clearAllTimers();
+      // Mocks keep every call, and each call its window.
+      vi.clearAllMocks();
+      await run(seed);
+    }
+  }, 120_000);
 });
 
 describe('a view whose page is gone', () => {
@@ -661,6 +1035,7 @@ describe('a card with something over it takes nothing, however it comes', () => 
     ['the sidebar out over the pages', (s: ReturnType<typeof world>) => (s.w.setPeek(true), () => s.w.setPeek(false))],
     ['an extension’s popup', (s: ReturnType<typeof world>) => {
       const view = new SimView();
+      view.setBounds({ x: 300, y: 60, width: 300, height: 300 });
       const floating = { view: view as unknown as WebContentsView, close: vi.fn(() => s.w.releaseFloating(floating)) };
       s.w.showFloating(floating);
       return () => s.w.releaseFloating(floating);
@@ -715,6 +1090,7 @@ describe('a card with something over it takes nothing, however it comes', () => 
     const s = world();
     const card = s.ask(s.tab);
     const view = new SimView();
+    view.setBounds({ x: 700, y: 60, width: 300, height: 300 });
     const floating = { view: view as unknown as WebContentsView, close: vi.fn(() => s.w.releaseFloating(floating)) };
     s.w.showFloating(floating);
     expect(reaches(card.view.page, 'mouse')).toBe(false);
