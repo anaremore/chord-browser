@@ -258,6 +258,20 @@ describe('the share picker', () => {
     expect(t.broker.isSharing('meet')).toBe(false);
   });
 
+  it('Stop on a tainted share whose frame is already gone: ended at once, never “can’t stop” (#616, N2 of #517’s rebase review)', async () => {
+    electron.getSources.mockResolvedValue([]);
+    const t = setup();
+    void t.ask();
+    await t.broker.respond(t.broker.promptFor('meet')!.id, 'tab:slides', true);
+    t.meet.preload.report();
+    t.broker.otherRealm('meet');
+    // Its frame gone, before the next check has seen it.
+    t.meet.destroyed = true;
+    await t.broker.stop('meet');
+    expect(t.changes.cantStop).toBe(0);
+    expect(t.broker.isSharing('meet')).toBe(false);
+  });
+
   it('a page that made a frame or opened a window: never shown ended on a check, and Stop says it can’t be sure (#517 round 2, B5)', async () => {
     vi.useFakeTimers();
     electron.getSources.mockResolvedValue([]);

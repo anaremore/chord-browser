@@ -527,11 +527,11 @@ export class Browser {
           options.passkeys.forgetTab(nodeId);
         });
         // A share ends once another page has replaced it, never when a navigation only starts: one that never commits (a
-        // 204, a download) leaves the page, and its capture, where they were (#517 round 1, B4). Electron says nothing on
-        // did-navigate for an error page, which replaces it too: a main-frame navigation that fails before it commits
-        // commits one instead, unless it was aborted (-3: a download, a navigation called off). A page that committed and
-        // whose body then fails (the server cuts it) is still the page, capturing: its did-fail-load ends nothing (#517
-        // round 4, B7).
+        // 204, a download) leaves the page, and its capture, where they were (#517 round 1, B4); those fire no
+        // did-fail-provisional-load at all. Electron says nothing on did-navigate for an error page, which replaces it
+        // too: a main-frame navigation that fails before it commits commits one instead, unless it was called off (-3,
+        // aborted: the page stays). A page that committed and whose body then fails (the server cuts it) is still the
+        // page, capturing: its did-fail-load ends nothing (#517 round 4, B7).
         contents.on('did-navigate', () => options.screenShare.forgetTab(nodeId));
         // A frame made, or a window opened, by the page: realms Chord's sharing hook isn't in (#517 round 2, B5).
         contents.on('frame-created', (_event, details) => {

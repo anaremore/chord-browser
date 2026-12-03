@@ -364,7 +364,9 @@ export class ScreenShareBroker {
       for (const by of [...(this.shared.get(nodeId)?.by ?? [])]) await this.stop(by);
       return;
     }
-    const stopped = share.frame.isDestroyed() ? 0 : await askFrame(share.frame, 'stop');
+    // Its frame gone: the share is over, as the next check would say (#616: never "can't stop" for a page that's gone).
+    if (share.frame.isDestroyed()) return this.ended(nodeId);
+    const stopped = await askFrame(share.frame, 'stop');
     // -1: Chord heard of no track of the page's, so it can't reach the share; otherwise it ended all it heard of.
     // A page with another realm (B5): what Chord heard of is stopped, but a track it wasn't told of may go on: said so.
     if (stopped < 0 || this.tainted(nodeId)) this.deps?.cantStop(nodeId, share.host);
