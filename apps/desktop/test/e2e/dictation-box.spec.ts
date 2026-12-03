@@ -46,8 +46,18 @@ type Say = ['sign', object] | ['words', { text: string; how: 'all' | 'more' | 'b
 const send = (...all: Say[]) =>
   app.evaluate(({ webContents }, list) => {
     const contents = webContents.getAllWebContents().find((c) => c.getURL().includes('shell'))!;
-    for (const [kind, value] of list) contents.send(kind === 'state' ? 'assistant:state' : `dictation:${kind}`, value);
+    // Not as main's own send is while it's kept from saying which chat is shown (below).
+    const say = Object.getPrototypeOf(contents).send as typeof contents.send;
+    for (const [kind, value] of list) say.call(contents, kind === 'state' ? 'assistant:state' : `dictation:${kind}`, value);
   }, all);
+/** Main itself says which chat is shown, or only the test does. */
+const mainSays = (says: boolean) =>
+  app.evaluate(({ webContents }, own) => {
+    const contents = webContents.getAllWebContents().find((c) => c.getURL().includes('shell'))!;
+    if (own) return void Reflect.deleteProperty(contents, 'send');
+    const say = Object.getPrototypeOf(contents).send as typeof contents.send;
+    contents.send = (channel, ...args: unknown[]) => void (channel === 'assistant:state' || say.call(contents, channel, ...args));
+  }, says);
 const more = (text: string): Say => ['words', { text, how: 'more' }];
 const back: Say = ['words', { text: '', how: 'back' }];
 const sign = (is: string, rest: object = {}): Say => ['sign', { is, ...rest }];
@@ -89,6 +99,7 @@ test('in place of what’s selected, and ✕ leaves the box as it was, with its 
 
 test('another chat is shown as it ends: its box and draft are its own, in every order of the two', async () => {
   const { chat } = await view();
+  await mainSays(false);
   for (let i = 0; i < 12; i++) {
     await box.fill('of A');
     await begin();
@@ -107,11 +118,13 @@ test('another chat is shown as it ends: its box and draft are its own, in every 
     await expect(live).toHaveCount(0);
     await shell.waitForTimeout(450);
     expect(await box.inputValue()).toBe('of B');
-    await send(['state', state]);
     // What was said is the first chat's.
     await expect.poll(draft).toBe('of A one two');
+    await send(['state', { ...state, was: null, draft: await draft() }]);
     expect((await view()).chat).toBe(chat);
+    await expect(box).toHaveValue('of A one two');
   }
+  await mainSays(true);
 });
 
 test('words that come while the keyboard is elsewhere: all of them, and it stays there', async () => {

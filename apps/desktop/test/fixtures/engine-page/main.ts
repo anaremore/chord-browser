@@ -174,6 +174,7 @@ const api = {
       const samples = new Int16Array(sound.buffer.slice(sound.byteOffset, sound.byteOffset + (sound.length & ~1)));
       if (live) {
         const copy = (from: number, to: number) => samples.slice(from, to);
+        engine.warm(session);
         let text = '';
         let heard = false;
         const took: number[] = [];
@@ -187,6 +188,7 @@ const api = {
           );
           took.push(Math.round(performance.now() - from));
         }
+        engine.finish(session);
         wrote.push({ words: text.trim(), speech: heard, times: took });
         continue;
       }

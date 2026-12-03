@@ -64,6 +64,8 @@ async function open(microphone: boolean, { real, live = false, worker = live ? L
     },
     { profile: join(root, 'profile'), args: [...(microphone ? ['--use-fake-device-for-media-stream'] : []), ...(real ? [`--use-file-for-fake-audio-capture=${real.sound}%noloop`] : [])] },
   );
+  // Headless Weston never says that a window has the keyboard (#340).
+  if (process.env['XDG_SESSION_TYPE'] === 'wayland') await app.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows().forEach((w) => void (w.isFocused = () => true)));
   if (process.platform !== 'linux') await app.evaluate(({ systemPreferences }, says) => void (systemPreferences.getMediaAccessStatus = () => says), system);
   shell = await pageWhere(app, isShell);
   await runAction(shell, 'assistant.toggle');
@@ -74,8 +76,9 @@ async function open(microphone: boolean, { real, live = false, worker = live ? L
   box = panel.getByRole('textbox', { name: 'Message' });
 }
 test.afterEach(async () => {
-  await app.close();
-  rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  // (A worker whose first test is skipped has none.)
+  await app?.close();
+  if (root) rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 });
 
 /** A real key or click in the shell, the way main hears yours: Playwright's own never reach main. */
