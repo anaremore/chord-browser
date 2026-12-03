@@ -40,7 +40,7 @@ import { AfterLaunch } from './after-launch';
 import { showDevelopmentDockIcon } from './app-icon';
 import { Browser } from './browser';
 import { AssistantService } from './assistant/service';
-import { hasModel } from './dictation/model';
+import { modelInUse, modelsHere } from './dictation/model';
 import { Presses } from './dictation/press';
 import type { DictationService } from './dictation/service';
 import type { AppWindow } from './window';
@@ -171,8 +171,9 @@ let assistant: AssistantService | undefined;
 const presses = new Presses();
 /** The message box's dictation, once it has been used; null in a build without it. */
 let dictation: Promise<DictationService | null> | undefined;
-/** The speech model's folder. A development build can be given another, and other pages for its engine and microphone (the tests' own). */
-const speechModel = () => devEnv('CHORD_SPEECH_MODEL') ?? join(app.getPath('userData'), 'speech-model');
+/** The speech models' folder. A development build can be given another, and other pages for its engine and microphone (the tests' own). */
+const speechModels = () => devEnv('CHORD_SPEECH_MODELS') ?? join(app.getPath('userData'), 'speech-models');
+const modelNow = () => modelInUse(browser?.store.state.settings.assistant.dictation ?? null, modelsHere(speechModels()));
 const makeDictation = () =>
   import('./dictation/service').then(({ DictationService }) =>
     DictationService.make({
@@ -180,7 +181,12 @@ const makeDictation = () =>
       presses,
       window: (id) => browser?.allWindows.find((w) => w.id === id),
       chat: (windowId) => assistant?.chatIn(windowId) ?? null,
-      model: speechModel(),
+      models: speechModels(),
+      model: modelNow,
+      after: () => {
+        if (modelsHere(speechModels()).here.includes('after')) browser?.store.dispatch({ t: 'settings.set', settings: { assistant: { dictation: 'after' } } });
+        else browser?.openSettings('assistant');
+      },
       engine: devEnv('CHORD_DICTATION_ENGINE') ?? join(app.getAppPath(), 'out/main/dictation-engine'),
       microphone: join(app.getAppPath(), 'out/main/dictation-microphone'),
     }),
@@ -1299,6 +1305,7 @@ if (!app.requestSingleInstanceLock()) {
     // Chord's icon shows its tabs' counts added up.
     watchAppBadge(browser.store);
     browser.store.subscribe((change) => {
+      if (change.patches.some((p) => p.path[0] === 'settings' && p.path[1] === 'assistant' && p.path[2] === 'dictation')) tellDictation((d) => d.modelChanged());
       if (change.patches.some((p) => p.path[0] === 'settings' && p.path[1] === 'colorScheme')) followScheme();
       // Spelling settings (and where dictionaries come from) apply to every profile's session at once,
       // and to Chord's own: its text fields are checked too, so in Google-free mode they mustn't download.
@@ -1351,7 +1358,8 @@ if (!app.requestSingleInstanceLock()) {
       save: async (filename, bytes, mime) => void (await downloads.addFile(filename, bytes, mime, '', null)),
     });
     browser.assistant = assistant;
-    assistant.dictation = { has: () => dictationBuilt({ packaged: app.isPackaged }) && hasModel(speechModel()), shown: (windowId) => tellDictation((d) => d.shown(windowId)) };
+    if (dictationBuilt({ packaged: app.isPackaged })) browser.dictation = () => modelsHere(speechModels());
+    assistant.dictation = { has: () => dictationBuilt({ packaged: app.isPackaged }) && modelNow() !== null, shown: (windowId) => tellDictation((d) => d.shown(windowId)) };
     // Outside agents (S18): Settings → Agents off (the default), nothing; on, one pipe and one token file, started without
     // waiting for it; the rest (the connect card's code, the gate, the agents' chords) waits for an agent to connect.
     const agentBrowser = browser;

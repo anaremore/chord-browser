@@ -15,6 +15,7 @@
 import { DICTATION_MAX_SECONDS, DICTATION_RATE, dictationBuilt, type DictationProblem, type DictationSign } from '@chord/core';
 import { HeldAudio } from './audio';
 import { EngineError, type EnginePiece, type Written } from './engine';
+import { STEP, stepCame, stepEnd, stepSound } from './steps';
 
 /** The box it was started in. */
 export interface DictationPlace {
@@ -44,8 +45,11 @@ export interface Heard {
 
 /** What writes it down: the engine on this computer (DictationEngine), your server or a service. */
 export interface Writer {
-  /** Whether it takes pieces while you talk. Otherwise it gets all of it as one, at the end. */
-  readonly pieces: boolean;
+  /**
+   * `pieces`: up to ten seconds each, written when they're over. `steps`: 1.12 s each (steps.ts), and its words go in the box as you
+   * talk. `all`: all of it as one, at the end.
+   */
+  readonly takes: 'pieces' | 'steps' | 'all';
   warm(session: number): void;
   /** Always settles, in its own time limits: the session waits for it as long as it takes. */
   write(piece: EnginePiece): Promise<Written>;
@@ -61,8 +65,10 @@ export interface DictationDeps {
   capture(heard: Heard): Capture;
   writer(): Writer;
   show(place: DictationPlace, sign: DictationSign): void;
-  /** The words, into the box at the cursor. */
-  put(place: DictationPlace, text: string): void;
+  /** Words for the box: `all` of them at the cursor, `more` after the last ones as you talk, or the `whole` of those, tidied, as it ends. */
+  put(place: DictationPlace, text: string, how: 'all' | 'more' | 'whole'): void;
+  /** You cancelled: what came of it as you talked is taken out again. */
+  takeBack(place: DictationPlace): void;
 }
 
 /** What became of a press: one started; another window is dictating; or it may not now, which needs no word. */
@@ -91,7 +97,17 @@ export const KEPT_MS = 120_000;
  */
 export const QUIET = 0.0001;
 
-/** Words as they go in the box. The engine leaves out the space before a price: `less than$600` (seen). */
+/**
+ * Words that came for a step count if there was speech in it or in the steps before it, together ten seconds: what a piece is judged by.
+ * (A word may come a step after it was said.)
+ */
+const HEARD_STEPS = 9;
+
+/** A step that takes longer than it lasts, so many times running, or one that takes so many times as long: this computer doesn't keep up. */
+const SLOW_STEPS = 3;
+const STEP_MS = (STEP / DICTATION_RATE) * 1000;
+
+/** A dictation's words as they go in the box: the one place they all pass, piece by piece or as you talked. The engine leaves out the space before a price: `less than$600` (seen). */
 export const tidy = (pieces: readonly string[]): string =>
   pieces
     .map((text) => text.trim())
@@ -105,6 +121,8 @@ interface Piece {
   /** Null until it's been written down. */
   text: string | null;
   speech: boolean;
+  /** Its words went in the box as you talked. */
+  put?: boolean;
 }
 
 interface Session {
@@ -118,6 +136,12 @@ interface Session {
   /** The capture is closed, or is as soon as it's made: nothing it says counts. */
   closed: boolean;
   pieces: Piece[];
+  /** What's in the box already, as you talk, and how many pieces have been seen to. */
+  said: string;
+  seen: number;
+  /** Steps that took longer than they last, running; and that it's been said. */
+  behind: number;
+  slow: boolean;
   /** The audio before this is in pieces. */
   cut: number;
   problem: DictationProblem | null;
@@ -162,7 +186,7 @@ export class Dictation {
     // Someone told that the last one is over may have started another.
     if (this.session) return 'no';
     // A copy: the words go where it was started, whatever the caller does with its own.
-    const session: Session = { place: { ...place }, writer, audio: new HeldAudio(), id: ++this.ids, is: 'asking', capture: null, closed: false, pieces: [], cut: 0, problem: null, left: '', focused: true, alone: null, stall: null, timer: null };
+    const session: Session = { place: { ...place }, writer, audio: new HeldAudio(), id: ++this.ids, is: 'asking', capture: null, closed: false, pieces: [], said: '', seen: 0, behind: 0, slow: false, cut: 0, problem: null, left: '', focused: true, alone: null, stall: null, timer: null };
     session.timer = setTimeout(() => this.fail(session, 'missing', false), ASK_MS);
     this.session = session;
     // The sign first: the microphone never opens with nothing to show for it.
@@ -221,7 +245,9 @@ export class Dictation {
   /** Esc and ✕, or the failure's line closed, typed over or sent past: over, and nothing is kept. */
   cancel(window: string): void {
     const session = this.of(window);
-    if (session) this.drop(session);
+    if (!session) return;
+    // After a failure the words that came stay: what's closed is its line.
+    this.drop(session, session.said !== '' && session.is !== 'failed');
   }
 
   /** The window's box is another chat's now, or there's none (null): over, if it was for another. */
@@ -252,7 +278,8 @@ export class Dictation {
     if (session?.is !== 'failed') return false;
     if (session.left) {
       try {
-        this.deps.put(session.place, session.left);
+        if (session.said) this.deps.put(session.place, follow(session.said, ` ${session.left}`), 'more');
+        else this.deps.put(session.place, session.left, 'all');
       } catch {
         // Not in the box, and still offered.
         return false;
@@ -332,8 +359,8 @@ export class Dictation {
     const kept = session.audio.append(message);
     // Not a microphone's: the view is broken, or someone else's.
     if (kept === 'bad') return this.lost(session);
-    if (session.writer.pieces) this.cut(session, false);
-    if (session.is === 'listening' && !this.show(session, { is: 'listening', level: peak(message as Int16Array), seconds: session.audio.length / DICTATION_RATE })) return;
+    if (session.writer.takes !== 'all') this.cut(session, false);
+    if (session.is === 'listening' && !this.show(session, { is: 'listening', level: peak(message as Int16Array), seconds: session.audio.length / DICTATION_RATE, ...slow(session) })) return;
     // Two minutes of it: there's no more to wait for.
     if (kept === 'full') this.lost(session);
   }
@@ -360,7 +387,7 @@ export class Dictation {
     // If that throws, the quarter of a second runs out.
     quietly(() => session.capture?.finish());
     // It may have said that was all as it was asked, and then there may be more to show already.
-    if (this.session === session && session.is === 'working') this.show(session, { is: 'working' });
+    if (this.session === session && session.is === 'working') this.show(session, { is: 'working', ...slow(session) });
   }
 
   /** The microphone is closed now, whatever was still on its way, and what was heard is written down. */
@@ -370,7 +397,7 @@ export class Dictation {
     const listening = session.is === 'listening';
     session.is = 'working';
     this.shut(session);
-    if (listening && !this.show(session, { is: 'working' })) return;
+    if (listening && !this.show(session, { is: 'working', ...slow(session) })) return;
     this.drained(session);
   }
 
@@ -385,6 +412,7 @@ export class Dictation {
 
   /** Pieces to write down, of what has come. The rest of it too when that's `all`. */
   private cut(session: Session, all: boolean): void {
+    if (session.writer.takes === 'steps') return this.step(session, all);
     const { audio, pieces } = session;
     for (let to = this.next(session, all); to !== null; to = this.next(session, all)) {
       const piece: Piece = { from: session.cut, to, text: audio.peak(session.cut, to) < QUIET ? '' : null, speech: true };
@@ -395,8 +423,19 @@ export class Dictation {
     }
   }
 
+  /** The same for an engine that writes as you talk. Silence too: it hears all of it, in order. */
+  private step(session: Session, all: boolean): void {
+    const { audio, pieces } = session;
+    while (stepCame(pieces.length, audio.length, all)) {
+      const piece: Piece = { from: session.cut, to: stepEnd(pieces.length), text: null, speech: true };
+      session.cut = piece.to;
+      pieces.push(piece);
+      if (session.problem === null) this.write(session, piece);
+    }
+  }
+
   private next({ audio, writer, cut }: Session, all: boolean): number | null {
-    if (writer.pieces) return audio.pieceEnd(cut, all);
+    if (writer.takes === 'pieces') return audio.pieceEnd(cut, all);
     return all && audio.length > cut ? audio.length : null;
   }
 
@@ -407,12 +446,56 @@ export class Dictation {
       what();
       this.settle(session);
     };
-    const given = { session: id, piece: session.pieces.indexOf(piece), samples: session.audio.copy(piece.from, piece.to) };
+    const { audio } = session;
+    const at = session.pieces.indexOf(piece);
+    const copy = (from: number, to: number) => audio.copy(from, to);
+    const sound = session.writer.takes === 'steps' ? stepSound(at, audio.length, copy) : { samples: copy(piece.from, piece.to) };
+    const given = { session: id, piece: at, ...sound };
     // In a promise of its own: one that throws has failed.
     new Promise<Written>((done) => done(session.writer.write(given))).then(
-      ({ text, speech }) => answered(() => void ((piece.text = text), (piece.speech = speech)))(),
+      ({ text, speech, took }) =>
+        answered(() => {
+          piece.text = text;
+          piece.speech = speech;
+          if (session.writer.takes !== 'steps') return;
+          // (The first may have waited for what came before it, or for the engine to settle.)
+          if (at > 0) this.pace(session, took);
+          this.flow(session);
+        })(),
       (error: unknown) => answered(() => (session.problem ??= error instanceof EngineError && error.problem === 'memory' ? 'memory' : 'engine'))(),
     );
+  }
+
+  /** Whether the engine keeps up with you. Once it clearly doesn't, the box says so, and goes on. */
+  private pace(session: Session, took: number): void {
+    session.behind = took > STEP_MS ? session.behind + 1 : 0;
+    if (session.slow || (session.behind < SLOW_STEPS && took < SLOW_STEPS * STEP_MS)) return;
+    session.slow = true;
+    // (Listening, the next sound shows it.)
+    if (session.is === 'working') this.show(session, { is: 'working', slow: true });
+  }
+
+  /** The words of the steps that are written down go in the box, in order, with nothing missing between them. */
+  private flow(session: Session): void {
+    const { pieces } = session;
+    for (; session.seen < pieces.length; session.seen++) {
+      const { text } = pieces[session.seen]!;
+      if (text === null) return;
+      if (!text || !pieces.slice(Math.max(0, session.seen - HEARD_STEPS), session.seen + 1).some((piece) => piece.speech)) continue;
+      const words = follow(session.said, text);
+      if (!words) continue;
+      try {
+        this.deps.put(session.place, words, 'more');
+      } catch {
+        // Not in the box. They're written down, and Try again puts them there.
+        session.problem ??= 'engine';
+        return;
+      }
+      // Whoever was told of them may have ended it.
+      if (this.session !== session) return;
+      session.said += words;
+      pieces[session.seen]!.put = true;
+    }
   }
 
   /** Once you're done and it's all in: the words, or why there are none. Before that, a piece that failed waits: you're still talking. */
@@ -420,7 +503,16 @@ export class Dictation {
     if (!session.closed) return;
     if (session.problem) return this.fail(session, session.problem, true);
     if (session.pieces.some((piece) => piece.text === null)) return;
-    const words = (speech: boolean) => tidy(session.pieces.filter((piece) => piece.speech === speech).map((piece) => piece.text!));
+    const steps = session.writer.takes === 'steps';
+    if (steps) {
+      this.flow(session);
+      if (this.session !== session) return;
+      if (session.problem) return this.fail(session, session.problem, true);
+    }
+    const words = (speech: boolean) => {
+      const texts = session.pieces.filter((piece) => (steps ? !!piece.put : piece.speech) === speech).map((piece) => piece.text!);
+      return tidy(steps ? [texts.join('')] : texts);
+    };
     const text = words(true);
     // It may have been a whisper, so it's offered. The sound isn't needed for it, and goes.
     const left = words(false);
@@ -429,7 +521,9 @@ export class Dictation {
       return this.fail(session, 'nothing', false);
     }
     try {
-      this.deps.put(session.place, text);
+      if (!steps) this.deps.put(session.place, text, 'all');
+      // What showed as you talked is as it came; what stays is tidied, once.
+      else if (text !== session.said.trim()) this.deps.put(session.place, text, 'whole');
     } catch {
       // They're not in the box, and they're written down: Try again puts them there.
       return this.fail(session, 'engine', true);
@@ -453,8 +547,8 @@ export class Dictation {
     this.show(session, { is: 'failed', why, kept, left: session.left });
   }
 
-  /** Over, with nothing left of it. */
-  private drop(session: Session): void {
+  /** Over, with nothing left of it. `back`: nor in the box. */
+  private drop(session: Session, back = false): void {
     // It's over already, and another may have the box by now.
     if (this.session !== session) return;
     this.session = null;
@@ -462,9 +556,10 @@ export class Dictation {
     this.shut(session);
     this.wipe(session);
     quietly(() => session.writer.cancel(session.id));
+    if (back) quietly(() => this.deps.takeBack(session.place));
     // Someone told of it may have started another there: its sign stays.
     if (this.of(session.place.window)) return;
-    quietly(() => this.deps.show(session.place, { is: 'off' }));
+    quietly(() => this.deps.show(session.place, { is: 'off', ...slow(session) }));
   }
 
   private shut(session: Session): void {
@@ -485,6 +580,15 @@ export class Dictation {
     if (session.stall) clearTimeout(session.stall);
     session.timer = session.alone = session.stall = null;
   }
+}
+
+const slow = (session: Session): { slow?: true } => (session.slow ? { slow: true } : {});
+
+/** Words that come after `said`, which is in the box and doesn't change while you talk. */
+export function follow(said: string, text: string): string {
+  const words = said === '' || said.endsWith(' ') ? text.trimStart() : text;
+  const price = /\p{Ll}$/u.test(said) && /^\$\d/.test(words) ? ' ' : '';
+  return price + words.replace(/(\p{Ll})\$(?=\d)/gu, '$1 $$');
 }
 
 /** Something outside: whatever it throws changes nothing here. */

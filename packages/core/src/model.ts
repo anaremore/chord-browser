@@ -7,6 +7,7 @@
 import { emptyNodes, type NodeBuckets } from './nodes';
 import { DEFAULT_DEVTOOLS, type DevtoolsPlace, type DevtoolsSettings } from './devtools';
 import type { AssistantKeep, AssistantProvider, AssistantScope } from './assistant';
+import type { DictationKind } from './dictation';
 import type { ImportRecord } from './import';
 import { DEFAULT_READER, type ReaderSettings } from './reader';
 import { DEFAULT_PASSWORD_SETTINGS, type PasswordSettings } from './passwords';
@@ -698,6 +699,8 @@ interface AssistantSettings {
   acting: boolean;
   /** Sites you said *Always on this site* for (registrable domains), the newest last, at most AGENT_ACT_SITES_MAX. Stays on this computer. */
   actSites: string[];
+  /** How dictation writes (S21), once you've chosen; null is what suits this computer. Stays on it. */
+  dictation: DictationKind | null;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -732,7 +735,7 @@ export const DEFAULT_SETTINGS: Settings = {
   safeBrowsingAsked: false,
   adBlocking: { enabled: true, offSites: [] },
   tabCounts: { enabled: true, offSites: [] },
-  assistant: { enabled: true, provider: null, model: null, localModels: false, keep: 'forever', scope: 'ask', readsNothing: false, neverSites: [], offChords: [], codexImages: true, acting: true, actSites: [] },
+  assistant: { enabled: true, provider: null, model: null, localModels: false, keep: 'forever', scope: 'ask', readsNothing: false, neverSites: [], offChords: [], codexImages: true, acting: true, actSites: [], dictation: null },
   externalLinks: 'mini',
   miniWindowSize: null,
   reader: DEFAULT_READER,
