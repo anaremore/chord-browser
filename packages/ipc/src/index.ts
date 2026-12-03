@@ -1450,7 +1450,8 @@ export interface AssistantView {
   firstUse: boolean;
   /** Models on this computer are on (Settings → Assistant): the model menu has them. */
   localModels: boolean;
-  thread: { id: string | null; title: string; scope: AssistantScope; provider: AssistantProvider; model: string | null } | null;
+  /** `newer`: with an app this Chord doesn't know, so it's only shown (AssistantThread). */
+  thread: { id: string | null; title: string; scope: AssistantScope; provider: AssistantProvider; model: string | null; newer: boolean } | null;
   continueFrom: { id: string; title: string } | null;
   /** Over a new chat: why it's a new one (a cloud app picked in a chat that stayed on this computer). */
   note: string | null;

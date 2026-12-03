@@ -144,6 +144,51 @@ describe('The assistant store (migration 9)', () => {
     expect(db.assistant({ op: 'search', query: 'kept', limit: 10 }).hits).toEqual([]);
   });
 
+  it('upgrades a version-27 profile, with an extension’s rulesets in it: they and its chats stay', () => {
+    db.close();
+    const file = join(dir, 'v27.db');
+    const v27 = oldDatabase(file, 27);
+    const rulesets = JSON.stringify({ version: '1.2', left: ['ads'] });
+    v27.prepare("INSERT INTO extension (id, profile_id, name, version, path, source, installed_at, updated_at, rulesets) VALUES ('e', 'default', 'Blocker', '1.2', 'x', 'store', 1, 1, ?)").run(rulesets);
+    v27.prepare("INSERT INTO assistant_thread (id, chord_id, title, provider, scope, created_at, updated_at, last_used_at) VALUES ('a', 'c1', 'Kept', 'claude', 'ask', 1, 2, 3)").run();
+    v27.prepare("INSERT INTO assistant_message (id, thread_id, created_at, role, text, body) VALUES ('m1', 'a', 1, 'user', 'A kept message', ?)").run(JSON.stringify({ role: 'user', text: 'A kept message', attachments: [] }));
+    v27.close();
+
+    db = new ChordDatabase(file);
+    expect(db.version).toBe(MIGRATIONS.length);
+    expect(db.assistant({ op: 'thread', threadId: 'a' })).toMatchObject({ thread: { title: 'Kept', provider: 'claude' }, messages: [{ id: 'm1' }] });
+    db.assistant({ op: 'saveThread', thread: { ...thread('b', 5), provider: 'ollama', model: 'm:1b' } });
+    db.close();
+    const raw = new DatabaseSync(file);
+    expect(raw.prepare('SELECT id, rulesets FROM extension').all()).toEqual([{ id: 'e', rulesets }]);
+    raw.close();
+    db = new ChordDatabase(file);
+  });
+
+  it('a chat with an app this Chord doesn’t know (a newer one’s, gone back from) can be read and renamed, and its app isn’t written over', () => {
+    const file = join(dir, 'newer.db');
+    db.close();
+    db = new ChordDatabase(file);
+    db.assistant({ op: 'saveThread', thread: { ...thread('n', 5), provider: 'codex', model: 'big', providerSessionId: 'abcdefgh-1234' } });
+    db.close();
+    const raw = new DatabaseSync(file);
+    raw.exec("PRAGMA ignore_check_constraints = ON; UPDATE assistant_thread SET provider = 'from-the-future'");
+    raw.close();
+
+    db = new ChordDatabase(file);
+    const read = db.assistant({ op: 'thread', threadId: 'n' }).thread!;
+    // Nothing of that app's is taken for another's: not its model, nor a session to go on with or delete.
+    expect(read).toMatchObject({ id: 'n', newer: true, model: null, providerSessionId: null });
+    db.assistant({ op: 'saveThread', thread: { ...read, title: 'Renamed' } });
+    expect(db.assistant({ op: 'threads', chordId: 'c1', limit: 10 }).threads).toEqual([expect.objectContaining({ title: 'Renamed', newer: true })]);
+    db.close();
+    const after = new DatabaseSync(file);
+    expect(after.prepare('SELECT provider, model, provider_session_id AS session FROM assistant_thread').all()).toEqual([{ provider: 'from-the-future', model: 'big', session: 'abcdefgh-1234' }]);
+    after.close();
+    db = new ChordDatabase(file);
+    expect(db.assistant({ op: 'deleteThread', threadId: 'n' }).removed).toHaveLength(1);
+  });
+
   it('upgrades a version-8 profile (site zoom, no assistant yet), keeping its zoom', () => {
     db.close();
     const file = join(dir, 'v8.db');

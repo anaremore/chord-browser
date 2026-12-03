@@ -277,8 +277,23 @@
   text-align: center;
 }
 
-.centerNote p {
+.centerNote p,
+.newer p {
   margin: 0;
+}
+
+/* Under a newer Chord's chat, where its message box would be. */
+.newer {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: var(--space-3);
+  align-items: flex-start;
+  margin: var(--space-3);
+  padding: var(--space-3);
+  border-radius: var(--radius-md);
+  background: var(--color-selection);
+  font: var(--text-small);
 }
 
 .firstUse {

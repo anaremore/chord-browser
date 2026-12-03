@@ -7,6 +7,7 @@ import { createServer, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { _electron as electron, expect, test, type ElectronApplication, type Locator, type Page } from '@playwright/test';
 import { dispatch, isSettings, pageWhere, where } from './a11y-kit';
 import { failOnMainErrors, watchForMainErrors } from './main-errors';
@@ -452,6 +453,51 @@ for (const appearance of ['light', 'dark'] as const) {
       await expect(settings.getByRole('radio', { name: /^reader:4b/ })).toBeVisible();
       await settings.waitForTimeout(400);
       await settings.screenshot({ path: join(capturesDir, `settings-assistant-local-${appearance}.png`) });
+    } finally {
+      await app.close();
+    }
+  });
+}
+
+for (const appearance of ['light', 'dark'] as const) {
+  test(`A newer Chord's chat, in a profile that went back to this one, in ${appearance}: it shows, can't be gone on with, and says why`, async () => {
+    const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
+    let app = await launch(profile);
+    try {
+      let shell = await shellOf(app);
+      await runAction(shell, 'assistant.toggle');
+      let panel = shell.getByRole('complementary', { name: 'Assistant' });
+      await panel.getByRole('listitem').filter({ hasText: 'Ollama' }).getByRole('button', { name: 'Use this' }).click();
+      await panel.getByRole('button', { name: 'Got it' }).click();
+      await send(panel, 'What is a chord?');
+      await expect(panel.getByText('A chord is three notes, says reader:4b.')).toBeVisible();
+      await app.close();
+
+      // The app that chat is with isn't one this Chord knows.
+      const db = new DatabaseSync(join(profile, 'chord.db'));
+      db.exec("PRAGMA ignore_check_constraints = ON; UPDATE assistant_thread SET provider = 'from-the-future', model = 'big'");
+      db.close();
+
+      app = await launch(profile, { CHORD_APPEARANCE: appearance });
+      shell = await shellOf(app);
+      panel = shell.getByRole('complementary', { name: 'Assistant' });
+      if (!(await panel.isVisible().catch(() => false))) await runAction(shell, 'assistant.toggle');
+      await expect(panel.getByText('This chat is from a newer version of Chord.')).toBeVisible();
+      await expect(panel.getByText('A chord is three notes, says reader:4b.')).toBeVisible();
+      await expect(panel.getByRole('textbox', { name: 'Message' })).toHaveCount(0);
+      await expect(panel.getByRole('button', { name: 'Edit and send again' })).toHaveCount(0);
+      // The rest of the window is there.
+      await expect(shell.getByRole('button', { name: 'New tab' }).first()).toBeVisible();
+      mkdirSync(capturesDir, { recursive: true });
+      await shell.waitForTimeout(400);
+      await panel.screenshot({ path: join(capturesDir, `assistant-newer-chat-${appearance}.png`) });
+      // Its menu still works: its name, export and Delete.
+      await panel.getByRole('button', { name: 'Chats' }).click();
+      await expect(panel.getByRole('menuitem', { name: 'Delete this chat' })).toBeVisible();
+      await shell.keyboard.press('Escape');
+      await panel.getByRole('button', { name: 'New chat', exact: true }).click();
+      await send(panel, 'What is a chord, then?');
+      await expect(panel.getByText('A chord is three notes, says reader:4b.')).toBeVisible();
     } finally {
       await app.close();
     }

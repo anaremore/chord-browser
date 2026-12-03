@@ -472,7 +472,7 @@ describe('The service’s side of acting (S18 M2e-2a; the reviews of #147)', () 
       finishTurn(state: unknown, outcome: { status: 'done' }): Promise<void>;
       scopeOf(state: unknown): { act?: { mayAct(node: unknown): string | null } };
     };
-    inner.sessionFor = async () => ({ session: { send: () => undefined, alive: true, busy: false, provider: 'claude' }, turn: { reply: null, dropped: false }, seen: true });
+    inner.sessionFor = async () => ({ session: { send: () => undefined, alive: true, busy: false, provider: 'claude' }, turn: { reply: null, dropped: false, seen: true, sessionId: null } });
     const node = () => nodeOf(t.store.state, t.mine);
     // The read-only turn: the fill card up and answered, the page writing to itself, its title and icon changing.
     await t.inner.send('w1', s, 'fill this form for me');
@@ -531,7 +531,7 @@ describe('The service’s side of acting (S18 M2e-2a; the reviews of #147)', () 
       finishTurn(state: unknown, outcome: { status: 'done' }): Promise<void>;
       scopeOf(state: unknown): { act?: { mayAct(node: unknown): string | null } };
     };
-    inner.sessionFor = async () => ({ session: { send: () => undefined, alive: true, busy: false, provider: 'claude' }, turn: { reply: null, dropped: false }, seen: true });
+    inner.sessionFor = async () => ({ session: { send: () => undefined, alive: true, busy: false, provider: 'claude' }, turn: { reply: null, dropped: false, seen: true, sessionId: null } });
     const node = () => nodeOf(t.store.state, t.mine);
     const away = () => t.store.dispatch({ t: 'tab.activate', windowId: 'w1', nodeId: t.other });
     const back = () => t.store.dispatch({ t: 'tab.activate', windowId: 'w1', nodeId: t.mine });
@@ -554,7 +554,7 @@ describe('The service’s side of acting (S18 M2e-2a; the reviews of #147)', () 
     const t = setup();
     t.store.dispatch({ t: 'settings.set', settings: { assistant: { provider: 'claude' } } });
     const s = (await t.inner.stateFor('c1')) as unknown as { actTab: unknown; streaming: unknown; queuedTab: unknown[] };
-    (t.service as unknown as { sessionFor(state: unknown): Promise<unknown> }).sessionFor = async () => ({ session: { send: () => undefined, alive: true, busy: false, provider: 'claude' }, turn: { reply: null, dropped: false }, seen: true });
+    (t.service as unknown as { sessionFor(state: unknown): Promise<unknown> }).sessionFor = async () => ({ session: { send: () => undefined, alive: true, busy: false, provider: 'claude' }, turn: { reply: null, dropped: false, seen: true, sessionId: null } });
     await t.service.act('w1', { do: 'toggle', open: false } as never);
     await t.inner.send('w1', s, 'click reset');
     expect(s.actTab).toBeNull();

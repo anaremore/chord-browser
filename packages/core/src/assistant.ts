@@ -83,6 +83,11 @@ export interface AssistantThread {
    * made here; never exported.
    */
   importedAt?: number | null;
+  /**
+   * With an app this Chord doesn't know: a newer Chord's chat, in a profile that went back to this one. It can be read,
+   * renamed and deleted, never gone on with. `provider` then says nothing, and neither it nor the model is saved over.
+   */
+  newer?: true;
 }
 
 /** A tab attached to a user message, as it was when sent (never its text). */

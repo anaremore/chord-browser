@@ -815,10 +815,10 @@ function Timeline({ view, onLink, onEdit }: { view: AssistantView; onLink(url: s
           }
           if (r.kind === 'update') {
             return (
-              <MessageView key={`${r.message.id}:${r.index}`} message={r.message} update={{ text: r.text, last: r.last }} view={view} last={r.last && r.message === lastAssistant} onLink={onLink} onEdit={onEdit} />
+              <MessageView key={`${r.message.id}:${r.index}`} message={r.message} update={{ text: r.text, last: r.last }} view={view} last={!view.thread?.newer && r.last && r.message === lastAssistant} onLink={onLink} onEdit={onEdit} />
             );
           }
-          return <MessageView key={r.message.id} message={r.message} view={view} last={r.message === lastUser || r.message === lastAssistant} onLink={onLink} onEdit={onEdit} />;
+          return <MessageView key={r.message.id} message={r.message} view={view} last={!view.thread?.newer && (r.message === lastUser || r.message === lastAssistant)} onLink={onLink} onEdit={onEdit} />;
         })}
         {/* A long turn under way: Working… under everything, the step under way included (the mock; Claude's review of #190). */}
         {lastAssistant?.body.role === 'assistant' && lastAssistant.body.status === 'streaming' && Boolean(lastAssistant.body.blocks?.length) && <Working startedAt={view.startedAt} loading={view.loading} />}
@@ -1255,8 +1255,10 @@ export function AssistantPanel({ view, windowId, slide }: { view: AssistantView;
   /** What this chat may read (AssistantScope; a new chat's is "The tab you're on"). */
   const scope = thread?.scope ?? 'ask';
   // With Ollama, a chat stays in view while it isn't running: sending says so, and starting it again is all it takes.
-  const ready = view.provider !== null && ((view.thread?.provider ?? view.provider) === 'ollama' ? Boolean(view.thread?.model) : view.providers.some((p) => p.provider === (view.thread?.provider ?? view.provider) && p.installed && p.signedIn));
-  usePanelFocus(panel, view.chordOff ? 'off' : !view.provider ? 'intro' : !ready ? 'setup' : view.firstUse ? 'first-use' : 'ready', present);
+  // A newer Chord's chat is with an app this one doesn't know: none of what follows is about it, and it's only shown.
+  const newer = thread?.newer ?? false;
+  const ready = !newer && view.provider !== null && ((view.thread?.provider ?? view.provider) === 'ollama' ? Boolean(view.thread?.model) : view.providers.some((p) => p.provider === (view.thread?.provider ?? view.provider) && p.installed && p.signedIn));
+  usePanelFocus(panel, view.chordOff ? 'off' : newer ? 'newer' : !view.provider ? 'intro' : !ready ? 'setup' : view.firstUse ? 'first-use' : 'ready', present);
   const [renaming, setRenaming] = useState(false);
   const [seed, setSeed] = useState({ text: '', n: 0, thread: '' });
   const provider = view.thread?.provider ?? view.provider ?? 'claude';
@@ -1440,6 +1442,16 @@ export function AssistantPanel({ view, windowId, slide }: { view: AssistantView;
             Turn on in this chord
           </button>
         </div>
+      ) : newer ? (
+        <>
+          <Timeline view={view} onLink={openLink} onEdit={() => undefined} />
+          <div className={styles.newer} role="note">
+            <p>This chat is from a newer version of Chord. You can read it here. To go on with it, update Chord.</p>
+            <button type="button" className={styles.secondary} data-autofocus onClick={() => act({ do: 'new' })}>
+              New chat
+            </button>
+          </div>
+        </>
       ) : !view.provider ? (
         <div className={styles.intro}>
           <p className={styles.introTitle}>Chat about your pages.</p>

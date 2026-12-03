@@ -33,7 +33,9 @@ Measured on Claude Code 2.1.332 and codex-cli 0.160.1, through Chord's own adapt
 
 ## An older Chord
 
-A chat with a local model is saved with `provider: ollama` (migration 28). A Chord from before this opens the same profile, since it doesn't refuse a newer one, and doesn't know that name: the assistant's panel may fail to draw with such a chat in it, until another chat is opened or it's updated again. Nothing of the chat is sent: it finds no app of that name. Chats in Chord files are checked as they're read, and an older one leaves these out.
+A chat with a local model is saved with `provider: ollama` (migration 28). A Chord from before this opens the same profile, since it doesn't refuse a newer one, and doesn't know that name. **In 0.17.1 and before, the whole window can go blank,** not only the panel: the panel looks up that app's models as it draws, finds none, and nothing catches the error (read in 0.17.1's `Assistant.tsx`, not run). It happens when the panel is open on such a chat, and again at each launch while that chat is the one shown. Updating again brings it back, and nothing is lost. Nothing of the chat is sent: it finds no app of that name. Chats in Chord files are checked as they're read, and an older one leaves these out.
+
+That can't be mended in a Chord that's out. From this one on, a chat with an app it doesn't know is only shown: the panel says it's from a newer Chord and offers a new chat, and renaming it leaves its app, model and session as the newer one wrote them (`AssistantThread.newer`).
 
 ## How Chord knows it's local
 

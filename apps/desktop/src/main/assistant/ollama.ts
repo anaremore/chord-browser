@@ -12,7 +12,7 @@
  * Ollama itself refuses for any other (`:local`).
  */
 import { request as httpRequest, type IncomingMessage } from 'node:http';
-import { afterPage, asksAboutTabs, ASSISTANT_MODEL_MAX, ASSISTANT_READ_MAX, attachedRefs, LOCAL_PAGE_MAX, LOCAL_TOOLS, localInstructions, namesCloud, plantedText, plantedWith, withoutLinks, type AssistantToolSpec } from '@chord/core';
+import { afterPage, afterTabs, asksAboutTabs, ASSISTANT_MODEL_MAX, ASSISTANT_READ_MAX, attachedRefs, LOCAL_PAGE_MAX, LOCAL_TOOLS, localInstructions, namesCloud, plantedText, plantedWith, withoutLinks, type AssistantToolSpec } from '@chord/core';
 import type { AssistantSession, ProviderError, SessionEvents, SessionImage, ToolOutput } from './adapter';
 
 /** Where Ollama listens unless it's told otherwise. */
@@ -138,6 +138,8 @@ function call(base: string, method: 'GET' | 'POST', path: string, body: unknown,
         port: url.port || 80,
         path,
         method,
+        // A connection of its own, and what keeps a proxy out: with NODE_USE_ENV_PROXY (and HTTP_PROXY) set, Node's shared
+        // agent sends this to the proxy too, loopback or not.
         agent: false,
         headers: payload ? { 'content-type': 'application/json', 'content-length': payload.length } : {},
         ...(signal ? { signal } : {}),
@@ -358,6 +360,16 @@ function pagePart(out: ToolOutput): PagePart | null {
   }
 }
 
+/** The titles in a list_tabs result; none when it can't be read, which is treated as a list all the same. */
+function tabTitles(text: string): string[] {
+  try {
+    const { tabs } = JSON.parse(text) as { tabs?: { title?: unknown }[] };
+    return (tabs ?? []).flatMap((t) => (typeof t.title === 'string' ? [t.title] : []));
+  } catch {
+    return [];
+  }
+}
+
 /** A page as the model gets it: the read's own JSON, its addresses taken out, then Chord's words. */
 const pageMessage = (page: PagePart, asked: string): string => [JSON.stringify({ ...page, content: withoutLinks(page.content) }), afterPage(asked)].join('\n\n');
 
@@ -475,13 +487,24 @@ export class OllamaSession implements AssistantSession {
     this.asked = this.messages.length;
     this.lastPage = null;
     this.messages.push({ role: 'user', content: text, ...(images.length ? { images: images.map((i) => i.data) } : {}) });
-    void this.turn(turn.signal, text, images.length > 0).then(
+    void this.turn(turn.signal, text, images.length > 0).catch((error: unknown) => this.gone(error, turn.signal)).then(
       () => this.end(turn, { status: 'done' }),
       (error: unknown) => {
         const known = error instanceof OllamaError ? error : new OllamaError('other', error instanceof Error ? error.message : '');
         this.end(turn, { status: 'error', error: ollamaErrorCopy(known, this.options.model ?? 'the model') });
       },
     );
+  }
+
+  /**
+   * Ollama found no `name:local` for a model that was in its list a moment ago: the name may stand for one elsewhere by
+   * now, and getting it again would be the wrong advice. So the list is asked again, and what's said is what the next
+   * message would say.
+   */
+  private async gone(error: unknown, signal: AbortSignal): Promise<never> {
+    if (!(error instanceof OllamaError && error.kind === 'model-missing' && this.asLocal.endsWith(':local'))) throw error;
+    await here(this.options.base, this.options.model!, signal);
+    throw new OllamaError('cloud');
   }
 
   stop(): void {
@@ -583,9 +606,17 @@ export class OllamaSession implements AssistantSession {
         // A selection is a page's text as any: its addresses taken out, and the note if it's meant for an AI.
         const part = fromPage ? pagePart(out) : null;
         if (part) {
-          this.notePlanted(part.content);
+          this.notePlanted([part.content]);
           this.messages.push({ role: 'tool', tool_name: c.function.name, content: pageMessage(part, asked) });
           this.lastPage = { at: this.messages.length - 1, page: part, asked };
+          continue;
+        }
+        // The tabs' titles are their pages' text as any.
+        const titles = out.isError || c.function.name !== 'list_tabs' ? null : tabTitles(text);
+        if (titles) {
+          this.pageSeen = true;
+          this.notePlanted(titles);
+          this.messages.push({ role: 'tool', tool_name: 'list_tabs', content: [withoutLinks(text), afterTabs(asked)].join('\n\n') });
           continue;
         }
         this.messages.push({ role: 'tool', tool_name: c.function.name, content: fromPage ? [withoutLinks(text), afterPage(asked)].join('\n\n') : text });
@@ -612,13 +643,13 @@ export class OllamaSession implements AssistantSession {
       page.content += next.content;
       page.range.end = next.range.end;
     }
-    this.notePlanted(page.content);
+    this.notePlanted([page.content]);
     return page;
   }
 
-  /** What a page's text may have for an AI, for the note over this answer and the chat's later ones. */
-  private notePlanted(content: string): void {
-    const found = plantedText(content);
+  /** What pages' texts (each looked at by itself) may have for an AI, for the note over this answer and the chat's later ones. */
+  private notePlanted(texts: readonly string[]): void {
+    const found = texts.flatMap(plantedText);
     if (found.length === 0) return;
     this.planted = plantedWith(this.planted, found);
     this.events.onPlanted?.(this.planted);

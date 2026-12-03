@@ -370,6 +370,29 @@ describe('a cloud app picked in a chat that was on this computer', () => {
     await onlyLocal(t, app, 'looked for');
   });
 
+  it('a local model picked with Claude Code still being looked for, its answer, and Claude picked again: a new chat', async () => {
+    const t = setup([], 'claude');
+    const app = t.start();
+    await app.inner.opened;
+    let found: (launch: unknown) => void = () => undefined;
+    app.inner.launchFor = () => new Promise((ok) => (found = ok));
+    const sending = app.act({ do: 'send', text: 'Where do I live?' });
+    await settle();
+    await app.act({ do: 'model', provider: 'ollama', model: 'm:1b' });
+    const launch = { command: 'x', prefix: [], env: {} };
+    found(launch);
+    app.inner.launchFor = async () => launch;
+    await sending;
+    await settle();
+    await t.answer('ollama', `In ${SECRET}.`);
+    await app.act(pickClaude);
+    expect((await app.view()).thread).toMatchObject({ id: null, provider: 'claude' });
+    await app.act({ do: 'send', text: 'Go on' });
+    await settle();
+    expect(t.of('claude').at(-1)!.sent.at(-1)).toContain('Go on');
+    expect(t.cloud()).not.toContain(SECRET);
+  });
+
   it('what a session Chord has let go of still says, or still asks to read, is nobody’s', async () => {
     const t = setup([], 'claude');
     const app = t.start();
@@ -550,6 +573,38 @@ describe('a reply that doesn’t get to start', () => {
     expect((await app.view()).busy).toBe(false);
   });
 
+  it.each<AssistantProvider>(['claude', 'codex', 'ollama'])('stopped as its images are read, with %s’s session there: the next message still has the earlier turns', async (provider) => {
+    const thread: AssistantThread = { id: 't1', chordId: 'c1', title: 'x', provider, model: provider === 'ollama' ? 'm:1b' : null, providerSessionId: null, scope: 'ask', createdAt: Date.now(), updatedAt: Date.now(), lastUsedAt: Date.now() };
+    const t = setup([{ thread, messages: [{ id: 'm1', threadId: 't1', createdAt: 1, body: { role: 'user', text: 'I have a cat called Ada', attachments: [] } }] }], provider);
+    const app = t.start();
+    await app.inner.opened;
+    const held = app.inner as unknown as { imagesToSend(...a: unknown[]): Promise<unknown[]> };
+    let read: (images: unknown[]) => void = () => undefined;
+    held.imagesToSend = () => new Promise((ok) => (read = ok));
+    const sending = app.act({ do: 'send', text: 'What is it called?' });
+    await vi.waitFor(() => expect(app.inner.live.get('t1')).toBeDefined());
+    await new Promise((r) => setTimeout(r, 5));
+    // Its saved session starts, with nothing of the chat in it: not one to go on with.
+    t.of(provider)[0]!.events.onSessionId('abcdefgh-empty');
+    await app.act({ do: 'stop' });
+    read([]);
+    await sending;
+    expect(t.of(provider)[0]!.sent).toEqual([]);
+    expect(t.threads.get('t1')!.thread.providerSessionId).toBeNull();
+    held.imagesToSend = async () => [];
+    await app.act({ do: 'send', text: 'And now?' });
+    await settle();
+    expect(t.of(provider)).toHaveLength(1);
+    expect(t.of(provider)[0]!.sent).toHaveLength(1);
+    expect(t.of(provider)[0]!.sent[0]).toContain('I have a cat called Ada');
+    expect(t.threads.get('t1')!.thread.providerSessionId).toBe('abcdefgh-empty');
+    await t.answer(provider, 'Ada.');
+    // Once, not again.
+    await app.act({ do: 'send', text: 'Thanks' });
+    await settle();
+    expect(t.of(provider)[0]!.sent[1]).not.toContain('cat called Ada');
+  });
+
   it('local models turned off between the session and the message: it says so, never Working… for good', async () => {
     const t = setup();
     const app = t.start();
@@ -605,6 +660,27 @@ describe('what’s off, and what’s kept', () => {
     expect(made).toEqual([]);
     t.store.dispatch({ t: 'settings.set', settings: { assistant: { provider: 'claude', model: null } } });
     expect(app.service.effectsProvider('w1', 'https://a.example/')).toEqual({ provider: 'Claude Code' });
+  });
+
+  it('a newer Chord’s chat, with an app this one doesn’t know: shown and renamed, never gone on with', async () => {
+    const now = Date.now();
+    const thread: AssistantThread = { id: 't1', chordId: 'c1', title: 'x', provider: 'claude', model: null, providerSessionId: null, newer: true, scope: 'ask', createdAt: now, updatedAt: now, lastUsedAt: now };
+    const t = setup([{ thread, messages: [{ id: 'm1', threadId: 't1', createdAt: 1, body: { role: 'user', text: SECRET, attachments: [] } }] }], 'claude');
+    const app = t.start();
+    await app.inner.opened;
+    expect(await app.view()).toMatchObject({ thread: { id: 't1', newer: true }, messages: [{ id: 'm1' }] });
+    for (const action of [{ do: 'retry' }, pickClaude, { do: 'model', provider: 'ollama', model: 'm:1b' }, { do: 'makeWithCodex' }]) await app.act(action);
+    await app.act({ do: 'rename', threadId: 't1', title: 'Mine' });
+    await settle();
+    expect(made).toEqual([]);
+    expect((await app.view()).thread).toMatchObject({ id: 't1', title: 'Mine', newer: true });
+    // A message from elsewhere in Chord (the command bar) starts a new chat, with nothing of that one.
+    await app.act({ do: 'send', text: 'Hello' });
+    await settle();
+    expect((await app.view()).thread).toMatchObject({ newer: false });
+    expect(t.of('claude')[0]!.sent.join()).toContain('Hello');
+    expect(t.cloud()).not.toContain(SECRET);
+    expect(t.threads.get('t1')!.messages).toHaveLength(1);
   });
 
   it('the passages an answer came with are saved with it, and go to the chat’s next session', async () => {
