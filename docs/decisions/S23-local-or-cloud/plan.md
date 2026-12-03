@@ -1,135 +1,184 @@
 # S23: what stays on this computer, and what may go to the cloud
 
-*2026-12-03 · [#725](https://github.com/anaremore/chord-browser/issues/725), 0.18.0 · a plan: nothing is built. It stands on [#711](https://github.com/anaremore/chord-browser/pull/711), a model on this computer.*
+*2026-12-03 · [#725](https://github.com/anaremore/chord-browser/issues/725), 0.18.0 · a plan: nothing is built. It stands on [#711](https://github.com/anaremore/chord-browser/pull/711), a model on this computer. Second version, after a design review: what changed is at the end.*
 
 **The question.** With a local model beside Claude Code and Codex, how does Chord keep its word about what stays here, when
 one chat can use both?
 
-**In short.** Chord writes down, for every message and answer, **where its contents came from and where it has been sent.**
-Only one function can give text to a cloud app. It takes what the person ticked, and leaves out anything from a site kept
-here. The cloud app gets its own session, its own permissions, and no way to read a kept site. The look and the rule for
-asking were approved on 2026-12-03.
+**In short.** Chord writes down, for every message, answer and tool result, **where its contents came from and where it has been
+sent.** Two functions, one for what's sent and one for what a tool gives back, are the only ways to hand a cloud app anything.
+What isn't known counts as the worst case each time, for asking and for what Chord says. The cloud app gets its own session, its
+own permissions, and no way to read a kept site. The look and the rule for asking were approved on 2026-12-03.
 
-*Here* below means this computer. *The cloud* means Claude Code or Codex, which run here and send what they're given to
-their makers. What could go wrong is in [threat-checklist.md](threat-checklist.md): **that's the one to review first.**
+*Here* means this computer. *The cloud* means Claude Code or Codex, which run here and send what they're given to their makers.
+A *kept* site is one set to stay here. What could go wrong is in [threat-checklist.md](threat-checklist.md).
 
-## What happens today, that the rules don't allow
+## Where things stand
 
-Read in #711's code:
-
-| What the person does | What Chord does now |
+| | Now |
 | --- | --- |
-| Switches a local chat to Claude Code, and writes | The chat's newest turns go with the message (up to 6,000 characters), with no card. The only sign is *Switched to Claude Code* |
-| The same, with a page the local model had read | Claude may read that page without asking: a chat's attached tabs, and *Allow for this chat*, belong to the chat and not to who answers |
-| Claude's saved session is gone (deleted, or a new version) | Chord starts another with the chat's newest turns, whoever answered them |
-| Presses *Make it with Codex* | The chat switches and the last message is sent again, in one step |
-| Switches while a message waits in the queue | It goes to whichever app the chat has by then |
-| Switches from Claude Code and later deletes the chat | Claude's saved copy stays on the disk: its ID was forgotten at the switch. This one is on main too |
-
-**So #711 shouldn't reach a release without slice 1,** or without a stopgap: choosing a cloud app in a local chat starts a
-new chat. Which of the two is the first question below.
+| A cloud app picked in a local chat | **#711's stopgap:** a new chat starts, with nothing of the old one. Nothing of a local chat goes to the cloud, and no card is needed. Slice 1b takes its place |
+| The app switched, and the first app's saved copy | #735: deleted at the switch |
+| A site dropped from *Never read* by sync | #736: each site is a field of its own. Kept sites are made the same way from the start |
+| A picture that shows a *Never read* frame | #734 |
 
 ## What a chat remembers
 
-On each message and answer, in the body Chord already saves (no migration):
+On each message and answer, in the body Chord already saves:
 
 | | What | Example |
 | --- | --- | --- |
 | `by` | Who answered, and where that ran | `ollama`, `gemma4:e4b`, here |
-| `from` | Every site whose text was in what the model had been told by then | `mail.example.com`, `news.example.com` |
-| `sent` | Each cloud app that was given it, and when | `claude`, 3 December |
+| `from` | Every address whose text was in what the model had been told by then, or **unknown** | `mail.example.com`, `news.example.com` |
+| `sent` | Each cloud app that was given it, and when; or **unknown**; or an empty list, which says *nobody* | `claude`, 3 December |
 
-**`from` grows and never shrinks within a session.** A model has one stream of text, so an answer can hold anything the model
-was told before it. A session starts with what its earlier turns hold. Each read adds the sites it touched. Each answer gets
-the whole list. So a summary of a kept page is marked, and so is the joke told three messages later.
+And on the chat:
 
-**It's a list of sites, not a yes or no.** Whether a site is kept is asked when something is about to be sent, by Settings as
-they are then. So a site kept tomorrow covers what was read today.
+| | What |
+| --- | --- |
+| `left` | **Something of this chat has left this computer, or may have.** Once set, never cleared, also if what left is deleted from the chat |
+| `held` | For each cloud app, the pages that were left unticked on a card |
 
-**It's recorded from slice 1,** before there's a setting for sites, so that those chats aren't unknown later.
+**Unknown is a value of its own,** never read as *nobody* or as *no sites*. It's always the worse of the two:
 
-**No record counts as the worst case:** not sent to anyone (so it's asked about), and from anywhere (so it's refused, once any
-site is kept). That's chats from before this, chats from a file, and anything that can't be read.
+| | Known to be empty | Unknown |
+| --- | --- | --- |
+| **Ask before it's sent?** | Yes | **Yes,** as if it was never sent |
+| **May Chord say *Nothing was sent*, or show green?** | Yes | **No,** as if it was sent. It says only *Made on this computer.* |
+| **Refuse it in the cloud, once any site is kept?** (`from`) | No | **Yes,** as if it came from that site |
 
-**What marks a read:** the address of the tab as Chord knows it, of the page before the read and after, and the one the read
-itself gives; where a PDF's download ended up; every frame that was read, or is in a picture; each tab in a list of tabs, and
-each result of a history or archive search, since their titles are that site's words; and, for an image Chord took from a
-page, the page and its frames.
+A chat from before this, one from a file, a record that can't be read, and a list over 200 addresses are unknown in all of it,
+and have `left` set.
 
-**The person's own words aren't marked.** Chord can't tell a pasted paragraph from a typed one, and doesn't guess. Text that
-Chord itself puts in the box (a draft, an answer carried over) keeps its marks until the box is empty.
+**`from` grows and never shrinks within a session.** A model has one stream of text, so an answer can hold anything the model was
+told before it. A session starts with what its earlier turns hold, each read adds its addresses, and each answer gets the whole
+list. So a summary of a kept page is marked, and so is the joke told three messages later.
 
-## One way out
+**It's addresses, not a yes or no.** Whether a site is kept is asked when something is about to be sent, by Settings as they are
+then. So a site kept tomorrow covers what was read today.
 
-`toCloud()` in main is the only function that can make what a cloud session takes. Its result is a type of its own, so
-`ClaudeSession` and `CodexSession` don't compile with anything else. Sending, retrying, editing, the queue, *Make it with
-Codex*, a session started again, and Effects' requests all go through it. It:
+**It's saved before it's used.** `from` is saved **before** the model is given the text it's about, and so is it for a reply that
+ends with no text of its own. If the save fails, the text isn't given. `sent` is the same the other way: saved, then sent.
+
+**What sets `left`:** anything given to a cloud app; anything unknown; **a reply that turns out to have come from another
+computer** (#711 stops it and says so, but the question has gone); and **dictation with a cloud engine,** when its words go into
+the box.
+
+**The person's own words aren't marked.** Chord can't tell a pasted paragraph from a typed one, and doesn't guess. Text that Chord
+itself puts in the box (a draft, an answer carried over) keeps its marks until the box is empty. **They're saved with the draft,**
+so a relaunch doesn't clean them, and they go with images put back in the box for *Edit and send again* (`reuseImages`).
+
+**A file's address is unknown.** Once any site is kept, a `file:` page is refused in the cloud, and so is anything with a mark from
+one: a saved copy of a kept page is a file. With no kept sites, files work as they do today.
+
+**Pictures and outlines, until every frame is listed** (slice 3), are unknown: they can show a frame of any site.
+
+## Two ways out, and no third
+
+**What's sent: `toCloud()`** in main makes the only type that a cloud session's `send` takes. Sending, retrying, editing, the
+queue, *Make it with Codex*, a session started again, and Effects' requests all go through it. It:
 
 1. Takes the message, and the earlier items the person ticked, by their IDs.
-2. Leaves out every item whose `from` has a kept site, or isn't known while any site is kept.
+2. Leaves out every item whose `from` has a kept site, or is unknown while any site is kept.
 3. Cleans each one as page text is cleaned, and marks earlier turns as untrusted data, as now.
-4. Writes `sent` on each, and saves it, **before** the text goes.
+4. Writes `sent` on each and `left` on the chat, and saves them, **before** the text goes.
 
-`earlierTurns` stays for local sessions, which may have everything.
+**What a tool gives back: `resultForCloud()`** makes the only type that a cloud session's `onTool` may return. This is the bigger
+of the two, since a tool can answer with anything: a page, a list, a refusal with a tab's title in it (`notThatTab(named.title)`
+does that today), a note about a popup.
 
-**A session started again** (the saved copy is gone) gets only the items whose `sent` has that app.
+- **Every tool result lists the addresses it came from,** next to its text: the tab as Chord knows it, the page before and after
+  the read and the one the read itself gives, where a PDF's download ended up, every frame that was read, and every tab or page in
+  a list. A result in Chord's words alone lists none, and says so with an empty list.
+- **No list is unknown,** so a new tool that forgets it gives the cloud nothing once a site is kept, instead of everything.
+- **If any address is kept, the result is dropped,** and the app gets one fixed sentence with no name in it.
+- **The same list is the read's `from`** for a local answer. One list, made in one place, for both.
 
-## The cloud and this computer never share a session
+`earlierTurns` stays for local sessions, which may have everything. **A session started again** (its saved copy is gone) gets only
+the items whose `sent` has that app. Unknown isn't that app.
 
-- **Each app has its own session in a chat,** kept by app and not one for the chat (a small table: chat, app, session ID). Going
-  back to Claude goes on with Claude's own session, which never had what was said here in between. *Delete* deletes them all.
-- **Each has its own permissions and memory:** attached tabs, *Allow for this chat*, PDFs already read, element references.
-  What a local model was let read isn't what Claude is.
-- **For a cloud session, a kept site is a *Never read* site.** The list it's given is *Never read* plus the kept ones. All the
-  checks there are today then hold: before the card, after it, after the load and after the read, on every address; in lists,
-  searches, frames, PDFs, diagnostics and acting. That includes outside agents, and Effects' requests. For a local session,
-  the list is *Never read* alone.
+## Each app by itself
 
-**When a page changes site while it's read:** the cloud gets nothing if any of the addresses is kept, as with *Never read*
-today. A local answer is marked with all of them.
+- **Each has its own session in a chat:** one ID for each app, in a small table (a migration), where #735 has one ID and deletes the
+  copy at a switch. Going back to Claude goes on with Claude's own session, which never had what was said here in between.
+  *Delete* deletes them all.
+- **Each has its own permissions and memory:** attached tabs, *Allow for this chat*, PDFs already read, element references. **After a
+  restart too:** today the tabs of every message go back into one `attached` set for the chat. Each app gets back only those of the
+  messages it was given.
+- **A page left unticked stays refused** to that app, in that chat, **at every scope, until it's ticked on a card** (`held`). Not only
+  for that message: the second message is where it would be read anyway, at *All your tabs*. It's the page's address in any tab,
+  and that tab for as long as it's on that site.
+
+## One list for each audience
+
+Today `neverSites` is read in many places, and two of them compare the list themselves to see whether it changed
+(`assistant/service.ts`, `agents/chords.ts`). A kept site added beside it would be missed by whichever place nobody thought of. So,
+first of all:
+
+| Audience | Its list |
+| --- | --- |
+| A local model | *Never read* |
+| A cloud app | *Never read* and kept |
+| Outside agents | *Never read* and kept |
+| Effects' requests to a cloud app | *Never read* and kept |
+
+**One function gives the list for an audience, and one signal says that it changed.** Nothing else reads the setting. A test goes
+through every use of `neverSites` and of the new setting in the code, and fails on one that isn't in its table with a reason.
+
+For the cloud, a kept site is then a *Never read* site, and the checks there are today hold: before the card, after it, after the
+load and after the read, on every address. **When a page changes site while it's read,** the cloud gets nothing if any of the
+addresses is kept. A local answer is marked with all of them.
 
 ## Where a message goes
 
-The button decides, never the words: each button sends its kind of work (`summary`, `writing`), and a typed message is
-*Everything else*, also when it says *summarize*. In this order:
+**A chat that's with the cloud stays with the cloud.** With a kept site on screen, the tab isn't attached, and the box says so
+**before** Send: *This site stays on this computer, so Claude won't see this tab.* The chat goes on, and *Ask here* starts a chat with
+a local model and that tab. Nothing is sent somewhere else because of the tab, and the person isn't told afterwards.
 
-1. **A kept site in what it carries** (an attached tab, or an image from one): here, whatever else says. Take the tab off the
-   message, and it carries nothing of that site.
-2. **What was picked in this chat.**
-3. **The kind of work,** in Settings.
+**A new chat, or one with a local model,** by what's pressed, never by the words:
 
-It's settled when the person presses Send, shown in the header before that, and kept with the message. **If it can't be done
-there when its turn comes, it waits and says so.** It never goes elsewhere by itself.
+1. **It carries a kept site** (an attached tab, or an image from one): here.
+2. **A button with a kind of work** (*Summaries*, *Writing*): as Settings says for that kind. **A pick in the chat doesn't change it.**
+3. **A typed message, *Everything else*:** what the person picked in this chat, else Settings.
 
-*The issue says both "the strictest wins" and "the site, then the chat's own pick, then the kind of work". They differ when
-Summaries stay here and the person picked Claude in this chat. I've taken the second: the pick is newer and nearer.*
+- **Only a real pick counts:** someone chose an app in the chat's menu. The app a new chat starts with isn't a pick. So it's recorded.
+- **A button set to *here*, in a chat that's with the cloud,** has two honest ends: the answer is made here in a chat of its own, or
+  the page goes to the cloud. So it always gets the card, with the page on it.
+- **A button that goes somewhere other than the header says names it:** *Summarize on this computer*, *Draft with Claude*.
+
+It's settled when the person presses Send, and kept with the message. **If it can't be done there when its turn comes, it waits and
+says so.** It never goes elsewhere by itself.
 
 ## The card
 
-*Write this with Claude Code? So far, this chat has stayed on this computer. Choose what to send:*
+*Write this with Claude Code? So far, this chat has stayed on this computer. Choose what to send:* (the first sentence only when
+`left` isn't set)
 
-- **What's on it:** the request, and each earlier item that cloud app hasn't been given and that isn't kept. Each has its size
-  in words, and opens to show exactly what would go. The whole page is last, and not ticked.
-- **What's ticked is what goes.** Chord builds the text as the card opens and sends that, not a fresh reading. If something
-  changed meanwhile (a new answer, a site now kept), the card is made again, and the earlier press does nothing.
-- **The page, ticked,** is read once by Chord and sent as text. **Not ticked, it's refused** to that message, whatever the chat
-  may read. Later messages ask as any read does.
-- ***Write it here*** has the focus. *Send to Claude* does nothing for its first 500 ms, and Enter in the message box is never
-  its yes, as with the cards there are.
-- **Again only for something new.** What was left unticked isn't asked about again by itself.
+- **What's on it:** the request, and each earlier item that app hasn't been given, or isn't known to have been, and that isn't kept.
+  Each has its size in words, and opens to show exactly what would go. The whole page is last, and not ticked.
+- **What's ticked is what goes.** Chord builds the text as the card opens and sends that, not a fresh reading. If something changed
+  meanwhile (a new answer, a site now kept), the card is made again, and the earlier press does nothing.
+- **The page, ticked,** is read once by Chord and sent as text. **Not ticked, it stays refused** (above). Its *Attached:* line isn't
+  sent either: an unticked page's site and title aren't for the app.
+- ***Write it here*** has the focus. *Send to Claude* does nothing for its first 500 ms, and Enter in the message box is never its
+  yes, as with the cards there are.
+- **Again only for something new.** What was left unticked isn't asked about again by itself. The card can always be opened from the
+  chat's menu, to tick it after all.
 - **On a kept site** there's no *Send*: *This stays on this computer*, with *Change for this site* and *Write it here*.
 
 ## What it says, and when that's true
 
 | It says | Only when |
 | --- | --- |
-| *On this computer*, green, in the header | The next message goes to a model Chord has just found here (#711's check), **and nothing in this chat has ever been sent** |
-| *Local · gemma4*, not green | The same, in a chat that has sent something |
+| *On this computer*, green, in the header | The next message goes to a model Chord has just found here (#711's check), **and `left` isn't set** |
+| *Local · gemma4*, not green | The same, with `left` set |
 | *Claude Code* or *Codex* | The next message goes there |
-| *Made on this computer. Nothing was sent.* | `by` is here, and `sent` is empty. It's worked out each time and never stored |
+| *Made on this computer. Nothing was sent.* | `by` is here, **`sent` is known to be empty** for the answer and for the question, and each read behind it was made here |
+| *Made on this computer.* | `by` is here, and any of that isn't known |
 | *Made on this computer. Sent to Claude Code on 3 December.* | The person later ticked that answer |
 
-*Nothing was sent* is about the question, the pages and the answer. Reading a tab that's asleep still loads it from its site.
+They're worked out each time and never stored. One line under an answer is enough. *Nothing was sent* is about the question, the
+pages and the answer. Reading a tab that's asleep still loads it from its site.
 
 ## Slices
 
@@ -137,39 +186,69 @@ Each is true by itself: nothing it says needs a later one.
 
 | | What | Where | About |
 | --- | --- | --- | --- |
-| **1a** | **Nothing goes by itself.** `by`, `from` and `sent`; `toCloud()` and its type; a session, permissions and memory for each app; the queue, retry, edit, *Make it with Codex* and a lost session through it. The card, with the request and the earlier answers. The header's label | main, data, the panel | 700 lines |
-| **1b** | The whole page on the card; the line under an answer; *Draft a reply* and *Ask more* | the panel, main | 300 |
-| **2** | **The kinds of work:** four rows in Settings, and each button's kind | core, Settings, the panel | 350 |
-| **3** | **Sites kept here:** the fifth row, the list a cloud session gets, the refusals, old chats and saved sessions, pictures and frames, agents and Effects | core, main, control, Settings | 600 |
+| **1a** | **The record and the two ways out, with nothing new to see.** `by`, `from`, `sent`, `left`, each with *unknown*. `toCloud()` and `resultForCloud()` with their types, and an address list on every tool result. Each app's own session, permissions and `held`, also after a restart. **#711's stopgap stays on,** so nothing of a local chat goes to the cloud yet. A seeded simulation (below) | main, data, control | 600 lines |
+| **1b** | **The card and the labels, in the stopgap's place.** The request and the earlier items on the card, the header's label, the queue, retry, edit and *Make it with Codex* through it | the panel, main | 400 |
+| **1c** | The whole page on the card; the line under an answer; *Draft a reply* and *Ask more* | the panel, main | 300 |
+| **2** | **The kinds of work:** four rows in Settings, each button's kind, its name when it goes elsewhere | core, Settings, the panel | 350 |
+| **3a** | **One list for each audience,** one signal, and the test of every use. Nothing changes for anyone | core, main, control, agents | 250 |
+| **3b** | **Sites kept here:** the fifth row, the refusals, old chats and saved sessions, pictures and frames, agents and Effects | core, main, control, Settings | 500 |
 
-- **1a can't be smaller and true.** A card without the choke point would be one way of several. Without permissions of its
-  own, Claude could read the page that was left unticked.
-- 1a and 3 are tier A. 2 is tier B.
-- **The header label alone isn't a slice:** *On this computer* over a chat that sends its turns at the next switch would be
-  untrue.
+- **1a is the one to get right,** and it can be: with the stopgap on, a mistake in it shows in a test and not in someone's chat.
+- 1a, 1b, 3a and 3b are tier A. 1c and 2 are tier B.
+- **The simulation** plays random turns from a seed: read, answer, switch, tick or not, queue, retry, edit, stop, quit and come back,
+  keep a site, take it off, bring a chat in from a file. Beside it runs a plain model of what each app has been given. After every
+  step: no cloud app has anything that wasn't ticked or that came from a kept site, and no label says more than the model knows. A
+  failure prints its seed.
+
+## When a site is kept
+
+- **A chat whose `from` has that site, or is unknown,** isn't gone on with in the cloud: every message would send the whole session
+  again. The chat says so, and offers a model here, or a new chat. Chats from before this are unknown, so they're refused too: the
+  promise is *never*, and a card that says *Chord can't tell* would be asking the person to guess.
+- **Claude's and Codex's saved copies of such a chat are deleted as the site is kept,** not at the next message, which may never come.
+- **A session that's open or answering** is closed at once. What was read before that has been sent, and the chat says so.
+
+**Settings says what isn't covered,** under the list:
+- a kept site's files and pictures on another address (`files.example.net` for `mail.example.com`);
+- its sign-in, when that's another site;
+- its address inside another site's link, which can carry a name or a search;
+- the same text on another site: a translation, a cached copy;
+- what the person pastes.
 
 ## Other computers, and other versions
 
-- **Kept sites travel by sync and export,** like *Never read*, and join: one added on either computer is kept on both. On one
-  with no local model they simply aren't read by the cloud, and Chord says why.
+- **Kept sites travel by sync and export, one field for each site,** as #495 did for the chords' switches and #736 does for *Never read*:
+  one added on either computer is kept on both, and one taken off is taken off. Here there's no older list to fit in with. On a
+  computer with no local model they simply aren't read by the cloud, and Chord says why.
 - **The kinds of work don't travel.** Which models are here is this computer's.
-- **A chat from a file** can claim anything about itself, so its marks aren't believed: unknown.
-- **An older Chord** doesn't know any of this. One on another computer, or an older version put back on this one, sends as it
-  always did.
+- **A chat from a file** can claim anything about itself, so its marks aren't believed: unknown, with `left` set.
+- **An older Chord** doesn't know any of this. One on another computer, or an older version put back on this one, sends as it always
+  did. The marks it doesn't write are unknown to this one afterwards.
 
-## Questions
+## Settled
 
-To settle in review:
-1. **#711 alone, or with 1a?** I'd hold #711's release for 1a. The stopgap (a cloud app picked in a local chat starts a new
-   chat) is about 30 lines, if it has to go first.
-2. **The order of *pick* and *kind of work*** (above).
-3. **Chats from before this, once a site is kept.** Chord can't always tell what they read. I'd refuse to go on with them in
-   the cloud, and offer a new chat, since the promise is *never*. The softer choice is a card that says Chord can't tell.
+1. **#711 goes first, with the stopgap.** Slice 1b takes its place.
+2. **The chat's pick comes before the kind of work, for typed messages only** (S6 of the review).
+3. **Chats from before a site was kept are refused in the cloud.**
+4. **Green only if nothing was ever sent.**
+5. **One line under the answer is enough.**
 
-About the look:
-4. **Green only while the whole chat has stayed here?** I'd say yes: people will read it as being about the chat.
-5. **A kept site in a chat that's with Claude.** The answer is made here and stays out of Claude's session, so the chat can go
-   on with Claude, which won't know that part. I'd show the line under that answer and nothing more.
+## What the review changed
+
+| | Was | Is |
+| --- | --- | --- |
+| B1 | An unticked page was refused to that message | To that app in that chat, until it's ticked |
+| B2 | Nothing recorded meant *not sent* | *Unknown* is a value: asked about as unsent, labelled as sent. A chat-wide `left` that never clears |
+| B3 | Files weren't mentioned | Unknown, and refused once any site is kept, with everything made from one |
+| B4 | Kept sites were to join *as Never read does*, which dropped sites | One field for each site |
+| B5 | Only what's sent had one way out | Tool results have one too, each with the addresses it came from |
+| S1–S3 | Marks ended at a relaunch, or came after the text | Saved with the draft and its images; saved first; each app gets back its own tabs |
+| S4 | Two places watched the list themselves | One list for each audience, one signal, every use in a table |
+| S5 | A kept tab in a Claude chat was answered here, inside it | It isn't attached, the box says so before Send, and the chat goes on |
+| S6 | A pick in the chat beat every kind of work | Only *Everything else* |
+| S7 | Pictures were marked with their frames from the start | Unknown until the frames are listed |
+| S8 | Slice 1a was everything at once | The record first, with the stopgap on; then the card and the labels |
+| S9 | Only `toCloud()` counted as sending | So do an answer that came from elsewhere and cloud dictation |
 
 ## Not in this
 
