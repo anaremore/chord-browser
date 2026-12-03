@@ -6,7 +6,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Asked } from '../../src/main/dictation/walls';
 import type { FakeContents, FakeView } from './fake-view';
 
-const made = vi.hoisted(() => ({ views: [] as unknown[], ports: [] as unknown[], ask: null as unknown, status: 'granted', loads: true as boolean | Promise<void> }));
+const made = vi.hoisted(() => ({ views: [] as unknown[], ports: [] as unknown[], ask: null as unknown, answers: null as unknown, status: 'granted', loads: true as boolean | Promise<void> }));
 
 vi.mock('electron', async () => {
   const { EventEmitter: Emitter } = await import('node:events');
@@ -23,7 +23,7 @@ vi.mock('electron', async () => {
     setDevicePermissionHandler: v.fn(),
     setSpellCheckerEnabled: v.fn(),
     webRequest: { onBeforeRequest: v.fn() },
-    protocol: { handle: v.fn() },
+    protocol: { handle: (_scheme: string, handler: unknown) => void (made.answers = handler) },
     setProxy: v.fn(async () => undefined),
     clearStorageData: v.fn(async () => undefined),
     resolveProxy: v.fn(async () => 'PROXY 127.0.0.1:9'),
@@ -140,6 +140,15 @@ describe('who may use the microphone', () => {
 });
 
 describe('its walls', () => {
+  it('what it may not ask for has the content policy on it too', async () => {
+    open();
+    await settle();
+    const answers = made.answers as (request: { url: string }) => Promise<Response> | Response;
+    const none = await answers({ url: 'chord://dictation/another.js' });
+    expect([none.status, none.headers.get('content-security-policy'), none.headers.get('x-content-type-options')]).toEqual([404, "default-src 'none'", 'nosniff']);
+  });
+
+
   it('are all there before its page loads', async () => {
     open();
     await settle();
@@ -222,6 +231,18 @@ describe('closed', () => {
     await settle();
     capture.close();
     yes(late);
+    await settle();
+    expect([made.views.length, said]).toEqual([0, []]);
+  });
+
+  it('while its session is sealed: no view', async () => {
+    let sealed!: () => void;
+    vi.mocked(session.fromPartition('').setProxy).mockReturnValueOnce(new Promise((resolve) => (sealed = () => resolve(undefined))));
+    const { capture, said } = open();
+    await settle();
+    expect(sealed).toBeTypeOf('function');
+    capture.close();
+    sealed();
     await settle();
     expect([made.views.length, said]).toEqual([0, []]);
   });

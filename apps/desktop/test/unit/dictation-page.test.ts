@@ -113,6 +113,10 @@ describe('what’s in the page', () => {
     while (block()) more++;
     expect(more + 1).toBe(Math.ceil(2400 / 128));
     expect(said.at(-1)).toBe('finished');
+    // Still called, with sound: it says no more.
+    const count = said.length;
+    expect(worklet.process([[new Float32Array(128).fill(0.5)]])).toBe(false);
+    expect(said).toHaveLength(count);
     const heard = said.slice(0, -1) as Int16Array[];
     expect(heard.flatMap((samples) => [...samples])).toEqual(Array.from({ length: next }, (_, i) => i % 30_000));
     expect(heard.slice(0, -1).every((samples) => samples.length === 1600)).toBe(true);
@@ -128,6 +132,55 @@ describe('what’s in the page', () => {
     // Far under the build with its own glue inside, which would run this script again in each thread.
     expect(engine.length).toBeLessThan(120_000);
     expect(files.get('ort-wasm-simd-threaded.wasm')!.length).toBeLessThan(15_000_000);
+  });
+});
+
+describe('a microphone that stops without a word (capture.ts)', () => {
+  /** The built script, with a track whose count of delivered frames is ours. What it says, and when, in ms. */
+  async function listen(delivered: (ms: number) => number | undefined, track: object = {}) {
+    vi.useFakeTimers();
+    const script = (await microphoneFiles(join(src, 'renderer/dictation-microphone'))).get('capture.js') as string;
+    const started = performance.now();
+    const said: [unknown, number][] = [];
+    const port = { postMessage: (message: unknown) => void said.push([message, performance.now() - started]), onmessage: null };
+    const theTrack = { muted: false, readyState: 'live', ...track, get stats() { const frames = delivered(performance.now() - started); return frames === undefined ? undefined : { deliveredFrames: frames }; } };
+    let begin!: (event: object) => void;
+    const context = vi.fn(function () { return { audioWorklet: { addModule: () => Promise.resolve() }, createMediaStreamSource: () => ({ connect: () => undefined }) }; });
+    new Function('window', 'navigator', 'AudioContext', 'AudioWorkletNode', script)(
+      { addEventListener: (_name: string, listener: typeof begin) => (begin = listener) },
+      { mediaDevices: { getUserMedia: () => Promise.resolve({ getAudioTracks: () => [theTrack] }) } },
+      context,
+      function () { return { port: {} }; },
+    );
+    begin({ ports: [port] });
+    await vi.advanceTimersByTimeAsync(20_000);
+    const timers = vi.getTimerCount();
+    vi.useRealTimers();
+    return { said, timers, context };
+  }
+
+  it.each<[string, (ms: number) => number | undefined, number | null]>([
+    ['it goes on', (ms) => ms, null],
+    ['nothing ever comes: four seconds, for a headset that’s switching', () => 0, 4000],
+    ['it comes late, and goes on', (ms) => Math.max(0, ms - 3500), null],
+    ['it stops after three seconds: two more', (ms) => Math.min(ms, 3000), 5000],
+    ['a browser that doesn’t count: never', () => undefined, null],
+  ])('%s', async (_what, delivered, gone) => {
+    const { said, timers } = await listen(delivered);
+    expect(said.map(([message]) => message)).toEqual(gone === null ? ['open'] : ['open', 'gone']);
+    if (gone !== null) {
+      expect(said[1]![1]).toBeGreaterThanOrEqual(gone);
+      expect(said[1]![1]).toBeLessThanOrEqual(gone + 250);
+      expect(timers).toBe(0);
+    }
+  });
+
+  it('muted or unplugged before it starts: gone at once. And no speakers are opened', async () => {
+    for (const track of [{ muted: true }, { readyState: 'ended' }]) {
+      const { said, context } = await listen((ms) => ms, track);
+      expect(said).toEqual([['open', 0], ['gone', 0]]);
+      expect(context.mock.calls).toEqual([[{ sampleRate: 16_000, sinkId: { type: 'none' } }]]);
+    }
   });
 });
 

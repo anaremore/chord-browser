@@ -28,6 +28,8 @@ class Samples extends AudioWorkletProcessor {
   }
 
   process([input]: Float32Array[][]): boolean {
+    // That was all. It's still called while the microphone is connected.
+    if (this.left !== null && this.left <= 0) return false;
     const heard = input?.[0] ?? [];
     for (const value of heard) {
       this.samples[this.used++] = Math.max(-1, Math.min(1, value)) * 32767;
