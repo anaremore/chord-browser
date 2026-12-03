@@ -183,6 +183,7 @@ const makeDictation = () =>
       chat: (windowId) => assistant?.chatIn(windowId) ?? null,
       models: speechModels(),
       model: modelNow,
+      tidies: () => browser?.store.state.settings.assistant.tidyDictation ?? false,
       after: () => {
         if (modelsHere(speechModels()).here.includes('after')) browser?.store.dispatch({ t: 'settings.set', settings: { assistant: { dictation: 'after' } } });
         else browser?.openSettings('assistant');

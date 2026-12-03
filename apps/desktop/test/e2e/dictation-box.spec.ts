@@ -41,7 +41,7 @@ test.beforeEach(async () => {
   await box.focus();
 });
 
-type Say = ['sign', object] | ['words', { text: string; how: 'all' | 'more' | 'back' }] | ['state', object];
+type Say = ['sign', object] | ['words', { text: string; how: 'all' | 'more' | 'whole' | 'back'; period?: boolean }] | ['state', object];
 /** What main says, each a message of its own, in order. */
 const send = (...all: Say[]) =>
   app.evaluate(({ webContents }, list) => {
@@ -82,6 +82,29 @@ test('the words are over the box, and go in it once: one Undo takes them out, an
   await expect(box).toHaveValue('typed first');
   await undo();
   expect((await box.inputValue()).length).toBeLessThan('typed first'.length);
+});
+
+test('tidied as it ends: the box gets only that, with a period where nothing comes after, and it’s the same one Undo', async () => {
+  const period = true;
+  for (const [typed, writes] of [['Note: ', 'Note: It costs $5.'], ['Note: | and so on', 'Note: It costs $5 and so on']] as const) {
+    const at = typed.indexOf('|');
+    const was = typed.replace('|', '');
+    await box.fill(was);
+    if (at >= 0) await box.evaluate((el: HTMLTextAreaElement, i) => el.setSelectionRange(i, i), at);
+    await begin();
+    await send(more('It costs um'), more(' five dollars'));
+    await expect(live).toContainText('It costs um five dollars');
+    await send(sign('working'), ['words', { text: 'It costs $5', how: 'whole', period }], sign('off'));
+    await expect(box).toHaveValue(writes);
+    await expect.poll(draft).toBe(writes);
+    await undo();
+    await expect(box).toHaveValue(was);
+  }
+  // From a model that writes when you stop.
+  await box.fill('Note:');
+  await begin();
+  await send(sign('working'), ['words', { text: 'It costs $5', how: 'all', period }], sign('off'));
+  await expect(box).toHaveValue('Note: It costs $5.');
 });
 
 test('in place of what’s selected, and ✕ leaves the box as it was, with its selection', async () => {

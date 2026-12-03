@@ -247,6 +247,15 @@ export function AssistantSettings({ snapshot }: { snapshot: SettingsSnapshot }) 
               </button>
             ))}
           </RadioGroup>
+          <div className={styles.group}>
+            <Row
+              label="Tidy up what I say"
+              description="In English: leaves out “um” and “uh”, and writes prices, percentages and web addresses as you’d type them."
+              changed={assistant.tidyDictation !== DEFAULT_SETTINGS.assistant.tidyDictation}
+              onReset={() => set({ tidyDictation: DEFAULT_SETTINGS.assistant.tidyDictation })}
+              control={<Switch label="Tidy up what I say" checked={assistant.tidyDictation} onChange={(tidyDictation) => set({ tidyDictation })} />}
+            />
+          </div>
           <p className={styles.groupNote}>Nemotron Speech Streaming 0.6b: Licensed by NVIDIA Corporation under the NVIDIA Open Model License. Parakeet TDT 0.6b v3 by NVIDIA, CC BY 4.0. Chord uses converted copies.</p>
         </>
       )}

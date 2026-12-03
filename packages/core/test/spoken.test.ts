@@ -5,8 +5,8 @@
 import { describe, expect, it } from 'vitest';
 import { heardWord, tidySpoken as tidyWhole } from '../src/spoken';
 
-/** Its words alone: with more text right after it, it has no say on the last mark. That has rows of its own, below. */
-const tidySpoken = (text: string) => tidyWhole(text, { follows: true });
+/** Its words alone. The last period has rows of its own, below. */
+const tidySpoken = (text: string) => tidyWhole(text).text;
 
 /** [as it was said, as it's written] */
 const CHANGES: Record<string, [string, string][]> = {
@@ -305,9 +305,8 @@ describe('the last period', () => {
     ['I think it is the other one um', 'I think it is the other one.'],
     ['It went up by twenty percent', 'It went up by 20%.'],
   ])('a statement with no mark: %s', (said, writes) => {
-    expect(tidyWhole(said)).toBe(writes);
-    expect(tidyWhole(writes)).toBe(writes);
-    expect(tidyWhole(said, { follows: true })).toBe(writes.slice(0, -1));
+    expect(tidyWhole(said)).toEqual({ text: writes.slice(0, -1), period: true });
+    expect(tidyWhole(writes)).toEqual({ text: writes, period: false });
   });
 
   it.each([
@@ -341,13 +340,13 @@ describe('the last period', () => {
     'Ich bin mit dem Auto und dem Hund da',
     '',
   ])('left as it is: %s', (said) => {
-    expect(tidyWhole(said)).toBe(said);
+    expect(tidyWhole(said)).toEqual({ text: said, period: false });
   });
 
-  it('never any other mark, and only ever the last', () => {
+  it('never after another mark', () => {
     for (const [said] of everything) {
-      const [with_, without] = [tidyWhole(said), tidySpoken(said)];
-      if (with_ !== without) expect(with_.trimEnd()).toBe(`${without.trimEnd()}.`);
+      const { text, period } = tidyWhole(said);
+      if (period) expect(text).toMatch(/[\p{L}\p{N}%]$/u);
     }
   });
 });
@@ -361,6 +360,21 @@ describe('the whole', () => {
     const texts = everything.filter(([said]) => /[.!?]$/u.test(said) && !['Um.', 'Um, uh.', 'Um?', 'Hmm.'].includes(said));
     expect(texts.length).toBeGreaterThan(8);
     for (const [a, writesA] of texts) for (const [b, writesB] of texts) expect(tidySpoken(`${a} ${b}`)).toBe(`${writesA} ${writesB}`);
+  });
+
+  it('words it has no rule for all stay, as they are and in order, whatever is around them: 20,000 in random orders', () => {
+    const kept = ['bread', 'Anna', 'blue', 'gardens', 'walks'];
+    const rest = 'um uh er Um, uh. the The and a to is I with one two five twenty hundred thousand million half point percent percent. per cent dollars dollars, dollar euros pounds pence cents $5 7 2.5 dot com org co uk slash www um… uh? ( “ - . , — … “um” twenty-five 1,000'.split(' ');
+    let seed = 811;
+    const next = (n: number) => (seed = (seed * 48_271) % 2_147_483_647) % n;
+    const plain = (text: string) => text.match(/bread|anna|blue|gardens|walks/giu) ?? [];
+    for (let i = 0; i < 20_000; i++) {
+      const said = Array.from({ length: 1 + next(14) }, () => (next(5) === 0 ? kept[next(kept.length)]! : rest[next(rest.length)]!)).join(' ');
+      const { text } = tidyWhole(said);
+      // (An address's name is in small letters, and an um before a word gives it its capital.)
+      expect(plain(text).join(' ').toLowerCase(), said).toBe(plain(said).join(' ').toLowerCase());
+      expect(text.length, said).toBeLessThanOrEqual(said.length);
+    }
   });
 
   it('a long one takes a moment at most: no rule looks back at all of it', () => {

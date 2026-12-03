@@ -374,15 +374,15 @@ const written = (word: Word): string => word.open + word.core + word.close;
 
 /**
  * All of a dictation, once it has ended, as it's written. Text in another language keeps its hesitations, which are words there.
- * With a period at the end where it's plainly a statement that has no mark, but not if more text comes right after it (`follows`).
+ * `period`: it's plainly a statement with no mark at its end. One goes there if nothing comes after it, which is the box's to know.
  */
-export function tidySpoken(text: string, { follows = false }: { follows?: boolean } = {}): string {
+export function tidySpoken(text: string): { text: string; period: boolean } {
   const all = wordsOf(text);
   const end = /\s*$/u.exec(text)![0];
   const words = english(all) ? withoutHesitations(all) : all.map((word) => ({ ...word }));
   // Nothing else was said: that's the answer, then.
-  if (words.length === 0) return text;
-  const period = !follows && wantsPeriod(words);
+  if (words.length === 0) return { text, period: false };
+  const period = wantsPeriod(words);
 
   for (let at = 0; at < words.length; at++) {
     const address = words[at + 1] && addressAt(words, at);
@@ -396,6 +396,5 @@ export function tidySpoken(text: string, { follows = false }: { follows?: boolea
     at = found.from;
   }
   // An address is for clicking, and a mark may be taken for part of it.
-  if (period && !/[./]\p{L}/u.test(words.at(-1)!.core)) words.at(-1)!.close = '.';
-  return words.map((word) => word.gap + written(word)).join('') + end;
+  return { text: words.map((word) => word.gap + written(word)).join('') + end, period: period && end === '' && !/[./]\p{L}/u.test(words.at(-1)!.core) };
 }

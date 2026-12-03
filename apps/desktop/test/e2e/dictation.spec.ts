@@ -16,7 +16,7 @@ failOnMainErrors();
 test.skip(process.env['XDG_SESSION_TYPE'] === 'wayland', 'Listening needs a window with the keyboard.');
 
 /** The model's list of words, and a worker that writes them down for any sound. */
-const TOKENS = ['▁with', '▁the', '▁other', '▁one', '.', '<blk>'].map((token, i) => `${token} ${i}`).join('\n');
+const TOKENS = ['▁with', '▁the', '▁other', '▁one', '.', '▁is', '▁um', '▁five', '▁dollars', '<blk>'].map((token, i) => `${token} ${i}`).join('\n');
 const WORKER = `postMessage('up'); addEventListener('message', (e) => { const port = e.ports[0]; port.onmessage = ({ data }) => {
   if (data.forget) return;
   if (!data.samples) return port.postMessage({ says: 'ready' });
@@ -472,6 +472,37 @@ test('both models are here: Settings says which is used, and another is used fro
   await expect(box).toHaveValue('');
   await press('Enter');
   await expect(box).toHaveValue('with');
+});
+
+for (const live of [true, false]) test(`a price and an um${live ? ', which show as you talk,' : ''} are tidied once it ends, in the same Undo, until it’s off in Settings`, async () => {
+  const worker = live ? LIVE_WORKER.replace('[[0], [1], [2], [3], [4]]', '[[1, 2, 3], [5, 6, 7], [8]]') : WORKER.replace('[0, 1, 2, 3, 4]', '[1, 2, 3, 5, 6, 7, 8]');
+  await open(true, { live, worker });
+  const say = async () => {
+    await box.fill('Note:');
+    await click(panel.getByRole('button', { name: 'Dictate' }));
+    if (live) await expect(panel.locator('[data-live-words]')).toHaveText('Note: the other one is um five dollars');
+    else await expect(panel.getByText('0:01')).toBeVisible();
+    await press('Enter');
+    await expect(box).toBeEditable();
+  };
+  await say();
+  await expect(box).toHaveValue('Note: the other one is $5.');
+  await shell.evaluate(() => document.execCommand('undo'));
+  await expect(box).toHaveValue('Note:');
+
+  await runAction(shell, 'app.settings');
+  const settings = await pageWhere(app, isSettings);
+  await settings.getByRole('navigation').getByText('Assistant', { exact: true }).click();
+  const tidy = settings.getByRole('switch', { name: 'Tidy up what I say' });
+  await expect(tidy).toBeChecked();
+  await tidy.scrollIntoViewIfNeeded();
+  await settings.screenshot({ path: join(capturesDir, 'dictation-tidy.png') });
+  await tidy.click();
+  await expect(tidy).not.toBeChecked();
+  await closeSettings(app);
+  await app.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows()[0]!.focus());
+  await say();
+  await expect(box).toHaveValue('Note: the other one is um five dollars');
 });
 
 for (const live of [false, true]) test(`with the real model, when it’s here: what a recording says is in the box${live ? ', as it’s said' : ''}`, async () => {

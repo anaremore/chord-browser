@@ -176,6 +176,7 @@ async function run(sim: Sim): Promise<void> {
       if (!offered) owed = leftWords(from) || null;
       for (let block = 0; block < from.sent / 160; block++) check(there.has(block) || from.put.has(block) || from.left.has(block) || from.silent.has(block), `block ${block} of ${from.sent / 160} was heard, and isn’t in the words`);
     },
+    tidies: () => true,
     takeBack: () => check(false, 'words taken back that never were in the box'),
   }, { packaged: false })!;
 

@@ -34,7 +34,7 @@ function setup({ takes = 'pieces' as 'pieces' | 'steps' | 'all' } = {}) {
   const given: Given[] = [];
   const words: [DictationPlace, string][] = [];
   const signs = new Map<string, DictationSign>();
-  const world = { may: true, throws: false, atOnce: null as ((heard: Heard) => void) | null };
+  const world = { may: true, throws: false, tidies: true, atOnce: null as ((heard: Heard) => void) | null };
   const writer = {
     takes,
     warm: vi.fn((session: number) => void log.push(`warm ${session}`)),
@@ -53,11 +53,12 @@ function setup({ takes = 'pieces' as 'pieces' | 'steps' | 'all' } = {}) {
       return made;
     },
     writer: () => writer,
+    tidies: () => world.tidies,
     show: (place, sign) => {
       if (sign.is !== 'listening' || signs.get(place.window)?.is !== 'listening') log.push(`${place.window} ${sign.is}`);
       signs.set(place.window, sign);
     },
-    put: (place, text, how) => void words.push([place, `${{ all: '', more: '+', whole: '=' }[how]}${text}`]),
+    put: (place, text, how, period) => void words.push([place, `${{ all: '', more: '+', whole: '=' }[how]}${text}${period ? ' [.]' : ''}`]),
     takeBack: (place) => void words.push([place, '-']),
   };
   const dictation = Dictation.make(deps, { packaged: false })!;
@@ -441,8 +442,8 @@ describe('words with no speech behind them', () => {
   it('a box that ends it as the words land: nothing more is shown of it', async () => {
     const t = setup();
     const put = t.deps.put;
-    t.deps.put = (place, text, how) => {
-      put(place, text, how);
+    t.deps.put = (...said) => {
+      put(...said);
       t.dictation.cancelAll();
     };
     t.talk(12);
@@ -896,6 +897,24 @@ describe('words for the box', () => {
   ])('%j', (pieces, text) => expect(tidy(pieces)).toBe(text));
 });
 
+describe('a model that writes when you stop', () => {
+  it.each([
+    [true, 'So it was $5 for the other [.]'],
+    [false, 'So um it was five dollars for the other'],
+  ])('its words are tidied: %s', async (tidies, writes) => {
+    const t = setup();
+    t.world.tidies = tidies;
+    // In two pieces, and the price is in both.
+    t.talk(DICTATION_PIECE_SECONDS + 2);
+    t.done();
+    expect(t.given).toHaveLength(2);
+    t.given[0]!.says('So um it was five');
+    t.given[1]!.says('dollars for the other');
+    await settle();
+    expect([t.words, t.sign()]).toEqual([[[A, writes]], { is: 'off' }]);
+  });
+});
+
 describe('words as you talk', () => {
   /** Sound for `n` steps: the first is 0.7 s, then 1.12 s each. */
   const seconds = (n: number) => Math.ceil((stepEnd(n - 1) / DICTATION_RATE) * 10) / 10;
@@ -1055,6 +1074,38 @@ describe('words as you talk', () => {
     for (const given of t.given.slice(1)) given.says(given.piece === 1 ? '6.' : '', given.piece === 1);
     await settle();
     expect([t.words.map(([, text]) => text), t.sign()]).toEqual([['+It costs less than$', '+6.', '=It costs less than $6.'], { is: 'off' }]);
+  });
+
+  it.each([
+    ['tidied', true, '=It’s the other one for $5 [.]'],
+    ['not tidied, as you chose', false, null],
+  ])('%s: what you said, once it ends', async (_what, tidies, whole) => {
+    const t = steps();
+    t.world.tidies = tidies;
+    t.talk(seconds(2));
+    // As it was when you started.
+    t.world.tidies = !tidies;
+    t.given[0]!.says(' It’s the other');
+    t.given[1]!.says(' one um for');
+    t.done();
+    for (const given of t.given.slice(2)) given.says(given.piece === 2 ? ' five dollars' : '');
+    await settle();
+    expect([t.words.map(([, text]) => text), t.sign()]).toEqual([['+It’s the other', '+ one um for', '+ five dollars', ...(whole ? [whole] : [])], { is: 'off' }]);
+  });
+
+  it('a period alone is worth the whole once more, and there’s none where words are offered to come after it', async () => {
+    for (const offered of [false, true]) {
+      const t = steps();
+      t.talk(seconds(12));
+      t.given[0]!.says(' I saw that it is the other one');
+      for (const given of t.given.slice(1)) given.says('', false);
+      t.given.at(-1)!.says(offered ? ' um yeah' : '', false);
+      t.done();
+      for (const given of t.given.slice(12)) given.says(offered && given.piece === 12 ? ' and this is um for five dollars' : '', false);
+      await settle();
+      expect(t.words.map(([, text]) => text)).toEqual(['+I saw that it is the other one', ...(offered ? [] : ['=I saw that it is the other one [.]'])]);
+      if (offered) expect(t.sign()).toMatchObject({ is: 'failed', why: 'part', left: 'and this is for $5' });
+    }
   });
 
   it('nothing but noise: nothing in the box, and its words are offered', async () => {

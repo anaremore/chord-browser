@@ -66,7 +66,7 @@ function setup() {
       return [id, { id, shell: { webContents }, window: { isFocused: () => world.focused }, get isPrivate() { return world.private; } }];
     }),
   );
-  const deps = { proxies: 'the proxies' as never, presses, window: (id: string) => windows[id] as never, chat: (id: string) => world.chats[id] ?? null, models, model: () => modelInUse(world.kind, modelsHere(models)), engine: '/engine', microphone: '/microphone', after: () => void world.asked++ };
+  const deps = { proxies: 'the proxies' as never, presses, window: (id: string) => windows[id] as never, chat: (id: string) => world.chats[id] ?? null, models, model: () => modelInUse(world.kind, modelsHere(models)), tidies: () => false, engine: '/engine', microphone: '/microphone', after: () => void world.asked++ };
   const service = DictationService.make(deps)!;
   const press = (id = 'w1') => windows[id]!.shell.webContents.emit('before-mouse-event', {}, { type: 'mouseDown' });
   const signs = (id = 'w1') => windows[id]!.shell.webContents.sent.filter(([channel]) => channel === 'dictation:sign').map(([, sign]) => sign.is);
@@ -356,17 +356,17 @@ describe('words as you talk, in the window', () => {
   it('its engine is given steps, and the words go as more', async () => {
     const t = await live();
     expect([t.step.piece, t.step.samples.length, t.step.before.length]).toEqual([0, 19_400, 0]);
-    expect(t.all()).toEqual([{ text: 'hello', how: 'more' }]);
+    expect(t.all()).toEqual([{ text: 'hello', how: 'more', period: false }]);
   });
 
   it('cancelled, they’re taken back there; in another chat by then, they aren’t', async () => {
     const t = await live();
     t.service.act('w1', 'cancel');
-    expect([t.all(), t.all('w2')]).toEqual([[{ text: 'hello', how: 'more' }, { text: '', how: 'back' }], []]);
+    expect([t.all(), t.all('w2')]).toEqual([[{ text: 'hello', how: 'more', period: false }, { text: '', how: 'back', period: false }], []]);
     const other = await live();
     other.world.chats['w1'] = 'another';
     other.service.act('w1', 'cancel');
-    expect(other.all()).toEqual([{ text: 'hello', how: 'more' }]);
+    expect(other.all()).toEqual([{ text: 'hello', how: 'more', period: false }]);
   });
 
   it('*Write when I stop instead*: this one is written to its end, and then the other model is taken', async () => {

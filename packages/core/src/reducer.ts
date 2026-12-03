@@ -2246,6 +2246,7 @@ function run(draft: Draft<State>, cmd: Command, ctx: Context, effects: Effect[])
         if (assistant.acting !== undefined && current.acting !== assistant.acting) current.acting = assistant.acting;
         if (assistant.actSites) current.actSites = cleanActSites(assistant.actSites);
         if (assistant.dictation !== undefined && current.dictation !== assistant.dictation) current.dictation = assistant.dictation;
+        if (assistant.tidyDictation !== undefined && current.tidyDictation !== assistant.tidyDictation) current.tidyDictation = assistant.tidyDictation;
       }
       const { separateSignIns, onboarded } = cmd.settings;
       if (separateSignIns !== undefined && draft.settings.separateSignIns !== separateSignIns) draft.settings.separateSignIns = separateSignIns;

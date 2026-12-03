@@ -13,6 +13,7 @@
  * - The words go once, to the box it started in. Nothing that comes late, for another dictation or after its end, counts.
  */
 import { DICTATION_MAX_SECONDS, DICTATION_RATE, dictationBuilt, type DictationProblem, type DictationSign } from '@chord/core';
+import { tidySpoken } from '@chord/core/spoken';
 import { HeldAudio } from './audio';
 import { EngineError, type EnginePiece, type Written } from './engine';
 import { STEP, stepCame, stepEnd, stepSound } from './steps';
@@ -64,9 +65,11 @@ export interface DictationDeps {
   /** Opens the microphone. What it says may come at once. Throws if there's no way to. */
   capture(heard: Heard): Capture;
   writer(): Writer;
+  /** What's said is tidied as it ends: *Tidy up what I say*, as it is when you start. */
+  tidies(): boolean;
   show(place: DictationPlace, sign: DictationSign): void;
-  /** Words for the box: `all` of them at the cursor, `more` after the last ones as you talk, or the `whole` of those, tidied, as it ends. */
-  put(place: DictationPlace, text: string, how: 'all' | 'more' | 'whole'): void;
+  /** Words for the box: `all` of them at the cursor, `more` after the last ones as you talk, or the `whole` of those, tidied, as it ends. `period`: one belongs at their end, if nothing comes after them there. */
+  put(place: DictationPlace, text: string, how: 'all' | 'more' | 'whole', period: boolean): void;
   /** You cancelled: what came of it as you talked is taken out again. */
   takeBack(place: DictationPlace): void;
 }
@@ -128,6 +131,7 @@ interface Piece {
 interface Session {
   readonly place: DictationPlace;
   readonly writer: Writer;
+  readonly tidies: boolean;
   readonly audio: HeldAudio;
   /** What the writer knows it by: another for each try, so an old one's answers are nobody's. */
   id: number;
@@ -186,7 +190,7 @@ export class Dictation {
     // Someone told that the last one is over may have started another.
     if (this.session) return 'no';
     // A copy: the words go where it was started, whatever the caller does with its own.
-    const session: Session = { place: { ...place }, writer, audio: new HeldAudio(), id: ++this.ids, is: 'asking', capture: null, closed: false, pieces: [], said: '', seen: 0, behind: 0, slow: false, cut: 0, problem: null, left: '', focused: true, alone: null, stall: null, timer: null };
+    const session: Session = { place: { ...place }, writer, tidies: this.deps.tidies(), audio: new HeldAudio(), id: ++this.ids, is: 'asking', capture: null, closed: false, pieces: [], said: '', seen: 0, behind: 0, slow: false, cut: 0, problem: null, left: '', focused: true, alone: null, stall: null, timer: null };
     session.timer = setTimeout(() => this.fail(session, 'missing', false), ASK_MS);
     this.session = session;
     // The sign first: the microphone never opens with nothing to show for it.
@@ -278,8 +282,8 @@ export class Dictation {
     if (session?.is !== 'failed') return false;
     if (session.left) {
       try {
-        if (session.said) this.deps.put(session.place, follow(session.said, ` ${session.left}`), 'more');
-        else this.deps.put(session.place, session.left, 'all');
+        if (session.said) this.deps.put(session.place, follow(session.said, ` ${session.left}`), 'more', false);
+        else this.deps.put(session.place, session.left, 'all', false);
       } catch {
         // Not in the box, and still offered.
         return false;
@@ -485,7 +489,7 @@ export class Dictation {
       const words = follow(session.said, text);
       if (!words) continue;
       try {
-        this.deps.put(session.place, words, 'more');
+        this.deps.put(session.place, words, 'more', false);
       } catch {
         // Not in the box. They're written down, and Try again puts them there.
         session.problem ??= 'engine';
@@ -511,19 +515,22 @@ export class Dictation {
     }
     const words = (speech: boolean) => {
       const texts = session.pieces.filter((piece) => (steps ? !!piece.put : piece.speech) === speech).map((piece) => piece.text!);
-      return tidy(steps ? [texts.join('')] : texts);
+      const all = tidy(steps ? [texts.join('')] : texts);
+      return session.tidies ? tidySpoken(all) : { text: all, period: false };
     };
-    const text = words(true);
+    const { text, period } = words(true);
     // It may have been a whisper, so it's offered. The sound isn't needed for it, and goes.
-    const left = words(false);
+    const left = words(false).text;
+    // What's offered would come after it.
+    const ends = period && !left;
     if (!text) {
       session.left = left;
       return this.fail(session, 'nothing', false);
     }
     try {
-      if (!steps) this.deps.put(session.place, text, 'all');
+      if (!steps) this.deps.put(session.place, text, 'all', ends);
       // What showed as you talked is as it came; what stays is tidied, once.
-      else if (text !== session.said.trim()) this.deps.put(session.place, text, 'whole');
+      else if (ends || text !== session.said.trim()) this.deps.put(session.place, text, 'whole', ends);
     } catch {
       // They're not in the box, and they're written down: Try again puts them there.
       return this.fail(session, 'engine', true);

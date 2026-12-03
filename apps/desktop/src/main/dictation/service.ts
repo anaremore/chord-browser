@@ -33,6 +33,8 @@ export interface DictationServiceDeps {
   /** The models' folder, and the one that's used now; null when there's none. */
   models: string;
   model(): DictationKind | null;
+  /** *Tidy up what I say*. */
+  tidies(): boolean;
   /** The other way to write is chosen, if its model is here; otherwise Settings is opened where it's chosen. */
   after(): void;
   /** The folders with the pages' own files, in the app. */
@@ -148,17 +150,18 @@ export class DictationService {
         },
         capture: (heard) => openMicrophone({ app: deps.microphone, proxies: deps.proxies }, heard),
         writer: () => engines.get(deps.model()!),
+        tidies: deps.tidies,
         show: (place, sign) => {
           send(shellOf(place), 'dictation:sign', sign);
           if (sign.is === 'off' || sign.is === 'failed') ended();
         },
-        put: (place, text, how) => {
+        put: (place, text, how, period) => {
           const contents = shellOf(place);
           if (deps.chat(place.window) !== place.chat) throw new Error('another chat is open');
-          send(contents, 'dictation:words', { text, how });
+          send(contents, 'dictation:words', { text, how, period });
         },
         takeBack: (place) => {
-          if (deps.chat(place.window) === place.chat) send(shellOf(place), 'dictation:words', { text: '', how: 'back' });
+          if (deps.chat(place.window) === place.chat) send(shellOf(place), 'dictation:words', { text: '', how: 'back', period: false });
         },
       },
       { packaged: app.isPackaged },

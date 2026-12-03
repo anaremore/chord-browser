@@ -109,6 +109,7 @@ async function run(sim: Sim): Promise<void> {
           talk.box.push(n);
         }
       },
+      tidies: () => true,
       takeBack: (place) => {
         const talk = talks.at(-1)!;
         check(cancelling === place.window && talk.box.length > 0 && talk.ended === null, 'taken out only when you cancel, and once');
