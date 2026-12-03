@@ -27,7 +27,7 @@ function ollamaDescription(models: AssistantProviderInfo['models']): string {
 /** The two ways dictation writes, by what they do for you (S21). */
 const WRITES: Readonly<Record<DictationKind, { name: string; hint: string; needs: string }>> = {
   live: { name: 'Shows words as you talk', hint: 'English. Better where it’s noisy.', needs: '660 MB. Takes 1 GB of memory while you dictate.' },
-  after: { name: 'Writes when you stop', hint: 'English and 24 other European languages. Better with strong accents.', needs: '670 MB. Takes 1.2 GB of memory while you dictate.' },
+  after: { name: 'Writes when you stop', hint: 'English and 24 other European languages.', needs: '670 MB. Takes 1.2 GB of memory while you dictate.' },
 };
 
 export function AssistantSettings({ snapshot }: { snapshot: SettingsSnapshot }) {
