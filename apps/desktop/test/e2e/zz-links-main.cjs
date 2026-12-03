@@ -1,80 +1,55 @@
-// #712's third check (S2 of the design review): each way in, its events, in order, with the frame; and whose click main can know of. Windows shown: real input needs it.
-const { app, BrowserWindow, session } = require('electron');
+// #712's last check: a new tab's link (target=_blank, window.open). A hidden page is let be made, as Chord's createWindow route does, and closed at once after: who does its first navigation say started it, and where does the request come?
+const { app, BrowserWindow, WebContentsView, session } = require('electron');
 const { createServer } = require('node:http');
 const fs = require('node:fs'), path = require('node:path');
-const OUT = process.env.PROBE_OUT, S = 'chordprobe';
+const OUT = process.env.PROBE_OUT, S = 'testprogram';
 const say = (w) => fs.appendFileSync(path.join(OUT, 'out.txt'), w + '\n');
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const within = (p, ms) => Promise.race([p, wait(ms).then(() => { throw new Error(`no answer in ${ms} ms`); })]);
-app.setPath('userData', path.join(OUT, 'ud'));
-app.on('window-all-closed', () => {});
+app.setPath('userData', path.join(OUT, 'ud')); app.on('window-all-closed', () => {});
 async function main() {
   await app.whenReady(); say(`versions ${process.versions.electron} ${process.platform} ${process.arch}`);
   const pages = {};
-  const server = createServer((q, r) => { const u = new URL(q.url, 'http://x');
-    if (u.pathname === '/to') { r.writeHead(302, { location: u.searchParams.get('u') }); return r.end(); }
-    r.setHeader('content-type', 'text/html; charset=utf-8'); r.end(pages[u.pathname] ?? '<p>empty'); });
+  const server = createServer((q, r) => { const u = new URL(q.url, 'http://x'); r.setHeader('content-type', 'text/html; charset=utf-8'); r.end(pages[u.pathname] ?? '<p>empty'); });
   await new Promise((d) => server.listen(0, '127.0.0.1', d));
   const port = server.address().port, A = `http://a.localhost:${port}`, B = `http://b.localhost:${port}`;
-  const full = 'style="position:fixed;inset:0;width:100%;height:100%;border:0"';
-  const L = (u, x = '') => `<a ${full.replace('border:0', 'display:block;background:#eee')} ${x} href="${u}">x</a>`;
-  const F = (src, x = '') => `<iframe ${full} ${x} src="${src}"></iframe>`;
-  // [name, A's page, the frame's page, input: click | key | '' , ms]
-const T = `<a style="position:fixed;inset:0" href="#">x</a>`;
-  // [name, A's page, B's page, what's done]
+  const link = (x = '') => `<a id=a href="${S}:c" target=_blank ${x}>x</a>`, go = 'a.click();1';
   const cases = [
-    ['(first window, not a case)', T, '', 'click'],
-    ['a link, a click', L(`${S}:c`), '', 'click'],
-    ['a link, Enter', L(`${S}:c`, 'id=a') + '<script>a.focus()</script>', '', 'key'],
-    ['a frame of B sends the top page, with a click', F(`${B}/f`), '', async (c) => c.mainFrame.frames[0].executeJavaScript(`top.location.href='${S}:c';1`, true)],
-    ['the same, and the page removes the frame at once', F(`${B}/f`) + `<script>addEventListener('message',()=>document.querySelector('iframe').remove())</script>`, '', async (c) => c.mainFrame.frames[0].executeJavaScript(`top.location.href='${S}:c';top.postMessage(1,'*');1`, true)],
-    ['a frame of B inside a frame of B: it sends the top page, and B removes it at once', F(`${B}/f`), `<iframe src="/g"></iframe>`, async (c) => { const f = c.mainFrame.frames[0]; await f.executeJavaScript(`addEventListener('message',()=>document.querySelector('iframe').remove());1`); return f.frames[0].executeJavaScript(`top.location.href='${S}:c';parent.postMessage(1,'*');1`, true); }],
-    ['the same, removed in the same script', F(`${B}/f`), `<iframe src="/g"></iframe>`, async (c) => c.mainFrame.frames[0].executeJavaScript(`const g=document.querySelector('iframe');g.contentWindow.top.location.href='${S}:c';g.remove();1`, true)],
-    ['another tab (B, which opened this one) sets its location', 'x', '', 'opener'],
-    ['the same, and B closes itself at once', 'x', '', 'openerclose'],
+    ['A, target=_blank', link(), '', 'page', go],
+    ['A, target=_blank rel=opener', link('rel=opener'), '', 'page', go],
+    ['A, target=_blank rel=noreferrer', link('rel=noreferrer'), '', 'page', go],
+    ['A, window.open', 'x', '', 'page', `window.open('${S}:c');1`],
+    ['A, window.open noopener', 'x', '', 'page', `window.open('${S}:c','_blank','noopener');1`],
+    ['A, window.open with a size', 'x', '', 'page', `window.open('${S}:c','n','width=200,height=200');1`],
+    ['A, window.open(about:blank), then its location', 'x', '', 'page', `const w=window.open('about:blank');setTimeout(()=>{w.location.href='${S}:c'},100);1`],
+    ['a frame of B, target=_blank', `<iframe src="${B}/f"></iframe>`, link(), 'frame', go],
+    ['a frame of B, target=_blank rel=noreferrer', `<iframe src="${B}/f"></iframe>`, link('rel=noreferrer'), 'frame', go],
+    ['a frame of B, window.open noopener', `<iframe src="${B}/f"></iframe>`, 'x', 'frame', `window.open('${S}:c','_blank','noopener');1`],
+    ['a frame of B, and it goes at once', `<iframe src="${B}/f"></iframe><script>addEventListener('message',()=>document.querySelector('iframe').remove())</script>`, link(), 'frame', `a.click();top.postMessage(1,'*');1`],
+    ['a sandboxed frame at A (allow-scripts allow-popups)', `<iframe sandbox="allow-scripts allow-popups" src="/f"></iframe>`, link(), 'frame', go],
+    ['a sandboxed frame at A (allow-scripts)', `<iframe sandbox="allow-scripts" src="/f"></iframe>`, link(), 'frame', go],
+    ['a frame of A, target=_blank', `<iframe src="/f"></iframe>`, link(), 'frame', go],
   ];
   let n = 0;
-  for (const [name, page, frame, input, ms] of cases) {
-    const ses = session.fromPartition(`p${n++}`); const ev = []; const t0 = { at: 0 };
-    const at = () => `${String(Math.round(performance.now() - t0.at)).padStart(5)} ms `;
+  for (const how of ['createWindow, closed as it is made', 'createWindow, kept 1 s']) for (const [name, page, frame, where, code] of cases) {
+    const ses = session.fromPartition(`p${n++}`), ev = []; let t0 = 0; const at = () => `${String(Math.round(performance.now() - t0)).padStart(5)} ms `;
     const short = (u) => String(u).replaceAll(`:${port}`, '').replaceAll('http://a.localhost', 'A').replaceAll('http://b.localhost', 'B').slice(0, 70);
-    const ids = new Map(); const fr = (f) => { try { if (!f) return String(f); const k = `${f.processId}/${f.frameTreeNodeId}`; if (!ids.has(k)) ids.set(k, ids.size); return `#${ids.get(k)} ${short(f.origin)}${f.parent ? ' frame' : ' top'}`; } catch { return 'gone'; } };
-    const w = new BrowserWindow({ show: true, width: 420, height: 340, x: 20, y: 20, webPreferences: { session: ses, sandbox: true, backgroundThrottling: false } });
-    const c = w.webContents; const inter = (u) => /^(chordprobe|mailto):|\/to\?/.test(u);
-    ses.setPermissionRequestHandler((_c, p, cb, d) => { ev.push(`${at()}REQUEST ${p} url=${short(d.externalURL)} requestingUrl=${short(d.requestingUrl)} main=${d.isMainFrame} focused=[${fr(c.focusedFrame)}]`); cb(false); });
-    c.on('did-start-navigation', (e) => inter(e.url) && ev.push(`${at()}did-start-navigation ${short(e.url)} frame=[${fr(e.frame)}] by=[${fr(e.initiator)}]`));
-    c.on('will-frame-navigate', (e) => inter(e.url) && ev.push(`${at()}will-frame-navigate ${short(e.url)} frame=[${fr(e.frame)}] by=[${fr(e.initiator)}]`));
-    c.on('will-navigate', (e) => inter(e.url) && ev.push(`${at()}will-navigate ${short(e.url)}`));
-    c.on('will-redirect', (e) => inter(e.url) && ev.push(`${at()}will-redirect ${short(e.url)} frame=[${fr(e.frame)}] by=[${fr(e.initiator)}]`));
-    c.on('did-frame-navigate', (_e, u, _s, _t, m) => t0.on && ev.push(`${at()}did-frame-navigate ${short(u)} main=${m}`));
-    c.on('did-fail-load', (_e, code, _d, u, m) => ev.push(`${at()}did-fail-load ${code} ${short(u)} main=${m}`));
-    c.on('did-fail-provisional-load', (_e, code, _d, u, m) => ev.push(`${at()}did-fail-provisional-load ${code} ${short(u)} main=${m}`));
-    c.on('input-event', (_e, i) => /mouseDown|mouseUp|rawKeyDown|keyDown/.test(i.type) && ev.push(`${at()}heard input-event ${i.type}`));
-    c.on('before-mouse-event', (_e, i) => /mouseDown|mouseUp/.test(i.type) && ev.push(`${at()}heard before-mouse-event ${i.type} focused=[${fr(c.focusedFrame)}]`));
-    c.on('before-input-event', (_e, i) => i.type === 'keyDown' && ev.push(`${at()}heard before-input-event ${i.key} focused=[${fr(c.focusedFrame)}]`));
-    pages['/g'] = 'g'; pages['/p'] = page; pages['/f'] = frame; t0.at = performance.now();
-    await within(w.loadURL(`${A}/p`), 6000).catch((e) => ev.push(`load ${String(e).slice(0, 80)}`));
-    if (typeof input === 'function') { await wait(700); t0.on = true; ev.push(`${at()}-- script: ${await within(input(c), 3000).catch((e) => short(e.message))}`); }
-    else if (input.startsWith?.('opener')) {
-      // B's own window opens A's, keeps it, then sends it off.
-      const o = new BrowserWindow({ show: true, width: 300, height: 200, x: 460, y: 20, webPreferences: { session: ses, sandbox: true } }); let kid;
-      o.webContents.setWindowOpenHandler(() => ({ action: 'allow' })); o.webContents.on('did-create-window', (k) => { kid = k; });
-      ids.clear(); await within(o.loadURL(`${B}/f`), 4000); await o.webContents.executeJavaScript(`window.w=window.open('${A}/p','k','width=200,height=200');1`, true); await wait(900);
-      const k = kid.webContents; for (const name of ['did-start-navigation', 'will-frame-navigate', 'will-redirect']) k.on(name, (e) => inter(e.url) && ev.push(`${at()}IN THE OTHER TAB ${name} ${short(e.url)} frame=[${fr(e.frame)}] by=[${fr(e.initiator)}]`));
-      ses.setPermissionRequestHandler((wc, p, cb, d) => { ev.push(`${at()}REQUEST ${p} from=${wc === k ? 'the tab sent off' : wc === o.webContents ? 'the tab that did it' : 'another'} url=${short(d.externalURL)} requestingUrl=${short(d.requestingUrl)} main=${d.isMainFrame}`); cb(false); });
-      ev.push(`${at()}-- script: ${await within(o.webContents.executeJavaScript(`window.w.location.href='${S}:c';${input === 'openerclose' ? 'window.close();' : ''}1`, true), 2500).catch((e) => short(e.message))}`);
-      await wait(900); for (const x of [kid, o]) if (!x.isDestroyed()) x.destroy();
-    } else if (input) {
-      await wait(700); t0.on = true; w.focus(); c.focus(); await wait(150); ev.push(`${at()}-- input`);
-      const click = async () => { for (const type of ['mouseMove', 'mouseDown', 'mouseUp']) { c.sendInputEvent({ type, x: 150, y: 120, button: 'left', clickCount: 1 }); await wait(40); } };
-      if (input === 'click') await click();
-      if (input === 'key') for (const type of ['rawKeyDown', 'char', 'keyUp']) c.sendInputEvent({ type, keyCode: 'Enter' });
-      if (input === 'clickthenkey') { pages.x = 1; await c.mainFrame.frames[0]?.executeJavaScript('a.onclick=(e)=>{if(e.detail)e.preventDefault()};1').catch(() => {}); await click(); await wait(200); ev.push(`${at()}-- key`); for (const type of ['rawKeyDown', 'char', 'keyUp']) c.sendInputEvent({ type, keyCode: 'Enter' }); }
-    }
-    await wait(ms ?? 1300);
-    // Whose click it was, as the engine has it (a page can put another answer there: its own world).
-    for (const f of [c.mainFrame, ...c.mainFrame.frames]) { const a = await within(f.executeJavaScript('JSON.stringify([navigator.userActivation.isActive, navigator.userActivation.hasBeenActive])'), 1500).catch(() => 'no answer'); ev.push(`       activation [${fr(f)}] active, ever = ${a}`); }
-    say(`CASE ${name}\n    ${ev.join('\n    ')}`); if (!w.isDestroyed()) w.destroy();
+    const fr = (f) => { try { return f ? `${short(f.origin)}${f.parent ? ' frame' : ' top'}` : String(f); } catch { return 'gone'; } };
+    const w = new BrowserWindow({ show: true, width: 420, height: 340, webPreferences: { session: ses, sandbox: true } }); const c = w.webContents; const made = [];
+    ses.setPermissionRequestHandler((wc, p, cb, d) => { ev.push(`${at()}REQUEST ${p} for ${wc === c ? 'the page' : made.includes(wc) ? 'the new one' : wc ? 'another' : 'none'} requestingUrl=${short(d.requestingUrl)} main=${d.isMainFrame} url=${short(d.externalURL)}`); cb(false); });
+    c.on('did-start-navigation', (e) => e.url.startsWith(S) && ev.push(`${at()}the page: did-start-navigation by=[${fr(e.initiator)}]`));
+    c.setWindowOpenHandler((d) => { ev.push(`${at()}handler ${short(d.url)} ${d.disposition} referrer=${short(d.referrer?.url)} features=${d.features}`);
+      return { action: 'allow', outlivesOpener: true, overrideBrowserWindowOptions: { show: false, webPreferences: { sandbox: true, session: ses } }, createWindow: (o) => {
+        const guest = o.webContents ?? new WebContentsView({ webPreferences: { session: ses, sandbox: true } }).webContents; made.push(guest);
+        ev.push(`${at()}createWindow: given a page ${Boolean(o.webContents)}, opener=[${fr(guest.opener)}]`);
+        guest.on('did-start-navigation', (e) => ev.push(`${at()}the new one: did-start-navigation ${short(e.url)} by=[${fr(e.initiator)}]`));
+        guest.on('will-frame-navigate', (e) => ev.push(`${at()}the new one: will-frame-navigate ${short(e.url)} by=[${fr(e.initiator)}]`));
+        guest.once('destroyed', () => ev.push(`${at()}the new one is gone`));
+        if (how.includes('as it is made')) setImmediate(() => { if (!guest.isDestroyed()) guest.close(); }); else setTimeout(() => { if (!guest.isDestroyed()) guest.close(); }, 1000);
+        return guest; } }; });
+    pages['/p'] = page; pages['/f'] = frame; await within(w.loadURL(`${A}/p`), 6000).catch((e) => ev.push(String(e).slice(0, 80))); await wait(350); t0 = performance.now();
+    const f = where === 'frame' ? c.mainFrame.frames[0] : c.mainFrame; await within(f.executeJavaScript(code, true), 2500).catch((e) => ev.push(`${at()}script: ${short(e.message)}`));
+    await wait(1400); say(`CASE [${how}] ${name}\n    ${ev.join('\n    ')}`); if (!w.isDestroyed()) w.destroy();
   }
   server.close(); say('DONE'); app.exit(0);
 }
