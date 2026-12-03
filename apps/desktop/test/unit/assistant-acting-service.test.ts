@@ -71,6 +71,7 @@ interface Inner {
   tailCard(s: unknown, nodeId: string, contents: unknown): (sites: string[], why: string | null, signal: AbortSignal, going?: string, by?: 'worker' | 'window') => Promise<string>;
   tools(): readonly { name: string; inputSchema: { properties: Record<string, unknown> } }[];
   scopeOf(s: unknown): { outlineOnGo?: boolean };
+  reachRefusal(reach: { member: unknown; url: string; inFrame: boolean; site: string | null; bySite: boolean }): string;
 }
 
 /** `more`: other chords (a private one: `private: true`). */
@@ -116,6 +117,15 @@ function setup(acting = true, more: Record<string, { private?: boolean }> = {}) 
 }
 
 describe('The service’s side of acting (S18 M2e-2a; the reviews of #147)', () => {
+  it('a page it can reach that was only made for a link to another app: no window is named, and it’s said to try again (#779)', () => {
+    const t = setup();
+    const member = { isDestroyed: () => false, getURL: () => '', getTitle: () => '' };
+    const reach = { member, url: 'about:blank', inFrame: false, site: 'game.example', bySite: true };
+    Object.assign(t.browser.tabs, { forProgramLink: (contents: unknown) => contents === member });
+    expect(t.inner.reachRefusal(reach)).toBe('This page is opening a link to another app, which Chord can’t watch while the assistant acts here. Try this step again in a moment.');
+    expect(t.inner.reachRefusal({ ...reach, member: { ...member } })).toContain('close that window');
+  });
+
   it('navigate’s snapshot: true, in a development build: its tool takes it and its scope honours it (round 1 of #232, SF3)', async () => {
     const t = setup();
     const navigate = t.inner.tools().find((x) => x.name === 'navigate')!;

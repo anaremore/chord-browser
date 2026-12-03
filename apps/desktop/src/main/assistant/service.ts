@@ -814,6 +814,8 @@ export class AssistantService {
     const tail = 'which Chord can’t watch while the assistant acts here. Ask the user to do this step, or to close that window and ask again.';
     const unnamed = `This tab can reach another window of the same site, ${tail}`;
     if (!reach?.member || reach.member.isDestroyed()) return unnamed;
+    // No window there is to close, and it's gone in a moment (#779).
+    if (this.browser.tabs.forProgramLink(reach.member)) return 'This page is opening a link to another app, which Chord can’t watch while the assistant acts here. Try this step again in a moment.';
     const memberUrl = reach.member.getURL();
     const id = this.browser.tabs.nodeFor(reach.member);
     const node = id ? nodeOf(this.browser.store.state, id) : undefined;

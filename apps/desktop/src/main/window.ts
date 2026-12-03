@@ -294,6 +294,10 @@ export class AppWindow {
    * over the pages came or went. Chord Player, docked in a tab, follows (player/dock.ts).
    */
   onPlacement: (() => void) | null = null;
+  /** How often the popover's cards moved, or came out from under something: a click meant for what was there isn't theirs (#765). */
+  popoverMoves = 0;
+  onPopoverMoved: (() => void) | null = null;
+  private popoverWas = '';
   /** Where the keyboard was when the overlay opened: Esc gives it back there. */
   private overlayFrom: 'shell' | 'page' = 'page';
   private overlaySeq = 0;
@@ -850,7 +854,7 @@ export class AppWindow {
   private placePeek(): void {
     const page = this.peekPageRect();
     const { width: pw, height: ph } = this.popoverSize;
-    place(this.popover, toWindowRect({ x: Math.max(page.x, page.x + page.width - pw), y: page.y, width: pw, height: ph }));
+    this.hangPopover({ x: Math.max(page.x, page.x + page.width - pw), y: page.y, width: pw, height: ph });
     // Growing into the frame, the page is the glide's to place.
     if (this.peekView && !this.peekGrowing && this.window.contentView.children.includes(this.peekView)) place(this.peekView, toWindowRect(page));
   }
@@ -1027,6 +1031,10 @@ export class AppWindow {
    * fullscreen itself; Chord lifts the page above its own views and lets it
    * fill the window, square-cornered, then puts the frame back.
    */
+  get inPageFullScreen(): boolean {
+    return this.pageFullScreen;
+  }
+
   setPageFullScreen(on: boolean): void {
     if (this.pageFullScreen === on || this.window.isDestroyed() || !this.tabView) return;
     this.snapshots.finish();
@@ -1179,6 +1187,18 @@ export class AppWindow {
    * The popover shows while it has cards, except while a frame snapshot moves
    * (it hangs from a page that's out of sight). Shown, a card waiting for the keyboard takes it.
    */
+  private hangPopover(rect: { x: number; y: number; width: number; height: number }): void {
+    place(this.popover, toWindowRect(rect));
+    // By the corner it hangs from, or its middle: it grows from there with its cards, which settle by themselves.
+    const at = this.popoverCentered ? rect.x + Math.round(rect.width / 2) : rect.x + rect.width;
+    const is = `${at} ${rect.y} ${this.pageFullScreen} ${this.snapshots.active}`;
+    if (is === this.popoverWas) return;
+    this.popoverWas = is;
+    if (rect.width === 0 || rect.height === 0) return;
+    this.popoverMoves++;
+    this.onPopoverMoved?.();
+  }
+
   private showPopover(): void {
     const visible = this.popoverSize.width > 0 && this.popoverSize.height > 0 && !this.snapshots.active;
     if (this.popover.getVisible() !== visible) {
@@ -1767,7 +1787,7 @@ export class AppWindow {
     // An agent's connect card (S18) is centered at the page's top, as its mock draws it.
     const pane = this.pageRectsIn(frame)[this.focusedPane] ?? frame;
     const x = this.popoverCentered ? pane.x + Math.max(0, Math.round((pane.width - pw) / 2)) : Math.max(pane.x, pane.x + pane.width - pw);
-    place(this.popover, toWindowRect({ x, y: pane.y, width: pw, height: ph }));
+    this.hangPopover({ x, y: pane.y, width: pw, height: ph });
     this.showPopover();
     this.placementChanged();
   }
