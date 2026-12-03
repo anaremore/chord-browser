@@ -586,31 +586,34 @@ export class Extensions {
       const keys = [...new Set([...Object.keys(this.deps.state().extensions), ...this.turns.keys()])].filter((key) => key.slice(0, key.lastIndexOf(':')) === profileId);
       // All at once, each in its own turn: the one that's being updated runs on the old route until then, and no other waits for it.
       await Promise.all(
-        keys.map((key) =>
-          this.turns.run(key, async () => {
-            // As it is when its turn comes: an install, an update or a removal may have come since (Opus's round 3 on #331).
-            const e = this.deps.state().extensions[key];
-            if (!e || !host.get(e.id)) return;
-            host.unload(e.id);
-            try {
-              await host.load(e.path, e.id);
-              // Removed while it loaded again: it doesn't stay loaded.
-              const now = this.deps.state().extensions[key];
-              if (!now) host.unload(e.id);
-              // An install step its unload cut short is this load's to do (#571); one already done isn't done again.
-              else void this.finishInstall(now);
-            } catch (error) {
-              // Not tried again by itself (reconcile skips it), as any extension that won't load.
-              this.unloadable.add(key);
-              console.error(`Extension ${e.name} (${e.id}) didn't load again after its session's proxy failed or its route changed:`, error);
-            }
-          }),
-        ),
+        keys.map((key) => this.turns.run(key, () => this.loadAgain(host, key))),
       );
       loadedAgain();
     }
     this.sync();
     this.deps.changed();
+  }
+
+  /** A turn that takes an extension out and loads it again, so nothing of it runs from before. */
+  private async loadAgain(host: ExtensionHost, key: string): Promise<void> {
+    // As it is when its turn comes: an install, an update or a removal may have come since (Opus's round 3 on #331).
+    const e = this.deps.state().extensions[key];
+    if (!e) return;
+    // Loading itself again now: that began before, and doesn't wait for the route. It's this one's turn once it's in (loadedItself).
+    if (!host.get(e.id)) return host.againOnceBack(e.id);
+    host.unload(e.id);
+    try {
+      await host.load(e.path, e.id);
+      // Removed while it loaded again: it doesn't stay loaded.
+      const now = this.deps.state().extensions[key];
+      if (!now) host.unload(e.id);
+      // An install step its unload cut short is this load's to do (#571); one already done isn't done again.
+      else void this.finishInstall(now);
+    } catch (error) {
+      // Not tried again by itself (reconcile skips it), as any extension that won't load.
+      this.unloadable.add(key);
+      console.error(`Extension ${e.name} (${e.id}) didn't load again after its session's proxy failed or its route changed:`, error);
+    }
   }
 
   /* ---------- Install, update, remove ---------- */
@@ -1293,6 +1296,15 @@ export class Extensions {
     }
     this.dontWaitFor(key);
     const e = this.deps.state().extensions[key];
+    const host = this.host(profileId, false);
+    // It went before its session's proxy failed or its route changed: loaded again as the others were.
+    if (e && host?.isAgain(id)) {
+      void this.turns.run(key, () => this.loadAgain(host, key)).finally(() => {
+        this.sync();
+        this.deps.changed();
+      });
+      return;
+    }
     // An install step its going cut short is this load's to do (#571).
     if (e) void this.finishInstall(e);
     this.settle(key);
