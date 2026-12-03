@@ -434,4 +434,22 @@ export const MIGRATIONS: readonly string[] = [
   ALTER TABLE assistant_thread_next RENAME TO assistant_thread;
   CREATE INDEX assistant_thread_chord ON assistant_thread(chord_id, last_used_at DESC);
   `,
+  // 29: what a chat remembers of where it has been (S23, docs/decisions/S23-local-or-cloud). `left_here`: 0 while nothing of it
+  // has left this computer; anything else, and no value (a chat from before this, from a file, or an older Chord's), is that
+  // something has or may have. `assistant_app`: a row for each app it has been with: its own session, the pages it's held from,
+  // the last item it was asked about, and what it has been told (core's AssistantApp, the lists as JSON; no value: unknown).
+  // No CHECK on the app's name: a later one needs no new table. Filled from the one session there was, which had all that its
+  // app was given, so it's held from nothing. `provider_session_id` stays the session of the app the chat is with, for an older
+  // Chord. No message is rewritten.
+  `
+  ALTER TABLE assistant_thread ADD COLUMN left_here INTEGER;
+  CREATE TABLE assistant_app (
+    thread_id TEXT NOT NULL REFERENCES assistant_thread(id) ON DELETE CASCADE,
+    app TEXT NOT NULL, session_id TEXT, held TEXT, asked TEXT, told TEXT,
+    PRIMARY KEY (thread_id, app)
+  ) STRICT, WITHOUT ROWID;
+  INSERT INTO assistant_app (thread_id, app, session_id, held, asked)
+    SELECT t.id, t.provider, t.provider_session_id, '[]', (SELECT m.id FROM assistant_message m WHERE m.thread_id = t.id ORDER BY m.created_at DESC, m.rid DESC LIMIT 1)
+      FROM assistant_thread t WHERE t.provider_session_id IS NOT NULL;
+  `,
 ];

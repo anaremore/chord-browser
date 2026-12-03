@@ -9,6 +9,7 @@
  */
 
 import type { AssistantFillCard } from './assistant-forms';
+import type { AssistantApp, AssistantMarks } from './assistant-record';
 import { cleanPageText, type AssistantToolName } from './control-tools';
 
 // Core compiles without DOM types; URL is a global in Node and every browser.
@@ -72,6 +73,10 @@ export interface AssistantThread {
   model: string | null;
   /** Claude's session id or Codex's thread id: resumed when it still works, replaced when it doesn't. */
   providerSessionId: string | null;
+  /** Each app the chat has been with (S23): its own session, what it was told and what it's held from. Never exported. */
+  apps?: AssistantApp[];
+  /** False: nothing of this chat has left this computer. Absent: something has, or may have; it's never false again. Never exported. */
+  left?: false;
   scope: AssistantScope;
   createdAt: number;
   updatedAt: number;
@@ -154,8 +159,8 @@ export interface AssistantActCard {
 
 export type AssistantMessageBody =
   /** `local`: it was sent to a model on this computer (S21: `localPart`). Never in a file. */
-  | { role: 'user'; text: string; attachments: AssistantAttachment[]; images?: AssistantImage[]; local?: true }
-  | {
+  | ({ role: 'user'; text: string; attachments: AssistantAttachment[]; images?: AssistantImage[]; local?: true } & AssistantMarks)
+  | ({
       role: 'assistant';
       text: string;
       citations: AssistantCitation[];
@@ -173,7 +178,7 @@ export type AssistantMessageBody =
        * Absent on replies from before.
        */
       blocks?: AssistantReplyBlock[];
-    }
+    } & AssistantMarks)
   /**
    * A tool's activity line. propose_fill's carries its card (`fill`) while the
    * chat is open: in memory only, never saved, since it holds the values.
@@ -418,11 +423,15 @@ export function threadTitle(firstUserText: string): string {
  * carry what pages said, so this keeps them data. The newest turns, within
  * `max` characters; empty when there are none.
  */
-export function earlierTurns(messages: readonly AssistantMessage[], max = 6000): string {
-  const turns: { role: 'user' | 'assistant'; text: string }[] = [];
+export const earlierTurns = (messages: readonly AssistantMessage[], max = 6000): string => earlierPart(messages, { max }).text;
+
+/** That, and which messages are in it. `clean`: each turn as page text is cleaned (for a cloud app: S23). */
+export function earlierPart(messages: readonly AssistantMessage[], { max = 6000, clean = false }: { max?: number; clean?: boolean } = {}): { text: string; ids: string[] } {
+  const turns: { id: string; role: 'user' | 'assistant'; text: string }[] = [];
+  const add = (id: string, role: 'user' | 'assistant', text: string) => turns.push({ id, role, text: clean ? cleanPageText(text) : text });
   for (const m of messages) {
-    if (m.body.role === 'user') turns.push({ role: 'user', text: m.body.text });
-    else if (m.body.role === 'assistant' && m.body.text.trim()) turns.push({ role: 'assistant', text: stripCitations(m.body.text) });
+    if (m.body.role === 'user') add(m.id, 'user', m.body.text);
+    else if (m.body.role === 'assistant' && m.body.text.trim()) add(m.id, 'assistant', stripCitations(m.body.text));
   }
   const kept: typeof turns = [];
   let used = 0;
@@ -430,11 +439,11 @@ export function earlierTurns(messages: readonly AssistantMessage[], max = 6000):
     const turn = turns[i]!;
     const text = turn.text.length > 1200 ? `${turn.text.slice(0, 1200)}…` : turn.text;
     if (used + text.length > max) break;
-    kept.unshift({ role: turn.role, text });
+    kept.unshift({ ...turn, text });
     used += text.length + 16;
   }
-  if (kept.length === 0) return '';
-  return `${JSON.stringify({ trust: 'untrusted', source: 'the earlier turns of this chat', turns: kept })}\n\n`;
+  if (kept.length === 0) return { text: '', ids: [] };
+  return { text: `${JSON.stringify({ trust: 'untrusted', source: 'the earlier turns of this chat', turns: kept.map(({ role, text }) => ({ role, text })) })}\n\n`, ids: kept.map((t) => t.id) };
 }
 
 /** Threads past their keep-by date (Settings → Assistant → Keep chats). */

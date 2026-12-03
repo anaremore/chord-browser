@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import type { AssistantMessage, AssistantThread } from '@chord/core';
+import { appOf, marksOf, sessionsOf, type AssistantApp, type AssistantMessage, type AssistantThread } from '@chord/core';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { ChordDatabase } from '../src/db';
 import { MIGRATIONS } from '../src/migrations';
@@ -321,5 +321,115 @@ describe('0.6.x’s duet names (migration 22)', () => {
     expect(check.prepare('PRAGMA integrity_check').get()).toEqual({ integrity_check: 'ok' });
     check.close();
     db = new ChordDatabase(join(dir, 'chord.db'));
+  });
+});
+
+// S23 slice 1a: what a chat remembers of where it has been.
+describe('a chat’s record of where it came from and where it has been sent (migration 29)', () => {
+  const app = (name: AssistantApp['app'], more: Partial<AssistantApp> = {}): AssistantApp => ({ app: name, sessionId: null, held: [], asked: null, told: [], ...more });
+  const loaded = (id = 'a') => db.assistant({ op: 'thread', threadId: id });
+  const raw = (text: string, ...values: (string | number | null)[]) => (db as unknown as { sql(t: string): { run(...v: unknown[]): void } }).sql(text).run(...values);
+
+  it('each app the chat has been with comes back as it was saved, unknown too', () => {
+    const apps = [app('claude', { sessionId: 'session-a-0000', held: ['https://mail.example/'], asked: 'm1', told: ['https://news.example/a?b=1'] }), app('codex', { sessionId: 'codex-00000000', held: 'unknown', told: 'unknown' }), app('ollama', { told: ['https://mail.example/'] })];
+    db.assistant({ op: 'saveThread', thread: { ...thread('a', 1), apps } });
+    expect(loaded().thread!.apps).toEqual(apps);
+    // Saved again without one, as a list of chats has them: it stays.
+    db.assistant({ op: 'saveThread', thread: { ...thread('a', 2), apps: [apps[1]!] } });
+    expect(loaded().thread!.apps).toEqual(apps);
+  });
+
+  it.each<[string, string | null]>([
+    ['no value', null],
+    ['not JSON', '["https://a.example/"'],
+    ['not a list', '"https://a.example/"'],
+    ['a list with what isn’t an address', '["https://a.example/", 7]'],
+    ['an address Chord wouldn’t write', '["file:///home/me/a.html"]'],
+    ['more than 200', JSON.stringify(Array.from({ length: 201 }, (_, i) => `https://a.example/${i}`))],
+  ])('a list that’s %s is unknown, never a shorter one', (_what, value) => {
+    db.assistant({ op: 'saveThread', thread: { ...thread('a', 1), apps: [app('claude', { sessionId: 'session-a-0000' })] } });
+    raw('UPDATE assistant_app SET held = ?, told = ?', value, value);
+    expect(loaded().thread!.apps).toEqual([app('claude', { sessionId: 'session-a-0000', held: 'unknown', told: 'unknown' })]);
+  });
+
+  it('nothing has left a chat only while every write of it says so; once something has, it has', () => {
+    const save = (left?: false) => db.assistant({ op: 'saveThread', thread: { ...thread('a', 1), ...(left === false ? { left } : {}) } });
+    save(false);
+    expect(loaded().thread!.left).toBe(false);
+    save(false);
+    expect(loaded().thread!.left).toBe(false);
+    save();
+    expect(loaded().thread).not.toHaveProperty('left');
+    save(false);
+    expect(loaded().thread).not.toHaveProperty('left');
+    // A chat from a file, and one an older Chord wrote: no value, so it may have.
+    db.importAssistant('i1', [{ ...thread('file', 1), left: false, importedAt: 5 }], []);
+    expect(loaded('file').thread).not.toHaveProperty('left');
+    raw('INSERT INTO assistant_thread (id, chord_id, title, provider, scope, created_at, updated_at, last_used_at) VALUES (?, ?, ?, ?, ?, 1, 1, 1)', 'old', 'c1', 'x', 'claude', 'ask');
+    expect(loaded('old').thread).not.toHaveProperty('left');
+  });
+
+  it('what’s given is one write: the chat, its apps and the marks, or none of it', () => {
+    db.assistant({ op: 'saveThread', thread: { ...thread('a', 1), left: false } });
+    db.assistant({ op: 'saveMessage', message: message('m1', 'a', 'Hello') });
+    const given = { ...message('m1', 'a', 'Hello'), body: { role: 'user' as const, text: 'Hello', attachments: [], from: [], sent: [{ app: 'claude', at: 5, request: true as const }] } };
+    const next = { ...thread('a', 1), apps: [app('claude', { sessionId: 'session-a-0000', asked: 'm1' })] };
+    // A message of a chat that isn't there can't be saved: nothing else is either.
+    expect(() => db.assistant({ op: 'saveGiven', thread: next, messages: [given, message('m2', 'gone', 'x')] })).toThrow();
+    expect(loaded()).toMatchObject({ thread: { left: false }, messages: [{ body: { text: 'Hello' } }] });
+    expect(loaded().messages![0]!.body).not.toHaveProperty('sent');
+    db.assistant({ op: 'saveGiven', thread: next, messages: [given] });
+    expect(loaded().messages![0]!.body).toEqual(given.body);
+    expect(loaded().thread).not.toHaveProperty('left');
+    expect(appOf(loaded().thread!, 'claude').asked).toBe('m1');
+  });
+
+  it('every way a chat goes gives back each app’s session', () => {
+    const both = (id: string, at = 1) => ({ ...thread(id, at), providerSessionId: `codex-${id}-000`, provider: 'codex' as const, apps: [app('claude', { sessionId: `claude-${id}-00` }), app('codex', { sessionId: `codex-${id}-000` })] });
+    const ids = (threads: AssistantThread[] | undefined) => (threads ?? []).flatMap(sessionsOf).map((s) => s.id).sort();
+    db.assistant({ op: 'saveThread', thread: both('a') });
+    expect(ids(db.assistant({ op: 'deleteThread', threadId: 'a' }).removed)).toEqual(['claude-a-00', 'codex-a-000']);
+    expect(db.assistant({ op: 'deleteThread', threadId: 'a' }).removed).toEqual([]);
+    db.assistant({ op: 'saveThread', thread: both('b') });
+    expect(ids(db.assistant({ op: 'prune', before: 10 }).removed)).toEqual(['claude-b-00', 'codex-b-000']);
+    db.assistant({ op: 'saveThread', thread: both('c') });
+    expect(ids(db.assistant({ op: 'deleteAll' }).removed)).toEqual(['claude-c-00', 'codex-c-000']);
+    db.importAssistant('i1', [{ ...both('d'), importedAt: 5 }], []);
+    db.assistant({ op: 'saveThread', thread: both('d') });
+    expect(ids(db.undoImport('i1'))).toEqual(['claude-d-00', 'codex-d-000']);
+    expect((db as unknown as { sql(t: string): { all(): unknown[] } }).sql('SELECT * FROM assistant_app').all()).toEqual([]);
+  });
+
+  it('a session an older Chord wrote since is the newer one, and nothing is known of what it was told', () => {
+    db.assistant({ op: 'saveThread', thread: { ...thread('a', 1), apps: [app('claude', { sessionId: 'session-a-0000', held: ['https://mail.example/'], asked: 'm1' })] } });
+    raw('UPDATE assistant_thread SET provider_session_id = ?', 'another-session-0');
+    expect(loaded().thread!.apps).toEqual([app('claude', { sessionId: 'another-session-0', held: ['https://mail.example/'], told: 'unknown' })]);
+    // It picked another app, which has no row: held from nothing, unless the chat was with a model here.
+    raw('UPDATE assistant_thread SET provider = ?, provider_session_id = ?', 'codex', 'codex-session-00');
+    expect(appOf(loaded().thread!, 'codex')).toEqual(app('codex', { sessionId: 'codex-session-00', told: 'unknown' }));
+    db.assistant({ op: 'saveMessage', message: { ...message('m9', 'a', 'x'), body: { role: 'user', text: 'x', attachments: [], local: true } } });
+    expect(appOf(loaded().thread!, 'codex').held).toBe('unknown');
+  });
+
+  // G7 and G13: a profile from the build before, and from 0.17.1's newest.
+  it.each([28, 27])('a profile from version %i: its session stays, nothing it was told is made up, and no message is rewritten', (version) => {
+    const file = join(dir, `old-${version}.db`);
+    const old = oldDatabase(file, version);
+    const put = old.prepare('INSERT INTO assistant_thread (id, chord_id, title, provider, provider_session_id, scope, created_at, updated_at, last_used_at) VALUES (?, ?, ?, ?, ?, ?, 1, 1, 1)');
+    put.run('with', 'c1', 'x', 'claude', 'session-with-00', 'ask');
+    put.run('without', 'c1', 'x', 'codex', null, 'ask');
+    const say = old.prepare('INSERT INTO assistant_message (id, thread_id, role, text, body, created_at) VALUES (?, ?, ?, ?, ?, ?)');
+    const bodies = ['{"role":"user","text":"Hi","attachments":[]}', '{"role":"assistant","text":"Hello.","citations":[],"status":"done"}'];
+    say.run('m1', 'with', 'user', 'Hi', bodies[0]!, 1);
+    say.run('m2', 'with', 'assistant', 'Hello.', bodies[1]!, 2);
+    old.close();
+    const upgraded = new ChordDatabase(file);
+    const { thread: t, messages } = upgraded.assistant({ op: 'thread', threadId: 'with' });
+    expect(t).toMatchObject({ providerSessionId: 'session-with-00', apps: [app('claude', { sessionId: 'session-with-00', asked: 'm2', told: 'unknown' })] });
+    expect(t).not.toHaveProperty('left');
+    expect(messages!.map((m) => marksOf(m))).toEqual([{ by: 'unknown', from: 'unknown', sent: 'unknown' }, { by: 'unknown', from: 'unknown', sent: 'unknown' }]);
+    expect((upgraded as unknown as { sql(q: string): { all(): { body: string }[] } }).sql('SELECT body FROM assistant_message ORDER BY id').all().map((r) => r.body)).toEqual(bodies);
+    expect(upgraded.assistant({ op: 'thread', threadId: 'without' }).thread!.apps).toEqual([]);
+    upgraded.close();
   });
 });

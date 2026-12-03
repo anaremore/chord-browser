@@ -4,7 +4,7 @@
  * is the source of truth; `provider_session_id` only caches the provider's
  * side, so losing it costs a summary, never the conversation.
  */
-import { assistantMessageText, isAssistantProvider, isAssistantScope, plantedFrom, replyBlocks, type AssistantHit, type AssistantImage, type AssistantMessage, type AssistantMessageBody, type AssistantThread } from '@chord/core';
+import { assistantMessageText, fromOf, isAssistantProvider, isAssistantScope, plantedFrom, replyBlocks, savedApps, type AssistantApp, type AssistantHit, type AssistantImage, type AssistantMessage, type AssistantMessageBody, type AssistantThread } from '@chord/core';
 import type { StatementSync } from 'node:sqlite';
 
 export type AssistantOp =
@@ -13,6 +13,8 @@ export type AssistantOp =
   /** One thread and every message in it, oldest first. */
   | { op: 'thread'; threadId: string }
   | { op: 'saveThread'; thread: AssistantThread }
+  /** What's about to be given to an app (S23), all or nothing: the chat, with its apps, and the messages' marks. Nothing is given if it fails. */
+  | { op: 'saveGiven'; thread: AssistantThread; messages: AssistantMessage[] }
   /** Insert or replace (a streamed reply is saved as it finishes; approvals change when answered). */
   | { op: 'saveMessage'; message: AssistantMessage }
   | { op: 'deleteThread'; threadId: string }
@@ -59,7 +61,60 @@ export const threadOf = (r: Row): AssistantThread => ({
   updatedAt: num(r['updated_at']),
   lastUsedAt: num(r['last_used_at']),
   ...(r['imported_at'] === null || r['imported_at'] === undefined ? {} : { importedAt: num(r['imported_at']) }),
+  ...(r['left_here'] === 0 ? { left: false as const } : {}),
 });
+
+/** A list as JSON, or no value for one that isn't known: what can't be read isn't known either (core's `fromOf`). */
+const listOf = (v: unknown): AssistantApp['told'] => {
+  try {
+    return typeof v === 'string' ? fromOf(JSON.parse(v)) : 'unknown';
+  } catch {
+    return 'unknown';
+  }
+};
+const listText = (list: AssistantApp['told']): string | null => (list === 'unknown' ? null : JSON.stringify(list));
+
+/** A chat with each app it has been with, as main wants it: the column an older Chord writes counts (core's `savedApps`). */
+export function threadWithApps(sql: Sql, r: Row): AssistantThread {
+  const thread = threadOf(r);
+  const rows = (sql('SELECT * FROM assistant_app WHERE thread_id = ? ORDER BY app').all(thread.id) as Row[]).flatMap((a): AssistantApp[] => {
+    const app = a['app'];
+    if (!isAssistantProvider(app)) return [];
+    return [{ app, sessionId: typeof a['session_id'] === 'string' ? a['session_id'] : null, held: listOf(a['held']), asked: typeof a['asked'] === 'string' ? a['asked'] : null, told: listOf(a['told']) }];
+  });
+  const local = sql(`SELECT 1 FROM assistant_message WHERE thread_id = ? AND role = 'user' AND json_extract(body, '$.local') = 1 LIMIT 1`).get(thread.id) !== undefined;
+  return { ...thread, apps: savedApps(thread, rows, local) };
+}
+
+function saveThread(sql: Sql, t: AssistantThread): void {
+  if (t.newer) {
+    // Its app, model and session stay as the newer Chord wrote them.
+    sql('UPDATE assistant_thread SET chord_id = ?, title = ?, scope = ?, updated_at = ?, last_used_at = ? WHERE id = ?').run(t.chordId, t.title, t.scope, t.updatedAt, t.lastUsedAt, t.id);
+    return;
+  }
+  // Whether it came from a file is set once, by the import (db.ts, importAssistant), and stays. What has left stays left,
+  // whoever says otherwise later.
+  sql(
+    `INSERT INTO assistant_thread (id, chord_id, title, provider, model, provider_session_id, scope, created_at, updated_at, last_used_at, left_here)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(id) DO UPDATE SET chord_id = excluded.chord_id, title = excluded.title, provider = excluded.provider,
+       model = excluded.model, provider_session_id = excluded.provider_session_id, scope = excluded.scope,
+       updated_at = excluded.updated_at, last_used_at = excluded.last_used_at,
+       left_here = CASE WHEN left_here = 0 AND excluded.left_here = 0 THEN 0 ELSE 1 END`,
+  ).run(t.id, t.chordId, t.title, t.provider, t.model, t.providerSessionId, t.scope, t.createdAt, t.updatedAt, t.lastUsedAt, t.left === false ? 0 : 1);
+  for (const a of t.apps ?? [])
+    sql(
+      `INSERT INTO assistant_app (thread_id, app, session_id, held, asked, told) VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT(thread_id, app) DO UPDATE SET session_id = excluded.session_id, held = excluded.held, asked = excluded.asked, told = excluded.told`,
+    ).run(t.id, a.app, a.sessionId, listText(a.held), a.asked, listText(a.told));
+}
+
+function saveMessage(sql: Sql, m: AssistantMessage): void {
+  sql(
+    `INSERT INTO assistant_message (id, thread_id, role, text, body, created_at) VALUES (?, ?, ?, ?, ?, ?)
+     ON CONFLICT(id) DO UPDATE SET text = excluded.text, body = excluded.body`,
+  ).run(m.id, m.threadId, m.body.role, assistantMessageText(m.body), JSON.stringify(m.body), m.createdAt);
+}
 
 /** The images in the messages of the threads `where` picks (a condition on `t`), read before they're deleted. */
 function imagesIn(sql: Sql, where: string, ...params: (string | number)[]): AssistantImage[] {
@@ -116,46 +171,32 @@ export function runAssistant(sql: Sql, op: AssistantOp): AssistantResult {
       const row = sql('SELECT * FROM assistant_thread WHERE id = ?').get(op.threadId) as Row | undefined;
       if (!row) return { thread: null, messages: [] };
       const rows = sql('SELECT * FROM assistant_message WHERE thread_id = ? ORDER BY created_at, rid').all(op.threadId) as Row[];
-      return { thread: threadOf(row), messages: rows.map(messageOf).filter((m): m is AssistantMessage => m !== null) };
+      return { thread: threadWithApps(sql, row), messages: rows.map(messageOf).filter((m): m is AssistantMessage => m !== null) };
     }
-    case 'saveThread': {
-      const t = op.thread;
-      if (t.newer) {
-        // Its app, model and session stay as the newer Chord wrote them.
-        sql('UPDATE assistant_thread SET chord_id = ?, title = ?, scope = ?, updated_at = ?, last_used_at = ? WHERE id = ?').run(t.chordId, t.title, t.scope, t.updatedAt, t.lastUsedAt, t.id);
-        return {};
-      }
-      // Whether it came from a file is set once, by the import (db.ts, importAssistant), and stays.
-      sql(
-        `INSERT INTO assistant_thread (id, chord_id, title, provider, model, provider_session_id, scope, created_at, updated_at, last_used_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(id) DO UPDATE SET chord_id = excluded.chord_id, title = excluded.title, provider = excluded.provider,
-           model = excluded.model, provider_session_id = excluded.provider_session_id, scope = excluded.scope,
-           updated_at = excluded.updated_at, last_used_at = excluded.last_used_at`,
-      ).run(t.id, t.chordId, t.title, t.provider, t.model, t.providerSessionId, t.scope, t.createdAt, t.updatedAt, t.lastUsedAt);
+    case 'saveThread':
+      saveThread(sql, op.thread);
       return {};
-    }
-    case 'saveMessage': {
-      const m = op.message;
-      sql(
-        `INSERT INTO assistant_message (id, thread_id, role, text, body, created_at) VALUES (?, ?, ?, ?, ?, ?)
-         ON CONFLICT(id) DO UPDATE SET text = excluded.text, body = excluded.body`,
-      ).run(m.id, m.threadId, m.body.role, assistantMessageText(m.body), JSON.stringify(m.body), m.createdAt);
+    case 'saveGiven':
+      saveThread(sql, op.thread);
+      for (const m of op.messages) saveMessage(sql, m);
       return {};
-    }
+    case 'saveMessage':
+      saveMessage(sql, op.message);
+      return {};
     case 'deleteThread': {
       const row = sql('SELECT * FROM assistant_thread WHERE id = ?').get(op.threadId) as Row | undefined;
       const images = imagesIn(sql, 't.id = ?', op.threadId);
+      const gone = row ? [threadWithApps(sql, row)] : [];
       sql('DELETE FROM assistant_thread WHERE id = ?').run(op.threadId);
-      return { removed: row ? [threadOf(row)] : [], images };
+      return { removed: gone, images };
     }
     case 'deleteAll': {
-      const removed = (sql('SELECT * FROM assistant_thread').all() as Row[]).map(threadOf);
+      const removed = (sql('SELECT * FROM assistant_thread').all() as Row[]).map((r) => threadWithApps(sql, r));
       sql('DELETE FROM assistant_thread').run();
       return { removed };
     }
     case 'prune': {
-      const removed = (sql('SELECT * FROM assistant_thread WHERE last_used_at < ?').all(op.before) as Row[]).map(threadOf);
+      const removed = (sql('SELECT * FROM assistant_thread WHERE last_used_at < ?').all(op.before) as Row[]).map((r) => threadWithApps(sql, r));
       const images = imagesIn(sql, 't.last_used_at < ?', op.before);
       sql('DELETE FROM assistant_thread WHERE last_used_at < ?').run(op.before);
       return { removed, images };
