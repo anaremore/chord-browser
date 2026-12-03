@@ -49,7 +49,7 @@ import { AssistantIcon } from '../shared/icons';
 import { announce } from './announce';
 import { api } from './api';
 import styles from './Assistant.module.css';
-import { DictateButton, DictationLive, DictationProblemLine, useDictation } from './Dictate';
+import { DictateButton, DictationLive, DictationLine, useDictation } from './Dictate';
 import { cardWait, forgetCard } from '../shared/card-guard';
 
 const act = (action: AssistantAction) => void api.assistant.act(action);
@@ -819,6 +819,11 @@ function Composer({ view, providerName, draftSeed, platform }: { view: Assistant
   // A card asking to read more answers to its keys from here too: ⌘↵ / Ctrl+↵ allows once, Esc says no (DESIGN.md §7.8).
   const asking = view.messages.find((m) => m.body.role === 'approval' && m.body.decision === 'pending' && !m.body.act);
   const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    // Held down, Enter and Esc are the first press's: what they did then (Done, say) must not become Send, Stop or a card's answer.
+    if (e.repeat && (e.key === 'Escape' || (e.key === 'Enter' && !e.shiftKey))) {
+      e.preventDefault();
+      return;
+    }
     // Dictation's first, whatever else is waiting.
     if (dictating.onKeyDown(e)) return;
     if (asking && e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
@@ -952,7 +957,7 @@ function Composer({ view, providerName, draftSeed, platform }: { view: Assistant
           </button>
         )}
       </div>
-      <DictationProblemLine dictating={dictating} platform={platform} />
+      <DictationLine dictating={dictating} platform={platform} />
     </div>
   );
 }

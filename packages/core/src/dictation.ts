@@ -88,7 +88,8 @@ export function heldKey(held: HeldKey, event: HeldKeyEvent, on: boolean): { held
 
 /** Words into a message at the cursor, with a space on either side where one is missing. */
 export function wordsAt(before: string, words: string, after: string): string {
-  const lead = before && !/[\s([{"'“‘/-]$/u.test(before) ? ' ' : '';
-  const trail = after && !/^[\s.,;:!?)\]}"'”’]/u.test(after) ? ' ' : '';
+  // A straight quote opens after a space, and closes before one.
+  const lead = before && !/(?:^|[\s([{“‘/-])["']*$/u.test(before) ? ' ' : '';
+  const trail = after && !/^["']*(?:$|[\s.,;:!?)\]}”’])/u.test(after) ? ' ' : '';
   return lead + words + trail;
 }

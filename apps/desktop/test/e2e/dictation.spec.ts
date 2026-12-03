@@ -35,6 +35,7 @@ async function open(microphone: boolean, real?: { model: string; sound: string }
   if (!real) writeFileSync(join(engine, 'engine.js'), WORKER);
   mkdirSync(join(root, 'model'));
   writeFileSync(join(root, 'model/tokens.txt'), TOKENS);
+  writeFileSync(join(root, 'model/encoder.data'), '');
   mkdirSync(join(root, 'config'));
   app = await launch(
     {
@@ -108,7 +109,7 @@ test('the button, Enter, and the words in the box: yours to check, and to undo',
   await expect(box).toHaveValue('Compare this');
 });
 
-test('the shortcut: held it ends as you let go, tapped it stays; Esc keeps nothing, and neither does another chat', async () => {
+test('the shortcut: held it ends as you let go, tapped it stays; Esc keeps nothing, and neither does closing the panel', async () => {
   await open(true);
   await box.focus();
   await app.evaluate(({ webContents }) => webContents.getAllWebContents().find((c) => c.getURL().includes('shell'))!.focus());
@@ -137,6 +138,79 @@ test('the shortcut: held it ends as you let go, tapped it stays; Esc keeps nothi
   await runAction(shell, 'assistant.toggle');
   await expect(box).toHaveValue('with the other one. with the other one.');
   await expect(panel.getByRole('button', { name: 'Dictate' })).toBeVisible();
+});
+
+test('held down, Enter is Done and Esc is Cancel, and no more than that; so with a card waiting', async () => {
+  await open(true);
+  // Held: the first press, then the system's repeats of it.
+  const hold = async (keyCode: string, then: () => Promise<void>, modifiers: string[] = []) => {
+    await key('keyDown', keyCode, modifiers);
+    for (let i = 0; i < 5; i++) await key('keyDown', keyCode, [...modifiers, 'isautorepeat']);
+    await then();
+    for (let i = 0; i < 5; i++) await key('keyDown', keyCode, [...modifiers, 'isautorepeat']);
+    await key('keyUp', keyCode, modifiers);
+  };
+  const empty = panel.getByText('Ask about this page, your tabs');
+  await click(panel.getByRole('button', { name: 'Dictate' }));
+  await expect(panel.getByText('0:01')).toBeVisible();
+  await hold('Enter', () => expect(box).toHaveValue('with the other one.'));
+  await expect(empty).toBeVisible();
+  await expect(box).toHaveValue('with the other one.');
+  await box.fill('');
+
+  await box.fill('list my tabs');
+  await press('Enter');
+  const card = panel.getByRole('group', { name: 'Asking permission' });
+  await expect(card).toBeVisible();
+  const dictate = async () => {
+    await click(panel.getByRole('button', { name: 'Dictate' }));
+    await expect(panel.getByText('Listening')).toBeVisible();
+  };
+  await dictate();
+  await hold('Escape', () => expect(box).toBeEditable());
+  await expect(card).toBeVisible();
+  // The card's own answer, Ctrl+Enter or ⌘↵, is Done now.
+  await dictate();
+  await expect(panel.getByText('0:01')).toBeVisible();
+  await hold('Enter', () => expect(box).toHaveValue('with the other one.'), [process.platform === 'darwin' ? 'meta' : 'control']);
+  await expect(card).toBeVisible();
+  // Nothing of it goes on: the card's keys work from the box again.
+  await press('Escape');
+  await expect(card).toHaveCount(0);
+});
+
+test('another chat and Ctrl+. end it, and nothing is written down; ✕ and ✓ leave the keyboard in the box', async () => {
+  await open(true);
+  const listen = async () => {
+    await click(panel.getByRole('button', { name: 'Dictate' }));
+    await expect(panel.getByText('0:01')).toBeVisible();
+  };
+  const over = async () => {
+    await expect.poll(microphones).toBe(0);
+    await expect(panel.getByRole('button', { name: 'Dictate' })).toBeVisible();
+    await expect(box).toHaveValue('');
+  };
+  await listen();
+  await runAction(shell, 'agents.stopAll');
+  await over();
+  // A chat with a message in it, and then a new one from its menu.
+  await box.fill('hello');
+  await press('Enter');
+  await expect(panel.getByRole('button', { name: 'Send' })).toBeVisible();
+  await expect(panel.getByText('Hello from the fake.')).toBeVisible();
+  await listen();
+  await panel.getByRole('button', { name: 'Chats' }).click();
+  await panel.getByRole('menuitem', { name: 'New chat' }).click();
+  await over();
+
+  await listen();
+  await click(panel.getByRole('button', { name: 'Cancel dictation' }));
+  await over();
+  await expect(box).toBeFocused();
+  await listen();
+  await click(panel.getByRole('button', { name: 'Done dictating' }));
+  await expect(box).toHaveValue('with the other one.');
+  await expect(box).toBeFocused();
 });
 
 test('no microphone: it says so, and typing puts that away', async () => {

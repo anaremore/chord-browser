@@ -40,6 +40,7 @@ import { AfterLaunch } from './after-launch';
 import { showDevelopmentDockIcon } from './app-icon';
 import { Browser } from './browser';
 import { AssistantService } from './assistant/service';
+import { hasModel } from './dictation/model';
 import { Presses } from './dictation/press';
 import type { DictationService } from './dictation/service';
 import type { AppWindow } from './window';
@@ -1313,7 +1314,7 @@ if (!app.requestSingleInstanceLock()) {
       save: async (filename, bytes, mime) => void (await downloads.addFile(filename, bytes, mime, '', null)),
     });
     browser.assistant = assistant;
-    assistant.dictation = { has: () => dictationBuilt({ packaged: app.isPackaged }) && existsSync(speechModel()), shown: (windowId) => tellDictation((d) => d.shown(windowId)) };
+    assistant.dictation = { has: () => dictationBuilt({ packaged: app.isPackaged }) && hasModel(speechModel()), shown: (windowId) => tellDictation((d) => d.shown(windowId)) };
     // Outside agents (S18): Settings → Agents off (the default), nothing; on, one pipe and one token file, started without
     // waiting for it; the rest (the connect card's code, the gate, the agents' chords) waits for an agent to connect.
     const agentBrowser = browser;

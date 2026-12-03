@@ -1164,13 +1164,18 @@
   font-variant-numeric: tabular-nums;
 }
 
-.dictationProblem {
+.dictationLine {
   display: flex;
   gap: var(--space-2);
   align-items: center;
   margin: 0;
   padding-inline: var(--space-1);
+  color: var(--color-fg-muted);
   font: var(--text-small);
+}
+
+.dictationProblem {
+  color: var(--color-fg);
 }
 
 .dictationProblem svg {
@@ -1180,6 +1185,14 @@
 
 .dictationProblem span {
   flex: 1;
+}
+
+@media (forced-colors: active) {
+  .liveDot,
+  .liveBars i {
+    forced-color-adjust: none;
+    background: CanvasText;
+  }
 }
 
 /* ---------- Shared ---------- */

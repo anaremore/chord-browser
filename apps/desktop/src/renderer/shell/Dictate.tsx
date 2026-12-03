@@ -4,17 +4,19 @@
  */
 import { DICTATION_MAX_SECONDS, DICTATION_SETTINGS, formatKeys, heldKey, wordsAt, type DictationAction, type DictationSign, type HeldKey, type Platform } from '@chord/core';
 import { Check, Mic, TriangleAlert, X } from 'lucide-react';
-import { useEffect, useRef, useState, type KeyboardEvent, type RefObject } from 'react';
+import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type RefObject } from 'react';
 import { announce } from './announce';
 import { api } from './api';
 import styles from './Assistant.module.css';
 
 /** What's shown without how loud it is, which only the bars follow. */
-type Shown = { is: 'off' | 'asking' | 'listening' | 'working' } | Extract<DictationSign, { is: 'failed' }> | { is: 'busy' };
+type Shown = { is: 'off' | 'asking' | 'working' } | { is: 'listening'; soon: boolean } | Extract<DictationSign, { is: 'failed' }> | { is: 'busy' | 'unheard' };
 
 const BARS = 17;
-/** The last seconds it counts down. */
+/** It says so this many seconds before it stops by itself. */
 const SOON = 10;
+
+const SOON_LINE = `Stops by itself in ${SOON} seconds.`;
 
 const PROBLEMS: Record<Extract<DictationSign, { is: 'failed' }>['why'], string> = {
   refused: 'Chord can’t use your microphone.',
@@ -46,24 +48,31 @@ export function useDictation(has: boolean, input: RefObject<HTMLTextAreaElement 
     latest.current = update;
   });
   useEffect(() => {
-    let last: DictationSign['is'] = 'off';
+    let last = '';
     const offSign = api.dictation.onSign((sign) => {
-      if (sign.is === last && sign.is !== 'failed') return;
-      last = sign.is;
-      if (sign.is === 'listening') announce('Listening');
-      if (sign.is === 'working') announce('Writing it down');
-      setShown(sign.is === 'failed' ? sign : { is: sign.is });
+      // Ten a second while it listens: only what changes what's shown here.
+      const soon = sign.is === 'listening' && DICTATION_MAX_SECONDS - sign.seconds <= SOON;
+      const now = soon ? 'soon' : sign.is;
+      if (now === last && sign.is !== 'failed') return;
+      last = now;
+      if (soon) announce(SOON_LINE);
+      else if (sign.is === 'listening') announce('Listening');
+      else if (sign.is === 'working') announce('Writing it down');
+      setShown(sign.is === 'failed' ? sign : sign.is === 'listening' ? { is: 'listening', soon } : { is: sign.is });
     });
     const offWords = api.dictation.onWords(({ text }) => {
       const box = input.current;
       if (!box) return;
       const { selectionStart: from, selectionEnd: to, value } = box;
       const words = wordsAt(value.slice(0, from), text, value.slice(to));
-      box.readOnly = false;
-      if (document.activeElement !== box) box.focus();
-      box.setSelectionRange(from, to);
-      // As typed text is, so Undo takes them out.
-      if (!document.execCommand('insertText', false, words)) latest.current(value.slice(0, from) + words + value.slice(to));
+      // As typed text is, so Undo takes them out. Not while you're typing somewhere else by now: that keeps the keyboard, and the words are put in the box's text.
+      const { activeElement } = document;
+      if (activeElement === document.body || box.parentElement!.contains(activeElement)) {
+        box.readOnly = false;
+        box.focus();
+        box.setSelectionRange(from, to);
+        if (!document.execCommand('insertText', false, words)) latest.current(value.slice(0, from) + words + value.slice(to));
+      } else latest.current(value.slice(0, from) + words + value.slice(to));
       announce('Done');
     });
     return () => {
@@ -74,9 +83,12 @@ export function useDictation(has: boolean, input: RefObject<HTMLTextAreaElement 
 
   const on = shown.is === 'asking' || shown.is === 'listening' || shown.is === 'working';
   const say = (action: DictationAction) => {
-    if (action === 'start') input.current?.focus();
+    // Its keys are the box's, whichever button was pressed.
+    if (action !== 'letGo' && action !== 'settings') input.current?.focus();
     void api.dictation.act(action).then((started) => {
       if (started === 'busy') setShown({ is: 'busy' });
+      // Main didn't hear the press: a screen reader's, say. Not while it's on: that was a second press.
+      else if (started === 'no') setShown((now) => (now.is === 'off' || now.is === 'failed' ? { is: 'unheard' } : now));
     });
   };
   const key = (e: KeyboardEvent<HTMLTextAreaElement>, type: 'down' | 'up'): boolean => {
@@ -108,10 +120,13 @@ export function useDictation(has: boolean, input: RefObject<HTMLTextAreaElement 
     },
     moveOn: () => {
       if (shown.is === 'failed') say('cancel');
-      else if (shown.is === 'busy') setShown({ is: 'off' });
+      else if (shown.is === 'busy' || shown.is === 'unheard') setShown({ is: 'off' });
     },
   };
 }
+
+/** The box keeps the keyboard as a button is clicked: losing it is letting go of the shortcut. */
+const keep = (e: MouseEvent) => e.preventDefault();
 
 export function DictateButton({ dictating, platform }: { dictating: Dictating; platform: Platform }) {
   // As it's pressed, not as it's let go of: main takes a start only within a second of the press (press.ts).
@@ -122,8 +137,7 @@ export function DictateButton({ dictating, platform }: { dictating: Dictating; p
       aria-label="Dictate"
       title={`Dictate (hold ${formatKeys('Ctrl+Shift+D', platform)})`}
       onPointerDown={(e) => e.button === 0 && dictating.say('start')}
-      // The box keeps the keyboard.
-      onMouseDown={(e) => e.preventDefault()}
+      onMouseDown={keep}
       // Only the keyboard's and a screen reader's own: a pointer's press has started it.
       onClick={(e) => e.detail === 0 && dictating.say('start')}
     >
@@ -142,10 +156,6 @@ export function DictationLive({ dictating: { shown, say } }: { dictating: Dictat
       }),
     [],
   );
-  const soon = DICTATION_MAX_SECONDS - seconds <= SOON;
-  useEffect(() => {
-    if (soon) announce(`Stops by itself in ${SOON} seconds`);
-  }, [soon]);
   return (
     <div className={styles.live}>
       {shown.is === 'listening' ? (
@@ -159,7 +169,7 @@ export function DictationLive({ dictating: { shown, say } }: { dictating: Dictat
             ))}
           </span>
           <span className={styles.liveTime} aria-hidden>
-            {soon ? `${Math.max(0, Math.ceil(DICTATION_MAX_SECONDS - seconds))} s left` : `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`}
+            {Math.floor(seconds / 60)}:{String(Math.floor(seconds % 60)).padStart(2, '0')}
           </span>
         </>
       ) : (
@@ -168,11 +178,11 @@ export function DictationLive({ dictating: { shown, say } }: { dictating: Dictat
           <span className={`${styles.liveWord} ${styles.liveGrow}`}>{shown.is === 'working' ? 'Writing it down…' : 'Opening the microphone…'}</span>
         </>
       )}
-      <button type="button" className={styles.iconButton} aria-label="Cancel dictation" title="Cancel (Esc)" onClick={() => say('cancel')}>
+      <button type="button" className={styles.iconButton} aria-label="Cancel dictation" title="Cancel (Esc)" onMouseDown={keep} onClick={() => say('cancel')}>
         <X size={15} strokeWidth={1.75} />
       </button>
       {shown.is === 'listening' && (
-        <button type="button" className={styles.send} aria-label="Done dictating" title="Done (Enter, or let go of the keys)" onClick={() => say('done')}>
+        <button type="button" className={styles.send} aria-label="Done dictating" title="Done (Enter, or let go of the keys)" onMouseDown={keep} onClick={() => say('done')}>
           <Check size={16} strokeWidth={2.25} />
         </button>
       )}
@@ -180,21 +190,28 @@ export function DictationLive({ dictating: { shown, say } }: { dictating: Dictat
   );
 }
 
-/** One line under the box when it couldn't, with the way out. */
-export function DictationProblemLine({ dictating: { shown, say }, platform }: { dictating: Dictating; platform: Platform }) {
-  if (shown.is !== 'failed' && shown.is !== 'busy') return null;
-  const refused = shown.is === 'failed' && shown.why === 'refused';
+/** One line under the box: that it stops soon, or that it couldn't, with the way out. */
+export function DictationLine({ dictating: { shown, say }, platform }: { dictating: Dictating; platform: Platform }) {
+  if (shown.is === 'listening') return shown.soon ? <p className={styles.dictationLine}>{SOON_LINE}</p> : null;
+  if (shown.is !== 'failed' && shown.is !== 'busy' && shown.is !== 'unheard') return null;
+  const settings = shown.is === 'failed' && shown.why === 'refused' && Boolean(DICTATION_SETTINGS[platform]);
+  const why =
+    shown.is === 'failed'
+      ? PROBLEMS[shown.why] + (shown.why === 'refused' ? (REFUSED[platform] ?? '') : '')
+      : shown.is === 'busy'
+        ? 'You’re already dictating in another window.'
+        : `That didn’t start it. Hold ${formatKeys('Ctrl+Shift+D', platform)} in the message box instead.`;
   return (
-    <p className={styles.dictationProblem} role="alert">
+    <p className={`${styles.dictationLine} ${styles.dictationProblem}`} role="alert">
       <TriangleAlert size={14} strokeWidth={2} aria-hidden />
-      <span>{shown.is === 'busy' ? 'You’re already dictating in another window.' : PROBLEMS[shown.why] + (refused ? (REFUSED[platform] ?? '') : '')}</span>
-      {refused && DICTATION_SETTINGS[platform] && (
+      <span>{why}</span>
+      {settings && (
         <button type="button" className={styles.quiet} onClick={() => say('settings')}>
           Open Settings
         </button>
       )}
-      {shown.is === 'failed' && !refused && (
-        <button type="button" className={styles.quiet} onClick={() => say(shown.kept ? 'again' : 'start')}>
+      {shown.is === 'failed' && !settings && (
+        <button type="button" className={styles.quiet} onMouseDown={keep} onClick={() => say(shown.kept ? 'again' : 'start')}>
           Try again
         </button>
       )}

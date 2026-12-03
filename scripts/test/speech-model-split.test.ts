@@ -1,9 +1,10 @@
 /** The speech model's encoder, split into its graph and its weights (S21, scripts/speech-model/split.mjs). With a model of a few hundred bytes; the real one's two files match convert.py's by hash, by hand. */
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it } from 'vitest';
-import { split } from '../speech-model/split.mjs';
+import { make, split } from '../speech-model/split.mjs';
 
 let folder: string;
 beforeEach(() => void (folder = mkdtempSync(join(tmpdir(), 'chord-split-'))));
@@ -36,4 +37,39 @@ it('a file that’s cut short, or isn’t one, is refused', () => {
   const model = field(7, weight('a', Buffer.alloc(3000, 1)));
   expect(() => run(model.subarray(0, 2000))).toThrow('Not a model file.');
   expect(() => run(Buffer.from('<!doctype html><title>Sign in</title>'))).toThrow('Not a model file.');
+});
+
+it('only the published file is read, and only what’s right is put in place', async () => {
+  const pin = (name: string, bytes: Buffer) => ({ name, size: bytes.length, sha: createHash('sha256').update(bytes).digest('hex') });
+  const model = field(7, weight('a', Buffer.alloc(3000, 1)));
+  const [graph, data] = run(model);
+  const rest = ['decoder', 'joiner', 'tokens'];
+  const files = { published: pin('published', model), ours: [pin('encoder.onnx', graph!), pin('encoder.data', data!), ...rest.map((name) => pin(name, Buffer.from(name)))] };
+  const [from, to] = [join(folder, 'from'), join(folder, 'to')];
+  const put = (published: Buffer) => {
+    mkdirSync(from, { recursive: true });
+    writeFileSync(join(from, 'published'), published);
+    for (const name of rest) writeFileSync(join(from, name), name);
+  };
+  const left = () => readdirSync(folder).filter((name) => name.startsWith('to')).sort();
+  // One byte of it changed, then one of the others gone: nothing is made.
+  const changed = Buffer.from(model);
+  changed[100]! ^= 1;
+  put(changed);
+  expect(await make(from, to, files)).toBe('Not the published files: published.');
+  put(model);
+  rmSync(join(from, 'joiner'));
+  expect(await make(from, to, files)).toBe('Not the published files: joiner.');
+  expect(left()).toEqual([]);
+  // It comes out otherwise than what's pinned: what was there stays.
+  put(model);
+  mkdirSync(to);
+  writeFileSync(join(to, 'old'), '');
+  const [, ...others] = files.ours;
+  expect(await make(from, to, { ...files, ours: [pin('encoder.onnx', Buffer.from('x')), ...others] })).toBe('They didn’t come out right: encoder.onnx.');
+  expect([left(), readdirSync(to)]).toEqual([['to'], ['old']]);
+  expect(await make(from, to, files)).toBeNull();
+  expect([left(), readdirSync(to).sort()]).toEqual([['to'], ['decoder', 'encoder.data', 'encoder.onnx', 'joiner', 'tokens']]);
+  expect(existsSync(join(from, 'published'))).toBe(true);
+  expect(await make(from, to, { ...files, ours: [] })).toBe('The list of files can’t be read.');
 });

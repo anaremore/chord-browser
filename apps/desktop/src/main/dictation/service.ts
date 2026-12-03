@@ -4,7 +4,7 @@
  *
  * Loaded at the first press, and not before: a launch pays for none of it (index.ts keeps the presses, press.ts).
  */
-import { existsSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { join } from 'node:path';
 import { DICTATION_SETTINGS, dictationThreads, type DictationAction } from '@chord/core';
@@ -16,6 +16,7 @@ import type { AppWindow } from '../window';
 import { DictationEngine } from './engine';
 import { lowMemory, memoryNow } from './memory';
 import { openMicrophone } from './microphone';
+import { hasModel } from './model';
 import { startEnginePage } from './page';
 import { mayStart, type Presses } from './press';
 import { Dictation, type DictationPlace, type Started } from './session';
@@ -33,9 +34,6 @@ export interface DictationServiceDeps {
   engine: string;
   microphone: string;
 }
-
-/** Whether the speech model is there. Its bytes are checked as it's loaded (the engine's worker). */
-export const hasModel = (folder: string): boolean => existsSync(join(folder, SPEECH_TOKENS));
 
 export class DictationService {
   private constructor(
@@ -69,7 +67,7 @@ export class DictationService {
           if (!w || !contents || contents.isDestroyed()) return false;
           return mayStart({
             pressed: deps.presses.take(contents),
-            on: deps.chat(place.window) === place.chat && hasModel(deps.model),
+            on: hasModel(deps.model),
             private: w.isPrivate,
             focused: w.window.isFocused() && contents.isFocused(),
           });

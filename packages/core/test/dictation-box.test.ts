@@ -52,6 +52,10 @@ it.each([
   ['a ', 'b', ', c', 'b'],
   ['', 'b', ' c', 'b'],
   ['say “', 'b', '” now', 'b'],
+  ['say "', 'b', '" now', 'b'],
+  ['they said "yes"', 'b', '"no" too', ' b '],
+  ['"', 'b', '"', 'b'],
+  ['the dogs\'', 'b', '', ' b'],
 ])('words go at the cursor with the spaces that are missing: %j + %j + %j', (before, words, after, put) => {
   expect(wordsAt(before, words, after)).toBe(put);
 });
