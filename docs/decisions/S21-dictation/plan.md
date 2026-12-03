@@ -491,17 +491,18 @@ The flag goes on when 1 to 4 are in, and ONNX Runtime's source has been looked f
 - **macOS's own question,** VoiceOver and Narrator, and the shortcut on real keyboards.
 - **An old laptop:** the wait after the last word.
 
-### Later: words while you talk
+### Words while you talk (#724)
 
-**Nothing is decided: the owner has the question (#724).** Parakeet can't do it well, and NVIDIA's English streaming model can ([evidence.md](evidence.md), *Words while you talk*). It made fewer mistakes than Parakeet on the same clips, except with
-strong accents, and wrote nothing when nobody talked.
+**The owner's answer, 2026-12-03:** *yes, lets have options to use either one. Reasonable defaults but within settings users can choose their model.* And of the look ([live-words.html](live-words.html)): *yes, looks good*. The mock was corrected after the
+measurements: Parakeet isn't better with accents any more.
 
-If it's a yes, as its own plan and review, after slice 4:
-- **English only.** Parakeet stays for its other languages, and for anyone whose English it does better with. You choose a language, never a model.
-- **1.12 s steps,** with two threads on x64 and three on Arm. It's fed as you talk, so it needs no pieces, and no cutting at pauses (#757).
-- **First, before any of it is built:** the real engine page on Windows and a Mac, a slow laptop, and the owner's own voice.
-- **Its look:** a mock for the owner. Words that have shown don't change.
-- **Its license** is on the card before the download, with a link.
+- **Two ways to write, by what they do for you.** *Shows words as you talk*: NVIDIA's Nemotron Speech Streaming, English. *Writes when you stop*: Parakeet, English and 24 other European languages. You never choose a model by its name.
+- **The default, to be decided by the owner after trying it:** words as you talk with four processors or more and 8 GB or more, and not on a Mac with an Intel processor. The other one elsewhere. What you chose is never replaced, not even when its model is gone.
+- **The same page, walls and worker.** Main sends one step of sound at a time, 1.12 s, and gets token numbers (`main/dictation/steps.ts`, `renderer/dictation-engine/live.ts`). The first step takes 0.7 s of talk, after half a second of silence.
+- **What has shown never changes.** Each step's words go in the box in order, once. An engine that's started again hears the five steps before first, which is all the model remembers.
+- **The detector:** a step's words count if there was speech in it or in the nine before it.
+- **It ends as before.** ✕ and Esc take out what came. The key that stops everything, another chat and a closed panel leave it. One Undo takes all of it out.
+- **No cutting at pauses** (#757) is needed for it.
 
 ### Later: other languages
 

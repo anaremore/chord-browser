@@ -142,6 +142,40 @@ Word errors, after the same clean-up as above. Parakeet's first six columns are 
   1 s of speech, 0.5 s after 3 s, 0.8 s after 5 s, 1.5 to 1.6 s after 10 s.
 - **Not measured:** an old laptop, a Mac, the engine's page, a person's voice, typing while it works.
 
+### In Chord's own engine page (2026-12-03, after the owner's yes)
+
+The real page, worker and walls in Electron, with the 1.12 s steps. The scripts are on the throwaway branches `measure/live-page`, `measure/live-page-win` and `measure/live-clips`.
+
+**Accuracy,** GitHub's Linux, the same 440 clips, the 25 long ones and the 300 soft ones, through `main/dictation/steps.ts` and the detector:
+
+| | All 440 | Read | Fan | Voices, 10 dB | Voices, 5 dB | Accents | Commands | Long, with pauses | 20 dB softer | 30 dB softer |
+|---|---|---|---|---|---|---|---|---|---|---|
+| English, 1.12 s, Chord's page | **11.1%** | 5.2 | 7.1 | 8.9 | 16.1 | 13.2 | 14.4 | 11.1 | 12.8 | 18.7 |
+
+- **Better than in sherpa-onnx** (11.8%), most with accents (13.2% against 16.0%), so about what Parakeet has there (13.0%). My guess is the half-second of silence Chord puts first. Not tested by itself.
+- **The detector:** speech in all 765 clips, and no word held back. **Noise,** 252 clips: no words at all. It found speech in 30 of them, as before.
+
+**Speed,** with the sound arriving as it does from a microphone, over 30 s. A step has to take less than 1.12 s. *After* is the last word after you let go, over six lengths from 1 to 30 s.
+
+| Computer | Threads | A step, middle / slowest 5% | First words, loaded | After | Processors busy |
+|---|---|---|---|---|---|
+| Windows x64, AMD EPYC 9V74, 4 logical | 2 | 0.43 / 0.62 s | 1.3 s | 0.5 to 0.8 s | 0.8 |
+| | 3 | 0.45 / 0.48 s | 1.2 s | 0.6 to 0.9 s | 1.3 |
+| Linux x64, the same | 3 | 0.46 / 0.48 s | 1.2 s | 0.6 to 0.9 s | 1.3 |
+| Windows Arm, Cobalt 100, 4 | 2 | 1.23 / 3.8 s: **behind** | 1.9 s | 1.8 to 5.1 s | 1.7 |
+| | 3 | 0.79 / 0.90 s | 1.5 s | 1.2 to 1.5 s | 2.1 |
+| Windows x64 held to 2 | 1 | 0.71 / 0.78 s | 1.4 s | 1.1 to 1.4 s | 0.6 |
+| Windows Arm held to 2 | 2 | 1.43 / 1.57 s: **behind** | 1.9 s | 1.9 to 2.5 s | 1.9 |
+| macOS Intel i7-8700B, 4, a virtual machine | 3 | 5 / 12 s: **far behind** | 1.2 s | 1.6 to 13.7 s | 1.5 |
+| macOS M1, 3, 7 GB, a virtual machine | 3 | 18 / 23 s: **far behind** | 23 s | 1.3 to 12.9 s | 1.4 |
+| MacBook Air M3, 8 GB with 7.4 GB swapped (in Node, no window) | 3 | 0.58 s (middle) | not measured | not measured | 1.5 |
+
+- **The first time,** or a minute after the last: the engine loads as you start to talk. First words after 4.6 to 4.7 s on Windows x64, 5.5 to 5.8 s on Linux, 6.2 to 6.4 s on Arm. What was said meanwhile comes together.
+- **Memory** of the page's process on Windows and Linux: 0.9 GB settled, 1.6 to 1.8 GB for a moment as it loads. On the two virtual Macs 1.1 to 1.2 GB.
+- **Typing in a window beside it,** a letter every 50 ms: painted after 17 ms with and without it on Windows x64, 14 to 16 ms against 13 to 16 on Linux. Main's loop: no difference on Windows.
+- **The split** of the published file: 5.1 s on Linux, 6.2 s on Windows, 5.4 s on Windows Arm, 17.5 s on the Intel Mac, 2.2 s on the M1, 1.3 s on the M3. Before the checks, and without giving way.
+- **Not measured:** an old laptop, a real Mac with a window, a person's voice.
+
 **The files** are about 662 MB for the English one: the encoder 653, the decoder 7, the joiner 2.
 
 **Licenses** (texts read, 2026-12-03):
