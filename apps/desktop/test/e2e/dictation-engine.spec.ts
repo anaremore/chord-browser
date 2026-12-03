@@ -20,7 +20,10 @@ import { _electron as electron, expect, test, type ElectronApplication } from '@
 import electronPath from 'electron';
 import { rolldown } from 'rolldown';
 import type { EnginePageApi } from '../fixtures/engine-page/main';
+import { failOnMainErrors, watchForMainErrors } from './main-errors';
 import { lookups } from './netlog';
+
+failOnMainErrors();
 
 const appDir = resolve(import.meta.dirname, '../..');
 const fixture = resolve(appDir, 'test/fixtures/engine-page');
@@ -145,12 +148,67 @@ test.describe('starting and ending', () => {
     }
   });
 
+  test('nothing it stores is there the next time, and it’s given nothing of Chord’s', async () => {
+    // What's in its database and cache, then something put in both. And every name in its global scope that a plain worker hasn't.
+    const worker = `
+      const open = () => new Promise((done, fail) => { const r = indexedDB.open('kept', 1); r.onupgradeneeded = () => r.result.createObjectStore('words'); r.onsuccess = () => done(r.result); r.onerror = fail; });
+      const asked = (r) => new Promise((done, fail) => { r.onsuccess = () => done(r.result); r.onerror = fail; });
+      const go = async (port) => {
+        const db = await open();
+        const before = await asked(db.transaction('words').objectStore('words').count());
+        const tx = db.transaction('words', 'readwrite');
+        tx.objectStore('words').put('something you said', 1);
+        await new Promise((done) => (tx.oncomplete = done));
+        const after = await asked(db.transaction('words').objectStore('words').count());
+        port.postMessage({ before, after, chord: ['chord', 'require', 'process', 'ipcRenderer', 'electron'].filter((name) => name in globalThis) });
+      };
+      addEventListener('message', (e) => { const port = e.ports[0]; port.onmessage = () => go(port).catch((error) => port.postMessage(String(error))); }, { once: true });
+      postMessage('up');`;
+    const folder = engineFolder({ 'engine.js': worker });
+    for (let time = 0; time < 2; time++) {
+      const id = await open(app, folder, { walls: true });
+      await expect.poll(() => state(app, id), { timeout: 10_000 }).toEqual({ said: [{ before: 0, after: 1, chord: [] }], ended: 0 });
+      await end(app, id);
+      await expect.poll(async () => (await state(app, id)).ended).toBe(1);
+    }
+  });
+
   test('a crash is noticed at once', async () => {
     const id = await open(app, engineFolder(), { walls: true, check: true });
     await expect.poll(async () => (await state(app, id)).said.length, { timeout: 30_000 }).toBe(1);
     await app.evaluate(() => (globalThis as unknown as { engine: EnginePageApi }).engine.kill());
     await expect.poll(async () => (await state(app, id)).ended, { timeout: 5_000 }).toBe(1);
   });
+});
+
+test('every channel of Chord’s refuses a page at the engine’s address; the passwords agent’s answers null', async () => {
+  const env: Record<string, string> = { ...(process.env as Record<string, string>), CHORD_USER_DATA: mkdtempSync(join(tmpdir(), 'chord-e2e-')) };
+  delete env['ELECTRON_RUN_AS_NODE'];
+  env['CHORD_IMPORT_ROOT'] = join(env['CHORD_USER_DATA']!, 'no-browsers');
+  // As if the page's process had been taken over: its own preload never offers this.
+  const preload = join(mkdtempSync(join(tmpdir(), 'chord-engine-ask-')), 'ask.cjs');
+  writeFileSync(preload, "const { contextBridge, ipcRenderer } = require('electron'); contextBridge.exposeInMainWorld('ask', (channel) => ipcRenderer.invoke(channel, {}).then((answer) => 'answered ' + JSON.stringify(answer), (error) => String(error)));");
+  const app = await watchForMainErrors(await electron.launch({ chromiumSandbox: true, args: [appDir, '--no-first-run'], env, cwd: appDir }));
+  try {
+    const answers = await app.evaluate(async ({ ipcMain, session, WebContentsView }, path) => {
+      const ses = session.fromPartition('a-taken-over-engine');
+      ses.protocol.handle('chord', () => new Response('<!doctype html>', { headers: { 'content-type': 'text/html' } }));
+      const view = new WebContentsView({ webPreferences: { session: ses, sandbox: true, contextIsolation: true, preload: path } });
+      await view.webContents.loadURL('chord://dictation-engine/');
+      // Electron's own list: every channel there is, whoever made it.
+      const channels = [...(ipcMain as unknown as { _invokeHandlers: Map<string, unknown> })._invokeHandlers.keys(), ...(view.webContents.ipc as unknown as { _invokeHandlers: Map<string, unknown> })._invokeHandlers.keys()];
+      const said: [string, string][] = [];
+      for (const channel of channels) said.push([channel, (await view.webContents.executeJavaScript(`ask(${JSON.stringify(channel)})`)) as string]);
+      view.webContents.close();
+      return said;
+    }, preload);
+    expect(answers.length).toBeGreaterThan(100);
+    // Not Chord's: Electron's own, for textures shared between processes, which finds none.
+    const chords = answers.filter(([channel]) => !channel.startsWith('IMPORT_SHARED_TEXTURE_'));
+    expect(chords.filter(([, said]) => !said.includes('caller not allowed'))).toEqual([['passwords:agent', 'answered null']]);
+  } finally {
+    await app.close();
+  }
 });
 
 /* ---------- The walls ---------- */
