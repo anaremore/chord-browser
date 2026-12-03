@@ -1371,15 +1371,16 @@ const cardsShown = (state: PopoverState): string =>
  * A page can bring a card, or take one away, as you click: what's under the pointer then is another card's button (#765). So
  * the cards take no clicks for a moment once what's there changed, counted from when it's drawn. Keys are as ever: they go to
  * what has the focus, which no card coming or going moves. Under a page's own card (`covered`, #797) they stay that way
- * until it goes.
+ * until it goes. The menu under a field (`asked`) is yours to click the moment it opens, under the field you're in: it
+ * settles only as it comes out from under a page's card.
  *
  * Limits: a page that keeps cards coming keeps them from being clicked (nothing is allowed meanwhile, and keys work); and one
  * frame is no proof that it was shown, should a page hold up the graphics process.
  */
-function useSettling(root: RefObject<HTMLDivElement | null>, cards: string, covered: boolean): void {
+function useSettling(root: RefObject<HTMLDivElement | null>, cards: string, covered: boolean, asked: boolean): void {
   useLayoutEffect(() => {
     const el = root.current;
-    if (!el) return;
+    if (!el || (asked && !covered && !el.hasAttribute('data-settling'))) return;
     el.setAttribute('data-settling', '');
     if (covered) return;
     let timer: number | undefined;
@@ -1390,7 +1391,7 @@ function useSettling(root: RefObject<HTMLDivElement | null>, cards: string, cove
       cancelAnimationFrame(frame);
       window.clearTimeout(timer);
     };
-  }, [root, cards, covered]);
+  }, [root, cards, covered, asked]);
 }
 
 /**
@@ -1467,7 +1468,7 @@ export function Popover({ info: infoSource, state: stateSource, menuOnly = false
 
   const { style, appearance } = chordStyle(state.theme ? { theme: state.theme } : null, info, state.interface);
 
-  useSettling(root, cardsShown(state), state.covered !== null);
+  useSettling(root, cardsShown(state), state.covered !== null, menuOnly);
 
   // What the card asks, by its own title: a site card's and a step card's are their questions (#112).
   const card = menuOnly ? null : state.agentCard;
@@ -1477,15 +1478,16 @@ export function Popover({ info: infoSource, state: stateSource, menuOnly = false
   const linkSaid = useAnnounced(root, link?.id, link ? appLinkAsks(link) : '');
 
   useRootColorScheme(appearance);
+  // A click while they settle doesn't take the keyboard from a field either.
+  const still = (e: MouseEvent<HTMLElement>) => 'settling' in e.currentTarget.dataset && e.preventDefault();
   if (menuOnly)
     return (
-      <div ref={root} className={`${styles.root} ${styles.menuRoot}`} style={style} {...usable(state.covered)}>
+      <div ref={root} className={`${styles.root} ${styles.menuRoot}`} style={style} onMouseDown={still} {...usable(state.covered)}>
         {menu && <PasswordMenuCard key={menu.id} menu={menu} platform={info.platform} />}
       </div>
     );
   return (
-    // A click while they settle doesn't take the keyboard from a field either.
-    <div ref={root} className={styles.root} style={style} onMouseDown={(e) => 'settling' in e.currentTarget.dataset && e.preventDefault()} {...usable(state.covered)}>
+    <div ref={root} className={styles.root} style={style} onMouseDown={still} {...usable(state.covered)}>
       {/* Politely: the card waits for you. */}
       <p className="sr-only" role="status" aria-live="polite">
         {[agentSaid, linkSaid].filter(Boolean).join(' ')}

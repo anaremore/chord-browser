@@ -29,7 +29,7 @@
 }
 
 /* A card came, went or moved: no clicks for a moment (Popover.tsx' useSettling). */
-.root[data-settling]:not(.menuRoot) > * {
+.root[data-settling] > * {
   pointer-events: none;
 }
 

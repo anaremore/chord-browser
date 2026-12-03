@@ -4,6 +4,8 @@
  * page's question never takes the keyboard from anything of Chord's that has it.
  */
 import { EventEmitter } from 'node:events';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import type { WindowId } from '@chord/core';
 import type { Session, WebContents, WebContentsView } from 'electron';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -42,9 +44,15 @@ class FakeWindow extends EventEmitter {
       if (index === undefined) c.push(view);
       else c.splice(index, 0, view);
     }),
+    // As Electron's: a view taken off loses the keyboard, and it's nobody's until something takes it.
     removeChildView: vi.fn((view: unknown) => {
       const c = this.contentView.children;
-      if (c.includes(view)) c.splice(c.indexOf(view), 1);
+      if (!c.includes(view)) return;
+      c.splice(c.indexOf(view), 1);
+      const page = (view as SimView).page;
+      if (keys.now !== page) return;
+      keys.now = null;
+      page.emit('blur');
     }),
   };
   constructor() {
@@ -291,17 +299,41 @@ describe('B2: a box of Chord’s that’s covered, even in part, takes no click 
     expect(reaches(s.own.menuView!.page, { key: 'Enter' })).toBe(false);
   });
 
-  it('with the popover over, what was under the card stays under it; the preview goes back above the popover after', () => {
+  it('with the popover over, a hover preview is hidden, and back once the box is answered', () => {
     const s = world();
     s.tab.page.focus();
+    s.w.anchorPreview({ top: 100, bottom: 130 }, false);
+    s.w.setPreviewSize(320, 200);
     const card = s.ask(s.tab);
+    expect(s.own.preview.getVisible()).toBe(true);
+    expect(s.above(card.view, s.own.preview)).toBe(true);
     s.cardsOfSize();
     s.w.setPopoverOver(true);
-    expect(s.above(s.own.popover, card.view, s.own.preview)).toBe(true);
-    expect(s.above(card.view, s.own.preview)).toBe(true);
+    expect(s.above(s.own.popover, card.view)).toBe(true);
+    expect(s.own.preview.getVisible()).toBe(false);
+    // Hovering again meanwhile brings none.
+    s.w.setPreviewSize(320, 220);
+    expect(s.own.preview.getVisible()).toBe(false);
     s.w.setPopoverOver(false);
-    expect(s.above(s.own.preview, s.own.popover)).toBe(true);
+    expect(s.own.preview.getVisible()).toBe(true);
     expect(s.above(card.view, s.own.preview, s.own.popover)).toBe(true);
+  });
+
+  it('the menu under a field is above the popover, and under a box that goes over a card, and under the card', () => {
+    const s = world();
+    s.tab.page.focus();
+    s.w.ensureMenuView();
+    s.w.setMenuAnchor({ contents: s.tab.page as unknown as WebContents, rect: { x: 100, y: 100, width: 200, height: 30 }, zoom: 1 });
+    s.w.setMenuSize(200, 100);
+    const menu = s.own.menuView!;
+    expect(s.above(menu, s.own.popover)).toBe(true);
+    s.w.setPopoverOver(true);
+    expect(s.above(s.own.popover, menu)).toBe(true);
+    const card = s.ask(s.tab);
+    expect(s.above(card.view, menu)).toBe(true);
+    s.w.setPopoverOver(false);
+    expect(s.above(card.view, menu, s.own.popover)).toBe(true);
+    expect(s.above(menu, s.own.popover)).toBe(true);
   });
 
   it('a box that takes a yes is never under: the popover is over the card', () => {
@@ -363,6 +395,188 @@ describe('S4: an extension’s popup over Peek', () => {
     s.w.showFloating({ view: popup as unknown as WebContentsView, close: vi.fn() });
     expect(s.above(card.view, peek)).toBe(true);
     expect(card.waits()).toBe(false);
+  });
+});
+
+describe('the order is the window’s state, whatever came before', () => {
+  it('a box answered in Peek over an asking tab leaves nothing behind: the command bar after it is on top, the card over find', () => {
+    const s = world();
+    s.tab.page.focus();
+    const card = s.ask(s.tab);
+    s.cardsOfSize();
+    s.w.setPopoverOver(true);
+    const peek = new SimView();
+    s.w.openPeek(peek as unknown as WebContentsView, info, 0);
+    vi.advanceTimersByTime(50);
+    s.w.setPopoverOver(false);
+    s.w.setPopoverSize(0, 0);
+    s.w.closePeek();
+    s.cardsOfSize(360, 60);
+    s.w.openOverlay('new', '');
+    expect(s.above(s.own.overlay, s.own.popover, s.own.preview, card.view, s.tab)).toBe(true);
+    s.w.closeOverlay(undefined, true);
+    vi.advanceTimersByTime(400);
+    expect(s.above(card.view, s.own.popover, s.own.preview)).toBe(true);
+    expect(keys.now).toBe(card.view.page);
+  });
+
+  it.each([
+    ['the box clear of it', 360, false],
+    ['the box over part of it', 600, true],
+  ])('a popup from before the card stays under it with a box up and the other pane asking: %s', (_what, box, covered) => {
+    const s = world({ split: true });
+    s.tab.page.focus();
+    const popup = new SimView();
+    popup.setBounds({ x: 700, y: 60, width: 400, height: 500 });
+    s.w.showFloating({ view: popup as unknown as WebContentsView, close: vi.fn() });
+    // The box hangs from the right pane's corner, or the left's and reaches into it.
+    s.w.showTabs([s.tab, s.beside] as unknown as WebContentsView[], 0, { direction: 'row', sizes: [0.5, 0.5] }, []);
+    s.cardsOfSize(box, 300);
+    s.w.setPopoverOver(true);
+    const other = s.ask(s.beside);
+    expect(s.above(other.view, popup, s.beside)).toBe(true);
+    expect(s.above(s.own.popover, other.view)).toBe(true);
+    expect(other.waits()).toBe(covered);
+    expect(other.mayAnswer()).toBe(!covered);
+  });
+
+  it('with a page filling the screen, the command bar goes over it, and its card waits only while the bar is there', () => {
+    const s = world();
+    s.tab.page.focus();
+    s.w.setPageFullScreen(true);
+    const card = s.ask(s.tab);
+    expect(card.waits()).toBe(false);
+    s.w.openOverlay('edit', '');
+    expect(s.above(s.own.overlay, card.view, s.tab)).toBe(true);
+    expect(card.waits()).toBe(true);
+    s.w.closeOverlay(undefined, true);
+    vi.advanceTimersByTime(400);
+    expect(card.waits()).toBe(false);
+    expect(keys.now).toBe(card.view.page);
+  });
+});
+
+describe('where the keyboard is as things come and go over a card', () => {
+  const popupIn = (s: ReturnType<typeof world>) => {
+    const view = new SimView();
+    view.setBounds({ x: 700, y: 60, width: 400, height: 500 });
+    const floating = { view: view as unknown as WebContentsView, close: vi.fn(() => s.w.releaseFloating(floating)) };
+    s.w.showFloating(floating);
+    return { view, floating };
+  };
+
+  it('a page’s question never takes it from an extension’s popup you’re typing in: the popup goes over its card', () => {
+    const s = world();
+    s.tab.page.focus();
+    const popup = popupIn(s);
+    popup.view.page.focus();
+    const card = s.ask(s.tab);
+    expect(keys.now).toBe(popup.view.page);
+    expect(card.view.page.focus).not.toHaveBeenCalled();
+    expect(popup.floating.close).not.toHaveBeenCalled();
+    expect(s.above(popup.view, card.view, s.tab)).toBe(true);
+    expect(card.waits()).toBe(true);
+  });
+
+  it('nor from a popup that’s clear of your page’s card: the card doesn’t wait, and still takes nothing', () => {
+    const s = world({ split: true });
+    s.tab.page.focus();
+    const view = new SimView();
+    view.setBounds({ x: 900, y: 60, width: 300, height: 400 });
+    s.w.showFloating({ view: view as unknown as WebContentsView, close: vi.fn() });
+    view.page.focus();
+    const card = s.ask(s.tab);
+    expect(card.waits()).toBe(false);
+    expect(keys.now).toBe(view.page);
+  });
+
+  it('under Peek a popup with no size yet holds up no card: it isn’t over any', () => {
+    const s = world();
+    const peek = new SimView();
+    s.w.openPeek(peek as unknown as WebContentsView, info, 0);
+    vi.advanceTimersByTime(50);
+    const card = s.ask(peek);
+    s.w.showFloating({ view: new SimView() as unknown as WebContentsView, close: vi.fn() });
+    expect(card.waits()).toBe(false);
+  });
+
+  it('the sidebar sliding out and in leaves it on the card, which is never taken off', () => {
+    const s = world();
+    s.tab.page.focus();
+    const card = s.ask(s.tab);
+    const lost = vi.fn();
+    card.view.page.on('blur', lost);
+    s.w.setPeek(true);
+    vi.advanceTimersByTime(400);
+    s.w.setPeek(false);
+    vi.advanceTimersByTime(400);
+    expect(keys.now).toBe(card.view.page);
+    expect(lost).not.toHaveBeenCalled();
+  });
+
+  it('a popup that goes gives it back to the card', () => {
+    const s = world();
+    s.tab.page.focus();
+    const card = s.ask(s.tab);
+    const popup = popupIn(s);
+    popup.view.page.focus();
+    vi.advanceTimersByTime(400);
+    popup.floating.close();
+    expect(keys.now).toBeNull();
+    vi.advanceTimersByTime(400);
+    expect(keys.now).toBe(card.view.page);
+  });
+
+  it('a save-password box that goes gives it back to the card', () => {
+    const s = world();
+    s.tab.page.focus();
+    const card = s.ask(s.tab);
+    s.w.setPopoverOver(true);
+    s.cardsOfSize();
+    s.w.focusPopover('ask');
+    vi.advanceTimersByTime(400);
+    expect(keys.now).toBe(s.own.popover.page);
+    s.w.setPopoverOver(false);
+    s.w.setPopoverSize(0, 0);
+    s.w.setCards(false);
+    s.w.popoverDoneAsking();
+    s.tab.page.focus();
+    vi.advanceTimersByTime(400);
+    expect(keys.now).toBe(card.view.page);
+  });
+
+  it.each([
+    ['opened from the sidebar', 'shell'],
+    ['opened over the page', 'page'],
+  ] as const)('a list %s goes as your page asks, and the card that takes its place has it', (_what, from) => {
+    const s = world();
+    (from === 'shell' ? s.own.shell : s.tab).page.focus();
+    s.w.openOverlay('downloads', '', null, from);
+    expect(keys.now).toBe(s.own.overlay.page);
+    const card = s.ask(s.tab);
+    expect(s.own.overlay.getVisible()).toBe(false);
+    expect(keys.now).toBe(card.view.page);
+  });
+
+  it('another pane asking leaves your list, and your keys in it', () => {
+    const s = world({ split: true });
+    s.tab.page.focus();
+    s.w.openOverlay('downloads', '');
+    const other = s.ask(s.beside);
+    expect(s.own.overlay.getVisible()).toBe(true);
+    expect(keys.now).toBe(s.own.overlay.page);
+    expect(other.waits()).toBe(true);
+    s.w.closeOverlay(undefined, true);
+    expect(keys.now).toBe(s.tab.page);
+    vi.advanceTimersByTime(400);
+    expect(other.waits()).toBe(false);
+  });
+});
+
+describe('the menu under a field, out from under a card', () => {
+  it('takes no pointer while it settles, as the popover’s cards take none (test/web/popover-covered.test.ts)', () => {
+    const css = readFileSync(join(import.meta.dirname, '../../src/renderer/popover/Popover.module.css'), 'utf8');
+    expect(css).toMatch(/^\.root\[data-settling\] > \* \{\s*pointer-events: none;/m);
   });
 });
 
