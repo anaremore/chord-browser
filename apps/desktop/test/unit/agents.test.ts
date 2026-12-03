@@ -33,6 +33,7 @@ import { choosePeer } from '../../src/main/agents/peer';
 import type { ConnectAnswer, ConnectingAgent } from '../../src/main/agents/connect';
 import { AgentService, QUEUED_MAX, RESTRICT_TIMED_OUT, restrictWithRetry } from '../../src/main/agents/service';
 import { watchAgents } from '../../src/main/agents/switch';
+import { quitInOrder } from '../../src/main/quit';
 import type { ControlBrowser } from '../../src/main/control/tools';
 import type { Change } from '../../src/main/store';
 
@@ -515,6 +516,71 @@ describe('Zero cost, and off in packaged builds', () => {
     s.set(false);
     await agents.settled();
     expect(existsSync(join(ud, AGENT_ENDPOINT_FILE))).toBe(false);
+  });
+
+  it('#684: quitting while the service is still starting: an agent let in can do nothing from that moment, and Chord still quits at the limit', async () => {
+    const ud = profile();
+    const s = store(true);
+    const agents = watchAgents({ packaged: false, store: s, devSwitch: undefined, make: async () => new AgentService({ userData: ud, browser, ask: answering('once'), helper: null }) });
+    await agents.settled();
+    const c = client(ud);
+    await c.initialize();
+    expect((await c.call('list_tabs')).error).toBe(false);
+    const service = agents.service!;
+    const [held] = service.connections;
+    // A start that never ends (the OS never answering for its pipe, say).
+    let started: () => void = () => undefined;
+    (service as unknown as { starting: Promise<void> | null }).starting = new Promise<void>((resolve) => (started = resolve));
+    const order: string[] = [];
+    const quit = quitInOrder({ parts: { agents: () => agents.quit() }, close: async () => void order.push('close'), quit: () => void order.push('quit'), limitMs: 200 });
+    // Before anything is waited for: stopped, hung up on, and nothing to connect to.
+    expect(held!.connection.agent.isStopped).toBe(true);
+    expect(service.connections.size).toBe(0);
+    expect(service.serving).toBeNull();
+    expect(existsSync(join(ud, AGENT_ENDPOINT_FILE))).toBe(false);
+    await quit;
+    expect(order).toEqual(['close', 'quit']);
+    expect((await c.call('list_tabs')).error).toBe(true);
+    started();
+    // Nor does it start again.
+    (service as unknown as { starting: Promise<void> | null }).starting = null;
+    await service.start();
+    expect(service.serving).toBeNull();
+  });
+
+  it('#684: quitting while the service is being made: it never starts; and a connection whose code loads meanwhile is never let in', async () => {
+    const ud = profile();
+    let made: (s: AgentService) => void = () => undefined;
+    const agents = watchAgents({ packaged: false, store: store(true), devSwitch: undefined, make: () => new Promise<AgentService>((resolve) => (made = resolve)) });
+    await sleep(0);
+    const quit = agents.quit();
+    const late = new AgentService({ userData: ud, browser, ask: answering('once'), helper: null });
+    let starts = 0;
+    late.start = async () => void starts++;
+    made(late);
+    await quit;
+    expect(starts).toBe(0);
+    expect(existsSync(join(ud, AGENT_ENDPOINT_FILE))).toBe(false);
+
+    // A connection that waits (its pipe's restriction) as quitting begins, while the start hasn't handed the endpoint over.
+    const ud2 = profile();
+    let restricted: (code: number) => void = () => undefined;
+    const service = new AgentService({ userData: ud2, browser, ask: answering('once'), helper: null, restrict: () => new Promise<number>((resolve) => (restricted = resolve)) });
+    await service.start();
+    const inner = service as unknown as { endpoint: { close(): void } | null };
+    const endpoint = inner.endpoint!;
+    cleanup.push(() => endpoint.close());
+    const socket = (await connectEndpoint(ud2, { initialize: null, bridgePid: process.pid, parentPid: 1, cwd: ud2, toolsVersion: agentToolsVersion(agentToolList(true)) }))!;
+    cleanup.push(() => socket.destroy());
+    const hungUp = new Promise<boolean>((resolve) => socket.once('close', () => resolve(true)));
+    socket.resume();
+    await expect.poll(() => service.restricted !== null).toBe(true);
+    inner.endpoint = null;
+    void service.stop(true);
+    restricted(0);
+    // Its code loaded, however long that takes: hung up on, and never one of the service's connections.
+    expect(await hungUp).toBe(true);
+    expect(service.connections.size).toBe(0);
   });
 
   it('looks up who started the bridge only once a card shows', async () => {

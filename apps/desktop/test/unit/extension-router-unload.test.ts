@@ -22,7 +22,8 @@ vi.mock('../../src/main/ipc', () => ({ send: () => {} }));
 vi.mock('../../src/main/extensions/popup', () => ({ ExtensionPopup: class {} }));
 vi.mock('../../src/main/proxy', () => ({ proxies: { takenOrHeld: () => null } }));
 type Router = {
-  addListener(listener: unknown, extensionId: string, eventName: string): void;
+  addListener(event: unknown, from: unknown, extensionId: string, eventName: string): void;
+  apiEvents(): (names: string[], rule: { permission: 'none' }) => void;
   queueAndSendEvent(extensionId: string, eventName: string, ...args: unknown[]): Promise<boolean>;
 };
 vi.mock('@chord/chrome-extensions', async () => {
@@ -34,6 +35,7 @@ vi.mock('@chord/chrome-extensions', async () => {
       router: Router;
       constructor(opts: { session: { router?: unknown } }) {
         this.router = new ExtensionRouter(opts.session as never, { addObserver() {} } as never);
+        this.router.apiEvents()(['runtime.onInstalled', 'chord.enableStaticRulesets'], { permission: 'none' });
         opts.session.router = this.router;
       }
       on() {}
@@ -51,6 +53,8 @@ const { Extensions } = await import('../../src/main/extensions/index');
 
 const ID = 'abcdefghijklmnopabcdefghijklmnop';
 const KEY = `default:${ID}`;
+/** Who its worker's messages are from (the library's sender.ts). */
+const OWN = { context: 'extension', extensionId: ID };
 
 /** What the extension has been through, across launches. */
 interface World {
@@ -75,7 +79,7 @@ function makeSession(world: World, b: Behaviour) {
   let behaviour = b;
   const unloaded: ((event: unknown, ext: unknown) => void)[] = [];
   const session = {
-    router: undefined as undefined | { addListener(l: unknown, id: string, name: string): void },
+    router: undefined as undefined | Router,
     extensions: {
       on: (name: string, fn: (event: unknown, ext: unknown) => void) => void (name === 'extension-unloaded' && unloaded.push(fn)),
       loadExtension: async (path: string) => {
@@ -106,16 +110,16 @@ function makeSession(world: World, b: Behaviour) {
         if (!up) {
           up = true;
           // The library's preload in the worker listens for the rulesets request; the extension's own script may listen for onInstalled.
-          session.router!.addListener({ type: 'service-worker', extensionId: ID }, ID, 'chord.enableStaticRulesets');
+          session.router!.addListener({ type: 'service-worker' }, OWN, ID, 'chord.enableStaticRulesets');
           const mine = loaded;
           if (behaviour.listens) {
             setTimeout(() => {
-              if (loaded === mine) session.router!.addListener({ type: 'service-worker', extensionId: ID }, ID, 'runtime.onInstalled');
+              if (loaded === mine) session.router!.addListener({ type: 'service-worker' }, OWN, ID, 'runtime.onInstalled');
             }, behaviour.listenAfterMs ?? 0);
           }
         }
         return {
-          send: (ipc: string, ...args: unknown[]) => {
+          send: (ipc: string, _id: string, ...args: unknown[]) => {
             if (ipc === 'crx-runtime.onInstalled') world.installs.push(args[0]);
             if (ipc === 'crx-chord.enableStaticRulesets') {
               world.rulesetSends++;

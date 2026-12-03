@@ -6,8 +6,15 @@ import { ExtensionContext } from '../context';
 export declare class PermissionsAPI {
     private ctx;
     private permissionMap;
-    constructor(ctx: ExtensionContext);
+    constructor(ctx: Omit<ExtensionContext, 'permissions'>);
     private processExtension;
+    /** Chord: whether an extension has an API permission: its manifest's, or an optional one it was given. */
+    has(extensionId: string, permission: chrome.runtime.ManifestPermissions): boolean;
+    /**
+     * Chord: whether an extension may reach a site: by its host permissions, its manifest's or optional ones it was given.
+     * Not by where its content scripts run, as in Chrome.
+     */
+    canReach(extensionId: string, url: URL | null): boolean;
     private contains;
     private getAll;
     private remove;

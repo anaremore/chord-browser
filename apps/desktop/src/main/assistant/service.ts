@@ -1608,7 +1608,7 @@ export class AssistantService {
     for (let tries = 0; tries < DELIVERIES; tries++) {
       const got = await this.sessionFor(state);
       if (over()) return;
-      if (!got) return void (await this.finishTurn(state, { status: 'error', error: state.lastError ?? { kind: 'other', message: "Couldn't start. Check Settings → Assistant." } }));
+      if (!got) return this.notStarted(state, "Couldn't start. Check Settings → Assistant.");
       const { session, turn, seen } = got;
       const toSend = await this.imagesToSend(body.images ?? [], pending);
       if (over()) return;
@@ -1649,6 +1649,11 @@ export class AssistantService {
     return out;
   }
 
+  /** No provider for this reply: it failed, saying why; or, as Chord quits, it's interrupted (with Retry), as any other in flight (#684). */
+  private notStarted(state: ThreadState, message: string): Promise<void> {
+    return this.finishTurn(state, this.quitting ? { status: 'interrupted' } : { status: 'error', error: state.lastError ?? { kind: 'other', message } });
+  }
+
   /**
    * The chat's session, and whether it has seen the chat's turns. What it's for (the app, the model, what it may do) is taken
    * once; if any of it has changed after a wait, it starts again. So a session is always the app the chat is saved with.
@@ -1656,6 +1661,8 @@ export class AssistantService {
   private async sessionFor(state: ThreadState): Promise<{ session: AssistantSession; turn: Turn; seen: boolean } | null> {
     const thread = state.thread!;
     for (;;) {
+      // Quitting began, before this or while it waited: no session that would outlive it (#684).
+      if (this.quitting) return null;
       const { provider, model } = thread;
       // A message on its way as a local model was picked goes to that one too: the chat has been local from here.
       if (provider === 'ollama') state.local ??= 'part';
@@ -1701,7 +1708,7 @@ export class AssistantService {
       const instructionsFile = join(this.root, 'instructions', `${thread.id}.md`);
       await writeFile(instructionsFile, instructions, { encoding: 'utf8', mode: 0o600 });
       // Nothing is waited for from here to the session.
-      if (wants() !== wanted || state.local) continue;
+      if (wants() !== wanted || state.local || this.quitting) continue;
       // Another delivery made it meanwhile.
       if (this.live.get(thread.id)?.session.alive) continue;
       this.makeRoom();
@@ -1915,6 +1922,8 @@ export class AssistantService {
       if (live) this.touch(state.thread.id, live);
     }
     this.schedulePush();
+    // Quitting: what's queued isn't sent, to a provider that's never started (#684).
+    if (this.quitting) return;
     const next = state.queue.shift();
     const with_ = state.queuedWith.shift();
     const tab = state.queuedTab.shift() ?? null;
@@ -2606,18 +2615,31 @@ export class AssistantService {
     this.schedulePush();
   }
 
-  /** Quitting: replies in flight are kept as interrupted, and every provider process ends. */
+  /** Quitting has begun: no provider is started again. */
+  private quitting = false;
+
+  /**
+   * Quitting: replies in flight are kept as interrupted, and every provider process is told to end (Codex's is killed;
+   * Claude Code's, and Codex's inside WSL, has its stdin closed). All of it at once, before anything is waited for (#684):
+   * the saves are in chord-data's queue ahead of its close, and a chord-data that doesn't answer keeps no process going.
+   */
   async quit(): Promise<void> {
+    this.quitting = true;
     this.saveDirtyRows();
     for (const state of this.threads.values()) this.leaveChat(state, true);
     this.offLeaseEnd();
+    const saves: Promise<unknown>[] = [];
     for (const state of this.threads.values()) {
       if (state.streaming && state.streaming.body.role === 'assistant' && state.thread) {
         const message = { ...state.streaming, body: { ...state.streaming.body, status: 'interrupted' as const } };
-        await this.persistence.assistant({ op: 'saveMessage', message }).catch(() => undefined);
+        saves.push(this.persistence.assistant({ op: 'saveMessage', message }).catch(() => undefined));
+        state.messages.push(message);
       }
+      // The turn is over here: its process ending below never saves it as failed, nor sends what's queued after it.
+      state.streaming = null;
     }
     for (const id of [...this.live.keys()]) this.drop(id);
+    await Promise.all(saves);
   }
 
   /** Command bar @chats. */

@@ -28,21 +28,26 @@ export function reservedShortcut(input: Parameters<typeof findShortcut>[0] & { _
 }
 
 /**
- * The key events Chord took for itself: a reserved shortcut whose action ran, so the page never saw it (#549, round 1
- * of #557). Recorded by attachShortcuts, read by watchYourHands on the same event, which comes after it: a contents'
- * router is attached before its hands (invariants.test.ts pins the order). A reserved key with no action that runs
- * (tab.moveDown, say) isn't taken: the page gets it, and it's your input there.
+ * The key events Chord took for itself: a reserved shortcut whose action ran, so the page never saw its keydown (#549,
+ * round 1 of #557; its keyup still reaches the page, which is never your input there: `usesTheTab` counts key downs).
+ * Recorded by attachShortcuts, read by watchYourHands on the same event, which comes after it: a contents' router is
+ * attached before its hands (invariants.test.ts pins the order; watchYourHands checks it: #643). A reserved key whose
+ * action doesn't run (its handler declines it) isn't taken: the page gets it, and it's your input there.
  */
 const taken = new WeakSet<object>();
+/** #643: the contents with Chord's shortcut router on: watchYourHands must come after it, on the same events. */
+const routed = new WeakSet<object>();
 
 /**
  * Your hands in a page, as it sees them (before it): a key you press there or a button pressed, never input Chord sends
  * for an agent (control/input.ts). Not a modifier alone (Alt+Tab's Alt: the owner's test of the 0.15 preview), not the
  * pointer moving (the owner's test of 9d1ad40), and **not a key Chord takes for itself** (#549): one whose action ran,
- * so the page never sees it (`taken`). Stop's Ctrl+. / ⌘. above all, which must stop the assistant as Stop does, never end
+ * so the page never sees its keydown (`taken`; its keyup isn't counted as yours anyway). Stop's Ctrl+. / ⌘. above all, which must stop the assistant as Stop does, never end
  * its lease as your own input would (that left the clipboard it changed unrestored, and said you used the tab).
  */
 export function watchYourHands(contents: WebContents, yours: (why: string) => void): void {
+  // #643: the router first, or a key Chord takes would read as yours (it's recorded on the same event, before this).
+  if (!routed.has(contents)) console.error('watchYourHands before attachShortcuts: a key Chord takes would read as your input');
   contents.on('before-input-event', (event, input) => {
     if (usesTheTab(input) && !isAgentInput(contents) && !taken.has(event)) yours(inputWhy(input));
   });
@@ -64,6 +69,7 @@ export function keyInputOf<T extends { _modifiers?: number }>(input: T): T & { a
 }
 
 export function attachShortcuts(contents: WebContents, handlers: KeyboardHandlers): void {
+  routed.add(contents);
   contents.on('before-input-event', (event, input) => {
     // Keys Chord sends a page for an agent (control/input.ts) are never Chord's shortcuts. One of press_key's goes to the
     // page as it is (an agent's Escape closes the page's dialog, though plain Escape is *Stop loading* too), and the

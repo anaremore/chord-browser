@@ -86,7 +86,7 @@ const READ_RETRY_MS = 10_000;
 const READ_RETRY_MAX = 10 * 60_000;
 /** How long turning off waits for what's waiting to be written: past that it goes on, and the changes stay in the outbox. */
 const OFF_WRITE_MS = 10_000;
-/** As OFF_WRITE_MS, when turning off as Chord quits (a Turn off still in its Undo): quitting allows 2 s for everything. */
+/** As OFF_WRITE_MS, when turning off as Chord quits (a Turn off still in its Undo): quitting has one limit for everything (main/quit.ts). */
 const QUIT_WRITE_MS = 1000;
 /**
  * The folder operation under way in the worker (each begun and ended out loud,

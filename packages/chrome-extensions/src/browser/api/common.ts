@@ -43,7 +43,11 @@ export const validateExtensionUrl = (url: string, extension: Electron.Extension)
     throw new Error('Invalid URL')
   }
 
-  if (url.startsWith('chrome:') || url.startsWith('javascript:')) {
+  // Chord: websites and their source, its own pages, and empty or made-up ones. Never a file (nor its source), the app's own
+  // pages, or a script.
+  const allowed =
+    /^(https?|view-source:https?|data|about|blob):/i.test(url) || url.startsWith(`chrome-extension://${extension.id}/`)
+  if (!allowed) {
     throw new Error('Invalid URL')
   }
 

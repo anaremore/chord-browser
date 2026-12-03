@@ -45,8 +45,16 @@ const getFrameDetails = (
 export class WebNavigationAPI {
   constructor(private ctx: ExtensionContext) {
     const handle = this.ctx.router.apiHandler()
-    handle('webNavigation.getFrame', this.getFrame.bind(this))
-    handle('webNavigation.getAllFrames', this.getAllFrames.bind(this))
+    this.ctx.router.apiEvents()([
+      'webNavigation.onBeforeNavigate',
+      'webNavigation.onCommitted',
+      'webNavigation.onCompleted',
+      'webNavigation.onCreatedNavigationTarget',
+      'webNavigation.onDOMContentLoaded',
+      'webNavigation.onHistoryStateUpdated',
+    ], { permission: 'webNavigation' })
+    handle('webNavigation.getFrame', this.getFrame.bind(this), { permission: 'webNavigation' })
+    handle('webNavigation.getAllFrames', this.getAllFrames.bind(this), { permission: 'webNavigation' })
 
     this.ctx.store.on('tab-added', this.observeTab.bind(this))
   }

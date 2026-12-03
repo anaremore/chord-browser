@@ -22,7 +22,6 @@ import { checkLicense, License } from './license'
 import { readLoadedExtensionManifest } from './manifest'
 import { PermissionsAPI } from './api/permissions'
 import { StorageAPI } from './api/storage'
-import { resolvePartition } from './partition'
 
 function checkVersion() {
   const electronVersion = process.versions.electron
@@ -93,36 +92,6 @@ export class ElectronChromeExtensions extends EventEmitter {
     return sessionMap.get(session)
   }
 
-  /**
-   * Handles the 'crx://' protocol in the session.
-   *
-   * This is required to display <browser-action-list> extension icons.
-   */
-  static handleCRXProtocol(session: Electron.Session) {
-    if (session.protocol.isProtocolHandled('crx')) {
-      session.protocol.unhandle('crx')
-    }
-    session.protocol.handle('crx', function handleCRXRequest(request) {
-      let url
-      try {
-        url = new URL(request.url)
-      } catch {
-        return new Response('Invalid URL', { status: 404 })
-      }
-
-      const partition = url?.searchParams.get('partition') || '_self'
-      const remoteSession = partition === '_self' ? session : resolvePartition(partition)
-      const extensions = ElectronChromeExtensions.fromSession(remoteSession)
-      if (!extensions) {
-        return new Response(`ElectronChromeExtensions not found for "${partition}"`, {
-          status: 404,
-        })
-      }
-
-      return extensions.api.browserAction.handleCRXRequest(request)
-    })
-  }
-
   private ctx: ExtensionContext
 
   private api: {
@@ -156,12 +125,16 @@ export class ElectronChromeExtensions extends EventEmitter {
     const router = new ExtensionRouter(session)
     const store = new ExtensionStore(impl)
 
-    this.ctx = {
+    const ctx = {
       emit: this.emit.bind(this),
       router,
       session,
       store,
     }
+    // Chord: before the other APIs, which ask it.
+    const permissions = new PermissionsAPI(ctx)
+    router.permissions = permissions
+    this.ctx = { ...ctx, permissions }
 
     this.api = {
       browserAction: new BrowserActionAPI(this.ctx),
@@ -169,7 +142,7 @@ export class ElectronChromeExtensions extends EventEmitter {
       commands: new CommandsAPI(this.ctx),
       cookies: new CookiesAPI(this.ctx),
       notifications: new NotificationsAPI(this.ctx),
-      permissions: new PermissionsAPI(this.ctx),
+      permissions,
       runtime: new RuntimeAPI(this.ctx),
       storage: new StorageAPI(this.ctx),
       tabs: new TabsAPI(this.ctx),
@@ -312,7 +285,7 @@ export class ElectronChromeExtensions extends EventEmitter {
     anchorRect: { x: number; y: number; width: number; height: number },
   ) {
     this.checkWebContentsArgument(tab)
-    this.api.browserAction.activateClick({ eventType: 'click', extensionId, tabId: tab.id, anchorRect })
+    this.api.browserAction.activateClick({ extensionId, tabId: tab.id, anchorRect })
   }
 
   /** Chord: the extension's own items for its action button's context menu. */
@@ -331,20 +304,6 @@ export class ElectronChromeExtensions extends EventEmitter {
    */
   async enableStaticRulesets(extensionId: string, rulesetIds: string[]) {
     return await this.ctx.router.queueAndSendEvent(extensionId, 'chord.enableStaticRulesets', rulesetIds)
-  }
-
-  /**
-   * Handles the 'crx://' protocol in the session.
-   *
-   * @deprecated Call `ElectronChromeExtensions.handleCRXProtocol(session)`
-   * instead. The CRX protocol is no longer one-to-one with
-   * ElectronChromeExtensions instances. Instead, it should now be handled only
-   * on the sessions where <browser-action-list> extension icons will be shown.
-   */
-  handleCRXProtocol(session: Electron.Session) {
-    throw new Error(
-      'extensions.handleCRXProtocol(session) is deprecated, call ElectronChromeExtensions.handleCRXProtocol(session) instead.',
-    )
   }
 
   /**

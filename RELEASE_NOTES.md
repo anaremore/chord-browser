@@ -2,6 +2,18 @@
 
 Newest first. Entries are only ever added, never rewritten. Each release's GitHub page links here.
 
+## 0.17.1 · security · 2026-12-03
+
+- **Security.** Extensions are held to the permissions they ask for, much as in Chrome. If you use extensions, update to 0.17.1. Details will follow in a security advisory.
+  - Some extensions may stop working, or do less, until Chord can ask you for extra permissions.
+  - Still on Electron 45.6.0 (Chromium 156.0.8078.114), as 0.17.0 was.
+- **Sites stay quick after you say Don't to the assistant.** When the assistant worked on some sites and you answered *Don't* to what they tried to send, many pages then loaded slowly until Chord was restarted, and a new tab could stay blank. New in 0.17.0, and fixed.
+- **Adding an extension is quicker.** Chord says *Added* once the extension is loaded and its blocking rules are on. Before, many extensions showed *Adding…* for 15 seconds though they already worked.
+- **A tab you drag in a long list lands under the pointer.** On a slow computer, a tab let go at the edge of Pinned or Today could land far above, out of sight.
+- **Tabs after a proxy change:** a tab that had been playing sound no longer keeps its speaker icon, and stay awake, after its page is loaded again.
+- **Stopping a share** whose part of the page is already gone ends it at once.
+- **Your clipboard after the assistant acts:** when a page copies something slowly during a step, what you had copied before is put back.
+
 ## 0.17.0 · preview · 2026-12-02
 
 - **Pages a site limits keep their limits in Chord.** A site can limit a part of its page (a *sandboxed frame*: an embedded ad, a mail message, a widget from someone else), or a whole page, so that what's in it can't do everything a page can.
