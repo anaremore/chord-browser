@@ -497,11 +497,14 @@
 .reply p,
 .reply ul,
 .reply ol,
-.reply pre {
+.reply pre,
+.reply blockquote,
+.table {
   margin: 0 0 var(--space-2);
 }
 
-.reply > :last-child {
+.reply > :last-child,
+.reply blockquote > :last-child {
   margin-block-end: 0;
 }
 
@@ -529,6 +532,60 @@
 
 .heading {
   font: var(--text-label);
+}
+
+/* Somebody's words, or a page's: as in reader view. */
+.reply blockquote {
+  padding-inline-start: var(--space-3);
+  border-inline-start: var(--size-focus-ring) solid var(--color-divider);
+  color: var(--color-fg-muted);
+}
+
+.reply hr {
+  margin: var(--space-3) 0;
+  border: 0;
+  border-block-start: var(--size-hairline) solid var(--color-divider);
+}
+
+/* One wider than the panel scrolls sideways by itself; the chat never does. */
+.table {
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-color: var(--color-divider) transparent;
+  scrollbar-width: thin;
+}
+
+.table table {
+  border-collapse: collapse;
+}
+
+.table th,
+.table td {
+  max-inline-size: 28ch;
+  padding: var(--space-1) var(--space-3) var(--space-1) 0;
+  border-block-end: var(--size-hairline) solid var(--color-divider);
+
+  /* A word is never cut to make room: the table scrolls. */
+  overflow-wrap: break-word;
+  text-align: start;
+  vertical-align: top;
+  white-space: pre-line;
+}
+
+.table th {
+  font: var(--text-label);
+}
+
+.table tr > :last-child {
+  padding-inline-end: 0;
+}
+
+.table [data-align='center'] {
+  text-align: center;
+}
+
+.table [data-align='end'] {
+  text-align: end;
 }
 
 .link {

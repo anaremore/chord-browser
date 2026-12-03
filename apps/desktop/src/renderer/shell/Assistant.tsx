@@ -57,6 +57,7 @@ import styles from './Assistant.module.css';
 import { BoxEdge, useBoxShare } from './BoxEdge';
 import { DictateButton, DictationLive, DictationLine, useDictation } from './Dictate';
 import { cardWait, forgetCard } from '../shared/card-guard';
+import { replyBlocks, type Block } from './reply-blocks';
 
 const act = (action: AssistantAction) => void api.assistant.act(action);
 const ICON = { size: 15, strokeWidth: 1.75 } as const;
@@ -133,59 +134,69 @@ function Inline({ text, onLink, marks }: { text: string; onLink(url: string): vo
   return <>{parts}</>;
 }
 
-function Markdown({ text, onLink, marks }: { text: string; onLink(url: string): void; marks: Marks }) {
-  const blocks: ReactNode[] = [];
-  const lines = text.split('\n');
-  let i = 0;
-  while (i < lines.length) {
-    const line = lines[i]!;
-    if (line.startsWith('```')) {
-      const code: string[] = [];
-      i++;
-      while (i < lines.length && !lines[i]!.startsWith('```')) code.push(lines[i++]!);
-      i++;
-      blocks.push(<pre key={i}>{code.join('\n')}</pre>);
-      continue;
-    }
-    const heading = /^(#{1,4})\s+(.*)$/.exec(line);
-    if (heading) {
-      blocks.push(
-        <p key={i} className={styles.heading}>
-          <Inline text={heading[2]!} onLink={onLink} marks={marks} />
-        </p>,
-      );
-      i++;
-      continue;
-    }
-    if (/^\s*([-*]|\d+\.)\s+/.test(line)) {
-      const ordered = /^\s*\d+\./.test(line);
-      const items: string[] = [];
-      while (i < lines.length && /^\s*([-*]|\d+\.)\s+/.test(lines[i]!)) items.push(lines[i++]!.replace(/^\s*([-*]|\d+\.)\s+/, ''));
-      const List = ordered ? 'ol' : 'ul';
-      blocks.push(
-        <List key={i}>
-          {items.map((item, n) => (
-            <li key={n}>
-              <Inline text={item} onLink={onLink} marks={marks} />
-            </li>
-          ))}
-        </List>,
-      );
-      continue;
-    }
-    if (!line.trim()) {
-      i++;
-      continue;
-    }
-    const para: string[] = [];
-    while (i < lines.length && lines[i]!.trim() && !lines[i]!.startsWith('```') && !/^(#{1,4})\s/.test(lines[i]!) && !/^\s*([-*]|\d+\.)\s+/.test(lines[i]!)) para.push(lines[i++]!);
-    blocks.push(
-      <p key={i}>
-        <Inline text={para.join('\n')} onLink={onLink} marks={marks} />
-      </p>,
-    );
-  }
-  return <>{blocks}</>;
+/** A reply's blocks (reply-blocks.ts), each in Chord's own elements. */
+function Blocks({ blocks, onLink, marks }: { blocks: readonly Block[]; onLink(url: string): void; marks: Marks }) {
+  const inline = (text: string) => <Inline text={text} onLink={onLink} marks={marks} />;
+  return (
+    <>
+      {blocks.map((block, n) => {
+        if (block.is === 'code') return <pre key={n}>{block.text}</pre>;
+        if (block.is === 'divider') return <hr key={n} />;
+        if (block.is === 'quote')
+          return (
+            <blockquote key={n}>
+              <Blocks blocks={block.blocks} onLink={onLink} marks={marks} />
+            </blockquote>
+          );
+        if (block.is === 'table')
+          return (
+            <div key={n} className={styles.table}>
+              <table>
+                <thead>
+                  <tr>
+                    {block.head.map((cell, c) => (
+                      <th key={c} scope="col" data-align={block.align[c]}>
+                        {inline(cell)}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {block.rows.map((row, r) => (
+                    <tr key={r}>
+                      {row.map((cell, c) => (
+                        <td key={c} data-align={block.align[c]}>
+                          {inline(cell)}
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          );
+        if (block.is === 'list') {
+          const List = block.ordered ? 'ol' : 'ul';
+          return (
+            <List key={n}>
+              {block.items.map((item, m) => (
+                <li key={m}>{inline(item)}</li>
+              ))}
+            </List>
+          );
+        }
+        return (
+          <p key={n} className={block.is === 'heading' ? styles.heading : undefined}>
+            {inline(block.text)}
+          </p>
+        );
+      })}
+    </>
+  );
+}
+
+function Markdown({ text, writing, onLink, marks }: { text: string; writing: boolean; onLink(url: string): void; marks: Marks }) {
+  return <Blocks blocks={useMemo(() => replyBlocks(text, writing), [text, writing])} onLink={onLink} marks={marks} />;
 }
 
 /** A reply: Markdown with numbered citation pills, in the sentence where the assistant quoted a tab. */
@@ -248,7 +259,7 @@ function Reply({ message, onLink, names, offerCodex, text: part, images: withIma
   return (
     <div className={styles.reply}>
       {/* Once there's no offer, its mark goes with the line it took. */}
-      <Markdown text={offerCodex ? shown : shown.replace(/\s*\[\[make-image\]\]/g, '')} onLink={onLink} marks={{ cite, tab, makeImage }} />
+      <Markdown text={offerCodex ? shown : shown.replace(/\s*\[\[make-image\]\]/g, '')} writing={message.body.status === 'streaming'} onLink={onLink} marks={{ cite, tab, makeImage }} />
       {(images.length > 0 || making > 0) && (
         <div className={styles.madeImages}>
           {images.map((image) => (
