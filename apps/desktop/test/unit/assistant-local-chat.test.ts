@@ -1073,11 +1073,19 @@ describe('what’s typed belongs to the chat it was typed in (#775), also when i
   it('a chat that’s deleted takes its text along, also what’s saved after', async () => {
     const t = await chats();
     await t.save('for b', t.b);
-    const deleting = t.act({ do: 'delete', threadId: t.b });
-    // Asked while it's going: a new chat, never the one that's going or the one before it.
-    expect(await t.view()).toMatchObject({ thread: { id: null }, messages: [] });
-    await t.save('for b, late', t.b);
-    await deleting;
+    const { persistence } = t.service as unknown as { persistence: { assistant(op: { op: string }): Promise<unknown> } };
+    const real = persistence.assistant;
+    const during: (string | null)[] = [];
+    persistence.assistant = async (op) => {
+      if (op.op === 'deleteThread') {
+        // Asked while it's going: a new chat, never the one that's going or the one before it.
+        during.push((await t.view()).thread!.id);
+        await t.save('for b, late', t.b);
+      }
+      return real(op);
+    };
+    await t.act({ do: 'delete', threadId: t.b });
+    expect(during).toEqual([null]);
     expect(await t.view()).toMatchObject({ thread: { id: null }, messages: [] });
     await t.save('for b, later', t.b);
     expect(JSON.stringify((t.service as unknown as { drafts: object }).drafts)).not.toContain('for b');
