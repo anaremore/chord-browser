@@ -513,6 +513,40 @@ test('an extension that loads itself again (chrome.runtime.reload): it’s back,
   }
 });
 
+test('an extension removed as it loads itself again doesn’t come back (#776)', async () => {
+  const store = await storeWith({ background: { service_worker: 'sw.js' } }, { 'sw.js': '/* nothing */' });
+  const app = await store.start();
+  try {
+    const settings = await store.add(app);
+    // It's out for a few milliseconds only, so Settings' Remove is called in main the moment it goes.
+    await app.evaluate(
+      ({ ipcMain, webContents }, [home, id]) => {
+        const all = webContents.getAllWebContents();
+        const { extensions } = all.find((c) => c.getURL() === `${home}/`)!.session;
+        const sender = all.find((c) => c.getURL().startsWith('chord://settings') || c.getURL().includes('/settings/index.html'))!;
+        const remove = (ipcMain as unknown as { _invokeHandlers: Map<string, (event: object, args: object) => Promise<unknown>> })._invokeHandlers.get('extensions:remove')!;
+        const said: string[] = ((globalThis as unknown as { said: string[] }).said = []);
+        extensions.once('extension-unloaded', () => {
+          extensions.once('extension-loaded', () => void said.push('came in again'));
+          remove({ sender, senderFrame: sender.mainFrame, type: 'frame', processId: sender.mainFrame.processId, frameId: sender.mainFrame.routingId }, { profileId: 'default', id }).then(
+            () => said.push('removed'),
+            (e: Error) => said.push(`not removed: ${e.message}`),
+          );
+        });
+      },
+      [store.origin, store.id] as const,
+    );
+    await asExtension(app, store.origin, store.id, 'setTimeout(() => chrome.runtime.reload(), 20); await new Promise((r) => setTimeout(r, 60));').catch(() => undefined);
+    await expect(settings.getByText('No extensions yet.')).toBeVisible();
+    await new Promise((resolve) => setTimeout(resolve, 4_000));
+    expect((await app.evaluate(() => (globalThis as unknown as { said: string[] }).said)).sort()).toEqual(['came in again', 'removed']);
+    expect(await app.evaluate(({ webContents }, [home, id]) => webContents.getAllWebContents().find((c) => c.getURL() === `${home}/`)!.session.extensions.getExtension(id!) !== null, [store.origin, store.id] as const)).toBe(false);
+  } finally {
+    await app.close();
+    store.close();
+  }
+});
+
 test('turning an extension’s rulesets on shows it nothing: its worker answers no request for the page, no script of its own runs, and no tab appears (#686)', async () => {
   const store = await storeWith(
     {
