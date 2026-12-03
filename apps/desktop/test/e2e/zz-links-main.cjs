@@ -20,30 +20,18 @@ async function main() {
   const L = (u, x = '') => `<a ${full.replace('border:0', 'display:block;background:#eee')} ${x} href="${u}">x</a>`;
   const F = (src, x = '') => `<iframe ${full} ${x} src="${src}"></iframe>`;
   // [name, A's page, the frame's page, input: click | key | '' , ms]
+const T = `<a style="position:fixed;inset:0" href="#">x</a>`;
+  // [name, A's page, B's page, what's done]
   const cases = [
+    ['(first window, not a case)', T, '', 'click'],
     ['a link, a click', L(`${S}:c`), '', 'click'],
     ['a link, Enter', L(`${S}:c`, 'id=a') + '<script>a.focus()</script>', '', 'key'],
-    ['a script at load', `<script>location.href='${S}:c'</script>`, '', ''],
-    ['a script, location.replace', `<script>location.replace('${S}:c')</script>`, '', ''],
-    ['a form', `<form action="${S}:c"><input name=q></form><script>document.forms[0].submit()</script>`, '', ''],
-    ['meta refresh', `<meta http-equiv=refresh content="0;url=${S}:c">`, '', ''],
-    ['a frame of the page, its src', `<iframe src="${S}:c"></iframe>`, '', ''],
-    ['a frame of the page, src set by a script later', `<iframe id=f></iframe><script>setTimeout(()=>{f.src='${S}:c'},200)</script>`, '', ''],
-    ['a named frame of B, sent there by A', `<iframe name=n src="${B}/f"></iframe><script>setTimeout(()=>window.open('${S}:c','n'),400)</script>`, '', ''],
-    ['a frame of B, itself, no input', F(`${B}/f`), `<script>location.href='${S}:c'</script>`, ''],
-    ['a frame of B, a link, a click in it', F(`${B}/f`), L(`${S}:c`), 'click'],
-    ['a frame of B, a link, Enter in it', F(`${B}/f`), L(`${S}:c`, 'id=a') + '<script>a.focus()</script>', 'clickthenkey'],
-    ['a frame of B, a link with target=_top, a click', F(`${B}/f`), L(`${S}:c`, 'target=_top'), 'click'],
-    ['a frame of B, top.location, a click', F(`${B}/f`), `<body style="height:100vh" onclick="top.location.href='${S}:c'">x`, 'click'],
-    ['a small frame of B retries, the click is on A', `<body style="height:100vh"><iframe style="position:fixed;left:350px;top:250px;width:20px;height:20px" src="${B}/f"></iframe>`, `<script>setInterval(()=>{window.focus();location.href='${S}:c'},150)</script>`, 'click'],
-    ['a link to B, which redirects, a click', L(`${B}/to?u=${S}:c`), '', 'click'],
-    ['a link to B, whose page asks at load, a click on A', L(`${B}/f`), `<script>location.href='${S}:c'</script>`, 'click', 2500],
-    ['a frame of B whose address redirects', F(`${B}/to?u=${S}:c`), '', ''],
-    ['a frame of B that goes to its own redirect, a click', F(`${B}/f`), L(`/to?u=${S}:c`), 'click'],
-    ['a sandboxed frame at the page\'s own address (allow-scripts allow-popups)', F(`${A}/f`, 'sandbox="allow-scripts allow-popups"'), `<script>location.href='${S}:c'</script>`, ''],
-    ['an about:blank frame, written by A', `<iframe id=f></iframe><script>const s=f.contentDocument.createElement('script');s.textContent="location.href='${S}:c'";f.contentDocument.body.append(s)</script>`, '', ''],
-    ['a page that goes on as it asks', `<script>location.href='${S}:c';setTimeout(()=>location.href='/other',0)</script>`, '', ''],
-    ['two kinds at once', `<script>location.href='${S}:c';setTimeout(()=>location.href='mailto:d',0)</script>`, '', ''],
+    ['a frame of B sends the top page, with a click', F(`${B}/f`), '', async (c) => c.mainFrame.frames[0].executeJavaScript(`top.location.href='${S}:c';1`, true)],
+    ['the same, and the page removes the frame at once', F(`${B}/f`) + `<script>addEventListener('message',()=>document.querySelector('iframe').remove())</script>`, '', async (c) => c.mainFrame.frames[0].executeJavaScript(`top.location.href='${S}:c';top.postMessage(1,'*');1`, true)],
+    ['a frame of B inside a frame of B: it sends the top page, and B removes it at once', F(`${B}/f`), `<iframe src="/g"></iframe>`, async (c) => { const f = c.mainFrame.frames[0]; await f.executeJavaScript(`addEventListener('message',()=>document.querySelector('iframe').remove());1`); return f.frames[0].executeJavaScript(`top.location.href='${S}:c';parent.postMessage(1,'*');1`, true); }],
+    ['the same, removed in the same script', F(`${B}/f`), `<iframe src="/g"></iframe>`, async (c) => c.mainFrame.frames[0].executeJavaScript(`const g=document.querySelector('iframe');g.contentWindow.top.location.href='${S}:c';g.remove();1`, true)],
+    ['another tab (B, which opened this one) sets its location', 'x', '', 'opener'],
+    ['the same, and B closes itself at once', 'x', '', 'openerclose'],
   ];
   let n = 0;
   for (const [name, page, frame, input, ms] of cases) {
@@ -64,9 +52,19 @@ async function main() {
     c.on('input-event', (_e, i) => /mouseDown|mouseUp|rawKeyDown|keyDown/.test(i.type) && ev.push(`${at()}heard input-event ${i.type}`));
     c.on('before-mouse-event', (_e, i) => /mouseDown|mouseUp/.test(i.type) && ev.push(`${at()}heard before-mouse-event ${i.type} focused=[${fr(c.focusedFrame)}]`));
     c.on('before-input-event', (_e, i) => i.type === 'keyDown' && ev.push(`${at()}heard before-input-event ${i.key} focused=[${fr(c.focusedFrame)}]`));
-    pages['/p'] = page; pages['/f'] = frame; t0.at = performance.now();
+    pages['/g'] = 'g'; pages['/p'] = page; pages['/f'] = frame; t0.at = performance.now();
     await within(w.loadURL(`${A}/p`), 6000).catch((e) => ev.push(`load ${String(e).slice(0, 80)}`));
-    if (input) {
+    if (typeof input === 'function') { await wait(700); t0.on = true; ev.push(`${at()}-- script: ${await within(input(c), 3000).catch((e) => short(e.message))}`); }
+    else if (input.startsWith?.('opener')) {
+      // B's own window opens A's, keeps it, then sends it off.
+      const o = new BrowserWindow({ show: true, width: 300, height: 200, x: 460, y: 20, webPreferences: { session: ses, sandbox: true } }); let kid;
+      o.webContents.setWindowOpenHandler(() => ({ action: 'allow' })); o.webContents.on('did-create-window', (k) => { kid = k; });
+      ids.clear(); await within(o.loadURL(`${B}/f`), 4000); await o.webContents.executeJavaScript(`window.w=window.open('${A}/p','k','width=200,height=200');1`, true); await wait(900);
+      const k = kid.webContents; for (const name of ['did-start-navigation', 'will-frame-navigate', 'will-redirect']) k.on(name, (e) => inter(e.url) && ev.push(`${at()}IN THE OTHER TAB ${name} ${short(e.url)} frame=[${fr(e.frame)}] by=[${fr(e.initiator)}]`));
+      ses.setPermissionRequestHandler((wc, p, cb, d) => { ev.push(`${at()}REQUEST ${p} from=${wc === k ? 'the tab sent off' : wc === o.webContents ? 'the tab that did it' : 'another'} url=${short(d.externalURL)} requestingUrl=${short(d.requestingUrl)} main=${d.isMainFrame}`); cb(false); });
+      ev.push(`${at()}-- script: ${await within(o.webContents.executeJavaScript(`window.w.location.href='${S}:c';${input === 'openerclose' ? 'window.close();' : ''}1`, true), 2500).catch((e) => short(e.message))}`);
+      await wait(900); for (const x of [kid, o]) if (!x.isDestroyed()) x.destroy();
+    } else if (input) {
       await wait(700); t0.on = true; w.focus(); c.focus(); await wait(150); ev.push(`${at()}-- input`);
       const click = async () => { for (const type of ['mouseMove', 'mouseDown', 'mouseUp']) { c.sendInputEvent({ type, x: 150, y: 120, button: 'left', clickCount: 1 }); await wait(40); } };
       if (input === 'click') await click();
