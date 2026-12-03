@@ -355,27 +355,29 @@ test('no microphone: it says so, and typing puts that away', async () => {
 });
 
 const share = process.env['CHORD_E2E_SHARE'] ?? '';
+/** What came as you talk, over the box. */
+const live = () => panel.locator('[data-live-words]');
+
 test.describe('words as you talk', () => {
   const start = async () => {
     await click(panel.getByRole('button', { name: 'Dictate' }));
     await expect(panel.getByText('Listening')).toBeVisible();
   };
 
-  test('they show while it listens, go on where they were, and Undo takes all of them out at once', async () => {
+  test('they show while it listens, and go in the box as it ends: one Undo takes all of them out', async () => {
     await open(true, { live: true });
     await box.fill('Compare this one, please.');
     await box.evaluate((el: HTMLTextAreaElement) => el.setSelectionRange(8, 16));
     await start();
     // In place of what was selected, with what's after it left as it is.
-    await expect(box).toHaveValue('Compare with, please.');
+    await expect(live()).toHaveText('Compare with, please.');
     await expect(panel.getByText('Listening')).toBeVisible();
     await expect(box).not.toBeEditable();
     await panel.screenshot({ path: join(capturesDir, 'dictation-live.png') });
-    await expect(box).toHaveValue('Compare with the other, please.');
-    expect(await box.evaluate((el: HTMLTextAreaElement) => el.selectionStart)).toBe('Compare with the other'.length);
+    await expect(live()).toHaveText('Compare with the other, please.');
     // Kept as they come: a panel that closes loses none.
     await expect.poll(() => shell.evaluate(() => (window as unknown as { chord: { assistant: { view(): Promise<{ draft: string }> } } }).chord.assistant.view().then(({ draft }) => draft))).toContain('with the other');
-    await expect(box).toHaveValue('Compare with the other one., please.');
+    await expect(live()).toHaveText('Compare with the other one., please.');
     await press('Enter');
     await expect(box).toBeEditable();
     await expect(box).toBeFocused();
@@ -385,27 +387,29 @@ test.describe('words as you talk', () => {
     await expect(box).toHaveValue('Compare this one, please.');
   });
 
-  test('✕ and Esc take them out again, and what was there comes back; the key that stops everything leaves them', async () => {
+  test('✕ and Esc leave the box as it was; the key that stops everything, and a panel that closes, leave what you said', async () => {
     await open(true, { live: true });
     await box.fill('Keep this');
     for (const cancel of [() => click(panel.getByRole('button', { name: 'Cancel dictation' })), () => press('Escape')]) {
       await start();
-      await expect(box).toHaveValue(/^Keep this with/);
+      await expect(live()).toHaveText(/^Keep this with/);
       await cancel();
       await expect(box).toBeEditable();
       await expect(box).toHaveValue('Keep this');
     }
-    await box.evaluate((el: HTMLTextAreaElement) => el.select());
     await start();
-    await expect(box).toHaveValue(/^with/);
-    await press('Escape');
-    await expect(box).toHaveValue('Keep this');
-    await box.evaluate((el: HTMLTextAreaElement) => el.setSelectionRange(9, 9));
-    await start();
-    await expect(box).toHaveValue('Keep this with the');
+    await expect(live()).toHaveText('Keep this with the');
     await runAction(shell, 'agents.stopAll');
     await expect(box).toBeEditable();
     expect(await box.inputValue()).toMatch(/^Keep this with the/);
+    await box.fill('Closed');
+    await start();
+    await expect(live()).toHaveText(/^Closed with the/);
+    await runAction(shell, 'assistant.toggle');
+    await expect(panel).toBeHidden();
+    await expect.poll(microphones).toBe(0);
+    await runAction(shell, 'assistant.toggle');
+    await expect(box).toHaveValue(/^Closed with the/);
   });
 
   test('done at once, the last words come after it; then typing goes on after them', async () => {
@@ -421,6 +425,27 @@ test.describe('words as you talk', () => {
     expect(said).toMatch(/^with the/);
     await shell.keyboard.type(' and this');
     await expect(box).toHaveValue(`${said} and this`);
+  });
+
+  test('a computer that’s too slow for it: it says so and goes on, and writes when you stop from then on, if you say so', async () => {
+    // Each step takes a little longer than it lasts.
+    await open(true, { live: true, worker: LIVE_WORKER.replace("return port.postMessage({ says: 'ready' });\n  port.postMessage(", "return port.postMessage({ says: 'ready' });\n  const answer = (said) => setTimeout(() => port.postMessage(said), 1300);\n  answer(") });
+    cpSync(join(root, 'models', DICTATION_MODEL_IDS.live), join(root, 'models', DICTATION_MODEL_IDS.after), { recursive: true });
+    await start();
+    const line = panel.getByRole('alert');
+    await expect(line).toContainText('This computer is too slow to show words as you talk.', { timeout: 15_000 });
+    await expect(panel.getByText('Listening')).toBeVisible();
+    await panel.screenshot({ path: join(capturesDir, 'dictation-slow.png') });
+    await click(line.getByRole('button', { name: 'Write when I stop instead' }));
+    await expect(box).toBeEditable({ timeout: 20_000 });
+    await expect(box).toHaveValue('with the other one.');
+    // The next one is written when you stop.
+    await box.fill('');
+    await start();
+    await expect(panel.getByText('0:02')).toBeVisible();
+    await expect(live()).toHaveCount(0);
+    await press('Enter');
+    await expect(box).toHaveValue('with');
   });
 });
 

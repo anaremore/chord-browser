@@ -47,7 +47,7 @@ import {
 import type { AssistantAction, AssistantProviderInfo, AssistantView, SystemInfo } from '@chord/ipc';
 import { ArrowDown, ArrowUp, AtSign, Check, ChevronDown, ChevronRight, Copy, Download, Ellipsis, Pencil, RotateCcw, Square, TriangleAlert, X } from 'lucide-react';
 import { motion, useIsPresent, type Transition } from 'motion/react';
-import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
+import { Fragment, useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { durations } from '@chord/tokens';
 import { useMenu } from '../shared/a11y';
 import { AssistantIcon } from '../shared/icons';
@@ -55,7 +55,7 @@ import { announce } from './announce';
 import { api } from './api';
 import styles from './Assistant.module.css';
 import { BoxEdge, useBoxShare } from './BoxEdge';
-import { DictateButton, DictationLive, DictationLine, useDictation } from './Dictate';
+import { DictateButton, DictationLive, DictationLine, LiveText, useDictation } from './Dictate';
 import { cardWait, forgetCard } from '../shared/card-guard';
 
 const act = (action: AssistantAction) => void api.assistant.act(action);
@@ -893,12 +893,6 @@ function Composer({ view, provider, model, draftSeed, platform }: { view: Assist
   useEffect(() => {
     if (!present) save();
   }, [present]);
-  useEffect(() => {
-    // Another chat's text to edit (it was asked for before this one was shown) isn't this one's.
-    if (draftSeed.n === 0 || draftSeed.thread !== chat) return;
-    setText(draftSeed.text);
-    input.current?.focus();
-  }, [draftSeed]);
   const update = (value: string) => {
     setText(value);
     clearTimeout(draftTimer.current);
@@ -910,7 +904,20 @@ function Composer({ view, provider, model, draftSeed, platform }: { view: Assist
     update(value);
     save();
   };
-  const dictating = useDictation(view.dictation, input, dictated);
+  // What's said is shown over the box and kept as it comes. What you'd typed just before is in it.
+  const keep = (value: string, threadId: string) => {
+    unsaved.current = { text: value, threadId };
+    save();
+  };
+  const dictating = useDictation({ has: view.dictation, input, chat, was: view.was, put: dictated, keep });
+  const leaveDictation = useEffectEvent(() => dictating.leave());
+  useEffect(() => {
+    // Another chat's text to edit (it was asked for before this one was shown) isn't this one's.
+    if (draftSeed.n === 0 || draftSeed.thread !== chat) return;
+    leaveDictation();
+    setText(draftSeed.text);
+    input.current?.focus();
+  }, [draftSeed]);
   const hasImages = view.pendingImages.length > 0;
   const send = () => {
     // An image alone is a question too.
@@ -1035,6 +1042,7 @@ function Composer({ view, provider, model, draftSeed, platform }: { view: Assist
         </ul>
       )}
       <div className={styles.inputRow} data-dictating={dictating.on || undefined}>
+        {dictating.live && <LiveText live={dictating.live} share={share} />}
         <textarea
           ref={input}
           className={styles.input}
@@ -1045,6 +1053,7 @@ function Composer({ view, provider, model, draftSeed, platform }: { view: Assist
           aria-label="Message"
           readOnly={dictating.on}
           data-empty={!text || undefined}
+          data-behind={dictating.live !== null || undefined}
           onChange={(e) => {
             dictating.moveOn();
             update(e.target.value);

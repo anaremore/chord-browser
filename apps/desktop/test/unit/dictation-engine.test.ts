@@ -19,6 +19,7 @@ class Fake {
   ) {}
   ready = () => this.say({ says: 'ready' });
   words = (text: string, p = this.given.at(-1)!, speech = true) => this.say({ says: 'tokens', session: p.session, piece: p.piece, tokens: tokens(text), speech });
+  forgot = 0;
   die = () => {
     this.gone = true;
     this.ended();
@@ -41,6 +42,7 @@ function setup({ endsWhenTold = true } = {}) {
           if (fake.gone) throw new Error('gone');
           fake.given.push(p);
         },
+        forget: () => void fake.forgot++,
         end: () => {
           fake.told = true;
           if (world.endsWhenTold && !fake.gone) queueMicrotask(fake.die);
@@ -259,24 +261,152 @@ describe('the speech engine, from main', () => {
     expect(b.is).toBe('words: two');
   });
 
-  it('everything after the last word has a minute, whatever goes wrong', async () => {
+  it('after the last word it may say nothing for a minute: one that still answers is let finish, however slow', async () => {
     const t = setup();
-    const [a, b, c, other] = [piece(1, 0), piece(1, 1), piece(1, 2), piece(2, 0)].map((p) => outcome(t.engine.write(p)));
+    const told = [piece(1, 0), piece(1, 1), piece(1, 2), piece(1, 3), piece(2, 0)].map((p) => outcome(t.engine.write(p)));
     t.engine.finish(1);
     t.engine.finish(1);
-    // Nearly a minute to load, nearly half of one for the first.
-    await vi.advanceTimersByTimeAsync(AFTER_MS - 20_000);
+    // Nearly a minute to load, and nearly the limit for each: together more than two.
+    await vi.advanceTimersByTimeAsync(LOAD_MS - 1);
     t.last().ready();
-    t.last().words('one');
-    await vi.advanceTimersByTimeAsync(19_999);
-    expect([a!.is, b!.is, c!.is]).toEqual(['words: one', 'open', 'open']);
-    await vi.advanceTimersByTimeAsync(1);
-    expect([b!.is, c!.is, other!.is]).toEqual(['slow', 'slow', 'open']);
-    expect(t.engines[0]!.told).toBe(true);
+    for (const words of ['one', 'two']) {
+      await vi.advanceTimersByTimeAsync(PIECE_MS - 1);
+      t.last().words(words);
+    }
+    await settle();
+    expect(told.map((o) => o.is)).toEqual(['words: one', 'words: two', 'open', 'open', 'open']);
+    // Then nothing: the piece has its own limit, and what's left a minute from the last answer.
+    await vi.advanceTimersByTimeAsync(PIECE_MS);
+    expect(told.map((o) => o.is).slice(2)).toEqual(['slow', 'open', 'open']);
+    await vi.advanceTimersByTimeAsync(AFTER_MS - PIECE_MS);
+    expect(told.map((o) => o.is).slice(3)).toEqual(['slow', 'open']);
+    await settle();
     t.last().ready();
     t.last().words('theirs');
     await settle();
-    expect(other!.is).toBe('words: theirs');
+    expect(told[4]!.is).toBe('words: theirs');
+  });
+
+  describe('steps, with what came before them', () => {
+    const step = (n: number, session = 1): EnginePiece => ({ ...piece(session, n), before: new Int16Array(8000 * Math.min(n, 5)).fill(n) });
+
+    it('what came before goes to the engine with each step, and again after a crash', async () => {
+      const t = setup();
+      void outcome(t.engine.write(step(0)));
+      t.last().ready();
+      t.last().words('a');
+      const b = outcome(t.engine.write(step(7)));
+      await settle();
+      const given = () => t.last().given.at(-1)!;
+      expect([given().piece, given().before!.length, given().before![0]]).toEqual([7, 40_000, 7]);
+      t.last().die();
+      await settle();
+      t.last().ready();
+      expect([t.engines.length, given().piece, given().before!.length, given().before![0]]).toEqual([2, 7, 40_000, 7]);
+      t.last().words('b');
+      await settle();
+      expect(b.is).toBe('words: b');
+      // A piece that has none is sent none.
+      void outcome(t.engine.write(piece(3, 0)));
+      expect('before' in given()).toBe(false);
+      await t.engine.stop();
+    });
+
+    it('an engine that hasn’t heard them has the time for each; one that has, for the step alone', async () => {
+      const t = setup();
+      t.engine.warm(1);
+      const a = outcome(t.engine.write(step(6)));
+      t.last().ready();
+      await vi.advanceTimersByTimeAsync(6 * PIECE_MS - 1);
+      expect(a.is).toBe('open');
+      t.last().words('a');
+      const b = outcome(t.engine.write(step(7)));
+      await vi.advanceTimersByTimeAsync(PIECE_MS - 1);
+      expect([a.is, b.is]).toEqual(['words: a', 'open']);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(b.is).toBe('slow');
+      // The next engine has heard nothing.
+      const c = outcome(t.engine.write(step(8)));
+      await settle();
+      t.last().ready();
+      await vi.advanceTimersByTimeAsync(6 * PIECE_MS - 1);
+      expect(c.is).toBe('open');
+      await vi.advanceTimersByTimeAsync(1);
+      expect(c.is).toBe('slow');
+    });
+
+    it('more words than a step can hold, as from one that won’t move on: it’s ended', async () => {
+      const t = setup();
+      const a = outcome(t.engine.write(step(0)));
+      for (let tries = 0; tries < 2; tries++) {
+        await settle();
+        t.last().ready();
+        t.last().say({ says: 'tokens', session: 1, piece: 0, tokens: new Uint16Array(mostTokens(8000) + 1).fill(65), speech: true });
+        expect(t.last().told).toBe(true);
+      }
+      await settle();
+      expect(a.is).toBe('crashed');
+    });
+
+    it('how long a step took is said with its words: from when the engine had it', async () => {
+      const t = setup();
+      const took: number[] = [];
+      for (const n of [0, 1]) void t.engine.write(step(n)).then((written) => took.push(written.took));
+      await vi.advanceTimersByTimeAsync(4000);
+      t.last().ready();
+      for (const ms of [300, 900]) {
+        await vi.advanceTimersByTimeAsync(ms);
+        t.last().words('x');
+        await settle();
+      }
+      expect(took.map(Math.round)).toEqual([300, 900]);
+      await t.engine.stop();
+    });
+
+    it('what it remembers of a dictation goes as it’s over, and not before', async () => {
+      const t = setup();
+      t.engine.warm(1);
+      t.last().ready();
+      void outcome(t.engine.write(step(0)));
+      t.last().words('a');
+      await settle();
+      // You’re still talking.
+      expect(t.last().forgot).toBe(0);
+      void outcome(t.engine.write(step(1)));
+      t.engine.finish(1);
+      expect(t.last().forgot).toBe(0);
+      t.last().words('b');
+      await settle();
+      expect(t.last().forgot).toBe(1);
+      // Cancelled, with a step in hand and with none; and done with none left.
+      t.engine.warm(2);
+      void outcome(t.engine.write(step(0, 2)));
+      t.engine.cancel(2);
+      t.last().words('late', step(0, 2));
+      await settle();
+      expect(t.last().forgot).toBe(2);
+      t.engine.cancel(2);
+      expect(t.last().forgot).toBe(3);
+      t.engine.warm(3);
+      t.engine.finish(3);
+      expect(t.last().forgot).toBe(4);
+    });
+  });
+
+  it('gone: only once the process is, however long after it was told', async () => {
+    const t = setup({ endsWhenTold: false });
+    void outcome(t.engine.write(piece(1, 0)));
+    const stopped = t.engine.stop();
+    let gone = false;
+    void t.engine.gone().then(() => (gone = true));
+    await vi.advanceTimersByTimeAsync(5000);
+    expect([await stopped, gone]).toEqual([false, false]);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(gone).toBe(false);
+    t.last().die();
+    await settle();
+    expect(gone).toBe(true);
+    await t.engine.gone();
   });
 
   it('a session that’s done in time, cancelled, or had nothing left leaves no limit behind', async () => {
