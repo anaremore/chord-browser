@@ -133,8 +133,10 @@ and Electron has no way to take it back. So the microphone is in a view that mai
   main frame at that address. So Chord's UI session goes on refusing everything, always, and the view that hears you can send it nowhere but to main. (The first plan had the UI session allow it
   once. This is stricter, and slice 1 had already made the walls.) The check handler answers no, which works (measured).
 - **macOS and Windows are asked first,** before any view is made, so a no is said as one. macOS asks you the first time.
-- **Limits main keeps itself:** two minutes to open, the system's question included; two seconds without any sound coming, after which what was heard is written down; and two minutes in all. A microphone that's
-  muted or taken away by the system ends it at once.
+- **Limits main keeps itself:** two minutes to open, the system's question included; two seconds without a word from the view, after which what was heard is written down; and two minutes in all. A microphone that's
+  muted or taken away by the system ends it at once. One that stops without a word is seen in the view, by what the track says it has delivered (four seconds at first, then two).
+- **Done goes on for 150 ms more,** inside main's 250: about 30 ms of the last word was lost without it (measured by a reviewer, in Chrome).
+- **The view opens no speakers** (`sinkId: none`): a slow or missing output would have been heard as silence.
 - **Refused, all measured:** the shell, while the view is allowed; a second request from the view; video; audio with
   video; the screen; the same address on another session; and now a request, and where you are.
 - **Your key or click comes first.** Main takes a start only within a second of a real press in that shell, which it
