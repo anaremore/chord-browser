@@ -79,6 +79,9 @@ describe('a reply’s blocks', () => {
     ['two tables with an empty line between them', '| A |\n|---|\n| 1 |\n\n| B |\n|---|\n| 2 |', [table(['A'], ['1']), table(['B'], ['2'])]],
     ['ticks that are inches, apostrophes and keys: the bars between them end cells', '| A | B | C |\n|---|---|---|\n| 5` tall | 6` tall | x |\n| don`t | it`s | y |\n| ` | ` | z |\n| the ` key | the ` key | w |', [table(['A', 'B', 'C'], ['5` tall', '6` tall', 'x'], ['don`t', 'it`s', 'y'], ['`', '`', 'z'], ['the ` key', 'the ` key', 'w'])]],
     ['code with a bar in it, still one cell', '| A | B |\n|---|---|\n| `a | b` | (`|c`)s |', [table(['A', 'B'], ['`a | b`', '(`|c`)s'])]],
+    ['a citation in a cell: its words as written, a tag and an escaped bar too', '| A |\n|---|\n| [[t1:"foo<br>bar \\| baz"]]<br>x |', [table(['A'], ['[[t1:"foo<br>bar \\| baz"]]\nx'])]],
+    ['lines that end with a return too', 'a\r\n---\r\nb\r\n\r\n```\r\nx\r\n  y\r\n```\r\n', [text('a'), divider, text('b'), code('x\n  y')]],
+    ['lines that end with only a return', 'a\r- b', [text('a'), bullets('b')]],
   ])('%s', (_what, written, blocks) => {
     expect(replyBlocks(written)).toEqual(blocks);
   });
@@ -118,6 +121,11 @@ describe('a reply’s blocks', () => {
     ['ticks in code in tildes are its own', '~~~\nx\n``', [code('x\n``')]],
     ['a row after an empty line, which may be another table’s head', '| A |\n|---|\n| 1 |\n\n| 2 |', [table(['A'], ['1'])]],
     ['and with the next line begun', '| A |\n|---|\n| 1 |\n\n| 2 |\n| 3 |', [table(['A'], ['1'], ['2'], ['3'])]],
+    ['a point that may be code', '- a\n- ``', [bullets('a')]],
+    ['one that may be a table’s head, and nothing before it', '- |a', []],
+    ['the same with its line’s end', '- x\n- | a |\n', [bullets('x')]],
+    ['a numbered one that may be a heading', '1. a\n2. ##', [numbers(['1.', 'a'])]],
+    ['one in another', '- a\n  - ~~', [bullets('a')]],
     // What's before the last line is finished.
     ['a divider in a quotation, and the line’s end', '> a\n> ---\n', [quote(text('a'), divider)]],
     ['a divider in a quotation that’s over', '> a\n> ---\nb', [quote(text('a'), divider), text('b')]],
@@ -193,6 +201,23 @@ describe('a reply’s blocks', () => {
     for (let seed = 1; seed <= 4000; seed++) {
       const t = written(seed);
       expect(wordsOf(shown(replyBlocks(t)).join('\n')), t).toEqual(wordsOf(t));
+    }
+  });
+
+  /** Every list's points, however deep. */
+  const points = (blocks: readonly Block[]): Point[] => blocks.flatMap((b) => (b.is === 'quote' ? points(b.blocks) : b.is === 'list' ? b.items.flatMap((item) => [item, ...points(item.blocks)]) : []));
+
+  it('while it’s written, no point shows with nothing in it', () => {
+    for (let seed = 1; seed <= 300; seed++) {
+      const t = written(seed);
+      for (let n = 1; n <= t.length; n++) for (const item of points(replyBlocks(t.slice(0, n), true))) expect(item.blocks.length, t.slice(0, n)).toBeGreaterThan(0);
+    }
+  });
+
+  it('is the same however its lines end', () => {
+    for (let seed = 1; seed <= 300; seed++) {
+      const t = written(seed);
+      expect(replyBlocks(t.replaceAll('\n', '\r\n')), t).toEqual(replyBlocks(t));
     }
   });
 

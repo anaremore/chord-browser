@@ -59,6 +59,8 @@ function cellsOf(line: string): string[] {
     if (part === '|') cells.push('');
     // A bar in a cell is written `\|`, in code too.
     else if (part.startsWith('`')) cells[cells.length - 1] += part.replaceAll('\\|', '|');
+    // A citation is as written, its words and all: it's numbered by them.
+    else if (part.startsWith('[[')) cells[cells.length - 1] += part;
     // A new line in a cell can only be written as `<br>`: it's a new line here, and no other tag is anything.
     else cells[cells.length - 1] += part === '\\|' ? '|' : part.replace(/<br ?\/?>/gi, '\n');
   }
@@ -103,7 +105,8 @@ const closes = (fence: RegExpExecArray, line: string): boolean => isMark(fence, 
 /** `writing`: the reply goes on, so its last line isn't finished. */
 export function replyBlocks(text: string, writing = false, depth = 0): Block[] {
   const blocks: Block[] = [];
-  const lines = text.split('\n');
+  // A line ends the same however it's written; what's in a quotation or a point has been through here.
+  const lines = (depth === 0 ? text.replace(/\r\n?/g, '\n') : text).split('\n');
   const last = lines.length - 1;
   const isQuote = (line: string) => depth < DEEPEST && QUOTE.test(line);
   const tableAt = (i: number): Align[] | null => (lines[i]!.includes('|') && !(writing && i + 1 === last) ? alignOf(lines[i + 1]) : null);
@@ -189,9 +192,12 @@ export function replyBlocks(text: string, writing = false, depth = 0): Block[] {
           open = FENCE.exec(lines[next]!);
         }
         const column = by ?? widthOf(point[0]);
-        items.push({ mark: point[2] ?? null, blocks: inner([said, ...own.map((l) => outdent(l, column))], i) });
+        const held = inner([said, ...own.map((l) => outdent(l, column))], i);
+        // Nothing of it can be shown yet: no mark for it either.
+        if (held.length === 0 && writing && (i > last || (i === last && !lines[last]!.trim()))) break;
+        items.push({ mark: point[2] ?? null, blocks: held });
       }
-      blocks.push({ is: 'list', items });
+      if (items.length > 0) blocks.push({ is: 'list', items });
       continue;
     }
     const align = tableAt(i);

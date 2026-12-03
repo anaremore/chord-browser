@@ -244,7 +244,7 @@ function Markdown({ text, writing, onLink, marks }: { text: string; writing: boo
 }
 
 /** A reply: Markdown with numbered citation pills, in the sentence where the assistant quoted a tab. */
-function Reply({ message, onLink, names, offerCodex, text: part, images: withImages = true }: { message: AssistantMessage; onLink(url: string): void; names: AssistantView['tabNames']; offerCodex: boolean; text?: string; images?: boolean }) {
+export function Reply({ message, onLink, names, offerCodex, text: part, images: withImages = true }: { message: AssistantMessage; onLink(url: string): void; names: AssistantView['tabNames']; offerCodex: boolean; text?: string; images?: boolean }) {
   const whole = message.body.role === 'assistant' ? message.body.text : '';
   // Citations are numbered from the whole reply, once, whichever update of it this shows (Claude's review of #190).
   const numbers = useMemo(() => {
