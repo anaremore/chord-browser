@@ -27,7 +27,7 @@ describe('a reply’s blocks', () => {
     ['not one: more than, in a sentence', '5 > 3\na -> b', [text('5 > 3\na -> b')]],
 
     ['dividers', 'a\n---\n***\n_ _ _\n- - -\nb', [text('a'), divider, divider, divider, divider, text('b')]],
-    ['one after a list', '- a\n---', [bullets('a'), divider]],
+    ['one after a list, and one between its points', '- a\n- - -\n- b\n---', [bullets('a'), divider, bullets('b'), divider]],
     ['not one', '--\n**\n-- -x\n***bold***', [text('--\n**\n-- -x\n***bold***')]],
 
     ['a table', 'Here:\n| A | B | C | D |\n|---|:-:|--:|:--|\n| 1 | 2 | 3 | 4 |\nAfter.', [text('Here:'), { is: 'table', align: ['start', 'center', 'end', 'start'], head: ['A', 'B', 'C', 'D'], rows: [['1', '2', '3', '4']] }, text('After.')]],
@@ -50,7 +50,8 @@ describe('a reply’s blocks', () => {
     ['what begins a divider or a list', 'a\n--', [text('a')]],
     ['what begins a quotation', 'a\n>', [text('a')]],
     ['what begins a point', '1. a\n2.', [numbers(1, 'a')]],
-    ['what begins a point’s own list', '1. a\n   -', [numbers(1, ['a'])]],
+    ['what begins a point’s own list', '1. a\n   -', [numbers(1, 'a')]],
+    ['the same further in', '- a\n     - b\n     -', [bullets(['a', bullets('b')])]],
     ['the same in a quotation', '> a\n> --', [{ is: 'quote', blocks: [text('a')] }]],
     ['a quotation', '> a b', [{ is: 'quote', blocks: [text('a b')] }]],
     ['words, also with bars', 'a | b', [text('a | b')]],
