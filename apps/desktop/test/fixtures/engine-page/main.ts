@@ -3,7 +3,7 @@
  * Chord, so a test can put its own scripts in the page. dictation-engine.spec.ts bundles this and drives it by `globalThis.engine`.
  * `plain` opens the same page in a session with no walls: what a probe does there is its control.
  */
-import { createReadStream, existsSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { app, MessageChannelMain, session, webContents, WebContentsView } from 'electron';
@@ -98,28 +98,34 @@ const api = {
     } as never);
     proxies.sync();
   },
-  /** The whole engine with the real model: what it writes for a WAV at 16 kHz, in pieces of at most 10 s. */
-  async write(folder: string, model: string, wav: string, threads: number) {
+  /** The whole engine with the real model: what it writes for each WAV at 16 kHz, in pieces of `seconds` at most, and how long each took. */
+  async write(folder: string, model: string, wavs: string[], { threads = 3, seconds = 10 } = {}) {
     const tokens = readTokens(await readFile(join(model, 'tokens.txt'), 'utf8'));
     const engine = new DictationEngine({
       start: (said, ended) => startEnginePage({ app: folder, model, threads, proxies }, said, ended),
       lowMemory: () => false,
       words: (said) => toWords(said, tokens),
     });
-    const chunks: Buffer[] = [];
-    for await (const chunk of createReadStream(wav)) chunks.push(chunk as Buffer);
-    const file = Buffer.concat(chunks);
-    const sound = file.subarray(file.indexOf('data') + 8);
-    const samples = new Int16Array(sound.buffer.slice(sound.byteOffset, sound.byteOffset + (sound.length & ~1)));
-    const started = performance.now();
-    const times: number[] = [];
-    const words: string[] = [];
-    for (let i = 0; i * 160_000 < samples.length; i++) {
-      const from = performance.now();
-      words.push(await engine.write({ session: 1, piece: i, samples: samples.slice(i * 160_000, (i + 1) * 160_000) }));
-      times.push(Math.round(performance.now() - from));
+    const wrote: { words: string; times: number[] }[] = [];
+    let problem: string | null = null;
+    for (const [session, wav] of wavs.entries()) {
+      const file = await readFile(wav);
+      const sound = file.subarray(file.indexOf('data') + 8);
+      const samples = new Int16Array(sound.buffer.slice(sound.byteOffset, sound.byteOffset + (sound.length & ~1)));
+      const size = seconds * 16_000;
+      const words: string[] = [];
+      const times: number[] = [];
+      for (let i = 0; i * size < samples.length && !problem; i++) {
+        const from = performance.now();
+        await engine.write({ session, piece: i, samples: samples.slice(i * size, (i + 1) * size) }).then(
+          (text) => words.push(text),
+          (error: unknown) => (problem = String((error as { problem?: string }).problem)),
+        );
+        times.push(Math.round(performance.now() - from));
+      }
+      wrote.push({ words: words.join(' '), times });
     }
-    return { words: words.join(' '), times, all: Math.round(performance.now() - started), stopped: await engine.stop() };
+    return { wrote, problem, stopped: await engine.stop() };
   },
 };
 (globalThis as unknown as { engine: typeof api }).engine = api;

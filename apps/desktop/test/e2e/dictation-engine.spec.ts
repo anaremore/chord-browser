@@ -11,7 +11,7 @@
  */
 import { spawnSync } from 'node:child_process';
 import { createSocket } from 'node:dgram';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { createServer as createTcpServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -243,19 +243,39 @@ const share = process.env['CHORD_E2E_SHARE'];
 const model = share ? join(share, 'speech-model') : '';
 test.describe('with the real model', () => {
   test.skip(!model || !existsSync(join(model, 'encoder.data')), 'no speech model in CHORD_E2E_SHARE');
+  test.describe.configure({ timeout: 2_400_000 });
+  let app: ElectronApplication;
+  test.beforeEach(async () => void (app = await launch()));
+  test.afterEach(() => app.close());
+  const write = (from: string, wavs: string[], options = {}) =>
+    app.evaluate((_electron, [folder, at, files, o]) => (globalThis as unknown as { engine: EnginePageApi }).engine.write(folder, at, files, o), [engineFolder(), from, wavs, options] as const);
+
   test('it writes a recording down', async () => {
-    test.setTimeout(180_000);
-    const app = await launch();
-    try {
-      const wrote = await app.evaluate(
-        (_electron, [folder, at, wav]) => (globalThis as unknown as { engine: EnginePageApi }).engine.write(folder, at, wav, 3),
-        [engineFolder(), model, join(share!, 'speech.wav')] as const,
-      );
-      console.log('the real model:', JSON.stringify(wrote));
-      expect(wrote.stopped).toBe(true);
-      expect(wrote.words.length).toBeGreaterThan(10);
-    } finally {
-      await app.close();
-    }
+    const { wrote, problem, stopped } = await write(model, [join(share!, 'speech.wav')]);
+    console.log('the real model:', JSON.stringify(wrote));
+    expect([problem, stopped]).toEqual([null, true]);
+    expect(wrote[0]!.words.length).toBeGreaterThan(10);
+  });
+
+  test('a file that’s been changed, with its size and time the same, is never loaded', async () => {
+    const changed = mkdtempSync(join(tmpdir(), 'chord-changed-model-'));
+    for (const name of readdirSync(model)) if (name !== 'encoder.onnx') symlinkSync(join(model, name), join(changed, name));
+    const bytes = readFileSync(join(model, 'encoder.onnx'));
+    bytes[20_000_000]! ^= 1;
+    writeFileSync(join(changed, 'encoder.onnx'), bytes);
+    const { atime, mtime } = statSync(join(model, 'encoder.onnx'));
+    utimesSync(join(changed, 'encoder.onnx'), atime, mtime);
+    const { wrote, problem } = await write(changed, [join(share!, 'speech.wav')]);
+    expect([wrote[0]!.words, problem]).toEqual(['', 'cant']);
+  });
+
+  // By hand, when the features, the decoding, ONNX Runtime or the model changes: the words for each clip in `clips/`, in wrote.json.
+  test('the test clips', async () => {
+    const clips = join(share!, 'clips');
+    test.skip(!existsSync(clips), 'no clips in CHORD_E2E_SHARE');
+    const names = readdirSync(clips).filter((name) => name.endsWith('.wav')).sort();
+    const { wrote, problem } = await write(model, names.map((name) => join(clips, name)), { seconds: 60 });
+    writeFileSync(join(share!, 'wrote.json'), JSON.stringify(Object.fromEntries(names.map((name, i) => [name, wrote[i]]))));
+    expect(problem).toBeNull();
   });
 });
