@@ -369,6 +369,35 @@ test('No Ollama yet, then no model in it: Setup and Settings each have the way t
   }
 });
 
+test('A page that can’t be loaded isn’t one the assistant reads: the chat goes on without it (#818)', async () => {
+  const app = await launch(mkdtempSync(join(tmpdir(), 'chord-e2e-')));
+  try {
+    const shell = await shellOf(app);
+    await runAction(shell, 'assistant.toggle');
+    const panel = shell.getByRole('complementary', { name: 'Assistant' });
+    await panel.getByRole('listitem').filter({ hasText: 'Ollama' }).getByRole('button', { name: 'Use this' }).click();
+    await panel.getByRole('button', { name: 'Got it' }).click();
+    const reading = panel.getByText(/^Reading /);
+    await expect(reading).toHaveText(/^Reading 127\.0\.0\.1/);
+    await send(panel, 'What is a chord?');
+    await expect(panel.getByText('A chord is three notes, says reader:4b.')).toBeVisible();
+
+    await dispatch(shell, { t: 'tab.open', windowId: (await where(shell)).windowId, url: 'http://nowhere.invalid/' });
+    await expect(shell.getByRole('button', { name: 'Try again' })).toBeVisible();
+    await expect(reading).toHaveCount(0);
+    await panel.screenshot({ path: join(capturesDir, 'assistant-local-no-page.png') });
+    // Nor is it offered: only the page that's there is.
+    await panel.getByRole('button', { name: 'Attach a tab' }).click();
+    await expect(panel.getByRole('menu', { name: 'Attach a tab' }).getByRole('menuitem')).toHaveText([/^Article/]);
+    await panel.getByRole('button', { name: 'Attach a tab' }).click();
+    await send(panel, 'And how does it sound?');
+    await expect.poll(() => ollama.asked.at(-1)!.messages.at(-1)!.content).toContain('And how does it sound?');
+    expect(ollama.asked.at(-1)!.messages.at(-1)!.content).not.toContain('nowhere.invalid');
+  } finally {
+    await app.close();
+  }
+});
+
 test('Someone who uses Claude Code, with Ollama running: Chord never contacts it, at launch, in a chat, in the model menu or after a relaunch, until they turn it on', async () => {
   const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
   const config = mkdtempSync(join(tmpdir(), 'chord-claude-'));

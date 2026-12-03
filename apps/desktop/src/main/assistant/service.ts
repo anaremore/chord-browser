@@ -376,6 +376,8 @@ export class AssistantService {
     this.images = new AssistantImages(join(this.root, 'images'));
     browser.store.subscribe((change) => {
       if (change.patches.some((p) => p.path[0] === 'windows' || p.path[0] === 'settings' || p.path[0] === 'nodes' || p.path[0] === 'chords')) this.schedulePush();
+      // A page that couldn't be loaded, or is there again: what the box says it reads (#818).
+      if (change.patches.some((p) => p.path[0] === 'live' && (p.path.length < 3 || p.path[2] === 'error' || p.path[2] === 'crashed'))) this.schedulePush();
       if (change.patches.some((p) => p.path[0] === 'chords' || p.path[0] === 'syncUndo')) this.dropChordless();
       // Codex starts with its image tool on or off: idle Codex sessions start again with the new choice.
       if (change.patches.some((p) => p.path[0] === 'settings' && p.path[1] === 'assistant' && p.path[2] === 'codexImages')) {
@@ -1020,6 +1022,15 @@ export class AssistantService {
     return !this.isPrivateChord(node.chordId) && !this.settings.offChords.includes(node.chordId) && !isNeverReadable(node.url, this.settings.neverSites);
   }
 
+  /**
+   * Readable, and there's a page: not Chord's own saying it couldn't be loaded, or crashed (#818). Only for what a message
+   * takes along; a tab like that is still one to act in (go somewhere else).
+   */
+  private attachableTab(node: TabNode): boolean {
+    const live = this.browser.store.state.live[node.id];
+    return this.readable(node) && !live?.error && !live?.crashed;
+  }
+
   /** What the window's panel shows: its chord's chat's scope, or a new chat's. */
   private scopeFor(windowId: WindowId): AssistantScope {
     const chordId = this.chordOf(windowId);
@@ -1037,11 +1048,11 @@ export class AssistantService {
     const panel = this.panel(windowId);
     const out: TabNode[] = [];
     const current = this.activeTab(windowId);
-    if (current && attachesTabOnScreen(this.scopeFor(windowId)) && panel.removedCurrent !== current.id && this.readable(current)) out.push(current);
+    if (current && attachesTabOnScreen(this.scopeFor(windowId)) && panel.removedCurrent !== current.id && this.attachableTab(current)) out.push(current);
     const chordId = this.chordOf(windowId);
     for (const id of (chordId ? this.shown(chordId)?.box.get(windowId)?.tabs : undefined) ?? []) {
       const node = nodeOf(this.browser.store.state, id);
-      if (node?.kind === 'tab' && !out.includes(node) && this.readable(node)) out.push(node);
+      if (node?.kind === 'tab' && !out.includes(node) && this.attachableTab(node)) out.push(node);
     }
     return out;
   }
@@ -1072,13 +1083,13 @@ export class AssistantService {
       ? []
       : children(this.browser.store.state, chordId, 'pinned', null)
       .concat(children(this.browser.store.state, chordId, 'today', null))
-      .filter((n): n is TabNode => n.kind === 'tab' && this.readable(n))
+      .filter((n): n is TabNode => n.kind === 'tab' && this.attachableTab(n))
       .map((n) => ({ nodeId: n.id, title: n.title || n.url, url: n.url }))
       // Agents' tabs (S18 M2e-1): attaching one is how you point the assistant at it, named with its agent.
       .concat(
         agentChords(store).flatMap((c) =>
           nodesOfChord(store, c.id)
-            .filter((n): n is TabNode => n.kind === 'tab' && this.readable(n))
+            .filter((n): n is TabNode => n.kind === 'tab' && this.attachableTab(n))
             .map((n) => ({ nodeId: n.id, title: `${c.agent?.name ?? 'Agent'} · ${n.title || n.url}`, url: n.url })),
         ),
       );

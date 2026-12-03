@@ -585,6 +585,46 @@ describe('one card for one read of a long page', () => {
   });
 });
 
+describe('a tab with no page in it (#818)', () => {
+  it.each([
+    ['couldn’t be loaded', { error: { code: -105, url: 'https://on-screen.example/' } }, { error: null }],
+    ['crashed', { crashed: true }, { crashed: false }],
+  ])('one that %s isn’t read, offered or sent, on screen or added; it’s back as its page is', async (_what, gone, back) => {
+    const t = setup();
+    const app = t.start();
+    await app.inner.opened;
+    const onScreen = t.store.state.windows['w1']!.activeTab['c1']!;
+    const reading = async () => (await app.view()).attachments.map((a) => a.nodeId);
+    const offered = async () => (await app.view()).attachable.map((a) => a.nodeId);
+    await app.act({ do: 'attach', nodeId: t.extra });
+    expect(await reading()).toEqual([onScreen, t.extra]);
+
+    let pushes = 0;
+    (app.service as unknown as { schedulePush(): void }).schedulePush = () => void pushes++;
+    const pushed = (live: object, nodeId: string) => {
+      pushes = 0;
+      t.store.dispatch({ t: 'tab.live', nodeId, live });
+      return pushes > 0;
+    };
+    expect(pushed(gone, onScreen)).toBe(true);
+    expect(await reading()).toEqual([t.extra]);
+    expect(await offered()).toEqual([t.extra]);
+    expect(pushed(gone, t.extra)).toBe(true);
+    expect(await reading()).toEqual([]);
+    expect(await offered()).toEqual([]);
+    // What else changes in a tab all the time isn't the box's.
+    expect(pushed({ loading: true }, onScreen)).toBe(false);
+    await app.act({ do: 'send', text: 'What did you say before?' });
+    await settle();
+    expect(t.of('ollama')[0]!.sent.join()).toContain('What did you say before?');
+    expect(t.of('ollama')[0]!.sent.join()).not.toContain('.example');
+    await t.answer('ollama', 'This.');
+
+    expect(pushed(back, onScreen)).toBe(true);
+    expect(await reading()).toEqual([onScreen]);
+  });
+});
+
 describe('a reply that doesn’t get to start', () => {
   it('stopped before its session is there: over at once, and nothing is sent', async () => {
     const t = setup([], 'claude');
