@@ -283,6 +283,7 @@ class Player {
       focusRequests: this.focusRequests,
       handoffs: this.handoffs,
       bar: this.window.barState,
+      drawn: this.window.drawn(),
       windows: BrowserWindow.getAllWindows().length,
       docked: this.window.dockState(),
     };
@@ -315,6 +316,8 @@ class Player {
         this.forwardKey({ type: 'keyUp', key, code, ...flags });
         return true;
       }
+      case 'bar-at-smallest':
+        return this.window.barAtSmallest();
       case 'close-window':
         this.window.close();
         return true;

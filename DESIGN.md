@@ -748,7 +748,7 @@ As built in Phase 2. The assistant chats and reads. It fills a form only when yo
 
 ### 7.14 Chord Player
 
-*Built 2026-10-25* (ARCHITECTURE.md §9, D4). The streaming services that need Widevine play in Chord Player, a companion app with a window of its own (S14's approach (a) on every OS). It should read as part of Chord: the chord's colors, Chord's type, and always a way back.
+*Built 2026-10-25* (ARCHITECTURE.md §9, D4). The streaming services that need Widevine play in Chord Player, a companion app with a window of its own (S14's approach (a) on every OS). It should read as part of Chord: the chord's colors, Chord's type, and always a way back. Its bar takes the interface size (§10), as it opens and when the size changes: taller, with the window's smallest size to match. The service's page and its video are never zoomed.
 
 **The DRM notice's states** (the popover card above; `PlayerAction`). Chord Player is offered first, in a full-width row of its own between the notice's line and the other browsers, which drop to secondary buttons.
 - **Install:** **Install Chord Player (about 125 MB)**, the download's size in decimal megabytes; **Update Chord Player (about … MB)** when the installed one is too old for this Chord.

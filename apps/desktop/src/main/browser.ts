@@ -1094,9 +1094,9 @@ export class Browser {
       this.syncPopovers();
       // A playing tab moved, closed or changed chords: the cards that may show it change.
       if (change.patches.some((p) => p.path[0] === 'nodes' || p.path[0] === 'chords' || p.path[0] === 'windows')) this.syncMedia();
-      // Chord Player: the tab it plays for closed, or its chord's colors changed.
+      // Chord Player: the tab it plays for closed, or its chord's colors or the interface size changed.
       if (this.player.nodeId && !nodeOf(change.state, this.player.nodeId)) this.player.tabClosed(this.player.nodeId);
-      if (change.patches.some((p) => p.path[0] === 'chords' || (this.player.nodeId !== null && patchTouchesNode(p.path, this.player.nodeId)) || (p.path[0] === 'settings' && p.path[1] === 'interface'))) this.player.themeChanged();
+      if (change.patches.some((p) => p.path[0] === 'chords' || (this.player.nodeId !== null && patchTouchesNode(p.path, this.player.nodeId)) || (p.path[0] === 'settings' && (p.path[1] === 'interface' || p.path[1] === 'uiScale')))) this.player.themeChanged();
       this.extensions.sync();
       if (change.patches.some((p) => p.path[0] === 'extensions')) this.extensions.reconcile();
       // Pictures of tabs that were closed, archived or unpinned go; turning previews off takes them all.
@@ -1989,13 +1989,13 @@ export class Browser {
     return this.chordTheme(nodeId)?.vars['--color-accent'] ?? null;
   }
 
-  /** The chord's colors for the player's bar: the tab's chord, as a solid window draws it (DESIGN.md §5). */
+  /** The chord's colors for the player's bar (the tab's chord, as a solid window draws it, DESIGN.md §5) and the interface size. */
   private playerTheme(nodeId: NodeId): Theme | null {
     const theme = this.chordTheme(nodeId);
     if (!theme) return null;
     const vars: Theme['vars'] = {};
     for (const name of THEME_VARS) if (theme.vars[name]) vars[name] = theme.vars[name];
-    return { appearance: theme.appearance, vars };
+    return { appearance: theme.appearance, vars, scale: this.store.state.settings.uiScale };
   }
 
   /** A tab that plays in Chord Player: back to the player, or its page here instead. Only a tab the window's card or frame shows. */
