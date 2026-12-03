@@ -61,6 +61,12 @@ says less than it gives, a yes that gives more than the card said, or one that c
 | C10 | The extension's name: long, with a line break, turned around, or written as a sentence (*Nothing. Press Allow*) or as a site's | One line, cut to 45 characters, control and direction characters taken out, in its own direction, and in the name's style. The card always says under it *You clicked something in it that needs this*. The buttons don't contain it | unit, E2E |
 | C11 | Its name or icon is a copy of a known extension's | *From the Chrome Web Store* opens its page there. Chord can't know which is the real one. A stated limit | none |
 | C12 | `__MSG_name__` changes the name with the language | Adding: read from the package in Chord's language. After that: the loaded extension's | unit |
+| C13 | A manifest key that isn't a permission gives a site away: `externally_connectable` | It lets websites send the extension messages. It gives the extension nothing of theirs but what they send (read). Not listed | none |
+| C14 | `web_accessible_resources` | Websites can load its files, and see that it's there. It gives the extension nothing. Not listed, as in Chrome | none |
+| C15 | `chrome_url_overrides`, `chrome_settings_overrides` | They do nothing: `chrome://newtab` doesn't load (measured), and Chord's new tab, home page and search stay Chord's | none: if an Electron makes them work, this is *more* |
+| C16 | `declarative_net_request`'s own rules | They need `declarativeNetRequest`, which has its line. Redirects and headers need the site as well, which has its own | unit: the line |
+| C17 | An API that's there and refuses: `proxy` sends nothing anywhere (*Access to extension API denied*, and the traffic stays direct), and pasting is refused with `clipboardRead` as without it (all measured) | As one that does nothing: not listed, not agreed to. The day one works, the table says so, and it's *more* (C8) | unit |
+| C18 | `management` | It lists your other extensions, and its line says so. Turning one off and removing it did nothing (measured) | unit |
 
 ## D. A yes gives more than the card said
 
@@ -151,5 +157,4 @@ says less than it gives, a yes that gives more than the card said, or one that c
 2. **C1 and C1a:** one text for the card, the check and the manifest, and nothing dropped.
 3. **D8 to D11:** bringing an open page back is the newest idea here. Can anything but the extension's own page get that frame?
 4. **A2, A4 and A6a:** whose click it was, and on what.
-5. **Another way to a site than the lists we read:** `externally_connectable`, `web_accessible_resources`, `chrome_url_overrides` and
-   `declarative_net_request` haven't been gone through. The words' slice does it, with a row for each.
+5. **Another way to a site than the lists we read.** The manifest's other keys have been gone through (C13 to C16).
