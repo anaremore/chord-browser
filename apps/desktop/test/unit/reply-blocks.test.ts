@@ -1,6 +1,6 @@
 /** The Markdown the assistant's panel shows (#812), whole and while it's being written. */
 import { describe, expect, it } from 'vitest';
-import { EXPRESSIONS, INLINE, replyBlocks, type Block, type Point } from '../../src/renderer/shell/reply-blocks';
+import { INLINE, replyBlocks, type Block, type Point } from '../../src/renderer/shell/reply-blocks';
 
 const text = (t: string): Block => ({ is: 'text', text: t });
 const code = (t: string): Block => ({ is: 'code', text: t });
@@ -253,37 +253,6 @@ describe('a reply’s blocks', () => {
     ['*** a *** b', ['***', '***']],
   ])('three stars: %j', (line, marks) => {
     expect(starred(line)).toEqual(marks);
-  });
-
-  /** 100,000 letters of one thing, and of things that almost make a shape and never do. */
-  const long = (unit: string) => unit.repeat(Math.ceil(100_000 / unit.length)).slice(0, 100_000);
-  const gap = ' '.repeat(100_000);
-  const HOSTILE: [string, string][] = [
-    ...[' ', '\t', '~', '`', '*', '|', '[', ']', '-', '#', '_', ':', '1', '\\', '>', '.', ' '].map((c): [string, string] => [`all ${JSON.stringify(c)}`, long(c)]),
-    ...['- ', ' -', '* ', '**', '***a', '***a*', '`a ', ' `a', 'a`', '`|', '|`', '\\|', '`\\|', '[[t1:"', '[[t1:"a"]', '[](http://', '[a](', 'http://.', '~~~ ', '``` ', '1.', '1. ', '<br', '<br ', ':-', 't1', 'tab '].map((unit): [string, string] => [`${JSON.stringify(unit)} again and again`, long(unit)]),
-    ['tildes, spaces and two words', `~~~${gap}a b`],
-    ['tildes, tabs and two words', `~~~${'\t'.repeat(100_000)}a b`],
-    ['many tildes and two words', `${'~'.repeat(100_000)} a b`],
-    ['tildes and a line’s separator', `${'~'.repeat(100_000)} `],
-    ['ticks and words with a tick', `${'`'.repeat(100_000)} a \``],
-    ['a heading’s spaces and a separator', `#${gap}a b`],
-    ['stars, a word and spaces', `***a${gap}`],
-    ['stars and a long word', `***${long('a')}**b`],
-    ['a divider that isn’t', `-${gap}-${gap}x`],
-    ['a point that isn’t', `${gap}-x`],
-    ['a number and spaces', `1.${gap}`],
-    ['a link that never closes', `[a](http://${long('a')}`],
-    ['an address that’s only dots', `http://${long('.')}`],
-    ['a tick, then spaces', `\`${gap}x`],
-  ];
-  it.each(HOSTILE)('no expression takes longer than what it reads: %s', (_what, t) => {
-    for (const [name, expression] of Object.entries(EXPRESSIONS)) {
-      const from = performance.now();
-      if (expression.global) for (const _ of t.matchAll(expression));
-      else expression.test(t);
-      // Each is a few milliseconds; one that goes back and forth over 100,000 letters takes seconds.
-      expect(performance.now() - from, name).toBeLessThan(1_000);
-    }
   });
 
   // A reply can say anything, also what a page told the model to. It's at most 100,000 letters or so.

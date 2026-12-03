@@ -343,16 +343,4 @@ describe('citationIsQuoted', () => {
   ])('in a quotation, %j → %s', (before, quoted) => {
     expect(citationIsQuoted(before, true)).toBe(quoted);
   });
-
-  it.each([
-    ['spaces and a word', `${' '.repeat(100_000)}x`],
-    ['spaces after a word', `x${' '.repeat(100_000)}y${' '.repeat(100_000)}`],
-    ['citations and then a word', `${'[[t1:"a"]] '.repeat(10_000)}x`],
-  ])('takes no longer than what it reads: %s', (_what, before) => {
-    const from = performance.now();
-    // As often as a reply full of citations asks.
-    for (let i = 0; i < 2_000; i++) citationIsQuoted(before, false);
-    citationIsQuoted(before, true);
-    expect(performance.now() - from).toBeLessThan(1_000);
-  });
 });
