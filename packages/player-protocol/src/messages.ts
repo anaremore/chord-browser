@@ -16,7 +16,8 @@
  * - `open {url}` (request): show this page (a service's, or the player refuses) and come to the front.
  * - `focus` (request): come to the front.
  * - `play`, `pause` (requests); `mute {muted}` (request).
- * - `theme {appearance, vars}`: the chord's colors for the bar.
+ * - `theme {appearance, vars, scale}`: the chord's colors for the bar, and Chord's interface size, which the bar takes
+ *   too (a player from before it drops `scale`; from a Chord before it, the bar stays at 100%).
  * - `dock {bounds, still, radius}` (request; Windows): play in the tab (S14 §2 (b)). The player's page
  *   moves to a borderless window of its own at `bounds` (the tab's content area, in screen DIPs,
  *   its corners rounded by `radius` as Chord rounds the frame),
@@ -120,6 +121,8 @@ type ThemeVar = (typeof THEME_VARS)[number];
 export interface Theme {
   appearance: 'light' | 'dark';
   vars: Partial<Record<ThemeVar, string>>;
+  /** Chord's interface size (1 is 100%). */
+  scale?: number;
 }
 
 const SAFE_CSS_VALUE = /^[a-z0-9 .,%()#/+-]*$/i;
@@ -137,7 +140,9 @@ export function parseTheme(value: unknown): Theme | null {
     if (!isString(css, 600) || !SAFE_CSS_VALUE.test(css) || /url|image|var|expression|attr/i.test(css)) continue;
     vars[name] = css;
   }
-  return { appearance, vars };
+  // An interface size within reason: the bar is zoomed by it.
+  const scale = v['scale'];
+  return typeof scale === 'number' && scale >= 0.5 && scale <= 3 ? { appearance, vars, scale } : { appearance, vars };
 }
 
 /** Why a page went to Chord. */
