@@ -1217,7 +1217,8 @@ test('what you type belongs to the chat you typed it in, also when you leave it 
     const ids: string[] = [];
     for (const text of ['First chat', 'Second chat']) {
       await typeAnd('', { do: 'new' });
-      await expect.poll(chat).toBe('');
+      // On screen, not only in main: what's written before that is the last one's.
+      await expect(panel.getByRole('button', { name: 'Summarize this page' })).toBeVisible();
       await send(panel, text);
       await expect(panel.getByRole('button', { name: 'Send' })).toBeVisible();
       await expect.poll(chat).not.toBe('');
