@@ -89,8 +89,9 @@ async function acting() {
   const hands: string[] = [];
   // Order as browser.ts attaches them: the shortcuts first, then your hands.
   attachShortcuts(contents, {
-    // As browser.ts' runAction: true only for an action it has (round 1 of #557, Fable's N3: a stub that always said true
-    // hid B1). tab.moveDown has keys and no action, so its key goes on to the page.
+    // As browser.ts' runAction: true only when the action ran (round 1 of #557, Fable's N3: a stub that always said true
+    // hid B1). Here tab.moveDown's key stands in for one whose action declines (#643: since #573 every reserved key has
+    // an action in Chord; the row is about a handler that says no), so its key goes on to the page.
     run: (action) => {
       ran.push(action);
       // The assistant's Stop: its own lease ends, with its owner (endActing).
@@ -112,6 +113,20 @@ async function acting() {
 }
 
 describe('A key Chord takes for itself is never your input in a page (#549)', () => {
+  it('your hands watched before the router (a wiring mistake): said loudly; after it, nothing said (#643, Fable’s N1)', () => {
+    const said = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      watchYourHands(new EventEmitter() as unknown as WebContents, () => undefined);
+      expect(said).toHaveBeenCalledTimes(1);
+      const routed = new EventEmitter() as unknown as WebContents;
+      attachShortcuts(routed, { run: () => false, onControlUp: () => undefined });
+      watchYourHands(routed, () => undefined);
+      expect(said).toHaveBeenCalledTimes(1);
+    } finally {
+      said.mockRestore();
+    }
+  });
+
   it('the keys are the reserved ones, your changes from Settings included', () => {
     expect(reservedShortcut(STOP)?.id).toBe('agents.stopAll');
     expect(reservedShortcut(key('a', 'KeyA'))).toBeUndefined();
@@ -136,7 +151,7 @@ describe('A key Chord takes for itself is never your input in a page (#549)', ()
     t.end();
   });
 
-  it('a reserved key Chord doesn’t take (no action runs it, so the page gets it: tab.moveDown) is your input (round 1 of #557, B1)', async () => {
+  it('a reserved key whose action declines (the handler says no, so the page gets it) is your input (round 1 of #557, B1; #643)', async () => {
     const t = await acting();
     await t.press(mac ? key('ArrowDown', 'ArrowDown', { mod: true, shift: true, alt: true }) : key('PageDown', 'PageDown', { mod: true, shift: true }));
     expect(t.ran).toEqual(['tab.moveDown']);

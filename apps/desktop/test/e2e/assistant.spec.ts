@@ -294,6 +294,57 @@ test('what the assistant can read: "Ask every time" attaches nothing for you; "N
   }
 });
 
+/** Ends a process, if there's one: gone already is fine, any other failure isn't. */
+function killIfThere(pid: number): void {
+  try {
+    process.kill(pid, 'SIGKILL');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error;
+  }
+}
+
+test('quitting with a reply in flight: it’s kept as interrupted; and with chord-data frozen, Chord still quits (#684)', async () => {
+  const setup = fresh();
+  let app = await launch(setup, '/article');
+  /** Quit as a person does, and how long until main's process has ended. */
+  const quit = async () => {
+    const child = app.process();
+    const ended = new Promise<number>((done) => child.once('exit', () => done(Date.now())));
+    const began = Date.now();
+    await app.evaluate(({ app: electronApp }) => void setTimeout(() => electronApp.quit(), 0));
+    return (await ended) - began;
+  };
+  try {
+    const first = await openAssistant(await shellOf(app));
+    await setUp(first);
+    await send(first, 'write something long');
+    await expect(first.getByText(/word5 /)).toBeVisible();
+    // Nothing stuck: the limit isn't waited for.
+    const took = await quit();
+    console.log(`quit with a reply in flight: ${took} ms`);
+    app = await launch(setup, '/article');
+    const panel = await openAssistant(await shellOf(app));
+    await expect(panel.getByText(/word5 /)).toBeVisible();
+    await expect(panel.getByText('Interrupted.')).toBeVisible();
+
+    // Windows can't freeze a process with a signal.
+    if (process.platform === 'win32') return;
+    await send(panel, 'write something long');
+    await expect(panel.getByText(/word5 /)).toHaveCount(2);
+    const data = await app.evaluate(({ app: electronApp }) => electronApp.getAppMetrics().find((m) => m.name === 'Chord Data')!.pid);
+    process.kill(data, 'SIGSTOP');
+    try {
+      const stuck = await quit();
+      console.log(`quit with chord-data frozen: ${stuck} ms`);
+    } finally {
+      // Frozen, it can't hear that Chord went. On macOS it's gone by now all the same.
+      killIfThere(data);
+    }
+  } finally {
+    await app.close().catch(() => undefined);
+  }
+});
+
 test('Assistant: set up, ask about the page with a citation, gate reads, stop, and resume after a relaunch', async () => {
   const setup = fresh();
   let app = await launch(setup, '/article');
@@ -1083,6 +1134,55 @@ test('Assistant: Claude Code inside WSL is offered in Setup, answers through wsl
   } finally {
     await app.close();
     await wsl(['-e', 'rm', '-rf', '--', config]);
+  }
+});
+
+test('the message box grows with its text, wrapped lines too, up to 40% of the panel; the chat stays where it was', async () => {
+  const setup = fresh();
+  const app = await launch(setup, '/article');
+  try {
+    const shell = await shellOf(app);
+    const panel = await openAssistant(shell);
+    await setUp(panel);
+    const box = panel.getByRole('textbox', { name: 'Message' });
+    const size = () => box.evaluate((el) => ({ height: el.clientHeight, text: el.scrollHeight }));
+    const one = (await size()).height;
+    const lines = Array.from({ length: 80 }, (_, i) => `line ${i}`).join('\n');
+    await send(panel, lines);
+    const chat = panel.getByRole('log', { name: 'Conversation' });
+    const fromEnd = () => chat.evaluate((el) => Math.round(el.scrollHeight - el.scrollTop - el.clientHeight));
+    await expect(panel.getByRole('button', { name: 'Send' })).toBeVisible();
+    await expect.poll(fromEnd).toBeLessThanOrEqual(1);
+
+    // One long sentence, with no line break in it: all of it shows.
+    await box.fill('Compare this hotel with the one near the harbor, and tell me which one has free cancellation, then find me a flight that gets in before noon. '.repeat(2));
+    const wrapped = await size();
+    expect(wrapped.height).toBeGreaterThan(one * 3);
+    expect(wrapped.text).toBeLessThanOrEqual(wrapped.height);
+    await expect.poll(fromEnd).toBeLessThanOrEqual(1);
+    await panel.screenshot({ path: resolve(capturesDir, 'assistant-box-wrapped.png') });
+
+    // Hundreds of lines, and one word wider than the panel.
+    await box.fill(`${'https://example.test/'.padEnd(400, 'a')}\n${lines}\n${lines}\n${lines}`);
+    const full = await size();
+    const tall = await panel.evaluate((el) => el.clientHeight);
+    expect(full.height).toBeLessThanOrEqual(Math.ceil(tall * 0.4));
+    expect(full.height).toBeGreaterThan(tall * 0.38);
+    expect(full.text).toBeGreaterThan(full.height);
+    expect(await box.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
+    await expect.poll(fromEnd).toBeLessThanOrEqual(1);
+    await panel.screenshot({ path: resolve(capturesDir, 'assistant-box-full.png') });
+
+    // Scrolled up, what you're reading doesn't move, as it grows or shrinks.
+    await chat.evaluate((el) => void (el.scrollTop = 200));
+    await expect(panel.getByRole('button', { name: 'Jump to latest' })).toBeVisible();
+    await box.fill('');
+    expect((await size()).height).toBe(one);
+    await box.fill(lines);
+    expect((await size()).height).toBeGreaterThan(one);
+    expect(await chat.evaluate((el) => el.scrollTop)).toBe(200);
+  } finally {
+    await app.close();
   }
 });
 

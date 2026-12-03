@@ -28,6 +28,7 @@ import { send } from '../ipc';
 import type { AppWindow } from '../window';
 import { extensionIdFrom } from './crx';
 import { ExtensionHost, within, WORKER_WAIT_MS, type HostCallbacks } from './host';
+import { openableFrom } from './links';
 import { ExtensionPopup } from './popup';
 import { unpackInWorker } from './unpack';
 import { isNewerVersion, type WebStore } from './webstore';
@@ -308,7 +309,8 @@ export class Extensions {
     win.on('closed', () => this.popupWindows.delete(win));
     win.webContents.setWindowOpenHandler(({ url: link }) => {
       const w = this.deps.lastWindow();
-      if (w && /^(https?|chrome-extension):/i.test(link)) this.deps.dispatch({ t: 'tab.open', windowId: w.id, url: link });
+      const openable = openableFrom(win.webContents, link);
+      if (w && openable) this.deps.dispatch({ t: 'tab.open', windowId: w.id, url: openable });
       return { action: 'deny' };
     });
     // Its session's pages wait until it's ready (#189); so does this one, asked again as each wait ends (#277).
@@ -523,7 +525,10 @@ export class Extensions {
         try {
           await host.load(e.path);
           // Removed while it loaded again: it doesn't stay loaded.
-          if (!this.deps.state().extensions[key]) host.unload(e.id);
+          const now = this.deps.state().extensions[key];
+          if (!now) host.unload(e.id);
+          // An install step its unload cut short is this load's to do (#571); one already done isn't done again.
+          else void this.finishInstall(now);
         } catch (error) {
           // Not tried again by itself (reconcile skips it), as any extension that won't load.
           this.unloadable.add(key);
@@ -692,7 +697,8 @@ export class Extensions {
     const now = Date.now();
     const record: InstalledExtension = { id, profileId, name: ext.name, version: ext.version, source: 'store', path, notifiedVersion: null, pinned: true, installedAt: now, updatedAt: now };
     this.deps.dispatch({ t: 'extension.record', extension: record });
-    await this.finishInstall(record);
+    // Added once it's loaded and its rulesets are on: onInstalled, which some extensions never listen for, goes on (#556).
+    await this.finishInstall(record, { untilRulesets: true });
     return record;
   }
 
@@ -735,30 +741,43 @@ export class Extensions {
    * so it happens once per version even across a crash; but only once it's
    * done (#528): rulesets that didn't go in, or an `onInstalled` its worker
    * never got because it never started, are tried again at the next launch.
-   * An Add waits WORKER_WAIT_MS at most; steps still waiting then are kept,
+   * It waits WORKER_WAIT_MS at most; steps still waiting then are kept,
    * and if they finish later in this session the version is recorded then, so
    * a late delivery isn't sent again at the next launch (round 1 of #541, SF2).
+   * `untilRulesets` (an Add, #556): resolves once its rulesets are on (or the
+   * wait is over), never waiting out onInstalled for an extension that may not
+   * listen; that goes on, recorded and said as above.
+   *
+   * A step is its load's (#571): once that's over (removed, or loaded again),
+   * it sends and records nothing more, and never stops the next load's own.
    */
-  private async finishInstall(record: InstalledExtension): Promise<void> {
+  private async finishInstall(record: InstalledExtension, { untilRulesets = false }: { untilRulesets?: boolean } = {}): Promise<void> {
     if (record.notifiedVersion === record.version) return;
     const host = this.host(record.profileId, false);
     const ext = host?.get(record.id);
     if (!host || !ext) return;
     const manifest = ext.manifest as ManifestShape;
     if (!manifest.background?.service_worker) return this.recordFinished(record);
-    // One finish per version at a time: one still waiting from earlier in this session is the one (SF2).
+    // One finish per version and load at a time: one still waiting from earlier in this session is the one (SF2), unless its
+    // load is over (#571: removed and added again meanwhile), when this load needs its own.
     const key = `${extensionKey(record.profileId, record.id)}@${record.version}`;
-    if (this.finishing.has(key)) return;
+    if (this.finishing.get(key)?.() === false) return;
+    const over = host.loadOver(record.id);
     const deadline = Date.now() + WORKER_WAIT_MS;
     const first = record.notifiedVersion === null;
     let rulesetsWaiting = first;
     /** When onInstalled's wait ends (its `quiet`): the deadline, or later if the rulesets took most of it. */
     let toldBy = deadline;
+    let rulesetsSettled: () => void = () => undefined;
+    const rulesetsIn = new Promise<void>((resolve) => (rulesetsSettled = resolve));
     const steps = (async () => {
       // Its worker is started by its load's loop (host.load). The library's send waits for a listener, which may never come.
       const enabled = (manifest.declarative_net_request?.rule_resources ?? []).filter((r) => r.enabled).map((r) => r.id);
       const rulesets = first ? await host.enableStaticRulesets(record.id, enabled, deadline) : true;
       rulesetsWaiting = false;
+      rulesetsSettled();
+      // Its load over meanwhile: onInstalled would go to the next load's worker, which hears its own.
+      if (over()) return { rulesets, told: false, ran: false };
       // Rulesets that came late: its own wait for onInstalled from then, not one already over.
       const details = first ? { reason: 'install' as const } : { reason: 'update' as const, previousVersion: record.notifiedVersion! };
       toldBy = Math.max(deadline, Date.now() + 1_000);
@@ -770,10 +789,16 @@ export class Extensions {
       const told = await Promise.race([sent, quiet.then((ran) => (ran ? false : sent))]);
       return { rulesets, told, ran: told || (await host.workerRan(record.id)) };
     })();
-    this.finishing.set(key, steps);
+    this.finishing.set(key, over);
+    /** This step is no longer under way; the next load's, if it has begun, still is. */
+    const ended = () => {
+      if (this.finishing.get(key) === over) this.finishing.delete(key);
+    };
     const settled = steps.then(
       (done) => {
-        this.finishing.delete(key);
+        ended();
+        // Its load is over (#571): what it heard says nothing of the next one.
+        if (over()) return;
         // Not done: its rulesets didn't go in, or its worker never started to hear of it. Tried again at the next launch.
         if (!done.rulesets || !done.ran) {
           const missing = [...(done.rulesets ? [] : ['its rulesets']), ...(done.ran ? [] : ['onInstalled (its worker never ran)'])];
@@ -784,21 +809,26 @@ export class Extensions {
         this.recordFinished(record);
       },
       (error: unknown) => {
-        this.finishing.delete(key);
+        ended();
+        if (over()) return;
         console.warn(`Extension ${record.id} ${record.version}: install step failed; tried again at the next launch:`, error);
       },
     );
     // A moment past onInstalled's own wait (round 3 of #541): a worker that ran and doesn't listen is recorded then (its
     // `quiet`), and isn't said to be still waiting. Its wait is the deadline, or a little later when the rulesets went in
     // near it: then the Add waits that little longer too.
-    const over = settled.then(() => true);
-    let done = await within(over, Math.max(0, deadline - Date.now()) + 100);
-    if (done === undefined && toldBy > deadline) done = await within(over, Math.max(0, toldBy - Date.now()) + 100);
-    if (done === undefined) {
-      // SF3: said, never silent. Its steps go on; done later in this session, the version is recorded then.
-      const waiting = [...(rulesetsWaiting ? ['its rulesets'] : []), 'onInstalled'];
-      console.warn(`Extension ${record.id} ${record.version}: still waiting for its worker (${waiting.join(', ')}) after ${WORKER_WAIT_MS / 1000} s; recorded if it answers before Chord quits`);
-    }
+    const finished = settled.then(() => true);
+    const waited = (async () => {
+      let done = await within(finished, Math.max(0, deadline - Date.now()) + 100);
+      if (done === undefined && toldBy > deadline) done = await within(finished, Math.max(0, toldBy - Date.now()) + 100);
+      if (done === undefined && !over()) {
+        // SF3: said, never silent. Its steps go on; done later in this session, the version is recorded then.
+        const waiting = [...(rulesetsWaiting ? ['its rulesets'] : []), 'onInstalled'];
+        console.warn(`Extension ${record.id} ${record.version}: still waiting for its worker (${waiting.join(', ')}) after ${WORKER_WAIT_MS / 1000} s; recorded if it answers before Chord quits`);
+      }
+    })();
+    // An Add (#556): Added once its rulesets are on, or the wait is over. The rest goes on as above.
+    await (untilRulesets ? Promise.race([rulesetsIn, waited]) : waited);
   }
 
   /** The version's install step done: remembered, unless it changed or went meanwhile. */
@@ -809,8 +839,11 @@ export class Extensions {
     }
   }
 
-  /** Install steps still waiting, by extension and version (SF2): their late answer is recorded, and none starts twice. */
-  private readonly finishing = new Map<string, Promise<unknown>>();
+  /**
+   * Install steps still waiting, by extension and version (SF2): their late answer is recorded, and none starts twice for
+   * one load. Each says whether its load is over (#571).
+   */
+  private readonly finishing = new Map<string, () => boolean>();
 
   /**
    * Ask the Web Store about every store extension and update the ones that are behind. Resolves with how many were updated.
@@ -947,7 +980,10 @@ export class Extensions {
         .load(e.path)
         // Removed while it waited for its session's proxy (#468; Undo, then Remove): it doesn't stay loaded (#471 r1).
         .then(() => {
-          if (!this.deps.state().extensions[key]) host.unload(e.id);
+          const now = this.deps.state().extensions[key];
+          if (!now) host.unload(e.id);
+          // Removed before its install step was done, then Undo: this load does its own (#571).
+          else void this.finishInstall(now);
         })
         .catch((error: unknown) => {
           this.unloadable.add(key);

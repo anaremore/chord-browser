@@ -1,5 +1,6 @@
 import { ExtensionContext } from '../context'
 import { ExtensionEvent } from '../router'
+import { hasHostAccess } from './site-access'
 
 type StoredPermissions = {
   permissions: chrome.runtime.ManifestPermissions[]
@@ -112,14 +113,18 @@ const scriptableOriginContains = (granted: string, requested: string) => {
   )
 }
 
+// Chord: in Manifest V3, sites are `host_permissions` alone: one among the permissions is nothing, as in Chrome.
+const sitesAmong = (manifest: chrome.runtime.Manifest, permissions: string[] | undefined) =>
+  manifest.manifest_version === 3 ? [] : (permissions || []).filter(isOriginPermission)
+
 const getRequiredExplicitOrigins = (manifest: chrome.runtime.Manifest) => [
   ...(manifest.host_permissions || []),
-  ...((manifest.permissions || []).filter(isOriginPermission) as string[]),
+  ...sitesAmong(manifest, manifest.permissions),
 ]
 
 const getOptionalExplicitOrigins = (manifest: chrome.runtime.Manifest) => [
   ...(manifest.optional_host_permissions || []),
-  ...((manifest.optional_permissions || []).filter(isOriginPermission) as string[]),
+  ...sitesAmong(manifest, manifest.optional_permissions),
 ]
 
 const normalizeOrigins = (origins: string[]) =>
@@ -190,12 +195,12 @@ const hasOriginAccess = (permissions: StoredPermissions, origin: string) => {
 export class PermissionsAPI {
   private permissionMap = new Map</* extensionId */ string, StoredPermissions>()
 
-  constructor(private ctx: ExtensionContext) {
+  constructor(private ctx: Omit<ExtensionContext, 'permissions'>) {
     const handle = this.ctx.router.apiHandler()
-    handle('permissions.contains', this.contains)
-    handle('permissions.getAll', this.getAll)
-    handle('permissions.remove', this.remove)
-    handle('permissions.request', this.request)
+    handle('permissions.contains', this.contains, { permission: 'none' })
+    handle('permissions.getAll', this.getAll, { permission: 'none' })
+    handle('permissions.remove', this.remove, { permission: 'none' })
+    handle('permissions.request', this.request, { permission: 'none' })
 
     const sessionExtensions = ctx.session.extensions || ctx.session
     sessionExtensions.getAllExtensions().forEach((ext) => this.processExtension(ext))
@@ -212,6 +217,19 @@ export class PermissionsAPI {
   private processExtension(extension: Electron.Extension) {
     const manifest: chrome.runtime.Manifest = extension.manifest
     this.permissionMap.set(extension.id, getManifestPermissions(manifest))
+  }
+
+  /** Chord: whether an extension has an API permission: its manifest's, or an optional one it was given. */
+  has(extensionId: string, permission: chrome.runtime.ManifestPermissions) {
+    return this.permissionMap.get(extensionId)?.permissions.includes(permission) ?? false
+  }
+
+  /**
+   * Chord: whether an extension may reach a site: by its host permissions, its manifest's or optional ones it was given.
+   * Not by where its content scripts run, as in Chrome.
+   */
+  canReach(extensionId: string, url: URL | null) {
+    return hasHostAccess(this.permissionMap.get(extensionId)?.explicitOrigins ?? [], url)
   }
 
   private contains = (

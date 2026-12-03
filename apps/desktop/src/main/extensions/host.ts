@@ -182,7 +182,7 @@ export class ExtensionHost {
   private readonly loads = new Map<string, number>();
 
   /** Whether the extension's load as of now is over (unloaded, or loaded again since). */
-  private loadOver(id: string): () => boolean {
+  loadOver(id: string): () => boolean {
     const now = this.loads.get(id) ?? 0;
     return () => (this.loads.get(id) ?? 0) !== now;
   }

@@ -27,7 +27,7 @@ function browser(
   /** Windows whose Peek is growing into the frame (Open in Today), and its page's session: out of Peeks' open ones. */
   growing: Record<string, object> = {},
   /** reroutePages (#525) in place of holdPages, and the tabs whose page has a load waiting at the gate. */
-  { reroute = false, waiting = [] as string[] } = {},
+  { reroute = false, waiting = [] as string[], capturing = [] as string[] } = {},
 ) {
   const live = new Set(Object.keys(pages));
   const tabs = {
@@ -65,6 +65,8 @@ function browser(
     histories: { touch: vi.fn() },
     showPanes: vi.fn(),
     normalWindowForLinks: () => ({ id: 'w9' }),
+    // Tabs using the camera or microphone (#650).
+    options: { permissions: { isCapturing: (id: string) => capturing.includes(id) } },
   });
   const methods = Browser.prototype as unknown as { holdPages(s: object): void; reroutePages(s: object): void };
   (reroute ? methods.reroutePages : methods.holdPages).call(self, failing);
@@ -200,7 +202,22 @@ describe('a tab kept awake on purpose, off screen (#525 r2, nit 3)', () => {
         expect(tabs.sleep).toHaveBeenCalledWith('n1');
         expect(tabs.ensure).toHaveBeenCalledWith('n1');
         expect(live.has('n1')).toBe(true);
+        // The old page's sound, PiP and badge don't stay with the new page (#650): set back between the two, an agent's kept.
+        const reset = { t: 'tab.live', nodeId: 'n1', live: { audible: false, pip: false, badge: null } };
+        expect(dispatch).toHaveBeenCalledWith(reset);
+        const order = (fn: { mock: { invocationCallOrder: number[] } }, at = 0) => fn.mock.invocationCallOrder[at]!;
+        const resetAt = dispatch.mock.calls.findIndex(([c]) => c.t === 'tab.live');
+        expect(order(tabs.sleep)).toBeLessThan(order(dispatch, resetAt));
+        expect(order(dispatch, resetAt)).toBeLessThan(order(tabs.ensure));
       });
+
+  for (const reroute of [false, true])
+    it(`${reroute ? 'reroutePages' : 'holdPages'}: using the camera or microphone, as IdleKeeper counts it: made again at once (#650)`, () => {
+      const state = { windows: {}, nodes: {}, chords: {}, live: { n1: { audible: false } } };
+      const { dispatch, tabs } = browser({ n1: { session: failing, reducerSleeps: true } }, state, {}, [], {}, { reroute, capturing: ['n1'] });
+      expect(dispatch).not.toHaveBeenCalledWith({ t: 'tab.sleep', nodeId: 'n1' });
+      expect(tabs.ensure).toHaveBeenCalledWith('n1');
+    });
 
   it('a tab with nothing keeping it awake still sleeps', () => {
     const state = { windows: {}, nodes: {}, chords: {}, live: { n1: { audible: false } } };

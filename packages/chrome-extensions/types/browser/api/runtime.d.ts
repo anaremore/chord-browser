@@ -2,7 +2,7 @@ import { EventEmitter } from 'node:events';
 import { ExtensionContext } from '../context';
 export declare class RuntimeAPI extends EventEmitter {
     private ctx;
-    private hostMap;
+    private hosts;
     constructor(ctx: ExtensionContext);
     dispatchInstalled(extensionId: string, details: chrome.runtime.InstalledDetails): Promise<boolean>;
     private connectNative;

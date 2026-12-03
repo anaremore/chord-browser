@@ -621,8 +621,8 @@ export class SyncService {
   }
 
   /**
-   * Quitting: what's waiting goes to the folder now (within the 2 s quitting
-   * allows). Quitting is no Undo: a Turn off or Remove held for one (or
+   * Quitting: what's waiting goes to the folder now (within quitting's one
+   * limit, quit.ts). Quitting is no Undo: a Turn off or Remove held for one (or
    * waiting for writes the disk refused) happens now, turning off keeping the
    * merged copy if what sync applied isn't all saved.
    */

@@ -593,6 +593,59 @@ describe('The lease on a tab of yours (S18 M2e-2a, C1)', () => {
     expect(t.notes.filter((n) => n.startsWith('clipboard:'))).toEqual(['clipboard: put back']);
   });
 
+  it('a slow copy whose first snapshot ends after its second: the second is the page’s copy, and put back (#653)', async () => {
+    vi.useFakeTimers();
+    try {
+      const t = yourTab();
+      const d = t.deps();
+      const snapshot = d.clipboard.snapshot;
+      let calls = 0;
+      // The lease's own snapshot, then the copy's two: the first of those is read at once, but answers 500 ms later.
+      d.clipboard.snapshot = async () => {
+        const slow = ++calls === 2;
+        const taken = await snapshot();
+        if (slow) await new Promise((done) => setTimeout(done, 500));
+        return taken;
+      };
+      await beginUserAction(t.contents, 'chat:1', d);
+      watch.userTabCopied(t.contents);
+      await vi.advanceTimersByTimeAsync(150);
+      t.clip.set('the page’s, written late');
+      watch.userTabCopied(t.contents);
+      await vi.advanceTimersByTimeAsync(600);
+      expect(calls).toBe(3);
+      endUserAction(t.contents);
+      await vi.advanceTimersByTimeAsync(AFTER_MS + 10);
+      expect(t.clip.get()).toBe('yours');
+      expect(t.notes.filter((n) => n.startsWith('clipboard:'))).toEqual(['clipboard: put back']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a copy reported twice, as the preload does, the second within the moment main waits: one snapshot (#653)', async () => {
+    vi.useFakeTimers();
+    try {
+      const t = yourTab();
+      const d = t.deps();
+      const snapshot = d.clipboard.snapshot;
+      let calls = 0;
+      d.clipboard.snapshot = async () => (calls++, snapshot());
+      await beginUserAction(t.contents, 'chat:1', d);
+      const before = calls;
+      t.pageCopies('the page’s');
+      await vi.advanceTimersByTimeAsync(5);
+      watch.userTabCopied(t.contents);
+      await vi.advanceTimersByTimeAsync(300);
+      expect(calls - before).toBe(1);
+      endUserAction(t.contents);
+      await vi.advanceTimersByTimeAsync(AFTER_MS + 10);
+      expect(t.clip.get()).toBe('yours');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('a page that copies in a loop: one clipboard snapshot under way at a time (#560 round 1, Opus)', async () => {
     vi.useFakeTimers();
     const t = yourTab();
