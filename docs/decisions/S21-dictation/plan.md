@@ -65,6 +65,19 @@ shell (the box) ── "start", after your key or click ──→ main ── ma
 - **The capture view** has the microphone, and nothing else.
 - **The engine page** has the model, and the piece it's working on.
 
+### Invented words
+
+The engine writes a word or two for some sound with nobody talking: *Yeah.*, *Mm-hmm.*, *Yes.* It did for 15 of 252 clips of noise, and for 42 of 252 in an earlier set. Its own confidence doesn't tell them
+from soft real words. So a small **speech detector listens to each piece first,** and a piece with no speech in it isn't written down.
+
+- **Silero VAD v6.0** (`silero_vad_16k_op15.onnx`, 1.3 MB, MIT), inside Chord, with its hash in a test and its license in the notices. It runs in the engine's own sealed worker, on the same runtime.
+  It takes about 0.6 to 1% of the sound's own length on the test Mac, and stops at the first speech it finds.
+- **The limit is low:** 0.15 of 1, once in a piece, is enough. Measured on 252 clips of noise and 776 of speech, 324 of them made 20 or 30 dB softer: all 15 invented ones were left out, and no speech was. The least
+  sure piece of speech was 0.24. **The noise and the soft speech were made by computer:** a real soft voice in a real room is still to be tried.
+- **Losing real speech is the worse mistake.** If the detector isn't there, fails or gives no answer, the piece goes to the engine. And nothing that's left out is deleted before the dictation ends: when that was all of
+  it, the box says *Nothing heard* and offers **Write it down anyway,** for two minutes.
+- **What it doesn't do:** other people talking, and a TV, are speech.
+
 ### Who holds the audio
 
 **Main does, whichever engine it is: at most 4 MB, in memory, until the words are in the box or the dictation is
@@ -73,7 +86,7 @@ cancelled.** Then it's overwritten and let go of.
 - Samples go from the view to main over a port, and nowhere else. Main can always drop that port.
 - **On this computer,** main cuts the pieces and sends the page one at a time, each tagged with its session and number.
   An answer with another tag is ignored. So when the page crashes, main still has the piece and sends it again, once.
-- **After a failure** main keeps it for *Try again*, for two minutes at most.
+- **After a failure** main keeps it for *Try again*, for two minutes at most. So it does when no speech was found in it, for *Write it down anyway*.
 - **Never on disk.** Main logs lengths and outcomes, never words, audio, addresses or keys.
 
 **Stated limit:** overwriting reaches main's own copy. Copies made on the way (messages between processes, the
@@ -94,7 +107,8 @@ pull request, with a seeded simulation over every order of these.
 | The window closed, its shell crashed or reloaded; **quitting** | Closed at once; never holds up a quit | Ended | Wiped | Gone |
 | The window loses focus while listening | As Done | As Done | Kept | *Writing it down…* |
 | The computer locks or sleeps; **the microphone is unplugged;** the capture view crashes | Closed at once, with no wait for last samples | Goes on with what was heard | Kept | *Writing it down…*, or why, if nothing was heard |
-| The microphone is refused, missing, or nothing was heard | Closed at once | None | Wiped | The reason, and *Try again* |
+| The microphone is refused, missing, or there was no sound | Closed at once | None | Wiped | The reason, and *Try again* |
+| There was sound, and no speech was found in it | (closed already) | Over | Kept, two minutes at most | *Nothing heard*, and *Write it down anyway* |
 | The engine page crashes, or takes too long | (as it was) | The same piece once more in a new page; then failed | Kept | The reason, and *Try again* |
 | The server fails | (closed already) | Over | Kept, two minutes at most | The reason, and *Try again* |
 | **After a failure:** typing, sending, closing the line, two minutes | | | Wiped | Off |
@@ -110,8 +124,7 @@ pull request, with a seeded simulation over every order of these.
 - **Closing the microphone and wiping the audio come first,** before anything else is told, and nothing that fails there can stop them. If the box can't show the sign, the dictation is over.
 - **Audio kept for *Try again* goes when the computer sleeps,** since the two minutes may not run meanwhile.
 - **Nothing heard:** only a piece with no sound at all (80 dB under the loudest there can be) isn't given to the engine. Anything else is, and if it writes no words for any of it, nothing was heard. A
-  higher limit would lose what someone said and not say so. **The engine does write words for noise:** a short one like *Yeah.* for about one in six clips of noise alone, however soft (42 of 252, measured).
-  What to do about that is open.
+  higher limit would lose what someone said and not say so. **The engine does write words for noise,** so a speech detector listens first ([Invented words](#invented-words)).
 - With a tap, moving to the page in the same window leaves it listening, so you can look something up as you talk. Held,
   it's letting go.
 
@@ -397,7 +410,7 @@ computer.*
 |---|---|---|
 | The system refuses the microphone | Chord can't use your microphone. macOS is set not to let it. | Open Settings (the system's own) |
 | No microphone | No microphone found. | Try again |
-| Nothing heard | Nothing heard. Is the right microphone on? | Try again |
+| Nothing heard | Nothing heard. Is the right microphone on? | Try again; or Write it down anyway, if there was any sound |
 | The download stopped | The download stopped. Chord has 240 of 670 MB and picks up from there. | Continue, Remove it |
 | No room for it | There isn't room for the speech model. It needs 1.5 GB. | (none) |
 | Your server isn't answering | Your speech server isn't answering. | Try again |
