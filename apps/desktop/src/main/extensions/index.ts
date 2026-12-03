@@ -337,7 +337,10 @@ export class Extensions {
     if (this.deps.agentPage?.(contents)) return;
     const host = this.hostForSession(contents.session);
     const w = this.windowForNode(nodeId);
-    if (host && w) host.addTab(contents, w.window);
+    if (!host || !w) return;
+    host.addTab(contents, w.window);
+    // Opened in front: its window may have said so before it had a page (tabShown), and the library takes no new tab for the one shown.
+    if (activeTabId(this.deps.state(), w.id) === nodeId) host.selectTab(contents);
   }
 
   /** A window now shows this tab. */

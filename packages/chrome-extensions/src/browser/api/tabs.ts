@@ -1,4 +1,4 @@
-// Modified by Chord contributors, 2026-11-26: update, reload, goBack and goForward go through the app's
+// Modified by Chord contributors, 2026-12-03: a new tab isn't taken for the one shown. 2026-11-26: update, reload, goBack and goForward go through the app's
 // navigateTab, reloadTab and goTab when it has them. See CHORD-CHANGES.md in this package.
 import { ExtensionContext } from '../context'
 import { ExtensionEvent } from '../router'
@@ -82,8 +82,8 @@ export class TabsAPI {
       this.onRemoved(tabId)
     })
 
+    // Chord (#745): a new tab isn't the one shown until the app says so (`selectTab`).
     this.onCreated(tabId)
-    this.onActivated(tabId)
 
     d(`Observing tab[${tabId}][${tab.getType()}] ${tab.getURL()}`)
   }
@@ -285,7 +285,10 @@ export class TabsAPI {
 
     if (typeof props.muted === 'boolean') tab.setAudioMuted(props.muted)
 
-    if (props.active) this.onActivated(tabId)
+    if (props.active) {
+      this.ctx.store.showTab(tab)
+      this.onActivated(tabId)
+    }
 
     this.onUpdated(tabId)
 

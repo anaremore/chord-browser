@@ -84,6 +84,9 @@ Extensions are told apart, and given what they ask for, as in Chrome.
 - **`src/browser/api/browser-action.ts`**: a popup is a page of the extension's own. The parts for the library's own toolbar element are
   gone: `activate`, the observers, `activateContextMenu` and the `crx://` protocol (Chord draws its own buttons).
 - **`src/browser/api/tabs.ts`**: `insertCSS` needs access to the site; removing a tab that isn't there sends nothing.
+- **`src/browser/store.ts`, `api/tabs.ts`** (#745): which tab is in front is the app's to say. A tab that's added isn't taken for the one
+  shown, and the app's `selectTab` is called only when an extension asks for a tab to be shown (`tabs.update({ active: true })`). Before, each
+  added tab was made the active one and the app was told to show it.
 - **`src/browser/api/common.ts`**: tabs and windows open websites, their source (`view-source:` with http or https), the extension's own
   pages, and `data:`, `about:` and `blob:` addresses. Not files, nor a file's source, nor `mailto:` and other apps' addresses
   (Chord has no prompt for opening another app, and refuses them in every tab).
