@@ -89,6 +89,8 @@ not overwritten, and the system can swap memory to disk.
 | E14 | **What the engine loads isn't what main checked** | The worker checks each 16 MB part it holds against its pinned hash, before ONNX Runtime sees it | A file changed between main's check and the load: it couldn't start |
 | E15 | Something is left in its session | In memory, no cache, and cleared at each close | What the page stored is gone in the next one |
 | E16 | The engine's files change under us, are missing from a build, or don't load there | Pinned version, the lockfile's hash, a list of what goes in, all inside `app.asar`, and each packaged app's own load check, with the flag off | A package without one isn't made; the check on all six builds |
+| E17 | **The speech detector leaves out what someone said** | A low limit, once in a piece is enough; what it can't answer goes to the engine; what's left out is kept, and can be written down anyway | 776 pieces of speech, 324 of them made much softer: none left out. No detector, a broken one, one that says no number |
+| E18 | The detector's file is changed | It's inside the app's archive, as the engine's own files are, and its hash is in a test. One that was changed could only let noise through or leave sound out | The hash; each packaged app's own check runs it |
 
 **Stated limits:**
 
