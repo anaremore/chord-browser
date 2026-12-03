@@ -41,7 +41,7 @@ function setup() {
     readable: () => true,
     agentOf: (node: TabNode) => store.state.chords[node.chordId]?.agent?.name ?? null,
     activeTab: () => null,
-    activity: async () => undefined,
+    activity: async (..._row: unknown[]) => undefined,
     search: async () => [],
     fills: () => ({ refuse: () => null, show: async () => undefined }),
   } satisfies DuetHost;
@@ -68,6 +68,34 @@ describe('navigate’s snapshot: true, behind its own flag (S18 M2g-2 slice 3a; 
 describe('read_tab’s range for the assistant (S18 M2g-2, #206)', () => {
   it('no default of its own: it reads the most at a time (ASSISTANT_READ_MAX), as before', () => {
     expect(setup().scope.readDefault).toBeUndefined();
+  });
+});
+
+describe('A long page’s row in the chat (#819)', () => {
+  it('the parts Chord reads on by itself add none; what the model asks for, another address and a failed part do', async () => {
+    const t = setup();
+    const rows: string[] = [];
+    t.host.activity = async (...[, , summary, detail]: unknown[]) => void rows.push(`${summary} ${detail}`);
+    const read = (detail: string, ok = true) => t.scope.activity('read_tab', ok ? 'Read' : 'Couldn’t read', detail, ok);
+    const on = { nodeId: t.mine, url: 'https://mine.test/' };
+    await read('https://mine.test/');
+    t.chat.readingOn = on;
+    await read('https://mine.test/');
+    await read('https://mine.test/');
+    expect(rows).toEqual(['Read https://mine.test/']);
+    // It went somewhere else as a part was read, and a part that failed.
+    await read('https://mine.test/next');
+    await read('crashed', false);
+    expect(rows.splice(0)).toEqual(['Read https://mine.test/', 'Read https://mine.test/next', 'Couldn’t read crashed']);
+    // The model asks for the same page again, or for its next part.
+    t.chat.readingOn = null;
+    await read('https://mine.test/next');
+    await read('https://mine.test/next');
+    expect(rows).toHaveLength(2);
+    // Another tool is never part of that read.
+    t.chat.readingOn = on;
+    await t.scope.activity('read_selection', 'Read your selection', 'https://mine.test/next', true);
+    expect(rows).toHaveLength(3);
   });
 });
 
