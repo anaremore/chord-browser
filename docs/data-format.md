@@ -78,6 +78,8 @@ History, the assistant's chats, icons and `login` records have no `at`: the firs
 
 Each setting that travels is a field of the `settings` record. A group's parts are fields of their own, with dotted names; a setting that's replaced whole (a list, the proxy) is one field.
 
+The assistant's *Never read* list is both. Each site has a field of its own, so that two computers' changes to the list both stay: `assistant.neverSite.<host>`, the host in lower case with no `www.`, holds the entry as it was written, or `null` once it's taken off. `assistant.neverSites` is the whole list, for an older Chord and whatever else reads a file; a site's own field wins over it. A site whose field's name would be longer than 100 characters is only in the list.
+
 | Fields | Values |
 |---|---|
 | `searchEngine` | `"google"`, `"duckduckgo"`, `"bing"`, `"brave"`, `"kagi"`, `"ecosia"` |
@@ -90,7 +92,7 @@ Each setting that travels is a field of the `settings` record. A group's parts a
 | `spellcheck.enabled`, `spellcheck.language` | `true`/`false`; a language like `"en-US"`, or `null` for the system's |
 | `adBlocking.enabled`, `adBlocking.offSites` | `true`/`false`; the sites it's off for |
 | `tabCounts.enabled`, `tabCounts.offSites` | `true`/`false`; the hosts whose counts are hidden |
-| `assistant.enabled`, `assistant.keep`, `assistant.scope`, `assistant.readsNothing`, `assistant.neverSites`, `assistant.offChords`, `assistant.codexImages` | The assistant's settings (`keep`: `"forever"`, `"90d"`, `"30d"`) |
+| `assistant.enabled`, `assistant.keep`, `assistant.scope`, `assistant.readsNothing`, `assistant.neverSites`, `assistant.neverSite.<host>`, `assistant.offChords`, `assistant.codexImages` | The assistant's settings (`keep`: `"forever"`, `"90d"`, `"30d"`) |
 | `externalLinks` | `"mini"` or `"tab"` |
 | `reader.size`, `reader.width`, `reader.theme`, `reader.font` | reader view's look |
 | `effects.wet` | Dry/Wet for every site |

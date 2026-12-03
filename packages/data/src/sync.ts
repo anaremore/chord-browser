@@ -40,6 +40,9 @@ import {
   localSettingFields,
   chordOfSwitchField,
   chordListField,
+  isNeverSiteField,
+  neverListFields,
+  sameNeverSites,
   localThemeFields,
   mergeRecord,
   nextStamp,
@@ -259,6 +262,18 @@ const SYNC_TYPES_APPLIED: ReadonlySet<string> = new Set(['favorite', 'theme', 'r
 
 /** A write's changes, the earlier ones waiting with it first (`before`), each as a write of its own. */
 const stepsOf = (op: WriteOp): WriteOp[] => [...(op.before ?? []).map((step) => ({ k: op.k, id: op.id, ...(op.origin ? { origin: op.origin } : {}), ...step }) as WriteOp), op];
+
+/**
+ * The fields of a thing in the copy that `differs` says this computer hasn't as the copy does. The *Never read* sites are one
+ * thing to apply, said by many fields (#736): they differ only if they mean other sites, and one of their names stands for all.
+ */
+function differing(fields: SyncThing['fields'], local: SyncValues | null, differs: (name: string) => boolean): string[] {
+  const names = Object.keys(fields);
+  const never = names.filter(isNeverSiteField);
+  if (never.length === 0) return names.filter(differs);
+  const rest = names.filter((name) => !isNeverSiteField(name) && differs(name));
+  return sameNeverSites(Object.fromEntries(never.map((name) => [name, fields[name]!.v])), local ?? {}) ? rest : [...rest, never[0]!];
+}
 
 /** A thing's values but whether it's gone. */
 const withoutDeleted = ({ deleted: _deleted, ...rest }: SyncValues): SyncValues => rest;
@@ -757,9 +772,11 @@ export class SyncStore {
     for (const [name, value] of Object.entries(before ?? {})) {
       const field = name.startsWith(`${key}.`) ? chordListField(name) : null;
       if (field && Array.isArray(value)) for (const id of value) if (typeof id === 'string') hadBefore.add(field(id));
+      // The same for a Never read site (#736): taken off, its field stays as null, also if only the list had it.
+      if (name.startsWith(`${key}.`)) for (const site of neverListFields(name, value)) hadBefore.add(site);
     }
     for (const name of hadBefore) {
-      if (!(name in after) && name.startsWith(`${key}.`) && (name.startsWith('passwords.chord.') || name.startsWith('assistant.chordOff.'))) after[name] = null;
+      if (!(name in after) && name.startsWith(`${key}.`) && (name.startsWith('passwords.chord.') || name.startsWith('assistant.chordOff.') || isNeverSiteField(name))) after[name] = null;
     }
     if (origin !== 'user') {
       if (had) this.setLocal('settings', 'settings', after);
@@ -1441,7 +1458,7 @@ export class SyncStore {
       this.save(merged.thing, local, had?.cost ?? 0);
       if (r.at) this.clock = seenStamp(this.loadClock(), r.at, Date.now(), this.device());
       // What the copy has that differs from this computer's: main applies it.
-      const differs = Object.keys(merged.thing.fields).filter((name) => !same(merged.thing.fields[name]!.v, local[name]));
+      const differs = differing(merged.thing.fields, local, (name) => !same(merged.thing.fields[name]!.v, local[name]));
       if (differs.length > 0) changes.set(thingKey(r.type, r.id), new Set(differs));
     }
     this.clockDirty = true;
@@ -1779,7 +1796,7 @@ export class SyncStore {
           const chord = chordOfSwitchField(name);
           return chord !== null && !live('chord', chord);
         };
-        const names = Object.keys(thing.fields).filter((name) => name !== 'deleted' && name in local && !skip.includes(name) && !dead(name) && !same(thing.fields[name]!.v, local[name]));
+        const names = differing(thing.fields, local, (name) => name !== 'deleted' && name in local && !skip.includes(name) && !dead(name) && !same(thing.fields[name]!.v, local[name]));
         if (thing.type === 'settings') {
           for (const name of Object.keys(thing.fields)) {
             const chord = chordOfSwitchField(name);
@@ -1878,7 +1895,7 @@ export class SyncStore {
       for (const row of rows) {
         const { thing, local } = this.loaded(str(row['type']), str(row['id']), row);
         after = { type: thing.type, id: thing.id };
-        const names = Object.keys(thing.fields).filter((name) => !local || !same(thing.fields[name]!.v, local[name]));
+        const names = differing(thing.fields, local, (name) => !local || !same(thing.fields[name]!.v, local[name]));
         if (names.length > 0) out.set(thingKey(thing.type, thing.id), new Set(names));
       }
       yield out;

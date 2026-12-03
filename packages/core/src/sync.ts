@@ -38,6 +38,7 @@ import {
   settingFields,
   settingsFromFields,
   isChordSwitchField,
+  isNeverSiteField,
   SETTING_TRAVEL,
   shortcutFamily,
   themeFromRecord,
@@ -547,6 +548,11 @@ function syncSettingsPatch(merged: SyncThing, changed: readonly string[], local:
       const group = name.startsWith('passwords.') ? 'passwords' : 'assistant';
       const lists = group === 'passwords' ? (['onChords', 'offChords'] as const) : (['offChords'] as const);
       for (const list of lists) ((patch[group] ??= {}) as Record<string, unknown>)[list] = valueAt(restored, [group, list]);
+      continue;
+    }
+    // A Never read site (#736): the list, whole, as the merged copy's fields have it.
+    if (isNeverSiteField(name)) {
+      ((patch['assistant'] ??= {}) as Record<string, unknown>)['neverSites'] = valueAt(restored, ['assistant', 'neverSites']);
       continue;
     }
     const path = settingPath(name);

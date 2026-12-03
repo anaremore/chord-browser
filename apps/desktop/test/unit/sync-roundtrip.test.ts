@@ -640,3 +640,92 @@ describe('per-chord switches merge chord by chord', { timeout: 20_000 }, () => {
     await vi.waitFor(() => expect(state.settings.passwords.offChords).toEqual(['chord-a']), { timeout: 6_000 });
   });
 });
+
+// #736: the assistant's Never read list merges site by site. A change to the list on one computer never drops a site put on it
+// on another: that site would be read again without anyone asking for it.
+describe('the Never read list merges site by site', { timeout: 20_000 }, () => {
+  const sites = () => [...state.settings.assistant.neverSites].sort();
+  /** The list as you change it in this computer's Settings. */
+  const yours = async (controller: SyncController, neverSites: string[]) => {
+    const before = state;
+    const result = apply(state, { t: 'settings.set', settings: { assistant: { neverSites } } }, ctx);
+    state = result.state;
+    written(controller, opsFromPatches(result.patches, result.state, before));
+    controller.afterWrite();
+    await quiet(300);
+  };
+  /** Another computer's settings record, as its sync writes it: its list, and the sites it took off. */
+  const theirs = (neverSites: string[], off: string[] = [], stamp = at(A)): DataRecord => ({
+    type: 'settings',
+    id: 'settings',
+    at: stamp,
+    set: { ...settingFields('assistant', { ...DEFAULT_SETTINGS.assistant, neverSites }, 'linux')!, ...Object.fromEntries(off.map((site) => [`assistant.neverSite.${site}`, null])) },
+  });
+  /** One from a Chord before this, which has the list as a whole and nothing else. */
+  const older = (neverSites: string[]): DataRecord => ({ type: 'settings', id: 'settings', at: at(B), set: { 'assistant.neverSites': neverSites } });
+  /** What this computer sends of the list. */
+  const sent = () => Object.assign({}, ...db.sync.outbox().records.filter((r) => r.type === 'settings').map((r) => r.set)) as Record<string, unknown>;
+  const relaunchedTwice = async (expected: string[]) => {
+    for (let i = 0; i < 2; i++) {
+      const before = writes;
+      const again = await launch({ fromDisk: true });
+      await quiet(600);
+      expect(sites(), `launch ${i + 1}`).toEqual(expected);
+      expect(applies(again.pushes), `launch ${i + 1}: pushed`).toEqual([]);
+      expect(writes, `launch ${i + 1}: written`).toBe(before);
+    }
+  };
+
+  it('a site put on it on each of two computers: both stay, here and after a relaunch', async () => {
+    const first = await launch();
+    await yours(first.controller, ['bank.example']);
+    // Made there before this computer's was seen, and later than it.
+    await read(first.worker, A, [theirs(['mail.example'])]);
+    await vi.waitFor(() => expect(sites()).toEqual(['bank.example', 'mail.example']), { timeout: 6_000 });
+    await relaunchedTwice(['bank.example', 'mail.example']);
+  });
+
+  it('a site taken off there goes here too, however it’s written here, and the others stay', async () => {
+    const first = await launch();
+    await yours(first.controller, ['https://www.Bank.example/', 'mail.example']);
+    await read(first.worker, A, [theirs([], ['bank.example'])]);
+    await vi.waitFor(() => expect(sites()).toEqual(['mail.example']), { timeout: 6_000 });
+    await relaunchedTwice(['mail.example']);
+  });
+
+  it('a site taken off here is sent as taken off, and the copy never puts it back', async () => {
+    const first = await launch();
+    await yours(first.controller, ['bank.example', 'mail.example']);
+    await yours(first.controller, ['mail.example']);
+    expect(sent()).toMatchObject({ 'assistant.neverSites': ['mail.example'], 'assistant.neverSite.mail.example': 'mail.example', 'assistant.neverSite.bank.example': null });
+    await relaunchedTwice(['mail.example']);
+  });
+
+  it('taken off here and put on again there, later: it’s on', async () => {
+    const first = await launch();
+    await yours(first.controller, ['bank.example']);
+    await yours(first.controller, []);
+    await read(first.worker, A, [theirs(['bank.example'])]);
+    await vi.waitFor(() => expect(sites()).toEqual(['bank.example']), { timeout: 6_000 });
+  });
+
+  it('an older Chord’s list adds its sites, and doesn’t take off one put on here', async () => {
+    const first = await launch();
+    await yours(first.controller, ['bank.example']);
+    await read(first.worker, B, [older(['mail.example'])]);
+    await vi.waitFor(() => expect(sites()).toEqual(['bank.example', 'mail.example']), { timeout: 6_000 });
+    await relaunchedTwice(['bank.example', 'mail.example']);
+  });
+
+  it('a site that only an older Chord’s list had, taken off here: it stays off, with that list still in the copy', async () => {
+    const first = await launch();
+    await read(first.worker, B, [older(['mail.example', 'bank.example'])]);
+    await vi.waitFor(() => expect(sites()).toEqual(['bank.example', 'mail.example']), { timeout: 6_000 });
+    await yours(first.controller, ['bank.example']);
+    expect(sent()['assistant.neverSite.mail.example']).toBeNull();
+    await read(first.worker, B, [older(['mail.example', 'bank.example'])]);
+    await quiet(600);
+    expect(sites()).toEqual(['bank.example']);
+    await relaunchedTwice(['bank.example']);
+  });
+});

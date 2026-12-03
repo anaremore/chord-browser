@@ -290,6 +290,15 @@ function normalHost(host: string): string {
   }
 }
 
+/** An entry's host as `isNeverReadable` matches it (with its subdomains), however it's written. Empty for one that has none. */
+const neverHostOf = (entry: string): string => normalHost(entry.trim().replace(/^https?:\/\//i, '').replace(/[/:].*$/, '')).replace(/^www\./, '');
+
+/**
+ * Which site an entry of the *Never read* list is for: the same for every way of writing it, since each covers the same
+ * pages. What it travels under, so that one taken off is taken off however it was written elsewhere (#736).
+ */
+export const neverSiteKey = (entry: string): string => neverHostOf(entry) || entry.trim().toLowerCase();
+
 export function isNeverReadable(url: string, neverSites: readonly string[]): boolean {
   let u: InstanceType<typeof URL>;
   try {
@@ -313,7 +322,7 @@ export function isNeverReadable(url: string, neverSites: readonly string[]): boo
         // Not an address: compared by its host below.
       }
     }
-    const bare = normalHost(s.replace(/^https?:\/\//i, '').replace(/[/:].*$/, '')).replace(/^www\./, '');
+    const bare = neverHostOf(s);
     return bare !== '' && (host === bare || host.endsWith(`.${bare}`));
   });
 }

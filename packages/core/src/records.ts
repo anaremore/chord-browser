@@ -10,6 +10,7 @@
  * the time a tab was last shown, an assistant chat's provider session, or anything
  * that's a path on this computer.
  */
+import { neverSiteKey } from './control-tools';
 import { generateKeyBetween } from 'fractional-indexing';
 import { ASSISTANT_PROVIDERS, isAssistantScope, replyBlocks, type AssistantAttachment, type AssistantCitation, type AssistantImage, type AssistantMessage, type AssistantMessageBody, type AssistantThread } from './assistant';
 import { routeKey } from './links';
@@ -431,6 +432,57 @@ export const passwordChordField = (chordId: string): string => `${PASSWORD_CHORD
 const assistantChordOffField = (chordId: string): string => `${ASSISTANT_CHORD_OFF}${chordId}`;
 const chordIds = (value: unknown): string[] => (Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string' && v.length > 0 && v.length <= 100) : []);
 
+/**
+ * The assistant's *Never read* list (#736): each site is a field of its own (`assistant.neverSite.<site>`: the entry as it's
+ * written, or `null` once it's taken off), with its own stamp, so a site put on the list on one computer is never dropped by a
+ * change to the list on another, and one taken off is taken off everywhere. The whole list goes along as it always did
+ * (`assistant.neverSites`), for an older Chord and whatever else reads a file. Here it counts only for a site with no field of
+ * its own, so an older Chord can add to the list but not take off what an updated one put on. The other way to be wrong
+ * would be a site read again without anyone asking for it.
+ */
+const NEVER_SITE = 'assistant.neverSite.';
+const NEVER_LIST = 'assistant.neverSites';
+/** The longest entry that travels. */
+const NEVER_ENTRY_MAX = 500;
+/** The longest site that has a field of its own: sync keeps no field with a longer name (SYNC_LIMITS.fieldName). A longer one is only in the list. */
+const NEVER_KEY_MAX = 100 - NEVER_SITE.length;
+const neverSiteField = (entry: string): string | null => {
+  const key = neverSiteKey(entry);
+  return key.length <= NEVER_KEY_MAX ? `${NEVER_SITE}${key}` : null;
+};
+const neverEntries = (value: unknown): string[] => (Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string' && v.trim() !== '' && v.length <= NEVER_ENTRY_MAX) : []);
+/** A *Never read* site's field, or the whole list's. */
+export const isNeverSiteField = (name: string): boolean => name === NEVER_LIST || (name.startsWith(NEVER_SITE) && name.length > NEVER_SITE.length && name.length <= NEVER_SITE.length + NEVER_KEY_MAX);
+/** The field of each site in a list as a whole: what takes one off that only the list had. */
+export const neverListFields = (name: string, value: unknown): string[] => (name === NEVER_LIST ? neverEntries(value).map(neverSiteField).filter((field) => field !== null) : []);
+
+/** The *Never read* list that a settings record's fields mean, as it's written; null when they say nothing of it. */
+function neverSitesOf(fields: Readonly<Record<string, unknown>>): string[] | null {
+  const own = new Map<string, string | null>();
+  for (const [name, value] of Object.entries(fields)) {
+    if (name === NEVER_LIST || !isNeverSiteField(name)) continue;
+    const key = name.slice(NEVER_SITE.length);
+    // Kept, whatever it says, if it isn't taken off: an entry that isn't for this site is put down as the site.
+    own.set(key, value === null || value === false ? null : typeof value === 'string' && value.length <= NEVER_ENTRY_MAX && neverSiteKey(value) === key ? value.trim() : key);
+  }
+  if (own.size === 0 && !(NEVER_LIST in fields)) return null;
+  const out = new Map<string, string>();
+  for (const entry of neverEntries(fields[NEVER_LIST])) {
+    const key = neverSiteKey(entry);
+    const mine = own.get(key);
+    if (mine !== null && !out.has(key)) out.set(key, mine ?? entry.trim());
+  }
+  for (const [key, entry] of own) if (entry !== null && !out.has(key)) out.set(key, entry);
+  return [...out.values()];
+}
+
+/** Whether two settings records' fields mean the same *Never read* sites, whichever way each says it. */
+export function sameNeverSites(a: Readonly<Record<string, unknown>>, b: Readonly<Record<string, unknown>>): boolean {
+  const keys = (fields: Readonly<Record<string, unknown>>) => new Set((neverSitesOf(fields) ?? []).map(neverSiteKey));
+  const [mine, theirs] = [keys(a), keys(b)];
+  return mine.size === theirs.size && [...mine].every((key) => theirs.has(key));
+}
+
 const groupParts = (group: Group): string[] => Object.keys(DEFAULT_SETTINGS[group]).filter((part) => !NOT_EXPORTED[group]?.includes(part) && !CHORD_LIST_PARTS[group]?.includes(part));
 /** A Mac's shortcuts don't fit Windows or Linux, and the other way round. */
 export const shortcutFamily = (platform: Platform): 'mac' | 'other' => (platform === 'darwin' ? 'mac' : 'other');
@@ -459,7 +511,13 @@ export function settingFields(key: string, value: unknown, platform: Platform): 
     if (key === 'passwords') {
       for (const id of chordIds(group['onChords'])) fields[passwordChordField(id)] = 'on';
       for (const id of chordIds(group['offChords'])) fields[passwordChordField(id)] = 'off';
-    } else if (key === 'assistant') for (const id of chordIds(group['offChords'])) fields[assistantChordOffField(id)] = true;
+    } else if (key === 'assistant') {
+      for (const id of chordIds(group['offChords'])) fields[assistantChordOffField(id)] = true;
+      for (const entry of neverEntries(group['neverSites'])) {
+        const field = neverSiteField(entry);
+        if (field) fields[field] = entry.trim();
+      }
+    }
     return Object.keys(fields).length > 0 ? fields : null;
   }
   if (travel === 'family') return { [`shortcuts.${shortcutFamily(platform)}`]: value ?? {} };
@@ -514,6 +572,8 @@ export function settingsFromFields(fields: Record<string, unknown>, platform: Pl
       out[key] = value;
     }
   }
+  const never = neverSitesOf(fields);
+  if (never) ((out['assistant'] ??= {}) as Record<string, unknown>)['neverSites'] = never;
   return out;
 }
 

@@ -668,6 +668,17 @@ describe('rejoining with Use the synced setup', () => {
     // Its own chord, which the synced setup has, keeps the synced version.
     expect(db.sync.snapshot().find((r) => r.type === 'chord' && r.id === kept && 'name' in r.set)?.set['name']).toBe('Synced');
   });
+
+  it('joining with a Never read list of its own: the synced setup’s sites and this computer’s, both (#736)', () => {
+    const state = seedState({ now: 1000, newId: ctx.newId, theme: THEME, homeUrl: 'https://home.test/' });
+    db.write(opsForState(apply(state, { t: 'settings.set', settings: { assistant: { neverSites: ['here.example', 'www.both.example'] } } }, ctx).state));
+    db.sync.setMeta({ on: true, joining: true, folder: '/sync', generation: 1, name: 'Desk' });
+    const set = { 'assistant.neverSites': ['there.example', 'both.example'], 'assistant.neverSite.there.example': 'there.example', 'assistant.neverSite.both.example': 'both.example' };
+    db.atomically(() => db.sync.merge([{ type: 'settings', id: 'settings', at: [Date.now() - 5000, 0, OTHER], set }], Date.now()));
+    const changes = db.atomically(() => db.sync.addLocal('synced-setup'));
+    const plan = db.sync.planFor(changes);
+    expect([...(plan.settings?.assistant?.neverSites ?? [])].sort()).toEqual(['both.example', 'here.example', 'there.example']);
+  });
 });
 
 describe('the kept copy, sync off while what it applied isn’t all saved', () => {
