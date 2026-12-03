@@ -844,6 +844,8 @@ export class TabManager {
     if (existing) return existing;
     const node = nodeOf(this.deps.state(), nodeId);
     if (node?.kind !== 'tab') return undefined;
+    // A warning is up (Safe Browsing): nothing makes the tab a page till you've answered it.
+    if (this.deps.state().live[nodeId]?.threat) return undefined;
     const guest = this.adopting.get(nodeId);
     if (guest) {
       // A popup made into this tab (openFrom): its view, around the page Chromium made, which loads itself.
@@ -1202,6 +1204,21 @@ export class TabManager {
     // a fresh one.
     this.destroy(nodeId);
     this.restoreHistoryOnLoad(nodeId, nav);
+  }
+
+  /** Close the tab's page for a warning (Safe Browsing), keeping only the pages before it. */
+  warned(nodeId: NodeId, nav: NavState | null): void {
+    this.destroy(nodeId);
+    this.restoreHistoryOnLoad(nodeId, nav);
+  }
+
+  /** A page for `url`, after the pages the tab kept (`warned`), so Back goes to them. */
+  openOver(nodeId: NodeId, url: string): void {
+    const nav = this.pendingHistory.get(nodeId);
+    // One that isn't from the web is loaded by its address, as a restored history has none.
+    this.pendingHistory.delete(nodeId);
+    if (nav && /^https?:/i.test(url)) this.restoreHistoryOnLoad(nodeId, { entries: [...nav.entries.slice(0, nav.index + 1), { url, title: '' }], index: nav.index + 1 });
+    this.ensure(nodeId);
   }
 
   destroy(nodeId: NodeId): void {

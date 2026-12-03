@@ -392,6 +392,91 @@ describe('Safe Browsing flags a popup’s page in Peek or a mini window (#606, S
   });
 });
 
+describe('Safe Browsing’s warning in a tab', () => {
+  const THREAT = { kind: 'phishing', url: 'https://bad.test/', frameUrl: null };
+  const NAV = { entries: [{ url: 'https://older.test/', title: 'Older' }, { url: 'https://before.test/', title: 'Before' }], index: 1 };
+  async function warned(nav: typeof NAV | null, { shown = true } = {}) {
+    const { emptyState, setNode } = await import('@chord/core');
+    const { Store } = await import('../../src/main/store');
+    const state = emptyState();
+    state.windows['w1'] = { id: 'w1', activeChordId: 'c1', activeTab: { c1: shown ? 'n1' : 'n2' }, sidebar: 'docked', sidebarWidth: 248, bounds: null } as never;
+    state.chords['c1'] = { id: 'c1', profileId: 'default', name: '', icon: '', rank: 'a0', createdAt: 0 } as never;
+    for (const id of ['n1', 'n2']) setNode(state, { kind: 'tab', id, chordId: 'c1', section: 'today', parentId: null, rank: id, url: 'https://bad.test/', title: 'Bad', pinnedUrl: null, customTitle: null, favicon: 'data:,bad', lastActiveAt: 0, createdAt: 0 } as never);
+    state.live['n1'] = { agent: { tone: 'working' }, loading: true, audible: true, crashed: true } as never;
+    const store = new Store(state);
+    const order: string[] = [];
+    const page = { id: 'new', isDestroyed: () => false };
+    const self = Object.assign(Object.create(Browser.prototype) as object, {
+      store,
+      tabs: { warned: vi.fn((id: string, n: unknown) => order.push(`closed ${id}, ${n === nav}, warned ${Boolean(store.state.live['n1']?.threat)}`)), get: () => ({ webContents: page }) },
+      histories: { touch: vi.fn() },
+      windows: new Map([['w1', { id: 'w1' }]]),
+      showPanes: () => order.push('panes'),
+      syncPopovers: () => undefined,
+      safeBrowsing: { back: vi.fn(() => order.push('back')), proceed: vi.fn(() => order.push('proceed')) },
+      userNavigates: vi.fn(),
+      windowFor: () => ({ id: 'w1' }),
+    });
+    const call = (name: string, ...args: unknown[]) => (Browser.prototype as unknown as Record<string, (...a: unknown[]) => unknown>)[name]!.call(self, ...args);
+    call('warnOf', 'n1', THREAT, nav);
+    const { nodeOf } = await import('@chord/core');
+    return { self, store, order, call, page, node: () => nodeOf(store.state, 'n1') as { url: string; title: string; favicon: string | null } };
+  }
+
+  it('up before its page is closed; nothing else the tab said of that page stays; it goes by the page before it', async () => {
+    const t = await warned(NAV);
+    expect(t.order).toEqual(['closed n1, true, warned true', 'panes']);
+    expect(t.store.state.live['n1']).toMatchObject({ threat: THREAT, loading: false, audible: false, crashed: false, canGoBack: true, canGoForward: false, agent: { tone: 'working' } });
+    expect(t.node()).toMatchObject({ url: 'https://before.test/', title: 'Before', favicon: null });
+    expect((t.self as unknown as { histories: { touch: unknown } }).histories.touch).toHaveBeenCalledWith('n1', true);
+  });
+
+  it('with none before it, by its own address; off screen, nothing is drawn', async () => {
+    const t = await warned(null, { shown: false });
+    expect(t.order).toEqual(['closed n1, true, warned true']);
+    expect(t.store.state.live['n1']).toMatchObject({ threat: THREAT, canGoBack: false });
+    expect(t.node()).toMatchObject({ url: 'https://bad.test/', title: 'bad.test' });
+  });
+
+  it('Back, anywhere, is Back to safety if there’s a page before it', async () => {
+    for (const nav of [NAV, null]) {
+      const t = await warned(nav);
+      t.order.length = 0;
+      t.call('backToSafety', { id: 'w1' });
+      expect(t.order).toEqual(nav ? ['back'] : []);
+    }
+  });
+
+  it('its buttons, only for a tab that window shows; the tab is yours from then, with its new page', async () => {
+    const t = await warned(NAV);
+    t.order.length = 0;
+    t.call('safeBrowsingAction', {}, 'n2', 'back');
+    expect(t.order).toEqual([]);
+    t.call('safeBrowsingAction', {}, 'n1', 'proceed');
+    expect(t.order).toEqual(['proceed']);
+    expect((t.self as unknown as { userNavigates: unknown }).userNavigates).toHaveBeenCalledWith(t.page, { url: 'https://bad.test/' });
+    t.call('safeBrowsingAction', {}, 'n1', 'back');
+    expect((t.self as unknown as { userNavigates: unknown }).userNavigates).toHaveBeenLastCalledWith(t.page, 'stay');
+  });
+
+  it('woken: the warning goes and the tab is drawn again', async () => {
+    const t = await warned(NAV);
+    t.order.length = 0;
+    t.call('wakeFromWarning', 'n1');
+    expect(t.store.state.live['n1']).toMatchObject({ threat: null, loading: true });
+    expect(t.order).toEqual(['panes']);
+  });
+
+  it('an address you open over it: the warning goes, and a page is made for it', async () => {
+    const t = await warned(NAV);
+    const effects: unknown[] = [];
+    t.store.subscribe((change) => void effects.push(...change.effects));
+    t.store.dispatch({ t: 'tab.navigate', nodeId: 'n1', url: 'https://next.test/' } as never);
+    expect(t.store.state.live['n1']).toMatchObject({ threat: null, loading: true, canGoBack: false });
+    expect(effects).toEqual([{ e: 'view.openOver', nodeId: 'n1', url: 'https://next.test/' }]);
+  });
+});
+
 describe('reader view’s links in a sandboxed popup’s tab (#613 r1, Fable’s S2)', () => {
   /** followFromReader on a pinned tab (marked or not) whose reader view's link to another site is followed so. */
   async function follow(sandbox: object | undefined, target: 'here' | 'tab' | 'background') {

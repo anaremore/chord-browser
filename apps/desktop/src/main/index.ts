@@ -454,8 +454,12 @@ function registerIpc(): void {
   });
   handle('nav:command', ({ action }, sender) => {
     // The page itself, behind its reader view if it has one open.
-    const contents = browser!.pageIn(senderWindow(sender));
-    if (!contents) return;
+    const w = senderWindow(sender);
+    const contents = browser!.pageIn(w);
+    if (!contents) {
+      if (action === 'back') browser!.backToSafety(w);
+      return;
+    }
     const history = contents.navigationHistory;
     // The toolbar's buttons: an agent's tab is yours from here (S18 M2e-1), when one moves it.
     if (action === 'back' && history.canGoBack()) {

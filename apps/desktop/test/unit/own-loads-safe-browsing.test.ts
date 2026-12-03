@@ -1,4 +1,4 @@
-/** Safe Browsing (safe-browsing/guard.ts) on a page that another extension tries to send elsewhere (own-loads.ts): the page that stays is still the one that's checked, and a warning stays with its blank page. */
+/** Safe Browsing (safe-browsing/guard.ts) on a page that another extension tries to send elsewhere (own-loads.ts): the page that stays is still the one that's checked. */
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { onlyOwnLoads } from '../../src/main/own-loads';
 import { SafeBrowsingGuard } from '../../src/main/safe-browsing/guard';
@@ -18,14 +18,11 @@ function setup() {
   onlyOwnLoads(page.contents);
   const guard = new SafeBrowsingGuard({
     state: () => ({ live: { n1: live } }),
-    dispatch: (c: { live?: { threat?: { url: string } | null } }) => void (c.live && 'threat' in c.live && (live.threat = c.live.threat ?? null)),
+    warn: (_id: string, threat: { url: string }) => void (live.threat = threat),
     enabled: () => true,
     check: (urls: string[]) => (asked.push(...urls), new Promise((resolve) => (answer = resolve))),
     isTab: () => true,
-    contentsOf: () => page.contents,
     handOver: () => undefined,
-    closeTab: () => undefined,
-    navigate: () => undefined,
   } as never);
   guard.attach(page.contents, 'n1' as never);
   return { page, live, asked, unsafe: () => answer({ verdict: 'unsafe', kind: 'phishing' }) };
@@ -41,20 +38,5 @@ it.each(['sent elsewhere', 'loaded again'])('a page being checked, %s by an exte
   expect(asked).toEqual([FLAGGED]);
   unsafe();
   await vi.advanceTimersByTimeAsync(0);
-  expect(live.threat?.url).toBe(FLAGGED);
-});
-
-it.each(['update', 'reload'] as const)('a flagged page left for a blank one, with its warning: an extension’s %s brings neither back', async (how) => {
-  const { page, live, unsafe } = setup();
-  void page.contents.loadURL(FLAGGED);
-  await vi.runAllTimersAsync();
-  unsafe();
-  await vi.runAllTimersAsync();
-  expect(page.url()).toBe('about:blank');
-  expect(live.threat?.url).toBe(FLAGGED);
-  if (how === 'update') page.extension.update('about:blank');
-  else page.extension.reload();
-  await vi.runAllTimersAsync();
-  expect(page.url()).toBe('about:blank');
   expect(live.threat?.url).toBe(FLAGGED);
 });
