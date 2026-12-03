@@ -425,6 +425,8 @@ export interface TabManagerDeps {
   onAgentRefused?(nodeId: NodeId, what: AgentHeld, detail: string): void;
   /** A navigation asked of a tab waits for its session (Safe Browsing's guard: Neon's NSF1b, round 1 of #323). */
   navigationQueued?(contents: WebContents): void;
+  /** Chord calls this load now; `again` is the same once more, should the page have unsaved changes (#144, leave-guard.ts). */
+  moving?(contents: WebContents, again: () => void, yours: boolean): void;
 }
 
 /** What an agent's tab held or refused: a page dialog, a file picker, a popup or new tab, a download. */
@@ -575,6 +577,7 @@ export class TabManager {
   load(contents: WebContents, url: string, yours = false): void {
     this.queueLoad(contents, () => {
       if (yours) yourLoadStarts(contents);
+      this.deps.moving?.(contents, () => this.load(contents, url, yours), yours);
       void contents.loadURL(url).catch(() => {});
     });
   }
@@ -653,6 +656,7 @@ export class TabManager {
     this.queueLoad(contents, () => {
       // GHSA-282j: your Reload, as Chord calls it (never a crash's: frame-sends.ts' yourLoadStarts).
       if (options.yours) yourLoadStarts(contents);
+      this.deps.moving?.(contents, () => this.reload(contents, options), Boolean(options.yours));
       return options.ignoreCache ? contents.reloadIgnoringCache() : contents.reload();
     });
   }
@@ -697,6 +701,7 @@ export class TabManager {
         return;
       }
       if (yours) yourLoadStarts(contents);
+      this.deps.moving?.(contents, () => this.go(contents, way, yours), yours);
       if (way === 'back') contents.navigationHistory.goBack();
       else contents.navigationHistory.goForward();
     });

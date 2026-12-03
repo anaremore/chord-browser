@@ -6,7 +6,7 @@ const { powerMonitor } = await import('electron');
 const { IdleKeeper } = await import('../../src/main/idle');
 
 /** A window on one tab, with a second tab in the background, hidden since time 0. */
-function setup({ onBattery = false, memoryLow = false, sleepAfterMs = 1000, fullSpeed = [] as string[], sandboxed = [] as string[] } = {}) {
+function setup({ onBattery = false, memoryLow = false, sleepAfterMs = 1000, fullSpeed = [] as string[], sandboxed = [] as string[], unsaved = [] as string[], archiveAfter = null as number | null } = {}) {
   let state: State = emptyState();
   const theme = { stops: [{ l: 0.72, c: 0.12, h: 270 }], grain: 0.2, appearance: 'auto' as const };
   state.chords['c1'] = { id: 'c1', profileId: 'default', name: 'Personal', icon: '✦', theme, rank: 'a0', createdAt: 0 };
@@ -32,8 +32,9 @@ function setup({ onBattery = false, memoryLow = false, sleepAfterMs = 1000, full
       memoryLow: () => memoryLow,
       onBattery: () => onBattery,
       agentFullSpeed: (nodeId) => fullSpeed.includes(nodeId),
+      unsaved: (nodeId) => Promise.resolve(unsaved.includes(nodeId)),
     },
-    { checkMs: 1000, archiveAfterMs: () => null, sleepAfterMs, batterySleepAfterMs: Math.min(sleepAfterMs, 15_000), pressureSleepAfterMs: Math.min(sleepAfterMs, 5_000), memoryCheckMs: 1000 },
+    { checkMs: 1000, archiveAfterMs: () => archiveAfter, sleepAfterMs, batterySleepAfterMs: Math.min(sleepAfterMs, 15_000), pressureSleepAfterMs: Math.min(sleepAfterMs, 5_000), memoryCheckMs: 1000 },
   );
   /** Answer the picture-in-picture question, once the check has asked it. */
   const answer = async (inPip: boolean) => {
@@ -63,6 +64,17 @@ describe('the idle check', () => {
     await t.answer(false);
     await checked;
     expect(t.dispatched).toEqual([{ t: 'tab.sleep', nodeId: 't1' }]);
+  });
+
+  it.each([null, 1000])('a tab with unsaved changes is neither put to sleep nor (after %s ms) archived (#144): both would lose them', async (archiveAfter) => {
+    for (const unsaved of [['t1'], []]) {
+      const t = setup({ unsaved, archiveAfter });
+      let checked = false;
+      void t.keeper.check(10_000).then(() => (checked = true));
+      // Asked for archiving, and again for sleep.
+      while (!checked) await Promise.race([t.answer(false), new Promise((done) => setTimeout(done, 20))]);
+      expect(t.dispatched).toEqual(unsaved.length > 0 ? [] : archiveAfter === null ? [{ t: 'tab.sleep', nodeId: 't1' }] : expect.arrayContaining([{ t: 'tab.archive', nodeIds: ['t1'], reason: 'auto' }]));
+    }
   });
 
   it('leaves it be when a page starts sharing it while the check asks about picture-in-picture', async () => {

@@ -4,8 +4,8 @@
  * archive, and background tabs unused for an hour go to sleep. On battery
  * they go to sleep after 15 minutes, and when the computer runs low on memory
  * (checked every 30 seconds) after 5. Tabs that are playing, using the camera or
- * microphone, sharing the screen or being shared, or in picture-in-picture
- * are left alone.
+ * microphone, sharing the screen or being shared, in picture-in-picture, or
+ * with unsaved changes (#144) are left alone.
  */
 import { archiveCandidates, sleepCandidates, nodeIds, type ArchiveAfter, type Command, type LiveTab, type NodeId, type State } from '@chord/core';
 import { powerMonitor } from 'electron';
@@ -45,6 +45,8 @@ export interface IdleDeps {
   memoryLow(): boolean;
   /** The computer is running on its battery. */
   onBattery(): boolean;
+  /** The tab's page says it has unsaved changes (#144): it stays till you use it again. */
+  unsaved?(nodeId: NodeId): Promise<boolean>;
   /** An agent's tab its session runs at full speed (#358): awake, though its bar went quiet at 45 s (SF1 on #361). */
   agentFullSpeed?(nodeId: NodeId): boolean;
 }
@@ -99,7 +101,7 @@ export class IdleKeeper {
         }
         return out;
       };
-      // Picture-in-picture means asking the page, so only for tabs that would otherwise go.
+      // Picture-in-picture and unsaved changes mean asking the page, so only for tabs that would otherwise go.
       const settings = state().settings;
       const afterMs = this.timing.archiveAfterMs(settings.archiveAfter);
       // Busy tabs are never archived either: an adopted popup's tab whose sandbox a fresh page would drop (#598) among
@@ -107,7 +109,7 @@ export class IdleKeeper {
       // Asking takes a moment, in which you might have opened one of them, or a page started playing or sharing
       // it: check again, busy as things are then, before acting.
       const toArchive = () => archiveCandidates(state(), now, afterMs, busyNow());
-      const archive = await this.withoutPictureInPicture(toArchive(), busy);
+      const archive = await this.notInUse(toArchive(), busy);
       const stillIdle = new Set(toArchive());
       const archived = archive.filter((id) => stillIdle.has(id));
       if (archived.length > 0) dispatch({ t: 'tab.archive', nodeIds: archived, reason: 'auto' });
@@ -118,7 +120,7 @@ export class IdleKeeper {
         this.deps.memoryLow() ? this.timing.pressureSleepAfterMs : Infinity,
       );
       const toSleep = () => sleepCandidates(state(), now, sleepAfterMs, tabs.loaded(), busyNow());
-      const sleep = await this.withoutPictureInPicture(toSleep(), busy);
+      const sleep = await this.notInUse(toSleep(), busy);
       const stillHidden = new Set(toSleep());
       for (const nodeId of sleep) if (stillHidden.has(nodeId)) dispatch({ t: 'tab.sleep', nodeId });
     } finally {
@@ -126,10 +128,10 @@ export class IdleKeeper {
     }
   }
 
-  private async withoutPictureInPicture(ids: NodeId[], busy: Set<NodeId>): Promise<NodeId[]> {
+  private async notInUse(ids: NodeId[], busy: Set<NodeId>): Promise<NodeId[]> {
     const out: NodeId[] = [];
     for (const id of ids) {
-      if (await this.deps.tabs.inPictureInPicture(id)) busy.add(id);
+      if ((await this.deps.tabs.inPictureInPicture(id)) || (await this.deps.unsaved?.(id))) busy.add(id);
       else out.push(id);
     }
     return out;

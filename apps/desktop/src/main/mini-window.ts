@@ -34,6 +34,8 @@ export interface MiniDeps {
   rememberSize(width: number, height: number): void;
   /** The card over a page that asks something (#240), while it shows. */
   cardOver(page: WebContents): WebContentsView | null;
+  /** Whether its page may close now; if not, it's asked first, and `again` closes the window (#144). */
+  mayClose(page: WebContents, again: () => void): boolean;
   /** Keys and right-click for the bar, as Chord's other views have. */
   wire(bar: WebContents): void;
 }
@@ -114,6 +116,10 @@ class MiniWindow {
       else this.window.setTitleBarOverlay?.(titleBarOverlay(null, size.miniBar));
       onTheme();
       this.layout();
+    });
+    this.window.on('close', (event) => {
+      const open = this.promoted ? undefined : pageOf(this.page);
+      if (open && !deps.mayClose(open, () => this.window.close())) event.preventDefault();
     });
     this.window.on('closed', () => {
       stopScale();

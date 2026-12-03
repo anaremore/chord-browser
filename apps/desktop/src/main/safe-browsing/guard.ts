@@ -33,6 +33,8 @@ export interface GuardDeps {
   closeTab(nodeId: NodeId): void;
   /** Drop a load of the page still waiting for its session (tabs.ts' stopWaiting), so it never lands after this (#300). */
   stopWaiting?(contents: WebContents): void;
+  /** The page goes whatever it says: it isn't asked, nor may keep you (#144, leave-guard.ts). */
+  letGo?(contents: WebContents): void;
   /** Load `url` in the tab as a navigation, once its session is ready (tabs.ts' navigate: Neon's NB1, round 1 of #323). */
   navigate(nodeId: NodeId, url: string): void;
 }
@@ -135,6 +137,8 @@ export class SafeBrowsingGuard {
     // N1, round 1 of #323). Waiting instead would need Back through the gate past a blank page (goToOffset), and
     // would keep the flagged page up meanwhile.
     this.deps.stopWaiting?.(contents);
+    // Never kept on a flagged page by its own word that something's unsaved (#144).
+    this.deps.letGo?.(contents);
     if (contents.navigationHistory.canGoBack()) {
       contents.navigationHistory.goBack();
       return;

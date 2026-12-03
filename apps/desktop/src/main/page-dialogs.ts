@@ -35,7 +35,7 @@
  * `alert` asked main 3,700 times a second, 82% of a core, when each was answered at once.
  */
 import { hostOf, siteOf } from '@chord/core';
-import type { PageDialog } from '@chord/ipc';
+import type { LeavingPages, PageDialog } from '@chord/ipc';
 import type { WebContents } from 'electron';
 import { isReleaseAlert, releaseToken } from './dialog-release';
 
@@ -93,10 +93,13 @@ export interface PageDialogDeps {
 interface Ask {
   id: number;
   dialog: Omit<PageDialog, 'id' | 'again'>;
+  /** The frame that asks. */
   processId: number;
   routingId: number;
   again: boolean;
   answer: Answer;
+  /** Chord's own question, whether to leave (leave-guard.ts): no frame waits for it, so none of the rules about frames hold. */
+  leaving?: boolean;
 }
 
 interface Page {
@@ -185,6 +188,22 @@ export function askerOf(frame: Pick<AskingFrame, 'origin' | 'parent'>, extension
   return other;
 }
 
+/** Places a card names before it counts the rest. */
+export const NAMED_MAX = 2;
+
+/** Which pages would be left, by their top frames. */
+export function leavingPages(frames: readonly Pick<AskingFrame, 'origin'>[], extensionName: (id: string) => string | null): LeavingPages {
+  const names = new Set<string>();
+  let unnamed = 0;
+  for (const { origin } of frames) {
+    const who = askerOf({ origin, parent: null }, extensionName);
+    if (typeof who === 'string') unnamed = 1;
+    else names.add('site' in who ? who.site : who.extension);
+  }
+  const named = [...names].slice(0, NAMED_MAX);
+  return { pages: frames.length, names: named, more: named.length === 0 ? 0 : names.size - named.length + unnamed };
+}
+
 export class PageDialogs {
   private readonly pages = new Map<WebContents, Page>();
   /** Closing, and not gone yet: whatever they ask now is Cancel at once. */
@@ -200,12 +219,12 @@ export class PageDialogs {
     events.removeAllListeners('-cancel-dialogs');
     events.on('-run-dialog', (info: RunDialog, answer: Answer) => this.asked(contents, info, answer));
     events.on('-cancel-dialogs', () => this.letGo(contents));
-    contents.on('render-process-gone', () => this.letGo(contents));
+    contents.on('render-process-gone', () => this.letGo(contents, true));
     // Before it's destroyed, with its frames still there to answer (above). Undocumented, as tabs.ts' closeTabWithPage has it.
     events.on('close', () => {
       // First: the answer lets its script run on, and ask again.
       this.closing.add(contents);
-      this.letGo(contents);
+      this.letGo(contents, true);
     });
     contents.once('destroyed', () => {
       const page = this.pages.get(contents);
@@ -216,6 +235,7 @@ export class PageDialogs {
       clearTimeout(page.cardTimer);
       page.card?.close();
       if (page.asks.length > 0) this.deps.changed(contents, false);
+      this.drop(page, (ask) => Boolean(ask.leaving));
     });
   }
 
@@ -235,9 +255,40 @@ export class PageDialogs {
     if (!page) return;
     if (page.yours) page.sites.clear();
     page.yours = false;
+    // What you'd have left is gone: whatever else was to go with it, stays.
+    if (this.drop(page, (ask) => Boolean(ask.leaving)).length > 0) this.next(page);
     // One that went with the last page, and couldn't be seen to there (a page that crashed never answers).
     page.releasing = null;
     this.release(page);
+  }
+
+  /**
+   * Whether to leave (#144, leave-guard.ts), over this page: `answered` once, with *Stay* if the page goes, crashes or
+   * closes first. Asked again before you answer, the new one takes its place, and the old one never hears.
+   */
+  askToLeave(contents: WebContents, leave: LeavingPages, answered: (leave: boolean) => void): void {
+    if (contents.isDestroyed()) return;
+    const page = this.pageFor(contents);
+    const answer: Answer = (ok) => answered(ok);
+    const up = page.asks.find((ask) => ask.leaving);
+    if (up) {
+      up.answer = answer;
+      if (JSON.stringify(up.dialog.leave) === JSON.stringify(leave)) return;
+      up.dialog = { ...up.dialog, leave };
+      up.id = this.nextId++;
+      return page.card?.update();
+    }
+    this.push(page, { id: this.nextId++, dialog: { kind: 'leave', who: 'page', message: '', text: '', leave }, processId: 0, routingId: 0, again: false, answer, leaving: true });
+  }
+
+  /** Whether the page waits for an answer of its own (never Chord's own question). */
+  waits(contents: WebContents): boolean {
+    return this.pages.get(contents)?.asks.some((ask) => !ask.leaving) ?? false;
+  }
+
+  /** Whether the card that asks to leave is up over it. */
+  askedToLeave(contents: WebContents): boolean {
+    return this.pages.get(contents)?.asks.some((ask) => ask.leaving) ?? false;
   }
 
   /** The question the page's card shows: its oldest. */
@@ -258,11 +309,17 @@ export class PageDialogs {
     const ask = page?.asks[0];
     if (!page || ask?.id !== id) return;
     page.asks.shift();
+    if (ask.leaving) {
+      // First: what it does (the page closes) finds no card.
+      this.next(page);
+      return ask.answer(answer.ok, '');
+    }
     page.lastAsked = Date.now();
     this.settle(page, ask, answer.ok, answer.ok && ask.dialog.kind === 'prompt' ? answer.text : '');
     if (answer.stop && ask.again) {
       this.siteIn(page).stopped = true;
-      for (const other of page.asks.splice(0)) this.unseen(page, other);
+      for (const other of page.asks.filter((a) => !a.leaving)) this.unseen(page, other);
+      page.asks = page.asks.filter((a) => a.leaving);
     }
     this.next(page);
   }
@@ -325,15 +382,29 @@ export class PageDialogs {
       answer,
     };
     if (this.deps.quiet(contents) || site.stopped) return this.unseen(page, ask);
-    page.card ??= this.deps.card(contents);
-    clearTimeout(page.cardTimer);
     site.count++;
     page.lastAsked = Date.now();
-    page.asks.push(ask);
     page.look ??= setInterval(() => this.lookFor(page), LOOK_MS);
+    this.push(page, ask);
+  }
+
+  /** For you, after what waits already. */
+  private push(page: Page, ask: Ask): void {
+    page.card ??= this.deps.card(page.contents);
+    clearTimeout(page.cardTimer);
+    page.asks.push(ask);
     if (page.asks.length > 1) return;
-    this.deps.changed(contents, true);
+    this.deps.changed(page.contents, true);
     page.card.update();
+  }
+
+  /** These questions go, unanswered by you: Chord's own is *Stay*; the page's are the caller's to settle. */
+  private drop(page: Page, which: (ask: Ask) => boolean): Ask[] {
+    const gone = page.asks.filter(which);
+    if (gone.length === 0) return gone;
+    page.asks = page.asks.filter((ask) => !gone.includes(ask));
+    for (const ask of gone) if (ask.leaving) ask.answer(false, '');
+    return gone;
   }
 
   /** Cancel, unseen, in its turn (above). */
@@ -368,13 +439,17 @@ export class PageDialogs {
     ask.answer(ok, text);
   }
 
-  /** Everything the page asks is Cancel now: it's going elsewhere, it crashed, or Electron took its questions back. */
-  private letGo(contents: WebContents): void {
+  /**
+   * Everything the page asks is Cancel now: it's going elsewhere, it crashed, or Electron took its questions back. Chord's
+   * own question, whether to leave, goes too if the page does (`gone`).
+   */
+  private letGo(contents: WebContents, gone = false): void {
     const page = this.pages.get(contents);
     if (!page || contents.isDestroyed()) return;
-    const all = [...page.asks.splice(0), ...page.unseen];
+    const asks = this.drop(page, (ask) => gone || !ask.leaving);
+    const all = [...asks.filter((ask) => !ask.leaving), ...page.unseen];
     page.unseen.clear();
-    if (all.length === 0) return;
+    if (all.length === 0 && asks.length === 0) return;
     for (const ask of all) this.settle(page, ask, false, '');
     this.next(page);
   }
@@ -382,7 +457,7 @@ export class PageDialogs {
   /** Frames that ask and are gone: their questions go, no answer sent. */
   private lookFor(page: Page): void {
     if (page.contents.isDestroyed()) return;
-    const gone = page.asks.filter((ask) => !this.deps.frameHere(ask.processId, ask.routingId));
+    const gone = page.asks.filter((ask) => !ask.leaving && !this.deps.frameHere(ask.processId, ask.routingId));
     if (gone.length === 0) return;
     page.asks = page.asks.filter((ask) => !gone.includes(ask));
     page.owed = true;
@@ -415,12 +490,13 @@ export class PageDialogs {
    */
   private release(page: Page): void {
     const { contents } = page;
-    if (!page.owed || page.releasing || page.asks.length > 0 || page.unseen.size > 0 || contents.isDestroyed()) return;
+    const others = () => page.unseen.size > 0 || page.asks.some((ask) => !ask.leaving);
+    if (!page.owed || page.releasing || others() || contents.isDestroyed()) return;
     const mine = (page.releasing = {});
     const done = (ran: boolean) => {
       if (page.releasing !== mine) return;
       page.releasing = null;
-      if (contents.isDestroyed() || !page.owed || page.asks.length > 0 || page.unseen.size > 0) return;
+      if (contents.isDestroyed() || !page.owed || others()) return;
       if (ran) return this.deps.stuck(contents);
       // It couldn't run there (the page was on its way out, or only just coming): again, or on the page that comes.
       setTimeout(() => this.release(page), RELEASE_AGAIN_MS);

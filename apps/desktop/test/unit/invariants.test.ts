@@ -114,6 +114,12 @@ const INPUT_LISTENERS: Record<string, (typeof CHECKS | Exempt | Gap)[]> = {
     "the E2E hook's list of the three events (CHORD_E2E only), subscribed on the next line",
     CHECKS,
   ],
+  // A page's first use since it loaded (#144, leave-guard.ts).
+  'leave-guard.ts': [
+    'the list of the three events, subscribed below it: the assistant may have changed something in your tab too, so its input counts',
+    'the list of the three events, subscribed below it: the assistant may have changed something in your tab too, so its input counts',
+    'the list of the three events, subscribed below it: the assistant may have changed something in your tab too, so its input counts',
+  ],
   // watchYourHands (your key, your click: never an agent's input, never a key Chord takes, #549), then the reserved keys.
   'keyboard.ts': [CHECKS, CHECKS, CHECKS],
   'mini-window.ts': ["a mini window's page and bar: never an agent's (agent tabs open no windows: tabs.ts openFrom); recheck in M2e"],
@@ -432,12 +438,14 @@ const LOADS: Record<string, [string, string, string][]> = {
   ],
   'main/extensions/index.ts': [['loadURL', 'win', "an extension's own window (chrome.windows.create): after its session's wait (proxyReady), as a tab's first load"]],
   'main/extensions/popup.ts': [['loadURL', 'contents', "an extension's popup: after its session's wait (proxyReady), as a tab's first load"]],
+  'main/leave-again.ts': [['reload', 'location', "in the page (#144): what it set off itself, done again on Leave, as its own script would; no load of Chord's"]],
   'main/safe-browsing/guard.ts': [
     ['goBack', 'contents.navigationHistory', 'Back to safety: leaves a flagged page at once, a load waiting dropped first (guard.ts says why it doesn’t wait, #323)'],
     ['loadURL', 'contents', 'Back to safety with nothing to go back to: about:blank, no request'],
   ],
   'main/tabs.ts': [
     ['loadURL', 'contents', 'load: started by the gate (queueLoad)'],
+    ['reload', 'this', 'reload’s own again (#144): Leave, after its page asked; this.reload, the gate'],
     ['reloadIgnoringCache', 'contents', 'reload (Hard Reload): started by the gate (queueLoad)'],
     ['reload', 'contents', 'reload: started by the gate (queueLoad)'],
     ['loadURL', 'contents', 'reopenAt: started by the gate (queueLoad)'],
