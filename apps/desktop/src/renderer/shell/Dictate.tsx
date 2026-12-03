@@ -115,12 +115,14 @@ export function useDictation({ has, input, chat, was, put, keep }: DictationBox)
     words.current = next;
     setLive(next);
   };
+  const on = shown.is === 'asking' || shown.is === 'listening' || shown.is === 'working';
   /** Words have just gone in the box. */
   const arrived = useRef(false);
   // Once the box is there again, with them in it.
   useLayoutEffect(() => {
     const box = input.current;
-    if (!arrived.current || !box || box.readOnly || words.current) return;
+    // (Not by its `readOnly`, which is off as they're written: it's still away, and the next message says it's over.)
+    if (!arrived.current || !box || on || words.current) return;
     arrived.current = false;
     reveal(box);
   });
@@ -209,7 +211,6 @@ export function useDictation({ has, input, chat, was, put, keep }: DictationBox)
     };
   }, [input]);
 
-  const on = shown.is === 'asking' || shown.is === 'listening' || shown.is === 'working';
   /** `by`: the microphone's button, if it was pressed by the keyboard, which then stays there. */
   const say = (action: DictationAction, by?: HTMLElement) => {
     // Chosen: there's no more to say about it.
