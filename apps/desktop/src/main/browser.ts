@@ -52,7 +52,6 @@ import {
   nodeOf,
   nodeList,
   patchTouchesNode,
-  apply,
   type ActionId,
   type ArchiveReason,
   type Command,
@@ -93,6 +92,7 @@ import type { WebStore } from './extensions/webstore';
 import { FindInPage } from './find';
 import { send } from './ipc';
 import { PageDialogCards, placePopupCard } from './page-dialog-card';
+import { closedBy, type UsedPage } from './closed-by';
 import { LeaveGuard } from './leave-guard';
 import { leavingPages, PageDialogs, startsAfresh } from './page-dialogs';
 import { lastGestureIn } from './popup-cap';
@@ -142,8 +142,6 @@ const DIALOG_WORLD = 4460;
  */
 const inDialogWorld = (contents: WebContents, code: string): Promise<unknown> =>
   (contents as unknown as { _executeJavaScript(world: number, scripts: { code: string }[], gesture: boolean): Promise<unknown> })._executeJavaScript(DIALOG_WORLD, [{ code }], false);
-/** The commands that may close a page, or put another in its place: `mayDo` looks what they'd do. */
-const CLOSES = new Set<Command['t']>(['tab.close', 'tab.archive', 'tab.sleep', 'tab.navigate', 'node.moveToChord', 'folder.delete', 'window.close', 'chord.delete', 'chord.profile', 'chord.proxy']);
 /** How long the installer, or the last window, takes to quit Chord once you've said it may. */
 const QUITS_WITHIN_MS = 10_000;
 /** What closes an open Peek, or shows another tab in its place. */
@@ -558,7 +556,12 @@ export class Browser {
       leavingAll: () => this.quitting,
       run: (contents, code) => inDialogWorld(contents, code),
       lastGesture: (contents) => lastGestureIn(contents),
-      ask: (pages, byPage, answered) => this.askToLeave(pages, byPage, answered),
+      stopped: (contents) => this.pageDialogs.stoppedIn(contents),
+      ask: (pages, byPage, answered, from) => this.askToLeave(pages, byPage, answered, from as AppWindow | undefined),
+      peeked: (contents, url, at) => {
+        const nodeId = this.tabs.nodeFor(contents);
+        return Boolean(nodeId && this.tabs.peekInstead(nodeId, contents, url, at));
+      },
       asked: (contents) => this.pageDialogs.askedToLeave(contents),
       back: (contents) => this.tabs.go(contents, 'back'),
       stayed: (contents) => this.stayedOn(contents),
@@ -605,7 +608,7 @@ export class Browser {
         contents.on('did-stop-loading', () => this.previews.loaded(nodeId));
         // Whatever a page asked for is denied once it's gone or replaced by another page.
         contents.on('did-start-navigation', (details) => {
-          if (details.isMainFrame) this.leaveGuard.started(contents);
+          if (details.isMainFrame) this.leaveGuard.started(contents, { byPage: Boolean(details.initiator), within: details.isSameDocument });
           if (!details.isMainFrame || details.isSameDocument) return;
           options.permissions.forgetTab(nodeId);
           options.httpAuth.forgetTab(nodeId);
@@ -770,9 +773,9 @@ export class Browser {
         this.leaveGuard.attach(contents);
         // Its window asks its page as it closes, by itself (Electron's, not Chord's, as a tab's is).
         const popup = BrowserWindow.fromWebContents(contents);
-        popup?.on('close', () => this.leaveGuard.moving(contents, () => popup.close(), true));
+        popup?.on('close', () => this.leaveGuard.windowCloses(contents, () => void (popup.isDestroyed() || popup.close())));
         contents.on('did-start-navigation', (details) => {
-          if (details.isMainFrame) this.leaveGuard.started(contents);
+          if (details.isMainFrame) this.leaveGuard.started(contents, { byPage: Boolean(details.initiator), within: details.isSameDocument });
           if (details.isMainFrame && !details.isSameDocument) this.leavingPage(contents, details.initiator);
         });
         contents.on('did-navigate', () => this.pageDialogs.arrived(contents));
@@ -984,6 +987,7 @@ export class Browser {
       onChange: () => this.syncPopovers(),
       // Outside agents' tabs (S18): only the harmless permissions, never a prompt.
       agentTab: (nodeId) => this.isAgentNode(nodeId),
+      noFullscreen: (contents) => this.leaveGuard.gained(contents),
     });
     this.previews = new Previews(join(app.getPath('userData'), 'Captures'), {
       state: () => this.store.state,
@@ -1086,9 +1090,9 @@ export class Browser {
         dispatch: (command) => this.store.dispatch(command),
         tabs: this.tabs,
         isCapturing: (nodeId) => options.permissions.isCapturing(nodeId),
-        unsaved: async (nodeId) => {
+        unsaved: (nodeId) => {
           const contents = pageOf(this.tabs.get(nodeId));
-          return Boolean(contents && (await this.leaveGuard.keepsAwake(contents)));
+          return Boolean(contents && this.leaveGuard.knownUnsaved(contents));
         },
         memoryLow: options.memoryLow,
         onBattery: options.onBattery,
@@ -2169,48 +2173,26 @@ export class Browser {
     );
   }
 
-  /** A command of yours. One that would close pages with unsaved changes asks first, and is done if you leave (#144). */
-  yours(command: Command): void {
-    if (this.mayDo([command], () => this.yours(command))) this.store.dispatch(command);
+  /** A command of yours, from this window if it's from one. One that would close pages with unsaved changes asks first, and is done if you leave (#144). */
+  yours(command: Command, from?: AppWindow): void {
+    if (this.mayDo([command], () => this.yours(command, from), from)) this.store.dispatch(command);
   }
 
   /** Whether these may be done now. If not, a page that would close is asked first, and `again` comes back here. */
-  private mayDo(commands: readonly Command[], again: () => void): boolean {
+  mayDo(commands: readonly Command[], again: () => void, from?: AppWindow): boolean {
     const used = this.leaveGuard.used();
-    return used.length === 0 || this.leaveGuard.free(this.closedBy(commands, used), again);
-  }
-
-  /** Which of these pages the commands would close: what the store says they'd do, done on a copy. */
-  private closedBy(commands: readonly Command[], used: WebContents[]): WebContents[] {
-    const tabs = new Map(used.flatMap((contents) => ((nodeId) => (nodeId ? [[nodeId, contents] as const] : []))(this.tabs.nodeFor(contents))));
-    const peeks = new Map([...this.windows.values()].flatMap((w) => ((peek) => (peek && used.includes(peek) ? [[w.id, peek] as const] : []))(this.peeks.contents(w))));
-    const gone: WebContents[] = [];
-    let state = this.store.state;
-    for (const command of commands) {
-      // Another tab, pane or chord closes a window's Peek (runEffects); nothing else does, so nothing else is tried.
-      if (!CLOSES.has(command.t) && peeks.size === 0) continue;
-      const result = apply(state, command, { now: Date.now(), newId: () => uuidv7() });
-      state = result.state;
-      for (const effect of result.effects) {
-        const contents =
-          effect.e === 'view.destroy' || effect.e === 'view.sleep'
-            ? tabs.get(effect.nodeId)
-            : effect.e === 'view.show'
-              ? peeks.get(effect.windowId)
-              : // Chord's own page in its place: another view (tabs.ts' navigate). Any other address asks as it loads.
-                effect.e === 'view.navigate' && isInternalUrl(effect.url)
-                ? tabs.get(effect.nodeId)
-                : undefined;
-        if (contents) gone.push(contents);
-      }
-    }
-    return gone;
+    if (used.length === 0) return true;
+    const peeks = new Map([...this.windows.values()].map((w) => [this.peeks.contents(w), w.id]));
+    // A popup's own window stays as it is when its sign-ins' proxy changes.
+    const profileOf = (page: WebContents) => (this.popupOpener.has(page) ? undefined : this.options.adBlocking.profileOf(page));
+    const pages = used.map((page): UsedPage<WebContents> => ({ page, nodeId: this.tabs.nodeFor(page), peekOf: peeks.get(page), profileId: profileOf(page) }));
+    return this.leaveGuard.free(closedBy(this.store.state, commands, pages, () => uuidv7()), again, from);
   }
 
   /** Whether a window may close: its Peek goes with it, a private one's tabs, and with the last one (but on macOS) everything. */
   private mayCloseWindow(w: AppWindow): boolean {
     if (this.quitting) return true;
-    const again = () => w.window.close();
+    const again = () => void (w.window.isDestroyed() || w.window.close());
     if (this.windows.size === 1 && this.minis.count === 0 && process.platform !== 'darwin') return this.mayQuit(again);
     const chord = w.isPrivate ? this.store.state.windows[w.id]?.activeChordId : undefined;
     const peek = this.peeks.contents(w);
@@ -2218,7 +2200,7 @@ export class Browser {
       const nodeId = chord ? this.tabs.nodeFor(contents) : undefined;
       return contents === peek || Boolean(nodeId && nodeOf(this.store.state, nodeId)?.chordId === chord);
     };
-    return this.leaveGuard.free(this.leaveGuard.used().filter(goes), again);
+    return this.leaveGuard.free(this.leaveGuard.used().filter(goes), again, w);
   }
 
   /** Whether Chord may quit now. If not, its pages are asked first, one card for all of them, and `again` is called if you leave. */
@@ -2238,36 +2220,66 @@ export class Browser {
   /** Close Peek, as Esc, a click outside it and the sidebar do; what its page asks first may keep it, and `then` waits with it. */
   closePeek(w: AppWindow, then: () => void = () => undefined): void {
     const peek = this.peeks.contents(w);
-    if (peek && !this.leaveGuard.free([peek], () => this.closePeek(w, then))) return;
+    if (peek && !this.leaveGuard.free([peek], () => this.closePeek(w, then), w)) return;
     this.peeks.close(w);
     then();
   }
 
-  /** One card for these pages, over the one you see (in the window you used last, if it's there), or else the first, which comes to the front if this is your doing. */
-  private askToLeave(pages: WebContents[], byPage: boolean, answered: (leave: boolean) => void): void {
-    const last = this.lastWindow();
-    const shownBy = (w: AppWindow) => (w.peekContents ? [w.peekContents] : w.paneContents);
-    const seen = [...(last ? shownBy(last) : []), ...[...this.windows.values()].flatMap(shownBy)].map((contents) => this.readers.pageOf(contents) ?? contents);
+  /**
+   * One card for these pages, over the one you see (in the window you were in, or used last), or else the first. That one
+   * comes to the front if this is your doing (not `byPage`): in the window you did it in, if it can show it. False when no
+   * window can: then nothing is asked, and nothing waits for what nobody can see.
+   */
+  private askToLeave(pages: WebContents[], byPage: boolean, answered: (leave: boolean) => void, from?: AppWindow): boolean {
+    const here = [from, this.lastWindow(), ...this.windows.values()].filter((w): w is AppWindow => Boolean(w && !w.window.isDestroyed()));
+    const seen = here.flatMap((w) => (w.peekContents ? [w.peekContents] : w.paneContents)).map((contents) => this.readers.pageOf(contents) ?? contents);
     const over = seen.find((contents) => pages.includes(contents)) ?? pages.find((contents) => !this.tabs.nodeFor(contents)) ?? pages[0]!;
     // Its card is over the page itself: reader view is left for it.
     const nodeId = this.tabs.nodeFor(over);
     if (nodeId) this.readers.leave(nodeId);
-    if (!byPage) this.bringUp(over);
-    this.pageDialogs.askToLeave(over, leavingPages([over, ...pages.filter((contents) => contents !== over)].map((contents) => contents.mainFrame), (id) => over.session.extensions.getExtension(id)?.name ?? null), answered);
+    if (!byPage) {
+      const w = nodeId ? this.windowToShow(nodeId, here) : this.windowFor(over);
+      // A Peek there would be in the way, and goes as its window shows something else: if you used it, it's asked about first.
+      const peek = w && this.peeks.contents(w);
+      if (peek && peek !== over) {
+        const then = () => void (this.askToLeave(pages, byPage, answered, w) || answered(true));
+        if (!this.leaveGuard.free([peek], then, w)) return true;
+        this.peeks.close(w);
+      }
+      if (!this.bringUp(over, nodeId, w)) {
+        console.warn('[chord] a page with unsaved changes has no window to ask in: going on without');
+        return false;
+      }
+    }
+    const frames = [over, ...pages.filter((contents) => contents !== over)].map((contents) => contents.mainFrame);
+    this.pageDialogs.askToLeave(over, leavingPages(frames, (id) => over.session.extensions.getExtension(id)?.name ?? null), answered);
+    return true;
   }
 
-  /** This page in front, with the keyboard: its tab, its window. */
-  private bringUp(contents: WebContents): void {
-    // macOS: its windows may all be closed, and its tabs still there.
-    if (this.windows.size === 0 && this.tabs.nodeFor(contents)) this.start();
-    const nodeId = this.tabs.nodeFor(contents);
-    const w = this.windowFor(contents);
+  /** The window that shows this tab, or the first of these that can; one is opened if none can (you closed the last of its side). */
+  private windowToShow(nodeId: NodeId, windows: readonly AppWindow[]): AppWindow | undefined {
+    const state = this.store.state;
+    const chordId = nodeOf(state, nodeId)?.chordId;
+    if (!chordId) return undefined;
+    const can = (w: AppWindow) => (w.isPrivate ? state.windows[w.id]?.activeChordId === chordId : !isPrivateChord(state, chordId));
+    const found = windows.find((w) => shownTabs(state, w.id).includes(nodeId)) ?? windows.find((w) => can(w) && !this.peeks.contents(w)) ?? windows.find(can);
+    if (found || isPrivateChord(state, chordId)) return found;
+    this.start();
+    return [...this.windows.values()].find((w) => can(w));
+  }
+
+  /** This page in front, with the keyboard: its tab, its window. False when it has no window to be in. */
+  private bringUp(contents: WebContents, nodeId: NodeId | undefined, w: AppWindow | undefined): boolean {
     if (w && nodeId && !shownTabs(this.store.state, w.id).includes(nodeId)) this.store.dispatch({ t: 'tab.activate', windowId: w.id, nodeId });
-    const window = w?.window ?? this.minis.windowFor(contents) ?? (this.popupOpener.has(contents) ? BrowserWindow.fromWebContents(contents) : null);
-    if (!window || window.isDestroyed()) return;
+    const popup = this.popupOpener.has(contents) ? BrowserWindow.fromWebContents(contents) : null;
+    const window = w?.window ?? this.minis.windowFor(contents) ?? popup;
+    if (!window || window.isDestroyed() || (w && w.peekContents !== contents && !w.paneContents.includes(contents))) return false;
     if (window.isMinimized()) window.restore();
     if (!window.isFocused()) window.focus();
+    // The command bar would be over it.
+    w?.closeOverlay();
     contents.focus();
+    return true;
   }
 
   /** A load of yours was kept back: the tab has its page's address again, not the one it was sent to. */
@@ -2866,7 +2878,7 @@ export class Browser {
         muted: Boolean(tab.muted),
         toggleMute: () => this.store.dispatch({ t: 'tab.mute', nodeId, muted: !tab.muted }),
         count: this.countMenu(tab),
-        close: () => this.yours({ t: 'tab.close', windowId: w.id, nodeId }),
+        close: () => this.yours({ t: 'tab.close', windowId: w.id, nodeId }, w),
         addFavorite: this.canFavorite(tab) ? () => this.store.dispatch({ t: 'favorite.add', favoriteId: uuidv7(), nodeId }) : null,
         newFolder: () => this.createFolder(w, tab.chordId, nodeId),
         openInSplit: canSplit && shown ? () => this.store.dispatch({ t: 'split.add', windowId: w.id, withId: shown.id, nodeId }) : null,
@@ -3024,7 +3036,7 @@ export class Browser {
   deleteFolder(w: AppWindow, nodeId: NodeId): void {
     const folder = nodeOf(this.store.state, nodeId);
     if (folder?.kind !== 'folder') return;
-    if (!this.mayDo([{ t: 'folder.delete', nodeId }], () => this.deleteFolder(w, nodeId))) return;
+    if (!this.mayDo([{ t: 'folder.delete', nodeId }], () => this.deleteFolder(w, nodeId), w)) return;
     this.store.dispatch({ t: 'folder.delete', nodeId });
     w.toast({
       id: `folder-deleted:${nodeId}`,
@@ -3045,7 +3057,7 @@ export class Browser {
     if (tab?.kind !== 'tab' || !to || tab.chordId === chordId) return;
     // A private window's tabs stay in it, and nothing moves into one.
     if (to.private || isPrivateChord(state, tab.chordId)) return;
-    if (!this.mayDo([{ t: 'node.moveToChord', nodeId, chordId }], () => this.moveToChord(w, nodeId, chordId))) return;
+    if (!this.mayDo([{ t: 'node.moveToChord', nodeId, chordId }], () => this.moveToChord(w, nodeId, chordId), w)) return;
     const from = tab.chordId;
     const place = { section: tab.section, parentId: tab.parentId, rank: tab.rank };
     const reloads = state.chords[from]?.profileId !== to.profileId;
@@ -3079,7 +3091,7 @@ export class Browser {
     const shown = activeTabId(state, w.id);
     const archives = !isPrivateChord(state, chordId);
     const clears: Command[] = archives ? [{ t: 'tab.archive', nodeIds, reason: 'cleared' }] : nodeIds.map((nodeId) => ({ t: 'tab.close', windowId: w.id, nodeId }));
-    if (!this.mayDo(clears, () => this.clearToday(w))) return;
+    if (!this.mayDo(clears, () => this.clearToday(w), w)) return;
     for (const command of clears) this.store.dispatch(command);
     w.toast({
       id: `today-cleared:${chordId}`,
@@ -3091,7 +3103,7 @@ export class Browser {
   /** Close these tabs, all or (asked, and kept) none. */
   private closeTabs(w: AppWindow, nodeIds: () => NodeId[]): void {
     const closes = nodeIds().map((nodeId): Command => ({ t: 'tab.close', windowId: w.id, nodeId }));
-    if (!this.mayDo(closes, () => this.closeTabs(w, nodeIds))) return;
+    if (!this.mayDo(closes, () => this.closeTabs(w, nodeIds), w)) return;
     for (const command of closes) this.store.dispatch(command);
   }
 
@@ -3192,6 +3204,8 @@ export class Browser {
       this.store.dispatch({ t: 'tab.open', windowId: peekWindow.id, url, ...(sandbox ? { sandbox } : {}) });
       return;
     }
+    // It goes whatever it says: a flagged page is never kept (#144).
+    this.leaveGuard.letGo(contents);
     const mini = this.minis.forContents(contents);
     if (mini) {
       // A mini window showing a popup's page (#613 r1): its tab keeps the mark, read before the window closes.
@@ -3248,7 +3262,7 @@ export class Browser {
   private deleteChord(w: AppWindow, chordId: string): void {
     const chord = this.store.state.chords[chordId];
     if (!chord || chord.private) return;
-    if (!this.mayDo([{ t: 'chord.delete', chordId }], () => this.deleteChord(w, chordId))) return;
+    if (!this.mayDo([{ t: 'chord.delete', chordId }], () => this.deleteChord(w, chordId), w)) return;
     this.store.dispatch({ t: 'chord.delete', chordId });
     w.toast({
       id: `chord-deleted:${chordId}`,
@@ -3274,7 +3288,7 @@ export class Browser {
     const previous = chord.profileId;
     const ownProxy = chord.proxy ?? null;
     const change: Command = { t: 'chord.profile', chordId, profileId: separate ? uuidv7() : DEFAULT_PROFILE };
-    if (!this.mayDo([change], () => this.setSeparateSignIns(chordId, separate, w))) return;
+    if (!this.mayDo([change], () => this.setSeparateSignIns(chordId, separate, w), w)) return;
     const sharedBefore = this.agentShares?.() ?? new Map();
     this.store.dispatch(change);
     if (!w) return;
@@ -3302,7 +3316,7 @@ export class Browser {
     const previous = { proxy: chord.proxy ?? null, profileId: chord.profileId };
     const separate = proxy !== null && chord.profileId === DEFAULT_PROFILE;
     const change: Command = { t: 'chord.proxy', chordId, proxy, ...(separate ? { profileId: uuidv7() } : {}) };
-    if (!this.mayDo([change], () => this.setChordProxy(chordId, proxy, w))) return;
+    if (!this.mayDo([change], () => this.setChordProxy(chordId, proxy, w), w)) return;
     const sharedBefore = this.agentShares?.() ?? new Map();
     this.store.dispatch(change);
     const now = this.store.state.chords[chordId];
@@ -3474,7 +3488,14 @@ export class Browser {
     const pageContents = peek ?? this.pageIn(w);
     const reader = !peek && this.readers.pageOf(activeContents) !== undefined;
     const from = w.focusSource(source) === 'shell' ? 'shell' : 'page';
-    if (peek && ENDS_PEEK.test(action) && !this.leaveGuard.free([peek], () => void this.runAction(action, w, source))) return true;
+    if (peek && ENDS_PEEK.test(action)) {
+      const again = () => {
+        this.runAction(action, w, source);
+        // Ctrl+Tab's Ctrl was let go by now, with nobody to hear it: that's the tab you meant.
+        this.finishRecentCycle();
+      };
+      if (!this.leaveGuard.free([peek], again, w)) return true;
+    }
     switch (action) {
       case 'address.edit':
         this.peeks.close(w);
@@ -3495,7 +3516,7 @@ export class Browser {
       case 'tab.close':
         // ⌘W closes Peek first, as Esc does.
         if (peek) this.peeks.close(w);
-        else if (active) this.yours({ t: 'tab.close', windowId: w.id, nodeId: active });
+        else if (active) this.yours({ t: 'tab.close', windowId: w.id, nodeId: active }, w);
         return true;
       case 'tab.reopen':
         // This session's closed tabs keep their place; after that, the archive remembers what you closed.

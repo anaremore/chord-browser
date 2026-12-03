@@ -119,7 +119,7 @@ class MiniWindow {
     });
     this.window.on('close', (event) => {
       const open = this.promoted ? undefined : pageOf(this.page);
-      if (open && !deps.mayClose(open, () => this.window.close())) event.preventDefault();
+      if (open && !deps.mayClose(open, () => void (this.window.isDestroyed() || this.window.close()))) event.preventDefault();
     });
     this.window.on('closed', () => {
       stopScale();
@@ -320,6 +320,9 @@ export class MiniWindows {
     const target = chordId ?? mini?.target;
     const page = pageOf(mini?.page);
     if (!mini || !target || !page || mini.promoted) return;
+    // With other sign-ins it opens afresh there, and this page goes: with unsaved changes, it's asked first (#144).
+    const signIns = this.deps.state().chords[target];
+    if (signIns && this.deps.sessionFor(target) !== page.session && !this.deps.mayClose(page, () => this.promote(contents, target))) return;
     mini.promoted = true;
     // Out of the mini window first: a view has one parent, and the tab's window takes it next.
     mini.placeCard();

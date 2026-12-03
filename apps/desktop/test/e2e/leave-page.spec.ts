@@ -35,18 +35,49 @@ const EDIT = `<title>Edit</title>
 <form id=form method=post enctype=multipart/form-data action="/next?form"><textarea name=words>one
 two</textarea><input type=hidden name=enctype value=clobber><input type=file name=picked id=picked><input type=file name=none><button id=post name=by value=button>post</button></form>`;
 
+/** Its changes, as EDIT's. */
+const DIRTY = `<textarea id=t style="width: 300px; height: 60px"></textarea><script>
+  let dirty = false;
+  t.oninput = () => { dirty = true; document.title = 'Edited'; };
+  addEventListener('beforeunload', (e) => { if (dirty) e.preventDefault(); });
+</script>`;
+/** Forms as sites have them: two buttons, all turned off as it's sent; its own \`formdata\`, and its own look at what's in it; names that hide a form's own functions; a search. */
+const FORMS = `<title>Forms</title>${DIRTY}
+<form id=two method=post action="/next?two"><input name=words value=hello><button name=go value=save>Save</button><button id=publish name=go value=publish formaction="/next?published">Publish</button></form>
+<form id=names method=post action="/next?names"><input name=append value=a><input name=submit value=b><input name=action value=c><input name=remove value=d><input name=setAttribute value=e><button id=clash name=by value=it>go</button></form>
+<form id=search action="/next"><input name=q value="two words"><button id=find>Find</button></form>
+<script>
+  window.heard = [];
+  for (const form of document.forms) form.addEventListener('submit', () => {
+    new FormData(form).append('mine', 'x');
+    // Turned off so it isn't sent twice, as most sites do.
+    setTimeout(() => { for (const e of form.querySelectorAll('input, button')) e.disabled = true; });
+    setTimeout(() => { for (const e of form.querySelectorAll('input, button')) e.disabled = false; }, 400);
+  });
+  document.addEventListener('formdata', (e) => { heard.push('formdata ' + e.target.id); e.formData.append('token', String(heard.length)); });
+  new MutationObserver((all) => { for (const m of all) for (const n of m.addedNodes) heard.push('added ' + n.nodeName); }).observe(document, { childList: true, subtree: true });
+</script>`;
+const LINKS = `<title>Links</title>${DIRTY}
+<p><a id=plain href="http://localhost:{port}/next?plain">plain</a> <a id=quiet rel=noreferrer href="http://localhost:{port}/next?quiet">quiet</a>
+<a id=whole referrerpolicy=unsafe-url href="http://localhost:{port}/next?whole">whole</a> <a id=same referrerpolicy=no-referrer href="/next?same">same</a></p>`;
+
 let server: Server;
 let origin: string;
 let other: string;
-/** What the site was sent, newest last: the method, the address, the body. */
+/** What the site was sent, newest last: the method, the address, the body; and who sent it there. */
 const asked: string[] = [];
+const referers: string[] = [];
 test.beforeAll(async () => {
   server = createServer((req, res) => {
     void body(req).then((sent) => {
       asked.push(`${req.method} ${req.url}${sent && ` ${sent}`}`);
+      referers.push(`${req.url} from ${req.headers.referer ?? 'nowhere'}`);
       const path = req.url!.split('?')[0];
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
-      if (path === '/edit') res.end(EDIT.replaceAll('{port}', String((server.address() as AddressInfo).port)));
+      if (path === '/slow') setTimeout(() => res.end('<title>Slow</title>'), 3000);
+      else if (path === '/edit') res.end(EDIT.replaceAll('{port}', String((server.address() as AddressInfo).port)));
+      else if (path === '/forms') res.end(FORMS);
+      else if (path === '/links') res.end(LINKS.replaceAll('{port}', String((server.address() as AddressInfo).port)));
       else if (path === '/article') res.end(`${EDIT}<article><h1>On tides</h1>${'<p>The sea goes out, and after a while it comes in again, as it has since long before anyone wrote about it, and it takes its time over both.</p>'.repeat(12)}</article>`);
       else if (path === '/hung') res.end(`${EDIT}<button id=hang onclick="for (;;);">hang</button>`);
       else res.end(`<title>Next</title><h1>Next</h1><button id=b>b</button>`);
@@ -219,6 +250,143 @@ test('going elsewhere, every way: Stay keeps what you typed and the address, Lea
   }
 });
 
+test('a form is sent as it was when you pressed its button, whatever the page did since: its button, its fields, once', async () => {
+  const { app, shell } = await open('/forms');
+  const url = `${origin}/forms`;
+  const { tabId } = await where(shell);
+  try {
+    const fields = (line: string) => [...new URLSearchParams(line.split(' ').slice(2).join(' '))].map(([k, v]) => `${k}=${v}`);
+    const rows: [string, string, string[]][] = [
+      ['#publish', 'POST /next?published', ['words=hello', 'go=publish']],
+      ['#clash', 'POST /next?names', ['append=a', 'submit=b', 'action=c', 'remove=d', 'setAttribute=e', 'by=it']],
+      ['#find', 'GET /next?q=two+words', []],
+    ];
+    for (const [button, to, sent] of rows) {
+      await test.step(button, async () => {
+        await dispatch(shell, { t: 'tab.navigate', nodeId: tabId, url });
+        await arrived(app, url);
+        await edit(app, url);
+        const before = asked.length;
+        await clickLink(app, url, button);
+        const card = await leaveCard(app);
+        // The page's own timers ran: what it turned off is off, or on again.
+        expect(asked.slice(before)).toEqual([]);
+        // What the page saw till then is all it sees.
+        const heard = await inPage<string[]>(app, url, 'heard.length = 0; heard');
+        expect(heard).toEqual([]);
+        await inPage(app, url, 'addEventListener("pagehide", () => navigator.sendBeacon("/heard", JSON.stringify(heard))); 1');
+        await leave(card);
+        await expect.poll(() => asked.slice(before).filter((line) => line.startsWith(to)).length).toBe(1);
+        const line = asked.slice(before).find((l) => l.startsWith(to))!;
+        // The page adds its own token to what's sent, as it did then: once.
+        expect(fields(line)).toEqual(sent.length > 0 ? [...sent, expect.stringMatching(/^token=/)] : []);
+        await expect.poll(() => asked.slice(before).some((l) => l.startsWith('POST /heard'))).toBe(true);
+        console.log(`SEEN ${button} ${asked.slice(before).find((l) => l.startsWith('POST /heard'))}`);
+      });
+    }
+  } finally {
+    await end(app);
+  }
+});
+
+test('a link is followed as it was: who sent you is said or not, as the link has it', async () => {
+  const { app, shell } = await open('/links');
+  const url = `${origin}/links`;
+  const { tabId } = await where(shell);
+  try {
+    for (const [link, to] of [['#plain', `${other}/next?plain`], ['#quiet', `${other}/next?quiet`], ['#whole', `${other}/next?whole`], ['#same', `${origin}/next?same`]] as const) {
+      const from: string[] = [];
+      for (const changed of [false, true]) {
+        await dispatch(shell, { t: 'tab.navigate', nodeId: tabId, url });
+        await arrived(app, url);
+        if (changed) await edit(app, url);
+        await clickLink(app, url, link);
+        if (changed) await leave(await leaveCard(app));
+        await arrived(app, to);
+        from.push(referers.filter((line) => line.startsWith(`${new URL(to).pathname}${new URL(to).search} `)).at(-1)!);
+      }
+      expect(from[1], link).toBe(from[0]);
+    }
+  } finally {
+    await end(app);
+  }
+});
+
+test('in a pinned tab, a link to another site opens in Peek, with nothing to ask: the pinned page stays', async () => {
+  const { app, shell } = await open('/links');
+  const url = `${origin}/links`;
+  try {
+    await runAction(shell, 'tab.pin');
+    await edit(app, url);
+    await clickLink(app, url, '#plain');
+    await arrived(app, `${other}/next?plain`);
+    expect(await cards(app)).toEqual([]);
+    expect(await typed(app, url)).toBe('hi');
+  } finally {
+    await end(app);
+  }
+});
+
+test('a key Chord takes, or a click let go there that began elsewhere, isn’t use', async () => {
+  const { app, shell } = await open('/next');
+  const url = `${origin}/edit`;
+  try {
+    await openTab(shell, url);
+    await arrived(app, url);
+    await inPage(app, url, 'dirty = true; 1');
+    await app.evaluate(({ webContents }, u) => {
+      const c = webContents.getAllWebContents().find((x) => !x.isDestroyed() && x.getURL() === u)!;
+      c.sendInputEvent({ type: 'mouseUp', x: 5, y: 5, button: 'left', clickCount: 1 });
+      c.sendInputEvent({ type: 'keyDown', keyCode: process.platform === 'darwin' ? 'Meta' : 'Control' });
+    }, url);
+    await pressReal(app, url, 'W', [process.platform === 'darwin' ? 'meta' : 'control']);
+    await gone(app, url);
+    expect(await cards(app)).toEqual([]);
+  } finally {
+    await end(app);
+  }
+});
+
+test('a page gains nothing by being asked: no fullscreen of its own till you use it again', async () => {
+  const { app, shell } = await open('/next');
+  const url = `${origin}/edit`;
+  try {
+    await openTab(shell, url);
+    await arrived(app, url);
+    await edit(app, url);
+    // As it's asked, and again till it's answered: each try on its own, as one may never end.
+    await inPage(app, url, `window.got = {};
+      addEventListener('beforeunload', () => setTimeout(() => { got.active = navigator.userActivation.isActive; document.documentElement.requestFullscreen().then(() => (got.full = 'yes'), (e) => (got.full = e.message)); navigator.clipboard.writeText('x').then(() => (got.copied = 'yes'), (e) => (got.copied = e.name)); }, 50)); 1`);
+    const full = () => app.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows().some((w) => w.isFullScreen()));
+    // Any click of yours is over by now (5 s).
+    await shell.waitForTimeout(6000);
+    expect(await inPage(app, url, 'navigator.userActivation.isActive')).toBe(false);
+    await runAction(shell, 'tab.close');
+    const card = await leaveCard(app);
+    await aMoment(shell);
+    await card.keyboard.press('Enter');
+    await noCard(app);
+    await aMoment(shell);
+    console.log(`GAINED ${JSON.stringify(await inPage(app, url, '({ ...got, element: Boolean(document.fullscreenElement) })'))} window ${await full()}`);
+    expect(await full()).toBe(false);
+    expect(await inPage(app, url, 'Boolean(document.fullscreenElement)')).toBe(false);
+    // One that didn't try, and that you use again: as any page. (One that did can't till it loads again: Electron never tells
+    // a page it was refused.)
+    await inPage(app, url, 'dirty = false; 1');
+    await openTab(shell, `${url}?2`);
+    await arrived(app, `${url}?2`);
+    await edit(app, `${url}?2`);
+    await runAction(shell, 'tab.close');
+    await (await leaveCard(app)).keyboard.press('Enter');
+    await noCard(app);
+    await inPage(app, `${url}?2`, 't.onclick = () => document.documentElement.requestFullscreen(); 1');
+    await clickLink(app, `${url}?2`, '#t');
+    await expect.poll(() => inPage(app, `${url}?2`, 'Boolean(document.fullscreenElement)')).toBe(true);
+  } finally {
+    await end(app);
+  }
+});
+
 test('never for a page with nothing to lose: one you haven’t used, or one that says it’s fine', async () => {
   const { app, shell } = await open('/edit');
   const url = `${origin}/edit`;
@@ -294,6 +462,226 @@ test('closing: its tab, Clear, its chord’s sign-ins, the window, quitting; one
     await leave(await leaveCard(app, 'Leave 2 pages?', `on ${new URL(other).host} and ${host()}`));
     await gone(app, `${url}?behind`);
     await gone(app, `${other}/edit?other`);
+  } finally {
+    await end(app);
+  }
+});
+
+test('the same for a split, a folder, a chord, a move to other sign-ins, its own sign-ins, and a proxy', async () => {
+  test.setTimeout(240_000);
+  const { app, shell } = await open('/next');
+  const url = `${origin}/edit`;
+  type Api = { chord: { sidebar: { deleteFolder(id: string): Promise<void>; moveToChord(id: string, chord: string): Promise<void> }; settings: { set(s: unknown): Promise<void>; chordProxy(id: string, proxy: unknown): Promise<void> } } };
+  const model = () =>
+    shell.evaluate(async () => {
+      const { windowId, state } = await (window as unknown as ChordGlobal).chord.state.snapshot();
+      const nodes = Object.values(state.nodes).flatMap((b) => Object.values(b)) as unknown as { id: string; kind: string; chordId: string; url?: string; parentId: string | null }[];
+      return { windowId, chordId: state.windows[windowId]!.activeChordId, chords: Object.keys(state.chords), nodes };
+    });
+  const at = async (u: string) => (await model()).nodes.find((n) => n.url === u);
+  const none = { mode: 'none', server: null, pac: null };
+  try {
+    const home = (await model()).chordId;
+    await dispatch(shell, { t: 'chord.create', windowId: (await where(shell)).windowId, name: 'Work', icon: '💼', theme: { stops: [{ l: 0.7, c: 0.1, h: 120 }], grain: 0, appearance: 'auto' } });
+    await expect.poll(async () => (await model()).chords.length).toBe(2);
+    const work = (await model()).chords.find((id) => id !== home)!;
+    await dispatch(shell, { t: 'chord.activate', windowId: (await where(shell)).windowId, chordId: work });
+    await runAction(shell, 'chord.separateSignIns');
+    await test.step('a mini window’s Open in, with other sign-ins', async () => {
+      const mini = `${url}?mini`;
+      await app.evaluate(({ app: chord }, u) => void chord.emit('second-instance', { preventDefault() {} }, ['chord', '--single-argument', u], process.cwd(), {}), mini);
+      await arrived(app, mini);
+      await edit(app, mini);
+      // It has the sign-ins of the chord you're in: the other one's differ.
+      await app.evaluate(({ Menu }) => {
+        Menu.prototype.popup = function (this: Electron.Menu) {
+          this.items.find((i) => !i.checked)!.click();
+        };
+      });
+      const bar = await pageWhere(app, isMini);
+      const choose = () => bar.getByRole('button', { name: 'Choose a chord' }).click();
+      await choose();
+      await (await leaveCard(app)).keyboard.press('Enter');
+      await noCard(app);
+      expect([await typed(app, mini), bar.isClosed()]).toEqual(['hi', false]);
+      await choose();
+      await leave(await leaveCard(app));
+      await expect.poll(() => bar.isClosed()).toBe(true);
+      // There afresh, in the other chord.
+      await arrived(app, mini);
+      await expect.poll(() => typed(app, mini)).toBe('');
+      await dispatch(shell, { t: 'tab.close', windowId: (await where(shell)).windowId, nodeId: (await at(mini))!.id });
+    });
+    /** What's done, and what of the page is there after it: closed, or there afresh. */
+    const rows: [string, (nodeId: string) => Promise<unknown>][] = [
+      ['split', async (nodeId) => {
+        if (!(await at(`${origin}/next?beside`))) {
+          await dispatch(shell, { t: 'split.add', windowId: (await where(shell)).windowId, withId: nodeId, url: `${origin}/next?beside` });
+          await arrived(app, `${origin}/next?beside`);
+        }
+        const split = (await at(url))!.parentId!;
+        // Its menu's Close: both panes, or neither.
+        await app.evaluate(({ Menu }) => {
+          Menu.prototype.popup = function (this: Electron.Menu) {
+            this.items.find((i) => i.label.startsWith('Close'))!.click();
+          };
+        });
+        await shell.evaluate((id) => (window as unknown as { chord: { menu: { tab(id: string, at: unknown): Promise<void> } } }).chord.menu.tab(id, { x: 10, y: 10 }), split);
+      }],
+      ['folder', async () => {
+        if (!(await at(url))!.parentId) await runAction(shell, 'folder.new');
+        await expect.poll(async () => Boolean((await at(url))!.parentId)).toBe(true);
+        await shell.evaluate((id) => (window as unknown as Api).chord.sidebar.deleteFolder(id), (await at(url))!.parentId!);
+      }],
+      ['move', (nodeId) => shell.evaluate(([id, chord]) => (window as unknown as Api).chord.sidebar.moveToChord(id!, chord!), [nodeId, work])],
+      ['sign-ins', () => runAction(shell, 'chord.separateSignIns')],
+      ['proxy', async () => {
+        await runAction(shell, 'app.settings');
+        const settings = await pageWhere(app, (u) => u.includes('settings'));
+        void settings.evaluate((proxy) => (window as unknown as Api).chord.settings.set({ proxy }), none).catch(() => undefined);
+      }],
+      ['chord', () => runAction(shell, 'chord.delete')],
+    ];
+    for (const [what, go] of rows) {
+      await test.step(what, async () => {
+        await dispatch(shell, { t: 'chord.activate', windowId: (await where(shell)).windowId, chordId: home });
+        await openTab(shell, url);
+        await arrived(app, url);
+        await edit(app, url);
+        const before = await model();
+        const { id } = (await at(url))!;
+        await go(id);
+        await (await leaveCard(app)).keyboard.press('Enter');
+        await noCard(app);
+        expect(await typed(app, url)).toBe('hi');
+        expect((await at(url))?.chordId, 'nothing was done').toBe(home);
+        expect((await model()).chords).toEqual(before.chords);
+        await go(id);
+        await leave(await leaveCard(app));
+        await noCard(app);
+        // Its page went: closed with its tab, or loaded again in its place (asleep till you look, behind another).
+        await expect.poll(async () => (await titleOf(app, url)) === null || (await typed(app, url).catch(() => null)) === '').toBe(true);
+        const left = await at(url);
+        if (left) await dispatch(shell, { t: 'tab.close', windowId: (await where(shell)).windowId, nodeId: left.id });
+        await gone(app, url);
+      });
+    }
+  } finally {
+    await end(app);
+  }
+});
+
+test('with only a private window open, or another window on the same chord: the card comes where you can see it, and takes no one’s Peek', async () => {
+  test.setTimeout(180_000);
+  const { app, shell } = await open('/edit');
+  const url = `${origin}/edit`;
+  const shells = () => app.windows().filter((p) => !p.isClosed() && isShell(p.url()));
+  let ended = false;
+  app.on('close', () => (ended = true));
+  try {
+    // A changed Peek in the first window, and a changed tab behind, closed from the second.
+    await runAction(shell, 'tab.pin');
+    await openTab(shell, `${url}?behind`);
+    await arrived(app, `${url}?behind`);
+    await edit(app, `${url}?behind`);
+    const behind = (await where(shell)).tabId!;
+    await dispatch(shell, { t: 'tab.activate', windowId: (await where(shell)).windowId, nodeId: await tabIdByTitle(shell, 'Edit') });
+    await clickLink(app, url, '#out');
+    const peek = `${other}/edit?out`;
+    await arrived(app, peek);
+    await edit(app, peek);
+    await runAction(shell, 'window.new');
+    await expect.poll(() => shells().length).toBe(2);
+    const second = shells().find((p) => p !== shell)!;
+    await openTab(second, `${origin}/next?second`);
+    await arrived(app, `${origin}/next?second`);
+    await dispatch(second, { t: 'tab.close', windowId: (await where(second)).windowId, nodeId: behind });
+    await (await leaveCard(app)).keyboard.press('Enter');
+    await noCard(app);
+    expect((await where(second)).tabId, 'asked in the window you were in').toBe(behind);
+    expect([await typed(app, peek), await typed(app, `${url}?behind`)]).toEqual(['hi', 'hi']);
+    // Both go, for the rest.
+    await dispatch(second, { t: 'tab.close', windowId: (await where(second)).windowId, nodeId: behind });
+    await leave(await leaveCard(app));
+    await gone(app, `${url}?behind`);
+    await runAction(shell, 'tab.close');
+    await leave(await leaveCard(app, undefined, `on ${new URL(other).host}`));
+    await gone(app, peek);
+
+    // A changed tab, its window closed, with only a private one left.
+    await edit(app, url);
+    await runAction(shell, 'window.newPrivate');
+    await expect.poll(() => shells().length).toBe(3);
+    const hidden = shells().find((p) => p !== shell && p !== second)!;
+    for (const p of [shell, second]) {
+      await p.evaluate(() => void (window as unknown as ChordGlobal).chord.action.run('window.close')).catch(() => undefined);
+      await expect.poll(() => p.isClosed()).toBe(true);
+    }
+    expect(hidden.isClosed()).toBe(false);
+    const quit = () => app.evaluate(({ app: chord }) => void setTimeout(() => chord.quit(), 0));
+    await quit();
+    const card = await leaveCard(app);
+    await expect.poll(() => card.evaluate(() => document.visibilityState)).toBe('visible');
+    // A window came back for it.
+    expect(shells()).toHaveLength(2);
+    await card.keyboard.press('Enter');
+    await noCard(app);
+    expect(await typed(app, url)).toBe('hi');
+    await quit();
+    await leave(await leaveCard(app));
+    await expect.poll(() => ended, { timeout: 30_000 }).toBe(true);
+  } finally {
+    if (!ended) await end(app);
+  }
+});
+
+test('⌘W while its next page loads, and Ctrl+Tab over a Peek: what’s there is still yours, and you land on the tab you meant', async () => {
+  test.setTimeout(120_000);
+  const { app, shell } = await open('/edit');
+  const url = `${origin}/edit`;
+  try {
+    // A load of yours is on its way, and you've gone on typing: it's asked about as you close.
+    await clickLink(app, url, '#t');
+    await dispatch(shell, { t: 'tab.navigate', nodeId: (await where(shell)).tabId, url: `${origin}/slow` });
+    await expect.poll(() => asked.some((line) => line === 'GET /slow')).toBe(true);
+    await app.evaluate(({ webContents }, u) => {
+      const c = webContents.getAllWebContents().find((x) => !x.isDestroyed() && x.mainFrame.url === u)!;
+      c.focus();
+      for (const keyCode of ['h', 'i']) for (const type of ['keyDown', 'char', 'keyUp'] as const) c.sendInputEvent({ type, keyCode });
+    }, url);
+    await expect.poll(() => inPage(app, url, 't.value')).toBe('hi');
+    await runAction(shell, 'tab.close');
+    await (await leaveCard(app)).keyboard.press('Enter');
+    await noCard(app);
+    // You stay: on the page that's there, with its address, and the load is off.
+    await expect.poll(() => tabNow(shell)).toEqual({ url, loading: false });
+    await shell.waitForTimeout(3500);
+    expect(await typed(app, url)).toBe('hi');
+    await inPage(app, url, 'dirty = false; 1');
+
+    await dispatch(shell, { t: 'tab.navigate', nodeId: (await where(shell)).tabId, url });
+    await arrived(app, url);
+    for (const n of [1, 2]) {
+      await openTab(shell, `${origin}/next?${n}`);
+      await arrived(app, `${origin}/next?${n}`);
+    }
+    const second = (await where(shell)).tabId;
+    await dispatch(shell, { t: 'tab.activate', windowId: (await where(shell)).windowId, nodeId: await tabIdByTitle(shell, 'Edit') });
+    await runAction(shell, 'tab.pin');
+    await clickLink(app, url, '#out');
+    const peek = `${other}/edit?out`;
+    await arrived(app, peek);
+    await edit(app, peek);
+    await runAction(shell, 'tab.recentNext');
+    await leave(await leaveCard(app, undefined, `on ${new URL(other).host}`));
+    await gone(app, peek);
+    expect((await where(shell)).tabId).toBe(second);
+    // The cycle is over: another Ctrl let go moves you nowhere.
+    const first = await tabIdByTitle(shell, 'Edit');
+    await dispatch(shell, { t: 'tab.activate', windowId: (await where(shell)).windowId, nodeId: first });
+    await app.evaluate(({ webContents }, u) => webContents.getAllWebContents().find((c) => !c.isDestroyed() && c.getURL() === u)!.sendInputEvent({ type: 'keyUp', keyCode: 'Control' }), url);
+    await aMoment(shell);
+    expect((await where(shell)).tabId).toBe(first);
   } finally {
     await end(app);
   }

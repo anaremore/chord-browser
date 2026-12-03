@@ -376,7 +376,11 @@ function registerIpc(): void {
     // An import's toast: its history goes too, and a running import stops first. A Chord file's takes back all it changed.
     if (command.t === 'import.undo') {
       if (passwordTransfers?.owns(command.importId)) return void passwordTransfers.undo(command.importId);
-      return fileImporter?.owns(command.importId) ? fileImporter.undo(command.importId) : importer!.undo(command.importId);
+      const { importId } = command;
+      const undo = () => (fileImporter?.owns(importId) ? fileImporter.undo(importId) : importer!.undo(importId));
+      // The tabs it brought may have changes of yours by now (#144): then it's done once you leave them.
+      const asked = (): void => void (browser!.mayDo([command], asked, w) && undo().catch((error: unknown) => console.error('[chord] an import’s Undo failed:', error)));
+      return browser!.mayDo([command], asked, w) ? undo() : undefined;
     }
     // A toast's Undo for Effects: they live in main, not in the store.
     if (command.t === 'effects.undo') return browser!.effects.undo(command.token);
@@ -404,7 +408,7 @@ function registerIpc(): void {
       browser!.setSidebar(w, command.sidebar);
       return w.frameChanged();
     }
-    browser!.yours(scopeToWindow(command, w.id));
+    browser!.yours(scopeToWindow(command, w.id), w);
   });
   handle('nav:command', ({ action }, sender) => {
     // The page itself, behind its reader view if it has one open.
@@ -530,7 +534,7 @@ function registerIpc(): void {
     await browser!.windowFor(sender)?.frameChanged();
   });
   handle('settings:snapshot', () => browser!.settingsSnapshot());
-  handle('settings:set', (settings) => browser!.store.dispatch({ t: 'settings.set', settings }));
+  handle('settings:set', (settings) => browser!.yours({ t: 'settings.set', settings }));
   handle('settings:theme', ({ chordId, theme }) => browser!.store.dispatch({ t: 'chord.theme', chordId, theme }));
   handle('settings:about', () => ({
     version: app.getVersion(),
