@@ -3,11 +3,14 @@
  * them, they save by themselves, go elsewhere by themselves, hang and crash; you send them elsewhere, close some, close
  * all, choose *Stay* or *Leave*, or take your time. Held after every step:
  *
- * - **No page you changed goes without your Leave**, whichever way: it closed, or its next page came. Only one that hangs or
- *   crashed has nothing to say, and what you change in the moment it takes to ask them all isn't seen.
+ * - **No page you changed goes without your Leave**, whichever way: it closed, or its next page came. Only one that hangs (or
+ *   did till a moment ago, and couldn't say in time) or crashed has nothing to say, and what you change in the moment it takes to ask them all isn't seen.
  * - A page you never used, or that says it's fine, is never asked about, and never keeps you.
  * - Asking a page never closes it, and *Stay* closes none.
  * - What you were doing is done at most once for each time you did it.
+ * - What was asked of one document is never done to another, nor is a card ever over a page that crashed or has gone.
+ *
+ * At each thing the guard waits for, another page may come, or this one crash or close (`meanwhile`).
  *
  * And once you've answered everything, nothing waits: every page can still be closed.
  */
@@ -22,12 +25,16 @@ class Page extends EventEmitter {
   destroyed = false;
   crashed = false;
   hangs = false;
+  /** When it last stopped hanging. */
+  freeAt = -Infinity;
   used = false;
   changed = false;
   /** When you last changed it, or first used it changed. */
   changedAt = 0;
   /** You said *Leave* to a card that was about this page, as it is now. */
   mayGo = false;
+  /** Which of its tab's pages it is. */
+  doc = 0;
   /** What it set off by itself last, for Leave. */
   own: (() => void) | null = null;
   listens = new Set<string>();
@@ -47,10 +54,12 @@ class Page extends EventEmitter {
   get minds() {
     return this.used && this.changed;
   }
+  /** Something the guard waits for begins: what may happen to the page before it ends. */
+  meanwhile: (what: Wait) => void = () => undefined;
   /** It's really going: closed, or another page in its place. */
   lost: string[] = [];
   goes(how: string) {
-    const justNow = Date.now() - this.changedAt <= ASKED_MS + 50;
+    const justNow = Date.now() - this.changedAt <= ASKED_MS + 50 || Date.now() - this.freeAt <= ASKED_MS;
     // Said after the step: it goes in a callback of the guard's, which would swallow it.
     if (this.minds && !this.mayGo && !this.hangs && !this.crashed && !justNow) this.lost.push(`page ${this.n} ${how} with what you changed`);
   }
@@ -65,6 +74,7 @@ class Page extends EventEmitter {
   close(how?: { waitForBeforeUnload: boolean }) {
     expect(how).toEqual({ waitForBeforeUnload: true });
     expect(this.listens.size, 'one with no listener would close').toBeGreaterThan(0);
+    this.meanwhile('its answer');
     const until = Date.now() + 500;
     const answers = () => {
       if (this.destroyed) return;
@@ -80,17 +90,25 @@ class Page extends EventEmitter {
   }
 }
 
+/** Each thing the guard waits for, and what ends a document meanwhile: how often each came about, over all the seeds. */
+const WAITS = ['its listener', 'its answer', 'what it set off', 'a Peek in the way', 'your answer'] as const;
+const ENDS = ['another page comes', 'it crashes', 'it closes'] as const;
+type Wait = (typeof WAITS)[number];
+const came = new Map<string, number>();
+
 async function run(sim: Sim) {
   const { rng } = sim;
   let quitting = false;
+  /** You answer what's left now, with *Leave*, and nothing else comes between. */
+  let calm = false;
   let done = 0;
   let asked = 0;
   let answeredAt = 0;
   let leftAt = 0;
   const pages: Page[] = [];
   const open = () => pages.filter((p) => !p.destroyed);
-  /** What each card that's up is about. */
-  const about = new Map<Page, Page[]>();
+  /** What each card that's up is about: those pages' documents. */
+  const about = new Map<Page, { p: Page; doc: number }[]>();
 
   const dialogs = new PageDialogs({
     card: () => ({ update: () => undefined, show: () => undefined, hide: () => undefined, close: () => undefined }) satisfies DialogCard,
@@ -113,6 +131,8 @@ async function run(sim: Sim) {
     run: (contents, js) =>
       new Promise((ran, failed) => {
         const page = contents as unknown as Page;
+        if (js.startsWith('addEventListener')) page.meanwhile('its listener');
+        if (js.includes('take(')) page.meanwhile('what it set off');
         const runs = () => {
           // Not while it hangs: once it’s over, if it ever is.
           if (page.hangs) return void page.waiting.push(runs);
@@ -129,14 +149,27 @@ async function run(sim: Sim) {
       }),
     lastGesture: () => Date.now(),
     ask: (asks, _byPage, answered) => {
-      const over = asks[0] as unknown as Page;
-      expect((asks as unknown as Page[]).every((page) => page.used), 'only pages you used are asked about').toBe(true);
-      about.set(over, asks as unknown as Page[]);
-      dialogs.askToLeave(asks[0]!, { pages: asks.length, names: [], more: 0 }, (leave) => {
-        // Another took its place: that one's is up now.
-        if (leave !== null) about.delete(over);
-        answered(leave);
-      });
+      const card = () => {
+        const which = asks() as unknown as Page[];
+        // As Browser's askToLeave: nothing is left to ask about.
+        if (which.length === 0) return answered(true);
+        expect(which.filter((page) => page.destroyed || page.crashed), 'no card over a page that’s gone').toEqual([]);
+        expect(which.every((page) => page.used), 'only pages you used are asked about').toBe(true);
+        const over = which[0]!;
+        about.set(over, which.map((p) => ({ p, doc: p.doc })));
+        dialogs.askToLeave(over as never, { pages: which.length, names: [], more: 0 }, (leave) => {
+          // Another took its place: that one's is up now.
+          if (leave !== null) about.delete(over);
+          answered(leave);
+        });
+        over.meanwhile('your answer');
+      };
+      // A Peek in the way is asked about first: it goes, or you stay for it.
+      if (rng.chance(0.8)) card();
+      else {
+        for (const page of asks() as unknown as Page[]) page.meanwhile('a Peek in the way');
+        setTimeout(() => (calm || rng.chance(0.8) ? card() : answered(false)), rng.latency(300));
+      }
       return true;
     },
     asked: (contents) => dialogs.askedToLeave(contents),
@@ -154,6 +187,21 @@ async function run(sim: Sim) {
     pages.push(page);
     dialogs.attach(page as never);
     guard.attach(page as never);
+    page.meanwhile = (what) => {
+      if (calm || !rng.chance(0.08)) return;
+      const ends = rng.pick(ENDS);
+      const { doc } = page;
+      setTimeout(() => {
+        if (page.destroyed || page.crashed || page.doc !== doc) return;
+        came.set(`${what}: ${ends}`, (came.get(`${what}: ${ends}`) ?? 0) + 1);
+        sim.log(`page ${page.n}, while it waits for ${what}: ${ends}`);
+        // Asked before it was changed, or closed by its own opener: nobody's to stop.
+        page.mayGo = true;
+        if (ends === 'another page comes') next(page, 'went elsewhere');
+        else if (ends === 'it closes') gone(page, 'was closed');
+        else crash(page);
+      }, rng.latency(40));
+    };
     return page;
   };
   const gone = (page: Page, how: string) => {
@@ -166,11 +214,18 @@ async function run(sim: Sim) {
   /** Its next page is there. */
   const next = (page: Page, how: string) => {
     page.goes(how);
-    Object.assign(page, { used: false, changed: false, hangs: false, crashed: false, mayGo: false, own: null, listens: new Set(), waiting: [] });
+    Object.assign(page, { doc: page.doc + 1, used: false, changed: false, hangs: false, crashed: false, mayGo: false, own: null, listens: new Set(), waiting: [] });
     page.emit('did-navigate');
     dialogs.arrived(page as never);
     // You were about to click there anyway.
     if (rng.chance(0.4)) setTimeout(() => click(page), rng.latency(5));
+  };
+  const crash = (page: Page) => {
+    page.crashed = true;
+    page.emit('render-process-gone');
+    expect(dialogs.askedToLeave(page as never), 'its card goes with it').toBe(false);
+    // Chord loads it again, at once or later, or leaves it there.
+    if (rng.chance(0.7)) setTimeout(() => void (page.destroyed || !page.crashed || next(page, 'came back')), rng.latency(300));
   };
   /** A load, yours or its own: asked first, then there after a while. */
   const load = (page: Page, how: string) => {
@@ -194,7 +249,7 @@ async function run(sim: Sim) {
     const now = dialogs.current(page as never);
     if (!now) return;
     // Its own words: how many, now.
-    const which = about.get(page) ?? [];
+    const which = (about.get(page) ?? []).filter(({ p, doc }) => p.doc === doc).map(({ p }) => p);
     if (leave) for (const p of which) p.mayGo = true;
     // A Leave said just before still goes on, while another page that hangs is waited for.
     else if (Date.now() - leftAt > ASKED_MS * 2) for (const p of which) p.mayGo = false;
@@ -219,7 +274,9 @@ async function run(sim: Sim) {
       if (about.size === 0 && Date.now() - answeredAt > ASKED_MS * 2) page.mayGo = false;
     } else if (op === 'save') page.changed = false;
     else if (op === 'load') {
+      const { doc } = page;
       const again = () => {
+        if (page.doc !== doc) page.lost.push(`page ${page.n}: what its document ${doc} was asked is done to its document ${page.doc}`);
         guard.moving(page as never, again, true);
         load(page, 'was sent elsewhere');
       };
@@ -239,13 +296,10 @@ async function run(sim: Sim) {
     } else if (op === 'hang' && !page.hangs && rng.chance(0.2)) page.hangs = true;
     else if (op === 'hang' && page.hangs) {
       page.hangs = false;
+      page.freeAt = Date.now();
       for (const late of page.waiting.splice(0)) late();
     } else if (op === 'crash' && rng.chance(0.2)) {
-      page.crashed = true;
-      page.emit('render-process-gone');
-      expect(dialogs.askedToLeave(page as never), 'its card goes with it').toBe(false);
-      // Chord loads it again, at once or later, or leaves it there.
-      if (rng.chance(0.7)) setTimeout(() => void (page.destroyed || !page.crashed || next(page, 'came back')), rng.latency(300));
+      crash(page);
     } else if (op === 'open' && pages.length < 8) make();
     expect(done).toBeLessThanOrEqual(asked);
     await sim.advance(rng.chance(0.7) ? rng.int(60) : rng.int(ASKED_MS * 2));
@@ -256,6 +310,7 @@ async function run(sim: Sim) {
   await sim.advance(ASKED_MS * 2);
   for (const p of open()) answer(p, false);
   const last = { done: false };
+  calm = true;
   closeThem(open(), last);
   // As many cards as there are pages, at most: each Leave has the others asked once more.
   for (let i = 0; i <= pages.length; i++) {
@@ -270,4 +325,6 @@ async function run(sim: Sim) {
 
 it('leaving pages, in any order: nothing you changed goes without your Leave, and nothing is held for ever', async () => {
   await forSeeds(400, run);
+  // Each of them, or this shows nothing.
+  if (!process.env['SIM_SEED']) for (const wait of WAITS) for (const ends of ENDS) expect(came.get(`${wait}: ${ends}`) ?? 0, `${wait}: ${ends}`).toBeGreaterThan(5);
 }, 60_000);

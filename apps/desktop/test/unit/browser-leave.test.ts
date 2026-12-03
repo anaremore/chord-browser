@@ -165,10 +165,10 @@ describe('what’s done once you leave', () => {
 });
 
 describe('where the card comes (askToLeave)', () => {
-  const ask = (pages: Page[], answered = vi.fn()) => ({ seen: call<boolean>('askToLeave', pages, false, answered, t.w), answered });
+  const ask = (pages: Page[], answered = vi.fn()) => ({ seen: call<boolean>('askToLeave', () => pages.filter((p) => !p.gone), false, answered, t.w), answered });
   const shownOver = () => (t.self as unknown as { pageDialogs: { askToLeave: ReturnType<typeof vi.fn> } }).pageDialogs.askToLeave.mock.calls.map(([p]) => (p as Page).id);
 
-  it('a page that went while a Peek in the way was asked about is no reason to go on without asking', () => {
+  it('a page that went, or has another page in its place, while a Peek in the way was asked about is no reason to go on without asking', () => {
     t.w.peekContents = t.page('peek');
     t.minds.add(t.page('peek'));
     const pages = [t.page('b'), t.page('a')];

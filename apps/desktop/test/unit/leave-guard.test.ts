@@ -56,7 +56,7 @@ class Page extends EventEmitter {
 }
 
 function setup(over: Partial<LeaveGuardDeps> = {}) {
-  const asks: { pages: Page[]; byPage: boolean; answer(leave: boolean | null): void }[] = [];
+  const asks: { pages: Page[]; still(): Page[]; byPage: boolean; answer(leave: boolean | null): void }[] = [];
   const ran: string[] = [];
   const heard: { own: { url: string; moves: boolean } | null; gesture: number } = { own: null, gesture: 0 };
   const back = vi.fn();
@@ -78,7 +78,7 @@ function setup(over: Partial<LeaveGuardDeps> = {}) {
       return Promise.resolve(js.includes('take(') ? heard.own : 1);
     },
     lastGesture: () => heard.gesture,
-    ask: (pages, byPage, answer) => Boolean(asks.push({ pages: pages as unknown as Page[], byPage, answer })),
+    ask: (pages, byPage, answer) => Boolean(asks.push({ pages: pages() as unknown as Page[], still: pages as unknown as () => Page[], byPage, answer })),
     asked: () => false,
     back,
     stayed,
@@ -360,6 +360,24 @@ describe('a page that’s closing (free)', () => {
     expect([fine.probes, late.probes]).toEqual([2, 1]);
   });
 
+  it('one that minds, and has gone or has its next page by the time another has answered: nothing is done to it, and that next page is asked as any', async () => {
+    for (const ends of ['closed', 'next'] as const) {
+      const t = setup();
+      const [page, slow] = [t.page(), t.page()];
+      slow.neverAnswers = true;
+      const again = vi.fn(() => void t.guard.free(of(page), again));
+      t.guard.free(of(page, slow), again);
+      await t.settle();
+      if (ends === 'closed') page.destroyed = true;
+      page.emit(ends === 'closed' ? 'destroyed' : 'did-navigate');
+      if (ends === 'next') page.use();
+      page.minds = false;
+      await vi.advanceTimersByTimeAsync(ASKED_MS);
+      expect([again.mock.calls.length, t.asks, t.stayed.mock.calls]).toEqual([ends === 'closed' ? 1 : 2, [], []]);
+      expect(page.probes).toBe(ends === 'closed' ? 1 : 2);
+    }
+  });
+
   it('Stay is told to who asked, as is another question in its place; only Stay is yours', async () => {
     const t = setup();
     const page = t.page();
@@ -598,6 +616,56 @@ describe('what else it can’t do', () => {
     expect([t.asks, opensProgram.mock.calls, peeked.mock.calls]).toEqual([[], [], []]);
     // And it's kept as any.
     expect(page.unload()).toBe('stays');
+  });
+
+  /** What ends a document, whatever was asked of it: each leaves nothing to answer for it. */
+  const ENDS: [string, (page: Page) => void][] = [
+    ['another page comes, and you use it', (page) => (page.emit('did-navigate'), page.use())],
+    ['it crashes', (page) => ((page.crashed = true), page.emit('render-process-gone'))],
+    ['it crashes, and comes back', (page) => ((page.crashed = true), page.emit('render-process-gone'), (page.crashed = false), page.emit('did-navigate'), page.use())],
+    ['it’s closed', (page) => ((page.destroyed = true), page.emit('destroyed'))],
+  ];
+
+  it.each(ENDS)('%s while a Peek in the way is asked about: nothing is left to ask, and its Leave is no other page’s', async (_what, ends) => {
+    for (const load of ['Chord’s', 'its own', 'closing']) {
+      const t = setup();
+      const page = t.page();
+      const again = vi.fn();
+      t.heard.own = OWN;
+      t.heard.gesture = Date.now();
+      if (load === 'closing') t.guard.free(of(page), again);
+      else {
+        if (load === 'Chord’s') t.guard.moving(page as never, again, true);
+        expect(page.unload()).toBe('stays');
+      }
+      await t.settle();
+      expect(t.asks).toHaveLength(1);
+      expect(t.asks[0]!.still()).toEqual([page]);
+      t.ran.length = 0;
+      ends(page);
+      // What `askToLeave` looks at, with the Peek out of the way: no one to ask about, so it goes on (browser-leave.test.ts).
+      expect(t.asks[0]!.still(), load).toEqual([]);
+      t.asks[0]!.answer(true);
+      await t.settle();
+      expect(t.ran.filter((js) => js === LEAVE_AGAIN), load).toEqual([]);
+      if (load === 'Chord’s') expect(again).not.toHaveBeenCalled();
+      // The one there now is asked as any.
+      if (!page.destroyed && !page.crashed) expect(page.unload(), load).toBe('stays');
+    }
+  });
+
+  it.each(ENDS)('%s while it’s read what it set off: there’s nothing to ask', async (_what, ends) => {
+    for (const own of [OWN, null]) {
+      let read = () => undefined as void;
+      const t = setup({ run: (_c, js) => (js.startsWith('globalThis.chordLeave?.take(') ? new Promise((done) => (read = () => done(own))) : Promise.resolve(1)) });
+      const page = t.page();
+      t.heard.gesture = Date.now();
+      expect(page.unload()).toBe('stays');
+      ends(page);
+      read();
+      await t.settle();
+      expect([t.asks, t.back.mock.calls]).toEqual([[], []]);
+    }
   });
 
   it('its next page comes while the card is up: the *Stay* that makes isn’t that one’s', async () => {

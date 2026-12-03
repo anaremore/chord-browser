@@ -90,9 +90,10 @@ describe('the toolbar’s extension popup while its page asks', () => {
     const host = { showFloating: vi.fn(), releaseFloating: vi.fn(), placeCards: vi.fn(), window: { isDestroyed: () => false, isFocused: () => keys.window }, frameBounds: { width, height, frameTop: 0 } };
     const popup = new ExtensionPopup(host as never, { extensionId: 'x', session: {} as never, url: 'chrome-extension://x/popup.html', anchor: null, openTab: vi.fn(), made, cardHasKeys: () => keys.card, onClosed } as never);
     const view = popup.view as unknown as FakeView;
-    const page = view.page as FakeContents;
+    const mainFrame = {};
+    const page = Object.assign(view.page as FakeContents, { mainFrame });
     page.isFocused = () => keys.page;
-    const says = (size: string) => page.emit('console-message', { level: 'debug', frame: page.mainFrame, message: `chord-popup-size:${size}` });
+    const says = (size: string) => page.emit('console-message', { level: 'debug', frame: mainFrame, message: `chord-popup-size:${size}` });
     const size = () => (({ width: w, height: h }) => [w, h])(view.setBounds.mock.lastCall![0] as { width: number; height: number });
     return { popup, page, host, keys, made, onClosed, says, size };
   }

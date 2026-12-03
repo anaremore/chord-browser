@@ -276,6 +276,7 @@ test('its own window: each question is Chord’s card; with changes, closing it,
       expect(await page.evaluate(() => (document.getElementById('i') as HTMLInputElement).value)).toBe('more');
     };
     await close();
+    await leaveCard();
     await shot(app, 'extension-window-leave.png');
     await kept();
     // (After *Stay* it can't ask by itself again till you use it.)
