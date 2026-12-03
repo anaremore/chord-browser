@@ -1,6 +1,6 @@
 {
-  "electron": "45.6.0",
-  "chromium": "156.0.8078.114",
+  "electron": "45.6.1",
+  "chromium": "156.0.8078.129",
   "names": [
     "accessibilityFeatures.modify",
     "accessibilityFeatures.read",

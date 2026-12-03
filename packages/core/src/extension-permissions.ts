@@ -31,6 +31,7 @@ export const NAMES: Readonly<Record<string, Meaning>> = {
   notifications: { icon: 'bell', text: 'Show notifications', lot: false },
   tabs: ADDRESSES,
   webNavigation: ADDRESSES,
+  // Chord's extensions are unpacked ones to Electron, so it also has `onRuleMatchedDebug`: the address of all a tab loads, with a rule for everything (measured).
   declarativeNetRequestFeedback: ADDRESSES,
   declarativeNetRequest: { icon: 'block', text: 'Block parts of any page', lot: false, withEverySite: true },
   'system.storage': { icon: 'drive', text: 'See the drives you connect, and eject them', lot: false },

@@ -25,15 +25,26 @@ export interface SitePattern {
 
 const EVERY_SITE: SitePattern = { scheme: '*', host: '', subdomains: true, port: '*' };
 
-/** The host as Chromium has it, or null for what isn't one: nothing that an address would read as something else (`good.example@evil.example`). */
+/** An IPv6 address, or labels of letters, digits, `-` and `_`: nothing that means more in a pattern, or that Chromium writes otherwise. */
+const HOST = /^(\[[\da-f:.]+\]|[a-z\d_-]+(\.[a-z\d_-]+)*)$/;
+
+/**
+ * The host as Chromium has it, or null for what isn't one. It's what comes out that's looked at: a dot that isn't a plain one (`。`), or a wide `＊`, is made
+ * one on the way. And it has to come out of itself the same, so what's written out is always read back.
+ */
 function canonicalHost(host: string): string | null {
+  // What an address would read as something else (`good.example@evil.example`), or undo (`%2e`).
   // eslint-disable-next-line no-control-regex
-  if (host === '' || /[\u0000- "#%/<>?@\\^`{|}\u007f]/.test(host) || (host.includes(':') && !/^\[[\da-f:.]+\]$/i.test(host)) || host.includes('*') || host.endsWith('.')) return null;
-  try {
-    return new URL(`http://${host}/`).hostname || null;
-  } catch {
-    return null;
-  }
+  if (/[\u0000- "#%/<>?@\\^`{|}\u007f]/.test(host) || (host.includes(':') && !host.startsWith('['))) return null;
+  const read = (h: string) => {
+    try {
+      return new URL(`http://${h}/`).hostname;
+    } catch {
+      return '';
+    }
+  };
+  const name = read(host);
+  return HOST.test(name) && read(name) === name ? name : null;
 }
 
 /** A pattern's parts; `file` for one of this computer's files, which gives nothing in Chord; null for one that can't be read. */
@@ -47,7 +58,8 @@ export function parsePattern(text: string): SitePattern | 'file' | null {
   const split = /^(\[[^\]]*\]|[^:]*)(?::(.*))?$/.exec(authority);
   if (!split) return null;
   const [, name, port = '*'] = split as unknown as [string, string, string | undefined];
-  if (port !== '*' && !(/^\d{1,5}$/.test(port) && Number(port) <= 65535)) return null;
+  // As a number is written: `0443` is another port to Chromium.
+  if (port !== '*' && !(/^(0|[1-9]\d{0,4})$/.test(port) && Number(port) <= 65535)) return null;
   if (name === '*') return { scheme, host: '', subdomains: true, port };
   const subdomains = name.startsWith('*.');
   const host = canonicalHost(subdomains ? name.slice(2) : name);
@@ -57,7 +69,8 @@ export function parsePattern(text: string): SitePattern | 'file' | null {
 /** The pattern, from its parts: the one text that's compared, kept and given. */
 export const writePattern = (p: SitePattern): string => `${p.scheme}://${p.host === '' ? '*' : `${p.subdomains ? '*.' : ''}${p.host}`}${p.port === '*' ? '' : `:${p.port}`}/*`;
 
-const isAddress = (host: string) => host.startsWith('[') || /^\d+(\.\d+){3}$/.test(host);
+/** One with numbers, which can have `*.` before it. An IPv6 one can't. */
+const isAddress = (host: string) => /^\d+(\.\d+){3}$/.test(host);
 
 /** Whether everything `b` covers, `a` does. */
 function covers(a: SitePattern, b: SitePattern): boolean {
@@ -87,16 +100,26 @@ export interface ExtensionAccess {
 }
 
 const sorted = (values: Iterable<string>) => [...new Set(values)].sort();
-const strings = (value: unknown): string[] => (Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : []);
+/** A list's own, each as a text: one that isn't a text is as it's written, which nothing reads or knows. */
+const texts = (value: unknown): string[] => (Array.isArray(value) ? value.map((v) => (typeof v === 'string' ? v : JSON.stringify(v))) : []);
+/** Permissions: one can be an object too, with one key and its children. `{"system": ["storage"]}` is `system.storage`, and `{"<all_urls>": []}` every site (measured). */
+const permissionNames = (value: unknown): string[] =>
+  (Array.isArray(value) ? (value as unknown[]) : []).flatMap((v) => {
+    const keys = typeof v === 'object' && v !== null && !Array.isArray(v) ? Object.keys(v) : [];
+    if (keys.length !== 1) return texts([v]);
+    const children = texts((v as Record<string, unknown>)[keys[0]!]);
+    // A site has none, and a name that only holds others (`system`) says nothing by itself.
+    return looksLikePattern(keys[0]!) || children.length === 0 ? [keys[0]!] : children.map((child) => `${keys[0]}.${child}`);
+  });
 const looksLikePattern = (text: string) => text === '<all_urls>' || text.includes('://');
 
-/** What its manifest requires. The whole of it: a list that isn't one gives nothing in Chromium either. */
+/** What its manifest requires. The whole of it: with a list that isn't one, it won't load (measured). */
 export function requiredAccess(manifest: Readonly<Record<string, unknown>>): ExtensionAccess {
-  const permissions = strings(manifest['permissions']);
+  const permissions = permissionNames(manifest['permissions']);
   const scripts = Array.isArray(manifest['content_scripts']) ? (manifest['content_scripts'] as unknown[]) : [];
   return accessOf({
     // V2 has its sites among the permissions. V3's would be an unknown permission to Chromium: read as a site here, so it's never less than it looks.
-    patterns: [...strings(manifest['host_permissions']), ...permissions.filter(looksLikePattern), ...scripts.flatMap((s) => strings((s as { matches?: unknown } | null)?.matches))],
+    patterns: [...texts(manifest['host_permissions']), ...permissions.filter(looksLikePattern), ...scripts.flatMap((s) => texts((s as { matches?: unknown } | null)?.matches))],
     permissions: permissions.filter((p) => !looksLikePattern(p)),
     devtools: typeof manifest['devtools_page'] === 'string',
   });
@@ -114,7 +137,13 @@ export function accessOf({ patterns, permissions, devtools = false }: { patterns
   return { sites: sorted(sites), unread: sorted(unread), permissions: sorted(permissions.filter((p) => meaningOf(p) !== 'quiet' && meaningOf(p) !== 'nothing')), devtools };
 }
 
-const read = (sites: readonly string[]): SitePattern[] => sites.map(parsePattern).filter((p): p is SitePattern => p !== null && p !== 'file');
+/** Sites as `accessOf` or `savedAccess` gave them, which are all read: one that isn't is never passed over. */
+const read = (sites: readonly string[]): SitePattern[] =>
+  sites.map((site) => {
+    const p = parsePattern(site);
+    if (p === null || p === 'file') throw new Error(`Not a site as Chord writes it: ${site}`);
+    return p;
+  });
 const NONE: ExtensionAccess = { sites: [], unread: [], permissions: [], devtools: false };
 
 /** What `asked` has that `agreed` doesn't, by meaning: less, or the same in other words, is nothing new. */
@@ -123,13 +152,13 @@ export function moreThan(agreed: ExtensionAccess, asked: ExtensionAccess): Exten
   const everywhere = coveredBy(had, EVERY_SITE);
   const shown = new Set(agreed.permissions.map(meaningOf));
   return {
-    sites: asked.sites.filter((site) => !read([site]).every((p) => coveredBy(had, p))),
+    sites: asked.sites.filter((site) => !coveredBy(had, read([site])[0]!)),
     unread: asked.unread.filter((text) => !agreed.unread.includes(text)),
     // One whose line is there already says nothing new (`tabs`, then `webNavigation`), nor one that every site gives anyway.
     permissions: asked.permissions.filter((name) => {
       const meaning = meaningOf(name);
       if (agreed.permissions.includes(name)) return false;
-      return meaning === 'unknown' || typeof meaning === 'string' || !(shown.has(meaning) || (everywhere && meaning.withEverySite));
+      return typeof meaning === 'string' || !(shown.has(meaning) || (everywhere && meaning.withEverySite));
     }),
     devtools: asked.devtools && !agreed.devtools && !everywhere,
   };
@@ -137,17 +166,22 @@ export function moreThan(agreed: ExtensionAccess, asked: ExtensionAccess): Exten
 
 export const isNothing = (access: ExtensionAccess): boolean => access.sites.length + access.unread.length + access.permissions.length === 0 && !access.devtools;
 
-/** A saved one, or null for anything that isn't: never half of it. */
+/** A saved one, or null for anything that isn't one whole, as this would write it: never half of it. */
 export function savedAccess(value: unknown): ExtensionAccess | null {
   if (typeof value !== 'object' || value === null) return null;
   const v = value as Record<string, unknown>;
   const lists = [v['sites'], v['unread'], v['permissions']];
   if (!lists.every((list) => Array.isArray(list) && list.every((x) => typeof x === 'string')) || typeof v['devtools'] !== 'boolean') return null;
   const [sites, unread, permissions] = lists as [string[], string[], string[]];
-  // Each has to be as this would write it.
-  if (sites.some((site) => read([site]).map(writePattern)[0] !== site)) return null;
+  if (accessOf({ patterns: sites, permissions: [] }).sites.join() !== sorted(sites).join()) return null;
   return { sites: sorted(sites), unread: sorted(unread), permissions: sorted(permissions), devtools: v['devtools'] };
 }
+
+/**
+ * What an extension has been agreed to. `saved` is undefined for one from before Chord asked: what it has now is. One that's saved and can't be read is
+ * *nothing*, never that: the extension runs on as it is, and its next update is held, with a card that lists all it asks for.
+ */
+export const agreedAccess = (saved: unknown, manifest: Readonly<Record<string, unknown>>): ExtensionAccess => (saved === undefined ? requiredAccess(manifest) : (savedAccess(saved) ?? NONE));
 
 /* ---------- Words ---------- */
 
@@ -157,6 +191,8 @@ export type AccessIcon = 'site' | 'sign-in' | 'app' | 'bell' | 'tab' | 'extensio
 export interface AccessLine {
   icon: AccessIcon;
   text: string;
+  /** The extension's own text, which the line is about: after a colon, set apart from Chord's words, so nothing in it passes for them. */
+  theirs: string | null;
   /** Quieter, under it. */
   detail: string | null;
   /** It's a lot: first, marked, and *no* is the highlighted button. */
@@ -169,75 +205,94 @@ function meaningOf(name: string): Meaning {
   return Object.hasOwn(NAMES, name) ? NAMES[name]! : 'unknown';
 }
 
-/** Another's text in a line of Chord's: one line, no characters that turn or hide it, cut. */
-export function cleaned(text: string, max = 45): string {
-  const plain = text
+/** Another's text to show: one line, with nothing that turns it, hides in it or is blank, and no accents piled up. */
+export function cleaned(text: string): string {
+  return text
     .normalize('NFC')
-    .replace(/[\p{Cc}\p{Cf}\p{Co}\p{Cn}\p{Zl}\p{Zp}]/gu, ' ')
+    .replace(/[\p{Cc}\p{Cf}\p{Co}\p{Cn}\p{Cs}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}⠀]/gu, ' ')
+    .replace(/(\p{M}{2})\p{M}+/gu, '$1')
     .replace(/\s+/g, ' ')
     .trim();
-  const characters = [...plain];
-  return characters.length > max ? `${characters.slice(0, max - 1).join('')}…` : plain;
+}
+
+/** At most this long, cut in its middle: `end` of it is kept. */
+function shortened(text: string, max: number, end: number): string {
+  const characters = [...text];
+  return characters.length <= max ? text : `${characters.slice(0, max - end - 1).join('')}…${characters.slice(-end).join('')}`;
+}
+
+/** A pattern that can't be read: whole up to its path, since the end of its host says whose it is (C4), and its path is of no account. */
+function unreadPattern(text: string): string {
+  const [, site, path] = /^([^/]*:\/\/[^/]*)(.*)$/su.exec(cleaned(text)) ?? ['', cleaned(text), ''];
+  return `${shortened(site!, 60, 36)}${[...path!].length > 8 ? '/…' : path}`;
 }
 
 /** A site's name: as Chromium has it, so one with other letters shows as `xn--…`. A long one is cut in its middle, never at its end, which says whose it is. */
-function siteName(p: SitePattern): string {
-  const host = p.host.length > 48 ? `${p.host.slice(0, 15)}…${p.host.slice(-32)}` : p.host;
-  return `${host}${p.port === '*' ? '' : `:${p.port}`}${p.subdomains && !isAddress(p.host) ? ' and its subdomains' : ''}`;
-}
+const siteName = (p: SitePattern): string => `${shortened(p.host, 48, 32)}${p.port === '*' ? '' : `:${p.port}`}${p.subdomains && !isAddress(p.host) ? ' and its subdomains' : ''}`;
 
-/** `*://*.com/*`, `*://*.co.uk/*`: every site with that ending. `github.io` too, where each name is someone else's. */
-const isEnding = (p: SitePattern) => p.subdomains && p.host !== '' && !isAddress(p.host) && parseDomain(p.host, { allowPrivateDomains: true }).publicSuffix === p.host;
+const isSuffix = (host: string) => parseDomain(host, { allowPrivateDomains: true }).publicSuffix === host;
+/** `*://*.com/*`, `*://*.co.uk/*`: every site with that ending. `github.io` too, where each name is someone else's, and `kawasaki.jp`, where each name's names are. */
+const isEnding = (p: SitePattern) => p.subdomains && p.host !== '' && !isAddress(p.host) && (isSuffix(p.host) || isSuffix(`x.${p.host}`));
 
 const ONLY_OPEN = 'only over connections that aren’t secure';
 const ALSO_OPEN = 'also over connections that aren’t secure';
 
-/** Sites by name, the widest first and then in order, with how each is reached. The manifest's own order counts for nothing. */
-function named(patterns: readonly SitePattern[]): { name: string; note: string | null }[] {
-  const byName = new Map<string, { p: SitePattern; schemes: Set<string> }>();
+const reached = (schemes: ReadonlySet<string>): string | null => (schemes.has('http') ? (schemes.has('https') ? ALSO_OPEN : ONLY_OPEN) : null);
+const asSentence = (note: string | null) => note && `${note[0]!.toUpperCase()}${note.slice(1)}`;
+
+/** Sites, each once, the widest first and then in order, with how each is reached. The manifest's own order counts for nothing. */
+function named(patterns: readonly SitePattern[]): { p: SitePattern; name: string; note: string | null }[] {
+  // By the whole of it: two long ones can be shown alike, and are two.
+  const each = new Map<string, { p: SitePattern; schemes: Set<string> }>();
   for (const p of patterns) {
     // One that another covers says nothing of its own.
-    if (patterns.some((other) => other !== p && covers(other, p) && !(covers(p, other) && patterns.indexOf(other) > patterns.indexOf(p)))) continue;
-    const entry = byName.get(siteName(p)) ?? { p, schemes: new Set() };
+    if (patterns.some((other) => other !== p && covers(other, p))) continue;
+    const key = writePattern({ ...p, scheme: '*' });
+    const entry = each.get(key) ?? { p, schemes: new Set() };
     for (const scheme of p.scheme === '*' ? ['http', 'https'] : [p.scheme]) entry.schemes.add(scheme);
-    byName.set(siteName(p), entry);
+    each.set(key, entry);
   }
   const width = (p: SitePattern) => (p.subdomains ? p.host.split('.').length : 1000);
-  return [...byName]
+  return [...each]
     .sort(([a, x], [b, y]) => width(x.p) - width(y.p) || (a < b ? -1 : 1))
-    .map(([name, { schemes }]) => ({ name, note: schemes.has('http') ? (schemes.has('https') ? ALSO_OPEN : ONLY_OPEN) : null }));
+    .map(([, { p, schemes }]) => ({ p, name: siteName(p), note: reached(schemes) }));
 }
 
 /**
- * The lines for `access`, what's a lot first. `had`: what it already has, for a card that lists only what's new. If the new part makes it every site,
- * the line says so whole, never *every other site*.
+ * The lines for `access`, what's a lot first. `had`: what it already has, for a card that lists only what's new. If the new part has every site in it, the
+ * line says what that makes it, whole, never *every other site*.
  */
 export function accessLines(access: ExtensionAccess, had: ExtensionAccess = NONE): AccessLine[] {
   const lines: AccessLine[] = [];
-  const add = (icon: AccessIcon, text: string, lot: boolean, detail: string | null = null, rest: string[] = []) => void lines.push({ icon, text, detail, lot, rest });
+  const add = (line: Pick<AccessLine, 'icon' | 'text' | 'lot'> & Partial<AccessLine>) => void lines.push({ theirs: null, detail: null, rest: [], ...line });
   const sites = read(access.sites);
-  const together = [...sites, ...read(had.sites)];
-  const every = sites.length > 0 && (['https', 'http'] as const).filter((scheme) => together.some((p) => p.host === '' && (p.scheme === '*' || p.scheme === scheme)));
-  if (every && every.length > 0) add('site', 'Read and change everything on every site', true, every.includes('https') ? 'Including what you type there' : 'Only over connections that aren’t secure');
-  const left = every && every.includes('https') ? [] : sites.filter((p) => p.host !== '');
-  const endings = sorted(left.filter(isEnding).map((p) => `.${p.host}`));
-  for (const ending of endings) add('site', `Read and change every site ending in ${cleaned(ending, 60)}`, true);
-  const names = named(left.filter((p) => !isEnding(p)));
-  if (access.devtools) add('tools', 'Read and change every site you open DevTools on', true);
-  for (const text of access.unread) add('unknown', `Read and change sites Chord can’t name: “${cleaned(text)}”`, true);
+  const everywhere = (patterns: readonly SitePattern[]) => new Set(patterns.filter((p) => p.host === '').flatMap((p) => (p.scheme === '*' ? ['http', 'https'] : [p.scheme])));
+  const every = everywhere(sites).size > 0 ? everywhere([...sites, ...read(had.sites)]) : new Set<string>();
+  if (every.size > 0) add({ icon: 'site', text: 'Read and change everything on every site', lot: true, detail: every.has('https') ? 'Including what you type there' : asSentence(ONLY_OPEN) });
+  const left = named(every.has('https') ? [] : sites).filter((n) => n.p.host !== '');
+  for (const { p, note } of left.filter((n) => isEnding(n.p))) add({ icon: 'site', text: `Read and change every site ending in .${p.host}`, lot: true, detail: asSentence(note) });
+  const names = left.filter((n) => !isEnding(n.p));
+  if (access.devtools) add({ icon: 'tools', text: 'Read and change every site you open DevTools on', lot: true });
+  for (const text of access.unread) add({ icon: 'unknown', text: 'Read and change sites Chord can’t name', lot: true, theirs: unreadPattern(text) });
   for (const name of access.permissions) {
     const meaning = meaningOf(name);
-    if (meaning === 'unknown') add('unknown', `Use something Chord doesn’t know: “${cleaned(name)}”`, true);
-    else if (typeof meaning !== 'string' && !lines.some((line) => line.text === meaning.text)) add(meaning.icon, meaning.text, meaning.lot, meaning.detail ?? null);
+    if (meaning === 'unknown') add({ icon: 'unknown', text: 'Use something Chord doesn’t know', lot: true, theirs: shortened(cleaned(name), 45, 12) });
+    else if (typeof meaning !== 'string' && !lines.some((line) => line.text === meaning.text)) add({ icon: meaning.icon, text: meaning.text, lot: meaning.lot, detail: meaning.detail ?? null });
   }
   if (names.length > 0) {
     const shown = names.slice(0, 3);
     const notes = new Set(shown.map((n) => n.note));
     // Said once, if it's so of each that's named.
     const note = notes.size === 1 ? shown[0]!.note : null;
-    const withNote = (n: { name: string; note: string | null }, said: string | null) => (n.note !== null && n.note !== said ? `${n.name} (${n.note})` : n.name);
-    const text = shown.map((n) => (notes.size === 1 ? n.name : withNote(n, null)));
-    add('site', `Read and change ${text.length > 1 && names.length <= 3 ? `${text.slice(0, -1).join(', ')} and ${text.at(-1)}` : text.join(', ')}`, false, note === null ? null : `${note[0]!.toUpperCase()}${note.slice(1)}`, names.slice(3).map((n) => withNote(n, null)));
+    const withNote = (n: { name: string; note: string | null }) => (n.note === null ? n.name : `${n.name} (${n.note})`);
+    const text = shown.map((n) => (notes.size === 1 ? n.name : withNote(n)));
+    add({
+      icon: 'site',
+      text: `Read and change ${text.length > 1 && names.length <= 3 ? `${text.slice(0, -1).join(', ')} and ${text.at(-1)}` : text.join(', ')}`,
+      lot: false,
+      detail: asSentence(note),
+      rest: names.slice(3).map(withNote),
+    });
   }
   // The order they were added in is kept otherwise.
   return [...lines.filter((line) => line.lot), ...lines.filter((line) => !line.lot)];
