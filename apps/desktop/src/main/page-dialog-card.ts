@@ -16,7 +16,7 @@ import { send } from './ipc';
 import type { DialogCard } from './page-dialogs';
 import { onUiScale, systemInfo } from './platform';
 import { pageOf } from './view-page';
-import { createUiView, putCardOn, takeCardOff } from './window';
+import { createUiView, isShortcut, putCardOn, takeCardOff, type AppWindow } from './window';
 
 /** How often a card that shows looks whether its page was given the keyboard. */
 const KEYS_MS = 80;
@@ -35,6 +35,14 @@ export interface DialogCardDeps {
   /** Keys and right-click, as Chord's other views have. */
   wire(card: WebContents): void;
 }
+
+/** What a card asks of the Chord window that shows its page: nothing, for a mini window's page or a popup's. */
+export const windowCardDeps = (windowFor: (contents: WebContents) => AppWindow | undefined): Pick<DialogCardDeps, 'mayTakeKeys' | 'waits' | 'pressed'> => ({
+  // The page has it, or (in a Chord window in front) nobody you see does.
+  mayTakeKeys: (contents) => contents.isFocused() || Boolean(windowFor(contents)?.givesKeysTo(contents)),
+  waits: (contents) => Boolean(windowFor(contents)?.cardWaits(contents)),
+  pressed: (contents) => windowFor(contents)?.pressedUnder(),
+});
 
 export class PageDialogCards {
   /** Each card's own page: what it may see and answer. */
@@ -56,6 +64,15 @@ export class PageDialogCards {
     return this.shown.get(contents) ?? null;
   }
 
+  /**
+   * Whether this card may be answered now: not with something over it (#797). Asked of main too, since a finger's tap and
+   * a screen reader's press come by neither listener below.
+   */
+  mayAnswer(card: WebContents): boolean {
+    const contents = this.pages.get(card);
+    return Boolean(contents) && !this.deps.waits(contents!);
+  }
+
   /** What this card shows: its own page's question. */
   stateOf(card: WebContents): PageDialogState {
     return { ...this.deps.stateFor(this.pages.get(card)), shown: this.onScreen.get(card) ?? 0 };
@@ -67,9 +84,10 @@ export class PageDialogCards {
     this.pages.set(card, contents);
     this.deps.wire(card);
     // Nobody answers a card they can't see: with something over it, no key and no click reaches it, however it got the
-    // keyboard. Chord's shortcuts, which have a modifier or are function keys, go on.
+    // keyboard. Chord's shortcuts, which have a modifier or are function keys, go on. Nor does an Esc that's still held
+    // from closing what was over it: only a press of its own cancels.
     card.on('before-input-event', (event, input) => {
-      if (this.deps.waits(contents) && !input.control && !input.meta && !input.alt && !/^F\d/.test(input.key)) event.preventDefault();
+      if ((input.key === 'Escape' && input.isAutoRepeat) || (this.deps.waits(contents) && !isShortcut(input))) event.preventDefault();
     });
     card.on('before-mouse-event', (event, mouse) => {
       if (!this.deps.waits(contents)) return;

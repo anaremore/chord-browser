@@ -13,7 +13,7 @@
 import { join } from 'node:path';
 import { cardsYours, registerWindowShown, shownIn, unregisterWindowShown, type ShownParts } from './window-shown';
 import { AGENT_BAR_HEIGHT, clampPeekCard, DEFAULT_DEVTOOLS, devtoolsLayout, devtoolsSize, paneRects, peekArea, type Bounds, type DevtoolsLayout, type DevtoolsSettings, type SplitDirection, type WindowId, type WindowModel } from '@chord/core';
-import type { OverlayOpenEvent, PeekState, Rect, Role, Toast } from '@chord/ipc';
+import type { OverlayOpenEvent, PeekState, PopoverCover as Cover, Rect, Role, Toast } from '@chord/ipc';
 import type { DockWindow } from './player/dock';
 import { frameRadius, radius, size, space, springCurve, springs } from '@chord/tokens';
 import { BaseWindow, MessageChannelMain, app, WebContentsView, nativeTheme, screen, webContents, type Menu, type MessagePortMain, type Session, type WebContents, type View } from 'electron';
@@ -171,7 +171,8 @@ function putCardAbove(root: View, page: View, card: WebContentsView, corners: nu
   if (!stack().includes(page)) return takeCardOff(root, card);
   const at = stack().indexOf(card);
   const floor = Math.max(...[page, ...under].map((view) => stack().indexOf(view)));
-  const ceiling = () => Math.min(...over.map((view) => stack().indexOf(view)).filter((i) => i >= 0), Infinity);
+  // Only what's above the page: a page filling the screen is lifted over Chord's views, and so is its card.
+  const ceiling = () => Math.min(...over.map((view) => stack().indexOf(view)).filter((i) => i > stack().indexOf(page)), Infinity);
   if (at < floor || at > ceiling()) {
     if (at >= 0) root.removeChildView(card);
     if (ceiling() < Infinity) root.addChildView(card, ceiling());
@@ -180,6 +181,9 @@ function putCardAbove(root: View, page: View, card: WebContentsView, corners: nu
   card.setBorderRadius(corners);
   if (!card.getVisible()) card.setVisible(true);
 }
+
+/** A key that's Chord's own wherever you are: with a modifier, or a function key. */
+export const isShortcut = (input: { control: boolean; meta: boolean; alt: boolean; key: string }): boolean => input.control || input.meta || input.alt || /^F\d/.test(input.key);
 
 /** Off this root, if it's on it: one that moved on with its page (a mini window's to a tab) is the other window's now. */
 export function takeCardOff(root: View, card: WebContentsView): void {
@@ -328,6 +332,8 @@ export class AppWindow {
   private waitingCard: WebContentsView | null = null;
   /** An extension's popup you opened while a page's card was up: over the card, which waits under it. */
   private floatingOver: WebContentsView | null = null;
+  /** A box that takes a secret or a yes of yours is among the popover's cards (Browser): the popover is over a page's card. */
+  private popoverOver = false;
   /** The command bar listens only once it has started; an opening asked for before that waits here. */
   private overlayReady = false;
   /** Toasts wait for the shell to load: one sent earlier (an update found at launch) would be lost. */
@@ -460,10 +466,14 @@ export class AppWindow {
     });
     this.window.on('blur', () => this.noteKeysWere(true));
     // The cards' focus is watched from the start (#200): a click in them owns it; focus they didn't ask for goes back.
-    this.watchFloating(pageOf(this.popover), () => {
-      clearTimeout(this.floatingTimer);
-      this.cardsOwner = 'you';
-    });
+    this.watchFloating(
+      pageOf(this.popover),
+      () => {
+        clearTimeout(this.floatingTimer);
+        this.cardsOwner = 'you';
+      },
+      () => this.popoverCover(),
+    );
     // The keyboard going to the shell or the command bar leaves the floating views (a page's: Browser, focusPage).
     for (const view of [this.shell, this.overlay]) pageOf(view)?.on('focus', () => this.keysLeftFloating());
     if (platform === 'darwin') this.window.on('leave-full-screen', () => this.refreshPageFullScreen());
@@ -1161,10 +1171,14 @@ export class AppWindow {
       root.addChildView(this.menuView, root.children.indexOf(this.popover) + 1);
       const contents = this.menuView.webContents;
       // Never given the keyboard (your keys stay in the field): only a click in it owns it (#200).
-      this.watchFloating(contents, () => {
-        clearTimeout(this.floatingTimer);
-        this.menuOwnsKeys = true;
-      });
+      this.watchFloating(
+        contents,
+        () => {
+          clearTimeout(this.floatingTimer);
+          this.menuOwnsKeys = true;
+        },
+        () => this.menuCover(),
+      );
       contents.once('destroyed', () => {
         this.menuView = null;
         this.menuOwnsKeys = false;
@@ -1277,10 +1291,16 @@ export class AppWindow {
    * Watch a floating view's focus (once per contents): a click in it owns it; focus it didn't ask for is checked; and
    * the keyboard leaving it, while this window is in front and it's still shown, ends what it owned.
    */
-  private watchFloating(contents: WebContents | undefined, own: () => void): void {
+  private watchFloating(contents: WebContents | undefined, own: () => void, cover: () => Cover): void {
     if (!contents) return;
-    contents.on('before-mouse-event', (_event, mouse) => {
-      if (mouse.type === 'mouseDown') own();
+    contents.on('before-mouse-event', (event, mouse) => {
+      // Under a page's card, even in part, it takes no click (#797): what a button of it asks may be what's covered.
+      if (cover()) event.preventDefault();
+      else if (mouse.type === 'mouseDown') own();
+    });
+    // Nor a key where the card is on your page: Esc leaves, and Chord's shortcuts go on.
+    contents.on('before-input-event', (event, input) => {
+      if (cover() === 'yours' && input.key !== 'Escape' && !isShortcut(input)) event.preventDefault();
     });
     contents.on('focus', () => {
       this.noteFloatingFocus('focus', { menu: contents === pageOf(this.menuView) });
@@ -1365,13 +1385,16 @@ export class AppWindow {
 
   /**
    * Whether a card over this page may take the keyboard (#240): this window is in front, the page is the one you're on,
-   * and you aren't typing anywhere else in it (the sidebar, the command bar, another pane, a card of Chord's).
+   * and you aren't typing anywhere else in it (the sidebar, the command bar, another pane). A page's question never takes
+   * it from anything of Chord's that has it (#797): the popover's cards and the menu, under the card or over it.
    */
   givesKeysTo(contents: WebContents): boolean {
     if (this.window.isDestroyed() || BaseWindow.getFocusedWindow?.() !== this.window) return false;
     if (contents !== (this.peekOnScreen ? this.peekContents : this.activeTabContents) || (this.overlayVisible && !this.peekOnScreen)) return false;
     const now = webContents.getFocusedWebContents();
-    return !now || now === contents || !(this.shownHere(now) || (now === pageOf(this.popover) && this.popover.getVisible() && !this.popoverUnderCard()));
+    if (!now || now === contents) return true;
+    const floating = (now === pageOf(this.popover) && this.popover.getVisible()) || (now === pageOf(this.menuView) && Boolean(this.menuView?.getVisible()));
+    return !floating && !this.shownHere(now);
   }
 
   /** This window's pages as `shownIn` reads them (window-shown.ts). */
@@ -1420,7 +1443,8 @@ export class AppWindow {
   /** A card waiting for the keyboard takes it: once the cards show, and (one that asks) nothing covers them. */
   private takePendingKeys(): void {
     const by = this.pendingOwner;
-    if (!by || this.window.isDestroyed() || !this.popover.getVisible() || this.popoverUnderCard()) return;
+    // Under the card of the page you're on, it has nowhere to type; beside another pane's, it does.
+    if (!by || this.window.isDestroyed() || !this.popover.getVisible() || this.popoverCover() === 'yours') return;
     if (by === 'ask' && ((this.overlayVisible && !this.peekOnScreen) || this.pageFullScreen)) return;
     this.pendingOwner = null;
     this.cardsOwner = by;
@@ -1622,7 +1646,7 @@ export class AppWindow {
     if (this.window.isDestroyed()) return;
     const tools = this.dockedDevtools(this.focusedPane);
     const target =
-      to === 'popover' && this.popover.getVisible() ? pageOf(this.popover) : to === 'devtools' && tools ? pageOf(tools.view) : to === 'page' && this.tabView?.getVisible() ? pageOf(this.tabView) : undefined;
+      to === 'popover' && this.popoverShown ? pageOf(this.popover) : to === 'devtools' && tools ? pageOf(tools.view) : to === 'page' && this.tabView?.getVisible() ? pageOf(this.tabView) : undefined;
     // Sent on purpose: to the cards, they own it (only when they're shown); anywhere else, they own nothing.
     this.keysMovedOnPurpose();
     if (to === 'popover' && target) this.cardsOwner = 'you';
@@ -1632,9 +1656,9 @@ export class AppWindow {
     (target ?? pageOf(this.shell))?.focus();
   }
 
-  /** Whether a find bar or permission prompt shows over the page (it's one of F6's regions). */
+  /** Whether a find bar or permission prompt shows over the page (it's one of F6's regions): not under the page's card. */
   get popoverShown(): boolean {
-    return !this.window.isDestroyed() && this.popover.getVisible();
+    return !this.window.isDestroyed() && this.popover.getVisible() && this.popoverCover() !== 'yours';
   }
 
   /** Which of the window's views has the keyboard, as F6 counts regions. */
@@ -1738,8 +1762,8 @@ export class AppWindow {
   showFloating(floating: FloatingView): void {
     this.closeFloating();
     this.floating = floating;
-    // Opened while a page's card is up, it goes over the card.
-    this.floatingOver = this.cardsOn.length > 0 ? floating.view : null;
+    // Opened while a page's card is up, it goes over the card. (Under Peek it isn't seen, and Peek's card stays where it is.)
+    this.floatingOver = this.cardsOn.length > 0 && !this.peekOnScreen ? floating.view : null;
     this.window.contentView.addChildView(floating.view, this.window.contentView.children.indexOf(this.overlay));
     this.placeCards();
     this.placementChanged();
@@ -1867,11 +1891,13 @@ export class AppWindow {
    * and nothing the page draws is over it. A page off screen has none, nor one the frame explains, nor one whose picture
    * moves or that grows out of Peek: it's back with its page.
    *
-   * Who is asking is the card's top line, and nobody answers a card they can't see (#797): what you open yourself goes
-   * over the card and the card waits (`cardWaits`); what was there goes under it. Over it: the command bar, the
-   * extensions and downloads lists, an extension's popup, and the sidebar out over the pages. Under it: the popover's
-   * cards (find among them: it's meant to stay open), the menu under a field, a hover preview, and a list or popup that
-   * was open as the page asked, which goes. A page under Peek keeps its card just above it, under Peek.
+   * Who is asking is the card's top line, and nobody answers a card they can't see (#797): what you open yourself, and any
+   * box of Chord's that takes a secret or a yes of yours (the sign-in box, passkey, unlock, save password), goes over the
+   * card, and the card waits (`cardWaits`). Over it: the command bar, the extensions and downloads lists, an extension's
+   * popup, the sidebar out over the pages, and the popover while it holds such a box. Under it: the popover's other cards
+   * (find among them: it's meant to stay open), the menu under a field, a hover preview, and a list or popup that was
+   * open as the page asked, which goes. What's under it, even in part, takes no click (`popoverCover`). A page under Peek
+   * or under another that fills the screen keeps its card just above it.
    */
   placeCards(): void {
     if (this.window.isDestroyed() || !this.cardOver) return;
@@ -1887,17 +1913,27 @@ export class AppWindow {
     const came = next.some((n) => !this.cardsOn.includes(n.card));
     for (const card of this.cardsOn) if (!next.some((n) => n.card === card)) takeCardOff(root, card);
     const popup = this.floating?.view;
-    const under = [this.popover, this.menuView, this.preview, popup === this.floatingOver ? null : popup].filter((v): v is WebContentsView => Boolean(v));
-    const over = [this.overlayVisible && !this.peekOnScreen ? this.overlay : null, popup && popup === this.floatingOver ? popup : null].filter((v): v is WebContentsView => Boolean(v));
+    const there = (views: (View | null | undefined)[]) => views.filter((v): v is View => Boolean(v));
+    const under = there([this.popoverOver ? null : this.popover, this.menuView, this.preview, popup === this.floatingOver ? null : popup]);
+    const over = there([this.overlayVisible && !this.peekOnScreen ? this.overlay : null, this.popoverOver ? this.popover : null, popup && popup === this.floatingOver && !this.peekOnScreen ? popup : null]);
     for (const { page, card, corners } of next) {
-      if (this.shellRaised || (this.peekOnScreen && page !== this.peekView)) putCardOn(root, page, card, corners);
+      if (this.shellRaised || this.coveredPage(page)) putCardOn(root, page, card, corners);
       else putCardAbove(root, page, card, corners, under, over);
     }
     this.cardsOn = next.map((n) => n.card);
-    // A list that was open as a page starts to ask goes.
-    if (came && this.overlayVisible && this.overlayList && !this.peekOnScreen) this.closeOverlay(this.overlaySeq, true);
+    // A list that was open as a page starts to ask goes, and hears that it did.
+    if (came && this.overlayVisible && this.overlayList && !this.peekOnScreen) {
+      const seq = this.overlaySeq;
+      this.closeOverlay(seq, true);
+      send(this.overlay.webContents, 'overlay:dismiss', { seq });
+    }
     this.noteCovered();
     this.placementChanged();
+  }
+
+  /** A page you don't see for what's in front of it: a pane under Peek, or beside a page that fills the screen. */
+  private coveredPage(view: View): boolean {
+    return (this.peekOnScreen && view !== this.peekView) || (this.pageFullScreen && view !== this.tabView);
   }
 
   /** The card on the page you're on: Peek's, or the focused tab's. */
@@ -1916,7 +1952,45 @@ export class AppWindow {
     const card = this.cardOver?.(contents);
     if (!card || !this.cardsOn.includes(card)) return false;
     if (this.shellRaised || (this.overlayVisible && !this.peekOnScreen) || this.popupOverCards) return true;
-    return this.peekOnScreen && contents !== this.peekContents;
+    if (this.popoverOver && this.overlaps(this.popover, card)) return true;
+    const page = this.peekOnScreen ? this.peekView : this.tabView;
+    return (this.peekOnScreen || this.pageFullScreen) && contents !== (page ? pageOf(page) : undefined);
+  }
+
+  /**
+   * Whether a page's card lies over the popover's cards, even in part: `yours` the card of the page you're on, `beside`
+   * only another's. Under either they take no click; under yours no key either, and none is given to them.
+   */
+  popoverCover(): Cover {
+    return this.coverOf(this.popover);
+  }
+
+  /** The same for the menu under a sign-in field. */
+  menuCover(): Cover {
+    return this.menuView ? this.coverOf(this.menuView) : null;
+  }
+
+  private coverOf(view: View): Cover {
+    const yours = this.cardOnPage();
+    if (yours && this.overlaps(yours, view)) return 'yours';
+    return this.cardsOn.some((card) => this.overlaps(card, view)) ? 'beside' : null;
+  }
+
+  /** Whether `top` is drawn over `view`, both shown. */
+  private overlaps(top: View, view: View): boolean {
+    const stack = this.window.contentView.children;
+    if (!(top as WebContentsView).getVisible() || !(view as WebContentsView).getVisible() || stack.indexOf(top) <= stack.indexOf(view)) return false;
+    const a = (top as WebContentsView).getBounds();
+    const b = (view as WebContentsView).getBounds();
+    return a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
+  }
+
+  /** Browser's word: whether a box that takes a secret or a yes of yours is among the popover's cards. */
+  setPopoverOver(over: boolean): void {
+    if (this.popoverOver === over || this.window.isDestroyed()) return;
+    this.popoverOver = over;
+    this.placeCards();
+    this.noteCovered();
   }
 
   /** A press on a card that waits under an extension's popup: outside the popup, so it goes, as with any such press. */
@@ -1926,36 +2000,20 @@ export class AppWindow {
 
   /** An extension's popup you opened is over the cards. It has no size until its page says: every card waits. */
   private get popupOverCards(): boolean {
-    return Boolean(this.floating && this.floating.view === this.floatingOver);
+    return Boolean(this.floating && this.floating.view === this.floatingOver && !this.peekOnScreen);
   }
 
-  /** Whether a page's card is over the popover's cards now. */
-  private popoverUnderCard(): boolean {
-    if (this.cardsOn.length === 0 || !this.popover.getVisible()) return false;
-    const stack = this.window.contentView.children;
-    const at = stack.indexOf(this.popover);
-    const b = this.popover.getBounds();
-    return this.cardsOn.some((card) => {
-      const c = card.getBounds();
-      return stack.indexOf(card) > at && b.x < c.x + c.width && c.x < b.x + b.width && b.y < c.y + c.height && c.y < b.y + b.height;
-    });
-  }
+  private coveredWas = 'null null';
 
-  private popoverWasUnder = false;
-
-  /**
-   * The popover went under a page's card, or came out from under it: its cards take no click for a moment (#765). Under
-   * it they have no keyboard either, so nothing is typed where it can't be seen; one that asks for it has it after.
-   */
+  /** The popover's cards, or the menu's, went under a page's card or came out: they take no click for a moment (#765). */
   private noteCovered(): void {
-    const under = this.popoverUnderCard();
-    if (under === this.popoverWasUnder) return;
-    this.popoverWasUnder = under;
-    if (under && this.cardsOwner === 'ask') this.pendingOwner = 'ask';
+    const now = `${this.popoverCover()} ${this.menuCover()}`;
+    if (now === this.coveredWas) return;
+    this.coveredWas = now;
     this.popoverMoves++;
     this.onPopoverMoved?.();
-    // Once the card that went has given the keyboard back to its page (page-dialog-card.ts).
-    if (!under) queueMicrotask(() => this.takePendingKeys());
+    // Once a card that went has given the keyboard back to its page (page-dialog-card.ts).
+    queueMicrotask(() => this.takePendingKeys());
   }
 
   private placeMenu(): void {
@@ -1965,10 +2023,11 @@ export class AppWindow {
     if (at) {
       place(view, at);
       if (!view.getVisible()) {
-        // Just above the popover, which moves in the stack (Peek): the menu is never under a card.
+        // Just above the popover, which moves in the stack (Peek): the menu is never under one of its cards. With the
+        // popover over a page's card, the menu stays under that card.
         const root = this.window.contentView;
         root.removeChildView(view);
-        root.addChildView(view, root.children.indexOf(this.popover) + 1);
+        root.addChildView(view, root.children.indexOf(this.popover) + (this.popoverOver ? 0 : 1));
         this.noteKeysWere();
         view.setVisible(true);
         this.noteFloatingFocus('menuShown');

@@ -129,7 +129,7 @@ const INPUT_LISTENERS: Record<string, (typeof CHECKS | Exempt | Gap)[]> = {
   // #621: a popup right after your click or key isn't counted against the page's cap; the assistant's input never counts.
   'popup-cap.ts': [CHECKS, CHECKS],
   'tabs.ts': [CHECKS, CHECKS],
-  'window.ts': ["the popover's card (Chord's UI): never an agent's page"],
+  'window.ts': ["the popover's card and the menu (Chord's UI): never an agent's page", "the same, keys: only dropped under a page's card (#797)"],
 };
 
 describe('agent input: every input listener in main is classified', () => {

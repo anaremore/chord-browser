@@ -48,7 +48,7 @@ import {
   TriangleAlert,
   X,
 } from 'lucide-react';
-import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type Ref, type RefObject } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode, type Ref, type RefObject } from 'react';
 import { AgentCardBody } from '../shared/AgentCard';
 import { Favicon } from '../shared/Favicon';
 import { EMPTY_PASSPHRASE, PassphraseStep, passphraseReady, type PassphraseValue } from '../shared/PassphraseStep';
@@ -1370,16 +1370,18 @@ const cardsShown = (state: PopoverState): string =>
 /**
  * A page can bring a card, or take one away, as you click: what's under the pointer then is another card's button (#765). So
  * the cards take no clicks for a moment once what's there changed, counted from when it's drawn. Keys are as ever: they go to
- * what has the focus, which no card coming or going moves.
+ * what has the focus, which no card coming or going moves. Under a page's own card (`covered`, #797) they stay that way
+ * until it goes.
  *
  * Limits: a page that keeps cards coming keeps them from being clicked (nothing is allowed meanwhile, and keys work); and one
  * frame is no proof that it was shown, should a page hold up the graphics process.
  */
-function useSettling(root: RefObject<HTMLDivElement | null>, cards: string): void {
+function useSettling(root: RefObject<HTMLDivElement | null>, cards: string, covered: boolean): void {
   useLayoutEffect(() => {
     const el = root.current;
     if (!el) return;
     el.setAttribute('data-settling', '');
+    if (covered) return;
     let timer: number | undefined;
     const frame = requestAnimationFrame(() => {
       timer = window.setTimeout(() => el.removeAttribute('data-settling'), SETTLE_MS);
@@ -1388,8 +1390,29 @@ function useSettling(root: RefObject<HTMLDivElement | null>, cards: string): voi
       cancelAnimationFrame(frame);
       window.clearTimeout(timer);
     };
-  }, [root, cards]);
+  }, [root, cards, covered]);
 }
+
+/**
+ * Nothing of a card that's covered can be used, even the part that shows (#797): a button of it may ask what's under the
+ * page's words. A click is refused however it comes (a screen reader's press too), and so is a key, but for what leaves
+ * and what moves about. Find beside another pane's card keeps its keys: it asks nothing.
+ */
+const usable = (covered: PopoverState['covered']) => ({
+  'data-covered': covered ?? undefined,
+  onClickCapture: (e: MouseEvent) => {
+    if (!covered) return;
+    e.preventDefault();
+    e.stopPropagation();
+  },
+  onKeyDownCapture: (e: KeyboardEvent) => {
+    if (!covered || e.ctrlKey || e.metaKey || e.altKey || e.key === 'Tab' || /^F\d/.test(e.key)) return;
+    const find = e.target instanceof Element && Boolean(e.target.closest('[role="search"]'));
+    if (find && (covered === 'beside' || e.key === 'Escape')) return;
+    e.preventDefault();
+    e.stopPropagation();
+  },
+});
 
 /**
  * A card that never takes the keyboard is announced. A live region only speaks a change it saw while on screen, and the view is
@@ -1444,7 +1467,7 @@ export function Popover({ info: infoSource, state: stateSource, menuOnly = false
 
   const { style, appearance } = chordStyle(state.theme ? { theme: state.theme } : null, info, state.interface);
 
-  useSettling(root, cardsShown(state));
+  useSettling(root, cardsShown(state), state.covered !== null);
 
   // What the card asks, by its own title: a site card's and a step card's are their questions (#112).
   const card = menuOnly ? null : state.agentCard;
@@ -1456,13 +1479,13 @@ export function Popover({ info: infoSource, state: stateSource, menuOnly = false
   useRootColorScheme(appearance);
   if (menuOnly)
     return (
-      <div ref={root} className={`${styles.root} ${styles.menuRoot}`} style={style}>
+      <div ref={root} className={`${styles.root} ${styles.menuRoot}`} style={style} {...usable(state.covered)}>
         {menu && <PasswordMenuCard key={menu.id} menu={menu} platform={info.platform} />}
       </div>
     );
   return (
     // A click while they settle doesn't take the keyboard from a field either.
-    <div ref={root} className={styles.root} style={style} onMouseDown={(e) => 'settling' in e.currentTarget.dataset && e.preventDefault()}>
+    <div ref={root} className={styles.root} style={style} onMouseDown={(e) => 'settling' in e.currentTarget.dataset && e.preventDefault()} {...usable(state.covered)}>
       {/* Politely: the card waits for you. */}
       <p className="sr-only" role="status" aria-live="polite">
         {[agentSaid, linkSaid].filter(Boolean).join(' ')}

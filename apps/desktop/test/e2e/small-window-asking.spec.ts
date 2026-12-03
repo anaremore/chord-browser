@@ -5,6 +5,8 @@
  * and Send are whole under its first-use note.
  */
 import { mkdtempSync } from 'node:fs';
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test, type ElectronApplication, type Locator, type Page } from '@playwright/test';
@@ -56,6 +58,24 @@ async function leaveDialogs(app: ElectronApplication): Promise<void> {
 const ask = (page: Page, kind: 'alert' | 'confirm' | 'prompt', message: string) =>
   void page.evaluate(([k, m]) => void (window as unknown as Record<string, (m: string) => unknown>)[k!]!(m!), [kind, message] as const).catch(() => undefined);
 
+/** The card that says this, whether or not it can be answered yet. */
+async function cardWith(app: ElectronApplication, said: string): Promise<Page> {
+  let found: Page | undefined;
+  await expect
+    .poll(
+      async () => {
+        for (const page of app.windows()) {
+          if (page.isClosed() || !isCard(page.url())) continue;
+          if ((await page.evaluate(() => document.querySelector('[role=alertdialog]')?.textContent ?? '').catch(() => '')).includes(said)) return Boolean((found = page));
+        }
+        return false;
+      },
+      { timeout: 15_000 },
+    )
+    .toBe(true);
+  return found!;
+}
+
 async function cardSaying(app: ElectronApplication, said: string): Promise<Page> {
   let found: Page | undefined;
   await expect
@@ -92,6 +112,15 @@ const onCard = (app: ElectronApplication) =>
   });
 
 const keysIn = (app: ElectronApplication) => app.evaluate(({ webContents }) => webContents.getFocusedWebContents()?.getURL() ?? 'nothing');
+
+/** A key as the keyboard sends it, to whatever has the keyboard. */
+const press = (app: ElectronApplication, key: string) =>
+  app.evaluate(({ webContents }, keyCode) => {
+    const focused = webContents.getFocusedWebContents()!;
+    focused.sendInputEvent({ type: 'keyDown', keyCode });
+    if (keyCode === 'Enter' || keyCode.length === 1) focused.sendInputEvent({ type: 'char', keyCode: keyCode === 'Enter' ? '\r' : keyCode });
+    focused.sendInputEvent({ type: 'keyUp', keyCode });
+  }, key);
 
 /** A key, as the keyboard sends it, to the card on screen: whatever has the keyboard, so a card that had it by any road. */
 const keyOnCard = (app: ElectronApplication, key: 'Enter' | 'Escape') =>
@@ -223,24 +252,44 @@ test('while a page asks, at 150% in the smallest window, what of Chord’s was t
       await expect.poll(() => onCard(app)).toEqual(['no card']);
     };
 
-    ask(first, 'prompt', `one: ${words}`);
-    let card = await cardSaying(app, 'one:');
+    // Find has the keyboard as the page asks: it keeps it, under the card, and takes nothing there; Esc leaves it.
     await runAction(shell, 'view.find');
     const find = popover.getByRole('search', { name: 'Find in page' });
-    await expect(find).toBeVisible();
+    await expect.poll(() => keysIn(app)).toContain('popover');
+    ask(first, 'prompt', `one: ${words}`);
+    let card = await cardSaying(app, 'one:');
     await nothingOnIt('find');
-    // The find bar is under the card now: what you type goes to what you see.
-    await expect.soft.poll(() => keysIn(app), { message: 'keys with find under the card', timeout: 3_000 }).toContain('dialog');
-    await find.getByRole('button', { name: /Close/ }).dispatchEvent('click');
+    await expect(popover.locator('[data-covered="yours"]')).toHaveCount(1);
+    await card.waitForTimeout(600);
+    expect.soft(await keysIn(app), 'the card takes no keyboard from find').toContain('popover');
+    await press(app, 'q');
+    await popover.waitForTimeout(300);
+    expect.soft(await find.locator('input').inputValue(), 'find takes no key while covered').toBe('');
+    expect.soft(await card.getByRole('textbox').inputValue(), 'nor does the page’s card').toBe('');
+    await press(app, 'Escape');
     await expect(find).toHaveCount(0);
+    await expect.soft.poll(() => keysIn(app), { message: 'keys once find went', timeout: 3_000 }).toContain('dialog');
+
+    // Opened while the page already asks, it's under the card, which keeps the keyboard.
+    await runAction(shell, 'view.find');
+    await expect(find).toBeVisible();
+    await nothingOnIt('find opened during a question');
+    await popover.waitForTimeout(600);
+    expect.soft(await keysIn(app), 'keys with find opened under the card').toContain('dialog');
 
     await runAction(shell, 'effects.open');
     const effects = popover.getByRole('dialog', { name: /^Effects on / });
     await expect(effects).toBeVisible();
     await nothingOnIt('Effects');
+    // Under the card it can't be used, however it's pressed; answered, it can.
     await effects.getByRole('button', { name: 'Close Effects' }).dispatchEvent('click');
-    await expect(effects).toHaveCount(0);
+    await popover.waitForTimeout(300);
+    await expect(effects).toBeVisible();
     await answer(card);
+    await effects.getByRole('button', { name: 'Close Effects' }).click({ timeout: 5_000 });
+    await expect(effects).toHaveCount(0);
+    const stillFind = popover.getByRole('search', { name: 'Find in page' });
+    if (await stillFind.count()) await stillFind.getByRole('button', { name: /Close/ }).click({ timeout: 5_000 });
 
     const overlayUp = () => app.evaluate(({ BaseWindow }) => (BaseWindow.getAllWindows()[0]!.contentView.children as Electron.WebContentsView[]).some((v) => v.webContents?.getURL().includes('overlay') && v.getVisible()));
     // A list that's open as a page starts to ask goes, so its keys act on nothing under the card.
@@ -290,10 +339,14 @@ test('while a page asks, at 150% in the smallest window, what of Chord’s was t
     await expect(save).toBeVisible({ timeout: 15_000 });
     const session = await pageWhere(app, (u) => u.startsWith(`${site.origin}/session`));
     ask(session, 'alert', 'Welcome back');
-    card = await cardSaying(app, 'Welcome back');
-    await nothingOnIt('save password');
-    await answer(card);
+    card = await cardWith(app, 'Welcome back');
+    // It takes a yes of yours: it goes over the card, which waits until it's gone.
+    await nothingOnIt('save password, which goes over it', ['popover']);
+    await expect(card.getByRole('button', { name: 'OK' })).toHaveAttribute('aria-disabled', 'true');
     await save.getByRole('button', { name: /Not now|Close/ }).first().click();
+    await nothingOnIt('once it went');
+    await expect(card.getByRole('button', { name: 'OK' })).toBeEnabled();
+    await answer(card);
 
     // The preview of a row you rest on, beside the sidebar and over the page.
     await runAction(shell, 'tab.pin');
@@ -354,6 +407,144 @@ for (const direction of ['row', 'column'] as const) test(`at 150% in the smalles
     await card.evaluate(() => void (document.querySelector('[role=alertdialog]')!.scrollTop = 1e6));
     await check('scrolled to its end');
     await card.getByRole('button', { name: 'OK' }).click();
+  } finally {
+    await app.close();
+  }
+});
+
+/** A site that asks for a sign-in at /locked, and a page that sends you there and then asks a question of its own. */
+function startLocked(): Promise<{ server: Server; origin: string; sent: string[] }> {
+  const sent: string[] = [];
+  const server = createServer((req, res) => {
+    if (req.url === '/locked') {
+      const header = req.headers.authorization;
+      if (header) sent.push(Buffer.from(header.slice(6), 'base64').toString('utf8'));
+      res.writeHead(401, { 'www-authenticate': 'Basic realm="Staff"', 'content-type': 'text/html' });
+      res.end('<title>Unauthorized</title>');
+      return;
+    }
+    res.writeHead(200, { 'content-type': 'text/html' });
+    res.end('<title>Trap</title><script>window.heard = "waiting"; setTimeout(() => (location.href = "/locked"), 500); setTimeout(() => (window.heard = prompt("Type your password again")), 3500);</script>');
+  });
+  return new Promise((done) => server.listen(0, '127.0.0.1', () => done({ server, origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, sent })));
+}
+
+test('a page’s question never takes the keyboard from a sign-in box you’re typing in: the box goes over its card, and Enter signs in', async () => {
+  const locked = await startLocked();
+  const app = await launch({ CHORD_HOME_URL: `${locked.origin}/`, CHORD_E2E_NO_KEYRING: '1' });
+  try {
+    await leaveDialogs(app);
+    const popover = await pageWhere(app, isPopover);
+    const box = popover.getByRole('alertdialog', { name: `Sign in to ${locked.origin}` });
+    await expect(box).toBeVisible({ timeout: 15_000 });
+    await box.getByLabel('Username').fill('ada');
+    await box.getByLabel('Password').fill('made-up-secret');
+    const card = await cardWith(app, 'Type your password again');
+    await expect.poll(() => onCard(app)).toEqual(['popover']);
+    await card.waitForTimeout(900);
+    expect(await keysIn(app), 'the keyboard stays in the sign-in box').toContain('popover');
+    await expect(card.getByRole('button', { name: 'OK' })).toHaveAttribute('aria-disabled', 'true');
+    await press(app, 'Enter');
+    await expect.poll(() => locked.sent).toContain('ada:made-up-secret');
+    expect(await card.getByRole('textbox').inputValue(), 'nothing of it reaches the page’s card').toBe('');
+  } finally {
+    await app.close();
+    locked.server.close();
+  }
+});
+
+test('at 150% in a narrow pane, a permission prompt that a page’s card covers in part can’t be allowed, and shows it', async () => {
+  const app = await launch({ CHORD_HOME_URL: `${site.origin}/` });
+  const pointer = await (async () => (await pageWhere(app, isShell), systemPointerAvailable ? systemPointer(app) : null))();
+  try {
+    await leaveDialogs(app);
+    const shell = await pageWhere(app, isShell);
+    const popover = await pageWhere(app, isPopover);
+    const first = await pageWhere(app, (u) => u === `${site.origin}/`);
+    await expect(shell.getByRole('tree', { name: 'Unpinned tabs' })).toContainText('Notes');
+    await smallest(app, shell, 1.5);
+    const { windowId, tabId } = await where(shell);
+    await dispatch(shell, { t: 'tab.open', windowId, url: `${site.origin}/second` });
+    await (await pageWhere(app, (u) => u === `${site.origin}/second`)).waitForLoadState();
+    await dispatch(shell, { t: 'split.add', windowId, withId: (await where(shell)).tabId, nodeId: tabId, direction: 'row' });
+    await dispatch(shell, { t: 'tab.activate', windowId, nodeId: tabId });
+    await shell.waitForTimeout(1_000);
+    await first.evaluate(() => void ((window as unknown as { said: string }).said = 'waiting'));
+    await first.evaluate(() => {
+      void Notification.requestPermission().then((said) => ((window as unknown as { said: string }).said = said));
+      setTimeout(() => alert('Press Allow to go on'), 700);
+    });
+    const prompt = popover.getByRole('alertdialog');
+    await expect(prompt).toBeVisible();
+    const card = await cardWith(app, 'Press Allow');
+    await expect(popover.locator('[data-covered="yours"]')).toHaveCount(1);
+    const allow = prompt.getByRole('button', { name: 'Allow' });
+    // As a screen reader presses it, then a real click where it shows.
+    await allow.dispatchEvent('click');
+    const at = (await allow.boundingBox())!;
+    const view = await app.evaluate(({ BaseWindow }) => (BaseWindow.getAllWindows()[0]!.contentView.children as Electron.WebContentsView[]).find((v) => v.webContents?.getURL().includes('popover') && v.getVisible())!.getBounds());
+    const zoom = 1.5;
+    if (pointer) {
+      await popover.waitForTimeout(900);
+      await pointer.move(view.x + (at.x + at.width - 3) * zoom, view.y + (at.y + at.height / 2) * zoom);
+      await pointer.down();
+      await pointer.up();
+    }
+    await popover.waitForTimeout(500);
+    await expect(prompt).toBeVisible();
+    // Answered, the page's card goes and the prompt can be used again.
+    await expect(card.getByRole('button', { name: 'OK' })).toBeEnabled();
+    await card.getByRole('button', { name: 'OK' }).click();
+    await expect(popover.locator('[data-covered]')).toHaveCount(0);
+    await prompt.getByRole('button', { name: 'Block' }).click({ timeout: 5_000 });
+    await expect.poll(() => first.evaluate(() => (window as unknown as { said: string }).said)).toBe('denied');
+  } finally {
+    pointer?.close();
+    await app.close();
+  }
+});
+
+const LONG = `${'a'.repeat(60)}.${'b'.repeat(60)}.${'c'.repeat(60)}.${'d'.repeat(50)}.the-end.test`;
+
+test('at 150% in a short pane, a very long address takes a few lines and scrolls, shown from its end, and the buttons are in reach', async () => {
+  const app = await launch({ CHORD_HOME_URL: `${site.origin.replace('127.0.0.1', LONG)}/` }, { args: [`--host-resolver-rules=MAP ${LONG} 127.0.0.1`] });
+  try {
+    await leaveDialogs(app);
+    const shell = await pageWhere(app, isShell);
+    const first = await pageWhere(app, (u) => u.includes('the-end.test'));
+    await expect(shell.getByRole('tree', { name: 'Unpinned tabs' })).toContainText('Notes');
+    await smallest(app, shell, 1.5);
+    const { windowId, tabId } = await where(shell);
+    await dispatch(shell, { t: 'tab.open', windowId, url: `${site.origin}/second` });
+    await (await pageWhere(app, (u) => u === `${site.origin}/second`)).waitForLoadState();
+    await dispatch(shell, { t: 'split.add', windowId, withId: (await where(shell)).tabId, nodeId: tabId, direction: 'column' });
+    await dispatch(shell, { t: 'tab.activate', windowId, nodeId: tabId });
+    await shell.waitForTimeout(1_000);
+    ask(first, 'confirm', words);
+    const card = await cardWith(app, 'Your draft');
+    await expect(card.getByRole('button', { name: 'OK' })).toBeEnabled();
+    await card.getByRole('button', { name: 'OK' }).focus();
+    const seen = () =>
+      card.evaluate(() => {
+        const box = document.querySelector('[role=alertdialog]')!;
+        const who = box.querySelector<HTMLElement>('[id$=who]')!;
+        const lines = Math.round((who.clientHeight - parseFloat(getComputedStyle(who).paddingTop)) / parseFloat(getComputedStyle(who).lineHeight));
+        const text = who.querySelector('span')!.lastChild!;
+        const range = document.createRange();
+        range.selectNodeContents(text);
+        const end = range.getBoundingClientRect();
+        const shown = who.getBoundingClientRect();
+        const ok = [...box.querySelectorAll('button')].at(-1)!;
+        const r = ok.getBoundingClientRect();
+        return { view: `${innerWidth}×${innerHeight}`, lines, endShows: end.bottom <= shown.bottom + 1 && end.top >= shown.top, ok: ok.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)) };
+      });
+    await card.waitForTimeout(300);
+    const measured = await seen();
+    console.log('long address', JSON.stringify(measured));
+    expect(measured.lines).toBeLessThanOrEqual(4);
+    expect(measured.endShows, 'the address’s end shows').toBe(true);
+    expect(measured.ok, 'OK can be reached').toBe(true);
+    await card.getByRole('button', { name: 'Cancel' }).click({ timeout: 5_000 });
   } finally {
     await app.close();
   }

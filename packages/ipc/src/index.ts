@@ -981,9 +981,17 @@ export interface PageDialogState {
   shown: number;
 }
 
+/**
+ * Whether a page's card (#240) lies over a view of Chord's cards, even in part: `yours` the card of the page you're on,
+ * `beside` only another pane's.
+ */
+export type PopoverCover = 'yours' | 'beside' | null;
+
 export interface PopoverState {
   /** Goes up as the cards are moved or come out from under something: they take no clicks for a moment, as when one comes or goes (#765). */
   moves: number;
+  /** Under a page's card they take no click; under yours no key but Esc, and find's own beside another's (#797). */
+  covered: PopoverCover;
   theme: ChordThemeSpec | null;
   interface: InterfaceSettings;
   find: FindState | null;

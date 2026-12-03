@@ -90,7 +90,7 @@ import { Extensions } from './extensions';
 import type { WebStore } from './extensions/webstore';
 import { FindInPage } from './find';
 import { send } from './ipc';
-import { PageDialogCards, placePopupCard } from './page-dialog-card';
+import { PageDialogCards, placePopupCard, windowCardDeps } from './page-dialog-card';
 import { PageDialogs, startsAfresh } from './page-dialogs';
 import { lastGestureIn } from './popup-cap';
 import { userTabCatching } from './control/user-watch';
@@ -512,10 +512,7 @@ export class Browser {
     this.dialogCards = new PageDialogCards({
       uiSession: options.uiSession,
       place: (contents) => this.placeDialogCard(contents),
-      // The page has it, or (in a Chord window in front) nobody you see does.
-      mayTakeKeys: (contents) => contents.isFocused() || Boolean(this.windowFor(contents)?.givesKeysTo(contents)),
-      waits: (contents) => Boolean(this.windowFor(contents)?.cardWaits(contents)),
-      pressed: (contents) => this.windowFor(contents)?.pressedUnder(),
+      ...windowCardDeps((contents) => this.windowFor(contents)),
       stateFor: (contents) => this.dialogStateFor(contents),
       wire: (card) => {
         attachShortcuts(card, this.keyboard);
@@ -1836,6 +1833,7 @@ export class Browser {
     const shown = this.peeks.contents(w) ?? w.activeTabContents;
     return {
       moves: w.popoverMoves,
+      covered: w.popoverCover(),
       theme: model ? (state.chords[model.activeChordId]?.theme ?? null) : null,
       interface: state.settings.interface,
       find: find && find.target === shown ? find.state : null,
@@ -2149,9 +2147,11 @@ export class Browser {
       }
     }
     const popover = this.popoverState(w);
+    // A box that takes a secret or a yes of yours goes over a page's card, and the card waits (#797).
+    w.setPopoverOver(Boolean(popover.auth || popover.passkey || popover.passwordsUnlock || popover.passwordSave));
     // Centered only while the connect card is all it shows: find and the page's prompts keep their corner.
     // The password menu counts as something else it shows (it hangs from its field, not the page's top).
-    const { agentCard, moves: _moves, theme: _theme, interface: _interface, ...others } = popover;
+    const { agentCard, moves: _moves, covered: _covered, theme: _theme, interface: _interface, ...others } = popover;
     w.setPopoverCentered(Boolean(agentCard) && Object.values(others).every((v) => !v));
     // Whether it has a card at all, from here, not from the size the popover reports late (#245, Neon's B1). The
     // password menu is the menu's own view, not a card.
@@ -2189,6 +2189,8 @@ export class Browser {
 
   /** Your answer, in that page's own card: it reaches no other page's question. */
   answerPageDialog(card: WebContents, id: number, answer: { ok: boolean; text: string; stop: boolean }): void {
+    // With something over the card, it can't be answered: the card is yours to answer again (#797).
+    if (!this.dialogCards.mayAnswer(card)) throw new Error('dialog:answer: the card waits under something');
     const contents = this.dialogCards.pageOf(card);
     if (contents) this.pageDialogs.respond(contents, id, answer);
   }
@@ -2392,6 +2394,7 @@ export class Browser {
     const model = state.windows[w.id];
     return {
       moves: 0,
+      covered: w.menuCover(),
       theme: model ? (state.chords[model.activeChordId]?.theme ?? null) : null,
       interface: state.settings.interface,
       find: null,

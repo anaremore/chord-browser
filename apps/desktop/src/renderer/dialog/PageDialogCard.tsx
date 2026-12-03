@@ -121,7 +121,10 @@ function Card({ dialog, shown }: { dialog: PageDialog; shown: number }) {
         {announced && <Who who={dialog.who} kind={dialog.kind} />}
       </p>
       <p id={`${ids}-who`} className={styles.who}>
-        <Who who={dialog.who} kind={dialog.kind} />
+        {/* One box of its own: in a short page it scrolls, shown from its end (PageDialogCard.module.css). */}
+        <span>
+          <Who who={dialog.who} kind={dialog.kind} />
+        </span>
       </p>
       {/* One that scrolls can be scrolled from the keyboard. */}
       <p ref={message} id={`${ids}-message`} className={styles.message} dir="auto" {...(scrolls ? { tabIndex: 0, role: 'group', 'aria-label': 'Message' } : {})}>

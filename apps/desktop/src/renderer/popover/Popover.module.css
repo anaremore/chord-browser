@@ -18,6 +18,12 @@
   color: var(--color-fg);
 }
 
+/* Under a page's own card, even in part: it can't be used, and looks it (as a button that waits). */
+.root[data-covered] > * {
+  pointer-events: none;
+  opacity: 0.45;
+}
+
 /* A card came, went or moved: no clicks for a moment (Popover.tsx' useSettling). */
 .root[data-settling]:not(.menuRoot) > * {
   pointer-events: none;
