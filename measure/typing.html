@@ -1,0 +1,4 @@
+<!doctype html><title>Typing</title><style>body{font:16px sans-serif}textarea{width:90%;height:300px}</style><textarea autofocus></textarea><script>
+const box = document.querySelector('textarea'); box.focus();
+box.addEventListener('input', () => requestAnimationFrame(() => requestAnimationFrame(() => painted(performance.timeOrigin + performance.now()))));
+</script>
