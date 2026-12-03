@@ -16,11 +16,15 @@ export const MEMORY = [2, 1, 128] as const;
 
 export const SPEECH = 0.15;
 
+/** The longest the detector is waited for, in ms. A 10 s piece took at most 0.3 s. */
+export const DETECT_MS = 10_000;
+
 /** The detector on one frame, with the last one's memory: how likely speech is, and what it remembers now. */
 export type Detect = (frame: Float32Array, memory: Float32Array) => Promise<{ likely: number; memory: Float32Array }>;
 
 /** True at the first frame that may be speech. The end of the sound is made whole with silence. */
 export async function hasSpeech(samples: Int16Array, detect: Detect): Promise<boolean> {
+  const until = performance.now() + DETECT_MS;
   let memory: Float32Array = new Float32Array(MEMORY[0] * MEMORY[2]);
   // A frame of its own each time: the runtime may keep it.
   let last = new Float32Array(BEFORE);
@@ -30,6 +34,8 @@ export async function hasSpeech(samples: Int16Array, detect: Detect): Promise<bo
     for (let i = 0; i < FRAME && at + i < samples.length; i++) frame[BEFORE + i] = samples[at + i]! / 32768;
     last = frame.slice(FRAME);
     const out = await detect(frame, memory);
+    // Too slow. Looked at here: the runtime works on this very thread, and no timer runs between its frames.
+    if (performance.now() > until) return true;
     // Neither a number nor one from 0 is an answer, and what isn't known to be noise is written down.
     if (!(out.likely >= 0 && out.likely < SPEECH)) return true;
     memory = out.memory;
@@ -37,13 +43,11 @@ export async function hasSpeech(samples: Int16Array, detect: Detect): Promise<bo
   return false;
 }
 
-/** The longest the detector is waited for. A 10 s piece took at most 0.3 s. */
-export const DETECT_MS = 10_000;
-
 /** Whether there's speech in a piece, as far as can be told. Only false when the detector is sure there's none: not when it isn't there (null), fails or never answers. */
 export async function speechIn(samples: Int16Array, detect: Detect | null): Promise<boolean> {
   if (!detect) return true;
   let late: ReturnType<typeof setTimeout> | undefined;
+  // One that never answers at all.
   const waited = new Promise<boolean>((resolve) => (late = setTimeout(() => resolve(true), DETECT_MS)));
   try {
     return await Promise.race([hasSpeech(samples, detect), waited]);

@@ -43,6 +43,18 @@ describe('whether there’s speech, as far as can be told', () => {
     let frames = 0;
     expect(await speechIn(sound, () => (++frames === 2 ? Promise.reject(new Error('no')) : Promise.resolve({ likely: 0, memory: new Float32Array(256) })))).toBe(true);
   });
+  it('one that’s so slow that no timer runs meanwhile: it’s speech once the time is over', async () => {
+    const now = vi.spyOn(performance, 'now');
+    let clock = 0;
+    now.mockImplementation(() => clock);
+    let frames = 0;
+    // Each frame takes a second of this very thread.
+    const slow: Detect = () => ((clock += 1000), frames++, Promise.resolve({ likely: 0, memory: new Float32Array(256) }));
+    expect([await speechIn(new Int16Array(512 * 30), slow), frames]).toEqual([true, DETECT_MS / 1000 + 1]);
+    frames = 0;
+    expect([await speechIn(new Int16Array(512 * 10), slow), frames]).toEqual([false, 10]);
+    now.mockRestore();
+  });
   it('one that never answers is waited for so long, and no longer', async () => {
     vi.useFakeTimers();
     let speech: boolean | null = null;

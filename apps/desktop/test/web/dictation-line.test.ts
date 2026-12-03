@@ -21,6 +21,7 @@ it.each<[Shown, Platform, string | null, string | null]>([
   [failed('nothing', false, 'Yeah.'), 'win32', 'Maybe heard: “Yeah.”', 'Put it in: again'],
   [failed('part', false, 'No.'), 'win32', 'Left out: “No.”', 'Put it in: again'],
   [failed('part', false, 'word '.repeat(30).trim()), 'linux', `Left out: “${'word '.repeat(12).trim()}…”`, 'Put it in: again'],
+  [failed('part', false, '𠮷'.repeat(70)), 'linux', `Left out: “${'𠮷'.repeat(60)}…”`, 'Put it in: again'],
   [failed('engine', true), 'win32', 'Chord couldn’t write that down.', 'Try again: again'],
   [failed('memory', true), 'win32', 'There isn’t enough free memory to write that down. Close something, then try again.', 'Try again: again'],
 ])('%j on %s: %s', (shown, platform, text, button) => {

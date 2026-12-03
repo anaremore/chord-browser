@@ -425,8 +425,8 @@ describe('words with no speech behind them', () => {
     expect([t.words, t.sign()]).toEqual([[[A, 'Hello.']], { is: 'off' }]);
   });
 
-  it('they go after two minutes, with Esc, with a new dictation and when Chord quits: nothing of them is put', async () => {
-    for (const end of [() => void vi.advanceTimersByTime(KEPT_MS), (t) => t.dictation.cancel('w1'), (t) => t.dictation.sleep(), (t) => t.dictation.quit()] as ((t: Awaited<ReturnType<typeof part>>) => void)[]) {
+  it('they go after two minutes, with Esc, with another chat, with a new dictation and when Chord quits: nothing of them is put', async () => {
+    for (const end of [() => void vi.advanceTimersByTime(KEPT_MS), (t) => t.dictation.cancel('w1'), (t) => t.dictation.moved('w1', 'another'), (t) => t.dictation.sleep(), (t) => t.dictation.quit()] as ((t: Awaited<ReturnType<typeof part>>) => void)[]) {
       const t = await part('No.', false);
       end(t);
       expect([t.sign(), t.dictation.again('w1'), t.words.length]).toEqual([{ is: 'off' }, false, 1]);

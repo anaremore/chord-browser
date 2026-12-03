@@ -20,6 +20,12 @@ const REFUSED: Partial<Record<Platform, string>> = { darwin: ' macOS is set not 
 /** As much of them as the line shows. */
 const LEFT = 60;
 
+/** Cut between characters, never inside one (an emoji, or a rarer Chinese one, is two of a string's units). */
+function short(words: string): string {
+  const characters = Array.from(words);
+  return characters.length > LEFT ? `${characters.slice(0, LEFT).join('').trimEnd()}…` : words;
+}
+
 export interface Line {
   text: string;
   /** `problem`: something went wrong, said at once by a screen reader. `maybe`: words to put in or not, said when it's quiet. `soon`: it's about to stop. */
@@ -35,7 +41,7 @@ export function lineFor(shown: Shown, platform: Platform): Line | null {
   if (shown.is !== 'failed') return null;
   const { why, kept, left } = shown;
   // The words themselves, so you see at a glance whether you said them.
-  if (left || why === 'part') return { text: `${why === 'nothing' ? 'Maybe heard' : 'Left out'}: “${left.length > LEFT ? `${left.slice(0, LEFT).trimEnd()}…` : left}”`, kind: 'maybe', button: { label: 'Put it in', says: 'again' } };
+  if (left || why === 'part') return { text: `${why === 'nothing' ? 'Maybe heard' : 'Left out'}: “${short(left)}”`, kind: 'maybe', button: { label: 'Put it in', says: 'again' } };
   const text = PROBLEMS[why] + (why === 'refused' ? (REFUSED[platform] ?? '') : '');
   if (why === 'refused' && DICTATION_SETTINGS[platform]) return { text, kind: 'problem', button: { label: 'Open Settings', says: 'settings' } };
   // What's kept is written down; otherwise you say it again.

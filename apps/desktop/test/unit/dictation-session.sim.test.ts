@@ -26,6 +26,8 @@ interface Microphone {
   /** Blocks in pieces with no speech in them, and blocks whose words are in the box. */
   left: Set<number>;
   put: Set<number>;
+  /** What was written for each piece, in the last try. */
+  written: Map<number, Written>;
 }
 
 /** The first block's number, so no block of sound is quiet. */
@@ -69,6 +71,15 @@ async function run(sim: Sim): Promise<void> {
   const check = (ok: boolean, what: string) => {
     if (!ok) wrong ??= what;
   };
+  /** The words for pieces with no speech in them, as they'd be offered. */
+  const leftWords = (microphone: Microphone) =>
+    [...microphone.written]
+      .filter(([, { text, speech }]) => text && !speech)
+      .sort(([a], [b]) => a - b)
+      .map(([, { text }]) => text)
+      .join(' ');
+  /** Words are in the box, and these are to be offered next. */
+  let owed: string | null = null;
   let starting: DictationPlace | null = null;
   let quit = false;
   const pieces = rng.chance(0.7);
@@ -82,7 +93,7 @@ async function run(sim: Sim): Promise<void> {
       invariant(sign(place.window) === 'asking', 'the sign before the microphone');
       invariant(open().length === 0, 'one microphone at a time');
       if (rng.chance(0.05)) throw new Error('no view');
-      const microphone: Microphone = { heard, place, finishing: false, closed: false, sent: 0, silent: new Set(), left: new Set(), put: new Set() };
+      const microphone: Microphone = { heard, place, finishing: false, closed: false, sent: 0, silent: new Set(), left: new Set(), put: new Set(), written: new Map() };
       microphones.push(microphone);
       if (rng.chance(0.05)) heard.failed('refused');
       return {
@@ -117,7 +128,11 @@ async function run(sim: Sim): Promise<void> {
           const words = speech || rng.chance(0.6);
           for (let block = first; block <= last; block++) microphones[which]!.left[speech ? 'delete' : 'add'](block);
           return new Promise<Written>((done, fail) => {
-            const says = (text: string) => done({ text: words ? text : '', speech });
+            const says = (text: string) => {
+              const written = { text: words ? text : '', speech };
+              if (!cancelled.has(session)) microphones[which]!.written.set(piece, written);
+              done(written);
+            };
             answers.push({ session, says: () => says(`${which}:${cancelled.has(session) ? 1 : 0}:${piece}:${said}`), fails: () => fail(new EngineError(rng.pick(['crashed', 'slow', 'memory', 'cant'] as const))) });
           });
         },
@@ -125,6 +140,9 @@ async function run(sim: Sim): Promise<void> {
     },
     show: (place, next) => {
       log(`  ${place.window} ${next.is}`);
+      if (owed !== null) check(next.is === 'failed' && next.why === 'part' && next.left === owed, `words with no speech behind them are offered: ${owed}`);
+      owed = null;
+      if (next.is === 'failed') check(next.left === (next.why === 'nothing' || next.why === 'part' ? leftWords(microphones.at(-1)!) : ''), `all that’s left is offered, and only then: ${next.why} ${next.left}`);
       if (next.is === 'off') signs.delete(place.window);
       // One that can't be shown ends it: it's shown as nothing, as its window is gone.
       try {
@@ -155,6 +173,7 @@ async function run(sim: Sim): Promise<void> {
       check(said.every((block) => from.left.has(block) === offered), 'what has no speech in it is only offered');
       check(said.every((block) => !from.put.has(block)), 'each in the box once');
       for (const block of said) from.put.add(block);
+      if (!offered) owed = leftWords(from) || null;
       for (let block = 0; block < from.sent / 160; block++) check(there.has(block) || from.put.has(block) || from.left.has(block) || from.silent.has(block), `block ${block} of ${from.sent / 160} was heard, and isn’t in the words`);
     },
   }, { packaged: false })!;

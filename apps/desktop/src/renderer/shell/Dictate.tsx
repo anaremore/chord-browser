@@ -20,7 +20,7 @@ export interface Dictating {
   onKeyDown(e: KeyboardEvent<HTMLTextAreaElement>): boolean;
   onKeyUp(e: KeyboardEvent<HTMLTextAreaElement>): void;
   onBlur(): void;
-  /** You typed or sent: a problem's line goes, with the sound kept for it. */
+  /** You typed, sent or pressed Esc: a problem's line goes, with the sound kept for it. */
   moveOn(): void;
 }
 
@@ -85,13 +85,23 @@ export function useDictation(has: boolean, input: RefObject<HTMLTextAreaElement 
     if (next.say) say(next.say);
     return next.swallow;
   };
+  const moveOn = () => {
+    if (shown.is === 'failed') say('cancel');
+    else if (shown.is === 'busy' || shown.is === 'unheard') setShown({ is: 'off' });
+  };
   return {
     shown,
     on,
     say,
     onKeyDown: (e) => {
       if (key(e, 'down')) return true;
-      if (!on) return false;
+      if (!on) {
+        // A problem's line, or words that are offered: the first Esc is theirs, the next a reply's or a card's.
+        if (e.key !== 'Escape' || (shown.is !== 'failed' && shown.is !== 'busy' && shown.is !== 'unheard')) return false;
+        e.preventDefault();
+        moveOn();
+        return true;
+      }
       if (e.key === 'Escape') say('cancel');
       else if (e.key === 'Enter' && shown.is === 'listening') say('done');
       // Nothing else is the box's now: not its Enter, which sends, nor a waiting card's keys.
@@ -104,10 +114,7 @@ export function useDictation(has: boolean, input: RefObject<HTMLTextAreaElement 
       if (held.current.since !== null) say('letGo');
       held.current = { letter: false, since: null };
     },
-    moveOn: () => {
-      if (shown.is === 'failed') say('cancel');
-      else if (shown.is === 'busy' || shown.is === 'unheard') setShown({ is: 'off' });
-    },
+    moveOn,
   };
 }
 

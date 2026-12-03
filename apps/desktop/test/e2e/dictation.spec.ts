@@ -235,6 +235,25 @@ test('words with no speech behind them aren’t put in the box, and are if you s
   await expect(box).toBeFocused();
 });
 
+test('words that are offered go with Esc, and a waiting card and the reply stay for the next one', async () => {
+  await open(true, undefined, HEARS_NONE);
+  await box.fill('list my tabs');
+  await press('Enter');
+  const card = panel.getByRole('group', { name: 'Asking permission' });
+  await expect(card).toBeVisible();
+  await click(panel.getByRole('button', { name: 'Dictate' }));
+  await expect(panel.getByText('0:01')).toBeVisible();
+  await press('Enter');
+  const line = panel.getByRole('paragraph').filter({ hasText: 'Maybe heard' });
+  await expect(line).toBeVisible();
+  await press('Escape');
+  await expect(line).toHaveCount(0);
+  await expect(card).toBeVisible();
+  await expect(box).toHaveValue('');
+  await press('Escape');
+  await expect(card).toHaveCount(0);
+});
+
 test('no microphone: it says so, and typing puts that away', async () => {
   test.skip(process.platform !== 'linux', 'The other runners may have a microphone.');
   await open(false);
