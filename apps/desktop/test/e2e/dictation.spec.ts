@@ -54,8 +54,7 @@ async function open(microphone: boolean, { real, live = false, worker = live ? L
   if (real) symlinkSync(real.model, model, 'junction');
   else {
     mkdirSync(model);
-    writeFileSync(join(model, 'tokens.txt'), TOKENS);
-    writeFileSync(join(model, 'encoder.data'), '');
+    for (const { name } of speechModelFor('live').files) writeFileSync(join(model, name), name === 'tokens.txt' ? TOKENS : '');
   }
   mkdirSync(join(root, 'config'));
   app = await launch(
@@ -481,6 +480,7 @@ test('both models are here: Settings says which is used, and another is used fro
 
 for (const live of [false, true]) test(`with the real model, when it’s here: what a recording says is in the box${live ? ', as it’s said' : ''}`, async () => {
   const real = { model: join(share, live ? 'speech-model-live' : 'speech-model'), sound: join(share, 'speech.wav') };
+  test.skip(process.platform === 'darwin', 'On GitHub’s Macs a sound file is a silent microphone (dictation-engine.spec.ts).');
   test.skip(!share || !existsSync(real.model) || !existsSync(real.sound), 'Needs the speech model and a recording (CHORD_E2E_SHARE).');
   test.setTimeout(120_000);
   await open(true, { real, live });

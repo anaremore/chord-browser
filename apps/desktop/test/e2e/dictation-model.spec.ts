@@ -111,6 +111,8 @@ async function open(): Promise<void> {
 
 /** A real click, the way main hears yours: Playwright's own never reaches main. */
 async function click(button: Locator, where: 'shell' | 'settings' = 'shell'): Promise<void> {
+  // Not in its first moment.
+  await expect(button).not.toHaveAttribute('aria-disabled', 'true');
   // Where it stays: the card grows and shrinks as it changes.
   await button.click({ trial: true });
   const at = (await button.boundingBox())!;
@@ -139,16 +141,17 @@ test('the card says what comes from where, nothing is asked for before Download,
   await expect(ask).toContainText('your voice never leaves it');
   const kind = await offered();
   await expect(ask.getByRole('button', { name: 'NVIDIA’s license' })).toHaveCount(kind === 'live' ? 1 : 0);
-  await expect(ask.getByRole('button', { name: 'Download' })).toBeFocused();
+  await expect(panel.getByRole('textbox', { name: 'Message' })).toBeFocused();
   await ask.screenshot({ path: join(capturesDir, 'dictation-card.png') });
   // Not now, and the box has the keyboard again.
   await click(ask.getByRole('button', { name: 'Not now' }));
   await expect(ask).toHaveCount(0);
   await expect(panel.getByRole('textbox', { name: 'Message' })).toBeFocused();
   await click(microphone());
-  // A script in the shell, with no press of yours in the last second: nothing.
-  await shell.waitForTimeout(1100);
-  await shell.evaluate((k) => (window as unknown as { chord: { dictation: { models: { act(kind: string, action: string): Promise<void> } } } }).chord.dictation.models.act(k, 'download'), kind);
+  // A script in the shell, with no press of yours in the last five seconds: nothing. (Playwright's own calls count as presses.)
+  await new Promise((done) => setTimeout(done, 5500));
+  const heard = await app.evaluate(({ webContents }, k) => webContents.getAllWebContents().find((c) => c.getURL().includes('shell'))!.executeJavaScript(`chord.dictation.models.act('${k}', 'download')`, false) as Promise<boolean>, kind);
+  expect(heard).toBe(false);
   await expect(ask).toBeVisible();
   expect([asked, existsSync(models())]).toEqual([[], false]);
 
@@ -179,8 +182,8 @@ test('it stops as Chord quits, asks nobody at the next launch, and Continue goes
   const kind = await offered();
   await click(card('Talk instead of typing').getByRole('button', { name: 'Download' }));
   await expect(card('Getting the speech model').getByRole('progressbar')).toBeVisible();
-  // The button you pressed is gone: the keys are with the one in its place.
-  await expect(card('Getting the speech model').getByRole('button', { name: 'Cancel' })).toBeFocused();
+  // The button you pressed is gone: the keys are with the card, and not with the one in its place.
+  await expect(card('Getting the speech model')).toBeFocused();
   const half = join(models(), `${DICTATION_MODEL_IDS[kind]}.part`, 'encoder.int8.onnx');
   await expect.poll(() => existsSync(half) && readFileSync(half).length).toBe(20_000);
   const began = Date.now();
@@ -213,6 +216,95 @@ test('it stops as Chord quits, asks nobody at the next launch, and Continue goes
   await expect.poll(() => readdirSync(models())).toEqual([DICTATION_MODEL_IDS[kind]]);
   await expect(card('Getting the speech model')).toHaveCount(0);
   await expect(elsewhere).toBeFocused();
+});
+
+test('the keyboard stays in the box: what you type after the shortcut is yours, and no key held down downloads anything', async () => {
+  await open();
+  const box = panel.getByRole('textbox', { name: 'Message' });
+  const press = (key: string) => shell.keyboard.press(key);
+  const ask = card('Talk instead of typing');
+  await box.fill('Dear');
+  await press('Control+Shift+KeyD');
+  await expect(ask).toBeVisible();
+  await shell.waitForTimeout(700);
+  await shell.keyboard.type(' you, ');
+  await expect(box).toHaveValue('Dear you, ');
+  // Esc puts it away, and what you typed stays.
+  await press('Escape');
+  await expect(ask).toHaveCount(0);
+  // Enter on the microphone, held: the first press opens it, and that's all.
+  await microphone().focus();
+  await shell.keyboard.down('Enter');
+  await expect(ask).toBeVisible();
+  for (let i = 0; i < 20; i++) {
+    await shell.keyboard.down('Enter');
+    await shell.waitForTimeout(50);
+  }
+  await shell.keyboard.up('Enter');
+  await expect(microphone()).toBeFocused();
+  // Once more: to the card, where Enter is nobody's yet.
+  await press('Enter');
+  await expect(ask).toBeFocused();
+  await press('Enter');
+  await expect(ask).toBeVisible();
+  expect(asked).toEqual([]);
+  // From the box, the first Tab goes to the card; its buttons come after it.
+  await ask.getByRole('button', { name: 'Not now' }).click();
+  await expect(box).toBeFocused();
+  await press('Control+Shift+KeyD');
+  await expect(ask).toBeVisible();
+  await press('Tab');
+  await expect(ask).toBeFocused();
+  await ask.getByRole('button', { name: 'Download' }).focus();
+  holds = 20_000;
+  await expect(ask.getByRole('button', { name: 'Download' })).not.toHaveAttribute('aria-disabled', 'true');
+  await shell.keyboard.down('Enter');
+  for (let i = 0; i < 5; i++) await shell.keyboard.down('Enter');
+  await shell.keyboard.up('Enter');
+  const getting = card('Getting the speech model');
+  await expect(getting).toBeVisible();
+  // ✕ puts it away, it goes on, and the microphone shows it again.
+  await getting.getByRole('button', { name: 'Close' }).click();
+  await expect(getting).toHaveCount(0);
+  await expect(box).toBeFocused();
+  await click(microphone());
+  await expect(getting).toBeVisible();
+  expect(asked.length).toBeGreaterThan(0);
+  await getting.getByRole('button', { name: 'Cancel' }).click();
+  await expect(ask).toBeVisible();
+});
+
+test('the card is the one that’s being got, also when that’s the other; in a low window the box stays whole', async () => {
+  await open();
+  await runAction(shell, 'app.settings');
+  const settings = await pageWhere(app, isSettings);
+  await settings.getByRole('navigation').getByText('Assistant', { exact: true }).click();
+  await settings.getByRole('radio', { name: 'Shows words as you talk' }).click();
+  const button = (label: string) => settings.getByRole('button', { name: `${label}: Writes when you stop` });
+  await button('Download').scrollIntoViewIfNeeded();
+  holds = 20_000;
+  await click(button('Download'), 'settings');
+  await expect(button('Cancel')).toBeVisible();
+  // The assistant off: nothing to download for, and it says why.
+  await settings.getByRole('switch', { name: 'Show the assistant' }).click();
+  await expect(settings.getByRole('button', { name: 'Download: Shows words as you talk' })).toBeDisabled();
+  await expect(settings.getByText('Turn on the assistant to download it.').first()).toBeVisible();
+  await settings.getByRole('switch', { name: 'Show the assistant' }).click();
+  await button('Continue').scrollIntoViewIfNeeded();
+  await click(button('Continue'), 'settings');
+  await expect(button('Cancel')).toBeVisible();
+  await closeSettings(app);
+  await app.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows()[0]!.setContentSize(1000, 480));
+  if (!(await panel.isVisible())) await runAction(shell, 'assistant.toggle');
+  await click(microphone());
+  await expect(card('Getting the speech model')).toContainText('of 670 MB');
+  await card('Getting the speech model').getByRole('button', { name: 'Cancel' }).click();
+  const ask = card('Talk instead of typing');
+  // The one you chose.
+  await expect(ask).toContainText('Your words show as you talk');
+  const [whole, box, download] = await Promise.all([panel.boundingBox(), panel.getByRole('textbox', { name: 'Message' }).boundingBox(), ask.getByRole('button', { name: 'Download' }).boundingBox()]);
+  expect(box!.y + box!.height).toBeLessThanOrEqual(whole!.y + whole!.height);
+  expect(download!.y + download!.height).toBeLessThanOrEqual(box!.y);
 });
 
 test('Settings: each model by itself, one download at a time, the one you asked for is used, and off takes the microphone away', async () => {
@@ -260,7 +352,7 @@ test('Chord’s proxy has every request; one that can’t be reached sends nothi
   await open();
   await runAction(shell, 'app.settings');
   const settings = await pageWhere(app, isSettings);
-  const through = (to: number) => settings.evaluate((p) => (window as unknown as { chord: { settings: { set(s: unknown): Promise<void> } } }).chord.settings.set({ proxy: { mode: 'server', server: { scheme: 'http', host: '127.0.0.1', port: p, bypass: [] }, pac: null } }), to);
+  const through = (to: number | null) => settings.evaluate((p) => (window as unknown as { chord: { settings: { set(s: unknown): Promise<void> } } }).chord.settings.set({ proxy: p === null ? { mode: 'system', server: null, pac: null } : { mode: 'server', server: { scheme: 'http', host: '127.0.0.1', port: p, bypass: [] }, pac: null } }), to);
   // Nothing listens there.
   await through(9);
   await settings.getByRole('navigation').getByText('Assistant', { exact: true }).click();
@@ -271,6 +363,20 @@ test('Chord’s proxy has every request; one that can’t be reached sends nothi
   await settings.waitForTimeout(3000);
   expect(asked).toEqual([]);
   await click(button('Cancel'), 'settings');
+  // Changed while it loads: what's left is asked for by the new way, and nothing by the old one.
+  await through(null);
+  holds = 20_000;
+  await click(button('Download'), 'settings');
+  await expect.poll(() => asked.length).toBe(2);
+  await through(9);
+  const before = asked.length;
+  go();
+  await settings.waitForTimeout(3000);
+  expect(asked.length).toBe(before);
+  holds = null;
+  await click(button('Cancel'), 'settings');
+  await expect(button('Download')).toBeVisible();
+  asked = [];
   // Our server as the proxy: it's asked for whole addresses.
   await through(port);
   await click(button('Download'), 'settings');

@@ -25,6 +25,8 @@ export interface Dictating {
   asksForModel: boolean;
   /** `focus`: the keys go to the box. */
   closeCard(focus?: boolean): void;
+  /** Goes up as the keyboard is to go to the card. */
+  toCard: number;
   /** You typed, sent or pressed Esc: a problem's line goes, with the sound kept for it. */
   moveOn(): void;
   /** What came as you talk: shown over the box until it goes in it. */
@@ -101,6 +103,7 @@ export function useDictation({ has, input, chat, was, put, keep }: DictationBox)
   const [shown, setShown] = useState<Shown>({ is: 'off' });
   const [live, setLive] = useState<LiveWords | null>(null);
   const [asksForModel, setAsks] = useState(false);
+  const [toCard, setToCard] = useState(0);
   const held = useRef<HeldKey>({ letter: false, since: null });
   const latest = useRef({ put, keep, chat });
   const words = useRef<LiveWords | null>(null);
@@ -207,10 +210,17 @@ export function useDictation({ has, input, chat, was, put, keep }: DictationBox)
   const say = (action: DictationAction) => {
     // Chosen: there's no more to say about it.
     if (action === 'after') setShown((now) => (now.is === 'slow' ? { is: 'off' } : now));
+    const from = document.activeElement;
     // Its keys are the box's, whichever button was pressed.
     if (action !== 'letGo' && action !== 'settings') input.current?.focus();
     void api.dictation.act(action).then((started) => {
-      if (started === 'model') setAsks(true);
+      if (started === 'model') {
+        // Once more while it's there: to the card.
+        if (asksForModel) setToCard((n) => n + 1);
+        setAsks(true);
+        // The microphone's own button, by the keyboard: its next Enter isn't the box's.
+        if (from instanceof HTMLButtonElement) from.focus();
+      }
       else if (started === 'busy') setShown({ is: 'busy' });
       // Main didn't hear the press: a screen reader's, say. Not while it's on: that was a second press.
       else if (started === 'no') setShown((now) => (now.is === 'off' || now.is === 'failed' ? { is: 'unheard' } : now));
@@ -246,12 +256,28 @@ export function useDictation({ has, input, chat, was, put, keep }: DictationBox)
     on,
     say,
     asksForModel,
+    toCard,
     closeCard: (focus = true) => {
       setAsks(false);
+      setToCard(0);
       if (focus) input.current?.focus();
     },
     onKeyDown: (e) => {
       if (key(e, 'down')) return true;
+      if (!on && asksForModel && !e.nativeEvent.isComposing) {
+        // The first Tab goes to the card, the next ones where they always do. Esc puts it away.
+        if (e.key === 'Tab' && !e.shiftKey && toCard === 0) {
+          e.preventDefault();
+          setToCard(1);
+          return true;
+        }
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          setAsks(false);
+          setToCard(0);
+          return true;
+        }
+      }
       if (!on) {
         // A problem's line, or words that are offered: the first Esc is theirs, the next a reply's or a card's.
         if (e.key !== 'Escape' || !['failed', 'busy', 'unheard', 'slow'].includes(shown.is)) return false;
@@ -296,6 +322,8 @@ export function DictateButton({ dictating, platform }: { dictating: Dictating; p
       title={`Dictate (hold ${formatKeys('Ctrl+Shift+D', platform)})`}
       onPointerDown={(e) => e.button === 0 && dictating.say('start')}
       onMouseDown={keep}
+      // Held down: that's still the first press.
+      onKeyDown={(e) => e.repeat && e.preventDefault()}
       // Only the keyboard's and a screen reader's own: a pointer's press has started it.
       onClick={(e) => e.detail === 0 && dictating.say('start')}
     >

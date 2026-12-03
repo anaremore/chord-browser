@@ -1,11 +1,15 @@
 /**
  * The card the microphone opens while there's no speech model (S21 slice 4; the approved looks are in docs/decisions/S21-dictation). Nothing
  * is fetched before *Download*. It can be closed while it's going on, and the microphone opens it again.
+ *
+ * The keyboard stays in the message box as it opens: what you type then is yours, and never an answer to it. Tab, or the microphone once more,
+ * goes to the card itself, and no key held down, nor any press in its first moment, downloads anything.
  */
-import type { SpeechModelsView } from '@chord/core';
-import { Mic } from 'lucide-react';
-import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from 'react';
-import { arrived, gigabytes, NVIDIA_LICENSE, once, progress, WAYS } from '../shared/speech-models';
+import type { DictationKind, SpeechModelsView } from '@chord/core';
+import { durations } from '@chord/tokens';
+import { Mic, X } from 'lucide-react';
+import { useEffect, useEffectEvent, useId, useRef, useState, type ReactNode } from 'react';
+import { arrived, fetching, NVIDIA_LICENSE, once, percent, picksUp, progress, shortOfMemory, stopped, UNHEARD, WAYS, wrongWith } from '../shared/speech-models';
 import { announce } from './announce';
 import { api } from './api';
 import styles from './Assistant.module.css';
@@ -23,7 +27,11 @@ function useModels(open: boolean): SpeechModelsView | null {
     void api.dictation.models.view().then((now) => {
       if (!later) setView(now);
     });
-    return off;
+    return () => {
+      off();
+      // What there is the next time is asked for then.
+      setView(null);
+    };
   }, [open]);
   return open ? view : null;
 }
@@ -34,9 +42,11 @@ const nobodys = (card: HTMLElement | null): boolean => {
   return !at || at === document.body || !!card?.contains(at);
 };
 
-export function DictationCard({ open, close, onLink }: { open: boolean; close(focus?: boolean): void; onLink(url: string): void }) {
+/** `go`: goes up as the keyboard is to go to the card. */
+export function DictationCard({ open, go, close, onLink }: { open: boolean; go: number; close(focus?: boolean): void; onLink(url: string): void }) {
   const view = useModels(open);
   const card = useRef<HTMLDivElement>(null);
+  const what = useId();
   const here = view !== null && view.used !== null;
   // It's here: the microphone is what you wanted. What you're typing meanwhile isn't interrupted.
   const arrivedNow = useEffectEvent(() => {
@@ -46,93 +56,128 @@ export function DictationCard({ open, close, onLink }: { open: boolean; close(fo
   useEffect(() => {
     if (here) arrivedNow();
   }, [here]);
-  const shown = view !== null && !here;
-  // What was asked for last, while something is there of it; else what you chose, or what suits this computer.
-  const kind = view && ((['live', 'after'] as const).find((k) => !['none', 'ready'].includes(view.states[k].is)) ?? view.wants);
-  const is = kind && view.states[kind].is;
+  // The one that's being got, whoever asked; else the one you chose, or that suits this computer.
+  const kind: DictationKind | null = view && (fetching(view) ?? view.wants);
+  const state = view && kind && view.states[kind];
+  const shown = state !== null && !here;
+  const doing = state !== null && progress(state) !== null;
+  const opened = useEffectEvent(() => announce(`${doing ? 'Getting the speech model.' : (kind && state && wrongWith(kind, state)) || 'Dictation needs a speech model first.'} Press Tab to go to it.`));
   useEffect(() => {
-    if (shown) card.current?.querySelector<HTMLElement>('[data-first]')?.focus();
+    if (shown) opened();
   }, [shown]);
-  // The button you pressed is gone with what it was for: the keys go to the one that's there now.
   useEffect(() => {
-    if (shown && nobodys(card.current)) card.current?.querySelector<HTMLElement>('[data-first]')?.focus();
-  }, [shown, is]);
-  if (!view || !kind || here) return null;
-  const state = view.states[kind];
+    if (shown && go > 0) card.current?.focus();
+  }, [shown, go]);
+  // Its first moment, and each time *Download* comes in the place of something else: a press meant for what was there isn't one for it.
+  const [ready, setReady] = useState(false);
+  useEffect(() => {
+    if (!shown || doing) return;
+    const timer = setTimeout(() => setReady(true), durations.promptInputDelay);
+    return () => {
+      clearTimeout(timer);
+      setReady(false);
+    };
+  }, [shown, doing]);
+  // The button you pressed is gone with what it was for: the keys go to the card, and not to what's there now.
+  const is = state?.is;
+  /** What it was at a press that didn't count. */
+  const [unheardAt, setUnheardAt] = useState<string | null>(null);
+  const before = useRef(is);
+  const changed = useEffectEvent(() => {
+    if (shown && before.current !== is && document.activeElement === document.body) card.current?.focus();
+    // It stopped by itself.
+    if (state && (before.current === 'fetching' || before.current === 'making') && (is === 'stopped' || is === 'room')) announce(wrongWith(kind, state) ?? '');
+    before.current = is;
+  });
+  useEffect(() => changed(), [is, shown]);
+  if (!view || !kind || !state || here) return null;
   const way = WAYS[kind];
-  const act = (action: 'download' | 'cancel') => void api.dictation.models.act(kind, action);
-  const notNow = (
-    <button type="button" className={styles.secondary} onClick={() => close()}>
-      Not now
-    </button>
-  );
-  const go = (label: string) => (
-    <button type="button" className={styles.primary} data-first onClick={(e) => once(e) && act('download')}>
+  const act = (action: 'download' | 'cancel') => void api.dictation.models.act(kind, action).then((heard) => setUnheardAt(heard ? null : state.is));
+  const button = (label: string, look: string | undefined, press: () => void) => (
+    <button type="button" className={look} onClick={(e) => once(e) && press()}>
       {label}
     </button>
   );
-  const part = (title: string, body: ReactNode, actions: ReactNode) => (
-    <div ref={card} className={styles.speechCard} role="group" aria-label={title} onKeyDown={(e) => e.key === 'Escape' && (e.stopPropagation(), close())}>
-      <p className={styles.speechTitle}>
+  const notNow = button('Not now', styles.secondary, () => close());
+  const download = (label: string) => (
+    <button type="button" className={styles.primary} data-waiting={!ready || undefined} aria-disabled={!ready || undefined} aria-describedby={what} onClick={(e) => ready && once(e) && act('download')}>
+      {label}
+    </button>
+  );
+  /** `away`: a ✕, where no other button puts it away. */
+  const part = (title: string, body: ReactNode, actions: ReactNode, away = false) => (
+    <div
+      ref={card}
+      className={styles.speechCard}
+      role="group"
+      aria-label={title}
+      tabIndex={-1}
+      onKeyDown={(e) => {
+        // Held down: that's still the press before it was here.
+        if (e.repeat && (e.key === 'Enter' || e.key === ' ')) e.preventDefault();
+        if (e.key !== 'Escape') return;
+        e.stopPropagation();
+        close();
+      }}
+    >
+      <div className={styles.speechTitle}>
         <Mic size={16} strokeWidth={1.75} aria-hidden />
-        {title}
-      </p>
-      {body}
+        <span>{title}</span>
+        {away && (
+          <button type="button" className={styles.iconButton} aria-label="Close" title="Close" onClick={(e) => once(e) && close()}>
+            <X size={14} strokeWidth={1.75} />
+          </button>
+        )}
+      </div>
+      <div className={styles.speechText}>
+        {body}
+        {unheardAt === state.is && <p role="alert">{UNHEARD}</p>}
+      </div>
       <div className={styles.speechActions}>{actions}</div>
     </div>
   );
   const done = progress(state);
-  if (done !== null) {
-    const title = state.is === 'making' ? 'Getting the speech model ready' : 'Getting the speech model';
+  if (done !== null)
     return part(
-      title,
+      state.is === 'making' ? 'Getting the speech model ready' : 'Getting the speech model',
       <>
-        <div className={styles.speechBar} role="progressbar" aria-label={title} aria-valuenow={Math.round(done * 100)}>
+        <div className={styles.speechBar} role="progressbar" aria-label="Speech model" aria-valuenow={percent(done)} aria-valuetext={state.is === 'fetching' ? arrived(kind, state.have) : `${percent(done)}%`}>
           <span style={{ transform: `scaleX(${done})` }} />
         </div>
         {state.is === 'fetching' && <p>{arrived(kind, state.have)}. You can keep browsing.</p>}
       </>,
-      <button type="button" className={styles.secondary} data-first onClick={(e) => once(e) && act('cancel')}>
-        Cancel
-      </button>,
+      button('Cancel', styles.secondary, () => act('cancel')),
+      true,
     );
-  }
   if (state.is === 'stopped')
     return part(
       'The download stopped',
-      <p>Chord has {arrived(kind, state.have)} and picks up from there.</p>,
+      <p id={what}>{stopped(kind, state)}</p>,
       <>
-        <button type="button" className={`${styles.quiet} ${styles.speechLeft}`} onClick={(e) => once(e) && act('cancel')}>
-          Remove it
-        </button>
-        {go('Continue')}
+        {button('Remove it', `${styles.quiet} ${styles.speechLeft}`, () => act('cancel'))}
+        {download(picksUp(state) ? 'Continue' : 'Try again')}
       </>,
+      true,
     );
-  if (state.is === 'room')
+  const wrong = wrongWith(kind, state);
+  if (wrong)
     return part(
       'Talk instead of typing',
-      <p>There isn’t room for the speech model. It needs {gigabytes(state.needs)}.</p>,
+      <p id={what}>{wrong}</p>,
       <>
         {notNow}
-        {go('Try again')}
-      </>,
-    );
-  if (state.is === 'damaged')
-    return part(
-      'Talk instead of typing',
-      <p>The speech model was damaged, so Chord removed it.</p>,
-      <>
-        {notNow}
-        {go('Download again')}
+        {download(state.is === 'room' ? 'Try again' : 'Download again')}
       </>,
     );
   return part(
     'Talk instead of typing',
     <>
       <p>{way.card} It all happens on this computer: your voice never leaves it, and nothing is kept.</p>
-      <p>
+      {/* Not its children: a link in it isn't read with the button. */}
+      <p id={what}>
         It needs a speech model first: a <b>{way.size}</b> download from Hugging Face, once. While you dictate it takes about {way.memory} of memory.
       </p>
+      {view.short !== null && <p>{shortOfMemory(view.short)}</p>}
       {way.accepts && (
         <p>
           The model is made by NVIDIA. By downloading it you accept{' '}
@@ -144,11 +189,9 @@ export function DictationCard({ open, close, onLink }: { open: boolean; close(fo
       )}
     </>,
     <>
-      <button type="button" className={`${styles.quiet} ${styles.speechLeft}`} onClick={() => void api.dictation.act('choices')}>
-        Other choices
-      </button>
+      {button('Other choices', `${styles.quiet} ${styles.speechLeft}`, () => void api.dictation.act('choices'))}
       {notNow}
-      {go('Download')}
+      {download('Download')}
     </>,
   );
 }

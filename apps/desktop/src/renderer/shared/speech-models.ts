@@ -2,7 +2,7 @@
  * The two ways dictation writes, in words (S21 slice 4; docs/decisions/S21-dictation/live-words.html): what each does for you, what it needs, and
  * what's going on with its model. For the message box's card and Settings → Assistant → Dictation.
  */
-import type { DictationKind, SpeechModelsView, SpeechModelState } from '@chord/core';
+import type { DictationKind, SpeechModelsView, SpeechModelState, SpeechStoppedWhy } from '@chord/core';
 
 export const NVIDIA_LICENSE = 'https://www.nvidia.com/en-us/agreements/enterprise-software/nvidia-open-model-license/';
 
@@ -29,8 +29,42 @@ export const arrived = (kind: DictationKind, have: number): string => `${mb(have
 /** *1.5 GB*. */
 export const gigabytes = (bytes: number): string => `${(Math.ceil(bytes / 100_000_000) / 10).toFixed(1)} GB`;
 
+const WHY: Readonly<Record<SpeechStoppedWhy, string>> = {
+  you: '',
+  broke: 'Check your internet connection.',
+  proxy: 'Chord can’t use its proxy.',
+  no: 'It isn’t on Hugging Face right now.',
+  wrong: 'What came wasn’t right, so Chord didn’t keep it.',
+};
+/** There's enough of it to be worth saying so: a megabyte and a bit. */
+export const picksUp = (state: SpeechModelState): boolean => state.is === 'stopped' && state.have / state.total >= 1 / 600;
+/** Under *The download stopped*: why, and what there is. */
+export const stopped = (kind: DictationKind, state: Extract<SpeechModelState, { is: 'stopped' }>): string =>
+  [WHY[state.why], picksUp(state) ? `Chord has ${arrived(kind, state.have)} and picks up from there.` : ''].filter(Boolean).join(' ') || 'None of it is here yet.';
+/** What's wrong with it, if anything is. */
+export function wrongWith(kind: DictationKind, state: SpeechModelState): string | null {
+  switch (state.is) {
+    case 'stopped':
+      return `The download stopped. ${stopped(kind, state)}`;
+    case 'room':
+      return `There isn’t room for the speech model. It needs ${gigabytes(state.needs)}.`;
+    case 'damaged':
+      return 'The speech model was damaged, so Chord removed it.';
+    case 'ready':
+      return state.stays ? 'Chord couldn’t remove it. Try again in a moment.' : null;
+    default:
+      return null;
+  }
+}
+/** Said before anything is fetched. It may pass, so *Download* still works. */
+export const shortOfMemory = (needs: number): string => `This computer doesn’t have enough free memory to dictate right now. It needs ${gigabytes(needs)}.`;
+/** Main didn't take it for a press of yours. */
+export const UNHEARD = 'That press didn’t count. Press it again.';
+
 /** How much of what's going on is done, from 0 to 1; null when nothing is. */
 export const progress = (state: SpeechModelState): number | null => (state.is === 'fetching' ? state.have / state.total : state.is === 'making' ? state.done : null);
+
+export const percent = (done: number): number => Math.round(done * 100);
 
 /** The model that's being got now, if one is: another has to wait for it. */
 export const fetching = ({ states }: SpeechModelsView): DictationKind | null => (['live', 'after'] as const).find((kind) => progress(states[kind]) !== null) ?? null;
