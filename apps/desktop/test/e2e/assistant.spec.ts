@@ -14,7 +14,7 @@ import { _electron as electron, expect, test, type ElectronApplication, type Loc
 import { ASSISTANT_WORLD, EXTRACT_SCRIPT } from '../../src/main/assistant/extract';
 import { formScripts } from '../../src/main/assistant/forms';
 import { buildPdf, SAMPLE_PDF_PAGES } from '../fixtures/pdf';
-import { isOverlay, isPopover, isSettings, isShell, newPage, pageWhere } from './a11y-kit';
+import { isOverlay, isPopover, isSettings, isShell, newPage, pageWhere, setReducedMotion } from './a11y-kit';
 import { failOnMainErrors, watchForMainErrors } from './main-errors';
 
 failOnMainErrors();
@@ -1469,23 +1469,29 @@ test('what you type belongs to the chat you typed it in, also when you leave it 
     await typeAnd('for the first', { do: 'new' });
     await expect(box).toHaveValue('for a new one');
 
-    // The panel closes: what's in the box is kept as it starts to, before its slide and before any save that waits.
-    const kept = await box.evaluate(async (el: HTMLTextAreaElement) => {
-      const { assistant } = (window as unknown as { chord: { assistant: { act(a: unknown): Promise<void>; view(): Promise<{ draft: string }> } } }).chord;
-      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(el, 'for a new one, and still more');
-      el.dispatchEvent(new InputEvent('input', { bubbles: true }));
-      await assistant.act({ do: 'toggle' });
-      // While the box is still there, sliding out.
-      while (el.isConnected) {
-        if ((await assistant.view()).draft === el.value) return el.isConnected;
-        await new Promise((done) => setTimeout(done, 5));
-      }
-      return false;
-    });
-    expect(kept).toBe(true);
-    await expect(panel).toHaveCount(0);
-    await runAction(shell, 'assistant.toggle');
-    await expect(box).toHaveValue('for a new one, and still more');
+    // The panel closes: what's in the box is kept as it starts to, before its slide and before any save that waits. With
+    // reduced motion (CI's Windows and macOS ask for it) it's gone at once, and what's in it is kept as it goes.
+    for (const reduced of [false, true]) {
+      await setReducedMotion(app, shell, reduced);
+      await shell.emulateMedia({ reducedMotion: reduced ? 'reduce' : 'no-preference' });
+      const text = reduced ? 'for a new one, and the last of it' : 'for a new one, and still more';
+      const kept = await box.evaluate(async (el: HTMLTextAreaElement, [typed, slides]) => {
+        const { assistant } = (window as unknown as { chord: { assistant: { act(a: unknown): Promise<void>; view(): Promise<{ draft: string }> } } }).chord;
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(el, typed);
+        el.dispatchEvent(new InputEvent('input', { bubbles: true }));
+        await assistant.act({ do: 'toggle' });
+        // While the box is still there, sliding out; or, where nothing slides, well before a save that waits 400 ms.
+        for (const until = performance.now() + 300; slides ? el.isConnected : performance.now() < until; ) {
+          if ((await assistant.view()).draft === typed) return slides ? el.isConnected : true;
+          await new Promise((done) => setTimeout(done, 5));
+        }
+        return false;
+      }, [text, !reduced] as const);
+      expect(kept, reduced ? 'with reduced motion' : 'as it slides').toBe(true);
+      await expect(panel).toHaveCount(0);
+      await runAction(shell, 'assistant.toggle');
+      await expect(box).toHaveValue(text);
+    }
 
     // Sent, and typed on before the new chat has its id: it stays in the box.
     await box.press('Enter');
