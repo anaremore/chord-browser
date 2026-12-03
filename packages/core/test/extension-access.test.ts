@@ -145,6 +145,11 @@ describe('the words', () => {
     ['an address has nothing under it', sites('http://*.127.0.0.1/*'), ['Read and change 127.0.0.1 (Only over connections that aren’t secure)']],
     ['other letters (C4)', sites('https://аpple.example/*'), ['Read and change xn--pple-43d.example']],
     ['one in another’s', sites('https://*.a.example/*', 'https://www.a.example/*'), ['Read and change a.example and its subdomains']],
+    ['every site on one port, and another by name', sites('https://*:8443/*', 'https://bank.example/*', 'https://a.example:8443/*'), ['! Read and change every site on port 8443', 'Read and change bank.example']],
+    ['every open one on one port', sites('http://*:3000/*'), ['! Read and change every site on port 3000 (Only over connections that aren’t secure)']],
+    ['every site, and on one port', sites('http://*/*', 'https://*:8443/*'), ['! Read and change everything on every site (Only over connections that aren’t secure)', '! Read and change every site on port 8443']],
+    ['an ending, on two ports', sites('https://*.com:8443/*', '*://*.com:81/*'), ['! Read and change every site ending in .com, on port 81 (Also over connections that aren’t secure)', '! Read and change every site ending in .com, on port 8443']],
+    ['every site, and on one port of it', sites('<all_urls>', 'https://*:8443/*'), ['! Read and change everything on every site (Including what you type there)']],
     ['every site', sites('<all_urls>'), ['! Read and change everything on every site (Including what you type there)']],
     ['every secure one, and others by name', sites('https://*/*', 'http://a.example/*'), ['! Read and change everything on every site (Including what you type there)']],
     ['a path hides nothing (C2)', sites('*://*/wp-admin/*'), ['! Read and change everything on every site (Including what you type there)']],
@@ -172,6 +177,13 @@ describe('the words', () => {
     const [line] = accessLines(sites(...many, 'https://*.wide.example/*'));
     expect(line!.text).toBe('Read and change wide.example and its subdomains, site-00.example, site-01.example');
     expect(line!.rest).toHaveLength(18);
+  });
+  it('how they’re reached is said once only if it’s so of all of them, not just of the three that are named', () => {
+    const open = ['a', 'b', 'c', 'd'].map((n) => `http://${n}.example/*`);
+    const [all] = accessLines(sites(...open));
+    expect([all!.detail, all!.rest]).toEqual(['Only over connections that aren’t secure', ['d.example']]);
+    const [some] = accessLines(sites(...open.slice(0, 3), 'https://z.example/*'));
+    expect([some!.text, some!.detail, some!.rest]).toEqual(['Read and change a.example (only over connections that aren’t secure), b.example (only over connections that aren’t secure), c.example (only over connections that aren’t secure)', null, ['z.example']]);
   });
   it('what’s a lot is first, and hides in no list', () => {
     const access = accessOf({ patterns: ['https://a.example/*', '*://*.com/*'], permissions: ['declarativeNetRequest', 'notifications', 'nativeMessaging', 'tabs'] });

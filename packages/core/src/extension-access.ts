@@ -261,12 +261,16 @@ export function accessLines(access: ExtensionAccess, had: ExtensionAccess = NONE
   const lines: AccessLine[] = [];
   const add = (line: Pick<AccessLine, 'icon' | 'text' | 'lot'> & Partial<AccessLine>) => void lines.push({ theirs: null, detail: null, rest: [], ...line });
   const sites = read(access.sites);
-  const everywhere = (patterns: readonly SitePattern[]) => new Set(patterns.filter((p) => p.host === '').flatMap((p) => (p.scheme === '*' ? ['http', 'https'] : [p.scheme])));
+  const everywhere = (patterns: readonly SitePattern[]) => new Set(patterns.filter((p) => p.host === '' && p.port === '*').flatMap((p) => (p.scheme === '*' ? ['http', 'https'] : [p.scheme])));
   const every = everywhere(sites).size > 0 ? everywhere([...sites, ...read(had.sites)]) : new Set<string>();
   if (every.size > 0) add({ icon: 'site', text: 'Read and change everything on every site', lot: true, detail: every.has('https') ? 'Including what you type there' : asSentence(ONLY_OPEN) });
-  const left = named(every.has('https') ? [] : sites).filter((n) => n.p.host !== '');
-  for (const { p, note } of left.filter((n) => isEnding(n.p))) add({ icon: 'site', text: `Read and change every site ending in .${p.host}`, lot: true, detail: asSentence(note) });
-  const names = left.filter((n) => !isEnding(n.p));
+  const left = named(every.has('https') ? [] : sites).filter((n) => n.p.host !== '' || n.p.port !== '*');
+  const isWide = (p: SitePattern) => p.host === '' || isEnding(p);
+  for (const { p, note } of left.filter((n) => isWide(n.p))) {
+    const port = p.port === '*' ? '' : ` on port ${p.port}`;
+    add({ icon: 'site', text: p.host === '' ? `Read and change every site${port}` : `Read and change every site ending in .${p.host}${port && `,${port}`}`, lot: true, detail: asSentence(note) });
+  }
+  const names = left.filter((n) => !isWide(n.p));
   if (access.devtools) add({ icon: 'tools', text: 'Read and change every site you open DevTools on', lot: true });
   for (const text of access.unread) add({ icon: 'unknown', text: 'Read and change sites Chord can’t name', lot: true, theirs: unreadPattern(text) || null });
   for (const name of access.permissions) {
@@ -276,16 +280,15 @@ export function accessLines(access: ExtensionAccess, had: ExtensionAccess = NONE
   }
   if (names.length > 0) {
     const shown = names.slice(0, 3);
-    const notes = new Set(shown.map((n) => n.note));
-    // Said once, if it's so of each that's named.
-    const note = notes.size === 1 ? shown[0]!.note : null;
-    const withNote = (n: { name: string; note: string | null }) => (n.note === null ? n.name : `${n.name} (${n.note})`);
-    const text = shown.map((n) => (notes.size === 1 ? n.name : withNote(n)));
+    // How they're reached: said once, if it's so of them all.
+    const alike = new Set(names.map((n) => n.note)).size === 1;
+    const withNote = (n: { name: string; note: string | null }) => (alike || n.note === null ? n.name : `${n.name} (${n.note})`);
+    const text = shown.map(withNote);
     add({
       icon: 'site',
       text: `Read and change ${text.length > 1 && names.length <= 3 ? `${text.slice(0, -1).join(', ')} and ${text.at(-1)}` : text.join(', ')}`,
       lot: false,
-      detail: asSentence(note),
+      detail: alike ? asSentence(names[0]!.note) : null,
       rest: names.slice(3).map(withNote),
     });
   }
