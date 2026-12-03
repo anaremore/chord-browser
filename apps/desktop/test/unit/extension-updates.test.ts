@@ -26,6 +26,8 @@ const engine = vi.hoisted(() => ({
   /** The rulesets' answer (held, if a promise), and how long they take to go in (round 2 of #541). */
   rulesets: true as boolean | Promise<boolean>,
   rulesetsMs: 0,
+  /** Loads and unloads, counted as the real host does (#564, #571). */
+  loads: 0,
 }));
 
 vi.mock('electron', () => ({ BaseWindow: class {}, BrowserWindow: class {}, Menu: {}, nativeImage: {}, WebContentsView: class {} }));
@@ -43,10 +45,16 @@ vi.mock('../../src/main/extensions/host', () => ({
       const manifest = JSON.parse(readFileSync(join(path, 'manifest.json'), 'utf8')) as { name: string; version: string };
       const id = path.split(/[\\/]/).at(-2)!;
       engine.loaded.set(id, path);
+      engine.loads++;
       return { id, name: manifest.name, version: manifest.version, manifest };
     }
     unload(id: string) {
       engine.loaded.delete(id);
+      engine.loads++;
+    }
+    loadOver() {
+      const now = engine.loads;
+      return () => engine.loads !== now;
     }
     // No proxy being set in these sessions (#468): nothing to wait for.
     ready() {
@@ -482,6 +490,126 @@ describe('updating extensions with the unpacking in a worker', () => {
     expect(await install).toEqual({ ok: true, name: 'Fixture' });
     expect(record()).toMatchObject({ version: '2.0', path: folder('2.0') });
     expect(engine.loaded.get(id)).toBe(folder('2.0'));
+  });
+
+  // #556: an Add says Added once the extension is loaded and its rulesets are on, never waiting out onInstalled for an
+  // extension that doesn't listen (some don't: Adding… showed for 15 s). onInstalled goes on, and is recorded when heard.
+  /** Removed, then added again from the store, with these steps. */
+  const addAgain = async () => {
+    const extensions = setup();
+    extensions.remove('default', id);
+    const result = await extensions.install('default', id);
+    return { extensions, result };
+  };
+
+  it('#556: its worker never hears onInstalled: Added at once (not after the 15 s wait), and recorded once it’s heard', async () => {
+    engine.worker = true;
+    engine.ran = false;
+    let hear: (v: boolean) => void = () => undefined;
+    engine.told = new Promise<boolean>((resolve) => (hear = resolve));
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const { result } = await addAgain();
+      expect(result).toEqual({ ok: true, name: 'Fixture' });
+      expect(record()).toMatchObject({ version: '2.0', notifiedVersion: null });
+      hear(true);
+      await vi.waitFor(() => expect(record()).toMatchObject({ version: '2.0', notifiedVersion: '2.0' }));
+      expect(engine.deadlines.filter(([step]) => step === 'told').length).toBe(1);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('#556: the Add waits for its rulesets: Added only once they’re on', async () => {
+    engine.worker = true;
+    engine.told = true;
+    let turnOn: (v: boolean) => void = () => undefined;
+    engine.rulesets = new Promise<boolean>((resolve) => (turnOn = resolve));
+    const extensions = setup();
+    extensions.remove('default', id);
+    let added = false;
+    const install = extensions.install('default', id).then((r) => ((added = true), r));
+    await vi.waitFor(() => expect(engine.deadlines.map(([step]) => step)).toContain('rulesets'));
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(added).toBe(false);
+    turnOn(true);
+    expect(await install).toEqual({ ok: true, name: 'Fixture' });
+  });
+
+  it('#556: one that listens hears onInstalled once, as an install, and it’s recorded', async () => {
+    engine.worker = true;
+    engine.told = true;
+    const { result } = await addAgain();
+    expect(result).toEqual({ ok: true, name: 'Fixture' });
+    await vi.waitFor(() => expect(record()).toMatchObject({ version: '2.0', notifiedVersion: '2.0' }));
+    expect(engine.deadlines.map(([step]) => step)).toEqual(['rulesets', 'told']);
+  });
+
+  it('#571: removed while onInstalled is waiting, and the same version added again: the new copy’s rulesets go on, and only its own step records it', async () => {
+    engine.worker = true;
+    engine.ran = false;
+    let hearOld: (v: boolean) => void = () => undefined;
+    engine.told = new Promise<boolean>((resolve) => (hearOld = resolve));
+    const { extensions } = await addAgain();
+    expect(engine.deadlines.map(([step]) => step)).toEqual(['rulesets', 'told']);
+    // Removed, and added again before the old copy's step has ended.
+    extensions.remove('default', id);
+    let hearNew: (v: boolean) => void = () => undefined;
+    engine.told = new Promise<boolean>((resolve) => (hearNew = resolve));
+    expect(await extensions.install('default', id)).toEqual({ ok: true, name: 'Fixture' });
+    expect(engine.deadlines.map(([step]) => step)).toEqual(['rulesets', 'told', 'rulesets', 'told']);
+    // The old step ends now, as heard: the new copy isn't done by it, and its own step is still the one under way.
+    hearOld(true);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(record()).toMatchObject({ version: '2.0', notifiedVersion: null });
+    void finish(extensions);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(engine.deadlines.length).toBe(4);
+    hearNew(true);
+    await vi.waitFor(() => expect(record()).toMatchObject({ version: '2.0', notifiedVersion: '2.0' }));
+  });
+
+  it('#571: removed while onInstalled is waiting, then Undo, and a proxy change’s reload: each load does its own install step, until one is done', async () => {
+    engine.worker = true;
+    engine.ran = false;
+    engine.told = new Promise<boolean>(() => undefined);
+    const { extensions } = await addAgain();
+    const added = record()!;
+    extensions.remove('default', id);
+    // Undo: it's in state again, and reconcile loads it.
+    state = { ...state, extensions: { [`default:${id}`]: added } };
+    extensions.reconcile();
+    await vi.waitFor(() => expect(engine.deadlines.map(([step]) => step)).toEqual(['rulesets', 'told', 'rulesets', 'told']));
+    // A proxy change loads its session's extensions again.
+    engine.told = true;
+    const { session } = (extensions as unknown as { host(p: string, make: boolean): { session: Electron.Session } }).host('default', false);
+    await extensions.restartIn(session);
+    await vi.waitFor(() => expect(record()).toMatchObject({ version: '2.0', notifiedVersion: '2.0' }));
+    expect(engine.deadlines.length).toBe(6);
+    // Done: another reload does nothing more.
+    await extensions.restartIn(session);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(engine.deadlines.length).toBe(6);
+  });
+
+  it('#571: removed while its rulesets are waiting, and added again: the old step never sends the new copy an onInstalled of its own', async () => {
+    engine.worker = true;
+    engine.told = true;
+    const { extensions } = await addAgain();
+    await vi.waitFor(() => expect(record()).toMatchObject({ notifiedVersion: '2.0' }));
+    // As a launch finds one whose step wasn't done.
+    state = { ...state, extensions: { [`default:${id}`]: { ...record()!, notifiedVersion: null } } };
+    engine.deadlines = [];
+    let oldRulesets: (v: boolean) => void = () => undefined;
+    engine.rulesets = new Promise<boolean>((resolve) => (oldRulesets = resolve));
+    void finish(extensions);
+    extensions.remove('default', id);
+    engine.rulesets = true;
+    expect(await extensions.install('default', id)).toEqual({ ok: true, name: 'Fixture' });
+    await vi.waitFor(() => expect(record()).toMatchObject({ notifiedVersion: '2.0' }));
+    oldRulesets(false);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(engine.deadlines.map(([step]) => step)).toEqual(['rulesets', 'rulesets', 'told']);
   });
 
   it('#334 (Neon’s SF2 (1)): twins sharing the old version’s folder: the first update leaves it (the twin still runs from it); once the twin updates too, it goes', async () => {
