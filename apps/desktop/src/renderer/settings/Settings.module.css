@@ -1,6 +1,14 @@
 /* The Settings window: the browser's anatomy (tinted side column, rounded content frame). Tokens only. */
 
+/* A control is never wider than its row (#737). No weight of its own, so a control with a narrower limit keeps it. */
+:where(.row, .shortcut) > * {
+  max-inline-size: 100%;
+}
+
 .window {
+  /* The page list is its own width, and shrinks with a window too narrow for that (#737). */
+  --nav-width: min(var(--size-settings-nav), var(--share-settings-nav));
+
   position: fixed;
   inset: 0;
   background: var(--color-base);
@@ -47,11 +55,17 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-1);
-  inline-size: var(--size-settings-nav);
+  inline-size: var(--nav-width);
   padding-inline: var(--space-2);
+
+  /* A window too short for the list, even with its rows closed up, scrolls it (#737). */
+  overflow: hidden auto;
+  scrollbar-color: var(--color-divider) transparent;
+  scrollbar-width: thin;
 }
 
 .navTitle {
+  flex: none;
   margin: 0 0 var(--space-2);
   padding-inline: var(--space-2);
   font: var(--text-title);
@@ -61,9 +75,11 @@
 .navItem {
   position: relative;
   display: flex;
+
+  /* A row closes up in a short window, down to its label, which a narrow window can wrap onto two lines. */
+  flex: 0 1 var(--size-row);
   gap: var(--space-2);
   align-items: center;
-  block-size: var(--size-row);
   padding-inline: var(--space-2);
   border: 0;
   border-radius: var(--radius-sm);
@@ -105,7 +121,7 @@
 .frame {
   position: absolute;
   inset-block: var(--size-strip) var(--size-frame-inset);
-  inset-inline: var(--size-settings-nav) var(--size-frame-inset);
+  inset-inline: var(--nav-width) var(--size-frame-inset);
   overflow: hidden auto;
   border-radius: var(--radius-frame);
   background: var(--color-surface);
@@ -178,10 +194,12 @@
   margin-block-end: var(--space-3);
 }
 
+/* A row never squeezes its text (#737): what doesn't fit beside it goes under it, wherever the room runs out. */
 .row,
 .shortcut {
   display: flex;
-  gap: var(--space-3);
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-3);
   align-items: center;
   min-block-size: var(--size-setting-row);
   padding: var(--space-2) var(--space-4);
@@ -192,7 +210,7 @@
   display: flex;
   flex: 1;
   flex-direction: column;
-  min-inline-size: 0;
+  min-inline-size: min(100%, var(--size-setting-text));
 }
 
 .rowLabel {
@@ -326,9 +344,12 @@
 
 /* ---------- Segmented control ---------- */
 
+/* A long row of choices wraps rather than being cut off (#737). */
 .segmented {
   display: flex;
   flex: none;
+  flex-wrap: wrap;
+  max-inline-size: 100%;
   gap: var(--space-1);
   padding: var(--space-1);
   border-radius: var(--radius-sm);
@@ -338,6 +359,7 @@
 .segment {
   block-size: var(--size-hit-min);
   padding-inline: var(--space-3);
+  white-space: nowrap;
   border: 0;
   border-radius: var(--radius-xs);
   background: transparent;
@@ -362,7 +384,8 @@
 
 .choice {
   display: flex;
-  gap: var(--space-3);
+  flex-wrap: wrap;
+  gap: 0 var(--space-3);
   align-items: center;
   box-sizing: border-box;
   min-block-size: var(--size-setting-row);
@@ -419,6 +442,8 @@
 .keys {
   display: flex;
   flex: none;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   gap: var(--space-2);
   align-items: center;
   margin-inline-start: auto;
@@ -474,6 +499,7 @@
 
 .links {
   display: flex;
+  flex-wrap: wrap;
   gap: var(--space-2);
   justify-content: center;
   margin-block-start: var(--space-6);
@@ -593,6 +619,7 @@
 .inlineControls {
   display: flex;
   flex: none;
+  flex-wrap: wrap;
   gap: var(--space-3);
   align-items: center;
 }

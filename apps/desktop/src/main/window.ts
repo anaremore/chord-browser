@@ -12,14 +12,15 @@
  */
 import { join } from 'node:path';
 import { cardsYours, registerWindowShown, shownIn, unregisterWindowShown, type ShownParts } from './window-shown';
-import { AGENT_BAR_HEIGHT, clampPeekCard, DEFAULT_DEVTOOLS, devtoolsLayout, devtoolsSize, paneRects, type Bounds, type DevtoolsLayout, type DevtoolsSettings, type SplitDirection, type WindowId, type WindowModel } from '@chord/core';
+import { AGENT_BAR_HEIGHT, clampPeekCard, DEFAULT_DEVTOOLS, devtoolsLayout, devtoolsSize, paneRects, peekArea, type Bounds, type DevtoolsLayout, type DevtoolsSettings, type SplitDirection, type WindowId, type WindowModel } from '@chord/core';
 import type { OverlayOpenEvent, PeekState, Rect, Role, Toast } from '@chord/ipc';
 import type { DockWindow } from './player/dock';
 import { frameRadius, radius, size, space, springCurve, springs } from '@chord/tokens';
-import { BaseWindow, MessageChannelMain, app, WebContentsView, nativeTheme, webContents, type Menu, type MessagePortMain, type Session, type WebContents, type View } from 'electron';
+import { BaseWindow, MessageChannelMain, app, WebContentsView, nativeTheme, screen, webContents, type Menu, type MessagePortMain, type Session, type WebContents, type View } from 'electron';
 import { FrameSnapshots, offscreen } from './frame-snapshot';
 import { registerCaller, send } from './ipc';
 import { epochNow, markLaunch } from './perf';
+import { atLeastTall, browserMinSize, keptInside } from './bounds';
 import { applyMaterial, onUiScale, platform, systemInfo, titleBarOverlay, trafficLightPosition, uiScale, windowChromeOptions } from './platform';
 import { lockToOrigins } from './security';
 import { originOf } from './urls';
@@ -353,10 +354,14 @@ export class AppWindow {
     this.presenting = presenting;
     this.origin = frameOrigin(sidebar, sidebarWidth);
     const forced = isPrivate ? 'dark' : null;
+    const area = (bounds ? screen.getDisplayMatching(bounds) : screen.getPrimaryDisplay()).workArea;
+    const min = browserMinSize(uiScale(), area);
+    // A size saved at a smaller interface size grows to this one's smallest.
+    const saved = bounds && atLeastTall(bounds, min.height, area);
     this.window = new BaseWindow({
-      ...(bounds ? { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height } : { width: 1280, height: 820 }),
-      minWidth: 720,
-      minHeight: 480,
+      ...(saved ? { x: saved.x, y: saved.y, width: saved.width, height: saved.height } : { width: 1280, height: 820 }),
+      minWidth: min.width,
+      minHeight: min.height,
       title: isPrivate ? 'Chord (private window)' : 'Chord',
       show: false,
       ...windowChromeOptions(forced),
@@ -452,6 +457,7 @@ export class AppWindow {
     const stopScale = onUiScale(() => {
       if (this.window.isDestroyed()) return;
       if (platform === 'darwin') this.window.setWindowButtonPosition(trafficLightPosition(size.header, 16));
+      this.fitSmallestSize();
       onTheme();
       this.closeFloating();
       this.hidePreview();
@@ -844,7 +850,7 @@ export class AppWindow {
    */
   movePeek(card: Rect | null): Rect | null {
     if (!this.peekOnScreen || this.peekGrowing || this.window.isDestroyed()) return null;
-    this.peekBox = card && clampPeekCard(card, this.frameRect());
+    this.peekBox = card && clampPeekCard(card, this.peekArea());
     this.placePeek();
     this.placeCards();
     return this.peekCard();
@@ -854,7 +860,7 @@ export class AppWindow {
   private placePeek(): void {
     const page = this.peekPageRect();
     const { width: pw, height: ph } = this.popoverSize;
-    this.hangPopover({ x: Math.max(page.x, page.x + page.width - pw), y: page.y, width: pw, height: ph });
+    this.hangPopover(keptInside({ x: Math.max(page.x, page.x + page.width - pw), y: page.y, width: pw, height: ph }, this.contentSize()));
     // Growing into the frame, the page is the glide's to place.
     if (this.peekView && !this.peekGrowing && this.window.contentView.children.includes(this.peekView)) place(this.peekView, toWindowRect(page));
   }
@@ -928,7 +934,7 @@ export class AppWindow {
   }
 
   private peekState(): PeekState {
-    return { ...this.peek!, card: this.peekCard(), home: this.peekHome(), area: this.frameRect(), ...(this.peekGrowing ? { growing: true } : {}) };
+    return { ...this.peek!, card: this.peekCard(), home: this.peekHome(), area: this.peekArea(), ...(this.peekGrowing ? { growing: true } : {}) };
   }
 
   /** The window's content area in UI units. */
@@ -981,16 +987,25 @@ export class AppWindow {
    * may have changed since), or at home. Peek's page, the popover, screenshots and Open in Today all go by it.
    */
   private peekCard(): Rect {
-    return this.peekBox ? clampPeekCard(this.peekBox, this.frameRect()) : this.peekHome();
+    return this.peekBox ? clampPeekCard(this.peekBox, this.peekArea()) : this.peekHome();
   }
 
   /** Peek's card at home: it floats over the focused pane's page, centered. */
   private peekHome(): Rect {
     const whole = this.frameRect();
+    const area = this.peekArea();
     const frame = this.pageRectsIn(whole)[this.focusedPane] ?? whole;
     const width = Math.round(Math.min(frame.width * PEEK_SHARE, PEEK_MAX.width));
     const height = Math.round(Math.min(frame.height * PEEK_SHARE, PEEK_MAX.height));
-    return { x: Math.round(frame.x + (frame.width - width) / 2), y: Math.round(frame.y + (frame.height - height) / 2), width, height };
+    const y = Math.round(frame.y + (frame.height - height) / 2);
+    // A page area too narrow for a card: it takes the window's width (peekArea).
+    if (area.width > whole.width) return clampPeekCard({ x: area.x, y, width: area.width, height }, area);
+    return { x: Math.round(frame.x + (frame.width - width) / 2), y, width, height };
+  }
+
+  /** Where Peek's card may be (core's peekArea). */
+  private peekArea(): Rect {
+    return peekArea(this.frameRect(), this.contentSize().width, size.frameInset);
   }
 
   /** Peek's page: the card below its 40 px header. */
@@ -1736,6 +1751,16 @@ export class AppWindow {
     }, animate);
   }
 
+  /** The smallest size for the interface size, on the screen the window is on; a window now under it grows. */
+  private fitSmallestSize(): void {
+    const now = this.window.getBounds();
+    const area = screen.getDisplayMatching(now).workArea;
+    const min = browserMinSize(uiScale(), area);
+    this.window.setMinimumSize(min.width, min.height);
+    // Filling the screen, it's as tall as it goes.
+    if (now.height < min.height && !this.window.isMaximized() && !this.window.isFullScreen()) this.window.setBounds(atLeastTall(now, min.height, area));
+  }
+
   /** The content frame: inset from the window, right of the sidebar (if docked), below the strip on Windows/Linux. */
   private layout(): void {
     if (this.window.isDestroyed()) return;
@@ -1787,7 +1812,7 @@ export class AppWindow {
     // An agent's connect card (S18) is centered at the page's top, as its mock draws it.
     const pane = this.pageRectsIn(frame)[this.focusedPane] ?? frame;
     const x = this.popoverCentered ? pane.x + Math.max(0, Math.round((pane.width - pw) / 2)) : Math.max(pane.x, pane.x + pane.width - pw);
-    this.hangPopover({ x, y: pane.y, width: pw, height: ph });
+    this.hangPopover(keptInside({ x, y: pane.y, width: pw, height: ph }, this.contentSize()));
     this.showPopover();
     this.placementChanged();
   }

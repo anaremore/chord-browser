@@ -13,6 +13,7 @@ import type { MiniState, Rect } from '@chord/ipc';
 import { size } from '@chord/tokens';
 import { BaseWindow, clipboard, Menu, nativeTheme, screen, type Session, type WebContents, type WebContentsView } from 'electron';
 import { send } from './ipc';
+import { atLeastWide, miniMinSize } from './bounds';
 import { miniWindowChromeOptions, onUiScale, platform, systemInfo, titleBarOverlay, trafficLightPosition, uiScale } from './platform';
 import type { TabManager } from './tabs';
 import { pageOf } from './view-page';
@@ -67,14 +68,15 @@ class MiniWindow {
   ) {
     this.target = from ? from.target : deps.defaultChord();
     const remembered = deps.state().settings.miniWindowSize;
-    const width = remembered?.width ?? size.miniWidth;
+    const min = miniMinSize(uiScale(), screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea);
+    const width = Math.max(remembered?.width ?? size.miniWidth, min.width);
     const height = remembered?.height ?? size.miniHeight;
     this.window = new BaseWindow({
       width,
       height,
       ...this.position(width, height, index),
-      minWidth: 420,
-      minHeight: 320,
+      minWidth: min.width,
+      minHeight: min.height,
       title: hostOf(url) ?? 'Chord',
       show: false,
       ...miniWindowChromeOptions(),
@@ -112,6 +114,7 @@ class MiniWindow {
       if (this.window.isDestroyed()) return;
       if (platform === 'darwin') this.window.setWindowButtonPosition(trafficLightPosition(size.miniBar, 12));
       else this.window.setTitleBarOverlay?.(titleBarOverlay(null, size.miniBar));
+      this.fitSmallestSize();
       onTheme();
       this.layout();
     });
@@ -128,6 +131,15 @@ class MiniWindow {
       this.window.show();
       contents.focus();
     });
+  }
+
+  /** The smallest size for the interface size, on the screen the window is on; a window now under it grows. */
+  private fitSmallestSize(): void {
+    const now = this.window.getBounds();
+    const area = screen.getDisplayMatching(now).workArea;
+    const min = miniMinSize(uiScale(), area);
+    this.window.setMinimumSize(min.width, min.height);
+    if (now.width < min.width && !this.window.isMaximized() && !this.window.isFullScreen()) this.window.setBounds(atLeastWide(now, min.width, area));
   }
 
   /** Centered on the display you're using, cascaded; on Wayland the compositor decides. */

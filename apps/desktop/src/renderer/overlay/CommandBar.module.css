@@ -317,7 +317,9 @@
 .frameArea {
   position: absolute;
   inset-block: var(--size-strip) var(--size-frame-inset);
-  inset-inline: var(--size-sidebar-width) var(--size-frame-inset);
+
+  /* Beside the sidebar, unless that leaves less than the bar's smallest width: then over it, inside the window (#737). */
+  inset-inline: max(var(--size-frame-inset), min(var(--size-sidebar-width), 100% - var(--size-command-bar-min) - var(--size-frame-inset) * 2)) var(--size-frame-inset);
   pointer-events: none;
 }
 
@@ -339,6 +341,7 @@
 }
 
 .centered {
+  max-inline-size: 100%;
   inset-block-start: 18%;
   inset-inline-start: 50%;
   inline-size: clamp(var(--size-command-bar-min), 56%, var(--size-command-bar-max));
