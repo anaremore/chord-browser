@@ -34,8 +34,9 @@ jobs:
           python3 -m pip install --quiet --break-system-packages numpy soundfile
           python3 measure/q/fetch.py; python3 measure/q/mix.py; python3 measure/noise/make.py; python3 measure/long.py
       - run: |
+          command -v Xvfb >/dev/null || { sudo apt-get update -q >/dev/null; sudo apt-get install -y -q xvfb >/dev/null; }
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-          MEASURE="$PWD/m" CLIPS="$PWD/measure" PART=${{ matrix.part }}/3 xvfb-run -a "$(node -p 'require("./apps/desktop/node_modules/electron")')" m/main.mjs 2>&1 | grep -E 'RESULT|rror'
+          MEASURE="$PWD/m" CLIPS="$PWD/measure" PART=${{ matrix.part }}/3 xvfb-run -a "$(node -p 'require("./node_modules/electron")')" m/main.mjs 2>&1 | grep -E 'RESULT|rror'
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
