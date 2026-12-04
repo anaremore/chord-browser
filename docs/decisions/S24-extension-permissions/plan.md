@@ -94,8 +94,8 @@ One function, in core, from a manifest's lists to lines. Chromium's own rules ar
   manifest, so it can't start to work by itself. If a later Chord makes it work, that's *more*, and Chord asks then.
 - **Each line is true both ways.** For each line there's a test that an extension without it can't do that.
 
-**What's a lot:** every site or a whole ending, every site you open DevTools on, your sign-ins, apps on this computer, reading the
-clipboard, and what isn't known or can't be read.
+**What's a lot:** every site or a whole ending, every site you open DevTools on, your sign-ins, apps on this computer, and what isn't
+known or can't be read. *(Reading the clipboard was here too. It gives nothing in Chord today, measured, so it isn't listed until it does.)*
 
 ## When it may ask
 
@@ -201,8 +201,9 @@ runs by itself on a site it was just given works at once (measured).
 ## What's kept
 
 - **`extension.access`,** one JSON column in chord-data (a migration after 28): what you agreed to, what you allowed since, the folder that
-  was written for, and the held version with its list and its day. Null or junk reads as nothing allowed, and as agreed to what it requires
-  now.
+  was written for, and the held version with its list and its day. None yet (an extension
+  from before this) reads as agreed to what it requires now. **Junk reads as agreed to nothing:** the extension runs on as it is, and its
+  next update is held, with a card that lists all it asks for. Only its own record is lost, and nobody is asked until there's an update.
 - **The extension's own manifest,** beside its version folder. It's never deleted while that folder is there. `removeOrphanFolders` and
   `splitShared` know it: it goes with its folder, and is copied with it.
 - **The kept manifest is missing or junk, and something was allowed:** Chord doesn't know what's the extension's own, so it isn't
