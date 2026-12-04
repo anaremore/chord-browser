@@ -521,6 +521,20 @@ describe('taking it back', () => {
     await vi.waitFor(() => expect(pages.told).toEqual([`onRemoved ${JSON.stringify({ origins: A.sites, permissions: [] })}`]), 5_000);
   });
 
+  it('…and it’s removed before it’s been told, then *Undo*: that’s another start, with nothing to hear (Neon’s on #867)', async () => {
+    const t = await chord();
+    await t.extensions.give('default', ID, AB);
+    t.reloads();
+    await t.extensions.takeBack('default', ID, AB);
+    t.extensions.remove('default', ID);
+    pages.told.length = 0;
+    t.state.extensions = { [KEY]: t.forgot! };
+    t.extensions.reconcile();
+    await vi.waitFor(() => expect(t.has()).toEqual(OWN_HAS), 5_000);
+    await settled();
+    expect(pages.told).toEqual([]);
+  });
+
   it('…and given again before it’s been told: it isn’t told that it went', async () => {
     const t = await chord();
     await t.extensions.give('default', ID, AB);

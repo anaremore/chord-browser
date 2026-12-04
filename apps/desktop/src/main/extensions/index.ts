@@ -1643,6 +1643,7 @@ export class Extensions {
    */
   remove(profileId: string, id: string, windowId?: WindowId): void {
     this.forgetUnsaved(extensionKey(profileId, id));
+    this.untold.delete(extensionKey(profileId, id));
     const record = this.deps.state().extensions[extensionKey(profileId, id)];
     for (const [w, popup] of this.popups) {
       if (popup.extensionId === id) {
