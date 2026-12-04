@@ -202,17 +202,19 @@ export class SafeBrowsingGuard {
       watch.out.push(asked);
       watch.next.push(asked);
     });
-    /** Who sent it there is gone by now, or wasn't heard: the page that made this one, if it can be. Null, not known. */
+    /** Nobody sent it there (a reload, a step in its history), or they're gone by now: the page that's there, else the one that made it, if it can be. Null, not known. */
     const gone = (url: string): Ask[] | null => {
-      const maker = hereIn(this.deps.madeBy(contents));
       // Nothing was fetched here yet: it's its maker's as it was.
       if (BLANK.test(url)) return watch.here[0]!.url === '' ? watch.here : null;
-      return maker?.some((ask) => originOf(ask.url) === originOf(url)) ? maker : null;
+      const can = (asks: Ask[] | null) => asks?.some((ask) => originOf(ask.url) === originOf(url)) === true;
+      const maker = hereIn(this.deps.madeBy(contents));
+      return can(watch.here) ? watch.here : can(maker) ? maker : null;
     };
-    /** One load to `url` is over; there can be more. */
+    /** One load to `url` is over; there can be more. Which isn't known: one that another address led to counts till the last. */
     const ended = (url: string, came: boolean) => {
-      const at = watch.out.findIndex((asked) => same(asked.url, url));
-      if (at >= 0) watch.out.splice(at, 1);
+      const ways = watch.out.filter((asked) => same(asked.url, url));
+      const over = ways.find((asked) => !asked.led) ?? ways[0];
+      watch.out = watch.out.filter((asked) => asked !== over);
       // With all that was on the way to it.
       if (same(watch.next.at(-1)?.url ?? '', url) && (came || !watch.out.some((asked) => same(asked.url, url)))) watch.next = [];
     };

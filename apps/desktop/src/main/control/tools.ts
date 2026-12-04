@@ -8,7 +8,7 @@
 import { phaseClock } from './phases';
 import { CONTROL_REFUSALS, controlTool, isActionTool, type ActTool, toolResult } from '@chord/core';
 import type { ControlScope, ToolOutput } from './scope';
-import { type Call, type ControlBrowser, refuse } from './tool-call';
+import { type Call, type ControlBrowser, refuse, warnedMeanwhile } from './tool-call';
 import { actTool } from './tools-act';
 import { snapshotTool, waitForTool } from './tools-outline';
 import { diagnosticsTool, formTool, readTool } from './tools-read';
@@ -56,16 +56,16 @@ export async function runControlTool(scope: ControlScope, browser: ControlBrowse
           if (!signal.aborted) await scope.activity(tool, summary, detail, ok);
         },
       };
-      try {
+      const run = async (): Promise<ToolOutput> => {
         if (spec.name === 'read_form' || spec.name === 'propose_fill') return await formTool(call, spec.name, args);
         if (spec.name === 'page_diagnostics') return await diagnosticsTool(call, args);
         if (spec.name === 'snapshot') return await snapshotTool(call, args, settled);
         if (spec.name === 'wait_for') return scope.waits ? await waitForTool(call, args) : refuse('There’s no tool called wait_for.');
         if (spec.level === 'act') return await actTool(call, spec.name as ActTool, args);
         return await readTool(call, spec.name, args);
-      } catch (error) {
-        return { text: toolResult({ error: error instanceof Error ? error.message : String(error) }, false), isError: true };
-      }
+      };
+      const out = await run().catch((error: unknown): ToolOutput => ({ text: toolResult({ error: error instanceof Error ? error.message : String(error) }, false), isError: true }));
+      return warnedMeanwhile(call, out);
     },
     (why) => refuse(CONTROL_REFUSALS[why]),
     cancelled,
