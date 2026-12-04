@@ -34,9 +34,11 @@ function setup({ takes = 'pieces' as 'pieces' | 'steps' | 'all' } = {}) {
   const given: Given[] = [];
   const words: [DictationPlace, string][] = [];
   const signs = new Map<string, DictationSign>();
-  const world = { may: true, throws: false, tidies: true, atOnce: null as ((heard: Heard) => void) | null };
+  const world = { may: true, throws: false, tidies: true, coming: false, takes, atOnce: null as ((heard: Heard) => void) | null };
   const writer = {
-    takes,
+    get takes() {
+      return world.takes;
+    },
     warm: vi.fn((session: number) => void log.push(`warm ${session}`)),
     write: vi.fn((piece: EnginePiece) => new Promise<Written>((done, fail) => void given.push({ ...piece, says: (text, speech = true, took = 400) => done({ text, speech, took }), fails: (problem = 'crashed') => fail(new EngineError(problem)) }))),
     finish: vi.fn((session: number) => void log.push(`finish ${session}`)),
@@ -52,13 +54,15 @@ function setup({ takes = 'pieces' as 'pieces' | 'steps' | 'all' } = {}) {
       world.atOnce?.(heard);
       return made;
     },
-    writer: () => writer,
+    // Another one, for another model.
+    writer: () => Object.create(writer, { takes: { value: world.takes } }) as typeof writer,
     tidies: () => world.tidies,
     show: (place, sign) => {
       if (sign.is !== 'listening' || signs.get(place.window)?.is !== 'listening') log.push(`${place.window} ${sign.is}`);
       signs.set(place.window, sign);
     },
     put: (place, text, how, period) => void words.push([place, `${{ all: '', more: '+', whole: '=' }[how]}${text}${period ? ' [.]' : ''}`]),
+    coming: () => world.coming,
     takeBack: (place) => void words.push([place, '-']),
   };
   const dictation = Dictation.make(deps, { packaged: false })!;
@@ -174,6 +178,28 @@ describe('a dictation', () => {
     t.microphone().heard.finished();
     t.microphone().heard.failed('gone');
     expect([t.given.length, kept()]).toEqual([1, DICTATION_RATE]);
+  });
+
+  it('the view is late with the word that you’re done: what you said by then counts, whenever it comes, and what you say after it doesn’t', () => {
+    const t = setup();
+    const tenths = (n: number, every: number) => {
+      for (let i = 0; i < n; i++) {
+        vi.advanceTimersByTime(every);
+        t.microphone().heard.samples(sound());
+      }
+    };
+    t.dictation.start(A);
+    t.microphone().heard.started();
+    // A second on time, and then a second in which nothing comes.
+    tenths(10, 100);
+    vi.advanceTimersByTime(1000);
+    t.dictation.done('w1');
+    vi.advanceTimersByTime(1500);
+    // All of that comes at once, and 1.5 s that were said since.
+    tenths(25, 0);
+    // What had been said, and the quarter of a second after it: to the end of its tenth.
+    expect(t.given.map((p) => p.samples.length)).toEqual([2.3 * DICTATION_RATE]);
+    expect(t.microphone().closed).toBe(1);
   });
 
   it.each<[string, (t: ReturnType<typeof setup>) => void]>([
@@ -319,6 +345,8 @@ describe('limits', () => {
   });
 
   it('a microphone that goes silent without a word, or never sends any: five seconds and a bit, and what was heard is written down', () => {
+    // A busy computer is late with it: as long as the microphone's view waits (dictation-page.test.ts).
+    expect(STALL_MS).toBeGreaterThanOrEqual(5000);
     const t = setup();
     t.talk(1);
     vi.advanceTimersByTime(STALL_MS + LATE_MS - 1);
@@ -518,6 +546,87 @@ describe('when it couldn’t be written down', () => {
     t.given[3]!.says('Two.');
     await settle();
     expect([t.words, kept(), t.sign()!.is]).toEqual([[[A, 'One. Two. Three.']], 0, 'off']);
+  });
+
+  it('another model is used by then: it writes all of it down anew, in place of what came', async () => {
+    const t = setup({ takes: 'steps' });
+    t.talk(4);
+    t.given[0]!.says(' Hello their');
+    await settle();
+    t.done();
+    t.given[1]!.fails('memory');
+    await settle();
+    expect([t.sign(), t.words]).toEqual([{ is: 'failed', why: 'memory', kept: true, left: '' }, [[A, '+Hello their']]]);
+    t.world.takes = 'pieces';
+    const before = t.given.length;
+    expect(t.dictation.again('w1')).toBe(true);
+    expect(t.given.slice(before).map((p) => [p.piece, p.samples.length])).toEqual([[0, 4 * DICTATION_RATE]]);
+    t.given[before]!.says('Hello there, all of you.');
+    await settle();
+    expect([t.words.at(-1), t.sign(), kept()]).toEqual([[A, '=Hello there, all of you.'], { is: 'off' }, 0]);
+
+    // The other way round, with nothing in the box yet: it goes there when it's all in.
+    const u = setup();
+    u.talk(4);
+    u.done();
+    u.given[0]!.fails();
+    await settle();
+    u.world.takes = 'steps';
+    u.dictation.again('w1');
+    const steps = u.given.slice(1);
+    expect(steps.length).toBeGreaterThan(3);
+    steps[0]!.says(' Hello');
+    await settle();
+    expect(u.words).toEqual([]);
+    for (const step of steps.slice(1)) step.says(step === steps[1] ? ' there' : '');
+    await settle();
+    expect([u.words, u.sign()]).toEqual([[[A, 'Hello there']], { is: 'off' }]);
+
+    // It has no words for it: what had come stays. Words with no speech behind them are offered after that.
+    for (const left of ['', 'Mm.']) {
+      const v = setup({ takes: 'steps' });
+      v.talk(4);
+      v.given[0]!.says(' Hello');
+      await settle();
+      v.done();
+      v.given[1]!.fails();
+      await settle();
+      v.world.takes = 'pieces';
+      v.dictation.again('w1');
+      v.given.at(-1)!.says(left, false);
+      await settle();
+      expect([v.words, v.sign()]).toEqual([[[A, '+Hello']], left ? { is: 'failed', why: 'part', kept: false, left } : { is: 'off' }]);
+    }
+  });
+
+  it('a speech model is being fetched: the sound is kept till it’s here, and two minutes more; not if it never comes', async () => {
+    const fails = async (t: ReturnType<typeof setup>) => {
+      t.talk(2);
+      t.done();
+      t.given[0]!.fails('cant');
+      await settle();
+    };
+    const t = setup();
+    await fails(t);
+    t.world.coming = true;
+    vi.advanceTimersByTime(3.5 * KEPT_MS);
+    expect([t.sign()!.is, kept()]).toEqual(['failed', 2 * DICTATION_RATE]);
+    t.world.coming = false;
+    t.dictation.arrived();
+    vi.advanceTimersByTime(KEPT_MS - 1);
+    expect([t.sign()!.is, kept()]).toEqual(['failed', 2 * DICTATION_RATE]);
+    vi.advanceTimersByTime(1);
+    expect([t.sign()!.is, kept(), vi.getTimerCount()]).toEqual(['off', 0, 0]);
+    const u = setup();
+    await fails(u);
+    u.world.coming = true;
+    vi.advanceTimersByTime(KEPT_MS);
+    u.world.coming = false;
+    vi.advanceTimersByTime(KEPT_MS);
+    expect([u.sign()!.is, kept()]).toEqual(['off', 0]);
+    // With nothing kept, or nothing at all, it's nobody's.
+    u.dictation.arrived();
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it('a piece that fails while you talk: you go on, no more is given, and it’s said once you’re done', async () => {
@@ -1160,6 +1269,29 @@ describe('words as you talk', () => {
     await settle();
     expect(t.words.at(-1)![1]).toMatch(/more/);
     expect(t.sign()!.is).toBe('off');
+  });
+
+  it('ten seconds behind as the engine loads, and then they catch up: it isn’t said any more. One that’s slow for each stays so', async () => {
+    for (const took of [300, 1200]) {
+      const t = steps();
+      t.talk(seconds(1));
+      for (let i = 0; i < LAG_SECONDS * 10; i++) t.microphone().heard.samples(sound());
+      expect(t.sign()).toMatchObject({ is: 'listening', slow: true });
+      const slow: boolean[] = [];
+      for (let i = 0; i < t.given.length; i++) {
+        t.given[i]!.says(` ${i}`, true, i === 0 ? 11_000 : took);
+        await settle();
+        if (i === t.given.length - 1) break;
+        t.microphone().heard.samples(sound());
+        slow.push('slow' in t.sign()!);
+      }
+      // Till they're no more than two steps behind.
+      expect(slow.indexOf(false)).toBe(took === 300 ? slow.lastIndexOf(true) + 1 : -1);
+      if (took === 300) expect(slow.length - slow.indexOf(false)).toBeLessThan(5);
+      t.done();
+      expect('slow' in t.sign()!).toBe(took !== 300);
+      t.dictation.cancel('w1');
+    }
   });
 
   it('you’ve chosen what to do about it: it isn’t said any more, however slow the rest is', async () => {

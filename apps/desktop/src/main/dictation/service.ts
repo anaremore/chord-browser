@@ -8,7 +8,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { join } from 'node:path';
-import { DICTATION_SETTINGS, dictationThreads, type DictationAction, type DictationKind, type DictationSign, type SpeechModelAction, type SpeechModelStates } from '@chord/core';
+import { DICTATION_KINDS, DICTATION_SETTINGS, dictationThreads, type DictationAction, type DictationKind, type DictationSign, type SpeechModelAction, type SpeechModelStates } from '@chord/core';
 import { SPEECH_TOKENS } from '@chord/core/speech-model';
 import { NEMOTRON, PARAKEET, type SpeechModel } from '@chord/core/speech-models';
 import { app, powerMonitor, shell, type WebContents } from 'electron';
@@ -209,6 +209,7 @@ export class DictationService {
           if (deps.chat(place.window) !== place.chat) throw new Error('another chat is open');
           send(contents, 'dictation:words', { text, how, period });
         },
+        coming: () => DICTATION_KINDS.some((kind) => ['fetching', 'making'].includes(models.states[kind].is)),
         takeBack: (place) => {
           if (deps.chat(place.window) === place.chat) send(shellOf(place), 'dictation:words', { text: '', how: 'back', period: false });
         },
@@ -221,7 +222,10 @@ export class DictationService {
       worker: deps.worker,
       writes: (kind) => service.writing === kind,
       endEngine: (kind) => engines.end(kind),
-      here: deps.here,
+      here: (kind) => {
+        deps.here(kind);
+        session.arrived();
+      },
       changed: deps.changed,
       source: speechSource(deps.proxies, deps.test?.origin),
       ...(deps.test && { model: (kind: DictationKind) => deps.test!.models[kind] }),

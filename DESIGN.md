@@ -910,7 +910,7 @@ A page's own `alert`, `confirm` and `prompt` (#240; the owner, 2026-12-03). The 
 
 ### 7.19 Dictation: the message box's microphone
 
-S21 (#695; the owner's yes to [the mock](docs/decisions/S21-dictation/mock.html) on 2026-12-02, and to [words as you talk and the two ways](docs/decisions/S21-dictation/live-words.html) on 2026-12-03). What you say goes into the assistant's message box, written down on this computer. Nothing is sent until you send it. In every build from 0.19.0 on (`DICTATION_RELEASED`). A server of your own and a cloud service are later slices, and nothing on screen offers them before they're built.
+S21 (#695; the owner's yes to the mock on 2026-12-02, and to words as you talk and the two ways on 2026-12-03). What you say goes into the assistant's message box, written down on this computer. Nothing is sent until you send it. In every build from 0.19.0 on (`DICTATION_RELEASED`). A server of your own and a cloud service are later slices, and nothing on screen offers them before they're built.
 
 **The button.** A microphone beside Send (or Stop), whether the box is empty or not. Tooltip *Dictate (hold Ctrl+Shift+D)* (⌃⇧D on macOS), accessible name *Dictate*. It's there from the start, unless Settings' **Dictate messages** is off. With no speech model yet, a press opens the first-use card. Private windows have no assistant, so no microphone.
 
@@ -963,6 +963,10 @@ S21 (#695; the owner's yes to [the mock](docs/decisions/S21-dictation/mock.html)
 | Main didn't hear the press | *That didn’t start it. Hold Ctrl+Shift+D in the message box instead.* | |
 
 *Try again* writes down the sound that was kept, which is up to two minutes' worth, for two minutes; with none kept it starts over.
+- **Only what isn't written down yet** is, and it goes on where it ended. With the other model (you've switched since, or got that one) all of it is written down anew, and takes the place of what had come.
+- **With no model any more** (it was damaged, so Chord removed it) the first-use card opens. The sound is kept while a model is being downloaded, and two minutes more.
+
+**How long it waits.** For the last of your sound two seconds at most, once you're done; nothing you say after that counts, as late as it may come. For a microphone that sends nothing, five seconds: then it's closed, and what was heard is written down. A busy computer is late with both. For the engine: a minute to load, half a minute for each piece, and a minute with no answer once you're done.
 
 **The first time.** The first press opens a card in the panel, *Talk instead of typing*, for the model that suits this computer:
 
@@ -980,12 +984,12 @@ Then, in the same place:
 | The model was changed or damaged on disk | *The speech model was damaged, so Chord removed it.*, **Download again** |
 | Too little room on the disk | *There isn’t room for the speech model. It needs 2.0 GB.*, with how much it needs then, **Not now** (or **Remove it**) · **Try again** |
 
-- **With too little free memory** the first card says so too, *This computer doesn’t have enough free memory to dictate right now. It needs 1.5 GB.*, with how much it needs then. *Download* still works, as that can pass.
+- **With too little free memory** the first card says so too, *This computer doesn’t have enough free memory to dictate right now. It needs 1.6 GB.* *Download* still works, as that can pass.
 - **The keyboard stays in the message box** as the card opens; Tab, or the microphone once more, goes to it. No press in its first moment counts, nor a key held down. Esc closes it, and the download goes on; the microphone opens it again.
 
 **Which model suits a computer.** Words as you talk with four processors or more and 8 GB of memory or more; on a Mac, with 16 GB or more, until an 8 GB one has been measured, and not with an Intel processor. The other one elsewhere. It's what Chord suggests, not a limit. You never choose a model by its name, and one you chose is never swapped for the other: while it isn't here, there's none, and the microphone asks, as the first time.
 
-**A computer that falls behind** with words as you talk (three steps running that take longer than they last, one that takes three times as long, or words ten seconds behind for whatever reason) is told *This computer is too slow to show words as you talk.*, with **Write when I stop instead**.
+**A computer that falls behind** with words as you talk (three steps running that take longer than they last, one that takes three times as long, or words ten seconds behind for whatever reason, till they've caught up) is told *This computer is too slow to show words as you talk.*, with **Write when I stop instead**.
 
 **Settings → Assistant → Dictation.** Two rows, a radio group:
 

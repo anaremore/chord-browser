@@ -10,7 +10,7 @@
 import { DICTATION_RATE, type DictationSign } from '@chord/core';
 import { describe, it, vi } from 'vitest';
 import { EngineError, type EnginePiece, type Written } from '../../src/main/dictation/engine';
-import { Dictation, KEPT_MS, LAST_MS, LATE_MS, type DictationPlace, type Heard } from '../../src/main/dictation/session';
+import { CAUGHT_UP_SECONDS, Dictation, KEPT_MS, LAG_SECONDS, LAST_MS, LATE_MS, TAIL_MS as AFTER_MS, type DictationPlace, type Heard } from '../../src/main/dictation/session';
 import { LEAD, STEP, stepEnd, TAIL } from '../../src/main/dictation/steps';
 import { forSeeds, invariant, type Sim } from './sim-kit';
 
@@ -19,6 +19,13 @@ interface Talk {
   heard: Heard;
   closed: boolean;
   sent: number;
+  /** When its first sound was, as near as main can tell; and till when it counts. */
+  began: number;
+  until: number;
+  /** Steps written down, and how the engine did: three running that took longer than they last, or one three times as long. */
+  written: Set<number>;
+  behind: number;
+  paced: boolean;
   /** What each step says and whether there's speech in it: the same however often it's written down. */
   steps: Map<number, Written>;
   /** In the box, by step. */
@@ -57,9 +64,9 @@ async function run(sim: Sim): Promise<void> {
     {
       may: () => true,
       capture: (heard) => {
-        const talk: Talk = { place: starting!, heard, closed: false, sent: 0, steps: new Map(), box: [], ended: null, alone: false, stays: false };
+        const talk: Talk = { place: starting!, heard, closed: false, sent: 0, began: Infinity, until: Infinity, written: new Set(), behind: 0, paced: false, steps: new Map(), box: [], ended: null, alone: false, stays: false };
         talks.push(talk);
-        return { finish: () => undefined, close: () => void (talk.closed = true) };
+        return { finish: () => void (talk.until = Date.now() + AFTER_MS), close: () => void (talk.closed = true) };
       },
       writer: () => {
         const which = talks.length;
@@ -79,7 +86,14 @@ async function run(sim: Sim): Promise<void> {
             if (!talk.steps.has(piece)) talk.steps.set(piece, { text: rng.chance(0.7) ? ` ${which}.${piece}` : '', speech: rng.chance(speaks), took: rng.pick([100, 1500, 5000]) });
             return new Promise<Written>((done, fail) => {
               const { text, speech, took } = talk.steps.get(piece)!;
-              answers.push({ says: () => done({ text: gone.has(session) && text ? ' late' : text, speech, took }), fails: () => fail(new EngineError('crashed')) });
+              answers.push({ says: () => {
+                if (!gone.has(session)) {
+                  talk.written.add(piece);
+                  if (piece > 0) talk.behind = took > 1120 ? talk.behind + 1 : 0;
+                  talk.paced ||= talk.behind >= 3 || (piece > 0 && took >= 3 * 1120);
+                }
+                done({ text: gone.has(session) && text ? ' late' : text, speech, took });
+              }, fails: () => fail(new EngineError('crashed')) });
             });
           },
         };
@@ -96,6 +110,14 @@ async function run(sim: Sim): Promise<void> {
         if (sign.is === 'off' && talk && ['listening', 'working'].includes(is(place.window)) && talk.box.length > 0) {
           const stays = talk.stays || !ending;
           check((talk.ended === null) === stays, stays ? 'what came was taken out' : 'what came was left there');
+        }
+        // Too slow: said once its words are far behind, and not once they've caught up, unless it's slow for each of them.
+        if (sign.is === 'listening' && talk && !talk.alone && sign.seconds > 0) {
+          let done = 0;
+          while (talk.written.has(done)) done++;
+          const behind = sign.seconds - (done * STEP) / DICTATION_RATE;
+          if (behind >= LAG_SECONDS) check(!!sign.slow, `${behind} s behind, and not a word of it`);
+          if (throws === 0 && behind <= CAUGHT_UP_SECONDS && !talk.paced) check(!sign.slow, `${behind} s behind, and too slow all the same`);
         }
         if (sign.is === 'off') signs.delete(place.window);
         else signs.set(place.window, sign);
@@ -119,6 +141,7 @@ async function run(sim: Sim): Promise<void> {
         }
       },
       tidies: () => true,
+      coming: () => false,
       takeBack: (place) => {
         const talk = talks.at(-1)!;
         check(place.window === talk.place.window && talk.box.length > 0 && talk.ended === null, 'taken out there, and once');
@@ -142,7 +165,10 @@ async function run(sim: Sim): Promise<void> {
       const now = talks.at(-1);
       if (!now || now.closed) return;
       const { sent } = now;
-      now.sent += DICTATION_RATE / 10;
+      if (now.began + (sent / DICTATION_RATE) * 1000 <= now.until) {
+        now.sent += DICTATION_RATE / 10;
+        now.began = Math.min(now.began, Date.now() - (now.sent / DICTATION_RATE) * 1000);
+      }
       now.heard.samples(Int16Array.from({ length: DICTATION_RATE / 10 }, (_, i) => ((sent + i) % 30_000) + 1));
     }
   };
