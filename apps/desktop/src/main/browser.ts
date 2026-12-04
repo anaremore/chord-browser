@@ -2460,9 +2460,9 @@ export class Browser {
     const state = this.store.state;
     const nodeId = contents && (this.tabs.nodeFor(contents) ?? this.popupOpener.get(contents));
     const w = contents && this.windowFor(contents)?.id;
-    // An extension's popup: its window's chord. Its own window: that of the window you used last.
+    // A mini window's is the chord it's in. An extension's popup: its window's. Its own window: that of the window you used last.
     const windowId = w ?? this.extensions.popupOf(contents)?.windowId ?? this.lastNormalWindow()?.id;
-    const chordId = (nodeId ? nodeOf(state, nodeId)?.chordId : undefined) ?? (windowId ? state.windows[windowId]?.activeChordId : undefined);
+    const chordId = (nodeId ? nodeOf(state, nodeId)?.chordId : undefined) ?? (contents && this.minis.forContents(contents)?.target) ?? (windowId ? state.windows[windowId]?.activeChordId : undefined);
     return {
       theme: (chordId ? state.chords[chordId]?.theme : undefined) ?? null,
       interface: state.settings.interface,

@@ -8,7 +8,7 @@
  * keeps it open.
  */
 import type { Rect } from '@chord/ipc';
-import { radius } from '@chord/tokens';
+import { durations, radius } from '@chord/tokens';
 import { WebContentsView, type Session, type WebContents } from 'electron';
 import { uiScale } from '../platform';
 import { toWindowRect, type AppWindow, type FloatingView } from '../window';
@@ -49,6 +49,7 @@ export class ExtensionPopup implements FloatingView {
   private size: { width: number; height: number } | null = null;
   private asking = false;
   private showTimer: ReturnType<typeof setTimeout> | undefined;
+  private roomTimer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(
     private readonly host: AppWindow,
@@ -100,7 +101,8 @@ export class ExtensionPopup implements FloatingView {
     contents.on('before-input-event', (event, input) => {
       if (input.type === 'keyDown' && input.key === 'Escape') {
         event.preventDefault();
-        this.close();
+        // Held since it was the card's: one press closes one of them.
+        if (!input.isAutoRepeat) this.close();
       }
     });
     // window.close() from the popup's page.
@@ -155,9 +157,15 @@ export class ExtensionPopup implements FloatingView {
 
   /** Its page waits for your answer, or doesn't any more. One that asks as it loads, before it could say its size, shows for that. */
   asks(asking: boolean): void {
-    this.asking = asking;
-    if (asking) this.show();
-    else this.place();
+    clearTimeout(this.roomTimer);
+    const now = () => {
+      this.asking = asking;
+      if (asking) this.show();
+      else this.place();
+    };
+    // Answered, it keeps its room a moment: a double click's second press would land on the page behind it.
+    if (asking) now();
+    else this.roomTimer = setTimeout(now, durations.promptInputDelay);
   }
 
   private place(): void {
@@ -186,6 +194,7 @@ export class ExtensionPopup implements FloatingView {
     if (this.closed) return;
     this.closed = true;
     clearTimeout(this.showTimer);
+    clearTimeout(this.roomTimer);
     this.host.releaseFloating(this);
     const contents = pageOf(this.view);
     if (contents) {

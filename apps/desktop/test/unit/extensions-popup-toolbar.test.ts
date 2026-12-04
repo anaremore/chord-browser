@@ -3,7 +3,8 @@
  * and an extension's pop-out window do (#272, #282): asked again as each wait ends, and never into a popup closed
  * meanwhile.
  */
-import { describe, expect, it, vi } from 'vitest';
+import { durations } from '@chord/tokens';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { FakeContents, FakeView } from './fake-view';
 
 vi.mock('electron', async () => ({ WebContentsView: (await import('./fake-view')).FakeView }));
@@ -83,6 +84,13 @@ describe('the toolbar’s extension popup waits for its session (#287)', () => {
  * what it can't time.)
  */
 describe('the toolbar’s extension popup while its page asks', () => {
+  beforeEach(() => void vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] }));
+  afterEach(() => void vi.useRealTimers());
+  /** You answered, and the moment after it is over. */
+  const answered = (popup: InstanceType<typeof ExtensionPopup>) => {
+    popup.asks(false);
+    vi.advanceTimersByTime(durations.promptInputDelay);
+  };
   function asker({ width = 1000, height = 700 } = {}) {
     const keys = { page: false, card: false, window: true };
     const made = vi.fn();
@@ -108,7 +116,14 @@ describe('the toolbar’s extension popup while its page asks', () => {
     expect(t.size()).toEqual([340, 280]);
     t.says('220x90');
     expect(t.size()).toEqual([340, 280]);
+    // Its room stays a moment, for a double click's second press. Asked again in it, it stays on.
     t.popup.asks(false);
+    vi.advanceTimersByTime(durations.promptInputDelay - 1);
+    expect(t.size()).toEqual([340, 280]);
+    t.popup.asks(true);
+    vi.advanceTimersByTime(durations.promptInputDelay * 2);
+    expect(t.size()).toEqual([340, 280]);
+    answered(t.popup);
     expect(t.size()).toEqual([220, 90]);
   });
 
@@ -129,7 +144,7 @@ describe('the toolbar’s extension popup while its page asks', () => {
     t.popup.asks(true);
     expect(t.size()).toEqual([340, 280]);
     expect(t.page.focus).toHaveBeenCalled();
-    t.popup.asks(false);
+    answered(t.popup);
     expect(t.size()).toEqual([340, 280]);
     t.says('200x80');
     expect(t.size()).toEqual([200, 80]);
@@ -152,9 +167,18 @@ describe('the toolbar’s extension popup while its page asks', () => {
     expect(t.onClosed.mock.calls).toEqual([['blur']]);
     // Closed, its page is gone: its card's blur, and its last question's end, say nothing.
     t.popup.lostKeys();
-    t.popup.asks(false);
+    answered(t.popup);
     await turn();
     expect(t.onClosed).toHaveBeenCalledTimes(1);
+  });
+
+  it('Esc held since its card had it doesn’t close it too; pressed afresh, it does', () => {
+    const t = asker();
+    const event = { preventDefault: vi.fn() };
+    t.page.emit('before-input-event', event, { type: 'keyDown', key: 'Escape', isAutoRepeat: true });
+    expect([t.popup.isClosed, event.preventDefault.mock.calls.length]).toEqual([false, 1]);
+    t.page.emit('before-input-event', event, { type: 'keyDown', key: 'Escape', isAutoRepeat: false });
+    expect(t.popup.isClosed).toBe(true);
   });
 
   it('asks nothing about leaving', () => {

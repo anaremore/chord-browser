@@ -11,7 +11,8 @@ class FakeWindow extends EventEmitter {
   destroyed = false;
   readonly webContents = { session: {}, setWindowOpenHandler: vi.fn(), mainFrame: { url: '' }, close: vi.fn() };
   readonly loadURL = vi.fn(async () => undefined);
-  constructor() {
+  readonly showInactive = vi.fn();
+  constructor(readonly options: { show?: boolean } = {}) {
     super();
     FakeWindow.made.push(this);
   }
@@ -109,4 +110,11 @@ it('an extension’s own windows close with it: its pages, or the first still to
   for (const [i, [, , shows]] of rows.entries()) FakeWindow.made[i]!.webContents.mainFrame.url = shows;
   extensions.closeWindowsOf('default', 'x');
   expect(rows.map((_, i) => FakeWindow.made[i]!.webContents.close.mock.calls.length === 1)).toEqual(rows.map((row) => row[3]));
+});
+
+it('an extension’s window that isn’t to have the keyboard is there all the same, as in Chrome: one nobody sees could wait for an answer for ever', () => {
+  FakeWindow.made.length = 0;
+  const extensions = new Extensions({ ownWindowMade: () => undefined, profileSession: () => ({}) } as never) as unknown as { openPopupWindow(p: string, u: string, d: object): unknown };
+  for (const focused of [false, true, undefined]) extensions.openPopupWindow('default', 'chrome-extension://x/own.html', { focused });
+  expect(FakeWindow.made.map((w) => [w.options.show, w.showInactive.mock.calls.length])).toEqual([[false, 1], [true, 0], [true, 0]]);
 });
