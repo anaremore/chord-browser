@@ -1591,6 +1591,22 @@
   cursor: default;
 }
 
+/* Lower still (a small window at 150%): what *Download* takes you into has its place, and one line of the words. */
+@container (height <= 440px) {
+  .speechCard {
+    gap: var(--space-1);
+    padding: var(--space-2);
+  }
+
+  .speechText {
+    min-block-size: 1lh;
+  }
+
+  .speechActions {
+    margin-block-start: 0;
+  }
+}
+
 .speechBar {
   overflow: hidden;
   block-size: var(--space-1);
