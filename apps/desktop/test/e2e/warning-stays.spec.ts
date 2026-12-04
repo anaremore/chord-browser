@@ -196,7 +196,12 @@ const goTo = async (shell: Page, path: string) => {
   await dispatch(shell, { t: 'tab.navigate', windowId, nodeId: tabId, url: `${site.origin}${path}` });
 };
 async function afterBefore(app: ElectronApplication, shell: Page, path: string): Promise<string> {
+  // This tab's own page: another may be at that address, and on a Mac a tab that isn't on screen goes on being drawn for a while.
+  const there = await app.evaluate(({ webContents }) => webContents.getAllWebContents().map((w) => w.id));
   await open(shell, '/before');
+  await expect
+    .poll(() => app.evaluate(({ webContents }, [url, old]) => webContents.getAllWebContents().some((w) => !w.isDestroyed() && !old.includes(w.id) && w.mainFrame.url === url), [`${site.origin}/before`, there] as const), { timeout: 15_000 })
+    .toBe(true);
   await drawn(app, `${site.origin}/before`, 'h1');
   await goTo(shell, path);
   return `${site.origin}${path}`;
@@ -545,6 +550,8 @@ test('the history: Visit anyway, then Back; and Chord started again with a warni
     await shell.waitForTimeout(800);
     await expect(warningIn(shell)).toBeVisible();
     expect((await urls(app)).filter((u) => u.includes('bad-restart'))).toEqual([]);
+    // There is one before it.
+    await expect(shell.getByRole('button', { name: 'Back', exact: true })).toBeEnabled();
     await app.close();
 
     ({ app, shell } = await restart(profile));
