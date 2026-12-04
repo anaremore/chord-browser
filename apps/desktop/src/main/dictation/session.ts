@@ -207,6 +207,8 @@ interface Session {
   /** Nothing has come from the microphone since: STALL_MS after the last of it, and LATE_MS. */
   stall: ReturnType<typeof setTimeout> | null;
   timer: ReturnType<typeof setTimeout> | null;
+  /** When it began to listen (Date.now()): its two minutes are the clock's, not the sound's, which a busy computer may get late or not at all. */
+  began: number;
 }
 
 export class Dictation {
@@ -247,7 +249,7 @@ export class Dictation {
     // Someone told that the last one is over may have started another.
     if (this.session) return 'no';
     // A copy: the words go where it was started, whatever the caller does with its own.
-    const session: Session = { place: { ...place }, writer, tidies: this.deps.tidies(), audio: new HeldAudio(), id: ++this.ids, is: 'asking', capture: null, closed: false, pieces: [], puts: [], saved: 0, said: '', seen: 0, behind: 0, slow: false, chosen: !this.deps.saysSlow(), leftWindow: false, late: false, anew: false, kept: null, had: 0, cut: 0, problem: null, left: '', away: null, retried: false, focused: true, alone: null, stall: null, timer: null };
+    const session: Session = { place: { ...place }, writer, tidies: this.deps.tidies(), audio: new HeldAudio(), id: ++this.ids, is: 'asking', capture: null, closed: false, pieces: [], puts: [], saved: 0, said: '', seen: 0, behind: 0, slow: false, chosen: !this.deps.saysSlow(), leftWindow: false, late: false, anew: false, kept: null, had: 0, cut: 0, problem: null, left: '', away: null, retried: false, focused: true, alone: null, stall: null, timer: null, began: 0 };
     session.timer = setTimeout(() => this.fail(session, 'missing', false), ASK_MS);
     this.session = session;
     // The sign first: the microphone never opens with nothing to show for it.
@@ -538,6 +540,7 @@ export class Dictation {
     if (session.is !== 'asking') return;
     this.clear(session);
     session.is = 'listening';
+    session.began = Date.now();
     this.heard(session);
     session.timer = setTimeout(() => this.finish(session), DICTATION_MAX_SECONDS * 1000);
     // You left while the system asked, and haven't come back: nothing listens in a window you aren't in. Nothing is written down.
@@ -556,7 +559,7 @@ export class Dictation {
     if (kept === 'bad') return this.lost(session);
     if (session.writer.takes !== 'all') this.cut(session, false);
     this.lag(session);
-    if (session.is === 'listening' && !this.show(session, { is: 'listening', level: peak(message as Int16Array), seconds: session.audio.length / DICTATION_RATE, ...slow(session), ...waits(session) })) return;
+    if (session.is === 'listening' && !this.show(session, { is: 'listening', level: peak(message as Int16Array), seconds: listened(session), ...slow(session), ...waits(session) })) return;
     // Two minutes of it: there's no more to wait for.
     if (kept === 'full') this.lost(session);
   }
@@ -844,6 +847,12 @@ export class Dictation {
     session.timer = session.alone = session.stall = null;
   }
 }
+
+/**
+ * How long it has listened, as its two minutes go: what the clock shows, and the line that it stops soon goes by. Two minutes by the clock end
+ * it, or two minutes of sound: whichever is nearer. A busy computer may get the sound late, or some of it not at all.
+ */
+const listened = ({ began, audio }: Session): number => Math.min(DICTATION_MAX_SECONDS, Math.max(audio.length / DICTATION_RATE, (Date.now() - began) / 1000));
 
 const slow = (session: Session): { slow?: true } => (session.slow || session.late ? { slow: true } : {});
 /** Words are to show as you talk, and can't yet. */

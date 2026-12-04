@@ -5,7 +5,7 @@ import { pageOf } from '../view-page';
 import { controlPage, type ControlPage } from './page';
 import { extractPdf, PdfError, pdfProblemCopy } from './pdf';
 import type { ToolOutput } from './scope';
-import { type Call, NEVER, NEVER_FRAME, PDFS_KEPT, READABLE_ADDRESS, blockedNow, crashedWhy, currentPage, isOutput, isPdf, loadedPage, markRead, readName, refuse, resolveTab, safeHost, sameId, tabName, unreadable } from './tool-call';
+import { type Call, NEVER, NEVER_FRAME, PDFS_KEPT, READABLE_ADDRESS, blockedNow, crashedWhy, currentPage, isOutput, isPdf, loadedPage, markRead, onTab, readName, refuse, resolveTab, safeHost, sameId, tabName, unreadable } from './tool-call';
 import { FIRST_LOOK_MS, NOTHING_SHOWN } from './tools-outline';
 
 /* ---------- Reading: list_tabs, searches, read_tab, read_selection, tab_screenshot ---------- */
@@ -33,7 +33,9 @@ export async function readTool(call: Call, tool: AssistantToolName, args: Record
 
   // read_tab, read_selection, tab_screenshot
   const unknown = 'No such tab. Use list_tabs or an attached tab id.';
-  const found = tool === 'read_selection' && args['tab_id'] === undefined ? (scope.defaultTab() ?? refuse(unknown)) : resolveTab(call, args['tab_id'], unknown);
+  // No tab named: the selection's is the one you have on screen.
+  const yours = tool === 'read_selection' && args['tab_id'] === undefined ? scope.defaultTab() : undefined;
+  const found = yours ? onTab(call, yours) : resolveTab(call, args['tab_id'], unknown);
   if (isOutput(found)) return found;
   const node = found;
   if (!scope.readable(node)) return refuse(unreadable(scope, node));
