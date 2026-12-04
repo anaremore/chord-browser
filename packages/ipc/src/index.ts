@@ -22,6 +22,7 @@ import {
   passphraseProblem,
   ASSISTANT_FORM_AREA_MAX,
   ASSISTANT_FORM_MAX_FIELDS,
+  ASSISTANT_DRAFT_MAX,
   ASSISTANT_MODEL_MAX,
   ASSISTANT_PROVIDERS,
   ASSISTANT_SCOPES,
@@ -1452,7 +1453,7 @@ export const AssistantAction = z.discriminatedUnion('do', [
   z.object({ do: z.literal('refresh') }),
   // `threadId`: the chat it was written in. One that isn't shown any more never gets it, nor does the one that is.
   /** `threadId`: the chat it was written in (the view's `chat`), whichever is shown by the time it comes. */
-  z.object({ do: z.literal('send'), text: z.string().min(1).max(50_000), threadId: z.string().max(100).nullable().optional() }),
+  z.object({ do: z.literal('send'), text: z.string().min(1).max(50_000), threadId: z.string().max(100).nullable().optional(), late: z.number().int().min(0).optional() }),
   z.object({ do: z.literal('stop') }),
   z.object({ do: z.literal('retry') }),
   z.object({ do: z.literal('unqueue'), index: z.number().int().min(0).max(100) }),
@@ -1471,7 +1472,14 @@ export const AssistantAction = z.discriminatedUnion('do', [
   z.object({ do: z.literal('unattachImage'), id: z.string().regex(/^[0-9a-f]{24}$/) }),
   /** Edit and send again: that message's images go back in the composer. */
   z.object({ do: z.literal('reuseImages'), messageId: id }),
-  z.object({ do: z.literal('draft'), text: z.string().max(20_000), threadId: z.string().max(100).nullable().optional() }),
+  /** `late`: the last of the view's `late` that the box has taken in. `said`: where the words are that come as you talk. */
+  z.object({
+    do: z.literal('draft'),
+    text: z.string().max(ASSISTANT_DRAFT_MAX),
+    threadId: z.string().max(100).nullable().optional(),
+    late: z.number().int().min(0).optional(),
+    said: z.object({ from: z.number().int().min(0).max(ASSISTANT_DRAFT_MAX), words: z.string().min(1).max(ASSISTANT_DRAFT_MAX) }).optional(),
+  }),
   z.object({ do: z.literal('citation'), messageId: id, n: z.number().int().min(1).max(500) }),
   /** An image in the chat: copy it, or save it to Downloads. */
   z.object({ do: z.literal('image'), id: z.string().regex(/^[0-9a-f]{24}$/), what: z.enum(['copy', 'save']) }),

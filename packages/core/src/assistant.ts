@@ -25,6 +25,8 @@ export const isAssistantProvider = (value: unknown): value is AssistantProvider 
 export const ASSISTANT_PROVIDER_NAMES: Record<AssistantProvider, string> = { claude: 'Claude Code', codex: 'Codex', ollama: 'Ollama' };
 /** The longest model name Chord keeps: one from a model site can carry its maker, its name and its size. */
 export const ASSISTANT_MODEL_MAX = 200;
+/** As much of a chat's unsent text as is kept. */
+export const ASSISTANT_DRAFT_MAX = 20_000;
 
 /**
  * What the assistant may read without asking (Settings → Assistant, and per thread from the

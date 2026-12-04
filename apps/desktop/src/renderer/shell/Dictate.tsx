@@ -10,7 +10,7 @@ import { api } from './api';
 import { over, still } from '../shared/still';
 import styles from './Assistant.module.css';
 import { lineFor, LONG_LINE, LONG_MS, SOON, SOON_LINE, toStart, WAITS_LINE, type Shown } from './dictation-line';
-import { inserted, listening, said, withWords, type LiveWords } from './live-words';
+import { inserted, listening, said, saidAt, withWords, type LiveWords, type SaidAt } from './live-words';
 
 const BARS = 17;
 /** Those of the box's own: they go as you type, start or press Esc. */
@@ -100,7 +100,7 @@ export interface DictationBox {
   /** The box's text, changed and kept at once. */
   put(text: string): void;
   /** Kept as what's written in that chat, with the box left as it is. */
-  keep(text: string, chat: string): void;
+  keep(text: string, chat: string, said?: SaidAt): void;
 }
 
 export function useDictation({ has, input, chat, was, put, keep }: DictationBox): Dictating {
@@ -214,7 +214,7 @@ export function useDictation({ has, input, chat, was, put, keep }: DictationBox)
       const next = how === 'whole' ? said({ ...began, words: '' }, ended(text, period, began.after)) : said(began, text);
       show(next);
       // Now, and not at the end: the panel may close the next moment, or Chord.
-      keepIn(withWords(next), next.chat);
+      keepIn(withWords(next), next.chat, saidAt(next));
     });
     // One you asked for has come, with the card open or not.
     let before: SpeechModelsView | null = null;

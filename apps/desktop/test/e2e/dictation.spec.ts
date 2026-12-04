@@ -191,6 +191,23 @@ test('you’re back before it’s written down: the words come in the box, after
   await box.pressSequentially(' Then');
   await expect(box).toHaveValue('First, and more with the other one. Then');
   await expect.poll(draft).toBe('First, and more with the other one. Then');
+  // Into an empty box, and deleted there at once: they're gone, and Enter sends nothing.
+  await box.fill('');
+  await click(panel.getByRole('button', { name: 'Dictate' }));
+  await expect(panel.getByText('0:01')).toBeVisible();
+  await runAction(shell, 'assistant.toggle');
+  await expect(panel).toBeHidden();
+  await runAction(shell, 'assistant.toggle');
+  await expect(box).toBeFocused();
+  await expect(box).toHaveValue('with the other one.', { timeout: 15_000 });
+  await box.press('ControlOrMeta+a');
+  await box.press('Delete');
+  await expect(box).toHaveValue('');
+  await expect(panel.getByRole('button', { name: 'Send' })).toBeDisabled();
+  await box.press('Enter');
+  await expect.poll(draft).toBe('');
+  await expect(box).toHaveValue('');
+  await expect(panel.getByRole('log')).toHaveCount(0);
 });
 
 test('held down, Enter is Done and Esc is Cancel, and no more than that; so with a card waiting', async () => {
@@ -510,6 +527,7 @@ test('too slow, and the other model isn’t here: its card is in the box, and ti
   await click(card.getByRole('button', { name: 'Not now' }));
   await expect(card).toHaveCount(0);
   await box.fill('');
+  await shell.waitForTimeout(600);
   await click(panel.getByRole('button', { name: 'Dictate' }));
   await expect(panel.locator('[data-live-words]')).toContainText('with', { timeout: 15_000 });
   await expect(panel.getByText('0:08')).toBeVisible({ timeout: 15_000 });

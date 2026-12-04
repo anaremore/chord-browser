@@ -193,6 +193,11 @@ const speechModelsView = (service: DictationService): SpeechModelsView => {
 const makeDictation = () =>
   import('./dictation/service').then(({ DictationService }) => {
     const test = devEnv('CHORD_SPEECH_TEST');
+    const notAll = (windowId: string | null, why: 'engine' | 'memory') =>
+      (browser?.allWindows.find((w) => w.id === windowId) ?? browser?.allWindows.find((w) => !w.isPrivate))?.toast({
+        id: 'dictation:lost',
+        message: why === 'memory' ? 'There wasn’t enough free memory to write down all you said.' : 'Chord couldn’t write down all you said.',
+      });
     const service: DictationService | null = DictationService.make({
       proxies,
       presses,
@@ -203,12 +208,9 @@ const makeDictation = () =>
       model: () => speechModelNow().used,
       wants: () => speechModelNow().wants,
       tidies: () => Boolean(browser?.store.state.settings.assistant.tidyDictation),
-      keep: (chat, words) => assistant?.dictated(chat, words),
-      lost: (windowId, why) =>
-        (browser?.allWindows.find((w) => w.id === windowId) ?? browser?.allWindows.find((w) => !w.isPrivate))?.toast({
-          id: 'dictation:lost',
-          message: why === 'memory' ? 'There wasn’t enough free memory to write down all you said.' : 'Chord couldn’t write down all you said.',
-        }),
+      said: (chat) => assistant?.saidIn(chat) ?? null,
+      keep: (chat, words) => assistant?.dictated(chat, words) === false && notAll(null, 'engine'),
+      lost: (windowId, why) => notAll(windowId, why),
       choose: chooseSpeechModel,
       here: (kind) => {
         const first = speechModelNow().used === null;

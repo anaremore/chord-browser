@@ -8,7 +8,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { join } from 'node:path';
-import { DICTATION_SETTINGS, dictationThreads, type DictationAction, type DictationKind, type DictationSign, type LateWords, type SpeechModelAction, type SpeechModelStates } from '@chord/core';
+import { DICTATION_SETTINGS, dictationThreads, type DictationAction, type DictationKind, type DictationSign, type LateWords, type SpeechModelAction, type SpokenAt, type SpeechModelStates } from '@chord/core';
 import { SPEECH_TOKENS } from '@chord/core/speech-model';
 import { NEMOTRON, PARAKEET, type SpeechModel } from '@chord/core/speech-models';
 import { app, powerMonitor, shell, type WebContents } from 'electron';
@@ -39,6 +39,8 @@ export interface DictationServiceDeps {
   wants(): DictationKind;
   /** *Tidy up what I say*. */
   tidies(): boolean;
+  /** Where what came as you talked is in that chat's unsent text. */
+  said(chat: string): SpokenAt | null;
   /** Words that were written down once their box had gone: they're this chat's unsent text. */
   keep(chat: string, words: LateWords): void;
   /** The same, and not all of it could be. */
@@ -225,6 +227,7 @@ export class DictationService {
         takeBack: (place) => {
           if (deps.chat(place.window) === place.chat) send(shellOf(place), 'dictation:words', { text: '', how: 'back', period: false });
         },
+        said: (place) => deps.said(place.chat),
         keep: (place, words) => deps.keep(place.chat, words),
         lost: (place, why) => deps.lost(place.window, why),
         // What waited for it: another model, and *Remove*.
