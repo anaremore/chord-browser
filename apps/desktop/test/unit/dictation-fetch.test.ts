@@ -240,9 +240,16 @@ describe('too slow', () => {
     })();
     return { status: 200, header: () => null, body, drop: () => undefined };
   };
-  /** Real work between the clock's steps (a file is opened, and written), until it's done. */
+  /**
+   * Real work between the clock's steps (a file is opened, written and closed), until it's done. However long that takes: on a busy machine a
+   * close can outlast any number of turns, and then a download that has ended would look as if it hadn't.
+   */
   const settled = async (is: () => boolean) => {
-    for (let i = 0; i < 5000 && !is(); i++) await new Promise<void>((done) => setImmediate(done));
+    const until = performance.now() + 10_000;
+    while (!is()) {
+      if (performance.now() > until) throw new Error('The file work between two seconds of the clock took over ten seconds');
+      await new Promise<void>((done) => setImmediate(done));
+    }
   };
   /** How it ended within this long, by the clock; undefined if it hadn't. */
   const endsAfter = async (ask: Ask, ms: number, answers = true) => {
@@ -250,8 +257,11 @@ describe('too slow', () => {
     let how: string | undefined;
     let got = -1;
     let steps = 0;
+    /** What it gave the answer to end it by: it's aborted as it decides it has ended, by the clock and not by the file. */
+    let gave: AbortSignal | undefined;
     const done = new AbortController();
     const counted: Ask = async (...args) => {
+      gave = args[2];
       const answer = await ask(...args);
       const body = (async function* () {
         for await (const bytes of answer.body) {
@@ -266,11 +276,19 @@ describe('too slow', () => {
     for (let at = 0; at < ms && !how; at += 1000) {
       const before = steps;
       await vi.advanceTimersByTimeAsync(1000);
-      // What came in that second is written, or it has ended.
-      if (sends) await settled(() => steps > before || how !== undefined);
+      // What came in that second is written, or it has ended, or decided to.
+      if (sends) await settled(() => steps > before || how !== undefined || gave?.aborted === true);
       else await settled(() => how !== undefined || vi.getTimerCount() > 0);
     }
-    if (!vi.getTimerCount()) await settled(() => how !== undefined);
+    // It decided in time: how it ended, once its file is closed and the answer is over, however long that takes.
+    if (gave?.aborted) {
+      const until = performance.now() + 10_000;
+      while (how === undefined) {
+        if (performance.now() > until) throw new Error('It ended, and didn’t say how within ten seconds');
+        await vi.advanceTimersByTimeAsync(100);
+        await new Promise<void>((next) => setImmediate(next));
+      }
+    } else if (!vi.getTimerCount()) await settled(() => how !== undefined);
     const was = how;
     done.abort();
     await vi.advanceTimersByTimeAsync(1000);
