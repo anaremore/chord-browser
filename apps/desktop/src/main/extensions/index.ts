@@ -887,8 +887,14 @@ export class Extensions {
     }
   }
 
-  /** Every load of one that's installed: its folder says what its record does, whatever was left there (given.ts). */
+  /** Every load of one that's installed: its folder says what its record does, whatever was left there (given.ts). If it fails, nothing of it runs. */
   private loadRecorded(host: ExtensionHost, e: InstalledExtension): Promise<Electron.Extension> {
+    return this.loadAsRecorded(host, e).catch((error: unknown) => {
+      host.failed(e.id);
+      throw error;
+    });
+  }
+  private loadAsRecorded(host: ExtensionHost, e: InstalledExtension): Promise<Electron.Extension> {
     if (e.source !== 'store') return host.load(e.path, e.id);
     // In a folder another one uses too (#319), nothing was given to either.
     const put = putGiven(e.path, this.usedBy(e.path, extensionKey(e.profileId, e.id)) === null ? e.access?.given : NOT_GIVEN);
@@ -896,7 +902,7 @@ export class Extensions {
   }
 
   /**
-   * You said yes to `more` while using it: true once it has exactly that, and that's on the disk. Everything that can fail on the way is done before it's taken
+   * You said yes to `more` while using it: true once it runs with that, and that's on the disk. Everything that can fail on the way is done before it's taken
    * out, and the record is last: Chord killed at any step starts with less, never with more. If it doesn't work, it's loaded again as it was.
    */
   give(profileId: string, id: string, more: Given): Promise<boolean> {
@@ -905,15 +911,17 @@ export class Extensions {
       const host = this.host(profileId, false);
       const e = this.deps.state().extensions[key];
       // Out, or loading itself again: it can't have asked just now.
-      if (!host?.get(id) || e?.source !== 'store' || this.usedBy(e.path, key) !== null) return false;
+      const runs = host?.get(id);
+      if (!host || !runs || e?.source !== 'store' || this.usedBy(e.path, key) !== null) return false;
       let added: Given;
       let staged: Awaited<ReturnType<typeof stageGiven>>;
       try {
         const own = readManifest(e.path);
         if (!canGive(own, more)) return false;
-        // What it hasn't got: neither given before, nor required. With nothing, it's a yes, and it goes on as it is.
+        // What's new: neither given before, nor required. With nothing, it's a yes, and it goes on as it is. Unless it runs with less than its record: the disk
+        // was full as it was loaded (given.ts). Then it's loaded again with that.
         added = givenBut(stillGiven(own, more), e.access?.given ?? NOT_GIVEN);
-        if (isNotGiven(added)) return true;
+        if (isNotGiven(added) && isNotGiven(stillGiven(runs.manifest as Record<string, unknown>, more))) return true;
         const waiting = host.ready();
         if (waiting) await waiting;
         staged = await stageGiven(e.path, givenTogether(e.access?.given ?? NOT_GIVEN, added));
@@ -938,8 +946,12 @@ export class Extensions {
         if (!(await this.deps.saved())) throw new Error('It couldn’t be written down.');
         await staged?.keep();
         const now = this.deps.state().extensions[key];
-        // Removed meanwhile, or that and Undo, which hasn't got this.
-        if (!now || this.unsaved.get(key) !== added) return false;
+        // Removed meanwhile, or that and Undo, which hasn't got this. A reload of its own from before that can have brought it in with it.
+        if (this.unsaved.get(key) !== added) {
+          await this.loadAgain(host, key);
+          return false;
+        }
+        if (!now) return false;
         // An install step its unload cut short is this load's to do (#571).
         void this.finishInstall(now);
         return true;
@@ -960,17 +972,17 @@ export class Extensions {
 
   /**
    * You took back what you'd given it: the other way round. The record first, on the disk, then its load, so Chord killed between them starts with less.
-   * It hasn't got it any more by the answer. False: that couldn't be written down yet, and a Chord killed now would start with it again.
+   * It hasn't got it any more by the answer, unless it's loading itself again just then: that can come in with it, and is then loaded once more.
+   * False: that couldn't be written down yet, and a Chord killed now would start with it again. Or it isn't installed, and Undo brings it back as it was.
    */
   takeBack(profileId: string, id: string, less: Given): Promise<boolean> {
     const key = extensionKey(profileId, id);
     return this.givenTurn(key, async () => {
-      const isGone = () => {
-        const now = this.deps.state().extensions[key]?.access?.given ?? NOT_GIVEN;
-        return isNotGiven(givenBut(now, givenWithout(now, less)));
-      };
-      // Not in its record by now, and maybe on the disk still: taken back before, when that couldn't be written down. And Undo can bring it back meanwhile.
-      if (isGone()) return (await this.deps.saved()) && isGone();
+      const e = this.deps.state().extensions[key];
+      if (!e) return false;
+      const given = e.access?.given ?? NOT_GIVEN;
+      // Not in its record by now, and maybe on the disk still: taken back before, when that couldn't be written down.
+      if (isNotGiven(givenBut(given, givenWithout(given, less)))) return this.deps.saved();
       this.recordGiven(key, (now) => givenWithout(now, less));
       const saved = await this.deps.saved();
       const host = this.host(profileId, false);
@@ -1756,10 +1768,7 @@ export class Extensions {
       return;
     }
     const from = host.loadedFrom(id);
-    const another = from !== null && from !== e.path;
-    // The installed one won't load, and an older one's own reload ended after that: Settings says it isn't loaded, so it isn't.
-    if (another && this.unloadable.has(key)) host.unload(id);
-    else if (another)
+    if (from !== null && from !== e.path)
       void this.turns.run(key, () => this.loadInstalled(key)).finally(() => {
         this.sync();
         this.deps.changed();

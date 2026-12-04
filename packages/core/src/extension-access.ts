@@ -494,11 +494,12 @@ export function accessLines(access: ExtensionAccess, had: ExtensionAccess = NONE
 
 /**
  * What a held update's card lists. `has`: what the installed version requires, which is what was agreed to, unless the record of that is lost, or an older
- * Chord put the version in without asking. What it has and nobody agreed to is then `already`, apart from what would be new.
+ * Chord put the version in without asking. What it has and nobody agreed to is then `already`, apart from what would be new. `shown`: what those lines are of,
+ * so what a yes to them is for. Not what you gave it while using it: that can be taken back while the update is on its way.
  */
-export function heldLines(access: ExtensionAgreement, has: ExtensionAccess): { already: AccessLine[]; fresh: AccessLine[] } {
+export function heldLines(access: ExtensionAgreement, has: ExtensionAccess): { already: AccessLine[]; fresh: AccessLine[]; shown: ExtensionAccess } {
   const { held } = access;
-  if (!held) return { already: [], fresh: [] };
+  if (!held) return { already: [], fresh: [], shown: NONE };
   const { agreed } = access;
   const more = newIn(access, held.asks);
   const fresh = newIn(access, held.asks, has);
@@ -509,7 +510,7 @@ export function heldLines(access: ExtensionAgreement, has: ExtensionAccess): { a
     devtools: more.devtools && !fresh.devtools,
   };
   // What's new is said by itself beside what it has already, not once more as the whole it makes with that.
-  return { already: accessLines(already, agreed), fresh: accessLines(fresh, agreed) };
+  return { already: accessLines(already, agreed), fresh: accessLines(fresh, agreed), shown: more };
 }
 
 /** Whether anything in it is a lot, so that *no* is highlighted. */
