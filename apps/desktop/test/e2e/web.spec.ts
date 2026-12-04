@@ -352,7 +352,9 @@ test('a page in fullscreen covers the whole window, and leaving it brings Chord 
         const index = children.findIndex((v) => 'webContents' in v && (v as { webContents: { getURL(): string } }).webContents.getURL() === url);
         const { width, height } = w.getContentBounds();
         const b = children[index]!.getBounds();
-        return { covers: b.x === 0 && b.y === 0 && b.width === width && b.height === height, onTop: index === children.length - 1 };
+        const covers = b.x === 0 && b.y === 0 && b.width === width && b.height === height;
+        // On top: nothing that shows is above it (a view of Chord's that's hidden keeps its place in the order).
+        return { covers, onTop: covers && children.slice(index + 1).every((v) => !v.getVisible()) };
       }, `${site.origin}/fullscreen`);
     expect(await page()).toEqual({ covers: false, onTop: false });
     // Esc and the page's own exit act on a window that's fullscreen: wait out the OS's transition (an

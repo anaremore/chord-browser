@@ -4,7 +4,10 @@
   position: absolute;
   inset-block: var(--size-strip) var(--size-frame-inset);
   inset-inline-end: var(--size-frame-inset);
-  z-index: var(--z-raised);
+
+  /* In the smallest window it lies over part of the sidebar: nothing of the sidebar's (its resize edge, a row's hidden
+     close button) is hit through it. A peeking sidebar and what's dragged still go over it. */
+  z-index: calc(var(--z-sticky) + 1);
   display: flex;
   flex-direction: column;
   box-sizing: border-box;
