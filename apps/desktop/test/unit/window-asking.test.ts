@@ -1103,8 +1103,6 @@ describe('the keyboard through whatever happens', () => {
     let popup = null as Popup | null;
     /** Where you were as you asked for find, until you click or type somewhere: it may take you from there when it can. */
     let askedFrom: unknown = undefined;
-    /** You went to another tab, and have done nothing since: its page, or its card, is still on the way. */
-    let switched = false;
     const log: string[] = [];
     const shown = (view: SimView) => s.views.includes(view) && view.getVisible();
     const cardViews = () => [...asks.values()].map((c) => c.view);
@@ -1115,7 +1113,6 @@ describe('the keyboard through whatever happens', () => {
     /** Anything you can click moves the keyboard there; a popup you leave closes, as popup.ts has it. */
     const click = (view: SimView) => {
       askedFrom = undefined;
-      switched = false;
       view.page.focus();
       reaches(view.page, 'mouse');
       if (popup?.shown && view !== popup.view) popup.close();
@@ -1123,9 +1120,10 @@ describe('the keyboard through whatever happens', () => {
     const comes = (asking: boolean) => {
       box = true;
       find = false;
+      // Browser's order: it asks for the keyboard before the popover has said its size.
       s.w.setPopoverOver(true);
-      s.cardsOfSize();
       if (asking) s.w.focusPopover('ask');
+      s.cardsOfSize();
     };
     for (let step = 0; step < STEPS; step++) {
       const was = keys.now;
@@ -1177,7 +1175,7 @@ describe('the keyboard through whatever happens', () => {
             if (popup) popup.close();
             s.w.openOverlay((['new', 'extensions', 'downloads'] as const)[random(3)]!, '', null, keys.now === s.own.shell.page ? 'shell' : 'page');
           }]);
-          if (!box && !find) ops.push(['find', () => ((find = true), (askedFrom = keys.now), s.cardsOfSize(360, 60), s.w.focusPopover('you'))]);
+          if (!box && !find) ops.push(['find', () => ((find = true), (askedFrom = keys.now), s.w.focusPopover('you'), void s.cardsOfSize(360, 60))]);
           if (!popup) {
             ops.push(['open a popup', () => {
               const view = new SimView();
@@ -1210,7 +1208,6 @@ describe('the keyboard through whatever happens', () => {
       }
       if (peek) {
         ops.push(['close Peek', () => {
-          switched = true;
           const view = peek!;
           asks.get(view)?.dialog.hide();
           asks.delete(view);
@@ -1220,7 +1217,6 @@ describe('the keyboard through whatever happens', () => {
       } else {
         if (!split) {
           ops.push(['switch tabs', () => {
-            switched = true;
             single = [s.tab, third, null].filter((v) => v !== single)[random(2)]!;
             broken = null;
             s.w.setHiddenPanes(new Set());
@@ -1275,11 +1271,13 @@ describe('the keyboard through whatever happens', () => {
           expect(now, `the keyboard is with the page behind its card; ${said()}`).not.toBe(on.page);
         }
       }
+      // Find you've just asked for is where you type, where nothing covers it: a page mustn't get what you search for.
+      // Find you've just asked for is where you type, where nothing covers it: a page mustn't get what you search for.
+      if (what === 'find' && !(on && card)) expect(now, `find was asked for and doesn’t have the keyboard; ${said()}`).not.toBe(on?.page);
       // What only happens to you moves it only if what you typed in has gone.
       const toFind = find && was === askedFrom && now === s.own.popover.page;
       const toItsCard = [...asks].some(([asking, its]) => was === asking.page && now === its.view.page);
-      const owed = switched && (now === on?.page || now === card?.view.page);
-      if (mayMove && was && !mayMove(was) && !toFind && !toItsCard && !owed) expect(now, `the keyboard was taken from where you type; ${said()}`).toBe(was);
+      if (mayMove && was && !mayMove(was) && !toFind && !toItsCard) expect(now, `the keyboard was taken from where you type; ${said()}`).toBe(was);
       // A press in the sidebar that has slid in again leaves nothing there (what it had before it came out stays).
       if (what === 'the sidebar slides in' && !shellHad && was === s.own.shell.page && box && card && !overlay) expect(now, said()).toBe(s.own.popover.page);
     }

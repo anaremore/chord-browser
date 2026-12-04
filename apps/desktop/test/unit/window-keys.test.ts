@@ -43,15 +43,15 @@ describe('where the keyboard goes', () => {
 
   it.each<[string, Place | null, Place[], Partial<There>, Place | null]>([
     ['sent somewhere, it leaves where it is', 'page', ['overlay'], { overlay: true }, 'overlay'],
-    ['not while that’s covered: it waits where it is', 'card', ['find'], { asking: true, popover: true, popoverCovered: true }, 'card'],
+    ['not while that’s covered: it stays where it is', 'card', ['find'], { asking: true, popover: true, popoverCovered: true }, 'card'],
     ['the first that can be reached', 'page', ['page', 'overlay'], { page: false, overlay: true }, 'overlay'],
     ['to a page that asks: its card', 'shell', ['page'], { asking: true }, 'card'],
-    ['on its way to a page that asks, a box over its card: it waits where it is', 'shell', ['page'], boxOverCard, 'shell'],
+    ['to a page that asks, a box over its card: it stays where it is', 'shell', ['page'], boxOverCard, 'shell'],
   ])('%s', (_what, now, wanted, there, to) => {
     expect(after(now, wanted, [], there)).toBe(to);
   });
 
-  it('says which choice sent it there, so the window knows what it has reached', () => {
+  it('says which choice sends it there, so the window knows which view that is', () => {
     expect(keysTo('page', puts(['find', 'overlay']), [], { ...quiet, overlay: true })).toEqual({ place: 'overlay', from: { place: 'overlay', choice: 1 } });
     expect(keysTo('page', [], [], quiet)).toBeNull();
   });

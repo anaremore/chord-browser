@@ -108,7 +108,7 @@ export function stays(place: Place, w: There): boolean {
 
 /**
  * Where `place` takes the keyboard, now: the page you're on is its card while it asks. `box`: or the box that covers
- * that, for keys that have to go somewhere; one on its way to the page waits for the page.
+ * that, for keys that have to go somewhere; keys sent to the page don't go to a box instead.
  */
 function landing(place: Place, w: There, box: boolean): Place | null {
   if (place === 'page' && w.asking) return usable('card', w) ? 'card' : box && usable('box', w) ? 'box' : null;
@@ -128,9 +128,9 @@ export interface To<Choice> {
 }
 
 /**
- * Where the keyboard belongs; null: where it is. `now`: where it is, null when nobody you see has it. `wanted`: what a
- * press or a command sent it to that it hasn't reached yet, the most urgent first. `chosen`: everywhere you put it, the
- * latest first, for when what has it can't keep it. With nowhere to go, it stays.
+ * Where the keyboard belongs; null: where it is. `now`: where it is, null when nobody you see has it. `wanted`: what asks
+ * and has just come into sight, then where this change sends it. `chosen`: everywhere you put it, the latest first, for
+ * when what has it can't keep it. With nowhere to go, it stays.
  */
 export function keysTo<Choice>(now: Place | null, wanted: readonly Put<Choice>[], chosen: readonly Put<Choice>[], w: There): To<Choice> | null {
   for (const from of wanted) {
