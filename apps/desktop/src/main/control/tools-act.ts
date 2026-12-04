@@ -12,7 +12,7 @@ import { stamp } from './stamp';
 import { PART_REFUSALS } from './tools-read';
 import { byDeadline, countAllows, HandedOver, OpenCards } from './handed-over';
 import { FRAME_WENT, INPUT_REDRAWN, KEY_REDRAWN, KEY_SEEN_MS, PRESS_SEEN_MS, PRESS_TRIES, RETRY_CHECKS, actRefusal, allowedBy, askHeld, deepRefusal, redrawn, stepOf, stepShape, stepSubmits, targetOf } from './act-steps';
-import { type Call, NEVER, blockedAfter, blockedNow, crashedWhy, heldStep, isOutput, loadedPage, notTheirNo, originOf, refuse, resolveTab, unreadable } from './tool-call';
+import { type Call, NEVER, blockedAfter, blockedNow, crashedWhy, heldStep, isOutput, loadedPage, notTheirNo, originOf, refusalOf, refuse, resolveTab, unreadable, warnedMeanwhile, withRefused } from './tool-call';
 import { emptyDiff, pageChanges, saidOnce, snapshotTool } from './tools-outline';
 
 /* ---------- Acting (S18 M2c) ---------- */
@@ -41,7 +41,7 @@ export async function actTool(call: Call, tool: ActTool, args: Record<string, un
   if (out.isError && !call.scope.findFlat && refusalOf(out) === ACT_REFUSALS.ambiguous) out = withRefused(out, ACT_REFUSALS.ambiguousPlain);
   // With snapshot: true, the page it went to, as snapshot gives it (S18 M2g-2 slice 3a, #204): once the action is over
   // and its hold let go of, by snapshot's own call, every read rule with it.
-  if (tool === 'navigate' && args['snapshot'] === true && call.scope.outlineOnGo && !out.isError) out = await withOutline(out, 'navigate', () => snapshotTool(call, { tab_id: args['tab_id'] }, true));
+  if (tool === 'navigate' && args['snapshot'] === true && call.scope.outlineOnGo && !out.isError) out = await withOutline(out, 'navigate', async () => warnedMeanwhile(call, await snapshotTool(call, { tab_id: args['tab_id'] }, true)));
   // #348: what the page did there, taken last, on the answer the call gives: a result or a refusal (a step refused after
   // it acted, a page gone to a blob:; or before, one never read), never one Stop answered instead (Argon's B3; Neon's
   // SF2 on #374: a navigate's outline can take seconds).
@@ -84,17 +84,6 @@ function noteFields(notes: CaughtNotes | null): Record<string, string[]> {
   return { ...(notes?.caught.length ? { caught: notes.caught } : {}), ...(notes?.earlier.length ? { earlier: notes.earlier } : {}) };
 }
 
-/** A refusal's sentence changed, everything else it says kept (its notes, its envelope). */
-function withRefused(out: ToolOutput, why: string): ToolOutput {
-  try {
-    const parsed = JSON.parse(out.text ?? '') as { trust?: string; data?: Record<string, unknown> };
-    if (!parsed.data) return refuse(why);
-    return { ...out, text: toolResult({ ...parsed.data, refused: why }, parsed.trust === 'untrusted') };
-  } catch {
-    return refuse(why);
-  }
-}
-
 /** No outline for a page still loading when the action answered: never a second wait (open_tab's limit stands). */
 export const STILL_LOADING = 'The page was still loading, so its outline wasn’t taken: call snapshot in a moment.';
 
@@ -131,18 +120,6 @@ function lostWhy(call: Call, nodeId: NodeId, page: { crashed?(): boolean; trippe
   if (page.tripped?.()) return ACT_REFUSALS.frameLeft;
   // #635: your input in a window of its group stopped it (the lease kept).
   return page.stoppedByYou?.() ? ACT_REFUSALS.usedWindow : ACT_REFUSALS.noCheck;
-}
-
-/** A refusal's sentence: the shared layer's `{data: {refused}}`, or an agent's plain text (toPlain). */
-function refusalOf(out: ToolOutput): string {
-  try {
-    const data = (JSON.parse(out.text ?? '') as { data?: { refused?: unknown; error?: unknown } }).data;
-    if (typeof data?.refused === 'string') return data.refused;
-    if (typeof data?.error === 'string') return data.error;
-  } catch {
-    // Plain words already.
-  }
-  return out.text || 'That page could not be read.';
 }
 
 async function actOn(call: Call, tool: ActTool, args: Record<string, unknown>, leased: Leased): Promise<ToolOutput> {
@@ -398,6 +375,7 @@ async function actOn(call: Call, tool: ActTool, args: Record<string, unknown>, l
       let allowedNow = false;
       /** Its load started (the gate let it go): from then on it may have gone (lostWhy). */
       let started = false;
+      call.went = () => started;
       const halt = (opened?: unknown) =>
         call.stopped()
           ? CONTROL_REFUSALS.stopped
@@ -577,6 +555,7 @@ async function actOn(call: Call, tool: ActTool, args: Record<string, unknown>, l
   let holds = false;
   /** Input reached the page (a key, a press: typing's click comes first, a value): a look-alike's refusal after it says it may have worked, and so does a crash (lostWhy). */
   let inputWent = false;
+  call.went = () => inputWent;
   /** The text itself went in (typing's insertion, not its click): what a later key's refusal says is in (#368 round 2). */
   let textWent = false;
   /**

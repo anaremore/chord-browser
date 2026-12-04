@@ -36,6 +36,7 @@
     "chords.spec.ts": 23.9,
     "devtools.spec.ts": 5.8,
     "dictation-box.spec.ts": 30,
+    "dictation-download.spec.ts": 1,
     "dictation-engine.spec.ts": 60,
     "dictation-model.spec.ts": 45,
     "dictation-presses.spec.ts": 180,
@@ -91,6 +92,8 @@
     "tab-counts.spec.ts": 5.1,
     "toasts.spec.ts": 2.6,
     "today.spec.ts": 32.6,
+    "warning-in-event.spec.ts": 12.5,
+    "warning-stays.spec.ts": 205,
     "web.spec.ts": 16.7,
     "your-data.spec.ts": 25.5
   },

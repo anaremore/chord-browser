@@ -51,6 +51,8 @@ export interface GuardDeps {
 /** An address that was asked about. */
 interface Ask {
   url: string;
+  /** Another address led to it. */
+  led?: boolean;
   /** It's unsafe, or a frame in its page is. */
   threat: PageThreat | null;
   /** Called then, for every page that's there by it: its own, and what it wrote itself, there or in a page it opened. */
@@ -144,6 +146,7 @@ export class SafeBrowsingGuard {
       if (threat) flagged(threat, true);
     };
     const nowHere = (url: string, asks: readonly Ask[]) => {
+      for (const ask of watch.here) ask.here.delete(unsafeHere);
       watch.here = [{ url, threat: null, here: new Set() }, ...asks];
       for (const ask of watch.here) ask.here.add(unsafeHere);
     };
@@ -173,7 +176,6 @@ export class SafeBrowsingGuard {
       const { here } = watch;
       const page = contents.getURL() || url;
       inspect(url, (kind) => {
-        if (watch.here !== here) return;
         const threat = { kind, url: page, frameUrl: url };
         const [self] = here;
         self!.threat = threat;
@@ -196,24 +198,37 @@ export class SafeBrowsingGuard {
       if (!details.isMainFrame) return askFrame(details.url);
       watch.by = [...watch.out];
       const asked = ask(details.url);
+      asked.led = true;
       watch.out.push(asked);
       watch.next.push(asked);
     });
-    /** One load to `url` is over; there can be more. */
+    /** Nobody sent it there (a reload, a step in its history), or they're gone by now: the page that's there, else the one that made it, if it can be. Null, not known. */
+    const gone = (url: string): Ask[] | null => {
+      // Nothing was fetched here yet: it's its maker's as it was.
+      if (BLANK.test(url)) return watch.here[0]!.url === '' ? watch.here : null;
+      const can = (asks: Ask[] | null) => asks?.some((ask) => originOf(ask.url) === originOf(url)) === true;
+      const maker = hereIn(this.deps.madeBy(contents));
+      return can(watch.here) ? watch.here : can(maker) ? maker : null;
+    };
+    /** One load to `url` is over; there can be more. Which isn't known: one that another address led to counts till the last. */
     const ended = (url: string, came: boolean) => {
-      const at = watch.out.findIndex((asked) => same(asked.url, url));
-      if (at >= 0) watch.out.splice(at, 1);
+      const ways = watch.out.filter((asked) => same(asked.url, url));
+      const over = ways.find((asked) => !asked.led) ?? ways[0];
+      watch.out = watch.out.filter((asked) => asked !== over);
       // With all that was on the way to it.
       if (same(watch.next.at(-1)?.url ?? '', url) && (came || !watch.out.some((asked) => same(asked.url, url)))) watch.next = [];
     };
     const arrived = (url: string) => {
+      // Set out for by its own address, and nothing led to it: it came by nothing else.
+      const ways = watch.out.filter((asked) => same(asked.url, url));
+      const by = ways.length > 0 && !ways.some((asked) => asked.led) ? [] : watch.by;
       ended(url, true);
-      const written = OWN.test(url);
-      const sent = watch.sent.get(url);
+      const written = OWN.test(url) || BLANK.test(url);
+      const sent = written ? (watch.sent.get(url) ?? gone(url)) : null;
       // What the page wrote itself is still that page, and it begins where that does.
-      if ((written || BLANK.test(url)) && (sent === watch.here || sent === undefined || (written && !sent))) return;
+      if (written && (sent === watch.here || (OWN.test(url) && !sent))) return;
       watch.from = contents.navigationHistory.getActiveIndex();
-      nowHere(url, sent ?? [ask(url), ...watch.by]);
+      nowHere(url, sent ?? [ask(url), ...by]);
       unsafeHere();
     };
     contents.on('did-navigate', (_event, url) => arrived(url));
@@ -225,6 +240,9 @@ export class SafeBrowsingGuard {
     // Everything has come, or won't.
     contents.on('did-stop-loading', () => {
       if (!contents.isDestroyed() && !contents.isLoading()) Object.assign(watch, { out: [], next: [], by: [], sent: new Map() });
+    });
+    contents.once('destroyed', () => {
+      for (const ask of watch.here) ask.here.delete(unsafeHere);
     });
     // An entry that Chord takes off the list moves what comes after it (an agent's tab's first blank one).
     const history = contents.navigationHistory;

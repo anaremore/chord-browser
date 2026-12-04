@@ -1,7 +1,7 @@
 /** What every control tool shares (split from tools.ts, #213): one call's view of its agent, the tab it names, its page, and the refusals. */
 import { committedTitle } from '../page-title';
 import { firstLoadPending, pickersUnsecured } from '../agents/pickers';
-import { type RiskWhy, CONTROL_REFUSALS, ACT_REFUSALS, barAddress, wholeAddress, isNeverReadable, nodeOf, toolResult, type AssistantToolName, type NodeId, type State, type TabNode } from '@chord/core';
+import { type RiskWhy, CONTROL_REFUSALS, ACT_REFUSALS, barAddress, wholeAddress, isNeverReadable, nodeOf, toolResult, type AssistantToolName, type NodeId, type PageThreat, type State, type TabNode } from '@chord/core';
 import type { WebContents, WebContentsView } from 'electron';
 import { pageOf } from '../view-page';
 import { controlPage, type ControlPage, type LoadGate } from './page';
@@ -42,7 +42,36 @@ export interface Call {
   activity(tool: string, summary: string, detail?: string, ok?: boolean): Promise<void>;
   /** #143: when this call answers by (Date.now() time; scope.callDeadlineMs from its start), or null: no deadline. */
   deadline: number | null;
+  /** The tab it's on, once that's known. */
+  on?: NodeId;
+  /** An action: whether its input, or its load, has gone in. */
+  went?: () => boolean;
 }
+
+/** A refusal's sentence: the shared layer's `{data: {refused}}`, or an agent's plain text (toPlain). */
+export function refusalOf(out: ToolOutput): string {
+  try {
+    const data = (JSON.parse(out.text ?? '') as { data?: { refused?: unknown; error?: unknown } }).data;
+    if (typeof data?.refused === 'string') return data.refused;
+    if (typeof data?.error === 'string') return data.error;
+  } catch {
+    // Plain words already.
+  }
+  return out.text || 'That page could not be read.';
+}
+
+/** A refusal's sentence changed, everything else it says kept (its notes, its envelope). */
+export function withRefused(out: ToolOutput, why: string): ToolOutput {
+  try {
+    const parsed = JSON.parse(out.text ?? '') as { trust?: string; data?: Record<string, unknown> };
+    if (!parsed.data) return refuse(why);
+    const { error: _error, ...data } = parsed.data;
+    return { ...out, text: toolResult({ ...data, refused: why }, parsed.trust === 'untrusted') };
+  } catch {
+    return refuse(why);
+  }
+}
+
 
 
 const isTab = (browser: ControlBrowser) => (id: NodeId) => nodeOf(browser.store.state, id)?.kind === 'tab';
@@ -51,7 +80,44 @@ const isTab = (browser: ControlBrowser) => (id: NodeId) => nodeOf(browser.store.
 export function resolveTab(call: Call, ref: unknown, unknown: string): TabNode | ToolOutput {
   const found = call.scope.refs.resolve(ref, isTab(call.browser));
   if (!found.ok) return refuse(found.why === 'closed' ? CONTROL_REFUSALS.closed : unknown);
-  return nodeOf(call.browser.store.state, found.id) as TabNode;
+  return onTab(call, nodeOf(call.browser.store.state, found.id) as TabNode);
+}
+
+/** The tab this call is on, or its refusal: with Safe Browsing's warning in the page's place there's nothing there, for any tool. */
+export function onTab(call: Call, node: TabNode): TabNode | ToolOutput {
+  call.on = node.id;
+  const why = warnedWhy(call, node);
+  return why ? refuse(why) : node;
+}
+
+/** The page that was flagged, or the frame in it, is a site the user keeps private: an agent hears nothing of the warning. */
+export const flaggedPrivate = (threat: PageThreat, sites: readonly string[]): boolean => [threat.url, threat.frameUrl].some((url) => url !== null && isNeverReadable(url, sites));
+
+/**
+ * What's said of a tab with Safe Browsing's warning in its page's place; null if there's none, or the agent may not know of it. The
+ * tab's own address is the page's before it: where the flagged one was is the threat's.
+ */
+function warnedWhy(call: Call, node: TabNode): string | null {
+  const threat = call.browser.store.state.live?.[node.id]?.threat;
+  if (!threat || !call.scope.readable(node)) return null;
+  if (flaggedPrivate(threat, call.scope.neverSites())) return NEVER;
+  // A tab shared on one site, and it was on another.
+  if (call.scope.siteOk && !call.scope.siteOk(node, threat.url)) return unreadable(call.scope, node);
+  return call.went?.() ? CONTROL_REFUSALS.warnedAfter : CONTROL_REFUSALS.warned;
+}
+
+/** What the user said or did about it stands, whatever came of the page. (Sends dropped as they didn't answer aren't: that says to do the step again.) */
+const THEIRS = new Set<string>([ACT_REFUSALS.sendsDenied, ACT_REFUSALS.sharedPaused]);
+const isTheirs = (why: string): boolean => (why.startsWith('The user ') && why !== ACT_REFUSALS.sendsDropped) || THEIRS.has(why);
+
+/**
+ * The answer, if the warning came up during the call: its page was closed then, at any of a tool's waits, and each has its
+ * own words for a page that's gone. Said here, for all of them.
+ */
+export function warnedMeanwhile(call: Call, out: ToolOutput): ToolOutput {
+  const node = out.isError && call.on ? nodeOf(call.browser.store.state, call.on) : undefined;
+  const why = node?.kind === 'tab' ? warnedWhy(call, node) : null;
+  return why && !isTheirs(refusalOf(out)) ? withRefused(out, why) : out;
 }
 
 export const isOutput = (x: TabNode | ToolOutput): x is ToolOutput => !('kind' in x);
@@ -95,6 +161,8 @@ export function blockedAfter(call: Call, nodeId: NodeId, page: ControlPage | nul
   const now = nodeOf(call.browser.store.state, nodeId);
   if (now?.kind !== 'tab') return CONTROL_REFUSALS.closed;
   if (!call.scope.readable(now)) return unreadable(call.scope, now);
+  const warned = warnedWhy(call, now);
+  if (warned) return warned;
   if (page?.gone()) return unread;
   // Its page waits for your answer (#240): nothing in it answers till then, so that's said at once, never a read that
   // times out. After a step that went in, the step's own result stands.
