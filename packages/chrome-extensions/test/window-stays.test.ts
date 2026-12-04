@@ -86,6 +86,14 @@ it('one that’s gone and still in the store isn’t listed', async () => {
   expect([t.all(), t.call('windows.get', 7)]).toEqual([[], { id: -1 }])
 })
 
+it('a tab comes as its window has closed: the window isn’t added', async () => {
+  const t = await setup({})
+  const gone = new Win(8)
+  gone.closes()
+  t.store.addTab({ id: 1 } as never, gone as never)
+  expect([[...t.store.windows], t.sent]).toEqual([[t.made], []])
+})
+
 it('its last tab goes, and another comes: watched once, so it’s said to have come once, and gone once', async () => {
   const t = await setup({})
   const browser = new Win(9)
@@ -107,7 +115,10 @@ it('the last focused one closes: none is, until another gets the focus', async (
   expect(t.call('windows.getLastFocused')).toMatchObject({ id: 7 })
   t.made.closes()
   expect([t.store.lastFocusedWindowId, t.call('windows.getLastFocused')]).toEqual([undefined, null])
-  const next = new Win(9)
-  t.store.addWindow(next as never)
+  const [next, other] = [new Win(9), new Win(10)]
+  for (const window of [next, other]) t.store.addWindow(window as never)
+  expect(t.call('windows.getLastFocused')).toMatchObject({ id: 9 })
+  // Another that closes changes nothing.
+  other.closes()
   expect(t.call('windows.getLastFocused')).toMatchObject({ id: 9 })
 })
