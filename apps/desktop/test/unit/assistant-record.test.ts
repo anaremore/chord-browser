@@ -1132,6 +1132,23 @@ describe('a chat whose save failed, and is read again', () => {
     expect(t.texts().at(-1)!.body).toMatchObject({ role: 'assistant', text: 'To two.', status: 'done' });
   });
 
+  it('a Delete that fails just before the app would be started: none is', async () => {
+    const t = await started('claude');
+    const launch = (t.inner as unknown as { launchFor(p: string): Promise<unknown> }).launchFor.bind(t.inner);
+    const room = diskFull(t, 'deleteThread');
+    t.inner.launchFor = async (p: string) => {
+      const found = await launch(p);
+      // It's found, and its instructions are written next, which takes longer than this.
+      queueMicrotask(() => queueMicrotask(() => void t.act({ do: 'delete', threadId: t.chat().thread.id })));
+      return found;
+    };
+    await t.act({ do: 'send', text: 'One' });
+    await settle();
+    room();
+    expect(t.threads.size).toBe(1);
+    expect(t.of('claude')).toHaveLength(0);
+  });
+
   it('a Delete that fails as a message is being saved: it’s in the chat, and doesn’t go', async () => {
     const t = await started('claude');
     await t.ask('One');
