@@ -9,7 +9,7 @@
  * - Closing and wiping come first, and nothing outside can stop them: a box, a writer or a capture that throws changes no end. A sign
  *   that can't be shown ends it: the microphone is never open with nothing to show for it.
  * - The audio is wiped at every end but one: after the writing failed it's kept for *Try again*, for two minutes at most (while a speech model
- *   is being fetched, till that's here and two minutes more, an hour at most). So are words that
+ *   is being fetched, till that's here and two minutes more, an hour or so at most). So are words that
  *   were left out, for *Put it in*, without the audio.
  * - The words go once, to the box it started in. Nothing that comes late, for another dictation or after its end, counts.
  */
@@ -104,7 +104,7 @@ export const LAST_MS = 2000;
 export const LATE_MS = 250;
 /** How long the audio is kept for *Try again*, and a failure is shown. */
 export const KEPT_MS = 120_000;
-/** However slowly a speech model is coming, it's kept no longer than this. */
+/** However slowly a speech model is coming, it's kept no longer than this (and two minutes more if that has just come). */
 export const MOST_KEPT_MS = 3600_000;
 /**
  * Quieter than this, from 0 to 1, there's no sound at all: a muted or dead microphone, 80 dB under the loudest there can be. Only that
@@ -168,8 +168,8 @@ interface Session {
   late: boolean;
   /** All of it is written down once more, by another model: in place of what's in the box, once it's all there. */
   anew: boolean;
-  /** Since when its sound is kept for *Try again*. */
-  kept: number;
+  /** Since when its sound is kept for *Try again*: since it first failed. */
+  kept: number | null;
   /** The audio before this is in pieces. */
   cut: number;
   problem: DictationProblem | null;
@@ -214,7 +214,7 @@ export class Dictation {
     // Someone told that the last one is over may have started another.
     if (this.session) return 'no';
     // A copy: the words go where it was started, whatever the caller does with its own.
-    const session: Session = { place: { ...place }, writer, tidies: this.deps.tidies(), audio: new HeldAudio(), id: ++this.ids, is: 'asking', capture: null, closed: false, pieces: [], said: '', seen: 0, behind: 0, slow: false, chosen: false, late: false, anew: false, kept: 0, cut: 0, problem: null, left: '', focused: true, alone: null, stall: null, timer: null };
+    const session: Session = { place: { ...place }, writer, tidies: this.deps.tidies(), audio: new HeldAudio(), id: ++this.ids, is: 'asking', capture: null, closed: false, pieces: [], said: '', seen: 0, behind: 0, slow: false, chosen: false, late: false, anew: false, kept: null, cut: 0, problem: null, left: '', focused: true, alone: null, stall: null, timer: null };
     session.timer = setTimeout(() => this.fail(session, 'missing', false), ASK_MS);
     this.session = session;
     // The sign first: the microphone never opens with nothing to show for it.
@@ -361,7 +361,7 @@ export class Dictation {
   }
 
   private expire(session: Session): void {
-    if (session.problem !== null && this.deps.coming() && performance.now() - session.kept < MOST_KEPT_MS) session.timer = setTimeout(() => this.expire(session), KEPT_MS);
+    if (session.problem !== null && this.deps.coming() && performance.now() - session.kept! < MOST_KEPT_MS) session.timer = setTimeout(() => this.expire(session), KEPT_MS);
     else this.drop(session);
   }
 
@@ -640,7 +640,7 @@ export class Dictation {
     session.problem = kept ? why : null;
     // What's still being written down is nobody's from now on.
     session.id = ++this.ids;
-    session.kept = performance.now();
+    session.kept ??= performance.now();
     session.timer = setTimeout(() => this.expire(session), KEPT_MS);
     quietly(() => session.writer.cancel(id));
     this.show(session, { is: 'failed', why, kept, left: session.left });

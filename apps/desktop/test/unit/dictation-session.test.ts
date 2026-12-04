@@ -630,6 +630,19 @@ describe('when it couldn’t be written down', () => {
     expect([slow.sign()!.is, kept()]).toEqual(['failed', 2 * DICTATION_RATE]);
     vi.advanceTimersByTime(KEPT_MS);
     expect([slow.sign()!.is, kept()]).toEqual(['off', 0]);
+    // Since it first failed, however often it's tried again.
+    const often = setup();
+    await fails(often);
+    often.world.coming = true;
+    for (let i = 0; i < 3; i++) {
+      vi.advanceTimersByTime(MOST_KEPT_MS / 3 - 1000);
+      expect(often.dictation.again('w1'), String(i)).toBe(true);
+      often.given.at(-1)!.fails('cant');
+      await settle();
+    }
+    expect(often.sign()!.is).toBe('failed');
+    vi.advanceTimersByTime(KEPT_MS);
+    expect([often.sign()!.is, kept()]).toEqual(['off', 0]);
     const u = setup();
     await fails(u);
     u.world.coming = true;
