@@ -24,8 +24,10 @@ export interface SpeechModelsDeps {
   writes(kind: DictationKind): boolean;
   /** Ends its engine, and resolves once its process has gone, with whether it did. */
   endEngine(kind: DictationKind): Promise<boolean>;
-  /** One you asked for is here. */
-  here(kind: DictationKind): void;
+  /** One you asked for is here. `first`: the other isn't. */
+  here(kind: DictationKind, first: boolean): void;
+  /** You took one away. */
+  removed(kind: DictationKind): void;
   changed(): void;
   model?(kind: DictationKind): SpeechModel;
   /** Runs one job with the files: a thread of its own, unless a test does it. */
@@ -101,7 +103,7 @@ export class SpeechModels {
         gentle: availableParallelism() <= FEW,
         endEngine: () => deps.endEngine(kind),
         changed: () => {
-          if (this.stores[kind].ready && this.wanted.delete(kind)) deps.here(kind);
+          if (this.stores[kind].ready && this.wanted.delete(kind)) deps.here(kind, !DICTATION_KINDS.some((other) => other !== kind && this.stores[other].ready));
           deps.changed();
         },
       });
@@ -128,10 +130,12 @@ export class SpeechModels {
       case 'cancel':
         this.wanted.delete(kind);
         return store.cancel();
-      case 'remove':
+      case 'remove': {
         if (this.deps.writes(kind)) return;
+        const was = store.ready;
         this.wanted.delete(kind);
-        await store.remove();
+        if ((await store.remove()) && was) this.deps.removed(kind);
+      }
     }
   }
 

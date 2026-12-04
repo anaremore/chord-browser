@@ -6,6 +6,7 @@
  * What must hold after every step: one microphone open at most, only while a window shows it, and none the sign didn't come before;
  * audio held only while it's shown or kept for Try again, and words that were left out with none, for two minutes at most; words put once, every sample of them and in order, in the
  * window and chat they were said in, and only once that microphone is closed, with no answer to a try that was given up; and, left alone, nothing left at all.
+ * And what you said is in the box or in its chat's text, whenever the box went: thrown away only by you, a quit or dictation turned off.
  */
 import { DICTATION_MAX_SECONDS, DICTATION_RATE, type DictationSign } from '@chord/core';
 import { describe, it, vi } from 'vitest';
@@ -28,6 +29,12 @@ interface Microphone {
   put: Set<number>;
   /** What was written for each piece, in the last try. */
   written: Map<number, Written>;
+  /** Pieces that failed, in the last try. */
+  failed: Set<number>;
+  /** Its box went while there was something to write down, and it's written without it. Or that was ended too. */
+  away: 'going' | 'ended' | null;
+  /** How often its words came for the chat's text. */
+  kept: number;
 }
 
 /** The first block's number, so no block of sound is quiet. */
@@ -53,7 +60,7 @@ async function run(sim: Sim): Promise<void> {
     audios.add(this);
     return append.call(this, message);
   });
-  const signs = new Map<string, { sign: DictationSign; since: number }>();
+  const signs = new Map<string, { sign: DictationSign; since: number; chat: string }>();
   const sign = (window: string) => signs.get(window)?.sign.is ?? 'off';
   const microphones: Microphone[] = [];
   const answers: { says(): void; fails(): void; session: number }[] = [];
@@ -81,8 +88,11 @@ async function run(sim: Sim): Promise<void> {
   /** Words are in the box, and these are to be offered next. */
   let owed: string | null = null;
   let starting: DictationPlace | null = null;
+  let isNew = false;
   let quit = false;
   const pieces = rng.chance(0.7);
+  /** Windows you left while one listened there. */
+  const left = new Set<string>();
   const windows = ['w1', 'w2'];
   const open = () => microphones.filter((m) => !m.closed);
 
@@ -93,7 +103,7 @@ async function run(sim: Sim): Promise<void> {
       invariant(sign(place.window) === 'asking', 'the sign before the microphone');
       invariant(open().length === 0, 'one microphone at a time');
       if (rng.chance(0.05)) throw new Error('no view');
-      const microphone: Microphone = { heard, place, finishing: false, closed: false, sent: 0, silent: new Set(), left: new Set(), put: new Set(), written: new Map() };
+      const microphone: Microphone = { heard, place, finishing: false, closed: false, sent: 0, silent: new Set(), left: new Set(), put: new Set(), written: new Map(), failed: new Set(), away: null, kept: 0 };
       microphones.push(microphone);
       if (rng.chance(0.05)) heard.failed('refused');
       return {
@@ -109,9 +119,11 @@ async function run(sim: Sim): Promise<void> {
       };
     },
     writer: () => {
-      const which = microphones.length;
+      // Asked for as one starts, and again for its next try.
+      const which = isNew ? microphones.length : microphones.length - 1;
       return {
         takes: pieces ? 'pieces' : 'all',
+        ready: true,
         warm: () => outside('warm'),
         finish: () => outside('finish'),
         cancel: (session) => {
@@ -120,7 +132,10 @@ async function run(sim: Sim): Promise<void> {
         },
         // Each piece's words say whose it is, whether its try was given up by then, which piece, and the first and last block of sound in it.
         write: ({ session, piece, samples }: EnginePiece) => {
+          const { failed } = microphones[which]!;
+          failed.add(piece);
           outside('write');
+          failed.delete(piece);
           const said = blocks(samples, microphones[which]!);
           const [first, last] = said.split(':').map(Number) as [number, number];
           // Whether there's speech in it, and words for it all the same.
@@ -133,7 +148,10 @@ async function run(sim: Sim): Promise<void> {
               if (!cancelled.has(session)) microphones[which]!.written.set(piece, written);
               done(written);
             };
-            answers.push({ session, says: () => says(`${which}:${cancelled.has(session) ? 1 : 0}:${piece}:${said}`), fails: () => fail(new EngineError(rng.pick(['crashed', 'slow', 'memory', 'cant'] as const))) });
+            answers.push({ session, says: () => says(`${which}:${cancelled.has(session) ? 1 : 0}:${piece}:${said}`), fails: () => {
+                if (!cancelled.has(session)) failed.add(piece);
+                fail(new EngineError(rng.pick(['crashed', 'slow', 'memory', 'cant'] as const)));
+              } });
           });
         },
       };
@@ -143,16 +161,25 @@ async function run(sim: Sim): Promise<void> {
       if (owed !== null) check(next.is === 'failed' && next.why === 'part' && next.left === owed, `words with no speech behind them are offered: ${owed}`);
       owed = null;
       if (next.is === 'failed') check(next.left === (next.why === 'nothing' || next.why === 'part' ? leftWords(microphones.at(-1)!) : ''), `all that’s left is offered, and only then: ${next.why} ${next.left}`);
+      // Once it has failed you were told of that, and what comes next is by your own press.
+      if (next.is === 'asking' || next.is === 'failed') left.delete(place.window);
+      if (next.is === 'off') check(!next.left || left.has(place.window), 'you left a window, it says, and you didn’t');
       if (next.is === 'off') signs.delete(place.window);
       // One that can't be shown ends it: it's shown as nothing, as its window is gone.
       try {
         outside('show');
       } catch (error) {
+        const microphone = microphones.at(-1);
+        // (As it opens there's nothing yet.)
+        if (microphone && !microphone.away && (next.is !== 'listening' || sign(place.window) === 'listening') && heardSo(place.window, next)) {
+          microphone.away = 'going';
+          going++;
+        }
         signs.delete(place.window);
         throw error;
       }
       if (next.is === 'listening' && sign(place.window) !== 'listening') openedAt = soundAt = Date.now();
-      if (next.is !== 'off') signs.set(place.window, { sign: next, since: Date.now() });
+      if (next.is !== 'off') signs.set(place.window, { sign: next, since: Date.now(), chat: place.chat });
     },
     put: (place, text) => {
       log(`  words in ${place.window} ${place.chat}: ${text}`);
@@ -177,10 +204,50 @@ async function run(sim: Sim): Promise<void> {
       for (let block = 0; block < from.sent / 160; block++) check(there.has(block) || from.put.has(block) || from.left.has(block) || from.silent.has(block), `block ${block} of ${from.sent / 160} was heard, and isn’t in the words`);
     },
     tidies: () => true,
+    saysSlow: () => true,
     coming: () => false,
     takeBack: () => check(false, 'words taken back that never were in the box'),
+    keep: (place, { was, text }) => {
+      log(`  words for ${place.chat}’s text: ${text}`);
+      const parts = text.split(' ').map((part) => part.split(':').map(Number) as [number, number, number, number, number]);
+      const from = microphones[parts[0]![0]]!;
+      check(parts.every(([who, late]) => who === parts[0]![0] && late === 0), 'one dictation’s pieces, and none of a try that was given up');
+      check(from.away === 'going' && from.closed && from.kept++ === 0 && was === '', 'its box has gone, its microphone is closed, and they come once');
+      check(from.place.chat === place.chat, 'for the chat it was said in');
+      const said = parts.flatMap(([, , , first, last]) => Array.from({ length: last - first + 1 }, (_, i) => first + i));
+      check(said.every((block, i) => (i === 0 || block > said[i - 1]!) && !from.left.has(block) && !from.put.has(block)), 'in order, each once, and all with speech in them');
+      for (const block of said) from.put.add(block);
+    },
+    lost: () => void 0,
+    rested: () => {
+      log('  rested');
+      check(!dictation.writes || dictation.busy, 'the last one is over');
+      going = 0;
+    },
   }, { packaged: false })!;
 
+  /** How many there may be that are written without their box. */
+  let going = 0;
+  /** Whether there's something to write down as this is shown. (Listening in a window you've left, you left while the system asked.) */
+  const heardSo = (w: string, now: DictationSign | undefined) => (now?.is === 'listening' && !blurred.has(w)) || now?.is === 'working' || (now?.is === 'failed' && now.kept);
+  /** The box that shows one goes, in this window. */
+  const goes = (w: string, how: () => void) => {
+    left.delete(w);
+    const microphone = microphones.at(-1);
+    const now = signs.get(w)?.sign;
+    if (microphone && heardSo(w, now)) {
+      microphone.away = 'going';
+      going++;
+    }
+    how();
+    invariant(wrong === null, wrong ?? '');
+    invariant(sign(w) === 'off', 'its box has gone, and it’s shown');
+    if (microphone && now) invariant(microphone.closed, 'its box has gone, and the microphone is open');
+  };
+  const ends = (how: () => void) => {
+    for (const microphone of microphones) if (microphone.away) microphone.away = 'ended';
+    how();
+  };
   const heldNow = () => [...audios].reduce((sum, audio) => sum + audio.length, 0);
   let quiet = false;
   /** Windows without the keyboard, since when. A start gives its window it. */
@@ -191,7 +258,9 @@ async function run(sim: Sim): Promise<void> {
     const before = JSON.stringify([...signs]);
     const held = heldNow();
     const was = dictation.busy;
+    isNew = true;
     const started = dictation.start(starting);
+    isNew = false;
     if (started === 'started') blurred.delete(starting.window);
     if (was) {
       invariant(started === (windows.find((w) => ['asking', 'listening', 'working'].includes(sign(w))) === starting.window ? 'no' : 'busy') || started === 'no', 'none while another is going');
@@ -244,16 +313,19 @@ async function run(sim: Sim): Promise<void> {
     ['done', () => dictation.done(window())],
     ['done', () => dictation.done(window())],
     ['letting go', () => dictation.letGo(window())],
-    ['the window loses the keyboard', () => { const w = window(); blurred.set(w, Date.now()); dictation.blur(w); }],
-    ['the window loses the keyboard', () => { const w = window(); blurred.set(w, Date.now()); dictation.blur(w); }],
+    ['the window loses the keyboard', () => { const w = window(); blurred.set(w, Date.now()); if (sign(w) === 'listening') left.add(w); dictation.blur(w); }],
+    ['the window loses the keyboard', () => { const w = window(); blurred.set(w, Date.now()); if (sign(w) === 'listening') left.add(w); dictation.blur(w); }],
     ['the window has it again', () => { const w = window(); blurred.delete(w); dictation.focus(w); }],
-    ['Esc', () => void (rng.chance(0.5) && dictation.cancel(window()))],
-    ['stop everything', () => void (rng.chance(0.2) && dictation.cancelAll())],
+    ['Esc', () => { if (!rng.chance(0.5)) return; const w = window(); left.delete(w); dictation.cancel(w); }],
+    ['another chat, or the panel closed', () => { if (!rng.chance(0.5)) return; const w = window(); const chat = rng.pick(['c1', 'c2', null]); if (signs.get(w)?.chat === chat) dictation.moved(w, chat); else goes(w, () => dictation.moved(w, chat)); }],
+    ['its window goes', () => { if (!rng.chance(0.2)) return; const w = window(); goes(w, () => dictation.gone(w)); }],
+    ['stop everything', () => { if (!rng.chance(0.2)) return; dictation.stop(); invariant(open().length === 0, 'the microphone is open after Stop everything'); }],
+    ['dictation is turned off', () => { if (!rng.chance(0.1)) return; ends(() => dictation.cancelAll()); invariant(!dictation.writes && heldNow() === 0, 'something goes on with dictation off'); }],
     ['the computer locks', () => void (rng.chance(0.3) && dictation.lock())],
     ['the computer sleeps', () => { if (!rng.chance(0.3)) return; dictation.sleep(); invariant(!windows.some((w) => sign(w) === 'failed' && (signs.get(w)!.sign as { kept?: boolean }).kept), 'nothing kept across a sleep'); }],
     ['again', () => void dictation.again(window())],
     ['again', () => void dictation.again(window())],
-    ['quit', () => void (rng.chance(0.03) && ((quit = true), dictation.quit()))],
+    ['quit', () => void (rng.chance(0.03) && ((quit = true), ends(() => dictation.quit())))],
     ['time', () => sim.advance(rng.pick([5, 100, LAST_MS, FOCUS_MS, STALL_MS, 5_000, KEPT_MS, DICTATION_MAX_SECONDS * 1000]))],
   ];
 
@@ -273,12 +345,12 @@ async function run(sim: Sim): Promise<void> {
     if (is === 'listening') invariant(!blurred.has(at!) || Date.now() - Math.max(blurred.get(at!)!, openedAt) < FOCUS_MS, 'it listens in a window you’ve left');
     if (is === 'listening' || (is === 'asking' && throws === 0)) invariant(open().length === 1, `shown as ${is}, with no microphone`);
     const held = [...audios].filter((audio) => audio.length > 0);
-    invariant(held.length <= 1, 'one dictation’s audio');
+    invariant(held.length <= 1 + going, 'one dictation’s audio, and those whose box has gone');
     const now = at ? signs.get(at)! : null;
     const failed = now?.sign.is === 'failed' ? now.sign : null;
     const words = failed?.why === 'nothing' || failed?.why === 'part';
-    if (held.length > 0) invariant(is === 'listening' || is === 'working' || ((failed?.kept ?? false) && !words), `audio held while it’s ${is}`);
-    if (failed) invariant(Date.now() - now!.since < KEPT_MS && (words ? held.length === 0 : failed.kept === (held.length > 0)), 'kept for two minutes at most, and only when it says so');
+    if (held.length > 0 && going === 0) invariant(is === 'listening' || is === 'working' || ((failed?.kept ?? false) && !words), `audio held while it’s ${is}`);
+    if (failed) invariant(Date.now() - now!.since < KEPT_MS && (going > 0 || (words ? held.length === 0 : failed.kept === (held.length > 0))), 'kept for two minutes at most, and only when it says so');
     invariant(dictation.busy === (is === 'asking' || is === 'listening' || is === 'working'), 'busy is what’s shown');
     if (quit) invariant(is === 'off' && held.length === 0, 'nothing once Chord quits');
   };
@@ -301,6 +373,12 @@ async function run(sim: Sim): Promise<void> {
     {
       invariant(open().length === 0 && [...audios].every((audio) => audio.length === 0), 'nothing left');
       invariant(vi.getTimerCount() === 0, 'no timer left');
+      invariant(!dictation.writes && going === 0, 'nothing is written down any more, and it was said');
+      // Nothing you said is lost with its box.
+      for (const [i, m] of microphones.entries()) {
+        if (m.away !== 'going' || m.failed.size > 0) continue;
+        for (let block = 0; block < m.sent / 160; block++) invariant(m.put.has(block) || m.left.has(block) || m.silent.has(block), `dictation ${i}: block ${block} of ${m.sent / 160} went with its box`);
+      }
     }
   } finally {
     spy.mockRestore();
@@ -308,5 +386,5 @@ async function run(sim: Sim): Promise<void> {
 }
 
 describe('a dictation, in every order', () => {
-  it('500 seeds', () => forSeeds(500, run), 30_000);
+  it('2000 seeds', () => forSeeds(2000, run), 60_000);
 });

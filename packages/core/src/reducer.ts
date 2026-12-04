@@ -1806,14 +1806,16 @@ function run(draft: Draft<State>, cmd: Command, ctx: Context, effects: Effect[])
       if (node?.kind !== 'tab') return;
       // A sandboxed popup's tab showing Chord's frame (#601): an address typed there opens in a new tab beside it, never
       // silently behind the frame (#609 r1, N1). Chord's own pages show in it (N2).
-      if (node.sandbox && draft.live[node.id]?.sandboxBlocked && !isInternalUrl(cmd.url)) {
+      // Over a warning too (Safe Browsing), but for its own address.
+      const threat = draft.live[node.id]?.threat;
+      if (node.sandbox && (draft.live[node.id]?.sandboxBlocked || (threat && threat.url !== cmd.url)) && !isInternalUrl(cmd.url)) {
         const win = Object.values(draft.windows).find((w) => Object.values(w.activeTab).includes(node.id));
         if (win) run(draft, { t: 'tab.open', windowId: win.id, url: cmd.url }, ctx, effects);
         return;
       }
       node.url = cmd.url;
       // Over a warning (Safe Browsing): it goes, and the address opens in a new page.
-      if (draft.live[node.id]?.threat) {
+      if (threat) {
         draft.live[node.id] = { ...IDLE_LIVE, loading: true };
         effects.push({ e: 'view.openOver', nodeId: cmd.nodeId, url: cmd.url });
         return;

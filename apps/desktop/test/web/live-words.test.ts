@@ -1,6 +1,6 @@
 /** Words that come as you talk, until they go in the message box (S21, renderer/shell/live-words.ts). */
 import { describe, expect, it } from 'vitest';
-import { ended, inserted, listening, said, withWords } from '../../src/renderer/shell/live-words';
+import { boxFor, caughtUp, inserted, listening, said, withWords } from '../../src/renderer/shell/live-words';
 
 const box = (text: string) => {
   const [from, to] = [text.indexOf('['), text.indexOf(']') - 1];
@@ -22,19 +22,23 @@ describe('live words', () => {
     expect([inserted(live), withWords(live)]).toEqual([put, all]);
   });
 
-  it.each([
-    ['', 'one.'],
-    [' \n', 'one.'],
-    [' and two', 'one'],
-    ['\n\nBest, A.', 'one'],
-    ['.', 'one'],
-  ])('a period only where nothing comes after: %j', (after, text) => {
-    expect(ended('one', true, after)).toBe(text);
-    expect(ended('one', false, after)).toBe('one');
-  });
-
   it('nothing came yet: the box as it was, with what was selected', () => {
     const live = box('take [this] out');
     expect([inserted(live), withWords(live)]).toEqual(['', 'take this out']);
+  });
+});
+
+describe('what you said before you left, in the box', () => {
+  const late = [{ was: '', text: 'one', n: 3 }, { was: '', text: 'two', n: 5 }];
+  const view = { chat: 'c1', draft: 'Typed one two', late };
+  it.each([
+    ['nothing new', { late: 5 }, null],
+    ['one of them', { late: 3, text: 'Typed one!', yours: true }, 'Typed one! two'],
+    ['both', { late: 0, text: 'Mine', yours: true }, 'Mine one two'],
+    ['nothing of yours there: main’s text', { late: 0, text: '' }, 'Typed one two'],
+    ['another chat’s box, still', { chat: 'c2', late: 0, text: 'Mine', yours: true }, null],
+  ])('%s', (_what, box, text) => {
+    const next = caughtUp({ ...boxFor(view), ...box }, view);
+    expect(next && [next.text, next.late]).toEqual(text && [text, 5]);
   });
 });

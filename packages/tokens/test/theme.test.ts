@@ -30,7 +30,8 @@ const contexts: ThemeContext[] = (['light', 'dark'] as Appearance[]).flatMap((sy
 );
 
 describe('createChordTheme', () => {
-  it('keeps text (subtle text and the accent as text too) at ≥ 4.5:1, text on the accent at ≥ 4.5:1 and focus rings at ≥ 3:1 for 10,000 random themes', () => {
+  it('keeps text (subtle text and the accent as text too) at ≥ 4.5:1, text on the accent at ≥ 4.5:1 and focus rings at ≥ 3:1 for 10,000 random themes', { timeout: 60_000 }, () => {
+    // About two seconds by itself: with the whole suite beside it on a busy computer it took more than the usual five.
     const random = mulberry32(0xc0ffee);
     for (let i = 0; i < 10_000; i++) {
       const stops: Oklch[] = Array.from({ length: 1 + Math.floor(random() * 3) }, () => ({
