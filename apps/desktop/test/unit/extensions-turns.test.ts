@@ -403,7 +403,7 @@ describe('an extension that loads itself again', () => {
     expect([t.running(), [...t.loads].sort()]).toEqual([['one', 'two'], ['/x/one', '/x/one', '/x/two', '/x/two']]);
   });
 
-  it('the installed one won’t load, and an older one’s own reload ends after that: it doesn’t run, as Settings says', async () => {
+  it('the installed one won’t load, and an older one’s own reload ends after that: tried once more, and it doesn’t run, as Settings says', async () => {
     const t = chord('one');
     await t.launched();
     t.electron.goes('one');
@@ -413,7 +413,7 @@ describe('an extension that loads itself again', () => {
     await t.pass(4_000);
     t.electron.put('/x/one');
     await t.pass(50);
-    expect([t.running(), t.loads]).toEqual([[], ['/y/one']]);
+    expect([t.running(), t.loads]).toEqual([[], ['/y/one', '/y/one']]);
   });
 
   it('its install step, cut short as it went, is done for the one that’s in', async () => {

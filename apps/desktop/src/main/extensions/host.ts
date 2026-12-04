@@ -313,6 +313,12 @@ export class ExtensionHost {
     if (this.outByItself.has(id)) this.again.add(id);
   }
 
+  /** A load of Chord's failed. What came in by itself meanwhile read its files before that, and can have more than it's been given; so can what's still on its way. */
+  failed(id: string): void {
+    if (this.get(id)) this.unload(id);
+    else this.againOnceBack(id);
+  }
+
   isAgain(id: string): boolean {
     return this.again.has(id);
   }
