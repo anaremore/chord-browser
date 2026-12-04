@@ -912,6 +912,51 @@ describe('a long page', () => {
     expect(counts).toBe(1);
   });
 
+  it('two pages read for one question, after a long chat: the chat goes, and both pages are there whole', async () => {
+    const both: Step = (res) => {
+      line(res, { message: { role: 'assistant', content: '', tool_calls: ['t1', 't2'].map((tab_id) => ({ function: { name: 'read_tab', arguments: { tab_id } } })) } });
+      done(res);
+    };
+    const server = await ollama([says('One.'), says('Two.'), says('Three.'), says('Four.'), both, says('Compared.')], { capabilities: ['completion', 'tools'], model_info: { 'x.context_length': 8_192 } });
+    server.at.counts = (res, body) => void res.end(JSON.stringify({ done: true, prompt_eval_count: Math.ceil(JSON.stringify(body.messages).length / 4) }));
+    const { seen, ask } = chat(server.base, (_n, args) => ({ text: pageResult({ ref: args['tab_id'] as string, url: 'https://a.test/', text: (args['tab_id'] === 't1' ? 'p' : 'q').repeat(3_500), retrievedAt: 0 }) }));
+    for (const n of [1, 2, 3, 4]) await ask(`${n} ${'x'.repeat(3_000)}`);
+    await ask('Compare them.');
+    expect(seen.ends.at(-1)).toEqual({ status: 'done' });
+    const last = JSON.stringify(server.asked.at(-1)!.messages);
+    expect(last).toContain('p'.repeat(3_500));
+    expect(last).toContain('q'.repeat(3_500));
+    expect(last).not.toContain('Removed to make room');
+    // As much of the chat as it takes.
+    expect(last.split('x'.repeat(3_000)).length - 1).toBeLessThan(4);
+  });
+
+  it('a stopped message that ends late: what went for the one after it stays gone', async () => {
+    const server = await ollama([calls('read_tab', { tab_id: 't1' }), says('Tea.'), calls('read_tab', { tab_id: 't2' }), says('Fine.'), says('Green.')]);
+    let counts = 0;
+    server.at.counts = (res, body) => (counts++, void res.end(JSON.stringify({ done: true, prompt_eval_count: Math.ceil(JSON.stringify(body.messages).length / 4) })));
+    let answer: ((o: ToolOutput) => void) | null = null;
+    const { session, seen, ask } = chat(server.base, (_n, args) =>
+      args['tab_id'] === 't1' ? { text: pageResult({ ref: 't1', url: 'https://a.test/', text: 'p'.repeat(60_000), start: args['start'] as number, retrievedAt: 0 }) } : new Promise((ok) => (answer = ok)),
+    );
+    await ask('Read it.');
+    const second = ask('Read the other one.');
+    await expect.poll(() => answer).not.toBeNull();
+    session.stop();
+    await second;
+    await ask('b'.repeat(60_000));
+    const went = server.asked[3]!.messages.find((m) => m.role === 'tool')!.content.length;
+    expect(went).toBeLessThan(60_000);
+    const counted = counts;
+    answer!({ text: '{"content":"late"}' });
+    await new Promise((ok) => setTimeout(ok, 20));
+    await ask('Which kind?');
+    expect(seen.ends.map((e) => e.status)).toEqual(['done', 'interrupted', 'done', 'done']);
+    // The page is as it went for the long message: not whole again, and nothing to count again.
+    expect(server.asked[4]!.messages.find((m) => m.role === 'tool')!.content.length).toBe(went);
+    expect(counts).toBe(counted);
+  });
+
   it('another model under the same name, with a smaller context: the next message goes by that one', async () => {
     const show = { capabilities: ['completion', 'tools'], model_info: { 'x.context_length': 131_072 } };
     const server = await ollama([calls('read_tab', { tab_id: 't1' }), says('Tea.'), says('Green.')], show);
@@ -1768,6 +1813,11 @@ describe('the pieces', () => {
       expect(said(fit(all, 300, { page, part, whole: true }))).toBe('S now? p10');
       const then = [s, ...talk('a'), is('user', 'of it?'), page, is('assistant', 'it!'), ...talk('b'), now];
       expect(said(fit(then, 300, { page, part, whole: true }))).toBe('S of it? p10 it! b? b! now?');
+      // Two pages for this question: the talk before goes, and neither page; when that's not enough, the other page goes first.
+      const two = [s, ...talk('a'), ...talk('b'), ...talk('c'), now, is('tool', 'p'.repeat(1_000)), page];
+      expect(said(fit(two, 2_200, { page, part, whole: true, others: true }))).toBe('S now? p10 p10');
+      expect(said(fit(two, 2_500, { page, part, whole: true, others: true }))).toBe('S c? c! now? p10 p10');
+      expect(said(fit(two, 1_600, { page, part, whole: true }))).toBe('S c? c! now? - p10');
     });
 
     it('a message without an answer is the first to go, and no exchange', () => {

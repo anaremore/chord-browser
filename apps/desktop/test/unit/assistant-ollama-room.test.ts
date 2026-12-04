@@ -229,7 +229,8 @@ async function simulate(setup: Setup, turns: readonly Turn[]): Promise<number> {
     const asked = tools ? words : userTurnText(words, pages.map((_, p) => ({ ref: `t${p + 1}`, url: 'https://a.test/' })));
     const { end, shown, requests, replied, sent, counted } = await ask(asked, { pages, pictures: turn.picture ? 1 : 0, ...(turn.does ? { does: turn.does } : {}) });
     all += requests;
-    expect(requests, where).toBeLessThanOrEqual(turn.says.includes('to its end') ? 32 : 14);
+    // (One more where two pages were tried whole before one of them went.)
+    expect(requests, where).toBeLessThanOrEqual(turn.says.includes('to its end') ? 32 : 15);
     // Nothing is counted twice.
     expect(new Set(counted.map((b) => JSON.stringify(b))).size, where).toBe(counted.length);
     for (const body of [...sent.map((s) => s.body), ...counted]) {

@@ -422,14 +422,14 @@ const copyOf = (m: OllamaMessage, content = m.content): OllamaMessage => {
 /**
  * The messages in `budget` bytes, as far as that goes, when Ollama has said that they're too long. These give way, in this order:
  * 1. messages that were never answered: one that was stopped, or was itself too long;
- * 2. older results, the oldest first;
+ * 2. older results, the oldest first, but none of this question's while they may all still go whole (`others`);
  * 3. the turns before the one `page` is in, the oldest first, and that's all while the page may still go `whole`;
  * 4. the oldest turns, while those before the last exchange have more than a quarter of the room, and then the end of the page:
  *    `part` gives what's sent of it in so many;
  * 5. a page from an earlier turn altogether, and the other turns, the last one last. Of this turn's page `part` gives at least its least.
  * The instructions, and what this turn asked and was told, always stay.
  */
-export function fit(messages: readonly OllamaMessage[], budget: number, { page, part, whole = false }: { page?: OllamaMessage | undefined; part?: (room: number, least: boolean) => string | null; whole?: boolean } = {}): OllamaMessage[] {
+export function fit(messages: readonly OllamaMessage[], budget: number, { page, part, whole = false, others = false }: { page?: OllamaMessage | undefined; part?: (room: number, least: boolean) => string | null; whole?: boolean; others?: boolean } = {}): OllamaMessage[] {
   const kept = messages.map((m) => copyOf(m));
   const first = kept[0]?.role === 'system' ? 1 : 0;
   const now = Math.max(first, kept.findLastIndex(asks));
@@ -464,7 +464,8 @@ export function fit(messages: readonly OllamaMessage[], budget: number, { page, 
   for (const m of results) {
     // (What came after the newest is only Chord's own words.)
     if (over <= 0 || m === newest) break;
-    makeRoom(m);
+    // What else this question read stays as well, while it may (`others`): older turns go first.
+    if (!(whole && others && kept.indexOf(m) > now)) makeRoom(m);
   }
   const about = turns.findIndex((t) => newest && t.includes(newest));
   const before = about < 0 ? turns : turns.slice(0, about);
@@ -827,7 +828,9 @@ export class OllamaSession implements AssistantSession {
     const page = this.messages.findLast((m) => this.reads.has(m));
     // Till that's no shorter than what's too long: nothing is left before the page.
     let whole = page !== undefined;
-    const inRoom = (room: number): OllamaMessage[] => fit(this.messages, room - own.length, { page, whole, part: (n, least) => partOf(this.reads.get(page!)!, limit / 8, n, least) });
+    // And so may all this question read, till that's too long too: then only the page, and then that's cut.
+    let others = whole;
+    const inRoom = (room: number): OllamaMessage[] => fit(this.messages, room - own.length, { page, whole, others, part: (n, least) => partOf(this.reads.get(page!)!, limit / 8, n, least) });
     let messages = this.messages.flatMap((m) => {
       const content = this.given.get(m);
       return content === null ? [] : [copyOf(m, content)];
@@ -870,8 +873,9 @@ export class OllamaSession implements AssistantSession {
         if (fits && fits.bytes >= bytes) fits = null;
         const room = !fits && tries >= FIT_TRIES ? 0 : next();
         let less = inRoom(room);
-        if (whole && sizeOf(less) + own.length >= bytes) {
-          whole = false;
+        while (whole && sizeOf(less) + own.length >= bytes) {
+          if (others) others = false;
+          else whole = false;
           less = inRoom(room);
         }
         if (sizeOf(less) + own.length < bytes && !(fits && tries >= FIT_TRIES)) messages = less;
