@@ -20,7 +20,7 @@ import {
   type State,
   type WindowId,
 } from '@chord/core';
-import { agreedNow, agreedTo, canGive, givenTogether, givenWithout, heldUpdate, isNotGiven, NONE, NOT_GIVEN, ownManifest, requiredAccess, stillGiven, type ExtensionAccess, type Given } from '@chord/core/extension-access';
+import { agreedNow, agreedTo, canGive, givenTogether, givenWithout, heldUpdate, isNotGiven, NONE, NOT_GIVEN, ownManifest, requiredAccess, requiresAny, stillGiven, waiting as waitingUpdate, type ExtensionAccess, type Given } from '@chord/core/extension-access';
 import type { ExtensionAction, ExtensionInfo, ExtensionsBarState, InstallResult, Rect, Toast } from '@chord/ipc';
 import { BaseWindow, BrowserWindow, Menu, nativeImage, type ContextMenuParams, type MenuItemConstructorOptions, type Session, type WebContents } from 'electron';
 import { existsSync } from 'node:fs';
@@ -662,7 +662,7 @@ export class Extensions {
           hasOptions: Boolean(manifest.options_ui?.page ?? manifest.options_page),
           // Out for a moment as it updates: that isn't one that didn't load.
           loaded: Boolean(loaded) || this.updating.has(extensionKey(e.profileId, e.id)),
-          held: e.access?.held ? { since: e.access.held.since, already: this.held.already(e) } : null,
+          held: waitingUpdate(e.access) ? { since: e.access!.held!.since, already: this.held.already(e) } : null,
         };
       });
   }
@@ -788,11 +788,17 @@ export class Extensions {
       },
     );
   }
+  /** Every load there is. One that wouldn't load, and does now, is as any other from here. */
+  private async loadFrom(host: ExtensionHost, path: string, id?: string): Promise<Electron.Extension> {
+    const ext = await host.load(path, id);
+    this.unloadable.delete(extensionKey(host.profileId, ext.id));
+    return ext;
+  }
   private loadAsRecorded(host: ExtensionHost, e: InstalledExtension): Promise<Electron.Extension> {
-    if (e.source !== 'store') return host.load(e.path, e.id);
+    if (e.source !== 'store') return this.loadFrom(host, e.path, e.id);
     // In a folder another one uses too (#319), nothing was given to either.
     const put = putGiven(e.path, this.usedBy(e.path, extensionKey(e.profileId, e.id)) === null ? e.access?.given : NOT_GIVEN);
-    return put ? put.then(() => host.load(e.path, e.id)) : host.load(e.path, e.id);
+    return put ? put.then(() => this.loadFrom(host, e.path, e.id)) : this.loadFrom(host, e.path, e.id);
   }
 
   /**
@@ -832,7 +838,7 @@ export class Extensions {
           await staged?.put();
           // Removed meanwhile: nothing of it runs again.
           if (!this.stillCurrent(e)) return false;
-          await host.load(e.path, id);
+          await this.loadFrom(host, e.path, id);
           if (!this.stillCurrent(e)) {
             host.unload(id);
             return false;
@@ -884,16 +890,23 @@ export class Extensions {
    * You took back what you'd given it: the other way round. The record first, on the disk, then its load, so Chord killed between them starts with less.
    * It hasn't got it any more by the answer, unless it's loading itself again just then: that can come in with it, and is then loaded once more.
    * False: that couldn't be written down yet, and a Chord killed now would start with it again. Or it isn't installed, and Undo brings it back as it was.
+   * Or the version that's in by its turn requires some of it: an update can have come meanwhile. The rest goes all the same.
    */
   takeBack(profileId: string, id: string, less: Given): Promise<boolean> {
     const key = extensionKey(profileId, id);
     return this.givenTurn(key, async () => {
       const e = this.deps.state().extensions[key];
       if (!e) return false;
+      let required = false;
+      try {
+        required = requiresAny(readManifest(e.path), less);
+      } catch {
+        // Its folder can't be read, so nothing of it loads either.
+      }
       const given = e.access?.given ?? NOT_GIVEN;
       const goes = givenBut(given, givenWithout(given, less));
       // Not in its record by now, and maybe on the disk still: taken back before, when that couldn't be written down.
-      if (isNotGiven(goes)) return this.deps.saved();
+      if (isNotGiven(goes)) return (await this.deps.saved()) && !required;
       this.recordGiven(key, (now) => givenWithout(now, less));
       const saved = await this.deps.saved();
       const host = this.host(profileId, false);
@@ -902,7 +915,7 @@ export class Extensions {
         this.untold.set(key, givenTogether(this.untold.get(key) ?? NOT_GIVEN, goes));
         this.tellTakenBack(host, key);
       }
-      return saved;
+      return saved && !required;
     });
   }
 
@@ -1023,7 +1036,7 @@ export class Extensions {
   async loadUnpacked(profileId: string, folder: string): Promise<InstalledExtension> {
     const path = resolve(folder);
     const host = this.host(profileId, true)!;
-    const ext = await host.load(path);
+    const ext = await this.loadFrom(host, path);
     const key = extensionKey(profileId, ext.id);
     const previous = this.deps.state().extensions[key];
     const now = Date.now();
@@ -1125,7 +1138,7 @@ export class Extensions {
         // The card can wait for long, and another program on this computer can change files.
         if (JSON.stringify(manifestFile(path)) !== JSON.stringify(manifest)) throw new Error('Its files changed while Chord was asking you. Try again.');
         rulesets = await this.presetRulesets(host, id, version, path, null);
-        ext = await host.load(path, id);
+        ext = await this.loadFrom(host, path, id);
       } catch (error) {
         await this.removeFolder(path);
         throw error;
@@ -1403,7 +1416,7 @@ export class Extensions {
       const key = extensionKey(e.profileId, e.id);
       // It waits for you (by now: your yes to another may have got this one meanwhile): not downloaded again. Another version is, since it
       // can ask for something else, or for nothing.
-      if (this.deps.state().extensions[key]?.access?.held?.version === info.version) continue;
+      if (waitingUpdate(this.deps.state().extensions[key]?.access)?.version === info.version) continue;
       // Removed (or changed) since the check began, being installed again, or an earlier update of it still running: skip it.
       if (!this.stillCurrent(e) || this.updating.has(key)) continue;
       try {
@@ -1590,7 +1603,7 @@ export class Extensions {
         await this.removeFolder(path);
         return 'gone';
       }
-      await host.load(path, e.id);
+      await this.loadFrom(host, path, e.id);
     } catch (error) {
       // Back to the version that worked, with exactly what it had on (`restore`).
       await this.removeFolder(path);
@@ -1612,8 +1625,11 @@ export class Extensions {
     // From the record as it is now, not as the update began: its button may have been pinned or unpinned meanwhile, or the old
     // version heard that it was installed.
     const current = this.deps.state().extensions[extensionKey(e.profileId, e.id)]!;
-    const record: InstalledExtension = { ...current, version, path, rulesets, access: agreedNow(current.access, asks, given), updatedAt: Date.now() };
+    // What you gave it too: another turn can have changed that, once this one took too long to be waited for (queue.ts). Then it's loaded once more, with that.
+    const givenNow = stillGiven(unpacked, current.access?.given ?? NOT_GIVEN);
+    const record: InstalledExtension = { ...current, version, path, rulesets, access: agreedNow(current.access, asks, givenNow), updatedAt: Date.now() };
     this.deps.dispatch({ t: 'extension.record', extension: record });
+    if (JSON.stringify(givenNow) !== JSON.stringify(given)) await this.loadAgain(host, extensionKey(e.profileId, e.id));
     // The old version's folder, unless another extension uses it too (a twin's, #319), and only once the new record is on the disk: Chord
     // killed before that starts with the old one. If it can't be written now, the folder goes as Chord starts, as any that nothing uses.
     if (!samePath(e.path, path) && (await this.deps.saved()) && this.usedBy(e.path, extensionKey(e.profileId, e.id)) === null) await this.removeFolder(e.path);

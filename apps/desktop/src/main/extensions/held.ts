@@ -4,7 +4,7 @@
  * extension-access.ts); this is the telling, the cards and your answer. Getting the update, and putting it in, is index.ts's.
  */
 import { extensionKey, type InstalledExtension, type WindowId } from '@chord/core';
-import { agreedTo, extensionName, heldLines, isNews, NONE, toldOf, type ExtensionAccess } from '@chord/core/extension-access';
+import { agreedTo, extensionName, heldLines, isNews, NONE, toldOf, waiting, type ExtensionAccess } from '@chord/core/extension-access';
 import type { ExtensionUpdateCard, ToastAction } from '@chord/ipc';
 
 export interface HeldDeps {
@@ -83,17 +83,19 @@ export class HeldUpdates {
     if (!e?.access?.held || this.going.has(key)) return;
     const windowId = from !== undefined && this.deps.isNormal(from) ? from : this.deps.windowFor(profileId);
     if (windowId === undefined) return;
+    // You've given it all that since: there's nothing left to ask you.
+    if (!waiting(e.access)) return void this.go(windowId, key, NONE);
     this.cards.set(windowId, { id: this.nextId++, key, lists: this.lists(e) });
     this.deps.cardsChanged();
     this.deps.show(windowId);
   }
 
-  /** The card a window shows, if it has one. Gone with what it's about, and another once it has something else to list: the update asks for that, or you took back what you'd given. */
+  /** The card a window shows, if it has one. Gone with what it's about, or once there's nothing left to ask you, and another once it has something else to list: the update asks for that, or you took back what you'd given. */
   cardFor(windowId: WindowId): ExtensionUpdateCard | null {
     const card = this.cards.get(windowId);
     if (!card) return null;
     const e = this.find(card.key);
-    if (!e?.access?.held) {
+    if (!e || !waiting(e.access)) {
       this.cards.delete(windowId);
       return null;
     }

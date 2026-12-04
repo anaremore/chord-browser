@@ -266,6 +266,13 @@ export function stillGiven(own: Manifest, given: Given): Given {
   };
 }
 
+/** Whether it requires any of these by itself, so it can't be without them. Not a site its scripts run in, when that's all: the rest of the site can still go. */
+export function requiresAny(own: Manifest, what: Given): boolean {
+  const required = sitesOf(own['host_permissions']);
+  const names = permissionNames(own['permissions']);
+  return what.sites.some((site) => isWritten(site) && coveredBy(required, parsePattern(site) as SitePattern)) || what.permissions.some((name) => names.includes(name));
+}
+
 export const givenTogether = (a: Given, b: Given): Given => ({ sites: sorted([...a.sites, ...b.sites]), permissions: sorted([...a.permissions, ...b.permissions]) });
 /** Without these, and without what's only a part of one of them. */
 export const givenWithout = (given: Given, less: Given): Given => {
@@ -394,6 +401,9 @@ export function heldUpdate(access: ExtensionAgreement, version: string, asks: Ex
   if (isNothing(newIn(access, asks, allowed ?? NONE))) return null;
   return { version, asks, since: access.held?.since ?? now };
 }
+
+/** The update that waits for you. One that's held, and that you've since given all it asks for while using the extension, doesn't: the next check puts it in. */
+export const waiting = (access: ExtensionAgreement | undefined): HeldUpdate | undefined => (access?.held && !isNothing(newIn(access, access.held.asks)) ? access.held : undefined);
 
 /** Whether a held update asks for something you haven't been told of. */
 export const isNews = (access: ExtensionAgreement): boolean => access.held !== undefined && !isNothing(newIn(access, access.held.asks, access.told));
