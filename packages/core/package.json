@@ -10,7 +10,9 @@
     "./password-generator": "./src/password-generator.ts",
     "./password-quirks": "./src/password-quirks.ts",
     "./agent-tools": "./src/agent-tools.ts",
-    "./speech-model": "./src/speech-model.ts"
+    "./speech-model": "./src/speech-model.ts",
+    "./spoken": "./src/spoken.ts",
+    "./speech-models": "./src/speech-models.ts"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json"

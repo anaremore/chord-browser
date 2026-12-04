@@ -11,7 +11,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { _electron as electron, expect, test, type ElectronApplication, type Locator, type Page } from '@playwright/test';
-import { dispatch, tabIdByTitle, where } from './a11y-kit';
+import { GONE, dispatch, tabIdByTitle, where } from './a11y-kit';
 import { failOnMainErrors, watchForMainErrors } from './main-errors';
 
 failOnMainErrors();
@@ -166,19 +166,19 @@ async function acting(app: ElectronApplication, config: string) {
     const until = Date.now() + 30_000;
     while (Date.now() < until && actingTurns(config) <= turns) {
       const site = panel.getByRole('group', { name: /^Let the assistant click and type on / }).last().getByRole('button', { name: 'Allow for this chat' });
-      if ((await site.isVisible().catch(() => false)) && (await site.getAttribute('aria-disabled').catch(() => 'true')) !== 'true') {
+      if ((await site.isVisible().catch(() => false)) && (await site.getAttribute('aria-disabled', GONE).catch(() => 'true')) !== 'true') {
         await shell.waitForTimeout(700);
-        await site.click().catch(() => undefined);
+        await site.click(GONE).catch(() => undefined);
       }
       const sendCard = panel.getByRole('group', { name: /^Send data to / }).last();
       if (!card && (await sendCard.isVisible().catch(() => false))) {
         card = true;
         cardAt = Date.now();
-        cardText = await sendCard.innerText().catch(() => '');
+        cardText = await sendCard.innerText(GONE).catch(() => '');
         if (whileUp) await whileUp();
         if (send === 'leave') break;
         await shell.waitForTimeout(700);
-        await sendCard.getByRole('button', { name: send === 'allow' ? 'Allow' : 'Don’t', exact: true }).last().click().catch(() => undefined);
+        await sendCard.getByRole('button', { name: send === 'allow' ? 'Allow' : 'Don’t', exact: true }).last().click(GONE).catch(() => undefined);
       }
       await shell.waitForTimeout(250);
     }

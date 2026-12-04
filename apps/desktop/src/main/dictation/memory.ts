@@ -20,6 +20,9 @@ export interface Memory {
   swap: number;
 }
 
+/** What one takes as it loads, in bytes: what's said when there's too little. (A Mac makes room as it goes, so it's only low with far less.) */
+export const TO_LOAD = TO_LOAD_MB * 1_000_000;
+
 export function lowMemory({ platform, available, swap }: Memory, loaded: boolean): boolean {
   const needed = loaded ? LOADED_MB : platform === 'darwin' ? MAC_TO_LOAD_MB : TO_LOAD_MB;
   const free = platform === 'win32' ? swap || available : available + swap;

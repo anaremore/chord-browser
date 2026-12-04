@@ -297,6 +297,13 @@ export class Browser {
   /** An outside agent's connect card for a window (S18 M1d). Set by main once there's an agent service. */
   agentCardFor: ((windowId: WindowId) => AgentConnectCard | AgentSiteCard | AgentStepCard | null) | null = null;
 
+  /** This build has dictation (S21). Set by main. */
+  hasDictation = false;
+
+  get settingsContents(): WebContents | undefined {
+    return this.settingsWindow?.view.webContents;
+  }
+
   /** Settings → Agents asks for its view again (an agent connected, went, stopped or continued). */
   agentsChanged(): void {
     const contents = this.settingsWindow?.view.webContents;
@@ -2454,6 +2461,7 @@ export class Browser {
       linkRoutes: Object.values(state.linkRoutes).sort((a, b) => a.host.localeCompare(b.host)),
       effects: this.effects.sites(),
       assistantActing: buildActs(),
+      dictation: this.hasDictation,
     };
   }
 
