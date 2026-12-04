@@ -261,6 +261,8 @@ export class ExtensionHost {
    * if it never comes back (its folder can't be read), though nothing of it runs.
    */
   private readonly outByItself = new Set<string>();
+  /** Those of them that went before the session's route changed: as one comes in, it has to be loaded again. Until Chord loads it. */
+  private readonly again = new Set<string>();
   /** The folder Chord asked for, by the path Electron made of it (a link followed, say). */
   private readonly asked = new Map<string, string>();
 
@@ -271,6 +273,7 @@ export class ExtensionHost {
       const ext = await this.session.extensions.loadExtension(path, { allowFileAccess: false });
       this.asked.set(ext.path, path);
       this.mine.add(ext.id);
+      this.again.delete(ext.id);
       const own = this.cameMeanwhile.findIndex((e) => e.id === ext.id && e.path === ext.path);
       if (own >= 0) this.cameMeanwhile.splice(own, 1);
       return ext;
@@ -297,6 +300,15 @@ export class ExtensionHost {
     } finally {
       this.unloading = null;
     }
+  }
+
+  /** The session's route changed as this one may be loading itself again. */
+  againOnceBack(id: string): void {
+    if (this.outByItself.has(id)) this.again.add(id);
+  }
+
+  isAgain(id: string): boolean {
+    return this.again.has(id);
   }
 
   /** The folder it's loaded from, as Chord asked for it; null if it isn't loaded, or that isn't known. */

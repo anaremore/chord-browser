@@ -191,6 +191,40 @@ describe('a new proxy', () => {
     expect([t.loads, t.running()]).toEqual([['/x/one', '/x/one'], ['one']]);
   });
 
+  it('one that’s loading itself again as the proxy changes: it’s in by the old route, so it’s loaded again, once', async () => {
+    const t = chord('one');
+    await t.launched();
+    t.electron.goes('one');
+    await t.pass(2);
+    void t.extensions.restartIn(t.session as never);
+    await t.pass(2);
+    expect(t.loads).toEqual([]);
+    t.electron.put('/x/one');
+    await t.pass(1);
+    expect(t.running()).toEqual([]);
+    await t.pass(150);
+    expect([t.loads, t.running(), t.settings.loaded]).toEqual([['/x/one'], ['one'], ['one']]);
+    // That was for this route. The next time it does so, it's left as it is.
+    t.electron.goes('one');
+    t.electron.put('/x/one');
+    await t.pass(5_000);
+    expect([t.loads, t.running()]).toEqual([['/x/one'], ['one']]);
+  });
+
+  it('and one Chord had to load itself, as it didn’t come back: that’s by the new route, and it isn’t loaded once more', async () => {
+    const t = chord('one');
+    await t.launched();
+    t.electron.goes('one');
+    await t.pass(2);
+    void t.extensions.restartIn(t.session as never);
+    await t.pass(4_000);
+    expect([t.loads, t.running()]).toEqual([['/x/one'], ['one']]);
+    t.electron.goes('one');
+    t.electron.put('/x/one');
+    await t.pass(5_000);
+    expect(t.loads).toEqual(['/x/one']);
+  });
+
   it('removed as it’s loaded again: out as that ends, though another turn waits', async () => {
     const t = chord('one');
     await t.launched();
