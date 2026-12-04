@@ -147,6 +147,7 @@ says less than it gives, a yes that gives more than the card said, or one that c
 | H7 | Cancel, then *Undo* of one removed before, or the other way round | The card's no removes only the files it unpacked | unit, simulation |
 | H8 | *Undo*, and that one is updated, as the card waits: *Add* puts an older version in its place | It stays, unless the card's is newer | unit; found by the simulation |
 | H9 | The chord it's to be added to is deleted, or has another's sign-ins by the time you press *Add*: it's installed for nobody | The card goes with the chord, as a no | unit |
+| H10 | Another program changes its files while the card waits | Its manifest is read again in its turn, and a different one isn't added. Between that look and its load, and in its other files, it's not defended against: such a program can do worse (D5) | unit |
 
 ## G. Profiles, private windows, agents
 

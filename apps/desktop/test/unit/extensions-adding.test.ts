@@ -18,7 +18,9 @@ vi.mock('node:fs', async (original) => ({
     return JSON.stringify(manifest);
   },
 }));
-vi.mock('node:fs/promises', async (original) => ({ ...(await original<object>()), readdir: async () => [], rm: async (path: string) => void disk.folders.delete(disk.norm(path)) }));
+/** Until when files are still being deleted. */
+const deleting = vi.hoisted(() => ({ done: null as Promise<void> | null }));
+vi.mock('node:fs/promises', async (original) => ({ ...(await original<object>()), readdir: async () => [], rm: async (path: string) => (await deleting.done, void disk.folders.delete(disk.norm(path))) }));
 vi.mock('../../src/main/extensions/unpack', () => ({ unpackInWorker: async (_worker: string, { dest, crx }: { dest: string; crx: Manifest }) => void disk.folders.set(disk.norm(dest), crx) }));
 vi.mock('electron', () => ({ app: { isPackaged: true }, BaseWindow: class {}, BrowserWindow: class {}, Menu: {}, nativeImage: { createFromPath: () => ({ isEmpty: () => true }) }, WebContentsView: class {} }));
 vi.mock('@chord/chrome-extensions', () => ({ ElectronChromeExtensions: class extends EventEmitter { getActionState = () => ({ actions: [] }); dispatchRuntimeInstalled = async () => true; } }));
@@ -31,7 +33,10 @@ const { Extensions } = await import('../../src/main/extensions/index');
 const [ID, OTHER] = ['a'.repeat(32), 'b'.repeat(32)] as [string, string];
 const ALL = { host_permissions: ['<all_urls>'] };
 const NOTES = { host_permissions: ['https://notes.example/*'] };
-beforeEach(() => void disk.folders.clear());
+beforeEach(() => {
+  disk.folders.clear();
+  deleting.done = null;
+});
 const settled = () => new Promise((resolve) => setTimeout(resolve, 5));
 
 function chord(asks: Manifest = NOTES) {
@@ -146,6 +151,46 @@ describe('adding an extension', () => {
     expect([t.loads, t.state.extensions, t.folders(), t.toasts, t.card()]).toEqual([[], {}, [], [], null]);
     await begin(t, 'default', 'home');
     expect(t.card()!.id).not.toBe(id);
+  });
+
+  it('Cancel, and Add again at once, with the first one’s files still going: asked again, once for both (Fable’s S1)', async () => {
+    const t = chord();
+    const { added } = await begin(t, 'default', 'home');
+    let gone = () => undefined as void;
+    deleting.done = new Promise((resolve) => (gone = resolve));
+    t.extensions.adding.respond('home', t.card()!.id, 'cancel');
+    await settled();
+    const again = await begin(t, 'default', 'home');
+    const thrice = await begin(t, 'default', 'home');
+    expect(t.card()).toBeNull();
+    gone();
+    expect(await added).toEqual({ ok: false, error: '', canceled: true });
+    await settled();
+    t.extensions.adding.respond('home', t.card()!.id, 'add');
+    expect([await again.added, await thrice.added, t.loads]).toEqual([{ ok: true, name: 'Page Helper' }, { ok: true, name: 'Page Helper' }, ['a 1.0']]);
+  });
+
+  it('your yes waits its turn: nothing’s loaded while something else is under way with it (Fable’s S2)', async () => {
+    const t = chord();
+    const { added } = await begin(t);
+    let over = () => undefined as void;
+    void (t.extensions as unknown as { turns: { run(key: string, turn: () => Promise<void>): Promise<void> } }).turns.run(`default:${ID}`, () => new Promise((resolve) => (over = resolve)));
+    t.extensions.adding.respond('home', t.card()!.id, 'add');
+    await settled();
+    expect(t.loads).toEqual([]);
+    over();
+    expect(await added).toMatchObject({ ok: true });
+    expect(t.loads).toEqual(['a 1.0']);
+  });
+
+  it('its files are changed under its card: not added, and they go (Fable’s N2)', async () => {
+    const t = chord();
+    const { added } = await begin(t, 'default', 'home');
+    const [path] = [...disk.folders.keys()] as [string];
+    disk.folders.set(path, { ...disk.folders.get(path), ...ALL });
+    t.extensions.adding.respond('home', t.card()!.id, 'add');
+    expect(await added).toEqual({ ok: false, error: 'Its files were changed while you were asked.' });
+    expect([t.loads, t.state.extensions, t.folders()]).toEqual([[], {}, []]);
   });
 
   it.each<[string, Manifest, boolean, string[]]>([
@@ -309,6 +354,21 @@ describe('adding an extension', () => {
     t.extensions.adding.respond('home', t.card()!.id, 'add');
     expect(await again.added).toMatchObject({ ok: true });
     expect([t.loads, t.state.extensions[`default:${ID}`]!.version]).toEqual([['a 1.0', 'a 1.0', 'a 2.0'], '2.0']);
+  });
+
+  it('…and updates of that one go on as the card waits (Fable’s N3)', async () => {
+    const t = chord();
+    const { added } = await begin(t, 'default', 'home');
+    t.extensions.adding.respond('home', t.card()!.id, 'add');
+    await added;
+    const was = t.state.extensions[`default:${ID}`]!;
+    t.extensions.remove('default', ID);
+    await begin(t, 'default', 'home');
+    t.state.extensions = { [`default:${ID}`]: was };
+    t.extensions.reconcile();
+    await settled();
+    t.version = '3.0';
+    expect([await t.extensions.checkForUpdates(), t.state.extensions[`default:${ID}`]!.version, t.card() !== null]).toEqual([1, '3.0', true]);
   });
 
   it('…and that one has been updated since, or is the same: it stays, and what was unpacked goes', async () => {

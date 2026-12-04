@@ -215,6 +215,8 @@ export class Extensions {
   private readonly barSent = new Map<WindowId, string>();
   private readonly iconCache = new Map<string, string | null>();
   private readonly installing = new Map<string, Promise<InstallResult>>();
+  /** Those of them you said no to. */
+  private readonly declined = new Set<string>();
   /**
    * Updates in flight (by extensionKey). Reconcile leaves these alone, and an
    * install of the same extension (removed, then added again) waits for it:
@@ -875,6 +877,8 @@ export class Extensions {
     const existing = this.deps.state().extensions[key];
     if (existing) return Promise.resolve({ ok: true, name: existing.name });
     const running = this.installing.get(key);
+    // You said no to that one, and its files are still going: asked for anew once they're gone.
+    if (running && this.declined.has(key)) return running.then(() => this.install(profileId, input, windowId));
     if (running) {
       this.adding.again(profileId, id);
       return running;
@@ -886,6 +890,7 @@ export class Extensions {
       .catch((error: unknown): InstallResult => ({ ok: false, error: error instanceof Error ? error.message : String(error) }))
       .then((result) => {
         this.installing.delete(key);
+        this.declined.delete(key);
         // Removed while it was being added, then Undo: reconcile left it to this, which is over (#686).
         this.reconcile();
         this.sync();
@@ -910,16 +915,19 @@ export class Extensions {
 
   /** You're asked, with nothing of it loaded yet. Then it's in, agreed to with what the card showed. */
   private async addUnpacked(profileId: string, id: string, version: string, path: string, windowId?: WindowId): Promise<InstalledExtension | null> {
+    const key = extensionKey(profileId, id);
     const manifest = readManifest(path);
     const asks = requiredAccess(manifest);
     let add = false;
     try {
       add = await this.adding.ask({ profileId, id, name: packageName(path, manifest, this.deps.language()), icon: manifestIcon(path, manifest, ACTION_ICON_PX), asks }, windowId);
     } finally {
-      if (!add) await this.removeFolder(path);
+      if (!add) {
+        this.declined.add(key);
+        await this.removeFolder(path);
+      }
     }
     if (!add) return null;
-    const key = extensionKey(profileId, id);
     const record = await this.turns.run(key, async () => {
       const host = this.host(profileId, true)!;
       // Undo, as its card waited for you, and that one is as new, or has been updated since: it stays as it is.
@@ -933,6 +941,8 @@ export class Extensions {
       let ext: Electron.Extension;
       let rulesets: InstalledExtension['rulesets'];
       try {
+        // The card can wait for long, and another program on this computer can change files.
+        if (JSON.stringify(readManifest(path)) !== JSON.stringify(manifest)) throw new Error('Its files were changed while you were asked.');
         rulesets = await this.presetRulesets(host, id, version, path, null);
         ext = await host.load(path, id);
       } catch (error) {
@@ -1214,7 +1224,7 @@ export class Extensions {
       // can ask for something else, or for nothing.
       if (this.deps.state().extensions[key]?.access?.held?.version === info.version) continue;
       // Removed (or changed) since the check began, being installed again, or an earlier update of it still running: skip it.
-      if (!this.stillCurrent(e) || this.installing.has(key) || this.updating.has(key)) continue;
+      if (!this.stillCurrent(e) || this.updating.has(key)) continue;
       try {
         if ((await this.getUpdate(e, info, null)) === 'in') updated++;
       } catch (error) {

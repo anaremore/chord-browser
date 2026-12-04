@@ -31,7 +31,12 @@ vi.mock('node:fs', async (original) => ({
 }));
 vi.mock('node:fs/promises', async (original) => ({
   ...(await original<object>()),
-  readdir: async () => [],
+  // What launch sweeps: profiles, extensions, versions.
+  readdir: async (dir: string, as?: { withFileTypes: boolean }) => {
+    const at = `${disk.norm(dir)}/`;
+    const names = [...new Set([...disk.folders.keys()].filter((path) => path.startsWith(at)).map((path) => path.slice(at.length).split('/')[0]!))];
+    return as ? names.map((name) => ({ name, isDirectory: () => true })) : names;
+  },
   cp: async () => undefined,
   // Gone a file at a time: what's being deleted can't be loaded whole.
   rm: async (path: string) => {
@@ -166,7 +171,7 @@ class Engine extends EventEmitter {
   mayLoad: (id: string, asks: ExtensionAccess) => boolean = () => true;
   private put(path: string, { manifest }: { manifest: Record<string, unknown> }, since = Date.now(), itself = false) {
     // An old one that loads itself again, as what's agreed to has shrunk: not Chord's doing, and it's put right.
-    if (manifest['name'] !== 'Rules' && !itself) this.never(this.mayLoad(String(manifest['id']), requiredAccess(manifest)), `something runs that asks for what you haven't said yes to: ${path}`);
+    if (!itself) this.never(this.mayLoad(String(manifest['id']), requiredAccess(manifest)), `something runs that asks for what you haven't said yes to: ${path}`);
     const ext: Loaded = { id: String(manifest['id']), path, name: String(manifest['name']), version: String(manifest['version']), manifest, at: since, itself, worker: false };
     this.take(ext.id);
     this.out.delete(ext.id);
@@ -298,8 +303,12 @@ function world(sim: Sim) {
     packages: new Map<string, { rules: boolean; asks: object }>(),
     publish: () => ++served,
     newest: () => `${served}.0`,
-    /** What you've said yes to having, for each: as it was added, or on a card. */
+    /** What you've said yes to having, for each: as it was added, or on a card. Removed, it's nothing, until Undo. */
     yes: new Map<string, ExtensionAccess>(),
+    removed: new Map<string, ExtensionAccess>(),
+    /** Removed with a turn under way, which can still load it, and then takes it out again. */
+    leaving: new Set<string>(),
+    mayHave: (key: string) => together(t.yes.get(key) ?? NONE, t.leaving.has(key) ? t.removed.get(key)! : NONE),
     adding: (u: Unit) => (t.extensions as unknown as { installing: Map<string, unknown> }).installing.has(u.key),
     /** The card as you add one: your answer, and what it was about. */
     answerAdd(add: boolean) {
@@ -321,13 +330,14 @@ function world(sim: Sim) {
       const removed = state.removedExtensions.find((e) => e.id === u.id && e.profileId === u.profileId);
       if (!removed || t.record(u)) return;
       state.extensions = { ...state.extensions, [u.key]: removed };
+      t.yes.set(u.key, together(t.yes.get(u.key) ?? NONE, t.removed.get(u.key)!));
       state.removedExtensions = state.removedExtensions.filter((e) => e !== removed);
       t.extensions.reconcile();
     },
     launch() {
       for (const profileId of PROFILES) {
         const engine = new Engine(sim, () => t.calm);
-        engine.mayLoad = (id, asks) => isNothing(moreThan(t.yes.get(unitOf(profileId, id).key) ?? NONE, asks));
+        engine.mayLoad = (id, asks) => isNothing(moreThan(t.mayHave(unitOf(profileId, id).key), asks));
         t.engines.set(profileId, engine);
         t.sessions.set(profileId, { extensions: engine, serviceWorkers: { startWorkerForScope: engine.startWorker }, isPersistent: () => true } as never);
       }
@@ -347,6 +357,14 @@ function world(sim: Sim) {
           }
           if (command.t === 'extension.record') state.extensions = { ...state.extensions, [unitOf(command.extension.profileId, command.extension.id).key]: command.extension };
           else if (command.t === 'extension.forget') {
+            const { key } = unitOf(command.profileId, command.id);
+            t.removed.set(key, t.yes.get(key) ?? NONE);
+            t.yes.delete(key);
+            const turn = (extensions as unknown as { turns: { last: Map<string, Promise<unknown>> } }).turns.last.get(key);
+            if (turn) {
+              t.leaving.add(key);
+              void turn.then(() => t.leaving.delete(key));
+            }
             const { [unitOf(command.profileId, command.id).key]: gone, ...others } = state.extensions;
             state.extensions = others;
             if (gone) state.removedExtensions = [...state.removedExtensions.filter((e) => e.id !== gone.id || e.profileId !== gone.profileId), gone];
@@ -418,6 +436,7 @@ function world(sim: Sim) {
       else sim.log('  killed');
       state.extensions = t.written.extensions;
       t.yes = new Map(t.written.yes);
+      t.leaving.clear();
       t.launch();
     },
   };
