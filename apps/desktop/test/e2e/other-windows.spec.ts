@@ -30,12 +30,12 @@ const zoomsSaved = (shell: Page) =>
   shell.evaluate(async () => Object.keys((await (window as unknown as { chord: { state: { snapshot(): Promise<{ state: { siteZoom: Record<string, number> } }> } } }).chord.state.snapshot()).state.siteZoom));
 
 /**
- * The app menu's item, clicked as the menu itself would with this window in front: a mini window, or none of Chord's
- * (macOS with every window minimized, or a folder or print dialog in front).
+ * The app menu's item, clicked as the menu itself would with this window in front: a mini window, the window of the page
+ * at `…`, or none of Chord's (macOS with every window minimized, or a folder or print dialog in front).
  */
-const clickMenu = (app: ElectronApplication, label: RegExp, front: 'none' | 'mini') =>
+const clickMenu = (app: ElectronApplication, label: RegExp, front: 'none' | 'mini' | `http${string}`) =>
   app.evaluate(
-    ({ Menu, BaseWindow }, [source, front]) => {
+    ({ Menu, BaseWindow, BrowserWindow }, [source, front]) => {
       const find = (items: Electron.MenuItem[]): Electron.MenuItem | undefined => {
         for (const item of items) {
           if (new RegExp(source!, 'i').test(item.label)) return item;
@@ -46,8 +46,13 @@ const clickMenu = (app: ElectronApplication, label: RegExp, front: 'none' | 'min
       };
       const item = find(Menu.getApplicationMenu()!.items);
       if (!item) throw new Error(`no menu item ${source}`);
-      const window = front === 'mini' ? BaseWindow.getAllWindows().find((w) => !/^(Chord|Settings)/.test(w.getTitle()) && w.isVisible()) : undefined;
-      if (front === 'mini' && !window) throw new Error('no mini window');
+      const window =
+        front === 'mini'
+          ? BaseWindow.getAllWindows().find((w) => !/^(Chord|Settings)/.test(w.getTitle()) && w.isVisible())
+          : front === 'none'
+            ? undefined
+            : BrowserWindow.getAllWindows().find((w) => w.webContents.getURL() === front);
+      if (front !== 'none' && !window) throw new Error(`no window ${front}`);
       const real = BaseWindow.getFocusedWindow;
       if (front === 'none') BaseWindow.getFocusedWindow = () => null;
       try {
@@ -209,6 +214,16 @@ test('in an extension’s own window, Close tab closes that window', async () =>
     await shell.waitForTimeout(800);
     const before = await windows(app);
     const url = own.url();
+    // Keys are the window's in front: a window the desktop opened behind is brought there first.
+    await expect
+      .poll(() =>
+        app.evaluate(({ BrowserWindow }, at) => {
+          const window = BrowserWindow.getAllWindows().find((w) => w.webContents.getURL() === at)!;
+          if (!window.isFocused()) window.focus();
+          return window.isFocused();
+        }, url),
+      )
+      .toBe(true);
     await pressReal(app, url, '=', [mod]);
     await expect.poll(() => zoomOf(app, url)).toBe(1.1);
     for (const [key, mods] of [['d', [mod]], mute] as const) {
@@ -249,7 +264,8 @@ test('a menu’s key goes by the window it came from, whatever page still has th
     const before = await windows(app);
     await clickMenu(app, /^close (tab|window)$/, 'mini');
     await expect.poll(async () => (await windows(app)).count).toBe(before.count - 1);
-    expect(app.windows().filter((p) => !p.isClosed() && isMini(p.url()))).toHaveLength(0);
+    // Its pages are told a moment after the window goes.
+    await expect.poll(() => app.windows().filter((p) => !p.isClosed() && isMini(p.url())).length).toBe(0);
     expect(app.windows().filter((p) => !p.isClosed() && isSettings(p.url()))).toHaveLength(1);
     expect(await tabs(shell)).toEqual(['/ today', '/two today']);
   } finally {
@@ -266,7 +282,7 @@ test('with only a private window, New tab from Settings opens a normal one', asy
     await runAction(shell, 'app.settings');
     const settings = await pageWhere(app, isSettings);
     await settings.waitForLoadState();
-    const browsers = () => app.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows().map((w) => w.getTitle()).filter((t) => t.startsWith('Chord')).sort());
+    const browsers = () => app.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows().map((w) => w.getTitle()).filter((t) => /^Chord( \(private window\))?$/.test(t)).sort());
     await app.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows().find((w) => w.getTitle() === 'Chord')!.close());
     await expect.poll(browsers).toEqual(['Chord (private window)']);
     await pressReal(app, 'chord://settings', 't', [mod]);
@@ -294,8 +310,9 @@ test('a private page’s own window: zoomed, its site isn’t written down; Clos
     await own.waitForLoadState();
     await shell.waitForTimeout(600);
     const before = await windows(app);
-    const url = own.url();
-    await pressReal(app, url, '=', [mod]);
+    const url = own.url() as `http${string}`;
+    // By the menu, as ⌘= does on macOS: on Windows and Linux such a window has none, and no key for it.
+    await clickMenu(app, /^zoom in$/, url);
     await expect.poll(() => zoomOf(app, url)).toBeGreaterThan(1);
     await shell.waitForTimeout(500);
     expect(await zoomsSaved(shell)).toEqual([]);
