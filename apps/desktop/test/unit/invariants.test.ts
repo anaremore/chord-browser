@@ -655,7 +655,7 @@ describe('a view is given the keyboard only where it’s listed (#797)', () => {
     'control/page.ts': ['if (back && !back.isDestroyed()) back.focus();'],
     'devtools.ts': ['if (!entry.contents.isDestroyed()) entry.contents.focus();', 'entry.contents.focus();'],
     // The popup as it shows: you opened it.
-    'extensions/popup.ts': ['pageOf(this.view)?.focus();'],
+    'extensions/popup.ts': ['if (first) pageOf(this.view)?.focus();'],
     'find.ts': ['if (refocus) contents.focus();'],
     // Windows of their own.
     'mini-window.ts': ['contents.focus();'],

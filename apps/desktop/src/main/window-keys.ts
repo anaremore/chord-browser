@@ -45,6 +45,8 @@ export interface There {
   popoverCovered: boolean;
   /** Something is over the popover and the page: the command bar or a list, or a page filling the screen. */
   barOrFull: boolean;
+  /** The page you're on fills the screen: of Chord's, only the command bar and its card are seen. */
+  full: boolean;
   overlay: boolean;
   /** The shell can be typed in where you see it: not a sidebar that has just slid away. */
   shell: boolean;
@@ -72,9 +74,9 @@ export function usable(place: Place, w: There): boolean {
     case 'overlay':
       return w.overlay;
     case 'shell':
-      return w.shell;
+      return w.shell && !w.full;
     case 'other':
-      return true;
+      return !w.full;
     // Only a click gives the menu the keyboard.
     case 'menu':
       return false;
@@ -83,30 +85,31 @@ export function usable(place: Place, w: There): boolean {
 
 /**
  * Whether the keyboard, there already, may stay: what you type in is still there, though something may have come over it
- * (find under a page's card: it types nothing there).
+ * (find under a page's card: it types nothing there). Never what a full screen hides: Space there could press a button
+ * you can't see. Nor a page that asks, whatever is over its card.
  */
 export function stays(place: Place, w: There): boolean {
   switch (place) {
     case 'page':
-      return w.page && !(w.asking && w.box);
+      return w.page && !w.asking;
     // A card that waits drops every key: under a box, they're the box's.
     case 'card':
       return w.asking && !(w.cardCovered && w.box);
     case 'box':
-      return w.popover && w.popoverKeeps && w.box;
+      return w.popover && w.popoverKeeps && w.box && !w.full;
     case 'find':
-      return w.popover && w.popoverKeeps && !w.box;
+      return w.popover && w.popoverKeeps && !w.box && !w.full;
     case 'menu':
-      return w.menu;
+      return w.menu && !w.full;
     // One that took the keyboard as it loaded keeps it: taken from it, it would close itself (popup.ts).
     case 'popup':
       return w.popupKeeps;
     case 'overlay':
       return w.overlay;
     case 'shell':
-      return w.shell;
+      return w.shell && !w.full;
     case 'other':
-      return true;
+      return !w.full;
   }
 }
 
@@ -142,7 +145,8 @@ export function keysTo<Choice>(now: Place | null, wanted: readonly Put<Choice>[]
     if (place) return { place, from };
   }
   // A page that asks has its card for the keyboard.
-  if (now && stays(now, w)) return now === 'page' && usable('card', w) ? { place: 'card' } : null;
+  if (now === 'page' && usable('card', w)) return { place: 'card' };
+  if (now && stays(now, w)) return null;
   for (const from of chosen) {
     const place = landing(from.place, w, true);
     if (place) return { place, from };
@@ -151,7 +155,6 @@ export function keysTo<Choice>(now: Place | null, wanted: readonly Put<Choice>[]
     const place = landing(otherwise, w, true);
     if (place) return { place };
   }
-  // Nowhere: it stays, but never with a page that's asking while a box is up; and nobody having it, the shell, which is
-  // the window's own.
-  return !now || (now === 'page' && w.asking && w.box) ? { place: 'shell' } : null;
+  // Nowhere: it stays, but never with a page that's asking; and nobody having it, the shell, which is the window's own.
+  return !now || (now === 'page' && w.asking) ? { place: 'shell' } : null;
 }

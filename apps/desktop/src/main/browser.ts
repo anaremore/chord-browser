@@ -1295,6 +1295,7 @@ export class Browser {
     });
     this.windows.set(windowId, w);
     w.cardOver = (page) => this.dialogCards.over(page);
+    w.lookAtCard = (page) => this.dialogCards.look(page);
     // Chord Player docked in a tab follows the window and whatever covers its pages (player/dock.ts).
     w.onPlacement = () => {
       this.player?.placementChanged();

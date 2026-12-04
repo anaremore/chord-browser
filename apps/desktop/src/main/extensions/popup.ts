@@ -146,9 +146,10 @@ export class ExtensionPopup implements FloatingView {
     if (this.closed) return;
     clearTimeout(this.showTimer);
     this.place();
-    if (this.shown) return;
+    const first = !this.shown;
     this.shown = true;
-    pageOf(this.view)?.focus();
+    this.host.floatingMoved();
+    if (first) pageOf(this.view)?.focus();
   }
 
   close(reason: 'blur' | 'other' = 'other'): void {

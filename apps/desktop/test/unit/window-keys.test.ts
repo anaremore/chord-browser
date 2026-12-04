@@ -5,7 +5,7 @@
 import { describe, expect, it } from 'vitest';
 import { keysTo, stays, usable, type Place, type Put, type There } from '../../src/main/window-keys';
 
-const quiet: There = { page: true, asking: false, cardCovered: false, popover: false, popoverKeeps: true, box: false, popoverCovered: false, barOrFull: false, overlay: false, shell: true, menu: false, popup: false, popupKeeps: false };
+const quiet: There = { page: true, asking: false, cardCovered: false, popover: false, popoverKeeps: true, box: false, popoverCovered: false, barOrFull: false, overlay: false, shell: true, menu: false, popup: false, popupKeeps: false, full: false };
 /** A sign-in box over the card of the page you're on. */
 const boxOverCard: Partial<There> = { asking: true, cardCovered: true, popover: true, box: true };
 
@@ -39,6 +39,10 @@ describe('where the keyboard goes', () => {
     ['an empty window, or a page behind Chord’s error: there’s no page to send it to', null, ['page'], { page: false }, 'shell'],
     ['nor to the sidebar that has just slid away', 'shell', ['page'], { page: false, shell: false }, 'shell'],
     ['another pane, or developer tools, you were in', null, ['other', 'page'], {}, 'other'],
+    ['a page that fills the screen: what it hides doesn’t keep it (a box’s Allow)', 'box', ['page'], { full: true, barOrFull: true, popover: true, box: true }, 'page'],
+    ['nor the sidebar', 'shell', ['shell', 'page'], { full: true, barOrFull: true }, 'page'],
+    ['nor find, nor another pane', 'find', ['find', 'other', 'page'], { full: true, barOrFull: true, popover: true }, 'page'],
+    ['a page that asks never keeps it, whatever is over its card', 'page', ['page'], { asking: true, cardCovered: true }, 'shell'],
   ])('%s', (_what, now, chosen, there, to) => {
     expect(after(now, [], chosen, there)).toBe(to);
   });
@@ -71,6 +75,8 @@ describe('in every state', () => {
       if (w.box && !w.popover) continue;
       // A popup on screen is one the window has.
       if (w.popup && !w.popupKeeps) continue;
+      // A page filling the screen is one of the things over.
+      if (w.full && !w.barOrFull) continue;
       for (const now of [null, ...PLACES]) {
         for (const chosen of [null, ...PLACES]) {
           states++;
@@ -88,7 +94,8 @@ describe('in every state', () => {
             // Moved only because what had it can't keep it: gone, hidden or not its to keep; a page that asks (its card
             // takes it); or a card that waits under a box.
             const popoverGone = !(w.popover && w.popoverKeeps);
-            const gone = !now || (now === 'page' && !w.page) || (now === 'box' && (!w.box || popoverGone)) || (now === 'find' && (w.box || popoverGone)) || (now === 'menu' && !w.menu) || (now === 'popup' && !w.popupKeeps) || (now === 'overlay' && !w.overlay) || (now === 'shell' && !w.shell) || (now === 'card' && !w.asking);
+            const hidden = w.full && (['box', 'find', 'menu', 'popup', 'shell', 'other'] as (Place | null)[]).includes(now);
+            const gone = !now || hidden || (now === 'page' && !w.page) || (now === 'box' && (!w.box || popoverGone)) || (now === 'find' && (w.box || popoverGone)) || (now === 'menu' && !w.menu) || (now === 'popup' && !w.popupKeeps) || (now === 'overlay' && !w.overlay) || (now === 'shell' && !w.shell) || (now === 'card' && !w.asking);
             const asks = now === 'page' && w.asking;
             const underBox = now === 'card' && w.cardCovered && w.box;
             expect(gone || asks || underBox, said()).toBe(true);
@@ -104,6 +111,6 @@ describe('in every state', () => {
         }
       }
     }
-    expect(states).toBe(460_800);
+    expect(states).toBe(691_200);
   }, 60_000);
 });

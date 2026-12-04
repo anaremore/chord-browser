@@ -55,6 +55,8 @@ export class PageDialogCards {
   private readonly onScreen = new WeakMap<WebContents, number>();
   /** The cards that show, by their page. */
   private readonly shown = new Map<WebContents, WebContentsView>();
+  /** Each page's card's own look at whether it's on screen with nothing over it. */
+  private readonly looks = new WeakMap<WebContents, () => void>();
 
   constructor(private readonly deps: DialogCardDeps) {}
 
@@ -75,6 +77,14 @@ export class PageDialogCards {
   mayAnswer(card: WebContents): boolean {
     const contents = this.pages.get(card);
     return Boolean(contents) && !this.deps.waits(contents!);
+  }
+
+  /**
+   * What's over this page's card may have changed (AppWindow). The card looks at once: covered and free again between
+   * two of its own looks, OK would never wait its moment anew.
+   */
+  look(contents: WebContents): void {
+    if (this.shown.has(contents)) this.looks.get(contents)?.();
   }
 
   /** What this card shows: its own page's question. */
@@ -114,6 +124,7 @@ export class PageDialogCards {
       else this.onScreen.delete(card);
       update();
     };
+    this.looks.set(contents, look);
     /**
      * The page is given the keyboard while its card is up (its tab comes back, its window, the command bar closes), or
      * nobody you see has it (a view of Chord's out of sight, as the window starts): the card takes it. Looked at, not heard: a page whose script waits never says `focus` (measured, Electron 45.6, X11).

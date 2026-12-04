@@ -1358,9 +1358,7 @@ export class AppWindow {
     } finally {
       if (--this.changing === 0) {
         this.settleKeys();
-        this.named = [];
-        this.heldBefore = null;
-        this.slidIn = false;
+        this.lookAtCards();
       }
     }
   }
@@ -1372,13 +1370,20 @@ export class AppWindow {
    * screen). Never in a window that isn't in front: focusing a page brings its window forward.
    */
   settleKeys(): void {
-    if (this.changing > 0 || this.window.isDestroyed() || BaseWindow.getFocusedWindow?.() !== this.window) return;
+    if (this.changing > 0) return;
+    const there = !this.window.isDestroyed() && BaseWindow.getFocusedWindow?.() === this.window ? this.there() : null;
+    // What the change said is for this settle alone, read before the focus moves: a page taking it can change what's
+    // shown there and then (a pane you focus becomes the one you're on), and that change settles inside this one.
+    const { named, heldBefore } = this;
+    this.named = [];
+    this.heldBefore = null;
+    this.slidIn = false;
+    if (!there) return;
     const focused = this.focusedNow();
-    const there = this.there();
     // The change took the keyboard from who had it (a view moved or hidden: nobody has it then, or on macOS whoever the
     // OS passed it to): that counts for nothing, and who had it keeps it, if it still can.
-    const taken = Boolean(this.heldBefore && this.heldBefore !== focused);
-    const held = taken ? this.heldBefore : focused;
+    const taken = Boolean(heldBefore && heldBefore !== focused);
+    const held = taken ? heldBefore : focused;
     const was = this.placeOf(held);
     const now = was && (!taken || stays(was, there)) ? was : null;
     const put = (choice: WebContents): Put<WebContents>[] => {
@@ -1388,7 +1393,7 @@ export class AppWindow {
     const popover = pageOf(this.popover);
     const seen = this.boxAsks && (usable('box', there) || usable('find', there));
     // What asks comes first, as it comes into sight; then where a command sends it.
-    const wanted = [...(seen && !this.boxSeen && popover ? [popover] : []), ...this.named].flatMap(put);
+    const wanted = [...(seen && !this.boxSeen && popover ? [popover] : []), ...named].flatMap(put);
     // (Out of sight for a frame's glide isn't gone: it doesn't come into sight again after.)
     if (!this.snapshots.active) this.boxSeen = seen;
     // A frame snapshot moving: what's out of sight for a moment gets it back.
@@ -1398,11 +1403,12 @@ export class AppWindow {
     if (!target) return;
     if (target === focused) return;
     if (focused && this.isFloating(focused)) this.noteFloatingFocus('leaves', { to: to?.place });
+    const outer = this.settling;
     this.settling = true;
     try {
       target.focus();
     } finally {
-      this.settling = false;
+      this.settling = outer;
     }
   }
 
@@ -1487,6 +1493,7 @@ export class AppWindow {
       box: this.popoverOver,
       popoverCovered: this.popoverCover() === 'yours',
       barOrFull: (this.overlayVisible && !this.peekOnScreen) || this.pageFullScreen,
+      full: this.pageFullScreen && !this.peekOnScreen,
       overlay: this.overlayVisible,
       shell: !this.slidIn,
       menu: mac ? this.chosen.some((c) => c === pageOf(this.menuView)) : Boolean(this.menuView?.getVisible()),
@@ -1614,6 +1621,7 @@ export class AppWindow {
     if (this.preview.getVisible() === visible) return;
     this.preview.setVisible(visible);
     this.placementChanged();
+    this.lookAtCards();
   }
 
   /**
@@ -2027,6 +2035,16 @@ export class AppWindow {
 
   /** The card over a page that asks something (#240), while it shows: Browser's word. */
   cardOver: ((page: WebContents) => WebContentsView | null) | null = null;
+  /** What's over this page's card may have changed: it looks now, so being covered for a moment is never missed. */
+  lookAtCard: ((page: WebContents) => void) | null = null;
+
+  private lookAtCards(): void {
+    if (!this.lookAtCard || this.window.isDestroyed()) return;
+    for (const view of [...this.panes, ...(this.peekIn ? [this.peekIn] : [])]) {
+      const page = pageOf(view);
+      if (page && this.cardOver?.(page)) this.lookAtCard(page);
+    }
+  }
   /** The cards on this window's pages now. */
   private cardsOn: WebContentsView[] = [];
 
@@ -2198,6 +2216,11 @@ export class AppWindow {
     this.onPopoverMoved?.();
     // A Peek drag, which places the cards and nothing else: what came out from under one may be waited for.
     this.settleKeys();
+  }
+
+  /** An extension's popup came on screen, or moved: it may lie over a card. */
+  floatingMoved(): void {
+    this.placeCards();
   }
 
   private placeMenu(): void {

@@ -36,6 +36,7 @@
   min-block-size: 0;
   padding: var(--card-pad);
   overflow: auto;
+  scroll-padding-block-start: calc(var(--space-16) + var(--space-4));
   border-radius: var(--radius-md);
   outline: none;
   background: var(--color-surface-raised);
@@ -50,11 +51,29 @@
   }
 }
 
+/*
+ * Who asks stays in view where the card has to scroll (a short pane, or a narrow one with a long address, message and
+ * field), and the rest scrolls under it. A very long address takes four lines at most and scrolls by itself, from its end
+ * (that says whose it is), so the buttons are never pushed out of reach.
+ */
 .who {
+  position: sticky;
+  inset-block-start: calc(-1 * var(--card-pad));
+  z-index: var(--z-raised);
+  display: flex;
   flex: none;
-  margin: 0;
+  flex-direction: column-reverse;
+  max-block-size: 4lh;
+  margin: calc(-1 * var(--card-pad)) 0 0;
+  padding-block-start: var(--card-pad);
+  overflow: hidden auto;
+  background: var(--color-surface-raised);
   color: var(--color-fg-muted);
   font: var(--text-small);
+}
+
+.who > span {
+  flex: none;
 }
 
 /* Whole, however long: the end of an address is whose it is. */
@@ -169,34 +188,6 @@
 .primary:focus-visible,
 .secondary:focus-visible {
   outline-offset: var(--size-focus-ring);
-}
-
-/*
- * A short page, where the card may have to scroll: who asks stays in view, and the rest scrolls under it. A very long
- * address takes four lines at most and scrolls by itself, from its end (that says whose it is), so the buttons are never
- * pushed out of reach.
- */
-@media (height <= 36rem) {
-  .card {
-    scroll-padding-block-start: calc(var(--space-16) + var(--space-4));
-  }
-
-  .who {
-    position: sticky;
-    inset-block-start: calc(-1 * var(--card-pad));
-    z-index: var(--z-raised);
-    display: flex;
-    flex-direction: column-reverse;
-    max-block-size: 4lh;
-    margin-block-start: calc(-1 * var(--card-pad));
-    padding-block-start: var(--card-pad);
-    overflow: hidden auto;
-    background: var(--color-surface-raised);
-  }
-
-  .who > span {
-    flex: none;
-  }
 }
 
 /* A pane of a split in a small window: less around the card, so its buttons stay inside it. */
