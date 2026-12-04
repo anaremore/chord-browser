@@ -93,6 +93,21 @@ describe('context menus', () => {
   })
 })
 
+it('items of an extension without `contextMenus` are in no menu, however they came to be there', () => {
+  const menus = new ContextMenusAPI(ctx)
+  const { manifest } = extensions[A]!
+  try {
+    extensions[A]!.manifest = { ...manifest, permissions: [] } as never
+    ;(ctx as { session: { extensions: EventEmitter } }).session.extensions.emit('extension-loaded', {}, extensions[A])
+    call(A, 'contextMenus.create', { id: 'm', title: 'M', contexts: ['all'] })
+    call(B, 'contextMenus.create', { id: 'm', title: 'B', contexts: ['all'] })
+    const inMenus = (id: string) => (store['buildMenuItems'] as (id: string, type: string) => unknown[])(id, 'action').length
+    expect([menus.buildMenuItemsForParams(tab as never, { mediaType: 'none' } as never).length, inMenus(A), inMenus(B)]).toEqual([1, 0, 1])
+  } finally {
+    extensions[A]!.manifest = manifest
+  }
+})
+
 describe('an action’s popup', () => {
   const opened = () => {
     const api = new BrowserActionAPI(ctx)

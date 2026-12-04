@@ -103,7 +103,12 @@ describe('given, taken back, and given again (Neon’s B2 on #867)', () => {
     ['one of the library’s', 'notifications', 'onClicked', (...args) => mainSends('notifications.onClicked', ...args)],
   ])('%s is as in a page that’s just opened: its events are there, and what listened the last time doesn’t', async (_what, api, event, says) => {
     const heard: string[] = []
-    const listen = (as: string) => page()[api]![event]!.addListener((what: unknown) => heard.push(`${as} ${String(what)}`))
+    /** One of its own each time, and the very same each time. */
+    const always = (what: unknown) => void heard.push(`always ${String(what)}`)
+    const listen = (as: string) => {
+      page()[api]![event]!.addListener((what: unknown) => heard.push(`${as} ${String(what)}`))
+      page()[api]![event]!.addListener(always)
+    }
     opened('storage')
     expect(page()[api]).toBeUndefined()
     await has('storage', api)
@@ -118,7 +123,7 @@ describe('given, taken back, and given again (Neon’s B2 on #867)', () => {
     // Through a load that keeps it, what listens goes on.
     await has('storage', api)
     says(4)
-    expect(heard).toEqual(['first 1', 'second 3', 'second 4'])
+    expect(heard).toEqual(['first 1', 'always 1', 'second 3', 'always 3', 'second 4', 'always 4'])
   })
 
   it('`runtime` is there all along, and what `nativeMessaging` adds to it is there only with that (S1)', async () => {
