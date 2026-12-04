@@ -1,7 +1,7 @@
 /** What every control tool shares (split from tools.ts, #213): one call's view of its agent, the tab it names, its page, and the refusals. */
 import { committedTitle } from '../page-title';
 import { firstLoadPending, pickersUnsecured } from '../agents/pickers';
-import { type RiskWhy, CONTROL_REFUSALS, ACT_REFUSALS, barAddress, wholeAddress, isNeverReadable, nodeOf, toolResult, type AssistantToolName, type NodeId, type State, type TabNode } from '@chord/core';
+import { type RiskWhy, CONTROL_REFUSALS, ACT_REFUSALS, barAddress, wholeAddress, isNeverReadable, nodeOf, toolResult, type AssistantToolName, type NodeId, type PageThreat, type State, type TabNode } from '@chord/core';
 import type { WebContents, WebContentsView } from 'electron';
 import { pageOf } from '../view-page';
 import { controlPage, type ControlPage, type LoadGate } from './page';
@@ -86,12 +86,23 @@ export function resolveTab(call: Call, ref: unknown, unknown: string): TabNode |
 /** The tab this call is on, or its refusal: with Safe Browsing's warning in the page's place there's nothing there, for any tool. */
 export function onTab(call: Call, node: TabNode): TabNode | ToolOutput {
   call.on = node.id;
-  return warnedWhy(call, node) ? refuse(CONTROL_REFUSALS.warned) : node;
+  const why = warnedWhy(call, node);
+  return why ? refuse(why) : node;
 }
 
-/** What's said of a tab with Safe Browsing's warning in its page's place; null if there's none, or the agent may not know of it. */
+/** The page that was flagged, or the frame in it, is a site the user keeps private: an agent hears nothing of the warning. */
+export const flaggedPrivate = (threat: PageThreat, sites: readonly string[]): boolean => [threat.url, threat.frameUrl].some((url) => url !== null && isNeverReadable(url, sites));
+
+/**
+ * What's said of a tab with Safe Browsing's warning in its page's place; null if there's none, or the agent may not know of it. The
+ * tab's own address is the page's before it: where the flagged one was is the threat's.
+ */
 function warnedWhy(call: Call, node: TabNode): string | null {
-  if (!call.browser.store.state.live?.[node.id]?.threat || !call.scope.readable(node)) return null;
+  const threat = call.browser.store.state.live?.[node.id]?.threat;
+  if (!threat || !call.scope.readable(node)) return null;
+  if (flaggedPrivate(threat, call.scope.neverSites())) return NEVER;
+  // A tab shared on one site, and it was on another.
+  if (call.scope.siteOk && !call.scope.siteOk(node, threat.url)) return unreadable(call.scope, node);
   return call.went?.() ? CONTROL_REFUSALS.warnedAfter : CONTROL_REFUSALS.warned;
 }
 
