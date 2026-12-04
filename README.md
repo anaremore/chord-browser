@@ -12,7 +12,7 @@ Pictures of the built interface, not a mock. Same places and styles as before: w
 
 <img src="2-card-language-light.png" alt=""> <img src="2-card-language-dark.png" alt="">
 
-**The model has come.** It said nothing before. The line also shows if you had closed the card.
+**The model has come.** It said nothing before. The line also shows if you had closed the card. It comes where the card was, over the box: so the microphone stays where it is as you’re about to click it. (In the first version of this page it was under the box.)
 
 <img src="3-here-light.png" alt=""> <img src="3-here-dark.png" alt="">
 
