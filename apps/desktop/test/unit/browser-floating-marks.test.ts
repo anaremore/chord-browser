@@ -45,7 +45,8 @@ function browser({ sandbox, agent = false, mini = false, peek = false, mark, ask
     askingTabs: new WeakMap(),
     tabs: { nodeFor: () => 'm1', floatingAddress: () => 'https://mini.test/', floatingSandbox: () => mark, adopt: vi.fn(() => ({})), closeFloating: vi.fn() },
     extensions: { tabCreated: vi.fn() },
-    readers: { detect: vi.fn() },
+    safeBrowsing: { adopted: vi.fn() },
+      readers: { detect: vi.fn() },
     routeOffer: () => null,
   });
   return { self, dispatch, toasts, peeks, session, state };
@@ -63,6 +64,9 @@ describe('a mini window’s page moving to a chord carries its mark (promoteMini
       call(b.self, 'promoteMini', 'm1', 'c1', page);
       const [c] = opened(b.dispatch);
       expect(c?.sandbox, `${JSON.stringify(mark)} ${same}`).toEqual(mark);
+      // A warning that came meanwhile shows in its tab (Safe Browsing).
+      const { adopted } = (b.self as unknown as { safeBrowsing: { adopted: ReturnType<typeof vi.fn> } }).safeBrowsing;
+      expect(adopted.mock.calls).toEqual(same ? [[page]] : []);
     }
   });
 });

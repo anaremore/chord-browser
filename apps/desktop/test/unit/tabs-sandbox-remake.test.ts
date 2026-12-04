@@ -256,6 +256,10 @@ describe('a marked tab’s page made again (#601 PR 2)', () => {
     t.popup(undefined);
     await settle();
     expect(t.live()?.sandboxBlocked).toBe(true);
+    // Never over a warning (Safe Browsing).
+    Object.assign(t.live()!, { threat: {} });
+    expect(t.manager.retrySandboxed(KEPT)).toBe(false);
+    Object.assign(t.live()!, { threat: null });
     expect(t.manager.retrySandboxed(KEPT)).toBe(true);
     await settle();
     expect(t.live()).toMatchObject({ sandboxBlocked: false, loading: true });
