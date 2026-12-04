@@ -107,7 +107,6 @@ const api = {
       },
       put: (_place, text) => void talk.words.push(text),
       takeBack: () => undefined,
-      said: () => null,
       keep: () => undefined,
       lost: () => undefined,
       rested: () => undefined,

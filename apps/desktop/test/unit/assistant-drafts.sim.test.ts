@@ -1,168 +1,285 @@
 /**
- * A chat's unsent text, which its box and main both have, in random orders (sim-kit.ts): you type, delete, talk, leave, come back and send, words are written
- * down after you left, and what either side says is on its way for a while. Main's own (assistant/drafts.ts) and the box's own (live-words.ts)
- * play their parts. Every word that's typed or said is there once, in the order it was said, unless you deleted it; nothing deleted or sent comes back.
+ * The chats' unsent texts, in random orders (sim-kit.ts): two chats and two windows, where you type by the letter, delete, talk, stop, send, leave a
+ * chat and come back, and words are written down after you left. What a window and main say to each other is on its way for as long as it likes, each
+ * way in order. Main's own part is assistant/drafts.ts, and the box's is live-words.ts. The words are few, so they're there many times.
+ *
+ * You use one window at a time, and the other shows a chat too. Every word that's typed or said is in what was sent or is left, as often as it was typed or
+ * said and not deleted, and whole; and a window that only hears of something never saves.
  */
 import { expect, it, vi } from 'vitest';
 import { Drafts } from '../../src/main/assistant/drafts';
-import { listening, said, saidAt, withLate, withWords, type BoxText, type LiveWords } from '../../src/renderer/shell/live-words';
+import { boxFor, caughtUp, listening, said, stays, withWords, type Box, type LiveWords } from '../../src/renderer/shell/live-words';
 import { forSeeds, invariant, type Sim } from './sim-kit';
 
-interface Talk {
-  /** All of it, as it's written down in the end. */
-  words: string[];
-  /** How many have come as you talk. */
-  came: number;
-  /** You've changed or sent what came of it since you left: the rest may not be put in. */
-  touched: boolean;
-  over: boolean;
+type View = Parameters<typeof boxFor>[0];
+interface Window {
+  /** What it said to main, and main to it, and hasn't come. */
+  toMain: (() => void)[];
+  toBox: (() => void)[];
+  /** What main shows in it. */
+  chat: string | null;
+  /** The panel, as it's drawn. */
+  box: Box | null;
+  view: View | null;
+  at: number;
+  /** It's dictating, so it isn't typed in. */
+  on: boolean;
+  live: LiveWords | null;
+  unsaved: (() => void) | null;
+  /** You've asked for another chat, and don't see it yet. */
+  going: boolean;
+  /** What's still to be typed of a word. */
+  keys: string[] | null;
 }
+
+const WORDS = ['to', 'so', 'it', 'a'];
+const count = (text: string) => {
+  const all = new Map<string, number>();
+  for (const word of text.split(/\s+/).filter(Boolean)) all.set(word, (all.get(word) ?? 0) + 1);
+  return all;
+};
 
 async function run(sim: Sim): Promise<void> {
   const { rng } = sim;
   const drafts = new Drafts();
-  const key = 'c1';
-  let count = 0;
-  const word = (what: string) => `${what}${++count}`;
-  const typed = new Set<string>();
-  const deleted = new Set<string>();
-  const sent: string[] = [];
-  const talks: Talk[] = [];
-  /** Left, and written down some time after. */
-  const away: { talk: Talk; was: string; at: ReturnType<Drafts['saidIn']> }[] = [];
+  const words = () => Array.from({ length: 1 + rng.int(4) }, () => rng.pick(WORDS));
+  /** How often each word is to be there. */
+  const all: Record<string, Map<string, number>> = { c1: new Map(), c2: new Map() };
+  const counts = (chat: string, word: string, by: number) => all[chat]!.set(word, (all[chat]!.get(word) ?? 0) + by);
+  const sent: Record<string, string[]> = { c1: [], c2: [] };
+  const windows = [0, 1].map((): Window => ({ toMain: [], toBox: [], chat: null, box: null, view: null, at: 0, on: false, live: null, unsaved: null, going: false, keys: null }));
+  /** The one you use. */
+  let mine = windows[0]!;
+  const name = (w: Window) => `w${windows.indexOf(w)}`;
 
-  /** The message box, while the panel is open. */
-  let box: { area: BoxText; seen: number; dirty: boolean; live: LiveWords | null; talk: Talk | null } | null = null;
-  const area = (value: string): BoxText => ({ value, from: value.length, to: value.length });
-  const save = () => {
-    if (box?.dirty) drafts.keep(key, box.area.value, box.seen);
-    if (box) box.dirty = false;
+  // Main's part.
+  let talk: { window: Window; chat: string; words: string[]; put: number } | null = null;
+  const away: { chat: string; words: string[] }[] = [];
+  const push = (w: Window) => {
+    const view = w.chat && { chat: w.chat, draft: drafts.texts[w.chat] ?? '', late: drafts.lateIn(w.chat) };
+    w.toBox.push(() => draw(w, view || null));
   };
-  /** Between two words, or at either end. */
-  const gap = (text: string) => rng.pick([0, text.length, ...[...text.matchAll(/ /g)].map(({ index }) => index)]);
-  /** What came before you left isn't there as it was any more. Also for those that are written down, and on their way to the box. */
-  const touch = (text: string) => {
-    const coming = drafts.lateIn(key).filter(({ n }) => n > (box?.seen ?? 0)).map((words) => ({ was: words.was, talk: talks.find((talk) => words.text.startsWith(talk.words[0]!))! }));
-    for (const { talk, was } of [...away, ...coming]) if (was && !text.includes(was)) talk.touched = true;
+  const shows = (w: Window, chat: string | null) => {
+    if (talk?.window === w && talk.chat !== chat) {
+      const { put } = talk;
+      away.push({ chat: talk.chat, words: talk.words.slice(put) });
+      w.toBox.push(() => over(w));
+      talk = null;
+    }
+    w.chat = chat;
+    push(w);
+  };
+
+  // The window's part, as Assistant.tsx, Dictate.tsx and late-words.ts do it.
+  const save = (w: Window) => {
+    const { unsaved } = w;
+    w.unsaved = null;
+    if (unsaved) w.toMain.push(unsaved);
+  };
+  const keep = (w: Window, text: string) => {
+    const { chat, late } = w.box!;
+    invariant(w === mine, 'a window nobody uses saves');
+    w.unsaved = () => drafts.keep(chat, text, late);
+  };
+  const is = (w: Window, text: string, at: number) => {
+    w.box = { ...w.box!, text, yours: true };
+    w.at = at;
+    keep(w, text);
+  };
+  const over = (w: Window) => {
+    const { live } = w;
+    [w.on, w.live] = [false, null];
+    if (!live?.words || !w.box) return;
+    is(w, withWords(live), live.before.length + live.words.length);
+    save(w);
+  };
+  /** The word you're at is there before the box is another's. */
+  const typed = (w: Window) => {
+    while (w === mine && w.keys) type();
+  };
+  const draw = (w: Window, view: View | null) => {
+    w.view = view;
+    if (view?.chat !== w.box?.chat) {
+      typed(w);
+      save(w);
+      w.going = false;
+      w.box = view && boxFor(view);
+      [w.at, w.live] = [w.box?.text.length ?? 0, null];
+      return;
+    }
+    if (!w.on && rng.chance(0.5)) hear(w);
+  };
+  const hear = (w: Window) => {
+    const next = w.box && w.view && !w.on && caughtUp(w.box, w.view);
+    if (!next) return;
+    const { text } = w.box!;
+    w.box = next;
+    if (!stays(w.at, text, next.text)) w.at = next.text.length;
+    sim.log(`${name(w)} heard: ${JSON.stringify(next.text)}, at ${w.at}`);
+  };
+
+  /** You can do something in the box. */
+  const ready = () => mine.box !== null && !mine.on && mine.keys === null;
+  const gaps = (text: string) => [0, text.length, ...[...text.matchAll(/ /g)].map(({ index }) => index)];
+  const type = () => {
+    const { box, keys, at } = mine;
+    if (!box || !keys || mine.on) return;
+    // As you see it when you begin.
+    if (keys.length > 0 && keys[0] === '') {
+      keys.shift();
+      if (/\S$/.test(box.text.slice(0, at))) keys.unshift(' ');
+      if (/^\S/.test(box.text.slice(at))) keys.push(' ');
+    }
+    const key = keys.shift()!;
+    is(mine, box.text.slice(0, at) + key + box.text.slice(at), at + 1);
+    if (keys.length === 0) mine.keys = null;
+    sim.log(`${name(mine)} types: ${JSON.stringify(mine.box!.text)}`);
+  };
+  const says = (what: () => void) => {
+    const w = mine;
+    w.toMain.push(what);
   };
   const ops: Record<string, () => void> = {
-    type: () => {
-      if (!box || box.live) return;
-      const { value } = box.area;
-      const at = gap(value);
-      const now = word('t');
-      typed.add(now);
-      box.area.value = at === 0 ? `${now}${value && ' '}${value}` : `${value.slice(0, at)} ${now}${value.slice(at)}`;
-      box.area.from = box.area.to = at;
-      box.dirty = true;
-      touch(box.area.value);
-      sim.log(`type: ${box.area.value}`);
+    'a word': () => {
+      if (!ready()) return;
+      const word = rng.pick(WORDS);
+      counts(mine.box!.chat, word, 1);
+      mine.at = rng.pick(gaps(mine.box!.text));
+      mine.keys = ['', ...word];
+      type();
     },
+    key: type,
     'delete a word': () => {
-      const words = box && !box.live ? box.area.value.split(' ').filter(Boolean) : [];
-      if (!box || words.length === 0) return;
-      const [gone] = words.splice(rng.int(words.length), 1);
-      deleted.add(gone!);
-      box.area.value = words.join(' ');
-      box.dirty = true;
-      touch(box.area.value);
-      sim.log(`delete ${gone}: ${box.area.value}`);
+      if (!ready()) return;
+      const { text, chat } = mine.box!;
+      const found = [...text.matchAll(/\S+\s?/g)];
+      if (found.length === 0) return;
+      const { 0: gone, index } = rng.pick(found);
+      counts(chat, gone.trim(), -1);
+      is(mine, text.slice(0, index) + text.slice(index + gone.length), index);
+      sim.log(`${name(mine)} deletes ${gone}: ${JSON.stringify(mine.box!.text)}`);
     },
-    'it’s saved': save,
+    'it’s saved': () => save(mine),
+    'it hears of it': () => hear(rng.pick(windows)),
     talk: () => {
-      if (!box || box.live) return;
-      const at = gap(box.area.value);
-      const n = talks.length;
-      box.talk = { words: Array.from({ length: 1 + rng.int(4) }, (_, i) => `s${n}.${i}`), came: 0, touched: false, over: false };
-      talks.push(box.talk);
-      box.live = listening(key, box.area.value, at, at);
-      sim.log(`talk ${n} at ${at} of ${JSON.stringify(box.area.value)}`);
+      if (!ready()) return;
+      const w = mine;
+      says(() => {
+        if (talk || !w.chat) return;
+        talk = { window: w, chat: w.chat, words: words(), put: 0 };
+        for (const word of talk.words) counts(talk.chat, word, 1);
+        sim.log(`main: ${name(w)} talks in ${w.chat}: ${talk.words.join(' ')}`);
+        w.toBox.push(() => {
+          typed(w);
+          w.on = true;
+        });
+      });
     },
     'words come': () => {
-      if (!box?.live || !box.talk || box.talk.came === box.talk.words.length) return;
-      box.live = said(box.live, `${box.talk.came ? ' ' : ''}${box.talk.words[box.talk.came++]}`);
-      box.dirty = false;
-      drafts.keep(key, withWords(box.live), box.seen, saidAt(box.live));
-      touch(withWords(box.live));
-      sim.log(`came: ${withWords(box.live)}`);
+      if (!talk || talk.put === talk.words.length) return;
+      const { window: w, put } = talk;
+      const word = talk.words[talk.put++]!;
+      w.toBox.push(() => {
+        w.live = said(w.live ?? listening(w.box!.chat, w.box!.text, w.at, w.at), put ? ` ${word}` : word);
+        w.box = { ...w.box!, yours: true };
+        keep(w, withWords(w.live));
+        save(w);
+        sim.log(`${name(w)} shows: ${withWords(w.live)}`);
+      });
     },
     done: () => {
-      if (!box?.live || !box.talk) return;
-      const all = said({ ...box.live, words: '' }, box.talk.words.join(' '));
-      box.area.value = withWords(all);
-      box.talk.over = true;
-      box.live = box.talk = null;
-      box.dirty = true;
-      save();
-      touch(box.area.value);
-      sim.log(`done: ${box.area.value}`);
+      if (!mine.on || !rng.chance(0.3)) return;
+      const w = mine;
+      says(() => {
+        if (talk?.window !== w) return;
+        while (talk.put < talk.words.length) ops['words come']!();
+        talk = null;
+        w.toBox.push(() => over(w));
+      });
     },
-    'the panel closes': () => {
-      if (!box) return;
-      const { live, talk } = box;
-      if (live && talk) {
-        const was = talk.words.slice(0, talk.came).join(' ');
-        away.push({ talk, was, at: was ? drafts.saidIn(key) : null });
-      }
-      save();
-      box = null;
-      sim.log(`closed: ${drafts.texts[key]}`);
+    cancel: () => {
+      if (!mine.on || !rng.chance(0.2)) return;
+      const w = mine;
+      says(() => {
+        if (talk?.window !== w) return;
+        for (const word of talk.words) counts(talk.chat, word, -1);
+        const { put } = talk;
+        talk = null;
+        w.toBox.push(() => {
+          if (put) keep(w, w.box!.text);
+          save(w);
+          [w.live, w.on] = [null, false];
+        });
+      });
     },
-    'the panel opens': () => {
-      if (box) return;
-      box = { area: area(drafts.texts[key] ?? ''), seen: drafts.lateIn(key).at(-1)?.n ?? 0, dirty: false, live: null, talk: null };
-      sim.log(`opened: ${box.area.value}`);
+    'another chat, or none': () => {
+      const chat = rng.pick(['c1', 'c2', null]);
+      if (mine.keys || mine.going || chat === (mine.box?.chat ?? null) || !rng.chance(0.4)) return;
+      const w = mine;
+      w.going = true;
+      // (It saves as it starts to close.)
+      save(w);
+      sim.log(`${name(w)} goes to ${chat}`);
+      says(() => shows(w, chat));
+    },
+    send: () => {
+      if (!ready() || !mine.box!.text.trim() || !rng.chance(0.4)) return;
+      const { chat, text, late } = mine.box!;
+      sent[chat]!.push(text);
+      mine.unsaved = null;
+      mine.box = { ...mine.box!, text: '', yours: true };
+      mine.at = 0;
+      sim.log(`${name(mine)} sends: ${text}`);
+      says(() => drafts.send(chat, late));
+    },
+    'the other window': () => {
+      if (!rng.chance(0.2) || talk || mine.keys || mine.on || mine.unsaved || windows.some((w) => w.toMain.length + w.toBox.length > 0)) return;
+      mine = windows.find((w) => w !== mine)!;
+      sim.log(`now ${name(mine)}`);
+      // You open it anew there: a box that was left open has what it had then.
+      shows(mine, null);
+      while (arrives());
     },
     'it’s written down': () => {
       const next = away.shift();
       if (!next) return;
-      const { talk, was, at } = next;
-      talk.over = true;
-      drafts.dictated(key, { was, text: talk.words.join(' '), period: false, at });
-      sim.log(`written down: ${talk.words.join(' ')}, in place of ${JSON.stringify(was)}: ${drafts.texts[key]}`);
+      sim.log(`written down for ${next.chat}: ${next.words.join(' ')}`);
+      if (next.words.length > 0) invariant(drafts.dictated(next.chat, { was: '', text: next.words.join(' ') }), 'there’s room');
+      for (const w of windows) if (w.chat === next.chat) push(w);
     },
-    'the box hears of it': () => {
-      if (!box || box.live) return;
-      const { seen } = box;
-      const news = drafts.lateIn(key).filter(({ n }) => n > seen);
-      if (news.length === 0) return;
-      box.area = withLate(box.area, news) ?? box.area;
-      box.seen = news.at(-1)!.n;
-      box.dirty = true;
-      save();
-      invariant(drafts.texts[key] === box.area.value, `the box has “${box.area.value}”, and main “${drafts.texts[key]}”`);
-      sim.log(`heard: ${box.area.value}`);
-    },
-    send: () => {
-      if (!box || box.live || !box.area.value || !rng.chance(0.4)) return;
-      sent.push(box.area.value);
-      drafts.send(key, box.seen);
-      touch('');
-      box.area.value = '';
-      box.dirty = false;
-      sim.log(`sent: ${sent.at(-1)}`);
-    },
+    'it’s drawn again': () => push(rng.pick(windows)),
   };
+  const arrives = () => {
+    const ways = windows.flatMap((w) => [w.toMain, w.toBox]).filter((way) => way.length > 0);
+    if (ways.length === 0) return false;
+    rng.pick(ways).shift()!();
+    return true;
+  };
+  for (const w of windows) shows(w, 'c1');
   const names = Object.keys(ops);
-  for (let i = 0; i < 60; i++) ops[rng.chance(0.3) ? 'words come' : rng.pick(names)]!();
-  // All of it comes to an end.
-  ops['done']!();
-  while (away.length > 0) ops['it’s written down']!();
-  ops['the panel opens']!();
-  ops['the box hears of it']!();
-  save();
-  const text = box!.area.value;
-  invariant((drafts.texts[key] ?? '') === text, `in the end the box has “${text}”, and main “${drafts.texts[key]}”`);
-  const all = [...sent, text].join(' ').split(/\s+/).filter(Boolean);
-  const times = (what: string) => all.filter((one) => one === what).length;
-  for (const what of typed) invariant(times(what) === (deleted.has(what) ? 0 : 1), `${what} was typed${deleted.has(what) ? ' and deleted' : ''}, and is there ${times(what)} times: ${all.join(' ')}`);
-  for (const talk of talks) {
-    for (const what of talk.words) {
-      invariant(times(what) <= (deleted.has(what) ? 0 : 1), `${what} was said${deleted.has(what) ? ' and deleted' : ''}, and is there ${times(what)} times: ${all.join(' ')}`);
-      invariant(talk.touched || deleted.has(what) || times(what) === 1, `${what} was said, and isn’t there: ${all.join(' ')}`);
+  for (let i = 0; i < 120; i++) {
+    if (rng.chance(0.5)) arrives();
+    else ops[rng.chance(0.2) ? 'words come' : rng.chance(0.3) ? 'key' : rng.pick(names)]!();
+  }
+  // All of it comes to an end, and you're back in each chat.
+  const rest = () => {
+    while (mine.keys && mine.box && !mine.on) type();
+    while (arrives());
+    while (away.length > 0) ops['it’s written down']!();
+    while (arrives());
+  };
+  rest();
+  for (const chat of ['c1', 'c2']) {
+    for (const to of [null, chat]) {
+      save(mine);
+      says(() => shows(mine, to));
+      rest();
     }
-    const order = talk.words.map((what) => all.indexOf(what)).filter((at) => at >= 0);
-    invariant(order.every((at, i) => i === 0 || at > order[i - 1]!), `said in another order: ${all.join(' ')}`);
+    hear(mine);
+    const text = drafts.texts[chat] ?? '';
+    invariant(mine.box!.text === text, `in the end the box has ${JSON.stringify(mine.box!.text)}, and main ${JSON.stringify(text)}`);
+    const there = count([...sent[chat]!, text].join(' '));
+    for (const word of new Set([...there.keys(), ...all[chat]!.keys()])) invariant((there.get(word) ?? 0) === (all[chat]!.get(word) ?? 0), `${chat} has “${word}” ${there.get(word) ?? 0} times, not ${all[chat]!.get(word) ?? 0}: ${JSON.stringify(sent[chat])}, ${JSON.stringify(text)}`);
   }
 }
 

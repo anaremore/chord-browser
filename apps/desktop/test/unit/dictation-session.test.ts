@@ -2,7 +2,7 @@
  * One dictation in main (S21, main/dictation/session.ts): each row of the plan's *Every way it ends*, with the microphone, the
  * writer and the box faked. dictation-session.sim.test.ts has the orders.
  */
-import { DICTATION_MAX_SECONDS, DICTATION_PIECE_SECONDS, DICTATION_RATE, DICTATION_RELEASED, spokenAt, type DictationSign, type LateWords } from '@chord/core';
+import { DICTATION_MAX_SECONDS, DICTATION_PIECE_SECONDS, DICTATION_RATE, DICTATION_RELEASED, type DictationSign, type LateWords } from '@chord/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { HeldAudio } from '../../src/main/dictation/audio';
 import { EngineError, type EnginePiece, type Written } from '../../src/main/dictation/engine';
@@ -37,8 +37,7 @@ function setup({ takes = 'pieces' as 'pieces' | 'steps' | 'all' } = {}) {
   const late: [DictationPlace, LateWords | 'engine' | 'memory'][] = [];
   const rested = vi.fn();
   const signs = new Map<string, DictationSign>();
-  /** `at`: where what came as you talked is, as its box goes. */
-  const world = { may: true, throws: false, tidies: true, atOnce: null as ((heard: Heard) => void) | null, at: spokenAt('Say I think um it costs five', 4, 'I think um it costs five', 1) };
+  const world = { may: true, throws: false, tidies: true, atOnce: null as ((heard: Heard) => void) | null };
   const writer = {
     takes,
     warm: vi.fn((session: number) => void log.push(`warm ${session}`)),
@@ -64,7 +63,6 @@ function setup({ takes = 'pieces' as 'pieces' | 'steps' | 'all' } = {}) {
     },
     put: (place, text, how, period) => void words.push([place, `${{ all: '', more: '+', whole: '=' }[how]}${text}${period ? ' [.]' : ''}`]),
     takeBack: (place) => void words.push([place, '-']),
-    said: () => world.at,
     keep: (...all) => void late.push(all),
     lost: (...all) => void late.push(all),
     rested,
@@ -544,7 +542,7 @@ describe('its box goes before it’s written down (#861)', () => {
       expect([t.late, t.rested.mock.calls.length], moment).toEqual([[], 0]);
       asked[0]!.says('One.');
       await settle();
-      expect([t.words, t.late, t.rested.mock.calls.length, kept(), t.dictation.writes, vi.getTimerCount()], moment).toEqual([[], [[A, { was: '', text: 'One. Two.', period: false, at: null }]], 1, 0, false, 0]);
+      expect([t.words, t.late, t.rested.mock.calls.length, kept(), t.dictation.writes, vi.getTimerCount()], moment).toEqual([[], [[A, { was: '', text: 'One. Two.' }]], 1, 0, false, 0]);
     }
   });
 
@@ -589,7 +587,7 @@ describe('its box goes before it’s written down (#861)', () => {
       await settle();
       t.given[1 - first]!.says(first ? 'One.' : 'Two.');
       await settle();
-      expect([t.words, t.late, t.sign(), t.rested.mock.calls.length]).toEqual([[[next, 'Two.']], [[A, { was: '', text: 'One.', period: false, at: null }]], { is: 'off' }, 1]);
+      expect([t.words, t.late, t.sign(), t.rested.mock.calls.length]).toEqual([[[next, 'Two.']], [[A, { was: '', text: 'One.' }]], { is: 'off' }, 1]);
     }
     const t = setup();
     t.talk(1);
@@ -598,7 +596,7 @@ describe('its box goes before it’s written down (#861)', () => {
     t.dictation.cancel('w1');
     t.given[0]!.says('One.');
     await settle();
-    expect([t.words, t.late]).toEqual([[], [[A, { was: '', text: 'One.', period: false, at: null }]]]);
+    expect([t.words, t.late]).toEqual([[], [[A, { was: '', text: 'One.' }]]]);
   });
 
   it('a piece fails: it’s asked once more, and then all of it is there', async () => {
@@ -615,7 +613,7 @@ describe('its box goes before it’s written down (#861)', () => {
     expect(t.writer.finish).toHaveBeenLastCalledWith(2);
     t.given[3]!.says('Two.');
     await settle();
-    expect([t.late, t.rested.mock.calls.length, kept()]).toEqual([[[A, { was: '', text: 'One. Two. Three.', period: false, at: null }]], 1, 0]);
+    expect([t.late, t.rested.mock.calls.length, kept()]).toEqual([[[A, { was: '', text: 'One. Two. Three.' }]], 1, 0]);
   });
 
   it('and fails again: that’s said, and the rest is there all the same', async () => {
@@ -629,7 +627,7 @@ describe('its box goes before it’s written down (#861)', () => {
       await settle();
       t.given[3]!.fails(problem);
       await settle();
-      expect([t.late, t.rested.mock.calls.length, kept()]).toEqual([[[A, why], [A, { was: '', text: 'One. Three.', period: false, at: null }]], 1, 0]);
+      expect([t.late, t.rested.mock.calls.length, kept()]).toEqual([[[A, why], [A, { was: '', text: 'One. Three.' }]], 1, 0]);
     }
   });
 
@@ -646,27 +644,32 @@ describe('its box goes before it’s written down (#861)', () => {
     }
   });
 
-  it('words as you talk: what came is there, and the rest of it comes with what it’s to take the place of, tidied', async () => {
+  it.each<[string, string[], boolean, { was: string; text: string } | null]>([
+    ['the rest, tidied', [' I think it costs', ' um five dollars now'], true, { was: '', text: '$5 now.' }],
+    ['as it’s said', [' I think it costs', ' um five dollars now'], false, { was: '', text: 'um five dollars now' }],
+    ['not if what it depends on had come', [' It costs a hundred and', ' five dollars now'], true, { was: '', text: 'five dollars now.' }],
+    ['nor with a web address', [' Go to example', ' dot com now'], true, { was: '', text: 'dot com now' }],
+    ['with its last period', [' I think it costs', ' five dollars for the other'], true, { was: '', text: '$5 for the other.' }],
+    ['nothing but a hesitation', [' I think that was it', ' um um um um.'], true, null],
+    ['none had come', ['', ' It’s five dollars now'], true, { was: '', text: 'It’s $5 now' }],
+    ['a word that’s cut in two is whole', [' one two thr', 'ee four'], false, { was: 'thr', text: 'three four' }],
+    ['and so is its price', [' It costs $1', '00 or so'], false, { was: '$1', text: '$100 or so' }],
+    ['a comma alone is nothing', [' one two', ', three'], false, { was: '', text: 'three' }],
+    ['nor is a period', [' One two', '.'], false, null],
+    ['all of it had come', [' One', ''], true, null],
+  ])('words as you talk: what came is there, and the rest comes. %s', async (_what, [came, rest], tidies, late) => {
     const t = setup({ takes: 'steps' });
+    t.world.tidies = tidies;
     t.talk(2);
-    t.given[0]!.says(' I think um it costs five');
+    t.given[0]!.says(came!);
     await settle();
     t.dictation.moved('w1', null);
-    // It has come already as you leave: what's shown stays, and it isn't done.
-    expect([t.words, t.sign()]).toEqual([[[A, '+I think um it costs five']], { is: 'off', stopped: true }]);
-    t.given[1]!.says(' dollars for the other');
+    // It isn't done, and what's shown stays.
+    expect([t.words, t.sign()]).toEqual(came ? [[[A, `+${came.trim()}`]], { is: 'off', stopped: true }] : [[], { is: 'off' }]);
+    t.given[1]!.says(rest!);
     for (const piece of t.given.slice(2)) piece.says('');
     await settle();
-    expect([t.words.length, t.late]).toEqual([1, [[A, { was: 'I think um it costs five', text: 'I think it costs $5 for the other', period: true, at: t.world.at }]]]);
-    // With none to come, and nothing to tidy, there's nothing to say.
-    const all = setup({ takes: 'steps' });
-    all.talk(2);
-    all.given[0]!.says(' One');
-    await settle();
-    all.dictation.moved('w1', null);
-    for (const piece of all.given.slice(1)) piece.says('');
-    await settle();
-    expect([all.late, all.rested.mock.calls.length]).toEqual([[], 1]);
+    expect([t.words.length, t.late, t.rested.mock.calls.length]).toEqual([came ? 1 : 0, late ? [[A, late]] : [], 1]);
   });
 
   it('it had failed already as its box goes: that’s tried once more, and no more', async () => {
@@ -1023,7 +1026,7 @@ describe('when what’s outside throws', () => {
     expect([t.microphone().closed, t.dictation.busy]).toEqual([1, false]);
     t.given[0]!.says('One.');
     await settle();
-    expect([t.late, kept()]).toEqual([[[A, { was: '', text: 'One.', period: false, at: null }]], 0]);
+    expect([t.late, kept()]).toEqual([[[A, { was: '', text: 'One.' }]], 0]);
   });
 
   it.each(['warm', 'finish', 'cancel', 'write'] as const)('the writer’s %s', async (what) => {

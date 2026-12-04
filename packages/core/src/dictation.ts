@@ -142,73 +142,24 @@ export function heldKey(held: HeldKey, event: HeldKeyEvent, on: boolean): { held
   return { held: after, say: held.since !== null && event.at - held.since > DICTATION_TAP_MS ? 'letGo' : null, swallow: false };
 }
 
-/** Where words that came as you talked are in a chat's unsent text: what's there of them, and what's round them. `n` counts up, whatever happens to those texts. */
-export interface SpokenAt {
-  from: number;
-  words: string;
-  before: string;
-  after: string;
-  n: number;
-}
-
-/** As much of what's round them as tells whether they're still where they were. */
-const ROUND = 40;
-
-export const spokenAt = (text: string, from: number, words: string, n: number): SpokenAt => {
-  const to = from + words.length;
-  return { from, words, before: text.slice(Math.max(0, from - ROUND), from), after: text.slice(to, to + ROUND), n };
-};
-
-/** Words that were written down once their box had gone, for its chat's unsent text (#861). `was`: what of them had come by then, and `at`: where. Null: none of it got that far. `period`: one belongs at their end, if nothing comes after them. */
-export interface LateWords {
-  was: string;
-  text: string;
-  period: boolean;
-  at: SpokenAt | null;
-}
-
 /** The words with a period at their end, if one belongs there and nothing in the box comes after them. */
 export const ended = (text: string, period: boolean, after: string): string => (period && !after.trim() ? `${text}.` : text);
 
-/** A word goes on there: a letter or a number, also past an apostrophe or a hyphen. */
-const IN_WORD_BEFORE = /[\p{L}\p{N}_]['’-]?$/u;
-const IN_WORD_AFTER = /^['’-]?[\p{L}\p{N}_]/u;
-
-/** The one place in a text that says this, as whole words. Null if there's none, or more than one. */
-function onlyPlace(text: string, words: string): number | null {
-  let found: number | null = null;
-  for (let from = text.indexOf(words); from >= 0; from = text.indexOf(words, from + 1)) {
-    if (IN_WORD_BEFORE.test(text.slice(Math.max(0, from - 3), from)) || IN_WORD_AFTER.test(text.slice(from + words.length, from + words.length + 3))) continue;
-    if (found !== null) return null;
-    found = from;
-  }
-  return found;
+/**
+ * Words that were written down once their box had gone (#861): they go at the end of their chat's unsent text, whatever that is by then. `was`: the
+ * first of them is all of a word whose first letters came before, and this is what came of it. Empty if it's not.
+ */
+export interface LateWords {
+  was: string;
+  text: string;
 }
 
-/** Where what came of them as you talked is in a text now. Null: nowhere, or nobody can tell. */
-function stillAt(text: string, was: string, at: SpokenAt | null): { from: number; to: number } | null {
-  // The last words that came may not have got there before the box went.
-  for (const words of at && was.startsWith(at.words) ? [was, at.words] : at ? [was] : []) {
-    const { from, before, after } = at!;
-    const to = from + words.length;
-    // You may have typed after them since: then they still end there.
-    const same = after ? text.startsWith(after, to) : !IN_WORD_AFTER.test(text.slice(to, to + 3));
-    if (same && text.startsWith(words, from) && text.slice(0, from).endsWith(before)) return { from, to };
-  }
-  const from = onlyPlace(text, was);
-  return from === null ? null : { from, to: from + was.length };
+/** A chat's unsent text with them. A word that came in part is made whole if the text still ends in it. What you may be typing at that end stays a word of its own. */
+export function withLate(text: string, { was, text: words }: LateWords): string {
+  const before = text.slice(0, text.length - was.length);
+  if (was && text.endsWith(was) && !/[\p{L}\p{N}_]['’-]?$/u.test(before.slice(-3))) return before + words;
+  return (text && text + (text.endsWith('\n') ? '\n' : ' ')) + words;
 }
-
-/** Where they go in a text: in place of what was there of them, or at its end. Null if you've changed or sent that since. */
-export function lateEdit(text: string, late: LateWords): { from: number; to: number; text: string } | null {
-  const was = late.was.trimStart();
-  const there = (was && stillAt(text, was, late.at)) || (was && late.at ? null : { from: text.length, to: text.length });
-  if (!there) return null;
-  const after = text.slice(there.to);
-  return { ...there, text: wordsAt(text.slice(0, there.from), ended(late.text, late.period, after), after) };
-}
-
-export const withEdit = (text: string, edit: { from: number; to: number; text: string }): string => text.slice(0, edit.from) + edit.text + text.slice(edit.to);
 
 /** Words into a message at the cursor, with a space on either side where one is missing. */
 export function wordsAt(before: string, words: string, after: string): string {

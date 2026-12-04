@@ -202,7 +202,6 @@ const makeDictation = () =>
       models: speechModels(),
       model: () => modelNow(),
       tidies: () => Boolean(browser?.store.state.settings.assistant.tidyDictation),
-      said: (chat) => assistant?.saidIn(chat) ?? null,
       keep: (chat, words) => assistant?.dictated(chat, words) === false && notAll(null, 'engine'),
       lost: (windowId, why) => notAll(windowId, why),
       after: () => {

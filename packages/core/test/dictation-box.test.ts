@@ -1,6 +1,6 @@
 /** The message box's side of dictation (S21): the shortcut's keys, and where the words go. */
 import { describe, expect, it } from 'vitest';
-import { DICTATION_TAP_MS, ended, heldKey, lateEdit, spokenAt, withEdit, wordsAt, type HeldKey, type HeldKeyEvent } from '../src/dictation';
+import { DICTATION_TAP_MS, ended, heldKey, withLate, wordsAt, type HeldKey, type HeldKeyEvent } from '../src/dictation';
 
 const IDLE: HeldKey = { letter: false, since: null };
 type Key = Partial<HeldKeyEvent> & Pick<HeldKeyEvent, 'type' | 'code'>;
@@ -71,51 +71,19 @@ it.each([
   ['', false, 'one'],
 ])('a period at their end, before %j: %s', (after, period, text) => expect(ended('one', period, after)).toBe(text));
 
-describe('words that come after their box has gone', () => {
-  /** `began`: the box's text before and after what you said, as it went. Null: nothing of it had got there. */
-  const put = (text: string, was: string, words: string, period = false, began: [string, string] | null = null, there = was) => {
-    const edit = lateEdit(text, { was, text: words, period, at: began && spokenAt(began[0] + there + began[1], began[0].length, there, 1) });
-    return edit && withEdit(text, edit);
-  };
-  it.each([
-    // All of them, at its end.
-    ['', '', 'One two', false, 'One two'],
-    ['Typed:', '', 'one two', true, 'Typed: one two.'],
-    ['Typed\n', '', 'one', false, 'Typed\none'],
-    // In the place of those that were there, wherever that is.
-    ['Say one um two', 'one um two', 'one two three', true, 'Say one two three.'],
-    ['Say one two to them', 'one two', 'one two three', true, 'Say one two three to them'],
-    // None of it had got there.
-    ['Say none', 'one two', 'one two three', false, 'Say none one two three'],
-  ])('%j, with %j in it, and %j comes: %s', (text, was, words, period, is) => expect(put(text, was, words, period)).toBe(is));
-  it.each<[string, [string, string], string, string, string | null]>([
-    // Where it was, whatever else says the same: inside a word, before it or after it.
-    ['Say I if I can', ['Say ', ' if I can'], 'I', 'I will come', 'Say I will come if I can'],
-    ['one, and one', ['', ', and one'], 'one', 'one two', 'one two, and one'],
-    ['In it: I', ['In it: ', ''], 'I', 'I will', 'In it: I will'],
-    // You've typed before it or after it since: the only place that says it.
-    ['Well, say I will now', ['say ', ''], 'I will', 'I will come', 'Well, say I will come now'],
-    ['I if I can. I see', ['', ' if I can'], 'I', 'I will come', 'I will come if I can. I see'],
-    ['So there, so: So', ['', ''], 'So', 'So what', 'So what there, so: So'],
-    ['Cannot. I can’t say can', ['', ''], 'can', 'can do', 'Cannot. I can’t say can do'],
-    // Nobody can tell which, or it's only part of other words: it stays as it is.
-    ['Now I see if I can', ['', ' if I can'], 'I', 'I will come', null],
-    ['Sort these tabs', ['', ''], 'So', 'So what is this page', null],
-    ['Ça va', ['', ''], 'a', 'a b', null],
-    ['I’m here', ['', ''], 'I', 'I will', null],
-    ['a-one', ['', ''], 'one', 'one two', null],
-    // You've changed or sent it.
-    ['Say none', ['Say ', ''], 'one two', 'one two three', null],
-    ['', ['', ''], 'one two', 'one two three', null],
-  ])('%j, said in %j: %j, and then %j: %s', (text, began, was, words, is) => expect(put(text, was, words, false, began)).toBe(is));
-  it('the last words that came hadn’t got there as the box went', () => {
-    expect(put('Say one to them', 'one two', 'one two three', false, ['Say ', ' to them'], 'one')).toBe('Say one two three to them');
-    // Deleted since, so they'd got there: yours.
-    expect(put('Say one', 'one two', 'one two three', false, ['Say ', ''])).toBe(null);
-  });
-  it('long texts round it', () => {
-    const [before, after] = ['one '.repeat(200), ' one'.repeat(200)];
-    expect(put(`${before}one${after}`, 'one', 'two', false, [before, after])).toBe(`${before}two${after}`);
-    expect(put(`${before}one${after}!`, 'one', 'two', false, [before, after])).toBe(`${before}two${after}!`);
-  });
-});
+it.each([
+  ['', '', 'One two', 'One two'],
+  ['Typed:', '', 'one two', 'Typed: one two'],
+  // What's typed next at the old end is a word of its own.
+  ['we sho', '', 'book it', 'we sho book it'],
+  ['Also ', '', 'book it', 'Also  book it'],
+  ['Hi,\n\n', '', 'book it', 'Hi,\n\n\nbook it'],
+  // The first is a word that had come in part: it's made whole at the end, and is whole anywhere else.
+  ['one two thr', 'thr', 'three four', 'one two three four'],
+  ['thr', 'thr', 'three', 'three'],
+  ['(thr', 'thr', 'three', '(three'],
+  ['one two thr and more', 'thr', 'three four', 'one two thr and more three four'],
+  ['', 'thr', 'three four', 'three four'],
+  ['I can', 'an', 'another', 'I can another'],
+  ['he isn’t', 't', 'two', 'he isn’t two'],
+])('words that come after their box has gone are at the end: %j, with %j of them there, and then %j', (text, was, words, is) => expect(withLate(text, { was, text: words })).toBe(is));
