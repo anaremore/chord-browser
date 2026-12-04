@@ -1,8 +1,8 @@
 /** The speech models in words (S21 slice 4, renderer/shared/speech-models.ts): how far, what's wrong and why, and which presses count. */
-import { DICTATION_KINDS, type SpeechModelsView, type SpeechModelState } from '@chord/core';
+import { DICTATION_KINDS, languagesOf, type SpeechModelsView, type SpeechModelState } from '@chord/core';
 import { speechDownload, speechModelFor, speechRoom } from '@chord/core/speech-models';
 import { describe, expect, it } from 'vitest';
-import { arrived, comes, fetching, gigabytes, hasRest, percent, picksUp, progress, ROOM, shortOfMemory, stopped, unwritten, wrongWith } from '../../src/renderer/shared/speech-models';
+import { arrived, comes, fetching, gigabytes, hasRest, languages, percent, picksUp, progress, ROOM, shortOfMemory, stopped, unwritten, WAYS, wrongWith } from '../../src/renderer/shared/speech-models';
 
 const MB = 1_000_000;
 const stoppedAt = (have: number, why: 'you' | 'broke' | 'proxy' | 'no' | 'wrong' = 'you'): Extract<SpeechModelState, { is: 'stopped' }> => ({ is: 'stopped', why, have, total: 660 * MB });
@@ -16,6 +16,13 @@ it('megabytes are never more than there are, and gigabytes never less than it ne
   expect([gigabytes(1.5e9), gigabytes(1.51e9), gigabytes(0.5e9)]).toEqual(['1.5 GB', '1.6 GB', '0.5 GB']);
   expect(shortOfMemory(1.6e9)).toBe('This computer doesn’t have enough free memory to dictate right now. It needs 1.6 GB.');
   expect([percent(0.404), percent(0.406)]).toEqual([40, 41]);
+});
+
+it('all the languages by name, in order; how many there are is what the row and the card say', () => {
+  expect(languages('live')).toBe('English');
+  expect(languages('after')).toBe('Bulgarian, Croatian, Czech, Danish, Dutch, English, Estonian, Finnish, French, German, Greek, Hungarian, Italian, Latvian, Lithuanian, Maltese, Polish, Portuguese, Romanian, Russian, Slovak, Slovenian, Spanish, Swedish, and Ukrainian');
+  expect(languagesOf('after')).toHaveLength(25);
+  for (const words of [WAYS.after.does, WAYS.after.card]) expect(words).toContain('English, German, French, Spanish and 21 more European languages');
 });
 
 describe('what’s wrong', () => {

@@ -464,6 +464,20 @@ test('a language neither model writes: the card says so', async () => {
   await expect(card()).toContainText('Neither of Chord’s speech models writes Japanese.');
 });
 
+test('Settings: all the languages of the one that has many, by its own button', async () => {
+  const all = settings.getByRole('button', { name: 'All 25 languages' });
+  await expect(all).toHaveCount(1);
+  const list = settings.getByText(/^Bulgarian, Croatian, .+, and Ukrainian\.$/);
+  await expect(list).toBeHidden();
+  await all.press('Enter');
+  await expect(list).toBeVisible();
+  await expect(all).toHaveAttribute('aria-expanded', 'true');
+  await expect(all).toBeFocused();
+  await settings.waitForTimeout(50);
+  await all.click();
+  await expect(list).toBeHidden();
+});
+
 test('Settings: *Remove* asks in its row, with the keyboard on the way back; a double click takes nothing away', async () => {
   await tell(view(LIVE.ready, { states: { live: LIVE.ready, after: LIVE.ready } }));
   const way = settings.locator('[data-still]').filter({ has: settings.getByRole('radio', { name: 'Shows words as you talk' }) });

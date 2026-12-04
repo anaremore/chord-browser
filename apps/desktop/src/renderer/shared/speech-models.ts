@@ -2,7 +2,7 @@
  * The two ways dictation writes, in words (S21 slice 4; docs/decisions/S21-dictation/live-words.html): what each does for you, what it needs, and
  * what's going on with its model. For the message box's card and Settings → Assistant → Dictation.
  */
-import type { DictationKind, SpeechModelsView, SpeechModelState, SpeechStoppedWhy } from '@chord/core';
+import { languagesOf, type DictationKind, type SpeechModelsView, type SpeechModelState, type SpeechStoppedWhy } from '@chord/core';
 
 export const NVIDIA_LICENSE = 'https://www.nvidia.com/en-us/agreements/enterprise-software/nvidia-open-model-license/';
 
@@ -60,11 +60,14 @@ export function wrongWith(kind: DictationKind, state: SpeechModelState): string 
 }
 /** Said before anything is fetched. It may pass, so *Download* still works. */
 export const shortOfMemory = (needs: number): string => `This computer doesn’t have enough free memory to dictate right now. It needs ${gigabytes(needs)}.`;
+const nameOf = (language: string): string | undefined => new Intl.DisplayNames('en', { type: 'language', fallback: 'none' }).of(language);
+/** All that a way writes, by name: *Bulgarian, Croatian, … and Ukrainian*. */
+export const languages = (kind: DictationKind): string => new Intl.ListFormat('en').format(languagesOf(kind).map((language) => nameOf(language)!).sort((a, b) => a.localeCompare(b, 'en')));
 /** Codes for no language, or more than one. */
 const NO_LANGUAGE = ['und', 'mul', 'zxx'];
 /** *Neither of Chord’s speech models writes Japanese.* Null for one there's no name for. */
 export function unwritten(language: string): string | null {
-  const name = NO_LANGUAGE.includes(language) ? undefined : new Intl.DisplayNames('en', { type: 'language', fallback: 'none' }).of(language);
+  const name = NO_LANGUAGE.includes(language) ? undefined : nameOf(language);
   return name ? `Neither of Chord’s speech models writes ${name}.` : null;
 }
 /** Chosen, or on its way, and the other is used till it's here. */

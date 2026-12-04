@@ -71,6 +71,8 @@ export const DICTATION_MODEL_IDS: Readonly<Record<DictationKind, string>> = { li
 
 /** What the one that writes when you stop writes besides English, which both do. */
 const OTHER_LANGUAGES = ['bg', 'cs', 'da', 'de', 'el', 'es', 'et', 'fi', 'fr', 'hr', 'hu', 'it', 'lt', 'lv', 'mt', 'nl', 'pl', 'pt', 'ro', 'ru', 'sk', 'sl', 'sv', 'uk'];
+/** All that a model writes, `en` first. */
+export const languagesOf = (kind: DictationKind): readonly string[] => (kind === 'after' ? ['en', ...OTHER_LANGUAGES] : ['en']);
 /** Which of the two write a language. One that can't be told is taken for English. */
 export const writesIn = (language: string | null): readonly DictationKind[] => (language === null || language === 'en' ? DICTATION_KINDS : OTHER_LANGUAGES.includes(language) ? ['after'] : []);
 

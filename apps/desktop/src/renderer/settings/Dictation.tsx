@@ -1,8 +1,8 @@
 /** Settings → Assistant → Dictation (S21 slice 4): on or off, and the two ways it writes, each with its speech model. */
-import { DEFAULT_SETTINGS, DICTATION_KINDS, formatKeys, type DictationKind, type Platform, type SpeechModelAction, type SpeechModelsView } from '@chord/core';
+import { DEFAULT_SETTINGS, DICTATION_KINDS, formatKeys, languagesOf, type DictationKind, type Platform, type SpeechModelAction, type SpeechModelsView } from '@chord/core';
 import type { SettingsSnapshot } from '@chord/ipc';
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { arrived, comes, fetching, hasRest, NVIDIA_LICENSE, percent, picksUp, progress, STARTS_WITH, UNHEARD, WAYS, wrongWith } from '../shared/speech-models';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { arrived, comes, fetching, hasRest, languages, NVIDIA_LICENSE, percent, picksUp, progress, STARTS_WITH, UNHEARD, WAYS, wrongWith } from '../shared/speech-models';
 import { still } from '../shared/still';
 import { api } from './api';
 import { RadioGroup, Row, Switch } from './controls';
@@ -184,7 +184,24 @@ function Way({ kind, view, chosen, on, choose }: { kind: DictationKind; view: Sp
         </span>
       </button>
       <div className={styles.wayActions}>{actions()}</div>
+      {languagesOf(kind).length > 1 && <Languages kind={kind} />}
       <Note kind={kind} view={view} writing={writing} on={on} unheard={unheardAt === state.is} asks={asks && state.is === 'ready'} />
+    </div>
+  );
+}
+
+/** The row names four of them, and how many more. */
+function Languages({ kind }: { kind: DictationKind }) {
+  const [shown, setShown] = useState(false);
+  const list = useId();
+  return (
+    <div className={styles.wayNote}>
+      <button type="button" className={styles.wayLink} aria-expanded={shown} aria-controls={list} onClick={() => setShown(!shown)}>
+        All {languagesOf(kind).length} languages
+      </button>
+      <p id={list} hidden={!shown}>
+        {languages(kind)}.
+      </p>
     </div>
   );
 }
