@@ -385,7 +385,7 @@ describe('giving', () => {
     up();
     await takes;
     await settled();
-    expect(pages.told).toEqual([`onAdded ${JSON.stringify({ origins: [], permissions: ['tabs'] })}`, `onRemoved ${JSON.stringify({ origins: A.sites, permissions: [] })}`]);
+    await vi.waitFor(() => expect(pages.told).toEqual([`onAdded ${JSON.stringify({ origins: [], permissions: ['tabs'] })}`, `onRemoved ${JSON.stringify({ origins: A.sites, permissions: [] })}`]));
   }, 15_000);
 
   it.each(['give', 'takeBack'] as const)('its pages come back, and the answer, once Chromium has read its scripts in pages (%s, #721)', async (how) => {
