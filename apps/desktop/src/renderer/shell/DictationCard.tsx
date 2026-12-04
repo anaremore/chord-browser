@@ -10,7 +10,7 @@ import type { DictationKind, SpeechModelsView } from '@chord/core';
 import { durations } from '@chord/tokens';
 import { Mic, X } from 'lucide-react';
 import { useEffect, useEffectEvent, useId, useRef, useState, type ReactNode } from 'react';
-import { arrived, fetching, hasRest, NVIDIA_LICENSE, percent, picksUp, progress, shortOfMemory, stopped, UNHEARD, unwritten, WAYS, wrongWith } from '../shared/speech-models';
+import { arrived, fetching, hasRest, NVIDIA_LICENSE, percent, picksUp, progress, shortOfMemory, STARTS_WITH, stopped, UNHEARD, unwritten, WAYS, wrongWith } from '../shared/speech-models';
 import { still } from '../shared/still';
 import { announce } from './announce';
 import { api } from './api';
@@ -48,13 +48,8 @@ export function DictationCard({ go, close, onLink }: { go: number; close(focus?:
   const here = view !== null && view.used === view.wants;
   /** You can dictate already, with the other one. */
   const second = view !== null && !here && view.used !== null;
-  const was = useRef(second);
-  useEffect(() => {
-    if (!here) was.current = second;
-  }, [here, second]);
-  // It's here: the microphone is what you wanted. What you're typing meanwhile isn't interrupted.
+  // It's here, which the line under the box says: the microphone is what you wanted. What you're typing meanwhile isn't interrupted.
   const arrivedNow = useEffectEvent(() => {
-    announce(was.current && view!.used === 'after' ? 'Chord writes when you stop now.' : 'You can talk now.');
     still(card.current);
     close(nobodys(card.current));
   });
@@ -100,6 +95,7 @@ export function DictationCard({ go, close, onLink }: { go: number; close(focus?:
   useEffect(() => changed(), [which, shown]);
   if (!view || !kind || !state || here) return null;
   const way = WAYS[kind];
+  const memory = `While you dictate it takes about ${way.memory} of memory, and ${STARTS_WITH} for a moment as it starts.`;
   const act = (action: 'download' | 'cancel') => void api.dictation.models.act(kind, action).then((heard) => setUnheardAt(heard ? null : which));
   const button = (label: string, look: string | undefined, press: () => void) => (
     <button
@@ -135,11 +131,11 @@ export function DictationCard({ go, close, onLink }: { go: number; close(focus?:
         )}
         {way.accepts && (
           <>
-            The model is made by NVIDIA. By downloading it you accept{' '}
+            By downloading it you accept{' '}
             <button type="button" className={styles.link} onClick={() => onLink(NVIDIA_LICENSE)}>
               NVIDIA’s license
             </button>
-            .
+            .<span className={styles.speechLicensed}>Licensed by NVIDIA Corporation under the NVIDIA Open Model License</span>
           </>
         )}
       </p>
@@ -227,7 +223,7 @@ export function DictationCard({ go, close, onLink }: { go: number; close(focus?:
       <>
         <p>{way.card}</p>
         <p id={what}>
-          It needs its own speech model: a <b>{way.size}</b> download from Hugging Face, once. While you dictate it takes about {way.memory} of memory. Until it’s here, dictation goes on as it is.
+          It needs its own speech model: a <b>{way.size}</b> download from Hugging Face, once. {memory} Until it’s here, dictation goes on as it is.
         </p>
       </>,
       <>
@@ -241,7 +237,7 @@ export function DictationCard({ go, close, onLink }: { go: number; close(focus?:
     <>
       <p>{way.card} It all happens on this computer: your voice never leaves it, and nothing is kept.</p>
       <p id={what}>
-        It needs a speech model first: a <b>{way.size}</b> download from Hugging Face, once. While you dictate it takes about {way.memory} of memory.
+        It needs a speech model first: a <b>{way.size}</b> download from Hugging Face, once. {memory}
       </p>
       {view.unwritten && <p>{unwritten(view.unwritten)}</p>}
       {view.short !== null && <p>{shortOfMemory(view.short)}</p>}

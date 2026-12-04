@@ -141,6 +141,7 @@ async function run(sim: Sim): Promise<void> {
     worker: '/w.js',
     on: () => true,
     changed: () => undefined,
+    here: () => undefined,
     removed: () => undefined,
     choices: () => undefined,
     test: { origin: 'http://127.0.0.1:1', models: { live: pinned('live'), after: pinned('after') } },

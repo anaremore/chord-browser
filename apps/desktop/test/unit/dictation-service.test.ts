@@ -64,7 +64,7 @@ afterEach(() => {
 });
 
 function setup() {
-  const world = { chats: { w1: 'c1', w2: 'c2' } as Record<string, string | null>, focused: true, shellFocused: true, private: false, destroyed: false, kind: 'after' as DictationKind, chosen: [] as DictationKind[], kept: [] as unknown[], on: true, changes: 0, removed: [] as DictationKind[], choices: 0 };
+  const world = { chats: { w1: 'c1', w2: 'c2' } as Record<string, string | null>, focused: true, shellFocused: true, private: false, destroyed: false, kind: 'after' as DictationKind, chosen: [] as DictationKind[], kept: [] as unknown[], on: true, changes: 0, here: [] as DictationKind[], removed: [] as DictationKind[], choices: 0 };
   const presses = new Presses();
   const windows = Object.fromEntries(
     ['w1', 'w2'].map((id) => {
@@ -73,7 +73,7 @@ function setup() {
       return [id, { id, shell: { webContents }, window: { isFocused: () => world.focused }, get isPrivate() { return world.private; } }];
     }),
   );
-  const deps = { proxies: 'the proxies' as never, presses, window: (id: string) => windows[id] as never, chat: (id: string) => world.chats[id] ?? null, models, model: () => modelInUse(world.kind, modelsHere(models)), wants: () => modelWanted(world.kind, modelsHere(models)), tidies: () => false, engine: '/engine', microphone: '/microphone', worker: '/worker.js', choose: (kind: DictationKind) => void world.chosen.push((world.kind = kind)), keep: (...all: unknown[]) => void world.kept.push(all), lost: (...all: unknown[]) => void world.kept.push(all), on: () => world.on, changed: () => void world.changes++, removed: (kind: DictationKind) => void world.removed.push(kind), choices: () => void world.choices++, test: { origin: 'http://127.0.0.1:1', models: MODELS } };
+  const deps = { proxies: 'the proxies' as never, presses, window: (id: string) => windows[id] as never, chat: (id: string) => world.chats[id] ?? null, models, model: () => modelInUse(world.kind, modelsHere(models)), wants: () => modelWanted(world.kind, modelsHere(models)), tidies: () => false, engine: '/engine', microphone: '/microphone', worker: '/worker.js', choose: (kind: DictationKind) => void world.chosen.push((world.kind = kind)), keep: (...all: unknown[]) => void world.kept.push(all), lost: (...all: unknown[]) => void world.kept.push(all), on: () => world.on, changed: () => void world.changes++, here: (kind: DictationKind) => void world.here.push(kind), removed: (kind: DictationKind) => void world.removed.push(kind), choices: () => void world.choices++, test: { origin: 'http://127.0.0.1:1', models: MODELS } };
   const service = DictationService.make(deps)!;
   const press = (id = 'w1') => windows[id]!.shell.webContents.emit('before-mouse-event', {}, { type: 'mouseDown' });
   const signs = (id = 'w1') => windows[id]!.shell.webContents.sent.filter(([channel]) => channel === 'dictation:sign').map(([, sign]) => sign.is);

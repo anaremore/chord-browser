@@ -43,8 +43,10 @@ export interface DictationServiceDeps {
   keep(chat: string, words: LateWords): void;
   /** The same, and not all of it could be. */
   lost(windowId: string, why: 'engine' | 'memory'): void;
-  /** This way to write is chosen: you said so, or its model, which you asked for, is here. */
+  /** You chose this way to write. */
   choose(kind: DictationKind): void;
+  /** One you asked for has come: it's your choice, and you're told. */
+  here(kind: DictationKind): void;
   /** You took this one away: if the other is here, that's your choice now. */
   removed(kind: DictationKind): void;
   /** Something about the models changed, or whether you're dictating. */
@@ -239,7 +241,7 @@ export class DictationService {
       worker: deps.worker,
       writes: (kind) => service.writing === kind,
       endEngine: (kind) => engines.end(kind),
-      here: deps.choose,
+      here: deps.here,
       removed: deps.removed,
       changed: deps.changed,
       source: speechSource(deps.proxies, deps.test?.origin),

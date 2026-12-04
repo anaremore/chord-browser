@@ -450,6 +450,13 @@ function About({ about, snapshot }: { about: AboutInfo; snapshot: SettingsSnapsh
           description="EasyList and EasyPrivacy, by the EasyList authors, with Ghostery’s adblocker engine (MPL-2.0)."
           control={<span className={styles.value}>EasyList</span>}
         />
+        {snapshot.dictation && (
+          <Row
+            label="Dictation"
+            description="Nemotron Speech Streaming 0.6b: Licensed by NVIDIA Corporation under the NVIDIA Open Model License. Parakeet TDT 0.6b v3 by NVIDIA, CC BY 4.0. Chord uses converted copies."
+            control={<span className={styles.value}>NVIDIA</span>}
+          />
+        )}
       </div>
       <div className={styles.links}>
         <button type="button" className={styles.linkButton} onClick={() => void api.settings.openUrl(REPO_URL)}>

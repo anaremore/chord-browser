@@ -133,6 +133,11 @@ export class DictationEngine implements Writer {
     readonly takes: 'pieces' | 'steps' = 'pieces',
   ) {}
 
+  /** One has loaded: what it's given is written down now. */
+  get ready(): boolean {
+    return this.run?.ready ?? false;
+  }
+
   /** Whether an engine is running (or being started). */
   get running(): boolean {
     return this.run !== null;

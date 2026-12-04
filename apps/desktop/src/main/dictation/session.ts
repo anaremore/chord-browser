@@ -53,6 +53,8 @@ export interface Writer {
    * talk. `all`: all of it as one, at the end.
    */
   readonly takes: 'pieces' | 'steps' | 'all';
+  /** It has loaded. */
+  readonly ready: boolean;
   warm(session: number): void;
   /** Always settles, in its own time limits: the session waits for it as long as it takes. */
   write(piece: EnginePiece): Promise<Written>;
@@ -159,6 +161,8 @@ interface Session {
   behind: number;
   slow: boolean;
   chosen: boolean;
+  /** You left its window while it listened. */
+  leftWindow: boolean;
   /** The audio before this is in pieces. */
   cut: number;
   problem: DictationProblem | null;
@@ -214,7 +218,7 @@ export class Dictation {
     // Someone told that the last one is over may have started another.
     if (this.session) return 'no';
     // A copy: the words go where it was started, whatever the caller does with its own.
-    const session: Session = { place: { ...place }, writer, tidies: this.deps.tidies(), audio: new HeldAudio(), id: ++this.ids, is: 'asking', capture: null, closed: false, pieces: [], said: '', seen: 0, behind: 0, slow: false, chosen: !this.deps.saysSlow(), cut: 0, problem: null, left: '', away: null, retried: false, focused: true, alone: null, stall: null, timer: null };
+    const session: Session = { place: { ...place }, writer, tidies: this.deps.tidies(), audio: new HeldAudio(), id: ++this.ids, is: 'asking', capture: null, closed: false, pieces: [], said: '', seen: 0, behind: 0, slow: false, chosen: !this.deps.saysSlow(), leftWindow: false, cut: 0, problem: null, left: '', away: null, retried: false, focused: true, alone: null, stall: null, timer: null };
     session.timer = setTimeout(() => this.fail(session, 'missing', false), ASK_MS);
     this.session = session;
     // The sign first: the microphone never opens with nothing to show for it.
@@ -241,6 +245,7 @@ export class Dictation {
     const session = this.of(window);
     if (!session) return;
     session.focused = false;
+    session.leftWindow = session.is === 'listening' && !session.alone;
     this.finish(session);
   }
 
@@ -437,7 +442,7 @@ export class Dictation {
     session.timer = setTimeout(() => this.finish(session), DICTATION_MAX_SECONDS * 1000);
     // You left while the system asked, and haven't come back: nothing listens in a window you aren't in. Nothing is written down.
     if (!session.focused) session.alone = setTimeout(() => this.drop(session), FOCUS_MS);
-    if (!this.show(session, { is: 'listening', level: 0, seconds: 0 })) return;
+    if (!this.show(session, { is: 'listening', level: 0, seconds: 0, ...waits(session) })) return;
     // Not while the system asks: that may take as long as you like, and the engine takes a gigabyte.
     quietly(() => session.writer.warm(session.id));
   }
@@ -450,7 +455,7 @@ export class Dictation {
     // Not a microphone's: the view is broken, or someone else's.
     if (kept === 'bad') return this.lost(session);
     if (session.writer.takes !== 'all') this.cut(session, false);
-    if (session.is === 'listening' && !this.show(session, { is: 'listening', level: peak(message as Int16Array), seconds: session.audio.length / DICTATION_RATE, ...slow(session) })) return;
+    if (session.is === 'listening' && !this.show(session, { is: 'listening', level: peak(message as Int16Array), seconds: session.audio.length / DICTATION_RATE, ...slow(session), ...waits(session) })) return;
     // Two minutes of it: there's no more to wait for.
     if (kept === 'full') this.lost(session);
   }
@@ -690,7 +695,7 @@ export class Dictation {
   private over(session: Session, stopped: boolean): void {
     // Someone told of it may have started another there: its sign stays.
     if (this.of(session.place.window)) return;
-    quietly(() => this.deps.show(session.place, { is: 'off', ...slow(session), ...(stopped && { stopped: true }) }));
+    quietly(() => this.deps.show(session.place, { is: 'off', ...slow(session), ...(stopped && { stopped: true }), ...(session.leftWindow && { left: true }) }));
   }
 
   private shut(session: Session): void {
@@ -714,6 +719,8 @@ export class Dictation {
 }
 
 const slow = (session: Session): { slow?: true } => (session.slow ? { slow: true } : {});
+/** Words are to show as you talk, and can't yet. */
+const waits = ({ writer }: Session): { waits?: true } => (writer.takes === 'steps' && !writer.ready ? { waits: true } : {});
 
 /** Words that come after `said`, which is in the box and doesn't change while you talk. */
 export function follow(said: string, text: string): string {

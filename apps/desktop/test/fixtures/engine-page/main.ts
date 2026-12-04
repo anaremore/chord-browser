@@ -81,6 +81,7 @@ const api = {
       capture: (heard) => openMicrophone({ app: folder, proxies, allows: () => Promise.resolve(true) }, heard),
       writer: () => ({
         takes: 'pieces',
+        ready: true,
         warm: () => undefined,
         finish: () => undefined,
         cancel: () => undefined,

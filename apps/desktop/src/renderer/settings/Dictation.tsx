@@ -2,7 +2,7 @@
 import { DEFAULT_SETTINGS, DICTATION_KINDS, formatKeys, type DictationKind, type Platform, type SpeechModelAction, type SpeechModelsView } from '@chord/core';
 import type { SettingsSnapshot } from '@chord/ipc';
 import { useEffect, useRef, useState } from 'react';
-import { arrived, comes, fetching, hasRest, NVIDIA_LICENSE, percent, picksUp, progress, UNHEARD, WAYS, wrongWith } from '../shared/speech-models';
+import { arrived, comes, fetching, hasRest, NVIDIA_LICENSE, percent, picksUp, progress, STARTS_WITH, UNHEARD, WAYS, wrongWith } from '../shared/speech-models';
 import { still } from '../shared/still';
 import { api } from './api';
 import { RadioGroup, Row, Switch } from './controls';
@@ -41,7 +41,7 @@ export function Dictation({ settings, platform, focus }: { settings: SettingsSna
       <div className={styles.group}>
         <Row
           label="Dictate messages"
-          description={`A microphone in the message box. Hold ${formatKeys('Ctrl+Shift+D', platform)} to talk. Nothing is sent until you send it.`}
+          description={`A microphone in the message box, for up to two minutes at a time. Click it, or use ${formatKeys('Ctrl+Shift+D', platform)}: hold it to talk, or tap it to start and stop. Nothing is sent until you send it.`}
           changed={dictate !== DEFAULT_SETTINGS.assistant.dictate}
           onReset={() => set({ dictate: DEFAULT_SETTINGS.assistant.dictate })}
           control={<Switch label="Dictate messages" checked={dictate} onChange={(on) => set({ dictate: on })} />}
@@ -63,7 +63,6 @@ export function Dictation({ settings, platform, focus }: { settings: SettingsSna
               control={<Switch label="Tidy up what I say" checked={tidyDictation} onChange={(on) => set({ tidyDictation: on })} />}
             />
           </div>
-          <p className={styles.groupNote}>Nemotron Speech Streaming 0.6b: Licensed by NVIDIA Corporation under the NVIDIA Open Model License. Parakeet TDT 0.6b v3 by NVIDIA, CC BY 4.0. Chord uses converted copies.</p>
         </>
       )}
     </>
@@ -164,7 +163,7 @@ function Way({ kind, view, chosen, on, choose }: { kind: DictationKind; view: Sp
             {way.does}
           </span>
           <span id={`way-${kind}-size`} className={styles.rowDescription}>
-            {way.size}. Takes {way.memory} of memory while you dictate.
+            {way.size}. Takes {way.memory} of memory while you dictate, and {STARTS_WITH} for a moment as it starts.
           </span>
         </span>
       </button>

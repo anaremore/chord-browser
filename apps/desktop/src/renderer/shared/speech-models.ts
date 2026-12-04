@@ -20,7 +20,7 @@ interface Way {
 
 export const WAYS: Readonly<Record<DictationKind, Way>> = {
   live: { name: 'Shows words as you talk', does: 'English. Better where it’s noisy.', card: 'Your words show as you talk, in English.', size: '660 MB', memory: '1 GB', accepts: true },
-  after: { name: 'Writes when you stop', does: 'English and 24 other European languages. Better for long texts.', card: 'Your words are written down when you stop talking, in English and 24 other European languages.', size: '670 MB', memory: '1.2 GB', accepts: false },
+  after: { name: 'Writes when you stop', does: 'English, German, French, Spanish and 21 more European languages. Better for long texts.', card: 'Your words are written down when you stop talking, in English, German, French, Spanish and 21 more European languages.', size: '670 MB', memory: '1.2 GB', accepts: false },
 };
 
 const mb = (bytes: number): number => Math.floor(bytes / 1_000_000);
@@ -65,7 +65,9 @@ export const unwritten = (language: string): string => `Neither of Chord’s spe
 /** Chosen, or on its way, and the other is used till it's here. */
 export const comes = (kind: DictationKind, view: SpeechModelsView): boolean => view.used !== null && view.used !== kind && (view.wants === kind || fetching(view) === kind);
 /** Main didn't take it for a press of yours. */
-export const UNHEARD = 'That press didn’t count. Press it again.';
+export const UNHEARD = 'Press it once more.';
+/** What it takes for a moment as it starts, with either. */
+export const STARTS_WITH = '1.6 GB';
 
 /** How much of what's going on is done, from 0 to 1; null when nothing is. */
 export const progress = (state: SpeechModelState): number | null => (state.is === 'fetching' ? state.have / state.total : state.is === 'making' ? state.done : null);

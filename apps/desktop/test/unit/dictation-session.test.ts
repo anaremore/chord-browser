@@ -40,6 +40,7 @@ function setup({ takes = 'pieces' as 'pieces' | 'steps' | 'all' } = {}) {
   const world = { may: true, throws: false, tidies: true, saysSlow: true, atOnce: null as ((heard: Heard) => void) | null };
   const writer = {
     takes,
+    ready: true,
     warm: vi.fn((session: number) => void log.push(`warm ${session}`)),
     write: vi.fn((piece: EnginePiece) => new Promise<Written>((done, fail) => void given.push({ ...piece, says: (text, speech = true, took = 400) => done({ text, speech, took }), fails: (problem = 'crashed') => fail(new EngineError(problem)) }))),
     finish: vi.fn((session: number) => void log.push(`finish ${session}`)),

@@ -98,12 +98,12 @@ export const dictationThreads = (cores: number): number => Math.min(3, Math.max(
  */
 export type DictationProblem = 'refused' | 'missing' | 'nothing' | 'part' | 'engine' | 'memory';
 
-/** What the box shows. `level` is how loud it is now, from 0 to 1. `kept`: Try again can write the same audio down. `left`: words with no speech behind them, which go in the box only if you say so; empty when there are none. `slow`: this computer doesn't keep up with words as you talk. */
+/** What the box shows. `level` is how loud it is now, from 0 to 1. `kept`: Try again can write the same audio down. `left`: words with no speech behind them, which go in the box only if you say so; empty when there are none. `slow`: this computer doesn't keep up with words as you talk. `waits`: the model still loads, so none show yet. */
 export type DictationSign =
-  /** `stopped`: it wasn't done, and what had come stays in the box all the same. */
-  | { is: 'off'; slow?: boolean; stopped?: boolean }
+  /** `stopped`: it wasn't done, and what had come stays in the box all the same. `left`: it was done because you left its window. */
+  | { is: 'off'; slow?: boolean; stopped?: boolean; left?: boolean }
   | { is: 'asking' }
-  | { is: 'listening'; level: number; seconds: number; slow?: boolean }
+  | { is: 'listening'; level: number; seconds: number; slow?: boolean; waits?: boolean }
   | { is: 'working'; slow?: boolean }
   | { is: 'failed'; why: DictationProblem; kept: boolean; left: string };
 

@@ -72,6 +72,7 @@ async function run(sim: Sim): Promise<void> {
         const gone = new Set<number>();
         return {
           takes: 'steps',
+          ready: true,
           warm: () => undefined,
           finish: () => undefined,
           cancel: (session) => void gone.add(session),

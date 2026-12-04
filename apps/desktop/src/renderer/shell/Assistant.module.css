@@ -1560,6 +1560,13 @@
   flex: none;
 }
 
+.speechLicensed {
+  display: block;
+  margin-top: var(--space-1);
+  font: var(--text-micro);
+  text-wrap: balance;
+}
+
 @container (height > 560px) {
   .speechCard [data-low] {
     display: none;

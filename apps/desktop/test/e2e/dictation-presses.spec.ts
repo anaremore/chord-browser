@@ -272,7 +272,7 @@ test('it stops by itself: said, and why; a press that didn’t count is said, an
   await tell(view(LIVE.broke), { refuses: true });
   await shell.waitForTimeout(600);
   await card().getByRole('button', { name: 'Continue' }).click();
-  await expect(card().getByRole('alert')).toHaveText('That press didn’t count. Press it again.');
+  await expect(card().getByRole('alert')).toHaveText('Press it once more.');
   await open(view(LIVE.broke));
   await expect(card().getByRole('alert')).toHaveCount(0);
   // The same in Settings.
@@ -280,7 +280,7 @@ test('it stops by itself: said, and why; a press that didn’t count is said, an
   const way = settings.locator('[data-still]').filter({ has: settings.getByRole('radio', { name: 'Shows words as you talk' }) });
   await settings.waitForTimeout(600);
   await way.getByRole('button', { name: /^Download/ }).click();
-  await expect(way.getByRole('status')).toHaveText('That press didn’t count. Press it again.');
+  await expect(way.getByRole('status')).toHaveText('Press it once more.');
 });
 
 test('another model is chosen while the card is open: it’s that one’s card, and its first half second again', async () => {
@@ -309,7 +309,7 @@ test('the other way is chosen, and its model isn’t here: its own card says wha
   await expect(panel.getByRole('group', { name: 'Getting the speech model' })).toContainText('240 of 670 MB');
   await tell(view(ready, { ...after(LIVE.ready), used: 'after' }));
   await expect(panel.locator('[role="group"][aria-label*="speech model"]')).toHaveCount(0);
-  await expect(said()).toHaveText('Chord writes when you stop now.');
+  await expect(said()).toHaveText('Chord uses the model you downloaded now.');
 });
 
 test('a language neither model writes: the card says so', async () => {

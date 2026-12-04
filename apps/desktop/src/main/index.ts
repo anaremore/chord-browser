@@ -210,6 +210,13 @@ const makeDictation = () =>
           message: why === 'memory' ? 'There wasn’t enough free memory to write down all you said.' : 'Chord couldn’t write down all you said.',
         }),
       choose: chooseSpeechModel,
+      here: (kind) => {
+        const first = speechModelNow().used === null;
+        chooseSpeechModel(kind);
+        // The box says so (Dictate.tsx), where there's one.
+        const windows = browser?.allWindows.filter((w) => !w.isPrivate) ?? [];
+        if (!windows.some((w) => assistant?.chatIn(w.id))) windows[0]?.toast({ id: 'dictation:here', message: first ? 'You can talk to the assistant now: there’s a microphone in its message box.' : 'Dictation uses the model you downloaded now.' });
+      },
       // With neither here, the card offers the one you'd chosen.
       removed: (kind) => {
         const other = modelsHere(speechModels()).here.find((here) => here !== kind);

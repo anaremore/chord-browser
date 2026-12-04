@@ -119,6 +119,7 @@ async function run(sim: Sim): Promise<void> {
       const which = microphones.length;
       return {
         takes: pieces ? 'pieces' : 'all',
+        ready: true,
         warm: () => outside('warm'),
         finish: () => outside('finish'),
         cancel: (session) => {
