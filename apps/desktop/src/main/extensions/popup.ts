@@ -179,6 +179,8 @@ export class ExtensionPopup implements FloatingView {
     let came = false;
     let refused = false;
     let was: boolean | undefined;
+    // Its process was ended at an earlier press: a refusal now is an answer, and only no page at all is said to be stuck.
+    const endedBefore = this.options.wasEnded();
     const arrived = (): void => void (came = true);
     contents.once('did-navigate', arrived);
     contents.loadURL(this.options.url).catch(() => {
@@ -186,7 +188,7 @@ export class ExtensionPopup implements FloatingView {
       // Closing refuses it too. That says nothing of the extension, which is got going for the next press.
       if (this.closed) return;
       // Its process was ended for being stuck: what comes of that is below.
-      if (first && was !== false && this.options.wasEnded()) return;
+      if (first && !endedBefore && was !== false && this.options.wasEnded()) return;
       came = true;
       this.close();
     });
@@ -214,9 +216,10 @@ export class ExtensionPopup implements FloatingView {
         contents.off('did-navigate', arrived);
         load();
       } else if (this.options.wasEnded()) {
-        // Its process was told to end, and the rest didn't happen (it wasn't heard to, it was taken out): it's said.
-        if (refused) say();
-        else void orSay();
+        // Its process was told to end at this press, and the rest didn't happen (it wasn't heard to, it was taken out): it's said.
+        // Refused at a later press, it was closed as it was refused.
+        if (refused && !endedBefore) say();
+        else if (!refused) void orSay();
       } else if (refused) this.close();
     });
   }

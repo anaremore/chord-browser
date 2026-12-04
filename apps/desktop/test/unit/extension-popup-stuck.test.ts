@@ -19,10 +19,10 @@ vi.mock('electron', async () => {
 
 const { ExtensionPopup } = await import('../../src/main/extensions/popup');
 
-function open({ proxyReady }: { proxyReady?: () => Promise<void> | null } = {}) {
+function open({ proxyReady, endedBefore = false }: { proxyReady?: () => Promise<void> | null; endedBefore?: boolean } = {}) {
   let free: (was: boolean) => void = () => undefined;
   let came: () => boolean = () => false;
-  let ended = false;
+  let ended = endedBefore;
   const stillStuck = vi.fn();
   const host = { shell: undefined, showFloating: vi.fn(), hideFloating: vi.fn(), releaseFloating: vi.fn(), window: { isDestroyed: () => false, isFocused: () => true }, frameBounds: { x: 0, y: 0, width: 800, height: 600 } };
   const popup = new ExtensionPopup(host as never, {
@@ -209,13 +209,11 @@ describe('one whose process was ended before', () => {
     t.free(false);
     await vi.advanceTimersByTimeAsync(3_000);
     const spy = vi.spyOn(Date, 'now');
-    const now = spy.getMockImplementation() ?? (() => 0);
     let jump = 2 * 60 * 60_000;
     spy.mockImplementation(() => Date.prototype.getTime.call(new Date()) + jump);
     await vi.advanceTimersByTimeAsync(5_000);
     expect(t.popup.isClosed).toBe(false);
     spy.mockRestore();
-    void now;
     jump = 0;
     await vi.advanceTimersByTimeAsync(11_000);
     expect(t.stillStuck).toHaveBeenCalledOnce();
@@ -230,5 +228,21 @@ describe('one whose process was ended before', () => {
     await tick();
     expect(t.popup.isClosed).toBe(true);
     expect(t.stillStuck).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ['refused first', true],
+    ['said not to be free first', false],
+  ])('ended at an earlier press, and its page refused now (%s): closed, with no note either way', async (_order, refusedFirst) => {
+    const next = open({ endedBefore: true });
+    if (refusedFirst) loads[0]!.refuse();
+    else next.free(false);
+    await tick();
+    if (refusedFirst) next.free(false);
+    else loads[0]!.refuse();
+    await tick();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(next.popup.isClosed).toBe(true);
+    expect(next.stillStuck).not.toHaveBeenCalled();
   });
 });
