@@ -1,6 +1,6 @@
 /** Words that come as you talk, until they go in the message box (S21, renderer/shell/live-words.ts). */
 import { describe, expect, it } from 'vitest';
-import { inserted, listening, said, withWords } from '../../src/renderer/shell/live-words';
+import { ended, inserted, listening, said, withWords } from '../../src/renderer/shell/live-words';
 
 const box = (text: string) => {
   const [from, to] = [text.indexOf('['), text.indexOf(']') - 1];
@@ -20,6 +20,17 @@ describe('live words', () => {
   ])('%s, and %j', (text, steps, put, all) => {
     const live = steps.reduce(said, box(text));
     expect([inserted(live), withWords(live)]).toEqual([put, all]);
+  });
+
+  it.each([
+    ['', 'one.'],
+    [' \n', 'one.'],
+    [' and two', 'one'],
+    ['\n\nBest, A.', 'one'],
+    ['.', 'one'],
+  ])('a period only where nothing comes after: %j', (after, text) => {
+    expect(ended('one', true, after)).toBe(text);
+    expect(ended('one', false, after)).toBe('one');
   });
 
   it('nothing came yet: the box as it was, with what was selected', () => {

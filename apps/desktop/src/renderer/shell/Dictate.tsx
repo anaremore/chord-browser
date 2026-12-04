@@ -10,7 +10,7 @@ import { api } from './api';
 import { over, still } from '../shared/still';
 import styles from './Assistant.module.css';
 import { lineFor, SOON, SOON_LINE, type Shown } from './dictation-line';
-import { inserted, listening, said, withWords, type LiveWords } from './live-words';
+import { ended, inserted, listening, said, withWords, type LiveWords } from './live-words';
 
 const BARS = 17;
 export interface Dictating {
@@ -180,13 +180,13 @@ export function useDictation({ has, input, chat, was, put, keep }: DictationBox)
       if (sign.is === 'asking' || sign.is === 'off') goesOn.current = null;
       setShown(sign.is === 'failed' ? sign : sign.is === 'listening' ? { is: 'listening', soon, slow } : sign.is === 'working' ? { is: 'working', slow } : { is: sign.is === 'off' && slow ? 'slow' : sign.is });
     });
-    const offWords = api.dictation.onWords(({ text, how }) => {
+    const offWords = api.dictation.onWords(({ text, how, period }) => {
       const box = input.current;
       if (!box) return;
       const { selectionStart: from, selectionEnd: to, value } = box;
       const { chat: here, keep: keepIn } = latest.current;
       if (how === 'all') {
-        const all = wordsAt(value.slice(0, from), text, value.slice(to));
+        const all = wordsAt(value.slice(0, from), ended(text, period, value.slice(to)), value.slice(to));
         write(box, from, to, all, '');
         announce('Done');
         return;
@@ -200,7 +200,7 @@ export function useDictation({ has, input, chat, was, put, keep }: DictationBox)
       // After a failure, over again from where it began: the words that are there are part of it.
       const at = goesOn.current;
       const began = now ?? (at ? { ...listening(here, value, at.from, at.from + at.words.length), words: at.words } : listening(here, value, from, to));
-      const next = how === 'whole' ? said({ ...began, words: '' }, text) : said(began, text);
+      const next = how === 'whole' ? said({ ...began, words: '' }, ended(text, period, began.after)) : said(began, text);
       show(next);
       // Now, and not at the end: the panel may close the next moment, or Chord.
       keepIn(withWords(next), next.chat);

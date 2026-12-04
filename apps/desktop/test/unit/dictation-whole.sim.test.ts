@@ -124,6 +124,7 @@ async function run(sim: Sim): Promise<void> {
     chat: () => 'c1',
     models,
     model: () => modelInUse(kind, { here: DICTATION_KINDS, suits: kind }),
+    tidies: () => true,
     engine: '/e',
     microphone: '/m',
     worker: '/w.js',

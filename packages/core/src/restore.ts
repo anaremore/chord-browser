@@ -283,6 +283,7 @@ export function restoreSettings(saved: Record<string, unknown>, platform?: Platf
     settings.assistant.actSites = cleanActSites(strings(assistant['actSites']));
     if (typeof assistant['dictate'] === 'boolean') settings.assistant.dictate = assistant['dictate'];
     settings.assistant.dictation = DICTATION_KINDS.find((kind) => kind === assistant['dictation']) ?? null;
+    if (typeof assistant['tidyDictation'] === 'boolean') settings.assistant.tidyDictation = assistant['tidyDictation'];
   }
   settings.reader = cleanReaderSettings(settings.reader, saved['reader']);
   const effects = saved['effects'] as Record<string, unknown> | undefined;

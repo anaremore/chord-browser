@@ -118,6 +118,7 @@ async function run(sim: Sim): Promise<void> {
           talk.box.push(n);
         }
       },
+      tidies: () => true,
       takeBack: (place) => {
         const talk = talks.at(-1)!;
         check(place.window === talk.place.window && talk.box.length > 0 && talk.ended === null, 'taken out there, and once');
