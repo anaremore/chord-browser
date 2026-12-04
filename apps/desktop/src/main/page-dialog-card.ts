@@ -17,7 +17,8 @@ import { send } from './ipc';
 import type { DialogCard } from './page-dialogs';
 import { onUiScale, systemInfo } from './platform';
 import { pageOf } from './view-page';
-import { createUiView, isShortcut, putCardOn, takeCardOff, type AppWindow } from './window';
+import { createUiView, putCardOn, takeCardOff, type AppWindow } from './window';
+import { isShortcut } from './window-keyboard';
 
 /** How often a card that shows looks whether its page was given the keyboard. */
 const KEYS_MS = 80;

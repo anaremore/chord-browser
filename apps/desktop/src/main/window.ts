@@ -11,12 +11,12 @@
  * At launch, popover, preview and overlay load once the shell has painted (`deferViews`).
  */
 import { join } from 'node:path';
-import { cardsYours, registerWindowShown, shownIn, unregisterWindowShown, type ShownParts } from './window-shown';
+import { registerWindowShown, shownIn, unregisterWindowShown } from './window-shown';
 import { AGENT_BAR_HEIGHT, clampPeekCard, DEFAULT_DEVTOOLS, devtoolsLayout, devtoolsSize, paneRects, peekArea, type Bounds, type DevtoolsLayout, type DevtoolsSettings, type SplitDirection, type WindowId, type WindowModel } from '@chord/core';
 import type { OverlayOpenEvent, PeekState, PopoverCover as Cover, Rect, Role, Toast } from '@chord/ipc';
 import type { DockWindow } from './player/dock';
 import { frameRadius, radius, size, space, springCurve, springs } from '@chord/tokens';
-import { BaseWindow, MessageChannelMain, app, WebContentsView, nativeTheme, screen, webContents, type Menu, type MessagePortMain, type Session, type WebContents, type View } from 'electron';
+import { BaseWindow, MessageChannelMain, WebContentsView, nativeTheme, screen, type Menu, type MessagePortMain, type Session, type WebContents, type View } from 'electron';
 import { FrameSnapshots, offscreen } from './frame-snapshot';
 import { registerCaller, send } from './ipc';
 import { epochNow, markLaunch } from './perf';
@@ -25,8 +25,7 @@ import { applyMaterial, onUiScale, platform, systemInfo, titleBarOverlay, traffi
 import { lockToOrigins } from './security';
 import { originOf } from './urls';
 import { pageOf } from './view-page';
-import { isAgentInput } from './control/input';
-import { keysTo, stays, usable, type Place, type Put, type There, type To } from './window-keys';
+import { isShortcut, WindowKeyboard } from './window-keyboard';
 import { applyOrder, stackOrder } from './window-stack';
 
 export type SidebarMode = WindowModel['sidebar'];
@@ -164,8 +163,6 @@ export function putCardOn(root: View, page: View, card: WebContentsView, corners
   if (!card.getVisible()) card.setVisible(true);
 }
 
-/** A key that's Chord's own wherever you are: with a modifier, or a function key. */
-export const isShortcut = (input: { control: boolean; meta: boolean; alt: boolean; key: string }): boolean => input.control || input.meta || input.alt || /^F\d/.test(input.key);
 
 /** Off this root, if it's on it: one that moved on with its page (a mini window's to a tab) is the other window's now. */
 export function takeCardOff(root: View, card: WebContentsView): void {
@@ -245,7 +242,7 @@ export function createUiView(uiSession: Session, surface: UiSurface, hash?: stri
   return view;
 }
 
-export class AppWindow {
+export class AppWindow extends WindowKeyboard {
   readonly id: WindowId;
   readonly window: BaseWindow;
   readonly shell: WebContentsView;
@@ -260,7 +257,7 @@ export class AppWindow {
   private previewGlide = false;
   private previewAnimation: ReturnType<typeof setInterval> | undefined;
   /** The pages shown: one tab, or a split's panes in order. */
-  private panes: WebContentsView[] = [];
+  protected panes: WebContentsView[] = [];
   private focusedPane = 0;
   /**
    * Each pane's place in the split's layout (#609 r1, B2): a split pane with no page (a sandboxed popup's tab, Chord's
@@ -272,7 +269,7 @@ export class AppWindow {
   private focusOnShell = false;
   private paneLayout: PaneLayout | null = null;
   /** Each pane's docked developer tools, in pane order; null where its tab has none open here. */
-  private devtools: (DockedDevtools | null)[] = [];
+  protected devtools: (DockedDevtools | null)[] = [];
   /** The tab on screen is an agent's with its bar (S18): the page sits below it. */
   private agentBar = false;
   /** The popover shows an agent's connect card (S18): it's placed centered. */
@@ -281,9 +278,9 @@ export class AppWindow {
   /** The edge between a page and its developer tools is being dragged: their size until it's let go. */
   private devtoolsDrag: number | null = null;
   /** Pages hidden while the frame shows why they didn't load (or that they crashed). */
-  private hiddenPanes = new Set<WebContentsView>();
+  protected hiddenPanes = new Set<WebContentsView>();
   /** Shared tabs this window keeps out of sight while they aren't on screen, so they keep painting (`park`). */
-  private parked: WebContentsView[] = [];
+  protected parked: WebContentsView[] = [];
   /** Parked tabs a pixel taller for a moment, so they paint (`repaintParked`). */
   private readonly nudged = new Set<WebContentsView>();
   private popoverSize = { width: 0, height: 0 };
@@ -291,14 +288,14 @@ export class AppWindow {
    * The menu under a sign-in field (S17 §9): a small view of its own, so the popover's cards stay where they are
    * (and keep what's typed in them). Made the first time a window needs it, then shown and hidden, never made again.
    */
-  private menuView: WebContentsView | null = null;
+  protected menuView: WebContentsView | null = null;
   private menuSize = { width: 0, height: 0 };
   private menuAnchor: PopoverAnchor | null = null;
   private readonly uiSession: Session;
   /** The menu's view was made: main hears its presses (before-mouse-event) from then on. */
   onMenuView: ((contents: WebContents) => void) | null = null;
   private anchor: Rect | null = null;
-  private overlayVisible = false;
+  protected overlayVisible = false;
   /**
    * Where the pages are, or what covers them, may have changed: the window
    * moved, resized or minimized, the layout changed, or one of Chord's views
@@ -312,31 +309,8 @@ export class AppWindow {
   private overlaySeq = 0;
   /** The overlay is the extensions or downloads list: one that's open as a page starts to ask goes (#797). */
   private overlayList = false;
-  /**
-   * Where you put the keyboard, the latest first: with what's on screen, all `settleKeys` goes by. A choice comes from a
-   * press or a command. A page's focus event, or an extension popup's, counts as one only because Chord can't hear the
-   * press there, and only while nothing is being shown or hidden: showing, hiding and moving views moves the focus
-   * without you. Measured (Electron 45.6, X11): `focus()` tells both pages before it returns; hiding or removing the view
-   * that has the keyboard leaves it with nobody, and nothing gives it back later; `addChildView` of a view the window
-   * has already reorders it and keeps its focus (restack takes a view off to move it, and so loses it). macOS hands it
-   * on instead, to a view of its own choosing (#200, #201).
-   */
-  private readonly chosen: WebContents[] = [];
-  /** What the change under way sends it to: there if it can be, as the change ends. Nothing is owed after. */
-  private named: WebContents[] = [];
-  /** A box that asks is among the cards, and whether you could see it at the last look: as it comes into sight, it has it. */
-  private boxAsks = false;
-  private boxSeen = false;
-  /** Find was asked for before its bar was on screen: as it comes, it has the keyboard, unless you've gone elsewhere. */
-  private findComing = false;
-  /** How many changes to what's shown are under way: the keyboard is settled once, as the outermost one ends. */
-  private changing = 0;
-  /** `settleKeys` is moving the keyboard: the focus events that follow are its own. */
-  private settling = false;
-  /** Who had the keyboard as the change under way began. */
-  private heldBefore: WebContents | null = null;
   /** A box that takes a secret or a yes of yours is among the popover's cards (Browser): the popover is over a page's card. */
-  private popoverOver = false;
+  protected popoverOver = false;
   /** The command bar listens only once it has started; an opening asked for before that waits here. */
   private overlayReady = false;
   /** Toasts wait for the shell to load: one sent earlier (an update found at launch) would be lost. */
@@ -349,24 +323,22 @@ export class AppWindow {
   private readonly presenting: () => boolean;
   private origin: FrameOrigin;
   /** The frame changes size by its pages' snapshot (ARCHITECTURE.md §5), never by moving them every frame. */
-  private readonly snapshots: FrameSnapshots;
+  protected readonly snapshots: FrameSnapshots;
   /** The shell's port for the snapshot's events, once it asks (connectSnapshots); gone when the shell loads again. */
   private snapshotPort: MessagePortMain | null = null;
   /** Minimal mode's peek: the shell sits above the page so the sidebar can float over it. */
   private peeking = false;
   /** The shell had the keyboard as the sidebar came out. */
   private shellHadKeys = false;
-  /** The sidebar has just slid away, with what you did in it: the keyboard doesn't stay there. */
-  private slidIn = false;
   /** A tab is being dragged from the sidebar: the shell sits above the pages to show split drop zones. */
   private lifted = false;
   /** The page is in HTML fullscreen (a video): it covers the whole window, above Chord's own views. */
-  private pageFullScreen = false;
-  private floating: FloatingView | null = null;
+  protected pageFullScreen = false;
+  protected floating: FloatingView | null = null;
   /** Peek: its page, and what its chrome in the overlay shows. */
-  private peekView: WebContentsView | null = null;
+  protected peekView: WebContentsView | null = null;
   /** Peek's page once it's in the window: it goes in once its card has landed. */
-  private peekIn: WebContentsView | null = null;
+  protected peekIn: WebContentsView | null = null;
   private peek: PeekInfo | null = null;
   private peekSeq = 0;
   /**
@@ -388,6 +360,7 @@ export class AppWindow {
   private deferred: { view: WebContentsView; surface: UiSurface }[] = [];
 
   constructor({ id, uiSession, bounds, sidebar, sidebarWidth, private: isPrivate = false, onBounds, presenting, devtools, deferViews = false }: AppWindowOptions) {
+    super();
     this.id = id;
     this.uiSession = uiSession;
     if (devtools) this.devtoolsSettings = devtools;
@@ -580,7 +553,7 @@ export class AppWindow {
   }
 
   /** The focused page: the active tab, or the focused pane of a split. */
-  private get tabView(): WebContentsView | null {
+  protected get tabView(): WebContentsView | null {
     if (this.focusOnShell) return null;
     return this.panes[this.focusedPane] ?? null;
   }
@@ -655,7 +628,7 @@ export class AppWindow {
    * crashed away before DevTools.close cleared them here) aren't laid out, pictured or focused: their view
    * has no page to read on macOS (view-page.ts).
    */
-  private dockedDevtools(i: number): DockedDevtools | null {
+  protected dockedDevtools(i: number): DockedDevtools | null {
     const tools = this.devtools[i];
     return tools && pageOf(tools.view) ? tools : null;
   }
@@ -727,30 +700,6 @@ export class AppWindow {
     return this.parked.includes(view) && !this.panes.includes(view);
   }
 
-  private readonly pagesWatched = new WeakSet<WebContents>();
-
-  /**
-   * A page that takes the keyboard, or an extension's popup: where you put it, if nothing is being shown or hidden (see
-   * `chosen`). Never a page parked here, which you can't have pressed, nor by input Chord sends for an agent.
-   */
-  private watchPage(view: WebContentsView): void {
-    const contents = pageOf(view);
-    if (!contents || this.pagesWatched.has(contents)) return;
-    this.pagesWatched.add(contents);
-    contents.on('focus', () => {
-      if (this.settling || this.changing > 0 || this.isParkedOnly(contents) || isAgentInput(contents)) return;
-      // A popup still loading off the window, under a box that asks: not somewhere you went, and the box has it back.
-      if (contents === pageOf(this.floating?.view) && !this.popupKeeps()) return void setTimeout(() => this.settleKeys(), 0);
-      this.choose(contents);
-      this.keysLeftFloating();
-    });
-  }
-
-  /** A page parked here and not shown (an agent's tab working behind your page). */
-  private isParkedOnly(contents: WebContents): boolean {
-    return this.parked.some((v) => v.webContents === contents && !this.panes.includes(v));
-  }
-
   /** Parked pages whose taking the focus is watched. */
   private readonly watchedFocus = new WeakSet<WebContents>();
 
@@ -809,7 +758,7 @@ export class AppWindow {
    * Peek's page is in its card on screen: open, or waiting again while the overlay reloads (its page stays put). A
    * Peek waiting for a new window's overlay isn't on screen yet: layout and screenshots then have no page in front.
    */
-  private get peekOnScreen(): boolean {
+  protected get peekOnScreen(): boolean {
     return this.peekView !== null && (this.peek !== null || this.pendingPeek?.view === this.peekView);
   }
 
@@ -1251,343 +1200,6 @@ export class AppWindow {
       if (visible) this.findComing = false;
     }
     this.noteCovered();
-  }
-
-  /* ---------- The keyboard (window-keys.ts) ---------- */
-
-  private floatingTimer: ReturnType<typeof setTimeout> | undefined;
-
-  /**
-   * Whose the keyboard in the popover is, as `chosen` has it. On macOS AppKit makes a view of the window its first
-   * responder when it's shown while nothing else in the window has the focus, or as the window comes back to the front
-   * (#200: the menu, as a sign-in's page navigated; #201: the popover, coming back to Chord), and your keys would go
-   * there, not to your page. There, a floating view keeps the keyboard only while it's among your places: the cards
-   * (`ask`: a card that asks, until it's answered or you press into them; `you`: given by you, until the keyboard leaves
-   * them), the menu only after a click in it.
-   */
-  private get cardsOwner(): 'ask' | 'you' | null {
-    const cards = pageOf(this.popover);
-    return cards && this.chosen.includes(cards) ? (this.boxAsks ? 'ask' : 'you') : null;
-  }
-
-  /**
-   * Watch a floating view's focus (once per contents): a click in it owns it; focus it didn't ask for is checked; and
-   * the keyboard leaving it, while this window is in front and it's still shown, ends what it owned.
-   */
-  private watchFloating(contents: WebContents | undefined, own: () => void, cover: () => Cover): void {
-    if (!contents) return;
-    contents.on('before-mouse-event', (event, mouse) => {
-      // Under a page's card, even in part, it takes no click (#797): what a button of it asks may be what's covered.
-      if (cover()) event.preventDefault();
-      else if (mouse.type === 'mouseDown') own();
-    });
-    // Nor a key where the card is on your page: Esc leaves, and Chord's shortcuts go on.
-    contents.on('before-input-event', (event, input) => {
-      if (cover() === 'yours' && input.key !== 'Escape' && !isShortcut(input)) event.preventDefault();
-    });
-    contents.on('focus', () => {
-      this.noteFloatingFocus('focus', { menu: contents === pageOf(this.menuView) });
-      this.checkFloatingFocus();
-    });
-    contents.on('blur', () => {
-      if (!this.settling && this.changing === 0) setTimeout(() => this.keysLeftFloating(), 0);
-    });
-  }
-
-  /**
-   * You took the keyboard elsewhere in this window (a floating view's blur; the shell's, the command bar's or a page's
-   * focus): a shown floating view without it owns nothing any more. Not when the window went behind (coming back gives it
-   * back), nor a view hidden for a moment (a frame snapshot moving).
-   */
-  keysLeftFloating(): void {
-    if (this.window.isDestroyed() || BaseWindow.getFocusedWindow?.() !== this.window) return;
-    // Gone to nothing of yours here (an agent's tab out of sight took it): they're still theirs, and it comes back.
-    if (this.placeOf(this.focusedNow()) === null) return;
-    const cards = pageOf(this.popover);
-    const menu = pageOf(this.menuView);
-    if (cards && this.popover.getVisible() && !cards.isFocused()) this.forget((c) => c === cards);
-    if (menu && this.menuView?.getVisible() && !menu.isFocused()) this.forget((c) => c === menu);
-  }
-
-  /**
-   * macOS: a floating view was given the focus. On the next turn, so a click's mouse-down, which comes in the same native
-   * event, owns it first.
-   */
-  private checkFloatingFocus(): void {
-    if (platform !== 'darwin') return;
-    clearTimeout(this.floatingTimer);
-    this.floatingTimer = setTimeout(() => this.settleKeys(), 0);
-  }
-
-  /** The cards and the menu own nothing, and nothing waits to go there. */
-  private forgetCards(): void {
-    clearTimeout(this.floatingTimer);
-    this.forget((c) => c === pageOf(this.popover) || c === pageOf(this.menuView));
-  }
-
-  /** You put the keyboard here (the first of them the likeliest). */
-  private choose(...puts: (WebContents | null | undefined)[]): void {
-    this.findComing = false;
-    const added = puts.filter((c): c is WebContents => Boolean(c));
-    this.forget((c) => c.isDestroyed() || added.includes(c));
-    this.chosen.unshift(...added);
-  }
-
-  /** A command: there, if it can be had as the change ends; either way where you last put it. */
-  private sendKeys(...to: (WebContents | null | undefined)[]): void {
-    this.choose(...to);
-    this.named = this.chosen.slice(0, to.filter(Boolean).length);
-  }
-
-  /** Where you'll be once what has the keyboard goes: just under your latest choice. */
-  private chooseNext(contents: WebContents | undefined): void {
-    if (!contents) return;
-    this.forget((c) => c === contents);
-    this.chosen.splice(1, 0, contents);
-  }
-
-  private forget(gone: (choice: WebContents) => boolean): void {
-    for (let i = this.chosen.length - 1; i >= 0; i--) if (gone(this.chosen[i]!)) this.chosen.splice(i, 1);
-  }
-
-  /** Something that changes what's shown: the keyboard is settled once it's done, never halfway. */
-  private change<T>(go: () => T): T {
-    if (this.changing++ === 0) this.heldBefore = BaseWindow.getFocusedWindow?.() === this.window ? this.focusedNow() : null;
-    try {
-      return go();
-    } finally {
-      if (--this.changing === 0) {
-        this.settleKeys();
-        this.lookAtCards();
-      }
-    }
-  }
-
-  /**
-   * The keyboard, where it belongs: the one place this window gives a view the focus (#797), after every change of what's
-   * shown. It moves it in three cases only: what has it can't keep it; something that asks comes into sight; the change
-   * is a command that names a place it can have now. Nothing is on its way anywhere (but find, to a bar not yet on
-   * screen). Never in a window that isn't in front: focusing a page brings its window forward.
-   */
-  settleKeys(): void {
-    if (this.changing > 0) return;
-    const there = !this.window.isDestroyed() && BaseWindow.getFocusedWindow?.() === this.window ? this.there() : null;
-    // What the change said is for this settle alone, read before the focus moves: a page taking it can change what's
-    // shown there and then (a pane you focus becomes the one you're on), and that change settles inside this one.
-    const { named, heldBefore } = this;
-    this.named = [];
-    this.heldBefore = null;
-    this.slidIn = false;
-    if (!there) return;
-    const focused = this.focusedNow();
-    // The change took the keyboard from who had it (a view moved or hidden: nobody has it then, or on macOS whoever the
-    // OS passed it to): that counts for nothing, and who had it keeps it, if it still can.
-    const taken = Boolean(heldBefore && heldBefore !== focused);
-    const held = taken ? heldBefore : focused;
-    const was = this.placeOf(held);
-    const now = was && (!taken || stays(was, there)) ? was : null;
-    const put = (choice: WebContents): Put<WebContents>[] => {
-      const place = this.placeOf(choice);
-      return place && (place !== 'other' || this.mayBeSent(choice)) ? [{ place, choice }] : [];
-    };
-    const popover = pageOf(this.popover);
-    const seen = this.boxAsks && (usable('box', there) || usable('find', there));
-    // What asks comes first, as it comes into sight; then where a command sends it.
-    const wanted = [...(seen && !this.boxSeen && popover ? [popover] : []), ...named].flatMap(put);
-    // (Out of sight for a frame's glide isn't gone: it doesn't come into sight again after.)
-    if (!this.snapshots.active) this.boxSeen = seen;
-    // A frame snapshot moving: what's out of sight for a moment gets it back.
-    if (this.snapshots.active && wanted.length === 0 && (!now || focused === popover)) return;
-    const to = keysTo(now, wanted, this.chosen.flatMap(put), there);
-    const target = to ? this.viewFor(to) : taken && now ? held : null;
-    if (!target) return;
-    if (target === focused) return;
-    if (focused && this.isFloating(focused)) this.noteFloatingFocus('leaves', { to: to?.place });
-    const outer = this.settling;
-    this.settling = true;
-    try {
-      target.focus();
-    } finally {
-      this.settling = outer;
-    }
-  }
-
-  private viewFor(to: To<WebContents>): WebContents | null {
-    if (to.from && to.from.place === to.place) return to.from.choice;
-    switch (to.place) {
-      case 'page':
-        return this.pageOnScreen();
-      case 'card':
-        return pageOf(this.cardOnPage()) ?? null;
-      case 'box':
-      case 'find':
-        return pageOf(this.popover) ?? null;
-      case 'popup':
-        return pageOf(this.floating?.view) ?? null;
-      case 'overlay':
-        return pageOf(this.overlay) ?? null;
-      case 'shell':
-        return pageOf(this.shell) ?? null;
-      case 'menu':
-      case 'other':
-        return null;
-    }
-  }
-
-  private focusedNow(): WebContents | null {
-    return this.window.isDestroyed() ? null : (webContents?.getFocusedWebContents?.() ?? null);
-  }
-
-  private isFloating(contents: WebContents): boolean {
-    return contents === pageOf(this.popover) || contents === pageOf(this.menuView);
-  }
-
-  /** The page you're on: Peek's, or the focused tab's. */
-  private pageOnScreen(): WebContents | null {
-    return (this.peekOnScreen ? this.peekContents : this.activeTabContents) ?? null;
-  }
-
-  /** Where in this window these contents are, for its keyboard (window-keys.ts); null: nowhere in it, or out of sight. */
-  private placeOf(contents: WebContents | null): Place | null {
-    if (!contents || contents.isDestroyed()) return null;
-    if (contents === pageOf(this.popover)) return this.popoverOver ? 'box' : 'find';
-    if (contents === pageOf(this.menuView)) return 'menu';
-    if (contents === pageOf(this.floating?.view)) return this.popupKeeps() ? 'popup' : null;
-    if (contents === pageOf(this.overlay)) return 'overlay';
-    if (contents === pageOf(this.shell)) return 'shell';
-    if (contents === this.pageOnScreen()) return 'page';
-    if (contents === pageOf(this.cardOnPage())) return 'card';
-    return this.shownHere(contents) || this.cardsOn.some((card) => pageOf(card) === contents) ? 'other' : null;
-  }
-
-  /** Whether another pane, its card or developer tools can be given the keyboard: nothing over it, and not asking. */
-  private mayBeSent(contents: WebContents): boolean {
-    const card = this.cardsOn.find((c) => pageOf(c) === contents);
-    return card ? !this.covered(card) : !this.peekOnScreen && !this.cardOver?.(contents);
-  }
-
-  private placeNow(): Place | null {
-    return this.placeOf(this.focusedNow());
-  }
-
-  /** Whether an extension's popup is on the window. One still loading waits off it (popup.ts): nothing you could type in. */
-  private popupOnScreen(): boolean {
-    return Boolean(this.floating && this.floating.view.getBounds().x + this.floating.view.getBounds().width > 0);
-  }
-
-  /** Whether the popup may hold the keyboard: loading off the window too, but for a box that asks in sight. */
-  private popupKeeps(): boolean {
-    return Boolean(this.floating) && (this.popupOnScreen() || !(this.popoverOver && this.popover.getVisible()));
-  }
-
-  private there(): There {
-    const page = this.pageOnScreen();
-    const asking = Boolean(page && this.cardOnPage());
-    const mac = platform === 'darwin';
-    return {
-      page: Boolean(page && (this.peekOnScreen ? this.peekIn === this.peekView : this.tabView?.getVisible())),
-      asking,
-      cardCovered: asking && this.cardWaits(page!),
-      popover: this.popover.getVisible(),
-      popoverKeeps: !mac || this.cardsOwner !== null,
-      box: this.popoverOver,
-      popoverCovered: this.popoverCover() === 'yours',
-      barOrFull: (this.overlayVisible && !this.peekOnScreen) || this.pageFullScreen,
-      full: this.pageFullScreen && !this.peekOnScreen,
-      overlay: this.overlayVisible,
-      shell: !this.slidIn,
-      menu: mac ? this.chosen.some((c) => c === pageOf(this.menuView)) : Boolean(this.menuView?.getVisible()),
-      // One still loading waits off the window (popup.ts): nothing you could be typing in.
-      popup: this.popupOnScreen(),
-      popupKeeps: this.popupKeeps(),
-    };
-  }
-
-  /** Where the control layer gives the focus back to after an action: the command bar, Peek, the page you see, the shell. */
-  private focusHome(): WebContents | null {
-    const overlay = this.overlayVisible ? pageOf(this.overlay) : undefined;
-    const page = this.tabView?.getVisible() ? pageOf(this.tabView) : undefined;
-    const home = overlay ?? (this.peekOnScreen ? this.peekContents : undefined) ?? page ?? pageOf(this.shell) ?? null;
-    return home && !home.isDestroyed() ? home : null;
-  }
-
-  /**
-   * A page of this window's that you see: the shell, a pane on screen, the command bar while it's open, Peek while it's
-   * on screen, a pane's docked DevTools. Never a floating view, a page parked or hidden here, or another window's.
-   */
-  private shownHere(contents: WebContents): boolean {
-    return shownIn(contents, this.shownParts());
-  }
-
-  /** This window's pages as `shownIn` reads them (window-shown.ts). */
-  private shownParts(): ShownParts<WebContents> {
-    const popover = pageOf(this.popover) ?? null;
-    return {
-      shell: pageOf(this.shell) ?? null,
-      panes: this.panes.map((v) => ({ page: pageOf(v) ?? null, visible: v.getVisible(), hidden: this.hiddenPanes.has(v) })),
-      parked: this.parked.map((v) => pageOf(v)).filter((p): p is WebContents => Boolean(p)),
-      overlay: pageOf(this.overlay) ?? null,
-      overlayOpen: this.overlayVisible,
-      peek: this.peekOnScreen ? (this.peekContents ?? null) : null,
-      docked: this.devtools.map((tools, i) => (tools && this.dockedDevtools(i) ? (pageOf(tools.view) ?? null) : null)),
-      floating: [popover, pageOf(this.menuView) ?? null],
-      yours: cardsYours(popover, this.popover.getVisible(), this.cardsOwner),
-    };
-  }
-
-  /**
-   * What happened to the floating views' focus lately, for a test that finds one focused (#200): shown, hidden, asked
-   * for, focused, left; each with its time (ms) and whether the cards had the keyboard. Nothing typed. Only in an
-   * unpackaged build with the test hooks on.
-   */
-  private readonly floatingLog: Record<string, unknown>[] = [];
-  private noteFloatingFocus(kind: string, detail: Record<string, unknown> = {}): void {
-    if (process.env['CHORD_E2E_HOOKS'] !== '1' || app.isPackaged) return;
-    this.floatingLog.push({ kind, at: Date.now() % 100_000, cards: pageOf(this.popover)?.isFocused() ?? null, menu: pageOf(this.menuView)?.isFocused() ?? null, ...detail });
-    if (this.floatingLog.length > 20) this.floatingLog.shift();
-  }
-  cardFocusForTests() {
-    return this.floatingLog.slice();
-  }
-
-  /**
-   * Give the popover the keyboard, now or as soon as it's shown: `you` asked (find), or a card that asks (`ask`: the
-   * sign-in box, passkey, the passwords unlock), which waits while the command bar or a page's full screen covers it.
-   */
-  focusPopover(by: 'ask' | 'you' = 'you'): void {
-    this.noteFloatingFocus('asked', { by, visible: this.popover.getVisible() });
-    this.change(() => {
-      clearTimeout(this.floatingTimer);
-      if (by === 'ask') {
-        this.boxAsks = true;
-        this.boxSeen = false;
-      }
-      this.sendKeys(pageOf(this.popover));
-      this.findComing = by === 'you' && !this.popover.getVisible();
-    });
-  }
-
-  /**
-   * Browser's word on the cards (not their size, which the popover reports late): with none, nothing is owned or
-   * waiting, so an old card's late 0 × 0 never takes a new card's keyboard away.
-   */
-  setCards(any: boolean): void {
-    if (any) return;
-    this.change(() => {
-      this.boxAsks = false;
-      this.forget((c) => c === pageOf(this.popover));
-    });
-  }
-
-  /**
-   * The cards that asked for the keyboard are answered (Browser: none asks any more): what they owned ends, and the
-   * keyboard goes back unless something else owns it. Also when Browser has already said no card is left (setCards).
-   */
-  popoverDoneAsking(): void {
-    this.change(() => {
-      if (this.cardsOwner === 'ask') this.forget((c) => c === pageOf(this.popover));
-      this.boxAsks = false;
-    });
   }
 
   /**
@@ -2038,7 +1650,7 @@ export class AppWindow {
   /** What's over this page's card may have changed: it looks now, so being covered for a moment is never missed. */
   lookAtCard: ((page: WebContents) => void) | null = null;
 
-  private lookAtCards(): void {
+  protected lookAtCards(): void {
     if (!this.lookAtCard || this.window.isDestroyed()) return;
     for (const view of [...this.panes, ...(this.peekIn ? [this.peekIn] : [])]) {
       const page = pageOf(view);
@@ -2046,7 +1658,7 @@ export class AppWindow {
     }
   }
   /** The cards on this window's pages now. */
-  private cardsOn: WebContentsView[] = [];
+  protected cardsOn: WebContentsView[] = [];
 
   /**
    * The window's views put in their order (window-stack.ts), and each shown page that asks something given its card,
@@ -2141,7 +1753,7 @@ export class AppWindow {
   }
 
   /** The card on the page you're on: Peek's, or the focused tab's. */
-  private cardOnPage(): WebContentsView | null {
+  protected cardOnPage(): WebContentsView | null {
     const page = this.peekOnScreen ? this.peekContents : this.activeTabContents;
     const card = page ? this.cardOver?.(page) : null;
     return card && this.cardsOn.includes(card) ? card : null;
@@ -2156,7 +1768,7 @@ export class AppWindow {
     return Boolean(card && this.cardsOn.includes(card) && this.covered(card));
   }
 
-  private covered(card: View): boolean {
+  protected covered(card: View): boolean {
     const stack = this.window.contentView.children;
     return stack.slice(stack.indexOf(card) + 1).some((top) => this.overlaps(top, card));
   }

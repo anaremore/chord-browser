@@ -129,7 +129,8 @@ const INPUT_LISTENERS: Record<string, (typeof CHECKS | Exempt | Gap)[]> = {
   // #621: a popup right after your click or key isn't counted against the page's cap; the assistant's input never counts.
   'popup-cap.ts': [CHECKS, CHECKS],
   'tabs.ts': [CHECKS, CHECKS],
-  'window.ts': ["the shell and the command bar (Chord's UI), keys: a find waiting for the keyboard waits no more (#797)", 'the same, presses', "the popover's card and the menu (Chord's UI): never an agent's page", "the same, keys: only dropped under a page's card (#797)"],
+  'window-keyboard.ts': ["the popover's card and the menu (Chord's UI): never an agent's page", "the same, keys: only dropped under a page's card (#797)"],
+  'window.ts': ["the shell and the command bar (Chord's UI), keys: where you put the keyboard (#797)", 'the same, presses'],
 };
 
 describe('agent input: every input listener in main is classified', () => {
@@ -645,7 +646,7 @@ describe('a view is given the keyboard only where it’s listed (#797)', () => {
   // fails until it's added, with the question asked: does the window settle that?
   const ALLOWED: Record<string, string[]> = {
     // Its one place.
-    'window.ts': ['target.focus();'],
+    'window-keyboard.ts': ['target.focus();'],
     // A card in a window of the page's own (a mini window's, a popup's).
     'page-dialog-card.ts': ['if (!this.deps.settle(contents) && when()) to.focus();'],
     // The password menu closing gives the field its page back; Inspect brings popped-out developer tools forward.
