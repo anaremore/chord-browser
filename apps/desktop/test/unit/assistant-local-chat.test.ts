@@ -290,7 +290,8 @@ describe('a cloud app picked in a chat that was on this computer', () => {
     await t.act({ do: 'send', text: `Second, ${SECRET}` });
     expect((await t.view()).queue).toEqual([`Second, ${SECRET}`]);
     await t.act(pickClaude);
-    await settle();
+    // Long enough for anything that was going to be sent: `settle` would sit out its whole wait for a message left waiting.
+    await new Promise((r) => setTimeout(r, 50));
     expect(await t.view()).toMatchObject({ thread: { id: null }, queue: [], busy: false });
     await t.act({ do: 'open', threadId: t.local });
     expect(await t.view()).toMatchObject({ queue: [`Second, ${SECRET}`], busy: false });

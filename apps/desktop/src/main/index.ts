@@ -207,7 +207,7 @@ const makeDictation = () =>
       choices: () => browser?.openSettings('assistant'),
       worker: join(app.getAppPath(), 'out/main/speech-model.js'),
       engine: devEnv('CHORD_DICTATION_ENGINE') ?? join(app.getAppPath(), 'out/main/dictation-engine'),
-      microphone: join(app.getAppPath(), 'out/main/dictation-microphone'),
+      microphone: devEnv('CHORD_DICTATION_MICROPHONE') ?? join(app.getAppPath(), 'out/main/dictation-microphone'),
       ...(test && { test: JSON.parse(test) as NonNullable<Parameters<typeof DictationService.make>[0]['test']> }),
     });
     return service;

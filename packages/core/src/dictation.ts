@@ -4,10 +4,10 @@
  */
 
 /**
- * Whether dictation ships in release builds. Off until slices 1 to 4 are in. While it's off, a packaged build has no dictation
+ * Whether dictation ships in release builds. While it's off, a packaged build has no dictation
  * session at all (`Dictation.make`, main/dictation/session.ts), so nothing can open the microphone, start the engine or download.
  */
-export const DICTATION_RELEASED = false as boolean;
+export const DICTATION_RELEASED = true as boolean;
 
 /** Whether this build has dictation (DICTATION_RELEASED, or any build that isn't packaged). */
 export const dictationBuilt = (build: { packaged: boolean }, released = DICTATION_RELEASED): boolean => !build.packaged || released;
