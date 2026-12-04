@@ -14,7 +14,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { _electron as electron, expect, test, type Page } from '@playwright/test';
-import { dispatch, tabIdByTitle, where } from './a11y-kit';
+import { GONE, dispatch, tabIdByTitle, where } from './a11y-kit';
 import { failOnMainErrors, watchForMainErrors } from './main-errors';
 
 failOnMainErrors();
@@ -123,13 +123,13 @@ test('#635: a window of the group closing itself while the assistant acts: held,
       const t0 = Date.now();
       while (lines().length <= start && Date.now() - t0 < 90_000) {
         const site = panel.getByRole('group', { name: /^Let the assistant click and type on / }).last().getByRole('button', { name: 'Allow for this chat' });
-        if (await site.isVisible().catch(() => false)) await site.click().catch(() => undefined);
+        if (await site.isVisible().catch(() => false)) await site.click(GONE).catch(() => undefined);
         const card = panel.getByRole('group', { name: /^Send data to / }).last();
         if (await card.isVisible().catch(() => false)) {
           if (during && !ran) {
             ran = true;
             await during();
-          } else await card.getByRole('button', { name: 'Don’t', exact: true }).click().catch(() => undefined);
+          } else await card.getByRole('button', { name: 'Don’t', exact: true }).click(GONE).catch(() => undefined);
         }
         await shell.waitForTimeout(150);
       }
@@ -143,7 +143,7 @@ test('#635: a window of the group closing itself while the assistant acts: held,
     const one = await turn([{ tool: 'snapshot', args: { find: 'Close kids' } }, { tool: 'click', name: 'Close kids' }, { sleep: 2500 }, { tool: 'snapshot', args: { find: 'Plain' } }]);
     // (The chat groups the same words in one row, a count beside them: #371.)
     const held = { tab: await alive('n=tab1'), pop: await alive('n=pop1'), said: (await panel.getByText(HELD_NOTE).count()) > 0, reached: arrived.filter((a) => a.includes('kid')) };
-    console.log(`[#635] held: ${JSON.stringify(held)}; the click's result: ${JSON.stringify(one.find((r) => r.tool === 'click')?.result.slice(0, 500))}; the row: ${JSON.stringify(await panel.getByText(HELD_NOTE).first().locator('..').textContent().catch(() => ''))}`);
+    console.log(`[#635] held: ${JSON.stringify(held)}; the click's result: ${JSON.stringify(one.find((r) => r.tool === 'click')?.result.slice(0, 500))}; the row: ${JSON.stringify(await panel.getByText(HELD_NOTE).first().locator('..').textContent(GONE).catch(() => ''))}`);
     expect(held).toEqual({ tab: true, pop: true, said: true, reached: [] });
     // After the tail and the lease: their own close goes.
     await shell.waitForTimeout(9000);

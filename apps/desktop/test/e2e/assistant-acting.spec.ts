@@ -10,7 +10,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { _electron as electron, expect, test, type ElectronApplication, type Locator, type Page } from '@playwright/test';
-import { dispatch, pressReal, where } from './a11y-kit';
+import { GONE, dispatch, pressReal, where } from './a11y-kit';
 import { failOnMainErrors, watchForMainErrors } from './main-errors';
 
 const appDir = resolve(import.meta.dirname, '../..');
@@ -541,7 +541,7 @@ test('a page that rewrites itself (document.open()), then copies on the assistan
           async () => {
             if (await allow.isVisible().catch(() => false)) {
               await shell.waitForTimeout(700);
-              await allow.click().catch(() => undefined);
+              await allow.click(GONE).catch(() => undefined);
             }
             return actingTurns(config);
           },
@@ -810,9 +810,9 @@ test('#605 r2: a popup that drops its opener first still can’t move it (SF1); 
       while (Date.now() < until && actingTurns(config) <= turns) {
         for (const [group, label] of [[/^Let the assistant click and type on /, 'Allow for this chat'], [/^Send this on /, 'Allow']] as const) {
           const button = panel.getByRole('group', { name: group }).last().getByRole('button', { name: label, exact: true }).last();
-          if ((await button.isVisible().catch(() => false)) && (await button.getAttribute('aria-disabled').catch(() => 'true')) !== 'true') {
+          if ((await button.isVisible().catch(() => false)) && (await button.getAttribute('aria-disabled', GONE).catch(() => 'true')) !== 'true') {
             await shell.waitForTimeout(700);
-            await button.click().catch(() => undefined);
+            await button.click(GONE).catch(() => undefined);
           }
         }
         await shell.waitForTimeout(250);
