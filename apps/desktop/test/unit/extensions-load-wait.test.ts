@@ -81,6 +81,7 @@ describe('around an extension’s load (#471 r1)', () => {
       removeFolder: vi.fn(async () => {}),
       usedBy: () => null,
       rulesetsTried: new Set(),
+      unloadable: new Set(),
       unpacking: new Set(),
       turns: new ExtensionQueue(() => 60_000, () => undefined),
       finishInstall: vi.fn(async () => {}),

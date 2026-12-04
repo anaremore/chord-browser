@@ -460,12 +460,28 @@ describe('taking it back', () => {
     await vi.waitFor(() => expect(t.has()).toEqual(OWN_HAS), 5_000);
   });
 
-  it('what it requires, or was never given: nothing happens (E5, E6)', async () => {
+  it('what it was never given: nothing happens (E6). What it requires, alone or with that: a no (E5)', async () => {
     const t = await chord();
     await t.extensions.give('default', ID, A);
-    t.log.length = 0;
-    await t.extensions.takeBack('default', ID, { sites: ['https://have.example/*'], permissions: ['storage', 'tabs'] });
-    expect([t.log, t.has()]).toEqual([['on the disk'], [...OWN_HAS, 'https://a.example/*']]);
+    for (const [less, done] of [[{ sites: ['https://b.example/*'], permissions: ['tabs'] }, true], [{ sites: [], permissions: ['storage', 'tabs'] }, false], [{ sites: ['https://have.example/*'], permissions: [] }, false]] as const) {
+      t.log.length = 0;
+      expect([await t.extensions.takeBack('default', ID, less as unknown as Given), t.log.filter((l) => l !== 'on the disk'), t.has()]).toEqual([done, [], [...OWN_HAS, 'https://a.example/*']]);
+    }
+    // Some of it is there to take back, and goes.
+    expect([await t.extensions.takeBack('default', ID, { ...A, permissions: ['storage'] }), t.has()]).toEqual([false, OWN_HAS]);
+  });
+
+  it.each<[string, (t: Awaited<ReturnType<typeof chord>>, take: () => void) => void]>([
+    ['loads', (t, take) => void (t.wontLoad = (m) => (m['version'] === '2.0' && take(), false))],
+    ['is written down', (t, take) => void (t.saving = take)],
+  ])('as a version that requires it %s: it has it for good, so that’s a no (Opus’s S on #855)', async (_what, as) => {
+    const t = await chord();
+    await t.extensions.give('default', ID, A);
+    t.next = { ...OWN, version: '2.0', host_permissions: [...OWN.host_permissions, ...A.sites] };
+    let taken: Promise<boolean> | undefined;
+    as(t, () => void (taken ??= t.extensions.takeBack('default', ID, A)));
+    expect(await t.extensions.checkForUpdates()).toBe(1);
+    expect([await taken, t.record()!.version, t.record()!.access!.given, t.has()]).toEqual([false, '2.0', undefined, [...OWN_HAS, 'https://a.example/*']]);
   });
 
   it('as it loads itself again, with its files read before: it’s loaded once more as it comes in, without it', async () => {
@@ -535,6 +551,21 @@ describe('taking it back', () => {
     await t.extensions.takeBack('default', ID, AB);
     expect([t.has(), t.extensions.infos()[0]!.loaded, t.record()!.access!.given]).toEqual([undefined, false, undefined]);
   });
+});
+
+it('it wouldn’t load, and then did: after *Remove* and *Undo* it’s in again (Opus’s N1 on #855)', async () => {
+  const t = await chord();
+  t.wontLoad = () => true;
+  await t.extensions.restartIn(t.session as never);
+  expect(t.has()).toBeUndefined();
+  t.wontLoad = () => false;
+  t.next = { ...OWN, version: '2.0' };
+  await t.extensions.checkForUpdates();
+  expect(t.has()).toEqual(OWN_HAS);
+  t.extensions.remove('default', ID);
+  t.state.extensions = { [KEY]: t.forgot! };
+  t.extensions.reconcile();
+  await vi.waitFor(() => expect(t.has()).toEqual(OWN_HAS), 5_000);
 });
 
 describe('as Chord starts, its folder is as its record says', () => {
@@ -611,6 +642,45 @@ describe('an update', () => {
     t.next = null;
     await t.extensions.checkForUpdates();
     expect(t.record()!.access).toEqual({ ...agreedTo(requiredAccess(OWN)), given: A });
+  });
+
+  it('whose turn takes over its 15 minutes, with something taken back meanwhile: the new one hasn’t got it either (Opus’s N2 on #855)', async () => {
+    const t = await chord();
+    await t.extensions.give('default', ID, AB);
+    t.next = V2;
+    // Another turn's, as the new version loads.
+    t.wontLoad = (m) => {
+      if (m['version'] === '2.0') t.state.extensions = { [KEY]: { ...t.record()!, access: { ...t.record()!.access!, given: A } } };
+      t.wontLoad = () => false;
+      return false;
+    };
+    expect(await t.extensions.checkForUpdates()).toBe(1);
+    expect([t.record()!.version, t.record()!.access!.given, t.has()]).toEqual(['2.0', A, [...OWN_HAS, 'https://a.example/*']]);
+  });
+
+  it('that’s held, and you give all it asks for while its card is up: the card goes, and the next check puts the update in (Opus’s N3 on #855)', async () => {
+    const t = await chord();
+    t.next = { ...V2, host_permissions: [...OWN.host_permissions, ...A.sites] };
+    await t.extensions.checkForUpdates();
+    const { held } = t.extensions;
+    held.review('default', ID);
+    expect([held.cardFor('w1')?.lines.map((l) => l.text), t.extensions.infos()[0]!.held !== null]).toEqual([['Read and change a.example'], true]);
+    await t.extensions.give('default', ID, A);
+    expect([held.cardFor('w1'), t.extensions.infos()[0]!.held, t.record()!.version]).toEqual([null, null, '1.0']);
+    // Taken back, it waits again; given again, and it's as any update.
+    await t.extensions.takeBack('default', ID, A);
+    expect([await t.extensions.checkForUpdates(), t.extensions.infos()[0]!.held !== null]).toEqual([0, true]);
+    await t.extensions.give('default', ID, A);
+    expect([await t.extensions.checkForUpdates(), t.record()!.version, t.record()!.access]).toEqual([1, '2.0', agreedTo(requiredAccess(t.next))]);
+  });
+
+  it('…and *Review*, from a toast that was there before: it goes in at once', async () => {
+    const t = await chord();
+    t.next = { ...V2, host_permissions: [...OWN.host_permissions, ...A.sites] };
+    await t.extensions.checkForUpdates();
+    await t.extensions.give('default', ID, A);
+    t.extensions.held.review('default', ID);
+    await vi.waitFor(() => expect([t.record()!.version, t.has()]).toEqual(['2.0', [...OWN_HAS, 'https://a.example/*']]), 5_000);
   });
 
   describe('that requires what you gave it, and one thing more, so its card lists that alone', () => {

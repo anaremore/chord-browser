@@ -363,6 +363,12 @@ function world(sim: Sim) {
       const given = t.mayHaveGiven(key);
       return unread.length === 0 && !devtools && [...sites, ...permissions].every((text) => given.includes(text));
     },
+    /** Whether its held update has something to ask you still, by its record: you can have given it all that since. A yes on a card is for that one try. */
+    stillAsks(u: Unit) {
+      const { agreed, given, held } = t.record(u)!.access!;
+      const { sites, permissions, unread, devtools } = moreThan(agreed, held!.asks);
+      return unread.length > 0 || devtools || [...sites, ...permissions].some((text) => !textsOf(given).includes(text));
+    },
     /** What runs has nothing but what it brought and was given, at any moment. One that came in by itself is put right in a turn, or marked for it, or taken out again if it's been removed, till all's `settled`. */
     looked(settled = false) {
       for (const u of UNITS) {
@@ -455,6 +461,12 @@ function world(sim: Sim) {
       // A yes is for what it runs with, whatever its record says. Out, or loading itself again: it's put right as it comes in.
       const runs = t.loaded(u);
       if (last && !back && done && runs?.itself === false) t.engines.get(u.profileId)!.never(one.texts.every((text) => isNothing(moreThan(requiredAccess(runs.manifest), accessOf({ patterns: text.includes('://') ? [text] : [], permissions: [] }))) && (text.includes('://') || requires(runs.manifest).includes(text))), `a yes, and it runs without it: ${u.name}`);
+      // The same for what was taken back: a version that requires it by then keeps it, and that's a no. A wider site it was given is still its, and taken back by itself.
+      if (last && back && done && runs?.itself === false) {
+        const has = accessOf({ patterns: ((runs.manifest['host_permissions'] as string[] | undefined) ?? []).filter((text) => !given.includes(text)), permissions: [] });
+        const still = textsOf(what).filter((text) => (text.includes('://') ? isNothing(moreThan(has, accessOf({ patterns: [text], permissions: [] }))) : requires(runs.manifest).includes(text)));
+        t.engines.get(u.profileId)!.never(still.length === 0, `taken back, and it runs with it: ${u.name} ${still.join(' ')}`);
+      }
       if (last && !back && done && t.record(u)) t.sure.set(u.key, { path: t.record(u)!.path, texts: given });
       t.looked();
       // It couldn't be written down: tried again.
@@ -549,7 +561,7 @@ function world(sim: Sim) {
             });
           },
           download: async ({ id, version }: { id: string; version: string }) => {
-            const waits = (u: Unit) => t.record(u)?.access?.held?.version === version && !t.adding(u) && !t.going(u);
+            const waits = (u: Unit) => t.record(u)?.access?.held?.version === version && t.stillAsks(u) && !t.adding(u) && !t.going(u);
             t.engines.get('default')!.never(UNITS.some((u) => u.id === id && !waits(u) && (t.adding(u) || t.record(u))), `downloaded again as it waits for you: ${version}`);
             const name = `${id}@${version}`;
             const has = t.packages.get(name) ?? { rules: sim.rng.chance(0.4), asks: { ...sim.rng.pick(ASKS), ...sim.rng.pick(OPTIONAL) } };
@@ -757,6 +769,7 @@ describe('extensions’ loads, unloads and folders, in any order', () => {
           // By meaning: a site that it requires with others isn't put there once more.
           const missing = accessOf({ patterns: should.filter((text) => text.includes('://') && !has.includes(text)), permissions: [] });
           invariant(t.wasFull || (isNothing(moreThan(requiredAccess(loaded.manifest), missing)) && should.every((text) => text.includes('://') || has.includes(text))), `it has all it was given: ${has.join(' ')}, not ${should.join(' ')}`);
+          if (held) invariant(t.stillAsks(u), `what waits has something left to ask: ${held.version}`);
           if (held) invariant(!isNothing(moreThan(now.access!.agreed, held.asks)) && Number(held.version) > Number(now.version), `what waits is newer, and asks for more: ${held.version}`);
           invariant(now.notifiedVersion === now.version, `it heard that it was installed or updated: ${now.notifiedVersion}, not ${now.version}`);
         }
