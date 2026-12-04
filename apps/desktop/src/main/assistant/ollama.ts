@@ -36,25 +36,16 @@ export function ollamaUrl(host: string | undefined): string {
 export const LOCAL_CONTEXT = 32_768;
 /** The longest reply, in tokens, what it thinks first included. */
 const REPLY_TOKENS = 3072;
-/** How often what fits of a request is looked for, the last time it's sent included. */
-const FIT_TRIES = 10;
-/**
- * Bytes to a token, before a chat has shown its own: fewer than English has. And what it can show. Bytes, since a token has from one to
- * five characters by the language, and most languages have from three to six bytes to one.
- */
-const FIRST_BYTES = 3.2;
-const BYTES_MIN = 1;
-const BYTES_MAX = 6;
-/** More than most models have for a picture. Its bytes say nothing of its tokens. */
-const PICTURE_TOKENS = 4_096;
+/** How often what fits of a request is looked for. Then it's the longest that did, or the least there can be. */
+const FIT_TRIES = 8;
+/** The tokens of a picture, which its bytes say nothing of: more than most models have for one. `fit` takes it for a text with as many bytes. */
+const PICTURE = 4_096;
 /** An Ollama that drops the start of what's too long in silence counts what's left: its context, or a few tokens less. */
 const ABOUT = 8;
-/** A cut page leaves this much of the room for what's said next, so the next message doesn't cut it again. */
+/** What had to go leaves this much of the room for what's said next, so the next message doesn't have more go again. */
 const SPARE = 0.05;
 /** How many further parts of a long page a model may read for one answer. A page can be endless, and the model does as it's told. */
 const PARTS_MAX = 3;
-/** Less of a page than this isn't worth answering from: the message itself is too long. An eighth of the room where that's less. */
-const SHORTEST_PAGE = 6_000;
 /** Steps (a read, a search) in one reply before it has to end. */
 const MAX_STEPS = 8;
 /** Calls in a row that Chord couldn't understand before the reply ends. */
@@ -406,85 +397,97 @@ const NO_MORE = JSON.stringify({ refused: 'That is as much of the page as can be
 const LONGEST = '…\n\n*The reply reached its longest and stopped here.*';
 
 /** In bytes of text, as all of what follows. */
-const size = (m: OllamaMessage): number => Buffer.byteLength(m.content) + Buffer.byteLength(m.thinking ?? '') + (m.tool_calls ? Buffer.byteLength(JSON.stringify(m.tool_calls)) : 0) + 16;
+const size = (m: OllamaMessage): number => Buffer.byteLength(m.content) + (m.images?.length ?? 0) * PICTURE + Buffer.byteLength(m.thinking ?? '') + (m.tool_calls ? Buffer.byteLength(JSON.stringify(m.tool_calls)) : 0) + 16;
 const sizeOf = (messages: readonly OllamaMessage[]): number => messages.reduce((n, m) => n + size(m), 0);
 
 const MADE_ROOM = '{"note":"Removed to make room. Call the tool again if you still need it."}';
 
 /** The most tokens a message can have: a text never has more than bytes. */
-const mostOf = ({ images, ...m }: OllamaMessage): number => Buffer.byteLength(JSON.stringify(m)) + 16 + (images?.length ?? 0) * PICTURE_TOKENS;
+const mostOf = ({ images, ...m }: OllamaMessage): number => Buffer.byteLength(JSON.stringify(m)) + 16 + (images?.length ?? 0) * PICTURE;
 
 /** A message, to know it again in a later request. What it thought goes after its turn. */
 const keyOf = (m: OllamaMessage): string => JSON.stringify([m.role, m.content, m.tool_calls, m.images?.length]);
 
 const asks = (m: OllamaMessage): boolean => m.role === 'user' && !m.page && !m.note;
 
-/** What `fit` gives, to the message each is of. */
+/** What's sent, to the message of the chat that each is of. */
 const isOf = new WeakMap<OllamaMessage, OllamaMessage>();
 
+const copyOf = (m: OllamaMessage, content = m.content): OllamaMessage => {
+  const copy = { ...m, content };
+  isOf.set(copy, m);
+  return copy;
+};
+
 /**
- * The messages in `budget` bytes, as far as that goes. These give way, in this order:
- * 1. older results, the oldest first;
- * 2. the oldest turns, while the ones before the last exchange have more than a quarter of the room;
- * 3. the end of `page`, the newest one: `part` gives what's sent of it in so many;
- * 4. a page from an earlier turn altogether, and the other turns, the last one last. Of this turn's page `part` gives at least its least.
- * The instructions, and what this turn asked and was told, always stay. `guess`: the budget is one, and this turn's page isn't cut by it.
+ * The messages in `budget` bytes, as far as that goes, when Ollama has said that they're too long. These give way, in this order:
+ * 1. messages that were never answered: one that was stopped, or was itself too long;
+ * 2. older results, the oldest first;
+ * 3. the turns before the one `page` is in, the oldest first, and that's all while the page may still go `whole`;
+ * 4. the oldest turns, while those before the last exchange have more than a quarter of the room, and then the end of the page:
+ *    `part` gives what's sent of it in so many;
+ * 5. a page from an earlier turn altogether, and the other turns, the last one last. Of this turn's page `part` gives at least its least.
+ * The instructions, and what this turn asked and was told, always stay.
  */
-export function fit(messages: readonly OllamaMessage[], budget: number, { page, part, guess = false }: { page?: OllamaMessage | undefined; part?: (room: number, least: boolean) => string | null; guess?: boolean } = {}): OllamaMessage[] {
-  const kept = messages.map((m) => {
-    const copy = { ...m };
-    isOf.set(copy, m);
-    return copy;
-  });
+export function fit(messages: readonly OllamaMessage[], budget: number, { page, part, whole = false }: { page?: OllamaMessage | undefined; part?: (room: number, least: boolean) => string | null; whole?: boolean } = {}): OllamaMessage[] {
+  const kept = messages.map((m) => copyOf(m));
   const first = kept[0]?.role === 'system' ? 1 : 0;
   const now = Math.max(first, kept.findLastIndex(asks));
-  const results = kept.filter((m) => m.role === 'tool' || m.page);
-  const newest = (page && kept[messages.indexOf(page)]) ?? results.at(-1);
-  const old = newest !== undefined && kept.indexOf(newest) < now;
   let over = sizeOf(kept) - budget;
-  const say = (m: OllamaMessage, content: string): void => {
-    over -= Buffer.byteLength(m.content) - Buffer.byteLength(content);
-    m.content = content;
-  };
-  for (const m of results) {
-    // (What came after the newest is only Chord's own words.)
-    if (over <= 0 || m === newest) break;
-    if (m.content.length > MADE_ROOM.length) say(m, MADE_ROOM);
-  }
   // Whole turns: from one message of the user's to the next.
   let turns: OllamaMessage[][] = [];
   for (const m of kept.slice(first, now)) {
     if (asks(m) || turns.length === 0) turns.push([m]);
     else turns.at(-1)!.push(m);
   }
-  const about = turns.find((t) => newest && t.includes(newest));
-  const drop = (from: readonly OllamaMessage[][], most: number): void => {
-    let talk = from.reduce((n, t) => n + sizeOf(t), 0);
+  /** The oldest of these, till `most` bytes of them are left. */
+  const drop = (from: readonly OllamaMessage[][], most = 0): void => {
+    let talk = sizeOf(from.flat());
+    if (over <= 0) return;
     for (const t of from) {
-      if (over <= 0 || talk <= most) return;
+      if (over <= (t === from.at(-1) ? 0 : -budget * SPARE) || talk <= most) return;
       talk -= sizeOf(t);
       over -= sizeOf(t);
       turns = turns.filter((other) => other !== t);
     }
   };
-  drop(turns.slice(0, -1).filter((t) => t !== about), budget / 4);
-  const thisPage = page !== undefined && newest !== undefined && !old;
-  if (!(guess && thisPage)) {
+  drop(turns.filter((t) => !t.some((m) => m.role === 'assistant')));
+  const results = kept.filter((m) => m.role === 'tool' || m.page);
+  const newest = (page && kept[messages.indexOf(page)]) ?? results.at(-1);
+  const say = (m: OllamaMessage, content: string): void => {
+    over -= Buffer.byteLength(m.content) - Buffer.byteLength(content);
+    m.content = content;
+  };
+  const makeRoom = (m: OllamaMessage): void => {
+    if (Buffer.byteLength(m.content) > Buffer.byteLength(MADE_ROOM)) say(m, MADE_ROOM);
+  };
+  for (const m of results) {
+    // (What came after the newest is only Chord's own words.)
+    if (over <= 0 || m === newest) break;
+    makeRoom(m);
+  }
+  const about = turns.findIndex((t) => newest && t.includes(newest));
+  const before = about < 0 ? turns : turns.slice(0, about);
+  if (whole) drop(before);
+  else {
+    const old = about >= 0;
     const shorten = (least: boolean): void => {
       if (!newest) return;
       const less = page && part ? part(Buffer.byteLength(newest.content) - over - budget * SPARE, least) : null;
       if (less !== null) say(newest, less);
-      else if (old && newest.content.length > MADE_ROOM.length) say(newest, MADE_ROOM);
+      else if (old) makeRoom(newest);
     };
+    const its = turns[about];
+    drop(turns.slice(0, -1).filter((t) => t !== its), budget / 4);
     if (over > 0) shorten(false);
     if (over > 0) {
-      drop(turns.slice(0, -1), 0);
-      if (thisPage) shorten(true);
+      drop(turns.slice(0, -1));
+      if (!old) shorten(true);
     }
     if (over > 0) {
       // The last exchange goes when it doesn't fit beside the least of the page, which then has its room.
-      drop(turns, 0);
-      if (thisPage) shorten(true);
+      drop(turns);
+      if (!old) shorten(true);
     }
   }
   return [...kept.slice(0, first), ...turns.flat(), ...kept.slice(now)];
@@ -563,10 +566,12 @@ export class OllamaSession implements AssistantSession {
   private planted: string[];
   /** The pages among the messages, as they were read: what's cut when the whole doesn't fit. */
   private readonly reads = new WeakMap<OllamaMessage, PageRead>();
-  /** Bytes to a token in this chat, as the last prompt had: what the older of it goes by. */
-  private bytesPerToken = FIRST_BYTES;
+  /** What the last answered request had of each message: all of it, part of it, or (null) nothing. The next one goes on from that. */
+  private given: ReadonlyMap<OllamaMessage, string | null> = new Map();
+  /** The same when the running turn began. */
+  private before = this.given;
   /** The last request Ollama counted: its tokens, and what was in it. */
-  private counted: { tokens: number; had: Map<string, number> } | null = null;
+  private counted: { tokens: number; bytes: number; had: Map<string, number> } | null = null;
 
   constructor(
     private readonly options: OllamaOptions,
@@ -589,13 +594,12 @@ export class OllamaSession implements AssistantSession {
     this.running = turn;
     if (text.startsWith('{"trust":"untrusted"')) this.pageSeen = true;
     this.asked = this.messages.length;
+    this.before = this.given;
     this.messages.push({ role: 'user', content: text, ...(images.length ? { images: images.map((i) => i.data) } : {}) });
     void this.turn(turn.signal, text, images.length > 0).catch((error: unknown) => this.gone(error, turn.signal)).then(
       () => this.end(turn, { status: 'done' }),
       (error: unknown) => {
         const known = error instanceof OllamaError ? error : new OllamaError('other', error instanceof Error ? error.message : '');
-        // What this chat has learned may be why: the next message begins without it.
-        this.forget();
         this.end(turn, { status: 'error', error: ollamaErrorCopy(known, this.options.model ?? 'the model') });
       },
     );
@@ -610,11 +614,6 @@ export class OllamaSession implements AssistantSession {
     if (!(error instanceof OllamaError && error.kind === 'model-missing' && this.asLocal.endsWith(':local'))) throw error;
     await here(this.options.base, this.options.model!, signal);
     throw new OllamaError('cloud');
-  }
-
-  private forget(): void {
-    this.bytesPerToken = FIRST_BYTES;
-    this.counted = null;
   }
 
   stop(): void {
@@ -634,8 +633,11 @@ export class OllamaSession implements AssistantSession {
     // A turn that's already over (stopped, its tool answering late) says nothing and changes nothing.
     if (this.running !== turn) return;
     this.running = null;
-    // One that didn't finish keeps only the user's words: never a tool call without its result.
-    if (outcome.status !== 'done') this.messages.splice(this.asked + 1);
+    // One that didn't finish keeps only the user's words: never a tool call without its result, and nothing goes for what it read.
+    if (outcome.status !== 'done') {
+      this.messages.splice(this.asked + 1);
+      this.given = this.before;
+    }
     this.events.onTurnEnd(outcome);
   }
 
@@ -654,8 +656,8 @@ export class OllamaSession implements AssistantSession {
     this.messages[0] = { role: 'system', content: localInstructions({ readsPages: this.options.readsPages, tools }) };
     const abilities = { tools, thinking: can.includes('thinking'), vision: can.includes('vision'), context: Math.min(longest ?? LOCAL_CONTEXT, LOCAL_CONTEXT) };
     const checked = JSON.stringify([abilities, show['modified_at']]);
-    // What the one before it showed says nothing of this one.
-    if (checked !== this.checked) this.forget();
+    // What the one before it counted says nothing of this one.
+    if (checked !== this.checked) this.counted = null;
     this.checked = checked;
     return abilities;
   }
@@ -815,27 +817,30 @@ export class OllamaSession implements AssistantSession {
   }
 
   /**
-   * A reply to what fits, with room for the answer. What's old goes by what this chat's prompts had of bytes to a token, so it
-   * levels off with every Ollama and every engine. The page just read isn't cut by a guess: how many tokens it is differs by the
-   * model, the language and the page. Where it may be too much, Ollama counts this very request first (`count`), and it's cut by that.
+   * A reply to what fits, with room for the answer. Each request is the last answered one and what's new, whole: nothing goes, and no
+   * page is cut, until Ollama has said that it's too long. Where it may be, Ollama counts it first (`count`). Then it's `fit` by that count.
    */
   private async fitted(model: ModelAbilities, signal: AbortSignal, specs: readonly AssistantToolSpec[]): ReturnType<OllamaSession['reply']> {
     const tools = specs.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.inputSchema } }));
     const own = JSON.stringify(tools);
     const limit = model.context - REPLY_TOKENS;
     const page = this.messages.findLast((m) => this.reads.has(m));
-    const shortest = Math.min(SHORTEST_PAGE, limit / 8);
-    const inRoom = (room: number, guess = false): OllamaMessage[] => fit(this.messages, room - own.length, { page, guess, part: (n, least) => partOf(this.reads.get(page!)!, shortest, n, least) });
-    let messages = inRoom(limit * this.bytesPerToken, true);
+    // Till that's no shorter than what's too long: nothing is left before the page.
+    let whole = page !== undefined;
+    const inRoom = (room: number): OllamaMessage[] => fit(this.messages, room - own.length, { page, whole, part: (n, least) => partOf(this.reads.get(page!)!, limit / 8, n, least) });
+    let messages = this.messages.flatMap((m) => {
+      const content = this.given.get(m);
+      return content === null ? [] : [copyOf(m, content)];
+    });
     // The longest that fits so far, and the shortest that doesn't (with no tokens when Ollama didn't say how many).
-    let fits: { messages: OllamaMessage[]; bytes: number; tokens: number } | null = null;
+    let fits = null as { messages: OllamaMessage[]; bytes: number; tokens: number } | null;
     let not: { bytes: number; tokens: number } | null = null;
     const next = (): number => {
       if (fits) return Math.min((fits.bytes * limit) / fits.tokens, (fits.bytes + 3 * not!.bytes) / 4);
       if (not!.tokens > 0) return (not!.bytes * limit) / not!.tokens;
-      // By what the chat has learned, and then by half.
-      const learned = limit * this.bytesPerToken;
-      return learned < not!.bytes * 0.9 ? learned : not!.bytes / 2;
+      // Ollama didn't say: by what the last one had, and then by half.
+      const learned = this.counted ? (this.counted.bytes * limit) / this.counted.tokens : Infinity;
+      return learned < not!.bytes ? learned : not!.bytes / 2;
     };
     for (let tries = 1; ; tries++) {
       const bytes = sizeOf(messages) + own.length;
@@ -844,7 +849,7 @@ export class OllamaSession implements AssistantSession {
           const tokens = await this.count(model, signal, tools, messages);
           if (tokens > limit) throw new OllamaError('too-long', '', tokens);
           // More was cut than had to be: what's left out has more bytes to a token, or Ollama hadn't said how many it was.
-          if (not && tokens > 0 && tokens < limit * 0.8 && tries < FIT_TRIES - 2) {
+          if (not && tokens > 0 && tokens < limit * 0.85 && tries < FIT_TRIES) {
             fits = { messages, bytes, tokens };
             const more = inRoom(next());
             if (sizeOf(more) + own.length > bytes) {
@@ -854,18 +859,22 @@ export class OllamaSession implements AssistantSession {
           }
         }
         const reply = await this.reply(model, signal, tools, messages, own);
-        // What's cut stays cut: Ollama goes on from what it has read already.
-        const sent = page && messages.find((m) => isOf.get(m) === page);
-        if (sent && sent.content !== MADE_ROOM) page.content = sent.content;
+        const sent = new Map(messages.map((m) => [isOf.get(m)!, m.content]));
+        this.given = new Map(this.messages.map((m) => [m, sent.get(m) ?? null]));
         return reply;
       } catch (error) {
-        if (!(error instanceof OllamaError && error.kind === 'too-long') || tries >= FIT_TRIES) throw error;
-        // A count that can't be so: it named only its limit, or counted what it left of it.
-        const known = error.tokens > limit && Math.abs(error.tokens - model.context) > ABOUT && error.tokens <= messages.reduce((n, m) => n + mostOf(m), own.length);
+        if (!(error instanceof OllamaError && error.kind === 'too-long')) throw error;
+        // Not when it named only its limit, or counted what it left of it.
+        const known = error.tokens > limit && Math.abs(error.tokens - model.context) > ABOUT;
         not = { bytes, tokens: known ? error.tokens : 0 };
         if (fits && fits.bytes >= bytes) fits = null;
-        const less = inRoom(next());
-        if (sizeOf(less) + own.length < bytes && !(fits && tries >= FIT_TRIES - 2)) messages = less;
+        const room = !fits && tries >= FIT_TRIES ? 0 : next();
+        let less = inRoom(room);
+        if (whole && sizeOf(less) + own.length >= bytes) {
+          whole = false;
+          less = inRoom(room);
+        }
+        if (sizeOf(less) + own.length < bytes && !(fits && tries >= FIT_TRIES)) messages = less;
         else if (fits) messages = fits.messages;
         // Nothing more can go.
         else throw error;
@@ -888,7 +897,7 @@ export class OllamaSession implements AssistantSession {
     if (tokens <= 0) return;
     const had = new Map([[own, 1]]);
     for (const m of messages) had.set(keyOf(m), (had.get(keyOf(m)) ?? 0) + 1);
-    this.counted = { tokens, had };
+    this.counted = { tokens, bytes: sizeOf(messages) + own.length, had };
   }
 
   /**
@@ -989,8 +998,6 @@ export class OllamaSession implements AssistantSession {
         cut = chunk.done_reason === 'length';
         const read = chunk.prompt_eval_count ?? 0;
         this.noteCount(read, messages, own);
-        // A picture has tokens, and no text.
-        if (read > 0 && !messages.some((m) => m.images)) this.bytesPerToken = Math.min(BYTES_MAX, Math.max(BYTES_MIN, (sizeOf(messages) + own.length) / read));
         // It left no room for the answer after all (a model thinks first): the same again, with less.
         if (cut && shown === 0 && (read || this.atMost(messages, own)) > model.context - REPLY_TOKENS) throw new OllamaError('too-long', '', read);
         if (read > 0) this.events.onUsage?.({ used: read + (chunk.eval_count ?? 0), window: model.context });
