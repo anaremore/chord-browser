@@ -88,6 +88,15 @@ export class Quitting {
     return this.is !== 'running';
   }
 
+  /**
+   * Electron's own word of it. `quit` is the last that's heard, whichever way Chord ends: `will-quit` doesn't come if it
+   * ends with a window still open (`exit`). Heard from the start, so before electron-updater's own, which installs what waits.
+   */
+  hear(app: { on(event: 'before-quit', heard: (event: { preventDefault(): void }) => void): unknown; once(event: 'quit', heard: () => void): unknown }): void {
+    app.on('before-quit', (event) => this.beforeQuit(event));
+    app.once('quit', () => this.gone());
+  }
+
   beforeQuit(event: { preventDefault(): void }): void {
     if (this.is === 'saving') return event.preventDefault();
     if (this.is === 'running' && this.deps.may?.() === false) return event.preventDefault();
@@ -125,11 +134,12 @@ export class Quitting {
     this.is = 'saved';
     this.limit = setTimeout(() => {
       console.error('[chord] quitting: something still holds a window, so it ends without waiting for it');
-      this.deps.exit();
-      setTimeout(() => {
+      // (First: ending may be over, and `gone` called, before `exit` returns.)
+      this.limit = setTimeout(() => {
         this.gone();
         this.deps.kill();
       }, KILL_LIMIT_MS);
+      this.deps.exit();
     }, GO_LIMIT_MS);
   }
 }

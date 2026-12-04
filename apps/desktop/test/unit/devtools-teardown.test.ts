@@ -22,7 +22,7 @@ vi.mock('../../src/main/app-icon', () => ({ windowIcon: () => undefined }));
 
 const { DevTools } = await import('../../src/main/devtools');
 
-const tools = (page: FakeContents, { changed = vi.fn(), window = false, quitting = false } = {}) =>
+const tools = (page: FakeContents, { changed = vi.fn(), window = false, quitting = (): boolean => false } = {}) =>
   new DevTools({
     page: () => page as unknown as WebContents,
     sessionFor: () => ({}) as Session,
@@ -34,7 +34,7 @@ const tools = (page: FakeContents, { changed = vi.fn(), window = false, quitting
     wire: vi.fn(),
     openUrl: vi.fn(),
     reveal: vi.fn(),
-    quitting: () => quitting,
+    quitting,
   });
 
 describe('DevTools close with their page', () => {
@@ -62,7 +62,14 @@ describe('DevTools close with their page', () => {
 
 it('quitting: none open in a window of their own, as that would be all that’s left of Chord (#826)', () => {
   const page = new FakeContents();
-  const devtools = tools(page, { window: true, quitting: true });
+  const devtools = tools(page, { window: true, quitting: () => true });
   expect(devtools.show('n1')).toBe(false);
   expect([devtools.placeOf('n1'), page.openDevTools.mock.calls]).toEqual([null, []]);
+  // Nor do docked ones go into one, or are said to have: the next Chord would open them so.
+  let quitting = false;
+  const docked = tools(page, { quitting: () => quitting });
+  docked.show('n1');
+  quitting = true;
+  docked.popOut('n1');
+  expect(docked.placeOf('n1')).toBe('docked');
 });

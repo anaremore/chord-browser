@@ -17,6 +17,7 @@ import { app, session } from 'electron';
 import { autoUpdater, Provider, type AppUpdater, type ProgressInfo, type ResolvedUpdateFileInfo, type UpdateInfo } from 'electron-updater';
 import { NET_SESSION_NAME } from 'electron-updater/out/electronHttpExecutor';
 import { parseUpdateInfo, resolveFiles, type ProviderRuntimeOptions } from 'electron-updater/out/providers/Provider';
+import { ownAppImage } from './app-image';
 import { proxies } from './proxy';
 import type { Release } from './releases';
 import { UPDATE_PUBLIC_KEY } from './update-key';
@@ -118,7 +119,7 @@ export class UpdateInstaller {
     if (updater?.quitAndInstallCalled) {
       if (process.platform === 'win32') return null;
     } else if (updater) updater.autoInstallOnAppQuit = false;
-    const execPath = this.appImage ?? process.env['APPIMAGE'];
+    const execPath = this.appImage ?? ownAppImage();
     return execPath ? { execPath } : {};
   }
 
@@ -129,7 +130,7 @@ export class UpdateInstaller {
   private installable(): boolean {
     if (!app.isPackaged) return process.platform === 'win32'; // E2E stops at "ready", so nothing is installed
     if (process.platform === 'win32') return existsSync(join(dirname(process.execPath), `Uninstall ${app.getName()}.exe`));
-    return process.platform === 'linux' && Boolean(process.env['APPIMAGE']);
+    return process.platform === 'linux' && ownAppImage() !== undefined;
   }
 
   private configure(): AppUpdater {

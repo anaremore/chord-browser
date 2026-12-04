@@ -13,6 +13,9 @@ import { pathToFileURL } from 'node:url';
 /** One click shouldn't open a flood of tabs, whatever the command line says. */
 const MAX_URLS = 20;
 
+/** Windows starts nothing with a longer command line than 32,767 characters; a little is left for what Electron adds. */
+const COMMAND_LINE_MAX = 32_000;
+
 /** A link or file Chord can open as a tab, as a URL; null for anything else. */
 export function openable(text: string): string | null {
   const value = text.trim().replace(/^"(.*)"$/s, '$1');
@@ -50,6 +53,7 @@ export function urlsFromArgv(argv: readonly string[]): string[] {
  *
  * - **Its own arguments** are those before `--single-argument` and `--`. What comes after is another app's word (a link,
  *   and whatever it was split into), and no switch while it's there: passed on without it, it would be one.
+ * - **Chord comes back first,** with as many links as a command line holds.
  * - **Links go after `--`.** On Windows Electron starts nothing that has an argument after a link, unless it's there.
  *
  * `as`: another file than the one that runs (an AppImage's, as what it unpacked goes with it); null, an update's installer
@@ -59,7 +63,10 @@ export function startAgainWith(urls: readonly string[], deps: { argv: readonly s
   if (!deps.as) return;
   const end = deps.argv.findIndex((arg) => arg === '--single-argument' || arg === '--');
   const own = deps.argv.slice(1, end < 0 ? undefined : end).filter((arg) => !openable(arg));
-  deps.relaunch({ args: [...own, ...(urls.length > 0 ? ['--', ...urls.slice(0, MAX_URLS)] : [])], ...deps.as });
+  // As many as fit, each in its quotes. This file is named twice, as Electron's helper starts it.
+  let room = COMMAND_LINE_MAX - [deps.argv[0] ?? '', deps.argv[0] ?? '', deps.as.execPath ?? '', ...own].reduce((all, arg) => all + arg.length + 3, 0);
+  const links = urls.slice(0, MAX_URLS).filter((url) => url.length + 3 <= room && (room -= url.length + 3) >= 0);
+  deps.relaunch({ args: [...own, ...(links.length > 0 ? ['--', ...links] : [])], ...deps.as });
 }
 
 /** The ProgId value in `reg query … /v ProgId` output, if there is one. */

@@ -6,6 +6,7 @@
  * Whatever the parts, the database, the windows and you do, once it has begun: Chord ends, within its limits, with
  * everything saved first; and one new Chord starts, with every link it was given meanwhile, if it was started again.
  */
+import { EventEmitter } from 'node:events';
 import { afterEach, expect, it, vi } from 'vitest';
 import { GO_LIMIT_MS, KILL_LIMIT_MS, QUIT_LIMIT_MS, Quitting } from '../../src/main/quit';
 import { forSeeds, invariant, type Sim } from './sim-kit';
@@ -26,10 +27,9 @@ class Electron {
   /** How the process ended. */
   ended: 'by itself' | 'exit' | 'killed' | null = null;
   readonly windows = new Set<Win>();
-  constructor(
-    private readonly sim: Sim,
-    private readonly chord: { beforeQuit(event: { preventDefault(): void }): void; quit(): void },
-  ) {}
+  /** What Chord hears of it (`app`). */
+  readonly app = new EventEmitter();
+  constructor(private readonly sim: Sim) {}
 
   open(kind: Kind): void {
     this.sim.log(`a window that ${kind}`);
@@ -38,7 +38,7 @@ class Electron {
   quit(): void {
     if (this.ended || this.isQuitting) return;
     let prevented = false;
-    this.chord.beforeQuit({ preventDefault: () => (prevented = true) });
+    this.app.emit('before-quit', { preventDefault: () => (prevented = true) });
     this.isQuitting = !prevented;
     if (prevented) return;
     if (this.windows.size === 0) return this.shutdown('by itself');
@@ -75,7 +75,9 @@ class Electron {
   }
   private shutdown(how: 'by itself' | 'exit'): void {
     if (this.ended) return;
-    this.chord.quit();
+    // (`app.exit` says only the second.)
+    if (how === 'by itself') this.app.emit('will-quit', { preventDefault: () => undefined });
+    this.app.emit('quit');
     this.sim.log(`ended ${how}`);
     this.ended = how;
   }
@@ -129,7 +131,8 @@ it('once it has begun, it ends within its limits, saved, and starts one new Chor
         reopened.push(urls);
       },
     });
-    const electron: Electron = new Electron(sim, { beforeQuit: (event) => quitting.beforeQuit(event), quit: () => quitting.gone() });
+    const electron: Electron = new Electron(sim);
+    quitting.hear(electron.app as never);
 
     const check = () => {
       if (quitting.begun) begunAt ??= Date.now();

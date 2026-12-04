@@ -96,6 +96,18 @@ describe('startAgainWith: Chord started again once it has gone (#826)', () => {
     expect(urlsFromArgv([exe, ...args])).toEqual(urls.slice(0, 20));
   });
 
+  it('links too long for Windows’ command line: Chord comes back with as many as fit, in order', () => {
+    const relaunch = vi.fn();
+    const long = (n: number, length: number) => `https://example.com/${n}/${'a'.repeat(length)}`;
+    const urls = [long(0, 12_000), long(1, 12_000), long(2, 12_000), long(3, 100), long(4, 40_000)];
+    startAgainWith(urls, { argv: [exe, '--user-data-dir=D:\\mine'], as: {}, relaunch });
+    const { args } = relaunch.mock.calls[0]![0] as { args: string[] };
+    expect(args).toEqual(['--user-data-dir=D:\\mine', '--', urls[0], urls[1], urls[3]]);
+    expect([exe, exe, ...args].join('" "').length).toBeLessThan(32_767);
+    startAgainWith([urls[4]!], { argv: [exe], as: {}, relaunch });
+    expect(relaunch.mock.lastCall).toEqual([{ args: [] }]);
+  });
+
   it('an AppImage’s own file; and not at all when an installer does it', () => {
     const relaunch = vi.fn();
     startAgainWith([a], { argv: ['/tmp/.mount_x/chord'], as: { execPath: '/apps/Chord.AppImage' }, relaunch });

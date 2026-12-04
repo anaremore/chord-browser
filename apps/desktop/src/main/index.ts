@@ -38,6 +38,7 @@ import { AdBlocking } from './ad-blocking/service';
 import { FILTER_LISTS } from './ad-blocking/lists';
 import { AfterLaunch } from './after-launch';
 import { showDevelopmentDockIcon } from './app-icon';
+import { ownAppImage } from './app-image';
 import { Browser } from './browser';
 import { AssistantService } from './assistant/service';
 import { hasModel } from './dictation/model';
@@ -409,7 +410,7 @@ function scopeToWindow(command: RendererCommand, windowId: WindowId): Command {
 
 /** Where this Chord runs from, for the lines and configs that start its `mcp` (S18). */
 function setupWhere(): SetupWhere {
-  return { platform: process.platform, packaged: app.isPackaged, exe: app.getPath('exe'), appPath: app.getAppPath(), appImage: process.env['APPIMAGE'], flatpak: inFlatpak ? (process.env['FLATPAK_ID'] ?? null) : null };
+  return { platform: process.platform, packaged: app.isPackaged, exe: app.getPath('exe'), appPath: app.getAppPath(), appImage: ownAppImage(), flatpak: inFlatpak ? (process.env['FLATPAK_ID'] ?? null) : null };
 }
 
 function registerIpc(): void {
@@ -941,9 +942,7 @@ if (!app.requestSingleInstanceLock()) {
     kill: () => void process.kill(process.pid, 'SIGKILL'),
     reopen: (urls) => startAgainWith(urls, { argv: process.argv, as: updates.startAgain(), relaunch: (options) => app.relaunch(options) }),
   });
-  app.on('before-quit', (event) => quitting.beforeQuit(event));
-  // The last that's heard of Chord, whichever way it ends. Before electron-updater's own, which installs what waits.
-  app.once('quit', () => quitting.gone());
+  quitting.hear(app);
   endsWith(() => quitting.begun);
   app.on('web-contents-created', (_event, contents) => {
     contents.on('will-prevent-unload', (event) => {

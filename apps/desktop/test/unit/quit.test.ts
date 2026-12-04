@@ -106,7 +106,8 @@ describe('quitInOrder', () => {
     // The message box's dictation is loaded at its first use, so it's reached through a promise.
     for (const name of [...quits, 'adBlocking', 'dictation ??=']) expect(made.slice(call)).toContain(name!);
     // And nothing but this answers `before-quit`.
-    expect(source.split('before-quit')).toHaveLength(2);
+    expect(source).toContain('quitting.hear(app);');
+    expect(source).not.toMatch(/before-quit|will-quit|once\('quit'/);
   });
 });
 
@@ -208,6 +209,8 @@ describe('Quitting: once it has begun, it ends (#826)', () => {
     await vi.advanceTimersByTimeAsync(GO_LIMIT_MS - 1);
     const reopened = 'reopen https://a.example/ https://b.example/ https://c.example/';
     expect(c.log.slice(last ? -2 : -1)).toEqual([reopened, last].filter(Boolean));
+    // It goes: nothing waits to end it any more.
+    expect(vi.getTimerCount()).toBe(0);
     // Told twice that it goes, it starts one.
     c.quitting.gone();
     expect(c.log.filter((line) => line.startsWith('reopen'))).toEqual([reopened]);
