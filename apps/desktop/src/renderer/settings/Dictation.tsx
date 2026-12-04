@@ -9,7 +9,7 @@ import { RadioGroup, Row, Switch } from './controls';
 import styles from './Settings.module.css';
 
 export function Dictation({ settings, platform }: { settings: SettingsSnapshot['settings']; platform: Platform }) {
-  const { dictate, enabled } = settings.assistant;
+  const { dictate, enabled, tidyDictation } = settings.assistant;
   const [view, setView] = useState<SpeechModelsView | null>(null);
   useEffect(() => {
     let later = false;
@@ -44,6 +44,15 @@ export function Dictation({ settings, platform }: { settings: SettingsSnapshot['
               <Way key={kind} kind={kind} view={view} chosen={chosen === kind} on={enabled} choose={() => set({ dictation: kind })} />
             ))}
           </RadioGroup>
+          <div className={`${styles.group} ${styles.groupAfter}`}>
+            <Row
+              label="Tidy up what I say"
+              description="In English: leaves out “um” and “uh”, and writes prices, percentages and web addresses as you’d type them."
+              changed={tidyDictation !== DEFAULT_SETTINGS.assistant.tidyDictation}
+              onReset={() => set({ tidyDictation: DEFAULT_SETTINGS.assistant.tidyDictation })}
+              control={<Switch label="Tidy up what I say" checked={tidyDictation} onChange={(on) => set({ tidyDictation: on })} />}
+            />
+          </div>
           <p className={styles.groupNote}>Nemotron Speech Streaming 0.6b: Licensed by NVIDIA Corporation under the NVIDIA Open Model License. Parakeet TDT 0.6b v3 by NVIDIA, CC BY 4.0. Chord uses converted copies.</p>
         </>
       )}

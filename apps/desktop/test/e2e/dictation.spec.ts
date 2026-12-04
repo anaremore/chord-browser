@@ -16,7 +16,7 @@ import { failOnMainErrors } from './main-errors';
 failOnMainErrors();
 
 /** The model's list of words, and a worker that writes them down for any sound. */
-const TOKENS = ['▁with', '▁the', '▁other', '▁one', '.', '<blk>'].map((token, i) => `${token} ${i}`).join('\n');
+const TOKENS = ['▁with', '▁the', '▁other', '▁one', '.', '▁I', '▁think', '▁um', '▁it', '▁costs', '▁five', '▁dollars', '<blk>'].map((token, i) => `${token} ${i}`).join('\n');
 const WORKER = `postMessage('up'); addEventListener('message', (e) => { const port = e.ports[0]; port.onmessage = ({ data }) => {
   if (data.forget) return;
   if (!data.samples) return port.postMessage({ says: 'ready' });
@@ -378,11 +378,12 @@ test.describe('words as you talk', () => {
     await box.evaluate((el: HTMLTextAreaElement) => el.setSelectionRange(8, 16));
     await start();
     // In place of what was selected, with what's after it left as it is.
-    await expect(live()).toHaveText('Compare with, please.');
+    // (Each word comes on top of the last, and a busy computer may be some on before it's looked at.)
+    await expect(live()).toHaveText(/^Compare with( the( other( one\.?)?)?)?, please\.$/);
     await expect(panel.getByText('Listening')).toBeVisible();
     await expect(box).not.toBeEditable();
     await panel.screenshot({ path: join(capturesDir, 'dictation-live.png') });
-    await expect(live()).toHaveText('Compare with the other, please.');
+    await expect(live()).toHaveText(/^Compare with the other( one\.?)?, please\.$/);
     // Kept as they come: a panel that closes loses none.
     await expect.poll(() => shell.evaluate(() => (window as unknown as { chord: { assistant: { view(): Promise<{ draft: string }> } } }).chord.assistant.view().then(({ draft }) => draft))).toContain('with the other');
     await expect(live()).toHaveText('Compare with the other one., please.');
@@ -406,7 +407,7 @@ test.describe('words as you talk', () => {
       await expect(box).toHaveValue('Keep this');
     }
     await start();
-    await expect(live()).toHaveText('Keep this with the');
+    await expect(live()).toHaveText(/^Keep this with the/);
     await runAction(shell, 'agents.stopAll');
     await expect(box).toBeEditable();
     expect(await box.inputValue()).toMatch(/^Keep this with the/);
@@ -476,6 +477,37 @@ test('both models are here: Settings says which is used, and another is used fro
   await expect(box).toHaveValue('');
   await press('Enter');
   await expect(box).toHaveValue('with');
+});
+
+for (const live of [true, false]) test(`a price and an um${live ? ', which show as you talk,' : ''} are tidied once it ends, in the same Undo, until it’s off in Settings`, async () => {
+  const worker = live ? LIVE_WORKER.replace('[[0], [1], [2], [3], [4]]', '[[5, 6], [7, 8, 9], [10, 11]]') : WORKER.replace('[0, 1, 2, 3, 4]', '[5, 6, 7, 8, 9, 10, 11]');
+  await open(true, { live, worker });
+  const say = async () => {
+    await box.fill('Note:');
+    await click(panel.getByRole('button', { name: 'Dictate' }));
+    if (live) await expect(panel.locator('[data-live-words]')).toHaveText('Note: I think um it costs five dollars');
+    else await expect(panel.getByText('0:01')).toBeVisible();
+    await press('Enter');
+    await expect(box).toBeEditable();
+  };
+  await say();
+  await expect(box).toHaveValue('Note: I think it costs $5.');
+  await shell.evaluate(() => document.execCommand('undo'));
+  await expect(box).toHaveValue('Note:');
+
+  await runAction(shell, 'app.settings');
+  const settings = await pageWhere(app, isSettings);
+  await settings.getByRole('navigation').getByText('Assistant', { exact: true }).click();
+  const tidy = settings.getByRole('switch', { name: 'Tidy up what I say' });
+  await expect(tidy).toBeChecked();
+  await tidy.scrollIntoViewIfNeeded();
+  await settings.screenshot({ path: join(capturesDir, 'dictation-tidy.png') });
+  await tidy.click();
+  await expect(tidy).not.toBeChecked();
+  await closeSettings(app);
+  await app.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows()[0]!.focus());
+  await say();
+  await expect(box).toHaveValue('Note: I think um it costs five dollars');
 });
 
 for (const live of [false, true]) test(`with the real model, when it’s here: what a recording says is in the box${live ? ', as it’s said' : ''}`, async () => {

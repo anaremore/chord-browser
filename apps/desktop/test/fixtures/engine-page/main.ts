@@ -107,6 +107,7 @@ const api = {
       },
       put: (_place, text) => void talk.words.push(text),
       takeBack: () => undefined,
+      tidies: () => false,
     }, { packaged: false })!;
     return dictation.start({ window, chat: 'c1' }) === 'started';
   },

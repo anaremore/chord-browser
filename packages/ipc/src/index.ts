@@ -355,6 +355,7 @@ const SettingsPatch = z.strictObject({
       actSites: z.array(z.string().max(253)).max(100),
       dictate: z.boolean(),
       dictation: z.enum(DICTATION_KINDS).nullable(),
+      tidyDictation: z.boolean(),
     })
     .partial()
     .optional(),
@@ -2320,8 +2321,8 @@ interface EventPayloads {
   'dictation:sign': DictationSign;
   /** Something about the speech models changed (while one is fetched, once for each megabyte). */
   'dictation:changed': SpeechModelsView;
-  /** Words for the box: all of them at the cursor, more after the last ones as you talk, the whole of those as it ends, or those taken out again (you cancelled). */
-  'dictation:words': { text: string; how: 'all' | 'more' | 'whole' | 'back' };
+  /** Words for the box: all of them at the cursor, more after the last ones as you talk, the whole of those as it ends, or those taken out again (you cancelled). `period`: one belongs at their end, if nothing comes after them in the box. */
+  'dictation:words': { text: string; how: 'all' | 'more' | 'whole' | 'back'; period: boolean };
   /** The frame changes size by its snapshot (ARCHITECTURE.md §5): pictures of the pages to show, move, then drop. */
   'frame:snapshot': FrameSnapshotEvent;
   /** An import from another browser, to the view that started it. */
@@ -2470,7 +2471,7 @@ export interface ShellApi {
     /** `model`: there's none here yet. */
     act(action: DictationAction): Promise<'started' | 'busy' | 'no' | 'model' | null>;
     onSign(listener: (sign: DictationSign) => void): () => void;
-    onWords(listener: (words: { text: string; how: 'all' | 'more' | 'whole' | 'back' }) => void): () => void;
+    onWords(listener: (words: { text: string; how: 'all' | 'more' | 'whole' | 'back'; period: boolean }) => void): () => void;
     models: SpeechModelsApi;
   };
   /** Stop a tab's share (its sidebar row shows it's sharing), or the shares of a tab that's being shared. */
