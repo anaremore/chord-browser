@@ -73,6 +73,8 @@ export const comes = (kind: DictationKind, view: SpeechModelsView): boolean => v
 export const UNHEARD = 'Press it once more.';
 /** What it takes for a moment as it starts, with either. */
 export const STARTS_WITH = '1.6 GB';
+/** The room on the disk either takes until it's ready, in words: the download, what's made of it, and some left free (`speechRoom`). */
+export const ROOM = '1.6 GB';
 
 /** How much of what's going on is done, from 0 to 1; null when nothing is. */
 export const progress = (state: SpeechModelState): number | null => (state.is === 'fetching' ? state.have / state.total : state.is === 'making' ? state.done : null);

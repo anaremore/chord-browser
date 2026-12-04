@@ -142,7 +142,7 @@ test('the card says what comes from where, nothing is asked for before Download,
   await open();
   await click(microphone());
   const ask = card('Talk instead of typing');
-  await expect(ask).toContainText('download from Hugging Face, once');
+  await expect(ask).toContainText('download from Hugging Face, once. Your disk needs 1.6 GB free for it.');
   await expect(ask).toContainText('your voice never leaves it');
   const kind = await offered();
   await expect(ask.getByRole('button', { name: 'NVIDIA’s license' })).toHaveCount(kind === 'live' ? 1 : 0);
