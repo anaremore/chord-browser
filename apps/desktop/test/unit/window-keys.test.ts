@@ -5,7 +5,7 @@
 import { describe, expect, it } from 'vitest';
 import { keysTo, stays, usable, type Place, type Put, type There } from '../../src/main/window-keys';
 
-const quiet: There = { page: true, asking: false, cardCovered: false, popover: false, popoverKeeps: true, box: false, popoverCovered: false, barOrFull: false, overlay: false, shell: true, menu: false, popup: false };
+const quiet: There = { page: true, asking: false, cardCovered: false, popover: false, popoverKeeps: true, box: false, popoverCovered: false, barOrFull: false, overlay: false, shell: true, menu: false, popup: false, popupKeeps: false };
 /** A sign-in box over the card of the page you're on. */
 const boxOverCard: Partial<There> = { asking: true, cardCovered: true, popover: true, box: true };
 
@@ -17,7 +17,9 @@ describe('where the keyboard goes', () => {
   it.each<[string, Place | null, Place[], Partial<There>, Place | null]>([
     ['stays where you type', 'shell', ['page'], { asking: true }, 'shell'],
     ['find stays though a page’s card has come over it: it types nothing there', 'find', [], { asking: true, popover: true, popoverCovered: true }, 'find'],
-    ['a popup stays', 'popup', [], { asking: true, popup: true, cardCovered: true }, 'popup'],
+    ['a popup stays', 'popup', [], { asking: true, popup: true, popupKeeps: true, cardCovered: true }, 'popup'],
+    ['one that took it as it loads off the window keeps it', 'popup', ['page'], { popupKeeps: true }, 'popup'],
+    ['but none still loading is sent it', null, ['popup', 'page'], { popupKeeps: true }, 'page'],
     ['a page that asks has its card for it', 'page', [], { asking: true }, 'card'],
     ['the command bar goes, from the page', null, ['page'], {}, 'page'],
     ['from the sidebar', null, ['shell', 'page'], {}, 'shell'],
@@ -67,6 +69,8 @@ describe('in every state', () => {
       const w = Object.fromEntries(FLAGS.map((flag, i) => [flag, Boolean(bits & (1 << i))])) as unknown as There;
       // A box is a card of the popover's.
       if (w.box && !w.popover) continue;
+      // A popup on screen is one the window has.
+      if (w.popup && !w.popupKeeps) continue;
       for (const now of [null, ...PLACES]) {
         for (const chosen of [null, ...PLACES]) {
           states++;
@@ -84,7 +88,7 @@ describe('in every state', () => {
             // Moved only because what had it can't keep it: gone, hidden or not its to keep; a page that asks (its card
             // takes it); or a card that waits under a box.
             const popoverGone = !(w.popover && w.popoverKeeps);
-            const gone = !now || (now === 'page' && !w.page) || (now === 'box' && (!w.box || popoverGone)) || (now === 'find' && (w.box || popoverGone)) || (now === 'menu' && !w.menu) || (now === 'popup' && !w.popup) || (now === 'overlay' && !w.overlay) || (now === 'shell' && !w.shell) || (now === 'card' && !w.asking);
+            const gone = !now || (now === 'page' && !w.page) || (now === 'box' && (!w.box || popoverGone)) || (now === 'find' && (w.box || popoverGone)) || (now === 'menu' && !w.menu) || (now === 'popup' && !w.popupKeeps) || (now === 'overlay' && !w.overlay) || (now === 'shell' && !w.shell) || (now === 'card' && !w.asking);
             const asks = now === 'page' && w.asking;
             const underBox = now === 'card' && w.cardCovered && w.box;
             expect(gone || asks || underBox, said()).toBe(true);
@@ -100,6 +104,6 @@ describe('in every state', () => {
         }
       }
     }
-    expect(states).toBe(307_200);
+    expect(states).toBe(460_800);
   }, 60_000);
 });

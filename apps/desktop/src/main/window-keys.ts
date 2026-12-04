@@ -50,7 +50,10 @@ export interface There {
   shell: boolean;
   /** The keyboard may stay in the menu under a field. */
   menu: boolean;
+  /** An extension's popup is on screen. */
   popup: boolean;
+  /** The window has one, on screen or still loading off it. */
+  popupKeeps: boolean;
 }
 
 /** Whether the keyboard may be moved there. */
@@ -95,8 +98,9 @@ export function stays(place: Place, w: There): boolean {
       return w.popover && w.popoverKeeps && !w.box;
     case 'menu':
       return w.menu;
+    // One that took the keyboard as it loaded keeps it: taken from it, it would close itself (popup.ts).
     case 'popup':
-      return w.popup;
+      return w.popupKeeps;
     case 'overlay':
       return w.overlay;
     case 'shell':

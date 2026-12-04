@@ -1481,6 +1481,7 @@ export class AppWindow {
       menu: mac ? this.menuOwnsKeys : Boolean(this.menuView?.getVisible()),
       // One still loading waits off the window (popup.ts): nothing you could be typing in.
       popup: Boolean(this.floating && this.floating.view.getBounds().x + this.floating.view.getBounds().width > 0),
+      popupKeeps: Boolean(this.floating),
     };
   }
 

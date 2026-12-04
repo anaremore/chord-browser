@@ -1061,6 +1061,22 @@ describe('the keyboard is settled from what’s there and where you put it, afte
     expect(keys.now).toBe(s.tab.page);
   });
 
+  it('a popup that takes the keyboard while it loads off the window keeps it: taken away, it would close itself', () => {
+    const s = world();
+    s.tab.page.focus();
+    const view = new SimView();
+    view.setBounds({ x: -900, y: 0, width: 800, height: 600 });
+    s.w.showFloating({ view: view as unknown as WebContentsView, close: vi.fn() });
+    view.page.focus();
+    const lost = vi.fn();
+    view.page.on('blur', lost);
+    s.cardsOfSize();
+    s.window.emit('focus');
+    settled();
+    expect(lost).not.toHaveBeenCalled();
+    expect(keys.now).toBe(view.page);
+  });
+
   it('the shell taking the focus without a press or a command isn’t you either', () => {
     const s = world();
     s.tab.page.focus();
@@ -1195,6 +1211,8 @@ describe('the keyboard through whatever happens', () => {
             ops.push(['open Peek', () => ((peek = new SimView()), (broken = null), s.w.setHiddenPanes(new Set()), s.w.openPeek(peek as unknown as WebContentsView, info, 50)), () => true]);
           }
         } else if (!peek) ops.push(['close the bar', () => s.w.closeOverlay(undefined, random(3) > 0)]);
+        // Chromium gives a page that loads the keyboard, off the window or not.
+        if (popup && !popup.shown) ops.push(['the popup takes the keyboard as it loads', () => popup!.view.page.focus()]);
         if (popup && !popup.shown) ops.push(['the popup shows', () => ((popup!.shown = true), popup!.view.setBounds({ x: 700, y: 60, width: 400, height: 500 }), popup!.view.page.focus())]);
         // Clicking a pane makes it the one you're on, as Browser has it; a box is the tab's you're on, so not with one up.
         const onScreen = split ? [s.tab, s.beside] : single ? [single] : [];
@@ -1279,7 +1297,8 @@ describe('the keyboard through whatever happens', () => {
       const toItsCard = [...asks].some(([asking, its]) => was === asking.page && now === its.view.page);
       if (mayMove && was && !mayMove(was) && !toFind && !toItsCard) expect(now, `the keyboard was taken from where you type; ${said()}`).toBe(was);
       // A press in the sidebar that has slid in again leaves nothing there (what it had before it came out stays).
-      if (what === 'the sidebar slides in' && !shellHad && was === s.own.shell.page && box && card && !overlay) expect(now, said()).toBe(s.own.popover.page);
+      // (In a split, a pane you pressed before is a place of yours too.)
+      if (what === 'the sidebar slides in' && !shellHad && was === s.own.shell.page && box && card && !overlay && !split) expect(now, said()).toBe(s.own.popover.page);
     }
   }
 
